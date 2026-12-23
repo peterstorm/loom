@@ -66,9 +66,9 @@ describe("claudeFinalPayloadCandidates — SubagentHandback ending", () => {
       .toEqual([]);
   });
 
-  it("yields no candidate when the tool_result answers a different tool_use id", () => {
-    expect(claudeFinalPayloadCandidates(transcript([prompt, handbackCall("toolu_1"), handbackResult("toolu_other")])))
-      .toEqual([]);
+  it("takes a result that names another tool_use id as no answer: the handback is still pending", () => {
+    expect(claudeFinalPayloadCandidates(transcript([prompt, handbackCall("toolu_1"), handbackResult("toolu_other", { is_error: true })])))
+      .toEqual([{ origin: "transcript.line[1].handback", text: PAYLOAD }]);
   });
 
   it("yields no candidate for a different tool's acknowledgement", () => {
@@ -135,10 +135,14 @@ describe("claudeFinalPayloadCandidates — handback within a multi-call final me
     ]))).toEqual([]);
   });
 
-  it("delivers nothing for a handback whose result never arrived", () => {
+  it("reads a handback still pending beside an answered or an unanswered sibling call, in either order", () => {
+    const report = (index: number) => [{ origin: `transcript.line[${index}].handback`, text: PAYLOAD }];
     expect(claudeFinalPayloadCandidates(transcript([
       prompt, line("msg_1", bash("toolu_bash")), line("msg_1", handback("toolu_hb")), handbackResult("toolu_bash"),
-    ]))).toEqual([]);
+    ]))).toEqual(report(2));
+    expect(claudeFinalPayloadCandidates(transcript([
+      prompt, line("msg_1", handback("toolu_hb")), line("msg_1", bash("toolu_bash")),
+    ]))).toEqual(report(1));
   });
 
   it("reports two delivered handbacks as two candidates — ambiguity is the payload rule's call", () => {

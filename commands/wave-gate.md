@@ -71,11 +71,13 @@ Execute only the one typed action returned by `start`, `resume`, or `decide`:
   [`/review-pr` step 4](review-pr.md#4-execute-returned-actions) says, its
   printed `task` passed whole and never retyped. The Wave's own exception: a
   spec-check retry is printed in full even under Claude Code or Pi, because
-  its diagnostic cannot be re-read at the spawn. Claude may send
-  the semantic batch in one message. Pi's native subagent transport accepts at
-  most eight requests per call, so partition larger batches into ordered
-  chunks of at most eight without changing, dropping, or duplicating any
-  request; resume only after every chunk finishes. The initial Wave review
+  its diagnostic cannot be re-read at the spawn. Send the batch as its
+  printed `spawnChunks`: each chunk in one message (one native subagent call
+  under Pi), in order, the next only after every spawn of the previous one
+  returned; resume only after the last. A chunk is at most the parent
+  harness's `spawnWidth`: 20 under Claude Code, 8 under Pi
+  ([ADR-0156](../docs/adr/ADR-0156-an-engine-issued-batch-is-sized-to-its-parent-harness.md)).
+  Never change, drop, duplicate or reorder a request. The initial Wave review
   batch is one spec-check request plus each Task's reviewer roster: five
   reviewers, or six (`architecture-tech-lead` appended) for a Task touching an
   owned Invariant's family, which carries the owner map (ADR-0047), and for a
@@ -262,8 +264,12 @@ whose `file_list` names no test file, and a TaskGraph frozen before the
 Test-File Classification. Repeating the reopening
 with other `--needs` while its Tasks still await their attempt is refused
 (`needs-conflict`). The scope lasts through a retry and ends when the lineage
-settles `implemented` or escalates. An escalated tests-only Task becomes a full
-re-implementation, so `remediate` dispatches one.
+settles `implemented` or escalates. An escalated scoped Task becomes a full
+re-implementation, so `remediate` dispatches one; status and `remediate` say
+so (ADR-0159). A comments or refactor scope that ended this way is restored
+with `rescope-reopening` after `remediate` and before dispatching, as below;
+a tests-only one is reopened with `--needs tests` once the full
+re-implementation settles.
 
 When the Finding is about a comment in an implementation file (a stale or wrong
 header or doc comment, typically comment-analyzer's), reopen with `--needs
@@ -294,8 +300,10 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
 ```
 
 It refuses while a Wave Gate run, an implementation reservation, attempt or
-subagent is live, for a Task not pending under a full reopening of the active
-Wave, an escalated one (`remediate` it), and a Task whose files already
+subagent is live, for a Task not pending under a reopening of the active Wave
+that is full as it stands (it granted no scope, or the scope it granted ended
+by escalation and was remediated, ADR-0159), an escalated one (`remediate`
+it), a Task whose scope is still in force, and a Task whose files already
 differ from the basis beyond comments. Repeating it changes nothing. Then
 dispatch the retry from its brief (step 3).
 

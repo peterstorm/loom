@@ -34,7 +34,7 @@
  * owns its shape. The core may not import the shell's canonical repository
  * root or the completion runner's result type, so the port is parametric over
  * both. The shell instantiates it as
- * `StopChecksPorts<CanonicalRepositoryRoot, CompletionCheckRunnerResult>`.
+ * `StopChecksPorts<AttemptRepositoryRoot, CompletionCheckRunnerResult>`.
  */
 
 import type { OwedStopCheck } from "./acceptance-contract";
@@ -272,8 +272,9 @@ export type StopChecksOutcome =
 /** Every stop check, in the order a stop decides them. The one list of check
  *  names: `StopCheckName` is derived from it, so the two cannot drift.
  *  `acceptance` and `affected` each run a runner; `mutation` (ADR-0071) and
- *  `owner` (ADR-0092) run none: each reads the record its helper left. */
-export const STOP_CHECK_NAMES = Object.freeze(["acceptance", "affected", "mutation", "owner"] as const);
+ *  `owner` (ADR-0092) run none: each reads the record its helper left.
+ *  `lint` (ADR-0164) lints the changed files in the stop itself. */
+export const STOP_CHECK_NAMES = Object.freeze(["acceptance", "affected", "mutation", "owner", "lint"] as const);
 
 /** The stop checks. Each keeps its own per-agent block counter and cap. */
 export type StopCheckName = (typeof STOP_CHECK_NAMES)[number];
@@ -289,6 +290,11 @@ export const TASK_MUTATION_STOP_CHECK_MAX_BLOCKS = 2;
  *  for the same reason: an equivalent mutant of the owner is answered in
  *  prose, which no stop can read. */
 export const TASK_OWNER_STOP_CHECK_MAX_BLOCKS = 2;
+
+/** At most this many lint blocks per spawned agent; then the arm fails open
+ *  with a note. Unlike the other checks' findings, these still refuse the
+ *  settlement (ADR-0164), so the cap only ends the holding. */
+export const LINT_STOP_CHECK_MAX_BLOCKS = 3;
 
 /** Blocks already issued to one agent by one check, or why that count cannot be read. */
 export type StopCheckBlockCount =
@@ -448,6 +454,9 @@ export const MUTATION_BLOCK_HEADING = "## Task mutation check";
  *  It is present exactly when that arm blocks: for a check that never ran,
  *  ran over other bytes, or left a finding the Task answers. */
 export const OWNER_BLOCK_HEADING = "## Task owner check";
+
+/** The lint check's heading (ADR-0164). */
+export const LINT_BLOCK_HEADING = "## Lint of the changed files";
 
 /** The line introducing a blocking run's expected-RED acceptance failures,
  *  which do not block. */

@@ -1,4 +1,5 @@
 import type { Task, TaskGraph } from "../../types";
+import { observeChangedFileLint, type ObserveChangedFileLint } from "./changed-file-lint-observation";
 import type { ResolvedTestEvidence } from "../../core/implementation-evidence";
 import {
   describeDistillSnapshotFailure,
@@ -38,6 +39,7 @@ import { judgeTestFilesPass, type TestFilesPassObservation } from "../../core/te
 import { testEvidencePolicyAt } from "../../utils/test-evidence-policy-at";
 import { taskVerificationPolicy, type NewTestWaiverReason, type VerificationRequirement } from "../../core/verification-policy";
 import { observeContractTask } from "../../orchestration/contract-task-observation";
+import type { AttemptCodeRoot } from "../../attempt-workspace";
 import type { ParsedTaskGraph } from "../../state-manager";
 import { describeCause } from "../../utils/describe-cause";
 import { canonicalRepositoryPaths } from "../../utils/repository-path";
@@ -80,9 +82,9 @@ export type ExactImplementationTransportFacts = Readonly<{
 }>;
 
 export type ExactSettlementRepositoryPort = Readonly<{
-  /** The repository root, resolved once (ADR-0116): every path settlement
-   *  compares with it goes through the one supplied-path entry point. */
-  root: ResolvedBaseDirectory;
+  /** The attempt's code root (ADR-0167), resolved once (ADR-0116): every path
+   *  settlement compares with it goes through the one supplied-path entry point. */
+  root: AttemptCodeRoot;
   authoritativeStatePath: string;
   observeTaskLocal: (args: TaskLocalCompletionArgs) => TaskLocalByteObservation;
 }>;
@@ -103,6 +105,8 @@ export type ExactSettlementNewTestPort = Readonly<{
 export type ExactImplementationSettlementPorts = Readonly<{
   repository: ExactSettlementRepositoryPort;
   newTests: ExactSettlementNewTestPort;
+  /** Full-tier lint over the files the Task changed (ADR-0164). */
+  lint: ObserveChangedFileLint;
 }>;
 
 /**
@@ -114,7 +118,7 @@ export type ExactImplementationSettlement = Readonly<{
 }>;
 
 export function productionExactSettlementPorts(
-  repositoryRoot: ResolvedBaseDirectory,
+  repositoryRoot: AttemptCodeRoot,
   authoritativeStatePath: string,
 ): ExactImplementationSettlementPorts {
   return Object.freeze({
@@ -123,6 +127,7 @@ export function productionExactSettlementPorts(
       authoritativeStatePath,
       observeTaskLocal: observeTaskLocalCompletion,
     }),
+    lint: observeChangedFileLint,
     newTests: Object.freeze({
       collect: (args: ExactNewTestCollectionArgs) =>
         collectNewTestEvidence(
@@ -334,8 +339,8 @@ function observeAttemptBytes(context: SettlementContext): Observed<TaskLocalByte
     : observed(bytes);
 }
 
-/** What the transport did not carry and the shell observes: new tests, I6, test-files-pass, the green baseline and the contract observation. */
-type ObservedAttemptEvidence = Pick<IncomingImplementationEvidence, "newTests" | "redThenGreen" | "testFilesPass" | "greenBaseline" | "contractTask">;
+/** What the transport did not carry and the shell observes: new tests, I6, test-files-pass, the green baseline, the contract observation and the lint of the changed files. */
+type ObservedAttemptEvidence = Pick<IncomingImplementationEvidence, "newTests" | "redThenGreen" | "testFilesPass" | "greenBaseline" | "contractTask" | "changedFileLint">;
 
 /** New-test evidence, the I6, test-files-pass and green-baseline judgments and the Task's contract observation (conformance and freeze holds). */
 function observeAttemptEvidence(
@@ -377,12 +382,17 @@ function observeAttemptEvidence(
     return withheldBecause(context, "contract-observation-unavailable", "contract conformance and freeze-hold observation",
       contractTask.error, bytes);
   }
+  const lint = ports.lint(ports.repository.root, task, bytes.cumulativeModifiedPaths, state.tasks);
+  if (!lint.ok) {
+    return withheldBecause(context, "lint-observation-unavailable", "full-tier lint of the changed files", lint.error, bytes);
+  }
   return observed({
     newTests: newTests.value,
     ...(redThenGreen.kind === "judged" ? { redThenGreen: redThenGreen.observation } : {}),
     ...(testFilesPass.kind === "judged" ? { testFilesPass: testFilesPass.observation } : {}),
     ...(greenBaseline.kind === "judged" ? { greenBaseline: greenBaseline.observation } : {}),
     contractTask: contractTask.value,
+    changedFileLint: lint.value,
   });
 }
 

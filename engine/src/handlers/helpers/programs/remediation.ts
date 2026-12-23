@@ -8,6 +8,7 @@ import {
   type CandidateRepositoryWitness,
   type DefectFamilyVerificationPlan,
   type EngineObservedRepairedCheck,
+  type PreparedDefectFamilyAccounting,
 } from "../../../core/defect-family-accounting";
 import {
   canonicalStructuralEquals,
@@ -47,6 +48,7 @@ import {
   recaptureRemediationCandidateWorkspace,
   type RemediationCandidateCapture,
 } from "../../../orchestration/remediation-candidate";
+import type { ObserveRemediationGate } from "../../../orchestration/change-gate-evidence";
 import { runRemediationCheck } from "../../../orchestration/completion-check-runner";
 import {
   createTemporaryIndex,
@@ -75,7 +77,7 @@ import {
   createRegisteredRemediationProgramV2,
   type RegisteredRemediationProgram,
   type RegisteredRemediationProgramV2,
-  type RemediationStartInputV2,
+  type RemediationStartRequest,
 } from "./remediation-registration";
 import type { RemediationInspectionLabel } from "../../../core/run-inspection";
 import {
@@ -184,14 +186,34 @@ export type PreparedRemediationFacadeStart = Readonly<{
   registration: RegisteredRemediationProgramV2;
 }>;
 
-export type PrepareRemediationFacadeStartInput = Readonly<{
-  input: RemediationStartInputV2;
+export type PrepareRemediationFacadeStartInput = RemediationStartRequest & Readonly<{
   repositoryStartPath: string;
   remediationRunsRoot: string;
   remediationRun: string;
+  /** The Change Gate's answer over the working tree (ADR-0163): without one the run may not start. */
+  observeGate: ObserveRemediationGate;
 }>;
 
-/** Complete all source/manifest/candidate preflight before creating the new Run Directory. */
+type SelectedVerification = Readonly<{
+  manifest: FrozenVerificationManifest | null;
+  plan: RuntimeV2["plan"];
+}>;
+
+/** The operator checks the declared repairs select, with the manifest that declares them. */
+function selectVerification(
+  accounting: PreparedDefectFamilyAccounting,
+  repository: GitRepository,
+): Readonly<{ ok: true; value: SelectedVerification }> | Readonly<{ ok: false; message: string }> {
+  const manifest = accounting.declaration.kind === "not-required" ? { ok: true as const, value: null } : readFrozenManifest(repository);
+  if (!manifest.ok) return manifest;
+  const plan = prepareDefectFamilyVerification(accounting, manifest.value);
+  if (!plan.ok) return { ok: false, message: plan.error.failures.map(({ message }) => message).join("; ") };
+  return plan.value.kind === "blocked-declaration"
+    ? { ok: false, message: plan.value.failures.map(({ message }) => message).join("; ") }
+    : { ok: true, value: { manifest: manifest.value, plan: plan.value } };
+}
+
+/** Complete all source/manifest/candidate/Change Gate preflight before creating the new Run Directory. */
 export async function prepareRemediationFacadeStart(
   request: PrepareRemediationFacadeStartInput,
 ): Promise<Readonly<{ ok: true; value: PreparedRemediationFacadeStart }> | Readonly<{ ok: false; message: string }>> {
@@ -203,23 +225,16 @@ export async function prepareRemediationFacadeStart(
   if (!accounting.ok) return { ok: false, message: accounting.error.failures.map(({ message }) => message).join("; ") };
   const repository = openGitRepository(request.repositoryStartPath);
   if (!repository.ok) return { ok: false, message: repository.error.message };
-  const manifest = accounting.value.declaration.kind === "not-required" ? null : readFrozenManifest(repository.value);
-  if (manifest !== null && !manifest.ok) return manifest;
-  const plan = prepareDefectFamilyVerification(
-    accounting.value,
-    manifest === null ? null : manifest.value,
-  );
-  if (!plan.ok) return { ok: false, message: plan.error.failures.map(({ message }) => message).join("; ") };
-  if (plan.value.kind === "blocked-declaration") {
-    return { ok: false, message: plan.value.failures.map(({ message }) => message).join("; ") };
-  }
+  const selected = selectVerification(accounting.value, repository.value);
+  if (!selected.ok) return selected;
+  const { manifest, plan } = selected.value;
   const paths = pathState(source.value, request.input.supportPaths);
   if (!paths.ok) return paths;
   const repositoryWitness = witness(repository.value);
   if (!repositoryWitness.ok) return repositoryWitness;
   const candidate = captureRemediationCandidateWorkspace({
     repositoryStartPath: repository.value.root,
-    verification: plan.value,
+    verification: plan,
     pathSources: {
       reviewedPaths: paths.state.authority.reviewedScope.paths,
       supportPaths: request.input.supportPaths,
@@ -229,6 +244,13 @@ export async function prepareRemediationFacadeStart(
     runDirectory: runReference.value.runDirectory,
   }, repositoryWitness.value);
   if (!candidate.ok) return { ok: false, message: candidate.error.message };
+  // After the candidate is captured: an edit between the two is candidate drift, which blocks the run.
+  const gate = request.observeGate(
+    candidate.value.repositoryRoot,
+    plan.kind === "not-required" ? "change" : "fix",
+    request.changeGateExceptions,
+  );
+  if (!gate.ok) return { ok: false, message: gate.error };
   const registration = createRegisteredRemediationProgramV2({
     remediationRunId: runReference.value.runId,
     input: Object.freeze({
@@ -237,9 +259,10 @@ export async function prepareRemediationFacadeStart(
       supportPaths: request.input.supportPaths,
       defectFamily: accounting.value.declaration,
     }),
-    verification: plan.value,
-    manifest: manifest === null ? null : manifest.value,
+    verification: plan,
+    manifest,
     candidateBaseline: candidate.value.candidateWitness,
+    gate: { kind: "judged", evidence: gate.value },
   });
   return registration.ok
     ? { ok: true, value: Object.freeze({ registration: registration.value }) }
@@ -317,6 +340,7 @@ async function rehydrateV2(
     verification: plan.value,
     manifest,
     candidateBaseline: candidate.value,
+    gate: registration.changeGate === undefined ? { kind: "predates-gate" } : { kind: "judged", evidence: registration.changeGate },
   });
   if (!rebuilt.ok || !canonicalStructuralEquals(rebuilt.value, registration)) {
     return { ok: false, message: rebuilt.ok ? "schema-v2 registration does not match canonical source/check/candidate authority" : rebuilt.error.message };

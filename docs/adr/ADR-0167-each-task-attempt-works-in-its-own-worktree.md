@@ -1,0 +1,130 @@
+# ADR-0167: Each Task attempt works in its own worktree
+
+## Status
+Accepted (2026-12-22). Design for loom#248, built in the steps below. As they land it amends ADR-0116 (a graph and its code no longer share one
+root), ADR-0081 (a same-Wave dependency is met when the blocker's files are installed) and ADR-0080 (an in-flight
+sibling's file can no longer turn a Task red).
+
+## Context
+The Tasks of a Wave share one working tree and one build. A sibling's half-edited file breaks another Task's compile, its
+tests and its proof, so evidence depends on timing. The recorded workaround is to run the Wave's Tasks one at a time. It
+also blocks the typecheck half of loom#321: a type error cannot be charged to a Task while a sibling may have caused it.
+
+One assumption carries all of this: the State File's location decides which tree is read. Hooks, helpers, stop checks and
+settlement all derive the code root from it. A helper run inside a worktree but pointed at the main graph would today test
+the main tree's bytes and report them as the Task's.
+
+Claude Code 2.1.354 was probed in a throwaway repository, because its documentation does not cover these points:
+
+- A `PreToolUse` hook can add `isolation: "worktree"` to an Agent call. The subagent then runs in
+  `.claude/worktrees/agent-<agent id>`, and its later hooks report that directory as `cwd`. `CLAUDE_PROJECT_DIR` stays the
+  main checkout.
+- The worktree starts from a commit, so uncommitted work is missing. A `SubagentStart` hook that rewrote a file in it
+  finished before the agent's first command, with two agents started in parallel.
+- A hook can wrap a subagent's Bash command in bubblewrap. A write to the main checkout then failed as read-only.
+
+Pi 1.10.0 was probed the same way, with the Loom extension loaded. It already takes a `cwd` for each spawned item and binds
+the write grant to it. A `tool_call` hook created and prepared one worktree per item and set each item's `cwd`; two agents
+ran in parallel, each in its own. The same command wrapping refused a write to the main checkout.
+
+## Options Considered
+1. **Keep the shared tree and serialise builds.** Cheap, but it gives up the Wave's parallelism and leaves edits visible
+   to siblings.
+2. **Replace worktree creation with a worktree-creation hook.** The hook would own every worktree Claude Code makes for the
+   user, including those that have nothing to do with Loom.
+3. **Make only the declared files writable.** Builds, caches and new directories need writes too, and editors replace files
+   by renaming over them, which a per-file mount refuses.
+4. **Merge each Task with `git merge`.** Earlier Waves' work is uncommitted, so there is no commit to merge into, and Loom
+   does not commit for the operator (ADR-0158).
+5. **A prepared worktree per attempt, whose declared files are installed at settlement.** Chosen.
+
+## Decision
+**An attempt edits, builds and tests in its own worktree. Only its declared files reach the main tree, and only when it
+settles as implemented.**
+
+- **Two roots.** Every attempt records an Attempt Workspace: the repository that holds the graph, and the root that holds
+  the attempt's code. The code root has a type of its own, so the graph's root cannot be passed for it. Hooks, helpers, stop checks and
+  settlement take the code root from that record, never from the State File's path.
+- **Preparation.** The harness creates the worktree: Claude Code through the rewritten Agent call, Pi through Loom before
+  the spawn. Loom then sets it to the main tree's HEAD plus its uncommitted files, by the overlay ADR-0038 already uses,
+  and records the resulting tree as the attempt's base. Until that record exists, every tool call of the agent that could
+  write is refused. A failed preparation is an environment fault and spends no attempt. An attempt has one worktree: while
+  its directory exists, a second is refused, and once that is gone another is prepared from the start. A declared file Git
+  ignores is brought along. A declared directory Git ignores as a whole, or one that holds a repository of its own, is
+  refused: Git would not list the files made in it. A single file the attempt makes in a declared directory, and that Git
+  ignores there, stays in the worktree unless the Task declares it by name.
+- **Dependencies.** `node_modules` is linked package by package, as in ADR-0038, not copied: each copy of this repository's
+  would cost about half a gigabyte. The directory itself is real, because the usual ignore rule for it does not match a
+  link, and Git would then report the link as the attempt's work. A package of the repository itself is linked to the worktree's own source, so a Task never tests a
+  sibling package's old code. A Task that declares a package manifest or lockfile by name gets a private copy, which it can
+  install into. Other ignored files a project needs, such as generated code, are named in the Verification Manifest.
+- **Installation.** Settlement judges the worktree. On `implemented`, under the State File lock and before the state is
+  written, a pure function decides each declared path from three digests: base, attempt and main.
+
+  | Main tree holds | Decision |
+  |---|---|
+  | the base bytes | write the attempt's bytes, or delete |
+  | the attempt's bytes | nothing to do |
+  | anything else | conflict: nothing is installed and the worktree is kept |
+
+  A path any of the three trees holds is read in all of them, whatever each one's ignore rules say. A file that no tree
+  lists and that a write would have to delete, such as an ignored one in a directory the attempt made a file, is a conflict
+  too. All paths are decided before the first is written, and each file is renamed into place, never written in place. A crash
+  part-way is repaired by settling again, because every path then reads as "base" or as "nothing to do". Only where the Git
+  directory is on another filesystem can a crash leave a file of its own, `.loom-staged-leaf`, beside the one it was
+  writing. In a declared directory that file reads as a conflict until it is deleted. A conflict is an environment fault naming the paths.
+- **Undeclared changes.** They stay in the worktree. A changed file Git does not ignore, outside the declaration, still
+  fails the attempt's byte scope. Subtracting siblings' files from that check is no longer needed. Harness extensions can
+  write folders of their own into a worktree (one wrote a memory folder in the Pi probe); a project ignores those, as it must
+  today.
+- **Dependents.** A dependent's worktree is prepared after its blocker's files are installed, so it sees them.
+- **Retries.** A retry gets a new worktree holding the failed attempt's declared files, as it would find them today. The
+  base stays that of the first attempt. Once the failed worktree is gone there is nothing to carry over, and preparing the
+  retry is refused.
+- **Distill.** The Distill Task runs alone after its siblings and uses the same path. Its restore becomes "install
+  nothing".
+- **Load.** The runner lock is per root today, so isolated Tasks would run their suites all at once. It becomes a
+  machine-wide limit, two by default.
+- **Containment.** Edit and Write calls outside the worktree are refused on both harnesses. Where bubblewrap (Linux) or
+  Seatbelt (macOS) works, Bash runs with the main checkout and the shared `node_modules` read-only. Elsewhere
+  isolation still applies, and the run reports that containment is off.
+- **Clean-up.** A worktree is removed once its settlement is durable. One that failed, conflicted or lost its agent is kept
+  for the retry, and swept when its Task settles or the graph closes. A Git lock on the worktree names its attempt and the graph that owns it, and so
+  does the Git ref that keeps the attempt's base. The sweep finds what a crash left without any other record, and one graph
+  never clears another's attempts in the same repository.
+
+### Order of work
+Each step is its own pull request.
+
+1. Separate the two roots in types, with the main tree as the value of both. No behaviour changes.
+2. The Attempt Workspace: prepare, decide, install, sweep. The install decision gets property tests, including a crash
+   after any path.
+3. Claude Code uses it, behind a project setting that is off by default. One real Wave is run on it. The observers of the
+   code root learn which attempt they are asked about, the ports that take it are renamed after it, and the Verification
+   Manifest gets its list of ignored files.
+4. Pi uses it, behind the same setting. One real Wave is run on it.
+5. Containment, after listing every path the engine's own helpers write during an attempt.
+6. On by default, once a real Wave has passed on both harnesses. Then remove what only the shared tree needed: sibling subtraction, the Run Scope over all live attempts,
+   and the shell-text write predictions containment replaces. Guards that protect the State File stay.
+
+The typecheck half of loom#321 follows step 6.
+
+## Consequences
+
+**Positive:**
+- A Task's compile, test and type results depend only on its base and its own edits.
+- A failed attempt never leaves half-written files in the main tree.
+- Parallel builds stop sharing an output directory, so JVM projects can run a Wave in parallel.
+
+**Negative:**
+- Two Tasks can each pass alone and fail together. The Wave Gate already judges the combined tree and remains the check.
+- A cold build directory per Task costs time and disk on compiled languages.
+- An installed package that itself depends on a package of the repository still loads the main checkout's version of it, and
+  so does an installed command that belongs to one.
+- A declared directory whose `node_modules` is itself a link in the main checkout always conflicts, unless an ignore rule
+  matches that link: Git counts it as content there, and the worktree has a directory in its place.
+- A person who edits a declared file while it is being installed can lose that edit: the comparison and the write are two
+  steps, and the State File lock holds back only Loom.
+- Claude Code's hook order and directory naming are observed, not documented. A smoke test pins them, and a workspace that
+  was not prepared refuses writes instead of falling back to the shared tree.
+- Without a sandbox, a Bash command can still write to the main checkout.

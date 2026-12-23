@@ -15,7 +15,7 @@ import {
   changedRepositoryArtifactsSince,
   repositoryChangedPaths,
 } from "../../src/utils/repository-change-baseline";
-import { changedPathListing, changedPaths, type ChangedPathSource } from "../../src/utils/git";
+import { changedPathListing, changedPaths, changedPathsSince, type ChangedPathSource } from "../../src/utils/git";
 
 const cleanup: string[] = [];
 afterEach(() => {
@@ -90,6 +90,15 @@ describe("repository attempt change boundaries", () => {
       .toThrow(/No implementation-attempt repository baseline/);
   });
 
+  it("names what differs from a revision, committed since or not, and a renamed file under both its names", () => {
+    const { root, revision } = repository();
+    git(root, ["mv", "unchanged.txt", "renamed.txt"]);
+    git(root, ["commit", "--quiet", "-m", "rename"]);
+    writeFileSync(join(root, "assets", "icon.bin"), "edited, not committed");
+
+    expect(changedPathsSince(root, revision)).toEqual(["assets/icon.bin", "renamed.txt", "unchanged.txt"]);
+  });
+
   it("never executes a workspace-defined clean filter while naming dirty paths", () => {
     // `git diff --name-only` re-hashes a stat-dirty tracked file through its
     // clean filter, so the change boundary must name dirty paths through the
@@ -113,6 +122,7 @@ describe("repository attempt change boundaries", () => {
     writeFileSync(join(root, "new.dat"), "untracked\n");
 
     expect(repositoryChangedPaths(root)).toEqual(["data.dat", "new.dat", "staged.dat"]);
+    expect(changedPathsSince(root, "HEAD")).toEqual(["data.dat", "staged.dat"]);
     const baseline = captureRepositoryChangeBaseline(root);
     writeFileSync(join(root, "data.dat"), "again\n");
     expect(changedRepositoryArtifactsSince(root, baseline)).toEqual(["data.dat"]);

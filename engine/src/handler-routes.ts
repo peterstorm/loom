@@ -32,7 +32,7 @@ export const KNOWN_HANDLERS: Readonly<Record<string, ReadonlySet<string>>> = {
     "reconcile-implementation-proof", "set-phase", "cleanup-state", "complete-orchestration", "lint-wave-gate", "validate-lint-rules",
     "panel-contract", "model-profiles", "review-packet", "reopen-completed-wave",
     "model-calibration", "panel-program", "orchestration", "family-sites",
-    "security-audit", "accept-plan-design-review", "mutation-check", "owner-check", "lint-coverage", "run-tests", "suggest-affected-runner", "retro-facts", "record-retro",
+    "security-audit", "accept-plan-design-review", "mutation-check", "owner-check", "change-check", "branch-review", "lint-coverage", "run-tests", "suggest-affected-runner", "retro-facts", "record-retro",
   ]),
 };
 

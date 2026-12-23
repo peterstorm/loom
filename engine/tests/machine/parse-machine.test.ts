@@ -205,7 +205,11 @@ describe("shipped machine definitions", () => {
     expect(shipped).toEqual([
       "code-implementer-agent.machine.json",
       "distill-agent.machine.json",
+      "frontend-agent.machine.json",
+      "java-test-agent.machine.json",
+      "security-agent.machine.json",
       "security-hunter-agent.machine.json",
+      "ts-test-agent.machine.json",
     ]);
     for (const file of shipped) {
       const result = parseMachineJson(readFileSync(join(directory, file), "utf-8"));

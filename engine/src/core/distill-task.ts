@@ -306,7 +306,7 @@ export function distillPromptAppendix(task: Readonly<{ id: string; file_list?: r
 }
 
 /** The Git ref that keeps one Distill Task attempt's snapshot tree alive until settlement. */
-export const distillSnapshotRef = (authorityDigest: string): string => `refs/loom/distill/${authorityDigest}`;
+export const distillSnapshotRef = (authorityDigest: string): `refs/loom/distill/${string}` => `refs/loom/distill/${authorityDigest}`;
 
 /**
  * The settled Distill Tasks a reopening sweeps back with it, in TaskGraph

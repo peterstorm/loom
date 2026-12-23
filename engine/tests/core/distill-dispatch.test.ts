@@ -12,6 +12,7 @@ import {
   distillWithheldMessage,
 } from "../../src/core/distill-task";
 import { classifyImplementationWindow, type ImplementationWindow } from "../../src/core/implementation-window";
+import { SPAWN_WIDTH, spawnWidth } from "../../src/core/spawn-width";
 import { authorizeImplementationSpawn } from "../../src/core/implementation-retry";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
 import {
@@ -57,21 +58,36 @@ const offered = (window: ImplementationWindow): readonly string[] =>
 
 describe("the implementation window withholds a Distill Task (ADR-0068 §3)", () => {
   it("offers only the siblings while they are dispatchable, and keeps the pass pending", () => {
-    const window = classifyImplementationWindow(wave(sibling("T1"), sibling("T2")), observed(), []);
+    const window = classifyImplementationWindow(wave(sibling("T1"), sibling("T2")), observed(), [], SPAWN_WIDTH["claude-code"]);
     expect(window).toMatchObject({ kind: "window", pendingTaskIds: ["T1", "T2", "T9"], activeTaskIds: [] });
     expect(offered(window)).toEqual(["T1", "T2"]);
   });
 
   it("offers the dispatchable siblings beside an active one, never the pass", () => {
     const graph = wave(sibling("T1", { reserved_at: LIVE }), sibling("T2"), distill(SCOPE), ["T1"]);
-    const window = classifyImplementationWindow(graph, observed(), []);
+    const window = classifyImplementationWindow(graph, observed(), [], SPAWN_WIDTH["claude-code"]);
     expect(window).toMatchObject({ kind: "window", activeTaskIds: ["T1"] });
     expect(offered(window)).toEqual(["T2"]);
   });
 
+  it("keeps the pass withheld while siblings past the Spawn Width wait (ADR-0156)", () => {
+    const scope = ["src/T1.ts", "src/T2.ts", "src/T3.ts"];
+    const width = spawnWidth(2);
+    const pass = distill(scope);
+    const first = classifyImplementationWindow(graphFixture([sibling("T1"), sibling("T2"), sibling("T3"), pass]), observed(), [], width);
+    expect(offered(first)).toEqual(["T1", "T2"]);
+    expect(first).toMatchObject({ message: expect.stringContaining("1 more ready task(s) wait for the spawn width of 2") });
+
+    // The two offered siblings settle; the one the width held back is offered alone, and the pass still waits for it.
+    const settled = graphFixture([sibling("T1", { status: "implemented" }), sibling("T2", { status: "implemented" }), sibling("T3"), pass]);
+    const second = classifyImplementationWindow(settled, observed(), [], width);
+    expect(offered(second)).toEqual(["T3"]);
+    expect(second).toMatchObject({ pendingTaskIds: ["T3", "T9"] });
+  });
+
   it("awaits the active siblings when nothing else is dispatchable", () => {
     const graph = wave(sibling("T1", { reserved_at: LIVE }), sibling("T2", { status: "implemented" }), distill(SCOPE), ["T1"]);
-    expect(classifyImplementationWindow(graph, observed(), [])).toMatchObject({
+    expect(classifyImplementationWindow(graph, observed(), [], SPAWN_WIDTH["claude-code"])).toMatchObject({
       kind: "window",
       pendingTaskIds: ["T1", "T9"],
       recovery: { kind: "await-wave-implementation", activeTaskIds: ["T1"] },
@@ -82,14 +98,14 @@ describe("the implementation window withholds a Distill Task (ADR-0068 §3)", ()
     const graph = wave(
       sibling("T1", { status: "implemented", reserved_at: LIVE }), sibling("T2", { status: "implemented" }), distill(SCOPE), ["T1"],
     );
-    expect(classifyImplementationWindow(graph, observed(), [])).toMatchObject({
+    expect(classifyImplementationWindow(graph, observed(), [], SPAWN_WIDTH["claude-code"])).toMatchObject({
       kind: "window", recovery: { kind: "await-wave-implementation", activeTaskIds: ["T1"] },
     });
   });
 
   it("re-dispatches a sibling whose reservation is reclaimable before it offers the pass", () => {
     const graph = wave(sibling("T1", heldReservation("T1", STALE)), sibling("T2", { status: "implemented" }), distill(SCOPE), ["T1"]);
-    expect(offered(classifyImplementationWindow(graph, observed(), []))).toEqual(["T1"]);
+    expect(offered(classifyImplementationWindow(graph, observed(), [], SPAWN_WIDTH["claude-code"]))).toEqual(["T1"]);
   });
 
   it("escalates a sibling's terminal failure instead of offering the pass", () => {
@@ -100,7 +116,7 @@ describe("the implementation window withholds a Distill Task (ADR-0068 §3)", ()
       implementation_retry_protocol: 2,
       implementation_retry_history_start: 0,
     };
-    const window = classifyImplementationWindow(wave(escalated, sibling("T2", { status: "implemented" })), observed(), []);
+    const window = classifyImplementationWindow(wave(escalated, sibling("T2", { status: "implemented" })), observed(), [], SPAWN_WIDTH["claude-code"]);
     expect(window).toMatchObject({
       kind: "window", recovery: { kind: "escalate-wave-implementation", tasks: [{ taskId: "T1" }] },
     });
@@ -109,7 +125,7 @@ describe("the implementation window withholds a Distill Task (ADR-0068 §3)", ()
   it.each<readonly [string, Task["status"]]>([["implemented", "implemented"], ["completed", "completed"]])(
     "offers the pass as the one dispatch once every sibling is %s",
     (_label, status) => {
-      const window = classifyImplementationWindow(wave(sibling("T1", { status }), sibling("T2", { status })), observed(), []);
+      const window = classifyImplementationWindow(wave(sibling("T1", { status }), sibling("T2", { status })), observed(), [], SPAWN_WIDTH["claude-code"]);
       expect(window).toMatchObject({
         kind: "window",
         pendingTaskIds: ["T9"],
@@ -123,24 +139,24 @@ describe("the implementation window withholds a Distill Task (ADR-0068 §3)", ()
       ...graphFixture([sibling("T1", { status: "implemented" }), sibling("T2", { wave: 2 }), distill(["src/T1.ts"])]),
       executing_tasks: [],
     };
-    expect(offered(classifyImplementationWindow(graph, observed(), []))).toEqual(["T9"]);
+    expect(offered(classifyImplementationWindow(graph, observed(), [], SPAWN_WIDTH["claude-code"]))).toEqual(["T9"]);
   });
 
   it("awaits the pass itself while it executes", () => {
     const graph = wave(
       sibling("T1", { status: "implemented" }), sibling("T2", { status: "implemented" }), distill(SCOPE, { reserved_at: LIVE }), ["T9"],
     );
-    expect(classifyImplementationWindow(graph, observed(), [])).toMatchObject({
+    expect(classifyImplementationWindow(graph, observed(), [], SPAWN_WIDTH["claude-code"])).toMatchObject({
       kind: "window", recovery: { kind: "await-wave-implementation", activeTaskIds: ["T9"] },
     });
   });
 
   it("cannot start the Wave Gate before the pass settles, and leaves the window once it has", () => {
     const settledSiblings = [sibling("T1", { status: "implemented" }), sibling("T2", { status: "implemented" })] as const;
-    const before = classifyImplementationWindow(wave(...settledSiblings), observed(), []);
+    const before = classifyImplementationWindow(wave(...settledSiblings), observed(), [], SPAWN_WIDTH["claude-code"]);
     expect(before).toMatchObject({ kind: "window", recovery: { kind: "spawn-wave-implementation" } });
 
-    const after = classifyImplementationWindow(wave(...settledSiblings, distill(SCOPE, { status: "implemented" })), observed(), []);
+    const after = classifyImplementationWindow(wave(...settledSiblings, distill(SCOPE, { status: "implemented" })), observed(), [], SPAWN_WIDTH["claude-code"]);
     expect(after.kind).toBe("window");
     if (after.kind !== "window") return;
     expect(["start-wave-gate", "repair-wave-start-readiness"]).toContain(after.recovery.kind);
@@ -150,7 +166,7 @@ describe("the implementation window withholds a Distill Task (ADR-0068 §3)", ()
   it("names the blockers when a withheld pass can never start", () => {
     // Two distill passes in one Wave wait for each other: no legal graph holds this.
     const graph = wave(sibling("T1", { status: "implemented" }), distill(["src/T1.ts"], { id: "T8" }), distill(["src/T1.ts"]));
-    expect(classifyImplementationWindow(graph, observed(), [])).toEqual({
+    expect(classifyImplementationWindow(graph, observed(), [], SPAWN_WIDTH["claude-code"])).toEqual({
       kind: "contradiction",
       reason: {
         kind: "authority-contradiction",
@@ -263,7 +279,7 @@ describe("the dispatch rule holds for every Wave (ADR-0068 §3)", () => {
         ...graphFixture([...siblings, distill(siblings.flatMap(({ file_list }) => file_list ?? []))]),
         executing_tasks: siblings.filter((_task, index) => states[index]?.reservation !== "none").map(({ id }) => id),
       };
-      const dispatched = offered(classifyImplementationWindow(graph, observed(), []));
+      const dispatched = offered(classifyImplementationWindow(graph, observed(), [], SPAWN_WIDTH["claude-code"]));
       const ready = states.every(({ status, reservation }) => status !== "pending" && reservation === "none");
 
       expect(dispatched.includes("T9")).toBe(ready);

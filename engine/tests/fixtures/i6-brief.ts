@@ -21,6 +21,7 @@ import { i6RunnerManifest } from "./i6-runner-manifest";
 import { loomCommandsAt } from "./loom-package-root";
 import { planOwnership } from "./owner-obligation";
 import { NO_TASK_ADVISORIES } from "./task-advisories";
+import { UNREAD_RESTORE_SOURCE } from "./restore-source";
 import { graphFixture } from "./task-lifecycle";
 
 /** `overrides` replaces input fields, e.g. `testEvidence` for an engine-run graph. */
@@ -33,7 +34,7 @@ export function renderI6Brief(task: Task, overrides: Partial<ImplementationBrief
   const rendered = renderImplementationBrief({
     template, task, dispatch: derivation.dispatch, verificationManifest: i6RunnerManifest(),
     planFile: null, spec: { kind: "unavailable", reason: { kind: "no-spec-file" } }, rules, roster: [task],
-    ownership: planOwnership(), contracts: [], repositoryRoot: "/repo", commands: loomCommandsAt("/loom"),
+    ownership: planOwnership(), contracts: [], repositoryRoot: "/repo", restoreSource: UNREAD_RESTORE_SOURCE, commands: loomCommandsAt("/loom"),
     operatorNotes: [], advisories: NO_TASK_ADVISORIES, frozenSignatures: unobservedSkeletons(graphFixture([task])),
     ...overrides,
   });

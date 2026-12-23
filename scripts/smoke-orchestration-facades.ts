@@ -45,6 +45,9 @@ const transportRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "loom-facad
 temporaryRoots.push(transportRoot);
 const piAgentDir = realpathSync.native(mkdtempSync(join(tmpdir(), "loom-facade-smoke-pi-agent-")));
 temporaryRoots.push(piAgentDir);
+/** Where the smokes keep their Change Gate receipts, review records and compiler cache, away from the operator's own. */
+const changeGateRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "loom-facade-smoke-change-gate-")));
+temporaryRoots.push(changeGateRoot);
 writeFileSync(join(piAgentDir, "models.json"), `${JSON.stringify({
   providers: { [DESKTOP_VLLM_ROUTE.provider]: { baseUrl: routeStub.baseUrl } },
 }, null, 2)}\n`);
@@ -97,6 +100,9 @@ function piParentEnvironment(cwd: string): NodeJS.ProcessEnv {
     PI_SESSION_ID: "facade-smoke-fixture",
     [PI_AGENT_DIRECTORY_VARIABLE]: piAgentDir,
     LOOM_SUBAGENT_DIR: transportRoot,
+    LOOM_CHANGE_GATE_DIR: join(changeGateRoot, "receipts"),
+    LOOM_BRANCH_REVIEW_DIR: join(changeGateRoot, "branch-reviews"),
+    LOOM_TYPE_DIAGNOSTICS_CACHE: join(changeGateRoot, "types"),
     [PI_EXTENSION_RUNTIME_ROOT_ENV]: runtimeIdentity.packageRoot,
     [PI_EXTENSION_RUNTIME_REVISION_ENV]: runtimeIdentity.revision,
     LOOM_STATE_PATH: join(cwd, ".claude", "state", "active_task_graph.json"),
@@ -113,6 +119,14 @@ function invokeOrchestrationCli(cwd: string, args: readonly string[], stdin: str
     maxBuffer: 16 * 1024 * 1024,
     env: piParentEnvironment(cwd),
   }) as CliResult;
+}
+
+/** Run the Change Gate over what differs from HEAD, as the runbook does before every remediation start (ADR-0163). */
+function passChangeGate(cwd: string, flags: readonly string[] = []): void {
+  const gate = spawnSync("bun", [CLI, "helper", "change-check", "--base", "HEAD", ...flags], {
+    cwd, encoding: "utf8", env: piParentEnvironment(cwd),
+  });
+  check(gate.status === 0, `the Change Gate did not pass: ${gate.stderr}${gate.stdout}`);
 }
 
 /** The façade commands that print an action. */
@@ -432,12 +446,16 @@ function standaloneAndRemediationSmoke(): void {
 
   const remediationRun = join(runsRoot, "run.remediation");
   mkdirSync(remediationRun, { recursive: true });
-  asDone(run(cwd, ["start", "remediation", "--runs-root", runsRoot, "--run", remediationRun], JSON.stringify({
+  const startArgs = ["start", "remediation", "--runs-root", runsRoot, "--run", remediationRun];
+  const startInput = JSON.stringify({
     sourceRunsRoot: runsRoot,
     sourceRun: reviewRun,
     supportPaths: [],
     defectFamily: { kind: "not-required" },
-  })), "remediation start");
+  });
+  check(runFailure(cwd, startArgs, startInput).stderr.includes("no Change Gate receipt"), "a remediation started without a Change Gate receipt");
+  passChangeGate(cwd);
+  asDone(run(cwd, startArgs, startInput), "remediation start");
   asDone(run(cwd, ["resume", "--runs-root", runsRoot, "--run", remediationRun]), "remediation terminal replay");
   check(git(cwd, ["diff", "--cached", "--name-only"]) === changedPath, "remediation installed a non-authoritative staged set");
   process.stdout.write("  ✓ standalone critical → automatic refutation → durable done\n");
@@ -591,6 +609,7 @@ function criticalRemediationSmoke(): void {
   const source = reviewedCriticalSource();
   const { cwd, runsRoot, reviewRun } = source;
   writeCriticalRepair(source);
+  passChangeGate(cwd, ["--fix"]);
 
   const remediationRun = join(runsRoot, "run.critical-remediation");
   const remediated = asDone(run(cwd, [
@@ -768,6 +787,7 @@ function waveState(planFile: string, specFile: string): Record<string, unknown> 
     { declaredArtifactExpectation: "changed", newTestsRequired: true, declaredArtifacts: ["src/x.ts"] },
     {
       contractTask: NO_CONTRACT_TASK_OBSERVATION,
+      changedFileLint: { kind: "clean" },
       taskCompleted: true, testResult: { verdict: "trusted-pass" }, filesModified: ["src/x.ts"], newTestsWritten: true,
     },
   );

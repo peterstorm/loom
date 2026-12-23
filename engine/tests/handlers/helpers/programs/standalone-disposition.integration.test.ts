@@ -14,6 +14,7 @@ import { type StandaloneDispositionPublicationReference } from "../../../../src/
 import { parseStandaloneDispositionStartBytes, standaloneDispositionReceipt } from "../../../../src/core/standalone-disposition-machine";
 import { EMISSION_DESCRIPTOR_MARKER, parseEmissionDescriptor } from "../../../../src/core/issued-emission-capability";
 import { value } from "../../../fixtures/parse-result";
+import { firstRoundDeclaration, firstRoundGit } from "../../../fixtures/standalone-disposition-publication";
 import { currentPiSession, freshPiSession, piDispatchedSpawnBatch, type PiSession } from "../../../fixtures/pi-dispatched-request";
 import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
 import type { StandaloneDispositionRecord } from "../../../../src/core/standalone-lineage-contract";
@@ -102,9 +103,8 @@ async function sourceFixture(root: string, parent: FacadeParent = "pi", session:
   const source = { locator, runId: "source", resultDigest: hash(readFileSync(join(locator, "result.json"))) };
   const publisher = await import("../../../../src/handlers/helpers/programs/standalone-disposition");
   const lineage = value(await publisher.readStandaloneDispositionSource(source));
-  const input = value(parseStandaloneDispositionStartBytes(bytes({ source, previous: null, record: { schemaVersion: 1,
-    source, provenance: "DECLARED", revision: { kind: "initial" }, entries: lineage.inventory.map((row, index) => ({
-      origin: standaloneOriginReference(row.origin), decision: index === 0 ? "accepted" : "deferred", reason: "  Exact declared policy\n  " })) } })));
+  const input = value(parseStandaloneDispositionStartBytes(bytes(firstRoundDeclaration(source, lineage.inventory.map((row, index) => ({
+    origin: standaloneOriginReference(row.origin), decision: index === 0 ? "accepted" as const : "deferred" as const, reason: "  Exact declared policy\n  " }))))));
   return { source, lineage, input, publisher, initial };
 }
 
@@ -118,7 +118,10 @@ describe.sequential("admitted standalone advisory publication, correction and re
       expect(done).toMatchObject({ kind: "done", outcome: { kind: "standalone-disposition-published", provenance: "DECLARED" } });
       const path = join(root, "runs/policy");
       const before = ["program.json", "artifacts/disposition.json", "checkpoint.json"].map(name => readFileSync(join(path, name)));
-      expect(JSON.parse(before[1]!.toString())).toEqual(f.input.record);
+      // A first Fix Round: the engine records it alone, and its advisories are triaged on their merit.
+      expect(JSON.parse(before[1]!.toString())).toEqual({ ...f.input.record, convergence: { rounds: [f.source], report: expect.objectContaining({
+        rounds: [expect.objectContaining({ kind: "first", runId: "source", advisories: 2 })], advisoryDefault: "triage-on-merit",
+        recommendation: { kind: "continue", reason: "first-round" } }) } });
       expect(readdirSync(join(path, "requests"))).toEqual(["correlators"]);
       expect(readdirSync(join(path, "events"))).toEqual([]);
       expect(await command(root, ["resume", ...flags(root, "policy")])).toEqual(done);
@@ -201,7 +204,7 @@ describe.sequential("admitted standalone advisory publication, correction and re
     const root = project();
     await withFixturePiSession(root, async () => {
       const f = await sourceFixture(root);
-      const registration = value(await f.publisher.prepareStandaloneDispositionFacadeStart(f.input, join(root, "runs"), "crash"));
+      const registration = value(await f.publisher.prepareStandaloneDispositionFacadeStart(f.input, join(root, "runs"), "crash", firstRoundGit));
       const { createRunDirectory } = await import("../../../../src/orchestration/run-directory-handle");
       const handle = value(createRunDirectory(join(root, "runs"), "crash"));
       let fired = false;
@@ -231,7 +234,7 @@ describe.sequential("admitted standalone advisory publication, correction and re
       };
       expect((await f.publisher.startStandaloneDispositionFacade(interrupted, registration)).ok).toBe(false);
       expect(fired).toBe(true);
-      const artifact = crash === "registration" ? bytes(f.input.record) : readFileSync(join(handle.runDirectory, "artifacts/disposition.json"));
+      const artifact = crash === "registration" ? bytes(registration.input.record) : readFileSync(join(handle.runDirectory, "artifacts/disposition.json"));
       if (crash === "registration") {
         expect(existsSync(join(handle.runDirectory, "artifacts/disposition.json"))).toBe(false);
         expect(f.publisher.readSelectedStandaloneDisposition(f.lineage, { locator: handle.runDirectory, runId: handle.runId,
@@ -355,9 +358,10 @@ describe.sequential("admitted standalone advisory publication, correction and re
       const reference = { locator: handle.runDirectory, runId: handle.runId, resultDigest: hash(result) };
       const source = value(await publisher.readStandaloneDispositionSource(reference));
       expect(source.inventory[0]?.finding).not.toHaveProperty("protocolVersion");
-      const record = { schemaVersion: 1, source: reference, provenance: "DECLARED", revision: { kind: "historical-import", proseReference: "note:now", prose: "Exact original prose" },
-        entries: source.inventory.map(row => ({ origin: standaloneOriginReference(row.origin), decision: "deferred", reason: "Present-day attestation" })) };
-      const done = await command(root, ["start", "standalone-disposition", ...flags(root, "legacy-policy")], JSON.stringify({ source: reference, record, previous: null }));
+      const declared = firstRoundDeclaration(reference,
+        source.inventory.map(row => ({ origin: standaloneOriginReference(row.origin), decision: "deferred" as const, reason: "Present-day attestation" })));
+      const record = { ...declared.record, revision: { kind: "historical-import", proseReference: "note:now", prose: "Exact original prose" } };
+      const done = await command(root, ["start", "standalone-disposition", ...flags(root, "legacy-policy")], JSON.stringify({ ...declared, record }));
       expect(done.kind).toBe("done");
       expect(readFileSync(join(handle.runDirectory, "result.json"))).toEqual(result);
       for (const [name, receipt] of receipts) expect(readFileSync(join(handle.runDirectory, "receipts", name))).toEqual(receipt);
@@ -377,9 +381,8 @@ describe.sequential("admitted standalone advisory publication, correction and re
       expect(projection.source).toEqual(f.source);
       expect(projection.snapshot).toEqual([{ kind: "present", path: "README.md", digest: hash(Buffer.from("# Reviewed\n")), mode: null }]);
       expect(projection.counts).toEqual({ total: 2, survivingCritical: 0, refutedCritical: 0, resolved: 0, advisory: 2 });
-      const firstInput = { source: projection.source, previous: null, record: { schemaVersion: 1, source: projection.source,
-        provenance: "DECLARED", revision: { kind: "initial" }, entries: projection.advisoryInventory.map(({ origin }) => ({ origin,
-          decision: "deferred", reason: "  First exact reason\n  " })) } };
+      const firstInput = firstRoundDeclaration(projection.source,
+        projection.advisoryInventory.map(({ origin }) => ({ origin, decision: "deferred" as const, reason: "  First exact reason\n  " })));
       const first = await command(root, ["start", "standalone-disposition", ...flags(root, "policy-one")], JSON.stringify(firstInput));
       const secondInput = { ...firstInput, previous: first.outcome.publication, record: { ...firstInput.record,
         revision: { kind: "correction", previousDigest: first.outcome.publication.dispositionDigest },
@@ -394,7 +397,10 @@ describe.sequential("admitted standalone advisory publication, correction and re
         { digest: first.outcome.publication.dispositionDigest, publication: first.outcome.publication, reason: "  First exact reason\n  " },
         { digest: second.outcome.publication.dispositionDigest, publication: second.outcome.publication, reason: "  Second exact reason\n  " },
       ]);
-      expect(model.disposition.disposition.history[0].record).toEqual(firstInput.record);
+      const convergenceOf = (record: StandaloneDispositionRecord) => record.schemaVersion === 2 ? record.convergence : null;
+      expect(convergenceOf(first.outcome.record)).toMatchObject({ rounds: [projection.source] });
+      expect(model.disposition.disposition.history[0].record).toEqual({ ...firstInput.record, convergence: convergenceOf(first.outcome.record) });
+      expect(convergenceOf(second.outcome.record)).toEqual(convergenceOf(first.outcome.record));
       writeFileSync(join(root, "README.md"), "# Mutable live source must not replace reviewed bytes\n");
       expect(value(await f.publisher.readStandaloneDispositionSource(f.source)).snapshot).toEqual(projection.snapshot);
       const wrong = await invoke(root, ["inspect", ...flags(root, "source"), "--lineage", "--disposition", second.outcome.publication.locator]);

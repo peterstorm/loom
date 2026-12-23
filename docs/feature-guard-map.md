@@ -57,15 +57,15 @@ Two persistence domains carry all authority:
 | `rules/` | architecture.md (language-neutral) + java/rust/typescript-patterns.md + property-testing.md | 947 lines |
 | `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, 13 vendored security lenses, per-command runbooks | 39 files |
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
-| `machines/` | 3 Guarded Skill Machines (code-implementer, distill, security-hunter) + ledger description | 4 files |
+| `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 735 src files / ~200.7k lines TS; `engine/tests/` holds 1147 TS files / ~314.1k lines (fixtures and helpers included), of which 991 test files are executed (966 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 773 src files / ~207.5k lines TS; `engine/tests/` holds 1188 TS files / ~322.5k lines (fixtures and helpers included), of which 1023 test files are executed (998 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 48 modules / 16.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 181 docs incl. **152 ADRs** (index test-enforced) | — |
+| `docs/` | 195 docs incl. **166 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -428,8 +428,8 @@ Run Scope (§4.6).
 ### 4.5 Guarded Skill Machines and the evidence ledger
 
 A **machine** is a phase diagram for one agent type; the agent's own attributed tool
-calls are the events. Three shipped machines (code-implementer, distill,
-security-hunter). Key mechanics:
+calls are the events. Seven shipped machines (code-implementer, distill,
+frontend, java-test, security, security-hunter, ts-test). Key mechanics:
 
 - **Digest pins (ADR-0076).** The engine does not trust the `machines/` directory:
   `machine-pins.ts` compiles in the SHA-256 of every shipped definition; the loader
@@ -534,6 +534,9 @@ security-hunter). Key mechanics:
   a target (ADR-0111). The
   Acceptance Stop Check enforces what a claimant owes when its agent tries to stop
   with contract obligations open (skeleton conformance included).
+- **Lint settles a Task (ADR-0164)**: the Wave Gate's full-tier lint also runs over a
+  Task's changed files at its stop (blocks) and at its settlement (refuses), so the
+  agent that wrote a violation fixes it, not a remediation after the Wave.
 - **The Verification Manifest** (`.loom/verification-manifest.json`): the **operator's**
   file; the fixed Wave completion commands and optional settings. Population freezes
   it, so no Agent can ever supply command authority; absent file freezes engine
@@ -671,7 +674,8 @@ security-hunter). Key mechanics:
   roster narrowing uses, so the Proof and the re-review judge the same bytes. No I6 is owed,
   so the red-then-green guard admits the write. A reopening over files already changed beyond
   comments is refused (`comments-only-code-changed`). `rescope-reopening` re-scopes a
-  pending full reopening to comments under the quiescence protocol, keeping attempt history,
+  pending full reopening (or a scoped one whose scope ended by escalation, ADR-0159) to
+  comments under the quiescence protocol, keeping attempt history,
   and is audited in `reopening_rescope_history`, which the State File checks against the
   reopening it cites.
   Under `refactor` (ADR-0151, no `--runs-root`) the scope is a `RefactorScope`: the frozen
@@ -684,8 +688,9 @@ security-hunter). Key mechanics:
   gaps mint `proof:green-baseline-unproven:<gap>`, and the in-flight guard refuses the write that
   would break the order. Distill Tasks, contract writers, unclassified graphs and file lists
   with no test or no implementation file are refused; `rescope-reopening --needs refactor`
-  recovers a full reopening stuck on I6, and the State File proves the scope by the audit or
-  re-scope that recorded `needs: "refactor"`.
+  recovers a full reopening stuck on I6, or restores a refactor scope an escalation ended
+  (ADR-0159), and the State File proves the scope by the audit or a re-scope that recorded
+  `needs: "refactor"`, bounding re-grants by the Task's escalations.
 
 ### 4.7 Review authority
 
@@ -1263,9 +1268,9 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **991 executed test files / ~314.1k lines** — 966 under `engine/tests/` (1147 TS files there
-  including fixtures and helpers; core 406 test files, handlers 215, pi 65,
-  linter 47, orchestration 42, utils 37, machine 33, acceptance 20, security 20, …)
+- **1023 executed test files / ~322.5k lines** — 998 under `engine/tests/` (1188 TS files there
+  including fixtures and helpers; core 424 test files, handlers 220, pi 65,
+  linter 47, orchestration 47, utils 39, machine 34, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
@@ -1273,7 +1278,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (152 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (166 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1590,6 +1595,9 @@ dispatch-holds.ts — the one hold rule shared by status, registration, and the 
 disposition-count.ts — a Review Run's dispositions_seen, the only mint of DispositionCount (ADR-0131) ·
 distill-pass-setting.ts — the operator's distill-pass switch (ADR-0068) ·
 distill-snapshot.ts — the bytes a Distill Task attempt's scope froze ·
+scope-tree.ts — declared paths as one Git tree ·
+attempt-installation.ts — which of an attempt's files reach the main tree ·
+attempt-worktree.ts — an attempt's name in Git's locks and refs, and what claiming or sweeping its worktree does ·
 distill-task.ts — the one engine-added Task a Wave carries (ADR-0068) ·
 emission-ingestion/observation/tool.ts — the emission vocabulary and frozen registry ·
 engine-runtime-paths.ts — repository paths the engine writes while an attempt is live ·
@@ -1603,7 +1611,7 @@ grandfathered-spawn-model.ts — grandfathered spawn-model authorization ·
 guarded-locations.ts — the guarded directories as one domain value ·
 guard-state-file.ts — the deny-by-default state-path Bash policy ·
 harness-capture/-resources/-tool-call.ts — capture rules, resource rendering, tool-call adapters ·
-i6-restore-scope.ts — which files the I6 repair may restore on retry ·
+i6-restore-scope.ts — the I6 repair: its plan (which implementation files it restores from the start commit, deletes or leaves alone, decided from the proof baseline), its one Bash call and the brief's words for it (ADR-0158) ·
 implementation-* (application/binding/brief/completion/evidence/lifecycle/retry/window) — the attempt lifecycle: binding, briefs, completion aggregate, evidence precedence, retry admission, window policy ·
 invariant-id.ts — the branded Invariant id (INV-3) ·
 issued-emission-capability.ts — the emission capability contract ·
@@ -1644,6 +1652,7 @@ refutation-verifiers.ts — refutation panel verifier authority ·
 remediation-machine.ts — scope authority, exclusions, audit/stage/install lifecycle ·
 removals.ts — a Removal (symbol, string literal, Declared Deletion) travels with every file that references it, or a typed waiver for a named one (loom#346, loom#365, loom#373, ADR-0133, ADR-0143, ADR-0145) ·
 reopen-scope.ts — the Reopen Scope: what a Task Reopening says the Finding needs (ADR-0093) ·
+reopen-scope-standing.ts — how the scope a reopening granted a Task stands: none, in force, ended by escalation, or unaccounted, by the one rule that pairs each ended grant with an escalation of its reopening's lineage, which the State File applies too (ADR-0159) ·
 report-file-attribution.ts/report-run-root.ts — reported↔declared attribution; report root reading ·
 repository-path.ts — host-native path → canonical repo-relative ·
 request-attempt.ts — the Request Attempt Claim: which child answers one issued request attempt, and whether a spawn duplicates it (ADR-0119) ·
@@ -1755,7 +1764,7 @@ skeleton-{materialization,observation,refresh,revision,writer},
 frozen-{path,surface}-observation, artifact-probe, spec-index-observation,
 context/stored-context-packets, standalone-{panel-context,read-coverage-evidence},
 completion-check-runner, git-remediation, claude-run-authority,
-claude-transcript-file, distill-snapshot (git adapter), implementation-brief (shell),
+claude-transcript-file, distill-snapshot (git adapter), scope-tree-store (paths as a Git tree), main-tree-copy (a worktree holding what the main tree holds), attempt-base (what an attempt started from), attempt-installer (an attempt into the main tree), attempt-worktree (prepare and sweep), implementation-brief (shell),
 repository-leaf, session-run-bindings, wave-spec-check-documents,
 contract-{conformance-observation,stub-materialization}, remediation-candidate.
 

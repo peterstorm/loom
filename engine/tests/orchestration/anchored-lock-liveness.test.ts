@@ -11,7 +11,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
-import { readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   closeAnchoredDirectory,
@@ -21,6 +21,8 @@ import {
   writeDirectoryFileExclusiveNoFollow,
   withAnchoredDirectoryHandleLock,
 } from "../../src/utils/no-follow-fs";
+import { LockContentionError } from "../../src/utils/lock-contention";
+import { FAST_LOCK_WAIT as FAST, pause, SHORT_CEILING_LOCK_WAIT } from "../fixtures/lock-wait";
 
 /** A pid the kernel reports gone, so liveness is decided and not assumed. */
 function deadPid(): number {
@@ -34,7 +36,9 @@ function deadPid(): number {
   throw new Error("no provably dead pid available on this host");
 }
 
-describe("anchored lock liveness", () => {
+// The anchored filesystem refuses win32 by design (POSIX anchored-filesystem
+// operations), so none of this runs there.
+describe.skipIf(process.platform === "win32")("anchored lock liveness", () => {
   let dir: string;
 
   beforeEach(() => {
@@ -183,15 +187,102 @@ describe("anchored lock liveness", () => {
     }
   });
 
-  it("obeys a recovery guard whose claimant is still alive", async () => {
+  it("obeys a recovery guard whose claimant is still alive, giving up only once it stalls", async () => {
     const anchored = openDirectoryNoFollow(dir);
+    const guard = `${process.pid}:1:live`;
     try {
-      writeDirectoryFileExclusiveNoFollow(anchored, ".task_graph.recovery", `${process.pid}:1:live`);
-      await expect(withAnchoredDirectoryHandleLock(anchored, ".task_graph", () => "entered"))
-        .rejects.toThrow("Could not acquire anchored lock");
-      expect(readFileSync(join(dir, ".task_graph.recovery"), "utf-8")).toContain(String(process.pid));
+      writeDirectoryFileExclusiveNoFollow(anchored, ".task_graph.recovery", guard);
+      const refused = await withAnchoredDirectoryHandleLock(anchored, ".task_graph", () => "entered", undefined, FAST)
+        .then(() => null, (error: unknown) => error);
+      expect(refused).toBeInstanceOf(LockContentionError);
+      expect(refused).toMatchObject({ lock: { kind: "anchored", leaf: ".task_graph" }, contention: { kind: "stalled", holder: guard } });
+      expect(String(refused)).toContain("Could not acquire anchored lock .task_graph");
+      expect(readFileSync(join(dir, ".task_graph.recovery"), "utf-8")).toBe(guard);
     } finally {
       closeAnchoredDirectory(anchored);
     }
-  }, 15000);
+  });
+
+  it("gives up on a live owner that keeps the lock, naming it, without ever moving it", async () => {
+    const anchored = openDirectoryNoFollow(dir);
+    const owner = `${process.pid}:1:keeps`;
+    try {
+      writeDirectoryFileExclusiveNoFollow(anchored, ".task_graph", owner);
+      await expect(withAnchoredDirectoryHandleLock(anchored, ".task_graph", () => "entered", undefined, FAST))
+        .rejects.toMatchObject({ contention: { kind: "stalled", holder: owner } });
+      expect(listDirectoryNamesNoFollow(anchored)).toEqual([".task_graph"]);
+    } finally {
+      closeAnchoredDirectory(anchored);
+    }
+  });
+
+  it("waits on a lock whose owner token has not landed, never recovering it, and gives up naming it as stalled", async () => {
+    const anchored = openDirectoryNoFollow(dir);
+    try {
+      writeDirectoryFileExclusiveNoFollow(anchored, ".task_graph", "");
+      await expect(withAnchoredDirectoryHandleLock(anchored, ".task_graph", () => "entered", undefined, FAST))
+        .rejects.toMatchObject({ contention: { kind: "stalled", holder: "" } });
+      expect(listDirectoryNamesNoFollow(anchored)).toEqual([".task_graph"]);
+      expect(readFileSync(join(dir, ".task_graph"), "utf-8")).toBe("");
+    } finally {
+      closeAnchoredDirectory(anchored);
+    }
+  });
+
+  it("gives up at the ceiling, never as stalled, while live owners keep handing the lock on", async () => {
+    const anchored = openDirectoryNoFollow(dir);
+    let generation = 0;
+    const lockPath = join(dir, ".task_graph");
+    writeDirectoryFileExclusiveNoFollow(anchored, ".task_graph", `${process.pid}:0:handoff`);
+    const handOff = setInterval(() => writeFileSync(lockPath, `${process.pid}:${++generation}:handoff`), 40);
+    try {
+      const refused = await withAnchoredDirectoryHandleLock(anchored, ".task_graph", () => "entered", undefined, SHORT_CEILING_LOCK_WAIT)
+        .then(() => null, (error: unknown) => error);
+      expect(refused).toBeInstanceOf(LockContentionError);
+      expect(refused).toMatchObject({ contention: { kind: "ceiling" } });
+      expect(listDirectoryNamesNoFollow(anchored)).toEqual([".task_graph"]);
+    } finally {
+      clearInterval(handOff);
+      closeAnchoredDirectory(anchored);
+    }
+  });
+
+  it("recovers a lock whose owner is gone and enters", async () => {
+    const anchored = openDirectoryNoFollow(dir);
+    try {
+      writeDirectoryFileExclusiveNoFollow(anchored, ".task_graph", `${deadPid()}:1:gone`);
+      expect(await withAnchoredDirectoryHandleLock(anchored, ".task_graph", () => "entered", undefined, FAST)).toBe("entered");
+      expect(listDirectoryNamesNoFollow(anchored)).toEqual([]);
+    } finally {
+      closeAnchoredDirectory(anchored);
+    }
+  });
+
+  it("loom#399: a contender waiting on a live holder never writes the lock directory (no recovery guard churn)", async () => {
+    const anchored = openDirectoryNoFollow(dir);
+    try {
+      let releaseHolder!: () => void;
+      const holderMayLeave = new Promise<void>((resolve) => { releaseHolder = resolve; });
+      const order: string[] = [];
+      const first = withAnchoredDirectoryHandleLock(anchored, ".task_graph", async () => {
+        order.push("first");
+        await holderMayLeave;
+      });
+      await pause(20);
+      const second = withAnchoredDirectoryHandleLock(anchored, ".task_graph", () => { order.push("second"); });
+      // A failed exclusive create changes nothing; taking and dropping the
+      // recovery guard on every try (the loom#399 amplifier) rewrote the
+      // directory each time. Its mtime is the witness.
+      await pause(30);
+      const before = statSync(dir, { bigint: true }).mtimeNs;
+      await pause(250);
+      const after = statSync(dir, { bigint: true }).mtimeNs;
+      releaseHolder();
+      await Promise.all([first, second]);
+      expect(after).toBe(before);
+      expect(order).toEqual(["first", "second"]);
+    } finally {
+      closeAnchoredDirectory(anchored);
+    }
+  });
 });

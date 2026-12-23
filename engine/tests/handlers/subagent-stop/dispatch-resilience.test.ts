@@ -241,9 +241,9 @@ describe("request-bound capture gates legacy dispatch", () => {
 
     const transcriptPath = join(dir, "wave-gate-spec-check.jsonl");
     const capturedBytes = specCheckFooter();
-    writeFileSync(transcriptPath, JSON.stringify({
+    writeFileSync(transcriptPath, `${JSON.stringify({
       message: { role: "assistant", content: [{ type: "text", text: capturedBytes }] },
-    }));
+    })}\n`);
     const cleanup = vi.fn(async () => ({ kind: "passthrough" as const }));
     const previousRoot = process.env.LOOM_ORCHESTRATION_RUNS_ROOT;
     const previousRun = process.env.LOOM_ORCHESTRATION_RUN_DIR;
@@ -327,9 +327,9 @@ describe("request-bound capture gates legacy dispatch", () => {
     })).ok).toBe(true);
     const transcriptPath = join(dir, "graphless-standalone.jsonl");
     const capturedBytes = "exact graphless standalone review result";
-    writeFileSync(transcriptPath, JSON.stringify({
+    writeFileSync(transcriptPath, `${JSON.stringify({
       message: { role: "assistant", content: [{ type: "text", text: capturedBytes }] },
-    }));
+    })}\n`);
     const cleanup = vi.fn(async () => ({ kind: "passthrough" as const }));
     const config = join(dir, "faulting-claude-config");
     const project = join(dir, "project");

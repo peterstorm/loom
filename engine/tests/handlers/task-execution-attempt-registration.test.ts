@@ -1,3 +1,4 @@
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
@@ -236,7 +237,7 @@ describe("modern implementation attempt registration", () => {
       test: { result: { verdict: "trusted-pass" }, evidence: "focused integration pass" },
       proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY,
       ledger: { kind: "read", events: [] },
-    }, productionExactSettlementPorts(repo.root, repo.statePath)).application.state);
+    }, productionExactSettlementPorts(attemptRootAt(repo.root), repo.statePath)).application.state);
 
     const first = await registerTaskExecutionBatch([spawn("T1")]);
     if (first.kind !== "registered") throw new Error(first.message);

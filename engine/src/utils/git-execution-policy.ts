@@ -72,6 +72,9 @@ const GIT_OUTPUT_LIMIT = 100 * 1024 * 1024;
  *  over-budget outcome. */
 export const GIT_PROBE_OUTPUT_LIMIT = 1024 * 1024;
 
+/** Opens a command that writes a ref or a worktree of the engine's own: it runs none of the repository's hooks. */
+export const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
+
 /** Where a policy-bound Git child finds its repository when it is not the
  *  working directory's own: the shadow administration directory's overrides.
  *  Closed to these names, so a caller can relocate the repository but never

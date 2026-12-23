@@ -16,10 +16,14 @@
  * epoch ledger into settlement.
  */
 
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { proofBaselineOf } from "../../src/core/attempt-bytes";
+import { baselineRestoreCommand, RESTORE_SOURCE_NOT_NEEDED, restorePlan, type RestoreSteps } from "../../src/core/i6-restore-scope";
 import {
   environmentBlockDetail,
   parseNewTestEvidence,
@@ -30,14 +34,15 @@ import {
   type ImplementationAttemptAuthority,
 } from "../../src/core/implementation-completion";
 import {
-  baselineRestoreCommand,
+  redThenGreenRemedy,
   renderImplementationBrief,
+  restoreSourceFor,
   RULE_DOCUMENTS,
   type ImplementationBriefInput,
   type RuleDocument,
 } from "../../src/core/implementation-brief";
 import { authorizeImplementationSpawn } from "../../src/core/implementation-retry";
-import { parseRunScope, type RunScope } from "../../src/core/run-scope";
+import { parseRunScope, unobserved, type RunScope } from "../../src/core/run-scope";
 import { engineRunOriginWire, preImplementationScope } from "../fixtures/engine-run-policy";
 import {
   NO_CONTRACT_TASK_OBSERVATION,
@@ -72,7 +77,7 @@ import { registerTaskExecutionBatch } from "../../src/handlers/task-execution";
 import { SUBAGENT_DIR } from "../../src/config";
 import type { ImplementationAuthorityObservation } from "../../src/implementation-attempt-sidecar";
 import { recordedTaskGraphPath } from "../fixtures/claude-implementation-attempt";
-import { canonicalTempDir, fakeResolvedBase } from "../fixtures/canonical-temp-dir";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { declaredDeletionRoots } from "../fixtures/declared-deletion-roots";
 import { manifestedGraphFixture } from "../fixtures/task-lifecycle";
 import {
@@ -91,7 +96,7 @@ import { quoteShellArgument } from "../../src/core/shell-quoting";
 import { guardDecision } from "../fixtures/guard-decision";
 import type { Task, TaskGraph, TaskTestResult } from "../../src/types";
 import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
-import { IMPLEMENTATION_BRIEF_TEMPLATE } from "../../src/orchestration/implementation-brief";
+import { IMPLEMENTATION_BRIEF_TEMPLATE, readRestoreSource } from "../../src/orchestration/implementation-brief";
 import { briefOwnership } from "../fixtures/owner-obligation";
 import { unobservedSkeletons } from "../fixtures/frozen-signatures";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
@@ -105,6 +110,7 @@ import { AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
 import { declaredFilesChangedPorts } from "../fixtures/declared-files-changed-ports";
 import { noAgentsNow } from "../fixtures/graph-agents";
 import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
+import { deleteOnly, proofBaselineSource, restoreFrom } from "../fixtures/restore-source";
 
 // --- Identities ---
 
@@ -623,7 +629,7 @@ describe("reconcileTaskFromStoredEvidence carries a satisfied I6 result forward 
 
   it("FR-012: keeps the earlier satisfied red-then-green evidence when another obligation is repaired", () => {
     const { graph, task } = failedOnNewTests();
-    const reconciled = reconcileTaskFromStoredEvidence(task, changed, written, manifestedGraphFixture(graph).verification_manifest, NO_CONTRACT_TASK_OBSERVATION);
+    const reconciled = reconcileTaskFromStoredEvidence(task, changed, written, manifestedGraphFixture(graph).verification_manifest, NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" });
     expect(reconciled.proof?.state).toBe("satisfied");
     expect(reconciled.proof?.state === "satisfied" ? reconciled.proof.evidence : []).toContainEqual({
       kind: "red-then-green",
@@ -637,7 +643,7 @@ describe("reconcileTaskFromStoredEvidence carries a satisfied I6 result forward 
     const settled = settle(i6Graph(), "T1", harnessLedgers([write(LEDGER_IMPL), green()]).claude);
     if (settled.application.kind !== "applied") throw new Error("fixture settlement must apply");
     const graph = settled.application.state;
-    const reconciled = reconcileTaskFromStoredEvidence(taskOf(graph, "T1"), changed, written, manifestedGraphFixture(graph).verification_manifest, NO_CONTRACT_TASK_OBSERVATION);
+    const reconciled = reconcileTaskFromStoredEvidence(taskOf(graph, "T1"), changed, written, manifestedGraphFixture(graph).verification_manifest, NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" });
     expect(reconciled.proof).toMatchObject({
       state: "failed",
       failures: expect.arrayContaining([{ kind: "red-then-green-unproven", gap: { kind: "ledger-unavailable" } }]),
@@ -648,13 +654,13 @@ describe("reconcileTaskFromStoredEvidence carries a satisfied I6 result forward 
     const manifest = preFeatureManifest();
     const graph = populate([authoredTask("T1", [LEDGER_TEST, LEDGER_IMPL])], manifest);
     const task: Task = { ...taskOf(graph, "T1"), test_result: { verdict: "trusted-pass" } } as Task;
-    const reconciled = reconcileTaskFromStoredEvidence(task, changed, written, manifest, NO_CONTRACT_TASK_OBSERVATION);
+    const reconciled = reconcileTaskFromStoredEvidence(task, changed, written, manifest, NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" });
     expect(reconciled.proof?.obligations.map(({ kind }) => kind)).not.toContain("red-then-green");
   });
 
   it("keeps a frozen red-then-green obligation even when handed a manifest with no classification, so I6 is never silently dropped", () => {
     const { task } = failedOnNewTests();
-    const reconciled = reconcileTaskFromStoredEvidence(task, changed, written, preFeatureManifest(), NO_CONTRACT_TASK_OBSERVATION);
+    const reconciled = reconcileTaskFromStoredEvidence(task, changed, written, preFeatureManifest(), NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" });
     expect(reconciled.proof?.obligations.map(({ kind }) => kind)).toContain("red-then-green");
     expect(reconciled.proof?.state).toBe("satisfied");
   });
@@ -681,6 +687,8 @@ function briefInput(graph: TaskGraph, task: Task, overrides: Partial<Implementat
     contracts: [],
     verificationManifest: graph.verification_manifest,
     repositoryRoot: ROOT,
+    // The start commit holds the Task's proof baseline: every own file the baseline records present restores from it.
+    restoreSource: proofBaselineSource(task),
     commands: loomCommandsAt("/loom"),
     operatorNotes: [], advisories: NO_TASK_ADVISORIES,
     frozenSignatures: unobservedSkeletons(graph),
@@ -764,11 +772,11 @@ describe("the implementation brief states I6 up front and names the repair on re
   });
 
   it("AS-006: a retry after an I6 failure tells the agent to restore its implementation files, observe red, then implement", () => {
-    const { graph, task } = retryAfter(i6Graph([LEDGER_TEST, LEDGER_TYPES, LEDGER_IMPL]),
+    const { graph, task } = retryAfter(withArtifactBaseline(i6Graph([LEDGER_TEST, LEDGER_TYPES, LEDGER_IMPL]), [LEDGER_TEST]),
       [write(LEDGER_TEST), write(LEDGER_IMPL), red(), green()]);
     const prompt = renderedPrompt(briefInput(graph, task));
     expect(prompt).toContain("proof:red-then-green-unproven:red-after-first-implementation-write");
-    const command = baselineRestoreCommand("d".repeat(40), [LEDGER_TYPES, LEDGER_IMPL], ROOT);
+    const command = baselineRestoreCommand(restoreFrom("d".repeat(40), [LEDGER_TYPES, LEDGER_IMPL]), ROOT);
     expect(prompt).toContain(command);
     expect(prompt).toMatch(/mints no FileWrite/);
     expect(prompt).toMatch(/observe red[\s\S]*then implement/i);
@@ -781,12 +789,19 @@ describe("the implementation brief states I6 up front and names the repair on re
 
   it("#118: the restore command passes the state-file guard for any repository root, and the old substitution form is judged as a variable", () => {
     for (const root of [ROOT, "/home/dev/my repo", "/srv/project's work"]) {
-      expect(guardDecision(baselineRestoreCommand("d".repeat(40), [LEDGER_TYPES, LEDGER_IMPL], root))).toBe("allow");
+      for (const steps of [
+        restoreFrom("d".repeat(40), [LEDGER_TYPES, LEDGER_IMPL]),
+        restoreFrom("d".repeat(40), [LEDGER_IMPL], [LEDGER_TYPES]),
+        deleteOnly([LEDGER_TYPES, LEDGER_IMPL]),
+      ]) {
+        expect(guardDecision(baselineRestoreCommand(steps, root))).toBe("allow");
+        expect(extractShellWriteTargets(baselineRestoreCommand(steps, root))).toEqual([]);
+      }
     }
     // The pilot's form moves to an opaque `$(…)`, which names nothing guarded, as
     // `"$X"` names nothing (ADR-0148). On a line that names guarded state, the
     // restore's writers run where the guard cannot place them, and it blocks.
-    const restore = baselineRestoreCommand("d".repeat(40), [LEDGER_TYPES, LEDGER_IMPL], ROOT);
+    const restore = baselineRestoreCommand(restoreFrom("d".repeat(40), [LEDGER_TYPES, LEDGER_IMPL]), ROOT);
     const tail = restore.slice(restore.indexOf(" && "));
     const pilot = `(cd "$(git rev-parse --show-toplevel)"${tail}`;
     expect(guardDecision(pilot)).toBe(guardDecision(`(cd "$X"${tail}`));
@@ -835,8 +850,11 @@ describe("the implementation brief states I6 up front and names the repair on re
       }
     }
 
+    /** The steps that restore `FILES[0]` from `revision` and delete the created `FILES[1]`. */
+    const repairOf = (revision: string): RestoreSteps => restoreFrom(revision, [FILES[0]], [FILES[1]]);
+
     it("returns changed files to the baseline, deletes created ones, and mints no FileWrite", () => inRepository((repository) => {
-      const command = baselineRestoreCommand(attemptedRepository(repository), FILES, repository);
+      const command = baselineRestoreCommand(repairOf(attemptedRepository(repository)), repository);
       expect(bash(command, repository)).toBe(0);
       expect(readFileSync(join(repository, FILES[0]), "utf8")).toBe("baseline\n");
       expect(() => readFileSync(join(repository, FILES[1]))).toThrow(/ENOENT/);
@@ -844,25 +862,101 @@ describe("the implementation brief states I6 up front and names the repair on re
     }));
 
     it("restores the root-relative paths when the agent's cwd is a subdirectory", () => inRepository((repository) => {
-      const command = baselineRestoreCommand(attemptedRepository(repository), FILES, repository);
+      const command = baselineRestoreCommand(repairOf(attemptedRepository(repository)), repository);
       expect(bash(command, join(repository, "src"))).toBe(0);
       expect(readFileSync(join(repository, FILES[0]), "utf8")).toBe("baseline\n");
       expect(() => readFileSync(join(repository, FILES[1]))).toThrow(/ENOENT/);
     }));
 
-    it("fails and deletes nothing when the source is not a commit, so no file is misread as created", () => inRepository((repository) => {
+    it("deletes without naming a commit when nothing is restored", () => inRepository((repository) => {
+      attemptedRepository(repository);
+      const command = baselineRestoreCommand(deleteOnly([FILES[1]]), repository);
+      expect(command).not.toContain("git");
+      expect(bash(command, repository)).toBe(0);
+      expect(() => readFileSync(join(repository, FILES[1]))).toThrow(/ENOENT/);
+      expect(readFileSync(join(repository, FILES[0]), "utf8")).toBe("attempt\n");
+    }));
+
+    it("fails and changes nothing when the source is not a commit", () => inRepository((repository) => {
       attemptedRepository(repository);
       for (const source of ["e".repeat(40), "HEAD~5"]) {
-        expect(bash(baselineRestoreCommand(source, FILES, repository), repository)).not.toBe(0);
+        expect(bash(baselineRestoreCommand(repairOf(source), repository), repository)).not.toBe(0);
         expect(readFileSync(join(repository, FILES[0]), "utf8")).toBe("attempt\n");
         expect(readFileSync(join(repository, FILES[1]), "utf8")).toBe("created\n");
       }
     }));
 
-    it("fails and deletes nothing when the root it names is no repository", () => inRepository((directory) => {
+    it("fails and changes nothing when the root it names is no repository", () => inRepository((directory) => {
       writeFileSync(join(directory, "ledger.ts"), "attempt\n");
-      expect(bash(baselineRestoreCommand("HEAD", ["ledger.ts"], directory), directory)).not.toBe(0);
+      writeFileSync(join(directory, "created.ts"), "created\n");
+      expect(bash(baselineRestoreCommand(restoreFrom("HEAD", ["ledger.ts"], ["created.ts"]), directory), directory)).not.toBe(0);
       expect(readFileSync(join(directory, "ledger.ts"), "utf8")).toBe("attempt\n");
+      expect(readFileSync(join(directory, "created.ts"), "utf8")).toBe("created\n");
+    }));
+
+    it("leaves an earlier Wave's uncommitted file alone, end to end through the shell's read (the T53 incident)", () => inRepository((repository) => {
+      // The start commit holds only `src/ledger.ts`. An earlier Wave wrote `src/audit.ts` and never committed it, so
+      // the Task's proof baseline records it present, at bytes its start commit does not hold.
+      const start = attemptedRepository(repository);
+      const EARLIER = "src/audit.ts";
+      writeFileSync(join(repository, EARLIER), "earlier wave\n");
+      const digest = (text: string) => ({ kind: "sha256" as const, digest: createHash("sha256").update(text).digest("hex") });
+      const task = {
+        ...taskOf(i6Graph([LEDGER_TEST, ...FILES, EARLIER]), "T1"),
+        start_sha: start,
+        artifact_baseline: [
+          { artifact: FILES[0], snapshot: digest("baseline\n") },
+          { artifact: FILES[1], snapshot: { kind: "missing" as const } },
+          { artifact: EARLIER, snapshot: digest("earlier wave\n") },
+          { artifact: LEDGER_TEST, snapshot: { kind: "missing" as const } },
+        ],
+      } as Task;
+      const source = readRestoreSource(repository, task);
+      expect(source).toMatchObject({ kind: "read", revision: start });
+      const plan = restorePlan({
+        taskId: "T1", startSha: start, implementationFiles: [...FILES, EARLIER], roster: [task],
+        proofBaseline: proofBaselineOf(task), source,
+      });
+      expect(plan).toMatchObject({
+        fromCommit: { revision: start, files: [FILES[0]] },
+        deleted: [FILES[1]],
+        kept: [{ path: EARLIER, reason: { kind: "absent-at-source" } }],
+      });
+      expect(bash(baselineRestoreCommand(repairOf(start), repository), repository)).toBe(0);
+      expect(readFileSync(join(repository, FILES[0]), "utf8")).toBe("baseline\n");
+      expect(() => readFileSync(join(repository, FILES[1]))).toThrow(/ENOENT/);
+      expect(readFileSync(join(repository, EARLIER), "utf8")).toBe("earlier wave\n");
+      // The brief built from that read never names the kept file in its command, and tells the agent to show red by a test.
+      const remedy = redThenGreenRemedy(task, {
+        testFiles: [LEDGER_TEST], deletedTestFiles: [], testSupportFiles: [], implementationFiles: [...FILES, EARLIER],
+        createdImplementationFiles: [FILES[1]],
+      }, ["proof:red-then-green-unproven:red-missing"], { repositoryRoot: repository, roster: [task], restoreSource: source }).join("\n");
+      expect(remedy).toContain(baselineRestoreCommand(repairOf(start), repository));
+      expect(remedy).toContain(`\`${EARLIER}\` (your proof baseline records it, but \`${start}\` does not hold it)`);
+      expect(remedy).toContain("add a test that fails against its current bytes");
+    }));
+
+    it("the shell reads HEAD's commit for a Task with no start commit, and an unreadable revision as unread", () => inRepository((repository) => {
+      const head = attemptedRepository(repository);
+      expect(readRestoreSource(repository, { file_list: [...FILES] })).toMatchObject({ kind: "read", revision: head });
+      expect(readRestoreSource(repository, { start_sha: "e".repeat(40), file_list: [...FILES] })).toMatchObject({ kind: "unread" });
+    }));
+
+    it("the shell reads a repository with no commit, for a Task with no start commit, as unread: HEAD names no commit", () => inRepository((repository) => {
+      execFileSync("git", ["init", "-q"], { cwd: repository });
+      writeFileSync(join(repository, "ledger.ts"), "uncommitted\n");
+      expect(readRestoreSource(repository, { file_list: ["ledger.ts"] })).toMatchObject({ kind: "unread" });
+    }));
+
+    it("the shell's read records a file-list path the commit lacks as missing there (the T53 incident's file)", () => inRepository((repository) => {
+      const start = attemptedRepository(repository);
+      const EARLIER = "src/audit.ts";
+      writeFileSync(join(repository, EARLIER), "earlier wave\n");
+      const source = readRestoreSource(repository, { start_sha: start, file_list: [FILES[0], EARLIER] });
+      if (source.kind !== "read") throw new Error(`expected a read, got ${source.reason}`);
+      expect(source.revision).toBe(start);
+      expect(source.files).toContainEqual({ artifact: EARLIER, snapshot: { kind: "missing" } });
+      expect(source.files.find(({ artifact }) => artifact === FILES[0])?.snapshot.kind).toBe("sha256");
     }));
   });
 
@@ -897,14 +991,45 @@ describe("the implementation brief states I6 up front and names the repair on re
     );
   });
 
-  it("a retry of a Task with no recorded start commit restores from HEAD and says what that discards", () => {
-    const { graph, task } = retryAfter(i6Graph([LEDGER_TEST, LEDGER_IMPL]),
+  it("a retry of a Task with no recorded start commit restores from the commit HEAD named, and says so", () => {
+    const { graph, task } = retryAfter(withArtifactBaseline(i6Graph([LEDGER_TEST, LEDGER_IMPL]), [LEDGER_TEST]),
       [write(LEDGER_TEST), write(LEDGER_IMPL), red(), green()]);
     const { start_sha: _start, ...unrecorded } = task;
-    const prompt = renderedPrompt(briefInput(graph, unrecorded as Task));
-    expect(prompt).toContain(baselineRestoreCommand("HEAD", [LEDGER_IMPL], ROOT));
-    expect(prompt).toMatch(/No start commit was recorded for this Task, so `HEAD` stands in/);
+    const head = "c".repeat(40);
+    const prompt = renderedPrompt(briefInput(graph, unrecorded as Task, { restoreSource: proofBaselineSource(task, head) }));
+    expect(prompt).toContain(baselineRestoreCommand(restoreFrom(head, [LEDGER_IMPL]), ROOT));
+    expect(prompt).toContain(`No start commit was recorded for this Task, so \`${head}\`, the commit \`HEAD\` named when this brief was rendered, stands in.`);
     expect(prompt).not.toContain("<the Task's start commit>");
+  });
+
+  it("a retry whose start commit could not be read restores nothing from a commit and leaves its files alone", () => {
+    const { graph, task } = retryAfter(withArtifactBaseline(i6Graph([LEDGER_TEST, LEDGER_IMPL]), [LEDGER_TEST]),
+      [write(LEDGER_TEST), write(LEDGER_IMPL), red(), green()]);
+    const prompt = renderedPrompt(briefInput(graph, task, { restoreSource: { kind: "unread", reason: "fatal: bad object" } }));
+    expect(prompt).not.toContain("git restore --source");
+    expect(prompt).toContain("1. None of your implementation files can be returned to your proof baseline by a restore or a delete");
+    expect(prompt).toContain(`\`${LEDGER_IMPL}\` (the start commit could not be read (fatal: bad object))`);
+  });
+
+  it("the brief reads the start commit only for a retry that inherits I6 failures, the one brief that renders the repair", () => {
+    const reads: string[] = [];
+    const read = (task: Task) => () => {
+      reads.push(task.id);
+      return proofBaselineSource(task);
+    };
+    const first = i6Graph();
+    const firstTask = taskOf(first, "T1");
+    const firstDispatch = briefInput(first, firstTask).dispatch;
+    expect(restoreSourceFor(firstTask, firstDispatch, read(firstTask))).toBe(RESTORE_SOURCE_NOT_NEEDED);
+    const otherFailure = retryAfter(i6Graph(), [write(LEDGER_TEST), red(), write(LEDGER_IMPL), green()], false);
+    expect(restoreSourceFor(otherFailure.task, briefInput(otherFailure.graph, otherFailure.task).dispatch, read(otherFailure.task)))
+      .toBe(RESTORE_SOURCE_NOT_NEEDED);
+    expect(reads).toEqual([]);
+    const i6Failure = retryAfter(withArtifactBaseline(i6Graph([LEDGER_TEST, LEDGER_IMPL]), [LEDGER_TEST]),
+      [write(LEDGER_TEST), write(LEDGER_IMPL), red(), green()]);
+    expect(restoreSourceFor(i6Failure.task, briefInput(i6Failure.graph, i6Failure.task).dispatch, read(i6Failure.task)))
+      .toEqual(proofBaselineSource(i6Failure.task));
+    expect(reads).toEqual(["T1"]);
   });
 
   it("a retry whose previous attempt failed for another reason carries no I6 remedy", () => {
@@ -1063,14 +1188,44 @@ describe("I6 settlement in an engine-run graph (loom#198)", () => {
       { red: 1, implementationWrite: LEDGER_IMPL, green: 3 });
   });
 
-  it("an engine red over an implementation file put there first is no red, on both harnesses (ADR-0127)", () => {
-    const planted = parseRunScope({ kind: "steady", artifacts: [{ artifact: LEDGER_IMPL, snapshot: { kind: "sha256", digest: "e".repeat(64) } }] });
-    expectGapOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red(), planted), write(LEDGER_IMPL), engineRun(green())], { kind: "red-missing", untrustedOnly: true });
+  /** A Run Scope showing LEDGER_IMPL written: bytes the attempt baseline (not yet created) does not hold. */
+  const implemented = parseRunScope({ kind: "steady", artifacts: [{ artifact: LEDGER_IMPL, snapshot: { kind: "sha256", digest: "e".repeat(64) } }] });
+
+  it("an engine red over an implementation file put there first ran after the first implementation write, on both harnesses (ADR-0127, loom#397)", () => {
+    expectGapOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red(), implemented), write(LEDGER_IMPL), engineRun(green())],
+      { kind: "red-after-first-implementation-write" });
+  });
+
+  it("an engine red whose bytes were not observed is no red and witnesses no write: red-missing on untrusted runs (ADR-0127)", () => {
+    expectGapOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red(), unobserved("the attempt scope could not be captured")), write(LEDGER_IMPL), engineRun(green())],
+      { kind: "red-missing", untrustedOnly: true });
   });
 
   it("an engine run bound to another manifest is not admitted", () => {
     const foreign = (event: RawEvent): RawEvent => ({ ...event, origin: { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: "0".repeat(64) } });
     expectGapOnBoth(engineGraph(), [write(LEDGER_TEST), foreign(red()), write(LEDGER_IMPL), foreign(green())], { kind: "red-missing", untrustedOnly: true });
+  });
+
+  describe("loom#397: a write the ledger never saw is witnessed by the bytes the next engine run observed", () => {
+    it("a red, then an implementation made by a script or sed -i, then a green over the new bytes satisfy I6 on both harnesses", () => {
+      expectShownOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red()), engineRun(green(), implemented)],
+        { red: 1, implementationWrite: LEDGER_IMPL, green: 2 });
+    });
+
+    it("the earlier of a ledger write and an observed change is the first implementation write", () => {
+      expectShownOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red()), engineRun(red(), implemented), write(LEDGER_IMPL), engineRun(green(), implemented)],
+        { red: 1, implementationWrite: LEDGER_IMPL, green: 4 });
+    });
+
+    it("a run over unobserved bytes witnesses nothing: the write is still missing", () => {
+      expectGapOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red()), engineRun(green(), unobserved("old receipt"))],
+        { kind: "implementation-write-missing" });
+    });
+
+    it("a run bound to another manifest witnesses nothing, whatever bytes it observed", () => {
+      const foreign = (event: RawEvent): RawEvent => ({ ...event, origin: engineRunOriginWire(ROOT, "0".repeat(64), implemented) });
+      expectGapOnBoth(engineGraph(), [write(LEDGER_TEST), engineRun(red()), foreign(green())], { kind: "implementation-write-missing" });
+    });
   });
 });
 
@@ -1094,7 +1249,7 @@ describe("a deleted test file is a Declared Deletion, not a test the green must 
       parserModifiedPaths: [], parserPathLabel: "Claude fixture paths", taskCompleted: true,
       test: { result: { verdict: "trusted-pass" }, evidence: "Claude test evidence" },
       proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY, ledger: harnessLedgers(epoch).claude,
-    }, { ...ports, repository: { ...ports.repository, root: fakeResolvedBase(root) } });
+    }, { ...ports, repository: { ...ports.repository, root: attemptRootAt(root) } });
   };
 
   it("population keeps the declaration, and the scope rule counts the kept test file", () => {

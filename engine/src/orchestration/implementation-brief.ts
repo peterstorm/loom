@@ -21,6 +21,7 @@ import {
   invariantOwnershipSourceOf,
   PLAN_BINDINGS_AGREE,
   renderImplementationBrief,
+  restoreSourceFor,
   ruleDocumentsFor,
   type FrozenSignaturesInput,
   type PlanBindingCheck,
@@ -29,6 +30,10 @@ import {
   type RuleDocument,
 } from "../core/implementation-brief";
 import { taskAdvisoryObligations } from "../core/advisory-disposition";
+import type { RestoreSourceRead } from "../core/i6-restore-scope";
+import { runGit } from "../utils/git-execution-policy";
+import { captureDeclaredArtifactBaselineAtRevision } from "../utils/declared-artifact-snapshot";
+import { resolveBaseDirectory } from "../utils/no-follow-fs";
 import { dispatchHoldMessage, dispatchHoldOf } from "../core/dispatch-holds";
 import { loomCommands, type LoomPackageRoot } from "../core/loom-cli-command";
 import type { DomainResult } from "../core/orchestration-contract";
@@ -79,6 +84,26 @@ function frozenSignaturesOf(projectRoot: string, graph: TaskGraph, task: Task, p
   const observed = observeSkeletons(projectRoot, graph, [task], [task]);
   if (!observed.ok) return { ok: false, error: `cannot observe its skeleton paths: ${observed.error}` };
   return { ok: true, value: Object.freeze({ graph, ...observed.value, planBindings: planBindings.value }) };
+}
+
+/**
+ * The commit the I6 repair restores the Task's own files from, read before a
+ * brief that renders the repair (ADR-0158; `restoreSourceFor` decides when):
+ * the Task's `start_sha`, or the commit `HEAD` names now when none was
+ * recorded, so the brief's command names the commit its decision read. Its
+ * declared-artifact snapshot of the Task's files is hashed as
+ * `artifact_baseline` is, so the pure repair compares the two. A read that
+ * fails is carried as `unread` with why: the repair then restores nothing
+ * from a commit, so a failed read can never cost a file.
+ */
+export function readRestoreSource(projectRoot: string, task: Pick<Task, "start_sha" | "file_list">): RestoreSourceRead {
+  try {
+    const root = resolveBaseDirectory(projectRoot);
+    const revision = task.start_sha ?? runGit(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { output: "text", cwd: root }).trim();
+    return Object.freeze({ kind: "read", revision, files: captureDeclaredArtifactBaselineAtRevision(root, revision, task.file_list ?? []) });
+  } catch (error) {
+    return Object.freeze({ kind: "unread", reason: error instanceof Error ? error.message : String(error) });
+  }
 }
 
 /** The brief template, relative to the active Loom package root. */
@@ -170,6 +195,7 @@ export function renderTaskImplementationBrief(
       verificationManifest: graph.verification_manifest,
       ...(graph.test_evidence === undefined ? {} : { testEvidence: graph.test_evidence }),
       repositoryRoot: projectRoot,
+      restoreSource: restoreSourceFor(task, derivation.dispatch, () => readRestoreSource(projectRoot, task)),
       commands: loomCommands(packageRoot),
       operatorNotes: request.operatorNotes,
       advisories: taskAdvisoryObligations(graph, task),

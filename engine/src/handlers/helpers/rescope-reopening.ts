@@ -1,10 +1,11 @@
 /**
- * `helper orchestration rescope-reopening` (ADR-0149, ADR-0151): re-scope a
- * Task that was reopened for a full re-implementation, and still awaits its
- * attempt or retry, to comments only, when the Finding it fixes touched only
- * a comment, or to a refactor, when it asked for a behaviour-preserving
- * change. Its attempt then owes the scope's Proof, not the I6 order neither
- * fix can show.
+ * `helper orchestration rescope-reopening` (ADR-0149, ADR-0151, ADR-0159):
+ * re-scope a reopened Task that still awaits its attempt or retry as a full
+ * re-implementation (its reopening granted no scope, or the scope it granted
+ * ended when the lineage escalated and was remediated) to comments only, when
+ * the Finding it fixes touched only a comment, or to a refactor, when it asked
+ * for a behaviour-preserving change. Its attempt then owes the scope's Proof,
+ * not the I6 order neither fix can show.
  *
  * A thin shell over the pure `rescopePendingReopening`: under the quiescence
  * protocol (`updateQuiescentGraph`), inside the one locked update, read (for

@@ -2,10 +2,13 @@
 import { z } from "zod/v4";
 import { boundedText, evidenceSchema, reviewerDraftV2Schema, REVIEWER_IMPACT_RUBRIC_V1, type ReviewerProtocolFailure } from "./reviewer-contract";
 import { readExactDataRecord } from "./orchestration-contract/bytes";
-import { canonicalRecord, success, failure, type DomainResult, SAFE_AUTHORITY_ID, SHA256_HEX } from "./orchestration-contract/identity";
+import { canonicalRecord, canonicalStructuralEquals, success, failure, type DomainResult, SAFE_AUTHORITY_ID, SHA256_HEX } from "./orchestration-contract/identity";
 import { parseReviewPath } from "./review-packet";
 import { parseFindingId } from "./findings";
 import { sha256Hex } from "./digest";
+import { FIX_ROUND_LIMIT, convergenceReportOf } from "./fix-round-convergence";
+import { checkFixRoundRecord, checkRecordedConvergence, type FixRoundDispositionError } from "./fix-round-disposition";
+import { parseGitSha } from "./git-sha";
 
 export const STANDALONE_LINEAGE_LIMITS = Object.freeze({
   retainedBytes: 16_777_216, inventory: 4_096, historyPerOrigin: 64,
@@ -75,17 +78,98 @@ const standaloneLineageRowSchema = z.strictObject({
 export const standaloneLineageInventorySchema = z.array(standaloneLineageRowSchema).max(STANDALONE_LINEAGE_LIMITS.inventory).readonly();
 export type StandaloneLineageRow = z.infer<typeof standaloneLineageRowSchema>;
 
-export const standaloneDispositionSchema = z.strictObject({
+/** One published disposition revision: its Run Directory, Run and record digest. */
+export const standaloneDispositionPublicationReferenceSchema = z.strictObject({ locator, runId: identity, dispositionDigest: digest }).readonly();
+const dispositionRevision = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("initial") }).readonly(),
+  z.strictObject({ kind: z.literal("correction"), previousDigest: digest }).readonly(),
+  z.strictObject({ kind: z.literal("historical-import"), proseReference: reference, prose: boundedText(65_536) }).readonly(),
+]);
+const dispositionDecision = z.enum(["accepted", "deferred", "dismissed"]);
+const dispositionV1Schema = z.strictObject({
   schemaVersion: z.literal(1), source: standalonePublicationReferenceSchema, provenance: z.literal("DECLARED"),
-  revision: z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("initial") }).readonly(),
-    z.strictObject({ kind: z.literal("correction"), previousDigest: digest }).readonly(),
-    z.strictObject({ kind: z.literal("historical-import"), proseReference: reference, prose: boundedText(65_536) }).readonly(),
-  ]),
-  entries: z.array(z.strictObject({ origin: digest, decision: z.enum(["accepted", "deferred", "dismissed"]), reason: text }).readonly())
+  revision: dispositionRevision,
+  entries: z.array(z.strictObject({ origin: digest, decision: dispositionDecision, reason: text }).readonly())
     .max(STANDALONE_LINEAGE_LIMITS.inventory).readonly(),
 }).readonly();
+/**
+ * Which Fix Round a disposition closes (loom#412): the first on its branch, or
+ * a later one, named by the previous round's published disposition.
+ */
+const fixRoundLink = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("first") }).readonly(),
+  z.strictObject({ kind: z.literal("later"), previous: standaloneDispositionPublicationReferenceSchema }).readonly(),
+]);
+/** `instruction` quotes the operator's explicit word this decision carries out, or is null when the decision is the parent's own. */
+const dispositionV2Entries = z.array(z.strictObject({ origin: digest, decision: dispositionDecision, reason: text, instruction: text.nullable() }).readonly())
+  .max(STANDALONE_LINEAGE_LIMITS.inventory).readonly();
+const declaredV2 = {
+  schemaVersion: z.literal(2), source: standalonePublicationReferenceSchema, provenance: z.literal("DECLARED"),
+  revision: dispositionRevision, round: fixRoundLink,
+};
+/** The v2 record a parent declares; the engine adds `convergence` when it publishes. */
+export const declaredStandaloneDispositionSchema = z.strictObject({ ...declaredV2, entries: dispositionV2Entries }).readonly();
+export type DeclaredStandaloneDisposition = z.infer<typeof declaredStandaloneDispositionSchema>;
+const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const commit = z.string().transform((value, context) => {
+  const sha = parseGitSha(value);
+  if (sha !== null) return sha;
+  context.addIssue({ code: "custom", input: value, message: "not a commit name" });
+  return z.NEVER;
+});
+/** A stored round's own review facts. Its other fields are derived, so they are kept only for the rebuild to compare. */
+const roundFacts = { runId: identity, headRevision: commit, survivingCriticals: count };
+/**
+ * A stored convergence report, read back. Only each round's own facts are
+ * read (its run, head, surviving criticals, and its advisory count or
+ * attribution counts); the report is rebuilt from them, and refused unless
+ * the stored one is exactly that rebuild. So a stored verdict, default,
+ * trend, share or summary can only be the one its rounds give.
+ */
+export const fixRoundConvergenceReportSchema = z.looseObject({
+  rounds: z.tuple([z.looseObject({ ...roundFacts, advisories: count })],
+    z.looseObject({ ...roundFacts, attribution: z.looseObject({ selfInflicted: count, earlier: count, untraceable: count }) }))
+    .refine(rounds => rounds.length <= FIX_ROUND_LIMIT, `a convergence report holds at most ${FIX_ROUND_LIMIT} rounds`),
+}).transform((stored, context) => {
+  const [first, ...later] = stored.rounds;
+  const rebuilt = convergenceReportOf(
+    { runId: first.runId, headRevision: first.headRevision, survivingCriticals: first.survivingCriticals, advisories: first.advisories },
+    later.map(({ runId, headRevision, survivingCriticals, attribution: { selfInflicted, earlier, untraceable } }) =>
+      ({ runId, headRevision, survivingCriticals, attribution: { selfInflicted, earlier, untraceable } })));
+  if (canonicalStructuralEquals(rebuilt, stored)) return rebuilt;
+  context.addIssue({ code: "custom", input: stored, message: "the report differs from the one its rounds give" });
+  return z.NEVER;
+});
+
+type FixRoundRuleIssue = Readonly<{ code: string; message: string; params?: Readonly<Record<string, unknown>> }>;
+/** The tag on an issue a Fix Round rule raises, so a reader can quote the rule instead of naming a malformed field. */
+const FIX_ROUND_RULE = { fixRoundRule: true } as const;
+/** A refinement that raises the rule `check` refuses, tagged as a Fix Round rule. */
+const keeping = <T>(check: (value: T) => DomainResult<T, FixRoundDispositionError>) => (value: T, context: z.core.$RefinementCtx<T>): void => {
+  const checked = check(value);
+  if (!checked.ok) context.addIssue({ code: "custom", input: value, message: checked.error.message, params: FIX_ROUND_RULE });
+};
+/** The Fix Round rule a refused record broke, in its own words; null when the refusal is a shape fault. */
+export const brokenFixRoundRule = (issues: readonly FixRoundRuleIssue[]): string | null =>
+  issues.find(issue => issue.code === "custom" && issue.params?.fixRoundRule === true)?.message ?? null;
+
+/**
+ * The engine's convergence over the branch's Fix Rounds, oldest first, the
+ * last being this disposition's source: each round once, and a report over
+ * exactly those rounds.
+ */
+export const fixRoundConvergenceRecordSchema = z.strictObject({
+  rounds: z.array(standalonePublicationReferenceSchema).min(1).max(FIX_ROUND_LIMIT).readonly(),
+  report: fixRoundConvergenceReportSchema,
+}).superRefine(keeping(checkRecordedConvergence)).readonly();
+export type FixRoundConvergenceRecord = z.infer<typeof fixRoundConvergenceRecordSchema>;
+/** A v2 record parses only when it keeps the Fix Round rules it can keep on its own (ADR-0160). */
+const dispositionV2Schema = z.strictObject({ ...declaredV2, convergence: fixRoundConvergenceRecordSchema, entries: dispositionV2Entries })
+  .superRefine(keeping(checkFixRoundRecord)).readonly();
+/** A published record: v1 (no round) is read, never newly published; v2 is what the engine publishes now. */
+export const standaloneDispositionSchema = z.discriminatedUnion("schemaVersion", [dispositionV1Schema, dispositionV2Schema]);
 export type StandaloneDispositionRecord = z.infer<typeof standaloneDispositionSchema>;
+export type StandaloneDispositionRecordV2 = z.infer<typeof dispositionV2Schema>;
 
 const reopening = z.strictObject({
   decisionDigest: digest, evidence: evidenceSchema,

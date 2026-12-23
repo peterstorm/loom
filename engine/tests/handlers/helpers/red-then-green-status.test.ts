@@ -9,6 +9,7 @@
  * inputs, so these tests pin the shell's wiring, not a second grammar.
  */
 
+import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -149,7 +150,7 @@ function recordingLive(evidence: LiveAttemptEvidence): Readonly<{
   return { calls, port: (taskId, statePath) => { calls.push({ taskId, statePath }); return evidence; } };
 }
 
-const ROOT_PORTS: RedThenGreenStatusPorts = { repositoryRoot: () => ({ ok: true, root: ROOT }) };
+const ROOT_PORTS: RedThenGreenStatusPorts = { repositoryRoot: () => ({ ok: true, root: attemptRootAt(ROOT) }) };
 const NO_ROOT_REASON = "the protected TaskGraph's repository root is unavailable";
 const NO_ROOT_PORTS: RedThenGreenStatusPorts = { repositoryRoot: () => ({ ok: false, reason: NO_ROOT_REASON }) };
 const NO_LIVE: LiveAttemptEvidence = { kind: "no-live-attempt" };
@@ -427,7 +428,7 @@ describe("red-then-green-status helper live attempt", () => {
 
   it("the repository root is not resolved without a live attempt", async () => {
     let asked = 0;
-    const ports: RedThenGreenStatusPorts = { repositoryRoot: () => { asked += 1; return { ok: true, root: ROOT }; } };
+    const ports: RedThenGreenStatusPorts = { repositoryRoot: () => { asked += 1; return { ok: true, root: attemptRootAt(ROOT) }; } };
 
     await renderedLines(OWED_JSON(), { ports });
 
@@ -436,7 +437,7 @@ describe("red-then-green-status helper live attempt", () => {
 
   it("the repository root is not resolved for an unreadable ledger: no root travels without a readable epoch", async () => {
     let asked = 0;
-    const ports: RedThenGreenStatusPorts = { repositoryRoot: () => { asked += 1; return { ok: true, root: ROOT }; } };
+    const ports: RedThenGreenStatusPorts = { repositoryRoot: () => { asked += 1; return { ok: true, root: attemptRootAt(ROOT) }; } };
     const reason = "ledger torn";
 
     const lines = await renderedLines(OWED_JSON(), {

@@ -28,6 +28,7 @@ import {
 } from "../engine/src/orchestration/harness-capture-runtime";
 import type { SessionRunBinding } from "../engine/src/orchestration/session-run-bindings";
 import type { FinalPayload } from "../engine/src/core/harness-capture";
+import { WORKER_EVIDENCE_CAPABILITIES, type WorkerEvidenceCapability } from "../engine/src/core/worker-result";
 import { observeEmissionCalls } from "../engine/src/core/emission-observation";
 import { selectCanonicalPayload } from "../engine/src/core/emission-ingestion";
 import { issueEmissionBinding, type IssuedEmissionBindingOf } from "../engine/src/core/emission-tool";
@@ -307,68 +308,12 @@ export function piToolOutputs(messages: unknown): readonly string[] {
   }));
 }
 
-function piSubagentCaptureObservation(
-  toolCallId: unknown,
-  resultIndex: number,
-  agentType: string,
-  messages: unknown,
-  runsRoot: string | undefined,
-  runDirectory: string | undefined,
-  observationRefusal: TerminalCaptureRefusal | null,
-): CaptureObservation {
-  if (observationRefusal !== null) return observationRefusal;
-  const correlation = resolveCorrelatedRequest({ harness: "pi", runsRoot, runDirectory,
-    nativeId: piSpawnRosterId(toolCallId, resultIndex, agentType) });
-  if (!correlation.ok) {
-    return captureUnavailable("request-correlation", describeCaptureFailure(correlation.outcome));
-  }
-  const { handle, request } = correlation.value;
-  const authenticated = authenticatePiIssuedReviewRequest(handle, request, 16_777_216);
-  switch (authenticated.kind) {
-    case "authenticated":
-      return piIssuedReviewerCaptureObservation(authenticated.classified, messages ?? []);
-    case "registration-unreadable":
-    case "registration-invalid":
-      return captureUnavailable("program-registration", `program registration is unavailable: ${authenticated.message}`);
-    case "unclaimed-program":
-      return captureUnclaimedProgramObservation(authenticated.registration, messages);
-    case "unclassified":
-      return captureUnavailable("program-registration", authenticated.message);
-    case "publication-unavailable":
-      return captureUnavailable("request-publication", `reviewer request publication is unavailable: ${authenticated.message}`);
-    case "other-program":
-      return archivedReviewerCaptureObservation(messages);
-  }
-}
-
-type SubagentResultCapture = Readonly<{
-  toolCallId: unknown;
-  resultIndex: number;
-  agentType: string;
-  messages: unknown;
-  runBinding: SessionRunBinding | null;
-  observationRefusal: TerminalCaptureRefusal | null;
-  /** Tool-output evidence for read coverage; `null` records it unobservable. */
-  toolOutputs: (() => readonly string[]) | null;
-}>;
-
-async function captureSubagentResult(input: SubagentResultCapture): Promise<CaptureOutcome> {
-  const { toolCallId, resultIndex, agentType, messages, runBinding, observationRefusal } = input;
-  const runsRoot = runBinding?.runsRoot ?? process.env[RUNS_ROOT_ENV];
-  const runDirectory = runBinding?.runDirectory ?? process.env[RUN_DIR_ENV];
-  const outcome = await captureHarnessResult({
-    harness: "pi",
-    runsRoot,
-    runDirectory,
-    nativeId: piSpawnRosterId(toolCallId, resultIndex, agentType),
-    observe: () => piSubagentCaptureObservation(toolCallId, resultIndex, agentType, messages, runsRoot, runDirectory, observationRefusal),
-    ...(input.toolOutputs === null ? {} : { observeToolOutputs: input.toolOutputs }),
-  });
-  const audit = captureAuditLine("loom(pi): capture-orchestration-result", outcome);
-  if (audit !== null) process.stderr.write(audit);
-  return outcome;
-}
-
+/**
+ * Capture one request-bound result of a worker Pi hosts. Both workers' answers
+ * cross the same authenticated request path. An agy worker's messages hold only
+ * its final answer, so its read coverage is recorded as unobservable: an empty
+ * list of tool outputs would claim that it read nothing.
+ */
 export async function capturePiSubagentResult(
   toolCallId: unknown,
   resultIndex: number,
@@ -376,39 +321,44 @@ export async function capturePiSubagentResult(
   messages: unknown,
   runBinding: SessionRunBinding | null = null,
   observationRefusal: TerminalCaptureRefusal | null = null,
+  evidence: WorkerEvidenceCapability = WORKER_EVIDENCE_CAPABILITIES.pi,
 ): Promise<CaptureOutcome> {
-  return captureSubagentResult({
-    toolCallId,
-    resultIndex,
-    agentType,
-    messages,
-    runBinding,
-    observationRefusal,
-    toolOutputs: () => piToolOutputs(messages),
+  const runsRoot = runBinding?.runsRoot ?? process.env[RUNS_ROOT_ENV];
+  const runDirectory = runBinding?.runDirectory ?? process.env[RUN_DIR_ENV];
+  const observe = (): CaptureObservation => {
+    if (observationRefusal !== null) return observationRefusal;
+    const correlation = resolveCorrelatedRequest({ harness: "pi", runsRoot, runDirectory,
+      nativeId: piSpawnRosterId(toolCallId, resultIndex, agentType) });
+    if (!correlation.ok) {
+      return captureUnavailable("request-correlation", describeCaptureFailure(correlation.outcome));
+    }
+    const { handle, request } = correlation.value;
+    const authenticated = authenticatePiIssuedReviewRequest(handle, request, 16_777_216);
+    switch (authenticated.kind) {
+      case "authenticated":
+        return piIssuedReviewerCaptureObservation(authenticated.classified, messages ?? []);
+      case "registration-unreadable":
+      case "registration-invalid":
+        return captureUnavailable("program-registration", `program registration is unavailable: ${authenticated.message}`);
+      case "unclaimed-program":
+        return captureUnclaimedProgramObservation(authenticated.registration, messages);
+      case "unclassified":
+        return captureUnavailable("program-registration", authenticated.message);
+      case "publication-unavailable":
+        return captureUnavailable("request-publication", `reviewer request publication is unavailable: ${authenticated.message}`);
+      case "other-program":
+        return archivedReviewerCaptureObservation(messages);
+    }
+  };
+  const outcome = await captureHarnessResult({
+    harness: "pi",
+    runsRoot,
+    runDirectory,
+    nativeId: piSpawnRosterId(toolCallId, resultIndex, agentType),
+    observe,
+    ...(evidence === WORKER_EVIDENCE_CAPABILITIES.agy ? {} : { observeToolOutputs: () => piToolOutputs(messages) }),
   });
-}
-
-/**
- * Capture one request-bound agy result. The agy worker's synthetic message
- * carries only its final answer, never tool calls: emission and extraction
- * observe that answer through the same authenticated request path, while read
- * coverage is explicitly unobservable because agy output holds no tool results.
- */
-export async function captureAgyWorkerResult(
-  toolCallId: unknown,
-  resultIndex: number,
-  agentType: string,
-  messages: unknown,
-  runBinding: SessionRunBinding | null = null,
-  observationRefusal: TerminalCaptureRefusal | null = null,
-): Promise<CaptureOutcome> {
-  return captureSubagentResult({
-    toolCallId,
-    resultIndex,
-    agentType,
-    messages,
-    runBinding,
-    observationRefusal,
-    toolOutputs: null,
-  });
+  const audit = captureAuditLine("loom(pi): capture-orchestration-result", outcome);
+  if (audit !== null) process.stderr.write(audit);
+  return outcome;
 }

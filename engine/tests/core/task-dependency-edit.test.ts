@@ -12,6 +12,7 @@ import {
 } from "../../src/core/task-dependency-edit";
 import { dispatchHoldMessage, dispatchHoldOf } from "../../src/core/dispatch-holds";
 import { classifyImplementationWindow } from "../../src/core/implementation-window";
+import { SPAWN_WIDTH } from "../../src/core/spawn-width";
 import { taskExecutionDecision } from "../../src/core/validate-task-execution";
 import { DISTILL_VERIFICATION_POLICY, serializeVerificationPolicy } from "../../src/core/verification-policy";
 import { implementationEscalatedTaskFields } from "../fixtures/implementation-escalation";
@@ -229,7 +230,7 @@ describe("the dependency Dispatch Hold", () => {
     expect(dispatchHoldMessage("T12", hold!)).toBe(
       "T12 is blocked by escalated dependency T1; remediate it (helper orchestration remediate) before T12 can run",
     );
-    const window = classifyImplementationWindow(next, graphObservedAt(Date.parse("2026-11-17T09:00:00.000Z")), []);
+    const window = classifyImplementationWindow(next, graphObservedAt(Date.parse("2026-11-17T09:00:00.000Z")), [], SPAWN_WIDTH["claude-code"]);
     expect(window).toMatchObject({ kind: "window", recovery: { kind: "escalate-wave-implementation" } });
     if (window.kind === "window") expect(window.message).toContain("Blocked behind an escalated dependency: T12 (by T1)");
   });

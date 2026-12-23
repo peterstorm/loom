@@ -6,6 +6,7 @@
  * written by T1, T2 and T3, through the observer itself, the exact settlement
  * and the stored-evidence reconcile that recovers a stuck contract writer.
  */
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -213,7 +214,7 @@ async function stuckBeforeTheHold(): Promise<SkeletonRepo> {
       testResult: { verdict: "trusted-pass" },
       testEvidence: "pre-ADR-0104 pass",
       newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN,
-      contractTask: NO_CONTRACT_TASK_OBSERVATION,
+      contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" },
     }, TRUSTED_LEDGER_ONLY_POLICY, bytes);
     return { state: application.state, value: application };
   });
@@ -265,7 +266,7 @@ describe("the exact settlement when a contract writer's frozen path cannot be re
     const absolute = join(repo.root, TS_CONTRACT.acceptance);
     const observedAt = parseIsoInstant(new Date().toISOString(), "fixture settlement instant");
     if (!observedAt.ok) throw new Error(observedAt.error.errors.join("; "));
-    const production = productionExactSettlementPorts(repo.root, repo.statePath);
+    const production = productionExactSettlementPorts(attemptRootAt(repo.root), repo.statePath);
     // The file turns unreadable after the attempt's bytes were observed and
     // before the contract observation reads it: only that observation can fail.
     const ports: ExactImplementationSettlementPorts = {

@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
@@ -325,6 +325,42 @@ describe("Claude SubagentStop capture through the session run binding", () => {
     expect(correlator(run, "agent-fg")).toMatchObject({ requestId: "request:alpha:1", role: "code-reviewer", attempt: 1 });
     expect(capturedText(run, run.requests[0]!)).toBe(payload);
     expect(await recordClaudeSpawnCorrelation(spawnPayload(prompt, "agent-fg"), bindingDirectory)).toEqual({ kind: "allow" });
+  });
+
+  /** The transcript as Claude Code 2.1.353+ leaves it for the stop hook: an attachment first, the handback not yet answered. */
+  const pendingRows = (prompt: string): string => [
+    { type: "attachment", attachment: { type: "queued_command", prompt: "unrelated" } },
+    { type: "user", sessionId: SESSION, message: { role: "user", content: prompt } },
+    { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: "SubagentHandback", input: { message: payload } }] } },
+  ].map((row) => `${JSON.stringify(row)}\n`).join("");
+
+  it("captures a handback still pending at the stop, from an agent whose prompt follows an attachment", async () => {
+    const run = await stagedRun("pending", ["request:alpha:1"]);
+    await bind(run);
+    const path = join(base, "pending.jsonl");
+    writeFileSync(path, pendingRows(issuedPrompt(run.requests[0]!)));
+
+    expect(await captureOrchestrationResult(stop("agent-pending", path), [])).toEqual({ kind: "passthrough" });
+
+    expect(correlator(run, "agent-pending")).toMatchObject({ requestId: "request:alpha:1" });
+    expect(capturedText(run, run.requests[0]!)).toBe(payload);
+  });
+
+  it("waits for the report's row to be written whole before it captures", async () => {
+    const run = await stagedRun("torn", ["request:alpha:1"]);
+    await bind(run);
+    const rows = pendingRows(issuedPrompt(run.requests[0]!));
+    const path = join(base, "torn.jsonl");
+    writeFileSync(path, rows.slice(0, -40));
+    const rest = setTimeout(() => appendFileSync(path, rows.slice(-40)), 150);
+
+    try {
+      expect(await captureOrchestrationResult(stop("agent-torn", path), [])).toEqual({ kind: "passthrough" });
+    } finally {
+      clearTimeout(rest);
+    }
+
+    expect(capturedText(run, run.requests[0]!)).toBe(payload);
   });
 
   it("leaves an ad-hoc agent alone when the session has no binding", async () => {

@@ -13,6 +13,7 @@
  * - on Pi the same finding is one report-only operator line, every time.
  */
 
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import fc from "fast-check";
@@ -137,6 +138,7 @@ function stopper(space: ReturnType<typeof workspace>, options: StopOptions = {})
     }),
     taskMutation: options.taskMutation ?? observeTaskMutation(COMMANDS, () => space.records),
     taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
+    lint: () => ({ ok: true, value: { kind: "clean" } }),
     hookStartedAtMs: 0,
   };
   return { stop: stopsOf(input, ports, options.root), counts, launches };
@@ -321,7 +323,7 @@ describe("the Task mutation check on Pi", () => {
       { load: () => graph(), getPath: () => join(space.root, ".pi", "state", "active_task_graph.json") },
       "T2",
       { kind: "read", events: [] },
-      { ...REPORT_ONLY_STOP_CHECK_PORTS, repositoryRoot: () => ({ ok: true as const, root: space.root }) },
+      { ...REPORT_ONLY_STOP_CHECK_PORTS, repositoryRoot: () => ({ ok: true as const, root: attemptRootAt(space.root) }) },
       notifyOperator,
       observeTaskMutation(COMMANDS, () => space.records),
     );

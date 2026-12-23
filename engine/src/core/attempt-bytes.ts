@@ -68,13 +68,25 @@ export type AttemptBytesSource = Readonly<{
 const ABSENT: BaselineDefect = Object.freeze({ kind: "absent" });
 
 /** One declared-artifact baseline field of a Task, as read. */
-function readBaseline(task: AttemptBytesSource, field: "attempt_artifact_baseline" | "artifact_baseline", label: string): BaselineRead {
+function readBaseline(
+  task: Pick<AttemptBytesSource, "attempt_artifact_baseline" | "artifact_baseline">,
+  field: "attempt_artifact_baseline" | "artifact_baseline",
+  label: string,
+): BaselineRead {
   const parsed = parseTaskBaselineField(task, field, field);
   if (parsed === undefined) return ABSENT;
   return parsed.ok
     ? Object.freeze({ kind: "recorded", baseline: parsed.value })
     : Object.freeze({ kind: "malformed", reason: `the ${label} baseline is malformed: ${parsed.errors.join("; ")}` });
 }
+
+/**
+ * The Task's proof baseline (`artifact_baseline`, its first) as read: the
+ * bytes an implementing attempt's I6 red may show beside its attempt
+ * baseline, and so the state the I6 repair returns the Task's own files to.
+ */
+export const proofBaselineOf = (task: Pick<AttemptBytesSource, "artifact_baseline">): BaselineRead =>
+  readBaseline(task, "artifact_baseline", "proof");
 
 export function attemptBytesOf(task: AttemptBytesSource): AttemptBytes {
   const attempt = readBaseline(task, "attempt_artifact_baseline", "attempt");
@@ -84,7 +96,7 @@ export function attemptBytesOf(task: AttemptBytesSource): AttemptBytes {
       : Object.freeze({ kind: "attesting-unbound", attempt });
   }
   return attempt.kind === "recorded"
-    ? Object.freeze({ kind: "implementing", attempt: attempt.baseline, proof: readBaseline(task, "artifact_baseline", "proof") })
+    ? Object.freeze({ kind: "implementing", attempt: attempt.baseline, proof: proofBaselineOf(task) })
     : Object.freeze({ kind: "implementing-unbound", attempt });
 }
 
@@ -113,6 +125,33 @@ const preImplementationBaselines = (bytes: AttemptBytes): readonly DeclaredBasel
     .exhaustive();
 
 /**
+ * What one run shows of one implementation file, measured against the
+ * pre-implementation baselines (ADR-0127, ADR-0154):
+ * - `pre-implementation`: its bytes are those of some baseline;
+ * - `written`: its bytes were observed, every baseline records the file, and
+ *   none holds those bytes;
+ * - `not-shown`: the run holds no bytes for it (it moved while the runner
+ *   ran, or the scope never named it), or a baseline records no entry for it.
+ */
+type ImplementationFileBytes = "pre-implementation" | "written" | "not-shown";
+
+/**
+ * The one per-file reading both byte rules derive from, or null when the run
+ * shows no bytes at all: its scope was unobserved, or the attempt is unbound.
+ */
+function preImplementationReading(scope: RunScope, bytes: AttemptBytes): ((file: string) => ImplementationFileBytes) | null {
+  const shown = shownBytes(scope);
+  const baselines = preImplementationBaselines(bytes);
+  if (shown === null || baselines.length === 0) return null;
+  return (file) => {
+    if (entryFor(shown, file) === undefined) return "not-shown";
+    const entries = baselines.map((baseline) => entryFor(baseline, file));
+    if (entries.some((entry) => entry !== undefined && shows(shown, entry))) return "pre-implementation";
+    return entries.every((entry) => entry !== undefined) ? "written" : "not-shown";
+  };
+}
+
+/**
  * Whether an I6 red ran over the code before this Task's implementation:
  * each implementation file holds its attempt-baseline bytes or its
  * proof-baseline bytes. A file the Task creates is missing in both, so its
@@ -125,14 +164,30 @@ export function runShowsPreImplementationBytes(
   bytes: AttemptBytes,
   implementationFiles: readonly string[],
 ): boolean {
-  const shown = shownBytes(scope);
-  const baselines = preImplementationBaselines(bytes);
-  if (shown === null || baselines.length === 0) return false;
-  return implementationFiles.every((file) =>
-    baselines.some((baseline) => {
-      const entry = entryFor(baseline, file);
-      return entry !== undefined && shows(shown, entry);
-    }));
+  const reading = preImplementationReading(scope, bytes);
+  return reading !== null && implementationFiles.every((file) => reading(file) === "pre-implementation");
+}
+
+/**
+ * The first implementation file this run shows written (loom#397): its bytes
+ * were observed and match the entry of no pre-implementation baseline (the
+ * attempt's, nor the proof's when recorded). The run therefore ran after a
+ * write to it, whatever made the write: an Edit, a script, `sed -i`, a
+ * formatter. The bytes are their own witness, so a write the ledger never
+ * saw still counts.
+ *
+ * It fails closed toward "no witness": an unobserved scope, a file that moved
+ * during the run, an unbound attempt, or a baseline that records no entry
+ * for the file shows no write, and the judge then has only the ledger's
+ * FileWrite facts. Null when no implementation file is shown written.
+ */
+export function implementationFileShownWritten(
+  scope: RunScope,
+  bytes: AttemptBytes,
+  implementationFiles: readonly string[],
+): string | null {
+  const reading = preImplementationReading(scope, bytes);
+  return reading === null ? null : implementationFiles.find((file) => reading(file) === "written") ?? null;
 }
 
 /** What `attemptScope` reads of a Task. */

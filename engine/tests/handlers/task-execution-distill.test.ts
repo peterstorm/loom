@@ -6,6 +6,7 @@
  * could not prove itself and discard the snapshot only after the settlement
  * is persisted; and Proof reconcile leaves a Distill Task exactly as it is.
  */
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -147,7 +148,7 @@ function settle(
   return settleAndPersistExactImplementation(
     stateFile,
     settlementFacts(authority, testResult, modified, { taskCompleted }),
-    productionExactSettlementPorts(repo.root, repo.statePath),
+    productionExactSettlementPorts(attemptRootAt(repo.root), repo.statePath),
     snapshots,
   );
 }
@@ -496,7 +497,7 @@ describe("the Pi result transport", () => {
     writeFileSync(join(repo.root, "src/a.ts"), "export const a = 1 as number;\n");
     const outcome = await applyImplementationPiResult({
       store: manager(repo),
-      repository: { root: () => repo.root, isRepo: () => true },
+      repository: { root: () => attemptRootAt(repo.root), isRepo: () => true },
       authoritativeStatePath: repo.statePath,
       agentType: DISTILL_AGENT,
       result: { agent: DISTILL_AGENT, task: "Task ID: T3", exitCode: 0, messages: messagesOf(repo) },
@@ -539,7 +540,7 @@ describe("Proof reconcile and a Distill Task", () => {
   it("returns a Distill Task unchanged whatever evidence it is handed", () => {
     const undispatched = distillTask();
     const reconciled = reconcileTaskFromStoredEvidence(
-      undispatched, [...SCOPE], parseNewTestEvidence(true, "2 new test methods"), preI6DefaultVerificationManifest(), NO_CONTRACT_TASK_OBSERVATION,
+      undispatched, [...SCOPE], parseNewTestEvidence(true, "2 new test methods"), preI6DefaultVerificationManifest(), NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" },
     );
     expect(reconciled).toBe(undispatched);
   });
@@ -555,6 +556,16 @@ describe("Proof reconcile and a Distill Task", () => {
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("still has 1 task(s) with unsatisfied implementation proof") });
     expect(taskOf(repo)).toEqual(before);
     expect(before.proof?.state).toBe("pending");
+  });
+
+  it("does not lint a Distill Task it leaves as it is, so an unusable rule file cannot abort the reconcile", async () => {
+    const repo = repository([{ ...distillTask(), files_modified: ["src/a.ts"] }]);
+    write(repo.root, ".claude/linter/rules/config.json", "{ not json");
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const result = await reconcileImplementationProof("", ["--wave", "1"]);
+
+    expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("still has 1 task(s) with unsatisfied implementation proof") });
   });
 
   it("does not flip the Proof of a Distill Task settled on the restored basis, even after its scope moved on", async () => {

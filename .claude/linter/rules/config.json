@@ -283,6 +283,30 @@
           ],
           "reason": "the standalone lineage contract parses its record with one strict zod schema"
         },
+        "engine/src/core/change-gate-receipt.ts": {
+          "allow": [
+            "zod/v4"
+          ],
+          "reason": "a Change Gate receipt read from disk is parsed by one strict zod schema (ADR-0163)"
+        },
+        "engine/src/core/branch-review.ts": {
+          "allow": [
+            "zod/v4"
+          ],
+          "reason": "a Branch Review record read from disk is parsed by one strict zod schema (ADR-0166)"
+        },
+        "engine/src/core/gate-exception.ts": {
+          "allow": [
+            "zod/v4"
+          ],
+          "reason": "a declared gate exception is parsed by one strict zod schema and its type derived from it (ADR-0163, ADR-0165)"
+        },
+        "engine/src/core/remediation-gate.ts": {
+          "allow": [
+            "zod/v4"
+          ],
+          "reason": "the registered gate evidence is parsed by a strict zod schema and its type derived from it (ADR-0163)"
+        },
         "engine/src/core/reviewer-protocol.ts": {
           "allow": [
             "jsonc-parser"
@@ -391,7 +415,7 @@
     },
     {
       "module": "engine/src/orchestration/",
-      "description": "The orchestration shell: drives the pure core and owns filesystem, protected-state and Git effects. Imports inward — the core, utils, the type barrel, config, the state manager and the pure machine evidence — plus node builtins, zod and ts-pattern; never the hook handlers, the linter or the parsers.",
+      "description": "The orchestration shell: drives the pure core and owns filesystem, protected-state and Git effects. Imports inward — the core, utils, the type barrel, config, the state manager, the Attempt Code Root type with the minter for an isolated one, and the pure machine evidence — plus node builtins, zod and ts-pattern; never the hook handlers, the linter or the parsers.",
       "allow": [
         "./",
         "engine/src/orchestration/",
@@ -401,6 +425,7 @@
         "engine/src/config",
         "engine/src/state-manager",
         "engine/src/machine/evidence",
+        "engine/src/attempt-workspace",
         "node:",
         "zod",
         "ts-pattern"
@@ -413,7 +438,7 @@
     },
     {
       "module": "engine/src/handlers/",
-      "description": "The hook and helper entry points — the outermost shell. May import every inner layer (the core, orchestration, utils, machine, parsers, the linter's index/loader/rule-sources, the type barrel, config, the state manager, the routing table and the two sidecars) plus node builtins, zod and ts-pattern; only the CLI and the routing table may import a handler, never the reverse of that.",
+      "description": "The hook and helper entry points — the outermost shell. May import every inner layer (the core, orchestration, utils, machine, parsers, the linter's index/loader/rule-sources, the type barrel, config, the state manager, the routing table, the attempt workspace and the two sidecars) plus node builtins, zod and ts-pattern; only the CLI and the routing table may import a handler, never the reverse of that.",
       "allow": [
         "./",
         "engine/src/handlers/",
@@ -429,6 +454,7 @@
         "engine/src/config",
         "engine/src/state-manager",
         "engine/src/handler-routes",
+        "engine/src/attempt-workspace",
         "engine/src/implementation-attempt-sidecar",
         "engine/src/graph-agent-observation",
         "engine/src/stop-check-note-sidecar",
@@ -640,6 +666,17 @@
         "engine/src/machine",
         "engine/src/implementation-attempt-sidecar",
         "engine/src/utils/describe-cause",
+        "node:"
+      ],
+      "deny": []
+    },
+    {
+      "module": "engine/src/attempt-workspace.ts",
+      "description": "Where an Implementation Attempt's code is (ADR-0167): the one minter of the Attempt Code Root and the two observers that find it from a State File path. Imports config (the project boundary), workspace-digest (the Git root resolver and its root type), the no-follow base directory type and node builtins.",
+      "allow": [
+        "engine/src/config",
+        "engine/src/utils/no-follow-fs",
+        "engine/src/utils/workspace-digest",
         "node:"
       ],
       "deny": []
@@ -986,7 +1023,6 @@
     "engine/tests/handlers/subagent-stop/advance-phase.test.ts::engine/tests/utils/find-file.test.ts@b2d8255c",
     "engine/tests/handlers/subagent-stop/dispatch-acceptance-stop-check.test.ts::engine/tests/acceptance/affected-stop-check.acceptance.test.ts@57784c35",
     "engine/tests/handlers/subagent-stop/dispatch-acceptance-stop-check.test.ts::engine/tests/acceptance/stop-check-plan-affected.acceptance.test.ts@57784c35",
-    "engine/tests/handlers/subagent-stop/dispatch-acceptance-stop-check.test.ts::engine/tests/handlers/subagent-stop/dispatch-acceptance-stop-check.test.ts@6a1434fa",
     "engine/tests/handlers/subagent-stop/update-task-status-project-boundary.test.ts::engine/tests/handlers/i6-settlement.matrix.test.ts@1cc2ef38",
     "engine/tests/handlers/subagent-stop/update-task-status-project-boundary.test.ts::engine/tests/handlers/subagent-stop/update-task-status-project-boundary.test.ts@eed7905c",
     "engine/tests/handlers/task-execution-attempt-registration.test.ts::engine/tests/core/spawn-graph-observation.test.ts@2dc8f735",
@@ -1534,7 +1570,6 @@
     "engine/src/machine/extract-evidence.ts::pretestify",
     "engine/src/machine/report-discovery.ts::failsafe-summary.xml",
     "engine/src/orchestration/completion-check-runner.ts::core.excludesFile",
-    "engine/src/orchestration/distill-snapshot.ts::reference-transaction",
     "engine/src/orchestration/git-remediation.ts::.git/index",
     "engine/src/orchestration/git-remediation.ts::.git/index.lock",
     "engine/src/orchestration/harness-capture-runtime.ts::subagent-stop/dispatch",
@@ -1699,7 +1734,6 @@
     "engine/src/handlers/helpers/programs/standalone.ts::resumeAwaitingRefutation",
     "engine/src/handlers/helpers/programs/standalone.ts::resumeAwaitingResults",
     "engine/src/handlers/helpers/programs/standalone.ts::resumeStandaloneFacade",
-    "engine/src/handlers/helpers/programs/standalone.ts::startStandaloneFacade",
     "engine/src/handlers/helpers/programs/wave-gate-replacement.ts::exhaustedWaveReviewerAttempts",
     "engine/src/handlers/helpers/programs/wave-gate-replacement.ts::recoverOrphanedWaveGateFacade",
     "engine/src/handlers/helpers/programs/wave-gate-replacement.ts::restartWaveGateFacade",

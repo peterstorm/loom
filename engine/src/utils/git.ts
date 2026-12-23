@@ -514,6 +514,19 @@ export function changedPaths(root: string, source: ChangedPathSource): readonly 
   return gitPathListing(root, changedPathListing(source));
 }
 
+/**
+ * The repository-relative paths whose worktree bytes differ from `revision`,
+ * a renamed file under both its names. Untracked files are not among them.
+ * It re-hashes content, so it runs where `changedPathListing` says such a
+ * listing must. THROWS on failure, like `changedPaths`.
+ */
+export function changedPathsSince(root: string, revision: string): readonly string[] {
+  return gitPathListing(root, {
+    hashing: "content-hashing",
+    argv: ["diff", ...DIFF_DRIVER_SUPPRESSION, "--name-only", "--no-renames", "-z", "--end-of-options", revision, "--"],
+  });
+}
+
 export type GitTrackedResult =
   | Readonly<{ ok: true; tracked: boolean }>
   | Readonly<{ ok: false; error: string }>;

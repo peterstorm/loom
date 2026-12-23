@@ -8,6 +8,8 @@ import {
   type ImplementationAttemptAuthority,
   type ImplementationAttemptSettlementReceipt,
 } from "../../src/core/implementation-completion";
+import { changedFileLintFailureKind, lintFindingOf } from "../../src/core/changed-file-lint";
+import { nonEmptyOf } from "../../src/core/orchestration-contract/identity";
 import { environmentFault } from "../../src/core/attempt-fault";
 import {
   authorizeImplementationSpawn,
@@ -587,6 +589,28 @@ describe("the retry appendix carries the predecessor's contract violations (FR-0
   it("adds no violation section to a retry whose predecessor violated no contract", () => {
     const { disposition } = retryOf(["proof:task-completed"]);
     expect(disposition.promptAppendix.split("\n")).toHaveLength(1);
+  });
+
+  describe("the lint section (ADR-0164)", () => {
+    const findingAt = (line: number) => lintFindingOf({ path: "src/order.ts", line, rule: "no-nested-ternary", text: "x ".repeat(80), fixHint: "use match" });
+    const many = nonEmptyOf(findingAt(1), ...Array.from({ length: 39 }, (_, index) => findingAt(index + 2)));
+
+    it("leads with the skew, then lists the findings that fit and counts the rest", () => {
+      const { disposition } = retryOf([changedFileLintFailureKind({ findings: many, skew: "other rules ran" }, 4_096)]);
+      const lines = disposition.promptAppendix.split("\n");
+      const heading = lines.findIndex((line) => line.startsWith("Full-lint findings"));
+      expect(lines[heading + 1]).toBe("  ⚠ other rules ran");
+      expect(lines[heading + 2]).toBe(`  - ${many[0]}`);
+      const shown = lines.filter((line) => line.startsWith("  - src/order.ts:")).length;
+      expect(shown).toBeGreaterThan(1);
+      expect(shown).toBeLessThan(many.length);
+      expect(lines).toContain(`  - and ${many.length - shown} more findings not shown`);
+    });
+
+    it("shows an entry it cannot read verbatim", () => {
+      const unreadable = "proof:changed-files-fail-lint {\"omitted\":0, truncated";
+      expect(retryOf([unreadable]).disposition.promptAppendix.split("\n")).toContain(`  - unreadable receipt entry: ${JSON.stringify(unreadable)}`);
+    });
   });
 
   describe("an amended export binding withdraws what the stamp no longer binds (ADR-0105)", () => {

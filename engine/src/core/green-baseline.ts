@@ -14,7 +14,8 @@
  * behaviour, and is an implementation.
  *
  * It reads the epoch exactly as I6 does (`readImplementationEpoch`: the same
- * admitted, qualifying runs, the same first implementation write) and a run
+ * admitted, qualifying runs, the same first implementation write, witnessed
+ * by a ledger write or by a run's observed bytes, loom#397) and a run
  * is green by I6's one rule (`isGreenRun`). The green is bound as I6's red is
  * (ADR-0127): it must have run over each implementation file at its
  * attempt-baseline or proof-baseline bytes, so a green over bytes the attempt
@@ -26,7 +27,7 @@
 import { match } from "ts-pattern";
 import type { Evidence } from "../machine/types";
 import type { NonEmpty } from "./orchestration-contract";
-import { isGreenRun, readImplementationEpoch, type EpochReading, type QualifyingRun } from "./red-then-green";
+import { isGreenRun, precedesFirstImplementationWrite, readImplementationEpoch, type EpochReading, type QualifyingRun } from "./red-then-green";
 import type { RunRef, TestFileClassification } from "./red-then-green-types";
 import type { TestEvidencePolicy } from "./test-evidence-policy";
 
@@ -43,7 +44,7 @@ export type RefactorFiles = Readonly<{ testFiles: NonEmpty<string>; implementati
  * - `green-missing`: the first implementation write came before every
  *   qualifying green over the pre-implementation bytes. `untrustedOnly` is
  *   true when the epoch holds a TestRun that did not qualify, a green before
- *   the write over other bytes, or the Task's test result is Pi-structured:
+ *   the write that shows no pre-implementation bytes, or the Task's test result is Pi-structured:
  *   tests ran, but none counts.
  */
 export type JudgedGreenBaselineGap =
@@ -105,8 +106,7 @@ const classificationOf = (files: RefactorFiles): TestFileClassification => Objec
 
 /** The qualifying greens before the epoch's first implementation write, split by whether each ran over the pre-implementation bytes. */
 function greensBeforeWrite(epoch: EpochReading, testFiles: readonly string[]): Readonly<{ bound: QualifyingRun | undefined; unbound: boolean }> {
-  const writeIndex = epoch.firstImplementationWrite?.index ?? Number.POSITIVE_INFINITY;
-  const greens = epoch.qualifyingRuns.filter((run) => run.ref.index < writeIndex && isGreenRun(run, testFiles));
+  const greens = epoch.qualifyingRuns.filter((run) => precedesFirstImplementationWrite(epoch, run) && isGreenRun(run, testFiles));
   return Object.freeze({
     bound: greens.find((run) => run.overPreImplementationBytes),
     unbound: greens.some((run) => !run.overPreImplementationBytes),

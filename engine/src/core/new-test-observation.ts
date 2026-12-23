@@ -188,6 +188,8 @@ const sourceTextDetails = (tests: TestCount): string => [
   tests.python > 0 ? `python: ${tests.python} test functions` : "",
   tests.rust > 0 ? `rust: ${tests.rust} test attributes` : "",
   tests.lua > 0 ? `lua: ${tests.lua} it/test` : "",
+  tests.csharp > 0 ? `csharp: ${tests.csharp} test attributes` : "",
+  tests.powershell > 0 ? `powershell: ${tests.powershell} It` : "",
 ].filter(Boolean).join("; ");
 
 const presentParts = (...parts: readonly (string | null)[]): string =>

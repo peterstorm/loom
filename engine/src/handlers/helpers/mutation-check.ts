@@ -37,7 +37,7 @@ import {
 import { observeTaskMutationDigest, writeTaskMutationRecord } from "../../orchestration/task-mutation-record";
 import { runTaskMutationCheck, type TaskMutationRunInput } from "../../orchestration/task-mutation-runner";
 import { describeCause } from "../../utils/describe-cause";
-import type { CanonicalRepositoryRoot } from "../../utils/workspace-digest";
+import type { AttemptRepositoryRoot } from "../../attempt-workspace";
 import { PRODUCTION_STOP_CHECK_PORTS, type StopCheckShellPorts } from "../subagent-stop/acceptance-stop-check";
 import { argumentValue, unconsumedValueArguments } from "./cli-args";
 
@@ -79,7 +79,7 @@ function parseTaskArgument(args: readonly string[]): Readonly<{ ok: true; taskId
 async function runAndRecord(
   graph: TaskGraph,
   duty: OwedTaskMutation,
-  root: CanonicalRepositoryRoot,
+  root: AttemptRepositoryRoot,
   ports: MutationCheckPorts,
 ): Promise<Readonly<{ ok: true; result: TaskMutationResult }> | Readonly<{ ok: false; message: string }>> {
   const before = observeTaskMutationDigest(root, duty);

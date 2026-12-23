@@ -12,7 +12,8 @@
 
 import { readFileSync, realpathSync } from "node:fs";
 import type { HookHandler, HookResult } from "../../types";
-import { machineSource, observeResolvedTaskGraphProjectBoundary } from "../../config";
+import { machineSource } from "../../config";
+import { observeAttemptCodeRoot } from "../../attempt-workspace";
 import { IMPL_AGENTS } from "../../core/agent-catalog-projections";
 import { StateManager } from "../../state-manager";
 import { stripNamespace } from "../../utils/strip-namespace";
@@ -355,14 +356,14 @@ export const runUpdateTaskStatus = async (
   // settlement compares with the root go through the one supplied-path entry
   // point, so a write named through a symlinked alias of the repository is
   // credited as the repository's own.
-  const boundary = observeResolvedTaskGraphProjectBoundary(mgr.getPath());
-  if (!boundary.ok) {
+  const codeRoot = observeAttemptCodeRoot(mgr.getPath());
+  if (!codeRoot.ok) {
     return settleFault(mgr, authority, environmentFault(
       "project-boundary-unavailable",
-      `Claude TaskGraph project boundary unavailable: ${boundary.error}`,
+      `Claude TaskGraph project boundary unavailable: ${codeRoot.reason}`,
     ));
   }
-  const repositoryRoot = boundary.value.root;
+  const repositoryRoot = codeRoot.root;
 
   // Invalid path evidence makes the attempt's byte effects unobservable, so
   // it settles under the lock and conservatively invalidates changed-byte

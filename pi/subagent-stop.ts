@@ -25,6 +25,7 @@
  * aborts its siblings.
  */
 
+import { observeChangedFileLint } from "../engine/src/handlers/helpers/changed-file-lint-observation";
 import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { match } from "ts-pattern";
 import { settleSpecCheck } from "../engine/src/core/spec-check";
@@ -37,6 +38,7 @@ import {
 } from "../engine/src/core/review-output";
 import { isRecord } from "../engine/src/core/plain-record";
 import { observeTaskGraphProjectBoundary } from "../engine/src/config";
+import { observeAttemptCodeRoot } from "../engine/src/attempt-workspace";
 import { StateManager } from "../engine/src/state-manager";
 import type { Task, TaskGraph } from "../engine/src/types";
 import { fsSessionRegistry, parseSessionId } from "../engine/src/machine";
@@ -52,7 +54,6 @@ import {
 } from "../engine/src/orchestration/harness-capture-runtime";
 import type { SessionRunBinding } from "../engine/src/orchestration/session-run-bindings";
 import { parseIsoInstant } from "../engine/src/core/implementation-completion";
-import { WORKER_EVIDENCE_CAPABILITIES } from "../engine/src/core/worker-result";
 import {
   REPORT_ONLY_STOP_CHECK_PORTS,
   type StopCheckShellPorts,
@@ -115,7 +116,7 @@ import {
   withdrawPiUndispatchedAttempt,
 } from "./review-run-authority";
 import type { TrustedReviewWitnesses } from "./trusted-review-witness";
-import { captureAgyWorkerResult, capturePiSubagentResult, classifyPiEmissionStartupRefusal } from "./review-capture";
+import { capturePiSubagentResult, classifyPiEmissionStartupRefusal } from "./review-capture";
 import { describeCause } from "./cleanup-actions";
 import {
   pointerLeaseOnly,
@@ -196,7 +197,8 @@ const reservedImplementationTaskIds = (reservation: PiSpawnReservation | undefin
  * The stop checks, report-only: Pi settles after the subagent has ended, so
  * a failing owed acceptance testcase or affected test, a Task mutation check
  * that is missing, stale or left survivors (ADR-0071), and a Task owner check
- * that is missing, stale or left a finding the Task answers (ADR-0092), is an
+ * that is missing, stale or left a finding the Task answers (ADR-0092), or a
+ * changed file that fails full-tier lint (ADR-0164), is an
  * operator note here, never a block. The affected check runs over the changed files of
  * the child's own epoch in the parent ledger (`ledger`, FR-035), the same epoch
  * settlement judges. The checks are total, so they never raise a processing
@@ -211,6 +213,7 @@ export async function reportImplementationStopChecks(
   notifyOperator: (line: string) => void = piStderrNote,
   taskMutation: StopChecksInput["taskMutation"] = observeTaskMutation(LOOM_COMMANDS),
   taskOwnerCheck: StopChecksInput["taskOwnerCheck"] = observeTaskOwnerCheck(LOOM_COMMANDS),
+  lint: StopChecksInput["lint"] = observeChangedFileLint,
 ): Promise<StopCheckNote | null> {
   if (taskId === null) return null;
   const outcome = await runStopChecks({
@@ -221,6 +224,7 @@ export async function reportImplementationStopChecks(
     changedFiles: epochChangedFiles(ledger, ports),
     taskMutation,
     taskOwnerCheck,
+    lint,
     hookStartedAtMs: ports.now(),
   }, ports);
   const line = stopChecksReportLine(taskId, outcome);
@@ -922,18 +926,20 @@ async function processPiResult(
   // cross into it.
   const evidence = resultEvidenceCapabilityOf(result);
   const resultFailed = piSubagentResultFailed(result);
-  const observationRefusal = resultFailed && runBound
-    ? terminalCaptureRefusal(
-        "agent-failed",
-        `${agentType} exited without a successful result (${piSubagentFailureSignals(result)})`,
-      )
-    : null;
-  // An agy result carries only the final answer, never tool-call evidence:
-  // request-bound capture binds that answer, recording read coverage
-  // unobservable when a standalone review run requires it.
-  const captureOutcome = evidence === WORKER_EVIDENCE_CAPABILITIES.agy
-    ? await captureAgyWorkerResult(toolCallId, resultIndex, agentType, result.messages, durableRunBinding, observationRefusal)
-    : await capturePiSubagentResult(toolCallId, resultIndex, agentType, result.messages, durableRunBinding, observationRefusal);
+  const captureOutcome = await capturePiSubagentResult(
+    toolCallId,
+    resultIndex,
+    agentType,
+    result.messages,
+    durableRunBinding,
+    resultFailed && runBound
+      ? terminalCaptureRefusal(
+          "agent-failed",
+          `${agentType} exited without a successful result (${piSubagentFailureSignals(result)})`,
+        )
+      : null,
+    evidence,
+  );
   if (captureOutcome.kind === "captured" && durableRunBinding !== null && resultSessionId !== null) {
     try {
       reviewWitnesses.remember(resultSessionId, durableRunBinding, agentType, result.task, captureOutcome);
@@ -984,17 +990,10 @@ async function processPiResult(
     );
   }
   const store = settlementMgr;
-  // One observation owns both Pi adapters. A Git failure throws and the
-  // per-result shell records infrastructure failure; it never substitutes the
-  // runtime checkout or cwd for the TaskGraph's project boundary.
-  // The root is resolved once, here (ADR-0116), so every path settlement
-  // compares with it is spelled the way the root is.
+  // A Git failure throws and the per-result shell records infrastructure
+  // failure; it never substitutes the runtime checkout or cwd for the
+  // TaskGraph's project boundary.
   const projectBoundary = observeTaskGraphProjectBoundary(mgr.getPath());
-  const projectRoot = resolveBaseDirectory(projectBoundary.root);
-  const repository: RepositoryProbe = {
-    root: () => projectRoot,
-    isRepo: () => projectBoundary.kind === "git-repository",
-  };
   const parentPrompt = event.content
     .filter((c: { type: string }) => c.type === "text")
     .map((c: { type: string; text?: string }) => c.text ?? "")
@@ -1028,8 +1027,6 @@ async function processPiResult(
         completedPhase: route.applier.phase,
         result,
         now: new Date().toISOString(),
-        // Phase artifacts and implementation settlement consume the same
-        // TaskGraph Project Boundary observed above.
         phaseArtifactBaseDir: projectBoundary.root,
       }));
     case "decompose": {
@@ -1049,6 +1046,13 @@ async function processPiResult(
       }));
     }
     case "implementation": {
+      // Resolved once, here (ADR-0116), so every path settlement compares with it is spelled the way the root is.
+      const codeRoot = observeAttemptCodeRoot(mgr.getPath());
+      if (!codeRoot.ok) throw new Error(codeRoot.reason);
+      const repository: RepositoryProbe = {
+        root: () => codeRoot.root,
+        isRepo: () => projectBoundary.kind === "git-repository",
+      };
       // One read of the child's epoch, shared by the report-only stop checks (I7) and settlement (I6).
       const ledger = piImplementationLedger(batch.resultSessionId, batch.grantTokens.get(resultIndex) ?? null, agentType, fsSessionRegistry);
       const stubNote = await reportContractStubs(mgr, reservedItem?.taskId ?? null, batch.notifyOperator);

@@ -15,6 +15,23 @@
  * Pure: the diff and the annotation sources arrive as text.
  */
 
+import {
+  appliesCSharpProperty,
+  assertsInCSharp,
+  CSHARP_CHECK_METHOD,
+  CSHARP_CODE,
+  csharpCodeLine,
+  csharpTestDeclarations,
+  type CSharpLexicalState,
+} from "./csharp-test-source";
+import {
+  assertsInPester,
+  pesterTestDeclarations,
+  POWERSHELL_CODE,
+  powershellCodeLine,
+  type PowerShellLexicalState,
+} from "./powershell-test-source";
+
 // --- JVM test-defining annotations ---
 
 /**
@@ -144,6 +161,8 @@ export interface TestCount {
   readonly python: number;
   readonly rust: number;
   readonly lua: number;
+  readonly csharp: number;
+  readonly powershell: number;
   readonly total: number;
 }
 
@@ -159,6 +178,10 @@ const isTestSourcePath = (path: string): boolean =>
   /(?:^|\/)(?:test_[^/]+|[^/]+_test)\.py$/.test(path) ||
   /\.(?:test|spec)\.[jt]sx?$/.test(path) ||
   /(?:^|\/)[^/]+_(?:spec|test)\.lua$/.test(path) ||
+  // A .NET test project is a directory named for it, as Acme.Core.Tests.
+  /(?:^|\/)[^/]*\.\w*Tests?\/(?:.*\/)?[^/]+\.cs$/.test(path) ||
+  /Tests?\.cs$/.test(path) ||
+  /\.tests?\.ps1$/i.test(path) ||
   /\.rs$/.test(path);
 
 /**
@@ -247,7 +270,7 @@ function parseGitPatchPath(raw: string, prefix: "a/" | "b/"): GitPatchPath | nul
 const isHunkHeader = (line: string): boolean =>
   /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@(?: .*)?$/.test(line);
 
-const languageOfTestSource = (path: string | null): "java" | "ts" | "python" | "rust" | "lua" | "unknown" | null => {
+const languageOfTestSource = (path: string | null): "java" | "ts" | "python" | "rust" | "lua" | "csharp" | "powershell" | "unknown" | null => {
   if (path === null) return null; // Lexical projection only; never evidence.
   if (!isTestSourcePath(path)) return "unknown";
   if (path.endsWith(".java")) return "java";
@@ -255,6 +278,8 @@ const languageOfTestSource = (path: string | null): "java" | "ts" | "python" | "
   if (path.endsWith(".py")) return "python";
   if (path.endsWith(".rs")) return "rust";
   if (path.endsWith(".lua")) return "lua";
+  if (path.endsWith(".cs")) return "csharp";
+  if (/\.psm?1$/i.test(path)) return "powershell";
   return "unknown";
 };
 
@@ -403,6 +428,8 @@ export function countNewTests(
   let python = 0;
   let rust = 0;
   let lua = 0;
+  let csharp = 0;
+  let powershell = 0;
   let runnerCall = IDLE_RUNNER_CALL;
 
   for (const line of lines) {
@@ -421,9 +448,14 @@ export function countNewTests(
     if (language === "python" && /\bdef\s+test_/.test(code)) python++;
     if (language === "rust" && RUST_TEST_ATTRIBUTE.test(code)) rust++;
     if (language === "lua") lua += luaTestDeclarations(code);
+    if (language === "csharp") csharp += csharpTestDeclarations(code);
+    if (language === "powershell") powershell += pesterTestDeclarations(code);
   }
 
-  return { java, ts, python, rust, lua, total: java + ts + python + rust + lua };
+  return {
+    java, ts, python, rust, lua, csharp, powershell,
+    total: java + ts + python + rust + lua + csharp + powershell,
+  };
 }
 
 /** The simple names of every annotation an added Java test-source line applies, outside `decidedByRun` (pure). */
@@ -476,6 +508,8 @@ type AssertionLexicalState = Readonly<{
   jsxExpressionOwnerDepth: number;
   /** The level (count of `=`) of the Lua long bracket (`[==[ … ]==]`, a long string or a `--[[` long comment) still open. */
   luaLongBracketLevel: number | null;
+  csharp: CSharpLexicalState;
+  powershell: PowerShellLexicalState;
 }>;
 
 const INITIAL_ASSERTION_STATE: AssertionLexicalState = Object.freeze({
@@ -489,6 +523,8 @@ const INITIAL_ASSERTION_STATE: AssertionLexicalState = Object.freeze({
   jsxExpressionDepth: 0,
   jsxExpressionOwnerDepth: 0,
   luaLongBracketLevel: null,
+  csharp: CSHARP_CODE,
+  powershell: POWERSHELL_CODE,
 });
 
 const isTripleQuote = (quote: AssertionQuote): quote is "'''" | '"""' =>
@@ -655,7 +691,16 @@ function assertionCodeLine(
   initial: AssertionLexicalState,
   path: string | null,
 ): Readonly<{ code: string; state: AssertionLexicalState }> {
-  if (languageOfTestSource(path) === "lua") return luaCodeLine(line, initial);
+  const language = languageOfTestSource(path);
+  if (language === "lua") return luaCodeLine(line, initial);
+  if (language === "csharp") {
+    const { code, state } = csharpCodeLine(line, initial.csharp);
+    return Object.freeze({ code, state: Object.freeze({ ...initial, csharp: state }) });
+  }
+  if (language === "powershell") {
+    const { code, state } = powershellCodeLine(line, initial.powershell);
+    return Object.freeze({ code, state: Object.freeze({ ...initial, powershell: state }) });
+  }
   let blockCommentDepth = initial.blockCommentDepth;
   let quote = initial.quote;
   let rustRawStringHashes = initial.rustRawStringHashes;
@@ -670,7 +715,6 @@ function assertionCodeLine(
   let escaped = false;
   let code = "";
   const isTsx = path !== null && /\.[jt]sx$/.test(path);
-  const language = languageOfTestSource(path);
 
   for (let index = 0; index < line.length; index += 1) {
     const char = line[index];
@@ -814,6 +858,7 @@ function assertionCodeLine(
   if (quote === "'" && !continuedOrdinaryQuote) quote = null;
   if (quote === '"' && language !== "rust" && !continuedOrdinaryQuote) quote = null;
   const state = Object.freeze({
+    ...initial,
     blockCommentDepth,
     quote,
     rustRawStringHashes,
@@ -823,7 +868,6 @@ function assertionCodeLine(
     jsxAttributeQuote,
     jsxExpressionDepth,
     jsxExpressionOwnerDepth,
-    luaLongBracketLevel: initial.luaLongBracketLevel,
   });
   return Object.freeze({ code, state });
 }
@@ -951,32 +995,51 @@ const JQWIK_CHECK_ANNOTATIONS: ReadonlySet<string> = Object.freeze(new Set(["Pro
 const BOOLEAN_METHOD_DECLARATION = /\b(?:boolean|Boolean)\s+[A-Za-z_$][\w$]*\s*\(/;
 const METHOD_DECLARATION = /\b[A-Za-z_$][\w$<>,[\]]*\s+[A-Za-z_$][\w$]*\s*\(/;
 
+/** How a language whose property tests may return their check asserts: by a statement, or by a property method of a checked type. */
+type ReturnedCheckRule = Readonly<{
+  asserts: (code: string) => boolean;
+  appliesProperty: (code: string) => boolean;
+  checkMethod: RegExp;
+}>;
+
+const RETURNED_CHECK_RULES: Readonly<Record<"java" | "csharp", ReturnedCheckRule>> = Object.freeze({
+  java: Object.freeze({
+    asserts: (code: string) => JAVA_ASSERTION.test(code),
+    appliesProperty: (code: string) => appliesAnnotationIn(code, JQWIK_CHECK_ANNOTATIONS),
+    checkMethod: BOOLEAN_METHOD_DECLARATION,
+  }),
+  csharp: Object.freeze({ asserts: assertsInCSharp, appliesProperty: appliesCSharpProperty, checkMethod: CSHARP_CHECK_METHOD }),
+});
+
 /**
  * Count executable assertions in added diff lines (pure), at most one per
  * line. A jqwik `@Property` or `@Example` method declared to return `boolean`
- * is itself a check: jqwik fails the try that returns false. Its declaration
+ * is itself a check: jqwik fails the try that returns false. So is an FsCheck
+ * `[Property]` method that returns `bool` or `Property`. Its declaration
  * counts once, on the annotation's line or the first declaration after it.
  */
 export function countAssertions(diffContent: string): number {
   let count = 0;
-  let jqwikAnnotatedIn: string | null = null;
+  let propertyAnnotatedIn: string | null = null;
 
   for (const { path, code } of executableAddedLines(diffContent).lines) {
     if (!isAttributedPath(path)) continue;
     const language = languageOfTestSource(path);
-    if (language === "java") {
+    if (language === "java" || language === "csharp") {
+      const rule = RETURNED_CHECK_RULES[language];
       // Annotated: inferring them through the loop's own assignment below is circular (TS7022).
-      const jqwik: boolean = appliesAnnotationIn(code, JQWIK_CHECK_ANNOTATIONS) || jqwikAnnotatedIn === path;
-      const booleanCheck: boolean = jqwik && BOOLEAN_METHOD_DECLARATION.test(code);
-      jqwikAnnotatedIn = jqwik && !booleanCheck && !METHOD_DECLARATION.test(code) ? path : null;
-      if (booleanCheck || JAVA_ASSERTION.test(code)) count++;
+      const property: boolean = rule.appliesProperty(code) || propertyAnnotatedIn === path;
+      const returnsCheck: boolean = property && rule.checkMethod.test(code);
+      propertyAnnotatedIn = property && !returnsCheck && !METHOD_DECLARATION.test(code) ? path : null;
+      if (returnsCheck || rule.asserts(code)) count++;
       continue;
     }
-    jqwikAnnotatedIn = null;
+    propertyAnnotatedIn = null;
     if (language === "ts" && TYPESCRIPT_ASSERTION.test(code)) count++;
     if (language === "python" && PYTHON_ASSERTION.test(code)) count++;
     if (language === "rust" && RUST_ASSERTION.test(code)) count++;
     if (language === "lua" && LUA_ASSERTION.test(withoutLuaFunctionNames(code))) count++;
+    if (language === "powershell" && assertsInPester(code)) count++;
   }
 
   return count;

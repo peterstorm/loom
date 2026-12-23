@@ -21,7 +21,7 @@ import {
   securityFindingOrigin,
   standaloneDispositionStart,
 } from "../../src/core/security-disposition";
-import { parseStandaloneDispositionStartInput } from "../../src/core/standalone-disposition-machine";
+import { parseStandaloneDispositionStartBytes } from "../../src/core/standalone-disposition-machine";
 import { parseSecurityFindings, type SecurityFinding } from "../../src/core/security-findings";
 import { derivePublication } from "../../src/core/security-reports";
 import { parseCoverageSeeds } from "../../src/core/security-coverage";
@@ -159,11 +159,14 @@ describe("the decision set", () => {
     const disposition = ok(securityDisposition({ metadata: METADATA, locator: "/out/audit-1", findings: findings() }));
     const start = ok(standaloneDispositionStart(disposition));
     // The loader's OWN parser, not a re-implementation of its grammar.
-    const parsed = ok(parseStandaloneDispositionStartInput(start));
+    const parsed = ok(parseStandaloneDispositionStartBytes(new TextEncoder().encode(JSON.stringify(start))));
     expect(parsed.source.locator).toBe("/out/audit-1");
     expect(parsed.record.entries).toHaveLength(3);
     expect(parsed.record.revision).toEqual({ kind: "initial" });
     expect(parsed.previous).toBeNull();
+    // An audit is a first Fix Round, and the trichotomy decides every entry: none quotes an operator.
+    expect(parsed.record.round).toEqual({ kind: "first" });
+    expect(parsed.record.entries.every((entry) => entry.instruction === null)).toBe(true);
   });
 });
 

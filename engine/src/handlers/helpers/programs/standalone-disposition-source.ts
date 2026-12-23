@@ -2,7 +2,7 @@
 import { dirname, join } from "node:path";
 import { canonicalStructuralEquals } from "../../../core/orchestration-contract";
 import { parseBoundedReviewerJson } from "../../../core/reviewer-protocol";
-import { STANDALONE_LINEAGE_LIMITS } from "../../../core/standalone-lineage-contract";
+import { STANDALONE_LINEAGE_LIMITS, type StandalonePublicationReference } from "../../../core/standalone-lineage-contract";
 import {
   prepareStandaloneDisposition,
   readPublishedStandaloneDisposition,
@@ -105,6 +105,18 @@ function readRevision(source: StandaloneLineageSource, reference: StandaloneDisp
   const publication = inspectPublication(handle, registration, prepared, allowance);
   if (publication.published === null) throw new Error("selected disposition revision is not published; missing artifact/receipt is not historical absence");
   return publication.published;
+}
+
+/**
+ * The review a published disposition decided, as its registration names it:
+ * where a later Fix Round finds the source to authenticate before reading the
+ * previous round's disposition. The selection that follows re-proves the pair.
+ */
+export function readRegisteredDispositionSource(reference: StandaloneDispositionPublicationReference): ProgramParse<StandalonePublicationReference> {
+  try {
+    const handle = openStandalonePublicationRun(reference.locator, reference.runId);
+    return { ok: true, value: readRegistration(handle, budget()).input.source };
+  } catch (cause) { return { ok: false, message: cause instanceof Error ? cause.message : String(cause) }; }
 }
 
 /** Explicit revision selection. Never returns historical absence for an expected current publication. */

@@ -17,6 +17,7 @@
  * its own; these are the defaults, not the only legal shape.
  */
 
+import { attemptRootAt } from "./attempt-code-root";
 import { join } from "node:path";
 import {
   MAX_AFFECTED_RUNNER_TIMEOUT_MS,
@@ -68,8 +69,8 @@ export const affectedArgv = (...files: string[]): readonly string[] => [...AFFEC
 /** The argv a formed command launches. */
 export const argvOf = (command: StopCheckCommand): readonly string[] => [command.executable, ...command.args];
 
-/** A stop check that launches a runner: every check but the Task mutation and owner checks, which read a record. */
-export type RunnerCheckName = Exclude<StopCheckName, "mutation" | "owner">;
+/** A stop check that launches a runner: every check but those decided before the lock is taken. */
+export type RunnerCheckName = Exclude<StopCheckName, "mutation" | "owner" | "lint">;
 
 /** Which check a formed command runs, told apart by its report path. A command for neither report fails the test. */
 export function checkNameOf(command: StopCheckCommand): RunnerCheckName {
@@ -153,7 +154,7 @@ export function recordingStopCheckPorts(options: RecordingStopCheckPortsOptions)
   const reports = new Map<string, Uint8Array>();
   const clock = { ms: options.startMs ?? 0 };
   const ports: StopCheckShellPorts = {
-    repositoryRoot: () => ({ ok: true, root: options.root }),
+    repositoryRoot: () => ({ ok: true, root: attemptRootAt(options.root) }),
     acquireRunner: () => ({ kind: "acquired", release: () => null }),
     runCheck: async (command) => {
       launches.push(command);

@@ -76,7 +76,7 @@ import type { StopCheckCommand, StopCheckRunnerLock } from "../../core/affected-
 import type { CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
 import { ownerAtBase, readRepositoryText, runOnce } from "../../orchestration/mutation-run-steps";
 import { withMutationWorkspace } from "../../orchestration/owner-mutation-workspace";
-import type { CanonicalRepositoryRoot } from "../../utils/workspace-digest";
+import type { AttemptRepositoryRoot } from "../../attempt-workspace";
 import { describeCause } from "../../utils/describe-cause";
 import { PRODUCTION_STOP_CHECK_PORTS, type StopCheckShellPorts } from "../subagent-stop/acceptance-stop-check";
 import { argumentValues, unconsumedValueArguments } from "./cli-args";
@@ -106,19 +106,19 @@ export type RunTestsPorts = Readonly<{
   /** The runner's own output and every diagnostic. */
   writeDiagnostic: (text: string) => void;
   repositoryRoot: StopCheckShellPorts["repositoryRoot"];
-  acquireRunner: (root: CanonicalRepositoryRoot) => StopCheckRunnerLock;
-  runCheck: (check: StopCheckCommand, root: CanonicalRepositoryRoot) => Promise<CompletionCheckRunnerResult>;
+  acquireRunner: (root: AttemptRepositoryRoot) => StopCheckRunnerLock;
+  runCheck: (check: StopCheckCommand, root: AttemptRepositoryRoot) => Promise<CompletionCheckRunnerResult>;
   readReport: (path: string) => Uint8Array;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
   /** A file's text at a revision; null when it is absent there (a file created since). */
-  fileAtRevision: (root: CanonicalRepositoryRoot, revision: GitSha, file: string) => DomainResult<string | null, string>;
+  fileAtRevision: (root: AttemptRepositoryRoot, revision: GitSha, file: string) => DomainResult<string | null, string>;
   /** A workspace file's current text, or null when it cannot be read. */
-  currentText: (root: CanonicalRepositoryRoot, file: string) => string | null;
+  currentText: (root: AttemptRepositoryRoot, file: string) => string | null;
   /** One run of the frozen runner over `file` in an isolated worktree, `file` rewritten to `text`. */
-  runBaselineArm: (root: CanonicalRepositoryRoot, runner: AffectedRunner, file: string, text: string) => Promise<MatrixTestRun>;
+  runBaselineArm: (root: AttemptRepositoryRoot, runner: AffectedRunner, file: string, text: string) => Promise<MatrixTestRun>;
   /** The bytes of `artifacts` now, as the attempt baselines capture them; throws when they cannot be read. */
-  captureScope: (root: CanonicalRepositoryRoot, artifacts: readonly string[]) => ArtifactBaseline<"declared-artifact">;
+  captureScope: (root: AttemptRepositoryRoot, artifacts: readonly string[]) => ArtifactBaseline<"declared-artifact">;
 }>;
 
 /**
@@ -128,7 +128,7 @@ export type RunTestsPorts = Readonly<{
  * start, never a throw: the arm is recorded as unobserved.
  */
 async function runBaselineArmIsolated(
-  root: CanonicalRepositoryRoot,
+  root: AttemptRepositoryRoot,
   runner: AffectedRunner,
   file: string,
   text: string,
@@ -195,7 +195,7 @@ function parseFilesArgument(args: readonly string[]): Readonly<{ ok: true; files
 }
 
 /** Wait for the runner lock, within `RUNNER_LOCK_WAIT_MS`. */
-async function acquireWithin(root: CanonicalRepositoryRoot, ports: RunTestsPorts): Promise<StopCheckRunnerLock> {
+async function acquireWithin(root: AttemptRepositoryRoot, ports: RunTestsPorts): Promise<StopCheckRunnerLock> {
   const deadline = ports.now() + RUNNER_LOCK_WAIT_MS;
   let lock = ports.acquireRunner(root);
   while (lock.kind === "held" && ports.now() < deadline) {
@@ -213,7 +213,7 @@ type ReadBack = Readonly<{ ok: true; text: string }> | Readonly<{ ok: false; rea
  * after the runner produced it. Never a silent absence: a report the runner
  * wrote but this run cannot read is not a crash, and must not pass for one.
  */
-function readBackReport(root: CanonicalRepositoryRoot, report: Readonly<{ path: string; digest: string }>, ports: RunTestsPorts): ReadBack {
+function readBackReport(root: AttemptRepositoryRoot, report: Readonly<{ path: string; digest: string }>, ports: RunTestsPorts): ReadBack {
   let bytes: Uint8Array;
   try {
     bytes = ports.readReport(join(root, report.path));
@@ -252,7 +252,7 @@ type FinishedRun = Readonly<{
 
 /** The bytes of `artifacts` now, or why they could not be read. */
 function captured(
-  root: CanonicalRepositoryRoot,
+  root: AttemptRepositoryRoot,
   artifacts: readonly string[],
   ports: RunTestsPorts,
 ): Readonly<{ ok: true; baseline: ArtifactBaseline<"declared-artifact"> }> | Readonly<{ ok: false; reason: string }> {
@@ -271,7 +271,7 @@ function captured(
  * finished, it just shows no bytes.
  */
 async function withRunScope<T>(
-  root: CanonicalRepositoryRoot,
+  root: AttemptRepositoryRoot,
   artifacts: readonly string[],
   ports: RunTestsPorts,
   run: () => Promise<T>,
@@ -293,7 +293,7 @@ function scopeOfCaptures(before: ReturnType<typeof captured>, after: ReturnType<
 function finishedRun(
   run: CompletionCheckRunnerResult,
   files: NonEmpty<string>,
-  graph: Readonly<{ root: CanonicalRepositoryRoot; manifestDigest: string; scope: RunScope }>,
+  graph: Readonly<{ root: AttemptRepositoryRoot; manifestDigest: string; scope: RunScope }>,
   ports: RunTestsPorts,
 ): Readonly<{ ok: true; finished: FinishedRun }> | Refusal {
   if (!run.ok) return refuse(`the runner did not complete: ${run.error.message}`);
@@ -335,7 +335,7 @@ const armText = (arm: ArmObservation): string =>
  * written to the diagnostic stream.
  */
 async function baselineArm(
-  root: CanonicalRepositoryRoot,
+  root: AttemptRepositoryRoot,
   runner: AffectedRunner,
   file: string,
   revision: GitSha,
@@ -367,7 +367,7 @@ async function baselineComparisons(
   graph: TaskGraph,
   runner: AffectedRunner,
   finished: FinishedRun,
-  root: CanonicalRepositoryRoot,
+  root: AttemptRepositoryRoot,
   ports: RunTestsPorts,
 ): Promise<readonly TestcaseComparison[]> {
   const { current } = finished;

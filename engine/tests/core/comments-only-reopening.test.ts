@@ -25,7 +25,7 @@ import {
   type TaskLocalByteObservation,
 } from "../../src/core/implementation-application";
 import { createImplementationAttemptAuthority, type ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
-import { armImplementationAttestation } from "../../src/core/implementation-lifecycle";
+import { armImplementationAttestation, remediateImplementationEscalation } from "../../src/core/implementation-lifecycle";
 import {
   commentsOnlyScopeOfProof,
   deriveProofObligations,
@@ -371,7 +371,7 @@ describe("the comments-only Proof", () => {
   });
   const evaluate = (beyondComments: readonly string[], testResult: "trusted-pass" | "trusted-fail" = "trusted-pass") =>
     evaluateProofObligations(OBLIGATIONS, {
-      taskCompleted: true, testResult: { verdict: testResult }, filesModified: beyondComments, contractTask: NO_CONTRACT_TASK_OBSERVATION,
+      taskCompleted: true, testResult: { verdict: testResult }, filesModified: beyondComments, contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" },
     }, TRUSTED_LEDGER_ONLY_POLICY);
 
   it("owes completion, regression and comment-only implementation changes, never I6, new-tests or a changed file", () => {
@@ -510,7 +510,7 @@ function observedBytes(state: TaskGraph, before: Bytes, after: Bytes, current?: 
 function settle(state: TaskGraph, attempt: ImplementationAttemptAuthority, bytes: TaskLocalByteObservation, testResult: TaskTestResult = { verdict: "trusted-pass" }) {
   const result = settleObservedImplementation(
     state, attempt, `2026-12-13T00:05:0${attempt.semanticAttempt}.000Z` as never,
-    { taskCompleted: true, contractTask: NO_CONTRACT_TASK_OBSERVATION, newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN, testResult },
+    { taskCompleted: true, contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" }, newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN, testResult },
     TRUSTED_LEDGER_ONLY_POLICY,
     bytes,
   );
@@ -905,6 +905,42 @@ describe("rescopePendingReopening: the recovery for a pending full reopening of 
   });
 });
 
+describe("rescopePendingReopening after a comments reopening's scope ended by escalation (ADR-0159)", () => {
+  /** A comments reopening whose two attempts changed code and escalated, ending its scope; remediated unless told otherwise. */
+  const escalatedComments = (remediate = true): TaskGraph => {
+    const retry = settledAt({ ...REVIEWED, [IMPL]: CODE_EDIT });
+    const second = authority(retry.state, 2, REVIEWED);
+    const live = registered(retry.state, second, REVIEWED);
+    const escalated = settle(live, second, observedBytes(live, REVIEWED, { ...REVIEWED, [IMPL]: CODE_EDIT }));
+    if (escalated.transition.kind !== "escalation-required") throw new Error(`expected an escalation, got ${escalated.transition.kind}`);
+    if (!remediate) return escalated.state;
+    const command = remediateImplementationEscalation(byId(escalated.state, "T1"), {
+      executing: false, terminalReceiptId: escalated.transition.receipt.receiptId, observedAt: "2026-12-13T00:09:00.000Z",
+    });
+    if (!command.ok) throw new Error(`expected a remediation, got ${command.error.kind}`);
+    return { ...escalated.state, tasks: escalated.state.tasks.map((task) => task.id === "T1" ? command.value.task : task) };
+  };
+
+  it("restores the comments-only scope once the worktree holds only comment changes since the Review Basis", () => {
+    const state = escalatedComments();
+    expect(byId(state, "T1").reopen_scope).toBeUndefined();
+    const outcome = rescoped(state, { ...REVIEWED, [IMPL]: HEADER_FIX });
+    if (outcome.kind !== "rescoped") throw new Error("expected a re-scope");
+    expect(outcome.audit).toMatchObject({ reopening: 0, needs: "comments", taskId: "T1" });
+    expect(byId(outcome.graph, "T1").reopen_scope).toEqual(SCOPE);
+    expect(byId(outcome.graph, "T1").proof).toMatchObject({ state: "pending", obligations: COMMENTS_ONLY_OBLIGATIONS });
+    expectLoads(outcome.graph);
+    expect(rescoped(outcome.graph)).toEqual({ kind: "already-rescoped", audit: outcome.audit });
+    expect(rescopeRefusal(outcome.graph, REVIEWED, rescopeRequest({ reason: "another" }))).toMatchObject({ kind: "already-scoped" });
+  });
+
+  it("keeps every other check: the Review Basis comparison, and the escalation must be remediated first", () => {
+    expect(rescopeRefusal(escalatedComments(), { ...REVIEWED, [IMPL]: CODE_EDIT }))
+      .toMatchObject({ kind: "comments-only-code-changed", message: expect.stringContaining(IMPL) });
+    expect(rescopeRefusal(escalatedComments(false))).toMatchObject({ kind: "lineage-not-dispatchable", message: expect.stringContaining("remediate") });
+  });
+});
+
 describe("the State File proves a re-scope", () => {
   const document = () => {
     const outcome = rescoped(stuckOnRedThenGreen());
@@ -930,13 +966,14 @@ describe("the State File proves a re-scope", () => {
       .toMatchObject({ ok: false, error: expect.stringContaining(problem) });
   });
 
-  it("refuses a second re-scope of the same reopening, and one of a scoped reopening", () => {
+  it("refuses a re-scope no escalation made room for: a second of the same reopening, or one of a scoped reopening (ADR-0159)", () => {
     const raw = document();
+    const unaccounted = "could not have ended: the Task's attempt history records no escalation for it";
     expect(parseTaskGraph({ ...raw, reopening_rescope_history: [...raw.reopening_rescope_history, ...raw.reopening_rescope_history] }))
-      .toMatchObject({ ok: false, error: expect.stringContaining("a second time") });
+      .toMatchObject({ ok: false, error: expect.stringContaining(unaccounted) });
     const history = raw.task_reopening_history as Record<string, unknown>[];
     expect(parseTaskGraph({ ...raw, task_reopening_history: history.map((audit) => ({ ...audit, needs: "comments" })) }))
-      .toMatchObject({ ok: false, error: expect.stringContaining('already recorded needs "comments"') });
+      .toMatchObject({ ok: false, error: expect.stringContaining(unaccounted) });
   });
 });
 

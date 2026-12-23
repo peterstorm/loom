@@ -7,6 +7,7 @@
  * (`testFileTaskFiles`), so `add-task`, population, re-scope, revalidation,
  * the duty rule and the State File agree.
  */
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import fc from "fast-check";
@@ -61,7 +62,6 @@ import {
 import { AGENT_COMMAND_ORIGIN, type Evidence } from "../../src/machine/types";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import { NEW_TEST_EVIDENCE_NOT_WRITTEN, type Task, type TaskGraph, type TaskTestResult } from "../../src/types";
-import { fakeResolvedBase } from "../fixtures/canonical-temp-dir";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { i6RunnerManifest, operatorManifest } from "../fixtures/i6-runner-manifest";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
@@ -359,7 +359,7 @@ function settled(state: TaskGraph, attempt: ImplementationAttemptAuthority, byte
   const result = settleObservedImplementation(
     state, attempt, `2026-12-10T00:05:0${attempt.semanticAttempt}.000Z` as never,
     {
-      taskCompleted: true, contractTask: NO_CONTRACT_TASK_OBSERVATION,
+      taskCompleted: true, contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" },
       newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN, testResult: { verdict: "trusted-pass" },
     },
     TRUSTED_LEDGER_ONLY_POLICY,
@@ -437,7 +437,7 @@ describe("a Test-File Task under a waived regression", () => {
   it("is left to its attempt by reconcile, which reads no ledger, and reconcile says so", () => {
     const task: Task = { ...waivedTask(), test_result: { verdict: "trusted-pass" }, files_modified: [A_TEST] };
     const reconciled = reconcileTaskFromStoredEvidence(
-      task, [A_TEST], NEW_TEST_EVIDENCE_NOT_WRITTEN, i6RunnerManifest(), NO_CONTRACT_TASK_OBSERVATION,
+      task, [A_TEST], NEW_TEST_EVIDENCE_NOT_WRITTEN, i6RunnerManifest(), NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" },
     );
     expect(reconciled).toBe(task);
     expect(attemptOnlySettlement(task)).toBe("test-files-pass");
@@ -466,10 +466,11 @@ describe("a Test-File Task under a waived regression", () => {
     const state = registered(graph([i6PlanTask("T1", 1, T1_FILES), waivedTask()]), attempt, BEFORE);
     const ports: ExactImplementationSettlementPorts = {
       repository: {
-        root: fakeResolvedBase("/repo"),
+        root: attemptRootAt("/repo"),
         authoritativeStatePath: "/repo/.claude/state/active_task_graph.json",
         observeTaskLocal: () => observedBytes(state, BEFORE, after),
       },
+      lint: () => ({ ok: true, value: { kind: "clean" } }),
       newTests: { collect: () => ({ ok: true, value: NEW_TEST_EVIDENCE_NOT_WRITTEN }) },
     };
     const facts: ExactImplementationTransportFacts = {
@@ -605,7 +606,7 @@ describe("reconcile and a Test-File Task's frozen Proof", () => {
     expect(attemptOnlySettlement(failed)).toBeNull();
     const reconciled = reconcileTaskFromStoredEvidence(
       { ...failed, test_result: { verdict: "trusted-pass" } }, [A_TEST], NEW_TEST_EVIDENCE_NOT_WRITTEN, i6RunnerManifest(),
-      NO_CONTRACT_TASK_OBSERVATION,
+      NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" },
     );
     expect(reconciled.proof).toMatchObject({
       state: "satisfied",

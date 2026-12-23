@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PERSISTENT_SUBAGENT_STORES } from "../../src/config";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
 import { openRegisteredRunDirectory } from "../../src/orchestration/run-directory-handle";
-import { captureAgyWorkerResult } from "../../../pi/review-capture";
+import { capturePiSubagentResult } from "../../../pi/review-capture";
 import { piSpawnRosterId } from "../../../pi/tool-input";
 import {
   SQLI,
@@ -38,7 +38,7 @@ afterEach(() => {
   removeRuns();
 });
 
-describe("captureAgyWorkerResult", () => {
+describe("capturing an agy worker's answer", () => {
   it("captures an extraction-only security verifier final answer into its reserved request slot", async () => {
     const run = await huntedRun({ units: 1 });
     const plan = await verificationPlan(run);
@@ -70,12 +70,14 @@ describe("captureAgyWorkerResult", () => {
       resultDigest: null,
     });
     const answer = verifierResult([vote(SQLI)]);
-    const captured = await captureAgyWorkerResult(
+    const captured = await capturePiSubagentResult(
       toolCallId,
       0,
       authority.role,
       [{ role: "assistant", content: [{ type: "text", text: answer }] }],
       binding,
+      null,
+      "agy-result",
     );
 
     expect(captured.kind).toBe("captured");

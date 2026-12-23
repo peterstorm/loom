@@ -20,6 +20,7 @@
  *   recorded unobserved, with why on stderr.
  */
 
+import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -120,7 +121,7 @@ async function helper(
   const handler = createRunTestsHandler({
     write: (text) => { stdout.push(text); },
     writeDiagnostic: (text) => { stderr.push(text); },
-    repositoryRoot: () => ({ ok: true, root: at.root }),
+    repositoryRoot: () => ({ ok: true, root: attemptRootAt(at.root) }),
     acquireRunner: () => ({ kind: "acquired", release: () => { released++; return null; } }),
     runCheck: async (command): Promise<CompletionCheckRunnerResult> => {
       launches.push(command);

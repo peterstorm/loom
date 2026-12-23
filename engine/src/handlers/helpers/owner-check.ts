@@ -34,7 +34,7 @@ import {
 import { observeTaskOwnerCheckDigest, writeTaskOwnerCheckRecord } from "../../orchestration/task-owner-check-record";
 import { runTaskOwnerCheck, type TaskOwnerCheckRunInput } from "../../orchestration/task-owner-check-runner";
 import { describeCause } from "../../utils/describe-cause";
-import type { CanonicalRepositoryRoot } from "../../utils/workspace-digest";
+import type { AttemptRepositoryRoot } from "../../attempt-workspace";
 import { PRODUCTION_STOP_CHECK_PORTS, type StopCheckShellPorts } from "../subagent-stop/acceptance-stop-check";
 import { argumentValue, unconsumedValueArguments } from "./cli-args";
 
@@ -81,7 +81,7 @@ function parseTaskArgument(args: readonly string[]): Outcome<string> {
 async function runAndRecord(
   graph: TaskGraph,
   duty: OwedTaskOwnerCheck,
-  root: CanonicalRepositoryRoot,
+  root: AttemptRepositoryRoot,
   ports: OwnerCheckPorts,
 ): Promise<Outcome<TaskOwnerCheckResult>> {
   const before = observeTaskOwnerCheckDigest(root, duty);

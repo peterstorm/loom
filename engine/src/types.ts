@@ -847,9 +847,10 @@ export type TaskReopeningAudit = Readonly<{
   needs?: RecordedReopenNeeds;
 }> & ReopenedTaskIds;
 
-/** Immutable audit of one Task, reopened for a full re-implementation and
- * still pending its retry, that the operator re-scoped to comments only
- * (ADR-0149) or to a refactor (ADR-0151) (`helper orchestration
+/** Immutable audit of one Task, reopened and still pending its retry as a
+ * full re-implementation (its reopening granted no scope, or the scope it
+ * granted ended by escalation, ADR-0159), that the operator re-scoped to
+ * comments only (ADR-0149) or to a refactor (ADR-0151) (`helper orchestration
  * rescope-reopening`). It names the reopening it narrows by its position in
  * `task_reopening_history`, which stays as it was: the reopening happened, and
  * this audit is what lets the Task's scoped `reopen_scope` cite it. */
@@ -858,7 +859,7 @@ export type PendingReopeningRescopeAudit = Readonly<{
   kind: "pending-reopening-rescoped";
   wave: number;
   taskId: TaskId;
-  /** The `task_reopening_history` position of the full reopening narrowed. */
+  /** The `task_reopening_history` position of the reopening narrowed. */
   reopening: number;
   /** The scope the pending reopening was narrowed to. */
   needs: RescopedReopenNeeds;
@@ -1673,8 +1674,9 @@ export interface TaskGraph {
    *  for re-implementation (`helper orchestration reopen-task`). Dropped by
    *  re-population. */
   readonly task_reopening_history?: readonly TaskReopeningAudit[];
-  /** Append-only audit of pending full reopenings the operator re-scoped to
-   *  comments only (`helper orchestration rescope-reopening`, ADR-0149).
+  /** Append-only audit of pending reopenings the operator re-scoped to
+   *  comments only or a refactor (`helper orchestration rescope-reopening`,
+   *  ADR-0149, ADR-0151, ADR-0159).
    *  Dropped by re-population with the reopenings it narrows. */
   readonly reopening_rescope_history?: readonly PendingReopeningRescopeAudit[];
   /** Append-only audit of Forward Fix Tasks appended to the active Wave by the

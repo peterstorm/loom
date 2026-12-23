@@ -14,6 +14,7 @@
  * - a record that cannot be written is an error that still carries the result.
  */
 
+import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -87,7 +88,7 @@ async function helper(
   let runs = 0;
   const handler = createMutationCheckHandler({
     write: (text) => { printed.push(text); },
-    repositoryRoot: () => ({ ok: true, root: at.root }),
+    repositoryRoot: () => ({ ok: true, root: attemptRootAt(at.root) }),
     run: async (input) => { runs++; return run(input); },
     now: () => 0,
     recordDirectory: at.records,

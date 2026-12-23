@@ -9,7 +9,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { parseStandaloneDispositionStartInput } from "../../src/core/standalone-disposition-machine";
+import { parseStandaloneDispositionStartBytes } from "../../src/core/standalone-disposition-machine";
 import { HUNTER_ENVELOPE, aConfirmedFinding, aHunterBallot, aNeedsValidationFinding, aUnitResult, aVerdict } from "../security/fixtures";
 import {
   SQLI,
@@ -137,8 +137,7 @@ describe("the disposition handoff", () => {
     const input = join(run.out, "standalone-disposition.json");
     expect(run.stdout()).toContain(input);
     expect(report).toContain(input);
-    const written = JSON.parse(readFileSync(input, "utf8")) as { source: { locator: string }; record: { entries: readonly unknown[] } };
-    const parsed = parseStandaloneDispositionStartInput(written);
+    const parsed = parseStandaloneDispositionStartBytes(readFileSync(input));
     if (!parsed.ok) throw new Error(parsed.error.message);
     expect(parsed.value.source.locator).toBe(run.out);
     expect(parsed.value.record.entries).toHaveLength(1);

@@ -15,6 +15,8 @@ import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestra
 import {
   readCoverageObservationPath, readRecordedObservation, recordReadCoverageObservation,
 } from "../../../../src/orchestration/standalone-read-coverage-evidence";
+import { capturePiSubagentResult } from "../../../../../pi/review-capture";
+import { piSpawnRosterId } from "../../../../../pi/tool-input";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
 import { git } from "../../../fixtures/git-repository";
 import { disposeFixturePiSessions, fixturePiEnvironment, withFixturePiSession as inDirectory } from "../../../fixtures/pi-session";
@@ -124,6 +126,22 @@ describe("standalone read obligation", () => {
     expect(retry.kind).toBe("spawn-batch");
     expect(retry.requests.every(({ authority }) => authority.attempt === 2)).toBe(true);
     expect(retry.requests[0]!.task).toContain("read coverage was not observed");
+  });
+
+  it.each([
+    ["pi-transcript", { transcript: "observed" }],
+    ["agy-result", { transcript: "unobservable" }],
+  ] as const)("records what a %s worker's messages can prove about its reads", async (evidence, expected) => {
+    const root = repository({ "src/a.ts": ["a\n", "b\n"] });
+    const { handle, requests } = await start(root, `run.${evidence}`, ["src/a.ts"]);
+    const { authority } = requests[0]!;
+    value(await handle.recordHarnessCorrelator({ schemaVersion: 1, harness: "pi", nativeId: piSpawnRosterId("call-1", 0, authority.role),
+      requestId: authority.requestId, role: authority.role, attempt: authority.attempt }));
+    const messages = [{ role: "assistant", content: [{ type: "text", text: EMPTY }] }];
+    const captured = await capturePiSubagentResult("call-1", 0, authority.role, messages,
+      { ...handle.identity, requestIds: [authority.requestId], resultDigest: null }, null, evidence);
+    expect(captured.kind, JSON.stringify(captured)).toBe("captured");
+    expect(value(readRecordedObservation(handle, authority))).toMatchObject(expected);
   });
 
   it("names a coverage-refused attempt's findings in its retry, after the coverage problem (ADR-0110)", async () => {

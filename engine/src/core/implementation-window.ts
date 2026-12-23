@@ -21,9 +21,14 @@
  * operator. A
  * spawn owed while stage two leaves an export binding unresolved (the
  * skeleton report's problems, AS-051) is replaced by its repair, because
- * registration would refuse that spawn with the same problems. The
- * status projection (`loom-status.ts`) only renders the outcome. Pure: the
- * shell supplies the reservation-liveness observation.
+ * registration would refuse that spawn with the same problems. A spawn
+ * offers at most the headroom the Wave's active Tasks leave under the
+ * parent harness's Spawn Width (ADR-0156); the Tasks past it wait for one
+ * of them to settle. An escalated Task carries what its escalation did to a
+ * scope its reopening granted (`endedScopeHint`, ADR-0159), decided here
+ * where the Task is in hand. The status projection (`loom-status.ts`) only
+ * renders the outcome. Pure: the shell supplies the reservation-liveness
+ * observation and the Spawn Width.
  */
 import type { StatusReason, TaskGraph, WaveImplementationDispatch, WaveImplementationRecovery } from "../types";
 import { dispatchHoldOf, escalatedBlockers, stuckDispatchHoldMessage, type DispatchHold } from "./dispatch-holds";
@@ -37,9 +42,11 @@ import {
   type GraphAgentsObservation,
   type ReservationLiveness,
 } from "./reservation-liveness";
+import { spawnHeadroom, type SpawnWidth } from "./spawn-width";
 import { deriveWaveStartReadiness } from "./wave-gate-checks";
 import { describeEnvironmentFixes, type ReceiptFault } from "./attempt-fault";
 import { describeEscalationCause, type ImplementationEscalationCause } from "./implementation-retry";
+import { endedScopeHint, reopenScopeStanding, type EndedScopeHint } from "./reopen-scope-standing";
 import { statusReason } from "./wave-status-facts";
 
 /** `: T1 is held because ...; T2 ...`, for each awaited Task whose reservation was judged. */
@@ -60,6 +67,14 @@ export type EscalatedImplementation = Readonly<{
   /** The fault its terminal receipt records (ADR-0130): what the remedy names the fix for. */
   fault: ReceiptFault;
 }>;
+
+/**
+ * An escalated Task of the implementation window, with what remediating it
+ * does to a scope its reopening granted: the escalation ended that scope, so
+ * the remediated attempt is a full re-implementation (`endedScopeHint`);
+ * null when the Task carries no ended scope.
+ */
+export type StandingEscalation = EscalatedImplementation & Readonly<{ endedScope: EndedScopeHint | null }>;
 
 /** The `--reason` operand the operator replaces, already a single shell word. */
 const REMEDIATE_REASON_PLACEHOLDER = "'<why a fresh attempt is now sanctioned>'";
@@ -123,7 +138,7 @@ export type ImplementationWindow =
       pendingTaskIds: readonly string[];
       /** Outstanding Tasks still holding unreclaimable implementation authority. */
       activeTaskIds: readonly string[];
-      escalated: readonly EscalatedImplementation[];
+      escalated: readonly StandingEscalation[];
     }>;
 
 const notInWindow: ImplementationWindow = Object.freeze({ kind: "not-in-window" });
@@ -173,12 +188,14 @@ function blockedBehind(withheld: readonly WithheldTask[]): string {
  *
  * `unresolvedSkeletonBindings` (the skeleton report's stage-two problems) is
  * required: a caller that observed none passes `[]`, so no caller can drop
- * the AS-051 repair by omission.
+ * the AS-051 repair by omission. `width` is required for the same reason:
+ * the parent harness's Spawn Width bounds what a spawn recovery offers.
  */
 export function classifyImplementationWindow(
   graph: TaskGraph,
   observation: GraphAgentsObservation | undefined,
   unresolvedSkeletonBindings: readonly string[],
+  width: SpawnWidth,
 ): ImplementationWindow {
   if (graph.current_wave === undefined) return notInWindow;
   const registration = graph.active_wave_gate;
@@ -249,7 +266,7 @@ export function classifyImplementationWindow(
   const isWithheld = (taskId: string): boolean => withheld.some((entry) => entry.taskId === taskId);
   // A held Task's escalation is deferred while what it waits for is owed
   // (a fix it depends on answers it); once that settles the escalation returns.
-  const escalated = derivations.flatMap(({ task, derivation }): readonly EscalatedImplementation[] =>
+  const escalated = derivations.flatMap(({ task, derivation }): readonly StandingEscalation[] =>
     derivation.kind === "escalated" && !isWithheld(task.id)
       ? [canonicalRecord({
           taskId: task.id,
@@ -257,6 +274,7 @@ export function classifyImplementationWindow(
           receiptId: derivation.receiptId,
           failureKinds: derivation.failureKinds,
           fault: derivation.fault,
+          endedScope: endedScopeHint(reopenScopeStanding(graph, task), task),
         })]
       : []);
   const invalidAttestation = derivations.flatMap(({ task, derivation }) =>
@@ -323,16 +341,22 @@ export function classifyImplementationWindow(
         "(helper revise-contract), or re-plan the binding and re-populate the TaskGraph",
     );
   }
-  const readyDispatches = nonEmpty(dispatches);
-  if (readyDispatches !== null) {
+  // Graph order decides which ready Tasks fit the headroom; the rest are
+  // offered once an active Task settles.
+  const offered = nonEmpty(dispatches.slice(0, spawnHeadroom(width, active.length)));
+  const beyondWidth = dispatches.length - (offered?.length ?? 0);
+  const widthClause = beyondWidth === 0
+    ? ""
+    : `; ${beyondWidth} more ready task(s) wait for the spawn width of ${width} to free up`;
+  if (offered !== null) {
     return window(
       canonicalRecord({
         kind: "spawn-wave-implementation",
         wave,
-        dispatches: readyDispatches,
+        dispatches: offered,
       }),
-      `Wave ${wave} implementation is in progress; ${dispatches.length} task(s) are ready to dispatch` +
-        (active.length === 0 ? "" : ` and ${active.length} task(s) remain active`),
+      `Wave ${wave} implementation is in progress; ${offered.length} task(s) are ready to dispatch` +
+        (active.length === 0 ? "" : ` and ${active.length} task(s) remain active`) + widthClause,
     );
   }
   const awaitedTaskIds = nonEmpty(activeIds);
@@ -344,7 +368,7 @@ export function classifyImplementationWindow(
         activeTaskIds: awaitedTaskIds,
       }),
       `Wave ${wave} implementation is in progress; wait for ${active.length} active task(s)` +
-        heldReasons(active.map((task) => task.id), reservations),
+        heldReasons(active.map((task) => task.id), reservations) + widthClause,
     );
   }
   // Every blocker of a withheld Task is itself outstanding, so a legal graph

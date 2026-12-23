@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  askTsc,
   locateTypeCheckProject,
   typeCheckCachePaths,
   typeDiagnosticsAdvisory,
@@ -105,6 +106,46 @@ describe("locateTypeCheckProject", () => {
     const root = scratch("loom-type-noconfig-");
     write(root, { "a.ts": "export const a = 1;\n" });
     expect(locateTypeCheckProject(join(root, "a.ts"))).toMatchObject({ ok: false, error: expect.stringContaining("tsconfig.json") });
+  });
+});
+
+describe("askTsc", () => {
+  const compiler = (script: string) => {
+    const p = project({});
+    const tscPath = join(p.root, "fake-tsc.cjs");
+    writeFileSync(tscPath, script);
+    return { tscPath, tsconfig: join(p.root, "tsconfig.json"), projectDir: p.root };
+  };
+
+  it("returns the whole answer of a compiler that exits right after printing it", async () => {
+    const bytes = 20_000_000;
+    const answer = await askTsc(compiler(`process.stdout.write("x".repeat(${bytes})); process.exit(0);`), "--listFilesOnly");
+    expect(answer.length).toBe(bytes);
+  });
+
+  it("keeps what the compiler says on stderr out of the answer, and in the refusal", async () => {
+    expect(await askTsc(compiler('process.stderr.write("warning: old runtime"); process.stdout.write("{}");'), "--showConfig")).toBe("{}");
+    await expect(askTsc(compiler('process.stderr.write("cannot load lib"); process.exit(2);'), "--showConfig")).rejects.toThrow(/code 2 .*cannot load lib/);
+  });
+
+  it("throws when the compiler cannot start, and leaves no file behind either way", async () => {
+    const temp = scratch("loom-ask-tsc-");
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = temp;
+    try {
+      const project = compiler('process.stdout.write("{}");');
+      expect(await askTsc(project, "--showConfig")).toBe("{}");
+      await expect(askTsc({ ...project, projectDir: join(temp, "gone") }, "--showConfig")).rejects.toThrow("ENOENT");
+      expect(readdirSync(temp).filter((name) => name.startsWith("loom-tsc-answer-"))).toEqual([]);
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
+  });
+
+  it("throws what the compiler said when it refuses the question", async () => {
+    await expect(askTsc(compiler('console.log("error TS5023: unknown option"); process.exit(1);'), "--showConfig"))
+      .rejects.toThrow(/code 1 .*TS5023/);
   });
 });
 

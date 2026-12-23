@@ -138,6 +138,32 @@ _Avoid_: Observed counterfactual, verified historical failure, execution receipt
 The bounded remediation outcome: every surviving critical and declared sibling is accounted for without blocking dispositions, and the selected operator-owned checks produced fresh passing structured test reports under engine observation on unchanged candidate bytes. It proves neither the declared root cause nor historical RED. A run with no surviving critical needs no remediation at all.
 _Avoid_: Proven closed, Resolved Finding, semantic proof
 
+### Fix Rounds
+
+**Fix Round**:
+One `/review-and-fix` pass on a branch: a completed Standalone Review Run, then the fixes that follow it. The operator names a branch's rounds oldest first; the engine does not sort them, it checks that each round's reviewed head descends from the one before (ADR-0157).
+_Avoid_: Review round, Review Generation (a Wave Task's revision), Wave, iteration
+
+**Fix Review**:
+A Standalone Review Run of kind `fix`: two reviewers read only what changed since the reviews it names, for criticals the fixes left or introduced. It answers those reviews' criticals (ADR-0166).
+_Avoid_: Successor review (a full roster that assesses each earlier Finding), re-review, second round
+
+**Branch Review**:
+The engine's answer to whether a branch, as it stands, has been reviewed: some completed review read each changed file's present bytes, and no surviving critical is unanswered. Computed from records each review leaves outside the worktree, never declared.
+_Avoid_: Approved, review status, clean review
+
+**Self-Inflicted Advisory**:
+An advisory of a later Fix Round whose line, at that round's reviewed head, was last written by a first-parent commit after the previous round's reviewed head: the previous round's own fixes. Traced by blaming the line, never inferred from the claim.
+_Avoid_: Regression, repeat Finding, churn
+
+**Noise Floor**:
+The point where another Fix Round stops paying: the latest round has no surviving critical, and its advisories did not fall or more than half of its traceable advisories are Self-Inflicted. The engine recommends stopping there. In a later round with no surviving critical, an advisory defaults to `deferred` unless the operator accepts it; in a first round, or while a critical survives, advisories are triaged on their merit.
+_Avoid_: Done, converged, clean review
+
+**Operator Instruction**:
+The operator's explicit word that an advisory decision carries out, quoted in that disposition entry's `instruction`. A v2 standalone disposition refuses an accepted advisory without one when its convergence report defers advisories by default (ADR-0160). Declared, never observed: the engine cannot see the conversation.
+_Avoid_: Approval, override, consent
+
 ## Relationships
 
 - An **Issued Reviewer Protocol** binds one parser and rubric from capture through publication
@@ -154,3 +180,6 @@ _Avoid_: Proven closed, Resolved Finding, semantic proof
 - A critical **Standalone Reopening Proposal** gets one fresh Refutation Panel; unchanged upheld criticals get none
 - **Defect-Family Accounting** places every surviving critical in exactly one **Declared Repair Group** or blocking disposition
 - An advisory has at most one standing **Advisory Disposition**; an **Inbound Deferral** has one target Task
+- A **Fix Round** has exactly one Standalone Review Run; a later round's advisories are each **Self-Inflicted**, earlier or untraceable
+- A **Fix Review** answers one or more completed reviews of one head; a critical it finds opens the next **Fix Round**
+- A v2 standalone disposition closes exactly one **Fix Round** and names the previous round's disposition when it is not the first; it records every round's review source and the convergence report over them

@@ -3,14 +3,17 @@
  * Every resume reauthenticates source and exact selected revisions; no latest inference or historical fallback.
  */
 import { dirname } from "node:path";
-import { canonicalStructuralEquals } from "../../../core/orchestration-contract";
-import type { StandalonePublicationReference } from "../../../core/standalone-lineage-contract";
+import { canonicalStructuralEquals, concatNonEmpty, nonEmptyOf } from "../../../core/orchestration-contract";
+import type { FixRoundConvergenceRecord, StandalonePublicationReference } from "../../../core/standalone-lineage-contract";
 import type { StandaloneLineageSource } from "../../../core/standalone-review";
-import { registerStandaloneDisposition, standaloneDispositionReceipt,
-  type RegisteredStandaloneDispositionProgram, type StandaloneDispositionStartInput, type StandaloneDispositionState } from "../../../core/standalone-disposition-machine";
+import type { PublishedStandaloneDisposition, StandaloneDispositionPublicationReference } from "../../../core/standalone-review-model";
+import { registerStandaloneDisposition, standaloneDispositionReceipt, withFixRoundConvergence,
+  type DeclaredStandaloneDispositionStart, type RegisteredStandaloneDispositionProgram, type StandaloneDispositionState } from "../../../core/standalone-disposition-machine";
 import { parseRunDirectoryReference, parseRunEventResourcePolicy, type RunDirHandle } from "../../../orchestration/run-directory-handle";
+import { readRecordedFixRoundConvergence, type RoundGit } from "./fix-round-evidence";
 import { readAuthenticatedStandaloneLineageSource } from "./standalone-source";
-import { openStandalonePublicationRun, prepareStandaloneDispositionRecord, readStandaloneDispositionPublication } from "./standalone-disposition-source";
+import { openStandalonePublicationRun, prepareStandaloneDispositionRecord, readRegisteredDispositionSource, readSelectedStandaloneDisposition,
+  readStandaloneDispositionPublication } from "./standalone-disposition-source";
 import type { FacadeDriveResult, ProgramParse } from "./program-result";
 export { readSelectedStandaloneDisposition } from "./standalone-disposition-source";
 
@@ -30,15 +33,52 @@ export async function readStandaloneDispositionSource(reference: StandalonePubli
   } catch (cause) { return { ok: false, message: problem(cause) }; }
 }
 
-export async function prepareStandaloneDispositionFacadeStart(input: StandaloneDispositionStartInput,
-  runsRoot: string, run: string): Promise<ProgramParse<RegisteredStandaloneDispositionProgram>> {
+/** The previous Fix Round's published disposition, read against the source its registration names. */
+async function readPreviousFixRound(reference: StandaloneDispositionPublicationReference): Promise<ProgramParse<PublishedStandaloneDisposition>> {
+  const sourceReference = readRegisteredDispositionSource(reference);
+  if (!sourceReference.ok) return sourceReference;
+  const source = await readStandaloneDispositionSource(sourceReference.value);
+  return source.ok ? readSelectedStandaloneDisposition(source.value, reference) : source;
+}
+
+/**
+ * The convergence a declaration publishes with (loom#412). A correction keeps
+ * the convergence of the v2 revision it corrects. Otherwise the rounds are the
+ * previous round's recorded ones (a v1 disposition recorded none, so only its
+ * own source), then this source, and Git attributes the report.
+ */
+async function fixRoundConvergence(declared: DeclaredStandaloneDispositionStart, source: StandaloneLineageSource, port: RoundGit,
+): Promise<ProgramParse<FixRoundConvergenceRecord>> {
+  if (declared.previous !== null) {
+    const corrected = readSelectedStandaloneDisposition(source, declared.previous);
+    if (!corrected.ok) return corrected;
+    if (corrected.value.record.schemaVersion === 2) return { ok: true, value: corrected.value.record.convergence };
+  }
+  let earlier: readonly StandalonePublicationReference[] = [];
+  if (declared.record.round.kind === "later") {
+    const previous = await readPreviousFixRound(declared.record.round.previous);
+    if (!previous.ok) return { ok: false, message: `the previous Fix Round's disposition cannot be read: ${previous.message}` };
+    const { record } = previous.value;
+    earlier = record.schemaVersion === 2 ? record.convergence.rounds : [record.source];
+  }
+  const rounds = concatNonEmpty(earlier, nonEmptyOf(declared.source));
+  const report = await readRecordedFixRoundConvergence(rounds, port);
+  return report.ok ? { ok: true, value: Object.freeze({ rounds, report: report.value }) } : report;
+}
+
+export async function prepareStandaloneDispositionFacadeStart(declared: DeclaredStandaloneDispositionStart,
+  runsRoot: string, run: string, port: RoundGit): Promise<ProgramParse<RegisteredStandaloneDispositionProgram>> {
   try {
     const destination = parseRunDirectoryReference(runsRoot, run);
     if (!destination.ok) return { ok: false, message: destination.error.message };
-    const source = await readStandaloneDispositionSource(input.source);
+    const source = await readStandaloneDispositionSource(declared.source);
     if (!source.ok) return source;
-    prepareStandaloneDispositionRecord(source.value, input, destination.value.runDirectory);
-    const registration = registerStandaloneDisposition(destination.value.runId, input);
+    const convergence = await fixRoundConvergence(declared, source.value, port);
+    if (!convergence.ok) return convergence;
+    const input = withFixRoundConvergence(declared, convergence.value);
+    if (!input.ok) return { ok: false, message: input.error.message };
+    prepareStandaloneDispositionRecord(source.value, input.value, destination.value.runDirectory);
+    const registration = registerStandaloneDisposition(destination.value.runId, input.value);
     return registration.ok ? registration : { ok: false, message: registration.error.message };
   } catch (cause) { return { ok: false, message: problem(cause) }; }
 }

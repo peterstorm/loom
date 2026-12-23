@@ -17,6 +17,8 @@
  * refuses fails the testcase itself, not the file.
  */
 
+import { attemptRootAt } from "../fixtures/attempt-code-root";
+import type { AttemptRepositoryRoot } from "../../src/attempt-workspace";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -67,7 +69,7 @@ import {
 import { PRODUCTION_STOP_CHECK_PORTS } from "../../src/handlers/subagent-stop/acceptance-stop-check";
 import { contract, frozenPaths, stateFileJson, surface, task, writeStateFile } from "../fixtures/contract-status-fixtures";
 
-type Ports = StopChecksPorts<CanonicalRepositoryRoot, CompletionCheckRunnerResult>;
+type Ports = StopChecksPorts<AttemptRepositoryRoot, CompletionCheckRunnerResult>;
 
 const SESSION = "affected-stop-check-session";
 const AGENT_TYPE = "code-implementer-agent";
@@ -298,7 +300,7 @@ function fakePorts(at: Project, options: FakeOptions = {}) {
   };
 
   const ports: Ports = {
-    repositoryRoot: () => ({ ok: true, root: at.canonicalRoot }),
+    repositoryRoot: () => ({ ok: true, root: attemptRootAt(at.canonicalRoot) }),
     acquireRunner: () => {
       const me = `lock-${Math.random()}`;
       if (lock.holder !== null) return { kind: "held", reason: `another stop (${lock.holder}) is running the stop-check runners` };

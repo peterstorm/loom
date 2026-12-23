@@ -6,6 +6,7 @@
  * scripted through the engine's own capture seam.
  */
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { firstRoundGit } from "../../fixtures/standalone-disposition-publication";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { sha256Bytes } from "../../../src/core/digest";
@@ -73,7 +74,7 @@ function project(options: Readonly<{ committed?: boolean; skipPlanDesignReview?:
   return root;
 }
 
-async function start(root: string, run: string, kind: StandaloneReviewKind = "plan-design", files: readonly string[] = [PLAN]) {
+async function start(root: string, run: string, kind: Exclude<StandaloneReviewKind, "fix"> = "plan-design", files: readonly string[] = [PLAN]) {
   const handle = value(createRunDirectory(join(root, "runs"), run));
   const started = await inDirectory(root, () => startStandaloneFacade(handle, { kind, files, dryRun: false }));
   if (!started.ok) throw new Error(started.message);
@@ -130,10 +131,10 @@ async function publishDisposition(root: string, run: string, policyRun: string):
   return inDirectory(root, async () => {
     const lineage = value(await readStandaloneDispositionSource(source));
     const input = value(parseStandaloneDispositionStartBytes(Buffer.from(JSON.stringify({ source, previous: null, record: {
-      schemaVersion: 1, source, provenance: "DECLARED", revision: { kind: "initial" },
-      entries: lineage.inventory.map((row) => ({ origin: standaloneOriginReference(row.origin), decision: "deferred", reason: "Tracked for the implementation" })),
+      schemaVersion: 2, source, provenance: "DECLARED", revision: { kind: "initial" }, round: { kind: "first" },
+      entries: lineage.inventory.map((row) => ({ origin: standaloneOriginReference(row.origin), decision: "deferred", reason: "Tracked for the implementation", instruction: null })),
     } }))));
-    const registration = value(await prepareStandaloneDispositionFacadeStart(input, join(root, "runs"), policyRun));
+    const registration = value(await prepareStandaloneDispositionFacadeStart(input, join(root, "runs"), policyRun, firstRoundGit));
     const published = await startStandaloneDispositionFacade(value(createRunDirectory(join(root, "runs"), policyRun)), registration);
     const outcome = published.ok && published.action.kind === "done" ? published.action.outcome : null;
     if (outcome === null || typeof outcome !== "object" || !("publication" in outcome)) throw new Error(`disposition was not published: ${JSON.stringify(published)}`);

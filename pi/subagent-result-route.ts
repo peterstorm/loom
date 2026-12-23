@@ -252,67 +252,17 @@ export function answerOnlyRefusalNotice(
   return notice(`loom(pi): ${diagnostic}`, diagnostic);
 }
 
-function settleAgyResult(facts: PiCapturedResultFacts, standaloneNotice: string): PiCapturedResultRoute {
-  const { agentType } = facts;
-  if (facts.reservedKind === "standalone" || facts.standaloneContext) {
-    return skip(notice(facts.resultFailed
-      ? `loom(pi): failed standalone ${agentType} result ignored — task state untouched`
-      : standaloneNotice));
-  }
-  if (facts.spawnedWithoutTaskGraph) {
-    return skip(notice(
-      `loom(pi): ad-hoc ${agentType} completion — no TaskGraph existed at spawn, protected state untouched`,
-    ));
-  }
-  const applier = piResultApplier(agentType, facts.resultFailed);
-  if (applier.kind === "implementation" || applier.kind === "phase") {
-    return skip(answerOnlyRefusalNotice(agentType, applier.kind));
-  }
-  return Object.freeze({ kind: "settle" as const, applier });
-}
-
-/**
- * Route an unbound answer-only agy result. It may settle only roles whose
- * settlement reads the final answer text (review findings, spec-check,
- * decompose); it never reaches a transcript-dependent applier, request-bound
- * capture, or a standalone review run.
- */
-function routeAnswerOnlyResult(facts: PiCapturedResultFacts): PiCapturedResultRoute {
-  return settleAgyResult(
-    facts,
-    `loom(pi): ${facts.agentType} belongs to a standalone review run — agy answer-only evidence cannot be captured without a run binding; task state untouched`,
-  );
-}
-
-/**
- * Route a run-bound agy result after its final-answer capture ran. The captured
- * bytes are the request's evidence; a missing capture is a processing error,
- * and transcript-dependent implementation/phase appliers stay refused.
- */
-function routeCapturedAgyResult(facts: PiCapturedResultFacts): PiCapturedResultRoute {
-  if (facts.capture.kind !== "captured") {
-    const diagnostic = `request-bound capture failed for ${facts.agentType}: ${describeCaptureFailure(facts.capture)}`;
-    return skip(notice(`loom(pi): ${diagnostic}; task state untouched`, diagnostic));
-  }
-  return settleAgyResult(
-    facts,
-    `loom(pi): ${facts.agentType} belongs to a standalone review run — task state untouched`,
-  );
-}
-
 /**
  * Route a result after request-bound capture ran. Standalone results are run
  * artifacts: they never reach a TaskGraph, and under run authority their
  * failed capture is a processing error rather than a harmless short-circuit.
  * A rejected capture, or a Loom-owned result under run authority without
  * exact captured evidence, leaves protected state unchanged. An ad-hoc batch
- * has no TaskGraph to change.
+ * has no TaskGraph to change. An agy result passes the same gates; it only
+ * never reaches an applier that reads a Pi transcript.
  */
 export function routeCapturedPiResult(facts: PiCapturedResultFacts): PiCapturedResultRoute {
   const { agentType, capture } = facts;
-  if (facts.evidence === WORKER_EVIDENCE_CAPABILITIES.agy) {
-    return facts.runBound ? routeCapturedAgyResult(facts) : routeAnswerOnlyResult(facts);
-  }
   if (facts.runBound || facts.reservedKind === "standalone" || facts.standaloneContext) {
     if (facts.runBound && capture.kind !== "captured") {
       const diagnostic = `standalone request-bound capture failed for ${agentType}: ${describeCaptureFailure(capture)}`;
@@ -332,7 +282,11 @@ export function routeCapturedPiResult(facts: PiCapturedResultFacts): PiCapturedR
       `loom(pi): ad-hoc ${agentType} completion — no TaskGraph existed at spawn, protected state untouched`,
     ));
   }
-  return Object.freeze({ kind: "settle" as const, applier: piResultApplier(agentType, facts.resultFailed) });
+  const applier = piResultApplier(agentType, facts.resultFailed);
+  if (facts.evidence === WORKER_EVIDENCE_CAPABILITIES.agy && (applier.kind === "implementation" || applier.kind === "phase")) {
+    return skip(answerOnlyRefusalNotice(agentType, applier.kind));
+  }
+  return Object.freeze({ kind: "settle" as const, applier });
 }
 
 /** A settled result whose session has no TaskGraph: Loom-owned evidence was

@@ -1,6 +1,6 @@
 ---
 name: review-and-fix
-version: "6.0.0"
+version: "9.0.0"
 description: "Review a PR, adjudicate critical findings, remediate, validate, and install an exact verified Git index."
 ---
 
@@ -8,7 +8,7 @@ description: "Review a PR, adjudicate critical findings, remediate, validate, an
 
 Workflow: registered standalone review → engine-owned refutation → plan and
 publication of the advisory decisions → remediation → validation → verified
-index installation → commit and push.
+index installation → commit and push → Fix Review of the fix itself.
 
 ## Arguments
 
@@ -73,7 +73,8 @@ describes. Never treat a slice you did not review as covered.
 Spawn the exact returned batch as
 [`/review-pr` step 4](../../commands/review-pr.md#4-execute-returned-actions)
 says: each request's printed `task` is its whole prompt, passed exactly as
-printed and never retyped. On Pi send at most eight requests per subagent call.
+printed and never retyped. Send one entry of its `spawnChunks` per message
+(one subagent call on Pi), in order, each after the previous one returned.
 
 Claude Code and Pi capture each reviewer's final
 bytes themselves. On another harness, hand them to the engine with
@@ -108,6 +109,29 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
 A successor review is never automatic. If the user asks for one, follow
 [standalone review: explicit successor review](../../docs/standalone-review.md#explicit-successor-review).
 
+### Later Fix Rounds: convergence
+
+Each run of this workflow on a branch is one Fix Round. When the branch already
+has a completed review from an earlier round, read the engine's convergence
+report before triage. Name every round's review run, oldest first and this one
+last; each earlier round's plan records its review Run Directory:
+
+```bash
+bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
+  --runs-root ".claude/reviews/review-and-fix-runs" --convergence \
+  --round "<first-review-run-id>" --round "<earlier-review-run-id>" ... --round "<this-review-run-id>"
+```
+
+Relay its `summary`. Its `advisoryDefault` sets this round's advisory policy
+(Phase 2). When `recommendation.kind` is `stop-noise-floor`, say so with its
+numbers and do not start another round unless the user asks for one
+([standalone review: Fix Round convergence](../../docs/standalone-review.md#fix-round-convergence)).
+
+The previous round's policy publication, recorded in its plan, is what this
+round's disposition names in `round.previous` (Phase 2). The engine then
+records the whole chain and the same report in the published disposition, and
+enforces its advisory default there.
+
 ## Phase 2 — Plan
 
 Every surviving critical Finding is mandatory to account for. Copy it exactly
@@ -131,6 +155,17 @@ in-scope fix is practical. Defer or dismiss only with a concrete evidence-based
 reason. An explicit user instruction about a specific advisory overrides this
 default. Never add an advisory or refuted critical to `defectFamily`.
 
+In a later Fix Round whose convergence report gives `advisoryDefault:
+"deferred"`, every advisory is `deferred` by default, its reason citing the
+report. Accept one only when the user explicitly says to; the evidence alone no
+longer suffices. Quote the user's words in that entry's `instruction`. The
+engine refuses to publish an accepted advisory with a `null` instruction in
+such a round, and it cannot see the conversation, so never write an instruction
+the user did not give. List the deferred advisories in the plan, or in the report
+when no fix follows and no plan is written, and offer to file them as one
+issue. A first round, or a round with a surviving critical, keeps the default
+above (`triage-on-merit`).
+
 ### Publish the advisory decisions
 
 Before stopping or implementing, get the engine's exact source and complete
@@ -145,18 +180,30 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
 Copy `source` unchanged into both source fields. Copy every
 `advisoryInventory[].origin` in order, including retired and resolved
 advisories, into `record.entries` with your decision and reason. Do not use
-bare Finding IDs, compute origin hashes or infer an entry from prose:
+bare Finding IDs, compute origin hashes or infer an entry from prose.
+
+Every entry carries `instruction`: the user's own words when the decision
+carries out an explicit user instruction about that advisory, quoted, otherwise
+`null`. `round` is `{"kind":"first"}` in the first Fix Round on the branch. The
+engine refuses that when it has an earlier round on record, and names it. In a
+later round it is
+`{"kind":"later","previous":<publication>}`, where
+`<publication>` is the previous round's `outcome.publication` (`locator`,
+`runId`, `dispositionDigest`) from its plan. Run that `start` from the
+repository root: the engine reads the earlier rounds with Git there. Never
+declare `convergence`; the engine adds it.
 
 <!-- wire-example: standalone-disposition-start -->
 ```json
 {
   "source": {"locator":"/absolute/review-root/run.review","runId":"run.review","resultDigest":"<exact-result-sha256>"},
   "record": {
-    "schemaVersion": 1,
+    "schemaVersion": 2,
     "source": {"locator":"/absolute/review-root/run.review","runId":"run.review","resultDigest":"<exact-result-sha256>"},
     "provenance": "DECLARED",
     "revision": {"kind":"initial"},
-    "entries": [{"origin":"<exact-inspection-origin>","decision":"accepted","reason":"Concrete evidence-based reason."}]
+    "round": {"kind":"first"},
+    "entries": [{"origin":"<exact-inspection-origin>","decision":"accepted","reason":"Concrete evidence-based reason.","instruction":null}]
   },
   "previous": null
 }
@@ -171,7 +218,8 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration start standalone-disposit
 ```
 
 Read `done.outcome.kind: standalone-disposition-published`, `publication`,
-`record` and `receipt`. The engine publishes `artifacts/disposition.json`;
+`record` and `receipt`. `record.convergence` holds the rounds and the report the
+engine recorded. The engine publishes `artifacts/disposition.json`;
 never write it yourself. The program spawns no Agents and asks no question. An
 exact repeat is idempotent, and if it is interrupted, `resume` finishes it
 without re-triage. A record with no receipt is not published. To correct a
@@ -201,12 +249,32 @@ real fix. These runs are yours, not remediation evidence: the registered
 remediation freshly runs each selected check itself. Stop without staging or
 committing if validation cannot pass.
 
+Then run the Change Gate over the fix, from the repository, after the last edit
+(the plan included). Add `--fix` when a critical is `repaired`: a changed test
+must then fail without the repair.
+
+```bash
+bun ${LOOM_DIR}/engine/src/cli.ts helper change-check --base HEAD
+```
+
+It can outlast one Bash call, so run it in the background. Exit 0 passed, 2
+failed, 1 could not decide. Phase 4 refuses to start without its receipt for
+exactly these bytes, so any later edit needs another run. Fix what it names: a
+surviving mutant wants a test that kills it. Only when a step cannot be settled,
+except it in Phase 4
+([the Change Gate receipt](../../docs/standalone-review.md#remediation-and-git-safety)).
+
 ## Phase 4 — Registered remediation
 
 Name a fresh remediation run id. The source review run remains immutable
 authority, and `sourceRun` names it the same way `--run` does — bare run id or a
 full path resolved against `sourceRunsRoot`. The start input contains exactly
-`sourceRunsRoot`, `sourceRun`, `supportPaths`, and `defectFamily`.
+`sourceRunsRoot`, `sourceRun`, `supportPaths`, and `defectFamily`, and
+optionally `changeGateExceptions`: `[{"step":"mutation","reason":"…"}]`. An
+exception covers a Change Gate step that was undecided, or a failed `mutation`
+or `fix-proof`, never a failed lint, typecheck or affected test. Naming a step
+that passed or was not owed is refused, so add one only after the gate ran. Give
+the concrete reason, and list every exception in the plan and the report.
 
 For a source with zero surviving criticals:
 
@@ -367,13 +435,61 @@ receipt) and `outcome.defectFamilyAssessment` (`repair-checked` or
 `not-required`). Commit the installed index and push unless `--no-push`. A push
 failure leaves the valid local commit intact; report it with its SHA.
 
-## Phase 5 — Report
+## Phase 5 — Review the fix
+
+A fix is new code that nobody has read. After the commit, ask the engine whether
+the branch is reviewed as it stands:
+
+```bash
+bun ${LOOM_DIR}/engine/src/cli.ts helper branch-review
+```
+
+- **Exit 0**: every changed file was read as it is now, and no critical is left
+  unanswered. Go on to the report.
+- **Exit 2, a Fix Review is owed**: the answer prints the whole start input, with
+  `kind: "fix"` and the reviews it answers in `since`. Start it unchanged, in a
+  fresh run, and drive it to `done` as in Phase 1:
+
+  ```bash
+  bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration start standalone-review \
+    --runs-root ".claude/reviews/review-and-fix-runs" \
+    --run "<fresh-fix-review-run-id>" <<'JSON'
+  <the printed input>
+  JSON
+  ```
+
+  It reads what changed since the reviewed head and the files the answered
+  criticals are in, with two reviewers, and asks for criticals alone. Then ask
+  again.
+- **Exit 2, a full review is owed**: no earlier review can vouch for the rest of
+  the change. Run Phase 1 again on the branch. When the answer names files the
+  branch does not change, pass `files`: the changed files and those.
+- **Exit 2, criticals stand**: repair them. A critical a Fix Review found starts
+  the next Fix Round, from Phase 2: its `round` is `later`, naming the previous
+  policy publication.
+- **Exit 1**: the engine could not tell. Report its message; never read it as
+  reviewed.
+
+Repeat until exit 0. Do not report the pull request as done, and do not merge
+it, before that. When a second Fix Review in a row still finds a critical, stop
+and tell the user: the repairs are breaking things, and the approach needs a
+decision. Uncommitted work counts as changed, so ask after the commit. With
+`--no-push` this phase still runs.
+
+If a review ends with `branch-review-not-recorded` on stderr, the ledger could
+not keep it. Remove the cause and `resume` that run: it records the review then
+([standalone review: the Fix Review](../../docs/standalone-review.md#the-fix-review)).
+
+## Phase 6 — Report
 
 Relay the inspection's counts; never count inherited history as newly emitted.
 Report every original critical Finding ID with its disposition, the Declared
 Repair Groups, any blockers, every advisory disposition and reason with its
-publication reference, every refuted Finding with the panel's reasoning, the
+publication reference, the Change Gate's answer per step with every declared
+exception, every refuted Finding with the panel's reasoning, the
 review, policy and remediation Run Directories, the plan, changed files,
-validation evidence, the Defect-Family Assessment, the installation receipt,
-the commit SHA, branch and push status. Say `repair-checked`, not closed, proven
-or resolved.
+validation evidence, the last `helper branch-review` answer with each Fix Review
+run and what it found, the Defect-Family Assessment, the installation receipt,
+the commit SHA, branch and push status. In a later Fix Round, include the
+convergence `summary` and its recommendation. Say `repair-checked`, not closed,
+proven or resolved.

@@ -10,6 +10,7 @@
  * authority pass, so a command both refuse meets the authority refusal.
  */
 
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -53,7 +54,7 @@ const implementing = (): CallerAttempt => bound({ taskId: "T3", mode: { kind: "i
 /** The production ports over this test's repository: the graph's project root is `root/repo`. */
 const ports = (overrides: Partial<AttestedBashPorts> = {}): AttestedBashPorts => ({
   ...attestedBashPorts(() => []),
-  projectRoot: (statePath) => statePath === GRAPH ? { ok: true, root: join(root, "repo") } : { ok: false, reason: "unknown graph" },
+  projectRoot: (statePath) => statePath === GRAPH ? { ok: true, root: attemptRootAt(join(root, "repo")) } : { ok: false, reason: "unknown graph" },
   ...overrides,
 });
 
@@ -96,7 +97,7 @@ describe("attestedBashBlock", () => {
       .toMatch(/cannot check whether T3 is in attestation mode \(corrupt graph\); refusing the command/);
     expect(attestedBashBlock("cat src/ledger.ts", repo(), attesting(), ports({ projectRoot: () => ({ ok: false, reason: "no git" }) })))
       .toContain("cannot be resolved: no git");
-    expect(attestedBashBlock("cat src/ledger.ts", repo(), attesting(), ports({ projectRoot: () => ({ ok: true, root: "repo" }) })))
+    expect(attestedBashBlock("cat src/ledger.ts", repo(), attesting(), ports({ projectRoot: () => ({ ok: true, root: attemptRootAt("repo") }) })))
       .toContain("the project root repo is not an absolute path");
   });
 

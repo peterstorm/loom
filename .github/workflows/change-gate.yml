@@ -1,0 +1,77 @@
+name: Change Gate
+
+# The Change Gate over a pull request (ADR-0165): lint, typecheck, affected
+# tests and mutation of the lines it changes, against its base branch. A title
+# whose first word is fix, fixes or fixed declares a fix, which also owes a
+# changed test that fails without it. An exception is a trailer of the newest
+# commit.
+#
+# It is a workflow of its own for the `edited` type: a new title or base asks
+# another question. A job skipped on other edits would count as passed, so any
+# edit runs it again.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: change-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  change-gate:
+    runs-on: ubuntu-24.04
+    name: change gate
+    # Two test runs and the mutants take at most 30 minutes each. The rest is for installing, lint and typecheck.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.2"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install both locked dependency graphs
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          (cd engine && bun install --frozen-lockfile)
+          printf '%s\n' "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"
+      # As in ci.yml: without it the sandbox tests skip, and a mutant only they kill would seem to survive.
+      - name: Enable unprivileged user namespaces for the sandbox tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare --map-root-user --mount --net true
+          echo "LOOM_REQUIRE_SANDBOX=1" >> "$GITHUB_ENV"
+      - name: Change Gate
+        shell: bash
+        # The title is anyone's text: it reaches the script as data, never as part of it.
+        # Every file the run writes goes outside the checkout: inside, it would be part of the change the gate judges.
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          LOOM_CHANGE_GATE_DIR: ${{ runner.temp }}/change-gate
+        run: |
+          set -euo pipefail
+          bun engine/src/cli.ts helper change-check --base "origin/$BASE_REF" --title "$PR_TITLE" 2>&1 | tee "$RUNNER_TEMP/change-gate.log"
+      - name: Report the answer
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          { echo '```'; cat "$RUNNER_TEMP/change-gate.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: change-gate-receipt
+          path: ${{ runner.temp }}/change-gate
+          if-no-files-found: warn

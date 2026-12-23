@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SUBAGENT_DIR, SUBAGENT_DIR, subagentDir } from "../../src/config";
+import { branchReviewDir, changeGateReceiptDir, DEFAULT_SUBAGENT_DIR, SUBAGENT_DIR, subagentDir } from "../../src/config";
 import { PI_AGENT_DIRECTORY_VARIABLE, resolvePiAgentDirectory } from "../../src/core/pi-agent-directory";
 import { runTempRoot } from "../fixtures/run-temp-root";
 
@@ -28,6 +28,12 @@ describe("per-run isolated home", () => {
     expect(subagentDir()).toBe(join(runTempRoot(), "claude-subagents"));
     expect(SUBAGENT_DIR).toBe(subagentDir());
     expect(subagentDir()).not.toBe(DEFAULT_SUBAGENT_DIR);
+  });
+
+  it("keeps receipts and the review ledger under the isolated home, whatever the caller's environment names", () => {
+    const state = join(homedir(), ".local", "state", "loom");
+    expect(changeGateReceiptDir()).toBe(join(state, "change-gate"));
+    expect(branchReviewDir()).toBe(join(state, "branch-reviews"));
   });
 
   it("leaves no ambient Pi agent directory, so Pi's default resolves under the isolated home", () => {

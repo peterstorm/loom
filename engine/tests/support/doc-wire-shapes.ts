@@ -256,7 +256,7 @@ export const WIRE_SHAPES: Readonly<Record<WireShapeId, WireShape>> = {
     placeholders: { sourceRun: "run.source-review", supportPaths: "docs/remediation-plan.md" },
     parse: (raw) => {
       const input = parseRemediationStartInput(raw);
-      return input.ok ? parseAccounting(input.value.defectFamily) : settle(input);
+      return input.ok ? parseAccounting(input.value.input.defectFamily) : settle(input);
     },
   },
   "review-request-marker": {

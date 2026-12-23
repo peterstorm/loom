@@ -122,6 +122,10 @@ _Avoid_: Workspace, scratch dir, output dir
 One engine-reserved execution of one Task under one semantic attempt ordinal and one immutable byte baseline. Only engine-issued attempt authority can settle it. No Task id is ever inferred from concurrent execution state: every executing Task of a loadable State File holds its attempt (ADR-0098), and a result without that authority settles nothing.
 _Avoid_: Agent run, retry (that is a transition between attempts), subagent result
 
+**Attempt Code Root**:
+The root of the tree one **Implementation Attempt** edits, builds and is judged on (ADR-0167). Today it is the main tree of the repository that holds the TaskGraph, for every attempt. It has a type of its own, so what judges an attempt cannot take the TaskGraph's root by mistake.
+_Avoid_: Repository root (for an attempt's), project root, cwd
+
 **Settlement**:
 The engine's single decision on one piece of submitted work (an Implementation Attempt, a spec-check, a captured review), recording exactly one outcome in one atomic transition. Late or duplicate evidence settles nothing.
 _Avoid_: Completion (alone), result handling, post-processing
@@ -226,6 +230,14 @@ _Avoid_: Test script, model command, shell command, CI config; for its settings:
 A file a **Task** declares that no frozen test-file suffix calls a test, under a frozen test support root: a Java file under src/test/java when a suffix ends in `.java`, or a file beneath a directory the operator declares in `testSupportRoots`. A fixture, builder, harness or test resource. It is neither a test file nor an implementation file: no run must execute it, a write to it is never an implementation write, it is never distilled, and a scoped reopening lists it in neither of its file lists (ADR-0111, ADR-0152).
 _Avoid_: fixture file (alone — the class is decided by the frozen roots, not by a name), helper test, test helper implementation file
 
+**First Implementation Write**:
+The point in an attempt epoch where its implementation begins: the earlier of the first ledger FileWrite to one of the **Task**'s implementation files (a file-tool write, or a Bash redirect target) and the first admitted engine run whose Run Scope shows an implementation file at bytes that neither the attempt baseline nor the proof baseline holds. The engine run covers writes the ledger never saw, such as a script, `sed -i` or a formatter. A run at or after that point comes after the write. The red-then-green order and the **Green Baseline** are both judged against it (ADR-0154).
+_Avoid_: first edit, first Edit call (a write is not only a tool call), implementation start
+
+**Change Gate**:
+The engine's implementation checks over any diff, with no **TaskGraph**: lint, typecheck, affected tests, mutation and, for a declared fix, proof that a changed test fails without it. Each step passed, failed, was not owed or was undecided, and undecided is never a pass. It leaves a receipt bound to the base and the exact bytes judged (ADR-0162). A remediation installs only bytes that have one (ADR-0163), and CI runs the gate on every pull request (ADR-0165).
+_Avoid_: pre-commit check, PR gate, diff check, quality gate; it is not the **Wave Gate**, which completes a Wave
+
 **Distill Task**:
 The one engine-added **Task** a **Wave** may carry: a fresh Agent applies the `distill` Skill to the files the Wave's other Tasks implemented, after they settle and before the **Wave Gate**. It has no Requirement trace, is exempt from Wave review, and may legitimately change nothing.
 _Avoid_: Distill phase, simplification Task, cleanup Task, refactor Task, distill step (it is a Task with its own attempt, not a step of another Task)
@@ -239,7 +251,7 @@ What a refactor-scoped **Task** (`--needs refactor`) owes in place of the red-th
 _Avoid_: green-first, pre-green, baseline run (alone — the reopen baseline is the bytes a reopened Task's attempts are measured from, not a run)
 
 **Reopen Scope**:
-What a Task reopening says the **Finding** needs: a full re-implementation (the default), tests only (`reopen-task --needs tests`), comments only (`--needs comments`), or a refactor (`--needs refactor`). A tests-only **Task**'s **Proof Obligations** are a changed test file, no changed implementation file and passing tests; a comments-only **Task**'s are implementation changes that touch only comments since its **Review Basis** and passing tests; a refactor **Task**'s are a **Green Baseline**, a changed implementation file and passing tests. None owes a red-then-green order; the scope ends when its attempts settle. A pending full reopening can be re-scoped to comments only or to a refactor (`rescope-reopening`).
+What a Task reopening says the **Finding** needs: a full re-implementation (the default), tests only (`reopen-task --needs tests`), comments only (`--needs comments`), or a refactor (`--needs refactor`). A tests-only **Task**'s **Proof Obligations** are a changed test file, no changed implementation file and passing tests; a comments-only **Task**'s are implementation changes that touch only comments since its **Review Basis** and passing tests; a refactor **Task**'s are a **Green Baseline**, a changed implementation file and passing tests. None owes a red-then-green order; the scope ends when its attempts settle `implemented` or escalate, and an escalation leaves a full re-implementation. A pending full reopening, or a scoped one whose scope ended by escalation, can be re-scoped to comments only or to a refactor (`rescope-reopening`).
 _Avoid_: test-only mode, needs flag, light reopen
 
 ### Requirements and contracts

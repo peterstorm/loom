@@ -34,10 +34,14 @@ export type PiRouteGateSource = Readonly<{
   home: string;
 }>;
 
+/** The harness parenting a process with environment `env`: the one it announces, else `unannounced`. */
+export function emissionParentOf(env: NodeJS.ProcessEnv): EmissionParent {
+  return announcedParentHarness(env) ?? Object.freeze({ harness: "unannounced" });
+}
+
 /** The emission environment `source` describes: environment variables only, no I/O. */
 export function resolveEmissionEnvironment({ env, bindingDir }: EmissionEnvironmentSource): EmissionEnvironment {
-  const parent: EmissionParent = announcedParentHarness(env) ?? Object.freeze({ harness: "unannounced" });
-  return Object.freeze({ bindingDir, parent });
+  return Object.freeze({ bindingDir, parent: emissionParentOf(env) });
 }
 
 /** What a Pi parent's route gate reads under `source`: its agent directory, gate mode and routing context, each as parsed. */

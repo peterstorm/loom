@@ -9,6 +9,7 @@
  * writes, and that every infrastructure fault fails open with a named note.
  */
 
+import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -20,6 +21,8 @@ import {
   AFFECTED_OFF_REASON_TEXT,
   AFFECTED_STOP_CHECK_OFF,
   AFFECTED_STOP_CHECK_MAX_BLOCKS,
+  LINT_BLOCK_HEADING,
+  LINT_STOP_CHECK_MAX_BLOCKS,
   MAX_AFFECTED_RUNNER_TIMEOUT_MS,
   SETTLEMENT_RESERVE_MS,
   STOP_HOOK_BUDGET_MS,
@@ -29,6 +32,7 @@ import {
   type StopCheckName,
   type StopChecksOutcome,
 } from "../../src/core/affected-stop-check-types";
+import { changedFileLintOf, lintFindingOf } from "../../src/core/changed-file-lint";
 import { changedFilesAtStop, NO_CHANGED_FILES } from "../../src/core/changed-files";
 import { freezeVerificationManifest, type FrozenVerificationManifest } from "../../src/core/verification-manifest";
 import {
@@ -124,7 +128,7 @@ function repositoryRoot() {
   roots.push(dir);
   const parsed = parseCanonicalRepositoryRoot(dir);
   if (!parsed.ok) throw new Error("root fixture");
-  return parsed.value;
+  return attemptRootAt(parsed.value);
 }
 
 // --- Fake runner, clock, lock and counters ---
@@ -263,6 +267,7 @@ function input(
     changedFiles: () => observation,
     taskMutation: () => TASK_RECORD_CHECK_OFF,
     taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
+    lint: () => ({ ok: true, value: { kind: "clean" } }),
     hookStartedAtMs: startedAtMs,
   };
 }
@@ -314,13 +319,77 @@ describe("runStopChecks: the affected check blocks on failing affected tests", (
     expect(textOf(outcome)).toContain(AFFECTED_NOTE_TEXT["zero-tests"]);
   });
 
-  it("skips a Task the TaskGraph does not know, and a stop with no runner frozen, running nothing", async () => {
+  it("skips a Task the TaskGraph does not know, and one that changed nothing with no runner frozen, running nothing", async () => {
     const root = repositoryRoot();
     const fake = fakePorts(root);
     expect(await runStopChecks(input(manifest({ affected: true }), "T9", observed(changed(root, "src/ledger.ts"))), fake.ports)).toEqual({ kind: "skip" });
-    expect(await runStopChecks(input(manifest({}), "T3", observed(changed(root, "src/ledger.ts"))), fake.ports)).toEqual({ kind: "skip" });
+    expect(await runStopChecks(input(manifest({}), "T3", observed(changed(root))), fake.ports)).toEqual({ kind: "skip" });
     expect(fake.launches).toEqual([]);
     expect(fake.locks.acquired).toBe(0);
+  });
+});
+
+describe("runStopChecks: the lint arm (ADR-0164)", () => {
+  const FINDING = lintFindingOf({ path: "src/ledger.ts", line: 3, rule: "no-nested-ternary", text: "a ? b : c ? d : e", fixHint: "use match" });
+  const failingLint: StopChecksInput["lint"] = () => ({ ok: true, value: changedFileLintOf([FINDING], null) });
+  const stopWith = (root: string, lint: StopChecksInput["lint"], ...files: string[]): StopChecksInput =>
+    ({ ...input(manifest({}), "T3", observed(changed(root, ...files))), lint });
+
+  it("holds the stop with each finding, with no runner declared, until its own cap; then names the cap", async () => {
+    const root = repositoryRoot();
+    const fake = fakePorts(root);
+    for (let blocks = 1; blocks <= LINT_STOP_CHECK_MAX_BLOCKS; blocks += 1) {
+      const outcome = await runStopChecks(stopWith(root, failingLint, "src/ledger.ts"), fake.ports);
+      expect(outcome.kind).toBe("block");
+      expect(textOf(outcome)).toContain(LINT_BLOCK_HEADING);
+      expect(textOf(outcome)).toContain(FINDING);
+      expect(fake.counters.lint.get("session.agent")).toBe(blocks);
+    }
+    const last = await runStopChecks(stopWith(root, failingLint, "src/ledger.ts"), fake.ports);
+    expect(last).toMatchObject({ kind: "note", message: expect.stringContaining("the lint stop check reached its 3-block cap") });
+    expect(fake.launches).toEqual([]);
+    expect(fake.locks.acquired).toBe(0);
+  });
+
+  it("lints what this attempt and the Task's earlier ones changed, each path once", async () => {
+    const root = repositoryRoot();
+    const asked: (readonly string[])[] = [];
+    const lint: StopChecksInput["lint"] = (_root, _task, paths) => { asked.push(paths); return { ok: true, value: { kind: "clean" } }; };
+    const base = stopWith(root, lint, "src/ledger.ts");
+    const loadGraph = (): TaskGraph => {
+      const loaded = base.loadGraph();
+      return { ...loaded, tasks: loaded.tasks.map((task) => ({ ...task, files_modified: ["src/earlier.ts", "src/ledger.ts"] })) };
+    };
+    expect(await runStopChecks({ ...base, loadGraph }, fakePorts(root).ports)).toEqual({ kind: "passed" });
+    expect(asked).toEqual([["src/ledger.ts", "src/earlier.ts"]]);
+  });
+
+  it("proceeds with a note when the lint cannot judge a file, or throws", async () => {
+    const root = repositoryRoot();
+    const unjudged: StopChecksInput["lint"] = () => ({ ok: false, error: "rules directory unreadable" });
+    const crashing: StopChecksInput["lint"] = () => { throw new Error("rules directory unreadable"); };
+    for (const lint of [unjudged, crashing]) {
+      expect(await runStopChecks(stopWith(root, lint, "src/ledger.ts"), fakePorts(root).ports))
+        .toEqual({ kind: "note", message: "lint stop check for T3 did not decide (rules directory unreadable); the stop proceeds and the settlement judges" });
+    }
+  });
+
+  it("still holds the stop on a finding when a runner crashes under the lock, and names the crash", async () => {
+    const root = repositoryRoot();
+    const fake = fakePorts(root, { affected: { kind: "throws" } });
+    const stop = { ...input(manifest({ affected: true }), "T3", observed(changed(root, "src/ledger.ts"))), lint: failingLint };
+    const outcome = await runStopChecks(stop, fake.ports);
+    expect(outcome.kind).toBe("block");
+    expect(textOf(outcome)).toContain(FINDING);
+    expect(textOf(outcome)).toContain("stop checks for T3 crashed and did not decide: runner port defect");
+    expect(fake.locks).toMatchObject({ acquired: 1, released: 1, held: 0 });
+  });
+
+  it("says that it did not lint a stop whose changed files cannot be observed", async () => {
+    const root = repositoryRoot();
+    const never: StopChecksInput["lint"] = () => { throw new Error("must not run"); };
+    expect(await runStopChecks({ ...stopWith(root, never), changedFiles: () => ({ kind: "unavailable", reason: "no ledger" }) }, fakePorts(root).ports))
+      .toEqual({ kind: "note", message: "lint stop check for T3 did not decide (no ledger); the stop proceeds and the settlement judges" });
   });
 });
 
@@ -501,7 +570,7 @@ describe("runStopChecks: the changed files", () => {
     });
     expect(PRODUCTION_STOP_CHECK_PORTS.repositoryRoot(join(missing, ".claude", "state.json"))).toEqual({
       ok: false,
-      reason: "the protected TaskGraph's repository root is unavailable",
+      reason: expect.stringMatching(/^the protected TaskGraph's repository root is unavailable: ./),
     });
   });
 
@@ -800,7 +869,7 @@ describe("runStopChecks: one lock, one sequence, one message, one budget", () =>
 describe("stopChecksReportLine (Pi report-only)", () => {
   it("prints nothing for a skip and one operator line naming both checks otherwise", () => {
     expect(stopChecksReportLine("T2", { kind: "skip" })).toBeNull();
-    expect(stopChecksReportLine("T2", { kind: "passed" })).toBe("stop checks: every acceptance, affected-test, Task mutation and Task owner check that ran for T2 passes");
+    expect(stopChecksReportLine("T2", { kind: "passed" })).toBe("stop checks: every acceptance, affected-test, Task mutation, Task owner and lint check that ran for T2 passes");
     expect(stopChecksReportLine("T2", { kind: "note", message: "did not decide" })).toBe("did not decide");
     expect(stopChecksReportLine("T2", { kind: "block", message: "still failing" }))
       .toBe("stop checks (report-only on Pi; the agent has already ended): T2\nstill failing");
