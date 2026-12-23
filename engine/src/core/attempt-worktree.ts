@@ -6,7 +6,7 @@
  * agent works, Git's lock keeps the worktree from being pruned. Pure.
  */
 import type { TaskGraph } from "../types";
-import { attemptNamedAfter, spelledAttempt, type AttemptGraph, type AttemptName } from "./attempt-name";
+import { attemptLabel, attemptNamedAfter, spelledAttempt, type AttemptGraph, type AttemptName } from "./attempt-name";
 import type { ImplementationAuthorityDigest } from "./implementation-completion";
 import { parseHostIdentity, renderHostIdentity, type HostIdentity } from "./roster-liveness";
 import type { ScopeTreeRef } from "./scope-tree";
@@ -60,20 +60,23 @@ export const abandonedWorktrees = (worktrees: readonly SeenWorktree[], hasExited
 export type WorktreeClaim =
   /** The attempt already holds it. */
   | Readonly<{ kind: "held" }>
+  /** The attempt is recorded as its owner, but its lock is not on it: the claim was cut short, and only the lock is left to take. */
+  | Readonly<{ kind: "relock"; unlock: boolean }>
   /** Lock it, once it is known to hold no uncommitted work: first drop the records of `gone`, and unlock it when someone else locked it. */
   | Readonly<{ kind: "take"; gone: readonly string[]; unlock: boolean }>
   | Readonly<{ kind: "refused"; detail: string }>;
 
 /** An attempt has one worktree: `candidate` is refused while it has another whose directory is there. */
 export function decideClaim(worktrees: readonly SeenWorktree[], candidate: SeenWorktree, attempt: AttemptName): WorktreeClaim {
-  const { owner } = candidate;
+  const { owner, lockReason } = candidate;
   if (owner !== null) {
-    return sameAttempt(owner, attempt) ? { kind: "held" } : { kind: "refused", detail: `it belongs to attempt ${owner.authorityDigest}` };
+    if (!sameAttempt(owner, attempt)) return { kind: "refused", detail: `it belongs to attempt ${owner.authorityDigest}` };
+    return lockReason === attemptLabel(attempt) ? { kind: "held" } : { kind: "relock", unlock: lockReason !== null };
   }
   const others = worktreesOf(worktrees, attempt);
   const working = others.find(({ present }) => present);
   return working === undefined
-    ? { kind: "take", gone: others.map(({ path }) => path), unlock: candidate.lockReason !== null }
+    ? { kind: "take", gone: others.map(({ path }) => path), unlock: lockReason !== null }
     : { kind: "refused", detail: `the attempt already works in ${working.path}` };
 }
 

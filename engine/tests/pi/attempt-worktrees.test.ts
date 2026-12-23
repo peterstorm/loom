@@ -10,14 +10,21 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PI_SUBAGENT_ENV } from "../../../pi/subagent-process";
+import { piGrantedAgentId } from "../../../pi/write-grant";
+import { parseReportSummary } from "../../src/core/structured-test-report";
 import type { VerificationPolicy } from "../../src/core/verification-policy";
+import { epochOf, fsSessionRegistry, parseAgentType, parseSessionId } from "../../src/machine";
+import { NO_HOOKS } from "../../src/utils/git-execution-policy";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { armedTask } from "../fixtures/claude-implementation-attempt";
+import { engineRunOrigin } from "../fixtures/engine-run-policy";
 import { applyEnvOverlayUntilRestored, withEnvOverlay } from "../fixtures/env-overlay";
 import { piProcess, type FakePi } from "../fixtures/fake-pi";
 import { fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory";
+import { withGitShim } from "../fixtures/git-path-shim";
 import { committedRepository, gitResult, write } from "../fixtures/git-repository";
 import { frozenDocument } from "../fixtures/manifest-documents";
+import { AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
 import { graphFixture } from "../fixtures/task-lifecycle";
 
 const PACKAGE = fileURLToPath(new URL("../../../", import.meta.url));
@@ -57,13 +64,20 @@ const savedTask = (id: string) => (JSON.parse(readFileSync(statePath(), "utf8"))
 const worktrees = () => gitResult(root, ["worktree", "list", "--porcelain"]).stdout.split("\n").flatMap((line) => line.startsWith("worktree ") ? [line.slice(9)] : []).slice(1);
 const inMain = (path: string) => readFileSync(join(root, path), "utf8");
 
-function plan(use: "on" | "off" = "on", files: Readonly<Record<string, readonly string[]>> = { T1: ["src/one.ts"], T2: ["src/two.ts"] }): void {
+const manifest = (use: "on" | "off") => frozenDocument({ attemptWorktrees: { use, ignoredFiles: [] }, affectedRunner: AFFECTED_RUNNER, taskMutationCheck: "off" });
+
+function plan(
+  use: "on" | "off" = "on",
+  files: Readonly<Record<string, readonly string[]>> = { T1: ["src/one.ts"], T2: ["src/two.ts"] },
+  policy: VerificationPolicy = NOTHING_TO_TEST,
+): void {
   const document = join(temp, "plan.md");
   writeFileSync(document, "# Plan\n");
   write(root, ".pi/state/active_task_graph.json", JSON.stringify({
-    ...graphFixture(Object.entries(files).map(([id, list]) => armedTask(list, NOTHING_TO_TEST, id))),
+    ...graphFixture(Object.entries(files).map(([id, list]) => armedTask(list, policy, id))),
     plan_file: document, phase_artifacts: { architecture: document }, skipped_phases: ["plan-alignment"],
-    verification_manifest: frozenDocument({ attemptWorktrees: { use, ignoredFiles: [] } }),
+    verification_manifest: manifest(use),
+    ...(policy.regression.kind === "required" ? { test_evidence: { kind: "engine-run", manifestDigest: manifest(use).manifestDigest, adoptedBy: "population" } } : {}),
   }));
 }
 
@@ -160,6 +174,41 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     expect(tasks.map((entry) => [entry.cwd, "cwd" in entry])).toEqual([[".", true], [undefined, false]]);
     expect(tasks.some(({ task }) => task.includes("LOOM_PI_WRITE_GRANT"))).toBe(false);
     expect(savedTask("T1")?.["active_implementation_attempt"]).toBeUndefined();
+  });
+
+  it("leaves nothing of a batch when only its second worktree cannot be made", async () => {
+    plan();
+    const seen = join(temp, `seen-${count}`);
+    const tasks: Item[] = [{ ...item("T1"), cwd: "." }, item("T2")];
+    const second = { command: ["-C", root, ...NO_HOOKS, "worktree", "add"], script: `[ -e ${seen} ] && exit 1\n: > ${seen}` };
+    await withGitShim(join(temp, `bin-${count}`), second, async () =>
+      expect(await dispatch(piProcess(), "call-1", tasks)).toEqual([{ block: true, reason: expect.stringContaining("git worktree") }]));
+    expect(existsSync(seen)).toBe(true);
+    expect(worktrees()).toEqual([]);
+    expect(tasks.map((entry) => [entry.cwd, "cwd" in entry])).toEqual([[".", true], [undefined, false]]);
+    expect(savedTask("T1")?.["active_implementation_attempt"]).toBeUndefined();
+  });
+
+  it("judges a child's engine runs at the worktree it worked in, and counts none made elsewhere", async () => {
+    const files = { T1: ["src/one.ts"], T2: ["src/two.ts"], T3: ["src/three.ts"] };
+    plan("on", files, { regression: { kind: "required" }, newTests: { kind: "waived", reason: "documentation-only" } });
+    const pi = piProcess();
+    const tasks = [item("T1"), item("T2"), item("T3")];
+    expect(await dispatch(pi, "call-1", tasks)).toEqual([undefined]);
+    // What `helper run-tests` records for each child: T1 ran in its worktree, T2 in the main tree, T3 not at all.
+    for (const [task, ranIn] of [[tasks[0]!, tasks[0]!.cwd!], [tasks[1]!, root]] as const) {
+      const agentId = piGrantedAgentId(/LOOM_PI_WRITE_GRANT:([0-9a-f]{64})/.exec(task.task)?.[1] ?? "");
+      const [session, type] = [parseSessionId(PARENT), parseAgentType(task.agent)];
+      if (agentId === null || session === null || type === null) throw new Error("the child has no epoch");
+      fsSessionRegistry.appendEvidence(session, epochOf(agentId, type), [{
+        kind: "TestRun", origin: engineRunOrigin(ranIn, manifest("on").manifestDigest), command: "run", exit: 0, report: parseReportSummary(1, 0, "junit-xml", undefined),
+      }]);
+    }
+    for (const [index, path] of ["src/one.ts", "src/two.ts", "src/three.ts"].entries()) write(tasks[index]!.cwd!, path, "done\n");
+    await finish(pi, "call-1", tasks);
+    expect(["T1", "T2", "T3"].map((id) => savedTask(id)?.["status"])).toEqual(["implemented", "pending", "pending"]);
+    expect(inMain("src/one.ts")).toBe("done\n");
+    expect(inMain("src/two.ts")).toBe("two\n");
   });
 
   it("starts a single child at its worktree's root, whatever directory of the project the spawn named", async () => {

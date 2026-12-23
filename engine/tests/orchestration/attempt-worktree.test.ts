@@ -12,9 +12,11 @@ import { makerLabel } from "../../src/core/attempt-worktree";
 import { makeAgentWorktree } from "../../src/orchestration/agent-worktree";
 import { installAttempt } from "../../src/orchestration/attempt-installer";
 import { prepareAttempt, sweepAttempts, type AttemptPreparation } from "../../src/orchestration/attempt-worktree";
+import { NO_HOOKS } from "../../src/utils/git-execution-policy";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { attemptNamed } from "../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { withGitShim } from "../fixtures/git-path-shim";
 import { committedRepository, git, gitResult, write } from "../fixtures/git-repository";
 
 const roots: string[] = [];
@@ -419,7 +421,7 @@ describe("prepareAttempt", () => {
   it.each<[string, (admin: string) => void, RegExp]>([
     ["cannot be read", (admin) => { mkdirSync(join(admin, "loom-attempt")); }, /reading which attempt has which worktree failed: .*EISDIR/],
     ["cannot be written", (admin) => { symlinkSync("nowhere/at-all", join(admin, "loom-attempt")); }, /recording whose worktree .*two is failed: .*ENOENT/],
-    ["has no lock to go with it", (admin) => { chmodSync(admin, 0o500); }, /could not open '.*locked' for writing/],
+    ["has no room beside it", (admin) => { chmodSync(admin, 0o500); }, /recording whose worktree .*two is failed: .*EACCES/],
   ])("does not prepare a worktree whose record %s, and says so", (_label, damage, detail) => {
     const mainTree = repository();
     const worktree = harnessWorktree(mainTree, "two");
@@ -546,6 +548,26 @@ describe("sweepAttempts", () => {
     git(mainTree, ["worktree", "lock", "--reason", makerLabel({ pid: exited, start: { kind: "unrecorded", why: "platform" } }), left.value]);
     expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
     expect([existsSync(being.value), existsSync(left.value)]).toEqual([true, false]);
+  });
+
+  it.each([[true, "locks"], [false, "clears"]])("finds a worktree whose claim was cut short once its maker's lock was gone (retried: %s), and %s it", async (retried) => {
+    const mainTree = repository();
+    const made = makeAgentWorktree(mainTree, ".pi", "one");
+    if (!made.ok) throw new Error(made.error);
+    const bin = canonicalTempDir("loom-attempt-git-");
+    roots.push(bin);
+    await withGitShim(bin, { command: ["-C", mainTree, ...NO_HOOKS, "worktree", "lock"], script: "exit 1" }, () =>
+      expect(prepareAttempt(preparing(mainTree, { worktree: made.value }))).toMatchObject({ ok: false, error: { kind: "copy-failed" } }));
+    expect(worktrees(mainTree)).not.toContain("locked");
+    expect(bases(mainTree)).toBe("");
+    // The attempt's next hook finishes the claim; without one, the sweep clears it.
+    const again = preparing(mainTree, { worktree: made.value });
+    if (retried) {
+      prepared(again);
+      expect(worktrees(mainTree)).toContain(`locked loom attempt ${FIRST.graph}/${FIRST.authorityDigest}`);
+    }
+    expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
+    expect(existsSync(made.value)).toBe(false);
   });
 
   it("keeps a branch Claude Code made that holds a commit the main tree lacks, and says so once", () => {

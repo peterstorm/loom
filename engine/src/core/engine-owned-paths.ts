@@ -67,7 +67,9 @@ export const RUN_DIRECTORY_ROOTS: readonly string[] = Object.freeze(
  * one at `.claude/worktrees/agent-<agent id>`, and Loom gives Pi's agents the
  * same layout under `.pi`.
  */
-const AGENT_WORKTREE = /^(.+)[\\/]\.(?:claude|pi)[\\/]worktrees[\\/]agent-[^\\/]+(?:[\\/]|$)/;
+const AGENT_WORKTREE = new RegExp(
+  String.raw`^(.+)[\\/](?:${HARNESS_DIRECTORY_NAMES.map((name) => name.replace(".", String.raw`\.`)).join("|")})[\\/]worktrees[\\/]agent-[^\\/]+(?:[\\/]|$)`,
+);
 
 /** The worktree of the agent `id`, in the harness directory of `project`. */
 export const agentWorktreePath = (project: string, harness: HarnessDirectoryName, id: string): string =>

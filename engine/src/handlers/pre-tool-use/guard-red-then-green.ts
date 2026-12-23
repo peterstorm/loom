@@ -47,7 +47,8 @@ export type GuardRedThenGreenDeps = Readonly<{
  * The attempt of an Agent running in `directory`, once its worktree is ready.
  * The edit guard admits a first write only then, and this hook runs beside it:
  * judged earlier, that write would find no code root. One that does not become
- * ready stands down on its reason.
+ * ready stands down on its reason. A call that names no agent is the main
+ * session's, which works in no attempt's worktree.
  */
 const readyAttemptOf: GuardRedThenGreenDeps["attemptOf"] = (rawSessionId, rawAgentId, directory) => {
   const resolved = claudeCallerRedThenGreenAttempt(rawSessionId, rawAgentId, fsSessionRegistry);

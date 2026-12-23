@@ -64,11 +64,19 @@ describe("decideClaim", () => {
 
   it("holds the attempt's own, and refuses another's, the same attempt of another graph included", () => {
     const own = worktree("/w", MINE);
-    expect(decideClaim([own], own, MINE)).toEqual({ kind: "held" });
+    const locked = { ...own, lockReason: attemptLabel(MINE) };
+    expect(decideClaim([locked], locked, MINE)).toEqual({ kind: "held" });
     for (const owner of [OTHER, ELSEWHERE]) {
       const taken = worktree("/w", owner);
       expect(decideClaim([taken], taken, MINE)).toEqual({ kind: "refused", detail: `it belongs to attempt ${owner.authorityDigest}` });
     }
+  });
+
+  it("takes only the lock of one the attempt is recorded as owning, whoever's lock is on it", () => {
+    const own = worktree("/w", MINE);
+    expect(decideClaim([own], own, MINE)).toEqual({ kind: "relock", unlock: false });
+    const makers = { ...own, lockReason: "loom-agent-worktree 1" };
+    expect(decideClaim([makers], makers, MINE)).toEqual({ kind: "relock", unlock: true });
   });
 
   it("refuses a second worktree while the first is there, and drops the record of one that is gone", () => {

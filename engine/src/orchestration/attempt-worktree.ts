@@ -2,7 +2,8 @@
  * Prepares and clears away the worktree one attempt works in (ADR-0167,
  * "Preparation" and "Clean-up").
  *
- * The harness makes the worktree; `prepareAttempt` claims it for the attempt
+ * Claude Code makes its agents' worktrees, Loom makes Pi's
+ * (`agent-worktree.ts`); `prepareAttempt` claims one for the attempt
  * (`attempt-record.ts`), brings it to what the main tree holds now
  * (`main-tree-copy.ts`) and records the declared files as the attempt's base
  * (`attempt-base.ts`). The base is recorded last, so it is also the proof of
@@ -135,8 +136,9 @@ type FailedAttempt = Readonly<{ name: AttemptName; left: DeclaredTree }>;
 /**
  * Read the failed attempt before anything is changed, so a retry whose failed
  * attempt cannot be read leaves everything as it was. One that changed none of
- * its files leaves nothing to continue: the retry starts from the main tree,
- * as it does on Claude Code, which deletes the worktree of such an agent.
+ * its declared files leaves nothing to continue: the retry starts from the main
+ * tree. Claude Code deletes a worktree itself only when its agent changed
+ * nothing at all.
  */
 function readFailed(worktrees: readonly SeenWorktree[], { mainTree, declared, attempt, retries }: AttemptPreparation): Prepared<FailedAttempt | null> {
   if (retries === null) return { ok: true, value: null };
@@ -152,14 +154,21 @@ function readFailed(worktrees: readonly SeenWorktree[], { mainTree, declared, at
   return { ok: true, value: leftAsStarted(trees.value) ? null : { name, left: trees.value.attempt } };
 }
 
-/** Carry the claim out. A worktree the attempt has not held yet must be clean: preparing discards what is there. */
-function claim(path: string, decision: WorktreeClaim, { mainTree, attempt }: AttemptPreparation): Prepared<null> {
-  const inUse = (detail: string): Prepared<never> => ({ ok: false, error: { kind: "worktree-in-use", path, detail } });
-  if (decision.kind === "held") return { ok: true, value: null };
-  if (decision.kind === "refused") return inUse(decision.detail);
+/** Put the attempt's lock on its worktree. A harness may hold one of its own on the worktree it made, and may drop it before its last hook has run. */
+function lockFor(attempt: AttemptName, mainTree: CanonicalRepositoryRoot, path: string, unlock: boolean): Prepared<null> {
+  const unlocked = unlock ? git(mainTree, ["worktree", "unlock", path]) : null;
+  if (unlocked?.ok === false) return copyFailed(unlocked.error);
+  const locked = git(mainTree, ["worktree", "lock", "--reason", attemptLabel(attempt), path]);
+  return locked.ok ? { ok: true, value: null } : copyFailed(locked.error);
+}
+
+const inUse = (path: string, detail: string): Prepared<never> => ({ ok: false, error: { kind: "worktree-in-use", path, detail } });
+
+/** Take a worktree the attempt has not held yet. It must be clean: preparing discards what is there. */
+function take(path: string, decision: Extract<WorktreeClaim, { kind: "take" }>, { mainTree, attempt }: AttemptPreparation): Prepared<null> {
   const status = git(path, ["status", "--porcelain", "--untracked-files=all"]);
   if (!status.ok) return copyFailed(status.error);
-  if (status.value.length > 0) return inUse("it holds uncommitted changes");
+  if (status.value.length > 0) return inUse(path, "it holds uncommitted changes");
   for (const gone of decision.gone) {
     const leftover = removeWorktree(mainTree, gone);
     if (leftover !== null) return copyFailed(leftover);
@@ -167,19 +176,25 @@ function claim(path: string, decision: WorktreeClaim, { mainTree, attempt }: Att
   // A base recorded for a worktree that is gone would vouch for this one, which nothing has prepared.
   const forgotten = forgetAttemptBase(mainTree, attempt);
   if (!forgotten.ok) return forgotten;
-  // A harness may hold a lock of its own on the worktree it made. It may drop that one before its last hook has run.
-  const unlocked = decision.unlock ? git(mainTree, ["worktree", "unlock", path]) : null;
-  if (unlocked?.ok === false) return copyFailed(unlocked.error);
-  const locked = git(mainTree, ["worktree", "lock", "--reason", attemptLabel(attempt), path]);
-  if (!locked.ok) return copyFailed(locked.error);
   try {
+    // Recorded before its maker's lock goes: with neither, no sweep would find it after a crash.
     recordAttempt(path, attempt);
     ignoreAgentWorktrees(path);
-    return { ok: true, value: null };
   } catch (cause) {
     return copyFailed(`recording whose worktree ${path} is failed: ${describeCause(cause)}`);
   }
+  return lockFor(attempt, mainTree, path, decision.unlock);
 }
+
+/** Carry the claim out. */
+const claim = (path: string, decision: WorktreeClaim, preparation: AttemptPreparation): Prepared<null> =>
+  match(decision)
+    .returnType<Prepared<null>>()
+    .with({ kind: "held" }, () => ({ ok: true, value: null }))
+    .with({ kind: "relock" }, ({ unlock }) => lockFor(preparation.attempt, preparation.mainTree, path, unlock))
+    .with({ kind: "take" }, (taken) => take(path, taken, preparation))
+    .with({ kind: "refused" }, ({ detail }) => inUse(path, detail))
+    .exhaustive();
 
 /**
  * Make each path Git may ignore exactly the main tree's; the copy itself leaves
@@ -229,7 +244,7 @@ export function prepareAttempt(preparation: AttemptPreparation): Prepared<Isolat
   if (!found.ok) return found;
   const { root: codeRoot, registered } = found.value;
   const decision = decideClaim(worktrees.value, registered, attempt);
-  if (decision.kind === "held") {
+  if (decision.kind === "held" || decision.kind === "relock") {
     const ready = hasAttemptBase(mainTree, attempt);
     if (!ready.ok) return ready;
     if (ready.value) return { ok: true, value: codeRoot };
@@ -309,8 +324,9 @@ const dropHarnessBranch = (mainTree: CanonicalRepositoryRoot, worktree: string):
 /**
  * Clear away every attempt of `graph` not in `live`: its worktree, then its
  * base. A worktree Loom made for an agent that was never started goes too. The
- * problems, empty when nothing is left over; one that cannot be cleared does
- * not stop the others, and the next sweep finds it again.
+ * problems, empty when nothing is left over. A worktree or base that cannot be
+ * cleared does not stop the others, and the next sweep finds it again; a branch
+ * kept for its commits is reported this once.
  */
 export function sweepAttempts(mainTree: CanonicalRepositoryRoot, graph: AttemptGraph, live: ReadonlySet<ImplementationAuthorityDigest>): readonly string[] {
   const worktrees = seenWorktrees(mainTree);

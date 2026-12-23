@@ -38,6 +38,7 @@ import {
   type ImplementationAttemptAuthority,
   type IsoInstant,
 } from "../engine/src/core/implementation-completion";
+import { PI_STRUCTURED_EVIDENCE_POLICY } from "../engine/src/core/proof-obligations";
 import { regressionScope } from "../engine/src/core/regression-attribution";
 import { testEvidencePolicyAt } from "../engine/src/utils/test-evidence-policy-at";
 import {
@@ -529,6 +530,9 @@ function piExactSettlementPorts(args: ExactPiSettlementArgs): ExactImplementatio
   });
 }
 
+/** What proves nothing about a Task the graph no longer holds; the settlement itself ignores such a result. */
+const NO_TEST_EVIDENCE: PiTestEvidence = Object.freeze({ test: null, proofEvaluationPolicy: PI_STRUCTURED_EVIDENCE_POLICY, log: [] });
+
 /** The attempt's test evidence under its graph's frozen mode, judged at the root the attempt worked in. */
 function observePiTestEvidence(
   args: ExactPiSettlementArgs,
@@ -536,7 +540,7 @@ function observePiTestEvidence(
 ): PiTestEvidence {
   const state = args.store.load();
   const task = state.tasks.find(({ id }) => id === args.authority.taskId);
-  if (task === undefined) throw new Error(`attempt authority names unknown Task ${args.authority.taskId}`);
+  if (task === undefined) return NO_TEST_EVIDENCE;
   const root = args.repository.root();
   return piTestEvidence(transcript.test, args.ledger, testEvidencePolicyAt(state.test_evidence, root, task), regressionScope(state.tasks, task, root));
 }
@@ -564,15 +568,16 @@ async function applyExactImplementationPiResult(args: ExactPiSettlementArgs): Pr
   const taskId = args.authority.taskId;
   const transcript = observeImplementationTranscript(args.result.messages, taskId, args.repository.root());
   if (transcript.kind === "malformed") return settleExactPiFault(args, transcript.fault);
-  const modified = readImplementationModifiedPaths(args.repository, transcript.writeTargets, taskId);
-  if (!modified.ok) return settleExactPiFault(args, modified.fault, transcript.log);
   const evidence = observePiTestEvidence(args, transcript);
+  const log = [...evidence.log, ...transcript.log];
+  const modified = readImplementationModifiedPaths(args.repository, transcript.writeTargets, taskId);
+  if (!modified.ok) return settleExactPiFault(args, modified.fault, log);
   const settled = await settleAndPersistExactImplementation(
     args.store,
     piSettlementFacts(args, evidence, modified.filesModified),
     piExactSettlementPorts(args),
   );
-  return renderExactPiSettlement(taskId, [...evidence.log, ...transcript.log], settled);
+  return renderExactPiSettlement(taskId, log, settled);
 }
 
 /** Resolve one Pi implementation result through the exact attempt authority its slot carries. */

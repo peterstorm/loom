@@ -186,18 +186,25 @@ function orThrow<T>(result: DomainResult<T, string>): T {
   return result.value;
 }
 
-/** Prepare the worktree of every registered attempt, by its slot; why one is not ready, or null. */
+/**
+ * Prepare the worktree of every registered attempt, by its slot; why one is not
+ * ready, or null. The project may have begun or stopped isolating its attempts
+ * between the look that made `worktrees` and the registration that says where
+ * the batch `runsIn`; either way the batch is refused.
+ */
 function readyBatchWorktrees(
+  runsIn: "main" | "worktree",
   graphPath: string,
   authorities: readonly (ImplementationAttemptAuthority | null)[],
   worktrees: SpawnClaims["agentWorktrees"],
 ): string | null {
+  // Work done in a worktree no attempt owns would never be installed.
+  if (runsIn === "main") return worktrees.length === 0 ? null : "this project no longer gives attempts worktrees of their own; send this spawn again";
   const graph = StateManager.fromPath(graphPath);
   if (graph === null) return `the TaskGraph ${graphPath} disappeared while its attempts were being prepared`;
   for (const [slot, authority] of authorities.entries()) {
     if (authority === null) continue;
     const made = worktrees.find((worktree) => worktree.slot === slot);
-    // Only when the project began to isolate its attempts between the two looks at its graph.
     if (made === undefined) return `no worktree was made for Task ${authority.taskId}; send this spawn again`;
     const ready = readyAttemptWorktree({ graph, authority, directory: made.path });
     if (!ready.ok) return `the worktree of Task ${authority.taskId} is not ready: ${ready.error}`;
@@ -442,9 +449,10 @@ async function reserveFromLedger(
     const graph = orchestrationGraphActive && implementations.length > 0 ? StateManager.fromPath(orchestrationGraphPath) : null;
     const mainTree = graph === null ? null : orThrow(isolatingMainTree(graph));
     if (mainTree !== null) {
+      if (!isRecord(event.input)) throw new Error("Pi implementation input became malformed before its worktrees were made");
       for (const { slot } of implementations) {
         const path = orThrow(makeAgentWorktree(mainTree, ".pi", randomUUID()));
-        const declaredCwd = isRecord(event.input) ? piSpawnItem(event.input, slot).cwd : undefined;
+        const declaredCwd = piSpawnItem(event.input, slot).cwd;
         await claim({ kind: "agent-worktree", worktree: { slot, path, mainTree, declaredCwd } });
         replacePiSpawnCwd(event.input, slot, path);
       }
@@ -620,10 +628,8 @@ async function reserveFromLedger(
       "implementation authority alignment lost its structural spawn association",
     );
   }
-  if (taskRegistration.runsIn === "worktree") {
-    const unready = readyBatchWorktrees(orchestrationGraphPath, alignment.authoritiesBySlot, claims.agentWorktrees);
-    if (unready !== null) return refuseRegisteredBatch(taskRegistration.authorities, unready);
-  }
+  const unready = readyBatchWorktrees(taskRegistration.runsIn, orchestrationGraphPath, alignment.authoritiesBySlot, claims.agentWorktrees);
+  if (unready !== null) return refuseRegisteredBatch(taskRegistration.authorities, unready);
   // Parse every slot's role claims at the producer: a contradictory slot
   // refuses the registered batch here, never at settlement.
   const reservedItem = (state: SpawnLifecycleState): DomainResult<PiSpawnReservationItem, string> => {
