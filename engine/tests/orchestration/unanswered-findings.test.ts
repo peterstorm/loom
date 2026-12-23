@@ -1,0 +1,53 @@
+import { describe, expect, it } from "vitest";
+import { captureKey } from "../../src/core/harness-capture";
+import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
+import type { RunDirectoryError } from "../../src/orchestration/run-directory-handle";
+import { unansweredAttempts } from "../../src/orchestration/unanswered-findings";
+import { agentRequestAuthority } from "../fixtures/agent-request-authority";
+
+type Captured = Readonly<{ request: AgentRequestAuthority; answer: string | null }>;
+
+const REPORTED = JSON.stringify({ findings: [{ severity: "critical", file: "src/a.ts", line: 4, claim: "lost critical" }] });
+const CLEAN = JSON.stringify({ findings: [] });
+const UNREADABLE: RunDirectoryError = { kind: "invalid-run-directory", field: "transcript", message: "transcript is unreadable" };
+
+const request = (attempt: 1 | 2, overrides: Record<string, unknown> = {}): AgentRequestAuthority =>
+  agentRequestAuthority("run.unanswered", { attempt, requestId: `request:reviewer:${attempt}`, ...overrides });
+
+/** A run holding `captured`; an answer of null is a request no transcript was kept for. */
+const run = (captured: readonly Captured[], unreadable: string | null = null): Parameters<typeof unansweredAttempts>[0] => ({
+  readIssuedRequests: () => ({ ok: true, value: captured.map(({ request }) => request) }),
+  readCapturedAttempts: () => ({ ok: true, value: new Set(captured.flatMap(({ request: { slotId, attempt }, answer }) => answer === null ? [] : [captureKey(slotId, attempt)])) }),
+  readTranscriptBytes: ({ requestId }) => {
+    const answer = captured.find(({ request }) => request.requestId === requestId)?.answer ?? null;
+    return answer === null || requestId === unreadable ? { ok: false, error: UNREADABLE } : { ok: true, value: new TextEncoder().encode(answer) };
+  },
+});
+
+describe("unansweredAttempts", () => {
+  it.each(["standalone-review", "wave-gate"])("names what a refused %s attempt reported and its retry left out", (program) => {
+    expect(unansweredAttempts(run([{ request: request(1, { program }), answer: REPORTED }, { request: request(2, { program }), answer: CLEAN }]))).toEqual({ ok: true, value: [{
+      role: "code-reviewer", requestId: "request:reviewer:1", unreadable: 0,
+      readable: [{ severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "lost critical" }],
+    }] });
+  });
+
+  it.each([
+    ["a retry that repeats the finding", [{ request: request(1), answer: REPORTED }, { request: request(2), answer: REPORTED }]],
+    ["an answer that needed no retry", [{ request: request(1), answer: REPORTED }]],
+    ["a retry of an attempt no answer was kept of", [{ request: request(1), answer: null }, { request: request(2), answer: CLEAN }]],
+    ["another slot's retry", [{ request: request(1), answer: REPORTED }, { request: request(2, { slotId: "slot-2" }), answer: CLEAN }]],
+    ["a refutation ballot", ([1, 2] as const).map((attempt) => ({ request: request(attempt, { program: "refutation-panel" }), answer: attempt === 1 ? REPORTED : CLEAN }))],
+    ["a spec check", ([1, 2] as const).map((attempt) => ({ request: request(attempt, { role: "spec-check-invoker" }), answer: attempt === 1 ? REPORTED : CLEAN }))],
+  ])("has nothing to say about %s", (_case, captured) => {
+    expect(unansweredAttempts(run(captured))).toEqual({ ok: true, value: null });
+  });
+
+  it.each(["request:reviewer:1", "request:reviewer:2"])("says so when the transcript of %s cannot be read, instead of naming nothing", (unreadable) => {
+    expect(unansweredAttempts(run([{ request: request(1), answer: REPORTED }, { request: request(2), answer: CLEAN }], unreadable))).toEqual({ ok: false, error: UNREADABLE });
+  });
+
+  it.each(["readIssuedRequests", "readCapturedAttempts"] as const)("says so when %s fails", (read) => {
+    expect(unansweredAttempts({ ...run([]), [read]: () => ({ ok: false, error: UNREADABLE }) })).toEqual({ ok: false, error: UNREADABLE });
+  });
+});

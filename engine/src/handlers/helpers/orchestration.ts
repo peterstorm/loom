@@ -226,6 +226,7 @@ import {
 import { advisoryDecisionApproved, waveAdvisoryApprovalRefusal, waveGateDecisionMismatch } from "../../core/wave-gate-membership";
 import { advisoryDispositionOperation } from "./advisory-disposition";
 import { parseUserDecision } from "../../core/user-decision";
+import { unansweredAttempts } from "../../orchestration/unanswered-findings";
 import { parseBoundedReviewerJson } from '../../core/reviewer-protocol';
 import { parseOrchestrationOperation, type OrchestrationOperation } from "./orchestration-operations";
 import { remediateOperation } from "./remediate-implementation-escalation";
@@ -1376,8 +1377,16 @@ export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, 
   }
   return printed(
     emission.output,
-    reportUnverifiedRoutes(withSpawnChunks(withReviewRequestMarkers(action, parent, emission), parent), verdict.unverified),
+    reportUnverifiedRoutes(withSpawnChunks(withReviewRequestMarkers(withUnansweredFindings(handle, action, emission), parent, emission), parent), verdict.unverified),
   );
+}
+
+/** `action` as printed: a finished run also names what its refused attempts reported and no admitted answer accounts for (loom#433). */
+function withUnansweredFindings(handle: RunDirHandle, action: FacadeAction, emission: Emission): FacadeAction {
+  if (action.kind !== "done") return action;
+  const open = unansweredAttempts(handle);
+  if (!open.ok) emission.output.stderr(`${JSON.stringify({ kind: "unanswered-findings-not-read", runId: handle.runId, reason: open.error.message })}\n`);
+  return open.ok && open.value !== null ? { ...action, unansweredFindings: open.value } : action;
 }
 
 /** `action` as printed to `parent`: a spawn batch also carries `parent`'s

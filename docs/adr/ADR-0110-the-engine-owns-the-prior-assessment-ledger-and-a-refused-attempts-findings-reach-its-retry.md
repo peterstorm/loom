@@ -136,6 +136,17 @@ most of them to that bound.
   by construction. Every other retry frame keeps 2048. A section an earlier engine bounded at
   2048 bytes is still canonical, because its decoded reason re-encodes to the same bytes.
 
+- **Amended 2026-12-23 (loom#433).** An answer that was not valid JSON used to yield nothing, so a critical was lost
+  to one missing comma: its retry heard only the syntax error and answered with no findings.
+  - Such an answer is now read by `engine/src/core/broken-json-reader.ts`, which needs no comma and no matching
+    bracket. Every `claim` key is listed or counted. When no finding can be told apart, the note quotes the answer's
+    text, as data.
+  - A finished run's `done` action lists, as `unansweredFindings`, what a refused attempt reported and its admitted
+    retry does not account for: neither the same claim nor the same line of the same file. A retry may have withdrawn
+    a finding on purpose, but no payload can say so, and a reworded finding on another line is listed too. So the
+    list blocks nothing; it tells the operator what to check. It is not in `result.json`, whose bytes are replayed
+    from admitted evidence alone.
+
 ### An issued retry is re-observed, not re-derived
 - `currentWaveTaskReviewRetries` re-derives each outstanding slot's retry and, before this change, threw whenever
   a stored current retry carried a different diagnostic.

@@ -729,7 +729,8 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   names every finding the refused attempt reported, in the one diagnostic both the
   attempt-2 retry and `review_error` read. *Why:* a refused payload is never partially
   admitted, so before this a real finding could live only in a refused transcript
-  that nothing reads.
+  that nothing reads. An answer that is not JSON is read too, and a finished run lists
+  what a refused attempt reported and its retry left out (`unansweredFindings`, #433).
 - **Resolved ≠ refuted**: resolved requires every expected reviewer to verify the fix
   against one immutable packet; refuted requires panel adjudication (or audited manual
   override). Both retained forever — a wrong refutation is a shipped bug, and a

@@ -18,6 +18,8 @@ import type {
   SpawnBatchAction,
   VerifiedIndexInstalled,
 } from '../../../core/orchestration-contract';
+import type { NonEmpty } from '../../../core/orchestration-contract/identity';
+import type { UnansweredAttempt } from '../../../orchestration/unanswered-findings';
 import type { RemediationState } from '../../../core/remediation-machine';
 import type { StandaloneReviewMachineState } from '../../../core/standalone-review';
 import type { PublishedStandaloneDisposition } from '../../../core/standalone-review-model';
@@ -82,6 +84,8 @@ export type FacadeDoneAction =
       runId: OrchestrationRunId;
       /** Wave Gate completion receipt, standalone result artifact, disposition publication, or remediation installation. */
       outcome: ProtectedWaveStateCommitted | ArtifactRef | StandaloneDispositionPublishedOutcome | RemediationInstalledOutcome;
+      /** Findings a refused reviewer attempt reported and its admitted retry does not answer for; absent when none is open. */
+      unansweredFindings?: NonEmpty<UnansweredAttempt>;
     }>;
 
 export type FacadeAction =

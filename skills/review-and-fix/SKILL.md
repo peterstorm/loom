@@ -97,6 +97,13 @@ publishes `result.json`. Read remediation inputs only from that result:
 - `advisory_findings` — yours to triage
 - `refuted_critical_findings` — report, never fix
 
+The `done` action may also carry `unansweredFindings`: what a refused attempt
+reported and its accepted retry neither repeats nor explains. They are in no
+count and no panel judged them. Check each one against the code yourself, tell
+the user what you found, and never call the review clean while one is unchecked.
+One that holds is fixed like any defect you find: name it in the plan's text,
+not as a Finding of the result.
+
 Take counts and Finding details from the engine's inspection, never from
 arithmetic of your own:
 

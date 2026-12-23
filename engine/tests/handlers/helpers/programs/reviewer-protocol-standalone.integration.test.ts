@@ -216,7 +216,8 @@ describe("standalone registered protocol delivery and publication", () => {
     expect(retry.task).not.toContain(REVIEWER_EXTRACTION_RETRY_INSTRUCTION);
     expect(retry.task).not.toContain("End with a `### Machine Summary`");
     expect((await resume(p.root, handle)).requests).toEqual(rejected.requests);
-    expect((await submit(p.root, handle, retry.authority, currentEmpty)).kind).toBe("done");
+    const finished = await submit(p.root, handle, retry.authority, currentEmpty);
+    expect([finished.kind, "unansweredFindings" in finished]).toEqual(["done", false]);
     expect((await resume(p.root, handle)).kind).toBe("done");
     expect(value(await inspectStandaloneFacade(handle, registration)).kind).toBe("done");
     const resultBytes = readFileSync(join(handle.runDirectory, "result.json"));
@@ -258,6 +259,26 @@ describe("standalone registered protocol delivery and publication", () => {
     expect(retry.task).toContain(JSON.stringify("The refused attempt also reported 2 finding(s) (2 advisory)").slice(1, -1));
     expect(retry.task).toContain("1. [advisory] src/a.ts:1 — the kept advisory");
     expect((await resume(p.root, handle)).requests).toEqual(rejected.requests);
+  }, 60_000);
+
+  it("keeps the critical of an answer that lacks one comma: its retry hears it, and the finished run says a clean retry left it open (loom#433)", async () => {
+    const p = project();
+    const initial = await runCli(p.root, ["start", "standalone-review", "--runs-root", p.runsRoot, "--run", "run.current"], JSON.stringify({ kind: "comments", files: p.scope, dryRun: false }));
+    const handle = value(openRunDirectory(p.runsRoot, "run.current"));
+    const [first, ...others] = initial.requests!.map(({ authority }) => authority);
+    const claim = "the whole manifest no longer loads";
+    const broken = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [{ severity: "critical", file: "src/a.ts", line: 1, claim }] })
+      .replace(',"claim"', '"claim"');
+    const retry = (await submit(p.root, handle, first!, broken)).requests![0]!;
+    expect(retry.authority.attempt).toBe(2);
+    expect(retry.task).toContain(`1. [critical] src/a.ts:1 — ${claim}`);
+
+    for (const authority of others) await submit(p.root, handle, authority, currentEmpty);
+    const done = await submit(p.root, handle, retry.authority, currentEmpty);
+    expect(done).toMatchObject({ kind: "done", unansweredFindings: [{
+      role: first!.role, requestId: first!.requestId, unreadable: 0, readable: [{ severity: "critical", location: { file: "src/a.ts", line: 1 }, claim }],
+    }] });
+    expect(await resume(p.root, handle)).toEqual(done);
   }, 60_000);
 
   it("delivers the archived contract for all seven historical roles at all four issuance/recovery prefixes without rewriting frozen bytes", async () => {
