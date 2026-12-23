@@ -125,16 +125,19 @@
     {
       "id": "project:agy-worker-brief-repair",
       "scope": "wave",
-      "executable": "bun",
+      "executable": "npm",
       "args": [
-        "tests/agy-worker-brief-junit.ts",
-        ".loom/completion-reports/agy-worker-brief-repair.xml"
+        "run",
+        "test:unit",
+        "--",
+        "tests/pi/agy-worker-brief.test.ts",
+        "tests/pi/agy-worker-e2e.test.ts"
       ],
       "cwd": "engine",
       "timeoutMs": 300000,
       "report": {
         "kind": "required-file",
-        "path": ".loom/completion-reports/agy-worker-brief-repair.xml"
+        "path": ".loom/completion-reports/verify.junit.xml"
       }
     }
   ],
