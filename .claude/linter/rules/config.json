@@ -598,7 +598,7 @@
     },
     {
       "module": "engine/src/engine-launch.ts",
-      "description": "The engine launcher shell (ADR-0115): finds the TaskGraph an invocation governs, reads its pin and names the materialized engine to run. Runs before any other engine module loads, so it imports only the pure core, the store observation (itself core and node builtins only) and node builtins.",
+      "description": "The engine launcher shell (ADR-0115): finds the TaskGraph an invocation governs, reads its pin and names the materialized engine to run. Runs before any other engine module loads, so it imports only the pure core, the store observation and the attempt's graph location (themselves core and node builtins only) and node builtins.",
       "allow": [
         "engine/src/core/",
         "engine/src/attempt-graph-location",
@@ -651,7 +651,7 @@
     },
     {
       "module": "engine/src/config.ts",
-      "description": "Process configuration: harness detection, protected paths, what no subagent may write, the task-graph location and the project a directory sits in. Reads env and probes Git; imports the core, the type barrel, the linter's rules-directory layouts and pure project discovery, the Git/path utilities it probes with, the resolved base a TaskGraph is located from (no-follow-fs, itself node builtins, the core result type and the leaf describe-cause only; ADR-0116), the leaf describe-cause a caught throw is rendered with, Claude Code's configuration directory, node builtins and ts-pattern.",
+      "description": "Process configuration: harness detection, protected paths, what no subagent may write, the task-graph location and the project a directory sits in. Reads env and probes Git; imports the core, the attempt's graph location, the type barrel, the linter's rules-directory layouts and pure project discovery, the Git/path utilities it probes with, the resolved base a TaskGraph is located from (no-follow-fs, itself node builtins, the core result type and the leaf describe-cause only; ADR-0116), the leaf describe-cause a caught throw is rendered with, Claude Code's configuration directory, node builtins and ts-pattern.",
       "allow": [
         "engine/src/core/",
         "engine/src/attempt-graph-location",

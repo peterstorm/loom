@@ -63,11 +63,15 @@ it("governs an isolated agent from its first hook to its settlement", async () =
   write(one.root, ".claude/transcript.jsonl", `${JSON.stringify({ type: "user", message: { role: "user", content: "**Task ID:** T1" } })}\n`);
 
   expect(hook(one, worktree, "mark-subagent-active.sh", { hook_event_name: "SubagentStart", agent_transcript_path: transcript })).toMatchObject({ status: 0 });
+  // A project without uncommitted work of its own would not show it: the read comes first, and must find that work.
+  expect(hook(one, worktree, "ready-attempt-worktree.sh", {
+    hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: join(worktree, ARMED_ARTIFACT) }, agent_transcript_path: transcript,
+  })).toEqual({ status: 0, stderr: "" });
+  expect(readFileSync(join(worktree, ARMED_ARTIFACT), "utf8")).toBe("uncommitted\n");
   const edit = (file_path: string) => hook(one, worktree, "block-direct-edits.sh", {
     hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path, content: "x" }, agent_transcript_path: transcript,
   });
   expect(edit(join(worktree, ARMED_ARTIFACT))).toEqual({ status: 0, stderr: "" });
-  expect(readFileSync(join(worktree, ARMED_ARTIFACT), "utf8")).toBe("uncommitted\n");
   expect(edit(join(one.root, ARMED_ARTIFACT))).toMatchObject({ status: 2, stderr: expect.stringContaining(worktree) });
 
   write(one.root, ".claude/transcript.jsonl", writesTranscript("**Task ID:** T1", [join(worktree, ARMED_ARTIFACT)]));

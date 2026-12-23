@@ -207,7 +207,7 @@ export const ensureRosteredImplementationBinding = (request: RosteredBindingRequ
   bindRostered(request, (bound) => bound);
 
 /**
- * The same, for an Agent about to write: bound only once the worktree its
+ * The same, for an Agent about to work on its files: bound only once the worktree its
  * attempt works in is ready (ADR-0167), which this prepares. `directory` is
  * where the harness runs the Agent. One that is not ready leaves it `pending`,
  * so its call is refused and may be made again.

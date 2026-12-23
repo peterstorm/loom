@@ -4,13 +4,14 @@
  * agent's first write waits for it to be prepared, and its edits stay in it.
  */
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SUBAGENT_DIR } from "../../../src/config";
 import { shouldBlockDirectEdit, type AttemptWriteTree, type EditTargets } from "../../../src/core/block-direct-edits";
 import blockDirectEdits from "../../../src/handlers/pre-tool-use/block-direct-edits";
 import guardRedThenGreen from "../../../src/handlers/pre-tool-use/guard-red-then-green";
 import guardSubagentAuthority from "../../../src/handlers/pre-tool-use/guard-subagent-authority";
+import readyWorktree from "../../../src/handlers/pre-tool-use/ready-attempt-worktree";
 import { createValidateTaskExecutionHandler } from "../../../src/handlers/pre-tool-use/validate-task-execution";
 import { fsSessionRegistry } from "../../../src/machine";
 import { ARMED_ARTIFACT, armedClaudeImplementation, armedTask, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../../fixtures/claude-implementation-attempt";
@@ -70,6 +71,12 @@ describe("the spawn of an implementation agent", () => {
     expect(await spawn(await running("on"), "loom:code-implementer-agent", "**Task ID:** T1")).toEqual({ kind: "block", message: expect.stringContaining("T1") });
   });
 
+  it("is refused when LOOM_STATE_PATH is relative: it names another file in the agent's worktree", async () => {
+    const one = await running("on");
+    process.env.LOOM_STATE_PATH = relative(process.cwd(), one.statePath);
+    expect(await spawn(one, "loom:code-implementer-agent", "**Task ID:** T2")).toEqual({ kind: "block", message: expect.stringContaining("look for the TaskGraph at") });
+  });
+
   it("is left alone where no orchestration is running", async () => {
     const one = await running("on");
     rmSync(one.statePath);
@@ -117,6 +124,40 @@ describe("the first write of an agent in its own worktree", () => {
   });
 });
 
+describe("a read by an agent in its own worktree", () => {
+  const read = (one: ArmedClaudeImplementation, cwd: string, agent_id: string | undefined = one.agentId) =>
+    readyWorktree(JSON.stringify({ ...JSON.parse(call(one, cwd, "Read", { file_path: join(cwd, ARMED_ARTIFACT) })) as object, agent_id }), []);
+
+  it("prepares the worktree first, so it finds the main tree's uncommitted work", async () => {
+    const one = await running("on");
+    writeFileSync(join(one.root, ARMED_ARTIFACT), "uncommitted\n");
+    const path = worktree(one.root);
+    expect(await read(one, path)).toEqual({ kind: "allow" });
+    expect(readFileSync(join(path, ARMED_ARTIFACT), "utf8")).toBe("uncommitted\n");
+  });
+
+  it("is refused with the reason while the worktree cannot be made ready", async () => {
+    const one = await running("on");
+    expect(await read(one, one.root)).toEqual({ kind: "block", message: expect.stringMatching(/the worktree of its attempt is not ready.*This is retriable/s) });
+  });
+
+  it("says that reads stay blocked when the attempt is refused", async () => {
+    const one = await running("on");
+    rmSync(one.statePath);
+    expect(await read(one, worktree(one.root))).toEqual({ kind: "block", message: expect.stringContaining("Reads stay blocked") });
+  });
+
+  it("passes for every other caller, and prepares nothing", async () => {
+    const one = await running("on");
+    const path = worktree(one.root);
+    writeFileSync(join(path, "left.txt"), "x\n");
+    expect(await read(one, path, "someone-else")).toEqual({ kind: "allow" });
+    writeFileSync(join(SUBAGENT_DIR, `${one.sessionId}.active`), `${one.agentId}\tcode-reviewer\n`);
+    expect(await read(one, path)).toEqual({ kind: "allow" });
+    expect(existsSync(join(path, "left.txt"))).toBe(true);
+  });
+});
+
 describe("a write by an agent that has no attempt", () => {
   it("is confined to no worktree: a phase agent writes its artifact in the main tree", async () => {
     const one = await running("on");
@@ -145,7 +186,7 @@ describe("a later write", () => {
 });
 
 describe("shouldBlockDirectEdit with an attempt's worktree", () => {
-  const TREE: AttemptWriteTree = { kind: "resolved", worktree: "/repo/.claude/worktrees/a", mainTree: "/repo" };
+  const TREE = { kind: "resolved", worktree: "/repo/.claude/worktrees/a", mainTree: "/repo" } as const satisfies AttemptWriteTree;
   const decide = (targets: EditTargets, tree: AttemptWriteTree = TREE) => shouldBlockDirectEdit(
     "Write", sessionIdOf("confined"), () => true, () => [{ agentId: agentIdOf("pi-grant-abcdef0123456789"), agentType: null }],
     { locateEdit: () => ({ repository: { kind: "resolved", roots: ["/repo"], protectedRoots: ["/loom"] }, targets }), attemptTree: () => tree },
@@ -153,7 +194,7 @@ describe("shouldBlockDirectEdit with an attempt's worktree", () => {
   const targets = (...paths: [string, ...string[]]): EditTargets => ({ kind: "resolved", paths });
 
   it.each([
-    ["the worktree itself", TREE.kind === "resolved" ? TREE.worktree : ""],
+    ["the worktree itself", TREE.worktree],
     ["its .git file", "/repo/.claude/worktrees/a/.git"],
     ["a sibling's worktree", "/repo/.claude/worktrees/ab/src/x.ts"],
     ["the Git directory that keeps its lock", "/repo/.git/worktrees/a/locked"],

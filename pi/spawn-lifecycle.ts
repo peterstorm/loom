@@ -30,6 +30,7 @@ import type { ExecutionBatchMode, TaskExecutionSpawn } from "../engine/src/core/
 import type { GraphAgentsObservation } from "../engine/src/core/reservation-liveness";
 import { observeGraphAgents } from "../engine/src/graph-agent-observation";
 import {
+  NOTHING_REGISTERED,
   registerTaskExecutionBatch,
   rollbackTaskExecutionRegistration,
 } from "../engine/src/handlers/task-execution";
@@ -519,7 +520,7 @@ async function reserveFromLedger(
           graphAgents,
           spawnGraphPath === null ? undefined : piSpawnCwd(event.input, 0, cwd),
         )
-      : { kind: "registered" as const, authorities: Object.freeze([]), runsIn: "main" as const };
+      : NOTHING_REGISTERED;
   } catch (error) {
     const cleanupErrors = await rollbackLifecycle();
     throw new Error(

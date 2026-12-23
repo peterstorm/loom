@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import type { HookResult, TaskGraph } from "../types";
 import {
   locateDeclaredTaskGraph,
@@ -70,7 +70,8 @@ export type TaskExecutionRegistrationOutcome =
     }>
   | Readonly<{ kind: "block"; message: string }>;
 
-const NOTHING_REGISTERED: TaskExecutionRegistrationOutcome = Object.freeze({ kind: "registered", authorities: Object.freeze([]), runsIn: "main" });
+/** A batch with no implementation Task in it, or one no TaskGraph governs. */
+export const NOTHING_REGISTERED: TaskExecutionRegistrationOutcome = Object.freeze({ kind: "registered", authorities: Object.freeze([]), runsIn: "main" });
 
 /** A refusal the locked registration itself decided; its message is the whole block. Exported for its test. */
 export class LockedRegistrationRefusal extends Error {}
@@ -148,6 +149,15 @@ function spawnTaskGraph(spawnCwd: string | undefined): DomainResult<SpawnTaskGra
 }
 
 /**
+ * Whether an agent's hooks, started inside a worktree of `root`, will find this
+ * State File. A relative `LOOM_STATE_PATH` names another file there.
+ */
+function governsAgentWorktrees(statePath: string, root: string): boolean {
+  const override = process.env[STATE_PATH_VARIABLE];
+  return override ? isAbsolute(override) : projectRootOfCanonicalStatePath(resolve(statePath)) === root;
+}
+
+/**
  * Imperative shell: preflight one snapshot, capture baselines, then register
  * the accepted batch in one locked update. A sibling-hook veto that occurs
  * after registration becomes policy-eligible for exact reclamation only after
@@ -166,10 +176,6 @@ function spawnTaskGraph(spawnCwd: string | undefined): DomainResult<SpawnTaskGra
  * once its authority is minted and before the locked update commits the
  * reservation; `distillSnapshots` is the store, Git's in production.
  */
-/** Whether an agent's hooks, started inside a worktree of `root`, will find this State File. */
-const governsAgentWorktrees = (statePath: string, root: string): boolean =>
-  Boolean(process.env[STATE_PATH_VARIABLE]) || projectRootOfCanonicalStatePath(resolve(statePath)) === root;
-
 export async function registerTaskExecutionBatch(
   spawns: readonly TaskExecutionSpawn[],
   mode: ExecutionBatchMode = "parallel",
@@ -463,14 +469,4 @@ export async function rollbackTaskExecutionRegistration(
       message: `BLOCKED: Cannot roll back implementation registration at ${statePath}: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
-}
-
-export async function validateTaskExecutionBatch(
-  spawns: readonly TaskExecutionSpawn[],
-  mode: ExecutionBatchMode = "parallel",
-  graphAgents?: GraphAgentsObservation,
-  spawnCwd?: string,
-): Promise<HookResult> {
-  const result = await registerTaskExecutionBatch(spawns, mode, graphAgents, spawnCwd);
-  return result.kind === "registered" ? { kind: "allow" } : result;
 }

@@ -14,7 +14,7 @@
  * A shell around `affectedRunnerCheck` (the command), the completion check
  * runner (which resets the report before it runs and contains the process
  * tree), and the pure `readEngineRunReport` / `formatEngineTestRunReceipt`. The
- * run holds the per-repository runner lock the stop checks hold, so a stop
+ * run holds the tree's runner lock the stop checks hold, so a stop
  * check and this run never write the same report at once; a held lock is
  * waited for, within a bound.
  *

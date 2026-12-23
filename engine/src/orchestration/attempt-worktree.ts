@@ -16,10 +16,10 @@
  * and refs alone, so a crash at any point leaves nothing it cannot find. What to
  * claim and what to sweep is decided in `core/attempt-worktree.ts`.
  */
-import { lstatSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { basename } from "node:path";
 import { match, P } from "ts-pattern";
-import { recordAttempt, recordedAttempts } from "../attempt-record";
+import { linkedWorktreeAt, recordAttempt, recordedAttempts } from "../attempt-record";
 import { isolatedCodeRoot, type IsolatedCodeRoot } from "../attempt-workspace";
 import { attemptLabel, type AttemptGraph, type AttemptName } from "../core/attempt-name";
 import {
@@ -273,10 +273,13 @@ export function firstPrepared(mainTree: CanonicalRepositoryRoot, attempts: reado
 export function codeRootHolding(mainTree: CanonicalRepositoryRoot, directory: string): Prepared<IsolatedCodeRoot | null> {
   const worktrees = seenWorktrees(mainTree);
   if (!worktrees.ok) return copyFailed(worktrees.error);
-  const root = resolveCanonicalGitRepositoryRoot(directory);
-  const holding = worktrees.value.find(({ path }) => root.ok && path === root.value);
-  const attempt = holding?.owner ?? null;
-  return attempt === null ? { ok: true, value: null } : preparedCodeRoot(mainTree, attempt);
+  try {
+    const holding = linkedWorktreeAt(realpathSync.native(directory));
+    const attempt = worktrees.value.find(({ path }) => path === holding?.root)?.owner ?? null;
+    return attempt === null ? { ok: true, value: null } : preparedCodeRoot(mainTree, attempt);
+  } catch (cause) {
+    return copyFailed(`telling which worktree holds ${directory} failed: ${describeCause(cause)}`);
+  }
 }
 
 /**

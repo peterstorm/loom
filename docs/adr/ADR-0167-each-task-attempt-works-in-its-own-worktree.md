@@ -49,11 +49,18 @@ settles as implemented.**
   the spawn. Claude Code's hooks for the agent run inside it before Loom has claimed it, so until then the State File of
   the project whose `.claude/worktrees/agent-*` it is governs it. Loom then sets it to the main tree's HEAD plus its uncommitted files, by the overlay ADR-0038 already uses,
   and records the resulting tree as the attempt's base. Until that record exists, every tool call of the agent that could
-  write is refused. A failed preparation is an environment fault and spends no attempt. An attempt has one worktree: while
+  write is refused, and so is every read of a file: the last commit is not what the main tree holds. Whichever of these
+  calls comes first starts the preparation. A failed preparation is an environment fault and spends no attempt. An attempt has one worktree: while
   its directory exists, a second is refused, and once that is gone another is prepared from the start. A declared file Git
   ignores is brought along. A declared directory Git ignores as a whole, or one that holds a repository of its own, is
   refused: Git would not list the files made in it. A single file the attempt makes in a declared directory, and that Git
   ignores there, stays in the worktree unless the Task declares it by name.
+- **Finding the graph.** A file of Loom's, in the directory Git keeps for the worktree, names the attempt and a digest of
+  its graph's State File path. A hook inside the worktree looks for the State File with that digest in every tree of the
+  repository. Git does not say where a main tree is whose Git directory lies elsewhere (a submodule, or a separate Git
+  directory), so there the project that holds `.claude/worktrees/agent-*` is asked too. The path itself is not recorded,
+  because an agent could then point its hooks at a graph of its own. Pi's worktrees (step 4) need a layout that answers the
+  same question.
 - **Dependencies.** `node_modules` is linked package by package, as in ADR-0038, not copied: each copy of this repository's
   would cost about half a gigabyte. The directory itself is real, because the usual ignore rule for it does not match a
   link, and Git would then report the link as the attempt's work. A package of the repository itself is linked to the worktree's own source, so a Task never tests a
@@ -85,9 +92,9 @@ settles as implemented.**
   there, or starts from the main tree.
 - **Distill.** The Distill Task runs alone after its siblings and uses the same path. Its restore becomes "install
   nothing".
-- **Load.** The runner lock is per tree, so isolated Tasks would run their suites all at once. A linked worktree therefore
-  also needs one of two places the whole machine shares. A main tree needs none, so nothing changes for a project that
-  shares one. A stop check that finds no place free is skipped with a note, as when a sibling holds the lock today, and
+- **Load.** The runner lock is per tree, so isolated Tasks would run their suites all at once. An agent's worktree therefore
+  also needs one of two places the whole machine shares. A tree the Tasks share needs none, even when it is a linked worktree
+  or a submodule, so nothing changes for a project that does not isolate its attempts. A stop check that finds no place free is skipped with a note, as when a sibling holds the lock today, and
   `run-tests` waits for one.
 - **Containment.** Edit and Write calls outside the worktree are refused on both harnesses. Where bubblewrap (Linux) or
   Seatbelt (macOS) works, Bash runs with the main checkout and the shared `node_modules` read-only. Elsewhere

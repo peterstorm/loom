@@ -60,7 +60,7 @@ export const ATTEMPT_FAULT_TABLE = Object.freeze({
   },
   "attempt-installation-failed": {
     party: "environment",
-    fix: "the Task passed, but its files could not be installed into the main tree; its detail names why: put a conflicting file back or commit to one version, then dispatch the Task again",
+    fix: "the Task passed, but its files could not be installed into the main tree; its detail names why. For a conflicting file, either make the main tree's version what it was when the attempt started, or make it the attempt's; to discard the attempt, remove the worktree the detail names. Then dispatch the Task again",
   },
   "byte-observation-unavailable": {
     party: "environment",

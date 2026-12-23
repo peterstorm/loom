@@ -58,8 +58,8 @@ Two persistence domains carry all authority:
 | `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, 13 vendored security lenses, per-command runbooks | 39 files |
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
-| `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 781 src files / ~208.4k lines TS; `engine/tests/` holds 1197 TS files / ~324.3k lines (fixtures and helpers included), of which 1032 test files are executed (1007 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 24 files |
+| `engine/` | The engine: 782 src files / ~208.5k lines TS; `engine/tests/` holds 1198 TS files / ~324.5k lines (fixtures and helpers included), of which 1033 test files are executed (1008 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 49 modules / 16.9k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -249,6 +249,11 @@ misspelled Loom agent passes this gate and is still held by the direct-edit guar
   the machine's declared `enforcedTools`, judged against the **caller's own** machine
   (see 4.5 attribution).
 - **`rules-gate`** — see 3.3.
+- **`ready-attempt-worktree`** (ADR-0167, on `Read|Grep|Glob|LSP`) — makes the worktree of an isolated
+  attempt ready before its agent's first read, so the agent never plans its change on the last commit
+  while the main tree holds uncommitted work. The edit and Bash guards ask the same question
+  (`claudeHookCallerAttempt`), so whichever call comes first prepares it and the others wait. It fails
+  **closed**; a read that is no subagent's in `.claude/worktrees/agent-*` leaves the shim at once.
 - **`guard-red-then-green`** (ADR-0124, on `Edit|Write|MultiEdit|Bash`) — refuses the write that would
   be an implementation attempt's first write to a Task implementation file while its epoch records no
   qualifying red. After such a write no continuation of the epoch shows I6, so the refusal removes no
@@ -619,7 +624,7 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   runs; population freezes which mode the graph uses. A run whose report cannot be read
   back, is not UTF-8, or changed after the run prints no receipt and refuses, instead of
   becoming a runner-crash red; a run that did not finish (timed out, killed, could not
-  start) proves nothing. The run holds the per-repository runner lock the stop checks
+  start) proves nothing. The run holds the tree's runner lock the stop checks
   hold, so a stop check and this run never write the same report at once. For a Task that
   owes new tests, a green run of a test file it modified also runs that file at its
   `start_sha` bytes in an isolated worktree (the baseline arm, ADR-0118), and the receipt
@@ -1242,6 +1247,7 @@ per-mechanism *why it works* and *what remains*.
 | `enforce-phase-tools` | edit | crash ⇒ block | machine tool availability per phase |
 | `rules-gate` | edit+bash | crash ⇒ block | rules/skills in context before code |
 | `guard-red-then-green` | edit+bash | fails open (stop judges I6) | red-then-green order: the first implementation write waits for a red (ADR-0124) |
+| `ready-attempt-worktree` | read (isolated agents) | crash ⇒ block | an attempt reads its own worktree only once it holds the main tree's uncommitted work (ADR-0167) |
 | `guard-state-file` | bash | crash ⇒ block | State File, evidence/bindings, machine defs |
 | `guard-subagent-authority` | bash (subagents) | crash ⇒ block | audit/orchestration authority |
 | `record-evidence` | post | never blocks | ledger facts; the in-flight I6 notice (ADR-0124) |
@@ -1261,15 +1267,15 @@ attestations, sandbox contract, coverage-ledger publication refusal, remediation
 exclusions, digest pins, route-reachability gate, emission readiness barrier, write
 grants, claims ledger, reserved-slot authority, stdin caps, ReDoS wrapper, decay
 checks — plus, since the #201–#223 wave: the TaskGraph engine-revision pin, the
-per-repository runner lock, the restart carry plan, and the population-time
+per-tree runner lock, the restart carry plan, and the population-time
 roster-provability checks.
 
 ---
 
 ## 7. How Loom tests its own determinism
 
-- **1032 executed test files / ~324.3k lines** — 1007 under `engine/tests/` (1197 TS files there
-  including fixtures and helpers; core 426 test files, handlers 221, pi 65,
+- **1033 executed test files / ~324.5k lines** — 1008 under `engine/tests/` (1198 TS files there
+  including fixtures and helpers; core 426 test files, handlers 222, pi 65,
   linter 47, orchestration 50, utils 39, machine 34, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).

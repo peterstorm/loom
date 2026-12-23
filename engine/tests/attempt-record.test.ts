@@ -6,12 +6,12 @@
 import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { linkedWorktreeAdmin, linkedWorktrees, orAbsent, recordAttempt, recordedAttempt, recordedAttempts, sharedGitDirectory } from "../src/attempt-record";
+import { linkedWorktreeAt, linkedWorktrees, orAbsent, recordAttempt, recordedAttempt, recordedAttempts, type LinkedWorktree } from "../src/attempt-record";
 import { attemptGraphAt, type AttemptName } from "../src/core/attempt-name";
 import { CanonicalTaskGraphPath } from "../src/core/implementation-sidecar-scope";
 import { attemptDigest } from "./fixtures/attempt-code-root";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
-import { committedRepository, git } from "./fixtures/git-repository";
+import { committedRepository, git, MAIN_TREE_LAYOUTS, repositoryLaidOut } from "./fixtures/git-repository";
 
 const repository = (): string => committedRepository(realpathSync(canonicalTempDir("loom-attempt-record-")), { "src/a.ts": "a\n" });
 const linked = (root: string, name: string): string => {
@@ -24,6 +24,7 @@ const attempt = (digit: string): AttemptName => ({
   authorityDigest: attemptDigest(digit),
 });
 const admin = (root: string, worktree: string): string => join(root, ".git", "worktrees", basename(worktree));
+const described = (root: string, worktree: string): LinkedWorktree => ({ root: worktree, admin: admin(root, worktree), shared: join(root, ".git") });
 
 describe("orAbsent", () => {
   const thrown = (code: string) => () => { throw Object.assign(new Error(code), { code }); };
@@ -37,32 +38,24 @@ describe("orAbsent", () => {
   });
 });
 
-describe("Git's directory for a worktree", () => {
-  it("is found from the worktree and from any directory in it, there or not", () => {
+describe("a linked worktree", () => {
+  it("is found from its root and from any directory in it, there or not", () => {
     const root = repository();
     const tree = linked(root, "one");
     for (const directory of [tree, join(tree, "src"), join(tree, "not", "made", "yet"), join(tree, "src", "a.ts", "under-a-file")]) {
-      expect(linkedWorktreeAdmin(directory)).toBe(admin(root, tree));
+      expect(linkedWorktreeAt(directory)).toMatchObject(described(root, tree));
     }
   });
 
   it("is none in a main tree, outside Git, and behind a .git file that names nothing", () => {
     const root = repository();
-    expect(linkedWorktreeAdmin(root)).toBeNull();
-    expect(linkedWorktreeAdmin(join(root, "src"))).toBeNull();
-    expect(linkedWorktreeAdmin("/")).toBeNull();
+    expect(linkedWorktreeAt(root)).toBeNull();
+    expect(linkedWorktreeAt(join(root, "src"))).toBeNull();
+    expect(linkedWorktreeAt("/")).toBeNull();
     const broken = join(root, "broken");
     mkdirSync(broken);
     writeFileSync(join(broken, ".git"), "not a pointer\n");
-    expect(linkedWorktreeAdmin(broken)).toBeNull();
-  });
-
-  it("names the directory the whole repository shares, also when Git does not say", () => {
-    const root = repository();
-    const own = admin(root, linked(root, "one"));
-    expect(sharedGitDirectory(own)).toBe(join(root, ".git"));
-    rmSync(join(own, "commondir"));
-    expect(sharedGitDirectory(own)).toBe(join(root, ".git"));
+    expect([linkedWorktreeAt(broken), recordedAttempts(broken).size]).toEqual([null, 0]);
   });
 
   it("is listed for every linked worktree, passing over an entry Git left without a root", () => {
@@ -71,7 +64,7 @@ describe("Git's directory for a worktree", () => {
     const [one, two] = [linked(root, "one"), linked(root, "two")];
     mkdirSync(join(root, ".git", "worktrees", "half-made"));
     expect([...linkedWorktrees(join(root, ".git"))].sort((left, right) => left.root.localeCompare(right.root)))
-      .toEqual([{ root: one, admin: admin(root, one) }, { root: two, admin: admin(root, two) }]);
+      .toEqual([described(root, one), described(root, two)]);
   });
 });
 
@@ -85,6 +78,14 @@ describe("the record", () => {
     for (const from of [root, one, other]) expect(recordedAttempts(from)).toEqual(recorded);
     expect(recordedAttempt(admin(root, one))).toEqual(attempt("1"));
     expect(recordedAttempt(admin(root, other))).toBeNull();
+  });
+
+  it.each(MAIN_TREE_LAYOUTS)("is read from the main tree wherever its Git directory is: %s", (layout) => {
+    const root = repositoryLaidOut(layout, canonicalTempDir("loom-attempt-layout-"), { "src/a.ts": "a\n" });
+    const tree = linked(root, "one");
+    recordAttempt(tree, attempt("1"));
+    for (const from of [root, join(root, "src"), tree]) expect(recordedAttempts(from)).toEqual(new Map([[tree, attempt("1")]]));
+    expect(() => recordAttempt(root, attempt("2"))).toThrow(`${root} is not a linked worktree`);
   });
 
   it("survives unlocking and the loss of the worktree's files, and goes away with the worktree", () => {

@@ -12,26 +12,23 @@ import { attemptTreeOf } from "../core/attempt-worktree";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
-import { attemptGraphOf } from "./attempt-code-root";
+import { preparedAttempt } from "./attempt-code-root";
 import { installAttempt } from "./attempt-installer";
-import { describePreparationFailure, preparedCodeRoot, sweepAttempts } from "./attempt-worktree";
+import { describePreparationFailure, sweepAttempts } from "./attempt-worktree";
 
 /** Install the declared files of the Task's live attempt, or say why none was written. Doing it again finishes what a crash left. */
 export function installAttemptOf(stateFilePath: string, graph: TaskGraph, taskId: string): DomainResult<null, string> {
   try {
     const tree = attemptTreeOf(graph, taskId);
     if (tree.kind === "main") return success(null);
-    const main = observeSharedRepositoryRoot(stateFilePath);
-    if (!main.ok) return failure(main.reason);
-    const attempt = { graph: attemptGraphOf(stateFilePath), authorityDigest: tree.authorityDigest };
-    const codeRoot = preparedCodeRoot(main.root, attempt);
-    if (!codeRoot.ok) return failure(describePreparationFailure(codeRoot.error));
+    const prepared = preparedAttempt(stateFilePath, tree.authorityDigest);
+    if (!prepared.ok) return prepared;
     const declared = graph.tasks.find(({ id }) => id === taskId)?.file_list ?? [];
-    const installed = installAttempt({ mainTree: main.root, codeRoot: codeRoot.value, declared, attempt });
+    const installed = installAttempt({ ...prepared.value, declared });
     if (!installed.ok) return failure(describePreparationFailure(installed.error));
     return installed.value.kind === "install"
       ? success(null)
-      : failure(`the main tree's ${installed.value.paths.join(", ")} changed after the attempt started, so nothing was installed; its version is in ${codeRoot.value}`);
+      : failure(`the main tree's ${installed.value.paths.join(", ")} changed after the attempt started, so nothing was installed; its version is in ${prepared.value.codeRoot}`);
   } catch (cause) {
     return failure(describeCause(cause));
   }
@@ -39,8 +36,8 @@ export function installAttemptOf(stateFilePath: string, graph: TaskGraph, taskId
 
 /**
  * Clear away every worktree of the graph that no attempt of `tasks` needs: a
- * live attempt works in its own, and a retry takes its files from the last one
- * that failed. The caller holds the State File lock, or has removed the graph,
+ * live attempt works in its own, and a retry takes its files from the newest
+ * unfinished one that is still there. The caller holds the State File lock, or has removed the graph,
  * so no attempt can start in between. The problems, each left for the next sweep.
  */
 export function sweepFinishedAttempts(stateFilePath: string, graph: AttemptGraph, tasks: TaskGraph["tasks"]): readonly string[] {

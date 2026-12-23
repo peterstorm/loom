@@ -16,6 +16,7 @@ export const KNOWN_HANDLERS: Readonly<Record<string, ReadonlySet<string>>> = {
     "block-direct-edits", "guard-state-file", "guard-subagent-authority", "validate-phase-order",
     "validate-task-execution", "validate-template-substitution",
     "validate-agent-model", "validate-agent-skill", "enforce-phase-tools", "rules-gate", "guard-red-then-green",
+    "ready-attempt-worktree",
   ]),
   "subagent-stop": new Set([
     "dispatch", "advance-phase", "update-task-status",
@@ -50,6 +51,8 @@ export const FAIL_CLOSED_ROUTES: ReadonlySet<string> = new Set([
   // let a subagent's audit-authority write through.
   "pre-tool-use/guard-subagent-authority",
   "pre-tool-use/block-direct-edits",
+  // An isolated agent's read (ADR-0167): exit 1 would let it read a worktree nothing has prepared.
+  "pre-tool-use/ready-attempt-worktree",
   // Rules gate: exit 1 is non-blocking, so a crash outside the handler would
   // wave an ungated code edit through.
   "pre-tool-use/rules-gate",

@@ -1,6 +1,6 @@
 /**
- * The stop checks' shared I/O primitives (G4 slices 1 and 2): the one
- * per-repository runner lock, each check's per-agent block counter, and the
+ * The stop checks' shared I/O primitives (G4 slices 1 and 2): the
+ * runner lock of a tree, each check's per-agent block counter, and the
  * production and Pi report-only port sets that `runStopChecks`
  * (`stop-checks.ts`) runs the acceptance and affected checks through.
  *
@@ -12,7 +12,7 @@
  * here is completion evidence; it never writes the TaskGraph.
  */
 
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -24,6 +24,7 @@ import {
   type StopChecksPorts,
 } from "../../core/affected-stop-check-types";
 import { sha256Hex } from "../../core/digest";
+import { projectOfAgentWorktree } from "../../core/engine-owned-paths";
 import { subagentDir } from "../../config";
 import { runCompletionCheck, type CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
@@ -105,8 +106,8 @@ export const UNKEPT_BLOCK_COUNTERS: StopCheckBlockCounters = Object.freeze({
 });
 
 /**
- * One lock per tree, so stops in unrelated repositories never wait on
- * each other. Its file name predates the affected check and stays the same,
+ * One lock per tree, so stops in different trees never wait on
+ * each other for it. Its file name predates the affected check and stays the same,
  * so an old hook and a new one never hold two different locks.
  */
 function runnerLockPath(root: AttemptRepositoryRoot): string {
@@ -209,29 +210,36 @@ function acquireLockAt(path: string): StopCheckRunnerLock {
 }
 
 /**
- * How many linked worktrees may run their tests at once on this machine. The
+ * How many agents' worktrees may run their tests at once on this machine. The
  * lock of a tree keeps two runs out of one tree, but Tasks with a worktree
  * each (ADR-0167) would run their suites all together.
  */
-const LINKED_WORKTREE_RUNNERS = 2;
+const AGENT_WORKTREE_RUNNERS = 2;
 
-/** One of the machine's places for a linked worktree's run, or why none is free. */
+/** One of the machine's places for a run in an agent's worktree, or why none is free. */
 function acquireRunnerPlace(): StopCheckRunnerLock {
-  for (let place = 0; place < LINKED_WORKTREE_RUNNERS; place++) {
-    const lock = acquireLockAt(join(subagentDir(), `linked-worktree-runner.${place}.lock`));
+  for (let place = 0; place < AGENT_WORKTREE_RUNNERS; place++) {
+    const lock = acquireLockAt(join(subagentDir(), `agent-worktree-runner.${place}.lock`));
     if (lock.kind === "acquired") return lock;
   }
-  return { kind: "held", reason: `${LINKED_WORKTREE_RUNNERS} other worktrees are running their tests on this machine` };
+  return { kind: "held", reason: `${AGENT_WORKTREE_RUNNERS} other worktrees are running their tests on this machine` };
 }
 
-/** Git keeps a file, not a directory, at `.git` of a linked worktree. */
-const isLinkedWorktree = (root: AttemptRepositoryRoot): boolean => lstatSync(join(root, ".git"), { throwIfNoEntry: false })?.isFile() === true;
-
-/** The tree's own lock and, for a linked worktree, a place among the machine's; both or neither. */
+/**
+ * The tree's own lock and, in an agent's worktree, a place among the machine's;
+ * both or neither. A tree the Tasks share needs no place, though it be a linked
+ * worktree or a submodule: its one lock already keeps its runs apart.
+ */
 function acquireRunnerLock(root: AttemptRepositoryRoot): StopCheckRunnerLock {
   const tree = acquireLockAt(runnerLockPath(root));
-  if (tree.kind === "held" || !isLinkedWorktree(root)) return tree;
-  const place = acquireRunnerPlace();
+  if (tree.kind === "held" || projectOfAgentWorktree(root) === null) return tree;
+  let place: StopCheckRunnerLock;
+  try {
+    place = acquireRunnerPlace();
+  } catch (error) {
+    tree.release();
+    throw error;
+  }
   if (place.kind === "held") {
     const fault = tree.release();
     return fault === null ? place : { kind: "held", reason: `${place.reason}; ${fault}` };

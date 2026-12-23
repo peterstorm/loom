@@ -128,7 +128,7 @@ export type UnboundImplementationBinding = Exclude<ImplementationBinding, Readon
  * bound: retriable while `pending`, final once `refused`. `blocked` names
  * what stays blocked (its writes, or its commands).
  */
-export const unboundBindingRefusal = (binding: UnboundImplementationBinding, blocked: "Writes" | "Commands"): string =>
+export const unboundBindingRefusal = (binding: UnboundImplementationBinding, blocked: "Reads" | "Writes" | "Commands"): string =>
   match(binding)
     .with({ kind: "pending" }, ({ reason }) =>
       `BLOCKED: implementation authority binding not yet available for this agent — ${reason}. ` +

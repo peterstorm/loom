@@ -67,6 +67,26 @@ export function committedRepository(root: string, files: Readonly<Record<string,
   return root;
 }
 
+/** Where the main tree of a repository keeps its Git directory: in it, or elsewhere behind a `.git` file, as a submodule's is. */
+export const MAIN_TREE_LAYOUTS = ["in the tree", "a separate Git directory", "a submodule"] as const;
+
+/** A committed repository in the empty directory `home`, its Git directory laid out as `layout` says; the root of its main tree. */
+export function repositoryLaidOut(layout: (typeof MAIN_TREE_LAYOUTS)[number], home: string, files: Readonly<Record<string, string>>): string {
+  const root = join(home, "main");
+  mkdirSync(root);
+  committedRepository(root, files);
+  if (layout === "in the tree") return root;
+  if (layout === "a separate Git directory") {
+    git(root, ["init", "-q", "--separate-git-dir", join(home, "elsewhere.git")]);
+    return root;
+  }
+  const outer = join(home, "outer");
+  mkdirSync(outer);
+  committedRepository(outer, { "outer.txt": "outer\n" });
+  git(outer, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", root, "inner"]);
+  return join(outer, "inner");
+}
+
 /**
  * The fixture repository's in-repository runs root, `<root>/runs`, created and
  * ignored. A Run Directory is engine output, never Wave workspace: the Wave

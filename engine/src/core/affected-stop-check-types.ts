@@ -313,7 +313,7 @@ export type StopCheckBlockCounters = Readonly<{
   clear: (check: StopCheckName, agentKey: string) => void;
 }>;
 
-/** The one per-repository runner lock both checks run under. `release`
+/** The one runner lock of a tree both checks run under. `release`
  *  returns why the lock could not be released, or null. */
 export type StopCheckRunnerLock =
   | Readonly<{ kind: "acquired"; release: () => string | null }>

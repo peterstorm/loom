@@ -17,6 +17,8 @@ import blockDirectEdits from "../../../src/handlers/pre-tool-use/block-direct-ed
 import enforcePhaseTools from "../../../src/handlers/pre-tool-use/enforce-phase-tools";
 import { runGuardStateFile } from "../../../src/handlers/pre-tool-use/guard-state-file";
 import { runGuardSubagentAuthority } from "../../../src/handlers/pre-tool-use/guard-subagent-authority";
+import { failureExitCode } from "../../../src/handler-routes";
+import readyAttemptWorktree from "../../../src/handlers/pre-tool-use/ready-attempt-worktree";
 import validateAgentModel from "../../../src/handlers/pre-tool-use/validate-agent-model";
 import validateAgentSkill from "../../../src/handlers/pre-tool-use/validate-agent-skill";
 import validatePhaseOrder from "../../../src/handlers/pre-tool-use/validate-phase-order";
@@ -193,6 +195,7 @@ describe("a wrong-shaped PreToolUse payload takes each guard's malformed-input d
     "block-direct-edits": blockDirectEdits,
     "guard-state-file": (stdin) => runGuardStateFile(stdin, inMemorySessionRegistry()),
     "guard-subagent-authority": (stdin) => runGuardSubagentAuthority(stdin, () => []),
+    "ready-attempt-worktree": readyAttemptWorktree,
     "validate-agent-model": validateAgentModel,
     // Armed only while a TaskGraph exists; unarmed it allows (spawn-gates-fail-closed).
     "validate-agent-skill": whileOrchestrating(validateAgentSkill),
@@ -203,6 +206,10 @@ describe("a wrong-shaped PreToolUse payload takes each guard's malformed-input d
 
   it("covers exactly the fail-closed guard list", () => {
     expect(Object.keys(failClosed).sort()).toEqual([...FAIL_CLOSED_GUARDS].sort());
+  });
+
+  it("blocks on a crash outside the handler too, for every one of them", () => {
+    expect(FAIL_CLOSED_GUARDS.filter((guard) => failureExitCode("pre-tool-use", guard) !== 2)).toEqual([]);
   });
 
   for (const name of FAIL_CLOSED_GUARDS) {

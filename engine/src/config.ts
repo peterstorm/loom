@@ -642,7 +642,8 @@ export type DeclaredTaskGraph = Readonly<{ base: ResolvedBaseDirectory; graphPat
  *  observation probed: the graph that governs a repository lives IN that
  *  repository, so the cwd is the boundary-trusted source for which graph
  *  authority a caller targets. The location rule is `locateStateFile`
- *  (`core/state-file-location.ts`), which the engine launcher applies too.
+ *  (`core/state-file-location.ts`), which the engine launcher applies too. In
+ *  an attempt's own worktree it is the graph the attempt belongs to (ADR-0167).
  *
  *  This shell's probes: a non-ENOENT-unreadable candidate is PRESENT (fail
  *  closed, and named on stderr), since skipping it would point the caller at

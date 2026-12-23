@@ -388,11 +388,11 @@ describe("production stop-check ports", () => {
     expect(existsSync(path)).toBe(false);
   });
 
-  it("lets two linked worktrees run their tests at once, and a main tree beside them", () => {
+  it("lets two agents' worktrees run their tests at once, and the trees Tasks share beside them", () => {
     const dir = subagentDir();
     const main = committedRepository(canonicalTempDir("loom-runner-main-"), { "a.txt": "a\n" });
     dirs.push(main);
-    const [one, two, three] = ["one", "two", "three"].map((name) => {
+    const [one, two, three, shared] = [".claude/worktrees/agent-1", ".claude/worktrees/agent-2", ".claude/worktrees/agent-3", "a-linked-one"].map((name) => {
       const path = join(main, name);
       git(main, ["worktree", "add", "--quiet", "--detach", path]);
       return attemptRootAt(path);
@@ -403,14 +403,26 @@ describe("production stop-check ports", () => {
     expect(acquireRunner(one!)).toMatchObject({ kind: "held", reason: expect.stringContaining("another stop's stop checks") });
     expect(acquireRunner(three!)).toEqual({ kind: "held", reason: "2 other worktrees are running their tests on this machine" });
     const inMain = acquireRunner(attemptRootAt(main));
-    expect(inMain.kind).toBe("acquired");
+    const inShared = acquireRunner(shared!);
+    expect([inMain.kind, inShared.kind]).toEqual(["acquired", "acquired"]);
 
     // The refused one kept nothing, and a finished one gives back both its locks.
     if (first.kind === "acquired") expect(first.release()).toBeNull();
     const third = acquireRunner(three!);
     expect(third.kind).toBe("acquired");
-    for (const lock of [second, third, inMain]) if (lock.kind === "acquired") expect(lock.release()).toBeNull();
+    for (const lock of [second, third, inMain, inShared]) if (lock.kind === "acquired") expect(lock.release()).toBeNull();
     expect(readdirSync(dir).filter((name) => name.endsWith(".lock"))).toEqual([]);
+  });
+
+  it("gives the tree's lock back when a place cannot be asked for", () => {
+    const dir = subagentDir();
+    const tree = attemptRootAt("/repo/.claude/worktrees/agent-1");
+    const place = join(dir, "agent-worktree-runner.0.lock");
+    mkdirSync(place);
+    expect(() => PRODUCTION_STOP_CHECK_PORTS.acquireRunner(tree)).toThrow("EISDIR");
+    rmSync(place, { recursive: true });
+    const lock = PRODUCTION_STOP_CHECK_PORTS.acquireRunner(tree);
+    expect(lock.kind === "acquired" ? lock.release() : lock).toBeNull();
   });
 
   it("reaps a stale lock only while it still holds the stale bytes, and hands back one another stop took", () => {

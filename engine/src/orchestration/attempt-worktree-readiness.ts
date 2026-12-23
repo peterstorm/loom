@@ -1,5 +1,5 @@
 /**
- * Makes an attempt's worktree ready before its agent's first write (ADR-0167),
+ * Makes an attempt's worktree ready before its agent works on it (ADR-0167),
  * from what the TaskGraph says: the Task's declared files, the ignored files
  * the project names, and the unfinished attempt it continues. Every harness
  * asks here. A project that shares the main tree is always ready.
@@ -10,9 +10,7 @@
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { observeSharedRepositoryRoot } from "../attempt-workspace";
 import { subagentDir } from "../config";
-import type { AttemptName } from "../core/attempt-name";
 import { unfinishedAttempts } from "../core/attempt-predecessors";
 import { attemptTreeOf } from "../core/attempt-worktree";
 import { attemptWorktreesSetting } from "../core/verification-manifest";
@@ -22,8 +20,7 @@ import type { StateManager } from "../state-manager";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
 import { withLockSync } from "../utils/lock";
-import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
-import { attemptGraphOf } from "./attempt-code-root";
+import { isolatedAttempt, type IsolatedAttempt } from "./attempt-code-root";
 import { describePreparationFailure, firstPrepared, prepareAttempt, preparedCodeRoot, type Prepared } from "./attempt-worktree";
 
 export type AttemptAsking = Readonly<{
@@ -34,7 +31,7 @@ export type AttemptAsking = Readonly<{
 }>;
 
 /** Prepare the worktree that holds `directory` for the attempt. */
-function prepare(mainTree: CanonicalRepositoryRoot, directory: string, attempt: AttemptName, graph: TaskGraph, taskId: string): Prepared<unknown> {
+function prepare({ mainTree, attempt }: IsolatedAttempt, directory: string, graph: TaskGraph, taskId: string): Prepared<unknown> {
   const task = graph.tasks.find(({ id }) => id === taskId);
   const earlier = unfinishedAttempts(task?.implementation_attempt_history ?? [])
     .map((authorityDigest) => ({ graph: attempt.graph, authorityDigest }));
@@ -56,18 +53,21 @@ const lockOf = (authorityDigest: ImplementationAuthorityDigest): string => {
   return join(subagentDir(), `attempt-worktree.${authorityDigest.slice(0, 16)}`);
 };
 
-/** Whether the agent may write: null, or why its worktree is not ready. Asking again once it is ready changes nothing. */
+/**
+ * Null once the agent may work, or why its worktree is not ready. Asking again
+ * once it is ready changes nothing, from whatever directory: the agent may have
+ * moved, and which files it may write is the edit guard's to say.
+ */
 export function readyAttemptWorktree({ graph: manager, authority, directory }: AttemptAsking): DomainResult<null, string> {
   try {
     const graph = manager.load();
     const tree = attemptTreeOf(graph, authority.taskId);
     if (tree.kind === "main") return success(null);
     if (tree.authorityDigest !== authority.authorityDigest) return failure(`Task ${authority.taskId} has moved on to another attempt`);
-    const main = observeSharedRepositoryRoot(manager.getPath());
-    if (!main.ok) return failure(main.reason);
-    const attempt = { graph: attemptGraphOf(manager.getPath()), authorityDigest: tree.authorityDigest };
-    if (preparedCodeRoot(main.root, attempt).ok) return success(null);
-    const prepared = withLockSync(lockOf(tree.authorityDigest), () => prepare(main.root, directory, attempt, graph, authority.taskId));
+    const isolated = isolatedAttempt(manager.getPath(), tree.authorityDigest);
+    if (!isolated.ok) return isolated;
+    if (preparedCodeRoot(isolated.value.mainTree, isolated.value.attempt).ok) return success(null);
+    const prepared = withLockSync(lockOf(tree.authorityDigest), () => prepare(isolated.value, directory, graph, authority.taskId));
     return prepared.ok ? success(null) : failure(describePreparationFailure(prepared.error));
   } catch (cause) {
     return failure(describeCause(cause));

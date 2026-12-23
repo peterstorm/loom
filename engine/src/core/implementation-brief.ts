@@ -1070,7 +1070,6 @@ function deletedTestFilesLines(deleted: readonly string[]): readonly string[] {
   ];
 }
 
-/** The `{file_list}` section: each declared path, a Declared Deletion marked as one (ADR-0134). */
 /** What an agent in a worktree of its own (ADR-0167) must know of it. */
 const OWN_WORKTREE =
   "**Your own worktree (BINDING).** This project gives each attempt at a Task a Git worktree of its own, and you start at its root. " +
@@ -1078,6 +1077,7 @@ const OWN_WORKTREE =
   "tree's uncommitted work, copied in so that you build on it, and on a retry also the previous attempt's version of your files. They need no " +
   "commit, no revert and no report. Do not commit. Loom copies the files above, and only those, to the main tree when your Task settles as implemented.";
 
+/** The `{file_list}` section: each declared path, a Declared Deletion marked as one (ADR-0134). */
 function fileListSection(task: Task, manifest: FrozenVerificationManifest | undefined): string {
   const deleted = declaredDeletions(task);
   const files = bulleted(

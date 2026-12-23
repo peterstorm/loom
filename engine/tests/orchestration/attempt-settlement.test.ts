@@ -6,8 +6,7 @@
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { attemptsInUse } from "../../src/core/attempt-predecessors";
-import { parseIsoInstant, type ImplementationAttemptAuthority, type ImplementationAttemptSettlementReceipt } from "../../src/core/implementation-completion";
+import { parseIsoInstant, type ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
 import { environmentBlockDetail } from "../../src/core/implementation-application";
 import { TRUSTED_LEDGER_ONLY_POLICY, type ProofTestResult } from "../../src/core/proof-obligations";
 import { completeOrchestration } from "../../src/handlers/helpers/complete-orchestration";
@@ -17,7 +16,6 @@ import { observeAttemptCodeRoot } from "../../src/orchestration/attempt-code-roo
 import { installAttemptOf } from "../../src/orchestration/attempt-settlement";
 import { readyAttemptWorktree } from "../../src/orchestration/attempt-worktree-readiness";
 import { StateManager } from "../../src/state-manager";
-import { attemptDigest } from "../fixtures/attempt-code-root";
 import { ARMED_ARTIFACT, armedClaudeImplementation, armedTask, rearmClaudeImplementation, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../fixtures/claude-implementation-attempt";
 import { noAgentsNow } from "../fixtures/graph-agents";
 import { git, gitResult, write } from "../fixtures/git-repository";
@@ -87,6 +85,14 @@ describe("settling an attempt that worked in its own worktree", () => {
     expect(statusOf(one)).toBe("implemented");
   });
 
+  it("installs again what a crash after the installation left unsettled, and changes nothing", async () => {
+    const one = await working();
+    write(start(one, "agent-1"), ARMED_ARTIFACT, "done\n");
+    expect(installAttemptOf(one.statePath, managerOf(one).load(), "T1")).toEqual({ ok: true, value: null });
+    expect(await settle(one)).toMatchObject({ kind: "implemented" });
+    expect(inMain(one, ARMED_ARTIFACT)).toBe("done\n");
+  });
+
   it("installs nothing of one that failed", async () => {
     const one = await working();
     write(start(one, "agent-1"), ARMED_ARTIFACT, "wrong\n");
@@ -134,20 +140,6 @@ describe("installAttemptOf", () => {
     writeFileSync(join(path, "src"), "a file where the declared one's directory was\n");
     expect(installAttemptOf(one.statePath, managerOf(one).load(), "T1")).toEqual({ ok: false, error: expect.stringContaining(ARMED_ARTIFACT) });
     expect(inMain(one, ARMED_ARTIFACT)).toBe("export const value = 1;\n");
-  });
-});
-
-describe("attemptsInUse", () => {
-  const receipt = (transition: string, digit: string) => ({ transition, authorityDigest: attemptDigest(digit) }) as ImplementationAttemptSettlementReceipt;
-
-  it("names each Task's live attempt and the unfinished ones before it", () => {
-    const task = (id: string, extra: object) => ({ ...taskFixture({ id, description: id, agent: "code-implementer-agent", wave: 1, status: "pending", depends_on: [] }), ...extra });
-    expect([...attemptsInUse([
-      task("T1", { active_implementation_attempt: { authorityDigest: attemptDigest("1") }, implementation_attempt_history: [receipt("implemented", "2"), receipt("retry-required", "3")] }),
-      task("T2", { implementation_attempt_history: [receipt("infrastructure-blocked", "4")] }),
-      task("T3", { implementation_attempt_history: [receipt("implemented", "5")] }),
-      task("T4", {}),
-    ])]).toEqual([attemptDigest("1"), attemptDigest("3"), attemptDigest("4")]);
   });
 });
 

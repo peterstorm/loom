@@ -3,18 +3,22 @@
  * while the project shares it, else the worktree prepared for the attempt. The
  * stop checks, settlement, the test runner and the guards all ask here, on
  * every harness. A live attempt whose worktree is not prepared has no code
- * root, and is never answered with the main tree. Nothing here throws.
+ * root, and is never answered with the main tree. The observers throw nothing;
+ * the lookups they share throw when the State File is gone.
  */
 import { realpathSync } from "node:fs";
 import {
   observeSharedCodeRoot,
   observeSharedRepositoryRoot,
   type AttemptRootObservation,
+  type IsolatedCodeRoot,
 } from "../attempt-workspace";
-import { attemptGraphAt, type AttemptGraph } from "../core/attempt-name";
+import { attemptGraphAt, type AttemptGraph, type AttemptName } from "../core/attempt-name";
 import type { AttemptWriteTree } from "../core/block-direct-edits";
 import { attemptTreeOf } from "../core/attempt-worktree";
+import type { ImplementationAuthorityDigest } from "../core/implementation-completion";
 import { CanonicalTaskGraphPath } from "../core/implementation-sidecar-scope";
+import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 import { StateManager } from "../state-manager";
 import { describeCause } from "../utils/describe-cause";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
@@ -23,6 +27,28 @@ import { codeRootHolding, describePreparationFailure, preparedCodeRoot } from ".
 /** The graph at `stateFilePath`, as its attempts are named after it. Throws when no file is there. */
 export const attemptGraphOf = (stateFilePath: string): AttemptGraph =>
   attemptGraphAt(CanonicalTaskGraphPath(realpathSync.native(stateFilePath)));
+
+/** An attempt that works in a worktree of its own: its name, and the main tree it was made from and is installed into. */
+export type IsolatedAttempt = Readonly<{ attempt: AttemptName; mainTree: CanonicalRepositoryRoot }>;
+
+/** The isolated attempt `authorityDigest` of the graph at `stateFilePath`, or why its main tree is unknown. Throws when no file is there. */
+export function isolatedAttempt(stateFilePath: string, authorityDigest: ImplementationAuthorityDigest): DomainResult<IsolatedAttempt, string> {
+  const main = observeSharedRepositoryRoot(stateFilePath);
+  return main.ok
+    ? success({ attempt: { graph: attemptGraphOf(stateFilePath), authorityDigest }, mainTree: main.root })
+    : failure(main.reason);
+}
+
+/** The same attempt with the worktree prepared for it, or why it has none. Throws when no file is there. */
+export function preparedAttempt(
+  stateFilePath: string,
+  authorityDigest: ImplementationAuthorityDigest,
+): DomainResult<IsolatedAttempt & Readonly<{ codeRoot: IsolatedCodeRoot }>, string> {
+  const isolated = isolatedAttempt(stateFilePath, authorityDigest);
+  if (!isolated.ok) return isolated;
+  const codeRoot = preparedCodeRoot(isolated.value.mainTree, isolated.value.attempt);
+  return codeRoot.ok ? success({ ...isolated.value, codeRoot: codeRoot.value }) : failure(describePreparationFailure(codeRoot.error));
+}
 
 /** The worktree of the Task's live attempt, or what `shared` answers when its code is in the main tree. */
 function attemptRoot<Shared extends AttemptRootObservation>(
@@ -36,10 +62,8 @@ function attemptRoot<Shared extends AttemptRootObservation>(
     if (manager === null) return shared(stateFilePath);
     const tree = attemptTreeOf(manager.load(), taskId);
     if (tree.kind === "main") return shared(stateFilePath);
-    const main = observeSharedRepositoryRoot(stateFilePath);
-    if (!main.ok) return main;
-    const prepared = preparedCodeRoot(main.root, { graph: attemptGraphOf(stateFilePath), authorityDigest: tree.authorityDigest });
-    return prepared.ok ? { ok: true, root: prepared.value } : { ok: false, reason: describePreparationFailure(prepared.error) };
+    const prepared = preparedAttempt(stateFilePath, tree.authorityDigest);
+    return prepared.ok ? { ok: true, root: prepared.value.codeRoot } : { ok: false, reason: prepared.error };
   } catch (cause) {
     return { ok: false, reason: describeCause(cause) };
   }
@@ -56,16 +80,15 @@ export const observeAttemptRepositoryRoot = (stateFilePath: string, taskId: stri
 /** The worktree the edit guard confines the Task of `graph` to; `undefined` for one that works in the main tree, which observes nothing. */
 export function observeAttemptWriteTree(graph: Pick<StateManager, "load" | "getPath">, taskId: string): AttemptWriteTree | undefined {
   try {
-    if (attemptTreeOf(graph.load(), taskId).kind === "main") return undefined;
+    const tree = attemptTreeOf(graph.load(), taskId);
+    if (tree.kind === "main") return undefined;
+    const prepared = preparedAttempt(graph.getPath(), tree.authorityDigest);
+    return prepared.ok
+      ? { kind: "resolved", worktree: prepared.value.codeRoot, mainTree: prepared.value.mainTree }
+      : { kind: "unresolved", reason: prepared.error };
   } catch (cause) {
     return { kind: "unresolved", reason: describeCause(cause) };
   }
-  const main = observeSharedRepositoryRoot(graph.getPath());
-  if (main.ok) {
-    const own = observeAttemptRepositoryRoot(graph.getPath(), taskId);
-    return own.ok ? { kind: "resolved", worktree: own.root, mainTree: main.root } : { kind: "unresolved", reason: own.reason };
-  }
-  return { kind: "unresolved", reason: main.reason };
 }
 
 /**

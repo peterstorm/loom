@@ -19,6 +19,7 @@ Hooks act only while a run is active: most shims read the run's State File first
 | `Bash` | `guard-subagent-authority.sh` → `pre-tool-use guard-subagent-authority` | A subagent may write only its audit and orchestration-authority surfaces | blocks |
 | `Edit\|Write\|MultiEdit\|Bash` | `rules-gate.sh` → `pre-tool-use rules-gate` | Blocks code mutation until the Loom rules and Skills are in the caller's context and adherence is stated | blocks |
 | `Edit\|Write\|MultiEdit\|Bash` | `guard-red-then-green.sh` → `pre-tool-use guard-red-then-green` | Refuses an implementation attempt's first write to a Task implementation file while its ledger epoch records no qualifying red run, naming the run to make (ADR-0124) | non-blocking (fails open: stop judges I6) |
+| `Read\|Grep\|Glob\|LSP` | `ready-attempt-worktree.sh` → `pre-tool-use ready-attempt-worktree` | An implementation agent with a worktree of its own reads it only once Loom has copied the main tree's uncommitted work into it, which this does when no other hook has (ADR-0167). Starts no process for any other read | blocks |
 
 ## SubagentStart / SubagentStop
 
@@ -50,7 +51,7 @@ Hooks act only while a run is active: most shims read the run's State File first
 
 Two layers decide what happens when something is broken:
 
-- **A crash outside the handler** (dynamic-import failure, stdin error) exits **2 (blocking)** for the ten PreToolUse gate routes listed in `FAIL_CLOSED_ROUTES` (`engine/src/handler-routes.ts`) and **1 (non-blocking)** for everything else. Exit 1 is non-blocking for a PreToolUse hook, so a gate route must never fail with it: a guard that crashes open is no guard.
+- **A crash outside the handler** (dynamic-import failure, stdin error) exits **2 (blocking)** for the eleven PreToolUse gate routes listed in `FAIL_CLOSED_ROUTES` (`engine/src/handler-routes.ts`) and **1 (non-blocking)** for everything else. Exit 1 is non-blocking for a PreToolUse hook, so a gate route must never fail with it: a guard that crashes open is no guard.
 - **The shim's own failure posture**: when the runtime itself is unavailable (`CLAUDE_PLUGIN_ROOT` unset, `bun` off PATH) the gates fail closed with a stderr line — a guard that silently disables itself on PATH drift is no guard — while the recorders, the dispatcher and the SessionStart scripts fail open loudly: SubagentStop and SessionStart must never brick a session, but a silent skip says so on stderr. `guard-red-then-green` is the one PreToolUse guard that fails open, in the shim and in the handler: it only moves the I6 verdict stop gives earlier, so a guard that blocked on its own fault would deadlock a path stop accepts. It still says why: the shim on stderr, the handler as a `systemMessage` (and on stderr) for every call it could not judge, an unattributable caller and an unparseable session id included.
 
 ## Where the depth lives

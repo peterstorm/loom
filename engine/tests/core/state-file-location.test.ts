@@ -67,7 +67,7 @@ describe("locateStateFile", () => {
     expect(locateStateFile(CWD, { LOOM_STATE_PATH: "/elsewhere/graph.json" }, "claude", present(["/elsewhere/graph.json"]))).toEqual(success("/elsewhere/graph.json"));
   });
 
-  it("is the project's graph in the worktree Claude Code made for its agent, before any lock names it", () => {
+  it("is the project's graph in the worktree Claude Code made for its agent, before any record names it", () => {
     const at = (directory: string, present: readonly string[]) => locateStateFile(directory, {}, "claude", {
       isPresent: (path) => present.includes(path), attemptStateFileOf: noAttempt, repositoryRootOf: () => success(null),
     });

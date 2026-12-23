@@ -13,7 +13,7 @@ import { canonicalTaskGraphPath, type HarnessDirectoryName } from "../src/core/e
 import { launchTaskGraphPath } from "../src/engine-launch";
 import { attemptNamed } from "./fixtures/attempt-code-root";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
-import { committedRepository, git } from "./fixtures/git-repository";
+import { committedRepository, git, MAIN_TREE_LAYOUTS, repositoryLaidOut } from "./fixtures/git-repository";
 
 const roots: string[] = [];
 beforeEach(() => { vi.stubEnv("LOOM_STATE_PATH", undefined); });
@@ -64,6 +64,21 @@ describe("the TaskGraph of an attempt's worktree", () => {
     }
   });
 
+  it.each(MAIN_TREE_LAYOUTS)("is the main tree's for the worktree of an agent, with the Git directory: %s", (layout) => {
+    const home = canonicalTempDir("loom-attempt-layout-");
+    roots.push(home);
+    const root = repositoryLaidOut(layout, home, { ".gitignore": ".claude/\n", "src/a.ts": "a\n" });
+    const graph = graphIn(root);
+    const worktree = worktreeOf(root, "agent-one");
+    recordFor(worktree, graph);
+    for (const directory of [worktree, join(worktree, "src")]) {
+      expect(attemptStateFile(directory)).toEqual({ ok: true, value: graph });
+      expect(launchTaskGraphPath({}, directory)).toBe(graph);
+    }
+    expect(attemptStateFile(root)).toEqual({ ok: true, value: null });
+    expect(launchTaskGraphPath({}, root)).toBe(graph);
+  });
+
   it("is never a State File written into the worktree", () => {
     const root = repository();
     const graph = graphIn(root);
@@ -105,7 +120,7 @@ describe("the TaskGraph of an attempt's worktree", () => {
     expect(located(worktree)).toBe(override);
   });
 
-  it("is not asked of a tree that is no attempt's: the main tree, an unlocked worktree, one locked for another reason, no repository", () => {
+  it("is not asked of a tree that is no attempt's: the main tree, a worktree without a record, one locked by hand, no repository", () => {
     const root = repository();
     const graph = graphIn(root);
     const worktree = worktreeOf(root, "one");
@@ -133,9 +148,9 @@ describe("the TaskGraph of an attempt's worktree", () => {
     const root = repository();
     const worktree = worktreeOf(root, "one");
     recordFor(worktree, graphIn(root));
-    const lock = join(root, ".git", "worktrees", "one", "loom-attempt");
-    rmSync(lock);
-    mkdirSync(lock);
+    const record = join(root, ".git", "worktrees", "one", "loom-attempt");
+    rmSync(record);
+    mkdirSync(record);
     expect(attemptStateFile(worktree)).toEqual({ ok: false, error: expect.objectContaining({ code: "EISDIR" }) });
   });
 

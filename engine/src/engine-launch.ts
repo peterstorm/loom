@@ -8,9 +8,9 @@
  * checkout holds now. The choice is `launchTarget` (pure). This shell reads
  * what the choice needs and nothing else: the governing graph's pin, found
  * by the engine's own State File rule (`locateStateFile`: `LOOM_STATE_PATH`
- * alone when it is set, else the canonical path; under the working directory,
- * else at the root of the repository holding it, the nearest ancestor with
- * `.git`), and
+ * alone when it is set; in an attempt's worktree the State File its record
+ * names, ADR-0167; else the canonical path under the working directory, or at
+ * the root of the repository holding it, the nearest ancestor with `.git`), and
  * whether the store holds a complete copy.
  *
  * Total, by construction: a fault while choosing is its own outcome,
@@ -20,7 +20,8 @@
  * orchestrator as a note (loom#245). A pinned graph whose copy is missing
  * runs its own engine and says so too. It never runs a third engine.
  *
- * Imports only the pure core, the store observation and node builtins: this
+ * Imports only the pure core, the store observation, the attempt's graph
+ * location and node builtins: this
  * module runs from the moving checkout on every invocation, so it is kept
  * small and stable.
  */

@@ -4303,9 +4303,9 @@ describe("Pi extension review tool_result integration", () => {
     writeState(graph);
     const before = JSON.parse(readFileSync(statePath, "utf-8"));
     const { classifyTaskExecutionSpawn } = await import("../src/core/validate-task-execution");
-    const { validateTaskExecutionBatch } = await import("../src/handlers/task-execution");
+    const { registerTaskExecutionBatch } = await import("../src/handlers/task-execution");
 
-    const result = await validateTaskExecutionBatch([
+    const result = await registerTaskExecutionBatch([
       classifyTaskExecutionSpawn({ agentType: "code-implementer-agent", prompt: "Task ID: T1", description: "" }),
       classifyTaskExecutionSpawn({ agentType: "code-implementer-agent", prompt: "Task ID: T2", description: "" }),
     ]);

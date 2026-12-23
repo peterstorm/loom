@@ -24,7 +24,8 @@
  * reason (`failingOpen`), never a throw and never a silent admit. Nothing here
  * writes the ledger, the TaskGraph or a sidecar, except that the Claude Code
  * attempt resolution may publish the caller's own sidecar through the
- * idempotent `ensureRosteredImplementationBinding`, as `block-direct-edits`
+ * idempotent `ensureRosteredImplementationBinding`, and the order guard first
+ * makes the attempt's worktree ready (ADR-0167), as `block-direct-edits`
  * does before every write decision.
  */
 

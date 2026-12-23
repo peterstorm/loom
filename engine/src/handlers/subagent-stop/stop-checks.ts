@@ -21,7 +21,7 @@
  *
  * The order of operations at one stop: load the TaskGraph, resolve the
  * repository root, derive the changed files, plan, read each runnable check's
- * counter, acquire the per-repository runner lock once, run acceptance then
+ * counter, acquire the tree's runner lock once, run acceptance then
  * affected under it (each report read back digest-checked while the lock is
  * held, AS-031), release, decide. The affected runner launches only when the
  * hook budget still holds its whole timeout; the timeout is never clipped.
