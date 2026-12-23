@@ -160,6 +160,12 @@ describe("the code root of a command's caller", () => {
     expect(observeCallerRepositoryRoot(one.statePath, path)).toEqual(NOT_PREPARED);
   });
 
+  it("is a reason, never the main tree, when the directory cannot be looked at", async () => {
+    const one = await arm("on");
+    const gone = join(one.root, "gone");
+    expect(observeCallerRepositoryRoot(one.statePath, gone)).toEqual({ ok: false, reason: expect.stringContaining(`telling which worktree holds ${gone} failed: `) });
+  });
+
   it("is a reason outside Git", () => {
     expect(observeCallerRepositoryRoot("/nowhere/.claude/state/active_task_graph.json", "/"))
       .toEqual({ ok: false, reason: expect.stringContaining("the protected TaskGraph's repository root is unavailable") });
