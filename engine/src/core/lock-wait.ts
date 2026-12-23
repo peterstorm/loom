@@ -70,6 +70,19 @@ export function lockWaitPolicy(fields: LockWaitPolicyFields): LockWaitPolicy {
 }
 
 /**
+ * Waiting for another hook to finish preparing the worktree of the same
+ * attempt (ADR-0167). Its one holder copies the main tree's uncommitted work,
+ * which may take far longer than a TaskGraph write; the wait stays inside the
+ * 60 seconds a harness gives a hook, so the refusal it ends in is still heard.
+ */
+export const PREPARATION_LOCK_WAIT: LockWaitPolicy = lockWaitPolicy({
+  stallMs: 50_000,
+  ceilingMs: 50_000,
+  minPollMs: 50,
+  maxPollMs: 250,
+});
+
+/**
  * The production policy. A TaskGraph write holds the lock for well under a
  * second, so a ten-second stall is a holder that is not finishing; thirty
  * seconds lets about a hundred such writes go first and stays inside the

@@ -7,7 +7,8 @@
  * An attempt's own worktree is governed by the graph the attempt belongs to
  * (ADR-0167), wherever that graph is kept. It is asked first, so a State File
  * written into the worktree never governs it. Only `LOOM_STATE_PATH` goes
- * before it: it names its graph outright.
+ * before it: it names its graph outright. A relative one was set for the
+ * project, and an agent in a worktree inherits it, so it is tried there first.
  *
  * Loom records whose worktree it is once the attempt's agent has started, by
  * hooks that already run inside it. Until then, and for any other agent Claude

@@ -8,6 +8,7 @@
 import type { TaskGraph } from "../types";
 import { attemptNamedAfter, spelledAttempt, type AttemptGraph, type AttemptName } from "./attempt-name";
 import type { ImplementationAuthorityDigest } from "./implementation-completion";
+import { parseHostIdentity, renderHostIdentity, type HostIdentity } from "./roster-liveness";
 import type { ScopeTreeRef } from "./scope-tree";
 import { isolatesAttempts } from "./verification-manifest";
 import type { RegisteredWorktree } from "./worktree-list";
@@ -42,6 +43,18 @@ export const attemptOfBaseRef = (ref: string): AttemptName | null => attemptName
 
 /** A worktree Git lists, the attempt it belongs to if any, and whether its directory is there: Git keeps listing one that was deleted. */
 export type SeenWorktree = RegisteredWorktree & Readonly<{ owner: AttemptName | null; present: boolean }>;
+
+const MADE_BY = "loom-agent-worktree ";
+
+/** The lock reason of a worktree Loom made for an agent and no attempt has claimed yet: the process that made it. */
+export const makerLabel = (maker: HostIdentity): string => `${MADE_BY}${renderHostIdentity(maker)}`;
+
+/** The worktrees Loom made whose maker has exited before an attempt claimed them, so nobody will. */
+export const abandonedWorktrees = (worktrees: readonly SeenWorktree[], hasExited: (maker: HostIdentity) => boolean): readonly string[] =>
+  worktrees.flatMap(({ path, owner, lockReason }) => {
+    const maker = owner === null && lockReason?.startsWith(MADE_BY) ? parseHostIdentity(lockReason.slice(MADE_BY.length)) : null;
+    return maker !== null && hasExited(maker) ? [path] : [];
+  });
 
 /** What claiming a worktree for an attempt takes. */
 export type WorktreeClaim =

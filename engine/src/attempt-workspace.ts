@@ -17,11 +17,11 @@
  *
  * What stays on the TaskGraph's root: the graph and its lock, spec and plan
  * documents, the attempt's registration (it baselines the tree the attempt
- * starts from) and reconcile (it re-reads the main tree, not an attempt's).
- * Two more read it only because both roots are still one, and must be decided
- * when an attempt gets its own tree: the direct-edit guard, and Pi's
- * comparison of the runtime's files with their bytes at the attempt's start
- * (`implementationWriteBoundaryFor`).
+ * starts from), reconcile (it re-reads the main tree, not an attempt's) and
+ * Pi's comparison of the runtime's files with their bytes at the attempt's
+ * start (`implementationWriteBoundaryFor`: the runtime runs from the main
+ * tree). The direct-edit guard places a write against the main tree first and
+ * then confines an attempt's writes to its own (`AttemptWriteTree`).
  */
 
 import { dirname, resolve } from "node:path";

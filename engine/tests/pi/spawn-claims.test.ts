@@ -9,6 +9,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  claimAgentWorktree,
   claimStagedLaunches,
   claimGrantInjection,
   claimOrCompensate,
@@ -40,6 +41,7 @@ import {
   type DurableClaimReleasePorts,
   type DurableSpawnClaims,
   type OrphanedSpawnClaim,
+  type PiAgentWorktree,
   type PiAttemptClaim,
   type SpawnClaim,
   type SpawnClaimReleasePorts,
@@ -51,6 +53,7 @@ import { HELD_GRANT, parentSessionsHolding, reviewerReservationNaming } from "..
 import { type SessionTaskGraphPointerBinding } from "../../src/machine";
 import type { AgentId } from "../../src/machine/evidence";
 import type { SessionRunBinding } from "../../src/orchestration/session-run-bindings";
+import type { CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { value } from "../fixtures/parse-result";
 import { agentIdOf, sessionIdOf } from "../fixtures/machine-identities";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
@@ -79,11 +82,14 @@ const debtContext = {
   orchestrationRunBinding: null,
 } as const;
 
+const agentWorktree = (slot: number): PiAgentWorktree =>
+  ({ slot, path: `/main/.pi/worktrees/agent-${slot}`, mainTree: "/main" as CanonicalRepositoryRoot, declaredCwd: undefined });
 /** A two-slot batch that claimed everything: roster, pointer, a request
  *  attempt, a standalone witness run, both grants (slot 0 injected), and
  *  staged launches. */
 const fullClaims = (): SpawnClaims => {
-  let claims = value(claimRosterEntry(NO_SPAWN_CLAIMS, rosterItem(0)));
+  let claims = value(claimAgentWorktree(NO_SPAWN_CLAIMS, agentWorktree(1)));
+  claims = value(claimRosterEntry(claims, rosterItem(0)));
   claims = value(claimRosterEntry(claims, rosterItem(1)));
   claims = value(claimPointerLease(claims, pointer));
   claims = value(claimRequestAttempt(claims, ATTEMPT));
@@ -96,8 +102,8 @@ const fullClaims = (): SpawnClaims => {
 
 type Port = keyof SpawnClaimReleasePorts;
 const PORTS = [
-  "removeStagedLaunches", "revokeGrant", "restorePrompt", "withdrawAttemptClaim", "retractWitnessRun", "removeRosterEntry",
-  "releasePointer",
+  "removeStagedLaunches", "revokeGrant", "restorePrompt", "withdrawAttemptClaim", "retractWitnessRun", "removeAgentWorktree",
+  "removeRosterEntry", "releasePointer",
 ] as const satisfies readonly Port[];
 
 /** In-memory release ports recording every call; the named ports throw. */
@@ -116,6 +122,7 @@ const fakePorts = (failing: ReadonlySet<Port> = new Set(), pointerResult = "roll
       fail("withdrawAttemptClaim");
     },
     removeRosterEntry: async (agentId) => { calls.push(`removeRosterEntry:${agentId}`); fail("removeRosterEntry"); },
+    removeAgentWorktree: async ({ path }) => { calls.push(`removeAgentWorktree:${path}`); fail("removeAgentWorktree"); },
     releasePointer: async () => { calls.push("releasePointer"); fail("releasePointer"); return pointerResult; },
   };
   return { ports, calls };
@@ -139,6 +146,7 @@ describe("planSpawnRollback", () => {
       "revoke write grant for spawn item 2",
       "withdraw attempt claim of request request:reviewer:1",
       "retract unwitnessed review run run.spawn-claims",
+      "remove the worktree made for spawn item 2",
       `remove active roster entry ${rosterId(1)}`,
       `remove active roster entry ${rosterId(0)}`,
       "roll back task-graph pointer",
@@ -250,6 +258,15 @@ describe("the ledger is total", () => {
         expect(restores.sort()).toEqual([...injected].sort());
       },
     ));
+  });
+});
+
+describe("a worktree made for a child", () => {
+  it("is claimed once per slot, and removed after everything that names it", () => {
+    const claimed = value(claimAgentWorktree(NO_SPAWN_CLAIMS, agentWorktree(1)));
+    expect(claimAgentWorktree(claimed, { ...agentWorktree(1), path: "/other" })).toMatchObject({ ok: false, error: expect.stringContaining("spawn item 2") });
+    expect(value(claimAgentWorktree(claimed, agentWorktree(0))).agentWorktrees).toEqual([agentWorktree(1), agentWorktree(0)]);
+    expect(planSpawnRollback(claimed)).toEqual([{ kind: "remove-agent-worktree", worktree: agentWorktree(1) }]);
   });
 });
 
@@ -366,6 +383,7 @@ describe("releaseSpawnClaims and remainingSpawnDebt", () => {
       "revokeGrant:token-1",
       "withdrawAttemptClaim:request:reviewer:1",
       "retractWitnessRun:run.spawn-claims",
+      "removeAgentWorktree:/main/.pi/worktrees/agent-1",
       `removeRosterEntry:${rosterId(1)}`,
       `removeRosterEntry:${rosterId(0)}`,
       "releasePointer",
@@ -380,7 +398,7 @@ describe("releaseSpawnClaims and remainingSpawnDebt", () => {
     const claims = fullClaims();
     const { ports, calls } = fakePorts(new Set<Port>(["removeStagedLaunches", "revokeGrant", "removeRosterEntry"]));
     const { errors, releases } = await releaseSpawnClaims(claims, admissionLabel, ports);
-    expect(calls).toHaveLength(9);
+    expect(calls).toHaveLength(10);
     expect(errors).toEqual([
       "remove staged launch batch for call-1: removeStagedLaunches unavailable",
       "revoke write grant for spawn item 1: revokeGrant unavailable",
@@ -415,6 +433,7 @@ describe("releaseSpawnClaims and remainingSpawnDebt", () => {
         expect(owed.promptRewrites.map(({ slot }) => slot)).toEqual(failing.has("restorePrompt") ? [0] : []);
         expect(owed.witnessRun).toBe(failing.has("retractWitnessRun") ? witnessRun : null);
         expect(owed.attemptClaims).toEqual(failing.has("withdrawAttemptClaim") ? [ATTEMPT] : []);
+        expect(owed.agentWorktrees).toEqual(failing.has("removeAgentWorktree") ? [agentWorktree(1)] : []);
         expect(owed.roster).toEqual(failing.has("removeRosterEntry") ? [rosterItem(0), rosterItem(1)] : []);
         expect(owed.pointer).toBe(failing.has("releasePointer") ? pointer : null);
         // A second release of what is still owed, with every port healthy,

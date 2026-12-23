@@ -22,7 +22,7 @@
 
 import { match } from "ts-pattern";
 import { claudePendingToolCall } from "../../core/harness-tool-call";
-import { fsSessionRegistry, readActiveAgentRoles } from "../../machine";
+import { fsSessionRegistry, parseAgentId, readActiveAgentRoles } from "../../machine";
 import { blockResult, passthroughResult, type HookHandler, type HookResult } from "../../types";
 import { passthroughDiagnostic } from "../../utils/hook-diagnostic";
 import { enteredLoomCommands } from "../../utils/loom-package-root";
@@ -30,9 +30,8 @@ import { ensureReadyImplementationBinding } from "../implementation-binding";
 import {
   claudeCallerRedThenGreenAttempt,
   guardRedThenGreenCall,
-  PRODUCTION_CLAUDE_ATTEMPT_PORTS,
   productionRedThenGreenFeedbackPorts,
-  type ClaudeAttemptPorts,
+  redThenGreenStandDown,
   type RedThenGreenAttemptResolution,
   type RedThenGreenFeedbackPorts,
 } from "../red-then-green-feedback";
@@ -45,22 +44,22 @@ export type GuardRedThenGreenDeps = Readonly<{
 }>;
 
 /**
- * Resolves the attempt of an Agent running in `directory`, its worktree made
- * ready first. The edit guard admits a first write once that is so, and this
- * hook runs beside it: judged earlier, that write would find no code root and
- * go unjudged. One that does not become ready stands down on its reason.
+ * The attempt of an Agent running in `directory`, once its worktree is ready.
+ * The edit guard admits a first write only then, and this hook runs beside it:
+ * judged earlier, that write would find no code root. One that does not become
+ * ready stands down on its reason.
  */
-const attemptPortsIn = (directory: string): ClaudeAttemptPorts => ({
-  ...PRODUCTION_CLAUDE_ATTEMPT_PORTS,
-  observeSidecar: (sessionId, agentId) => {
-    ensureReadyImplementationBinding({ sessionId, agentId, roster: readActiveAgentRoles(sessionId), directory });
-    return PRODUCTION_CLAUDE_ATTEMPT_PORTS.observeSidecar(sessionId, agentId);
-  },
-});
+const readyAttemptOf: GuardRedThenGreenDeps["attemptOf"] = (rawSessionId, rawAgentId, directory) => {
+  const resolved = claudeCallerRedThenGreenAttempt(rawSessionId, rawAgentId, fsSessionRegistry);
+  const agentId = typeof rawAgentId === "string" ? parseAgentId(rawAgentId) : null;
+  if (resolved.kind !== "attempt" || agentId === null) return resolved;
+  const sessionId = resolved.attempt.ledger;
+  const binding = ensureReadyImplementationBinding({ sessionId, agentId, roster: readActiveAgentRoles(sessionId), directory });
+  return binding === null || binding.kind === "bound" ? resolved : redThenGreenStandDown(binding.reason);
+};
 
 const PRODUCTION: GuardRedThenGreenDeps = Object.freeze({
-  attemptOf: (rawSessionId, rawAgentId, directory) =>
-    claudeCallerRedThenGreenAttempt(rawSessionId, rawAgentId, fsSessionRegistry, attemptPortsIn(directory)),
+  attemptOf: readyAttemptOf,
   ports: () => productionRedThenGreenFeedbackPorts(enteredLoomCommands(), fsSessionRegistry),
 });
 

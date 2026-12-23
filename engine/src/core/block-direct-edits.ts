@@ -454,9 +454,10 @@ export function shouldBlockDirectEdit(
   const attestation = callerWriteModeVerdict(callerWriteMode?.());
   if (attestation.kind !== "allow") return attestation;
   const tree = attemptTree?.();
-  if (tree !== undefined) return confineToAttemptTree(tree, site.targets);
+  const inTree = tree === undefined ? admission : confineToAttemptTree(tree, site.targets);
+  if (inTree.kind !== "allow") return inTree;
   const scope = grantScope?.();
-  return scope === undefined ? admission : confineToGrantScope(scope, site.targets);
+  return scope === undefined ? inTree : confineToGrantScope(scope, site.targets);
 }
 
 /** The roster, binding and artifact-writer admissions for a write placed inside. */

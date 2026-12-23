@@ -1322,7 +1322,7 @@ matches neither a bare `npm run` head nor a test pattern. Under Claude Code its 
 therefore untrusted (`untrusted-regression-pass`); under Pi it proves no test result at
 all (`test-result-missing` — the Pi path has no regex fallback). Safe-side by design
 (unclassified ⇒ untrusted or absent), and engine-run graphs sidestep it entirely
-(§4.6); the agent-command path
+on both harnesses: their settlement reads only the ledger's engine-run facts (§4.6); the agent-command path
 still cannot mint trusted evidence from that spelling.
 
 ### 8.2 The evidence ledger sees only what command text names

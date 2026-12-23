@@ -33,6 +33,12 @@ const byPath = (tree: DeclaredTree): ReadonlyMap<string, ScopeTreeEntry> =>
 /** The same content under the same mode, or both absent. */
 const sameLeaf = (left: Leaf, right: Leaf): boolean => left?.mode === right?.mode && left?.sha === right?.sha;
 
+/** Whether the attempt left every declared path as it started: nothing of it is worth carrying over. */
+export function leftAsStarted({ base, attempt }: Pick<AttemptTrees, "base" | "attempt">): boolean {
+  const started = byPath(base);
+  return base.length === attempt.length && attempt.every((entry) => sameLeaf(entry, started.get(entry.path)));
+}
+
 /**
  * Decide every path before any is written. A path that already holds the
  * attempt's version needs nothing, so deciding again after a crash yields

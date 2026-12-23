@@ -2,15 +2,18 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  abandonedWorktrees,
   attemptBaseRef,
   attemptOfBaseRef,
   attemptTreeOf,
   decideClaim,
   decideSweep,
+  makerLabel,
   mayInstallPackages,
   type SeenWorktree,
 } from "../../src/core/attempt-worktree";
 import { attemptLabel, attemptOfLabel, type AttemptName } from "../../src/core/attempt-name";
+import type { HostIdentity } from "../../src/core/roster-liveness";
 import type { TaskGraph } from "../../src/types";
 import { attemptNamed } from "../fixtures/attempt-code-root";
 import { frozenDocument } from "../fixtures/manifest-documents";
@@ -91,6 +94,20 @@ describe("decideSweep", () => {
         .toEqual(digests([...owners.flatMap((owner) => owner ?? []), ...based].filter(over)));
       expect(digests(swept.map(({ attempt }) => attempt)).size).toBe(swept.length);
     }));
+  });
+});
+
+describe("abandonedWorktrees", () => {
+  const GONE: HostIdentity = { pid: 41, start: { kind: "recorded", ticks: "7" } };
+  const RUNNING: HostIdentity = { pid: 42, start: { kind: "unrecorded", why: "platform" } };
+  const locked = (path: string, lockReason: string | null, owner: AttemptName | null = null): SeenWorktree => ({ path, lockReason, owner, present: true });
+
+  it("are those Loom made that no attempt claimed and whose maker has exited", () => {
+    const seen = [
+      locked("/abandoned", makerLabel(GONE)), locked("/being-made", makerLabel(RUNNING)), locked("/claimed", makerLabel(GONE), MINE),
+      locked("/a-person's", "do not touch"), locked("/unlocked", null), locked("/garbled", `${makerLabel(GONE)}x`),
+    ];
+    expect(abandonedWorktrees(seen, ({ pid }) => pid === GONE.pid)).toEqual(["/abandoned"]);
   });
 });
 
