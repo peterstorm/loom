@@ -537,7 +537,7 @@ function affectedAcceptanceConflict(affected: AffectedRunner, acceptance: Accept
     : [];
 }
 
-/** Every report-path conflict among the runners and the Wave checks. */
+/** Every report-path conflict that involves a runner; two checks' own is `sharedCheckReports`. */
 function reportConflicts(
   acceptance: AcceptanceRunner | null,
   affected: AffectedRunner | null,
@@ -551,6 +551,17 @@ function reportConflicts(
       ...affectedAcceptanceConflict(affected, acceptance, `${path}.affectedRunner`),
     ]),
   ];
+}
+
+/**
+ * Two Wave checks that write one report (loom#432): the later run would replace
+ * what the earlier one reported. Only the source parse refuses it. A manifest
+ * frozen before the rule may hold such a pair, and its graph must stay readable.
+ */
+function sharedCheckReports(checks: readonly VerificationManifestCheck[], path: string): readonly string[] {
+  const reporting = checks.flatMap(({ id, report }) => report.kind === "required-file" ? [{ id, report: report.path }] : []);
+  return repeatedValues(reporting.map(({ report }) => report)).map((shared) =>
+    `${path}.checks ${reporting.filter(({ report }) => report === shared).map(({ id }) => id).join(", ")} share the report path ${shared}; each check must write its own`);
 }
 
 /** The values a list holds more than once, each named once, sorted. */
@@ -809,9 +820,12 @@ function parseDocument(raw: unknown): Parsed<VerificationManifest> {
   const { acceptance, affected, suffixes, supportRoots, distillPass, taskMutationCheck, attemptWorktrees } = optional;
   errors.push(...errorsOf(checks, acceptance, affected, suffixes, supportRoots, distillPass, taskMutationCheck, attemptWorktrees));
   if (!checks.ok || errors.length > 0) return failure(errors);
-  const conflicts = reportConflicts(
-    valueOrNull(acceptance), valueOrNull(affected), checks.value.map(({ report }) => report), "verificationManifest",
-  );
+  const conflicts = [
+    ...sharedCheckReports(checks.value, "verificationManifest"),
+    ...reportConflicts(
+      valueOrNull(acceptance), valueOrNull(affected), checks.value.map(({ report }) => report), "verificationManifest",
+    ),
+  ];
   if (conflicts.length > 0) return failure(conflicts);
   const manifest: VerificationManifest = runnerSchema
     ? freeze({

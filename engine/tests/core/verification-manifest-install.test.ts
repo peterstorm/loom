@@ -168,14 +168,13 @@ describe("manifestReportPaths", () => {
     }));
   });
 
-  it("names each required report path once, sorted", () => {
+  it("names each required report path, sorted", () => {
     const other = ".loom/completion-reports/a.junit.xml";
     const data = {
       schemaVersion: 1,
       kind: "loom-verification-manifest",
       checks: [
         reportingCheck("project:unit", REPORT),
-        reportingCheck("project:again", REPORT),
         reportingCheck("project:other", other),
       ],
     };

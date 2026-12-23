@@ -124,12 +124,14 @@ settles as implemented.**
   for the retry, and swept when its Task settles or the graph closes. A file of Loom's in the directory Git keeps for the
   worktree names its attempt and the graph that owns it, and so does the Git ref that keeps the attempt's base. Git's lock
   carries the same name while the agent works, but Claude Code unlocks a worktree when its agent ends (probed on 2.1.354),
-  so whose worktree it is is never read from it. A claim that was cut short leaves the attempt recorded without its lock, and is carried out again. One exception: until an attempt claims a worktree Loom made for Pi, the lock names the process that
-  made it, and a sweep clears it once that process has exited. The sweep finds what a crash left without any other record, drops the `worktree-agent-…` branch
+  so whose worktree it is is never read from it. One exception: until an attempt claims a worktree Loom made for Pi, the lock names the process that
+  made it, and a sweep clears it once that process has exited. A claim that was cut short leaves the attempt recorded without its lock, and is
+  carried out again, provided the worktree is still clean. The sweep finds what a crash left without any other record, drops the `worktree-agent-…` branch
   Claude Code leaves behind (one that holds a commit the main tree lacks is kept and reported), and one graph never clears another's attempts in the same repository.
 - **Out of Git's sight.** Git lists an agent's worktree as an untracked directory of the main tree unless the project
   ignores it, and then no baseline of the main tree can be taken. Loom writes a `.gitignore` holding `*` beside the
-  worktrees when there is none.
+  worktrees when there is none. Claude Code makes a worktree a moment before Loom can do that, and the next agent may be
+  spawned in between, so the baselines leave an agent's worktree out whatever Git says of it.
 
 ### Order of work
 Each step is its own pull request.

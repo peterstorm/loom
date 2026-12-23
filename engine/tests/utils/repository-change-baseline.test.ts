@@ -84,6 +84,18 @@ describe("repository attempt change boundaries", () => {
     expect(changedRepositoryArtifactsSince(root, baseline)).toEqual(["linked.txt"]);
   });
 
+  it.each([".claude", ".pi"])("never lists an agent's worktree under %s, made, half made or gone, and lists a person's file beside it", (harness) => {
+    const { root } = repository();
+    write(root, `${harness}/worktrees/notes.txt`, "a person's\n");
+    const baseline = captureRepositoryChangeBaseline(root);
+    git(root, ["worktree", "add", "--quiet", "--detach", `${harness}/worktrees/agent-one`]);
+    write(root, `${harness}/worktrees/agent-two/half-made.txt`, "no Git file yet\n");
+    expect(changedPaths(root, "untracked").some((path) => path.includes("agent-one"))).toBe(true);
+
+    expect(repositoryChangedPaths(root)).toEqual([`${harness}/worktrees/notes.txt`]);
+    expect(changedRepositoryArtifactsSince(root, baseline)).toEqual([]);
+  });
+
   it("rejects a missing repository boundary instead of preserving stale evidence", () => {
     const { root } = repository();
     expect(() => changedRepositoryArtifactsSince(root, undefined))

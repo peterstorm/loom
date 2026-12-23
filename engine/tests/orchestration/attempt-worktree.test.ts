@@ -104,6 +104,18 @@ describe("prepareAttempt", () => {
     expect(existsSync(join(root, "src/stray.ts"))).toBe(false);
   });
 
+  it("refuses its own worktree when that was unlocked before a stopped copy could finish", () => {
+    const mainTree = repository();
+    const preparation = preparing(mainTree);
+    const root = prepared(preparation);
+    git(mainTree, ["update-ref", "-d", baseRef(FIRST)]);
+    git(mainTree, ["worktree", "unlock", root]);
+    write(root, "src/a.ts", "half copied, or the agent's\n");
+
+    expect(prepareAttempt(preparation)).toMatchObject({ ok: false, error: { kind: "worktree-in-use", detail: "it holds uncommitted changes" } });
+    expect(read(root, "src/a.ts")).toBe("half copied, or the agent's\n");
+  });
+
   it("refuses a worktree that holds uncommitted work, and leaves the work there", () => {
     const mainTree = repository();
     const worktree = harnessWorktree(mainTree, "one");
@@ -345,6 +357,25 @@ describe("prepareAttempt", () => {
     expect(worktrees(mainTree)).toContain(`locked loom attempt ${FIRST.graph}/${FIRST.authorityDigest}`);
   });
 
+  it("reports a harness's lock Git will not release", async () => {
+    const mainTree = repository();
+    const worktree = harnessWorktree(mainTree, "one");
+    git(mainTree, ["worktree", "lock", "--reason", "claude agent one", worktree]);
+    const bin = canonicalTempDir("loom-attempt-git-");
+    roots.push(bin);
+    await withGitShim(bin, { command: ["-C", mainTree, ...NO_HOOKS, "worktree", "unlock"], script: "echo cannot release >&2; exit 1" }, () =>
+      expect(prepareAttempt(preparing(mainTree, { worktree }))).toEqual({ ok: false, error: { kind: "copy-failed", detail: expect.stringContaining("cannot release") } }));
+  });
+
+  it("has Git ignore the harness's worktrees in a project that does not", () => {
+    const mainTree = repository();
+    const listed = (): string => gitResult(mainTree, ["status", "--porcelain", "--untracked-files=all"]).stdout;
+    const worktree = harnessWorktree(mainTree, "agent-one");
+    expect(listed()).toContain(".claude/worktrees/agent-one/");
+    prepared(preparing(mainTree, { worktree }));
+    expect(listed()).toBe("");
+  });
+
   it("links the dependencies, and copies them for a Task that may install packages", () => {
     const mainTree = repository({ "package.json": "{}\n", "packages/own/index.js": "own\n" });
     write(mainTree, "node_modules/ext/index.js", "ext\n");
@@ -572,7 +603,10 @@ describe("sweepAttempts", () => {
       write(made.value, "src/mine.ts", "someone's\n");
       expect(prepareAttempt(again)).toMatchObject({ ok: false, error: { kind: "worktree-in-use" } });
       rmSync(join(made.value, "src/mine.ts"));
+      const ignore = join(mainTree, ".pi/worktrees/.gitignore");
+      rmSync(ignore);
       prepared(again);
+      expect(existsSync(ignore)).toBe(true);
       expect(worktrees(mainTree)).toContain(`locked loom attempt ${FIRST.graph}/${FIRST.authorityDigest}`);
     }
     expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
@@ -589,6 +623,17 @@ describe("sweepAttempts", () => {
     expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([expect.stringContaining("branch worktree-agent-one was kept")]);
     expect(gitResult(mainTree, ["branch", "--list", "worktree-*"]).stdout).toContain("worktree-agent-one");
     expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
+  });
+
+  it("keeps a branch of that name beside a worktree that is not the harness's", () => {
+    const mainTree = repository();
+    const outside = canonicalTempDir("loom-attempt-outside-");
+    roots.push(outside);
+    const path = join(outside, "agent-one");
+    git(mainTree, ["worktree", "add", "--quiet", "-b", "worktree-agent-one", path]);
+    prepared(preparing(mainTree, { worktree: path }));
+    expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
+    expect([existsSync(path), gitResult(mainTree, ["branch", "--list", "worktree-*"]).stdout.trim()]).toEqual([false, "worktree-agent-one"]);
   });
 
   it("leaves another graph's attempts in the same repository alone", () => {

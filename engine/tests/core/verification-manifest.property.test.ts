@@ -77,6 +77,38 @@ const validDocumentArbitrary = fc.uniqueArray(safeIdSuffix, { minLength: 0, maxL
     report: index % 2 === 0 ? noReport() : requiredReport(`.loom/completion-reports/${id}.json`),
   }))));
 
+describe("two checks and one report path (loom#432)", () => {
+  const shared = ".loom/completion-reports/shared.json";
+  const reporting = (id: string, path: string) => ({ ...check(`project:${id}`), report: requiredReport(path) });
+
+  it("refuses the operator's manifest, naming the checks and the path, and leaves checks without a report alone", () => {
+    const refused = parseVerificationManifest(document([reporting("a", shared), check("project:b"), check("project:c"), reporting("d", shared)]));
+    expect(refused).toMatchObject({ ok: false, error: { errors: [
+      `verificationManifest.checks project:a, project:d share the report path ${shared}; each check must write its own`,
+    ] } });
+    expect(freezeVerificationManifest(bytes(document([reporting("a", shared), reporting("d", shared)]))).ok).toBe(false);
+  });
+
+  it("still loads a manifest frozen before the rule, and authorizes its Wave suite", () => {
+    const projectCheck = (id: string) => ({
+      kind: "project-command", checkId: `project:${id}`, scope: "wave", executable: "bun", args: ["test"], cwd: ".", timeoutMs: 60_000,
+      reportPolicy: requiredReport(shared),
+    });
+    // Frozen by the engine at d7efbf98, digest included.
+    const legacy = {
+      schemaVersion: 1,
+      kind: "frozen-verification-manifest",
+      source: { kind: "operator-file", path: VERIFICATION_MANIFEST_SOURCE_PATH, digest: "905fe0f306cc684122ecabfc7099a6bafdcd465f306b1ee2ec6cc500f8dc3110" },
+      manifestDigest: "e2ec3d7eb06e9cc36c4895441ed89c6bd7db024d9e170bbf164d78bde24a3acb",
+      projectChecks: [projectCheck("a"), projectCheck("d")],
+      testFiles: { source: "engine-default", suffixes: [".test.ts", ".spec.ts", ".test.tsx", ".spec.tsx"] },
+    };
+    const loaded = value(parseFrozenVerificationManifest(legacy));
+    expect(loaded).toEqual(legacy);
+    expect(suiteFor(loaded).checks.map(({ checkId }) => checkId)).toEqual(expect.arrayContaining(["project:a", "project:d"]));
+  });
+});
+
 describe("verification manifest exact parsing", () => {
   it("is total over arbitrary unknown source, byte, frozen, and authorization input", () => {
     fc.assert(fc.property(fc.anything({ maxDepth: 5 }), (raw) => {
