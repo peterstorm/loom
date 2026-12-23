@@ -23,8 +23,14 @@ import {
   type NonEmpty,
 } from "./orchestration-contract";
 import { nonEmpty, nonEmptyOf } from "./orchestration-contract/identity";
-import { canonicalJson, type JsonValue } from "./review-packet";
+import { canonicalJson, parseReviewPath, type JsonValue, type ReviewPath } from "./review-packet";
 import { sha256Bytes, sha256Hex } from "./digest";
+import {
+  ATTEMPT_WORKTREES_USES,
+  mayCopyIntoAttempt,
+  SHARED_MAIN_TREE,
+  type AttemptWorktreesSetting,
+} from "./attempt-worktrees-setting";
 import { DISTILL_PASS_SETTINGS, type DistillPassSetting } from "./distill-pass-setting";
 import {
   collectDenseArray,
@@ -139,6 +145,7 @@ export type VerificationManifest =
       testSupportRoots?: never;
       distillPass?: never;
       taskMutationCheck?: never;
+      attemptWorktrees?: never;
     }>
   | VerificationManifestBase & Readonly<{
       schemaVersion: typeof VERIFICATION_MANIFEST_RUNNER_SCHEMA_VERSION;
@@ -151,6 +158,8 @@ export type VerificationManifest =
       distillPass?: DistillPassSetting;
       /** Whether a Task's stop asks for its mutation check (ADR-0071); absent means `on`. */
       taskMutationCheck?: TaskMutationCheckSetting;
+      /** Whether a Task attempt works in a worktree of its own (ADR-0167); absent means it does not. */
+      attemptWorktrees?: AttemptWorktreesSetting;
     }>;
 
 type FrozenVerificationManifestBase = Readonly<{
@@ -181,6 +190,10 @@ type FrozenVerificationManifestBase = Readonly<{
  *
  * `taskMutationCheck` is the operator's Task-mutation-check switch (ADR-0071),
  * frozen and read the same way (`taskMutationCheckSetting`).
+ *
+ * `attemptWorktrees` is the operator's switch for attempts in worktrees of
+ * their own (ADR-0167), frozen the same way; `attemptWorktreesSetting` reads
+ * it, absent as off.
  */
 export type FrozenVerificationManifest =
   | FrozenVerificationManifestBase & Readonly<{
@@ -191,6 +204,7 @@ export type FrozenVerificationManifest =
       testFiles?: EngineDefaultTestFiles;
       distillPass?: never;
       taskMutationCheck?: never;
+      attemptWorktrees?: never;
     }>
   | FrozenVerificationManifestBase & Readonly<{
       source: OperatorFileSource;
@@ -200,6 +214,7 @@ export type FrozenVerificationManifest =
       testFiles?: FrozenTestFiles;
       distillPass?: DistillPassSetting;
       taskMutationCheck?: TaskMutationCheckSetting;
+      attemptWorktrees?: AttemptWorktreesSetting;
     }>;
 
 /**
@@ -217,6 +232,10 @@ export const distillPassSetting = (manifest: FrozenVerificationManifest | undefi
  */
 export const taskMutationCheckSetting = (manifest: FrozenVerificationManifest | undefined): TaskMutationCheckSetting =>
   manifest?.taskMutationCheck ?? "on";
+
+/** Whether attempts work in worktrees of their own under this frozen manifest, and what is copied into them; off when it declares nothing. */
+export const attemptWorktreesSetting = (manifest: FrozenVerificationManifest | undefined): AttemptWorktreesSetting =>
+  manifest?.attemptWorktrees ?? SHARED_MAIN_TREE;
 
 /**
  * A manifest frozen since the test-file classification existed: its
@@ -631,6 +650,35 @@ const parseDistillPass = (raw: unknown, path: string): Parsed<DistillPassSetting
 const parseTaskMutationCheck = (raw: unknown, path: string): Parsed<TaskMutationCheckSetting> =>
   parseSetting(raw, path, TASK_MUTATION_CHECK_SETTINGS);
 
+const NOT_COPIED_ERROR = "names Loom's own records, Git metadata, installed packages or a harness directory, which an attempt's worktree never copies";
+
+/** The ignored files an attempt's worktree gets: distinct canonical paths of the project's own, possibly none. Declared order is kept. */
+function parseIgnoredFiles(raw: unknown, path: string): Parsed<readonly ReviewPath[]> {
+  if (!Array.isArray(raw)) return failure([`${path} must be an array of repository-relative paths`]);
+  const files: ReviewPath[] = [];
+  const errors: string[] = [];
+  raw.forEach((entry: unknown, index) => {
+    const file = parseReviewPath(entry, `${path}[${index}]`);
+    if (!file.ok) errors.push(...file.errors);
+    else if (!mayCopyIntoAttempt(file.value)) errors.push(`${path}[${index}] ${NOT_COPIED_ERROR}`);
+    else files.push(file.value);
+  });
+  const repeated = repeatedValues(files);
+  if (repeated.length > 0) errors.push(`${path} repeats paths: ${repeated.join(", ")}`);
+  return errors.length === 0 ? success(freezeArray(files)) : failure(errors);
+}
+
+/** The attempt-worktrees switch and its ignored files: both are always declared. */
+function parseAttemptWorktrees(raw: unknown, path: string): Parsed<AttemptWorktreesSetting> {
+  const record = exactRecord(raw, ["use", "ignoredFiles"], path);
+  if (!record.ok) return record;
+  const use = parseSetting(record.value.use, `${path}.use`, ATTEMPT_WORKTREES_USES);
+  const ignoredFiles = parseIgnoredFiles(record.value.ignoredFiles, `${path}.ignoredFiles`);
+  return use.ok && ignoredFiles.ok
+    ? success(freeze({ use: use.value, ignoredFiles: ignoredFiles.value }))
+    : failure(errorsOf(use, ignoredFiles));
+}
+
 const TEST_FILES_SOURCES: ReadonlySet<unknown> = new Set<FrozenTestFiles["source"]>(["operator-manifest", "engine-default"]);
 
 function parseFrozenTestFiles(raw: unknown, path: string): Parsed<FrozenTestFiles> {
@@ -710,8 +758,31 @@ const valueOrNull = <T>(result: Parsed<T> | null): T | null => result?.ok === tr
 
 const SOURCE_OPTIONAL_KEYS = [
   "acceptanceRunner", "affectedRunner", "testFileSuffixes", "testSupportRoots", "distillPass", "taskMutationCheck",
+  "attemptWorktrees",
 ] as const;
-const FROZEN_OPTIONAL_KEYS = ["acceptanceRunner", "affectedRunner", "testFiles", "distillPass", "taskMutationCheck"] as const;
+const FROZEN_OPTIONAL_KEYS = [
+  "acceptanceRunner", "affectedRunner", "testFiles", "distillPass", "taskMutationCheck", "attemptWorktrees",
+] as const;
+
+/** Each optional key of the source, parsed when it was declared. */
+function parseSourceOptionalFields(record: UnknownRecord, declared: readonly string[]) {
+  return freeze({
+    acceptance: optionalKey(declared, "acceptanceRunner", () =>
+      parseRunner(record.acceptanceRunner, "verificationManifest.acceptanceRunner", ACCEPTANCE_RUNNER_ROLE)),
+    affected: optionalKey(declared, "affectedRunner", () =>
+      parseRunner(record.affectedRunner, "verificationManifest.affectedRunner", AFFECTED_RUNNER_ROLE)),
+    suffixes: optionalKey(declared, "testFileSuffixes", () =>
+      parseTestFileSuffixes(record.testFileSuffixes, "verificationManifest.testFileSuffixes")),
+    supportRoots: optionalKey(declared, "testSupportRoots", () =>
+      parseTestSupportRoots(record.testSupportRoots, "verificationManifest.testSupportRoots")),
+    distillPass: optionalKey(declared, "distillPass", () =>
+      parseDistillPass(record.distillPass, "verificationManifest.distillPass")),
+    taskMutationCheck: optionalKey(declared, "taskMutationCheck", () =>
+      parseTaskMutationCheck(record.taskMutationCheck, "verificationManifest.taskMutationCheck")),
+    attemptWorktrees: optionalKey(declared, "attemptWorktrees", () =>
+      parseAttemptWorktrees(record.attemptWorktrees, "verificationManifest.attemptWorktrees")),
+  });
+}
 
 function parseDocument(raw: unknown): Parsed<VerificationManifest> {
   // A non-record falls through to exactRecord, which names the shape error.
@@ -731,19 +802,9 @@ function parseDocument(raw: unknown): Parsed<VerificationManifest> {
     errors.push(`verificationManifest.kind must equal ${VERIFICATION_MANIFEST_KIND}`);
   }
   const checks = parseChecks(record.value.checks, "verificationManifest.checks");
-  const acceptance = optionalKey(declared, "acceptanceRunner", () =>
-    parseRunner(record.value.acceptanceRunner, "verificationManifest.acceptanceRunner", ACCEPTANCE_RUNNER_ROLE));
-  const affected = optionalKey(declared, "affectedRunner", () =>
-    parseRunner(record.value.affectedRunner, "verificationManifest.affectedRunner", AFFECTED_RUNNER_ROLE));
-  const suffixes = optionalKey(declared, "testFileSuffixes", () =>
-    parseTestFileSuffixes(record.value.testFileSuffixes, "verificationManifest.testFileSuffixes"));
-  const supportRoots = optionalKey(declared, "testSupportRoots", () =>
-    parseTestSupportRoots(record.value.testSupportRoots, "verificationManifest.testSupportRoots"));
-  const distillPass = optionalKey(declared, "distillPass", () =>
-    parseDistillPass(record.value.distillPass, "verificationManifest.distillPass"));
-  const taskMutationCheck = optionalKey(declared, "taskMutationCheck", () =>
-    parseTaskMutationCheck(record.value.taskMutationCheck, "verificationManifest.taskMutationCheck"));
-  errors.push(...errorsOf(checks, acceptance, affected, suffixes, supportRoots, distillPass, taskMutationCheck));
+  const optional = parseSourceOptionalFields(record.value, declared);
+  const { acceptance, affected, suffixes, supportRoots, distillPass, taskMutationCheck, attemptWorktrees } = optional;
+  errors.push(...errorsOf(checks, acceptance, affected, suffixes, supportRoots, distillPass, taskMutationCheck, attemptWorktrees));
   if (!checks.ok || errors.length > 0) return failure(errors);
   const conflicts = reportConflicts(
     valueOrNull(acceptance), valueOrNull(affected), checks.value.map(({ report }) => report), "verificationManifest",
@@ -760,6 +821,7 @@ function parseDocument(raw: unknown): Parsed<VerificationManifest> {
         ...(supportRoots?.ok === true ? { testSupportRoots: supportRoots.value } : {}),
         ...(distillPass?.ok === true ? { distillPass: distillPass.value } : {}),
         ...(taskMutationCheck?.ok === true ? { taskMutationCheck: taskMutationCheck.value } : {}),
+        ...(attemptWorktrees?.ok === true ? { attemptWorktrees: attemptWorktrees.value } : {}),
       })
     : freeze({ schemaVersion: VERIFICATION_MANIFEST_SCHEMA_VERSION, kind: VERIFICATION_MANIFEST_KIND, checks: checks.value });
   return success(manifest);
@@ -810,15 +872,18 @@ type FrozenOptionalFields = Readonly<{
   testFiles: FrozenTestFiles | null;
   distillPass: DistillPassSetting | null;
   taskMutationCheck: TaskMutationCheckSetting | null;
+  attemptWorktrees: AttemptWorktreesSetting | null;
 }>;
 
 /** What the engine default seals beside its classification: no runner and no declared switch. */
-const NOTHING_DECLARED = { acceptanceRunner: null, affectedRunner: null, distillPass: null, taskMutationCheck: null } as const;
+const NOTHING_DECLARED = {
+  acceptanceRunner: null, affectedRunner: null, distillPass: null, taskMutationCheck: null, attemptWorktrees: null,
+} as const;
 
 function manifestAuthorityJson(
   source: VerificationManifestSource,
   checks: readonly ProjectWaveCompletionCheck[],
-  { acceptanceRunner, affectedRunner, testFiles, distillPass, taskMutationCheck }: FrozenOptionalFields,
+  { acceptanceRunner, affectedRunner, testFiles, distillPass, taskMutationCheck, attemptWorktrees }: FrozenOptionalFields,
 ): JsonValue {
   const projectChecks: readonly JsonValue[] = checks.map((check): JsonValue => ({
     kind: check.kind,
@@ -842,6 +907,7 @@ function manifestAuthorityJson(
     ...(testFiles === null ? {} : { testFiles: testFilesAuthorityJson(testFiles) }),
     ...(distillPass === null ? {} : { distillPass }),
     ...(taskMutationCheck === null ? {} : { taskMutationCheck }),
+    ...(attemptWorktrees === null ? {} : { attemptWorktrees: { use: attemptWorktrees.use, ignoredFiles: attemptWorktrees.ignoredFiles } }),
   };
 }
 
@@ -873,9 +939,9 @@ function engineDefaultManifest(testFiles: EngineDefaultTestFiles | null): Engine
 }
 
 function operatorFileManifest(authority: OperatorFileAuthority): OperatorFileFrozenManifest {
-  const { source, acceptanceRunner, affectedRunner, testFiles, distillPass, taskMutationCheck } = authority;
+  const { source, acceptanceRunner, affectedRunner, testFiles, distillPass, taskMutationCheck, attemptWorktrees } = authority;
   const projectChecks = freezeArray([...authority.checks].sort((left, right) => compareStrings(left.checkId, right.checkId)));
-  const optional = { acceptanceRunner, affectedRunner, testFiles, distillPass, taskMutationCheck };
+  const optional = { acceptanceRunner, affectedRunner, testFiles, distillPass, taskMutationCheck, attemptWorktrees };
   return freeze({
     schemaVersion: VERIFICATION_MANIFEST_SCHEMA_VERSION,
     kind: "frozen-verification-manifest",
@@ -887,6 +953,7 @@ function operatorFileManifest(authority: OperatorFileAuthority): OperatorFileFro
     ...(testFiles === null ? {} : { testFiles }),
     ...(distillPass === null ? {} : { distillPass }),
     ...(taskMutationCheck === null ? {} : { taskMutationCheck }),
+    ...(attemptWorktrees === null ? {} : { attemptWorktrees }),
   });
 }
 
@@ -980,6 +1047,7 @@ export function freezeVerificationManifest(rawBytes: unknown): Parsed<I6EraVerif
       testFiles: frozenOperatorTestFiles(parsed.value),
       distillPass: parsed.value.distillPass ?? null,
       taskMutationCheck: parsed.value.taskMutationCheck ?? null,
+      attemptWorktrees: parsed.value.attemptWorktrees ?? null,
     }));
   });
 }
@@ -1046,6 +1114,7 @@ type FrozenFields = Readonly<{
   testFiles: Parsed<FrozenTestFiles> | null;
   distillPass: Parsed<DistillPassSetting> | null;
   taskMutationCheck: Parsed<TaskMutationCheckSetting> | null;
+  attemptWorktrees: Parsed<AttemptWorktreesSetting> | null;
 }>;
 
 function frozenTagErrors(record: UnknownRecord): string[] {
@@ -1074,13 +1143,15 @@ function parseFrozenFields(record: UnknownRecord, declared: readonly string[]): 
       parseDistillPass(record.distillPass, "frozenVerificationManifest.distillPass")),
     taskMutationCheck: optionalKey(declared, "taskMutationCheck", () =>
       parseTaskMutationCheck(record.taskMutationCheck, "frozenVerificationManifest.taskMutationCheck")),
+    attemptWorktrees: optionalKey(declared, "attemptWorktrees", () =>
+      parseAttemptWorktrees(record.attemptWorktrees, "frozenVerificationManifest.attemptWorktrees")),
   });
 }
 
 /** Cross-field refusals, in their reporting order: report conflicts, engine-default authority, digest shape. */
 function frozenFieldErrors(fields: FrozenFields): string[] {
-  const { source, checks, declaredDigest, acceptance, affected, testFiles, distillPass, taskMutationCheck } = fields;
-  const errors = [...errorsOf(source, checks, acceptance, affected, testFiles, distillPass, taskMutationCheck)];
+  const { source, checks, declaredDigest, acceptance, affected, testFiles, distillPass, taskMutationCheck, attemptWorktrees } = fields;
+  const errors = [...errorsOf(source, checks, acceptance, affected, testFiles, distillPass, taskMutationCheck, attemptWorktrees)];
   if (checks.ok) {
     errors.push(...reportConflicts(
       valueOrNull(acceptance), valueOrNull(affected), checks.value.map(({ reportPolicy }) => reportPolicy), "frozenVerificationManifest",
@@ -1104,6 +1175,9 @@ function frozenFieldErrors(fields: FrozenFields): string[] {
   }
   if (engineDefault && taskMutationCheck !== null) {
     errors.push("frozenVerificationManifest engine-default source cannot carry a taskMutationCheck setting");
+  }
+  if (engineDefault && attemptWorktrees !== null) {
+    errors.push("frozenVerificationManifest engine-default source cannot carry an attemptWorktrees setting");
   }
   if (!declaredDigest.ok) errors.push(`frozenVerificationManifest.manifestDigest: ${declaredDigest.error.message}`);
   if (engineDefault && checks.ok && checks.value.length > 0) {
@@ -1134,6 +1208,7 @@ function canonicalFrozenManifest(
         testFiles: frozenTestFiles,
         distillPass: valueOrNull(fields.distillPass),
         taskMutationCheck: valueOrNull(fields.taskMutationCheck),
+        attemptWorktrees: valueOrNull(fields.attemptWorktrees),
       });
 }
 

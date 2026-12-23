@@ -53,6 +53,8 @@ export type AttemptPreparation = Readonly<{
   worktree: string;
   /** The Task's declared paths, repository-relative. */
   declared: readonly string[];
+  /** Files and directories Git ignores that the project's Verification Manifest names: the attempt needs them, and they are never its work. */
+  ignoredFiles: readonly string[];
   attempt: AttemptName;
   /** The failed attempt of the same graph this one retries: its declared files are carried over, and its base stays the base. */
   retries: ImplementationAuthorityDigest | null;
@@ -139,18 +141,23 @@ function claim(path: string, decision: WorktreeClaim, { mainTree, attempt }: Att
   return locked.ok ? { ok: true, value: null } : copyFailed(locked.error);
 }
 
-/** Make each declared file exactly the main tree's, one Git ignores included: the copy itself leaves those out. A declared directory is what the copy made it. */
-function copyDeclaredFiles(root: CanonicalRepositoryRoot, { mainTree, declared }: AttemptPreparation): Step<void> {
+/**
+ * Make each path Git may ignore exactly the main tree's; the copy itself leaves
+ * those out. One the manifest names is copied whole. A declared directory is
+ * what the copy made it, so of the declared paths only the files are.
+ */
+function copyIgnorable(root: CanonicalRepositoryRoot, { mainTree, declared, ignoredFiles }: AttemptPreparation): Step<void> {
+  const copyNamed = (path: string, label: string, directories: "whole" | "left"): void => {
+    const from = inspectRepositoryPath(mainTree, path, label, { allowLeafSymlink: true });
+    if (directories === "left" && from.exists && lstatSync(from.absolute).isDirectory()) return;
+    copyPath(mainTree, root, inspectRepositoryPath(root, path, label, { allowLeafSymlink: true }).relative);
+  };
   try {
-    for (const path of declared) {
-      const from = inspectRepositoryPath(mainTree, path, "declared path", { allowLeafSymlink: true });
-      if (from.exists && lstatSync(from.absolute).isDirectory()) continue;
-      const to = inspectRepositoryPath(root, path, "declared path", { allowLeafSymlink: true });
-      copyPath(mainTree, root, to.relative);
-    }
+    for (const path of ignoredFiles) copyNamed(path, "ignored file", "whole");
+    for (const path of declared) copyNamed(path, "declared path", "left");
     return { ok: true, value: undefined };
   } catch (cause) {
-    return { ok: false, error: `copying the declared files failed: ${describeCause(cause)}` };
+    return { ok: false, error: `copying the declared and ignored files failed: ${describeCause(cause)}` };
   }
 }
 
@@ -164,7 +171,7 @@ function copyInto(root: CanonicalRepositoryRoot, preparation: AttemptPreparation
   const cleaned = git(root, ["clean", "-ffd", "--quiet"]);
   if (!cleaned.ok) return cleaned;
   const copied = copyMainTree(mainTree, root, ".", mayInstallPackages(declared) ? "private" : "linked");
-  return copied.ok ? copyDeclaredFiles(root, preparation) : copied;
+  return copied.ok ? copyIgnorable(root, preparation) : copied;
 }
 
 /** Carry the failed attempt's declared files and base over to its retry. */

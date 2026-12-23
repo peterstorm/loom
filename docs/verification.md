@@ -56,8 +56,9 @@ This is Loom's own manifest, with explicit values for the three optional setting
 | `testSupportRoots` | 2 | Optional. A non-empty list of distinct repository-relative directories, each with forward slashes, no leading or trailing slash and no empty, `.` or `..` segment. Every file beneath one that no suffix calls a test is a [Test Support File](#test-files-test-support-files-and-implementation-files) ([ADR-0152](adr/ADR-0152-a-file-under-a-test-root-is-a-test-support-file-not-an-implementation-file.md)). Frozen as `testFiles.supportRoots`, in the digest only when a root applies. |
 | `distillPass` | 2 | Optional, `"on"` or `"off"`; absent means on. Switches [the distill pass](#the-distill-pass-distill-task). |
 | `taskMutationCheck` | 2 | Optional, `"on"` or `"off"`; absent means on. Switches the [Task mutation check](#task-mutation-check). |
+| `attemptWorktrees` | 2 | Optional; absent means off. Exactly `use` (`"on"` or `"off"`) and `ignoredFiles`: whether each Task attempt works in a Git worktree of its own ([ADR-0167](adr/ADR-0167-each-task-attempt-works-in-its-own-worktree.md)). `ignoredFiles` is a list, possibly empty, of distinct repository-relative files and directories that Git ignores and an attempt needs, such as generated code; each is copied into the worktree and never copied back. Loom's own records, Git metadata, `node_modules` (linked already) and a whole harness directory are refused. |
 
-Every key is frozen at population and covered by the manifest digest. The two switches are in the digest only when declared, so a manifest that does not declare one freezes to the digest it always had. Any other value for a switch is refused.
+Every key is frozen at population and covered by the manifest digest. The switches are in the digest only when declared, so a manifest that does not declare one freezes to the digest it always had. Any other value for a switch is refused.
 
 ### Runner form
 
