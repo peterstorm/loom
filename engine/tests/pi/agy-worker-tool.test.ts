@@ -270,7 +270,7 @@ describe("loom_agy_worker success envelope", () => {
     if (settingsPath !== undefined) expect(existsSync(settingsPath)).toBe(false);
   });
 
-  it("uses structured output as the assistant final message", async () => {
+  it("uses structured output as the assistant final message, whatever the response holds beside it", async () => {
     const { workspace, agentDir } = workerFixture("structured");
     const tool = registeredTool(agentDir);
     const result = await tool.execute(

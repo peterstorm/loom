@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import loomPiExtension from "../../../pi/extension";
 import { LOOM_AGY_WORKER_TOOL } from "../../../pi/agy-worker-tool";
+import { VERIFICATION_RESULT_JSON_SCHEMA } from "../../src/core/security-verification";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 import { fsSessionRegistry } from "../../src/machine";
 import { expectedPiAgentDefinition } from "../../src/utils/render-pi-agent";
@@ -228,6 +229,8 @@ describe("loom_agy_worker end to end through the Pi extension", () => {
     env.setEnv("HOME", env.tempDir());
     env.setEnv("AGY_BIN", writeFakeAgy(env.tempDir()));
     env.setEnv("FAKE_AGY_MODE", mode);
+    const log = join(env.tempDir(), "agy.log");
+    env.setEnv("FAKE_AGY_LOG", log);
     vi.stubEnv("LOOM_SUBAGENT_DIR", undefined);
     isolateSubagentDir();
     const plan = await verificationPlan(await huntedRun({ units: 1 }));
@@ -239,13 +242,19 @@ describe("loom_agy_worker end to end through the Pi extension", () => {
 
     await withLoadedExtension(root, "security-verifier-agent", async ({ emit, tool, context }) => {
       const toolCallId = "agy-e2e-verifier";
-      const input = { agent: "security-verifier-agent", task: request.task };
+      // The caller's own schema: the role's must win, or the answer would fit nothing the run reads.
+      const input = { agent: "security-verifier-agent", task: request.task, schema: "{}" };
       expect(await emit("tool_call", { toolName: LOOM_AGY_WORKER_TOOL, toolCallId, input })).toEqual([undefined]);
       const result = await tool.execute(toolCallId, input, undefined, () => undefined, context as never);
       await emit("tool_result", {
         toolName: LOOM_AGY_WORKER_TOOL, toolCallId, input, content: result.content, details: result.details, isError: false,
       });
     });
+
+    const spawned = JSON.parse(readFileSync(log, "utf8")) as { args: string[]; workerAgentHasFinish: boolean };
+    expect(spawned.args[spawned.args.indexOf("--json-schema") + 1]).toBe(VERIFICATION_RESULT_JSON_SCHEMA);
+    // agy hands in a structured answer through this tool.
+    expect(spawned.workerAgentHasFinish).toBe(true);
 
     const { action } = await resumeVerification(plan);
     expect(action?.kind).toBe(next);

@@ -14,12 +14,15 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { mintAgentRosterSlot, parseArtifactDigest, parseContextDigest } from "../../src/core/orchestration-contract";
+import { isVisibleText } from "../../src/core/security-audit-contract";
 import { parseSecurityFindings, type SecurityFinding } from "../../src/core/security-findings";
 import { parseVerificationVerdicts, type VerificationVerdict } from "../../src/core/security-adjudication";
 import {
   MAX_BRIEF_FINGERPRINTS,
+  VERIFICATION_RESULT_JSON_SCHEMA,
   admitVerificationResult,
   authenticateAudit,
   bindBallots,
@@ -27,12 +30,14 @@ import {
   decideVerificationSlot,
   deriveVerificationBriefs,
   eligibleFingerprints,
+  answerJsonSchemaOf,
   foldVerificationProgress,
   importVerificationResult,
   parseAuditReference,
   parseRegisteredSecurityVerificationProgram,
   parseSecurityVerificationStart,
   parseVerificationResult,
+  parseVerificationResultWire,
   planVerificationStart,
   recordedVerifierSlot,
   registerSecurityVerification,
@@ -62,6 +67,43 @@ import {
   type CaptureAttestationFields,
 } from "../../src/core/capture-attestation";
 import { CAPTURE_SCHEMA_VERSION, type CaptureReceipt } from "../../src/core/harness-capture";
+
+describe("the result envelope as a JSON Schema (loom#438)", () => {
+  const envelope = z.fromJSONSchema(JSON.parse(VERIFICATION_RESULT_JSON_SCHEMA) as Parameters<typeof z.fromJSONSchema>[0]);
+  const allows = (answer: unknown): boolean => envelope.safeParse(answer).success;
+  const vote = { fingerprint: "api/login:sqli-email", vote: "advisory", reason: "bound parameter", missingFact: null };
+  const answer = { schemaVersion: 1, kind: "security-verification-result", verdicts: [vote] };
+
+  it("property: allows every answer the parser reads, so a worker held to it loses none", () => {
+    const text = fc.string({ unit: "binary", minLength: 1, maxLength: 40 }).map((prose) => `seen: ${prose}`).filter(isVisibleText);
+    const votes = fc.array(fc.record({
+      fingerprint: fc.constantFrom("api/login:sqli-email", "core/auth:token-reuse"),
+      vote: fc.constantFrom("critical", "advisory"),
+      reason: text,
+      missingFact: fc.option(text),
+    }), { minLength: 1, maxLength: 3 });
+    fc.assert(fc.property(votes, (verdicts) => {
+      const candidate = { ...answer, verdicts };
+      expect([parseVerificationResultWire(candidate).ok, allows(candidate)]).toEqual([true, true]);
+    }));
+  });
+
+  it.each<[string, unknown]>([
+    ["another kind", { ...answer, kind: "refutation" }],
+    ["another version", { ...answer, schemaVersion: 2 }],
+    ["an extra key", { ...answer, wave: 1 }],
+    ["a vote that is no ballot", { ...answer, verdicts: [{ ...vote, vote: "refuted" }] }],
+    ["a fingerprint that is no text", { ...answer, verdicts: [{ ...vote, fingerprint: 7 }] }],
+    ["a vote that leaves out the missing fact", { ...answer, verdicts: [{ fingerprint: "a", vote: "advisory", reason: "r" }] }],
+  ])("refuses %s, as the parser does", (_what, refused) => {
+    expect([allows(refused), parseVerificationResultWire(refused).ok]).toEqual([false, false]);
+  });
+
+  it("is not derived for a custom check nobody declared to be on text", () => {
+    const count = z.custom<number>((value) => typeof value === "number");
+    expect(() => answerJsonSchemaOf(z.strictObject({ count }))).toThrow("has a custom check and no JSON type");
+  });
+});
 
 const AUDIT_FIELDS = {
   locator: "/audits/run-1",

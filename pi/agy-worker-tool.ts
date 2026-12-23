@@ -66,7 +66,7 @@ export const AgyWorkerParamsSchema = Type.Object({
     description: "agy effort level: none, low, medium, high, xhigh, max (default: low)",
   })),
   schema: Type.Optional(Type.String({
-    description: "JSON schema text or file path passed to agy --json-schema",
+    description: "JSON schema text or file path passed to agy --json-schema; an issued request uses its role's own schema instead",
   })),
   printTimeout: Type.Optional(Type.String({
     description: "agy --print-timeout duration, e.g. 60s (default: 60s)",
@@ -174,12 +174,12 @@ export function describeAgyProgress(progress: AgyProgress): string {
   }
 }
 
+/** The worker's answer: what agy held to the schema where there was one, never the prose beside it, else its response. */
 export function agyWorkerResponseText(result: AgyWorkerResult): string {
-  if (result.response !== null && result.response.length > 0) return result.response;
   if (result.structuredOutput !== null && result.structuredOutput !== undefined) {
     return JSON.stringify(result.structuredOutput) ?? "(no output)";
   }
-  return "(no output)";
+  return result.response !== null && result.response.length > 0 ? result.response : "(no output)";
 }
 
 function agyWorkerFailureReason(result: AgyWorkerResult): string {
@@ -403,6 +403,7 @@ async function runAgyWorkerInWorkspace(
   onUpdate: ToolExecute[3],
   workerCwd: string,
   brief: AgyWorkerBrief | null,
+  schema: string | null,
 ): Promise<AgyWorkerResult> {
   return runAgyWorkerWithReceipt((receiptEnv) =>
     withAgyWorkerSettings(readOnlyAgyWorkerSettings(), async (settingsPath) =>
@@ -414,7 +415,7 @@ async function runAgyWorkerInWorkspace(
         effort: route.effort,
         agent: AGY_WORKER_AGENT_NAME,
         printTimeout: params.printTimeout ?? DEFAULT_AGY_PRINT_TIMEOUT,
-        schema: params.schema ?? null,
+        schema,
         settingsPath,
         skipPermissions: false,
         sandbox: true,
@@ -448,10 +449,10 @@ async function executeAgyWorkerTool(
   assertNoGlobalAgyHookEntries();
   const workspace = resolve(ctx.cwd, params.cwd ?? ctx.cwd);
   const result = await withAgyWorkerWorkspace(workspace, async (workerCwd, worktreeRoot) => {
-    const includeFinish = params.schema !== undefined && params.schema.length > 0;
-    installReadOnlyAgyWorkerBoundary(worktreeRoot, { includeFinish });
-    const brief = deliverAgyWorkerBrief(worktreeRoot, params.task);
-    return await runAgyWorkerInWorkspace(params, definition, route.value, signal, onUpdate, workerCwd, brief);
+    const brief = deliverAgyWorkerBrief(worktreeRoot, agent, params.task);
+    const schema = brief?.answerSchema ?? (params.schema || null);
+    installReadOnlyAgyWorkerBoundary(worktreeRoot, { includeFinish: schema !== null });
+    return await runAgyWorkerInWorkspace(params, definition, route.value, signal, onUpdate, workerCwd, brief, schema);
   });
   const details: AgyWorkerDetails = Object.freeze({
     mode: "single" as const,

@@ -9,6 +9,8 @@ import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { agyWorkerBriefText, agyWorkerRequestRefusal, deliverAgyWorkerBrief } from "../../../pi/agy-worker-brief";
 import { AGENT_CATALOG, type LoomAgentName } from "../../src/core/model-profiles";
+import { REFUTATION_VERDICT_SCHEMA_V1 } from "../../src/core/review-panel";
+import { VERIFICATION_RESULT_JSON_SCHEMA } from "../../src/core/security-verification";
 import { expandReviewRequest } from "../../src/handlers/helpers/programs/review-request";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { SQLI, huntedRun, isolateSubagentDir, removeRuns } from "../handlers/security-audit-harness";
@@ -60,7 +62,7 @@ describe("delivering the brief", () => {
 
   it("copies the packet and every section into the worktree, and the prompt names each copy", async () => {
     const task = await issuedTask();
-    const brief = deliverAgyWorkerBrief(worktree, task);
+    const brief = deliverAgyWorkerBrief(worktree, "security-verifier-agent", task);
     if (brief === null) throw new Error("no brief was delivered");
     expect(readFileSync(brief.packetPath)).toEqual(readFileSync(packetPathOf(task)));
     expect(brief.sections.length).toBeGreaterThan(0);
@@ -76,15 +78,24 @@ describe("delivering the brief", () => {
     expect(readFileSync(judged!.path, "utf8")).toContain(SQLI);
   });
 
+  it("carries the schema of the role's answer, and refuses a role whose request needs more than an answer", async () => {
+    const task = await issuedTask();
+    expect(() => deliverAgyWorkerBrief(worktree, "code-reviewer", task)).toThrow("code-reviewer must also prove what it read; use subagent.");
+    expect(deliverAgyWorkerBrief(worktree, "review-verifier-agent", task)?.answerSchema).toBe(REFUTATION_VERDICT_SCHEMA_V1);
+    rmSync(worktree, { recursive: true });
+    mkdirSync(worktree);
+    expect(deliverAgyWorkerBrief(worktree, "security-verifier-agent", task)?.answerSchema).toBe(VERIFICATION_RESULT_JSON_SCHEMA);
+  });
+
   it("delivers nothing for a task with no request", () => {
-    expect(deliverAgyWorkerBrief(worktree, "Decompose the plan.")).toBeNull();
+    expect(deliverAgyWorkerBrief(worktree, "security-verifier-agent", "Decompose the plan.")).toBeNull();
   });
 
   it("throws rather than run a worker without its brief", async () => {
     const task = await issuedTask();
-    expect(() => deliverAgyWorkerBrief(worktree, ISSUED)).toThrow(/Cannot give the agy worker its brief: .*unreadable/);
-    expect(() => deliverAgyWorkerBrief(worktree, task.replace(/^LOOM_CONTEXT_DIGEST.*$/m, ""))).toThrow("incomplete or contradictory");
-    expect(() => deliverAgyWorkerBrief(worktree, task.replace(/^LOOM_CONTEXT_PATH.*$/m, ""))).toThrow("LOOM_CONTEXT_PATH marker is absent");
+    expect(() => deliverAgyWorkerBrief(worktree, "security-verifier-agent", ISSUED)).toThrow(/Cannot give the agy worker its brief: .*unreadable/);
+    expect(() => deliverAgyWorkerBrief(worktree, "security-verifier-agent", task.replace(/^LOOM_CONTEXT_DIGEST.*$/m, ""))).toThrow("incomplete or contradictory");
+    expect(() => deliverAgyWorkerBrief(worktree, "security-verifier-agent", task.replace(/^LOOM_CONTEXT_PATH.*$/m, ""))).toThrow("LOOM_CONTEXT_PATH marker is absent");
     expect(existsSync(join(worktree, "contexts"))).toBe(false);
   });
 
@@ -96,12 +107,12 @@ describe("delivering the brief", () => {
     mkdirSync(join(worktree, "blobs"));
     writeFileSync(forged, readFileSync(packetPathOf(task)));
     const digest = basename(packetPathOf(task), ".json");
-    expect(() => deliverAgyWorkerBrief(worktree, task.replaceAll(packetPathOf(task), forged).replaceAll(digest, other))).toThrow("Cannot give the agy worker its brief");
+    expect(() => deliverAgyWorkerBrief(worktree, "security-verifier-agent", task.replaceAll(packetPathOf(task), forged).replaceAll(digest, other))).toThrow("Cannot give the agy worker its brief");
   });
 
   it("never takes a directory already in the repository for the brief", async () => {
     const task = await issuedTask();
-    deliverAgyWorkerBrief(worktree, task);
-    expect(() => deliverAgyWorkerBrief(worktree, task)).toThrow("EEXIST");
+    deliverAgyWorkerBrief(worktree, "security-verifier-agent", task);
+    expect(() => deliverAgyWorkerBrief(worktree, "security-verifier-agent", task)).toThrow("EEXIST");
   });
 });
