@@ -1238,7 +1238,7 @@ describe("Claude capture against a real run directory", () => {
     await correlate(fresh);
 
     const superseded = await capturePiSubagentResult("call-stale", 0, request.role,
-      [{ role: "assistant", content: [{ type: "text", text: JSON.stringify({ findings: [] }) }] }], binding);
+      { evidence: "pi-transcript", messages: [{ role: "assistant", content: [{ type: "text", text: JSON.stringify({ findings: [] }) }] }] }, binding);
 
     expect(superseded).toEqual({
       kind: "terminal-rejection",

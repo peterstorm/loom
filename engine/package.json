@@ -11,6 +11,7 @@
     "test:unit": "env -u PI_CODING_AGENT vitest run --reporter=default --reporter=junit --outputFile=../.loom/completion-reports/verify.junit.xml",
     "test:acceptance": "env -u PI_CODING_AGENT vitest run --reporter=junit --outputFile=../.loom/completion-reports/acceptance.junit.xml",
     "test:affected": "env -u PI_CODING_AGENT vitest related --run --reporter=junit --outputFile=../.loom/completion-reports/affected.junit.xml",
+    "test:report": "env -u PI_CODING_AGENT vitest run --reporter=default --reporter=junit",
     "test:watch": "env -u PI_CODING_AGENT vitest",
     "test:smoke": "bash ../scripts/smoke-panel-mode.sh && bun ../scripts/smoke-orchestration-facades.ts && bash ../scripts/smoke-pi-resources.sh && bash ../artifacts/tests/test-validate-task-graph.sh",
     "calibrate:models": "LOOM_RUN_MODEL_CALIBRATION=1 bun ../scripts/run-model-calibration.ts",

@@ -4,7 +4,7 @@ import { join } from "node:path";
 /**
  * Write an executable stand-in for `agy` inside `dir`.
  *
- * Behavior is chosen with `FAKE_AGY_MODE` (success, structured, soft-denied,
+ * Behavior is chosen with `FAKE_AGY_MODE` (success, judge-brief, structured, soft-denied,
  * print-timeout, sleep, empty), with `FAKE_AGY_RESPONSE` overriding the
  * success response text; `FAKE_AGY_RECEIPT_MODE` chooses the simulated hook
  * receipt (`valid`, `missing`, `bad-json`, `bad-token`, `missing-start`,
@@ -95,6 +95,19 @@ if (mode === "success") {
     num_turns: 2, usage: { input_tokens: 10, output_tokens: 2, thinking_tokens: 1, cache_read_tokens: 3, total_tokens: 12 }
   } });
   writeReceipt("conv-success");
+} else if (mode === "judge-brief") {
+  // A verifier that knows only what its prompt and its own worktree hold: it votes on the fingerprints it reads there.
+  const prompt = args[args.indexOf("-p") + 1] ?? "";
+  const brief = /^- section security-verification-brief: (.+)$/m.exec(prompt)?.[1];
+  const readable = brief !== undefined && brief.startsWith(process.cwd() + "/");
+  const candidates = readable ? JSON.parse(readFileSync(brief, "utf8")).candidates : [];
+  emit({ event: "result", result: {
+    conversation_id: "conv-judge", status: "SUCCESS", response: JSON.stringify({
+      schemaVersion: 1, kind: "security-verification-result",
+      verdicts: candidates.map(({ fingerprint }) => ({ fingerprint, vote: "critical", reason: "read from the delivered brief", missingFact: null })),
+    })
+  } });
+  writeReceipt("conv-judge");
 } else if (mode === "structured") {
   emit({ event: "result", result: {
     conversation_id: "conv-structured", status: "SUCCESS", response: "", json_schema: "{}",

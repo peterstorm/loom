@@ -229,6 +229,19 @@ describe("reservePiSpawnLifecycle", () => {
     expect(parentSessions.get(sessionId)).toBeUndefined();
   });
 
+  it("refuses an issued request agy cannot do before it claims anything, and lets another tool do it", async () => {
+    const issued = `LOOM_REQUEST_ID: request:${"a".repeat(64)}\nLOOM_CONTEXT_DIGEST: ${"b".repeat(64)}\nReview A`;
+    const spawn = (toolName: string) => {
+      const { ports, parentSessions } = fakePorts();
+      return reserve(reviewInput, admissionOf([admitted(issued, NO_EMISSION)]), ports, { toolName }).then((refusal) => ({ refusal, parentSessions }));
+    };
+    const { refusal, parentSessions } = await spawn(LOOM_AGY_WORKER_TOOL);
+    expect(refusal?.reason).toContain("code-reviewer must also prove what it read; use subagent.");
+    expect(roster()).toEqual([]);
+    expect(parentSessions.get(sessionId)).toBeUndefined();
+    expect((await spawn("subagent")).refusal?.reason ?? "").not.toContain("loom_agy_worker");
+  });
+
   it("owns a slot's roster entry before marking it, so a failure building that slot's item orphans nothing", async () => {
     // A single-item input cannot address launch slot 2: deriving the second
     // slot's emission launch throws. Marked first and claimed after, that
