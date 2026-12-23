@@ -112,7 +112,7 @@ describe("the first write of an agent in its own worktree", () => {
     const path = worktree(one.root);
     // The order guard judges only an agent the start hook has bound.
     await fsSessionRegistry.bind(one.sessionId, IMPLEMENTER_TYPE, one.agentId);
-    await guardRedThenGreen(call(one, path, "Write", { file_path: join(path, ARMED_ARTIFACT), content: "x" }), []);
+    expect(await guardRedThenGreen(call(one, path, "Write", { file_path: join(path, ARMED_ARTIFACT), content: "x" }), [])).toEqual({ kind: "passthrough" });
     expect(readFileSync(join(path, ARMED_ARTIFACT), "utf8")).toBe("uncommitted\n");
   });
 });

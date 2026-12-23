@@ -151,6 +151,15 @@ describe("attemptsInUse", () => {
   });
 });
 
+/** The graph becomes one whose every Task is done. */
+function completed({ statePath }: ArmedClaudeImplementation): void {
+  rmSync(statePath);
+  writeFileSync(statePath, JSON.stringify({
+    ...graphFixture([taskFixture({ id: "T1", description: "one", agent: "code-implementer-agent", wave: 1, status: "completed", depends_on: [] })]),
+    retro_records: RUN_RETRO_SKIPPED,
+  }));
+}
+
 describe("clearing away worktrees", () => {
   it("keeps a conflicting attempt's until the next one has finished its work, and drops both at the next dispatch", async () => {
     const one = await working();
@@ -189,17 +198,29 @@ describe("clearing away worktrees", () => {
     }
   });
 
+  it("completes the orchestration when one cannot be cleared, and says so", async () => {
+    const one = await working();
+    start(one, "agent-1");
+    completed(one);
+    const worktrees = join(one.root, ".claude", "worktrees");
+    const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    chmodSync(worktrees, 0o500);
+    try {
+      expect(await completeOrchestration(one.statePath, Date.now())).toEqual({ kind: "allow" });
+      expect(said.mock.calls.flat().join("")).toMatch(/Attempt worktree left in place: .*agent-1/);
+    } finally {
+      chmodSync(worktrees, 0o700);
+      said.mockRestore();
+    }
+  });
+
   it("drops what is left once the orchestration is complete, and only then", async () => {
     const one = await working();
     const path = start(one, "agent-1");
     expect((await completeOrchestration(one.statePath, Date.now())).kind).toBe("error");
     expect(existsSync(path)).toBe(true);
 
-    rmSync(one.statePath);
-    writeFileSync(one.statePath, JSON.stringify({
-      ...graphFixture([taskFixture({ id: "T1", description: "one", agent: "code-implementer-agent", wave: 1, status: "completed", depends_on: [] })]),
-      retro_records: RUN_RETRO_SKIPPED,
-    }));
+    completed(one);
     expect(await completeOrchestration(one.statePath, Date.now())).toEqual({ kind: "allow" });
     expect([existsSync(path), bases(one)]).toEqual([false, ""]);
   });
