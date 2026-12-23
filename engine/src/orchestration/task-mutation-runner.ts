@@ -250,18 +250,15 @@ function changedTextOf(root: CanonicalRepositoryRoot, base: string, path: string
 function planChangedLines({ root, subject, base: sha, mutable, mutantCap }: ChangedLineMutation): DomainResult<Planned, string> {
   const base = resolveWaveBase(root, subject, { kind: "commit", sha });
   if (!base.ok) return failure(base.error.detail);
-  const texts = new Map<string, string>();
-  const changes: { path: string; text: string; changedLines: ReadonlySet<number> }[] = [];
+  const changes: (ChangedText & Readonly<{ path: string }>)[] = [];
   for (const path of mutable) {
     const changed = changedTextOf(root, base.value, path);
     if (!changed.ok) return changed;
-    if (changed.value === null) continue;
-    texts.set(path, changed.value.text);
-    changes.push({ path, ...changed.value });
+    if (changed.value !== null) changes.push({ path, ...changed.value });
   }
   const selected = taskMutants(changes, mutantCap);
   return selected.ok
-    ? success({ base: base.value, selected: selected.value, texts })
+    ? success({ base: base.value, selected: selected.value, texts: new Map(changes.map(({ path, text }) => [path, text])) })
     : failure(`${selected.error.path} ${mutationPlanRefusalText(selected.error)}`);
 }
 
@@ -290,8 +287,9 @@ const QUICK_TRIAL_SHARE = 1 / 6;
 const NO_QUICK_TESTS: QuickTests<MatrixTestCommand> = Object.freeze({ admitted: [], leftOut: [] });
 
 /**
- * The changed tests, the one the change wrote most of first. Their trials may
- * run out of time, and a test touched only by a rename seldom kills a mutant.
+ * The changed tests, the one with the most changed lines first. Their trials
+ * may run out of time, and a test that only follows a renamed identifier seldom
+ * kills a mutant. A test file at a new path counts whole, a moved one too.
  */
 function mostWrittenFirst({ root, tests }: ChangedLineMutation, base: string): DomainResult<readonly string[], string> {
   const written: { path: string; lines: number }[] = [];
