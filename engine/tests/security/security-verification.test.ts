@@ -30,6 +30,7 @@ import {
   decideVerificationSlot,
   deriveVerificationBriefs,
   eligibleFingerprints,
+  answerJsonSchemaOf,
   foldVerificationProgress,
   importVerificationResult,
   parseAuditReference,
@@ -96,6 +97,11 @@ describe("the result envelope as a JSON Schema (loom#438)", () => {
     ["a vote that leaves out the missing fact", { ...answer, verdicts: [{ fingerprint: "a", vote: "advisory", reason: "r" }] }],
   ])("refuses %s, as the parser does", (_what, refused) => {
     expect([allows(refused), parseVerificationResultWire(refused).ok]).toEqual([false, false]);
+  });
+
+  it("is not derived for a custom check nobody declared to be on text", () => {
+    const count = z.custom<number>((value) => typeof value === "number");
+    expect(() => answerJsonSchemaOf(z.strictObject({ count }))).toThrow("has a custom check and no JSON type");
   });
 });
 
