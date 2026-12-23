@@ -298,14 +298,14 @@ export function codeRootHolding(mainTree: CanonicalRepositoryRoot, directory: st
  * Claude Code makes a branch `worktree-<name>` with each agent's worktree, and
  * leaves it behind; Loom makes Pi's worktrees without one. Preparing detached
  * the worktree from it, so it holds no work, and `-d` keeps one that holds a
- * commit the main tree lacks. Why it was kept, or null.
+ * commit the main tree lacks. Why it was kept, empty when it was not.
  */
-const dropHarnessBranch = (mainTree: CanonicalRepositoryRoot, worktree: string): string | null => {
-  if (projectOfAgentWorktree(worktree) === null) return null;
+const dropHarnessBranch = (mainTree: CanonicalRepositoryRoot, worktree: string): readonly string[] => {
+  if (projectOfAgentWorktree(worktree) === null) return [];
   const branch = `worktree-${basename(worktree)}`;
-  if (!git(mainTree, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]).ok) return null;
+  if (!git(mainTree, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]).ok) return [];
   const dropped = git(mainTree, ["branch", "--quiet", "-d", branch]);
-  return dropped.ok ? null : `branch ${branch} was kept: ${dropped.error}`;
+  return dropped.ok ? [] : [`branch ${branch} was kept: ${dropped.error}`];
 };
 
 /**
@@ -325,7 +325,7 @@ export function sweepAttempts(mainTree: CanonicalRepositoryRoot, graph: AttemptG
   const finished = decideSweep(worktrees.value, based.value, graph, live).flatMap(({ attempt, worktrees: paths }) => {
     const stuck = paths.flatMap((path) => removeWorktree(mainTree, path) ?? []);
     if (stuck.length > 0) return stuck;
-    const kept = paths.flatMap((path) => dropHarnessBranch(mainTree, path) ?? []);
+    const kept = paths.flatMap((path) => dropHarnessBranch(mainTree, path));
     const forgotten = forgetAttemptBase(mainTree, attempt);
     return forgotten.ok ? kept : [...kept, describeScopeTreeFailure(forgotten.error)];
   });
