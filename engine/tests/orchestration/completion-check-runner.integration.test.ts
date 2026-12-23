@@ -7,6 +7,8 @@ import {
   parseAuthorizedWaveCompletionCheck,
   type AuthorizedWaveCompletionCheck,
 } from "../../src/core/completion-suite";
+import { RUNNER_PRESETS } from "../../src/core/runner-presets";
+import { affectedRunnerCheck, type AffectedRunner } from "../../src/core/verification-manifest";
 import {
   runCompletionCheck,
   runProjectCommandAt,
@@ -174,6 +176,24 @@ describe("completion check process shell", () => {
         path: ".loom/completion-reports/completion.bin",
       },
     });
+  });
+
+  it.each(["bun", "node-test"] as const)("runs the %s preset in a tree that has no report directory yet", async (preset) => {
+    const root = fixtureRoot();
+    writeFileSync(join(root, "one.test.mjs"), 'import { test } from "node:test";\ntest("one", () => {});\n');
+    const runner = affectedRunnerCheck(RUNNER_PRESETS[preset] as AffectedRunner, ["one.test.mjs"]);
+    if (!runner.ok) throw new Error("preset refused");
+    const result = execution(await runCompletionCheck(runner.value, root));
+    expect(result.checkResult.outcome).toMatchObject({ kind: "observed", exitCode: 0, report: { kind: "produced" } });
+  });
+
+  it("refuses a report directory that is a link before the runner starts", async () => {
+    const root = fixtureRoot();
+    mkdirSync(join(root, "elsewhere"));
+    symlinkSync("elsewhere", join(root, ".loom"));
+    expect(await runCompletionCheck(check("missing-report", { reportPath: ".loom/completion-reports/completion.bin" }), root))
+      .toMatchObject({ ok: false, error: { kind: "path-rejected", path: ".loom/completion-reports/completion.bin" } });
+    expect(existsSync(join(root, "elsewhere", "completion-reports"))).toBe(false);
   });
 
   it("treats an unchanged pre-existing report as stale and therefore missing", async () => {

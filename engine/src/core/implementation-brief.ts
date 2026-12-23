@@ -55,7 +55,7 @@ import { proofBaselineOf } from "./attempt-bytes";
 import { RESTORE_SOURCE_NOT_NEEDED, restoreInstructions, type RestoreSource, type RestoreSourceRead } from "./i6-restore-scope";
 import { classifyDeclaredTaskFiles } from "./test-file-classification";
 import { declaredDeletions } from "./declared-deletions";
-import type { FrozenVerificationManifest } from "./verification-manifest";
+import { attemptWorktreesSetting, type FrozenVerificationManifest } from "./verification-manifest";
 import type { EngineRunTestEvidence } from "./test-evidence-authority";
 import { samePlanPath } from "./plan-path-match";
 import { TASK_MUTATION_STOP_CHECK_MAX_BLOCKS, TASK_OWNER_STOP_CHECK_MAX_BLOCKS } from "./affected-stop-check-types";
@@ -1071,13 +1071,23 @@ function deletedTestFilesLines(deleted: readonly string[]): readonly string[] {
 }
 
 /** The `{file_list}` section: each declared path, a Declared Deletion marked as one (ADR-0134). */
-function fileListSection(task: Task): string {
+const worksInOwnWorktree = (manifest: FrozenVerificationManifest | undefined): boolean => attemptWorktreesSetting(manifest).use === "on";
+
+/** What an agent in a worktree of its own (ADR-0167) must know of it. */
+const OWN_WORKTREE =
+  "**Your own worktree (BINDING).** This project gives each attempt at a Task a Git worktree of its own, and you start at its root. " +
+  "The paths above are relative to it, and a write outside it is refused. Changes it already holds that you did not make are the main " +
+  "tree's uncommitted work, copied in so that you build on it, and on a retry also the previous attempt's version of your files. They need no " +
+  "commit, no revert and no report. Do not commit. Loom copies the files above, and only those, to the main tree when your Task settles as implemented.";
+
+function fileListSection(task: Task, manifest: FrozenVerificationManifest | undefined): string {
   const deleted = declaredDeletions(task);
-  return bulleted(
+  const files = bulleted(
     (task.file_list ?? []).map((path) =>
       deleted.includes(path) ? `${path} — delete this file (Declared Deletion: the Task removes it from the repository)` : path),
     "None declared.",
   );
+  return worksInOwnWorktree(manifest) ? `${files}\n\n${OWN_WORKTREE}` : files;
 }
 
 /** Why a brief cannot state I6: the duty's own named disagreement. */
@@ -1139,7 +1149,12 @@ function redThenGreenSection(
           "I6 is judged per attempt: an earlier attempt's red never counts for this one."
         : "Only engine runs count for each step: run the red and the green with the engine test run under **Test evidence** below, never with your own test command. " +
           "I6 is judged per attempt: an earlier attempt's red never counts for this one.",
-      ...redThenGreenRemedy(task, classification, inheritedRedThenGreenFailures(task, dispatch), { repositoryRoot, roster, restoreSource }),
+      ...redThenGreenRemedy(task, classification, inheritedRedThenGreenFailures(task, dispatch), {
+        // The agent starts at its own worktree's root, which does not exist yet when this is rendered.
+        repositoryRoot: worksInOwnWorktree(manifest) ? "." : repositoryRoot,
+        roster,
+        restoreSource,
+      }),
     ].join("\n"),
   };
 }
@@ -1369,7 +1384,7 @@ export function renderImplementationBrief(
     invariant_ownership: invariantOwnership(task, input.roster, input.contracts, input.ownership),
     acceptance_contract: acceptanceContractSection(task, input.contracts, input.roster, input.frozenSignatures.graph.export_bindings),
     frozen_signatures: renderFrozenSignatures(task, input.frozenSignatures),
-    file_list: fileListSection(task),
+    file_list: fileListSection(task, input.verificationManifest),
     plan_file_path: input.planFile ?? "none recorded",
   };
   // One pass over the TEMPLATE only: the variables check above proved every

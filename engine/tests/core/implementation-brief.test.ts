@@ -55,6 +55,7 @@ import { ANCHOR_MENTION_SOURCE, ANCHOR_RULE_BRIEF, type AcceptanceContract } fro
 import { invariantId, planOwnership } from "../fixtures/owner-obligation";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
+import { frozenDocument } from "../fixtures/manifest-documents";
 import { UNREAD_RESTORE_SOURCE } from "../fixtures/restore-source";
 import { addTask, adoptRedWindowWaivers, parseAddTaskArgs } from "../../src/core/task-addition";
 import { addedBeforeTheRule } from "../fixtures/sealed-wave";
@@ -239,6 +240,16 @@ describe("renderImplementationBrief", () => {
     expect(findResidualPlaceholders(prompt)).toEqual([]);
     expect(extractTaskId(prompt)).toBe("T5");
     expect(authorizeImplementationSpawn(value, prompt, undefined)).toMatchObject({ ok: true, kind: "initial" });
+  });
+
+  it("tells an agent of its own worktree under the file list, only where the project gives it one", () => {
+    const fileList = (use: "on" | "off"): string => {
+      const rendered = renderImplementationBrief(input(task(), { verificationManifest: frozenDocument({ attemptWorktrees: { use, ignoredFiles: [] } }) }));
+      if (!rendered.ok) throw new Error(rendered.error.message);
+      return rendered.value.prompt.split("- engine/tests/core/implementation-brief.test.ts")[1]?.split("## Full Plan")[0] ?? "";
+    };
+    expect(fileList("on")).toMatch(/^\n\n\*\*Your own worktree \(BINDING\)\.\*\*/);
+    expect(fileList("off").trim()).toBe("");
   });
 
   it("carries the exact attempt-2 appendix the spawn gate authorizes", () => {
