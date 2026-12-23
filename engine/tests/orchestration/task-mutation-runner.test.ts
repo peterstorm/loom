@@ -42,6 +42,7 @@ import { admitQuickTests, runChangedLineMutation, runFileMutants, runFileMutants
 import { taskIdFileSegment } from "../../src/orchestration/task-record-file";
 import type { HookResult } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { gitResult } from "../fixtures/git-repository";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { junitReport, talliedResult, type JunitCase } from "../fixtures/task-mutation";
 import { RUN_ROOT } from "../fixtures/mocha-report";
@@ -521,6 +522,28 @@ describe("helper mutation-check over a real repository", () => {
     // Trying the two tests reads the clock five times after the start; then no run fits.
     const late = await mutateChange(at, { tests, order, now: () => { readings += 1; return readings <= 6 ? 0 : 300_000; } });
     expect(late).toMatchObject({ kind: "unavailable", reason: expect.stringContaining("changed tests not asked first: src/alone.test.mjs (fails alone)") });
+  });
+
+  it("tries the test with the most changed lines first, not the longest one, and says which ones it had no time for", async () => {
+    const at = taskMutationRepo({ tests: "strong" });
+    const longTest = (name: string) => `export const cases = [{ name: "${name}", run: () => {} }];\n${"// a line the change leaves alone\n".repeat(200)}`;
+    at.write("src/a.test.mjs", longTest("before"));
+    gitResult(at.root, ["add", "src/a.test.mjs"]);
+    gitResult(at.root, ["commit", "-qm", "a long test"]);
+    const base = gitResult(at.root, ["rev-parse", "HEAD"]).stdout.trim();
+    at.write("src/a.test.mjs", longTest("after"));
+    let readings = 0;
+    // The start, the trials' deadline and the first trial read the clock four times; then no trial fits.
+    const now = () => { readings += 1; return readings <= 4 ? 0 : 300_000; };
+    expect(await mutateChange(at, { base, tests: ["src/a.test.mjs", "src/gone.test.mjs", LEDGER.test], order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 }, now }))
+      .toMatchObject({ kind: "unavailable", reason: expect.stringContaining("changed tests not asked first: src/a.test.mjs (no time to try it alone), src/gone.test.mjs (no time to try it alone)") });
+  });
+
+  it.each([LEDGER.impl, LEDGER.test])("is unavailable, naming the file, when the changed %s cannot be read", async (path) => {
+    const at = taskMutationRepo({ tests: "strong" });
+    chmodSync(join(at.root, path), 0o000);
+    expect(await mutateChange(at, { order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 } }))
+      .toMatchObject({ kind: "unavailable", reason: expect.stringContaining(`${path} cannot be read: `) });
   });
 
   it("keeps the finished file's mutants when the next one's run breaks", async () => {

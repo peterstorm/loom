@@ -233,27 +233,32 @@ export type TaskMutationRunInput = Readonly<{
   now: () => number;
 }>;
 
-type Planned = Readonly<{ selected: TaskMutants; texts: ReadonlyMap<string, string> }>;
+type Planned = Readonly<{ base: string; selected: TaskMutants; texts: ReadonlyMap<string, string> }>;
+
+type ChangedText = Readonly<{ text: string; changedLines: ReadonlySet<number> }>;
+
+/** The file's text and the lines of it the change wrote, or null when it was not written or was deleted. */
+function changedTextOf(root: CanonicalRepositoryRoot, base: string, path: string): DomainResult<ChangedText | null, string> {
+  const read = readRepositoryText(root, path);
+  if (read.kind === "unreadable") return failure(read.failure.detail);
+  if (read.kind === "absent") return success(null);
+  const before = ownerAtBase(root, base, path);
+  return before.ok ? success({ text: read.text, changedLines: changedHeadLines(before.value, read.text) }) : failure(before.error.detail);
+}
 
 /** The mutants of the changed lines and each mutated file's text, or why they cannot be told. */
 function planChangedLines({ root, subject, base: sha, mutable, mutantCap }: ChangedLineMutation): DomainResult<Planned, string> {
   const base = resolveWaveBase(root, subject, { kind: "commit", sha });
   if (!base.ok) return failure(base.error.detail);
-  const texts = new Map<string, string>();
-  const changes: { path: string; text: string; changedLines: ReadonlySet<number> }[] = [];
+  const changes: (ChangedText & Readonly<{ path: string }>)[] = [];
   for (const path of mutable) {
-    const read = readRepositoryText(root, path);
-    if (read.kind === "unreadable") return failure(read.failure.detail);
-    // A file that was not written, or was deleted, holds no line to mutate.
-    if (read.kind === "absent") continue;
-    const before = ownerAtBase(root, base.value, path);
-    if (!before.ok) return failure(before.error.detail);
-    texts.set(path, read.text);
-    changes.push({ path, text: read.text, changedLines: changedHeadLines(before.value, read.text) });
+    const changed = changedTextOf(root, base.value, path);
+    if (!changed.ok) return changed;
+    if (changed.value !== null) changes.push({ path, ...changed.value });
   }
   const selected = taskMutants(changes, mutantCap);
   return selected.ok
-    ? success({ selected: selected.value, texts })
+    ? success({ base: base.value, selected: selected.value, texts: new Map(changes.map(({ path, text }) => [path, text])) })
     : failure(`${selected.error.path} ${mutationPlanRefusalText(selected.error)}`);
 }
 
@@ -281,12 +286,29 @@ const QUICK_TRIAL_SHARE = 1 / 6;
 
 const NO_QUICK_TESTS: QuickTests<MatrixTestCommand> = Object.freeze({ admitted: [], leftOut: [] });
 
+/**
+ * The changed tests, the one with the most changed lines first. Their trials
+ * may run out of time, and a test that only follows a renamed identifier seldom
+ * kills a mutant. A test file at a new path counts whole, a moved one too.
+ */
+function mostWrittenFirst({ root, tests }: ChangedLineMutation, base: string): DomainResult<readonly string[], string> {
+  const written: { path: string; lines: number }[] = [];
+  for (const path of tests) {
+    const changed = changedTextOf(root, base, path);
+    if (!changed.ok) return changed;
+    written.push({ path, lines: changed.value?.changedLines.size ?? 0 });
+  }
+  return success(written.toSorted((left, right) => right.lines - left.lines).map(({ path }) => path));
+}
+
 /** The quick tests of the change, each as the command that runs it over a mutant. */
-async function quickTests(input: ChangedLineMutation, anyFile: string): Promise<DomainResult<QuickTests<MatrixTestCommand>, string>> {
+async function quickTests(input: ChangedLineMutation, base: string, anyFile: string): Promise<DomainResult<QuickTests<MatrixTestCommand>, string>> {
   const { order, runner, tests, expectation, runLimitMs, budgetMs, now } = input;
   if (order.kind === "affected-only" || tests.length === 0) return success(NO_QUICK_TESTS);
+  const ordered = mostWrittenFirst(input, base);
+  if (!ordered.ok) return ordered;
   const commands: { path: string; alone: MatrixTestCommand; use: MatrixTestCommand }[] = [];
-  for (const path of tests) {
+  for (const path of ordered.value) {
     const alone = commandOver(runner, [path], order.quickLimitMs);
     if (!alone.ok) return alone;
     const use = commandOver(runner, [path], runLimitMs);
@@ -331,10 +353,10 @@ async function decide(input: ChangedLineMutation): Promise<TaskMutationResult> {
   const deadlineMs = input.now() + input.budgetMs;
   const planned = planChangedLines(input);
   if (!planned.ok) return taskMutationUnavailable(planned.error);
-  const { selected, texts } = planned.value;
+  const { base, selected, texts } = planned.value;
   const files = mutantsByFile(selected.mutants);
   const [first] = files;
-  const quick = first === undefined ? success(NO_QUICK_TESTS) : await quickTests(input, first.path);
+  const quick = first === undefined ? success(NO_QUICK_TESTS) : await quickTests(input, base, first.path);
   if (!quick.ok) return taskMutationUnavailable(quick.error);
   const { admitted, leftOut } = quick.value;
   const runs: TaskMutantRun[] = [];
