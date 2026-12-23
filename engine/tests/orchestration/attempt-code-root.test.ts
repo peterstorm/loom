@@ -11,7 +11,7 @@ import { observeSharedRepositoryRoot } from "../../src/attempt-workspace";
 import { attemptGraphAt, type AttemptName } from "../../src/core/attempt-name";
 import { attemptBaseRef, attemptTreeOf } from "../../src/core/attempt-worktree";
 import { CanonicalTaskGraphPath } from "../../src/core/implementation-sidecar-scope";
-import { observeAttemptCodeRoot, observeAttemptRepositoryRoot, observeCallerRepositoryRoot } from "../../src/orchestration/attempt-code-root";
+import { observeAttemptCodeRoot, observeAttemptRepositoryRoot, observeAttemptWriteTree, observeCallerRepositoryRoot } from "../../src/orchestration/attempt-code-root";
 import { codeRootHolding, describePreparationFailure, prepareAttempt, preparedCodeRoot } from "../../src/orchestration/attempt-worktree";
 import { StateManager } from "../../src/state-manager";
 import { ARMED_ARTIFACT, armedClaudeImplementation, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../fixtures/claude-implementation-attempt";
@@ -63,6 +63,31 @@ const bothRoots = ({ statePath }: ArmedClaudeImplementation, taskId = "T1") =>
 
 const at = (root: string) => ({ ok: true, root });
 const NOT_PREPARED = { ok: false, reason: expect.stringMatching(/^no worktree is prepared for attempt [0-9a-f]{64}$/) };
+
+describe("the worktree the edit guard confines an attempt to", () => {
+  const confined = (one: ArmedClaudeImplementation, load = () => StateManager.fromPath(one.statePath)!.load()) =>
+    observeAttemptWriteTree({ load, getPath: () => one.statePath }, "T1");
+
+  it("is the prepared one, beside the main tree", async () => {
+    const one = await arm("on");
+    const path = prepare(one);
+    expect(confined(one)).toEqual({ kind: "resolved", worktree: path, mainTree: one.root });
+  });
+
+  it("is none in a project that shares the main tree, which is not even looked at", async () => {
+    const one = await arm("off");
+    rmSync(join(one.root, ".git"), { recursive: true });
+    expect(confined(one)).toBeUndefined();
+  });
+
+  it("is unresolved, with the reason, when it is missing or the graph or repository cannot be read", async () => {
+    const one = await arm("on");
+    expect(confined(one)).toEqual({ kind: "unresolved", reason: NOT_PREPARED.reason });
+    expect(confined(one, () => { throw new Error("corrupt"); })).toEqual({ kind: "unresolved", reason: "corrupt" });
+    rmSync(join(one.root, ".git"), { recursive: true });
+    expect(confined(one)).toEqual({ kind: "unresolved", reason: expect.stringContaining("the protected TaskGraph's repository root is unavailable") });
+  });
+});
 
 describe("the code root of a Task's attempt", () => {
   it.each([null, "off"] as const)("is the main tree when the project's setting is %s, even beside a prepared worktree", async (use) => {

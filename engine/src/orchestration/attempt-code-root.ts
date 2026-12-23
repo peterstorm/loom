@@ -11,7 +11,7 @@ import {
   observeSharedRepositoryRoot,
   type AttemptRootObservation,
 } from "../attempt-workspace";
-import { attemptGraphAt, type AttemptName } from "../core/attempt-name";
+import { attemptGraphAt, type AttemptGraph } from "../core/attempt-name";
 import type { AttemptWriteTree } from "../core/block-direct-edits";
 import { attemptTreeOf } from "../core/attempt-worktree";
 import { CanonicalTaskGraphPath } from "../core/implementation-sidecar-scope";
@@ -19,6 +19,10 @@ import { StateManager } from "../state-manager";
 import { describeCause } from "../utils/describe-cause";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
 import { codeRootHolding, describePreparationFailure, preparedCodeRoot } from "./attempt-worktree";
+
+/** The graph at `stateFilePath`, as its attempts are named after it. Throws when no file is there. */
+export const attemptGraphOf = (stateFilePath: string): AttemptGraph =>
+  attemptGraphAt(CanonicalTaskGraphPath(realpathSync.native(stateFilePath)));
 
 /** The worktree of the Task's live attempt, or what `shared` answers when its code is in the main tree. */
 function attemptRoot<Shared extends AttemptRootObservation>(
@@ -34,8 +38,7 @@ function attemptRoot<Shared extends AttemptRootObservation>(
     if (tree.kind === "main") return shared(stateFilePath);
     const main = observeSharedRepositoryRoot(stateFilePath);
     if (!main.ok) return main;
-    const attempt: AttemptName = { graph: attemptGraphAt(CanonicalTaskGraphPath(realpathSync.native(stateFilePath))), authorityDigest: tree.authorityDigest };
-    const prepared = preparedCodeRoot(main.root, attempt);
+    const prepared = preparedCodeRoot(main.root, { graph: attemptGraphOf(stateFilePath), authorityDigest: tree.authorityDigest });
     return prepared.ok ? { ok: true, root: prepared.value } : { ok: false, reason: describePreparationFailure(prepared.error) };
   } catch (cause) {
     return { ok: false, reason: describeCause(cause) };

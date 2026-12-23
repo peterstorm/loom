@@ -7,7 +7,7 @@
  * (`testFileTaskFiles`), so `add-task`, population, re-scope, revalidation,
  * the duty rule and the State File agree.
  */
-import { attemptRootAt } from "../fixtures/attempt-code-root";
+import { settlementPortsOver } from "../fixtures/declared-files-changed-ports";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import fc from "fast-check";
@@ -56,7 +56,6 @@ import { parseVerificationPolicy, type StoredVerificationPolicy } from "../../sr
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import {
   settleExactImplementation,
-  type ExactImplementationSettlementPorts,
   type ExactImplementationTransportFacts,
 } from "../../src/handlers/helpers/exact-implementation-settlement";
 import { AGENT_COMMAND_ORIGIN, type Evidence } from "../../src/machine/types";
@@ -464,15 +463,7 @@ describe("a Test-File Task under a waived regression", () => {
   function settleThroughShell(ledger: ExactImplementationTransportFacts["ledger"], testResult: TaskTestResult = { verdict: "trusted-fail" }) {
     const after = { ...BEFORE, [A_TEST]: "3" };
     const state = registered(graph([i6PlanTask("T1", 1, T1_FILES), waivedTask()]), attempt, BEFORE);
-    const ports: ExactImplementationSettlementPorts = {
-      repository: {
-        root: attemptRootAt("/repo"),
-        authoritativeStatePath: "/repo/.claude/state/active_task_graph.json",
-        observeTaskLocal: () => observedBytes(state, BEFORE, after),
-      },
-      lint: () => ({ ok: true, value: { kind: "clean" } }),
-      newTests: { collect: () => ({ ok: true, value: NEW_TEST_EVIDENCE_NOT_WRITTEN }) },
-    };
+    const ports = settlementPortsOver("/repo", () => observedBytes(state, BEFORE, after));
     const facts: ExactImplementationTransportFacts = {
       transport: "Claude", authority: attempt, observedAt: "2026-12-10T00:05:01.000Z" as never,
       parserModifiedPaths: [A_TEST], parserPathLabel: "fixture paths",

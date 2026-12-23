@@ -58,6 +58,10 @@ export const ATTEMPT_FAULT_TABLE = Object.freeze({
     party: "environment",
     fix: "the agent's process ended before its evidence was complete; check the harness, model access and its logs",
   },
+  "attempt-installation-failed": {
+    party: "environment",
+    fix: "the Task passed, but its files could not be installed into the main tree; its detail names why: put a conflicting file back or commit to one version, then dispatch the Task again",
+  },
   "byte-observation-unavailable": {
     party: "environment",
     fix: "the attempt's bytes could not be compared with its baselines; check Git and the worktree",

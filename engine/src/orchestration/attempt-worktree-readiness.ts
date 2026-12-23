@@ -8,22 +8,22 @@
  * worktree over, so one lock per attempt lets one of them do it while the
  * others wait and find it done.
  */
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { observeSharedRepositoryRoot } from "../attempt-workspace";
 import { subagentDir } from "../config";
-import { attemptGraphAt, type AttemptName } from "../core/attempt-name";
+import type { AttemptName } from "../core/attempt-name";
 import { unfinishedAttempts } from "../core/attempt-predecessors";
 import { attemptTreeOf } from "../core/attempt-worktree";
 import { attemptWorktreesSetting } from "../core/verification-manifest";
 import type { ImplementationAttemptAuthority, ImplementationAuthorityDigest } from "../core/implementation-completion";
-import { CanonicalTaskGraphPath } from "../core/implementation-sidecar-scope";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 import type { StateManager } from "../state-manager";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
 import { withLockSync } from "../utils/lock";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
+import { attemptGraphOf } from "./attempt-code-root";
 import { describePreparationFailure, firstPrepared, prepareAttempt, preparedCodeRoot, type Prepared } from "./attempt-worktree";
 
 export type AttemptAsking = Readonly<{
@@ -65,7 +65,7 @@ export function readyAttemptWorktree({ graph: manager, authority, directory }: A
     if (tree.authorityDigest !== authority.authorityDigest) return failure(`Task ${authority.taskId} has moved on to another attempt`);
     const main = observeSharedRepositoryRoot(manager.getPath());
     if (!main.ok) return failure(main.reason);
-    const attempt = { graph: attemptGraphAt(CanonicalTaskGraphPath(realpathSync.native(manager.getPath()))), authorityDigest: tree.authorityDigest };
+    const attempt = { graph: attemptGraphOf(manager.getPath()), authorityDigest: tree.authorityDigest };
     if (preparedCodeRoot(main.root, attempt).ok) return success(null);
     const prepared = withLockSync(lockOf(tree.authorityDigest), () => prepare(main.root, directory, attempt, graph, authority.taskId));
     return prepared.ok ? success(null) : failure(describePreparationFailure(prepared.error));

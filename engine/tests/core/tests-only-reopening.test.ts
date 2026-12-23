@@ -10,7 +10,7 @@
  * operations beside a tests-only Task, retro facts, and the brief. The
  * default path is pinned unchanged beside each.
  */
-import { attemptRootAt } from "../fixtures/attempt-code-root";
+import { settlementPortsOver } from "../fixtures/declared-files-changed-ports";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -45,7 +45,6 @@ import { parseReopenBaseline, reopeningNeedsOf, reopenScopeDispatchAppendix } fr
 import { parseReportSummary } from "../../src/core/structured-test-report";
 import {
   settleExactImplementation,
-  type ExactImplementationSettlementPorts,
   type ExactImplementationTransportFacts,
 } from "../../src/handlers/helpers/exact-implementation-settlement";
 import { AGENT_COMMAND_ORIGIN, type Evidence } from "../../src/machine/types";
@@ -726,15 +725,7 @@ describe("a tests-only reopening under a waived regression, from reopening to se
     testResult: TaskTestResult = { verdict: "trusted-fail" },
   ) {
     const state = registeredWaived();
-    const ports: ExactImplementationSettlementPorts = {
-      repository: {
-        root: attemptRootAt("/repo"),
-        authoritativeStatePath: "/repo/.claude/state/active_task_graph.json",
-        observeTaskLocal: () => observedBytes(state, REOPENED, after),
-      },
-      lint: () => ({ ok: true, value: { kind: "clean" } }),
-      newTests: { collect: () => ({ ok: true, value: NEW_TEST_EVIDENCE_NOT_WRITTEN }) },
-    };
+    const ports = settlementPortsOver("/repo", () => observedBytes(state, REOPENED, after));
     const facts: ExactImplementationTransportFacts = {
       transport: "Claude", authority: attempt, observedAt: "2026-11-18T00:05:01.000Z" as never,
       parserModifiedPaths: FILES.filter((file) => REOPENED[file] !== after[file]), parserPathLabel: "fixture paths",

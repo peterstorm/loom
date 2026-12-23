@@ -65,6 +65,23 @@ describe("the spawn of an implementation agent", () => {
     });
   });
 
+  it("is refused while its Task already has an agent, and not rewritten", async () => {
+    expect(await spawn(await running("on"), "loom:code-implementer-agent", "**Task ID:** T1")).toEqual({ kind: "block", message: expect.stringContaining("T1") });
+  });
+
+  it("is left alone where no orchestration is running", async () => {
+    const one = await running("on");
+    rmSync(one.statePath);
+    delete process.env.LOOM_STATE_PATH;
+    const cwd = process.cwd();
+    process.chdir(one.root);
+    try {
+      expect(await spawn(one, "loom:code-implementer-agent", "**Task ID:** T2")).toEqual({ kind: "allow" });
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
   it("is left alone when the project shares the main tree, and so is every other agent's", async () => {
     expect(await spawn(await running("off"), "loom:code-implementer-agent", "**Task ID:** T2")).toEqual({ kind: "allow" });
     expect(await spawn(await running("on"), "Explore", "look around")).toEqual({ kind: "allow" });

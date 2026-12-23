@@ -50,6 +50,8 @@ import { distillSnapshotRef, isDistillTask } from "../core/distill-task";
 import type { AttemptTree } from "../core/attempt-worktree";
 import { attemptWorktreesSetting } from "../core/verification-manifest";
 import { success, type DomainResult } from "../core/orchestration-contract/identity";
+import { attemptGraphOf } from "../orchestration/attempt-code-root";
+import { sweepFinishedAttempts } from "../orchestration/attempt-settlement";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../orchestration/distill-snapshot";
 import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
 import { LockContentionError } from "../utils/lock-contention";
@@ -108,6 +110,17 @@ function captureDistillSnapshots(
     captured.push(authority.authorityDigest);
   }
   return { ok: true, value: Object.freeze(captured) };
+}
+
+/**
+ * Clear away the worktrees of settled attempts (ADR-0167). It is done here and
+ * not at settlement because an agent's other stop hooks may still run in its
+ * worktree then. One that cannot be cleared stops no registration.
+ */
+function sweepBeforeRegistering(statePath: string, { tasks }: TaskGraph): void {
+  for (const problem of sweepFinishedAttempts(statePath, attemptGraphOf(statePath), tasks)) {
+    process.stderr.write(`[loom] attempt worktree note: ${problem}\n`);
+  }
 }
 
 type SpawnTaskGraph = Readonly<{ statePath: string; base: ResolvedBaseDirectory | undefined }>;
@@ -311,6 +324,7 @@ export async function registerTaskExecutionBatch(
       // Every graph-derived preflight fact is recomputed under the State File
       // lock. The stale proofs are minted from THIS snapshot, and application
       // still compares their exact authority digests before releasing anything.
+      if (attemptWorktreesSetting(current.verification_manifest).use === "on") sweepBeforeRegistering(statePath, current);
       const lockedLiveness = livenessFor(current);
       const lockedPlansError = taskExecutionRegistrationError(
         current,

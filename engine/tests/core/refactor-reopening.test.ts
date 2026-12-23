@@ -15,7 +15,7 @@
  * settlement shell that judges the ledger), the re-scope recovery, the
  * operations beside a refactor Task, retro facts and the brief.
  */
-import { attemptRootAt } from "../fixtures/attempt-code-root";
+import { settlementPortsOver } from "../fixtures/declared-files-changed-ports";
 import fc from "fast-check";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -79,7 +79,6 @@ import { checkImplementationProof } from "../../src/core/wave-gate-checks";
 import { REQUIRED_VERIFICATION_POLICY, type StoredVerificationPolicy } from "../../src/core/verification-policy";
 import {
   settleExactImplementation,
-  type ExactImplementationSettlementPorts,
   type ExactImplementationTransportFacts,
 } from "../../src/handlers/helpers/exact-implementation-settlement";
 import { attemptOnlySettlement, reconcileTaskFromStoredEvidence } from "../../src/handlers/helpers/reconcile-implementation-proof";
@@ -628,15 +627,7 @@ describe("a refactor attempt settled through the settlement shell", () => {
     const reopenedState = committed(graph());
     const attempt = authority(reopenedState, 1, REOPENED);
     const state = registered(reopenedState, attempt, REOPENED);
-    const ports: ExactImplementationSettlementPorts = {
-      repository: {
-        root: attemptRootAt("/repo"),
-        authoritativeStatePath: "/repo/.claude/state/active_task_graph.json",
-        observeTaskLocal: () => observedBytes(state, REOPENED, after),
-      },
-      lint: () => ({ ok: true, value: { kind: "clean" } }),
-      newTests: { collect: () => ({ ok: true, value: NEW_TEST_EVIDENCE_NOT_WRITTEN }) },
-    };
+    const ports = settlementPortsOver("/repo", () => observedBytes(state, REOPENED, after));
     const facts: ExactImplementationTransportFacts = {
       transport: "Claude", authority: attempt, observedAt: "2026-12-13T00:05:01.000Z" as never,
       parserModifiedPaths: FILES.filter((file) => REOPENED[file] !== after[file]), parserPathLabel: "fixture paths",

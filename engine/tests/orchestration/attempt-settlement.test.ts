@@ -1,0 +1,186 @@
+/**
+ * Settling an attempt that worked in a worktree of its own (ADR-0167), over
+ * real registered attempts: its declared files reach the main tree with the
+ * settlement or not at all, and finished worktrees are cleared away.
+ */
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { attemptsInUse } from "../../src/core/attempt-predecessors";
+import { parseIsoInstant, type ImplementationAttemptAuthority, type ImplementationAttemptSettlementReceipt } from "../../src/core/implementation-completion";
+import { environmentBlockDetail } from "../../src/core/implementation-application";
+import { TRUSTED_LEDGER_ONLY_POLICY, type ProofTestResult } from "../../src/core/proof-obligations";
+import { completeOrchestration } from "../../src/handlers/helpers/complete-orchestration";
+import { productionExactSettlementPorts, settleAndPersistExactImplementation } from "../../src/handlers/helpers/exact-implementation-settlement";
+import { registerTaskExecutionBatch } from "../../src/handlers/task-execution";
+import { observeAttemptCodeRoot } from "../../src/orchestration/attempt-code-root";
+import { installAttemptOf } from "../../src/orchestration/attempt-settlement";
+import { readyAttemptWorktree } from "../../src/orchestration/attempt-worktree-readiness";
+import { StateManager } from "../../src/state-manager";
+import { attemptDigest } from "../fixtures/attempt-code-root";
+import { ARMED_ARTIFACT, armedClaudeImplementation, armedTask, rearmClaudeImplementation, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../fixtures/claude-implementation-attempt";
+import { noAgentsNow } from "../fixtures/graph-agents";
+import { git, gitResult, write } from "../fixtures/git-repository";
+import { frozenDocument } from "../fixtures/manifest-documents";
+import { value } from "../fixtures/parse-result";
+import { RUN_RETRO_SKIPPED } from "../fixtures/retro-record";
+import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
+
+const armed: ArmedClaudeImplementation[] = [];
+afterEach(() => { for (const one of armed.splice(0).reverse()) one.dispose(); });
+
+const managerOf = ({ statePath }: ArmedClaudeImplementation): StateManager => {
+  const manager = StateManager.fromPath(statePath);
+  if (manager === null) throw new Error("no graph");
+  return manager;
+};
+
+/** Make the worktree the harness makes for `authority`'s agent, and prepare it. */
+function start(one: ArmedClaudeImplementation, name: string, authority: ImplementationAttemptAuthority = one.authority): string {
+  const path = join(one.root, ".claude", "worktrees", name);
+  git(one.root, ["worktree", "add", "--quiet", "--detach", path]);
+  expect(readyAttemptWorktree({ graph: managerOf(one), authority, directory: path })).toEqual({ ok: true, value: null });
+  return path;
+}
+
+async function working(use: "on" | "off" = "on"): Promise<ArmedClaudeImplementation> {
+  const one = await armedClaudeImplementation({
+    label: "settlement",
+    verificationPolicy: REGRESSION_ONLY,
+    siblings: [armedTask(["src/two.ts"], REGRESSION_ONLY, "T2")],
+    seed: (graph) => ({ ...graph, verification_manifest: frozenDocument({ attemptWorktrees: { use, ignoredFiles: [] } }) }),
+  });
+  armed.push(one);
+  return one;
+}
+
+/** Settle T1's live attempt as its stop does, on the files its code root holds and the given test result. */
+async function settle(one: ArmedClaudeImplementation, authority = one.authority, result: ProofTestResult = { verdict: "trusted-pass" }) {
+  const root = observeAttemptCodeRoot(one.statePath, "T1");
+  if (!root.ok) throw new Error(root.reason);
+  const { application } = await settleAndPersistExactImplementation(managerOf(one), {
+    transport: "Claude", authority,
+    observedAt: value(parseIsoInstant(new Date().toISOString(), "now")),
+    parserModifiedPaths: [], parserPathLabel: "test", taskCompleted: true,
+    test: { result, evidence: "test" },
+    proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY,
+    ledger: { kind: "read", events: [] },
+  }, productionExactSettlementPorts(root.root, one.statePath));
+  if (application.kind !== "applied") throw new Error(JSON.stringify(application));
+  return { kind: application.transition.kind, blocked: environmentBlockDetail(application) };
+}
+
+const inMain = (one: ArmedClaudeImplementation, path: string): string => readFileSync(join(one.root, path), "utf8");
+const statusOf = (one: ArmedClaudeImplementation) => managerOf(one).load().tasks[0]?.status;
+const bases = (one: ArmedClaudeImplementation): string => gitResult(one.root, ["for-each-ref", "refs/loom/attempt/"]).stdout;
+
+describe("settling an attempt that worked in its own worktree", () => {
+  it("installs the declared files of an implemented one, and nothing before that", async () => {
+    const one = await working();
+    write(start(one, "agent-1"), ARMED_ARTIFACT, "done\n");
+    expect(inMain(one, ARMED_ARTIFACT)).toBe("export const value = 1;\n");
+    expect(await settle(one)).toMatchObject({ kind: "implemented" });
+    expect(inMain(one, ARMED_ARTIFACT)).toBe("done\n");
+    expect(statusOf(one)).toBe("implemented");
+  });
+
+  it("installs nothing of one that failed", async () => {
+    const one = await working();
+    write(start(one, "agent-1"), ARMED_ARTIFACT, "wrong\n");
+    expect(await settle(one, one.authority, { verdict: "trusted-fail" })).toMatchObject({ kind: "retry-required" });
+    expect(inMain(one, ARMED_ARTIFACT)).toBe("export const value = 1;\n");
+  });
+
+  it("blocks on a file the main tree changed meanwhile, spending no attempt and keeping both versions", async () => {
+    const one = await working();
+    const path = start(one, "agent-1");
+    write(path, ARMED_ARTIFACT, "done\n");
+    write(one.root, ARMED_ARTIFACT, "someone else\n");
+    expect(await settle(one)).toMatchObject({
+      kind: "infrastructure-blocked",
+      blocked: expect.stringContaining(`the main tree's ${ARMED_ARTIFACT} changed after the attempt started, so nothing was installed; its version is in ${path}`),
+    });
+    expect([inMain(one, ARMED_ARTIFACT), readFileSync(join(path, ARMED_ARTIFACT), "utf8")]).toEqual(["someone else\n", "done\n"]);
+    expect(statusOf(one)).toBe("pending");
+  });
+
+  it("changes nothing for a project that shares the main tree", async () => {
+    const one = await working("off");
+    write(one.root, ARMED_ARTIFACT, "done\n");
+    expect(await settle(one)).toMatchObject({ kind: "implemented" });
+    expect([inMain(one, ARMED_ARTIFACT), bases(one)]).toEqual(["done\n", ""]);
+  });
+});
+
+describe("installAttemptOf", () => {
+  it("says why nothing was installed: no prepared worktree, no repository, no State File", async () => {
+    const one = await working();
+    const graph = managerOf(one).load();
+    const install = () => installAttemptOf(one.statePath, graph, "T1");
+    expect(install()).toEqual({ ok: false, error: `no worktree is prepared for attempt ${one.authority.authorityDigest}` });
+    rmSync(one.statePath);
+    expect(install()).toEqual({ ok: false, error: expect.stringContaining("ENOENT") });
+    rmSync(join(one.root, ".git"), { recursive: true });
+    expect(install()).toEqual({ ok: false, error: expect.stringContaining("repository root is unavailable") });
+  });
+
+  it("says so when a declared path cannot be read, and writes nothing", async () => {
+    const one = await working();
+    const path = start(one, "agent-1");
+    rmSync(join(path, "src"), { recursive: true });
+    writeFileSync(join(path, "src"), "a file where the declared one's directory was\n");
+    expect(installAttemptOf(one.statePath, managerOf(one).load(), "T1")).toEqual({ ok: false, error: expect.stringContaining(ARMED_ARTIFACT) });
+    expect(inMain(one, ARMED_ARTIFACT)).toBe("export const value = 1;\n");
+  });
+});
+
+describe("attemptsInUse", () => {
+  const receipt = (transition: string, digit: string) => ({ transition, authorityDigest: attemptDigest(digit) }) as ImplementationAttemptSettlementReceipt;
+
+  it("names each Task's live attempt and the unfinished ones before it", () => {
+    const task = (id: string, extra: object) => ({ ...taskFixture({ id, description: id, agent: "code-implementer-agent", wave: 1, status: "pending", depends_on: [] }), ...extra });
+    expect([...attemptsInUse([
+      task("T1", { active_implementation_attempt: { authorityDigest: attemptDigest("1") }, implementation_attempt_history: [receipt("implemented", "2"), receipt("retry-required", "3")] }),
+      task("T2", { implementation_attempt_history: [receipt("infrastructure-blocked", "4")] }),
+      task("T3", { implementation_attempt_history: [receipt("implemented", "5")] }),
+      task("T4", {}),
+    ])]).toEqual([attemptDigest("1"), attemptDigest("3"), attemptDigest("4")]);
+  });
+});
+
+describe("clearing away worktrees", () => {
+  it("keeps a conflicting attempt's until the next one has finished its work, and drops both at the next dispatch", async () => {
+    const one = await working();
+    const first = start(one, "agent-1");
+    write(first, ARMED_ARTIFACT, "done\n");
+    write(one.root, ARMED_ARTIFACT, "someone else\n");
+    expect(await settle(one)).toMatchObject({ kind: "infrastructure-blocked" });
+    git(one.root, ["checkout", "--quiet", "--", ARMED_ARTIFACT]);
+
+    const retry = await rearmClaudeImplementation(one);
+    const second = start(one, "agent-2", retry.authority);
+    expect(readFileSync(join(second, ARMED_ARTIFACT), "utf8")).toBe("done\n");
+    expect(await settle(one, retry.authority)).toMatchObject({ kind: "implemented" });
+    expect(inMain(one, ARMED_ARTIFACT)).toBe("done\n");
+    expect([existsSync(first), existsSync(second)]).toEqual([true, true]);
+
+    const dispatched = await registerTaskExecutionBatch([{ kind: "implementation", prompt: "Task ID: T2", description: "two" }], "parallel", noAgentsNow(), one.root);
+    expect(dispatched).toMatchObject({ kind: "registered", runsIn: "worktree" });
+    expect([existsSync(first), existsSync(second), bases(one)]).toEqual([false, false, ""]);
+  });
+
+  it("drops what is left once the orchestration is complete, and only then", async () => {
+    const one = await working();
+    const path = start(one, "agent-1");
+    expect((await completeOrchestration(one.statePath, Date.now())).kind).toBe("error");
+    expect(existsSync(path)).toBe(true);
+
+    rmSync(one.statePath);
+    writeFileSync(one.statePath, JSON.stringify({
+      ...graphFixture([taskFixture({ id: "T1", description: "one", agent: "code-implementer-agent", wave: 1, status: "completed", depends_on: [] })]),
+      retro_records: RUN_RETRO_SKIPPED,
+    }));
+    expect(await completeOrchestration(one.statePath, Date.now())).toEqual({ kind: "allow" });
+    expect([existsSync(path), bases(one)]).toEqual([false, ""]);
+  });
+});
