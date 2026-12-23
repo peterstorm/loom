@@ -59,7 +59,8 @@ settles as implemented.**
   its graph's State File path. A hook inside the worktree looks for the State File with that digest in every tree of the
   repository. Git does not say where a main tree is whose Git directory lies elsewhere (a submodule, or a separate Git
   directory), so there the project that holds `.claude/worktrees/agent-*` is asked too. The path itself is not recorded,
-  because an agent could then point its hooks at a graph of its own. Pi's worktrees (step 4) need a layout that answers the
+  because an agent could then point its hooks at a graph of its own. Claude Code 2.1.354 isolates agents in a submodule, but
+  refuses to where a separate Git directory does not name the tree it belongs to, before any agent starts. Pi's worktrees (step 4) need a layout that answers the
   same question.
 - **Dependencies.** `node_modules` is linked package by package, as in ADR-0038, not copied: each copy of this repository's
   would cost about half a gigabyte. The directory itself is real, because the usual ignore rule for it does not match a
