@@ -5,9 +5,11 @@
  * graph that owns it, and so does the ref of the attempt's base. A sweep finds
  * both after a crash without any other record. Pure.
  */
+import type { TaskGraph } from "../types";
 import { attemptNamedAfter, attemptOfLock, spelledAttempt, type AttemptGraph, type AttemptName } from "./attempt-name";
 import type { ImplementationAuthorityDigest } from "./implementation-completion";
 import type { ScopeTreeRef } from "./scope-tree";
+import { attemptWorktreesSetting } from "./verification-manifest";
 import type { RegisteredWorktree } from "./worktree-list";
 
 const sameAttempt = (left: AttemptName, right: AttemptName): boolean => spelledAttempt(left) === spelledAttempt(right);
@@ -15,6 +17,17 @@ const sameAttempt = (left: AttemptName, right: AttemptName): boolean => spelledA
 /** The attempt a worktree belongs to, or null when it is no attempt's. */
 export const attemptOfWorktree = ({ lockReason }: RegisteredWorktree): AttemptName | null =>
   lockReason === null ? null : attemptOfLock(lockReason);
+
+/** The tree a Task's code is in: the main tree, or the worktree of its live attempt. */
+export type AttemptTree = Readonly<{ kind: "main" }> | Readonly<{ kind: "worktree"; authorityDigest: ImplementationAuthorityDigest }>;
+
+/** Before and after an attempt a Task's code is what the main tree holds: a settled attempt's files are installed there. */
+export function attemptTreeOf(graph: Pick<TaskGraph, "tasks" | "verification_manifest">, taskId: string): AttemptTree {
+  const attempt = graph.tasks.find(({ id }) => id === taskId)?.active_implementation_attempt;
+  return attempt === undefined || attemptWorktreesSetting(graph.verification_manifest).use === "off"
+    ? { kind: "main" }
+    : { kind: "worktree", authorityDigest: attempt.authorityDigest };
+}
 
 const BASE_REFS = "refs/loom/attempt/";
 

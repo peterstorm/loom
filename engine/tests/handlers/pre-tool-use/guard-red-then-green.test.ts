@@ -55,7 +55,7 @@ const GRAPH = i6Graph([requiredTask("T1", OWED_ERA)]);
 const fixturePorts = (registry: SessionRegistry): RedThenGreenFeedbackPorts => ({
   ...productionRedThenGreenFeedbackPorts(COMMANDS, registry),
   loadGraph: () => GRAPH,
-  repositoryRoot: () => ({ ok: true, root: attemptRootAt(ROOT) }),
+  attemptRoot: () => ({ ok: true, root: attemptRootAt(ROOT) }),
 });
 
 async function boundRegistry(steps: readonly Step[] = []): Promise<SessionRegistry> {

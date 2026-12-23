@@ -43,7 +43,7 @@ const fixtureWatch = (overrides: Partial<RedThenGreenFeedbackPorts> = {}): RedTh
     ports: () => ({
       ...productionRedThenGreenFeedbackPorts(COMMANDS, registry),
       loadGraph: () => GRAPH,
-      repositoryRoot: () => ({ ok: true, root: attemptRootAt(ROOT) }),
+      attemptRoot: () => ({ ok: true, root: attemptRootAt(ROOT) }),
       ...overrides,
     }),
   });

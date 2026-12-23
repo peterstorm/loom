@@ -88,7 +88,7 @@ async function helper(
   let runs = 0;
   const handler = createMutationCheckHandler({
     write: (text) => { printed.push(text); },
-    repositoryRoot: () => ({ ok: true, root: attemptRootAt(at.root) }),
+    attemptRoot: () => ({ ok: true, root: attemptRootAt(at.root) }),
     run: async (input) => { runs++; return run(input); },
     now: () => 0,
     recordDirectory: at.records,
@@ -148,7 +148,7 @@ describe("helper mutation-check: answers that run nothing", () => {
 
   it("prints unavailable when the repository root cannot be resolved", async () => {
     const at = workspace();
-    const { result, printed, runs } = await helper(at, undefined, { repositoryRoot: () => ({ ok: false, reason: "no Git repository here" }) });
+    const { result, printed, runs } = await helper(at, undefined, { attemptRoot: () => ({ ok: false, reason: "no Git repository here" }) });
     expect(result).toEqual({ kind: "passthrough" });
     expect(printed).toBe("Task mutation check for T1: unavailable — no Git repository here. It did not decide and will not block your stop.\n");
     expect(runs).toBe(0);

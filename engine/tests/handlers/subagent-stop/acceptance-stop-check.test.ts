@@ -169,7 +169,7 @@ function ports(reportBytes: Uint8Array | null, overrides: Partial<StopCheckShell
     return observedRun(check, reportBytes, { ending: { exitCode: 1, timedOut: false, signal: null }, stdoutTail: "runner stdout" });
   };
   const value: StopCheckShellPorts = {
-    repositoryRoot: () => ({ ok: true, root }),
+    attemptRoot: () => ({ ok: true, root }),
     acquireRunner: () => {
       locks.acquired++;
       return { kind: "acquired", release: () => { locks.released++; return null; } };
@@ -284,7 +284,7 @@ describe("runStopChecks: the acceptance arm", () => {
     if (!elsewhere.ok) throw new Error(elsewhere.error.errors.join("; "));
     const fake = ports(junit("failed"), {
       blocks: unreadableAcceptanceCounter(),
-      repositoryRoot: () => ({ ok: false, reason: "the protected TaskGraph's repository root is unavailable" }),
+      attemptRoot: () => ({ ok: false, reason: "the protected TaskGraph's repository root is unavailable" }),
     });
     const outcome = await runStopChecks(input("T2", { verification_manifest: elsewhere.value }), fake.value);
     expect(outcome).toEqual({

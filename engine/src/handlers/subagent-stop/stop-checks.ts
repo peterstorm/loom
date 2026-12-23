@@ -199,7 +199,7 @@ function writesSpelledOnRoot<Root extends string>(
  * ports: an epoch that could not be read, or a write that could be inside the
  * root but could not be spelled on it, is `unavailable`, never an empty set of
  * changed files. The root reaches it already resolved: the stop shell's
- * `repositoryRoot` port answers `no-root` when it cannot be.
+ * `attemptRoot` port answers `no-root` when it cannot be.
  */
 export function epochChangedFiles<Root extends string>(
   ledger: LedgerObservation,
@@ -288,7 +288,7 @@ function affectedArm(taskId: string, plan: AffectedPlan, observation: AffectedOb
 }
 
 /** The repository root the stop resolved, or why it could not. */
-type ResolvedRoot = ReturnType<StopCheckShellPorts["repositoryRoot"]>;
+type ResolvedRoot = ReturnType<StopCheckShellPorts["attemptRoot"]>;
 
 /**
  * What a record-reading arm (the Task mutation check, the Task owner check)
@@ -534,7 +534,7 @@ const unlockedResults = (
 async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promise<StopChecksOutcome> {
   const { taskId } = input;
   const graph = input.loadGraph();
-  const resolvedRoot = ports.repositoryRoot(input.stateFilePath);
+  const resolvedRoot = ports.attemptRoot(input.stateFilePath, taskId);
   const { observation, plan } = observedPlan(input, graph, resolvedRoot, ports.testSupportReach);
   if (plan.kind === "unknown-task") return Object.freeze({ kind: "skip" });
 

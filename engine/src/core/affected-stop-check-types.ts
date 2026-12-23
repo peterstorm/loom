@@ -336,7 +336,8 @@ export type WriteSpellingFailure = Readonly<{ reaches: "nothing" | "unknown"; re
  * result. `blocks` holds both checks' counters behind one keyed port.
  */
 export type StopChecksPorts<Root extends string, RunResult> = Readonly<{
-  repositoryRoot: (stateFilePath: string) => Readonly<{ ok: true; root: Root }> | Readonly<{ ok: false; reason: string }>;
+  /** The code root of the Task's attempt (ADR-0167), or why it has none. */
+  attemptRoot: (stateFilePath: string, taskId: string) => Readonly<{ ok: true; root: Root }> | Readonly<{ ok: false; reason: string }>;
   /** Acquired once per stop. Both runs and both report reads happen while it is held (AS-031). */
   acquireRunner: (root: Root) => StopCheckRunnerLock;
   /** Runs either check's formed command. The two checks' report paths always differ. */

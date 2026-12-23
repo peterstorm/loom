@@ -17,9 +17,11 @@
  * claim and what to sweep is decided in `core/attempt-worktree.ts`.
  */
 import { lstatSync } from "node:fs";
+import { match, P } from "ts-pattern";
 import { isolatedCodeRoot, type IsolatedCodeRoot } from "../attempt-workspace";
 import { attemptLockReason, type AttemptGraph, type AttemptName } from "../core/attempt-name";
 import {
+  attemptOfWorktree,
   decideClaim,
   decideSweep,
   mayInstallPackages,
@@ -68,9 +70,24 @@ export type AttemptPreparationFailure =
   /** No worktree of the attempt to retry is there any more, and its files went with it. One that is there but cannot be used is `not-a-worktree`. */
   | Readonly<{ kind: "failed-attempt-gone"; authorityDigest: ImplementationAuthorityDigest }>
   | Readonly<{ kind: "copy-failed"; detail: string }>
+  /** The attempt holds no worktree, or its preparation was never finished. */
+  | Readonly<{ kind: "not-prepared"; authorityDigest: ImplementationAuthorityDigest }>
   | AttemptBaseFailure;
 
-type Prepared<T> = DomainResult<T, AttemptPreparationFailure>;
+/** The failure, as an operator reads it. */
+export const describePreparationFailure = (failure: AttemptPreparationFailure): string =>
+  match(failure)
+    .with({ kind: "not-a-worktree" }, ({ path, detail }) => `${path} is not a worktree an attempt can use: ${detail}`)
+    .with({ kind: "worktree-in-use" }, ({ path, detail }) => `the worktree ${path} cannot be claimed: ${detail}`)
+    .with({ kind: "not-prepared" }, ({ authorityDigest }) => `no worktree is prepared for attempt ${authorityDigest}`)
+    .with({ kind: "failed-attempt-gone" }, ({ authorityDigest }) => `the worktree of the failed attempt ${authorityDigest} is gone, and its files with it`)
+    .with({ kind: "copy-failed" }, ({ detail }) => detail)
+    .with({ kind: "no-base" }, ({ ref }) => `the attempt's base ${ref} is not recorded`)
+    .with({ kind: "ignored-directory" }, ({ path }) => `Git ignores the declared directory ${path}, so it would not list the files made there`)
+    .with({ kind: P.union("git-failed", "staging-failed", "scope-path-failed") }, describeScopeTreeFailure)
+    .exhaustive();
+
+export type Prepared<T> = DomainResult<T, AttemptPreparationFailure>;
 
 const notAWorktree = (path: string, detail: string): Prepared<never> => ({ ok: false, error: { kind: "not-a-worktree", path, detail } });
 
@@ -205,6 +222,30 @@ export function prepareAttempt(preparation: AttemptPreparation): Prepared<Isolat
   if (!copied.ok) return copyFailed(copied.error);
   const based = failed.value === null ? recordAttemptBase(codeRoot, declared, attempt) : carryOver(codeRoot, failed.value, preparation);
   return based.ok ? { ok: true, value: codeRoot } : based;
+}
+
+/** The code root of a worktree already prepared for the attempt. Changes nothing. */
+export function preparedCodeRoot(mainTree: CanonicalRepositoryRoot, attempt: AttemptName): Prepared<IsolatedCodeRoot> {
+  const worktrees = seenWorktrees(mainTree);
+  if (!worktrees.ok) return copyFailed(worktrees.error);
+  const held = worktreesOf(worktrees.value, attempt).find(({ present }) => present);
+  if (held === undefined) return { ok: false, error: { kind: "not-prepared", authorityDigest: attempt.authorityDigest } };
+  const found = linkedWorktree(mainTree, worktrees.value, held.path);
+  if (!found.ok) return found;
+  const ready = hasAttemptBase(mainTree, attempt);
+  if (!ready.ok) return ready;
+  return ready.value
+    ? { ok: true, value: found.value.root }
+    : { ok: false, error: { kind: "not-prepared", authorityDigest: attempt.authorityDigest } };
+}
+
+/** The attempt whose worktree holds `directory`, or null when it is in none. */
+export function attemptHolding(mainTree: CanonicalRepositoryRoot, directory: string): Prepared<AttemptName | null> {
+  const worktrees = registeredWorktrees(mainTree);
+  if (!worktrees.ok) return copyFailed(worktrees.error);
+  const root = resolveCanonicalGitRepositoryRoot(directory);
+  const holding = root.ok ? worktrees.value.find(({ path }) => path === root.value) : undefined;
+  return { ok: true, value: holding === undefined ? null : attemptOfWorktree(holding) };
 }
 
 /**

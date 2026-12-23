@@ -76,9 +76,11 @@ import type { StopCheckCommand, StopCheckRunnerLock } from "../../core/affected-
 import type { CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
 import { ownerAtBase, readRepositoryText, runOnce } from "../../orchestration/mutation-run-steps";
 import { withMutationWorkspace } from "../../orchestration/owner-mutation-workspace";
-import type { AttemptRepositoryRoot } from "../../attempt-workspace";
+import type { AttemptRepositoryRoot, AttemptRootObservation } from "../../attempt-workspace";
+import { observeCallerRepositoryRoot } from "../../orchestration/attempt-code-root";
+import type { CanonicalRepositoryRoot } from "../../utils/workspace-digest";
 import { describeCause } from "../../utils/describe-cause";
-import { PRODUCTION_STOP_CHECK_PORTS, type StopCheckShellPorts } from "../subagent-stop/acceptance-stop-check";
+import { PRODUCTION_STOP_CHECK_PORTS } from "../subagent-stop/acceptance-stop-check";
 import { argumentValues, unconsumedValueArguments } from "./cli-args";
 import { frozenNonTestFiles } from "../../core/task-scope-rules";
 import type { ArtifactBaseline } from "../../core/artifact-baseline";
@@ -105,7 +107,8 @@ export type RunTestsPorts = Readonly<{
   write: (text: string) => void;
   /** The runner's own output and every diagnostic. */
   writeDiagnostic: (text: string) => void;
-  repositoryRoot: StopCheckShellPorts["repositoryRoot"];
+  /** The tree the command is run in (ADR-0167): an attempt's own worktree, or the main tree. */
+  callerRoot: (stateFilePath: string) => AttemptRootObservation<CanonicalRepositoryRoot>;
   acquireRunner: (root: AttemptRepositoryRoot) => StopCheckRunnerLock;
   runCheck: (check: StopCheckCommand, root: AttemptRepositoryRoot) => Promise<CompletionCheckRunnerResult>;
   readReport: (path: string) => Uint8Array;
@@ -157,7 +160,7 @@ export const PRODUCTION_RUN_TESTS_PORTS: RunTestsPorts = Object.freeze({
   writeDiagnostic: (text: string) => {
     process.stderr.write(text);
   },
-  repositoryRoot: PRODUCTION_STOP_CHECK_PORTS.repositoryRoot,
+  callerRoot: (stateFilePath) => observeCallerRepositoryRoot(stateFilePath, process.cwd()),
   acquireRunner: PRODUCTION_STOP_CHECK_PORTS.acquireRunner,
   runCheck: PRODUCTION_STOP_CHECK_PORTS.runCheck,
   readReport: PRODUCTION_STOP_CHECK_PORTS.readReport,
@@ -467,7 +470,7 @@ export function createRunTestsHandler(ports: RunTestsPorts = PRODUCTION_RUN_TEST
     }
     const command = affectedRunnerCheck(runner, parsed.files);
     if (!command.ok) return { kind: "error", message: `run-tests: ${command.error.errors.join("; ")}` };
-    const root = ports.repositoryRoot(loaded.statePath);
+    const root = ports.callerRoot(loaded.statePath);
     if (!root.ok) return { kind: "error", message: `run-tests: ${root.reason}` };
 
     const lock = await acquireWithin(root.root, ports);

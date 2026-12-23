@@ -29,7 +29,8 @@ import { runCompletionCheck, type CompletionCheckRunnerResult } from "../../orch
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
 import { describePrefixProbeFailure, spellSuppliedOnBase } from "../../utils/repository-path";
 import { failure } from "../../core/orchestration-contract/identity";
-import { observeAttemptRepositoryRoot, type AttemptRepositoryRoot } from "../../attempt-workspace";
+import type { AttemptRepositoryRoot } from "../../attempt-workspace";
+import { observeAttemptRepositoryRoot } from "../../orchestration/attempt-code-root";
 import { observeJavaTestSupportReach } from "./java-test-tree";
 
 /** At most this many acceptance-check blocks per spawned agent; then that check fails open. */
@@ -209,7 +210,7 @@ function acquireRunnerLock(root: AttemptRepositoryRoot): StopCheckRunnerLock {
 }
 
 export const PRODUCTION_STOP_CHECK_PORTS: StopCheckShellPorts = Object.freeze({
-  repositoryRoot: observeAttemptRepositoryRoot,
+  attemptRoot: observeAttemptRepositoryRoot,
   acquireRunner: acquireRunnerLock,
   runCheck: (check, root) => runCompletionCheck(check, root),
   readReport: (path: string) => Uint8Array.from(readRunBytesNoFollow(path)),

@@ -173,7 +173,7 @@ describe("helper owner-check — the record a stop reads", () => {
     let runs = 0;
     const result = await createOwnerCheckHandler({
       write: (text) => { printed += text; },
-      repositoryRoot: () => ({ ok: true, root: attemptRootAt(canonicalRoot(repo.root)) }),
+      attemptRoot: () => ({ ok: true, root: attemptRootAt(canonicalRoot(repo.root)) }),
       run: (input) => { runs++; return runTaskOwnerCheck(input); },
       now: () => Date.now(),
       recordDirectory: records,
@@ -251,7 +251,7 @@ describe("helper owner-check — the record a stop reads", () => {
   it("prints `unavailable`, runs nothing and records nothing without a repository root", async () => {
     const repo = build({ waveChanges: "owner", matrixTest: "discriminating" });
     const records = recordDirectory();
-    const { result, printed, runs } = await helped(repo, records, { repositoryRoot: () => ({ ok: false, reason: "no Git repository here" }) });
+    const { result, printed, runs } = await helped(repo, records, { attemptRoot: () => ({ ok: false, reason: "no Git repository here" }) });
     expect(result).toEqual({ kind: "passthrough" });
     expect(printed).toBe("Task owner check for T1: unavailable — no Git repository here. It did not decide and will not block your stop.\n");
     expect(runs).toBe(0);

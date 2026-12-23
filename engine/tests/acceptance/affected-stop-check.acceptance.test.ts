@@ -300,7 +300,7 @@ function fakePorts(at: Project, options: FakeOptions = {}) {
   };
 
   const ports: Ports = {
-    repositoryRoot: () => ({ ok: true, root: attemptRootAt(at.canonicalRoot) }),
+    attemptRoot: () => ({ ok: true, root: attemptRootAt(at.canonicalRoot) }),
     acquireRunner: () => {
       const me = `lock-${Math.random()}`;
       if (lock.holder !== null) return { kind: "held", reason: `another stop (${lock.holder}) is running the stop-check runners` };

@@ -97,7 +97,7 @@ const stop = JSON.stringify({ session_id: SESSION, agent_id: AGENT, agent_type: 
 
 /** Ports that never decide: the repository root is unavailable, so the check notes and the stop proceeds. */
 const inertPorts = (): StopCheckShellPorts => ({
-  repositoryRoot: () => ({ ok: false, reason: "repository root unavailable in this fixture" }),
+  attemptRoot: () => ({ ok: false, reason: "repository root unavailable in this fixture" }),
   acquireRunner: () => ({ kind: "acquired", release: () => null }),
   runCheck: async () => { throw new Error("unused"); },
   readReport: () => new Uint8Array(),
@@ -190,7 +190,7 @@ describe("dispatch runs the Acceptance Stop Check before settlement", () => {
     const cleanup: HookHandler = async (stdin) => { cleanupCalls.push(stdin); return { kind: "passthrough" }; };
     const ports: StopCheckShellPorts = {
       ...inertPorts(),
-      repositoryRoot: () => { throw new Error("git exploded"); },
+      attemptRoot: () => { throw new Error("git exploded"); },
     };
 
     const result = await runDispatch(stop, [], cleanup, ports);
@@ -252,14 +252,14 @@ describe("a stop-check note reaches the orchestrating session (#121)", () => {
     const root = project();
     sidecar(writeStateWithoutRunners(root));
 
-    const result = await runDispatch(stop, [], async () => ({ kind: "passthrough" }), { ...inertPorts(), repositoryRoot: () => canonicalRoot(root) });
+    const result = await runDispatch(stop, [], async () => ({ kind: "passthrough" }), { ...inertPorts(), attemptRoot: () => canonicalRoot(root) });
 
     expect(JSON.stringify(result)).not.toContain("stop checks noted");
     expect(existsSync(stopCheckNotePath(SESSION, AGENT))).toBe(false);
   });
 });
 
-function canonicalRoot(root: string): ReturnType<StopCheckShellPorts["repositoryRoot"]> {
+function canonicalRoot(root: string): ReturnType<StopCheckShellPorts["attemptRoot"]> {
   const parsed = parseCanonicalRepositoryRoot(root);
   return parsed.ok ? { ok: true, root: attemptRootAt(parsed.value) } : { ok: false, reason: "root" };
 }
@@ -268,7 +268,7 @@ function canonicalRoot(root: string): ReturnType<StopCheckShellPorts["repository
 function failingAcceptancePorts(root: string): StopCheckShellPorts {
   return {
     ...inertPorts(),
-    repositoryRoot: () => canonicalRoot(root),
+    attemptRoot: () => canonicalRoot(root),
     runCheck: async (check) => {
       const bytes = new TextEncoder().encode(
         `<testsuites tests="1" failures="1"><testsuite name="s" tests="1" failures="1"><testcase classname="${SURFACE.acceptance}" name="AS-001: one valid call wins">` +

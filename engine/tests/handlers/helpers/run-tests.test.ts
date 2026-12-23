@@ -121,7 +121,7 @@ async function helper(
   const handler = createRunTestsHandler({
     write: (text) => { stdout.push(text); },
     writeDiagnostic: (text) => { stderr.push(text); },
-    repositoryRoot: () => ({ ok: true, root: attemptRootAt(at.root) }),
+    callerRoot: () => ({ ok: true, root: attemptRootAt(at.root) }),
     acquireRunner: () => ({ kind: "acquired", release: () => { released++; return null; } }),
     runCheck: async (command): Promise<CompletionCheckRunnerResult> => {
       launches.push(command);

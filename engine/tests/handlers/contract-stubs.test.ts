@@ -78,7 +78,7 @@ type Seen = { atCheck: Readonly<Record<string, boolean>> | null };
  *  check first reached for the repository root. */
 function observingPorts(repo: SkeletonRepo, seen: Seen): StopCheckShellPorts {
   return {
-    repositoryRoot: () => {
+    attemptRoot: () => {
       if (seen.atCheck === null) seen.atCheck = Object.fromEntries(CT1_STUBS.map((path) => [path, existsSync(join(repo.root, path))]));
       return { ok: false, reason: "the test's stop check does not decide" };
     },
