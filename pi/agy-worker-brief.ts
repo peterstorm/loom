@@ -6,8 +6,8 @@
  * its disposable worktree and nothing else. So the packet is copied into that
  * worktree, in the run directory's own layout, and the prompt names each copy.
  *
- * `agyWorkerRequestRefusal` is the one rule for which requests that is enough
- * for. The spawn lifecycle asks it before any attempt is claimed. The brief
+ * `agyRequestOf` is the one rule for which requests that is enough for. The
+ * spawn lifecycle asks it before any attempt is claimed, and delivery again. The brief
  * also carries the schema agy holds the final answer to: the real agy put a
  * correct verdict in a code fence, and the run refused it (loom#438).
  */
@@ -41,18 +41,31 @@ const ANSWER_SCHEMAS: ReadonlyMap<LoomAgentName, string> = new Map<LoomAgentName
   [SECURITY_VERIFIER_ROLE, VERIFICATION_RESULT_JSON_SCHEMA],
 ]);
 
-/** Why an agy worker cannot do this spawn's issued request, or null when it can, or when the task carries no request. */
-export function agyWorkerRequestRefusal(agent: LoomAgentName, task: string): string | null {
+type IssuedTaskIdentity = Extract<ReturnType<typeof parseIssuedTaskIdentity>, { contextDigest: ContextDigest }>;
+
+/** What a task asks of an agy worker: no issued request, one it cannot do, or one whose answer must fit `answerSchema`. */
+type AgyRequest =
+  | Readonly<{ kind: "unbound" }>
+  | Readonly<{ kind: "refused"; reason: string }>
+  | Readonly<{ kind: "issued"; identity: IssuedTaskIdentity; answerSchema: string }>;
+
+function agyRequestOf(agent: LoomAgentName, task: string): AgyRequest {
   const identity = parseIssuedTaskIdentity(task);
-  if (identity.kind === "unbound") return null;
-  if (identity.kind === "malformed") return `loom_agy_worker refuses this task: ${identity.reason}`;
-  const refused = (reason: string): string => `loom_agy_worker cannot do issued request ${identity.requestId}: ${reason}; use subagent.`;
-  if (!ANSWER_SCHEMAS.has(agent)) {
-    return refused(`it returns only a final answer, and ${agent} must also prove what it read`);
-  }
+  if (identity.kind === "unbound") return { kind: "unbound" };
+  if (identity.kind === "malformed") return { kind: "refused", reason: `loom_agy_worker refuses this task: ${identity.reason}` };
+  const refused = (reason: string): AgyRequest =>
+    ({ kind: "refused", reason: `loom_agy_worker cannot do issued request ${identity.requestId}: ${reason}; use subagent.` });
+  const answerSchema = ANSWER_SCHEMAS.get(agent);
+  if (answerSchema === undefined) return refused(`it returns only a final answer, and ${agent} must also prove what it read`);
   return namesPanelView(task)
     ? refused("this panel reads a view of the predecessor run, which an agy worker is not given")
-    : null;
+    : { kind: "issued", identity, answerSchema };
+}
+
+/** Why an agy worker cannot do this spawn's issued request, or null when it can, or when the task carries no request. */
+export function agyWorkerRequestRefusal(agent: LoomAgentName, task: string): string | null {
+  const request = agyRequestOf(agent, task);
+  return request.kind === "refused" ? request.reason : null;
 }
 
 /** One packet section, as a file the worker can read. */
@@ -64,17 +77,16 @@ const briefDirectory = (worktreeRoot: string, digest: ContextDigest): string => 
 
 /**
  * Copy the Context Packet an issued task names into the worktree. Null when
- * the task carries no request. Throws when agy cannot answer for `agent`, or
- * the packet cannot be read or is not the one the task's digest names: a
+ * the task carries no request. Throws when an agy worker cannot do the request,
+ * or the packet cannot be read or is not the one the task's digest names: a
  * worker without its brief would still answer.
  */
 export function deliverAgyWorkerBrief(worktreeRoot: string, agent: LoomAgentName, task: string): AgyWorkerBrief | null {
-  const identity = parseIssuedTaskIdentity(task);
-  if (identity.kind === "unbound") return null;
+  const request = agyRequestOf(agent, task);
+  if (request.kind === "unbound") return null;
+  if (request.kind === "refused") throw new Error(request.reason);
+  const { identity, answerSchema } = request;
   const unavailable = (detail: string): Error => new Error(`Cannot give the agy worker its brief: ${detail}`);
-  if (identity.kind === "malformed") throw unavailable(identity.reason);
-  const answerSchema = ANSWER_SCHEMAS.get(agent);
-  if (answerSchema === undefined) throw unavailable(`${agent} does not settle a request with its final answer alone`);
   const source = parseIssuedContextPath(task, identity);
   if (!source.ok) throw unavailable(source.error);
   const stored = readStoredContextPacketFile(source.value, CONTEXT_PACKET_BOUNDS);

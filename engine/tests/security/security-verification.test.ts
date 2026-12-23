@@ -17,6 +17,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { mintAgentRosterSlot, parseArtifactDigest, parseContextDigest } from "../../src/core/orchestration-contract";
+import { isVisibleText } from "../../src/core/security-audit-contract";
 import { parseSecurityFindings, type SecurityFinding } from "../../src/core/security-findings";
 import { parseVerificationVerdicts, type VerificationVerdict } from "../../src/core/security-adjudication";
 import {
@@ -73,15 +74,17 @@ describe("the result envelope as a JSON Schema (loom#438)", () => {
   const answer = { schemaVersion: 1, kind: "security-verification-result", verdicts: [vote] };
 
   it("property: allows every answer the parser reads, so a worker held to it loses none", () => {
-    const text = fc.constantFrom("", " ", "seen in src/a.ts:3", "api/login:sqli-email");
-    const field = fc.oneof(text, fc.constantFrom("critical", "advisory", null, 1));
-    const votes = fc.array(fc.record({ fingerprint: text, vote: field, reason: field, missingFact: field }), { maxLength: 3 });
+    const text = fc.string({ unit: "binary", minLength: 1, maxLength: 40 }).map((prose) => `seen: ${prose}`).filter(isVisibleText);
+    const votes = fc.array(fc.record({
+      fingerprint: fc.constantFrom("api/login:sqli-email", "core/auth:token-reuse"),
+      vote: fc.constantFrom("critical", "advisory"),
+      reason: text,
+      missingFact: fc.option(text),
+    }), { minLength: 1, maxLength: 3 });
     fc.assert(fc.property(votes, (verdicts) => {
       const candidate = { ...answer, verdicts };
-      fc.pre(parseVerificationResultWire(candidate).ok);
-      expect(allows(candidate)).toBe(true);
+      expect([parseVerificationResultWire(candidate).ok, allows(candidate)]).toEqual([true, true]);
     }));
-    expect(allows(answer)).toBe(true);
   });
 
   it.each<[string, unknown]>([

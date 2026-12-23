@@ -80,7 +80,7 @@ describe("delivering the brief", () => {
 
   it("carries the schema of the role's answer, and refuses a role whose request needs more than an answer", async () => {
     const task = await issuedTask();
-    expect(() => deliverAgyWorkerBrief(worktree, "code-reviewer", task)).toThrow("code-reviewer does not settle a request with its final answer alone");
+    expect(() => deliverAgyWorkerBrief(worktree, "code-reviewer", task)).toThrow("code-reviewer must also prove what it read; use subagent.");
     expect(deliverAgyWorkerBrief(worktree, "review-verifier-agent", task)?.answerSchema).toBe(REFUTATION_VERDICT_SCHEMA_V1);
     rmSync(worktree, { recursive: true });
     mkdirSync(worktree);
