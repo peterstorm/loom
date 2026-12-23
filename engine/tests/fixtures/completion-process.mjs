@@ -47,6 +47,12 @@ switch (mode) {
   case "parent-exits-with-descendant":
     spawnSentinelDescendant(reportPath, () => process.exit(0));
     break;
+  case "parent-crashes-with-descendant":
+    spawnSentinelDescendant(reportPath, () => {
+      process.stderr.write(`${"y".repeat(600)}ENOENT: no report directory\n`);
+      process.exit(7);
+    });
+    break;
   case "timeout-with-descendant":
     spawnSentinelDescendant(reportPath, () => setInterval(() => undefined, 1_000));
     break;

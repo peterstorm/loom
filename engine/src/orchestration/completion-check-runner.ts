@@ -674,6 +674,14 @@ function decideSurvivingEscalation(phase: LeaderReapingPhase): SurvivingEscalati
 }
 export { decideSurvivingEscalation };
 
+const LAST_WORDS_CHARS = 500;
+
+/** What a runner that failed said last, so a refusal about its process tree does not hide why it failed. */
+function lastWords(exitCode: number | null, { stderrTail }: CompletionCheckDiagnostics): string {
+  const said = stderrTail.trim();
+  return exitCode === 0 || said === "" ? "" : `; its stderr ended: ${said.slice(-LAST_WORDS_CHARS)}`;
+}
+
 /** One settled-observation refusal builder for the two post-close-style
  *  flows (parent closed; leader-reaped trigger). The parent-closed prose is
  *  substring-pinned by three integration fragments (EPERM confirmation,
@@ -1070,13 +1078,14 @@ async function runProjectCommand(
         reportMode,
       );
     }
+    const output = diagnostics(stdout, stderr);
     return failed({
       kind: "process-tree-survived",
       message: `completion parent closed with exit code ${trigger.observation.exitCode ?? "none"} while process-group ${processGroupId} descendants remained; ` +
-        "the runner waited for them to exit without signalling an unbound numeric group id",
+        `the runner waited for them to exit without signalling an unbound numeric group id${lastWords(trigger.observation.exitCode, output)}`,
       exitCode: trigger.observation.exitCode,
       signal: trigger.observation.signal,
-      diagnostics: diagnostics(stdout, stderr),
+      diagnostics: output,
     });
   }
 

@@ -219,6 +219,20 @@ describe("completion check process shell", () => {
     expect(result.checkResult.outcome).toMatchObject({ kind: "spawn-failed" });
   });
 
+  it("says why a parent failed when its descendants outlive it", async () => {
+    const result = await runCompletionCheck(check("parent-crashes-with-descendant", {
+      args: ["completion-process.mjs", "parent-crashes-with-descendant", "parent-exit-sentinel"],
+    }), fixtureRoot(), { terminationGraceMs: 250, hardKillWaitMs: 2_000 });
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        kind: "process-tree-survived",
+        exitCode: 7,
+        message: expect.stringMatching(/closed with exit code 7 while .*; its stderr ended: y{473}ENOENT: no report directory$/),
+      },
+    });
+  });
+
   it("rejects a successful parent whose redirected descendant survives without signalling after leader close", async () => {
     const root = fixtureRoot();
     const sentinel = join(root, "parent-exit-sentinel");
@@ -228,7 +242,7 @@ describe("completion check process shell", () => {
 
     expect(result).toMatchObject({
       ok: false,
-      error: { kind: "process-tree-survived", exitCode: 0, signal: null },
+      error: { kind: "process-tree-survived", exitCode: 0, signal: null, message: expect.not.stringContaining("stderr") },
     });
     expect(existsSync(sentinel)).toBe(true);
   });
