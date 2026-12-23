@@ -68,7 +68,8 @@ function lstatIfPresent(path: string) {
   }
 }
 
-function worktreeLeaf(root: string, listed: string): WorktreeLeaf {
+/** The node at one path, spelled as Git lists paths (a trailing `/` marks an embedded repository). Git need not list it. */
+export function worktreeLeaf(root: string, listed: string): WorktreeLeaf {
   // `ls-files --others` lists an untracked embedded repository as `dir/`.
   if (listed.endsWith("/")) return Object.freeze({ kind: "unsupported", path: listed.slice(0, -1) });
   const segments = listed.split("/");

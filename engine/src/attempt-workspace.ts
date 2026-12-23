@@ -37,6 +37,11 @@ export type AttemptCodeRoot<Root extends ResolvedBaseDirectory = ResolvedBaseDir
 /** An attempt's code root that is also a canonical Git worktree root, as the runners and their lock need it. */
 export type AttemptRepositoryRoot = AttemptCodeRoot<CanonicalRepositoryRoot>;
 
+declare const ISOLATED_CODE_ROOT: unique symbol;
+
+/** The code root of an attempt that has a worktree of its own: what an installation reads from, which the main tree can never be. */
+export type IsolatedCodeRoot = AttemptRepositoryRoot & { readonly [ISOLATED_CODE_ROOT]: true };
+
 /** An attempt's code root, or why it cannot be named. */
 export type AttemptRootObservation<Root extends ResolvedBaseDirectory = ResolvedBaseDirectory> =
   | Readonly<{ ok: true; root: AttemptCodeRoot<Root> }>
@@ -46,8 +51,9 @@ export type AttemptRootObservation<Root extends ResolvedBaseDirectory = Resolved
 const sharedTreeCodeRoot = <Root extends ResolvedBaseDirectory>(mainTree: Root): AttemptCodeRoot<Root> =>
   mainTree as AttemptCodeRoot<Root>;
 
-/** The code root of an attempt that works in a worktree of its own. Only its preparation (`orchestration/attempt-worktree.ts`) calls this. */
-export const isolatedCodeRoot = (worktree: CanonicalRepositoryRoot): AttemptRepositoryRoot => worktree as AttemptRepositoryRoot;
+/** The code root of an attempt that works in a worktree of its own; null for the main tree. Only `orchestration/attempt-worktree.ts` calls this. */
+export const isolatedCodeRoot = (mainTree: CanonicalRepositoryRoot, worktree: CanonicalRepositoryRoot): IsolatedCodeRoot | null =>
+  worktree === mainTree ? null : worktree as IsolatedCodeRoot;
 
 /**
  * The code root of an attempt registered in the TaskGraph at `stateFilePath`,

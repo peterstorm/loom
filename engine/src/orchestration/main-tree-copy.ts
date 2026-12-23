@@ -78,8 +78,8 @@ export function registeredWorktrees(repositoryRoot: string): Step<readonly Regis
 // The overlay: every path the main tree differs from HEAD in
 // ---------------------------------------------------------------------------
 
-/** Make the worktree's `path` exactly what the main tree holds there: its bytes, its link, or nothing. */
-function overlayPath(source: string, target: string, path: string): void {
+/** Make the worktree's `path` exactly what the main tree holds there: its bytes, its link, or nothing. Throws when it cannot. */
+export function copyPath(source: string, target: string, path: string): void {
   const trimmed = path.endsWith("/") ? path.slice(0, -1) : path;
   const from = absolute(source, trimmed);
   const to = absolute(target, trimmed);
@@ -109,7 +109,7 @@ function overlay(source: CanonicalRepositoryRoot, target: string): Step<void> {
   const nested = worktrees.value.map(({ path }) => path).filter((path) => path !== source && within(source, path));
   try {
     for (const path of paths.value) {
-      if (!nested.some((other) => within(other, join(source, path)))) overlayPath(source, target, path);
+      if (!nested.some((other) => within(other, join(source, path)))) copyPath(source, target, path);
     }
     return success(undefined);
   } catch (cause) {
