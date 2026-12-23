@@ -523,6 +523,23 @@ describe("helper mutation-check over a real repository", () => {
     expect(late).toMatchObject({ kind: "unavailable", reason: expect.stringContaining("changed tests not asked first: src/alone.test.mjs (fails alone)") });
   });
 
+  it("tries the changed test the change wrote most of first, and says which ones it had no time for", async () => {
+    const at = taskMutationRepo({ tests: "strong" });
+    at.write("src/a.test.mjs", 'export const cases = [{ name: "touched", run: () => {} }];\n');
+    let readings = 0;
+    // The start, the trials' deadline and the first trial read the clock four times; then no trial fits.
+    const now = () => { readings += 1; return readings <= 4 ? 0 : 300_000; };
+    expect(await mutateChange(at, { tests: ["src/a.test.mjs", "src/gone.test.mjs", LEDGER.test], order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 }, now }))
+      .toMatchObject({ kind: "unavailable", reason: expect.stringContaining("changed tests not asked first: src/a.test.mjs (no time to try it alone), src/gone.test.mjs (no time to try it alone)") });
+  });
+
+  it("is unavailable, naming the test, when a changed test cannot be read", async () => {
+    const at = taskMutationRepo({ tests: "strong" });
+    chmodSync(join(at.root, LEDGER.test), 0o000);
+    expect(await mutateChange(at, { order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 } }))
+      .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/src\/ledger\.test\.mjs/) });
+  });
+
   it("keeps the finished file's mutants when the next one's run breaks", async () => {
     const at = taskMutationRepo({ tests: "weak" });
     at.write("src/audit.mjs", GUARDED_IMPL);
