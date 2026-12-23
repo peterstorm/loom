@@ -9,8 +9,8 @@
  * written into the worktree never governs it. Only `LOOM_STATE_PATH` goes
  * before it: it names its graph outright.
  *
- * That lock is written once the attempt's agent has started, by hooks that
- * already run inside the worktree. Until then, and for any other agent Claude
+ * Loom records whose worktree it is once the attempt's agent has started, by
+ * hooks that already run inside it. Until then, and for any other agent Claude
  * Code isolates, the project the worktree was made for governs it
  * (`projectOfAgentWorktree`).
  *

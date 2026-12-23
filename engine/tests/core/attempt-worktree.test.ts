@@ -4,13 +4,12 @@ import { describe, expect, it } from "vitest";
 import {
   attemptBaseRef,
   attemptOfBaseRef,
-  attemptOfWorktree,
   decideClaim,
   decideSweep,
   mayInstallPackages,
   type SeenWorktree,
 } from "../../src/core/attempt-worktree";
-import { attemptLockReason, type AttemptName } from "../../src/core/attempt-name";
+import { attemptLabel, attemptOfLabel, type AttemptName } from "../../src/core/attempt-name";
 import { attemptNamed } from "../fixtures/attempt-code-root";
 
 const MINE = attemptNamed("a");
@@ -18,21 +17,21 @@ const OTHER = attemptNamed("b");
 const ELSEWHERE = attemptNamed("a", "/another/active_task_graph.json");
 
 const worktree = (path: string, attempt: AttemptName | null, present = true): SeenWorktree =>
-  ({ path, lockReason: attempt === null ? null : attemptLockReason(attempt), present });
+  ({ path, lockReason: null, owner: attempt, present });
 
 describe("an attempt's name", () => {
-  it("is read back from its lock and from its base's ref", () => {
+  it("is read back from its label and from its base's ref", () => {
     for (const attempt of [MINE, OTHER, ELSEWHERE]) {
-      expect(attemptOfWorktree(worktree("/w", attempt))).toEqual(attempt);
+      expect(attemptOfLabel(attemptLabel(attempt))).toEqual(attempt);
       expect(attemptOfBaseRef(attemptBaseRef(attempt))).toEqual(attempt);
     }
   });
 
   it.each([
-    null, "", `claude agent ${"a".repeat(64)}`, "loom attempt abc", "loom attempt ", `loom attempt ${"a".repeat(64)}`,
+    "", `claude agent ${"a".repeat(64)}`, "loom attempt abc", "loom attempt ", `loom attempt ${"a".repeat(64)}`,
     `some attempt ${"a".repeat(64)}/${"b".repeat(64)}`, `loom attempt ${"a".repeat(64)}/`, `loom attempt x/${"a".repeat(64)}`, `loom attempt ${"a".repeat(64)}/${"b".repeat(64)}/more`,
-  ])("is not in a lock that says %j", (lockReason) => {
-    expect(attemptOfWorktree({ path: "/w", lockReason })).toBeNull();
+  ])("is not in %j", (label) => {
+    expect(attemptOfLabel(label)).toBeNull();
   });
 });
 

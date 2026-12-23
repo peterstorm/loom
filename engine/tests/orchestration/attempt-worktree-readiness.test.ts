@@ -127,7 +127,7 @@ async function blockAndRearm(one: ArmedClaudeImplementation): Promise<Implementa
 }
 
 describe("the worktree of a retry", () => {
-  it("continues the unfinished attempt's files, and reports them lost once its worktree is gone", async () => {
+  it("continues the unfinished attempt's files", async () => {
     const one = await arm("on");
     const first = worktree(one.root, "agent-1");
     expect(ready(one, first)).toEqual(OK);
@@ -139,13 +139,16 @@ describe("the worktree of a retry", () => {
     expect(readFileSync(join(second, ARMED_ARTIFACT), "utf8")).toBe("half finished\n");
   });
 
-  it("is refused when the unfinished attempt's worktree was deleted", async () => {
+  it("starts from the main tree when the harness deleted the unfinished attempt's worktree, as it does when the agent changed nothing", async () => {
     const one = await arm("on");
     const first = worktree(one.root, "agent-1");
     expect(ready(one, first)).toEqual(OK);
     const retry = await blockAndRearm(one);
-    rmSync(first, { recursive: true });
-    expect(ready(one, worktree(one.root, "agent-2"), retry)).toEqual({ ok: false, error: expect.stringMatching(/^the worktree of the failed attempt .* is gone/) });
+    git(one.root, ["worktree", "remove", "--force", "--force", first]);
+    write(one.root, ARMED_ARTIFACT, "changed since\n");
+    const second = worktree(one.root, "agent-2");
+    expect(ready(one, second, retry)).toEqual(OK);
+    expect(readFileSync(join(second, ARMED_ARTIFACT), "utf8")).toBe("changed since\n");
   });
 
   it("starts from the main tree when the earlier attempt was never prepared", async () => {
@@ -158,6 +161,7 @@ describe("the worktree of a retry", () => {
 
   it("reports an earlier attempt whose base cannot be read", async () => {
     const one = await arm("on");
+    expect(ready(one, worktree(one.root, "agent-1"))).toEqual(OK);
     const retry = await blockAndRearm(one);
     const ref = attemptBaseRef({ graph: attemptGraphAt(CanonicalTaskGraphPath(one.statePath)), authorityDigest: one.authority.authorityDigest });
     git(one.root, ["update-ref", ref, "HEAD:.gitignore"]);

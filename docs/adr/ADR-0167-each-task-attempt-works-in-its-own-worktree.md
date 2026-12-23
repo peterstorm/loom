@@ -46,7 +46,8 @@ settles as implemented.**
   the attempt's code. The code root has a type of its own, so the graph's root cannot be passed for it. Hooks, helpers, stop checks and
   settlement take the code root from that record, never from the State File's path.
 - **Preparation.** The harness creates the worktree: Claude Code through the rewritten Agent call, Pi through Loom before
-  the spawn. Loom then sets it to the main tree's HEAD plus its uncommitted files, by the overlay ADR-0038 already uses,
+  the spawn. Claude Code's hooks for the agent run inside it before Loom has claimed it, so until then the State File of
+  the project whose `.claude/worktrees/agent-*` it is governs it. Loom then sets it to the main tree's HEAD plus its uncommitted files, by the overlay ADR-0038 already uses,
   and records the resulting tree as the attempt's base. Until that record exists, every tool call of the agent that could
   write is refused. A failed preparation is an environment fault and spends no attempt. An attempt has one worktree: while
   its directory exists, a second is refused, and once that is gone another is prepared from the start. A declared file Git
@@ -79,8 +80,9 @@ settles as implemented.**
   today.
 - **Dependents.** A dependent's worktree is prepared after its blocker's files are installed, so it sees them.
 - **Retries.** A retry gets a new worktree holding the failed attempt's declared files, as it would find them today. The
-  base stays that of the first attempt. Once the failed worktree is gone there is nothing to carry over, and preparing the
-  retry is refused.
+  base stays that of the first attempt. Claude Code deletes the worktree of an agent that changed nothing, so an
+  attempt whose worktree is gone left nothing to carry over: the retry continues the newest earlier one that is still
+  there, or starts from the main tree.
 - **Distill.** The Distill Task runs alone after its siblings and uses the same path. Its restore becomes "install
   nothing".
 - **Load.** The runner lock is per tree, so isolated Tasks would run their suites all at once. A linked worktree therefore
@@ -92,9 +94,11 @@ settles as implemented.**
   isolation still applies, and the run reports that containment is off.
 - **Clean-up.** A worktree is removed at the first dispatch after its settlement, or when the graph closes; not at the
   settlement itself, because the agent's other stop hooks may still run in it. One that failed, conflicted or lost its agent is kept
-  for the retry, and swept when its Task settles or the graph closes. A Git lock on the worktree names its attempt and the graph that owns it, and so
-  does the Git ref that keeps the attempt's base. The sweep finds what a crash left without any other record, and one graph
-  never clears another's attempts in the same repository.
+  for the retry, and swept when its Task settles or the graph closes. A file of Loom's in the directory Git keeps for the
+  worktree names its attempt and the graph that owns it, and so does the Git ref that keeps the attempt's base. Git's lock
+  carries the same name while the agent works, but Claude Code unlocks a worktree when its agent ends (probed on 2.1.354),
+  so nothing reads it. The sweep finds what a crash left without any other record, drops the `worktree-agent-…` branch
+  Claude Code leaves behind, and one graph never clears another's attempts in the same repository.
 
 ### Order of work
 Each step is its own pull request.

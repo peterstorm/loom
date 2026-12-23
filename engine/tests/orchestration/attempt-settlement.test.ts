@@ -38,7 +38,7 @@ const managerOf = ({ statePath }: ArmedClaudeImplementation): StateManager => {
 /** Make the worktree the harness makes for `authority`'s agent, and prepare it. */
 function start(one: ArmedClaudeImplementation, name: string, authority: ImplementationAttemptAuthority = one.authority): string {
   const path = join(one.root, ".claude", "worktrees", name);
-  git(one.root, ["worktree", "add", "--quiet", "--detach", path]);
+  git(one.root, ["worktree", "add", "--quiet", "-b", `worktree-${name}`, path]);
   expect(readyAttemptWorktree({ graph: managerOf(one), authority, directory: path })).toEqual({ ok: true, value: null });
   return path;
 }
@@ -67,11 +67,14 @@ async function settle(one: ArmedClaudeImplementation, authority = one.authority,
     ledger: { kind: "read", events: [] },
   }, productionExactSettlementPorts(root.root, one.statePath));
   if (application.kind !== "applied") throw new Error(JSON.stringify(application));
+  // As Claude Code does once the agent has ended.
+  if (root.root !== one.root) git(one.root, ["worktree", "unlock", root.root]);
   return { kind: application.transition.kind, blocked: environmentBlockDetail(application) };
 }
 
 const inMain = (one: ArmedClaudeImplementation, path: string): string => readFileSync(join(one.root, path), "utf8");
 const statusOf = (one: ArmedClaudeImplementation) => managerOf(one).load().tasks[0]?.status;
+const harnessBranches = (one: ArmedClaudeImplementation): string => gitResult(one.root, ["branch", "--list", "worktree-*"]).stdout;
 const bases = (one: ArmedClaudeImplementation): string => gitResult(one.root, ["for-each-ref", "refs/loom/attempt/"]).stdout;
 
 describe("settling an attempt that worked in its own worktree", () => {
@@ -166,7 +169,7 @@ describe("clearing away worktrees", () => {
 
     const dispatched = await registerTaskExecutionBatch([{ kind: "implementation", prompt: "Task ID: T2", description: "two" }], "parallel", noAgentsNow(), one.root);
     expect(dispatched).toMatchObject({ kind: "registered", runsIn: "worktree" });
-    expect([existsSync(first), existsSync(second), bases(one)]).toEqual([false, false, ""]);
+    expect([existsSync(first), existsSync(second), bases(one), harnessBranches(one)]).toEqual([false, false, "", ""]);
   });
 
   it("does not hold up a dispatch when one cannot be cleared, and says so", async () => {

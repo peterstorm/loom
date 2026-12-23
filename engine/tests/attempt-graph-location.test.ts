@@ -1,6 +1,6 @@
 /**
  * Which TaskGraph governs a process in an attempt's worktree (ADR-0167), over
- * real repositories: the one its Git lock names. The engine and its launcher
+ * real repositories: the one its record names. The engine and its launcher
  * must agree, because each picks the graph before the other has run.
  */
 import { mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attemptStateFile } from "../src/attempt-graph-location";
 import { locateDeclaredTaskGraph } from "../src/config";
-import { attemptLockReason } from "../src/core/attempt-name";
+import { recordAttempt } from "../src/attempt-record";
 import { canonicalTaskGraphPath, type HarnessDirectoryName } from "../src/core/engine-owned-paths";
 import { launchTaskGraphPath } from "../src/engine-launch";
 import { attemptNamed } from "./fixtures/attempt-code-root";
@@ -43,10 +43,8 @@ function worktreeOf(root: string, name: string): string {
   return path;
 }
 
-/** Lock `worktree` for an attempt of the graph at `stateFile`. */
-const lockFor = (root: string, worktree: string, stateFile: string): void => {
-  git(root, ["worktree", "lock", "--reason", attemptLockReason(attemptNamed("a", stateFile)), worktree]);
-};
+/** Record `worktree` as an attempt's of the graph at `stateFile`. */
+const recordFor = (worktree: string, stateFile: string): void => recordAttempt(worktree, attemptNamed("a", stateFile));
 
 const located = (directory: string): string => {
   const graph = locateDeclaredTaskGraph(directory);
@@ -59,7 +57,7 @@ describe("the TaskGraph of an attempt's worktree", () => {
     const root = repository();
     const graph = graphIn(root, harness);
     const worktree = worktreeOf(root, "one");
-    lockFor(root, worktree, graph);
+    recordFor(worktree, graph);
     for (const directory of [worktree, join(worktree, "src")]) {
       expect(located(directory)).toBe(graph);
       expect(launchTaskGraphPath({}, directory)).toBe(graph);
@@ -70,7 +68,7 @@ describe("the TaskGraph of an attempt's worktree", () => {
     const root = repository();
     const graph = graphIn(root);
     const worktree = worktreeOf(root, "one");
-    lockFor(root, worktree, graph);
+    recordFor(worktree, graph);
     graphIn(worktree);
     expect(located(worktree)).toBe(graph);
     expect(launchTaskGraphPath({}, worktree)).toBe(graph);
@@ -82,7 +80,7 @@ describe("the TaskGraph of an attempt's worktree", () => {
     const orchestrating = worktreeOf(root, "orchestrating");
     const graph = graphIn(orchestrating);
     const worktree = worktreeOf(root, "one");
-    lockFor(root, worktree, graph);
+    recordFor(worktree, graph);
     expect(located(worktree)).toBe(graph);
     expect(launchTaskGraphPath({}, worktree)).toBe(graph);
   });
@@ -90,7 +88,7 @@ describe("the TaskGraph of an attempt's worktree", () => {
   it("is a refusal when no tree of the repository holds it: the attempt's guards are never silently off", () => {
     const root = repository();
     const worktree = worktreeOf(root, "one");
-    lockFor(root, worktree, "/elsewhere/.claude/state/active_task_graph.json");
+    recordFor(worktree, "/elsewhere/.claude/state/active_task_graph.json");
     const refusal = locateDeclaredTaskGraph(worktree);
     expect(refusal.ok ? null : refusal.error.reason).toContain("no tree of its repository holds the TaskGraph it belongs to");
     expect(() => launchTaskGraphPath({}, worktree)).toThrow("no tree of its repository");
@@ -99,7 +97,7 @@ describe("the TaskGraph of an attempt's worktree", () => {
   it("leaves the explicit LOOM_STATE_PATH in charge", () => {
     const root = repository();
     const worktree = worktreeOf(root, "one");
-    lockFor(root, worktree, graphIn(root));
+    recordFor(worktree, graphIn(root));
     const override = join(root, "other-graph.json");
     writeFileSync(override, "{}\n");
     expect(launchTaskGraphPath({ LOOM_STATE_PATH: override }, worktree)).toBe(override);
@@ -126,7 +124,7 @@ describe("the TaskGraph of an attempt's worktree", () => {
     const root = repository();
     const graph = graphIn(root);
     const worktree = worktreeOf(root, "one");
-    lockFor(root, worktree, graph);
+    recordFor(worktree, graph);
     unlinkSync(graph);
     expect(located(worktree)).toBe(graph);
   });
@@ -134,8 +132,8 @@ describe("the TaskGraph of an attempt's worktree", () => {
   it("is a refusal when Git's own files cannot be read", () => {
     const root = repository();
     const worktree = worktreeOf(root, "one");
-    lockFor(root, worktree, graphIn(root));
-    const lock = join(root, ".git", "worktrees", "one", "locked");
+    recordFor(worktree, graphIn(root));
+    const lock = join(root, ".git", "worktrees", "one", "loom-attempt");
     rmSync(lock);
     mkdirSync(lock);
     expect(attemptStateFile(worktree).ok).toBe(false);
@@ -146,7 +144,7 @@ describe("the TaskGraph of an attempt's worktree", () => {
     const graph = graphIn(root);
     const worktree = worktreeOf(root, "one");
     worktreeOf(root, "other");
-    lockFor(root, worktree, graph);
+    recordFor(worktree, graph);
     rmSync(join(root, ".git", "worktrees", "other", "gitdir"));
     expect(located(worktree)).toBe(graph);
   });

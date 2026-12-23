@@ -1,22 +1,18 @@
 /**
- * What Git itself records about an attempt's worktree (ADR-0167), and what
- * claiming one or sweeping the leftovers does about it. The lock keeps Git and
- * the harness from pruning the worktree; its reason names the attempt and the
- * graph that owns it, and so does the ref of the attempt's base. A sweep finds
- * both after a crash without any other record. Pure.
+ * What the repository records about an attempt's worktree (ADR-0167), and what
+ * claiming one or sweeping the leftovers does about it. A record Git keeps with
+ * the worktree names the attempt and the graph that owns it, and so does the
+ * ref of the attempt's base, so a sweep finds both after a crash. While its
+ * agent works, Git's lock keeps the worktree from being pruned. Pure.
  */
 import type { TaskGraph } from "../types";
-import { attemptNamedAfter, attemptOfLock, spelledAttempt, type AttemptGraph, type AttemptName } from "./attempt-name";
+import { attemptNamedAfter, spelledAttempt, type AttemptGraph, type AttemptName } from "./attempt-name";
 import type { ImplementationAuthorityDigest } from "./implementation-completion";
 import type { ScopeTreeRef } from "./scope-tree";
 import { attemptWorktreesSetting } from "./verification-manifest";
 import type { RegisteredWorktree } from "./worktree-list";
 
 const sameAttempt = (left: AttemptName, right: AttemptName): boolean => spelledAttempt(left) === spelledAttempt(right);
-
-/** The attempt a worktree belongs to, or null when it is no attempt's. */
-export const attemptOfWorktree = ({ lockReason }: RegisteredWorktree): AttemptName | null =>
-  lockReason === null ? null : attemptOfLock(lockReason);
 
 /** The tree a Task's code is in: the main tree, or the worktree of its live attempt. */
 export type AttemptTree = Readonly<{ kind: "main" }> | Readonly<{ kind: "worktree"; authorityDigest: ImplementationAuthorityDigest }>;
@@ -44,8 +40,8 @@ export const attemptOfBaseRef = (ref: string): AttemptName | null => attemptName
 // Claiming and sweeping
 // ---------------------------------------------------------------------------
 
-/** A worktree Git lists, and whether its directory is there. Git keeps listing a locked one whose directory was deleted. */
-export type SeenWorktree = RegisteredWorktree & Readonly<{ present: boolean }>;
+/** A worktree Git lists, the attempt it belongs to if any, and whether its directory is there: Git keeps listing one that was deleted. */
+export type SeenWorktree = RegisteredWorktree & Readonly<{ owner: AttemptName | null; present: boolean }>;
 
 /** What claiming a worktree for an attempt takes. */
 export type WorktreeClaim =
@@ -56,8 +52,8 @@ export type WorktreeClaim =
   | Readonly<{ kind: "refused"; detail: string }>;
 
 /** An attempt has one worktree: `candidate` is refused while it has another whose directory is there. */
-export function decideClaim(worktrees: readonly SeenWorktree[], candidate: RegisteredWorktree, attempt: AttemptName): WorktreeClaim {
-  const owner = attemptOfWorktree(candidate);
+export function decideClaim(worktrees: readonly SeenWorktree[], candidate: SeenWorktree, attempt: AttemptName): WorktreeClaim {
+  const { owner } = candidate;
   if (owner !== null) {
     return sameAttempt(owner, attempt) ? { kind: "held" } : { kind: "refused", detail: `it belongs to attempt ${owner.authorityDigest}` };
   }
@@ -68,25 +64,22 @@ export function decideClaim(worktrees: readonly SeenWorktree[], candidate: Regis
     : { kind: "refused", detail: `the attempt already works in ${working.path}` };
 }
 
-/** The worktrees an attempt's lock is on. More than one only while a deleted one is still listed. */
-export const worktreesOf = <Worktree extends RegisteredWorktree>(worktrees: readonly Worktree[], attempt: AttemptName): readonly Worktree[] =>
-  worktrees.filter((worktree) => {
-    const owner = attemptOfWorktree(worktree);
-    return owner !== null && sameAttempt(owner, attempt);
-  });
+/** The worktrees of an attempt. More than one only while a deleted one is still listed. */
+export const worktreesOf = (worktrees: readonly SeenWorktree[], attempt: AttemptName): readonly SeenWorktree[] =>
+  worktrees.filter(({ owner }) => owner !== null && sameAttempt(owner, attempt));
 
 /** One attempt to clear away: its worktrees, and then its base, which stays while one of them does. */
 export type AttemptLeftover = Readonly<{ attempt: AttemptName; worktrees: readonly string[] }>;
 
 /** What one graph's attempts left behind: every worktree and base that is named after it and is no live attempt's. Another graph's are never among them. */
 export function decideSweep(
-  worktrees: readonly RegisteredWorktree[],
+  worktrees: readonly SeenWorktree[],
   based: readonly AttemptName[],
   graph: AttemptGraph,
   live: ReadonlySet<ImplementationAuthorityDigest>,
 ): readonly AttemptLeftover[] {
-  const locked = worktrees.flatMap((worktree) => attemptOfWorktree(worktree) ?? []);
-  const over = new Map([...locked, ...based]
+  const working = worktrees.flatMap(({ owner }) => owner ?? []);
+  const over = new Map([...working, ...based]
     .filter((attempt) => attempt.graph === graph && !live.has(attempt.authorityDigest))
     .map((attempt) => [spelledAttempt(attempt), attempt] as const));
   return [...over.values()].map((attempt) => ({ attempt, worktrees: worktreesOf(worktrees, attempt).map(({ path }) => path) }));

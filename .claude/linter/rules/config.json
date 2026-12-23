@@ -426,6 +426,7 @@
         "engine/src/state-manager",
         "engine/src/machine/evidence",
         "engine/src/attempt-workspace",
+        "engine/src/attempt-record",
         "node:",
         "zod",
         "ts-pattern"
@@ -578,7 +579,17 @@
     },
     {
       "module": "engine/src/attempt-graph-location.ts",
-      "description": "Names the TaskGraph that governs an attempt's worktree from the Git lock on it (ADR-0167). The engine launcher asks it on every invocation, so it imports only the pure core and node builtins.",
+      "description": "Names the TaskGraph that governs an attempt's worktree from Loom's record of it (ADR-0167). The engine launcher asks it on every invocation, so it imports only the pure core, that record and node builtins.",
+      "allow": [
+        "engine/src/core/",
+        "engine/src/attempt-record",
+        "node:"
+      ],
+      "deny": []
+    },
+    {
+      "module": "engine/src/attempt-record.ts",
+      "description": "Reads and writes which attempt a linked worktree belongs to, in Git's directory for that worktree (ADR-0167). The engine launcher reads it on every invocation, so it imports only the pure core and node builtins.",
       "allow": [
         "engine/src/core/",
         "node:"

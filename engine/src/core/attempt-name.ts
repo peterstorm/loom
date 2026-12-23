@@ -1,7 +1,7 @@
 /**
  * The name of one attempt that works in its own worktree (ADR-0167), and the
- * Git lock that carries it. The engine launcher reads that lock on every
- * invocation, so this is a leaf that imports next to nothing. Pure.
+ * label that marks the worktree as its. The engine launcher reads that label on
+ * every invocation, so this is a leaf that imports next to nothing. Pure.
  */
 import { isSha256Hex, sha256Hex } from "./digest";
 import type { ImplementationAuthorityDigest } from "./implementation-completion";
@@ -27,10 +27,10 @@ export function attemptNamedAfter(prefix: string, text: string): AttemptName | n
     : null;
 }
 
-const LOCK_PREFIX = "loom attempt ";
+const LABEL_PREFIX = "loom attempt ";
 
-/** The reason an attempt's worktree is locked with. */
-export const attemptLockReason = (attempt: AttemptName): string => `${LOCK_PREFIX}${spelledAttempt(attempt)}`;
+/** How an attempt's worktree is labelled: Loom's record of it, and the reason Git's lock gives. */
+export const attemptLabel = (attempt: AttemptName): string => `${LABEL_PREFIX}${spelledAttempt(attempt)}`;
 
-/** The attempt a worktree locked with `reason` belongs to, or null when it is no attempt's. */
-export const attemptOfLock = (reason: string): AttemptName | null => attemptNamedAfter(LOCK_PREFIX, reason);
+/** The attempt `label` names, or null when it names none. */
+export const attemptOfLabel = (label: string): AttemptName | null => attemptNamedAfter(LABEL_PREFIX, label);
