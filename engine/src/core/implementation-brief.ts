@@ -55,7 +55,7 @@ import { proofBaselineOf } from "./attempt-bytes";
 import { RESTORE_SOURCE_NOT_NEEDED, restoreInstructions, type RestoreSource, type RestoreSourceRead } from "./i6-restore-scope";
 import { classifyDeclaredTaskFiles } from "./test-file-classification";
 import { declaredDeletions } from "./declared-deletions";
-import { attemptWorktreesSetting, type FrozenVerificationManifest } from "./verification-manifest";
+import { isolatesAttempts, type FrozenVerificationManifest } from "./verification-manifest";
 import type { EngineRunTestEvidence } from "./test-evidence-authority";
 import { samePlanPath } from "./plan-path-match";
 import { TASK_MUTATION_STOP_CHECK_MAX_BLOCKS, TASK_OWNER_STOP_CHECK_MAX_BLOCKS } from "./affected-stop-check-types";
@@ -1071,8 +1071,6 @@ function deletedTestFilesLines(deleted: readonly string[]): readonly string[] {
 }
 
 /** The `{file_list}` section: each declared path, a Declared Deletion marked as one (ADR-0134). */
-const worksInOwnWorktree = (manifest: FrozenVerificationManifest | undefined): boolean => attemptWorktreesSetting(manifest).use === "on";
-
 /** What an agent in a worktree of its own (ADR-0167) must know of it. */
 const OWN_WORKTREE =
   "**Your own worktree (BINDING).** This project gives each attempt at a Task a Git worktree of its own, and you start at its root. " +
@@ -1087,7 +1085,7 @@ function fileListSection(task: Task, manifest: FrozenVerificationManifest | unde
       deleted.includes(path) ? `${path} — delete this file (Declared Deletion: the Task removes it from the repository)` : path),
     "None declared.",
   );
-  return worksInOwnWorktree(manifest) ? `${files}\n\n${OWN_WORKTREE}` : files;
+  return isolatesAttempts(manifest) ? `${files}\n\n${OWN_WORKTREE}` : files;
 }
 
 /** Why a brief cannot state I6: the duty's own named disagreement. */
@@ -1151,7 +1149,7 @@ function redThenGreenSection(
           "I6 is judged per attempt: an earlier attempt's red never counts for this one.",
       ...redThenGreenRemedy(task, classification, inheritedRedThenGreenFailures(task, dispatch), {
         // The agent starts at its own worktree's root, which does not exist yet when this is rendered.
-        repositoryRoot: worksInOwnWorktree(manifest) ? "." : repositoryRoot,
+        repositoryRoot: isolatesAttempts(manifest) ? "." : repositoryRoot,
         roster,
         restoreSource,
       }),

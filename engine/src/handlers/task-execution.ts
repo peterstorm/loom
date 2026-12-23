@@ -51,7 +51,7 @@ import { distillSnapshotRef, isDistillTask } from "../core/distill-task";
 import type { AttemptTree } from "../core/attempt-worktree";
 import { canonicalTaskGraphPath, projectRootOfCanonicalStatePath } from "../core/engine-owned-paths";
 import { STATE_PATH_VARIABLE } from "../core/state-file-location";
-import { attemptWorktreesSetting } from "../core/verification-manifest";
+import { isolatesAttempts } from "../core/verification-manifest";
 import { success, type DomainResult } from "../core/orchestration-contract/identity";
 import { attemptGraphOf } from "../orchestration/attempt-code-root";
 import { sweepFinishedAttempts } from "../orchestration/attempt-settlement";
@@ -239,7 +239,7 @@ export async function registerTaskExecutionBatch(
     };
   }
 
-  if (attemptWorktreesSetting(state.verification_manifest).use === "on" && !governsAgentWorktrees(statePath, repository.root)) {
+  if (isolatesAttempts(state.verification_manifest) && !governsAgentWorktrees(statePath, repository.root)) {
     return {
       kind: "block",
       message: `BLOCKED: this project gives each attempt a worktree of its own (attemptWorktrees), and the hooks of an agent in one look for the TaskGraph at ${join(repository.root, canonicalTaskGraphPath(".claude"))}; this one is at ${statePath}`,
@@ -338,7 +338,7 @@ export async function registerTaskExecutionBatch(
       // Every graph-derived preflight fact is recomputed under the State File
       // lock. The stale proofs are minted from THIS snapshot, and application
       // still compares their exact authority digests before releasing anything.
-      if (attemptWorktreesSetting(current.verification_manifest).use === "on") sweepBeforeRegistering(statePath, current);
+      if (isolatesAttempts(current.verification_manifest)) sweepBeforeRegistering(statePath, current);
       const lockedLiveness = livenessFor(current);
       const lockedPlansError = taskExecutionRegistrationError(
         current,
@@ -372,7 +372,7 @@ export async function registerTaskExecutionBatch(
     return {
       kind: "registered",
       authorities: registration.authorities,
-      runsIn: attemptWorktreesSetting(registration.state.verification_manifest).use === "on" ? "worktree" : "main",
+      runsIn: isolatesAttempts(registration.state.verification_manifest) ? "worktree" : "main",
     };
   } catch (error) {
     // The spawn is refused, so no agent runs over any attempt here and no

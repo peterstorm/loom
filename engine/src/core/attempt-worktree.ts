@@ -9,7 +9,7 @@ import type { TaskGraph } from "../types";
 import { attemptNamedAfter, spelledAttempt, type AttemptGraph, type AttemptName } from "./attempt-name";
 import type { ImplementationAuthorityDigest } from "./implementation-completion";
 import type { ScopeTreeRef } from "./scope-tree";
-import { attemptWorktreesSetting } from "./verification-manifest";
+import { isolatesAttempts } from "./verification-manifest";
 import type { RegisteredWorktree } from "./worktree-list";
 
 const sameAttempt = (left: AttemptName, right: AttemptName): boolean => spelledAttempt(left) === spelledAttempt(right);
@@ -20,7 +20,7 @@ export type AttemptTree = Readonly<{ kind: "main" }> | Readonly<{ kind: "worktre
 /** Before and after an attempt a Task's code is what the main tree holds: a settled attempt's files are installed there. */
 export function attemptTreeOf(graph: Pick<TaskGraph, "tasks" | "verification_manifest">, taskId: string): AttemptTree {
   const attempt = graph.tasks.find(({ id }) => id === taskId)?.active_implementation_attempt;
-  return attempt === undefined || attemptWorktreesSetting(graph.verification_manifest).use === "off"
+  return attempt === undefined || !isolatesAttempts(graph.verification_manifest)
     ? { kind: "main" }
     : { kind: "worktree", authorityDigest: attempt.authorityDigest };
 }

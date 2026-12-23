@@ -237,6 +237,9 @@ export const taskMutationCheckSetting = (manifest: FrozenVerificationManifest | 
 export const attemptWorktreesSetting = (manifest: FrozenVerificationManifest | undefined): AttemptWorktreesSetting =>
   manifest?.attemptWorktrees ?? SHARED_MAIN_TREE;
 
+/** Whether each attempt of the project works in a worktree of its own. */
+export const isolatesAttempts = (manifest: FrozenVerificationManifest | undefined): boolean => attemptWorktreesSetting(manifest).use === "on";
+
 /**
  * A manifest frozen since the test-file classification existed: its
  * `testFiles` is required (ADR-0025). Every post-feature freezer
