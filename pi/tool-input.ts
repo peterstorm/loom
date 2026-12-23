@@ -72,14 +72,12 @@ export function replacePiSpawnTask(raw: unknown, index: number, task: string): v
   piSpawnItem(raw, index).task = task;
 }
 
-/** Have the item at `index` start in `cwd`; the `cwd` it declared, undefined for none. Giving that back undoes it. */
-export function replacePiSpawnCwd(raw: unknown, index: number, cwd: unknown): unknown {
+/** Have the item at `index` start in `cwd`; undefined leaves it declaring none. */
+export function replacePiSpawnCwd(raw: unknown, index: number, cwd: unknown): void {
   if (!isRecord(raw)) throw new Error("Pi subagent input must be an object before its cwd is replaced");
   const entry = piSpawnItem(raw, index);
-  const declared = entry.cwd;
   if (cwd === undefined) delete entry.cwd;
   else entry.cwd = cwd;
-  return declared;
 }
 
 /** Stable per-spawn roster identity shared by tool_call and tool_result.

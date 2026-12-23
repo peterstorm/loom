@@ -162,6 +162,33 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     expect(savedTask("T1")?.["active_implementation_attempt"]).toBeUndefined();
   });
 
+  it("starts a single child at its worktree's root, whatever directory of the project the spawn named", async () => {
+    plan();
+    const pi = piProcess();
+    const input = { ...item("T1"), cwd: "src", agentScope: "user" };
+    const subagent = (event: "tool_call" | "tool_result", more: object) =>
+      pi.emit(event, { toolName: "subagent", toolCallId: "call-1", input, ...more }, session(PARENT));
+    expect(await subagent("tool_call", {})).toEqual([undefined]);
+    expect(worktrees()).toEqual([input.cwd]);
+    write(input.cwd, "src/one.ts", "one, done\n");
+    await subagent("tool_result", { content: [], details: { results: [{ agent: input.agent, task: input.task, exitCode: 0, messages: [{ role: "assistant", content: [{ type: "text", text: "Task completed" }] }] }] } });
+    expect([savedTask("T1")?.["status"], inMain("src/one.ts")]).toEqual(["implemented", "one, done\n"]);
+  });
+
+  it("clears settled attempts' worktrees at the next dispatch", async () => {
+    plan();
+    const pi = piProcess();
+    const first = [item("T1")];
+    expect(await dispatch(pi, "call-1", first)).toEqual([undefined]);
+    write(first[0]!.cwd!, "src/one.ts", "done\n");
+    await finish(pi, "call-1", first);
+    expect(worktrees()).toEqual([first[0]!.cwd]);
+    const second = [item("T2")];
+    expect(await dispatch(pi, "call-2", second)).toEqual([undefined]);
+    expect(worktrees()).toEqual([second[0]!.cwd]);
+    await finish(pi, "call-2", second, 1);
+  });
+
   it("makes none for a project that shares the main tree", async () => {
     plan("off");
     const pi = piProcess();
