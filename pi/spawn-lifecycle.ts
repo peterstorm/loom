@@ -519,7 +519,7 @@ async function reserveFromLedger(
           graphAgents,
           spawnGraphPath === null ? undefined : piSpawnCwd(event.input, 0, cwd),
         )
-      : { kind: "registered" as const, authorities: Object.freeze([]) };
+      : { kind: "registered" as const, authorities: Object.freeze([]), runsIn: "main" as const };
   } catch (error) {
     const cleanupErrors = await rollbackLifecycle();
     throw new Error(
@@ -560,6 +560,13 @@ async function reserveFromLedger(
       ])}`,
     };
   };
+  // Its agents would write to the main tree, and settlement would look for their work in worktrees nobody made.
+  if (taskRegistration.runsIn === "worktree") {
+    return refuseRegisteredBatch(
+      taskRegistration.authorities,
+      "this project's Verification Manifest gives each attempt a worktree of its own (attemptWorktrees), which Loom does not make on Pi yet; run this Wave on Claude Code",
+    );
+  }
   if (!alignment.ok) return refuseRegisteredBatch(taskRegistration.authorities, alignment.error);
   if (alignment.authoritiesBySlot.length !== spawnLifecycle.length) {
     return refuseRegisteredBatch(

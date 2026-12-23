@@ -3,9 +3,9 @@
  * real registered attempts: its declared files reach the main tree with the
  * settlement or not at all, and finished worktrees are cleared away.
  */
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { attemptsInUse } from "../../src/core/attempt-predecessors";
 import { parseIsoInstant, type ImplementationAttemptAuthority, type ImplementationAttemptSettlementReceipt } from "../../src/core/implementation-completion";
 import { environmentBlockDetail } from "../../src/core/implementation-application";
@@ -167,6 +167,23 @@ describe("clearing away worktrees", () => {
     const dispatched = await registerTaskExecutionBatch([{ kind: "implementation", prompt: "Task ID: T2", description: "two" }], "parallel", noAgentsNow(), one.root);
     expect(dispatched).toMatchObject({ kind: "registered", runsIn: "worktree" });
     expect([existsSync(first), existsSync(second), bases(one)]).toEqual([false, false, ""]);
+  });
+
+  it("does not hold up a dispatch when one cannot be cleared, and says so", async () => {
+    const one = await working();
+    write(start(one, "agent-1"), ARMED_ARTIFACT, "done\n");
+    await settle(one);
+    const worktrees = join(one.root, ".claude", "worktrees");
+    const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    chmodSync(worktrees, 0o500);
+    try {
+      expect(await registerTaskExecutionBatch([{ kind: "implementation", prompt: "Task ID: T2", description: "two" }], "parallel", noAgentsNow(), one.root))
+        .toMatchObject({ kind: "registered" });
+      expect(said.mock.calls.flat().join("")).toMatch(/\[loom\] attempt worktree note: .*agent-1/);
+    } finally {
+      chmodSync(worktrees, 0o700);
+      said.mockRestore();
+    }
   });
 
   it("drops what is left once the orchestration is complete, and only then", async () => {

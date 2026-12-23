@@ -83,12 +83,15 @@ settles as implemented.**
   retry is refused.
 - **Distill.** The Distill Task runs alone after its siblings and uses the same path. Its restore becomes "install
   nothing".
-- **Load.** The runner lock is per root today, so isolated Tasks would run their suites all at once. It becomes a
-  machine-wide limit, two by default.
+- **Load.** The runner lock is per tree, so isolated Tasks would run their suites all at once. A linked worktree therefore
+  also needs one of two places the whole machine shares. A main tree needs none, so nothing changes for a project that
+  shares one. A stop check that finds no place free is skipped with a note, as when a sibling holds the lock today, and
+  `run-tests` waits for one.
 - **Containment.** Edit and Write calls outside the worktree are refused on both harnesses. Where bubblewrap (Linux) or
   Seatbelt (macOS) works, Bash runs with the main checkout and the shared `node_modules` read-only. Elsewhere
   isolation still applies, and the run reports that containment is off.
-- **Clean-up.** A worktree is removed once its settlement is durable. One that failed, conflicted or lost its agent is kept
+- **Clean-up.** A worktree is removed at the first dispatch after its settlement, or when the graph closes; not at the
+  settlement itself, because the agent's other stop hooks may still run in it. One that failed, conflicted or lost its agent is kept
   for the retry, and swept when its Task settles or the graph closes. A Git lock on the worktree names its attempt and the graph that owns it, and so
   does the Git ref that keeps the attempt's base. The sweep finds what a crash left without any other record, and one graph
   never clears another's attempts in the same repository.
@@ -102,8 +105,9 @@ Each step is its own pull request.
 3. Claude Code uses it, behind a project setting that is off by default. One real Wave is run on it. The observers of the
    code root learn which attempt they are asked about, the ports that take it are renamed after it, and the Verification
    Manifest gets its list of ignored files.
-4. Pi uses it, behind the same setting. One real Wave is run on it.
-5. Containment, after listing every path the engine's own helpers write during an attempt.
+4. Pi uses it, behind the same setting. One real Wave is run on it. Until then a Pi batch is refused while the setting is
+   on: its agents would write to the main tree and settle against worktrees nobody made.
+5. Containment for Bash, after listing every path the engine's own helpers write during an attempt.
 6. On by default, once a real Wave has passed on both harnesses. Then remove what only the shared tree needed: sibling subtraction, the Run Scope over all live attempts,
    and the shell-text write predictions containment replaces. Guards that protect the State File stay.
 
