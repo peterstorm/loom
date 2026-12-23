@@ -1,16 +1,19 @@
 /**
  * ADR-0167's operator switch: the optional `attemptWorktrees` key of a schema-2
- * verification manifest, through every form the manifest takes. Undeclared, it
- * reads as off and leaves the digest as it always was.
+ * verification manifest, through every form the manifest takes, and what
+ * population seals in its place. A stored manifest without it reads as off and
+ * keeps the digest it always had.
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { ATTEMPT_WORKTREES_USES } from "../../src/core/attempt-worktrees-setting";
+import { ATTEMPT_WORKTREES_USES, OWN_WORKTREES, renderWorktreesDefault } from "../../src/core/attempt-worktrees-setting";
+import type { ReviewPath } from "../../src/core/review-packet";
 import {
   attemptWorktreesSetting,
   defaultVerificationManifest,
   freezeVerificationManifest,
   isolatesAttempts,
+  isolatingAttemptsByDefault,
   parseFrozenVerificationManifest,
   parseVerificationManifest,
 } from "../../src/core/verification-manifest";
@@ -21,12 +24,14 @@ const DIGEST_MISMATCH = "frozenVerificationManifest.manifestDigest does not matc
 const operatorManifest = (declared: Record<string, unknown>): Record<string, unknown> =>
   ({ schemaVersion: 2, kind: "loom-verification-manifest", checks: [], ...declared });
 
-/** The frozen form of an operator manifest, as a TaskGraph stores it. */
-function storedForm(declared: Record<string, unknown>): Record<string, unknown> {
+function frozenForm(declared: Record<string, unknown>) {
   const frozen = freezeVerificationManifest(new TextEncoder().encode(JSON.stringify(operatorManifest(declared))));
   if (!frozen.ok) throw new Error(frozen.error.errors.join("; "));
-  return { ...JSON.parse(JSON.stringify(frozen.value)) };
+  return frozen.value;
 }
+
+/** The frozen form of an operator manifest, as a TaskGraph stores it. */
+const storedForm = (declared: Record<string, unknown>): Record<string, unknown> => ({ ...JSON.parse(JSON.stringify(frozenForm(declared))) });
 
 function reread(stored: Record<string, unknown>): unknown {
   const parsed = parseFrozenVerificationManifest(stored);
@@ -68,7 +73,7 @@ describe("attemptWorktrees through the manifest's forms", () => {
     expect(attemptWorktreesSetting(defaultVerificationManifest())).toEqual(OFF);
   });
 
-  it("refuses a stored setting that was changed, dropped or added, and any on the engine default", () => {
+  it("refuses a stored setting that was changed, dropped or added, on the engine default too", () => {
     const stored = storedForm({ attemptWorktrees: { use: "off", ignoredFiles: ["gen"] } });
     const { attemptWorktrees: _declared, ...dropped } = stored;
     expect(reread({ ...stored, attemptWorktrees: { use: "on", ignoredFiles: ["gen"] } })).toEqual([DIGEST_MISMATCH]);
@@ -76,8 +81,31 @@ describe("attemptWorktrees through the manifest's forms", () => {
     expect(reread(dropped)).toEqual([DIGEST_MISMATCH]);
     expect(reread({ ...storedForm({}), attemptWorktrees: OFF })).toEqual([DIGEST_MISMATCH]);
     expect(reread({ ...stored, attemptWorktrees: "on" })).toEqual([expect.stringContaining("frozenVerificationManifest.attemptWorktrees")]);
-    expect(reread({ ...JSON.parse(JSON.stringify(defaultVerificationManifest())), attemptWorktrees: OFF }))
-      .toContain("frozenVerificationManifest engine-default source cannot carry an attemptWorktrees setting");
+    expect(reread({ ...JSON.parse(JSON.stringify(defaultVerificationManifest())), attemptWorktrees: OFF })).toEqual([DIGEST_MISMATCH]);
+  });
+
+  it("population's default is stored and read back beside everything else the manifest says, under either source", () => {
+    const runner = { executable: "vitest", args: ["run", "{files}"], cwd: ".", timeoutMs: 1000 };
+    const report = (name: string) => ({ kind: "required-file", path: `.loom/completion-reports/${name}.xml` });
+    const everything = frozenForm({
+      checks: [{ id: "project:test", scope: "wave", executable: "bun", args: ["test"], cwd: ".", timeoutMs: 1000, report: { kind: "not-required" } }],
+      acceptanceRunner: { ...runner, report: report("acceptance") }, affectedRunner: { ...runner, report: report("affected") },
+      testFileSuffixes: [".spec.js"], testSupportRoots: ["tests/support"], distillPass: "off", taskMutationCheck: "off",
+    });
+    for (const undeclared of [everything, frozenForm({}), defaultVerificationManifest()]) {
+      const sealed = isolatingAttemptsByDefault(undeclared);
+      expect(isolatesAttempts(sealed)).toBe(true);
+      expect({ ...sealed, manifestDigest: null }).toEqual({ ...undeclared, manifestDigest: null, attemptWorktrees: OWN_WORKTREES });
+      expect(sealed.manifestDigest).not.toBe(undeclared.manifestDigest);
+      expect(parseFrozenVerificationManifest(JSON.parse(JSON.stringify(sealed)))).toEqual({ ok: true, value: sealed });
+    }
+  });
+
+  it("population's default never replaces what the operator declared", () => {
+    for (const attemptWorktrees of [OFF, { use: "on", ignoredFiles: ["gen"] }]) {
+      const declared = frozenForm({ attemptWorktrees });
+      expect(isolatingAttemptsByDefault(declared)).toBe(declared);
+    }
   });
 
   it("refuses a setting of another shape, naming every field that is wrong", () => {
@@ -103,5 +131,31 @@ describe("attemptWorktrees through the manifest's forms", () => {
 
   it("refuses a path named twice", () => {
     expect(refusals({ use: "on", ignoredFiles: ["gen", "gen"] })).toEqual(["verificationManifest.attemptWorktrees.ignoredFiles repeats paths: gen"]);
+  });
+});
+
+describe("renderWorktreesDefault", () => {
+  const paths = (...names: string[]) => names as ReviewPath[];
+
+  it("says why attempts share the main tree", () => {
+    expect(renderWorktreesDefault({ use: "off", reason: "no commit" }, [])).toBe("Task attempts share the main tree: no commit.");
+  });
+
+  it("names the ignored files a worktree lacks, and none that it gets or may never have", () => {
+    const said = renderWorktreesDefault({ use: "on" }, paths(".env", "node_modules", ".claude", "dist"));
+    expect(said).toContain("does not hold what Git ignores, here: .env, dist. ");
+    expect(said).toContain('"attemptWorktrees": {"use": "on", "ignoredFiles": ["…"]}');
+    expect(renderWorktreesDefault({ use: "on" }, paths("node_modules"))).toBe("Each Task attempt works in a Git worktree of its own (ADR-0167).");
+  });
+
+  it("says so when what Git ignores is not known", () => {
+    expect(renderWorktreesDefault({ use: "on" }, null)).toContain("which Loom could not list here");
+  });
+
+  it("counts what is too many to name, and names twelve without counting", () => {
+    const said = renderWorktreesDefault({ use: "on" }, paths(...Array.from({ length: 15 }, (_, index) => `d${index}`)));
+    expect(said).toContain("d11, 3 more. ");
+    expect(said).not.toContain("d12");
+    expect(renderWorktreesDefault({ use: "on" }, paths(...Array.from({ length: 12 }, (_, index) => `d${index}`)))).toContain("d10, d11. ");
   });
 });

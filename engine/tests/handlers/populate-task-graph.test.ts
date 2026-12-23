@@ -457,6 +457,29 @@ describe("populate-task-graph — protected verification manifest authority", ()
       .toEqual({ kind: "observed", pin: { schemaVersion: 1, kind: "pinned", revision, adoptions: [] } });
   });
 
+  it.each([
+    ["isolates attempts by default, and says which ignored files they lack", manifestDocument(), "on"],
+    ["keeps a declared off, and says nothing", { ...manifestDocument(), schemaVersion: 2, attemptWorktrees: { use: "off", ignoredFiles: [] } }, "off"],
+  ] as const)("%s", async (_case, manifest, use) => {
+    const dir = tempDir();
+    execFileSync("git", ["init", "--quiet"], { cwd: dir });
+    const plan = modelFreePlan(dir);
+    const statePath = writeState(dir, plan, []);
+    writeManifest(dir, manifest);
+    writeFileSync(join(dir, ".gitignore"), ".env\n");
+    writeFileSync(join(dir, ".env"), "");
+    execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--quiet", "--allow-empty", "-m", "fixture"], { cwd: dir });
+    process.chdir(dir);
+
+    const result = await populate(decomposeJson(plan), []);
+
+    expect(result.kind, JSON.stringify(result)).toBe("passthrough");
+    expect((JSON.parse(stateBytes(statePath)) as TaskGraph).verification_manifest?.attemptWorktrees).toEqual({ use, ignoredFiles: [] });
+    const said = result.kind === "passthrough" ? result.systemMessage ?? "" : "";
+    expect(said.includes("works in a Git worktree of its own")).toBe(use === "on");
+    expect(said.includes("here: .env")).toBe(use === "on");
+  });
+
   it("prefers the Git root and preserves custom-layout compatibility inside a repository", async () => {
     const dir = tempDir();
     execFileSync("git", ["init", "--quiet"], { cwd: dir });

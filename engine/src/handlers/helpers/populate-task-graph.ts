@@ -17,6 +17,8 @@ import { taskGraphPath } from "../../config";
 import { runningEngineIdentity, StateManager } from "../../state-manager";
 import { productionModelBindingDeps, type ParsedPlan, type PlanBindingDeps } from "./validate-model-bindings";
 import { admitDecomposition, observeRecordedPlan, renderAdmissionFailure } from "./decompose-admission";
+import { renderWorktreesDefault } from "../../core/attempt-worktrees-setting";
+import { ignoredPaths } from "../../orchestration/attempt-worktrees-default";
 import { observePopulationAuthority, type CanonicalGitRootObservation, type PopulationAuthority } from "./population-authority";
 import { populationPlanDesignRequirement } from "../../core/plan-design-review";
 import { argumentValue, hasFlag } from "./cli-args";
@@ -205,7 +207,7 @@ async function populateFromDecompose(
   );
   if (!applied.ok) return applied.result;
   announcePinnedEngine(applied.value.state, materialize);
-  return populatedResult(applied.value, prepared.value.manifest);
+  return populatedResult(applied.value, prepared.value.manifest, worktreesNotice(authority.value));
 }
 
 /**
@@ -402,8 +404,12 @@ async function applyPopulation(
   return applied.ok ? { ok: true, value: applied.value } : refusal(applied.message);
 }
 
+/** What a project that declares no `attemptWorktrees` is told about it, or null when it declares it. */
+const worktreesNotice = ({ worktreesDefault, projectRoot }: PopulationAuthority): string | null =>
+  worktreesDefault === null ? null : renderWorktreesDefault(worktreesDefault, worktreesDefault.use === "on" ? ignoredPaths(projectRoot) : []);
+
 /** What population reports: the summary and notices on stderr, the frozen verification coverage to the session. */
-function populatedResult(populated: PopulatedGraph, manifest: FrozenVerificationManifest): HookResult {
+function populatedResult(populated: PopulatedGraph, manifest: FrozenVerificationManifest, worktrees: string | null): HookResult {
   process.stderr.write(`${populationSummary(populated)}\n`);
   // Rendered from the persisted observation, the one record later readers see.
   const observation = populated.state.proof_boundary_observation;
@@ -413,6 +419,7 @@ function populatedResult(populated: PopulatedGraph, manifest: FrozenVerification
   // not choose says so, beside the summary that shows none was added.
   const distillNote = distillPlanNote(populated.distillPlan);
   if (distillNote !== null) process.stderr.write(`${distillNote}\n`);
+  if (worktrees !== null) process.stderr.write(`${worktrees}\n`);
   const evidenceNotice = testEvidenceModeNotice(populated.state.test_evidence, manifest);
   process.stderr.write(`${evidenceNotice}\n`);
 
@@ -423,6 +430,7 @@ function populatedResult(populated: PopulatedGraph, manifest: FrozenVerification
       "later source edits do not change this TaskGraph's frozen authority." +
       (boundaryNotice === null ? "" : ` ${boundaryNotice}`) +
       (distillNote === null ? "" : ` ${distillNote}`) +
+      (worktrees === null ? "" : ` ${worktrees}`) +
       ` ${evidenceNotice}`,
   };
 }

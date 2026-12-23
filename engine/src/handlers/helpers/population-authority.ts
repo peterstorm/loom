@@ -14,8 +14,11 @@ import {
   VERIFICATION_MANIFEST_SOURCE_PATH,
   defaultVerificationManifest,
   freezeVerificationManifest,
+  isolatingAttemptsByDefault,
   type I6EraVerificationManifest,
 } from "../../core/verification-manifest";
+import type { WorktreesDefault } from "../../core/attempt-worktrees-setting";
+import { observeWorktreesDefault } from "../../orchestration/attempt-worktrees-default";
 import { readRunBytesNoFollow, resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { runGit } from "../../utils/git-execution-policy";
 
@@ -167,6 +170,8 @@ export type PopulationAuthority = Readonly<{
   /** The project root the manifest was read from and the pinning scan reads. */
   projectRoot: string;
   manifest: I6EraVerificationManifest;
+  /** What the project got because it declares nothing about it; null when it does. */
+  worktreesDefault: WorktreesDefault | null;
 }>;
 
 export type PopulationAuthorityObservation =
@@ -179,7 +184,15 @@ export function observePopulationAuthority(statePath: string): PopulationAuthori
   const projectRoot = resolveManifestProjectRoot(statePath, repositoryRoot);
   if (!projectRoot.ok) return { ok: false, error: `Verification manifest authority unavailable: ${projectRoot.error}` };
   const manifest = prepareVerificationManifest(projectRoot.value);
-  return manifest.ok
-    ? { ok: true, value: Object.freeze({ repositoryRoot, projectRoot: projectRoot.value, manifest: manifest.value }) }
-    : { ok: false, error: `Verification manifest authority unavailable: ${manifest.error}` };
+  if (!manifest.ok) return { ok: false, error: `Verification manifest authority unavailable: ${manifest.error}` };
+  const worktreesDefault = manifest.value.attemptWorktrees === undefined ? observeWorktreesDefault(statePath) : null;
+  return {
+    ok: true,
+    value: Object.freeze({
+      repositoryRoot,
+      projectRoot: projectRoot.value,
+      manifest: worktreesDefault?.use === "on" ? isolatingAttemptsByDefault(manifest.value) : manifest.value,
+      worktreesDefault,
+    }),
+  };
 }
