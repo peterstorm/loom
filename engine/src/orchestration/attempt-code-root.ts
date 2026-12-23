@@ -61,9 +61,11 @@ export function observeAttemptWriteTree(graph: Pick<StateManager, "load" | "getP
     return { kind: "unresolved", reason: describeCause(cause) };
   }
   const main = observeSharedRepositoryRoot(graph.getPath());
-  if (!main.ok) return { kind: "unresolved", reason: main.reason };
-  const own = observeAttemptRepositoryRoot(graph.getPath(), taskId);
-  return own.ok ? { kind: "resolved", worktree: own.root, mainTree: main.root } : { kind: "unresolved", reason: own.reason };
+  if (main.ok) {
+    const own = observeAttemptRepositoryRoot(graph.getPath(), taskId);
+    return own.ok ? { kind: "resolved", worktree: own.root, mainTree: main.root } : { kind: "unresolved", reason: own.reason };
+  }
+  return { kind: "unresolved", reason: main.reason };
 }
 
 /**

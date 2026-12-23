@@ -114,6 +114,14 @@ describe("the first write of an agent in its own worktree", () => {
   });
 });
 
+describe("a write by an agent that has no attempt", () => {
+  it("is confined to no worktree: a phase agent writes its artifact in the main tree", async () => {
+    const one = await running("on");
+    writeFileSync(join(SUBAGENT_DIR, `${one.sessionId}.active`), `${one.agentId}\tarchitecture-agent\n`);
+    expect(await edit(one, one.root, join(one.root, ".claude", "plans", "next.md"))).toEqual({ kind: "allow" });
+  });
+});
+
 describe("a later write", () => {
   it("to the main tree is refused, naming the file of the worktree to write", async () => {
     const one = await running("on");
