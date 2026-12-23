@@ -3,13 +3,13 @@
  *
  * It is one scope tree (`scope-tree-store.ts`) under a ref named after the
  * attempt, written once the worktree is ready and deleted once the attempt is
- * settled for good. Nothing else writes, reads or lists those refs, and
- * `declaredLeafPaths` is the one place that says which leaves an attempt's
- * declared paths hold.
+ * settled for good. Nothing else writes, reads or lists those refs.
+ * `attemptTrees` is the one place that reads the base, the attempt's worktree
+ * and the main tree together, for an installation and for a retry alike.
  */
 import { lstatSync } from "node:fs";
 import type { IsolatedCodeRoot } from "../attempt-workspace";
-import type { DeclaredTree } from "../core/attempt-installation";
+import type { AttemptTrees, DeclaredTree } from "../core/attempt-installation";
 import { attemptBaseRef, attemptOfBaseRef, graphBaseRefs, type AttemptGraph, type AttemptName } from "../core/attempt-worktree";
 import type { DomainResult } from "../core/orchestration-contract";
 import type { ScopeTreeFailure } from "../core/scope-tree";
@@ -18,8 +18,7 @@ import { GIT_PROBE_OUTPUT_LIMIT, NO_HOOKS, spawnGit } from "../utils/git-executi
 import { describeGitOutcome, gitCleanNegative, gitExitedWith } from "../utils/git-spawn-outcome";
 import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
 import { inspectRepositoryPath } from "../utils/repository-path";
-import { git, type Step } from "./main-tree-copy";
-import { captureLeaves, forgetScopeTree, keepScopeTree, readScopeTree, scopeLeafPaths, writeTree, type ScopeTreeOutcome } from "./scope-tree-store";
+import { captureLeaves, forgetScopeTree, keepScopeTree, readScopeTree, scopeLeafPaths, scopeTreeRefsBelow, writeTree, type ScopeTreeOutcome } from "./scope-tree-store";
 
 export type AttemptBaseFailure =
   /** The attempt's base was never recorded, or already forgotten. */
@@ -65,7 +64,7 @@ export function recordAttemptBase(codeRoot: IsolatedCodeRoot, declared: readonly
 }
 
 /** What the attempt started from. */
-export function readAttemptBase(root: ResolvedBaseDirectory, attempt: AttemptName): BaseResult<DeclaredTree> {
+function readAttemptBase(root: ResolvedBaseDirectory, attempt: AttemptName): BaseResult<DeclaredTree> {
   const ref = attemptBaseRef(attempt);
   const base = readScopeTree(root, ref);
   if (!base.ok) return base;
@@ -87,9 +86,36 @@ export const forgetAttemptBase = (root: ResolvedBaseDirectory, attempt: AttemptN
   forgetScopeTree(root, attemptBaseRef(attempt));
 
 /** The graph's attempts whose base is recorded. */
-export function basedAttempts(root: ResolvedBaseDirectory, graph: AttemptGraph): Step<readonly AttemptName[]> {
-  const refs = git(root, ["for-each-ref", "--format=%(refname)", graphBaseRefs(graph)]);
-  return refs.ok
-    ? { ok: true, value: refs.value.toString("utf-8").split("\n").flatMap((ref) => attemptOfBaseRef(ref) ?? []) }
-    : refs;
+export function basedAttempts(root: ResolvedBaseDirectory, graph: AttemptGraph): ScopeTreeOutcome<readonly AttemptName[]> {
+  const refs = scopeTreeRefsBelow(root, graphBaseRefs(graph));
+  return refs.ok ? { ok: true, value: refs.value.flatMap((ref) => attemptOfBaseRef(ref) ?? []) } : refs;
+}
+
+/** The two trees one attempt has, what it may change, and the attempt itself. */
+export type AttemptInTrees = Readonly<{
+  mainTree: ResolvedBaseDirectory;
+  codeRoot: IsolatedCodeRoot;
+  /** The Task's declared paths, repository-relative. */
+  declared: readonly string[];
+  attempt: AttemptName;
+}>;
+
+/**
+ * What the attempt started from, what it left and what the main tree holds
+ * now. A path that any of the three holds is read in all of them, whatever
+ * each tree's ignore rules say: a file one tree does not list is still there,
+ * and must not read as deleted.
+ */
+export function attemptTrees({ mainTree, codeRoot, declared, attempt }: AttemptInTrees): BaseResult<AttemptTrees> {
+  const base = readAttemptBase(mainTree, attempt);
+  if (!base.ok) return base;
+  const present = declaredLeafPaths(mainTree, declared);
+  if (!present.ok) return present;
+  const listed = declaredLeafPaths(codeRoot, declared);
+  if (!listed.ok) return listed;
+  const paths = [...new Set([...base.value.map(({ path }) => path), ...present.value, ...listed.value])];
+  const left = captureLeaves(codeRoot, paths);
+  if (!left.ok) return left;
+  const main = captureLeaves(mainTree, paths);
+  return main.ok ? { ok: true, value: { base: base.value, attempt: left.value, main: main.value } } : main;
 }

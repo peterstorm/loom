@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 21 shell shims | 23 files |
-| `engine/` | The engine: 773 src files / ~207.4k lines TS; `engine/tests/` holds 1187 TS files / ~322.2k lines (fixtures and helpers included), of which 1022 test files are executed (997 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 773 src files / ~207.5k lines TS; `engine/tests/` holds 1187 TS files / ~322.2k lines (fixtures and helpers included), of which 1022 test files are executed (997 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 48 modules / 16.8k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |

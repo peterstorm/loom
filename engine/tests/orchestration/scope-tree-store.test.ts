@@ -3,7 +3,7 @@
  * files that are there, and a write of single leaves never takes a file away
  * that it was not asked about.
  */
-import { existsSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { captureScopeTree, readScopeTree, writeLeaves } from "../../src/orchestration/scope-tree-store";
@@ -55,17 +55,34 @@ describe("writeLeaves", () => {
     const file = captured(root, ["pkg/a.ts"]).map((leaf) => ({ ...leaf, path: "pkg/deep" }));
     write(root, "pkg/deep/secret", "only copy\n");
 
-    expect(writeLeaves(root, ["pkg"], ["pkg/deep", "pkg/deep/b.ts"], file)).toMatchObject({ ok: false, error: { kind: "scope-path-failed", path: "pkg/deep" } });
+    expect(writeLeaves(root, { scope: ["pkg"], paths: ["pkg/deep", "pkg/deep/b.ts"], tree: file })).toMatchObject({ ok: false, error: { kind: "scope-path-failed", path: "pkg/deep" } });
     expect(readFileSync(join(root, "pkg/deep/secret"), "utf-8")).toBe("only copy\n");
 
     rmSync(join(root, "pkg/deep/secret"));
-    expect(writeLeaves(root, ["pkg"], ["pkg/deep", "pkg/deep/b.ts"], file)).toEqual({ ok: true, value: null });
+    expect(writeLeaves(root, { scope: ["pkg"], paths: ["pkg/deep", "pkg/deep/b.ts"], tree: file })).toEqual({ ok: true, value: null });
     expect(readFileSync(join(root, "pkg/deep"), "utf-8")).toBe("a\n");
+  });
+
+  it("refuses a path outside its scope, to remove or to write, before it changes anything", () => {
+    const root = repository();
+    for (const tree of [[], captured(root, ["other/b.ts"])]) {
+      expect(writeLeaves(root, { scope: ["pkg"], paths: ["pkg/a.ts", "other/b.ts"], tree })).toMatchObject({ ok: false, error: { kind: "scope-path-failed", path: "other/b.ts" } });
+      expect([existsSync(join(root, "pkg/a.ts")), existsSync(join(root, "other/b.ts"))]).toEqual([true, true]);
+    }
+  });
+
+  it("removes a link, declared by name or below its scope, and never what it names", () => {
+    for (const scope of ["pkg", "pkg/link"]) {
+      const root = repository();
+      symlinkSync("../other/b.ts", join(root, "pkg/link"));
+      expect(writeLeaves(root, { scope: [scope], paths: ["pkg/link"], tree: [] })).toEqual({ ok: true, value: null });
+      expect([lstatSync(join(root, "pkg/link"), { throwIfNoEntry: false }), existsSync(join(root, "other/b.ts"))]).toEqual([undefined, true]);
+    }
   });
 
   it("removes only the leaves it is given, and the directories that empties", () => {
     const root = repository();
-    expect(writeLeaves(root, ["pkg"], ["pkg/deep/b.ts"], captured(root, ["pkg/a.ts"]))).toEqual({ ok: true, value: null });
+    expect(writeLeaves(root, { scope: ["pkg"], paths: ["pkg/deep/b.ts"], tree: captured(root, ["pkg/a.ts"]) })).toEqual({ ok: true, value: null });
     expect([existsSync(join(root, "pkg/deep")), existsSync(join(root, "pkg/a.ts")), existsSync(join(root, "other/b.ts"))]).toEqual([false, true, true]);
   });
 });

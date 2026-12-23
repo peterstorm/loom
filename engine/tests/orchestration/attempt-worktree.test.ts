@@ -197,8 +197,16 @@ describe("prepareAttempt", () => {
     symlinkSync(outside, join(mainTree, "linked"), "dir");
 
     expect(prepareAttempt(preparing(mainTree, { declared: ["linked/x.ts"] })))
-      .toMatchObject({ ok: false, error: { kind: "copy-failed", detail: expect.stringContaining("copying the declared files failed") } });
+      .toMatchObject({ ok: false, error: { kind: "scope-path-failed", path: "linked/x.ts" } });
     expect(read(outside, "x.ts")).toBe("outside\n");
+  });
+
+  it("refuses a declared directory Git ignores before anything is claimed", () => {
+    const mainTree = repository({ ".gitignore": "out/\n" });
+    write(mainTree, "out/existing.js", "built\n");
+
+    expect(prepareAttempt(preparing(mainTree, { declared: ["out"] }))).toEqual({ ok: false, error: { kind: "ignored-directory", path: "out" } });
+    expect(worktrees(mainTree)).not.toContain("locked");
   });
 
   it("installs from a declared directory that holds dependencies of its own, which are no work of the attempt", () => {
@@ -320,6 +328,28 @@ describe("prepareAttempt", () => {
     expect(prepareAttempt(preparing(mainTree, { worktree, attempt: SECOND, retries: FIRST.authorityDigest })))
       .toEqual({ ok: false, error: { kind: "failed-attempt-gone", authorityDigest: FIRST.authorityDigest } });
     expect([worktrees(mainTree), bases(mainTree)]).toEqual([listed, recorded]);
+  });
+
+  it("refuses a retry whose failed worktree lost its Git file, and never takes the repository around it for the attempt", () => {
+    const mainTree = repository();
+    const failed = prepared(preparing(mainTree));
+    rmSync(join(failed, ".git"));
+
+    expect(prepareAttempt(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, retries: FIRST.authorityDigest })))
+      .toMatchObject({ ok: false, error: { kind: "not-a-worktree", path: failed } });
+  });
+
+  it("carries over a file the failed attempt's own ignore rules hide", () => {
+    const mainTree = repository({ "pkg/a.ts": "a v1\n" });
+    write(mainTree, "pkg/notes", "untracked\n");
+    write(prepared(preparing(mainTree, { declared: ["pkg"] })), "pkg/.gitignore", "notes\n");
+
+    const codeRoot = prepared(preparing(mainTree, {
+      worktree: harnessWorktree(mainTree, "two"), declared: ["pkg"], attempt: SECOND, retries: FIRST.authorityDigest,
+    }));
+    expect(read(codeRoot, "pkg/notes")).toBe("untracked\n");
+    expect(installAttempt({ mainTree, codeRoot, declared: ["pkg"], attempt: SECOND })).toEqual({ ok: true, value: { kind: "install", paths: ["pkg/.gitignore"] } });
+    expect(read(mainTree, "pkg/notes")).toBe("untracked\n");
   });
 
   it("answers for a prepared retry without its failed attempt, which may be swept by then", () => {

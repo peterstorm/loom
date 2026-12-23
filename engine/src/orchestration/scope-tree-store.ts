@@ -10,8 +10,9 @@
  *   exactly the leaves the declared-artifact baseline hashes for it, so
  *   "restored" and "equal to the attempt baseline" agree.
  * - **Write** makes every scope path what the tree holds, and removes what
- *   it lacks. It writes only where bytes, link target or executable bit
- *   differ, so it is idempotent and leaves an untouched file's mtime alone.
+ *   it lacks (`writeScopeTree`), or changes only the paths it is given and
+ *   fails rather than delete anything else (`writeLeaves`). Both write only where bytes, link target or executable bit
+ *   differ, so they are idempotent and leave an untouched file's mtime alone.
  *   Each leaf is staged in the Git directory and renamed into place, so a
  *   crash leaves it as it was, as the tree has it, or absent where a directory
  *   had to make way; never half written. Where the Git directory is on
@@ -140,9 +141,10 @@ function leafAt(root: string, path: string): StoredLeaf | null {
  * The paths of the leaves one scope path holds now. A missing path holds none.
  * A file or symlink is itself, whatever the ignore rules say. A directory
  * holds its Git-visible leaves (`worktreeVisibleLeaves`, the enumerator the
- * declared-artifact baseline hashes a directory by); an index entry the
- * worktree no longer holds contributes nothing, and one that is a directory,
- * such as another repository, is refused: its files would be left out.
+ * declared-artifact baseline hashes a directory by). An index entry the
+ * worktree no longer holds contributes nothing. A directory Git lists as one
+ * entry, tracked or not (another repository, for example), is refused: its
+ * files would be left out.
  */
 function leafPathsBelow(root: ResolvedBaseDirectory, scopePath: string): ScopeTreeOutcome<readonly string[]> {
   return atScopePath(scopePath, () => {
@@ -199,16 +201,12 @@ export function captureLeaves(root: ResolvedBaseDirectory, paths: readonly strin
   return leaves.ok ? allOf(leaves.value.flatMap((leaf) => leaf === null ? [] : [storeBlob(root, leaf)])) : leaves;
 }
 
-/** The leaves the paths of `scope` hold on disk now, their bytes stored. A missing path has none. */
-function captureScopeLeaves(root: ResolvedBaseDirectory, scope: readonly string[]): ScopeTreeOutcome<readonly ScopeTreeEntry[]> {
-  const paths = scopeLeafPaths(root, scope);
-  return paths.ok ? captureLeaves(root, paths.value) : paths;
-}
-
-/** The same leaves as one tree: its Git name. */
+/** The leaves the paths of `scope` hold on disk now, as one tree: its Git name. A missing path has none. */
 export function captureScopeTree(root: ResolvedBaseDirectory, scope: readonly string[]): ScopeTreeOutcome<string> {
-  const entries = captureScopeLeaves(root, scope);
-  return entries.ok ? writeTree(root, entries.value) : entries;
+  const paths = scopeLeafPaths(root, scope);
+  if (!paths.ok) return paths;
+  const leaves = captureLeaves(root, paths.value);
+  return leaves.ok ? writeTree(root, leaves.value) : leaves;
 }
 
 /** Point `ref` at `tree`, replacing what it held. */
@@ -221,6 +219,12 @@ export function keepScopeTree(root: ResolvedBaseDirectory, ref: ScopeTreeRef, tr
 export function forgetScopeTree(root: ResolvedBaseDirectory, ref: ScopeTreeRef): ScopeTreeOutcome<null> {
   const deleted = git(root, "update-ref", [...NO_HOOKS, "update-ref", "-d", ref]);
   return deleted.ok ? ok(null) : deleted;
+}
+
+/** The refs below `prefix`, which ends in a slash. */
+export function scopeTreeRefsBelow(root: ResolvedBaseDirectory, prefix: string): ScopeTreeOutcome<readonly string[]> {
+  const refs = git(root, "for-each-ref", ["for-each-ref", "--format=%(refname)", prefix]);
+  return refs.ok ? ok(refs.value.toString("utf-8").split("\n").filter((ref) => ref !== "")) : refs;
 }
 
 // ---------------------------------------------------------------------------
@@ -383,6 +387,42 @@ export function writeScopeTree(root: ResolvedBaseDirectory, scope: readonly stri
   });
 }
 
+// ---------------------------------------------------------------------------
+// Write single leaves
+// ---------------------------------------------------------------------------
+
+/** The first file at or below `path` that is not in `leaving`, or null. A link counts as a file. */
+function fileBelow(root: string, path: string, leaving: ReadonlySet<string>): string | null {
+  const stat = lstatIfPresent(join(root, path));
+  if (stat === null) return null;
+  if (!stat.isDirectory()) return leaving.has(path) ? null : path;
+  for (const name of readdirSync(join(root, path))) {
+    const found = fileBelow(root, `${path}/${name}`, leaving);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/** What stands where `path` must be written: a file in the place of one of its directories, or one below a directory in its own place. */
+function inTheWayOf(root: string, path: string, leaving: ReadonlySet<string>): string | null {
+  const segments = path.split("/");
+  for (const [depth] of segments.slice(0, -1).entries()) {
+    const parent = segments.slice(0, depth + 1).join("/");
+    const stat = lstatIfPresent(join(root, parent));
+    if (stat === null) return null;
+    if (!stat.isDirectory()) return leaving.has(parent) ? null : parent;
+  }
+  return lstatIfPresent(join(root, path))?.isDirectory() === true ? fileBelow(root, path, leaving) : null;
+}
+
+/** The files `writeLeaves` would have to delete to make `paths` what `tree` holds, though none of `paths` names them. It fails while there is one. */
+export function filesInTheWay(root: ResolvedBaseDirectory, paths: readonly string[], tree: readonly ScopeTreeEntry[]): ScopeTreeOutcome<readonly string[]> {
+  const held = new Set(tree.map(({ path }) => path));
+  const leaving = new Set(paths.filter((path) => !held.has(path)));
+  const found = allOf(paths.filter((path) => held.has(path)).map((path) => atScopePath(path, () => ok(inTheWayOf(root, path, leaving)))));
+  return found.ok ? ok([...new Set(found.value.flatMap((path) => path ?? []))].sort()) : found;
+}
+
 /** Remove a directory that holds nothing but directories. One that holds anything else fails, and keeps it. */
 function removeEmptyDirectory(directory: string): void {
   for (const name of readdirSync(directory)) {
@@ -406,24 +446,31 @@ function writeLeaf(root: ResolvedBaseDirectory, staging: string, entry: ScopeTre
 }
 
 /**
- * Make exactly `paths` what `tree` holds, each at or below a path of `scope`:
- * remove those it lacks, then write the others. Unlike `writeScopeTree` it
- * removes no other file, not even an ignored one in the way of a write; that
- * write fails instead. Directories a removal empties go, as there. Idempotent.
+ * Make exactly `paths` what `tree` holds: remove those it lacks, then write
+ * the others. A path outside every path of `scope` is refused before anything
+ * is changed. Unlike `writeScopeTree` it removes no other file, not even an
+ * ignored one in the way of a write (`filesInTheWay`); that write fails
+ * instead. Directories a removal empties go, as there. Idempotent.
  */
-export function writeLeaves(root: ResolvedBaseDirectory, scope: readonly string[], paths: readonly string[], tree: readonly ScopeTreeEntry[]): ScopeTreeOutcome<null> {
+export function writeLeaves(
+  root: ResolvedBaseDirectory,
+  { scope, paths, tree }: Readonly<{ scope: readonly string[]; paths: readonly string[]; tree: readonly ScopeTreeEntry[] }>,
+): ScopeTreeOutcome<null> {
+  const scopes = allOf(scope.map((raw) => atScopePath(raw, () => ok(inspectRepositoryPath(root, raw, SCOPE_LABEL, { allowLeafSymlink: true }).relative))));
+  if (!scopes.ok) return scopes;
+  const scoped = allOf(paths.map((path) => {
+    const scopePath = scopes.value.find((candidate) => withinScopePath(candidate, path));
+    return scopePath === undefined ? failed({ kind: "scope-path-failed", path, detail: "it is outside the scope that may be written" }) : ok({ path, scopePath });
+  }));
+  if (!scoped.ok) return scoped;
   const wanted = new Map(tree.map((entry) => [entry.path, entry] as const));
   return staged(root, (staging) => {
-    for (const path of paths.filter((leaf) => !wanted.has(leaf))) {
-      const removed = atScopePath(path, () => {
-        const scopePath = scope.map((raw) => inspectRepositoryPath(root, raw, SCOPE_LABEL, { allowLeafSymlink: true }).relative)
-          .find((candidate) => withinScopePath(candidate, path)) ?? path;
-        inspectRepositoryPath(root, path, SCOPE_LABEL, { allowLeafSymlink: true });
-        removeLeaf(root, scopePath, path, scopeTreeEntriesUnder(tree, scopePath).length === 0);
-        return ok(null);
-      });
-      if (!removed.ok) return removed;
-    }
+    const removed = allOf(scoped.value.filter(({ path }) => !wanted.has(path)).map(({ path, scopePath }) => atScopePath(path, () => {
+      inspectRepositoryPath(root, path, SCOPE_LABEL, { allowLeafSymlink: true });
+      removeLeaf(root, scopePath, path, scopeTreeEntriesUnder(tree, scopePath).length === 0);
+      return ok(null);
+    })));
+    if (!removed.ok) return removed;
     const written = allOf(paths.flatMap((path) => wanted.get(path) ?? []).map((entry) => writeLeaf(root, staging, entry)));
     return written.ok ? ok(null) : written;
   });

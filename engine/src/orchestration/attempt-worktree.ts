@@ -36,8 +36,16 @@ import { describeScopeTreeFailure } from "../core/scope-tree";
 import { describeCause } from "../utils/describe-cause";
 import { inspectRepositoryPath } from "../utils/repository-path";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../utils/workspace-digest";
-import { basedAttempts, forgetAttemptBase, hasAttemptBase, inheritAttemptBase, readAttemptBase, recordAttemptBase, type AttemptBaseFailure } from "./attempt-base";
-import { leavesOfAttempt } from "./attempt-installer";
+import {
+  attemptTrees,
+  basedAttempts,
+  declaredLeafPaths,
+  forgetAttemptBase,
+  hasAttemptBase,
+  inheritAttemptBase,
+  recordAttemptBase,
+  type AttemptBaseFailure,
+} from "./attempt-base";
 import { copyMainTree, copyPath, git, registeredWorktrees, removeWorktree, type Step } from "./main-tree-copy";
 import { writeScopeTree } from "./scope-tree-store";
 
@@ -57,12 +65,14 @@ export type AttemptPreparationFailure =
   | Readonly<{ kind: "not-a-worktree"; path: string; detail: string }>
   /** The worktree belongs to another attempt or holds uncommitted work from before it was claimed, or the attempt has another one. */
   | Readonly<{ kind: "worktree-in-use"; path: string; detail: string }>
-  /** The worktree of the attempt to retry is gone, and its files with it. */
+  /** No worktree of the attempt to retry is there any more, and its files went with it. One that is there but cannot be used is `not-a-worktree`. */
   | Readonly<{ kind: "failed-attempt-gone"; authorityDigest: ImplementationAuthorityDigest }>
   | Readonly<{ kind: "copy-failed"; detail: string }>
   | AttemptBaseFailure;
 
 type Prepared<T> = DomainResult<T, AttemptPreparationFailure>;
+
+const notAWorktree = (path: string, detail: string): Prepared<never> => ({ ok: false, error: { kind: "not-a-worktree", path, detail } });
 
 const copyFailed = (detail: string): Prepared<never> => ({ ok: false, error: { kind: "copy-failed", detail } });
 
@@ -81,30 +91,32 @@ function seenWorktrees(mainTree: CanonicalRepositoryRoot): Step<readonly SeenWor
 }
 
 /** The worktree at `path` among the registered ones; it must be linked and not the main tree. */
-function linkedWorktree(mainTree: CanonicalRepositoryRoot, worktrees: readonly SeenWorktree[], path: string): Prepared<Readonly<{ root: CanonicalRepositoryRoot; registered: SeenWorktree }>> {
-  const refused = (detail: string): Prepared<never> => ({ ok: false, error: { kind: "not-a-worktree", path, detail } });
-  const root = resolveCanonicalGitRepositoryRoot(path);
-  if (!root.ok) return refused("message" in root.error ? root.error.message : root.error.kind);
-  const registered = worktrees.slice(1).find((worktree) => worktree.path === root.value);
-  return registered === undefined || root.value === mainTree
+function linkedWorktree(mainTree: CanonicalRepositoryRoot, worktrees: readonly SeenWorktree[], path: string): Prepared<Readonly<{ root: IsolatedCodeRoot; registered: SeenWorktree }>> {
+  const refused = (detail: string): Prepared<never> => notAWorktree(path, detail);
+  const resolved = resolveCanonicalGitRepositoryRoot(path);
+  if (!resolved.ok) return refused("message" in resolved.error ? resolved.error.message : resolved.error.kind);
+  const root = isolatedCodeRoot(mainTree, resolved.value);
+  const registered = worktrees.slice(1).find((worktree) => worktree.path === resolved.value);
+  return root === null || registered === undefined
     ? refused("it is not a linked worktree of the main tree's repository")
-    : { ok: true, value: { root: root.value, registered } };
+    : { ok: true, value: { root, registered } };
 }
 
 /** What a retry starts from: the declared leaves the failed attempt left. */
 type FailedAttempt = Readonly<{ name: AttemptName; left: DeclaredTree }>;
 
-/** Read the failed attempt before anything is changed, so a retry that cannot be prepared leaves everything as it was. */
+/** Read the failed attempt before anything is changed, so a retry whose failed attempt cannot be read leaves everything as it was. */
 function readFailed(worktrees: readonly SeenWorktree[], { mainTree, declared, attempt, retries }: AttemptPreparation): Prepared<FailedAttempt | null> {
   if (retries === null) return { ok: true, value: null };
   const name = { graph: attempt.graph, authorityDigest: retries };
   const worktree = worktreesOf(worktrees, name).find(({ present }) => present);
-  const root = worktree === undefined ? null : resolveCanonicalGitRepositoryRoot(worktree.path);
-  if (root?.ok !== true) return { ok: false, error: { kind: "failed-attempt-gone", authorityDigest: retries } };
-  const base = readAttemptBase(mainTree, name);
-  if (!base.ok) return base;
-  const left = leavesOfAttempt(isolatedCodeRoot(root.value), declared, base.value.map(({ path }) => path));
-  return left.ok ? { ok: true, value: { name, left: left.value } } : left;
+  if (worktree === undefined) return { ok: false, error: { kind: "failed-attempt-gone", authorityDigest: retries } };
+  // A directory that lost its `.git` file resolves to the repository around it, whose files are not the attempt's.
+  const found = linkedWorktree(mainTree, worktrees, worktree.path);
+  if (!found.ok) return found;
+  if (found.value.registered !== worktree) return notAWorktree(worktree.path, `Git takes it for ${found.value.root}`);
+  const trees = attemptTrees({ mainTree, codeRoot: found.value.root, declared, attempt: name });
+  return trees.ok ? { ok: true, value: { name, left: trees.value.attempt } } : trees;
 }
 
 /** Carry the claim out. A worktree the attempt has not held yet must be clean: preparing discards what is there. */
@@ -170,19 +182,21 @@ export function prepareAttempt(preparation: AttemptPreparation): Prepared<Isolat
   if (!worktrees.ok) return copyFailed(worktrees.error);
   const found = linkedWorktree(mainTree, worktrees.value, worktree);
   if (!found.ok) return found;
-  const { root, registered } = found.value;
-  const codeRoot = isolatedCodeRoot(root);
+  const { root: codeRoot, registered } = found.value;
   const decision = decideClaim(worktrees.value, registered, attempt);
   if (decision.kind === "held") {
     const ready = hasAttemptBase(mainTree, attempt);
     if (!ready.ok) return ready;
     if (ready.value) return { ok: true, value: codeRoot };
   }
+  // What an installation would refuse is refused here, before an agent has worked on it.
+  const carried = declaredLeafPaths(mainTree, declared);
+  if (!carried.ok) return carried;
   const failed = readFailed(worktrees.value, preparation);
   if (!failed.ok) return failed;
   const claimed = claim(registered.path, decision, preparation);
   if (!claimed.ok) return claimed;
-  const copied = copyInto(root, preparation);
+  const copied = copyInto(codeRoot, preparation);
   if (!copied.ok) return copyFailed(copied.error);
   const based = failed.value === null ? recordAttemptBase(codeRoot, declared, attempt) : carryOver(codeRoot, failed.value, preparation);
   return based.ok ? { ok: true, value: codeRoot } : based;
@@ -197,7 +211,7 @@ export function sweepAttempts(mainTree: CanonicalRepositoryRoot, graph: AttemptG
   const worktrees = registeredWorktrees(mainTree);
   if (!worktrees.ok) return [worktrees.error];
   const based = basedAttempts(mainTree, graph);
-  if (!based.ok) return [based.error];
+  if (!based.ok) return [describeScopeTreeFailure(based.error)];
   return decideSweep(worktrees.value, based.value, graph, live).flatMap(({ attempt, worktrees: paths }) => {
     const stuck = paths.flatMap((path) => removeWorktree(mainTree, path) ?? []);
     if (stuck.length > 0) return stuck;

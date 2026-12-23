@@ -7,6 +7,7 @@
  */
 import { isSha256Hex, sha256Hex } from "./digest";
 import { parseImplementationAuthorityDigest, type ImplementationAuthorityDigest } from "./implementation-completion";
+import type { CanonicalTaskGraphPath } from "./implementation-sidecar-scope";
 import type { ScopeTreeRef } from "./scope-tree";
 import type { RegisteredWorktree } from "./worktree-list";
 
@@ -17,8 +18,8 @@ import type { RegisteredWorktree } from "./worktree-list";
 /** The TaskGraph an attempt belongs to. Several graphs can share one repository: two worktrees of it, or two harnesses. */
 export type AttemptGraph = string & { readonly __brand: "AttemptGraph" };
 
-/** The graph kept in the State File at this canonical absolute path. A later graph at the same path has the same name, so it can sweep what an earlier one left. */
-export const attemptGraphAt = (stateFilePath: string): AttemptGraph => sha256Hex(stateFilePath) as AttemptGraph;
+/** The graph kept in this State File. A later graph at the same path has the same name, so it can sweep what an earlier one left. */
+export const attemptGraphAt = (stateFilePath: CanonicalTaskGraphPath): AttemptGraph => sha256Hex(stateFilePath) as AttemptGraph;
 
 /** One attempt among all those whose worktrees share a repository. */
 export type AttemptName = Readonly<{ graph: AttemptGraph; authorityDigest: ImplementationAuthorityDigest }>;

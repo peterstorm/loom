@@ -51,7 +51,8 @@ settles as implemented.**
   write is refused. A failed preparation is an environment fault and spends no attempt. An attempt has one worktree: while
   its directory exists, a second is refused, and once that is gone another is prepared from the start. A declared file Git
   ignores is brought along. A declared directory Git ignores as a whole, or one that holds a repository of its own, is
-  refused: Git would not list the files made in it, so they would be lost without a word.
+  refused: Git would not list the files made in it. A single file the attempt makes in a declared directory, and that Git
+  ignores there, stays in the worktree unless the Task declares it by name.
 - **Dependencies.** `node_modules` is linked package by package, as in ADR-0038, not copied: each copy of this repository's
   would cost about half a gigabyte. The directory itself is real, because the usual ignore rule for it does not match a
   link, and Git would then report the link as the attempt's work. A package of the repository itself is linked to the worktree's own source, so a Task never tests a

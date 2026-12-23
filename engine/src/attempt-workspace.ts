@@ -51,8 +51,9 @@ export type AttemptRootObservation<Root extends ResolvedBaseDirectory = Resolved
 const sharedTreeCodeRoot = <Root extends ResolvedBaseDirectory>(mainTree: Root): AttemptCodeRoot<Root> =>
   mainTree as AttemptCodeRoot<Root>;
 
-/** The code root of an attempt that works in a worktree of its own. Only its preparation (`orchestration/attempt-worktree.ts`) calls this. */
-export const isolatedCodeRoot = (worktree: CanonicalRepositoryRoot): IsolatedCodeRoot => worktree as IsolatedCodeRoot;
+/** The code root of an attempt that works in a worktree of its own; null for the main tree. Only `orchestration/attempt-worktree.ts` calls this. */
+export const isolatedCodeRoot = (mainTree: CanonicalRepositoryRoot, worktree: CanonicalRepositoryRoot): IsolatedCodeRoot | null =>
+  worktree === mainTree ? null : worktree as IsolatedCodeRoot;
 
 /**
  * The code root of an attempt registered in the TaskGraph at `stateFilePath`,

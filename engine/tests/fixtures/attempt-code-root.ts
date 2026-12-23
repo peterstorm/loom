@@ -6,6 +6,7 @@
 
 import type { AttemptRepositoryRoot, IsolatedCodeRoot } from "../../src/attempt-workspace";
 import { attemptGraphAt, type AttemptName } from "../../src/core/attempt-worktree";
+import { CanonicalTaskGraphPath } from "../../src/core/implementation-sidecar-scope";
 import { parseImplementationAuthorityDigest, type ImplementationAuthorityDigest } from "../../src/core/implementation-completion";
 
 export const attemptRootAt = (root: string): AttemptRepositoryRoot => root as AttemptRepositoryRoot;
@@ -22,4 +23,4 @@ export const isolatedRootAt = (root: string): IsolatedCodeRoot => root as Isolat
 
 /** An attempt of the fixtures' one graph, or of the graph another State File holds. */
 export const attemptNamed = (digit: string, stateFile = "/fixture/active_task_graph.json"): AttemptName =>
-  ({ graph: attemptGraphAt(stateFile), authorityDigest: attemptDigest(digit) });
+  ({ graph: attemptGraphAt(CanonicalTaskGraphPath(stateFile)), authorityDigest: attemptDigest(digit) });

@@ -6,8 +6,8 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { forgetAttemptBase, recordAttemptBase } from "../../src/orchestration/attempt-base";
-import { installAttempt, type AttemptInstallation } from "../../src/orchestration/attempt-installer";
+import { forgetAttemptBase, recordAttemptBase, type AttemptInTrees } from "../../src/orchestration/attempt-base";
+import { installAttempt } from "../../src/orchestration/attempt-installer";
 import { attemptNamed, isolatedRootAt } from "../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { git, gitResult, write } from "../fixtures/git-repository";
@@ -19,10 +19,10 @@ afterEach(() => {
 
 const DECLARED = ["src/edited.ts", "src/gone.ts", "src/new.ts", "run.sh", "pkg"];
 
-const recordBase = ({ codeRoot, declared, attempt: name }: AttemptInstallation) => recordAttemptBase(codeRoot, declared, name);
+const recordBase = ({ codeRoot, declared, attempt: name }: AttemptInTrees) => recordAttemptBase(codeRoot, declared, name);
 
 /** A repository, and a linked worktree of it whose declared files are recorded as the attempt's base. */
-function attempt(): AttemptInstallation {
+function attempt(): AttemptInTrees {
   const mainTree = canonicalTempDir("loom-install-main-");
   const parent = canonicalTempDir("loom-install-attempt-");
   roots.push(mainTree, parent);
@@ -39,7 +39,7 @@ function attempt(): AttemptInstallation {
 }
 
 /** The attempt's work: an edit, a deletion, a new file, the executable bit, a directory's leaf, and an undeclared edit. */
-function work({ codeRoot }: AttemptInstallation): void {
+function work({ codeRoot }: AttemptInTrees): void {
   write(codeRoot, "src/edited.ts", "edited v2\n");
   rmSync(join(codeRoot, "src/gone.ts"));
   write(codeRoot, "src/new.ts", "new\n");
@@ -52,7 +52,7 @@ const CHANGED = ["pkg/deep/b.ts", "run.sh", "src/edited.ts", "src/gone.ts", "src
 const read = (root: string, path: string): string => readFileSync(join(root, path), "utf-8");
 const status = (root: string): string => gitResult(root, ["status", "--porcelain", "--untracked-files=all"]).stdout;
 
-function expectInstalled({ mainTree }: AttemptInstallation): void {
+function expectInstalled({ mainTree }: AttemptInTrees): void {
   expect(read(mainTree, "src/edited.ts")).toBe("edited v2\n");
   expect(existsSync(join(mainTree, "src/gone.ts"))).toBe(false);
   expect(read(mainTree, "src/new.ts")).toBe("new\n");
@@ -166,6 +166,21 @@ describe("installAttempt", () => {
 
     expect(installAttempt(installation)).toEqual({ ok: true, value: { kind: "install", paths: ["pkg/deep", "pkg/deep/b.ts"] } });
     expect(read(installation.mainTree, "pkg/deep")).toBe("a file now\n");
+  });
+
+  it("replaces a file by a directory of the same name", () => {
+    const installation = attempt();
+    rmSync(join(installation.codeRoot, "src/gone.ts"));
+    const declared = ["src"];
+    git(installation.mainTree, ["rm", "--quiet", "--cached", "src/gone.ts"]);
+    git(installation.codeRoot, ["rm", "--quiet", "--cached", "src/gone.ts"]);
+    write(installation.codeRoot, "src/gone.ts", "src/gone.ts v1\n");
+    expect(recordBase({ ...installation, declared }).ok).toBe(true);
+    rmSync(join(installation.codeRoot, "src/gone.ts"));
+    write(installation.codeRoot, "src/gone.ts/x.ts", "x\n");
+
+    expect(installAttempt({ ...installation, declared })).toEqual({ ok: true, value: { kind: "install", paths: ["src/gone.ts", "src/gone.ts/x.ts"] } });
+    expect(read(installation.mainTree, "src/gone.ts/x.ts")).toBe("x\n");
   });
 
   it("names an ignored file that writing would have deleted, and leaves everything as it was", () => {
