@@ -414,6 +414,23 @@ describe("prepareAttempt", () => {
       .toEqual({ ok: true, value: { kind: "conflict", paths: ["src/a.ts"] } });
   });
 
+  it.each<[string, (admin: string) => void, RegExp]>([
+    ["cannot be read", (admin) => { mkdirSync(join(admin, "loom-attempt")); }, /reading which attempt has which worktree failed: .*EISDIR/],
+    ["cannot be written", (admin) => { symlinkSync("nowhere/at-all", join(admin, "loom-attempt")); }, /recording whose worktree .*two is failed: .*ENOENT/],
+    ["has no lock to go with it", (admin) => { chmodSync(admin, 0o500); }, /could not open '.*locked' for writing/],
+  ])("does not prepare a worktree whose record %s, and says so", (_label, damage, detail) => {
+    const mainTree = repository();
+    const worktree = harnessWorktree(mainTree, "two");
+    const admin = join(mainTree, ".git", "worktrees", "two");
+    damage(admin);
+    try {
+      expect(prepareAttempt(preparing(mainTree, { worktree }))).toEqual({ ok: false, error: { kind: "copy-failed", detail: expect.stringMatching(detail) } });
+      expect(bases(mainTree)).toBe("");
+    } finally {
+      chmodSync(admin, 0o700);
+    }
+  });
+
   it("refuses a retry whose failed worktree is gone, and changes nothing", () => {
     const mainTree = repository();
     rmSync(prepared(preparing(mainTree)), { recursive: true });

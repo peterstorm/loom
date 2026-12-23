@@ -136,7 +136,7 @@ describe("the TaskGraph of an attempt's worktree", () => {
     const lock = join(root, ".git", "worktrees", "one", "loom-attempt");
     rmSync(lock);
     mkdirSync(lock);
-    expect(attemptStateFile(worktree).ok).toBe(false);
+    expect(attemptStateFile(worktree)).toEqual({ ok: false, error: expect.objectContaining({ code: "EISDIR" }) });
   });
 
   it("passes over a worktree whose record is damaged", () => {

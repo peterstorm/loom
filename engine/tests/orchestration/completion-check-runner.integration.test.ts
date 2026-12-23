@@ -219,16 +219,19 @@ describe("completion check process shell", () => {
     expect(result.checkResult.outcome).toMatchObject({ kind: "spawn-failed" });
   });
 
-  it("says why a parent failed when its descendants outlive it", async () => {
+  it.each([
+    ["why a parent failed", `${"y".repeat(600)}ENOENT: no report directory `, /; its stderr ended: y{473}ENOENT: no report directory$/],
+    ["nothing more of one that said nothing", " ", /an unbound numeric group id$/],
+  ])("says %s when its descendants outlive it", async (_label, stderr, ending) => {
     const result = await runCompletionCheck(check("parent-crashes-with-descendant", {
-      args: ["completion-process.mjs", "parent-crashes-with-descendant", "parent-exit-sentinel"],
+      args: ["completion-process.mjs", "parent-crashes-with-descendant", "parent-exit-sentinel", stderr],
     }), fixtureRoot(), { terminationGraceMs: 250, hardKillWaitMs: 2_000 });
     expect(result).toMatchObject({
       ok: false,
       error: {
         kind: "process-tree-survived",
         exitCode: 7,
-        message: expect.stringMatching(/closed with exit code 7 while .*; its stderr ended: y{473}ENOENT: no report directory$/),
+        message: expect.stringMatching(ending),
       },
     });
   });

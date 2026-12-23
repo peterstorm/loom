@@ -242,7 +242,7 @@ export async function registerTaskExecutionBatch(
   if (isolatesAttempts(state.verification_manifest) && !governsAgentWorktrees(statePath, repository.root)) {
     return {
       kind: "block",
-      message: `BLOCKED: this project gives each attempt a worktree of its own (attemptWorktrees), and the hooks of an agent in one look for the TaskGraph at ${join(repository.root, canonicalTaskGraphPath(".claude"))}; this one is at ${statePath}`,
+      message: `BLOCKED: this project gives each attempt a worktree of its own (attemptWorktrees), and the hooks of an agent in one look for the TaskGraph at ${join(repository.root, canonicalTaskGraphPath(".claude"))}; this one is at ${resolve(statePath)}`,
     };
   }
 

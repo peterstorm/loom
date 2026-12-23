@@ -4,13 +4,16 @@ import { describe, expect, it } from "vitest";
 import {
   attemptBaseRef,
   attemptOfBaseRef,
+  attemptTreeOf,
   decideClaim,
   decideSweep,
   mayInstallPackages,
   type SeenWorktree,
 } from "../../src/core/attempt-worktree";
 import { attemptLabel, attemptOfLabel, type AttemptName } from "../../src/core/attempt-name";
+import type { TaskGraph } from "../../src/types";
 import { attemptNamed } from "../fixtures/attempt-code-root";
+import { frozenDocument } from "../fixtures/manifest-documents";
 
 const MINE = attemptNamed("a");
 const OTHER = attemptNamed("b");
@@ -32,6 +35,19 @@ describe("an attempt's name", () => {
     `some attempt ${"a".repeat(64)}/${"b".repeat(64)}`, `loom attempt ${"a".repeat(64)}/`, `loom attempt x/${"a".repeat(64)}`, `loom attempt ${"a".repeat(64)}/${"b".repeat(64)}/more`,
   ])("is not in %j", (label) => {
     expect(attemptOfLabel(label)).toBeNull();
+  });
+});
+
+describe("attemptTreeOf", () => {
+  const graph = (use: "on" | "off") => ({
+    tasks: [{ id: "T1", active_implementation_attempt: { authorityDigest: MINE.authorityDigest } }, { id: "T2" }],
+    verification_manifest: frozenDocument({ attemptWorktrees: { use, ignoredFiles: [] } }),
+  }) as unknown as Pick<TaskGraph, "tasks" | "verification_manifest">;
+
+  it("is a worktree of its own for a live attempt of a project that isolates them, and the main tree for anything else", () => {
+    expect(attemptTreeOf(graph("on"), "T1")).toEqual({ kind: "worktree", authorityDigest: MINE.authorityDigest });
+    expect([attemptTreeOf(graph("on"), "T2"), attemptTreeOf(graph("on"), "T9"), attemptTreeOf(graph("off"), "T1"), attemptTreeOf(graph("off"), "T2")])
+      .toEqual(Array(4).fill({ kind: "main" }));
   });
 });
 

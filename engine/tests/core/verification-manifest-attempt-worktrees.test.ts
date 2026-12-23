@@ -10,6 +10,7 @@ import {
   attemptWorktreesSetting,
   defaultVerificationManifest,
   freezeVerificationManifest,
+  isolatesAttempts,
   parseFrozenVerificationManifest,
   parseVerificationManifest,
 } from "../../src/core/verification-manifest";
@@ -49,6 +50,15 @@ describe("attemptWorktrees through the manifest's forms", () => {
       expect(reread(a)).toEqual(left);
       expect(a.manifestDigest === b.manifestDigest).toBe(JSON.stringify(left) === JSON.stringify(right));
     }));
+  });
+
+  it("isolates attempts only when it is on", () => {
+    const frozen = (use: string) => {
+      const parsed = parseFrozenVerificationManifest(storedForm({ attemptWorktrees: { use, ignoredFiles: [] } }));
+      if (!parsed.ok) throw new Error(parsed.error.errors.join("; "));
+      return parsed.value;
+    };
+    expect([isolatesAttempts(frozen("on")), isolatesAttempts(frozen("off")), isolatesAttempts(undefined)]).toEqual([true, false, false]);
   });
 
   it("undeclared, it reads as off and no form carries it", () => {

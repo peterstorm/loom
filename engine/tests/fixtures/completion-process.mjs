@@ -49,7 +49,7 @@ switch (mode) {
     break;
   case "parent-crashes-with-descendant":
     spawnSentinelDescendant(reportPath, () => {
-      process.stderr.write(`${"y".repeat(600)}ENOENT: no report directory\n`);
+      process.stderr.write(process.argv[4] ?? "");
       process.exit(7);
     });
     break;
