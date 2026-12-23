@@ -426,6 +426,7 @@
         "engine/src/state-manager",
         "engine/src/machine/evidence",
         "engine/src/attempt-workspace",
+        "engine/src/attempt-record",
         "node:",
         "zod",
         "ts-pattern"
@@ -577,10 +578,30 @@
       "deny": []
     },
     {
-      "module": "engine/src/engine-launch.ts",
-      "description": "The engine launcher shell (ADR-0115): finds the TaskGraph an invocation governs, reads its pin and names the materialized engine to run. Runs before any other engine module loads, so it imports only the pure core, the store observation (itself core and node builtins only) and node builtins.",
+      "module": "engine/src/attempt-graph-location.ts",
+      "description": "Names the TaskGraph that governs an attempt's worktree from Loom's record of it (ADR-0167). The engine launcher asks it on every invocation, so it imports only the pure core, that record and node builtins.",
       "allow": [
         "engine/src/core/",
+        "engine/src/attempt-record",
+        "node:"
+      ],
+      "deny": []
+    },
+    {
+      "module": "engine/src/attempt-record.ts",
+      "description": "Reads and writes which attempt a linked worktree belongs to, in Git's directory for that worktree (ADR-0167). The engine launcher reads it on every invocation, so it imports only the pure core and node builtins.",
+      "allow": [
+        "engine/src/core/",
+        "node:"
+      ],
+      "deny": []
+    },
+    {
+      "module": "engine/src/engine-launch.ts",
+      "description": "The engine launcher shell (ADR-0115): finds the TaskGraph an invocation governs, reads its pin and names the materialized engine to run. Runs before any other engine module loads, so it imports only the pure core, the store observation and the attempt's graph location (themselves core and node builtins only) and node builtins.",
+      "allow": [
+        "engine/src/core/",
+        "engine/src/attempt-graph-location",
         "engine/src/engine-store-observation",
         "node:"
       ],
@@ -630,9 +651,10 @@
     },
     {
       "module": "engine/src/config.ts",
-      "description": "Process configuration: harness detection, protected paths, what no subagent may write, the task-graph location and the project a directory sits in. Reads env and probes Git; imports the core, the type barrel, the linter's rules-directory layouts and pure project discovery, the Git/path utilities it probes with, the resolved base a TaskGraph is located from (no-follow-fs, itself node builtins, the core result type and the leaf describe-cause only; ADR-0116), the leaf describe-cause a caught throw is rendered with, Claude Code's configuration directory, node builtins and ts-pattern.",
+      "description": "Process configuration: harness detection, protected paths, what no subagent may write, the task-graph location and the project a directory sits in. Reads env and probes Git; imports the core, the attempt's graph location, the type barrel, the linter's rules-directory layouts and pure project discovery, the Git/path utilities it probes with, the resolved base a TaskGraph is located from (no-follow-fs, itself node builtins, the core result type and the leaf describe-cause only; ADR-0116), the leaf describe-cause a caught throw is rendered with, Claude Code's configuration directory, node builtins and ts-pattern.",
       "allow": [
         "engine/src/core/",
+        "engine/src/attempt-graph-location",
         "engine/src/linter/programmatic/config",
         "engine/src/linter/project-root",
         "engine/src/types",

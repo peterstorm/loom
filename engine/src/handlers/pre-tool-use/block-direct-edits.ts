@@ -31,6 +31,7 @@ import {
   unresolvedTargets,
   type ActiveRosterProbe,
   type ArtifactWriteRequest,
+  type AttemptWriteTree,
   type EditSite,
   type EditTargets,
   type ImplementationBindingProbe,
@@ -38,6 +39,7 @@ import {
 } from "../../core/block-direct-edits";
 import { nonEmpty } from "../../core/acceptance-contract/kernel";
 import type { ImplementationBinding } from "../../core/implementation-binding";
+import { observeAttemptWriteTree } from "../../orchestration/attempt-code-root";
 import { StateManager } from "../../state-manager";
 import { callerWriteModeOf, type TaskGraphSource } from "../attestation-mode";
 import { observeTaskGraphProjectBoundary, protectedDirs, subagentDir, taskGraphPath, pathExistsFailClosed } from "../../config";
@@ -51,7 +53,7 @@ import {
 } from "../../machine/evidence";
 import { failClosedGuard } from "./pre-tool-use-input";
 import {
-  ensureRosteredImplementationBinding,
+  ensureReadyImplementationBinding,
   observeImplementationBinding,
 } from "../implementation-binding";
 
@@ -344,7 +346,8 @@ export type CallerBinding = Readonly<{ callerId: string; binding: Implementation
 /**
  * The caller's own binding, attempted HERE, before the decision, inside the
  * same handler that decides — Claude runs separate PreToolUse hooks in
- * parallel, so no other hook's work can be relied on to have landed first.
+ * parallel, so no other hook's work can be relied on to have landed first. An
+ * attempt with a worktree of its own is bound only once that is prepared.
  */
 function callerBinding(
   input: PreToolUseInput,
@@ -354,7 +357,7 @@ function callerBinding(
   const callerId = parseReportedAgentId(input.agent_id ?? "");
   return callerId === null
     ? null
-    : { callerId, binding: ensureRosteredImplementationBinding({ sessionId, agentId: callerId, roster }) };
+    : { callerId, binding: ensureReadyImplementationBinding({ sessionId, agentId: callerId, roster, directory: input.cwd ?? process.cwd() }) };
 }
 
 /**
@@ -384,10 +387,20 @@ export const claudeCallerWriteMode = (
   return callerWriteModeOf(binding.authority.taskId, graphOf(sessionId), `session ${sessionId}`);
 };
 
+/** The worktree the caller's bound attempt works in; `undefined` for one that works in the main tree. */
+const claudeAttemptTree = (sessionId: SessionId | null, caller: CallerBinding | null) => (): AttemptWriteTree | undefined => {
+  const binding = caller?.binding;
+  if (sessionId === null || binding?.kind !== "bound") return undefined;
+  const graph = StateManager.fromSession(sessionId);
+  return graph === null
+    ? { kind: "unresolved", reason: `session ${sessionId} records no TaskGraph` }
+    : observeAttemptWriteTree(graph, binding.authority.taskId);
+};
+
 /**
  * The attempt of the Claude Code caller of one hook call, read exactly as
  * this handler reads it for an edit: the caller's binding attempted here (the
- * idempotent `ensureRosteredImplementationBinding`, since sibling hooks run in
+ * idempotent `ensureReadyImplementationBinding`, since sibling hooks run in
  * parallel), then its Task's mode. The attesting Bash guard (ADR-0127) asks
  * this, so a Bash call and an edit of one attempt meet one decision: a
  * rostered implementation caller whose binding is pending or refused answers
@@ -424,6 +437,7 @@ const handler: HookHandler = failClosedGuard("block-direct-edits", (parsed) => {
       implementationBinding: sessionId === null ? undefined : callerBindingProbe(sessionId, caller),
       locateEdit: claudeEditSite(parsed, sessionId),
       callerWriteMode: claudeCallerWriteMode(sessionId, caller),
+      attemptTree: claudeAttemptTree(sessionId, caller),
     },
   );
 });

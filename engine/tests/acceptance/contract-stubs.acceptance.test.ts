@@ -50,7 +50,7 @@ type StopObservation = { checkReachedRepository: boolean; stubsAtCheck: Readonly
  *  check first reached for the repository root. */
 function observingPorts(repo: SkeletonRepo, observation: StopObservation): StopCheckShellPorts {
   return {
-    repositoryRoot: () => {
+    attemptRoot: () => {
       if (!observation.checkReachedRepository) {
         observation.checkReachedRepository = true;
         observation.stubsAtCheck = Object.fromEntries(CT1_STUBS.map((path) => [path, existsSync(join(repo.root, path))]));

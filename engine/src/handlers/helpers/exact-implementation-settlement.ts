@@ -26,10 +26,11 @@ import {
   type ImplementationAttemptAuthority,
   type IsoInstant,
 } from "../../core/implementation-completion";
-import type { NonEmpty } from "../../core/orchestration-contract";
+import type { DomainResult, NonEmpty } from "../../core/orchestration-contract";
 import { environmentFault, type EnvironmentFault, type EnvironmentFaultKind } from "../../core/attempt-fault";
 import { owedTestFilesPass, refactorScopeOfProof, type ProofEvaluationPolicy } from "../../core/proof-obligations";
 import { judgeGreenBaseline, type GreenBaselineObservation } from "../../core/green-baseline";
+import { installAttemptOf } from "../../orchestration/attempt-settlement";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../../orchestration/distill-snapshot";
 import type { NewTestRunEvidence } from "../../core/new-test-observation";
 import { judgeRedThenGreen } from "../../core/red-then-green";
@@ -107,6 +108,8 @@ export type ExactImplementationSettlementPorts = Readonly<{
   newTests: ExactSettlementNewTestPort;
   /** Full-tier lint over the files the Task changed (ADR-0164). */
   lint: ObserveChangedFileLint;
+  /** Bring the declared files of the Task's live attempt into the main tree (ADR-0167); nothing where the attempt worked in it. */
+  install: (state: TaskGraph, taskId: string) => DomainResult<null, string>;
 }>;
 
 /**
@@ -128,6 +131,7 @@ export function productionExactSettlementPorts(
       observeTaskLocal: observeTaskLocalCompletion,
     }),
     lint: observeChangedFileLint,
+    install: (state, taskId) => installAttemptOf(authoritativeStatePath, state, taskId),
     newTests: Object.freeze({
       collect: (args: ExactNewTestCollectionArgs) =>
         collectNewTestEvidence(
@@ -516,6 +520,18 @@ function settleDistillAttempt(context: SettlementContext, snapshots: DistillSnap
   }
 }
 
+/**
+ * An implemented attempt's files reach the main tree before its settlement is
+ * committed, so no Task is ever recorded as implemented without them. A crash
+ * in between is repaired by settling again, which installs what is missing.
+ */
+function installed({ state, facts, ports }: SettlementContext, settlement: ExactImplementationSettlement): ExactImplementationSettlement {
+  const { application } = settlement;
+  if (application.kind !== "applied" || application.transition.kind !== "implemented") return settlement;
+  const outcome = ports.install(state, facts.authority.taskId);
+  return outcome.ok ? settlement : unavailable(state, facts, environmentFault("attempt-installation-failed", outcome.error));
+}
+
 /** Shared exact Claude/Pi shell. Transport adapters parse identity/transcripts
  * and render outcomes; this operation alone observes bytes/new tests and calls
  * the Oracle, without relabeling either transport's test provenance.
@@ -523,7 +539,8 @@ function settleDistillAttempt(context: SettlementContext, snapshots: DistillSnap
  * It runs under a State File lock and persists nothing: the settlement is a
  * value. A transport settles through `settleAndPersistExactImplementation`,
  * which commits it and then lets the attempt's snapshot go. For a Distill Task
- * this may write the attempt's snapshot back first (`settleDistillAttempt`);
+ * this may write the attempt's snapshot back first (`settleDistillAttempt`),
+ * and for an implemented attempt it installs the files (`installed`);
  * `distillSnapshots` is the store, Git's in production. */
 export function settleExactImplementation(
   state: TaskGraph,
@@ -541,7 +558,7 @@ export function settleExactImplementation(
   // One answer to "does this Task owe I6" (the frozen Proof, INV-6).
   const duty = redThenGreenDuty(task, state.verification_manifest);
   const context: SettlementContext = { state, task, duty, facts, ports };
-  return isDistillTask(task) ? settleDistillAttempt(context, distillSnapshots) : observeAndSettle(context).settlement;
+  return installed(context, isDistillTask(task) ? settleDistillAttempt(context, distillSnapshots) : observeAndSettle(context).settlement);
 }
 
 /**

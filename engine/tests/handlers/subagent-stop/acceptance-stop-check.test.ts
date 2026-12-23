@@ -31,6 +31,7 @@ import type { AcceptanceContract } from "../../../src/core/acceptance-contract";
 import { parseCanonicalRepositoryRoot } from "../../../src/utils/workspace-digest";
 import { contract, frozenPaths, surface, task } from "../../fixtures/contract-status-fixtures";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { committedRepository, git } from "../../fixtures/git-repository";
 import { inMemoryBlockCounters } from "../../fixtures/stop-check-block-counters";
 import { observedRun, parsedRun, SPELL_WRITES_AS_GIVEN } from "../../fixtures/stop-check-runners";
 import { TASK_RECORD_CHECK_OFF } from "../../../src/core/task-record";
@@ -169,7 +170,7 @@ function ports(reportBytes: Uint8Array | null, overrides: Partial<StopCheckShell
     return observedRun(check, reportBytes, { ending: { exitCode: 1, timedOut: false, signal: null }, stdoutTail: "runner stdout" });
   };
   const value: StopCheckShellPorts = {
-    repositoryRoot: () => ({ ok: true, root }),
+    attemptRoot: () => ({ ok: true, root }),
     acquireRunner: () => {
       locks.acquired++;
       return { kind: "acquired", release: () => { locks.released++; return null; } };
@@ -284,7 +285,7 @@ describe("runStopChecks: the acceptance arm", () => {
     if (!elsewhere.ok) throw new Error(elsewhere.error.errors.join("; "));
     const fake = ports(junit("failed"), {
       blocks: unreadableAcceptanceCounter(),
-      repositoryRoot: () => ({ ok: false, reason: "the protected TaskGraph's repository root is unavailable" }),
+      attemptRoot: () => ({ ok: false, reason: "the protected TaskGraph's repository root is unavailable" }),
     });
     const outcome = await runStopChecks(input("T2", { verification_manifest: elsewhere.value }), fake.value);
     expect(outcome).toEqual({
@@ -376,7 +377,7 @@ describe("production stop-check ports", () => {
     expect(second.kind).toBe("acquired");
 
     // A lock left by a process that is gone is stale.
-    const [lock] = readdirSync(dir).filter((name) => name.endsWith(".lock"));
+    const [lock] = readdirSync(dir).filter((name) => name.startsWith("acceptance-stop-check."));
     const path = join(dir, lock!);
     writeFileSync(path, JSON.stringify({ pid: 2 ** 22 + 12345, acquiredAt: Date.now() }));
     if (second.kind === "acquired") second.release();
@@ -385,6 +386,43 @@ describe("production stop-check ports", () => {
     expect(reaped.kind).toBe("acquired");
     if (reaped.kind === "acquired") reaped.release();
     expect(existsSync(path)).toBe(false);
+  });
+
+  it("lets two agents' worktrees run their tests at once, and the trees Tasks share beside them", () => {
+    const dir = subagentDir();
+    const main = committedRepository(canonicalTempDir("loom-runner-main-"), { "a.txt": "a\n" });
+    dirs.push(main);
+    const [one, two, three, shared] = [".claude/worktrees/agent-1", ".claude/worktrees/agent-2", ".claude/worktrees/agent-3", "a-linked-one"].map((name) => {
+      const path = join(main, name);
+      git(main, ["worktree", "add", "--quiet", "--detach", path]);
+      return attemptRootAt(path);
+    });
+    const { acquireRunner } = PRODUCTION_STOP_CHECK_PORTS;
+    const [first, second] = [acquireRunner(one!), acquireRunner(two!)];
+    expect([first.kind, second.kind]).toEqual(["acquired", "acquired"]);
+    expect(acquireRunner(one!)).toMatchObject({ kind: "held", reason: expect.stringContaining("another stop's stop checks") });
+    expect(acquireRunner(three!)).toEqual({ kind: "held", reason: "2 other worktrees are running their tests on this machine" });
+    const inMain = acquireRunner(attemptRootAt(main));
+    const inShared = acquireRunner(shared!);
+    expect([inMain.kind, inShared.kind]).toEqual(["acquired", "acquired"]);
+
+    // The refused one kept nothing, and a finished one gives back both its locks.
+    if (first.kind === "acquired") expect(first.release()).toBeNull();
+    const third = acquireRunner(three!);
+    expect(third.kind).toBe("acquired");
+    for (const lock of [second, third, inMain, inShared]) if (lock.kind === "acquired") expect(lock.release()).toBeNull();
+    expect(readdirSync(dir).filter((name) => name.endsWith(".lock"))).toEqual([]);
+  });
+
+  it("gives the tree's lock back when a place cannot be asked for", () => {
+    const dir = subagentDir();
+    const tree = attemptRootAt("/repo/.claude/worktrees/agent-1");
+    const place = join(dir, "agent-worktree-runner.0.lock");
+    mkdirSync(place);
+    expect(() => PRODUCTION_STOP_CHECK_PORTS.acquireRunner(tree)).toThrow("EISDIR");
+    rmSync(place, { recursive: true });
+    const lock = PRODUCTION_STOP_CHECK_PORTS.acquireRunner(tree);
+    expect(lock.kind === "acquired" ? lock.release() : lock).toBeNull();
   });
 
   it("reaps a stale lock only while it still holds the stale bytes, and hands back one another stop took", () => {
@@ -417,7 +455,7 @@ describe("production stop-check ports", () => {
 
     const unreadable = PRODUCTION_STOP_CHECK_PORTS.acquireRunner(root);
     if (unreadable.kind !== "acquired") throw new Error("lock fixture");
-    const [name] = readdirSync(dir).filter((entry) => entry.endsWith(".lock"));
+    const [name] = readdirSync(dir).filter((entry) => entry.startsWith("acceptance-stop-check."));
     const path = join(dir, name!);
     rmSync(path);
     mkdirSync(path);

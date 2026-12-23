@@ -269,7 +269,7 @@ type LiveStop = Readonly<{ outcome: StopChecksOutcome; launched: readonly Readon
 async function liveStop(graph: TaskGraph, taskId: string): Promise<LiveStop> {
   const launched: { argv: readonly string[]; cwd: string }[] = [];
   const ports: StopCheckShellPorts = {
-    repositoryRoot: () => ({ ok: true, root: attemptRootAt(LIVE_ROOT) }),
+    attemptRoot: () => ({ ok: true, root: attemptRootAt(LIVE_ROOT) }),
     acquireRunner: () => ({ kind: "acquired", release: () => null }),
     runCheck: async (check) => {
       launched.push({ argv: argvOf(check), cwd: check.cwd });

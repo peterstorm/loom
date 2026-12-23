@@ -393,7 +393,7 @@ describe("piAttestedBashDecision: an attesting child changes nothing through bas
   });
   const ports = (): AttestedBashPorts => ({
     ...attestedBashPorts(() => []),
-    projectRoot: () => ({ ok: true, root: attemptRootAt("/repo") }),
+    attemptRoot: () => ({ ok: true, root: attemptRootAt("/repo") }),
   });
 
   it("refuses the attesting child's write of a scope file, exactly as the Claude Code hook does", async () => {

@@ -57,7 +57,7 @@ function failingPorts(): StopCheckShellPorts & { runs: number } {
   const value = {
     ...REPORT_ONLY_STOP_CHECK_PORTS,
     runs: 0,
-    repositoryRoot: () => ({ ok: true as const, root: attemptRootAt(root) }),
+    attemptRoot: () => ({ ok: true as const, root: attemptRootAt(root) }),
     acquireRunner: () => ({ kind: "acquired" as const, release: () => null }),
     readReport: () => failingReport,
     runCheck: async (check) => {

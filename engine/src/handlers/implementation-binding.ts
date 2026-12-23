@@ -25,6 +25,7 @@ import type { ImplementationAttemptAuthority } from "../core/implementation-comp
 import type { ActiveAgent, AgentId, SessionId } from "../machine";
 import { readRunBytesNoFollow } from "../utils/no-follow-fs";
 import { parseFirstUserPrompt } from "../parsers/parse-transcript";
+import { readyAttemptWorktree } from "../orchestration/attempt-worktree-readiness";
 import { StateManager } from "../state-manager";
 import { resolveAgentTranscriptPath } from "../utils/agent-transcript-path";
 import {
@@ -172,28 +173,52 @@ function sessionTaskGraph(sessionId: SessionId): SessionTaskGraph {
   }
 }
 
+type RosteredBindingRequest = Readonly<{
+  sessionId: SessionId;
+  agentId: AgentId;
+  roster: readonly ActiveAgent[] | null;
+  suppliedTranscriptPath?: string;
+}>;
+
+/** Bind a rostered implementation Agent in the session's TaskGraph, then let `whenBound` say whether that stands. */
+function bindRostered(
+  request: RosteredBindingRequest,
+  whenBound: (bound: Extract<ImplementationBindingOutcome, { kind: "bound" }>, graph: StateManager) => ImplementationBindingOutcome,
+): ImplementationBindingOutcome | null {
+  if (!rosteredImplementationAgent(request.roster, request.agentId)) return null;
+  const resolved = sessionTaskGraph(request.sessionId);
+  if (!resolved.ok) return refused(resolved.reason);
+  const binding = ensureImplementationBinding({
+    sessionId: request.sessionId,
+    agentId: request.agentId,
+    graph: resolved.graph,
+    existingSidecar: "trust",
+    ...suppliedTranscript(request.suppliedTranscriptPath),
+  });
+  return binding.kind === "bound" ? whenBound(binding, resolved.graph) : binding;
+}
+
 /**
  * `ensureImplementationBinding` for an Agent the roster says is an
  * implementation Agent, against the session's recorded TaskGraph. `null` when
  * the roster says it is not one — there is nothing to bind.
  */
-export function ensureRosteredImplementationBinding(request: Readonly<{
-  sessionId: SessionId;
-  agentId: AgentId;
-  roster: readonly ActiveAgent[] | null;
-  suppliedTranscriptPath?: string;
-}>): ImplementationBindingOutcome | null {
-  if (!rosteredImplementationAgent(request.roster, request.agentId)) return null;
-  const resolved = sessionTaskGraph(request.sessionId);
-  return resolved.ok
-    ? ensureImplementationBinding({
-        sessionId: request.sessionId,
-        agentId: request.agentId,
-        graph: resolved.graph,
-        existingSidecar: "trust",
-        ...suppliedTranscript(request.suppliedTranscriptPath),
-      })
-    : refused(resolved.reason);
+export const ensureRosteredImplementationBinding = (request: RosteredBindingRequest): ImplementationBindingOutcome | null =>
+  bindRostered(request, (bound) => bound);
+
+/**
+ * The same, for an Agent about to work on its files: bound only once the worktree its
+ * attempt works in is ready (ADR-0167), which this prepares. `directory` is
+ * where the harness runs the Agent. One that is not ready leaves it `pending`,
+ * so its call is refused and may be made again.
+ */
+export function ensureReadyImplementationBinding(
+  { directory, ...agent }: RosteredBindingRequest & Readonly<{ directory: string }>,
+): ImplementationBindingOutcome | null {
+  return bindRostered(agent, (bound, graph) => {
+    const ready = readyAttemptWorktree({ graph, authority: bound.authority, directory });
+    return ready.ok ? bound : Object.freeze({ kind: "pending", reason: `the worktree of its attempt is not ready: ${ready.error}` });
+  });
 }
 
 /** The observed (never published) binding of a rostered Agent. */

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { lstatSync, type BigIntStats } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   boundedFailureMessage,
   parseAuthorizedWaveCompletionCheck,
@@ -34,7 +34,7 @@ import {
   parseCanonicalRepositoryRoot,
   type CanonicalRepositoryRoot,
 } from "../utils/workspace-digest";
-import { readRunBytesNoFollow, removeRunRegularFileNoFollow } from "../utils/no-follow-fs";
+import { ensureDirectoryNoFollow, readRunBytesNoFollow, removeRunRegularFileNoFollow } from "../utils/no-follow-fs";
 
 type ProjectCommandCheck = Extract<AuthorizedWaveCompletionCheck, { readonly kind: "project-command" }>;
 type RunnerCommand = ProjectCommandCheck | ProjectCommandAuthority;
@@ -227,6 +227,11 @@ type PreSpawnReportSnapshot =
       error: Extract<CompletionCheckRunnerFailure, { readonly kind: "path-rejected" }>;
     }>;
 
+/**
+ * What is at the report's path before the runner starts, in a directory that
+ * exists: a runner that finds none (Node, Bun) loses its report, and a fresh
+ * worktree has none, because Git ignores it.
+ */
 function preSpawnReportSnapshot(
   root: CanonicalRepositoryRoot,
   check: RunnerCommand,
@@ -237,6 +242,7 @@ function preSpawnReportSnapshot(
     const value = inspected.exists
       ? snapshot(lstatSync(inspected.absolute, { bigint: true }))
       : null;
+    ensureDirectoryNoFollow(dirname(inspected.absolute));
     return Object.freeze({ kind: "snapshot", value });
   } catch (cause) {
     return Object.freeze({
@@ -668,6 +674,14 @@ function decideSurvivingEscalation(phase: LeaderReapingPhase): SurvivingEscalati
 }
 export { decideSurvivingEscalation };
 
+const LAST_WORDS_CHARS = 500;
+
+/** What a runner that failed said last, so a refusal about its process tree does not hide why it failed. */
+function lastWords(exitCode: number | null, { stderrTail }: CompletionCheckDiagnostics): string {
+  const said = stderrTail.trim();
+  return exitCode === 0 || said === "" ? "" : `; its stderr ended: ${said.slice(-LAST_WORDS_CHARS)}`;
+}
+
 /** One settled-observation refusal builder for the two post-close-style
  *  flows (parent closed; leader-reaped trigger). The parent-closed prose is
  *  substring-pinned by three integration fragments (EPERM confirmation,
@@ -1064,13 +1078,14 @@ async function runProjectCommand(
         reportMode,
       );
     }
+    const output = diagnostics(stdout, stderr);
     return failed({
       kind: "process-tree-survived",
-      message: `completion parent closed while process-group ${processGroupId} descendants remained; ` +
-        "the runner waited for them to exit without signalling an unbound numeric group id",
+      message: `completion parent closed with exit code ${trigger.observation.exitCode ?? "none"} while process-group ${processGroupId} descendants remained; ` +
+        `the runner waited for them to exit without signalling an unbound numeric group id${lastWords(trigger.observation.exitCode, output)}`,
       exitCode: trigger.observation.exitCode,
       signal: trigger.observation.signal,
-      diagnostics: diagnostics(stdout, stderr),
+      diagnostics: output,
     });
   }
 

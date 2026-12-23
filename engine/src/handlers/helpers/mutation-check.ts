@@ -46,7 +46,7 @@ const FLAGS: ReadonlySet<string> = new Set(["--task"]);
 /** What the helper reaches the world through. */
 export type MutationCheckPorts = Readonly<{
   write: (text: string) => void;
-  repositoryRoot: StopCheckShellPorts["repositoryRoot"];
+  attemptRoot: StopCheckShellPorts["attemptRoot"];
   run: (input: TaskMutationRunInput) => Promise<TaskMutationResult>;
   now: () => number;
   /** The runtime directory the record is kept in, or undefined for the engine's own. */
@@ -57,7 +57,7 @@ const PRODUCTION_PORTS: MutationCheckPorts = Object.freeze({
   write: (text: string) => {
     process.stdout.write(text);
   },
-  repositoryRoot: PRODUCTION_STOP_CHECK_PORTS.repositoryRoot,
+  attemptRoot: PRODUCTION_STOP_CHECK_PORTS.attemptRoot,
   run: runTaskMutationCheck,
   now: () => Date.now(),
 });
@@ -117,7 +117,7 @@ export function createMutationCheckHandler(ports: MutationCheckPorts = PRODUCTIO
       ports.write(`Task mutation check for ${taskId}: not owed — ${TASK_MUTATION_OFF_TEXT[duty.reason]}.\n`);
       return { kind: "passthrough" };
     }
-    const root = ports.repositoryRoot(manager.getPath());
+    const root = ports.attemptRoot(manager.getPath(), taskId);
     if (!root.ok) {
       ports.write(`${renderTaskMutationReport(taskId, taskMutationUnavailable(root.reason))}\n`);
       return { kind: "passthrough" };

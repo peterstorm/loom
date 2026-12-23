@@ -137,6 +137,7 @@ function ports(
       }),
     },
     lint: () => ({ ok: true, value: { kind: "clean" } }),
+    install: () => ({ ok: true, value: null }),
     newTests: { collect: () => ({ ok: true, value: newTests }) },
   };
 }
@@ -147,6 +148,7 @@ function unobservablePorts(): ExactImplementationSettlementPorts {
   return {
     repository: { root: ROOT, authoritativeStatePath: "/fixture/.claude/state/active_task_graph.json", observeTaskLocal: observed },
     lint: () => ({ ok: true, value: { kind: "clean" } }),
+    install: observed,
     newTests: { collect: observed },
   };
 }

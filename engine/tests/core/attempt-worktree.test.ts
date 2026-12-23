@@ -3,37 +3,51 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   attemptBaseRef,
-  attemptLockReason,
   attemptOfBaseRef,
-  attemptOfWorktree,
+  attemptTreeOf,
   decideClaim,
   decideSweep,
   mayInstallPackages,
-  type AttemptName,
   type SeenWorktree,
 } from "../../src/core/attempt-worktree";
+import { attemptLabel, attemptOfLabel, type AttemptName } from "../../src/core/attempt-name";
+import type { TaskGraph } from "../../src/types";
 import { attemptNamed } from "../fixtures/attempt-code-root";
+import { frozenDocument } from "../fixtures/manifest-documents";
 
 const MINE = attemptNamed("a");
 const OTHER = attemptNamed("b");
 const ELSEWHERE = attemptNamed("a", "/another/active_task_graph.json");
 
 const worktree = (path: string, attempt: AttemptName | null, present = true): SeenWorktree =>
-  ({ path, lockReason: attempt === null ? null : attemptLockReason(attempt), present });
+  ({ path, lockReason: null, owner: attempt, present });
 
 describe("an attempt's name", () => {
-  it("is read back from its lock and from its base's ref", () => {
+  it("is read back from its label and from its base's ref", () => {
     for (const attempt of [MINE, OTHER, ELSEWHERE]) {
-      expect(attemptOfWorktree(worktree("/w", attempt))).toEqual(attempt);
+      expect(attemptOfLabel(attemptLabel(attempt))).toEqual(attempt);
       expect(attemptOfBaseRef(attemptBaseRef(attempt))).toEqual(attempt);
     }
   });
 
   it.each([
-    null, "", `claude agent ${"a".repeat(64)}`, "loom attempt abc", "loom attempt ", `loom attempt ${"a".repeat(64)}`,
+    "", `claude agent ${"a".repeat(64)}`, "loom attempt abc", "loom attempt ", `loom attempt ${"a".repeat(64)}`,
     `some attempt ${"a".repeat(64)}/${"b".repeat(64)}`, `loom attempt ${"a".repeat(64)}/`, `loom attempt x/${"a".repeat(64)}`, `loom attempt ${"a".repeat(64)}/${"b".repeat(64)}/more`,
-  ])("is not in a lock that says %j", (lockReason) => {
-    expect(attemptOfWorktree({ path: "/w", lockReason })).toBeNull();
+  ])("is not in %j", (label) => {
+    expect(attemptOfLabel(label)).toBeNull();
+  });
+});
+
+describe("attemptTreeOf", () => {
+  const graph = (use: "on" | "off") => ({
+    tasks: [{ id: "T1", active_implementation_attempt: { authorityDigest: MINE.authorityDigest } }, { id: "T2" }],
+    verification_manifest: frozenDocument({ attemptWorktrees: { use, ignoredFiles: [] } }),
+  }) as unknown as Pick<TaskGraph, "tasks" | "verification_manifest">;
+
+  it("is a worktree of its own for a live attempt of a project that isolates them, and the main tree for anything else", () => {
+    expect(attemptTreeOf(graph("on"), "T1")).toEqual({ kind: "worktree", authorityDigest: MINE.authorityDigest });
+    expect([attemptTreeOf(graph("on"), "T2"), attemptTreeOf(graph("on"), "T9"), attemptTreeOf(graph("off"), "T1"), attemptTreeOf(graph("off"), "T2")])
+      .toEqual(Array(4).fill({ kind: "main" }));
   });
 });
 

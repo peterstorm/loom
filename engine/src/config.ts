@@ -4,6 +4,7 @@
  * update the docs if changed.
  */
 
+import { attemptStateFile } from "./attempt-graph-location";
 import { locateStateFile, stateFileCandidates } from "./core/state-file-location";
 import { lstatSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -641,7 +642,8 @@ export type DeclaredTaskGraph = Readonly<{ base: ResolvedBaseDirectory; graphPat
  *  observation probed: the graph that governs a repository lives IN that
  *  repository, so the cwd is the boundary-trusted source for which graph
  *  authority a caller targets. The location rule is `locateStateFile`
- *  (`core/state-file-location.ts`), which the engine launcher applies too.
+ *  (`core/state-file-location.ts`), which the engine launcher applies too. In
+ *  an attempt's own worktree it is the graph the attempt belongs to (ADR-0167).
  *
  *  This shell's probes: a non-ENOENT-unreadable candidate is PRESENT (fail
  *  closed, and named on stderr), since skipping it would point the caller at
@@ -654,8 +656,9 @@ export type DeclaredTaskGraph = Readonly<{ base: ResolvedBaseDirectory; graphPat
  *  The base is resolved (ADR-0116): every component this finder appends below
  *  it stays under the State File's strict no-follow parent capture. */
 function locateTaskGraphFrom(base: ResolvedBaseDirectory): DomainResult<string, TaskGraphLocationRefusal> {
-  const located = locateStateFile(base, taskGraphRelatives(), {
+  const located = locateStateFile(base, process.env, detectHarness(), {
     isPresent: pathExistsFailClosed,
+    attemptStateFileOf: attemptStateFile,
     repositoryRootOf: (directory) => observeGitRepositoryRootFrom(directory, spawnGit),
   });
   if (!located.ok) {

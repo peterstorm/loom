@@ -42,6 +42,7 @@ import type { PlanInvariant, Task, TaskGraph, WaveImplementationDispatch } from 
 import { extractTaskId } from "../../src/utils/extract-task-id";
 import { derivePendingTaskProof } from "../../src/core/proof-obligations";
 import { parseTaskGraph } from "../../src/state-manager";
+import { proofBaselineSource } from "../fixtures/restore-source";
 import { semanticAttemptReceipt } from "../fixtures/implementation-settlement";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 import { binding } from "../fixtures/skeleton-builders";
@@ -55,6 +56,7 @@ import { ANCHOR_MENTION_SOURCE, ANCHOR_RULE_BRIEF, type AcceptanceContract } fro
 import { invariantId, planOwnership } from "../fixtures/owner-obligation";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
+import { frozenDocument } from "../fixtures/manifest-documents";
 import { UNREAD_RESTORE_SOURCE } from "../fixtures/restore-source";
 import { addTask, adoptRedWindowWaivers, parseAddTaskArgs } from "../../src/core/task-addition";
 import { addedBeforeTheRule } from "../fixtures/sealed-wave";
@@ -239,6 +241,40 @@ describe("renderImplementationBrief", () => {
     expect(findResidualPlaceholders(prompt)).toEqual([]);
     expect(extractTaskId(prompt)).toBe("T5");
     expect(authorizeImplementationSpawn(value, prompt, undefined)).toMatchObject({ ok: true, kind: "initial" });
+  });
+
+  it("tells an agent of its own worktree under the file list, only where the project gives it one", () => {
+    const fileList = (use: "on" | "off"): string => {
+      const rendered = renderImplementationBrief(input(task(), { verificationManifest: frozenDocument({ attemptWorktrees: { use, ignoredFiles: [] } }) }));
+      if (!rendered.ok) throw new Error(rendered.error.message);
+      return rendered.value.prompt.split("- engine/tests/core/implementation-brief.test.ts")[1]?.split("## Full Plan")[0] ?? "";
+    };
+    expect(fileList("on")).toMatch(/^\n\n\*\*Your own worktree \(BINDING\)\.\*\*/);
+    expect(fileList("off").trim()).toBe("");
+  });
+
+  it("a retry that must show red again restores in the agent's own worktree where it has one, and else in the repository", () => {
+    const retry = semanticAttemptReceipt("T5", 1, [], "redNeverShown");
+    const value: Task = {
+      ...task({ status: "pending", depends_on: [], file_list: ["src/ledger.ts", "src/ledger.test.ts"], start_sha: "a".repeat(40),
+        proof: derivePendingTaskProof({ declaredArtifactExpectation: "changed", newTestsRequired: true, declaredArtifacts: ["src/ledger.ts", "src/ledger.test.ts"], redThenGreen: "owed-if-new-tests" }) }),
+      artifact_baseline: ["src/ledger.test.ts", "src/ledger.ts"].map((artifact) => ({ artifact, snapshot: { kind: "sha256", digest: "e".repeat(64) } })),
+      implementation_attempt_history: [retry],
+      implementation_retry_protocol: 2,
+      implementation_retry_history_start: 0,
+      failure_reason: `retry-required: ${retry.failureKinds.join(", ")}`,
+      retry_count: 1,
+    } as Task;
+    const repair = (use: "on" | "off"): string => {
+      const rendered = renderImplementationBrief(input(value, {
+        dispatch: dispatchFor(value), roster: [value], restoreSource: proofBaselineSource(value),
+        verificationManifest: frozenDocument({ testFileSuffixes: [".test.ts"], attemptWorktrees: { use, ignoredFiles: [] } }),
+      }));
+      if (!rendered.ok) throw new Error(rendered.error.message);
+      return rendered.value.prompt.split("**I6 repair for this retry.**")[1] ?? "";
+    };
+    expect(repair("on")).toMatch(/\(cd '?\.'? && /);
+    expect(repair("off")).toMatch(/\(cd '?\/repo'? && /);
   });
 
   it("carries the exact attempt-2 appendix the spawn gate authorizes", () => {

@@ -22,27 +22,45 @@
 
 import { match } from "ts-pattern";
 import { claudePendingToolCall } from "../../core/harness-tool-call";
-import { fsSessionRegistry } from "../../machine";
+import { fsSessionRegistry, readActiveAgentRoles } from "../../machine";
 import { blockResult, passthroughResult, type HookHandler, type HookResult } from "../../types";
 import { passthroughDiagnostic } from "../../utils/hook-diagnostic";
 import { enteredLoomCommands } from "../../utils/loom-package-root";
+import { ensureReadyImplementationBinding } from "../implementation-binding";
 import {
   claudeCallerRedThenGreenAttempt,
   guardRedThenGreenCall,
+  PRODUCTION_CLAUDE_ATTEMPT_PORTS,
   productionRedThenGreenFeedbackPorts,
+  type ClaudeAttemptPorts,
   type RedThenGreenAttemptResolution,
   type RedThenGreenFeedbackPorts,
 } from "../red-then-green-feedback";
 import { parsePreToolUseInput } from "./pre-tool-use-input";
 
 export type GuardRedThenGreenDeps = Readonly<{
-  /** The caller's attempt from the payload's raw session and agent ids. */
-  attemptOf: (rawSessionId: unknown, rawAgentId: unknown) => RedThenGreenAttemptResolution;
+  /** The caller's attempt from the payload's raw session and agent ids, and the directory it runs in. */
+  attemptOf: (rawSessionId: unknown, rawAgentId: unknown, directory: string) => RedThenGreenAttemptResolution;
   ports: () => RedThenGreenFeedbackPorts;
 }>;
 
+/**
+ * Resolves the attempt of an Agent running in `directory`, its worktree made
+ * ready first. The edit guard admits a first write once that is so, and this
+ * hook runs beside it: judged earlier, that write would find no code root and
+ * go unjudged. One that does not become ready stands down on its reason.
+ */
+const attemptPortsIn = (directory: string): ClaudeAttemptPorts => ({
+  ...PRODUCTION_CLAUDE_ATTEMPT_PORTS,
+  observeSidecar: (sessionId, agentId) => {
+    ensureReadyImplementationBinding({ sessionId, agentId, roster: readActiveAgentRoles(sessionId), directory });
+    return PRODUCTION_CLAUDE_ATTEMPT_PORTS.observeSidecar(sessionId, agentId);
+  },
+});
+
 const PRODUCTION: GuardRedThenGreenDeps = Object.freeze({
-  attemptOf: (rawSessionId, rawAgentId) => claudeCallerRedThenGreenAttempt(rawSessionId, rawAgentId, fsSessionRegistry),
+  attemptOf: (rawSessionId, rawAgentId, directory) =>
+    claudeCallerRedThenGreenAttempt(rawSessionId, rawAgentId, fsSessionRegistry, attemptPortsIn(directory)),
   ports: () => productionRedThenGreenFeedbackPorts(enteredLoomCommands(), fsSessionRegistry),
 });
 
@@ -52,8 +70,9 @@ const standDown = (reason: string): HookResult =>
 export function runGuardRedThenGreen(stdin: string, deps: GuardRedThenGreenDeps = PRODUCTION): HookResult {
   const input = parsePreToolUseInput(stdin);
   if (input instanceof Error) return standDown(`malformed hook input: ${input.message}`);
-  const call = claudePendingToolCall(input.tool_name, input.tool_input, input.cwd ?? process.cwd());
-  return match(guardRedThenGreenCall(call, { attempt: () => deps.attemptOf(input.session_id, input.agent_id), ports: deps.ports }))
+  const directory = input.cwd ?? process.cwd();
+  const call = claudePendingToolCall(input.tool_name, input.tool_input, directory);
+  return match(guardRedThenGreenCall(call, { attempt: () => deps.attemptOf(input.session_id, input.agent_id, directory), ports: deps.ports }))
     .returnType<HookResult>()
     .with({ kind: "admit" }, () => passthroughResult())
     .with({ kind: "refuse" }, ({ message }) => blockResult(message))

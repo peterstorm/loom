@@ -38,7 +38,8 @@ import {
 } from "../engine/src/core/review-output";
 import { isRecord } from "../engine/src/core/plain-record";
 import { observeTaskGraphProjectBoundary } from "../engine/src/config";
-import { observeAttemptCodeRoot } from "../engine/src/attempt-workspace";
+import { observeSharedCodeRoot } from "../engine/src/attempt-workspace";
+import { observeAttemptCodeRoot } from "../engine/src/orchestration/attempt-code-root";
 import { StateManager } from "../engine/src/state-manager";
 import type { Task, TaskGraph } from "../engine/src/types";
 import { fsSessionRegistry, parseSessionId } from "../engine/src/machine";
@@ -1046,7 +1047,9 @@ async function processPiResult(
     }
     case "implementation": {
       // Resolved once, here (ADR-0116), so every path settlement compares with it is spelled the way the root is.
-      const codeRoot = observeAttemptCodeRoot(mgr.getPath());
+      // A result no Task's slot reserved settles nothing, so it has no attempt whose root to ask for.
+      const taskId = reservedItem?.taskId ?? null;
+      const codeRoot = taskId === null ? observeSharedCodeRoot(mgr.getPath()) : observeAttemptCodeRoot(mgr.getPath(), taskId);
       if (!codeRoot.ok) throw new Error(codeRoot.reason);
       const repository: RepositoryProbe = {
         root: () => codeRoot.root,
@@ -1054,10 +1057,10 @@ async function processPiResult(
       };
       // One read of the child's epoch, shared by the report-only stop checks (I7) and settlement (I6).
       const ledger = piImplementationLedger(batch.resultSessionId, batch.grantTokens.get(resultIndex) ?? null, agentType, fsSessionRegistry);
-      const stubNote = await reportContractStubs(mgr, reservedItem?.taskId ?? null, batch.notifyOperator);
+      const stubNote = await reportContractStubs(mgr, taskId, batch.notifyOperator);
       if (stubNote !== null) stopCheckNotes.push(stubNote);
       const note = await reportImplementationStopChecks(
-        mgr, reservedItem?.taskId ?? null, ledger, REPORT_ONLY_STOP_CHECK_PORTS, batch.notifyOperator,
+        mgr, taskId, ledger, REPORT_ONLY_STOP_CHECK_PORTS, batch.notifyOperator,
       );
       if (note !== null) stopCheckNotes.push(note);
       return emit(await applyImplementationPiResult({

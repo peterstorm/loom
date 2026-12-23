@@ -128,7 +128,7 @@ export type UnboundImplementationBinding = Exclude<ImplementationBinding, Readon
  * bound: retriable while `pending`, final once `refused`. `blocked` names
  * what stays blocked (its writes, or its commands).
  */
-export const unboundBindingRefusal = (binding: UnboundImplementationBinding, blocked: "Writes" | "Commands"): string =>
+export const unboundBindingRefusal = (binding: UnboundImplementationBinding, blocked: "Reads" | "Writes" | "Commands"): string =>
   match(binding)
     .with({ kind: "pending" }, ({ reason }) =>
       `BLOCKED: implementation authority binding not yet available for this agent — ${reason}. ` +
@@ -213,6 +213,11 @@ export type EditSite = Readonly<{ repository: OrchestratedRepository; targets: E
  */
 export type WriteGrantScope =
   | Readonly<{ kind: "resolved"; dirs: readonly [string, ...string[]] }>
+  | Readonly<{ kind: "unresolved"; reason: string }>;
+
+/** The worktree a Task's attempt works in, beside the main tree it was made from (ADR-0167); `unresolved` when it cannot be observed. */
+export type AttemptWriteTree =
+  | Readonly<{ kind: "resolved"; worktree: string; mainTree: string }>
   | Readonly<{ kind: "unresolved"; reason: string }>;
 
 /** Where one write call lands relative to the orchestrated repository and
@@ -326,6 +331,24 @@ function confineToGrantScope(scope: WriteGrantScope, targets: EditTargets): Hook
     };
 }
 
+/** Where the attempt should have written instead of `target`: the same path in its worktree, when the main tree has one. */
+const inOwnTree = ({ worktree, mainTree }: Extract<AttemptWriteTree, { kind: "resolved" }>, target: string): string =>
+  strictlyInside(mainTree, target) && !guardedByRoot(worktree, target) ? `\nWrite ${join(worktree, relative(mainTree, target))} instead.` : "";
+
+/**
+ * Confine an attempt with a worktree of its own to it: only its declared files
+ * reach the main tree, at settlement. The `.git` file is what makes the
+ * directory a worktree, so it is not the attempt's to change.
+ */
+function confineToAttemptTree(tree: AttemptWriteTree, targets: EditTargets): HookResult {
+  if (tree.kind === "unresolved") return { kind: "block", message: `BLOCKED: cannot tell which worktree this Task works in: ${tree.reason}; refusing the edit.` };
+  if (targets.kind === "unresolved") return { kind: "block", message: `BLOCKED: cannot verify every write target of this Task: ${targets.reason}; refusing the edit.` };
+  const escaped = targets.paths.find((target) => !strictlyInside(tree.worktree, target) || guardedByRoot(join(tree.worktree, ".git"), target));
+  return escaped === undefined
+    ? { kind: "allow" }
+    : { kind: "block", message: `BLOCKED: this Task works in its own worktree ${tree.worktree}, and ${escaped} is not a file of it.${inOwnTree(tree, escaped)}` };
+}
+
 /**
  * The harness-specific inputs of one decision; each is optional because only
  * some harnesses can supply it.
@@ -353,6 +376,8 @@ export type DirectEditPorts = Readonly<{
   implementationBinding?: ImplementationBindingProbe | undefined;
   locateEdit?: (() => EditSite) | undefined;
   grantScope?: (() => WriteGrantScope | undefined) | undefined;
+  /** The calling attempt's worktree; `undefined` for one that works in the main tree, and for a caller with no attempt. */
+  attemptTree?: (() => AttemptWriteTree | undefined) | undefined;
   callerWriteMode?: (() => CallerWriteMode | undefined) | undefined;
 }>;
 
@@ -395,7 +420,7 @@ export function shouldBlockDirectEdit(
   sessionId: string,
   taskGraphExists: () => boolean,
   readActiveRoster: ActiveRosterProbe = noActiveRoster,
-  { artifactWrite, implementationBinding, locateEdit, grantScope, callerWriteMode }: DirectEditPorts = {},
+  { artifactWrite, implementationBinding, locateEdit, grantScope, callerWriteMode, attemptTree }: DirectEditPorts = {},
 ): HookResult {
   if (!taskGraphExists()) return { kind: "allow" };
   if (!FILE_TOOLS.has(toolName)) return { kind: "allow" };
@@ -428,6 +453,8 @@ export function shouldBlockDirectEdit(
   // An attesting attempt verifies and changes nothing (ADR-0085).
   const attestation = callerWriteModeVerdict(callerWriteMode?.());
   if (attestation.kind !== "allow") return attestation;
+  const tree = attemptTree?.();
+  if (tree !== undefined) return confineToAttemptTree(tree, site.targets);
   const scope = grantScope?.();
   return scope === undefined ? admission : confineToGrantScope(scope, site.targets);
 }

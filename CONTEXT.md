@@ -123,7 +123,7 @@ One engine-reserved execution of one Task under one semantic attempt ordinal and
 _Avoid_: Agent run, retry (that is a transition between attempts), subagent result
 
 **Attempt Code Root**:
-The root of the tree one **Implementation Attempt** edits, builds and is judged on (ADR-0167). Today it is the main tree of the repository that holds the TaskGraph, for every attempt. It has a type of its own, so what judges an attempt cannot take the TaskGraph's root by mistake.
+The root of the tree one **Implementation Attempt** edits, builds and is judged on (ADR-0167). In a project that gives each attempt a Git worktree of its own (`attemptWorktrees`, off by default) it is that worktree, once Loom has made it ready; otherwise it is the main tree of the repository that holds the TaskGraph. It has a type of its own, so what judges an attempt cannot take the TaskGraph's root by mistake.
 _Avoid_: Repository root (for an attempt's), project root, cwd
 
 **Settlement**:

@@ -16,6 +16,7 @@
  * epoch ledger into settlement.
  */
 
+import { frozenDocument } from "../fixtures/manifest-documents";
 import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
@@ -989,6 +990,17 @@ describe("the implementation brief states I6 up front and names the repair on re
       "2. Run your tests and observe red: at least one testcase in one of your test files fails. " +
         `Your Task creates \`${LEDGER_TYPES}\`, \`${LEDGER_IMPL}\`: before you write them, your tests failing to load them (a collection or import error in one of your test files) IS red.`,
     );
+  });
+
+  it("a retry in a worktree of its own restores there, never in the main tree (ADR-0167)", () => {
+    const { graph, task } = retryAfter(withArtifactBaseline(i6Graph([LEDGER_TEST, LEDGER_IMPL]), [LEDGER_TEST]),
+      [write(LEDGER_TEST), write(LEDGER_IMPL), red(), green()]);
+    const prompt = renderedPrompt(briefInput(graph, task, {
+      verificationManifest: frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] } }),
+    }));
+    expect(prompt).toMatch(/`\(cd '?\.'? && /);
+    expect(prompt).not.toContain(`cd ${ROOT}`);
+    expect(prompt).not.toContain(`cd '${ROOT}'`);
   });
 
   it("a retry of a Task with no recorded start commit restores from the commit HEAD named, and says so", () => {

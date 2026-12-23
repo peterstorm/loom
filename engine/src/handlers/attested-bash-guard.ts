@@ -35,8 +35,8 @@ import { isEngineTestRunCommand } from "../machine/extract-evidence";
  * passes judge a command in one observed world.
  */
 export type AttestedBashPorts = Readonly<{
-  /** The calling attempt's code root (ADR-0167), found from its TaskGraph's path, or why it cannot be resolved. */
-  projectRoot: (statePath: string) => AttemptRootObservation;
+  /** The code root of the calling Task's attempt (ADR-0167), or why it cannot be resolved. */
+  attemptRoot: (statePath: string, taskId: string) => AttemptRootObservation;
   /** The authority context the subagent authority guard judges a command in, at `cwd`. */
   authorityContext: (cwd: unknown) => SubagentAuthorityContext;
   /** Every spelling of an absolute path the shell might use. */
@@ -61,7 +61,7 @@ export function attestedBashBlock(
   const { taskId, mode } = attempt.caller;
   if (mode.kind === "implementing") return null;
   if (mode.kind === "unobservable") return unobservableWriteModeRefusal(taskId, mode.reason, "the command");
-  const root = ports.projectRoot(mode.taskGraphPath);
+  const root = ports.attemptRoot(mode.taskGraphPath, taskId);
   if (!root.ok) return unobservableWriteModeRefusal(taskId, `the project root of ${mode.taskGraphPath} cannot be resolved: ${root.reason}`, "the command");
   const scope = placeAttestedScope(mode.scope, root.root, ports.spellings);
   if (!scope.ok) return unobservableWriteModeRefusal(taskId, `the scope cannot be placed: ${scope.error}`, "the command");

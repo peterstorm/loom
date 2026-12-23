@@ -43,7 +43,7 @@ const FLAGS: ReadonlySet<string> = new Set(["--task"]);
 /** What the helper reaches the world through. */
 export type OwnerCheckPorts = Readonly<{
   write: (text: string) => void;
-  repositoryRoot: StopCheckShellPorts["repositoryRoot"];
+  attemptRoot: StopCheckShellPorts["attemptRoot"];
   run: (input: TaskOwnerCheckRunInput) => Promise<TaskOwnerCheckResult>;
   now: () => number;
   /** The runtime directory the record is kept in, or undefined for the engine's own. */
@@ -54,7 +54,7 @@ const PRODUCTION_PORTS: OwnerCheckPorts = Object.freeze({
   write: (text: string) => {
     process.stdout.write(text);
   },
-  repositoryRoot: PRODUCTION_STOP_CHECK_PORTS.repositoryRoot,
+  attemptRoot: PRODUCTION_STOP_CHECK_PORTS.attemptRoot,
   run: (input: TaskOwnerCheckRunInput) => runTaskOwnerCheck(input),
   now: () => Date.now(),
 });
@@ -121,7 +121,7 @@ export function createOwnerCheckHandler(ports: OwnerCheckPorts = PRODUCTION_PORT
       ports.write(`Task owner check for ${taskId}: not owed — ${TASK_OWNER_CHECK_OFF_TEXT[duty.reason]}.\n`);
       return { kind: "passthrough" };
     }
-    const root = ports.repositoryRoot(manager.getPath());
+    const root = ports.attemptRoot(manager.getPath(), taskId);
     if (!root.ok) {
       ports.write(`${report(duty, taskOwnerCheckUnavailable(root.reason))}\n`);
       return { kind: "passthrough" };

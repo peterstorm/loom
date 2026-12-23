@@ -5,7 +5,7 @@
  */
 
 import type { AttemptRepositoryRoot, IsolatedCodeRoot } from "../../src/attempt-workspace";
-import { attemptGraphAt, type AttemptName } from "../../src/core/attempt-worktree";
+import { attemptGraphAt, type AttemptName } from "../../src/core/attempt-name";
 import { CanonicalTaskGraphPath } from "../../src/core/implementation-sidecar-scope";
 import { parseImplementationAuthorityDigest, type ImplementationAuthorityDigest } from "../../src/core/implementation-completion";
 

@@ -58,7 +58,7 @@ const owedGraph = (engineRun: boolean): TaskGraph => {
 
 const ports = (epoch: readonly Step[], overrides: Partial<RedThenGreenFeedbackPorts> = {}): RedThenGreenFeedbackPorts => ({
   loadGraph: () => owedGraph(false),
-  repositoryRoot: () => ({ ok: true, root: attemptRootAt(ROOT) }),
+  attemptRoot: () => ({ ok: true, root: attemptRootAt(ROOT) }),
   readEpoch: () => renderAll(epoch),
   commands: COMMANDS,
   ...overrides,
@@ -119,7 +119,7 @@ describe("guardRedThenGreenCall: pending writes, then the attempt, then the deci
       [source(ports([]), redThenGreenStandDown("not bound yet")), "not bound yet"],
       [source(ports([], { loadGraph: () => null })), "no TaskGraph"],
       [source(ports([]), { kind: "attempt", attempt: { ...ATTEMPT, taskId: "T9" } }), "names no Task T9"],
-      [source(ports([], { repositoryRoot: () => ({ ok: false, reason: "not a repository" }) })), "not a repository"],
+      [source(ports([], { attemptRoot: () => ({ ok: false, reason: "not a repository" }) })), "not a repository"],
       [source(ports([], { readEpoch: () => { throw new Error("ledger torn"); } })), "ledger torn"],
       [source(ports([], { loadGraph: () => { throw new Error("graph corrupt"); } })), "graph corrupt"],
       [{ attempt: () => { throw new Error("roster unreadable"); }, ports: () => ports([]) }, "roster unreadable"],
@@ -328,7 +328,7 @@ describe("a refactor reopening owes its green baseline in flight (ADR-0151)", ()
   it("stands down, naming why, when the root cannot be resolved", () => {
     const unrooted: RedThenGreenSource = {
       attempt: T3,
-      ports: () => ports([], { loadGraph: () => refactorGraph(false), repositoryRoot: () => ({ ok: false, reason: "not a repository" }) }),
+      ports: () => ports([], { loadGraph: () => refactorGraph(false), attemptRoot: () => ({ ok: false, reason: "not a repository" }) }),
     };
     expect(guardRedThenGreenCall(WRITE_IMPL, unrooted)).toEqual({ kind: "stand-down", reason: expect.stringContaining("not a repository") });
   });
@@ -342,7 +342,7 @@ describe("observeOwedOrder over Declared Deletions (loom#340, ADR-0134)", () => 
     return { ...graph, tasks: graph.tasks.map((task) => task.id === "T1" ? { ...task, deleted_files: [TEST_B] } : task) };
   };
   const observeAt = (root: string) =>
-    observeOwedOrder(ATTEMPT, ports([], { loadGraph: deletingGraph, repositoryRoot: () => ({ ok: true, root: attemptRootAt(root) }) }));
+    observeOwedOrder(ATTEMPT, ports([], { loadGraph: deletingGraph, attemptRoot: () => ({ ok: true, root: attemptRootAt(root) }) }));
 
   it("leaves a gone deletion out of the run it holds, as settlement does", () => {
     expect(observeAt(roots.holding([TEST_A]))).toMatchObject({

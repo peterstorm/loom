@@ -7,6 +7,8 @@ import {
   parseAuthorizedWaveCompletionCheck,
   type AuthorizedWaveCompletionCheck,
 } from "../../src/core/completion-suite";
+import { RUNNER_PRESETS } from "../../src/core/runner-presets";
+import { affectedRunnerCheck, type AffectedRunner } from "../../src/core/verification-manifest";
 import {
   runCompletionCheck,
   runProjectCommandAt,
@@ -176,6 +178,24 @@ describe("completion check process shell", () => {
     });
   });
 
+  it.each(["bun", "node-test"] as const)("runs the %s preset in a tree that has no report directory yet", async (preset) => {
+    const root = fixtureRoot();
+    writeFileSync(join(root, "one.test.mjs"), 'import { test } from "node:test";\ntest("one", () => {});\n');
+    const runner = affectedRunnerCheck(RUNNER_PRESETS[preset] as AffectedRunner, ["one.test.mjs"]);
+    if (!runner.ok) throw new Error("preset refused");
+    const result = execution(await runCompletionCheck(runner.value, root));
+    expect(result.checkResult.outcome).toMatchObject({ kind: "observed", exitCode: 0, report: { kind: "produced" } });
+  });
+
+  it("refuses a report directory that is a link before the runner starts", async () => {
+    const root = fixtureRoot();
+    mkdirSync(join(root, "elsewhere"));
+    symlinkSync("elsewhere", join(root, ".loom"));
+    expect(await runCompletionCheck(check("missing-report", { reportPath: ".loom/completion-reports/completion.bin" }), root))
+      .toMatchObject({ ok: false, error: { kind: "path-rejected", path: ".loom/completion-reports/completion.bin" } });
+    expect(existsSync(join(root, "elsewhere", "completion-reports"))).toBe(false);
+  });
+
   it("treats an unchanged pre-existing report as stale and therefore missing", async () => {
     const root = fixtureRoot();
     mkdirSync(join(root, ".loom", "completion-reports"), { recursive: true });
@@ -199,6 +219,23 @@ describe("completion check process shell", () => {
     expect(result.checkResult.outcome).toMatchObject({ kind: "spawn-failed" });
   });
 
+  it.each([
+    ["why a parent failed", `${"y".repeat(600)}ENOENT: no report directory `, /; its stderr ended: y{473}ENOENT: no report directory$/],
+    ["nothing more of one that said nothing", " ", /an unbound numeric group id$/],
+  ])("says %s when its descendants outlive it", async (_label, stderr, ending) => {
+    const result = await runCompletionCheck(check("parent-crashes-with-descendant", {
+      args: ["completion-process.mjs", "parent-crashes-with-descendant", "parent-exit-sentinel", stderr],
+    }), fixtureRoot(), { terminationGraceMs: 250, hardKillWaitMs: 2_000 });
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        kind: "process-tree-survived",
+        exitCode: 7,
+        message: expect.stringMatching(ending),
+      },
+    });
+  });
+
   it("rejects a successful parent whose redirected descendant survives without signalling after leader close", async () => {
     const root = fixtureRoot();
     const sentinel = join(root, "parent-exit-sentinel");
@@ -208,7 +245,7 @@ describe("completion check process shell", () => {
 
     expect(result).toMatchObject({
       ok: false,
-      error: { kind: "process-tree-survived", exitCode: 0, signal: null },
+      error: { kind: "process-tree-survived", exitCode: 0, signal: null, message: expect.not.stringContaining("stderr") },
     });
     expect(existsSync(sentinel)).toBe(true);
   });

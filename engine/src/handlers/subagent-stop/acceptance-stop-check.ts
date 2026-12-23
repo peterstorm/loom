@@ -1,6 +1,6 @@
 /**
- * The stop checks' shared I/O primitives (G4 slices 1 and 2): the one
- * per-repository runner lock, each check's per-agent block counter, and the
+ * The stop checks' shared I/O primitives (G4 slices 1 and 2): the
+ * runner lock of a tree, each check's per-agent block counter, and the
  * production and Pi report-only port sets that `runStopChecks`
  * (`stop-checks.ts`) runs the acceptance and affected checks through.
  *
@@ -24,12 +24,14 @@ import {
   type StopChecksPorts,
 } from "../../core/affected-stop-check-types";
 import { sha256Hex } from "../../core/digest";
+import { projectOfAgentWorktree } from "../../core/engine-owned-paths";
 import { subagentDir } from "../../config";
 import { runCompletionCheck, type CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
 import { describePrefixProbeFailure, spellSuppliedOnBase } from "../../utils/repository-path";
 import { failure } from "../../core/orchestration-contract/identity";
-import { observeAttemptRepositoryRoot, type AttemptRepositoryRoot } from "../../attempt-workspace";
+import type { AttemptRepositoryRoot } from "../../attempt-workspace";
+import { observeAttemptRepositoryRoot } from "../../orchestration/attempt-code-root";
 import { observeJavaTestSupportReach } from "./java-test-tree";
 
 /** At most this many acceptance-check blocks per spawned agent; then that check fails open. */
@@ -104,8 +106,8 @@ export const UNKEPT_BLOCK_COUNTERS: StopCheckBlockCounters = Object.freeze({
 });
 
 /**
- * One lock per repository, so stops in unrelated repositories never wait on
- * each other. Its file name predates the affected check and stays the same,
+ * One lock per tree, so stops in different trees never wait on
+ * each other for it. Its file name predates the affected check and stays the same,
  * so an old hook and a new one never hold two different locks.
  */
 function runnerLockPath(root: AttemptRepositoryRoot): string {
@@ -179,8 +181,7 @@ export function reapStaleRunnerLock(path: string, stale: string): "reaped" | "re
   }
 }
 
-function acquireRunnerLock(root: AttemptRepositoryRoot): StopCheckRunnerLock {
-  const path = runnerLockPath(root);
+function acquireLockAt(path: string): StopCheckRunnerLock {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const token = JSON.stringify({ pid: process.pid, acquiredAt: Date.now() });
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -208,8 +209,49 @@ function acquireRunnerLock(root: AttemptRepositoryRoot): StopCheckRunnerLock {
   return { kind: "held", reason: `the runner lock ${path} was retaken while this stop reaped a stale one` };
 }
 
+/**
+ * How many agents' worktrees may run their tests at once on this machine. The
+ * lock of a tree keeps two runs out of one tree, but Tasks with a worktree
+ * each (ADR-0167) would run their suites all together.
+ */
+const AGENT_WORKTREE_RUNNERS = 2;
+
+/** One of the machine's places for a run in an agent's worktree, or why none is free. */
+function acquireRunnerPlace(): StopCheckRunnerLock {
+  for (let place = 0; place < AGENT_WORKTREE_RUNNERS; place++) {
+    const lock = acquireLockAt(join(subagentDir(), `agent-worktree-runner.${place}.lock`));
+    if (lock.kind === "acquired") return lock;
+  }
+  return { kind: "held", reason: `${AGENT_WORKTREE_RUNNERS} other worktrees are running their tests on this machine` };
+}
+
+/**
+ * The tree's own lock and, in an agent's worktree, a place among the machine's;
+ * both or neither. A tree the Tasks share needs no place, though it be a linked
+ * worktree or a submodule: its one lock already keeps its runs apart.
+ */
+function acquireRunnerLock(root: AttemptRepositoryRoot): StopCheckRunnerLock {
+  const tree = acquireLockAt(runnerLockPath(root));
+  if (tree.kind === "held" || projectOfAgentWorktree(root) === null) return tree;
+  let place: StopCheckRunnerLock;
+  try {
+    place = acquireRunnerPlace();
+  } catch (error) {
+    tree.release();
+    throw error;
+  }
+  if (place.kind === "held") {
+    const fault = tree.release();
+    return fault === null ? place : { kind: "held", reason: `${place.reason}; ${fault}` };
+  }
+  return {
+    kind: "acquired",
+    release: () => [place.release(), tree.release()].filter((fault) => fault !== null).join("; ") || null,
+  };
+}
+
 export const PRODUCTION_STOP_CHECK_PORTS: StopCheckShellPorts = Object.freeze({
-  repositoryRoot: observeAttemptRepositoryRoot,
+  attemptRoot: observeAttemptRepositoryRoot,
   acquireRunner: acquireRunnerLock,
   runCheck: (check, root) => runCompletionCheck(check, root),
   readReport: (path: string) => Uint8Array.from(readRunBytesNoFollow(path)),

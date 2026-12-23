@@ -54,7 +54,7 @@ const implementing = (): CallerAttempt => bound({ taskId: "T3", mode: { kind: "i
 /** The production ports over this test's repository: the graph's project root is `root/repo`. */
 const ports = (overrides: Partial<AttestedBashPorts> = {}): AttestedBashPorts => ({
   ...attestedBashPorts(() => []),
-  projectRoot: (statePath) => statePath === GRAPH ? { ok: true, root: attemptRootAt(join(root, "repo")) } : { ok: false, reason: "unknown graph" },
+  attemptRoot: (statePath) => statePath === GRAPH ? { ok: true, root: attemptRootAt(join(root, "repo")) } : { ok: false, reason: "unknown graph" },
   ...overrides,
 });
 
@@ -95,9 +95,9 @@ describe("attestedBashBlock", () => {
   it("fails closed on an unobservable Task and on an unresolvable or relative project root, naming the cause", () => {
     expect(attestedBashBlock("cat src/ledger.ts", repo(), bound({ taskId: "T3", mode: { kind: "unobservable", reason: "corrupt graph" } }), ports()))
       .toMatch(/cannot check whether T3 is in attestation mode \(corrupt graph\); refusing the command/);
-    expect(attestedBashBlock("cat src/ledger.ts", repo(), attesting(), ports({ projectRoot: () => ({ ok: false, reason: "no git" }) })))
+    expect(attestedBashBlock("cat src/ledger.ts", repo(), attesting(), ports({ attemptRoot: () => ({ ok: false, reason: "no git" }) })))
       .toContain("cannot be resolved: no git");
-    expect(attestedBashBlock("cat src/ledger.ts", repo(), attesting(), ports({ projectRoot: () => ({ ok: true, root: attemptRootAt("repo") }) })))
+    expect(attestedBashBlock("cat src/ledger.ts", repo(), attesting(), ports({ attemptRoot: () => ({ ok: true, root: attemptRootAt("repo") }) })))
       .toContain("the project root repo is not an absolute path");
   });
 

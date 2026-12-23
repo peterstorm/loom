@@ -13,7 +13,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import type { HookHandler, HookResult } from "../../types";
 import { machineSource } from "../../config";
-import { observeAttemptCodeRoot } from "../../attempt-workspace";
+import { observeAttemptCodeRoot } from "../../orchestration/attempt-code-root";
 import { IMPL_AGENTS } from "../../core/agent-catalog-projections";
 import { StateManager } from "../../state-manager";
 import { stripNamespace } from "../../utils/strip-namespace";
@@ -356,7 +356,7 @@ export const runUpdateTaskStatus = async (
   // settlement compares with the root go through the one supplied-path entry
   // point, so a write named through a symlinked alias of the repository is
   // credited as the repository's own.
-  const codeRoot = observeAttemptCodeRoot(mgr.getPath());
+  const codeRoot = observeAttemptCodeRoot(mgr.getPath(), taskId);
   if (!codeRoot.ok) {
     return settleFault(mgr, authority, environmentFault(
       "project-boundary-unavailable",

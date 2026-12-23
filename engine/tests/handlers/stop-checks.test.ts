@@ -199,7 +199,7 @@ function fakePorts(root: ReturnType<typeof repositoryRoot>, options: FakeOptions
     });
   };
   const ports: StopCheckShellPorts = {
-    repositoryRoot: () => options.root === "unavailable" ? { ok: false, reason: "no Git repository here" } : { ok: true, root },
+    attemptRoot: () => options.root === "unavailable" ? { ok: false, reason: "no Git repository here" } : { ok: true, root },
     acquireRunner: () => {
       if (options.lock === "held") return { kind: "held", reason: "another stop (pid 7) holds the runner lock" };
       locks.acquired++;
@@ -568,7 +568,7 @@ describe("runStopChecks: the changed files", () => {
       ok: false,
       error: { kind: "invalid-repository-root", message: expect.stringMatching(/cannot be resolved: ENOENT/) },
     });
-    expect(PRODUCTION_STOP_CHECK_PORTS.repositoryRoot(join(missing, ".claude", "state.json"))).toEqual({
+    expect(PRODUCTION_STOP_CHECK_PORTS.attemptRoot(join(missing, ".claude", "state.json"), "T1")).toEqual({
       ok: false,
       reason: expect.stringMatching(/^the protected TaskGraph's repository root is unavailable: ./),
     });

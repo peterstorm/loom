@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41,10 +41,17 @@ switch (mode) {
     if (reportPath === undefined) throw new Error("symlink-report-parent requires a path");
     mkdirSync("report-storage", { recursive: true });
     writeFileSync(`report-storage/${reportPath.split("/").at(-1)}`, "untrusted");
+    rmSync(dirname(reportPath), { recursive: true, force: true });
     symlinkSync("report-storage", dirname(reportPath));
     break;
   case "parent-exits-with-descendant":
     spawnSentinelDescendant(reportPath, () => process.exit(0));
+    break;
+  case "parent-crashes-with-descendant":
+    spawnSentinelDescendant(reportPath, () => {
+      process.stderr.write(process.argv[4] ?? "");
+      process.exit(7);
+    });
     break;
   case "timeout-with-descendant":
     spawnSentinelDescendant(reportPath, () => setInterval(() => undefined, 1_000));

@@ -37,6 +37,7 @@ export const FAIL_CLOSED_GUARDS = [
   "block-direct-edits",
   "guard-state-file",
   "guard-subagent-authority",
+  "ready-attempt-worktree",
   "validate-agent-model",
   "validate-agent-skill",
   "validate-phase-order",

@@ -24,7 +24,8 @@
  * reason (`failingOpen`), never a throw and never a silent admit. Nothing here
  * writes the ledger, the TaskGraph or a sidecar, except that the Claude Code
  * attempt resolution may publish the caller's own sidecar through the
- * idempotent `ensureRosteredImplementationBinding`, as `block-direct-edits`
+ * idempotent `ensureRosteredImplementationBinding`, and the order guard first
+ * makes the attempt's worktree ready (ADR-0167), as `block-direct-edits`
  * does before every write decision.
  */
 
@@ -51,7 +52,8 @@ import {
 import { renderImplementationWriteRefusal, renderRedThenGreenNotice } from "../core/red-then-green-wording";
 import type { PendingWrites } from "../machine/types";
 import { observeTaskFiles } from "../utils/declared-deletion-observation";
-import { observeAttemptCodeRoot, type AttemptRootObservation } from "../attempt-workspace";
+import type { AttemptRootObservation } from "../attempt-workspace";
+import { observeAttemptCodeRoot } from "../orchestration/attempt-code-root";
 import {
   snapshotImplementationAttemptSidecar,
   type ImplementationAuthorityObservation,
@@ -92,8 +94,8 @@ export type RedThenGreenAttempt = Readonly<{
 export type RedThenGreenFeedbackPorts = Readonly<{
   /** The TaskGraph at a path; null when none is there. */
   loadGraph: (path: string) => TaskGraph | null;
-  /** The attempt's code root (ADR-0167), found from its TaskGraph's path, or why it cannot be resolved. */
-  repositoryRoot: (path: string) => AttemptRootObservation;
+  /** The code root of the Task's attempt (ADR-0167), or why it cannot be resolved. */
+  attemptRoot: (path: string, taskId: string) => AttemptRootObservation;
   readEpoch: (ledger: SessionId, epoch: Epoch) => readonly Evidence[];
   commands: Pick<LoomCommands, "runTests">;
 }>;
@@ -105,7 +107,7 @@ export function productionRedThenGreenFeedbackPorts(
 ): RedThenGreenFeedbackPorts {
   return Object.freeze({
     loadGraph: (path) => StateManager.fromPath(path)?.load() ?? null,
-    repositoryRoot: observeAttemptCodeRoot,
+    attemptRoot: observeAttemptCodeRoot,
     readEpoch: (ledger, epoch) => eventsForEpoch(ledgers.readEvidence(ledger), epoch),
     commands,
   });
@@ -213,7 +215,7 @@ export function observeOwedOrder(
   if (task === undefined) return redThenGreenStandDown(`${attempt.taskGraphPath} names no Task ${attempt.taskId}`);
   const duty = owedDutyOf(task, graph);
   if (duty.kind === "not-owed" || duty.kind === "stand-down") return duty;
-  const resolved = ports.repositoryRoot(attempt.taskGraphPath);
+  const resolved = ports.attemptRoot(attempt.taskGraphPath, attempt.taskId);
   if (!resolved.ok) return redThenGreenStandDown(`the project root of ${attempt.taskGraphPath} is unavailable: ${resolved.reason}`);
   const root = resolved.root;
   const trustedRunOver = (testFiles: readonly string[]) =>

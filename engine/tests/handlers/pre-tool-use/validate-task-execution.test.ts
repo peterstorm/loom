@@ -10,7 +10,7 @@ import {
   taskExecutionOwnershipError,
   taskExecutionRegistrationError,
 } from "../../../src/core/validate-task-execution";
-import { validateTaskExecutionBatch } from "../../../src/handlers/task-execution";
+import { registerTaskExecutionBatch } from "../../../src/handlers/task-execution";
 import type { TaskGraph, Task, WaveGate } from "../../../src/types";
 import { taskFixture, type TaskFixtureInput } from "../../fixtures/task-lifecycle";
 import { capturedSpecCheck } from "../../../src/core/spec-check";
@@ -158,7 +158,7 @@ describe("validate-task-execution — lazy task graph authority", () => {
     writeFileSync(statePath, JSON.stringify(mkState([mkTask({ id: "T1", wave: 1 })])));
     process.env.LOOM_STATE_PATH = statePath;
     try {
-      const result = await validateTaskExecutionBatch([{
+      const result = await registerTaskExecutionBatch([{
         kind: "implementation",
         prompt: "implement this without a binding",
         description: "",
@@ -188,7 +188,7 @@ describe("validate-task-execution — repository proof boundary", () => {
       process.env.LOOM_STATE_PATH = statePath;
       process.env.CLAUDE_PROJECT_DIR = root;
       try {
-        const result = await validateTaskExecutionBatch([{
+        const result = await registerTaskExecutionBatch([{
           kind: "implementation",
           prompt: "Task ID: T1",
           description: "",

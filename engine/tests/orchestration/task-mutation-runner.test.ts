@@ -376,7 +376,7 @@ async function helper(
   const records = overrides.recordDirectory ?? tempDir();
   const handler = createMutationCheckHandler({
     write: (text) => { printed.push(text); },
-    repositoryRoot: PRODUCTION_STOP_CHECK_PORTS.repositoryRoot,
+    attemptRoot: PRODUCTION_STOP_CHECK_PORTS.attemptRoot,
     run: runTaskMutationCheck,
     now: () => Date.now(),
     ...overrides,

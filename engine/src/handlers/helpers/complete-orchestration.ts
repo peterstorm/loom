@@ -14,6 +14,8 @@
 import { basename, dirname, join } from "node:path";
 import type { HookHandler, HookResult } from "../../types";
 import { TASK_GRAPH_PATH } from "../../config";
+import { attemptGraphOf } from "../../orchestration/attempt-code-root";
+import { sweepFinishedAttempts } from "../../orchestration/attempt-settlement";
 import { StateManager } from "../../state-manager";
 import {
   completionArchive,
@@ -24,6 +26,8 @@ import {
 export async function completeOrchestration(graphPath: string, nowMs: number): Promise<HookResult> {
   const manager = StateManager.fromPath(graphPath);
   if (manager === null) return { kind: "error", message: "No active task graph found" };
+  // Named before the file is removed; its attempts' worktrees go only once it is (ADR-0167).
+  const attempts = attemptGraphOf(graphPath);
   const archived = await manager.archiveAndRemove((graph) => {
     const completion = judgeOrchestrationCompletion(graph);
     return completion.kind === "complete"
@@ -31,6 +35,7 @@ export async function completeOrchestration(graphPath: string, nowMs: number): P
       : { ok: false, error: renderCompletionRefusal(basename(graphPath), completion.shortfalls) };
   });
   if (!archived.ok) return { kind: "error", message: archived.error };
+  for (const problem of sweepFinishedAttempts(graphPath, attempts, [])) process.stderr.write(`Attempt worktree left in place: ${problem}\n`);
   const beside = (leaf: string): string => join(dirname(graphPath), leaf);
   const exported = archived.value.companions.map(({ leaf }) => ` Wrote the deferrals that outlive the run to ${beside(leaf)}.`).join("");
   process.stderr.write(

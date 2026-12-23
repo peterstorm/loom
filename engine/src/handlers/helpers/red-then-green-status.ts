@@ -39,7 +39,7 @@ const toStdout = (text: string): void => {
 };
 
 /** What the helper needs beyond the live-attempt port: the root a live epoch is judged against. */
-export type RedThenGreenStatusPorts = Pick<StopCheckShellPorts, "repositoryRoot">;
+export type RedThenGreenStatusPorts = Pick<StopCheckShellPorts, "attemptRoot">;
 
 const NOT_OBSERVABLE: RedThenGreenLiveInput = Object.freeze({ kind: "not-observable" });
 
@@ -76,7 +76,7 @@ function liveInput(
   const live = liveAttemptEvidence(taskId, statePath);
   if (live.kind !== "live") return live;
   if (live.ledger.kind === "unreadable") return Object.freeze({ kind: "unreadable", reason: live.ledger.reason });
-  const root = ports.repositoryRoot(statePath);
+  const root = ports.attemptRoot(statePath, taskId);
   // A live attempt's Task is in its graph; were it not, its bytes are unbound and no red counts.
   const task = graph.tasks.find((candidate) => candidate.id === taskId) ?? {};
   return root.ok

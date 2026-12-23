@@ -319,7 +319,7 @@ describe("the Task owner check on Pi", () => {
         { load: () => graph(), getPath: () => join(space.root, ".pi", "state", "active_task_graph.json") },
         "T2",
         { kind: "read", events: [] },
-        { ...REPORT_ONLY_STOP_CHECK_PORTS, repositoryRoot: () => ({ ok: true as const, root: attemptRootAt(space.root) }) },
+        { ...REPORT_ONLY_STOP_CHECK_PORTS, attemptRoot: () => ({ ok: true as const, root: attemptRootAt(space.root) }) },
         (line) => lines.push(line),
         () => TASK_RECORD_CHECK_OFF,
         observeTaskOwnerCheck(COMMANDS, () => space.records),

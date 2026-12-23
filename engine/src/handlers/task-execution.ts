@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isAbsolute, join, resolve } from "node:path";
 import type { HookResult, TaskGraph } from "../types";
 import {
   locateDeclaredTaskGraph,
@@ -13,7 +14,6 @@ import {
   type ImplementationAttemptAuthority,
 } from "../core/implementation-completion";
 import {
-  classifyTaskExecutionSpawn,
   createTaskExecutionAuthorityBatch,
   parseImplementationTaskBindings,
   proveStaleReservations,
@@ -26,7 +26,6 @@ import {
   type TaskExecutionAuthorityPlan,
   type TaskExecutionRegistration,
   type TaskExecutionSpawn,
-  type ValidateTaskExecutionInput,
 } from "../core/validate-task-execution";
 import { parseTaskBaselineField, type ArtifactBaseline } from "../core/artifact-baseline";
 import { describeEscalation } from "../core/implementation-window";
@@ -49,7 +48,13 @@ import {
   type DistillSnapshotPort,
 } from "../core/distill-snapshot";
 import { distillSnapshotRef, isDistillTask } from "../core/distill-task";
+import type { AttemptTree } from "../core/attempt-worktree";
+import { canonicalTaskGraphPath, projectRootOfCanonicalStatePath } from "../core/engine-owned-paths";
+import { STATE_PATH_VARIABLE } from "../core/state-file-location";
+import { isolatesAttempts } from "../core/verification-manifest";
 import { success, type DomainResult } from "../core/orchestration-contract/identity";
+import { attemptGraphOf } from "../orchestration/attempt-code-root";
+import { sweepFinishedAttempts } from "../orchestration/attempt-settlement";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../orchestration/distill-snapshot";
 import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
 import { LockContentionError } from "../utils/lock-contention";
@@ -60,8 +65,13 @@ export type TaskExecutionRegistrationOutcome =
   | Readonly<{
       kind: "registered";
       authorities: readonly ImplementationAttemptAuthority[];
+      /** Where the harness must run the registered agents (ADR-0167): the tree they share, or a worktree each. */
+      runsIn: AttemptTree["kind"];
     }>
   | Readonly<{ kind: "block"; message: string }>;
+
+/** A batch with no implementation Task in it, or one no TaskGraph governs. */
+export const NOTHING_REGISTERED: TaskExecutionRegistrationOutcome = Object.freeze({ kind: "registered", authorities: Object.freeze([]), runsIn: "main" });
 
 /** A refusal the locked registration itself decided; its message is the whole block. Exported for its test. */
 export class LockedRegistrationRefusal extends Error {}
@@ -106,6 +116,17 @@ function captureDistillSnapshots(
   return { ok: true, value: Object.freeze(captured) };
 }
 
+/**
+ * Clear away the worktrees of settled attempts (ADR-0167). It is done here and
+ * not at settlement because an agent's other stop hooks may still run in its
+ * worktree then. One that cannot be cleared stops no registration.
+ */
+function sweepBeforeRegistering(statePath: string, { tasks }: TaskGraph): void {
+  for (const problem of sweepFinishedAttempts(statePath, attemptGraphOf(statePath), tasks)) {
+    process.stderr.write(`[loom] attempt worktree note: ${problem}\n`);
+  }
+}
+
 type SpawnTaskGraph = Readonly<{ statePath: string; base: ResolvedBaseDirectory | undefined }>;
 
 /**
@@ -125,6 +146,15 @@ function spawnTaskGraph(spawnCwd: string | undefined): DomainResult<SpawnTaskGra
   }
   const declared = locateDeclaredTaskGraph(spawnCwd);
   return declared.ok ? success({ statePath: declared.value.graphPath, base: declared.value.base }) : declared;
+}
+
+/**
+ * Whether an agent's hooks, started inside a worktree of `root`, will find this
+ * State File. A relative `LOOM_STATE_PATH` names another file there.
+ */
+function governsAgentWorktrees(statePath: string, root: string): boolean {
+  const override = process.env[STATE_PATH_VARIABLE];
+  return override ? isAbsolute(override) : projectRootOfCanonicalStatePath(resolve(statePath)) === root;
 }
 
 /**
@@ -157,7 +187,7 @@ export async function registerTaskExecutionBatch(
     (spawn): spawn is Extract<TaskExecutionSpawn, { kind: "implementation" }> =>
       spawn.kind === "implementation",
   );
-  if (inputs.length === 0) return { kind: "registered", authorities: Object.freeze([]) };
+  if (inputs.length === 0) return NOTHING_REGISTERED;
   let statePath = "<unresolved>";
   let base: ResolvedBaseDirectory | undefined;
   let manager: StateManager;
@@ -169,7 +199,7 @@ export async function registerTaskExecutionBatch(
     // Fail CLOSED on an unreadable graph: `existsSync` collapses EACCES/ELOOP/
     // ENOTDIR/EIO into `false`, which would wave the whole implementation batch
     // through with no ownership, staleness, or baseline check and no trace.
-    if (!pathExistsFailClosed(statePath)) return { kind: "registered", authorities: Object.freeze([]) };
+    if (!pathExistsFailClosed(statePath)) return NOTHING_REGISTERED;
     const candidate = StateManager.fromPath(statePath);
     if (candidate === null) {
       return { kind: "block", message: `BLOCKED: task graph at ${statePath} disappeared during registration; refusing to spawn implementation tasks unchecked` };
@@ -212,6 +242,13 @@ export async function registerTaskExecutionBatch(
     return {
       kind: "block",
       message: `BLOCKED: Cannot capture implementation baseline: ${repository.error}`,
+    };
+  }
+
+  if (isolatesAttempts(state.verification_manifest) && !governsAgentWorktrees(statePath, repository.root)) {
+    return {
+      kind: "block",
+      message: `BLOCKED: this project gives each attempt a worktree of its own (attemptWorktrees), and the hooks of an agent in one look for the TaskGraph at ${join(repository.root, canonicalTaskGraphPath(".claude"))}; this one is at ${resolve(statePath)}`,
     };
   }
 
@@ -307,6 +344,7 @@ export async function registerTaskExecutionBatch(
       // Every graph-derived preflight fact is recomputed under the State File
       // lock. The stale proofs are minted from THIS snapshot, and application
       // still compares their exact authority digests before releasing anything.
+      if (isolatesAttempts(current.verification_manifest)) sweepBeforeRegistering(statePath, current);
       const lockedLiveness = livenessFor(current);
       const lockedPlansError = taskExecutionRegistrationError(
         current,
@@ -337,7 +375,11 @@ export async function registerTaskExecutionBatch(
         message: "BLOCKED: " + registration.escalated.map((escalation) => describeEscalation(escalation, "reclaim")).join("; "),
       };
     }
-    return { kind: "registered", authorities: registration.authorities };
+    return {
+      kind: "registered",
+      authorities: registration.authorities,
+      runsIn: isolatesAttempts(registration.state.verification_manifest) ? "worktree" : "main",
+    };
   } catch (error) {
     // The spawn is refused, so no agent runs over any attempt here and no
     // restore will read these snapshots. A contended lock and a locked refusal
@@ -427,18 +469,4 @@ export async function rollbackTaskExecutionRegistration(
       message: `BLOCKED: Cannot roll back implementation registration at ${statePath}: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
-}
-
-export async function validateTaskExecutionBatch(
-  spawns: readonly TaskExecutionSpawn[],
-  mode: ExecutionBatchMode = "parallel",
-  graphAgents?: GraphAgentsObservation,
-  spawnCwd?: string,
-): Promise<HookResult> {
-  const result = await registerTaskExecutionBatch(spawns, mode, graphAgents, spawnCwd);
-  return result.kind === "registered" ? { kind: "allow" } : result;
-}
-
-export async function validateTaskExecution(input: ValidateTaskExecutionInput): Promise<HookResult> {
-  return validateTaskExecutionBatch([classifyTaskExecutionSpawn(input)]);
 }

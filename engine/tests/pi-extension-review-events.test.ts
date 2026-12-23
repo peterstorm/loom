@@ -47,6 +47,7 @@ import {
 import { preI6DefaultVerificationManifest } from "../src/core/verification-manifest";
 import { NATIVE_LEGACY_SCOPE_FILES, startNativeLegacyReview } from "./fixtures/standalone-native-history";
 import { committedRepository } from "./fixtures/git-repository";
+import { frozenDocument } from "./fixtures/manifest-documents";
 import { specCheckFooter } from "./fixtures/spec-check-footer";
 import { piGrantRosterLine } from "./fixtures/graph-agents";
 import { frozenDiffReaderPages, piReadMessages } from "./fixtures/read-coverage";
@@ -3234,6 +3235,26 @@ describe("Pi extension review tool_result integration", () => {
     await pi.emit("session_shutdown", {}, child);
   });
 
+  it("refuses a batch whose attempts have worktrees of their own, and keeps no reservation (ADR-0167)", async () => {
+    const planPath = join(temp, "attempt-worktrees-plan.md");
+    writeFileSync(planPath, "# Plan\n");
+    writeState({
+      ...initialGraph(),
+      verification_manifest: frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] } }),
+      phase_artifacts: { architecture: planPath },
+      skipped_phases: ["plan-alignment"],
+      plan_file: planPath,
+      tasks: [{ id: "T1", description: "one", agent: "code-implementer-agent", wave: 1, status: "pending", depends_on: [], file_list: ["README.md"] }],
+    });
+    const pi = await extension();
+    const input = { agent: "code-implementer-agent", task: "Task ID: T1\nUse the code-implementer skill. Implement and test." };
+    expect(await pi.emit("tool_call", { toolName: "subagent", toolCallId: "call-attempt-worktrees", input }, {
+      cwd: ROOT, sessionManager: { getSessionId: () => "019fca39-f989-7510-8e62-50dadbcad450" },
+    })).toEqual([{ block: true, reason: expect.stringContaining("run this Wave on Claude Code") }]);
+    const [task] = (JSON.parse(readFileSync(statePath, "utf-8")) as { tasks: { active_implementation_attempt?: unknown; reserved_at?: string }[] }).tasks;
+    expect([task?.active_implementation_attempt, task?.reserved_at]).toEqual([undefined, undefined]);
+  });
+
   it("expands an implementation brief marker into the engine-rendered brief before admission and registration", async () => {
     const planPath = join(temp, "brief-marker-plan.md");
     writeFileSync(planPath, "# Plan\n");
@@ -4282,9 +4303,9 @@ describe("Pi extension review tool_result integration", () => {
     writeState(graph);
     const before = JSON.parse(readFileSync(statePath, "utf-8"));
     const { classifyTaskExecutionSpawn } = await import("../src/core/validate-task-execution");
-    const { validateTaskExecutionBatch } = await import("../src/handlers/task-execution");
+    const { registerTaskExecutionBatch } = await import("../src/handlers/task-execution");
 
-    const result = await validateTaskExecutionBatch([
+    const result = await registerTaskExecutionBatch([
       classifyTaskExecutionSpawn({ agentType: "code-implementer-agent", prompt: "Task ID: T1", description: "" }),
       classifyTaskExecutionSpawn({ agentType: "code-implementer-agent", prompt: "Task ID: T2", description: "" }),
     ]);

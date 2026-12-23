@@ -25,15 +25,18 @@ describe("stateFileCandidates", () => {
 describe("locateStateFile", () => {
   const CWD = "/repo/packages/app";
   const ROOT = "/repo";
+  const noAttempt = () => success(null);
   const places = [`${CWD}/${PI}`, `${CWD}/${CLAUDE}`, `/repo/packages/${CLAUDE}`, `${ROOT}/${PI}`, `${ROOT}/${CLAUDE}`];
 
   it("property: the first candidate present under the working directory, else at the root, else none; the root is asked only when needed", () => {
     fc.assert(fc.property(
-      fc.subarray(places), fc.boolean(), fc.constantFrom<readonly [string, ...string[]]>([CLAUDE], [PI, CLAUDE]),
-      (present, inRepository, candidates) => {
+      fc.subarray(places), fc.boolean(), fc.constantFrom("claude" as const, "pi" as const),
+      (present, inRepository, harness) => {
+        const candidates = stateFileCandidates({}, harness);
         let rootAsked = 0;
-        const located = locateStateFile(CWD, candidates, {
+        const located = locateStateFile(CWD, {}, harness, {
           isPresent: (path) => present.includes(path),
+          attemptStateFileOf: noAttempt,
           repositoryRootOf: () => { rootAsked += 1; return success(inRepository ? ROOT : null); },
         });
         const here = candidates.map((candidate) => `${CWD}/${candidate}`).find((path) => present.includes(path));
@@ -47,8 +50,9 @@ describe("locateStateFile", () => {
 
   it("property: an unobservable root is the location's failure exactly when no candidate is under the working directory", () => {
     fc.assert(fc.property(fc.subarray(places), (present) => {
-      const located = locateStateFile(CWD, [PI, CLAUDE], {
+      const located = locateStateFile(CWD, {}, "pi", {
         isPresent: (path) => present.includes(path),
+        attemptStateFileOf: noAttempt,
         repositoryRootOf: () => failure("git cannot be observed"),
       });
       const here = [PI, CLAUDE].map((candidate) => `${CWD}/${candidate}`).find((path) => present.includes(path));
@@ -58,8 +62,32 @@ describe("locateStateFile", () => {
   });
 
   it("resolves a relative override against the working directory, and an absolute one as written", () => {
-    const present = (paths: readonly string[]) => ({ isPresent: (path: string) => paths.includes(path), repositoryRootOf: () => success(null) });
-    expect(locateStateFile(CWD, ["graph.json"], present([`${CWD}/graph.json`]))).toEqual(success(`${CWD}/graph.json`));
-    expect(locateStateFile(CWD, ["/elsewhere/graph.json"], present(["/elsewhere/graph.json"]))).toEqual(success("/elsewhere/graph.json"));
+    const present = (paths: readonly string[]) => ({ isPresent: (path: string) => paths.includes(path), attemptStateFileOf: () => failure("never asked"), repositoryRootOf: () => success(null) });
+    expect(locateStateFile(CWD, { LOOM_STATE_PATH: "graph.json" }, "claude", present([`${CWD}/graph.json`]))).toEqual(success(`${CWD}/graph.json`));
+    expect(locateStateFile(CWD, { LOOM_STATE_PATH: "/elsewhere/graph.json" }, "claude", present(["/elsewhere/graph.json"]))).toEqual(success("/elsewhere/graph.json"));
+  });
+
+  it("is the project's graph in the worktree Claude Code made for its agent, before any record names it", () => {
+    const at = (directory: string, present: readonly string[]) => locateStateFile(directory, {}, "claude", {
+      isPresent: (path) => present.includes(path), attemptStateFileOf: noAttempt, repositoryRootOf: () => success(null),
+    });
+    const AGENT = `${ROOT}/.claude/worktrees/agent-a1b2`;
+    const PROJECT_GRAPH = `${ROOT}/${CLAUDE}`;
+    for (const directory of [AGENT, `${AGENT}/packages/app`]) {
+      expect(at(directory, [PROJECT_GRAPH, `${directory}/${CLAUDE}`])).toEqual(success(PROJECT_GRAPH));
+      expect(at(directory, [])).toEqual(success(null));
+    }
+    // A worktree a person works in, or one elsewhere, is a tree of its own.
+    for (const directory of [`${ROOT}/.claude/worktrees/mine`, "/elsewhere/worktrees/agent-a1b2"]) {
+      expect(at(directory, [PROJECT_GRAPH])).toEqual(success(null));
+    }
+  });
+
+  it("is the attempt's own graph in its worktree, whatever State File is written there", () => {
+    fc.assert(fc.property(fc.subarray(places), fc.constantFrom("claude" as const, "pi" as const), (present, harness) => {
+      const probes = { isPresent: (path: string) => present.includes(path), repositoryRootOf: () => success(ROOT) };
+      expect(locateStateFile(CWD, {}, harness, { ...probes, attemptStateFileOf: () => success("/main/graph.json") })).toEqual(success("/main/graph.json"));
+      expect(locateStateFile(CWD, {}, harness, { ...probes, attemptStateFileOf: () => failure("no such graph") })).toEqual(failure("no such graph"));
+    }));
   });
 });

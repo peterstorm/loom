@@ -154,7 +154,7 @@ export function recordingStopCheckPorts(options: RecordingStopCheckPortsOptions)
   const reports = new Map<string, Uint8Array>();
   const clock = { ms: options.startMs ?? 0 };
   const ports: StopCheckShellPorts = {
-    repositoryRoot: () => ({ ok: true, root: attemptRootAt(options.root) }),
+    attemptRoot: () => ({ ok: true, root: attemptRootAt(options.root) }),
     acquireRunner: () => ({ kind: "acquired", release: () => null }),
     runCheck: async (command) => {
       launches.push(command);
@@ -181,7 +181,7 @@ export function recordingStopCheckPorts(options: RecordingStopCheckPortsOptions)
  */
 export function stopsOf(input: StopChecksInput, ports: StopCheckShellPorts, root?: "unavailable"): () => Promise<StopChecksOutcome> {
   const shell: StopCheckShellPorts = root === "unavailable"
-    ? { ...ports, repositoryRoot: () => ({ ok: false as const, reason: "no Git repository here" }) }
+    ? { ...ports, attemptRoot: () => ({ ok: false as const, reason: "no Git repository here" }) }
     : ports;
   return () => runStopChecks(input, shell);
 }

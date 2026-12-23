@@ -5,11 +5,12 @@
  * writes state (the execution reservation), so it first runs every read-only
  * spawn veto and reserves only when all of them admit the spawn.
  *
- * It is also the one hook that rewrites a spawn whose prompt is a spawn marker
- * (`spawn-markers.ts`: a review request, then an implementation brief): the
- * duplicate-spawn check, the vetoes and the reservation judge the expanded
- * text, and the admitted call is rewritten to carry it, so the child receives
- * exactly the bytes every gate judged.
+ * It is also the one hook that rewrites a spawn. A prompt that is a spawn marker
+ * (`spawn-markers.ts`: a review request, then an implementation brief) is
+ * replaced by its expanded text, which the duplicate-spawn check, the vetoes
+ * and the reservation judged, so the child receives exactly the bytes every
+ * gate judged. An implementation agent whose attempt works in a worktree of its
+ * own (ADR-0167) is started in one, which Claude Code makes.
  *
  * Before any veto or reservation it refuses a duplicate spawn (loom#258): a
  * prompt naming an issued request that already has a live, captured or
@@ -17,9 +18,10 @@
  * (`claudeDuplicateSpawnRefusal`).
  */
 
-import { preToolUseRewriteResult, type HookHandler, type HookResult } from "../../types";
+import { preToolUseRewriteResult, type HookHandler } from "../../types";
 import { failClosedGuard } from "./pre-tool-use-input";
-import { validateTaskExecution } from "../task-execution";
+import { registerTaskExecutionBatch } from "../task-execution";
+import { classifyTaskExecutionSpawn } from "../../core/validate-task-execution";
 import { claudeAgentTypeRefusal } from "../../core/model-profiles";
 import { CLAUDE_SPAWN_TOOLS, SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabulary";
 import { firstSpawnVeto, SPAWN_VETOES } from "./spawn-vetoes";
@@ -30,12 +32,8 @@ import { claudeDuplicateSpawnRefusal, claudeRunContext } from "../../orchestrati
 const promptOf = (toolInput: Readonly<Record<string, unknown>>): string =>
   (toolInput.prompt as string) ?? (toolInput.task as string) ?? "";
 
-/** An admitted marker spawn proceeds with its expanded text as its prompt; every other result stands. */
-function rewrittenToExpansion(result: HookResult, toolInput: Readonly<Record<string, unknown>>): HookResult {
-  return result.kind === "allow" || result.kind === "passthrough"
-    ? preToolUseRewriteResult(toolInput, result.systemMessage)
-    : result;
-}
+/** What makes Claude Code start the agent in a worktree of its own. */
+const IN_OWN_WORKTREE = { isolation: "worktree" } as const;
 
 export function createValidateTaskExecutionHandler(
   vetoes: readonly SpawnVetoEntry[] = SPAWN_VETOES,
@@ -65,12 +63,14 @@ export function createValidateTaskExecutionHandler(
     const veto = await firstSpawnVeto(spawnVetoPayloads(stdin, expanded), vetoes);
     if (veto !== null) return veto;
 
-    const result = await validateTaskExecution({
+    const registered = await registerTaskExecutionBatch([classifyTaskExecutionSpawn({
       agentType: (toolInput.subagent_type as string) ?? (toolInput.agent as string) ?? "",
       prompt: promptOf(toolInput),
       description: (toolInput.description as string) ?? "",
-    });
-    return expanded === null ? result : rewrittenToExpansion(result, expanded.tool_input);
+    })]);
+    if (registered.kind === "block") return registered;
+    if (registered.runsIn === "worktree") return preToolUseRewriteResult({ ...toolInput, ...IN_OWN_WORKTREE });
+    return expanded === null ? { kind: "allow" } : preToolUseRewriteResult(toolInput);
   });
 }
 

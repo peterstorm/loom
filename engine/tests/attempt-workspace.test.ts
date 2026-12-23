@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { observeAttemptCodeRoot, observeAttemptRepositoryRoot } from "../src/attempt-workspace";
+import { observeSharedCodeRoot, observeSharedRepositoryRoot } from "../src/attempt-workspace";
 import { productionExactSettlementPorts } from "../src/handlers/helpers/exact-implementation-settlement";
 import { PRODUCTION_STOP_CHECK_PORTS } from "../src/handlers/subagent-stop/acceptance-stop-check";
 import { parseCanonicalRepositoryRoot } from "../src/utils/workspace-digest";
@@ -34,8 +34,8 @@ function project(git: boolean): Readonly<{ root: string; statePath: string }> {
 describe("an attempt's code root", () => {
   it("is the main tree of the repository that holds its TaskGraph, for both observers", () => {
     const { root, statePath } = project(true);
-    expect(observeAttemptCodeRoot(statePath)).toEqual({ ok: true, root });
-    expect(observeAttemptRepositoryRoot(statePath)).toEqual({ ok: true, root });
+    expect(observeSharedCodeRoot(statePath)).toEqual({ ok: true, root });
+    expect(observeSharedRepositoryRoot(statePath)).toEqual({ ok: true, root });
   });
 
   it("through a symlink is the real tree for a runner, and refused where settlement compares paths with it", () => {
@@ -44,23 +44,23 @@ describe("an attempt's code root", () => {
     symlinkSync(root, alias, "dir");
     dirs.push(alias);
     const aliased = statePath.replace(root, alias);
-    expect(observeAttemptCodeRoot(aliased))
+    expect(observeSharedCodeRoot(aliased))
       .toEqual({ ok: false, reason: `State File ${aliased} is outside observed project root ${root}` });
-    expect(observeAttemptRepositoryRoot(aliased)).toEqual({ ok: true, root });
+    expect(observeSharedRepositoryRoot(aliased)).toEqual({ ok: true, root });
   });
 
   it("outside Git is the project the State File's layout names, and nothing a runner may run in", () => {
     const { root, statePath } = project(false);
-    expect(observeAttemptCodeRoot(statePath)).toEqual({ ok: true, root });
-    expect(observeAttemptRepositoryRoot(statePath))
+    expect(observeSharedCodeRoot(statePath)).toEqual({ ok: true, root });
+    expect(observeSharedRepositoryRoot(statePath))
       .toEqual({ ok: false, reason: expect.stringMatching(/^the protected TaskGraph's repository root is unavailable: git .*not a git repository/s) });
   });
 
   it("is a reason, never a throw, when the State File's directory is gone", () => {
     const { root, statePath } = project(true);
     rmSync(root, { recursive: true });
-    expect(observeAttemptCodeRoot(statePath)).toMatchObject({ ok: false, reason: expect.stringMatching(/./) });
-    expect(observeAttemptRepositoryRoot(statePath)).toMatchObject({ ok: false });
+    expect(observeSharedCodeRoot(statePath)).toMatchObject({ ok: false, reason: expect.stringMatching(/./) });
+    expect(observeSharedRepositoryRoot(statePath)).toMatchObject({ ok: false });
   });
 });
 
