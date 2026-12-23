@@ -239,13 +239,24 @@ export function preparedCodeRoot(mainTree: CanonicalRepositoryRoot, attempt: Att
     : { ok: false, error: { kind: "not-prepared", authorityDigest: attempt.authorityDigest } };
 }
 
-/** The attempt whose worktree holds `directory`, or null when it is in none. */
-export function attemptHolding(mainTree: CanonicalRepositoryRoot, directory: string): Prepared<AttemptName | null> {
+/** The first of `attempts` whose base is recorded, or null when none was ever prepared: one without a base has done no work. */
+export function firstPrepared(mainTree: CanonicalRepositoryRoot, attempts: readonly AttemptName[]): Prepared<AttemptName | null> {
+  for (const attempt of attempts) {
+    const based = hasAttemptBase(mainTree, attempt);
+    if (!based.ok) return based;
+    if (based.value) return { ok: true, value: attempt };
+  }
+  return { ok: true, value: null };
+}
+
+/** The code root of the attempt whose worktree holds `directory`, or null when it is in no attempt's. */
+export function codeRootHolding(mainTree: CanonicalRepositoryRoot, directory: string): Prepared<IsolatedCodeRoot | null> {
   const worktrees = registeredWorktrees(mainTree);
   if (!worktrees.ok) return copyFailed(worktrees.error);
   const root = resolveCanonicalGitRepositoryRoot(directory);
-  const holding = root.ok ? worktrees.value.find(({ path }) => path === root.value) : undefined;
-  return { ok: true, value: holding === undefined ? null : attemptOfWorktree(holding) };
+  const holding = worktrees.value.find(({ path }) => root.ok && path === root.value);
+  const attempt = holding === undefined ? null : attemptOfWorktree(holding);
+  return attempt === null ? { ok: true, value: null } : preparedCodeRoot(mainTree, attempt);
 }
 
 /**

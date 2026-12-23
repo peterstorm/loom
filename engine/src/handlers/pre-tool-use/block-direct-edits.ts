@@ -51,7 +51,7 @@ import {
 } from "../../machine/evidence";
 import { failClosedGuard } from "./pre-tool-use-input";
 import {
-  ensureRosteredImplementationBinding,
+  ensureReadyImplementationBinding,
   observeImplementationBinding,
 } from "../implementation-binding";
 
@@ -344,7 +344,8 @@ export type CallerBinding = Readonly<{ callerId: string; binding: Implementation
 /**
  * The caller's own binding, attempted HERE, before the decision, inside the
  * same handler that decides — Claude runs separate PreToolUse hooks in
- * parallel, so no other hook's work can be relied on to have landed first.
+ * parallel, so no other hook's work can be relied on to have landed first. An
+ * attempt with a worktree of its own is bound only once that is prepared.
  */
 function callerBinding(
   input: PreToolUseInput,
@@ -354,7 +355,7 @@ function callerBinding(
   const callerId = parseReportedAgentId(input.agent_id ?? "");
   return callerId === null
     ? null
-    : { callerId, binding: ensureRosteredImplementationBinding({ sessionId, agentId: callerId, roster }) };
+    : { callerId, binding: ensureReadyImplementationBinding({ sessionId, agentId: callerId, roster, directory: input.cwd ?? process.cwd() }) };
 }
 
 /**
@@ -387,7 +388,7 @@ export const claudeCallerWriteMode = (
 /**
  * The attempt of the Claude Code caller of one hook call, read exactly as
  * this handler reads it for an edit: the caller's binding attempted here (the
- * idempotent `ensureRosteredImplementationBinding`, since sibling hooks run in
+ * idempotent `ensureReadyImplementationBinding`, since sibling hooks run in
  * parallel), then its Task's mode. The attesting Bash guard (ADR-0127) asks
  * this, so a Bash call and an edit of one attempt meet one decision: a
  * rostered implementation caller whose binding is pending or refused answers

@@ -10,7 +10,6 @@ import {
   observeSharedCodeRoot,
   observeSharedRepositoryRoot,
   type AttemptRootObservation,
-  type IsolatedCodeRoot,
 } from "../attempt-workspace";
 import { attemptGraphAt, type AttemptName } from "../core/attempt-name";
 import { attemptTreeOf } from "../core/attempt-worktree";
@@ -18,23 +17,25 @@ import { CanonicalTaskGraphPath } from "../core/implementation-sidecar-scope";
 import { StateManager } from "../state-manager";
 import { describeCause } from "../utils/describe-cause";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
-import { attemptHolding, describePreparationFailure, preparedCodeRoot, type Prepared } from "./attempt-worktree";
+import { codeRootHolding, describePreparationFailure, preparedCodeRoot } from "./attempt-worktree";
 
-const observed = (prepared: Prepared<IsolatedCodeRoot>): AttemptRootObservation<CanonicalRepositoryRoot> =>
-  prepared.ok ? { ok: true, root: prepared.value } : { ok: false, reason: describePreparationFailure(prepared.error) };
-
-/** The worktree of the Task's live attempt, or null when its code is in the main tree. */
-function isolatedRoot(stateFilePath: string, taskId: string): AttemptRootObservation<CanonicalRepositoryRoot> | null {
+/** The worktree of the Task's live attempt, or what `shared` answers when its code is in the main tree. */
+function attemptRoot<Shared extends AttemptRootObservation>(
+  stateFilePath: string,
+  taskId: string,
+  shared: (stateFilePath: string) => Shared,
+): Shared | AttemptRootObservation<CanonicalRepositoryRoot> {
   try {
     const manager = StateManager.fromPath(stateFilePath);
     // Without a TaskGraph there is no attempt either.
-    if (manager === null) return null;
+    if (manager === null) return shared(stateFilePath);
     const tree = attemptTreeOf(manager.load(), taskId);
-    if (tree.kind === "main") return null;
+    if (tree.kind === "main") return shared(stateFilePath);
     const main = observeSharedRepositoryRoot(stateFilePath);
     if (!main.ok) return main;
     const attempt: AttemptName = { graph: attemptGraphAt(CanonicalTaskGraphPath(realpathSync.native(stateFilePath))), authorityDigest: tree.authorityDigest };
-    return observed(preparedCodeRoot(main.root, attempt));
+    const prepared = preparedCodeRoot(main.root, attempt);
+    return prepared.ok ? { ok: true, root: prepared.value } : { ok: false, reason: describePreparationFailure(prepared.error) };
   } catch (cause) {
     return { ok: false, reason: describeCause(cause) };
   }
@@ -42,11 +43,11 @@ function isolatedRoot(stateFilePath: string, taskId: string): AttemptRootObserva
 
 /** The code root of the Task's attempt, as settlement and the guards read it; a project outside Git has one too. */
 export const observeAttemptCodeRoot = (stateFilePath: string, taskId: string): AttemptRootObservation =>
-  isolatedRoot(stateFilePath, taskId) ?? observeSharedCodeRoot(stateFilePath);
+  attemptRoot(stateFilePath, taskId, observeSharedCodeRoot);
 
 /** The same tree for what runs a runner in it: only a Git worktree has one. */
 export const observeAttemptRepositoryRoot = (stateFilePath: string, taskId: string): AttemptRootObservation<CanonicalRepositoryRoot> =>
-  isolatedRoot(stateFilePath, taskId) ?? observeSharedRepositoryRoot(stateFilePath);
+  attemptRoot(stateFilePath, taskId, observeSharedRepositoryRoot);
 
 /**
  * The tree a command run in `directory` works on, for a helper that is given
@@ -55,11 +56,7 @@ export const observeAttemptRepositoryRoot = (stateFilePath: string, taskId: stri
 export function observeCallerRepositoryRoot(stateFilePath: string, directory: string): AttemptRootObservation<CanonicalRepositoryRoot> {
   const main = observeSharedRepositoryRoot(stateFilePath);
   if (!main.ok) return main;
-  try {
-    const held = attemptHolding(main.root, directory);
-    if (!held.ok) return observed(held);
-    return held.value === null ? main : observed(preparedCodeRoot(main.root, held.value));
-  } catch (cause) {
-    return { ok: false, reason: describeCause(cause) };
-  }
+  const held = codeRootHolding(main.root, directory);
+  if (!held.ok) return { ok: false, reason: describePreparationFailure(held.error) };
+  return held.value === null ? main : { ok: true, root: held.value };
 }

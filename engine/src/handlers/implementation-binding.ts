@@ -25,6 +25,7 @@ import type { ImplementationAttemptAuthority } from "../core/implementation-comp
 import type { ActiveAgent, AgentId, SessionId } from "../machine";
 import { readRunBytesNoFollow } from "../utils/no-follow-fs";
 import { parseFirstUserPrompt } from "../parsers/parse-transcript";
+import { readyAttemptWorktree } from "../orchestration/attempt-worktree-readiness";
 import { StateManager } from "../state-manager";
 import { resolveAgentTranscriptPath } from "../utils/agent-transcript-path";
 import {
@@ -194,6 +195,27 @@ export function ensureRosteredImplementationBinding(request: Readonly<{
         ...suppliedTranscript(request.suppliedTranscriptPath),
       })
     : refused(resolved.reason);
+}
+
+/**
+ * The same, for an Agent about to write: bound only once the worktree its
+ * attempt works in is ready (ADR-0167), which this prepares. `directory` is
+ * where the harness runs the Agent. One that is not ready leaves it `pending`,
+ * so its call is refused and may be made again.
+ */
+export function ensureReadyImplementationBinding(request: Readonly<{
+  sessionId: SessionId;
+  agentId: AgentId;
+  roster: readonly ActiveAgent[] | null;
+  directory: string;
+}>): ImplementationBindingOutcome | null {
+  const { directory, ...agent } = request;
+  const binding = ensureRosteredImplementationBinding(agent);
+  if (binding?.kind !== "bound") return binding;
+  const resolved = sessionTaskGraph(request.sessionId);
+  if (!resolved.ok) return refused(resolved.reason);
+  const ready = readyAttemptWorktree({ graph: resolved.graph, authority: binding.authority, directory });
+  return ready.ok ? binding : Object.freeze({ kind: "pending", reason: `the worktree of its attempt is not ready: ${ready.error}` });
 }
 
 /** The observed (never published) binding of a rostered Agent. */

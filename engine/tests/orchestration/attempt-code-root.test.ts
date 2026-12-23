@@ -12,11 +12,11 @@ import { attemptGraphAt, type AttemptName } from "../../src/core/attempt-name";
 import { attemptBaseRef, attemptTreeOf } from "../../src/core/attempt-worktree";
 import { CanonicalTaskGraphPath } from "../../src/core/implementation-sidecar-scope";
 import { observeAttemptCodeRoot, observeAttemptRepositoryRoot, observeCallerRepositoryRoot } from "../../src/orchestration/attempt-code-root";
-import { describePreparationFailure, prepareAttempt, preparedCodeRoot } from "../../src/orchestration/attempt-worktree";
+import { codeRootHolding, describePreparationFailure, prepareAttempt, preparedCodeRoot } from "../../src/orchestration/attempt-worktree";
 import { StateManager } from "../../src/state-manager";
 import { ARMED_ARTIFACT, armedClaudeImplementation, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../fixtures/claude-implementation-attempt";
 import { attemptDigest, attemptNamed } from "../fixtures/attempt-code-root";
-import { git } from "../fixtures/git-repository";
+import { git, gitResult } from "../fixtures/git-repository";
 import { frozenDocument } from "../fixtures/manifest-documents";
 
 const armed: ArmedClaudeImplementation[] = [];
@@ -104,6 +104,13 @@ describe("the code root of a Task's attempt", () => {
     expect(bothRoots(one)).toEqual([at(one.root), at(one.root)]);
   });
 
+  it("is a reason when a live attempt's TaskGraph is no longer in a repository", async () => {
+    const one = await arm("on");
+    rmSync(join(one.root, ".git"), { recursive: true });
+    const outside = { ok: false, reason: expect.stringContaining("the protected TaskGraph's repository root is unavailable") };
+    expect(bothRoots(one)).toEqual([outside, outside]);
+  });
+
   it("is a reason, never a throw, when the TaskGraph cannot be read", async () => {
     const one = await arm("on");
     rmSync(one.statePath);
@@ -129,7 +136,8 @@ describe("the code root of a command's caller", () => {
   });
 
   it("is a reason outside Git", () => {
-    expect(observeCallerRepositoryRoot("/nowhere/.claude/state/active_task_graph.json", "/")).toMatchObject({ ok: false });
+    expect(observeCallerRepositoryRoot("/nowhere/.claude/state/active_task_graph.json", "/"))
+      .toEqual({ ok: false, reason: expect.stringContaining("the protected TaskGraph's repository root is unavailable") });
   });
 });
 
@@ -143,6 +151,25 @@ describe("attemptTreeOf", () => {
       if (use === "on") expect(trees[4]).toEqual({ kind: "worktree", authorityDigest: one.authority.authorityDigest });
     }
     expect(trees.map(({ kind }) => kind)).toEqual(["main", "main", "main", "main", "worktree", "main"]);
+  });
+});
+
+describe("looking up a prepared worktree", () => {
+  it("reports a repository whose worktrees Git cannot list", async () => {
+    const one = await arm("on");
+    const mainTree = mainTreeOf(one);
+    rmSync(join(one.root, ".git"), { recursive: true });
+    const unlisted = { ok: false, error: { kind: "copy-failed", detail: expect.stringMatching(/^git worktree .*not a git repository/s) } };
+    expect(preparedCodeRoot(mainTree, nameOf(one))).toEqual(unlisted);
+    expect(codeRootHolding(mainTree, one.root)).toEqual(unlisted);
+  });
+
+  it("reports a recorded base that cannot be read, rather than calling the attempt unprepared", async () => {
+    const one = await arm("on");
+    prepare(one);
+    const blob = gitResult(one.root, ["rev-parse", "HEAD:.gitignore"]).stdout.trim();
+    git(one.root, ["update-ref", attemptBaseRef(nameOf(one)), blob]);
+    expect(preparedCodeRoot(mainTreeOf(one), nameOf(one))).toMatchObject({ ok: false, error: { kind: "git-failed" } });
   });
 });
 
