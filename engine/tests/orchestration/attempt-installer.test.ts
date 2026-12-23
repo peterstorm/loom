@@ -245,6 +245,40 @@ describe("installAttempt", () => {
     expect(statSync(join(installation.mainTree, "src/edited.ts")).mode & 0o777).toBe(0o600);
   });
 
+  it("reports a directory in the way that it cannot look into", () => {
+    const installation = attempt();
+    const closed = join(installation.mainTree, "pkg/deep");
+    mkdirSync(closed);
+    write(installation.codeRoot, "pkg/deep", "a file now\n");
+    chmodSync(closed, 0o000);
+    try {
+      const installed = installAttempt(installation);
+      // Root ignores directory permissions.
+      if (process.getuid?.() !== 0) expect(installed).toMatchObject({ ok: false, error: { kind: "scope-path-failed", path: "pkg/deep" } });
+    } finally {
+      chmodSync(closed, 0o755);
+    }
+  });
+
+  it("reports a declared file it cannot read, when it records the base and when it installs", () => {
+    const installation = attempt();
+    const unreadable = join(installation.codeRoot, "src/edited.ts");
+    chmodSync(unreadable, 0o000);
+    // Root ignores file permissions.
+    if (process.getuid?.() === 0) return;
+    const failure = { ok: false, error: { kind: "scope-path-failed", path: "src/edited.ts" } };
+    expect(recordBase(installation)).toMatchObject(failure);
+    expect(installAttempt(installation)).toMatchObject(failure);
+  });
+
+  it("records no base when Git cannot say what it ignores, or for a path outside the worktree", () => {
+    const outside = { ...attempt(), declared: ["../elsewhere"] };
+    expect(recordBase(outside)).toMatchObject({ ok: false, error: { kind: "scope-path-failed", path: "../elsewhere", detail: expect.stringContaining("declared path") } });
+    const broken = { ...attempt(), declared: ["pkg"] };
+    write(broken.codeRoot, ".git", "gitdir: /nowhere\n");
+    expect(recordBase(broken)).toMatchObject({ ok: false, error: { kind: "git-failed", command: "check-ignore" } });
+  });
+
   it("reports an unwritable path as that path's failure", () => {
     const installation = attempt();
     write(installation.codeRoot, "src/new.ts", "new\n");

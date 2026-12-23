@@ -375,7 +375,7 @@ function staged(root: string, write: (staging: string) => ScopeTreeOutcome<null>
   try {
     return write(staging);
   } finally {
-    rmSync(staging, { recursive: true, force: true });
+    rmSync(staging, { recursive: true });
   }
 }
 
@@ -393,9 +393,7 @@ export function writeScopeTree(root: ResolvedBaseDirectory, scope: readonly stri
 
 /** The first file at or below `path` that is not in `leaving`, or null. A link counts as a file. */
 function fileBelow(root: string, path: string, leaving: ReadonlySet<string>): string | null {
-  const stat = lstatIfPresent(join(root, path));
-  if (stat === null) return null;
-  if (!stat.isDirectory()) return leaving.has(path) ? null : path;
+  if (!lstatSync(join(root, path)).isDirectory()) return leaving.has(path) ? null : path;
   for (const name of readdirSync(join(root, path))) {
     const found = fileBelow(root, `${path}/${name}`, leaving);
     if (found !== null) return found;
@@ -420,7 +418,7 @@ export function filesInTheWay(root: ResolvedBaseDirectory, paths: readonly strin
   const held = new Set(tree.map(({ path }) => path));
   const leaving = new Set(paths.filter((path) => !held.has(path)));
   const found = allOf(paths.filter((path) => held.has(path)).map((path) => atScopePath(path, () => ok(inTheWayOf(root, path, leaving)))));
-  return found.ok ? ok([...new Set(found.value.flatMap((path) => path ?? []))].sort()) : found;
+  return found.ok ? ok([...new Set(found.value.filter((path) => path !== null))].sort()) : found;
 }
 
 /** Remove a directory that holds nothing but directories. One that holds anything else fails, and keeps it. */

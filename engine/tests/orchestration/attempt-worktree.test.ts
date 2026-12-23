@@ -3,6 +3,7 @@
  * in the main tree's uncommitted work, doing it again never touches the
  * attempt's work, and a sweep finds whatever a crash left.
  */
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -118,7 +119,7 @@ describe("prepareAttempt", () => {
     const noRepository = canonicalTempDir("loom-attempt-none-");
     roots.push(noRepository);
     const notLinked = "it is not a linked worktree of the main tree's repository";
-    for (const [worktree, detail] of [[mainTree, notLinked], [join(mainTree, "src"), notLinked], [noRepository, expect.stringContaining("not a git repository")]] as const) {
+    for (const [worktree, detail] of [[mainTree, notLinked], [join(mainTree, "src"), notLinked], [repository(), notLinked], [noRepository, expect.stringContaining("not a git repository")]] as const) {
       expect(prepareAttempt({ ...preparation, worktree })).toEqual({ ok: false, error: { kind: "not-a-worktree", path: worktree, detail } });
     }
   });
@@ -156,6 +157,48 @@ describe("prepareAttempt", () => {
     const again = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two") }));
     expect(read(again, "src/a.ts")).toBe("a v1\n");
     expect(worktrees(mainTree)).not.toContain(first);
+  });
+
+  it("counts a first worktree it cannot look at as there", () => {
+    const mainTree = repository();
+    const closed = canonicalTempDir("loom-attempt-closed-");
+    roots.push(closed);
+    const first = join(closed, "one");
+    git(mainTree, ["worktree", "add", "--quiet", "--detach", first]);
+    prepared(preparing(mainTree, { worktree: first }));
+    const again = preparing(mainTree, { worktree: harnessWorktree(mainTree, "two") });
+    chmodSync(closed, 0o000);
+    try {
+      const refused = prepareAttempt(again);
+      // Root ignores directory permissions.
+      if (process.getuid?.() !== 0) expect(refused).toMatchObject({ ok: false, error: { kind: "worktree-in-use", detail: `the attempt already works in ${first}` } });
+    } finally {
+      chmodSync(closed, 0o700);
+    }
+  });
+
+  it("stops when Git keeps the record of the first worktree, whose directory is gone", () => {
+    const mainTree = repository();
+    rmSync(prepared(preparing(mainTree)), { recursive: true });
+    const record = join(mainTree, ".git", "worktrees", "one");
+    const again = preparing(mainTree, { worktree: harnessWorktree(mainTree, "two") });
+    chmodSync(record, 0o500);
+    try {
+      const stopped = prepareAttempt(again);
+      // Root ignores directory permissions.
+      if (process.getuid?.() !== 0) expect(stopped).toMatchObject({ ok: false, error: { kind: "copy-failed", detail: expect.stringContaining("git worktree") } });
+    } finally {
+      chmodSync(record, 0o700);
+    }
+  });
+
+  it("reports an ignored declared file it cannot copy", () => {
+    const mainTree = repository({ ".gitignore": "*.env\n" });
+    write(mainTree, "local.env", "A=1\n");
+    chmodSync(join(mainTree, "local.env"), 0o000);
+    const result = prepareAttempt(preparing(mainTree, { declared: ["local.env"] }));
+    // Root ignores file permissions.
+    if (process.getuid?.() !== 0) expect(result).toMatchObject({ ok: false, error: { kind: "copy-failed", detail: expect.stringContaining("copying the declared files failed") } });
   });
 
   it("brings a declared file along that Git ignores, permissions included, and installs what became of it", () => {
@@ -209,11 +252,37 @@ describe("prepareAttempt", () => {
     expect(worktrees(mainTree)).not.toContain("locked");
   });
 
+  it("brings a declared link along as a link", () => {
+    const mainTree = repository();
+    symlinkSync("a.ts", join(mainTree, "src/link.ts"));
+    git(mainTree, ["add", "src/link.ts"]);
+    git(mainTree, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "link"]);
+
+    const codeRoot = prepared(preparing(mainTree, { declared: ["src/link.ts"] }));
+    expect(readlinkSync(join(codeRoot, "src/link.ts"))).toBe("a.ts");
+  });
+
+  it("reports a recorded base that cannot be read, to a second preparation and to an installation", () => {
+    const mainTree = repository();
+    const preparation = preparing(mainTree);
+    const codeRoot = prepared(preparation);
+    const listing = `160000 commit ${gitResult(mainTree, ["rev-parse", "HEAD"]).stdout.trim()}\tsub\n`;
+    const tree = spawnSync("git", ["mktree", "--missing"], { cwd: mainTree, input: listing, encoding: "utf-8" }).stdout.trim();
+    git(mainTree, ["update-ref", baseRef(FIRST), tree]);
+
+    const unreadable = { ok: false, error: { kind: "git-failed", command: "ls-tree" } };
+    expect(prepareAttempt(preparation)).toMatchObject(unreadable);
+    expect(installAttempt({ mainTree, codeRoot, declared: preparation.declared, attempt: FIRST })).toMatchObject(unreadable);
+  });
+
   it("installs from a declared directory that holds dependencies of its own, which are no work of the attempt", () => {
     const mainTree = repository({ "pkg/a.ts": "a v1\n" });
     write(mainTree, "pkg/node_modules/ext/index.js", "ext\n");
+    write(mainTree, ".git/info/exclude", "*.log\n");
+    write(mainTree, "pkg/run.log", "ignored, and not declared by name\n");
     const preparation = preparing(mainTree, { declared: ["pkg"] });
     const codeRoot = prepared(preparation);
+    expect(existsSync(join(codeRoot, "pkg/run.log"))).toBe(false);
     expect(read(codeRoot, "pkg/node_modules/ext/index.js")).toBe("ext\n");
     expect(gitResult(codeRoot, ["status", "--porcelain", "--untracked-files=all"]).stdout).toBe("");
     write(codeRoot, "pkg/a.ts", "a v2\n");
@@ -339,6 +408,18 @@ describe("prepareAttempt", () => {
       .toMatchObject({ ok: false, error: { kind: "not-a-worktree", path: failed } });
   });
 
+  it("refuses a retry whose failed worktree lost its Git file inside another worktree, and never reads that one", () => {
+    const mainTree = repository();
+    const around = harnessWorktree(mainTree, "users");
+    const failed = join(around, "nested");
+    git(mainTree, ["worktree", "add", "--quiet", "--detach", failed]);
+    prepared(preparing(mainTree, { worktree: failed }));
+    rmSync(join(failed, ".git"));
+
+    expect(prepareAttempt(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, retries: FIRST.authorityDigest })))
+      .toEqual({ ok: false, error: { kind: "not-a-worktree", path: failed, detail: `Git takes it for ${around}` } });
+  });
+
   it("carries over a file the failed attempt's own ignore rules hide", () => {
     const mainTree = repository({ "pkg/a.ts": "a v1\n" });
     write(mainTree, "pkg/notes", "untracked\n");
@@ -427,6 +508,15 @@ describe("sweepAttempts", () => {
     }
     expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
     expect(bases(mainTree)).toBe("");
+  });
+
+  it("reports bases Git cannot list, and clears nothing", () => {
+    const mainTree = repository();
+    const kept = prepared(preparing(mainTree));
+    write(mainTree, ".git/packed-refs", "not a list of refs\n");
+
+    expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([expect.stringContaining("for-each-ref")]);
+    expect(existsSync(kept)).toBe(true);
   });
 
   it("clears a worktree whose directory is gone, and a base without a worktree", () => {

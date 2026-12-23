@@ -31,7 +31,7 @@ describe("an attempt's name", () => {
 
   it.each([
     null, "", `claude agent ${"a".repeat(64)}`, "loom attempt abc", "loom attempt ", `loom attempt ${"a".repeat(64)}`,
-    `loom attempt ${"a".repeat(64)}/`, `loom attempt x/${"a".repeat(64)}`, `loom attempt ${"a".repeat(64)}/${"b".repeat(64)}/more`,
+    `some attempt ${"a".repeat(64)}/${"b".repeat(64)}`, `loom attempt ${"a".repeat(64)}/`, `loom attempt x/${"a".repeat(64)}`, `loom attempt ${"a".repeat(64)}/${"b".repeat(64)}/more`,
   ])("is not in a lock that says %j", (lockReason) => {
     expect(attemptOfWorktree({ path: "/w", lockReason })).toBeNull();
   });
