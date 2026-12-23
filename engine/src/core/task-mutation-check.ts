@@ -223,9 +223,9 @@ export type TaskBaseline =
 
 /**
  * What one mutant's run says. `invalid` is a mutant that only broke collection,
- * or ran no test: it is no evidence either way. A wider run over the same tests
- * meets the broken collection again, so it cannot let that mutant live; tests
- * that ran nothing here say nothing about one.
+ * or ran no test: it is no evidence either way. A wider run that holds the same
+ * tests meets the broken collection again, so the mutant cannot survive there,
+ * though another test may kill it. A run of no test says nothing about a wider one.
  */
 export type TaskMutantOutcome =
   | Readonly<{ kind: "killed" }>
