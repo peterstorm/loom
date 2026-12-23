@@ -113,12 +113,16 @@ export async function runFileMutants(
   return success(runs);
 }
 
+/** What the quick runs say of one mutant together; `open` leaves it to the whole affected run. */
+type QuickAnswer = Readonly<{ kind: "killed"; killer: RunTaskFile }> | Readonly<{ kind: "invalid" }> | Readonly<{ kind: "open" }>;
+
 /**
  * `runFileMutants`, asking the `quick` runs first, each known to pass
  * unmutated. The one that killed the last mutant goes first, since a file's
- * mutants tend to die in the same test, so most cost one short run. Only a
- * kill settles anything here: a mutant every quick run lets live, or gives no
- * answer about, goes to the whole affected run, whose word is final.
+ * mutants tend to die in the same test, so most cost one short run. A kill
+ * settles a mutant here, and so does breaking a quick test's collection when
+ * none kills it: the whole affected run holds that test, so the mutant cannot
+ * live there. Any other mutant goes to that run, whose word is final.
  */
 export async function runFileMutantsQuickFirst(
   { quick, affected }: Readonly<{ quick: readonly RunTaskFile[]; affected: RunTaskFile }>,
@@ -127,26 +131,29 @@ export async function runFileMutantsQuickFirst(
   expectation: AcceptanceExpectation,
   budget: TaskMutationBudget,
 ): Promise<FileRuns> {
-  const killerOf = async (mutant: TaskMutant, runs: readonly RunTaskFile[]): Promise<RunTaskFile | null> => {
+  const quickly = async (mutant: TaskMutant, runs: readonly RunTaskFile[]): Promise<QuickAnswer> => {
     const variant: OwnerVariant = { kind: "mutant", text: applyMutant(text, mutant) };
+    let answer: QuickAnswer = { kind: "open" };
     for (const run of runs) {
-      if (exhausted(budget) !== null) return null;
-      if (classifyTaskMutantRun(await run(variant), expectation).kind === "killed") return run;
+      if (exhausted(budget) !== null) break;
+      const outcome = classifyTaskMutantRun(await run(variant), expectation);
+      if (outcome.kind === "killed") return { kind: "killed", killer: run };
+      if (outcome.kind === "invalid" && outcome.why === "collection-broke") answer = { kind: "invalid" };
     }
-    return null;
+    return answer;
   };
   let order = quick;
-  const killed = new Map<TaskMutant, TaskMutantRun>();
+  const settled = new Map<TaskMutant, TaskMutantRun>();
   for (const mutant of file.mutants) {
-    const killer = await killerOf(mutant, order);
-    if (killer === null) continue;
-    killed.set(mutant, { mutant, outcome: "killed" });
-    order = [killer, ...order.filter((run) => run !== killer)];
+    const answer = await quickly(mutant, order);
+    if (answer.kind === "open") continue;
+    settled.set(mutant, { mutant, outcome: answer.kind });
+    if (answer.kind === "killed") order = [answer.killer, ...order.filter((run) => run !== answer.killer)];
   }
-  const open = nonEmpty(file.mutants.filter((mutant) => !killed.has(mutant)));
+  const open = nonEmpty(file.mutants.filter((mutant) => !settled.has(mutant)));
   const wide = open === null ? success([]) : await runFileMutants(affected, { path: file.path, mutants: open }, text, expectation, budget);
   const inPlanOrder = (runs: readonly TaskMutantRun[]): readonly TaskMutantRun[] => {
-    const judged = new Map([...killed, ...runs.map((run) => [run.mutant, run] as const)]);
+    const judged = new Map([...settled, ...runs.map((run) => [run.mutant, run] as const)]);
     return file.mutants.flatMap((mutant) => judged.get(mutant) ?? []);
   };
   return wide.ok ? success(inPlanOrder(wide.value)) : stopped(wide.error.reason, inPlanOrder(wide.error.judged));

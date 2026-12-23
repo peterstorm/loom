@@ -286,7 +286,8 @@ describe("classifyTaskMutantRun", () => {
   });
 
   it("loom#280: a run whose only failure is a class-level error is invalid; beside a real failure it kills", () => {
-    expect(classifyTaskMutantRun(exited(surefire([CLASS_LEVEL_ERROR])), NO_CONTRACTS)).toEqual({ kind: "invalid" });
+    expect(classifyTaskMutantRun(exited(surefire([CLASS_LEVEL_ERROR])), NO_CONTRACTS)).toEqual({ kind: "invalid", why: "collection-broke" });
+    expect(classifyTaskMutantRun(exited(junitReport([])), NO_CONTRACTS)).toEqual({ kind: "invalid", why: "ran-no-test" });
     expect(classifyTaskMutantRun(exited(surefire([CLASS_LEVEL_ERROR, NAMED_FAILURE])), NO_CONTRACTS)).toEqual({ kind: "killed" });
   });
 });

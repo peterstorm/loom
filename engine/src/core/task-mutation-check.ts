@@ -221,11 +221,16 @@ export type TaskBaseline =
   | Readonly<{ kind: "red"; failures: NonEmpty<string> }>
   | Readonly<{ kind: "unobservable"; reason: string }>;
 
-/** What one mutant's run says. `invalid` is a mutant that only broke collection, or ran no test: it is no evidence either way. */
+/**
+ * What one mutant's run says. `invalid` is a mutant that only broke collection,
+ * or ran no test: it is no evidence either way. A wider run over the same tests
+ * meets the broken collection again, so it cannot let that mutant live; tests
+ * that ran nothing here say nothing about one.
+ */
 export type TaskMutantOutcome =
   | Readonly<{ kind: "killed" }>
   | Readonly<{ kind: "survived" }>
-  | Readonly<{ kind: "invalid" }>
+  | Readonly<{ kind: "invalid"; why: "collection-broke" | "ran-no-test" }>
   | Readonly<{ kind: "unobservable"; reason: string }>;
 
 const unobservable = (reason: string): Readonly<{ kind: "unobservable"; reason: string }> => Object.freeze({ kind: "unobservable", reason });
@@ -289,7 +294,8 @@ export function classifyTaskBaseline(run: MatrixTestRun, expectation: Acceptance
 
 const KILLED: TaskMutantOutcome = Object.freeze({ kind: "killed" });
 const SURVIVED: TaskMutantOutcome = Object.freeze({ kind: "survived" });
-const INVALID: TaskMutantOutcome = Object.freeze({ kind: "invalid" });
+const COLLECTION_BROKE: TaskMutantOutcome = Object.freeze({ kind: "invalid", why: "collection-broke" });
+const RAN_NO_TEST: TaskMutantOutcome = Object.freeze({ kind: "invalid", why: "ran-no-test" });
 
 /**
  * One mutant's run, after a green baseline. A timeout is a kill: the mutant
@@ -303,11 +309,11 @@ export function classifyTaskMutantRun(run: MatrixTestRun, expectation: Acceptanc
   const { verdict } = judged;
   switch (verdict.kind) {
     case "passed":
-      return verdict.observed === "zero-tests" ? INVALID : SURVIVED;
+      return verdict.observed === "zero-tests" ? RAN_NO_TEST : SURVIVED;
     case "excused":
       return SURVIVED;
     case "failing":
-      return verdict.testcases.every(({ outcome }) => outcome !== "failed") ? INVALID : KILLED;
+      return verdict.testcases.every(({ outcome }) => outcome !== "failed") ? COLLECTION_BROKE : KILLED;
     default: {
       const unreachable: never = verdict;
       return unreachable;
