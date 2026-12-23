@@ -90,6 +90,19 @@ const verificationResultSchema = z.strictObject(
   { error: (issue) => (issue.code === "invalid_type" ? "expected one JSON object" : undefined) },
 );
 
+/**
+ * The envelope as a JSON Schema, for a worker whose harness can hold its answer
+ * to one. It states the shape only: the vote grammar's custom checks (visible
+ * text, a fingerprint's form) are all on strings and appear as plain strings
+ * here. `admitVerificationResult` still judges every answer.
+ */
+export const VERIFICATION_RESULT_JSON_SCHEMA: string = JSON.stringify(z.toJSONSchema(verificationResultSchema, {
+  target: "draft-2020-12", io: "output", unrepresentable: "any", cycles: "throw", reused: "inline",
+  override: ({ zodSchema, jsonSchema }) => {
+    if (zodSchema._zod.def.type === "custom") jsonSchema.type = "string";
+  },
+}));
+
 /** The keys of the verifier's result envelope and of one vote in it, in wire
  *  order — the brief embeds the vote keys, so their order is part of its bytes.
  *  Derived from the schemas; exported so the agent-doc test pins the verifier

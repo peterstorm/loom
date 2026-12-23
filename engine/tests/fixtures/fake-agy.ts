@@ -101,16 +101,20 @@ if (mode === "success") {
   const brief = /^- section security-verification-brief: (.+)$/m.exec(prompt)?.[1];
   const readable = brief !== undefined && brief.startsWith(process.cwd() + "/");
   const candidates = readable ? JSON.parse(readFileSync(brief, "utf8")).candidates : [];
+  const answer = {
+    schemaVersion: 1, kind: "security-verification-result",
+    verdicts: candidates.map(({ fingerprint }) => ({ fingerprint, vote: "critical", reason: "read from the delivered brief", missingFact: null })),
+  };
+  // As agy 1.6.1 did: a code fence around the answer, and the bare answer only where a schema asks for it.
   emit({ event: "result", result: {
-    conversation_id: "conv-judge", status: "SUCCESS", response: JSON.stringify({
-      schemaVersion: 1, kind: "security-verification-result",
-      verdicts: candidates.map(({ fingerprint }) => ({ fingerprint, vote: "critical", reason: "read from the delivered brief", missingFact: null })),
-    })
+    conversation_id: "conv-judge", status: "SUCCESS", response: "\`\`\`json\\n" + JSON.stringify(answer) + "\\n\`\`\`\\n",
+    ...(args.includes("--json-schema") ? { structured_output: answer } : {}),
   } });
   writeReceipt("conv-judge");
 } else if (mode === "structured") {
   emit({ event: "result", result: {
-    conversation_id: "conv-structured", status: "SUCCESS", response: "", json_schema: "{}",
+    // As agy 1.6.1 did: a first try the schema refused stays in the response, before the answer.
+    conversation_id: "conv-structured", status: "SUCCESS", response: '{"verdit":"OK"}\\n{"verdict":"OK"}\\n', json_schema: "{}",
     structured_output: { verdict: "OK" }
   } });
   writeReceipt("conv-structured");

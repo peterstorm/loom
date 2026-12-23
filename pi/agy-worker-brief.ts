@@ -7,14 +7,18 @@
  * worktree, in the run directory's own layout, and the prompt names each copy.
  *
  * `agyWorkerRequestRefusal` is the one rule for which requests that is enough
- * for. The spawn lifecycle asks it before any attempt is claimed.
+ * for. The spawn lifecycle asks it before any attempt is claimed. The brief
+ * also carries the schema agy holds the final answer to: the real agy put a
+ * correct verdict in a code fence, and the run refused it (loom#438).
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ContextDigest } from "../engine/src/core/orchestration-contract";
 import type { LoomAgentName } from "../engine/src/core/model-profiles";
+import { REFUTATION_VERDICT_SCHEMA_V1 } from "../engine/src/core/review-panel";
 import { SECURITY_VERIFIER_ROLE } from "../engine/src/core/security-adjudication";
+import { VERIFICATION_RESULT_JSON_SCHEMA } from "../engine/src/core/security-verification";
 import {
   namesPanelView,
   parseIssuedContextPath,
@@ -27,8 +31,15 @@ import {
   readStoredContextPacketFile,
 } from "../engine/src/orchestration/stored-context-packets";
 
-/** The roles whose issued request is settled by the final answer alone. Every other role owes reads, or an emission call, that agy cannot prove. */
-const ANSWER_ONLY_ROLES: ReadonlySet<LoomAgentName> = new Set<LoomAgentName>(["review-verifier-agent", SECURITY_VERIFIER_ROLE]);
+/**
+ * The JSON Schema of the answer, for each role whose issued request is settled
+ * by the final answer alone. Every other role owes reads, or an emission call,
+ * that agy cannot prove.
+ */
+const ANSWER_SCHEMAS: ReadonlyMap<LoomAgentName, string> = new Map<LoomAgentName, string>([
+  ["review-verifier-agent", REFUTATION_VERDICT_SCHEMA_V1],
+  [SECURITY_VERIFIER_ROLE, VERIFICATION_RESULT_JSON_SCHEMA],
+]);
 
 /** Why an agy worker cannot do this spawn's issued request, or null when it can, or when the task carries no request. */
 export function agyWorkerRequestRefusal(agent: LoomAgentName, task: string): string | null {
@@ -36,7 +47,7 @@ export function agyWorkerRequestRefusal(agent: LoomAgentName, task: string): str
   if (identity.kind === "unbound") return null;
   if (identity.kind === "malformed") return `loom_agy_worker refuses this task: ${identity.reason}`;
   const refused = (reason: string): string => `loom_agy_worker cannot do issued request ${identity.requestId}: ${reason}; use subagent.`;
-  if (!ANSWER_ONLY_ROLES.has(agent)) {
+  if (!ANSWER_SCHEMAS.has(agent)) {
     return refused(`it returns only a final answer, and ${agent} must also prove what it read`);
   }
   return namesPanelView(task)
@@ -47,21 +58,23 @@ export function agyWorkerRequestRefusal(agent: LoomAgentName, task: string): str
 /** One packet section, as a file the worker can read. */
 type BriefSection = Readonly<{ label: string; path: string }>;
 
-export type AgyWorkerBrief = Readonly<{ packetPath: string; sections: readonly BriefSection[] }>;
+export type AgyWorkerBrief = Readonly<{ packetPath: string; sections: readonly BriefSection[]; answerSchema: string }>;
 
 const briefDirectory = (worktreeRoot: string, digest: ContextDigest): string => join(worktreeRoot, `.loom-brief-${digest.slice(0, 16)}`);
 
 /**
  * Copy the Context Packet an issued task names into the worktree. Null when
- * the task carries no request. Throws when the packet cannot be read, or is
- * not the one the task's digest names: a worker without its brief would still
- * answer.
+ * the task carries no request. Throws when agy cannot answer for `agent`, or
+ * the packet cannot be read or is not the one the task's digest names: a
+ * worker without its brief would still answer.
  */
-export function deliverAgyWorkerBrief(worktreeRoot: string, task: string): AgyWorkerBrief | null {
+export function deliverAgyWorkerBrief(worktreeRoot: string, agent: LoomAgentName, task: string): AgyWorkerBrief | null {
   const identity = parseIssuedTaskIdentity(task);
   if (identity.kind === "unbound") return null;
   const unavailable = (detail: string): Error => new Error(`Cannot give the agy worker its brief: ${detail}`);
   if (identity.kind === "malformed") throw unavailable(identity.reason);
+  const answerSchema = ANSWER_SCHEMAS.get(agent);
+  if (answerSchema === undefined) throw unavailable(`${agent} does not settle a request with its final answer alone`);
   const source = parseIssuedContextPath(task, identity);
   if (!source.ok) throw unavailable(source.error);
   const stored = readStoredContextPacketFile(source.value, CONTEXT_PACKET_BOUNDS);
@@ -80,7 +93,7 @@ export function deliverAgyWorkerBrief(worktreeRoot: string, task: string): AgyWo
     writeFileSync(path, Uint8Array.from(bytes));
     return Object.freeze({ label, path });
   });
-  return Object.freeze({ packetPath, sections: Object.freeze(sections) });
+  return Object.freeze({ packetPath, sections: Object.freeze(sections), answerSchema });
 }
 
 /** What the prompt says about the brief: every copied path, and which of the task's instructions it replaces. */
