@@ -102,6 +102,8 @@ const reported = (cases: readonly JunitCase[]): MatrixTestRun =>
   ({ kind: "exited", exitCode: cases.some(({ outcome }) => outcome === "failed") ? 1 : 0, signal: null, report: { kind: "produced", bytes: junitReport(cases), runRoot: RUN_ROOT } });
 const GREEN = reported([passing]);
 const KILLED = reported([passing, failing]);
+/** What a test file that cannot be loaded leaves: one failing testcase named after the file. */
+const BROKEN = reported([{ file: TEST_FILE, name: TEST_FILE, outcome: "failed" }]);
 const TIMED_OUT: MatrixTestRun = { kind: "timed-out", elapsedMs: 1_000 };
 const NO_REPORT: MatrixTestRun = { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } };
 
@@ -152,13 +154,36 @@ describe("runFileMutantsQuickFirst", () => {
         .toEqual(await runFileMutants(killsNone().run, FILE, SOURCE, NO_CONTRACTS, AMPLE(killsNone())));
     });
 
-  it("property: quick runs change what a verdict costs, never the verdict", async () => {
-    const answers = fc.array(fc.array(fc.boolean(), { minLength: FILE.mutants.length, maxLength: FILE.mutants.length }), { maxLength: 4 });
-    const port = (kills: readonly boolean[]) => scripted((variant) =>
-      FILE.mutants.some((mutant, index) => kills[index] === true && variant.kind === "mutant" && variant.text === applyMutant(SOURCE, mutant)) ? KILLED : GREEN);
+  it("settles a mutant that breaks a quick test's collection as invalid, without the wide run", async () => {
+    const wide = killsNone();
+    expect(await quickFirst([scripted(() => BROKEN)], wide)).toEqual({ ok: true, value: FILE.mutants.map((mutant) => ({ mutant, outcome: "invalid" })) });
+    expect(wide.variants).toEqual([]);
+  });
+
+  it("still counts it as killed when another quick test kills it, whichever is asked first", async () => {
+    const breaks = () => scripted(() => BROKEN);
+    expect(await quickFirst([breaks(), killsAll()], killsNone())).toEqual(ALL_KILLED);
+    expect(await quickFirst([killsAll(), breaks()], killsNone())).toEqual(ALL_KILLED);
+    expect(await quickFirst([breaks(), killsNone()], killsNone())).toMatchObject({ ok: true, value: FILE.mutants.map(() => ({ outcome: "invalid" })) });
+  });
+
+  it("leaves a mutant open when time runs out before every quick test was asked about it", async () => {
+    const [breaks, unasked, wide] = [scripted(() => BROKEN, 600), killsAll(), killsNone()];
+    expect(await quickFirst([breaks, unasked], wide, breaks.budget(1_000, 500))).toMatchObject({ ok: false, error: { reason: expect.stringContaining("cannot hold another run"), judged: [] } });
+    expect([breaks.variants.length, unasked.variants, wide.variants]).toEqual([1, [], []]);
+  });
+
+  it("property: quick runs change what a verdict costs, and never whether a mutant survives", async () => {
+    const answer = fc.constantFrom("kills", "breaks", "lives");
+    const answers = fc.array(fc.array(answer, { minLength: FILE.mutants.length, maxLength: FILE.mutants.length }), { maxLength: 4 });
+    const RUNS: Readonly<Record<string, MatrixTestRun>> = { kills: KILLED, breaks: BROKEN, lives: GREEN };
+    const port = (row: readonly string[]) => scripted((variant) => {
+      const index = FILE.mutants.findIndex((mutant) => variant.kind === "mutant" && variant.text === applyMutant(SOURCE, mutant));
+      return RUNS[row[index] ?? "lives"] ?? GREEN;
+    });
     await fc.assert(fc.asyncProperty(answers, async (rows) => {
-      // The affected run holds every quick test, so it kills whatever one of them kills.
-      const wide = FILE.mutants.map((_mutant, index) => rows.some((row) => row[index]));
+      // The affected run holds every quick test, so it kills what one of them kills, and else breaks where one of them breaks.
+      const wide = FILE.mutants.map((_mutant, index) => ["kills", "breaks"].find((said) => rows.some((row) => row[index] === said)) ?? "lives");
       expect(await quickFirst(rows.map(port), port(wide))).toEqual(await quickFirst([], port(wide)));
     }));
   });
@@ -598,6 +623,31 @@ process.exit(`)}`);
     const selected = taskMutationMutants(whole.result);
     expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringContaining(`; judged ${selected - 1} of ${selected} mutant(s); survived: ${LEDGER.impl}:2:3 guard-removal`) });
     expect(result).toMatchObject({ reason: expect.stringMatching(/; killed: .*src\/audit\.mjs:2:/) });
+  });
+
+  it("asks the changed test named after the mutated file before a faster one", async () => {
+    const at = taskMutationRepo({ tests: "strong" });
+    const asked = join(tempDir(), "asked");
+    at.write("src/other.test.mjs", 'export const cases = [{ name: "other", run: () => {} }];\n');
+    at.write(LEDGER.runner, `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(asked)}, process.argv.slice(2).join(" ") + "\\n");\n${readFileSync(join(at.root, LEDGER.runner), "utf8")}`);
+    let ms = 0;
+    // Each reading is later than the last by less, so the test tried last is the fastest.
+    const now = () => { ms += Math.max(1, 1_000 - ms / 10); return ms; };
+    const result = await mutateChange(at, { tests: [LEDGER.test, "src/other.test.mjs"], order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 }, now });
+    expect(result.kind).toBe("clean");
+    const runs = readFileSync(asked, "utf8").trim().split("\n");
+    expect(runs.slice(0, 2)).toEqual([LEDGER.test, "src/other.test.mjs"]);
+    expect(new Set(runs.slice(2))).toEqual(new Set([LEDGER.test]));
+  });
+
+  it("asks the affected run after all when the quick tests found every mutant invalid, since another test may kill one", async () => {
+    const at = taskMutationRepo({ tests: "strong" });
+    // It calls the guard while it is loaded, so a mutant of the guard keeps it from loading.
+    at.write("src/early.test.mjs", 'import { debit } from "./ledger.mjs";\nlet refused = false;\ntry { debit(10, 0); } catch { refused = true; }\nif (!refused || debit(10, 3) !== 7) throw new Error("cannot load");\nexport const cases = [{ name: "loads", run: () => {} }];\n');
+    const order: MutationOrder = { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 };
+    const alone = await mutateChange(at, { tests: ["src/early.test.mjs"], mutantCap: MUTANT_CAP_PER_CHANGE, order });
+    expect(alone.kind).toBe("clean");
+    expect(alone).toEqual(await mutateChange(at, { tests: ["src/early.test.mjs"], mutantCap: MUTANT_CAP_PER_CHANGE }));
   });
 
   it("leaves a changed test that outlasts the quick limit to the affected run, with the same verdict", async () => {

@@ -28,6 +28,7 @@ import {
   isMutableSource,
   KILLING_TEST,
   mutantsByFile,
+  namesakesFirst,
   parseTaskMutationRecord,
   recordedTaskMutation,
   renderTaskMutationBlock,
@@ -271,6 +272,27 @@ describe("a Mocha report, whose file attribute is absolute beneath the run root"
   });
 });
 
+describe("namesakesFirst", () => {
+  const paths = (mutated: string, tests: readonly string[]): readonly string[] => namesakesFirst(mutated, tests.map((path) => ({ path }))).map(({ path }) => path);
+
+  it.each<[string, string, readonly string[], readonly string[]]>([
+    ["the file's own test and its variants, in the given order", "src/core/ledger.ts", ["t/a.test.ts", "t/ledger-debits.test.ts", "t/b.test.ts", "t/ledger.test.ts"],
+      ["t/ledger-debits.test.ts", "t/ledger.test.ts", "t/a.test.ts", "t/b.test.ts"]],
+    ["a test named in another convention", "src/main/java/Ledger.java", ["A.java", "src/test/java/LedgerTest.java"], ["src/test/java/LedgerTest.java", "A.java"]],
+    ["nothing for a directory of that name", "src/ledger.ts", ["t/a.test.ts", "ledger/b.test.ts"], ["t/a.test.ts", "ledger/b.test.ts"]],
+  ])("puts first %s", (_label, mutated, tests, expected) => {
+    expect(paths(mutated, tests)).toEqual(expected);
+  });
+
+  it("property: only the order changes, and asking twice changes nothing more", () => {
+    fc.assert(fc.property(fc.constantFrom("a", "b", "ab"), fc.array(fc.constantFrom("t/a.test.ts", "t/b.test.ts", "t/ab.test.ts", "t/c.test.ts")), (stem, tests) => {
+      const ordered = paths(`src/${stem}.ts`, tests);
+      expect([...ordered].sort()).toEqual([...tests].sort());
+      expect(paths(`src/${stem}.ts`, ordered)).toEqual(ordered);
+    }));
+  });
+});
+
 describe("classifyTaskMutantRun", () => {
   it.each<[string, MatrixTestRun, string]>([
     ["a failing testcase kills", exited(junitReport([passed("debits"), failed("credits")])), "killed"],
@@ -286,7 +308,8 @@ describe("classifyTaskMutantRun", () => {
   });
 
   it("loom#280: a run whose only failure is a class-level error is invalid; beside a real failure it kills", () => {
-    expect(classifyTaskMutantRun(exited(surefire([CLASS_LEVEL_ERROR])), NO_CONTRACTS)).toEqual({ kind: "invalid" });
+    expect(classifyTaskMutantRun(exited(surefire([CLASS_LEVEL_ERROR])), NO_CONTRACTS)).toEqual({ kind: "invalid", why: "collection-broke" });
+    expect(classifyTaskMutantRun(exited(junitReport([])), NO_CONTRACTS)).toEqual({ kind: "invalid", why: "ran-no-test" });
     expect(classifyTaskMutantRun(exited(surefire([CLASS_LEVEL_ERROR, NAMED_FAILURE])), NO_CONTRACTS)).toEqual({ kind: "killed" });
   });
 });

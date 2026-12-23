@@ -153,6 +153,15 @@ export function mutationRunFiles(mutated: string, tests: readonly string[]): Non
   return files;
 }
 
+const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+
+/** The tests with those named after the mutated file first, each group in its given order: they are the likeliest to kill its mutants. */
+export function namesakesFirst<Test extends Readonly<{ path: string }>>(mutated: string, tests: readonly Test[]): readonly Test[] {
+  const [stem = ""] = baseName(mutated).split(".");
+  const isNamesake = ({ path }: Test): boolean => baseName(path).includes(stem);
+  return [...tests.filter(isNamesake), ...tests.filter((test) => !isNamesake(test))];
+}
+
 const off = (reason: TaskMutationOffReason): TaskMutationDuty => Object.freeze({ kind: "off", reason });
 
 const beneath = (cwd: string, path: string): boolean => cwd === "." || path.startsWith(`${cwd}/`);
@@ -221,11 +230,16 @@ export type TaskBaseline =
   | Readonly<{ kind: "red"; failures: NonEmpty<string> }>
   | Readonly<{ kind: "unobservable"; reason: string }>;
 
-/** What one mutant's run says. `invalid` is a mutant that only broke collection, or ran no test: it is no evidence either way. */
+/**
+ * What one mutant's run says. `invalid` is a mutant that only broke collection,
+ * or ran no test: it is no evidence either way. A wider run that holds the same
+ * tests meets the broken collection again, so the mutant cannot survive there,
+ * though another test may kill it. A run of no test says nothing about a wider one.
+ */
 export type TaskMutantOutcome =
   | Readonly<{ kind: "killed" }>
   | Readonly<{ kind: "survived" }>
-  | Readonly<{ kind: "invalid" }>
+  | Readonly<{ kind: "invalid"; why: "collection-broke" | "ran-no-test" }>
   | Readonly<{ kind: "unobservable"; reason: string }>;
 
 const unobservable = (reason: string): Readonly<{ kind: "unobservable"; reason: string }> => Object.freeze({ kind: "unobservable", reason });
@@ -289,7 +303,8 @@ export function classifyTaskBaseline(run: MatrixTestRun, expectation: Acceptance
 
 const KILLED: TaskMutantOutcome = Object.freeze({ kind: "killed" });
 const SURVIVED: TaskMutantOutcome = Object.freeze({ kind: "survived" });
-const INVALID: TaskMutantOutcome = Object.freeze({ kind: "invalid" });
+const COLLECTION_BROKE: TaskMutantOutcome = Object.freeze({ kind: "invalid", why: "collection-broke" });
+const RAN_NO_TEST: TaskMutantOutcome = Object.freeze({ kind: "invalid", why: "ran-no-test" });
 
 /**
  * One mutant's run, after a green baseline. A timeout is a kill: the mutant
@@ -303,11 +318,11 @@ export function classifyTaskMutantRun(run: MatrixTestRun, expectation: Acceptanc
   const { verdict } = judged;
   switch (verdict.kind) {
     case "passed":
-      return verdict.observed === "zero-tests" ? INVALID : SURVIVED;
+      return verdict.observed === "zero-tests" ? RAN_NO_TEST : SURVIVED;
     case "excused":
       return SURVIVED;
     case "failing":
-      return verdict.testcases.every(({ outcome }) => outcome !== "failed") ? INVALID : KILLED;
+      return verdict.testcases.every(({ outcome }) => outcome !== "failed") ? COLLECTION_BROKE : KILLED;
     default: {
       const unreachable: never = verdict;
       return unreachable;
