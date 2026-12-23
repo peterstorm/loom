@@ -127,14 +127,11 @@
       "scope": "wave",
       "executable": "npm",
       "args": [
-        "exec",
-        "--",
-        "vitest",
         "run",
+        "test:report",
+        "--",
         "tests/pi/agy-worker-brief.test.ts",
         "tests/pi/agy-worker-e2e.test.ts",
-        "--reporter=default",
-        "--reporter=junit",
         "--outputFile=../.loom/completion-reports/agy-worker-brief-repair.xml"
       ],
       "cwd": "engine",
