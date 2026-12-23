@@ -90,6 +90,26 @@ const verificationResultSchema = z.strictObject(
   { error: (issue) => (issue.code === "invalid_type" ? "expected one JSON object" : undefined) },
 );
 
+/** The vote fields whose custom check reads text; JSON Schema can say only that they are strings. */
+const TEXT_FIELDS: ReadonlySet<z.core.$ZodType> = new Set([
+  verifierVoteShape.fingerprint, verifierVoteShape.reason, verifierVoteShape.missingFact.unwrap(),
+]);
+
+/**
+ * The envelope as a JSON Schema, for a worker whose harness can hold its answer
+ * to one. It states the shape only; `admitVerificationResult` still judges
+ * every answer. A custom check not listed as text throws here, when the module
+ * loads, so no field is ever given to a worker under a type the parser refuses.
+ */
+export const VERIFICATION_RESULT_JSON_SCHEMA: string = JSON.stringify(z.toJSONSchema(verificationResultSchema, {
+  target: "draft-2020-12", io: "output", unrepresentable: "any", cycles: "throw", reused: "inline",
+  override: ({ zodSchema, jsonSchema }) => {
+    if (zodSchema._zod.def.type !== "custom") return;
+    if (!TEXT_FIELDS.has(zodSchema)) throw new Error("a field of the verification result has a custom check and no JSON type");
+    jsonSchema.type = "string";
+  },
+}));
+
 /** The keys of the verifier's result envelope and of one vote in it, in wire
  *  order — the brief embeds the vote keys, so their order is part of its bytes.
  *  Derived from the schemas; exported so the agent-doc test pins the verifier
