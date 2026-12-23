@@ -11,13 +11,16 @@ import { observedEvidence } from "./task-lifecycle";
 /**
  * The real settlement receipt of one failed semantic implementation attempt
  * (the Task did not complete), minted through the production settlement core
- * so retry/escalation derivations see authentic history.
+ * so retry/escalation derivations see authentic history. With `redNeverShown`
+ * the Task also owed red-then-green (I6) and no run ever showed red.
  */
 export function semanticAttemptReceipt(
   taskId: string,
   attemptNumber: 1 | 2,
   history: readonly ImplementationAttemptSettlementReceipt[],
+  shortfall: "incomplete" | "redNeverShown" = "incomplete",
 ): ImplementationAttemptSettlementReceipt {
+  const owesRed = shortfall === "redNeverShown";
   const authority = labelledValue("implementation settlement", createImplementationAttemptAuthority({
     taskId,
     wave: 1,
@@ -31,7 +34,7 @@ export function semanticAttemptReceipt(
   const result = settleImplementationAttempt({
     id: taskId,
     status: "pending",
-    proof: derivePendingTaskProof({ declaredArtifactExpectation: "changed", newTestsRequired: false, declaredArtifacts: [] }),
+    proof: derivePendingTaskProof({ declaredArtifactExpectation: "changed", newTestsRequired: owesRed, declaredArtifacts: [], ...(owesRed ? { redThenGreen: "owed-if-new-tests" as const } : {}) }),
     active_implementation_attempt: authority,
     implementation_attempt_history: history,
   }, authority, authority, {
@@ -44,6 +47,7 @@ export function semanticAttemptReceipt(
       filesModified: [],
       newTestsWritten: false,
       newTestEvidence: "waived",
+      ...(owesRed ? { redThenGreen: { kind: "unproven" as const, gap: { kind: "red-missing" as const, untrustedOnly: false } } } : {}),
     }),
     proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY,
   }, observedByteScope([]));
