@@ -12,6 +12,7 @@ import blockDirectEdits from "../../../src/handlers/pre-tool-use/block-direct-ed
 import guardRedThenGreen from "../../../src/handlers/pre-tool-use/guard-red-then-green";
 import guardSubagentAuthority from "../../../src/handlers/pre-tool-use/guard-subagent-authority";
 import { createValidateTaskExecutionHandler } from "../../../src/handlers/pre-tool-use/validate-task-execution";
+import { fsSessionRegistry } from "../../../src/machine";
 import { ARMED_ARTIFACT, armedClaudeImplementation, armedTask, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../../fixtures/claude-implementation-attempt";
 import { git } from "../../fixtures/git-repository";
 import { frozenDocument } from "../../fixtures/manifest-documents";
@@ -109,6 +110,8 @@ describe("the first write of an agent in its own worktree", () => {
     const one = await running("on");
     writeFileSync(join(one.root, ARMED_ARTIFACT), "uncommitted\n");
     const path = worktree(one.root);
+    // The order guard judges only an agent the start hook has bound.
+    await fsSessionRegistry.bind(one.sessionId, IMPLEMENTER_TYPE, one.agentId);
     await guardRedThenGreen(call(one, path, "Write", { file_path: join(path, ARMED_ARTIFACT), content: "x" }), []);
     expect(readFileSync(join(path, ARMED_ARTIFACT), "utf8")).toBe("uncommitted\n");
   });
