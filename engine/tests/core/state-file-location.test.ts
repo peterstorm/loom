@@ -67,6 +67,22 @@ describe("locateStateFile", () => {
     expect(locateStateFile(CWD, { LOOM_STATE_PATH: "/elsewhere/graph.json" }, "claude", present(["/elsewhere/graph.json"]))).toEqual(success("/elsewhere/graph.json"));
   });
 
+  it("is the project's graph in the worktree Claude Code made for its agent, before any lock names it", () => {
+    const at = (directory: string, present: readonly string[]) => locateStateFile(directory, {}, "claude", {
+      isPresent: (path) => present.includes(path), attemptStateFileOf: noAttempt, repositoryRootOf: () => success(null),
+    });
+    const AGENT = `${ROOT}/.claude/worktrees/agent-a1b2`;
+    const PROJECT_GRAPH = `${ROOT}/${CLAUDE}`;
+    for (const directory of [AGENT, `${AGENT}/packages/app`]) {
+      expect(at(directory, [PROJECT_GRAPH, `${directory}/${CLAUDE}`])).toEqual(success(PROJECT_GRAPH));
+      expect(at(directory, [])).toEqual(success(null));
+    }
+    // A worktree a person works in, or one elsewhere, is a tree of its own.
+    for (const directory of [`${ROOT}/.claude/worktrees/mine`, "/elsewhere/worktrees/agent-a1b2"]) {
+      expect(at(directory, [PROJECT_GRAPH])).toEqual(success(null));
+    }
+  });
+
   it("is the attempt's own graph in its worktree, whatever State File is written there", () => {
     fc.assert(fc.property(fc.subarray(places), fc.constantFrom("claude" as const, "pi" as const), (present, harness) => {
       const probes = { isPresent: (path: string) => present.includes(path), repositoryRootOf: () => success(ROOT) };

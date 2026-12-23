@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { join, resolve } from "node:path";
 import type { HookResult, TaskGraph } from "../types";
 import {
   locateDeclaredTaskGraph,
@@ -48,6 +49,8 @@ import {
 } from "../core/distill-snapshot";
 import { distillSnapshotRef, isDistillTask } from "../core/distill-task";
 import type { AttemptTree } from "../core/attempt-worktree";
+import { canonicalTaskGraphPath, projectRootOfCanonicalStatePath } from "../core/engine-owned-paths";
+import { STATE_PATH_VARIABLE } from "../core/state-file-location";
 import { attemptWorktreesSetting } from "../core/verification-manifest";
 import { success, type DomainResult } from "../core/orchestration-contract/identity";
 import { attemptGraphOf } from "../orchestration/attempt-code-root";
@@ -163,6 +166,10 @@ function spawnTaskGraph(spawnCwd: string | undefined): DomainResult<SpawnTaskGra
  * once its authority is minted and before the locked update commits the
  * reservation; `distillSnapshots` is the store, Git's in production.
  */
+/** Whether an agent's hooks, started inside a worktree of `root`, will find this State File. */
+const governsAgentWorktrees = (statePath: string, root: string): boolean =>
+  Boolean(process.env[STATE_PATH_VARIABLE]) || projectRootOfCanonicalStatePath(resolve(statePath)) === root;
+
 export async function registerTaskExecutionBatch(
   spawns: readonly TaskExecutionSpawn[],
   mode: ExecutionBatchMode = "parallel",
@@ -229,6 +236,13 @@ export async function registerTaskExecutionBatch(
     return {
       kind: "block",
       message: `BLOCKED: Cannot capture implementation baseline: ${repository.error}`,
+    };
+  }
+
+  if (attemptWorktreesSetting(state.verification_manifest).use === "on" && !governsAgentWorktrees(statePath, repository.root)) {
+    return {
+      kind: "block",
+      message: `BLOCKED: this project gives each attempt a worktree of its own (attemptWorktrees), and the hooks of an agent in one look for the TaskGraph at ${join(repository.root, canonicalTaskGraphPath(".claude"))}; this one is at ${statePath}`,
     };
   }
 

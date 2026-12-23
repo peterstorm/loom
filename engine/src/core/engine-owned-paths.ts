@@ -62,6 +62,12 @@ export const RUN_DIRECTORY_ROOTS: readonly string[] = Object.freeze(
   HARNESS_DIRECTORY_NAMES.map((harness) => harnessPath(harness, REVIEWS_DIRECTORY_NAME)),
 );
 
+/** Where Claude Code puts the worktree of an agent it isolates, under the project's root: `.claude/worktrees/agent-<agent id>`. */
+const AGENT_WORKTREE = /^(.+)[\\/]\.claude[\\/]worktrees[\\/]agent-[^\\/]+(?:[\\/]|$)/;
+
+/** The project whose agent's worktree holds the absolute `directory`, or null anywhere else. */
+export const projectOfAgentWorktree = (directory: string): string | null => AGENT_WORKTREE.exec(directory)?.[1] ?? null;
+
 /** The canonical State File path of one harness. */
 export const canonicalTaskGraphPath = (harness: HarnessDirectoryName): string =>
   harnessPath(harness, STATE_DIRECTORY_NAME, TASK_GRAPH_FILE_NAME);

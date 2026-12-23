@@ -9,6 +9,11 @@
  * written into the worktree never governs it. Only `LOOM_STATE_PATH` goes
  * before it: it names its graph outright.
  *
+ * That lock is written once the attempt's agent has started, by hooks that
+ * already run inside the worktree. Until then, and for any other agent Claude
+ * Code isolates, the project the worktree was made for governs it
+ * (`projectOfAgentWorktree`).
+ *
  * Otherwise the candidates are the one `LOOM_STATE_PATH` names, else the harness's
  * State File paths in order of preference. Each is tried under the working
  * directory, then at the root of the repository holding it; the first one
@@ -25,7 +30,7 @@
 
 import { join, resolve } from "node:path";
 import { success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
-import { canonicalTaskGraphPath } from "./engine-owned-paths";
+import { canonicalTaskGraphPath, projectOfAgentWorktree } from "./engine-owned-paths";
 
 /** The State File override, honoured by every harness. */
 export const STATE_PATH_VARIABLE = "LOOM_STATE_PATH";
@@ -78,8 +83,11 @@ export function locateStateFile<E>(
     if (!owned.ok || owned.value !== null) return owned;
   }
   const candidates = stateFileCandidates(env, harness);
-  const here = candidates.map((candidate) => resolve(cwd, candidate)).find(probes.isPresent);
-  if (here !== undefined) return success(here);
+  const project = projectOfAgentWorktree(cwd);
+  const nearest = [...(project === null ? [] : [project]), cwd]
+    .flatMap((directory) => candidates.map((candidate) => resolve(directory, candidate)))
+    .find(probes.isPresent);
+  if (nearest !== undefined) return success(nearest);
   const root = probes.repositoryRootOf(cwd);
   if (!root.ok || root.value === null) return root;
   const atRoot = root.value;
