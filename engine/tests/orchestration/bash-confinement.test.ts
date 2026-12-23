@@ -10,7 +10,7 @@ import { confinePiBash } from "../../../pi/bash-confinement";
 import { linkedWorktreeAt, recordAttempt } from "../../src/attempt-record";
 import { CONFINEMENT_FILE } from "../../src/core/bash-confinement";
 import { quoteShellArgument } from "../../src/core/shell-quoting";
-import { confineBash, findSandbox, unconfinedNotice } from "../../src/orchestration/bash-confinement";
+import { confineBash, findSandbox, sandboxCandidates, unconfinedNotice } from "../../src/orchestration/bash-confinement";
 import { resolveCanonicalGitRepositoryRoot } from "../../src/utils/workspace-digest";
 import { attemptNamed } from "../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -132,6 +132,15 @@ describe("the script every shell sources", () => {
   });
 });
 
+describe("sandboxCandidates", () => {
+  it("names each platform's sandbox, bubblewrap in every absolute directory of the path", () => {
+    expect(sandboxCandidates("linux", "/a:relative::/b")).toEqual([
+      { kind: "bubblewrap", program: "/a/bwrap" }, { kind: "bubblewrap", program: "/b/bwrap" }]);
+    expect(sandboxCandidates("darwin", "/a")).toEqual([{ kind: "seatbelt", program: "/usr/bin/sandbox-exec" }]);
+    expect(sandboxCandidates("win32", "/a")).toEqual([]);
+  });
+});
+
 describe("confinePiBash", () => {
   it("changes nothing for a Pi process outside an agent's worktree, and nothing the second time", () => {
     const env: NodeJS.ProcessEnv = { BASH_ENV: "/mine" };
@@ -171,11 +180,13 @@ describe("without a sandbox that works", () => {
     expect(unconfinedNotice({ ok: true, value: { kind: "bubblewrap", program: "/bin/bwrap" } })).toBeNull();
   });
 
-  it("leaves the worktree without limits, those of an earlier preparation included", () => {
+  it("leaves the worktree without limits, whether or not an earlier preparation set some", () => {
     const { main, worktree, file } = attempt();
-    writeFileSync(file, "old");
-    expect(confineBash(main, worktree, { ok: false, error: "none" })).toEqual({ ok: true, value: null });
-    expect(existsSync(file)).toBe(false);
+    for (const prepareEarlier of [() => undefined, () => { writeFileSync(file, "old"); }]) {
+      prepareEarlier();
+      expect(confineBash(main, worktree, { ok: false, error: "none" })).toEqual({ ok: true, value: null });
+      expect(existsSync(file)).toBe(false);
+    }
   });
 
   it("fails for a sandbox that works elsewhere and not here, and leaves no limits behind", () => {

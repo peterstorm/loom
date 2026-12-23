@@ -25,8 +25,8 @@ function sandboxFault(sandbox: Sandbox, limits: WriteLimits): string | null {
   return run.status === 0 ? null : run.stderr.trim() || `it exited with ${run.status ?? run.signal}`;
 }
 
-/** Where each platform's sandbox may be. */
-function candidates(platform: NodeJS.Platform, path: string): readonly Sandbox[] {
+/** Where each platform's sandbox may be, in the order to try them. */
+export function sandboxCandidates(platform: NodeJS.Platform, path: string): readonly Sandbox[] {
   if (platform === "darwin") return [{ kind: "seatbelt", program: "/usr/bin/sandbox-exec" }];
   if (platform !== "linux") return [];
   return path.split(delimiter).filter(isAbsolute).map((directory) => ({ kind: "bubblewrap", program: join(directory, "bwrap") }));
@@ -35,7 +35,7 @@ function candidates(platform: NodeJS.Platform, path: string): readonly Sandbox[]
 /** The sandbox that works here, or why there is none. */
 export function findSandbox(platform: NodeJS.Platform = process.platform, path: string = process.env.PATH ?? ""): DomainResult<Sandbox, string> {
   const faults: string[] = [];
-  for (const sandbox of candidates(platform, path)) {
+  for (const sandbox of sandboxCandidates(platform, path)) {
     const fault = sandboxFault(sandbox, NOTHING_LIMITED);
     if (fault === null) return success(sandbox);
     if (!fault.includes("ENOENT")) faults.push(`${sandbox.program}: ${fault}`);
@@ -74,6 +74,6 @@ export function confineBash(mainTree: CanonicalRepositoryRoot, worktree: string,
   writeFileSync(file, confinementFile(sandbox.value, limits));
   const fault = sandboxFault(sandbox.value, limits);
   if (fault === null) return success(null);
-  rmSync(file, { force: true });
+  rmSync(file);
   return failure(`${sandbox.value.program} cannot confine ${worktree}: ${fault}`);
 }
