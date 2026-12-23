@@ -178,6 +178,7 @@ describe("classifyMutantRun", () => {
 describe("AD-7 table: every row, mutant and baseline", () => {
   const ROWS: readonly (readonly [string, MatrixTestRun, unknown, unknown])[] = [
     ["process timed out", { kind: "timed-out", elapsedMs: 60_000 }, { kind: "timed-out" }, infrastructure("baseline-timed-out")],
+    ["process took the machine's memory", { kind: "out-of-memory", heldBytes: 23 * 1024 ** 3 }, { kind: "timed-out" }, infrastructure("baseline-timed-out")],
     ["spawn failed", { kind: "spawn-failed", message: "EACCES" }, infrastructure("spawn-failed"), infrastructure("spawn-failed")],
     ["report missing", { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } }, infrastructure("report-missing"), infrastructure("report-missing")],
     ["report unreadable", { kind: "exited", exitCode: 0, signal: null, report: { kind: "unreadable", reason: "EISDIR" } }, infrastructure("report-unreadable"), infrastructure("report-unreadable")],

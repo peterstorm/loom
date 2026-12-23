@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 24 files |
-| `engine/` | The engine: 782 src files / ~208.5k lines TS; `engine/tests/` holds 1198 TS files / ~324.6k lines (fixtures and helpers included), of which 1033 test files are executed (1008 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 784 src files / ~208.7k lines TS; `engine/tests/` holds 1200 TS files / ~324.8k lines (fixtures and helpers included), of which 1035 test files are executed (1010 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 49 modules / 16.9k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -1274,9 +1274,9 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1033 executed test files / ~324.6k lines** — 1008 under `engine/tests/` (1198 TS files there
-  including fixtures and helpers; core 426 test files, handlers 222, pi 65,
-  linter 47, orchestration 50, utils 39, machine 34, acceptance 20, security 20, …)
+- **1035 executed test files / ~324.8k lines** — 1010 under `engine/tests/` (1200 TS files there
+  including fixtures and helpers; core 427 test files, handlers 222, pi 65,
+  linter 47, orchestration 51, utils 39, machine 34, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
@@ -1663,6 +1663,7 @@ report-file-attribution.ts/report-run-root.ts — reported↔declared attributio
 repository-path.ts — host-native path → canonical repo-relative ·
 request-attempt.ts — the Request Attempt Claim: which child answers one issued request attempt, and whether a spawn duplicates it (ADR-0119) ·
 requirement-coverage.ts — spec index × task claims join ·
+run-memory.ts — when an engine-run command is stopped for the machine's memory ·
 retired-wave-review-runs.ts — retired Wave review runs as protected provenance (ADR-0091) ·
 retry-appendix-frame.ts — one retry appendix's fixed frame around its single diagnostic ·
 review-* (authority-receipt/change/ed-workspace/emission-route/narrowing/output/packet/panel/protocol/retry) — review authority machinery; change classification and the Review Basis (ADR-0094) ·
@@ -1769,7 +1770,7 @@ mutation-run-steps, owner-mutation-workspace, task-mutation-{record,runner},
 skeleton-{materialization,observation,refresh,revision,writer},
 frozen-{path,surface}-observation, artifact-probe, spec-index-observation,
 context/stored-context-packets, standalone-{panel-context,read-coverage-evidence},
-completion-check-runner, git-remediation, claude-run-authority,
+completion-check-runner, run-memory-watch (what a command holds, looked at while it runs), git-remediation, claude-run-authority,
 claude-transcript-file, distill-snapshot (git adapter), scope-tree-store (paths as a Git tree), main-tree-copy (a worktree holding what the main tree holds), attempt-base (what an attempt started from), attempt-installer (an attempt into the main tree), attempt-worktree (prepare and sweep), implementation-brief (shell),
 repository-leaf, session-run-bindings, wave-spec-check-documents,
 contract-{conformance-observation,stub-materialization}, remediation-candidate.

@@ -41,6 +41,7 @@ import {
   reportTestcaseLabel,
   type ReportTestcase,
 } from "../structured-test-report";
+import { gigabytes } from "../run-memory";
 import type {
   BaselineOutcome,
   ClassifyBaselineFn,
@@ -49,6 +50,7 @@ import type {
   MutantOutcome,
   OwnerInfrastructureFailure,
   OwnerInfrastructureFailureKind,
+  StoppedRun,
   VerifiedMutation,
   VerifiedMutationFields,
   VerifiedMutationOfFn,
@@ -56,7 +58,7 @@ import type {
 
 /** What one run's report says about the matrix test, before the mutant/baseline reading. */
 type RunReading =
-  | Readonly<{ kind: "timed-out"; elapsedMs: number }>
+  | Readonly<{ kind: "stopped"; why: string }>
   | Readonly<{ kind: "infrastructure"; failure: OwnerInfrastructureFailure }>
   | Readonly<{ kind: "failing"; failures: NonEmpty<string>; nonCollection: readonly string[] }>
   | Readonly<{ kind: "passing" }>;
@@ -64,10 +66,15 @@ type RunReading =
 const infrastructure = (kind: OwnerInfrastructureFailureKind, detail: string): RunReading =>
   ({ kind: "infrastructure", failure: { kind, detail } });
 
+/** Why the engine stopped a run, as what the run did. */
+export const describeStoppedRun = (run: StoppedRun): string => run.kind === "timed-out"
+  ? `exceeded its time limit after ${run.elapsedMs} ms`
+  : `was stopped, holding ${gigabytes(run.heldBytes)} while the machine ran out of memory`;
+
 /** The one reading both classifiers share: the report first, the exit only for a passing report. */
 function readRun(run: MatrixTestRun, matrixTest: string): RunReading {
   return match(run)
-    .with({ kind: "timed-out" }, ({ elapsedMs }): RunReading => ({ kind: "timed-out", elapsedMs }))
+    .with({ kind: P.union("timed-out", "out-of-memory") }, (stopped): RunReading => ({ kind: "stopped", why: describeStoppedRun(stopped) }))
     .with({ kind: "spawn-failed" }, ({ message }) => infrastructure("spawn-failed", `the runner could not start: ${message}`))
     .with({ kind: "exited" }, ({ exitCode, signal, report }) => match(report)
       .with({ kind: "missing" }, () => infrastructure("report-missing", `the runner exited (code ${String(exitCode)}, signal ${String(signal)}) without writing its report`))
@@ -114,7 +121,7 @@ function readReport(bytes: Uint8Array, runRoot: RunRoot, exitCode: number | null
 
 export const classifyMutantRun: ClassifyMutantRunFn = (run, matrixTest) =>
   match(readRun(run, matrixTest))
-    .with({ kind: "timed-out" }, (): MutantOutcome => ({ kind: "timed-out" }))
+    .with({ kind: "stopped" }, (): MutantOutcome => ({ kind: "timed-out" }))
     .with({ kind: "infrastructure" }, ({ failure: cause }): MutantOutcome => ({ kind: "infrastructure", failure: cause }))
     .with({ kind: "failing" }, ({ failures, nonCollection }): MutantOutcome =>
       nonCollection.length > 0 ? { kind: "killed" } : { kind: "invalid", collectionErrors: failures })
@@ -123,8 +130,8 @@ export const classifyMutantRun: ClassifyMutantRunFn = (run, matrixTest) =>
 
 export const classifyBaseline: ClassifyBaselineFn = (run, matrixTest) =>
   match(readRun(run, matrixTest))
-    .with({ kind: "timed-out" }, ({ elapsedMs }): BaselineOutcome =>
-      ({ kind: "infrastructure", failure: { kind: "baseline-timed-out", detail: `the unmutated matrix test ${matrixTest} exceeded its time limit after ${elapsedMs} ms` } }))
+    .with({ kind: "stopped" }, ({ why }): BaselineOutcome =>
+      ({ kind: "infrastructure", failure: { kind: "baseline-timed-out", detail: `the unmutated matrix test ${matrixTest} ${why}` } }))
     .with({ kind: "infrastructure" }, ({ failure: cause }): BaselineOutcome => ({ kind: "infrastructure", failure: cause }))
     .with({ kind: "failing" }, ({ failures }): BaselineOutcome => ({ kind: "red", failures }))
     .with({ kind: "passing" }, (): BaselineOutcome => ({ kind: "green" }))

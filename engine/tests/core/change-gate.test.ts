@@ -206,6 +206,7 @@ describe("the verdicts", () => {
     ["a signal ends the runner after a passing report", { ...reported(pass), exitCode: null, signal: "SIGKILL" }, "undecided", "undecided"],
     ["the runner fails and reports no test", { ...reported(), exitCode: 1 }, "undecided", "undecided"],
     ["the run hangs", TIMED_OUT, "undecided", "undecided"],
+    ["the run takes the machine's memory", { kind: "out-of-memory", heldBytes: 23 * 1024 ** 3 }, "undecided", "undecided"],
     ["the runner does not start", NO_START, "undecided", "undecided"],
   ])("judges a run where %s", (_when, run, affected, fixProof) => {
     expect(affectedTestsVerdict(run).kind).toBe(affected);

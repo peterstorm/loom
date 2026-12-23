@@ -14,6 +14,7 @@
 import { match } from "ts-pattern";
 import { emptyAcceptanceExpectation } from "./acceptance-contract";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
+import { describeStoppedRun } from "./owner-verification/outcome";
 import type { MatrixTestRun } from "./owner-verification/types";
 import { frozenRedThenGreenEra } from "./proof-obligations";
 import {
@@ -282,10 +283,10 @@ export function fixProofPlan(
 /**
  * The changed tests, run with the implementation taken back to the base. One
  * failing assertion proves the fix is what makes them pass. A file that no
- * longer loads, or a run that hangs, asserted nothing.
+ * longer loads, or a run stopped at a limit, asserted nothing.
  */
 export function fixProofVerdict(run: MatrixTestRun): StepVerdict {
-  if (run.kind === "timed-out") return undecided(`without the fix the changed tests had not finished after ${run.elapsedMs} ms`);
+  if (run.kind === "timed-out" || run.kind === "out-of-memory") return undecided(`without the fix the run of the changed tests ${describeStoppedRun(run)}`);
   return match(classifyTaskMutantRun(run, NO_EXPECTED_RED))
     .with({ kind: "killed" }, () => passed("a changed test fails without the fix"))
     .with({ kind: "survived" }, () => unlessFailedExit(run, failed(["every changed test also passes without the fix, so none of them proves it"])))

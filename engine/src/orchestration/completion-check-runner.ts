@@ -34,6 +34,8 @@ import {
   parseCanonicalRepositoryRoot,
   type CanonicalRepositoryRoot,
 } from "../utils/workspace-digest";
+import { gigabytes } from "../core/run-memory";
+import { preferAsOutOfMemoryVictim, watchRunMemory, type MemoryPort } from "./run-memory-watch";
 import { ensureDirectoryNoFollow, readRunBytesNoFollow, removeRunRegularFileNoFollow } from "../utils/no-follow-fs";
 
 type ProjectCommandCheck = Extract<AuthorizedWaveCompletionCheck, { readonly kind: "project-command" }>;
@@ -63,6 +65,8 @@ export type CompletionCheckRunnerFailure =
       signal: NodeJS.Signals | null;
       diagnostics: CompletionCheckDiagnostics;
     }>
+  /** The command took the machine's memory and was stopped; it proved nothing either way. */
+  | Readonly<{ kind: "memory-exhausted"; message: string; heldBytes: number; diagnostics: CompletionCheckDiagnostics }>
   | Readonly<{
       kind: "process-tree-survived";
       message: string;
@@ -127,10 +131,14 @@ export type CompletionCheckRunnerOptions = Readonly<{
    *  production), a scripted fake in tests. Nothing else the runner does
    *  reaches Git. */
   reportResetGit?: GitSpawn;
+  /** How the runner sees memory: the system's own when absent, a fake in tests. */
+  memory?: MemoryPort;
 }>;
 
 const DEFAULT_TERMINATION_GRACE_MS = 250;
 const DEFAULT_HARD_KILL_WAIT_MS = 1_000;
+/** A killed process stays until the kernel has taken back its memory, which takes seconds for gigabytes. */
+const DEFAULT_KILLED_WAIT_MS = 15_000;
 const DEFAULT_DIAGNOSTIC_TAIL_BYTES = 64 * 1_024;
 const MAX_TERMINATION_BOUND_MS = 60_000;
 const MAX_DIAGNOSTIC_TAIL_BYTES = 1_024 * 1_024;
@@ -450,6 +458,7 @@ type ParentObservation =
 type ProcessTrigger =
   | Readonly<{ kind: "parent"; observation: ParentObservation }>
   | Readonly<{ kind: "timeout" }>
+  | Readonly<{ kind: "memory-exhausted"; heldBytes: number }>
   | Readonly<{ kind: "cancelled" }>;
 
 const POSIX_PROCESS_GROUP_PLATFORMS: ReadonlySet<NodeJS.Platform> = new Set([
@@ -852,7 +861,7 @@ function parentObservation(child: ChildProcess): Promise<ParentObservation> {
 async function waitForParentClose(
   parent: Promise<ParentObservation>,
   hardKillWaitMs: number,
-  trigger: "timeout" | "cancelled",
+  trigger: Exclude<ProcessTrigger["kind"], "parent">,
   stdout: DiagnosticTail,
   stderr: DiagnosticTail,
 ): Promise<Readonly<{ ok: true; value: Extract<ParentObservation, { kind: "closed" }> }> |
@@ -880,6 +889,15 @@ async function waitForParentClose(
         message: `${trigger} process group is gone but the parent close observation is unavailable`,
         diagnostics: diagnostics(stdout, stderr),
       });
+}
+
+function memoryExhausted(heldBytes: number, stdout: DiagnosticTail, stderr: DiagnosticTail): CommandRunnerResult {
+  return failed({
+    kind: "memory-exhausted",
+    message: `the command held ${gigabytes(heldBytes)} while the machine was running out of memory, so it was stopped`,
+    heldBytes,
+    diagnostics: diagnostics(stdout, stderr),
+  });
 }
 
 function observedExecution(
@@ -1028,6 +1046,7 @@ async function runProjectCommand(
   if (processGroupId === undefined) {
     return spawnFailure("spawn returned no process id", diagnostics(stdout, stderr));
   }
+  preferAsOutOfMemoryVictim(processGroupId);
 
   child.stdout?.on("data", (chunk: Buffer | string) => stdout.append(chunk));
   child.stderr?.on("data", (chunk: Buffer | string) => stderr.append(chunk));
@@ -1041,11 +1060,14 @@ async function runProjectCommand(
     options.signal?.addEventListener("abort", abortListener, { once: true });
   });
 
+  const memoryWatch = watchRunMemory(processGroupId, options.memory);
   const trigger = await Promise.race<ProcessTrigger>([
     parent.then((observation) => Object.freeze({ kind: "parent" as const, observation })),
     timeout,
+    memoryWatch.exhausted.then((heldBytes) => Object.freeze({ kind: "memory-exhausted" as const, heldBytes })),
     cancellation,
   ]);
+  memoryWatch.stop();
   if (timeoutTimer !== null) clearTimeout(timeoutTimer);
   if (abortListener !== null) options.signal?.removeEventListener("abort", abortListener);
 
@@ -1123,6 +1145,7 @@ async function runProjectCommand(
         diagnostics: diagnostics(stdout, stderr),
       });
     }
+    if (trigger.kind === "memory-exhausted") return memoryExhausted(trigger.heldBytes, stdout, stderr);
     if (settledGroup.kind === "settled-after-survivors") {
       return failed({
         kind: "process-tree-survived",
@@ -1145,7 +1168,9 @@ async function runProjectCommand(
     );
   }
 
-  const containment = await terminateProcessGroup(processGroupId, graceMs, hardKillWaitMs, reapingPhase);
+  // A command that is taking the machine's memory gets no time to take more.
+  const stopGraceMs = trigger.kind === "memory-exhausted" ? 0 : graceMs;
+  const containment = await terminateProcessGroup(processGroupId, stopGraceMs, options.hardKillWaitMs ?? DEFAULT_KILLED_WAIT_MS, reapingPhase);
   if (!containment.ok) {
     return failed({
       kind: "termination-unconfirmed",
@@ -1165,6 +1190,7 @@ async function runProjectCommand(
       diagnostics: diagnostics(stdout, stderr),
     });
   }
+  if (trigger.kind === "memory-exhausted") return memoryExhausted(trigger.heldBytes, stdout, stderr);
   return observedExecution(
     repositoryRoot,
     check,

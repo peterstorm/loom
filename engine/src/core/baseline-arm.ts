@@ -30,6 +30,7 @@ import {
   type ObservedTestcase,
   type TestcaseIdentity,
 } from "./testcase-comparison";
+import { describeStoppedRun } from "./owner-verification/outcome";
 import type { MatrixTestRun } from "./owner-verification/types";
 import { taskVerificationPolicy } from "./verification-policy";
 import type { Task } from "../types";
@@ -148,7 +149,7 @@ const runFailed = (cause: string): BaselineArmResult => Object.freeze({ kind: "r
  */
 export function baselineArmObservation(run: MatrixTestRun, file: string): BaselineArmResult {
   if (run.kind === "spawn-failed") return runFailed(`it could not run: ${run.message}`);
-  if (run.kind === "timed-out") return runFailed(`it timed out after ${run.elapsedMs} ms`);
+  if (run.kind === "timed-out" || run.kind === "out-of-memory") return runFailed(`it ${describeStoppedRun(run)}`);
   if (run.signal !== null) return runFailed(`it was killed by ${run.signal}`);
   if (run.report.kind === "missing") return runFailed("it wrote no report");
   if (run.report.kind === "unreadable") return runFailed(`its report could not be read: ${run.report.reason}`);
