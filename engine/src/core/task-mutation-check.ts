@@ -42,7 +42,7 @@ import { DECISION_RECORD_AGENT } from "./model-profiles";
 import { failure, isNonEmpty, mapNonEmpty, nonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 import { ownerLanguageOf } from "./owner-verification/language";
 import { TASK_MUTATION_OPERATORS, type TaskMutant } from "./owner-verification/mutation-plan";
-import { describeStoppedRun } from "./owner-verification/outcome";
+import { describeStoppedRun, isStoppedRun } from "./owner-verification/outcome";
 import type { TaskMutationOperator } from "./owner-verification/types";
 import { contractTaskIdsOf } from "./owner-verification/obligations";
 import type { MatrixTestReport, MatrixTestRun } from "./owner-verification/types";
@@ -272,7 +272,7 @@ type JudgedRun =
 
 function judgedRun(run: MatrixTestRun, expectation: AcceptanceExpectation): JudgedRun {
   if (run.kind === "spawn-failed") return unobservable(`the runner could not start: ${run.message}`);
-  if (run.kind === "timed-out" || run.kind === "out-of-memory") return Object.freeze({ kind: "stopped", why: describeStoppedRun(run) });
+  if (isStoppedRun(run)) return Object.freeze({ kind: "stopped", why: describeStoppedRun(run) });
   const report = reportOf(run);
   if (!report.ok) return unobservable(report.error);
   const verdict = judgeAffectedRun(parseJunitTestcasesUnder(report.value.bytes, report.value.runRoot), expectation);

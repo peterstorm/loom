@@ -1,13 +1,13 @@
 /**
  * Matrix-test run classification (AD-7; FR-013, FR-016). Only the structured
  * report decides killed, survived and invalid; the exit code and signal only
- * ever turn an otherwise passing report into an infrastructure failure. A
- * timeout kills a mutant (and is infrastructure for the baseline); every
+ * ever turn an otherwise passing report into an infrastructure failure. A run
+ * stopped at a limit kills a mutant (and is infrastructure for the baseline); every
  * ambiguous observation is infrastructure, never a kill.
  *
  * | Observation                                   | Mutant                       | Baseline            |
  * |-----------------------------------------------|------------------------------|---------------------|
- * | timed out                                     | `timed-out` (a kill)         | `baseline-timed-out`|
+ * | stopped: its time limit, or memory            | `timed-out` (a kill)         | `baseline-timed-out`|
  * | spawn failed / report missing, unreadable     | infrastructure               | infrastructure      |
  * | ≥1 failing non-collection testcase            | `killed`                     | `red`               |
  * | failures, every one a collection error        | `invalid`                    | `red`               |
@@ -66,6 +66,9 @@ type RunReading =
 const infrastructure = (kind: OwnerInfrastructureFailureKind, detail: string): RunReading =>
   ({ kind: "infrastructure", failure: { kind, detail } });
 
+/** Whether the engine stopped a run at a limit. */
+export const isStoppedRun = (run: MatrixTestRun): run is StoppedRun => run.kind === "timed-out" || run.kind === "out-of-memory";
+
 /** Why the engine stopped a run, as what the run did. */
 export const describeStoppedRun = (run: StoppedRun): string => run.kind === "timed-out"
   ? `exceeded its time limit after ${run.elapsedMs} ms`
@@ -74,7 +77,7 @@ export const describeStoppedRun = (run: StoppedRun): string => run.kind === "tim
 /** The one reading both classifiers share: the report first, the exit only for a passing report. */
 function readRun(run: MatrixTestRun, matrixTest: string): RunReading {
   return match(run)
-    .with({ kind: P.union("timed-out", "out-of-memory") }, (stopped): RunReading => ({ kind: "stopped", why: describeStoppedRun(stopped) }))
+    .when(isStoppedRun, (stopped): RunReading => ({ kind: "stopped", why: describeStoppedRun(stopped) }))
     .with({ kind: "spawn-failed" }, ({ message }) => infrastructure("spawn-failed", `the runner could not start: ${message}`))
     .with({ kind: "exited" }, ({ exitCode, signal, report }) => match(report)
       .with({ kind: "missing" }, () => infrastructure("report-missing", `the runner exited (code ${String(exitCode)}, signal ${String(signal)}) without writing its report`))

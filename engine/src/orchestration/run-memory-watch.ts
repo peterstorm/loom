@@ -17,6 +17,7 @@ import {
   type MachineMemory,
   type ProcessMemory,
 } from "../core/run-memory";
+import { describeCause } from "../utils/describe-cause";
 
 /** What one look at the system tells. */
 export type MemoryPort = Readonly<{
@@ -26,12 +27,17 @@ export type MemoryPort = Readonly<{
 
 const LOOK_EVERY_MS = 250;
 
+/** A process may end between the listing and its reading; any other failure leaves the sum unknown. */
+function nullOnceEnded(cause: unknown): null {
+  if (cause instanceof Error && "code" in cause && (cause.code === "ENOENT" || cause.code === "ESRCH")) return null;
+  throw cause;
+}
+
 const linuxMemory: MemoryPort = {
   machine: async () => parseMeminfo(await readFile("/proc/meminfo", "utf8")),
   processes: async () => {
     const pids = (await readdir("/proc")).filter((name) => /^\d+$/u.test(name));
-    // A process may end between the listing and its reading.
-    const read = await Promise.all(pids.map((pid) => readFile(`/proc/${pid}/status`, "utf8").then(parseProcessStatus, () => null)));
+    const read = await Promise.all(pids.map((pid) => readFile(`/proc/${pid}/status`, "utf8").then(parseProcessStatus, nullOnceEnded)));
     return read.filter((process) => process !== null);
   },
 };
@@ -57,14 +63,27 @@ export type MemoryWatch = Readonly<{
   stop: () => void;
 }>;
 
-/** Look at the command led by `leader` until it exhausts the machine or `stop` is called. */
-export function watchRunMemory(leader: number, memory: MemoryPort = SYSTEM_MEMORY): MemoryWatch {
+const noteUnread = (cause: unknown): void => {
+  process.stderr.write(`[loom] the memory of a command being run could not be read, so only its time limit holds until it can: ${describeCause(cause)}\n`);
+};
+
+/**
+ * Look at the command led by `leader` until it exhausts the machine or `stop`
+ * is called. A system that cannot be read leaves the command running; the
+ * first failure is noted, and every look tries again.
+ */
+export function watchRunMemory(leader: number, memory: MemoryPort = SYSTEM_MEMORY, note: (cause: unknown) => void = noteUnread): MemoryWatch {
   let timer: NodeJS.Timeout | undefined;
   let stopped = false;
+  let noted = false;
+  const unread = (cause: unknown): null => {
+    if (!noted && !stopped) note(cause);
+    noted = true;
+    return null;
+  };
   const exhausted = new Promise<number>((resolve) => {
     const look = async (): Promise<void> => {
-      // A system that cannot be read leaves the command running under its time limit, as before this watch existed.
-      const held = await exhaustedBy(leader, memory).catch(() => null);
+      const held = await exhaustedBy(leader, memory).catch(unread);
       if (held !== null) resolve(held);
       else if (!stopped) timer = setTimeout(look, LOOK_EVERY_MS);
     };

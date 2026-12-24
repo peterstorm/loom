@@ -7,7 +7,12 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 
-/** One process as the system lists it. `held` is the memory its end gives back, in bytes, swapped-out memory included. */
+/**
+ * One process as the system lists it. `held` is the memory its end gives back, in
+ * bytes: on Linux its own memory, swapped out or not. `ps` knows only what is
+ * resident, so there swapped or compressed memory is missing and a page two
+ * processes share counts twice.
+ */
 export type ProcessMemory = Readonly<{ group: number; held: number }>;
 
 /** The machine's memory in bytes. `available` is null where the system does not say how much a program could still get. */
@@ -17,7 +22,7 @@ export type MachineMemory = Readonly<{ total: number; available: number | null }
 export const heldByGroup = (processes: readonly ProcessMemory[], group: number): number =>
   processes.reduce((held, process) => process.group === group ? held + process.held : held, 0);
 
-/** Whether less than a tenth of the memory is left, which is when it matters who holds the rest. */
+/** Whether less than a tenth of the memory is left, which is when it matters who holds the rest. So it may be where the system does not say. */
 export const nearlyExhausted = ({ total, available }: MachineMemory): boolean => available === null || available * 10 < total;
 
 /**
@@ -41,7 +46,7 @@ export function parseMeminfo(text: string): MachineMemory | null {
   return total === null ? null : Object.freeze({ total, available: kilobytes(text, "MemAvailable") });
 }
 
-/** What Linux's `/proc/<pid>/status` says of a process, or null for one without memory of its own (a kernel thread, a zombie). */
+/** What Linux's `/proc/<pid>/status` says of a process, or null for one without memory of its own (a kernel thread, a zombie) or without a `NSpgid` line. */
 export function parseProcessStatus(text: string): ProcessMemory | null {
   // In nested process namespaces the first id is the one the reader knows.
   const group = /^NSpgid:\s+(\d+)/mu.exec(text)?.[1];

@@ -65,7 +65,7 @@ export type CompletionCheckRunnerFailure =
       signal: NodeJS.Signals | null;
       diagnostics: CompletionCheckDiagnostics;
     }>
-  /** The command took the machine's memory and was stopped; it proved nothing either way. */
+  /** The command took the machine's memory and has ended for it, stopped by the runner unless its leader had exited before; it proved nothing either way. */
   | Readonly<{ kind: "memory-exhausted"; message: string; heldBytes: number; diagnostics: CompletionCheckDiagnostics }>
   | Readonly<{
       kind: "process-tree-survived";
@@ -137,7 +137,12 @@ export type CompletionCheckRunnerOptions = Readonly<{
 
 const DEFAULT_TERMINATION_GRACE_MS = 250;
 const DEFAULT_HARD_KILL_WAIT_MS = 1_000;
-/** A killed process stays until the kernel has taken back its memory, which takes seconds for gigabytes. */
+/**
+ * The wait after SIGKILL, whatever the group was stopped for: a killed process
+ * stays until the kernel has taken back its memory, seconds for gigabytes. The
+ * waits for a group that ends by itself and for the parent's close keep
+ * `DEFAULT_HARD_KILL_WAIT_MS`. The option `hardKillWaitMs` sets both.
+ */
 const DEFAULT_KILLED_WAIT_MS = 15_000;
 const DEFAULT_DIAGNOSTIC_TAIL_BYTES = 64 * 1_024;
 const MAX_TERMINATION_BOUND_MS = 60_000;
@@ -891,10 +896,12 @@ async function waitForParentClose(
       });
 }
 
-function memoryExhausted(heldBytes: number, stdout: DiagnosticTail, stderr: DiagnosticTail): CommandRunnerResult {
+const memoryTaken = (heldBytes: number): string => `the command held ${gigabytes(heldBytes)} while the machine was running out of memory`;
+
+function memoryExhausted(heldBytes: number, ending: "it was stopped" | "it ended by itself", stdout: DiagnosticTail, stderr: DiagnosticTail): CommandRunnerResult {
   return failed({
     kind: "memory-exhausted",
-    message: `the command held ${gigabytes(heldBytes)} while the machine was running out of memory, so it was stopped`,
+    message: `${memoryTaken(heldBytes)}, ${ending === "it was stopped" ? "so" : "and"} ${ending}`,
     heldBytes,
     diagnostics: diagnostics(stdout, stderr),
   });
@@ -971,8 +978,9 @@ async function runProjectCommand(
 
   const graceMs = boundedInteger(options.terminationGraceMs, DEFAULT_TERMINATION_GRACE_MS, MAX_TERMINATION_BOUND_MS);
   const hardKillWaitMs = boundedInteger(options.hardKillWaitMs, DEFAULT_HARD_KILL_WAIT_MS, MAX_TERMINATION_BOUND_MS);
+  const killedWaitMs = boundedInteger(options.hardKillWaitMs, DEFAULT_KILLED_WAIT_MS, MAX_TERMINATION_BOUND_MS);
   const tailBytes = boundedInteger(options.diagnosticTailBytes, DEFAULT_DIAGNOSTIC_TAIL_BYTES, MAX_DIAGNOSTIC_TAIL_BYTES);
-  if (graceMs === null || hardKillWaitMs === null || tailBytes === null) {
+  if (graceMs === null || hardKillWaitMs === null || killedWaitMs === null || tailBytes === null) {
     return failed({ kind: "invalid-runner-authority", message: "runner bounds must be positive bounded integers" });
   }
   const emptyDiagnostics = Object.freeze({
@@ -1120,8 +1128,9 @@ async function runProjectCommand(
   // fail-closed. SIGTERM/SIGKILL escalation stays authorized only in the
   // leader-unreaped phase handled below.
   if (reapingPhase().kind === "leader-reaped") {
+    const subject = `${trigger.kind} completion check ended`;
     const settledGroup = await settleClosedProcessGroup(
-      `${trigger.kind} completion check ended`,
+      trigger.kind === "memory-exhausted" ? `${memoryTaken(trigger.heldBytes)}; ${subject}` : subject,
       "post-exit signalling was refused because the numeric group id is no longer identity-bound",
       processGroupId,
       hardKillWaitMs,
@@ -1145,7 +1154,7 @@ async function runProjectCommand(
         diagnostics: diagnostics(stdout, stderr),
       });
     }
-    if (trigger.kind === "memory-exhausted") return memoryExhausted(trigger.heldBytes, stdout, stderr);
+    if (trigger.kind === "memory-exhausted") return memoryExhausted(trigger.heldBytes, "it ended by itself", stdout, stderr);
     if (settledGroup.kind === "settled-after-survivors") {
       return failed({
         kind: "process-tree-survived",
@@ -1170,7 +1179,7 @@ async function runProjectCommand(
 
   // A command that is taking the machine's memory gets no time to take more.
   const stopGraceMs = trigger.kind === "memory-exhausted" ? 0 : graceMs;
-  const containment = await terminateProcessGroup(processGroupId, stopGraceMs, options.hardKillWaitMs ?? DEFAULT_KILLED_WAIT_MS, reapingPhase);
+  const containment = await terminateProcessGroup(processGroupId, stopGraceMs, killedWaitMs, reapingPhase);
   if (!containment.ok) {
     return failed({
       kind: "termination-unconfirmed",
@@ -1190,7 +1199,7 @@ async function runProjectCommand(
       diagnostics: diagnostics(stdout, stderr),
     });
   }
-  if (trigger.kind === "memory-exhausted") return memoryExhausted(trigger.heldBytes, stdout, stderr);
+  if (trigger.kind === "memory-exhausted") return memoryExhausted(trigger.heldBytes, "it was stopped", stdout, stderr);
   return observedExecution(
     repositoryRoot,
     check,
