@@ -70,6 +70,14 @@ Copy every line from the projection's â€œRequired settled CRITICAL footer linesâ
 
 If it renders `UNAVAILABLE` you are on the **Unprojected** path: nothing is settled, and the projection carries no Requirement text, no scenario roster, no exclusion list and no glossary.
 
+**Then read which types files have replaced the plan's text.**
+
+```bash
+<LOOM_CONTEXT_SECTION_COMMAND> --section settled-types
+```
+
+The section names files that are right wherever the plan describes a type, field, variant or signature differently. Read such a file instead of the plan's sketch, and never report code for following it. A packet without the section means no types file has settled yet; that is not an error.
+
 **Standalone `/spec-check` only (`LOOM_CONTEXT_PATH` is absent): Run the live-graph fallback ONCE:**
 
 ```bash
@@ -173,7 +181,7 @@ If the unclaimed section says every scenario is claimed, Step 5 still checks eve
 
 Every identifier in the unclaimed-scenario roster already has its settled `CRITICAL:` line from Step 4. Coverage is an additional fact reported beside it.
 
-**Production path.** When the plan declares `**Runtime seams:**` for a contract, Read its acceptance tests, the support modules they import from their own test directory (a shared world builder, ADR-0109), and any benchmark of the same route, and confirm each drives the route through those seams, not around them (a test that calls the DAG or handler directly while production wraps it in a host). A harness whose path differs from the declared production path is a HIGH finding naming the route, the seam and the harness, even when its tests pass: the fugue-dags handoff that failed every live request passed a test that skipped the host's checkpoint encoding (ADR-0088). A contract whose seam check was deferred to a later Wave's world (ADR-0140; `helper contract-status` lists the seams and owner Tasks) may drive a stub world until that Wave. That is not a finding before the owner's Wave. From the owner's Wave on, judge the world as you would any harness.
+**Production path.** The plan says which seams a contract declares; for the types behind them, a file named in `settled-types` (Step 1) replaces the plan's text. When the plan declares `**Runtime seams:**` for a contract, Read its acceptance tests, the support modules they import from their own test directory (a shared world builder, ADR-0109), and any benchmark of the same route, and confirm each drives the route through those seams, not around them (a test that calls the DAG or handler directly while production wraps it in a host). A harness whose path differs from the declared production path is a HIGH finding naming the route, the seam and the harness, even when its tests pass: the fugue-dags handoff that failed every live request passed a test that skipped the host's checkpoint encoding (ADR-0088). A contract whose seam check was deferred to a later Wave's world (ADR-0140; `helper contract-status` lists the seams and owner Tasks) may drive a stub world until that Wave. That is not a finding before the owner's Wave. From the owner's Wave on, judge the world as you would any harness.
 
 **Unprojected:** grep the spec for `Given .* When .* Then` lines and assess each, as before.
 

@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 196 docs incl. **167 ADRs** (index test-enforced) | — |
+| `docs/` | 197 docs incl. **168 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1296,7 +1296,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (167 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (168 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1693,6 +1693,7 @@ scope-classification.ts — standalone-review scope policy ·
 security-* (adjudication/audit-contract/audit-start/coverage/disposition/findings/lenses/lens-select/reports/sandbox/verification) — the audit program's pure machinery ·
 served-model.ts — which model a provider serves right now, decided from what the shell observed ·
 served-model-cause.ts — why a `served` routing target's model is unknown, as one closed union ·
+settled-types-notice.ts — the types files that replaced the plan's sketch of them, said to implementers, Wave reviewers and their verifiers alike (ADR-0169) ·
 set-phase.ts — the `set-phase` loop-back: an operator moves `current_phase` back, optionally dropping one artifact ·
 sibling-entry-point.ts — the one plan shape the plan model and the owner-verification core share, in a dependency-free leaf ·
 spawn-admission.ts — the pure decision that accepts or blocks one Pi subagent spawn batch before any state mutation ·

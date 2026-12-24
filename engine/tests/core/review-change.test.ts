@@ -35,6 +35,7 @@ const CONTEXT: ReviewContextFacts = {
   description: "T1 work", agent: "code-implementer-agent", planContext: null,
   specAnchors: [], specContributions: [], declaredFiles: ["src/a.ts", "src/a.test.ts", "docs/a.md"],
   planFile: null, ownerMap: { kind: "observed", text: null }, contractSurface: { kind: "observed", text: null },
+  settledTypes: null,
 };
 
 const SOURCE = [
@@ -94,13 +95,14 @@ describe("classifyReviewChange names what changed since the basis", () => {
     expect(classify(side({ "src/a.test.ts": TEST, "src/a.ts": SOURCE }))).toEqual({ kind: "scope-changed" });
   });
 
-  it("a changed description, plan context, Requirement trace or section, or an unobserved section, is a context change", () => {
+  it("a changed description, plan context, Requirement trace, section or settled-types notice, or an unobserved section, is a context change", () => {
     const contexts: readonly ReviewContextFacts[] = [
       { ...CONTEXT, description: "other" },
       { ...CONTEXT, planContext: "plan" },
       { ...CONTEXT, specAnchors: ["FR-001"] },
       { ...CONTEXT, ownerMap: { kind: "observed", text: "## Owner map" } },
       { ...CONTEXT, contractSurface: { kind: "unobserved" } },
+      { ...CONTEXT, settledTypes: "**Settled types.**" },
     ];
     for (const context of contexts) expect(classify(after({}, context))).toEqual({ kind: "context-changed" });
   });
