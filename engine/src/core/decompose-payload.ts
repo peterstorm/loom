@@ -120,9 +120,9 @@ export type DecomposeEnvelope = Readonly<Record<string, unknown>> & Readonly<{ t
 
 /**
  * One admitted decompose Task: the authored Task population installs, with
- * every field answered (its Declared Deletions included, `[]` for none), plus
- * the decompose-time answers population checks but does not persist (judged
- * paths, plan obligations, pinning waivers, removed symbols, reshaped types).
+ * every field answered (its Declared Deletions and Type Reshapes included, `[]`
+ * for none), plus the decompose-time answers population checks but does not
+ * persist (judged paths, plan obligations, pinning waivers, removed symbols).
  */
 export type DecomposeTask = AuthoredTask & Readonly<{
   deleted_files: readonly string[];

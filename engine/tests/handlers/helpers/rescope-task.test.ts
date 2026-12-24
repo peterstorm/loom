@@ -7,7 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRescopeTaskOperation, type BaselineReader } from "../../../src/handlers/helpers/rescope-task";
 import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestration-operations";
 import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../../src/handler-routes";
@@ -84,6 +84,22 @@ describe("rescope-task shell", () => {
     }]);
   });
 
+  it("records a waiver for the types the Task reshapes, and says so", async () => {
+    const statePath = installState(pendingTask("T1", ["src/t1.ts", "src/t1.test.ts"], {
+      reshaped_types: [{ type: "Kind", path: "src/t1.ts", change: "case", waivers: [] }],
+    }));
+    const said = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      expect(await createRescopeTaskOperation(quiescentActivity, noRead)(["--task", "T1", "--waive-file", "src/log.ts", "--reason", "only prints it"]))
+        .toEqual({ kind: "allow" });
+      expect(said.mock.calls.at(-1)?.[0]).toContain("T1 re-scoped: waived for the types it reshapes: src/log.ts. ");
+    } finally {
+      said.mockRestore();
+    }
+    expect(written(statePath).tasks.find(({ id }) => id === "T1")?.reshaped_types?.[0]?.waivers).toEqual([{ path: "src/log.ts", reason: "only prints it" }]);
+    expect(written(statePath).wave_plan_edits?.[0]).toMatchObject({ waived: ["src/log.ts"] });
+  });
+
   it("is idempotent: a repeat leaves the State File byte-identical", async () => {
     const statePath = installState();
     await createRescopeTaskOperation(quiescentActivity, noRead)([...ARGS]);
@@ -149,7 +165,7 @@ describe("rescope-task shell", () => {
 
   it("refuses malformed arguments before reading any graph", async () => {
     const result = await createRescopeTaskOperation(quiescentActivity, noRead)(["--task", "T1", "--reason", "r"]);
-    expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("name at least one --add-file, --add-sealed-file, --remove-file or --delete-file") });
+    expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("name at least one --add-file, --add-sealed-file, --remove-file, --delete-file or --waive-file") });
   });
 
   it("refuses without writing while a subagent is active", async () => {

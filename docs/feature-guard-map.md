@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 24 files |
-| `engine/` | The engine: 786 src files / ~209.1k lines TS; `engine/tests/` holds 1201 TS files / ~325.6k lines (fixtures and helpers included), of which 1035 test files are executed (1010 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 788 src files / ~209.3k lines TS; `engine/tests/` holds 1203 TS files / ~325.9k lines (fixtures and helpers included), of which 1037 test files are executed (1012 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 49 modules / 17.1k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -1109,7 +1109,8 @@ Removal (a symbol or string literal in `removed_symbols`, or a Declared Deletion
 it, in its own `file_list`, a pending dependency's (one that already ran answers nothing, ADR-0145), or declared deleted by a Task of its Wave or an earlier one; a named removal may waive a reference with a reason,
 a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). Every type a Task reshapes (`reshaped_types`: a new case, constructor component or required member) holds
 the files that depend on its shape in the Task's own `file_list`, declared deleted by a Task of its Wave or an earlier one, or in a typed waiver; a dependency answers nothing
-(`type-reshapes.ts` over the same scan, ADR-0168). `rescope-task` and `withdraw-task`
+(`type-reshapes.ts` over the same scan, ADR-0168). Population stores the declaration, and registering the Task's first attempt
+judges it again over the files earlier Waves wrote (`reshape-start.ts`); its refusal carries the `rescope-task` command that answers it. `rescope-task` and `withdraw-task`
 apply the Removal rule to the graph they would write, refusing only what the edit introduces
 (`plan-edit-removals.ts`). A refused reply blocks a
 live Claude agent with every defect (dispatch returns the block before cleanup); a settled refusal,
@@ -1276,9 +1277,9 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1035 executed test files / ~325.6k lines** — 1010 under `engine/tests/` (1201 TS files there
-  including fixtures and helpers; core 427 test files, handlers 222, pi 66,
-  linter 47, orchestration 50, utils 39, machine 34, acceptance 20, security 20, …)
+- **1037 executed test files / ~325.9k lines** — 1012 under `engine/tests/` (1203 TS files there
+  including fixtures and helpers; core 428 test files, handlers 222, pi 66,
+  linter 47, orchestration 51, utils 39, machine 34, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
@@ -1664,6 +1665,7 @@ reopen-scope-standing.ts — how the scope a reopening granted a Task stands: no
 report-file-attribution.ts/report-run-root.ts — reported↔declared attribution; report root reading ·
 repository-path.ts — host-native path → canonical repo-relative ·
 request-attempt.ts — the Request Attempt Claim: which child answers one issued request attempt, and whether a spawn duplicates it (ADR-0119) ·
+reshape-start.ts — a Task's Type Reshapes judged again before its first attempt, and the `rescope-task` command a refusal carries (loom#375, ADR-0168) ·
 requirement-coverage.ts — spec index × task claims join ·
 retired-wave-review-runs.ts — retired Wave review runs as protected provenance (ADR-0091) ·
 retry-appendix-frame.ts — one retry appendix's fixed frame around its single diagnostic ·

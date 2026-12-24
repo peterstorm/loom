@@ -1,7 +1,7 @@
 # ADR-0168: A reshaped type travels with the files that depend on its shape
 
 ## Status
-Accepted (2026-12-24). First part of loom#375. Amends the Task field set of
+Accepted (2026-12-24), for loom#375; the judgement before a Task's first attempt was added the same day. Amends the Task field set of
 [ADR-0129](ADR-0129-a-decomposition-is-admitted-only-when-every-obligation-is-answered.md), from fifteen fields to
 sixteen. Extends the reasoning of
 [ADR-0133](ADR-0133-a-task-that-removes-a-symbol-holds-its-callers.md) from what a Task takes away to what a type gains.
@@ -49,14 +49,26 @@ ADR-0133 and ADR-0143 cover the other half: a name or file that goes. Nothing as
   named together), and a waiver that answers nothing.
 - **One read, one judge.** The scan is the Removals' (`readScopeWith` adds the families), and `parseWaivers` and
   `judgeReferences` in `core/removals.ts` serve both rules. The rule is `core/type-reshapes.ts`.
-- Population does not store the field: like `removed_symbols`, it is a decompose-time answer.
+- **The declaration is stored and judged again before the Task's first attempt** (`core/reshape-start.ts`). Population
+  writes a non-empty `reshaped_types` on the Task, and the State File parses it back by the same rules. Registering the
+  attempt, the one path both harnesses take, reads the repository as earlier Waves left it. It is refused, before
+  anything is reserved, while a file that depends on the changed shape is unanswered. Only files count here: a type that
+  moved since its declaration is still spelled by the files that depend on it, and a waiver that answers nothing breaks
+  nobody.
+- **Only the first attempt is judged.** A later attempt, or a reopened Task, finds the change itself in the repository
+  and files written for the new shape.
+- **The refusal carries its remedy**: one `rescope-task` command that takes every file the Task may take, sealed ones
+  with `--add-sealed-file`, and why it cannot take each of the others. `rescope-task --waive-file <path>` waives a file
+  for every type the Task reshapes, and the audit records it. Taking a type's defining file off a Task drops its entry.
 
 ## Consequences
-- The three Tasks above are refused at decompose, with the files named, where those files already exist.
-- **A file an earlier Wave has yet to write is not seen.** Admission reads the repository as it is before the run. The
-  part of loom#375 left open is to store the declaration and judge it again when the Task starts.
-- **Plan edits do not judge the rule.** `rescope-task` or `withdraw-task` can leave a dependent file outside the
-  Task's list again, as with `removed_symbols`. Storing the declaration would close this too.
+- The three Tasks above are refused at decompose, with the files named, where those files already exist, and before
+  their first attempt where an earlier Wave wrote them.
+- **Plan edits do not judge the rule**, and need not before the first attempt: whatever `rescope-task` or
+  `withdraw-task` left out, the start names. After it, an edit that takes a dependent file off the Task is not judged.
+- **A sibling that starts to depend on the type while the Task runs is not seen.** The Wave's own checks find it.
+- A Task added with `add-task` declares no reshape, and a graph populated before this rule stores none.
+- A Task that reshapes a type starts with a read of that type's language family. No other start reads anything more.
 - The reading is lexical. A switch over a value that never spells its type is missed. A file that spells it for another
   reason needs a waiver.
 - A change nobody must answer (an optional field, a default method, a new subtype of an open type) is not declared.

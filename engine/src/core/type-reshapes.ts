@@ -28,9 +28,10 @@
  * answers nothing here, unlike for a Removal: a caller can stop using a name
  * before the name goes, but it cannot fit a shape that does not exist yet.
  *
- * The reading is lexical. A file that never spells the type (a switch over a
- * value a call returned) is missed, and so is a file an earlier Wave has yet
- * to write.
+ * The rule is judged at decompose admission (`reshapeProblems`) and again
+ * before the Task's first attempt (`reshape-start.ts`), since earlier Waves
+ * write files admission could not see. The reading is lexical: a file that
+ * never spells the type (a switch over a value a call returned) is missed.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
@@ -117,6 +118,40 @@ export function parseReshapedTypes(raw: unknown, label: string, fileList: readon
   return defects === null ? { ok: true, value: Object.freeze(reshapes) } : { ok: false, errors: defects };
 }
 
+export type StoredReshapedTypesParse =
+  | Readonly<{ ok: true; value: NonEmpty<TypeReshape> | undefined }>
+  | Readonly<{ ok: false; error: string }>;
+
+/** Parse a stored Task's `reshaped_types`: absent is none; present, a non-empty list of what `parseReshapedTypes` admits. */
+export function parseStoredReshapedTypes(raw: unknown, fileList: readonly string[], label: string): StoredReshapedTypesParse {
+  if (raw === undefined) return { ok: true, value: undefined };
+  const parsed = parseReshapedTypes(raw, label, fileList);
+  if (!parsed.ok) return { ok: false, error: parsed.errors.join("; ") };
+  const reshapes = nonEmpty([...parsed.value]);
+  return reshapes === null
+    ? { ok: false, error: `${label}: reshaped_types is omitted, not empty, when the Task reshapes no type` }
+    : { ok: true, value: Object.freeze(reshapes) };
+}
+
+/** The types a Task reshapes; none when it carries no `reshaped_types`. */
+export const reshapedTypes = (task: Readonly<{ reshaped_types?: readonly TypeReshape[] }>): readonly TypeReshape[] => task.reshaped_types ?? [];
+
+/** The `reshaped_types` field a Task record carries: the reshapes when there are any, nothing otherwise. */
+export const reshapedTypesField = (reshapes: readonly TypeReshape[]): Readonly<{ reshaped_types?: NonEmpty<TypeReshape> }> => {
+  const present = nonEmpty([...reshapes]);
+  return present === null ? {} : { reshaped_types: Object.freeze(present) };
+};
+
+/** Whether `reshape` waives the file `path`. */
+export const waives = (reshape: TypeReshape, path: string): boolean => reshape.waivers.some((waiver) => waiver.path === path);
+
+/** `reshapes` with every one of `paths` waived for each type, for `reason`; a waiver already there keeps its own reason. */
+export const waivingFiles = (reshapes: readonly TypeReshape[], paths: readonly string[], reason: string): readonly TypeReshape[] =>
+  reshapes.map((reshape) => {
+    const fresh = paths.filter((path) => !waives(reshape, path)).map((path) => Object.freeze({ path, reason }));
+    return Object.freeze({ ...reshape, waivers: Object.freeze([...reshape.waivers, ...fresh]) });
+  });
+
 /**
  * What a file that covers every case of a type is recognised by, in any
  * language: a branch, or a table keyed by it (`Record`, `satisfies`, a mapped
@@ -163,6 +198,18 @@ export type ReshapeProblem = Readonly<{ taskId: string; reshape: TypeReshape }> 
   | Readonly<{ kind: WaiverDefect["kind"]; waived: string }>
 );
 
+/** The files `holder` need not hold itself: its own, and those deleted by its Wave. */
+const scopeOf = (holder: ReshapeTaskView, roster: readonly ReshapeTaskView[]): ReadonlySet<string> =>
+  new Set([...holder.fileList, ...deletedByWave(roster.flatMap(({ wave, deletedFiles }) => deletedFiles.map((path) => ({ path, wave }))), holder.wave)]);
+
+/** The texts the read scope names, path to text. */
+const readTexts = (sources: RemovalSources): ReadonlyMap<string, string> =>
+  new Map([...sources.texts].filter(([path]) => isRemovalSource(sources.scope, path)));
+
+/** The other files that depend on what `reshape` changes, against `scope` and the reshape's waivers. */
+const judgeDependents = (reshape: TypeReshape, scope: ReadonlySet<string>, texts: ReadonlyMap<string, string>) =>
+  judgeReferences(familyReferences(texts, reshape.path, (text) => dependsOnShape(text, reshape)), scope, reshape.waivers);
+
 /** One reshape's problems: its declaration, then the files it leaves broken, then its waivers. */
 function problemsOf(
   { id: taskId, wave, deletedFiles }: ReshapeTaskView,
@@ -174,8 +221,7 @@ function problemsOf(
   const defining = texts.get(reshape.path);
   if (defining === undefined) return [{ kind: "defining-file-absent", taskId, reshape }];
   if (!spellsSymbol(defining, reshape.type)) return [{ kind: "type-not-in-defining-file", taskId, reshape }];
-  const references = familyReferences(texts, reshape.path, (text) => dependsOnShape(text, reshape));
-  const { unreached, defects } = judgeReferences(references, scope, reshape.waivers);
+  const { unreached, defects } = judgeDependents(reshape, scope, texts);
   return [
     ...(unreached === null ? [] : [{ kind: "references-out-of-scope" as const, taskId, wave, reshape, references: unreached }]),
     ...defects.map(({ kind, waived }) => ({ kind, taskId, reshape, waived })),
@@ -189,13 +235,33 @@ function problemsOf(
  * `file_list`, deleted by its Wave, or waived.
  */
 export function reshapeProblems(roster: readonly ReshapeTaskView[], sources: RemovalSources): readonly ReshapeProblem[] {
-  const texts = new Map([...sources.texts].filter(([path]) => isRemovalSource(sources.scope, path)));
-  const deletions = roster.flatMap(({ wave, deletedFiles }) => deletedFiles.map((path) => ({ path, wave })));
+  const texts = readTexts(sources);
   return Object.freeze(roster.filter(({ reshapes }) => reshapes.length > 0).flatMap((holder) => {
-    const scope = new Set([...holder.fileList, ...deletedByWave(deletions, holder.wave)]);
+    const scope = scopeOf(holder, roster);
     return holder.reshapes.flatMap((reshape) => problemsOf(holder, reshape, scope, texts));
   }));
 }
+
+/** A reshaped type and the files that depend on its change which its Task neither holds nor waives. */
+export type UnansweredReshape = Readonly<{ reshape: TypeReshape; references: NonEmpty<string> }>;
+
+/**
+ * What `holder` leaves unanswered in the repository as it is now. Only the
+ * files count: a type that moved since its declaration is still spelled by the
+ * files that depend on it, and a waiver that answers nothing breaks nobody.
+ */
+export function unansweredReshapes(holder: ReshapeTaskView, roster: readonly ReshapeTaskView[], sources: RemovalSources): readonly UnansweredReshape[] {
+  const texts = readTexts(sources);
+  const scope = scopeOf(holder, roster);
+  return holder.reshapes.flatMap((reshape) => {
+    const { unreached } = judgeDependents(reshape, scope, texts);
+    return unreached === null ? [] : [Object.freeze({ reshape, references: unreached })];
+  });
+}
+
+/** What a reshape does and what the files that depend on it may owe, as a refusal says it. */
+export const describeUnanswered = ({ reshape: { type, path, change }, references }: UnansweredReshape): string =>
+  `${describeChange(change)} '${type}' in '${path}', and ${references.join(", ")} ${describeDependence(change)}`;
 
 /** What the change does to the type, as a refusal says it. */
 const describeChange = (change: ShapeChange): string =>
