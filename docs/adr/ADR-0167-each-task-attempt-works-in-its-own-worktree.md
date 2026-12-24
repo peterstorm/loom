@@ -84,8 +84,8 @@ settles as implemented.**
   directory is on another filesystem can a crash leave a file of its own, `.loom-staged-leaf`, beside the one it was
   writing. In a declared directory that file reads as a conflict until it is deleted. A conflict is an environment fault naming the paths.
 - **Undeclared changes.** They stay in the worktree. A changed file Git does not ignore, outside the declaration, still
-  fails the attempt's byte scope. Subtracting siblings' files from that check is no longer needed. The State File is no attempt's change, whichever tree holds it: it is
-  not copied into a worktree, and its place in the main tree is left out of the check. Harness extensions can
+  fails the attempt's byte scope. Subtracting siblings' files from that check is no longer needed. No State File, the graph's own or one at another place where Loom looks for one, is an attempt's change, whichever
+  tree holds it: none is copied into a worktree, and their places in the main tree are left out of the check. Harness extensions can
   write folders of their own into a worktree (one wrote a memory folder in the Pi probe); a project ignores those, as it must
   today.
 - **Dependents.** A dependent's worktree is prepared after its blocker's files are installed, so it sees them.
@@ -118,7 +118,7 @@ settles as implemented.**
     itself a linked worktree has its entry there too, and that is read-only as a whole. No helper an agent runs writes the State File. Outside the
     repository nothing changes: the subagent directory holds the locks and records those helpers write, so its evidence
     is still protected by the text guards alone, and so is another attempt's entry in `worktrees`.
-  - *Not `git add` or `git commit`.* Objects and refs are read-only. An attempt's brief allows neither.
+  - *Not `git add` or `git commit`.* Objects and refs are read-only, so both fail. The brief tells the agent not to commit.
   - *Tool caches.* A cache directory inside `node_modules` (`.vite-temp`, `.cache`) is not linked: every tree makes its
     own. Vitest could not load its configuration through a link into a read-only tree. A package manager's record there,
     such as `.modules.yaml`, is linked.
@@ -126,7 +126,11 @@ settles as implemented.**
     file of limits that does not start it, stops the agent's commands. None falls back to an unconfined shell.
   - *Unconfined only when the operator was told.* The spawn and the preparation each look for a sandbox, and the second look
     may fail where the first did not. An attempt whose spawn reported nothing is then not prepared, and its agent's next
-    call tries again. In Claude Code the spawn leaves its report in the session's files for the hook that prepares.
+    call tries again. In Claude Code the spawn leaves its report, by attempt, in the session's files for the hook that
+    prepares. A session whose shells skip the script is reported in the same way, and so is a Pi whose shell does not read
+    `BASH_ENV`: its settings may name another shell, and without bash it falls back to `sh`.
+  - *Only commands.* A shell started without one, as for a script file, is not confined and says nothing. A harness starts
+    such shells itself, for a tool's wrapper script, and refusing them would break the tool.
   - *Not tried:* a session whose Bash Claude Code itself already sandboxes. A sandbox may not start inside another one.
 - **Clean-up.** A worktree is removed at the first dispatch after its settlement, or when the graph closes; not at the
   settlement itself, because the agent's other stop hooks may still run in it. One that failed, conflicted or lost its agent is kept

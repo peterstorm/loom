@@ -10,7 +10,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import hooks from "../../../hooks/hooks.json";
 import { quoteShellArgument } from "../../src/core/shell-quoting";
 import { isRecord } from "../../src/core/plain-record";
-import { confineSessionShells, recordContainmentReport, sessionShellsFault, unconfinedReported } from "../../src/orchestration/session-bash-environment";
+import { confineSessionShells, recordUnconfinedReport, sessionShellsFault, unconfinedReported } from "../../src/orchestration/session-bash-environment";
+import { attemptNamed } from "../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { applyEnvOverlayUntilRestored } from "../fixtures/env-overlay";
 import { sessionIdOf } from "../fixtures/machine-identities";
@@ -84,22 +85,21 @@ describe("the shells of a session", () => {
 });
 
 describe("what a spawn told the operator", () => {
-  it("is kept for its session until a spawn has nothing to tell", () => {
-    const [mine, other] = [sessionIdOf("s-1"), sessionIdOf("s-2")];
-    expect(recordContainmentReport(mine, null)).toBeNull();
-    expect(unconfinedReported(mine)).toBe(false);
-    expect(recordContainmentReport(mine, "no sandbox")).toBe("no sandbox");
-    expect([unconfinedReported(mine), unconfinedReported(other)]).toEqual([true, false]);
-    expect(recordContainmentReport(mine, null)).toBeNull();
-    expect(unconfinedReported(mine)).toBe(false);
+  const spawned = (session: string, digit: string) => ({ sessionId: sessionIdOf(session), attempt: attemptNamed(digit).authorityDigest });
+
+  it("is kept for the attempt it was told about, and for no other of the session", () => {
+    const [first, second, third] = [spawned("s-1", "a"), spawned("s-1", "b"), spawned("s-1", "c")];
+    expect(unconfinedReported(first)).toBe(false);
+    expect(recordUnconfinedReport(first, "no sandbox")).toBe("no sandbox");
+    expect(recordUnconfinedReport(second, "no sandbox")).toBe("no sandbox");
+    expect([first, second, third, spawned("s-2", "a")].map(unconfinedReported)).toEqual([true, true, false, false]);
   });
 
-  it("says so when it cannot be kept, or an earlier report cannot be withdrawn", () => {
-    const mine = sessionIdOf("s-1");
-    // A directory in the report's place can be neither written nor removed as a file.
+  it("says so when it cannot be kept, and is not taken as told when it cannot be read", () => {
+    // A directory in the report's place can be neither written nor read as a file.
     mkdirSync(join(root, "subagents", "s-1.unconfined-report"), { recursive: true });
-    expect(recordContainmentReport(mine, "no sandbox")).toMatch(/^no sandbox \(.*EISDIR/);
-    expect(recordContainmentReport(mine, null)).toMatch(/^an earlier report cannot be withdrawn \(/);
+    expect(recordUnconfinedReport(spawned("s-1", "a"), "no sandbox")).toMatch(/^no sandbox \(.*EISDIR/);
+    expect(() => unconfinedReported(spawned("s-1", "a"))).toThrow(/EISDIR/);
   });
 });
 

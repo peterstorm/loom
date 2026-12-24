@@ -3,15 +3,16 @@
  * sandbox: the shell is started the way each harness starts it.
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { confinePiBash } from "../../../pi/bash-confinement";
 import { linkedWorktreeAt, recordAttempt } from "../../src/attempt-record";
+import { isolatedCodeRoot, type IsolatedCodeRoot } from "../../src/attempt-workspace";
 import { CONFINEMENT_FILE } from "../../src/core/bash-confinement";
 import { quoteShellArgument } from "../../src/core/shell-quoting";
 import { confineBash, findSandbox, sandboxCandidates, unconfinedNotice } from "../../src/orchestration/bash-confinement";
-import { resolveCanonicalGitRepositoryRoot } from "../../src/utils/workspace-digest";
+import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { attemptNamed } from "../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { committedRepository, git, gitResult, write } from "../fixtures/git-repository";
@@ -31,6 +32,13 @@ function temporary(prefix: string): string {
   return directory;
 }
 
+function isolated(main: CanonicalRepositoryRoot, worktree: string): IsolatedCodeRoot {
+  const resolved = resolveCanonicalGitRepositoryRoot(worktree);
+  const root = resolved.ok ? isolatedCodeRoot(main, resolved.value) : null;
+  if (root === null) throw new Error("not a worktree of its own");
+  return root;
+}
+
 /** A main tree, a linked worktree itself when asked, with an attempt's worktree, laid out as a harness does; its path holds what a careless quoting breaks on. */
 function attempt(harness: ".claude" | ".pi" = ".claude", { linkedMain = false } = {}) {
   const directory = join(temporary("loom-confine-"), "it's a $HOME");
@@ -44,7 +52,7 @@ function attempt(harness: ".claude" | ".pi" = ".claude", { linkedMain = false } 
   git(main.value, ["worktree", "add", "--quiet", "--detach", worktree]);
   recordAttempt(worktree, attemptNamed("a"));
   const admin = linkedWorktreeAt(worktree)!.admin;
-  return { main: main.value, worktree, admin, file: join(admin, CONFINEMENT_FILE) };
+  return { main: main.value, worktree: isolated(main.value, worktree), admin, file: join(admin, CONFINEMENT_FILE) };
 }
 
 type Run = Readonly<{ status: number | null; stdout: string; stderr: string }>;
@@ -63,7 +71,7 @@ function inPi(cwd: string, command: string, base: NodeJS.ProcessEnv = {}): Run {
   return spawnSync("bash", ["-c", command], { cwd, encoding: "utf8", env });
 }
 
-it.runIf(process.env.LOOM_REQUIRE_SANDBOX === "1")("has a sandbox that works where one is required, so nothing below is skipped", () => {
+it.runIf(process.env.LOOM_REQUIRE_SANDBOX === "1" || process.env.LOOM_REQUIRE_SEATBELT === "1")("has a sandbox that works where one is required, so nothing below is skipped", () => {
   expect(sandbox).toMatchObject({ ok: true });
 });
 
@@ -144,6 +152,21 @@ describe.skipIf(!sandbox.ok).each(HARNESSES)("a command in a confined worktree, 
   });
 });
 
+describe("the limits", () => {
+  it("name what they protect by its real path, also where Git's pointer goes through a link", () => {
+    const { main, worktree, admin, file } = attempt();
+    const link = join(temporary("loom-confine-link-"), "admin");
+    symlinkSync(admin, link);
+    writeFileSync(join(worktree, ".git"), `gitdir: ${link}\n`);
+    const accepting = join(temporary("loom-confine-accepting-"), "bwrap");
+    writeFileSync(accepting, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    expect(confineBash(main, worktree, { ok: true, value: { kind: "bubblewrap", program: accepting } })).toEqual({ ok: true, value: { kind: "confined" } });
+    const limits = readFileSync(file, "utf8");
+    expect(limits).toContain(quoteShellArgument(join(admin, "loom-attempt")));
+    expect(limits).not.toContain(link);
+  });
+});
+
 describe("the script every shell sources", () => {
   it("leaves a command alone in the main tree, in a worktree without limits, and outside Git", () => {
     const { main, worktree } = attempt();
@@ -151,6 +174,17 @@ describe("the script every shell sources", () => {
       expect(inClaudeCode(cwd, 'echo "[$LOOM_CONFINED]" && echo x > left && set | grep "^loom_"')).toMatchObject({ status: 1, stdout: "[]\n", stderr: "" });
       expect(existsSync(join(cwd, "left"))).toBe(true);
     }
+  });
+
+  it("leaves a script file alone that a harness runs itself, limits or not", () => {
+    const { worktree, file } = attempt(".pi");
+    writeFileSync(file, "exit 9\n");
+    const script = join(temporary("loom-confine-wrapper-"), "tool");
+    writeFileSync(script, 'echo "[$LOOM_CONFINED]"\n');
+    const env: NodeJS.ProcessEnv = { ...UNCONFINED_ENV };
+    confinePiBash(env, PLUGIN_ROOT, worktree);
+    expect(spawnSync("bash", [script], { cwd: worktree, encoding: "utf8", env })).toMatchObject({ status: 0, stdout: "[]\n", stderr: "" });
+    expect(spawnSync("bash", ["-c", "echo ran"], { cwd: worktree, encoding: "utf8", env }).status).toBe(9);
   });
 
   it("runs nothing at all when the sandbox has gone since", () => {
@@ -228,6 +262,15 @@ describe("without a sandbox that works", () => {
     expect(findSandbox("linux", directory)).toEqual({ ok: false, error: `${join(directory, "bwrap")}: no user namespaces` });
   });
 
+  it("is not what a refusing program first on the path says when a later one works", () => {
+    const [refusing, working] = ["exit 1", "exit 0"].map((command) => {
+      const directory = temporary("loom-confine-path-");
+      writeFileSync(join(directory, "bwrap"), `#!/bin/sh\n${command}\n`, { mode: 0o755 });
+      return directory;
+    });
+    expect(findSandbox("linux", `${refusing}${delimiter}${working}`)).toEqual({ ok: true, value: { kind: "bubblewrap", program: join(working!, "bwrap") } });
+  });
+
   it("tells the operator that containment is off, and why", () => {
     expect(unconfinedNotice("no sandbox is installed (bubblewrap)")).toMatch(/containment is off.*: no sandbox is installed \(bubblewrap\)$/);
   });
@@ -251,8 +294,9 @@ describe("without a sandbox that works", () => {
     }
   });
 
-  it("refuses the main tree itself", () => {
-    const { main } = attempt();
-    expect(confineBash(main, main)).toMatchObject({ ok: false });
+  it("refuses a worktree that has lost its pointer to Git", () => {
+    const { main, worktree } = attempt();
+    rmSync(join(worktree, ".git"));
+    expect(confineBash(main, worktree)).toEqual({ ok: false, error: `${worktree} is not a linked worktree` });
   });
 });

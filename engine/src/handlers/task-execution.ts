@@ -49,11 +49,10 @@ import {
   type DistillSnapshotPort,
 } from "../core/distill-snapshot";
 import { distillSnapshotRef, isDistillTask } from "../core/distill-task";
-import type { AttemptTree } from "../core/attempt-worktree";
 import { canonicalTaskGraphPath, projectRootOfCanonicalStatePath } from "../core/engine-owned-paths";
 import { STATE_PATH_VARIABLE } from "../core/state-file-location";
 import { isolatesAttempts } from "../core/verification-manifest";
-import { success, type DomainResult } from "../core/orchestration-contract/identity";
+import { nonEmpty, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
 import { attemptGraphOf } from "../orchestration/attempt-code-root";
 import { sweepFinishedAttempts } from "../orchestration/attempt-settlement";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../orchestration/distill-snapshot";
@@ -63,12 +62,9 @@ import { LockContentionError } from "../utils/lock-contention";
 type RepositoryChangeBaseline = ArtifactBaseline<"repository-change">;
 
 export type TaskExecutionRegistrationOutcome =
-  | Readonly<{
-      kind: "registered";
-      authorities: readonly ImplementationAttemptAuthority[];
-      /** Where the harness must run the registered agents (ADR-0167): the tree they share, or a worktree each. */
-      runsIn: AttemptTree["kind"];
-    }>
+  /** `runsIn` is where the harness must run the registered agents (ADR-0167): the tree they share, or a worktree each. */
+  | Readonly<{ kind: "registered"; runsIn: "main"; authorities: readonly ImplementationAttemptAuthority[] }>
+  | Readonly<{ kind: "registered"; runsIn: "worktree"; authorities: NonEmpty<ImplementationAttemptAuthority> }>
   | Readonly<{ kind: "block"; message: string }>;
 
 /** A batch with no implementation Task in it, or one no TaskGraph governs. */
@@ -380,11 +376,10 @@ export async function registerTaskExecutionBatch(
         message: "BLOCKED: " + registration.escalated.map((escalation) => describeEscalation(escalation, "reclaim")).join("; "),
       };
     }
-    return {
-      kind: "registered",
-      authorities: registration.authorities,
-      runsIn: isolatesAttempts(registration.state.verification_manifest) ? "worktree" : "main",
-    };
+    const isolated = isolatesAttempts(registration.state.verification_manifest) ? nonEmpty(registration.authorities) : null;
+    return isolated === null
+      ? { kind: "registered", runsIn: "main", authorities: registration.authorities }
+      : { kind: "registered", runsIn: "worktree", authorities: isolated };
   } catch (error) {
     // The spawn is refused, so no agent runs over any attempt here and no
     // restore will read these snapshots. A contended lock and a locked refusal

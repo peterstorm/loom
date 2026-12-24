@@ -6,10 +6,11 @@
  * is confined is decided in `core/bash-confinement.ts`.
  */
 import { spawnSync } from "node:child_process";
-import { renameSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import { linkedWorktreeAt, recordFile } from "../attempt-record";
-import { attemptLimits, CONFINEMENT_FILE, confinementFile, confiningWords, type Sandbox, type WriteLimits } from "../core/bash-confinement";
+import { linkedWorktreeAt } from "../attempt-record";
+import type { IsolatedCodeRoot } from "../attempt-workspace";
+import { attemptLimits, CONFINEMENT_FILE, confinementFile, confiningWords, type RealPath, type Sandbox, type WriteLimits } from "../core/bash-confinement";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
 
@@ -56,6 +57,8 @@ export function findSandbox(platform: NodeJS.Platform = process.platform, path: 
 export const unconfinedNotice = (reason: string): string =>
   `loom: containment is off, so a Bash command of an implementation agent can still write to the main checkout: ${reason}`;
 
+const realPath = (path: string): RealPath => realpathSync.native(path) as RealPath;
+
 export type BashContainment = Readonly<{ kind: "confined" }> | Readonly<{ kind: "unconfined"; reason: string }>;
 
 /**
@@ -63,7 +66,7 @@ export type BashContainment = Readonly<{ kind: "confined" }> | Readonly<{ kind: 
  * leave it unconfined. A sandbox that works but refuses this worktree is a
  * failure: its agent would be the only one nobody was told about.
  */
-export function confineBash(mainTree: CanonicalRepositoryRoot, worktree: string, sandbox: DomainResult<Sandbox, string> = findSandbox()): DomainResult<BashContainment, string> {
+export function confineBash(mainTree: CanonicalRepositoryRoot, worktree: IsolatedCodeRoot, sandbox: DomainResult<Sandbox, string> = findSandbox()): DomainResult<BashContainment, string> {
   const linked = linkedWorktreeAt(worktree);
   if (linked === null) return failure(`${worktree} is not a linked worktree`);
   const file = join(linked.admin, CONFINEMENT_FILE);
@@ -71,7 +74,14 @@ export function confineBash(mainTree: CanonicalRepositoryRoot, worktree: string,
     rmSync(file, { force: true });
     return success({ kind: "unconfined", reason: sandbox.error });
   }
-  const limits = attemptLimits({ ...linked, mainTree, mainAdmin: linkedWorktreeAt(mainTree)?.admin ?? null, record: recordFile(linked.admin) });
+  const main = linkedWorktreeAt(mainTree);
+  const limits = attemptLimits({
+    mainTree: realPath(mainTree),
+    mainAdmin: main === null ? null : realPath(main.admin),
+    root: realPath(linked.root),
+    admin: realPath(linked.admin),
+    shared: realPath(linked.shared),
+  });
   // A shell that starts meanwhile reads a whole file or none.
   writeFileSync(`${file}.new`, confinementFile(sandbox.value, limits));
   renameSync(`${file}.new`, file);
