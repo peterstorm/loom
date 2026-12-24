@@ -32,8 +32,8 @@ The red is the Wave's, not the pass's. The pass may not fix it: it may not chang
 
 ## Decision
 - **The judge** is `judgeDistillBaseline` in `core/distill-baseline.ts`, a pure function over one attempt epoch's ledger.
-- **Baseline runs.** A baseline run is admitted by the TaskGraph's test-evidence policy, has an exit code and recorded
-  per-file results, ran before the attempt's first write to a scope file, and ran over the scope's pre-implementation
+- **Baseline runs.** A baseline run is admitted by the TaskGraph's test-evidence policy, has an exit code and a report
+  that lists at least one file's results, ran before the attempt's first write to a scope file, and ran over the scope's pre-implementation
   bytes (ADR-0127). A run after a write is none, even when the write was reverted.
 - **Which failing file counts.** A file fails with a failed testcase or a collection error. A run that skipped a file's
   every testcase says nothing about that file.
@@ -46,11 +46,11 @@ The red is the Wave's, not the pass's. The pass may not fix it: it may not chang
   of. `pendingAcceptanceFiles` reads `contractRole`, the rule the brief already tells the pass about them by. A reported
   path that could be a pending file is excluded too, even when it also matches another declared file.
 - **A baseline run that failed and reported no file refuses the baseline**, as `baseline-run-failed` with its run and
-  exit code. It exited non-zero with no recorded per-file results, as a compile error or a crashed runner does. It
-  counts until a later baseline run records some. It is held to the same first write and the same bytes as any baseline
-  run.
+  exit code. It exited non-zero with no recorded per-file results, as a compile error or a crashed runner does, or with
+  a report that lists no file, as Vitest writes when a filter matches none. It counts until a later baseline run
+  reports its files. It is held to the same first write and the same bytes as any baseline run.
   - A run whose exit code is unknown decides nothing, and neither does one the policy does not admit or one that exited
-    0 with no per-file results. None of them shows a failure, and none clears one.
+    0 and reported no file. None of them shows a failure, and none clears one.
 - **What the judge is asked** is built by `distillBaselineQuestion` in `core/distill-baseline-question.ts`, from the
   TaskGraph alone. The settlement shell only reads the ledger.
 - **The verdict** is `not-red` with the last baseline run, `no-baseline-run`, or `unproven` with a gap. When several

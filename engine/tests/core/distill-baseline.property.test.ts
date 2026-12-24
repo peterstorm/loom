@@ -81,15 +81,15 @@ const A_PASSES: ReadonlySet<Step> = new Set(["unrelated-red", "green", "partial-
 /** Runs that count and say nothing of TEST_A: none of its testcases ran. */
 const A_SILENT: ReadonlySet<Step> = new Set(["empty-green", "skipped-green"]);
 
-/** The admitted run that failed and reported no file. */
-const CRASHED: Step = "legacy-red";
+/** The admitted runs that failed and reported no file. */
+const CRASHED: ReadonlySet<Step> = new Set(["legacy-red", "fileless-red"]);
 
 function expected(steps: readonly Step[], redBefore: RedBefore | null): DistillBaselineObservation {
   const write = steps.findIndex((step) => IMPLEMENTATION_WRITES.has(step));
   const before = steps.slice(0, write === -1 ? steps.length : write).map((step, index) => ({ step, index }));
   const runs = before.filter(({ step }) => A_FAILS.has(step) || A_PASSES.has(step) || A_SILENT.has(step));
   const last = runs.at(-1);
-  const crash = before.findLast(({ step }) => step === CRASHED);
+  const crash = before.findLast(({ step }) => CRASHED.has(step));
   const latestOfA = runs.findLast(({ step }) => !A_SILENT.has(step));
   if (latestOfA !== undefined && A_FAILS.has(latestOfA.step)) return red(latestOfA.index, TEST_A);
   if (crash !== undefined && crash.index > (last?.index ?? -1)) return runFailed(crash.index);
@@ -117,7 +117,7 @@ describe("judgeDistillBaseline: which runs are baseline runs", () => {
     expect(judge(steps)).toEqual(observation);
   });
 
-  it.each<Step>([...NON_QUALIFYING_RUNS].filter((step) => step !== CRASHED))("a %s is no baseline run", (step) => {
+  it.each<Step>([...NON_QUALIFYING_RUNS].filter((step) => !CRASHED.has(step)))("a %s is no baseline run", (step) => {
     expect(judge([step])).toEqual(NO_RUN);
     expect(judge(["red", step])).toEqual(red(0, TEST_A));
   });
@@ -128,9 +128,10 @@ describe("judgeDistillBaseline: a baseline run that failed and reported no file"
   const run = (index: number, ...results: readonly TestFileResult[]): Evidence =>
     testRun(commandAt(index), results.some(({ failed }) => failed > 0) ? 1 : 0, results);
 
-  it("refuses the baseline, with no report at all or one that lists no file", () => {
+  it("refuses the baseline, with no report at all, one without per-file results or one that lists no file", () => {
     expect(judgeEvents([crashed(0)])).toEqual(runFailed(0, 2));
     expect(judge(["legacy-red"])).toEqual(runFailed(0));
+    expect(judge(["fileless-red"])).toEqual(runFailed(0));
   });
 
   it("stands until a later baseline run reports its files, and refuses one that passed before it", () => {
@@ -139,9 +140,10 @@ describe("judgeDistillBaseline: a baseline run that failed and reported no file"
   });
 
   it("is cleared by no run that itself shows nothing: a pass with no results, or a run with no known exit", () => {
-    for (const silent of ["reportless", "legacy-green", "untrusted-green"] as const) {
+    for (const silent of ["reportless", "legacy-green", "fileless-green", "untrusted-green"] as const) {
       expect(judge(["legacy-red", silent])).toEqual(runFailed(0));
     }
+    expect(judge(["legacy-red", "fileless-red"])).toEqual(runFailed(1));
   });
 
   it("decides nothing after the first scope write, nor with an unknown exit", () => {
@@ -163,7 +165,7 @@ describe("judgeDistillBaseline: what a retry of a refused baseline owes", () => 
   const other = testRun(commandAt(0), 0, [passing(REPORTED_B)]);
 
   it("owes a run whatever the attempt before named, and names the red files still undecided", () => {
-    for (const steps of [[], ["write-impl", "green"], ["reportless"]] as const) {
+    for (const steps of [[], ["write-impl", "green"], ["reportless"], ["fileless-green"]] as const) {
       expect(judge(steps, { redBefore: A_WAS_RED })).toEqual(notRerun(TEST_A));
       expect(judge(steps, { redBefore: UNNAMED_RED })).toEqual(notRerun());
     }

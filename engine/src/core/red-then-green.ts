@@ -56,8 +56,8 @@ export const isRedThenGreenFailureKind = (kind: string): kind is RedThenGreenFai
 type TestRunFact = Extract<Evidence, { kind: "TestRun" }>;
 
 /**
- * A trusted ledger run: an exit code and a parsed report with recorded
- * per-file results. `results` carries only the results attributed to a Task
+ * A trusted ledger run: an exit code and a parsed report that lists the
+ * results of at least one file. `results` carries only the results attributed to a Task
  * test file, keyed by that declared file; `undeclaredResults` the rest, as
  * reported (only the distill-baseline judge reads them, ADR-0177).
  * `overPreImplementationBytes` is
@@ -75,7 +75,8 @@ export type QualifyingRun = Readonly<{
 
 /**
  * An admitted run that failed and says nothing of any file: a non-zero exit
- * with no recorded per-file results (a compile error, a crashed runner). It
+ * with no recorded per-file results (a compile error, a crashed runner), or a
+ * report that lists no file (a filter that matched none). It
  * never qualifies; only the distill-baseline judge reads it (ADR-0177). A run
  * whose exit is unknown is none: nothing shows it failed.
  */
@@ -161,6 +162,12 @@ export const attributedResults = (
   repositoryRoot: string,
 ): ReadonlyMap<string, readonly TestFileResult[]> | null => splitResults(run, testFiles, repositoryRoot)?.declared ?? null;
 
+/** `splitResults` of a run that reports at least one file: a report that lists none says no more than one that records none. */
+function reportedResults(run: Pick<TestRunFact, "report">, testFiles: readonly string[], repositoryRoot: string): SplitResults | null {
+  const results = splitResults(run, testFiles, repositoryRoot);
+  return results === null || results.declared.size + results.undeclared.length === 0 ? null : results;
+}
+
 /**
  * One epoch read once: its qualifying runs (each with whether it ran over the
  * pre-implementation bytes, ADR-0127), its first write to a Task
@@ -201,7 +208,7 @@ export function readImplementationEpoch(
       exit: event.exit,
       overPreImplementationBytes: redShowsPreImplementationBytes(policy, event, firstWriteTargets),
     };
-    const results = splitResults(event, reportTargets, repositoryRoot);
+    const results = reportedResults(event, reportTargets, repositoryRoot);
     if (results === null) {
       holdsUntrustedRun = true;
       if (run.exit !== 0) unreportedFailures.push(Object.freeze(run));
