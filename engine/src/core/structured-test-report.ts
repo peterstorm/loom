@@ -284,6 +284,13 @@ type CountingRules = Readonly<{
   [DECLARED_SUMMARY]: TestReportSummary | null;
   /** The executed-count rule's counts; null where that rule refuses the report. */
   executed: ReportCounts | null;
+  /**
+   * Whether the report itself says that nothing ran: it holds no suite and no
+   * testcase and claims no test or failure. The counting rules refuse most
+   * such reports, as they refuse one that claims tests it does not list, so
+   * neither rule can tell the two apart.
+   */
+  nothingRan: boolean;
 }>;
 
 /**
@@ -377,6 +384,7 @@ const MALFORMED_JUNIT: TestReportRead = Object.freeze({
     source: "junit-xml",
     [DECLARED_SUMMARY]: null,
     executed: null,
+    nothingRan: false,
     testcases: Object.freeze([]),
     unattributedTestcases: 0,
   }),
@@ -466,6 +474,7 @@ function readVitestReport(report: Record<string, unknown>): VitestReport {
     source: "vitest-json",
     [DECLARED_SUMMARY]: declared,
     executed: executedVitestCounts(report),
+    nothingRan: declared !== null && declared.total === 0 && declared.files.kind === "recorded" && declared.files.results.length === 0,
     testcases: declared === null || declared.files.kind !== "recorded" ? null : vitestTestcases(report),
   });
 }
@@ -742,6 +751,11 @@ function parseNodeJunitSummary(root: ReportElement): ReportCounts | null {
 const isNodeJunitReport = (root: ReportElement): boolean =>
   root.comments.some((comment) => /^\s*(tests|pass|fail|cancelled|skipped|todo)\b/u.test(comment));
 
+/** A JUnit root with nothing in it that claims nothing either: what Vitest writes when it collects no file. */
+const saysNothingRan = (root: ReportElement): boolean =>
+  reportChildren(root).length === 0 &&
+  ["tests", "failures", "errors", "skipped", "disabled"].every((name) => countAttribute(root, name, 0) === 0);
+
 /** One classified XML document as a report read: a document that never showed a testsuite(s) tag is unrecognized. */
 const readJunitDocument = (document: JunitDocument): TestReportRead =>
   match(document)
@@ -771,7 +785,7 @@ function readJunitRoot(root: ReportElement): TestReportRead {
     : traditional === null ? null : parseReportCounts(traditional.total - traditional.skipped, traditional.failed, "junit-xml");
   return Object.freeze({
     kind: "report",
-    report: Object.freeze({ source: "junit-xml", [DECLARED_SUMMARY]: declared, executed, testcases, unattributedTestcases }),
+    report: Object.freeze({ source: "junit-xml", [DECLARED_SUMMARY]: declared, executed, nothingRan: saysNothingRan(root), testcases, unattributedTestcases }),
   });
 }
 
@@ -1170,6 +1184,20 @@ export function reportTestcases(read: TestReportRead): JunitTestcasesResult {
 export function reportedTestcases(read: TestReportRead): readonly ReportTestcase[] | null {
   if (read.kind !== "report" && read.kind !== "ambiguous") return null;
   return read.report.testcases;
+}
+
+/**
+ * The files a report names, each once, in report order: the file of every
+ * testcase entry, whatever its outcome (`reportedTestcases`). Empty only when
+ * the report says that nothing ran. Null when the files cannot be told: no
+ * report, an entry that names no file, or tests claimed but not listed.
+ */
+export function reportedTestFiles(read: TestReportRead): readonly string[] | null {
+  if (read.kind !== "report" && read.kind !== "ambiguous") return null;
+  const { report } = read;
+  if (report.testcases === null || (report.source === "junit-xml" && report.unattributedTestcases > 0)) return null;
+  if (report.testcases.length === 0 && !report.nothingRan) return null;
+  return Object.freeze([...new Set(report.testcases.map(({ file }) => file))]);
 }
 
 /** Per-file results of a merged run: recorded only when every part recorded

@@ -28,6 +28,8 @@ import { productionModelBindingDeps } from "../../../src/handlers/helpers/valida
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 import type { TaskGraph } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { AFFECTED_RUNNER } from "../../fixtures/stop-check-runners";
+import { collectingAllBut, collectionUndetermined } from "../../fixtures/test-collection";
 import { decomposeAgentId, MISSING_DEPENDS_ON, singleTaskPayload } from "../../fixtures/decompose-capture";
 
 let dirs: string[] = [];
@@ -206,5 +208,59 @@ describe("captureDecomposeStop", () => {
       message: `decompose capture failed: cannot read the run's plan '${plan}': EACCES; nothing was recorded, so populate-task-graph will refuse`,
     });
     expect(current().decompose_capture).toBeUndefined();
+  });
+});
+
+describe("captureDecomposeStop asks whether the affected runner collects the declared test files (ADR-0175)", () => {
+  const TEST = "src/t1.test.ts";
+  const NEW_TESTS = { depends_on: [], file_list: ["src/t1.ts", TEST], verification_policy: { regression: { kind: "required" }, new_tests: { kind: "required" } } };
+
+  function runnerProject() {
+    const made = project();
+    const root = dirname(made.plan);
+    writeFileSync(join(root, ".gitignore"), ".loom/completion-reports/\n");
+    mkdirSync(join(root, ".loom"));
+    writeFileSync(join(root, ".loom", "verification-manifest.json"), JSON.stringify({
+      schemaVersion: 2, kind: "loom-verification-manifest", checks: [], affectedRunner: AFFECTED_RUNNER, taskMutationCheck: "off",
+    }));
+    return made;
+  }
+  const capture = (made: ReturnType<typeof project>, probe: ReturnType<typeof collectingAllBut>["probe"], value: JsonValue) => {
+    const { store, current } = memoryStore(made.graph);
+    const outcome = captureDecomposeStop({
+      store, statePath: made.statePath, agentId: A1, answer: text(value), liveness: LIVE, now: "2026-12-06T00:00:00.000Z", probe,
+    });
+    return outcome.then((settled) => ({ outcome: settled, record: current().decompose_capture }));
+  };
+
+  it("holds the agent open with the uncollected file as its defect", async () => {
+    const made = runnerProject();
+    const { probe, asked } = collectingAllBut(TEST);
+    const { outcome, record } = await capture(made, probe, singleTaskPayload(made.plan, NEW_TESTS));
+    expect(outcome.kind).toBe("hold-open");
+    expect(messageOf(outcome)).toContain(`Task T1 (Wave 1) declares the test file \`${TEST}\`, which the project's affectedRunner does not collect`);
+    expect(record).toMatchObject({ kind: "refused", defects: [expect.stringContaining(TEST)] });
+    expect(asked).toEqual([[TEST]]);
+  });
+
+  it("admits what the runner collects, and carries a notice when that could not be told", async () => {
+    const made = runnerProject();
+    const answer = singleTaskPayload(made.plan, NEW_TESTS);
+    const collected = await capture(made, collectingAllBut().probe, answer);
+    expect(collected.outcome.kind).toBe("admitted");
+    expect(messageOf(collected.outcome)).not.toContain("Note:");
+    const untold = await capture(made, collectionUndetermined("the runner wrote no report").probe, answer);
+    expect(untold.outcome.kind).toBe("admitted");
+    expect(messageOf(untold.outcome)).toContain(`. Note: Loom could not tell whether the affectedRunner collects \`${TEST}\`: the runner wrote no report`);
+  });
+
+  it("asks nothing of a refused answer, of one with no test file, or without an affected runner", async () => {
+    const { probe, asked } = collectingAllBut();
+    const made = runnerProject();
+    expect((await capture(made, probe, singleTaskPayload(made.plan, {}))).outcome.kind).toBe("hold-open");
+    expect((await capture(made, probe, payload(made.plan))).outcome.kind).toBe("admitted");
+    const runnerless = project();
+    await capture(runnerless, probe, singleTaskPayload(runnerless.plan, NEW_TESTS));
+    expect(asked).toEqual([]);
   });
 });

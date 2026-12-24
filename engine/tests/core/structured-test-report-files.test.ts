@@ -24,6 +24,7 @@ import {
   readTestReportText,
   readTestRunSummary,
   reportedTestcases,
+  reportedTestFiles,
   reportCounts,
   reconcileFileResults,
   type TestFileResult,
@@ -41,6 +42,7 @@ const junitSummary = (xml: string): TestReportSummary | null => summarizedReport
 const vitestSummary = (json: string): TestReportSummary | null => summarizedReport(json, "vitest-json");
 import type { BunVersion } from "../../scripts/bun-version-pin";
 import { bunFixture, optionalBunFixture, RECORDED_BUN_RELEASES } from "../fixtures/bun-console-fixtures";
+import { VITEST_COLLECTED_NOTHING } from "../fixtures/test-collection";
 
 const result = (file: string, executed: number, failed: number, collectionError = false, skipped = 0): TestFileResult =>
   ({ file, executed, failed, skipped, collectionError });
@@ -635,5 +637,42 @@ describe("readTestRunSummary — why a report cannot stand as a TestRun summary"
       .toBe("lists 0 executed test(s) in its per-file results, but its counts say 2 ran");
     expect(describeTestRunSummaryRefusal({ kind: "malformed-xml", defect: { kind: "illegal-character", codePoint: 0xffff, line: 3, column: 8 } }))
       .toBe("is not well-formed XML: U+FFFF at line 3, column 8 is not an XML 1.0 character");
+  });
+});
+
+describe("reportedTestFiles", () => {
+  const files = (text: string) => reportedTestFiles(readTestReportText(text));
+
+  it("names each file once, in report order, whatever its testcases did", () => {
+    expect(files('<testsuites><testsuite name="s" tests="3"><testcase classname="b.test.ts" name="x"/>' +
+      '<testcase classname="a.test.ts" name="a.test.ts"><failure/></testcase><testcase classname="b.test.ts" name="y"/></testsuite></testsuites>'))
+      .toEqual(["b.test.ts", "a.test.ts"]);
+    expect(files(JSON.stringify({ numTotalTests: 0, numFailedTests: 0, testResults: [{ name: "/r/a.test.ts", status: "failed", assertionResults: [] }] })))
+      .toEqual(["/r/a.test.ts"]);
+  });
+
+  it.each([
+    ["Vitest's JUnit report of no collected file", VITEST_COLLECTED_NOTHING],
+    ["an empty JUnit suite", '<testsuite name="s" tests="0"/>'],
+    ["Vitest's JSON report of no collected file", JSON.stringify({ numTotalTests: 0, numFailedTests: 0, testResults: [] })],
+  ])("names nothing for %s", (_, text) => {
+    expect(files(text)).toEqual([]);
+  });
+
+  it.each([
+    ["no report", "nothing here"],
+    ["a claimed test it does not list", '<testsuites tests="1"/>'],
+    ["a claimed failure it does not list", '<testsuites tests="0" failures="1"/>'],
+    ["a claimed error it does not list", '<testsuites tests="0" errors="1"/>'],
+    ["a claimed skip it does not list", '<testsuites tests="0" skipped="1"/>'],
+    ["a claimed disabled test it does not list", '<testsuites tests="0" disabled="1"/>'],
+    ["an unreadable count", '<testsuites tests="none"/>'],
+    ["a suite it says nothing about", '<testsuites tests="0"><testsuite name="a.test.ts" tests="0"/></testsuites>'],
+    ["an entry that names no file", '<testsuites><testsuite tests="1"><testcase name="x"/></testsuite></testsuites>'],
+    ["a JSON count without its files", JSON.stringify({ numTotalTests: 0, numFailedTests: 0 })],
+    ["malformed JSON results", JSON.stringify({ numTotalTests: 0, numFailedTests: 0, testResults: {} })],
+    ["a document with a DTD", '<!DOCTYPE x><testsuites tests="0"/>'],
+  ])("cannot tell the files of %s", (_, text) => {
+    expect(files(text)).toBeNull();
   });
 });

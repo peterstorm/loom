@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 202 docs incl. **173 ADRs** (index test-enforced) | — |
+| `docs/` | 203 docs incl. **174 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1123,7 +1123,9 @@ the files that depend on its shape in the Task's own `file_list`, declared delet
 (`type-reshapes.ts` over the same scan, ADR-0168). Population stores the declaration, and registering the Task's first attempt
 judges it again over the files earlier Waves wrote (`reshape-start.ts`); its refusal carries the `rescope-task` command that answers it. `rescope-task` and `withdraw-task`
 apply the Removal rule to the graph they would write, refusing only what the edit introduces
-(`plan-edit-removals.ts`). A refused reply blocks a
+(`plan-edit-removals.ts`). A reply admitted so far, and an `add-task` or `rescope-task` edit, is then asked about its test
+files: a Task that must show each of them run is refused when the affected runner does not collect one
+(`test-collection.ts` over `test-collection-probe`, ADR-0175). A refused reply blocks a
 live Claude agent with every defect (dispatch returns the block before cleanup); a settled refusal,
 bound to the digest of the plan it judged, must reach the re-spawn verbatim while that plan stands.
 `populate-task-graph` installs only a payload whose digest is the admitted capture, re-checks it
@@ -1302,7 +1304,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (173 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (174 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1615,6 +1617,7 @@ decompose-payload.ts — the agent-authored JSON populate-task-graph reads: exac
 declared-deletions.ts — a Task's Declared Deletions: the decompose and stored parses of `deleted_files`, the files a Task keeps, and the two branded readings a classification takes (declared as gone, observed absent) (loom#340, ADR-0134) ·
 file-list-subset.ts — the one rule for a Task field that names some of its `file_list` (`deleted_files`, `may_change_files`), at decompose and on load (ADR-0174) ·
 may-change-files.ts — a Task's May-Change Files: the two parses of `may_change_files`, and why a list cannot stand (loom#366, ADR-0174) ·
+test-collection.ts — whether the affected runner collects each declared test file: the reading of its runs over unloadable files, and the refusal or notice the roster makes of it (loom#367, ADR-0175) ·
 defect-family-accounting.ts — pure defect-family accounting kernel ·
 digest.ts — SHA-256 over bytes as the branded ArtifactDigest ·
 dispatch-holds.ts — the one hold rule shared by status, registration, and the brief ·
@@ -1793,7 +1796,7 @@ nothing), parse-phase-artifacts, parse-subagent-{start,stop,lifecycle}-input.
 **orchestration/** — run-directory-handle (2.2k, anchored handle), program-journal,
 effect-runner, harness-capture-runtime, capture-attestation-store,
 protected-entry-store, security-audit-run-registry, owner-verification-runner,
-mutation-run-steps, owner-mutation-workspace, task-mutation-{record,runner},
+mutation-run-steps, owner-mutation-workspace, test-collection-probe (the affected runner over unloadable test files in an isolated copy, ADR-0175), task-mutation-{record,runner},
 skeleton-{materialization,observation,refresh,revision,writer},
 frozen-{path,surface}-observation, artifact-probe, spec-index-observation,
 context/stored-context-packets, standalone-{panel-context,read-coverage-evidence},
@@ -1828,7 +1831,7 @@ per-program drivers), security-audit, populate-task-graph, wave-gate-observers,
 complete-orchestration, accept-plan-design-review, mutation-check,
 store-*-findings, validate-task-graph, decompose-admission, population-authority, write-verification-manifest, run-tests,
 amend-spec, suggest-affected-runner, retro-facts, record-retro,
-task-addition-operations, plan-edit-removals (the repository read a plan edit owes for its Removals), and the rest of the whitelisted-helper surface
+task-addition-operations, plan-edit-removals (the repository read a plan edit owes for its Removals), plan-edit-collection (the collection question it owes for the test files it adds), and the rest of the whitelisted-helper surface
 (handlers/ also gained attestation-mode.ts for the enforced-attestation read).
 
 ## Appendix C — `pi/` module-by-module

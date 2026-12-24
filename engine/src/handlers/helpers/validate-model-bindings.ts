@@ -291,16 +291,20 @@ function ownershipErrors(
 }
 
 /**
- * The contract Tasks the plan's contracts resolve to under the one writer
- * rule. A contract that resolves to no single writer names none here; contract
- * binding reports it, and every Task's change then owes, which verifies more.
+ * The contract Task each of the plan's contracts resolves to under the one
+ * writer rule. A contract that resolves to no single writer names none here;
+ * contract binding reports it, and every Task's change then owes, which
+ * verifies more.
  */
-function planContractTaskIds(models: PlanModels, tasks: readonly ContractBindingTask[]): ReadonlySet<string> {
-  return new Set(models.contracts.flatMap(({ declaration }) => {
+export function plannedContractTasks(
+  { contracts }: PlanModels,
+  tasks: Parameters<typeof contractWriter>[1],
+): readonly Readonly<{ id: string; contractTask: string }>[] {
+  return contracts.flatMap(({ id, declaration }) => {
     if (declaration.kind === "malformed") return [];
     const writer = contractWriter(frozenPaths(declaration), tasks);
-    return writer.ok ? [writer.value] : [];
-  }));
+    return writer.ok ? [{ id, contractTask: writer.value }] : [];
+  });
 }
 
 /** The raw roster narrowed to what contract binding reads. */
@@ -439,7 +443,7 @@ export function validateModelBindings(
   }
 
   const bindingTasks = contractBindingTasks(tasks);
-  const contractTaskIds = planContractTaskIds(models, bindingTasks);
+  const contractTaskIds = new Set(plannedContractTasks(models, bindingTasks).map(({ contractTask }) => contractTask));
   for (const inv of models.invariants) errors.push(...ownershipErrors(inv, tasks, contractTaskIds, deps));
 
   errors.push(...contractBindingErrors(models.contracts, bindingTasks));

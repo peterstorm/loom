@@ -14,7 +14,10 @@ import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../../src/han
 import { newWaveGate } from "../../../src/core/wave-gate-model";
 import type { Task, TaskGraph } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { engineRunTestEvidence, POPULATION_ADOPTION } from "../../../src/core/test-evidence-authority";
 import { i6RunnerManifest } from "../../fixtures/i6-runner-manifest";
+import { value } from "../../fixtures/parse-result";
+import { collectingAllBut, collectionUndetermined } from "../../fixtures/test-collection";
 import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import { i6PendingTaskFixture, protectedGraphFixture } from "../../fixtures/task-lifecycle";
 
@@ -69,6 +72,54 @@ describe("rescope-task route traits", () => {
     expect(ORCHESTRATION_OPERATIONS["rescope-task"]).toEqual({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" });
     expect(routeConsumesStdin("helper", "orchestration", ["rescope-task", ...ARGS])).toBe(false);
     expect(piRuntimeHandshakeRequired("helper", "orchestration", ["rescope-task", ...ARGS])).toBe(true);
+  });
+});
+
+describe("rescope-task asks whether the affected runner collects an added test file (ADR-0175)", () => {
+  /** The installed graph as population freezes one that only engine runs prove. */
+  function engineRunState(): string {
+    const statePath = installState();
+    const graph: unknown = JSON.parse(readFileSync(statePath, "utf8"));
+    const testEvidence = value(engineRunTestEvidence(i6RunnerManifest(), POPULATION_ADOPTION));
+    writeFileSync(statePath, JSON.stringify(Object.assign({}, graph, { test_evidence: testEvidence })));
+    return statePath;
+  }
+  const rescope = (probe: ReturnType<typeof collectingAllBut>["probe"], args: readonly string[] = ARGS) =>
+    createRescopeTaskOperation(quiescentActivity, noRead, probe)([...args]);
+
+  it("refuses an uncollected file without writing, naming the Task and the file", async () => {
+    const statePath = engineRunState();
+    const before = readFileSync(statePath, "utf8");
+    const { probe, asked } = collectingAllBut("src/t1.test.ts");
+    expect(await rescope(probe)).toMatchObject({
+      kind: "error",
+      message: expect.stringContaining("Task T1 (Wave 1) declares the test file `src/t1.test.ts`, which the project's affectedRunner does not collect"),
+    });
+    expect(asked).toEqual([["src/t1.test.ts"]]);
+    expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
+  it("commits a collected file, and one it could not determine with a notice", async () => {
+    engineRunState();
+    expect(await rescope(collectingAllBut().probe)).toEqual({ kind: "allow" });
+    engineRunState();
+    const said = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      expect(await rescope(collectionUndetermined("the runner wrote no report").probe)).toEqual({ kind: "allow" });
+      expect(said.mock.calls.at(-1)?.[0]).toContain(
+        "Test collection: Loom could not tell whether the affectedRunner collects `src/t1.test.ts`: the runner wrote no report.\n");
+    } finally {
+      said.mockRestore();
+    }
+  });
+
+  it("asks nothing for an edit that adds no test file, or in a graph that admits agents' own commands", async () => {
+    engineRunState();
+    const { probe, asked } = collectingAllBut();
+    expect(await rescope(probe, ["--task", "T2", "--add-file", "src/more.ts", "--reason", "r"])).toEqual({ kind: "allow" });
+    installState();
+    expect(await rescope(probe)).toEqual({ kind: "allow" });
+    expect(asked).toEqual([]);
   });
 });
 

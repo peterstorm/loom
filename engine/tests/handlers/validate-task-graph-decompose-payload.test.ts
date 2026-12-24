@@ -14,6 +14,7 @@ import { decomposeReplyOf } from "../../src/core/decompose-capture";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 import type { TaskGraph } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { collectingRunnerSource, RUNNER_REPORT } from "../fixtures/collecting-runner";
 import { MISSING_DEPENDS_ON, singleTaskPayload } from "../fixtures/decompose-capture";
 
 let dirs: string[] = [];
@@ -44,16 +45,20 @@ function repository() {
   return { dir, plan, statePath };
 }
 
-/** Run the CLI on `stdin`; its result and everything it wrote to stdout. */
+/** Run the CLI on `stdin`; its result and everything it wrote. */
 async function validate(stdin: string) {
   const written: string[] = [];
   const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
     written.push(String(chunk));
     return true;
   });
-  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const said: string[] = [];
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    said.push(String(chunk));
+    return true;
+  });
   try {
-    return { result: await handler(stdin, ["--decompose-payload"]), stdout: written.join("") };
+    return { result: await handler(stdin, ["--decompose-payload"]), stdout: written.join(""), stderr: said.join("") };
   } finally {
     stdout.mockRestore();
     stderr.mockRestore();
@@ -67,7 +72,8 @@ describe("validate-task-graph --decompose-payload", () => {
     const before = readFileSync(statePath, "utf-8");
 
     const compact = await validate(JSON.stringify(payload));
-    expect(compact).toEqual({ result: { kind: "passthrough" }, stdout: `${decomposeReplyOf(payload).digest}\n` });
+    expect(compact).toEqual({ result: { kind: "passthrough" }, stdout: `${decomposeReplyOf(payload).digest}\n`, stderr: expect.stringContaining("Decompose payload admitted") });
+    expect(compact.stderr).not.toContain("Test collection:");
 
     const reordered = JSON.stringify(Object.fromEntries(Object.entries(payload).reverse()), null, 2);
     expect((await validate(reordered)).stdout).toBe(compact.stdout);
@@ -79,6 +85,38 @@ describe("validate-task-graph --decompose-payload", () => {
     const { result, stdout } = await validate(JSON.stringify(singleTaskPayload(plan, {})));
     expect(result).toEqual({ kind: "error", message: `Decompose admission refused (1 defect):\n  - ${MISSING_DEPENDS_ON}` });
     expect(stdout).toBe("");
+  });
+
+  it("asks the project's own runner about the declared test files: refuses an uncollected one, and says when it cannot tell (ADR-0175)", async () => {
+    const { dir, plan } = repository();
+    const write = (path: string, text: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), text); };
+    write(".loom/verification-manifest.json", JSON.stringify({
+      schemaVersion: 2, kind: "loom-verification-manifest", checks: [], taskMutationCheck: "off",
+      affectedRunner: { executable: "node", args: ["runner.mjs", "{files}"], cwd: ".", timeoutMs: 30_000, report: { kind: "required-file", path: RUNNER_REPORT } },
+    }));
+    write(".gitignore", ".loom/completion-reports/\n.claude/state/\n");
+    write("runner.mjs", collectingRunnerSource());
+    write("collect.json", '["apps/"]');
+    write("apps/existing.test.ts", "export {};\n");
+    const commit = () => {
+      execFileSync("git", ["add", "--all"], { cwd: dir });
+      execFileSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "--message", "base"], { cwd: dir });
+    };
+    commit();
+    const declaring = (test: string) => JSON.stringify(singleTaskPayload(plan, {
+      depends_on: [], file_list: ["src/t1.ts", test], verification_policy: { regression: { kind: "required" }, new_tests: { kind: "required" } },
+    }));
+
+    const refused = await validate(declaring("lib/t1.test.ts"));
+    expect(refused.result).toMatchObject({ kind: "error", message: expect.stringContaining("Task T1 (Wave 1) declares the test file `lib/t1.test.ts`") });
+    expect(refused.stdout).toBe("");
+    expect((await validate(declaring("apps/t1.test.ts"))).result).toEqual({ kind: "passthrough" });
+
+    write("no-report", "");
+    commit();
+    const untold = await validate(declaring("lib/t1.test.ts"));
+    expect(untold.result).toEqual({ kind: "passthrough" });
+    expect(untold.stderr).toContain("Test collection: Loom could not tell whether the affectedRunner collects `lib/t1.test.ts`: the runner wrote no report (exit 1).\n");
   });
 
   it("refuses without a TaskGraph to admit the payload against, naming where it looked", async () => {

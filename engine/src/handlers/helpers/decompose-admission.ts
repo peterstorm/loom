@@ -19,6 +19,11 @@
  * 3. hand both to the pure `decideDecomposition` (core), which names every
  *    remaining defect.
  *
+ * `admitCollectedDecomposition`, which the three callers use, then asks the
+ * project's affected runner whether it collects each declared test file
+ * (ADR-0175). It asks only about a roster admitted otherwise, because the
+ * question runs the runner.
+ *
  * A plan the run recorded but cannot read, or a repository that cannot be
  * scanned, is the engine's failure, never the agent's, and is reported as
  * unavailable. A plan the agent named itself (the run recorded none) that
@@ -40,7 +45,7 @@ import { recordedPlanPath, type DecomposeReply, type PlanRecord } from "../../co
 import { artifactDigestOfBytes } from "../../core/digest";
 import { coupledSetGaps, describeCoupledSetGap } from "../../core/coupled-file-sets";
 import { judgedPathProblems, renderJudgedPathProblem } from "../../core/judged-paths";
-import { nonEmptyOf, type ArtifactDigest, type NonEmpty } from "../../core/orchestration-contract/identity";
+import { nonEmpty, nonEmptyOf, type ArtifactDigest, type NonEmpty } from "../../core/orchestration-contract/identity";
 import { isRecord } from "../../core/plain-record";
 import { adrWaveErrors, waveGapErrors } from "../../core/roster-waves";
 import { untracedWaveErrors } from "../../core/requirement-coverage";
@@ -48,7 +53,10 @@ import { parseSpecTraceContract, specTraceDiagnosticMessages } from "../../core/
 import { taskDependencyErrors } from "../../state-manager";
 import { scanPinningTests } from "../../utils/pinning-test-scan";
 import { readRemovalSources } from "../../utils/removal-scan";
-import { checkPlanModelBindings, type ParsedPlan, type PlanBindingDeps, type PlanBindingCheck } from "./validate-model-bindings";
+import { collectingRunnerOf, declaredTests, judgeCollection } from "../../core/test-collection";
+import type { ProbeCollection } from "../../orchestration/test-collection-probe";
+import type { PopulationAuthority } from "./population-authority";
+import { checkPlanModelBindings, plannedContractTasks, type ParsedPlan, type PlanBindingDeps, type PlanBindingCheck } from "./validate-model-bindings";
 
 export type DecompositionAdmission =
   | Readonly<{ kind: "admitted"; reply: DecomposeReply; decompose: DecomposeInput; plan: ParsedPlan }>
@@ -180,8 +188,36 @@ export function admitDecomposition(reply: DecomposeReply, authority: AdmissionAu
   return verdict.ok ? { kind: "admitted", reply, decompose, plan } : { kind: "refused", defects: verdict.defects };
 }
 
+type Admitted = Extract<DecompositionAdmission, { kind: "admitted" }>;
+type NotAdmitted = Exclude<DecompositionAdmission, { kind: "admitted" }>;
+
+/** An admission whose declared test files were asked about; `notices` say what the operator must still see to. */
+export type CollectedAdmission = NotAdmitted | (Admitted & Readonly<{ notices: readonly string[] }>);
+
+/** What the callers observed before a reply is admitted. */
+export type CollectedAdmissionAuthority = Readonly<{ plan: PlanObservation; population: PopulationAuthority; bindingDeps: PlanBindingDeps }>;
+
+/** Admit one decompose reply, its declared test files collected by the affected runner included. */
+export async function admitCollectedDecomposition(
+  reply: DecomposeReply,
+  { plan, population, bindingDeps }: CollectedAdmissionAuthority,
+  probe: ProbeCollection,
+): Promise<CollectedAdmission> {
+  const { manifest, projectRoot } = population;
+  const admission = admitDecomposition(reply, { plan, testFileSuffixes: manifest.testFiles.suffixes, projectRoot, bindingDeps });
+  if (admission.kind !== "admitted") return admission;
+  const { tasks } = admission.decompose;
+  const collecting = collectingRunnerOf(manifest, plannedContractTasks(admission.plan.models, tasks));
+  const tests = collecting === null ? null : nonEmpty(declaredTests(tasks, collecting));
+  if (collecting === null || tests === null) return { ...admission, notices: [] };
+  const observation = await probe(projectRoot, collecting, tests.map(({ file }) => file));
+  const { refusals, notices } = judgeCollection(tests, observation);
+  const defects = nonEmpty(refusals);
+  return defects === null ? { ...admission, notices } : { kind: "refused", defects };
+}
+
 /** The operator-facing text of a refusal or an unavailable admission. */
-export const renderAdmissionFailure = (admission: Exclude<DecompositionAdmission, { kind: "admitted" }>): string =>
+export const renderAdmissionFailure = (admission: NotAdmitted): string =>
   match(admission)
     .with({ kind: "refused" }, ({ defects }) =>
       `Decompose admission refused (${defects.length} defect${defects.length === 1 ? "" : "s"}):\n${defects.map((defect) => `  - ${defect}`).join("\n")}`)
