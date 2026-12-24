@@ -77,9 +77,10 @@ describe("harness parity: one path from transcript to task", () => {
     join(REPO_ROOT, "engine", "src", "handlers", "subagent-stop", "store-reviewer-findings.ts"),
     "utf-8",
   );
-  const HARNESSES: readonly (readonly [string, string])[] = [
-    ["pi/subagent-stop.ts", PI_REVIEW_SHELL],
-    ["engine/src/handlers/subagent-stop/store-reviewer-findings.ts", CLAUDE_CODE_HOOK],
+  /** Each harness, its source, and how it refuses a Task the graph does not hold. */
+  const HARNESSES: readonly (readonly [string, string, string])[] = [
+    ["pi/subagent-stop.ts", PI_REVIEW_SHELL, 'if (task === undefined) return { state, value: { kind: "missing" } }'],
+    ["engine/src/handlers/subagent-stop/store-reviewer-findings.ts", CLAUDE_CODE_HOOK, "is not in the task graph"],
   ];
 
   it.each(HARNESSES)("%s imports the shared path from core/review-output", (_name, source) => {
@@ -109,20 +110,18 @@ describe("harness parity: one path from transcript to task", () => {
     expect(source).not.toContain('"evidence_capture_failed" as const');
   });
 
-  it.each(HARNESSES)("%s proves the task exists before claiming it stored the findings", (_name, source) => {
+  it.each(HARNESSES)("%s proves the task exists before claiming it stored the findings", (_name, source, refusal) => {
     // Both shells write with `tasks.map((t) => t.id === taskId ? … : t)`, which
     // is a total NO-OP for an id the graph does not hold — and then log
-    // "review: blocked (N critical)" unconditionally. extractTaskId falls back
-    // to any standalone `T\d+` in the transcript, so a reviewer quoting an
-    // unrelated task id discarded its own criticals while stderr reported them
-    // recorded. The sibling helper store-review-findings.ts guards exactly this;
-    // neither review shell did.
+    // "review: blocked (N critical)" unconditionally: criticals discarded while
+    // stderr reports them recorded. Pi's locked reducer refuses a missing Task;
+    // the Claude Code hook looks the prompt's Task up before it writes.
     // lastIndexOf, not indexOf: the first occurrence is the import.
     const writePoint = source.lastIndexOf("applyReviewResolution");
     expect(writePoint, `${_name} must apply a resolution`).toBeGreaterThan(-1);
     const before = source.slice(0, writePoint);
     expect(before, `${_name} must check the task id against the graph before writing`)
-      .toContain("is not in the task graph");
+      .toContain(refusal);
   });
 
   it.each(HARNESSES)("%s logs rather than silently discarding an unattributable review", (_name, source) => {

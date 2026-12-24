@@ -90,9 +90,6 @@ export const outcome = (
 /** A failure that is both logged and reported to Pi as a processing error. */
 export const processingFailure = (message: string): PiResultOutcome => outcome([message], [message]);
 
-/** Text of the parent's own tool-call content, a reviewer's last task-id fallback. */
-export type ParentPromptText = string;
-
 /** The assistant and tool-result text a reviewer or spec-check transcript carries, in order. */
 export const transcriptTextOf = (messages: readonly PiMessage[]): string =>
   messages

@@ -865,7 +865,7 @@ describe("guard-state-file — edge cases", () => {
     ).toBe("block");
     expect(
       guardDecision(
-        `bun cli.ts helper store-test-evidence >> ${machinesDir()}/code-implementer-agent.machine.json`,
+        `bun cli.ts helper store-spec-check >> ${machinesDir()}/code-implementer-agent.machine.json`,
       ),
     ).toBe("block");
     // Precision: the helper may redirect into its OWN (non-protected-dir)

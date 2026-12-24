@@ -189,12 +189,16 @@ export function specCheckAuthorityProblem(
 }
 
 export type SpecCheckManualOverride =
-  /** Legacy graph: the documented manual route is available as before. */
-  | Readonly<{ kind: "allowed"; reason: string | null }>
+  /** The run's current Wave, and why the operator overrides its evidence. */
+  | Readonly<{ kind: "allowed"; wave: number; reason: string }>
   /** A registered Wave Gate owns this Wave; only its capture route may write. */
-  | Readonly<{ kind: "refused-active"; problem: string }>
-  /** Modern graph with no active run: allowed only as an attributable override. */
-  | Readonly<{ kind: "requires-reason"; problem: string }>;
+  | Readonly<{ kind: "refused-active" }>
+  /** The footer names no Wave. */
+  | Readonly<{ kind: "requires-wave" }>
+  /** The footer names a Wave the run does not stand at; null when it stands at none. */
+  | Readonly<{ kind: "other-wave"; wave: number; current: number | null }>
+  /** The override is not attributable. */
+  | Readonly<{ kind: "requires-reason" }>;
 
 /**
  * May `helper store-spec-check` write protected spec-check state at all?
@@ -204,19 +208,23 @@ export type SpecCheckManualOverride =
  * While a registered run owns the Wave it must not write at all: doing so could
  * flip a failed spec gate, clear the derived Wave block, and suppress that run's
  * real spec-check spawn.
+ *
+ * Otherwise the operator says both what the evidence is for and why it is
+ * overridden. Neither is filled in for them (loom#335): a defaulted Wave
+ * clears a gate nobody named, and a defaulted reason names nobody's decision.
  */
 export function decideSpecCheckManualOverride(
-  state: TaskGraph,
-  overrideReason: string | null,
+  state: Pick<TaskGraph, "wave_review_epoch" | "active_wave_gate" | "current_wave">,
+  { wave, overrideReason }: Pick<ParsedSpecCheckOutput, "wave" | "overrideReason">,
 ): SpecCheckManualOverride {
-  const problem = specCheckAuthorityProblem(state, undefined);
-  if (problem === null) return Object.freeze({ kind: "allowed", reason: overrideReason });
   if (state.wave_review_epoch !== undefined || state.active_wave_gate !== undefined) {
-    return Object.freeze({ kind: "refused-active", problem });
+    return Object.freeze({ kind: "refused-active" });
   }
+  if (wave === null) return Object.freeze({ kind: "requires-wave" });
+  if (wave !== state.current_wave) return Object.freeze({ kind: "other-wave", wave, current: state.current_wave ?? null });
   return overrideReason === null
-    ? Object.freeze({ kind: "requires-reason", problem })
-    : Object.freeze({ kind: "allowed", reason: overrideReason });
+    ? Object.freeze({ kind: "requires-reason" })
+    : Object.freeze({ kind: "allowed", wave, reason: overrideReason });
 }
 
 /**

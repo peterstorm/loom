@@ -1,6 +1,6 @@
 /**
  * store-spec-check helper — end-to-end through the real CLI in a tmp git repo
- * (same pattern as store-test-evidence.test.ts). Covers the stdin-marker
+ * (same pattern as set-phase.test.ts). Covers the stdin-marker
  * happy path (verdict parsed into the closed SpecCheckVerdict union and stored)
  * and the required-marker error paths — the helper's only stdin surface, which
  * had no direct test.
@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { execSync, spawnSync } from "node:child_process";
 import type { TaskGraph } from "../../../src/types";
 import { capturedSpecCheck } from "../../../src/core/spec-check";
+import { specCheckFooter } from "../../fixtures/spec-check-footer";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 
 const CLI_PATH = join(__dirname, "../../../src/cli.ts");
@@ -247,6 +248,16 @@ describe("store-spec-check helper", () => {
     const spec = readState().spec_check;
     expect(spec?.verdict).toBe("PASSED");
     expect(spec?.critical_count).toBe(0);
+  });
+
+  it.each([
+    ["names no Wave", null, "name the Wave this evidence is for"],
+    ["names a Wave the run does not stand at", 2, "SPEC_CHECK_WAVE names Wave 2, but the run's current Wave is 1"],
+  ])("refuses an override that %s, and stores nothing (loom#335)", (_label, wave, message) => {
+    const { exitCode, stderr } = runHelper(specCheckFooter({ wave, override: "human-judged" }));
+    expect(exitCode).not.toBe(0);
+    expect(stderr).toContain(message);
+    expect(readState().spec_check).toBeUndefined();
   });
 
   it("fails when the required CRITICAL_COUNT marker is absent", () => {

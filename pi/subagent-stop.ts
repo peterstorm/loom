@@ -825,7 +825,6 @@ type PiResultContext = Readonly<{
   batch: PiStopBatch;
   /** The one port result processing crosses: exact captures are witnessed. */
   reviewWitnesses: TrustedReviewWitnesses;
-  event: ToolResultEvent;
   sessionId: string;
   rawResults: readonly unknown[];
   resultIndex: number;
@@ -844,7 +843,7 @@ async function processPiResult(
   processingErrors: string[],
   stopCheckNotes: StopCheckNote[],
 ): Promise<void> {
-  const { batch, reviewWitnesses, event, sessionId, rawResults, resultIndex, result } = context;
+  const { batch, reviewWitnesses, sessionId, rawResults, resultIndex, result } = context;
   const { toolCallId, resultSessionId, reservation } = batch;
   const record = (notice: PiResultNotice | null): void => {
     if (notice !== null) processingErrors.push(...emitNotice(notice));
@@ -1007,10 +1006,6 @@ async function processPiResult(
   // failure; it never substitutes the runtime checkout or cwd for the
   // TaskGraph's project boundary.
   const projectBoundary = observeTaskGraphProjectBoundary(mgr.getPath());
-  const parentPrompt = event.content
-    .filter((c: { type: string }) => c.type === "text")
-    .map((c: { type: string; text?: string }) => c.text ?? "")
-    .join("\n");
   const emit = (applied: PiResultOutcome): void => {
     processingErrors.push(...applied.processingErrors);
     for (const line of applied.log) process.stderr.write(`${line}\n`);
@@ -1092,7 +1087,6 @@ async function processPiResult(
         agentType,
         result,
         reservedSlot: reservedItem,
-        parentPrompt,
       }));
     case "spec-check":
       return emit(await applySpecCheckPiResult({
@@ -1112,7 +1106,6 @@ async function processPiResult(
 async function settleBatchResults(
   batch: PiStopBatch,
   reviewWitnesses: TrustedReviewWitnesses,
-  event: ToolResultEvent,
   sessionId: string,
   rawResults: readonly unknown[],
   entries: readonly PiSubagentResultEntry[],
@@ -1167,7 +1160,7 @@ async function settleBatchResults(
     // while processing result #1 must not abort results #2..N — that leaves
     // tasks stuck "executing" with zero diagnostics.
     try {
-      await processPiResult({ batch, reviewWitnesses, event, sessionId, rawResults, resultIndex, result }, processingErrors, stopCheckNotes);
+      await processPiResult({ batch, reviewWitnesses, sessionId, rawResults, resultIndex, result }, processingErrors, stopCheckNotes);
     } catch (err) {
       // Loud + isolated: name the agent, the task (best effort), and the
       // cause, then continue with the next result.
@@ -1309,7 +1302,7 @@ export async function dispatchPiSubagentStop(
     process.stderr.write(`loom(pi): ${resultsField.diagnostic}\n`);
   } else {
     const sessionId = ctx.sessionManager.getSessionId() ?? "unknown";
-    processingErrors.push(...await settleBatchResults(batch, reviewWitnesses, event, sessionId, rawResults, entries, stopCheckNotes));
+    processingErrors.push(...await settleBatchResults(batch, reviewWitnesses, sessionId, rawResults, entries, stopCheckNotes));
   }
   // The pointer lease is released once, last, after every result settled.
   processingErrors.push(...await releaseSettledClaims(batch, pointerLeaseOnly));
