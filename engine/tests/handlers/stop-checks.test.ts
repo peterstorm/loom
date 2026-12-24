@@ -67,6 +67,8 @@ import {
   affectedArgv,
   argvOf,
   checkNameOf,
+  CLEAN_EXIT,
+  endingFor,
   KEEPS_OPEN_NOWHERE,
   observedRun,
   parsedRun,
@@ -150,7 +152,8 @@ const mochaJunit = (root: string, cases: readonly Testcase[]): Uint8Array =>
   mochaXunit(cases.map(({ file, name, outcome }) => ({ file: `${root}/${file}`, name, ...(outcome === "failed" ? { failure: "AssertionError" } : {}) })));
 
 type Run =
-  | Readonly<{ kind: "report"; cases: readonly Testcase[]; tookMs?: number }>
+  /** `exitCode` is the one the report explains by default. */
+  | Readonly<{ kind: "report"; cases: readonly Testcase[]; tookMs?: number; exitCode?: number }>
   | Readonly<{ kind: "mocha-report"; cases: readonly Testcase[] }>
   | Readonly<{ kind: "timed-out" }>
   | Readonly<{ kind: "killed" }>
@@ -191,13 +194,14 @@ function fakePorts(root: ReturnType<typeof repositoryRoot>, options: FakeOptions
     ...(options.blocks === undefined ? {} : { presets: options.blocks }),
     clearFails: options.clearFails === true ? ["acceptance"] : [],
   });
-  const runnerResult = (command: StopCheckCommand, timedOut: boolean, signal: string | null, bytes: Uint8Array | null, digestOf?: Uint8Array) => {
+  type Ended = Readonly<{ timedOut?: boolean; signal?: string; digestOf?: Uint8Array; exitCode?: number }>;
+  const runnerResult = (command: StopCheckCommand, bytes: Uint8Array | null, { timedOut, signal, digestOf, exitCode }: Ended = {}) => {
     const check = checkNameOf(command);
     const path = join(root, check === "acceptance" ? ACCEPTANCE_REPORT : AFFECTED_REPORT);
     if (bytes === null) reports.delete(path);
     else reports.set(path, bytes);
     return observedRun(command, bytes, {
-      ending: { exitCode: timedOut || signal !== null ? null : 1, timedOut, signal },
+      ending: exitCode === undefined ? endingFor(bytes, timedOut, signal) : { ...CLEAN_EXIT, exitCode },
       stdoutTail: `${check} runner stdout`,
       ...(digestOf === undefined ? {} : { digestOf }),
     });
@@ -217,19 +221,19 @@ function fakePorts(root: ReturnType<typeof repositoryRoot>, options: FakeOptions
       clock.ms += elapsedMs(run, command.timeoutMs);
       switch (run.kind) {
         case "report":
-          return runnerResult(command, false, null, junit(run.cases));
+          return runnerResult(command, junit(run.cases), run.exitCode === undefined ? {} : { exitCode: run.exitCode });
         case "mocha-report":
-          return runnerResult(command, false, null, mochaJunit(root, run.cases));
+          return runnerResult(command, mochaJunit(root, run.cases));
         case "timed-out":
-          return runnerResult(command, true, "SIGKILL", junit([failing("src/partial.test.ts", "partial")]));
+          return runnerResult(command, junit([failing("src/partial.test.ts", "partial")]), { timedOut: true, signal: "SIGKILL" });
         case "killed":
-          return runnerResult(command, false, "SIGTERM", junit([failing("src/partial.test.ts", "partial")]));
+          return runnerResult(command, junit([failing("src/partial.test.ts", "partial")]), { signal: "SIGTERM" });
         case "no-report":
-          return runnerResult(command, false, null, null);
+          return runnerResult(command, null);
         case "report-rewritten":
-          return runnerResult(command, false, null, junit([passing("src/ledger.test.ts", LEDGER_TEST)]), junit([failing("src/ledger.test.ts", LEDGER_TEST)]));
+          return runnerResult(command, junit([passing("src/ledger.test.ts", LEDGER_TEST)]), { digestOf: junit([failing("src/ledger.test.ts", LEDGER_TEST)]) });
         case "not-junit":
-          return runnerResult(command, false, null, new TextEncoder().encode("not xml at all"));
+          return runnerResult(command, new TextEncoder().encode("not xml at all"));
         case "start-failed":
           return parsedRun({ checkId: command.checkId, scope: "wave", outcome: { kind: "spawn-failed", message: `spawn ${command.executable} ENOENT` } });
         case "did-not-complete":
@@ -647,6 +651,32 @@ describe("runStopChecks: failing open", () => {
     expect(textOf(outcome)).toContain(AFFECTED_NOTE_TEXT[kind]);
     expect(fake.counters.affected.has("session.agent")).toBe(false);
     expect(fake.locks).toMatchObject({ acquired: 1, released: 1 });
+  });
+
+  it.each<[string, readonly Testcase[], number]>([
+    ["every reported test passed", [passing("src/ledger.test.ts", LEDGER_TEST)], 1],
+    ["it reported no test", [], 7],
+  ])("loom#420: a runner that exits as failed though %s is undecided, naming the exit code, and never a pass", async (_label, cases, exitCode) => {
+    const root = repositoryRoot();
+    const kept: (readonly OpenStopCheck[])[] = [];
+    const fake = fakePorts(root, { affected: { kind: "report", cases, exitCode }, keepOpen: (_attempt, open) => { kept.push(open); return null; } });
+    const stop = input(manifest({ affected: true }), "T3", observed(changed(root, "src/ledger.ts")));
+
+    const outcome = await runStopChecks({ ...stop, attempt: attemptDigest("a") }, fake.ports);
+
+    const reason = `${AFFECTED_NOTE_TEXT["failed-exit"]} (exit code ${exitCode})`;
+    expect(outcome).toEqual({ kind: "note", message: `affected stop check for T3: ${reason}; the stop proceeds` });
+    expect(kept).toEqual([[{ check: "affected", standing: undecided(reason) }]]);
+  });
+
+  it("loom#420: a failed exit its report explains keeps its verdict: a failing test blocks, and an expected-RED one is excused", async () => {
+    const root = repositoryRoot();
+    const stopWith = (file: string, name: string) => runStopChecks(
+      input(manifest({ affected: true }), "T4", observed(changed(root, "src/ledger.ts")), undefined, wave1Graph),
+      fakePorts(root, { affected: { kind: "report", cases: [failing(file, name)], exitCode: 1 } }).ports,
+    );
+    expect((await stopWith("src/ledger.test.ts", LEDGER_TEST)).kind).toBe("block");
+    expect(textOf(await stopWith(SURFACE.acceptance, OWED))).toContain(AFFECTED_NOTE_TEXT["acceptance-red-excused"]);
   });
 
   it("AS-026: an affected command the builder refuses fails open with the refusal, running nothing", async () => {

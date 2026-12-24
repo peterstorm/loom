@@ -221,7 +221,7 @@ describe("classifyTaskBaseline", () => {
 
   it("is red, naming each failure, when a testcase fails or a file fails to collect: never a survivor", () => {
     expect(classifyTaskBaseline(exited(junitReport([passed("debits"), failed("credits")])), NO_CONTRACTS))
-      .toEqual({ kind: "red", failures: [`'credits' (${TEST}) — failed`] });
+      .toEqual({ kind: "red", failures: [`'credits' (${TEST}) — failed: the report names no exception`] });
     expect(classifyTaskBaseline(exited(junitReport([uncollected])), NO_CONTRACTS)).toMatchObject({ kind: "red" });
   });
 
@@ -248,7 +248,7 @@ describe("classifyTaskBaseline", () => {
     // loom#250: one that passes there blocks the stop, but nothing failed in this run and no mutant died of it.
     const early = (cases: readonly JunitCase[]) => exited(junitReport([{ file: SURFACE.acceptance, name: "AS-001: one valid call wins", outcome: "passed" }, ...cases]));
     expect(classifyTaskBaseline(early([passed("debits")]), expectation)).toEqual({ kind: "green" });
-    expect(classifyTaskBaseline(early([failed("credits")]), expectation)).toEqual({ kind: "red", failures: [`'credits' (${TEST}) — failed`] });
+    expect(classifyTaskBaseline(early([failed("credits")]), expectation)).toEqual({ kind: "red", failures: [`'credits' (${TEST}) — failed: the report names no exception`] });
     expect(classifyTaskMutantRun(early([passed("debits")]), expectation)).toEqual({ kind: "survived" });
     expect(classifyTaskMutantRun(early([uncollected]), expectation)).toEqual({ kind: "invalid", why: "collection-broke" });
     expect(classifyTaskMutantRun(early([failed("credits")]), expectation)).toEqual({ kind: "killed" });

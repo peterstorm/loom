@@ -259,7 +259,8 @@ export type PlanStopChecksFn = (graph: TaskGraph, taskId: string, changed: Chang
  *  `outcome` what the report observed. `file` is the declared acceptance path
  *  when the Wave Gate's attribution places the testcase in an owed acceptance
  *  file, otherwise the file as reported (CT-2 amendment A1).
- *  - `failing`: a test that failed or failed to collect. A Surefire
+ *  - `failing`: a test that failed or failed to collect, with the
+ *    `exception` its report wrote (`reportedException`). A Surefire
  *    class-level error has no test name: it is the `ClassLevelError` the
  *    report wrote, its class shown by that same file identity.
  *  - `unanchored`: refused by the anchor rule (`anchor-rule.ts`) whatever its
@@ -267,7 +268,7 @@ export type PlanStopChecksFn = (graph: TaskGraph, taskId: string, changed: Chang
  *  - `not-red`: an acceptance testcase that did not fail in the Wave that must
  *    see its contract RED. */
 export type BlockingAffectedFinding =
-  | Readonly<{ kind: "failing"; file: string; name: string; outcome: "failed" | "collection-error" }>
+  | Readonly<{ kind: "failing"; file: string; name: string; exception: string; outcome: "failed" | "collection-error" }>
   | (ClassLevelError & Readonly<{ kind: "failing"; outcome: "class-level-error" }>)
   | Readonly<{ kind: "unanchored"; file: string; name: string; outcome: ReportTestcaseOutcome; anchors: NonEmpty<string> }>
   | Readonly<{ kind: "not-red"; file: string; name: string; outcome: NotRedAcceptanceTestcase["outcome"] }>;
@@ -412,6 +413,7 @@ export type AffectedStopCheckNoteKind =
   | "timed-out"
   | "killed"
   | "no-readable-report"
+  | "failed-exit"
   | "start-failed"
   | "did-not-complete"
   | "budget-exhausted"
@@ -457,6 +459,7 @@ export const AFFECTED_NOTE_TEXT: Readonly<Record<AffectedStopCheckNoteKind, stri
   "timed-out": "the affected runner timed out",
   "killed": "the affected runner was killed",
   "no-readable-report": "the affected runner left no readable report",
+  "failed-exit": "the affected runner exited as failed, though its report names no failing test",
   "start-failed": "the affected runner could not start",
   "did-not-complete": "the affected runner did not complete",
   "budget-exhausted": "the stop hook budget was exhausted before the affected runner could run in full",
@@ -476,8 +479,8 @@ export const ACCEPTANCE_BLOCK_HEADING = "## Acceptance stop check";
 
 /** The heading of the affected check's part of a block message. It is present
  *  exactly when that check contributes failures. Each failing affected test
- *  under it reads `- '<name>' (<file>) — failed`, `— failed to collect` or,
- *  for an unanchored acceptance testcase, `— names none of its file's
+ *  under it reads `- '<name>' (<file>) — failed: <exception>`,
+ *  `— failed to collect: <exception>` or, for an unanchored acceptance testcase, `— names none of its file's
  *  declared anchors (…)` with the form its name must take, or, for one that
  *  is not RED when it must be, `— passed, but must fail in this Wave` or
  *  `— was skipped, but …`;

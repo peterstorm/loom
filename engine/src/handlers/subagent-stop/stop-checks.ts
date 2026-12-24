@@ -14,7 +14,7 @@
  *   changed files only `changedFilesAtStop` derives (INV-7);
  * - whether a check may block, and what each counter records, comes from
  *   `stopCheckBlockDecision`;
- * - verdicts come from `judgeStopCheck` and `judgeAffectedRun`, and the one
+ * - verdicts come from `judgeStopCheck` and `judgeFinishedRun`, and the one
  *   combined block message from `renderStopChecksBlock`. The affected judge
  *   reads what the Task's own Wave Gate owes each contract
  *   (`graphAcceptanceExpectation`), so a failure that gate excuses as
@@ -65,7 +65,7 @@ import {
 } from "../../core/affected-stop-check-types";
 import {
   blockAdmission,
-  judgeAffectedRun,
+  judgeFinishedRun,
   mapSomeChecks,
   renderAffectedBlock,
   renderExcusedAcceptanceTestcase,
@@ -455,7 +455,7 @@ async function runAffected(
   if (outcome.report.kind !== "produced") return note("no-readable-report", outcome.report.kind);
   const read = readBack(ports, root, outcome.report);
   if (!read.ok) return note("no-readable-report", read.reason);
-  const verdict = judgeAffectedRun(parseJunitTestcasesUnder(read.bytes, root), expectation);
+  const verdict = judgeFinishedRun(outcome.exitCode, parseJunitTestcasesUnder(read.bytes, root), expectation);
   switch (verdict.kind) {
     case "passed":
       return Object.freeze({ kind: "passed", note: verdict.observed === "zero-tests" ? affectedNoteText(taskId, "zero-tests") : null });
@@ -466,6 +466,8 @@ async function runAffected(
       });
     case "unobservable":
       return note("no-readable-report", verdict.reason);
+    case "failed-exit":
+      return note("failed-exit", `exit code ${String(verdict.exitCode)}`);
     case "failing": {
       const output = runnerOutput(run);
       const attribution = Object.freeze({ declared: [...declared, ...affectedRunnerFiles(plan.command.cwd, plan.selections)], repositoryRoot: root });

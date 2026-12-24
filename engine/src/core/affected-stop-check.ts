@@ -4,6 +4,7 @@
  *   verdict. Each testcase is classified by the Wave Gate's own
  *   `classifyReportTestcase`, so the stop excuses and refuses exactly what
  *   the gate would.
+ * - `judgeFinishedRun` reads that verdict beside the runner's exit code.
  * - `stopCheckBlockDecision` is the whole block-counter transition rule for
  *   every check in `STOP_CHECK_NAMES`, applying `blockAdmission`, the per-check cap gate.
  * - `renderAffectedBlock` and `renderStopChecksBlock` build the one combined
@@ -45,7 +46,7 @@ import { classifyReportTestcase, type ReportTestcaseClass } from "./acceptance-c
 import { freeze, nonEmpty } from "./acceptance-contract/kernel";
 import type { NonEmpty } from "./orchestration-contract";
 import { attributeReportedFile } from "./report-file-attribution";
-import { classLevelErrorOf, describeClassLevelError, type FailedReportTestcase } from "./structured-test-report";
+import { classLevelErrorOf, describeClassLevelError, reportedException, type FailedReportTestcase } from "./structured-test-report";
 import { blocksRemainingLine } from "./task-record";
 
 // --- Judging an affected run ---
@@ -72,6 +73,20 @@ export const judgeAffectedRun: JudgeAffectedRunFn = (projection, expectation): A
   return allExcused === null ? freeze({ kind: "passed", observed: "some-tests" }) : freeze({ kind: "excused", excused: allExcused });
 };
 
+/** The verdict on a run that ended by itself: its report's, or a failed exit that names no failing test to explain it. */
+export type FinishedRunVerdict = AffectedRunVerdict | Readonly<{ kind: "failed-exit"; exitCode: number | null }>;
+
+/**
+ * Judge a run by its report and its exit code. A pass is no answer when the
+ * runner exited as failed: it may have crashed, or lost a test before reporting
+ * it. A failure in the report explains the exit, an excused one included, so
+ * what else such a run lost goes unseen (ADR-0028).
+ */
+export function judgeFinishedRun(exitCode: number | null, ...report: Parameters<JudgeAffectedRunFn>): FinishedRunVerdict {
+  const verdict = judgeAffectedRun(...report);
+  return verdict.kind === "passed" && exitCode !== 0 ? freeze({ kind: "failed-exit", exitCode }) : verdict;
+}
+
 /** The finding one classified testcase blocks the stop for, if any. */
 function blockingFinding(judged: ReportTestcaseClass): readonly BlockingAffectedFinding[] {
   switch (judged.kind) {
@@ -95,9 +110,9 @@ function blockingFinding(judged: ReportTestcaseClass): readonly BlockingAffected
 function failingFinding(file: string, testcase: FailedReportTestcase): BlockingAffectedFinding {
   switch (testcase.kind) {
     case "test":
-      return freeze({ kind: "failing", file, name: testcase.name, outcome: "failed" });
+      return freeze({ kind: "failing", file, name: testcase.name, exception: reportedException(testcase.failure), outcome: "failed" });
     case "collection-error":
-      return freeze({ kind: "failing", file, name: testcase.name, outcome: "collection-error" });
+      return freeze({ kind: "failing", file, name: testcase.name, exception: reportedException(testcase.failure), outcome: "collection-error" });
     case "class-level-error":
       return freeze({ kind: "failing", file, exception: classLevelErrorOf(testcase).exception, outcome: "class-level-error" });
     default: {
@@ -291,7 +306,7 @@ export const renderExcusedAcceptanceTestcase = ({ file, name }: ExcusedAcceptanc
 
 /**
  * One blocking affected finding as every diagnostic names it, its file shown
- * as `shown`: `'<name>' (<file>) — failed`, `… — failed to collect`,
+ * as `shown`: `'<name>' (<file>) — failed: <exception>`, `… — failed to collect: <exception>`,
  * `… — names none of its file's declared anchors (…)` (`unanchoredReason`),
  * `… — passed, but must fail in this Wave` (or `— was skipped, but …`), or, for a class-level error, which has no name, the one sentence every reader names it
  * by (`describeClassLevelError`): `<class> failed outside any one test (a
@@ -302,9 +317,9 @@ export function renderBlockingAffectedFinding(finding: BlockingAffectedFinding, 
   if (finding.kind === "not-red") return `'${finding.name}' (${shown}) — ${finding.outcome === "passed" ? "passed" : "was skipped"}, but must fail in this Wave`;
   switch (finding.outcome) {
     case "failed":
-      return `'${finding.name}' (${shown}) — failed`;
+      return `'${finding.name}' (${shown}) — failed: ${finding.exception}`;
     case "collection-error":
-      return `'${finding.name}' (${shown}) — failed to collect`;
+      return `'${finding.name}' (${shown}) — failed to collect: ${finding.exception}`;
     case "class-level-error":
       return describeClassLevelError({ file: shown, exception: finding.exception });
     default: {

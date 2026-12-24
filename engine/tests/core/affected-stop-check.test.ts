@@ -67,6 +67,9 @@ import { contract, frozenPaths, surface, task } from "../fixtures/contract-statu
 
 type Case = Readonly<{ file: string; name: string; outcome: "passed" | "failed" | "skipped" }>;
 
+/** What every failing case of `junit` reports. */
+const EXCEPTION = "AssertionError: expected 1 to be 2";
+
 const junit = (cases: readonly Case[]): JunitTestcasesResult => reportTestcases(readTestReport(new TextEncoder().encode(
   `<?xml version="1.0"?><testsuites tests="${cases.length}"><testsuite name="suite" tests="${cases.length}">` +
   cases.map(({ file, name, outcome }) =>
@@ -156,8 +159,8 @@ describe("judgeAffectedRun", () => {
     ]), NO_CONTRACTS)).toEqual({
       kind: "failing",
       testcases: [
-        { kind: "failing", file: "src/ledger.test.ts", name: "ledger > balances", outcome: "failed" },
-        { kind: "failing", file: "src/audit.test.ts", name: "src/audit.test.ts", outcome: "collection-error" },
+        { kind: "failing", file: "src/ledger.test.ts", name: "ledger > balances", exception: EXCEPTION, outcome: "failed" },
+        { kind: "failing", file: "src/audit.test.ts", name: "src/audit.test.ts", exception: EXCEPTION, outcome: "collection-error" },
       ],
       excused: [],
     });
@@ -213,7 +216,7 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
 
     expect(verdict).toEqual({
       kind: "failing",
-      testcases: [{ kind: "failing", file: SURFACE.acceptance, name: AS_001, outcome: "failed" }],
+      testcases: [{ kind: "failing", file: SURFACE.acceptance, name: AS_001, exception: EXCEPTION, outcome: "failed" }],
       excused: [{ file: SURFACE.acceptance, name: AS_002 }],
     });
     expect(judgeAffectedRun(junit([acceptanceCase(AS_002, "failed")]), green(2)).kind).toBe("excused");
@@ -224,7 +227,7 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
     const cwdRelative = (name: string): Case => ({ file: "payload.acceptance.test.ts", name, outcome: "failed" });
     expect(judgeAffectedRun(junit([cwdRelative(AS_001), cwdRelative(AS_002)]), green(2))).toEqual({
       kind: "failing",
-      testcases: [{ kind: "failing", file: SURFACE.acceptance, name: AS_001, outcome: "failed" }],
+      testcases: [{ kind: "failing", file: SURFACE.acceptance, name: AS_001, exception: EXCEPTION, outcome: "failed" }],
       excused: [{ file: SURFACE.acceptance, name: AS_002 }],
     });
   });
@@ -232,7 +235,7 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
   it("blocks an acceptance file that failed to collect, even in the contract Wave", () => {
     expect(judgeAffectedRun(junit([acceptanceCase(SURFACE.acceptance, "failed")]), red(1))).toEqual({
       kind: "failing",
-      testcases: [{ kind: "failing", file: SURFACE.acceptance, name: SURFACE.acceptance, outcome: "collection-error" }],
+      testcases: [{ kind: "failing", file: SURFACE.acceptance, name: SURFACE.acceptance, exception: EXCEPTION, outcome: "collection-error" }],
       excused: [],
     });
   });
@@ -243,7 +246,7 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
       { file: "src/ledger.test.ts", name: "ledger > balances", outcome: "failed" },
     ]), red(1))).toEqual({
       kind: "failing",
-      testcases: [{ kind: "failing", file: "src/ledger.test.ts", name: "ledger > balances", outcome: "failed" }],
+      testcases: [{ kind: "failing", file: "src/ledger.test.ts", name: "ledger > balances", exception: EXCEPTION, outcome: "failed" }],
       excused: [{ file: SURFACE.acceptance, name: AS_001 }],
     });
   });
@@ -251,7 +254,7 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
   it("fails closed for a contract whose RED was never observed: nothing is frozen to excuse", () => {
     expect(judgeAffectedRun(junit([acceptanceCase(AS_002, "failed")]), red(2))).toEqual({
       kind: "failing",
-      testcases: [{ kind: "failing", file: SURFACE.acceptance, name: AS_002, outcome: "failed" }],
+      testcases: [{ kind: "failing", file: SURFACE.acceptance, name: AS_002, exception: EXCEPTION, outcome: "failed" }],
       excused: [],
     });
   });
@@ -349,7 +352,7 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
       excused: [{ file: first.acceptance, name: "first > AS-003: decided" }, { file: second.acceptance, name: "second > AS-010: decided" }],
     });
     expect(verdict.kind === "failing" && verdict.testcases).toContainEqual(
-      { kind: "failing", file: "src/ledger.test.ts", name: "ledger > names no anchor", outcome: "failed" });
+      { kind: "failing", file: "src/ledger.test.ts", name: "ledger > names no anchor", exception: EXCEPTION, outcome: "failed" });
   });
 
   it("loom#320: a testcase naming several anchors, one of them its file's, is anchored", () => {
@@ -360,7 +363,7 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
     // A frozen roster's own gate reports a vanished or renamed testcase; the frozen files cannot change.
     expect(judgeAffectedRun(junit([acceptanceCase("payload > renamed", "failed")]), green(2))).toEqual({
       kind: "failing",
-      testcases: [{ kind: "failing", file: SURFACE.acceptance, name: "payload > renamed", outcome: "failed" }],
+      testcases: [{ kind: "failing", file: SURFACE.acceptance, name: "payload > renamed", exception: EXCEPTION, outcome: "failed" }],
       excused: [],
     });
   });
@@ -658,16 +661,16 @@ describe("blockAdmission", () => {
 
 describe("renderAffectedBlock", () => {
   const failing: NonEmpty<BlockingAffectedFinding> = [
-    { kind: "failing", file: "tests/ledger.test.ts", name: "ledger > balances", outcome: "failed" },
-    { kind: "failing", file: "src/audit.test.ts", name: "src/audit.test.ts", outcome: "collection-error" },
+    { kind: "failing", file: "tests/ledger.test.ts", name: "ledger > balances", exception: EXCEPTION, outcome: "failed" },
+    { kind: "failing", file: "src/audit.test.ts", name: "src/audit.test.ts", exception: EXCEPTION, outcome: "collection-error" },
   ];
 
   it("names each failing test with its file, attributing a runner-cwd path to the changed repository file", () => {
     const message = renderAffectedBlock(failing, [], { declared: ["engine/tests/ledger.test.ts", "engine/src/ledger.ts"], repositoryRoot: "/work/repo" }, "", 2);
 
-    expect(message).toContain("- 'ledger > balances' (engine/tests/ledger.test.ts) — failed");
+    expect(message).toContain("- 'ledger > balances' (engine/tests/ledger.test.ts) — failed: AssertionError: expected 1 to be 2\n");
     // A file no declared path matches keeps the identity the report gave.
-    expect(message).toContain("- 'src/audit.test.ts' (src/audit.test.ts) — failed to collect");
+    expect(message).toContain("- 'src/audit.test.ts' (src/audit.test.ts) — failed to collect: AssertionError: expected 1 to be 2\n");
     expect(message).toContain("at most 2 more time(s)");
     expect(message).not.toContain("Runner output");
   });
@@ -688,7 +691,7 @@ describe("renderAffectedBlock", () => {
 
   it("attributes an absolute reported path inside the repository", () => {
     const message = renderAffectedBlock(
-      [{ kind: "failing", file: "/work/repo/src/a.test.ts", name: "a > works", outcome: "failed" }],
+      [{ kind: "failing", file: "/work/repo/src/a.test.ts", name: "a > works", exception: EXCEPTION, outcome: "failed" }],
       [],
       { declared: ["src/a.test.ts"], repositoryRoot: "/work/repo" },
       "",
