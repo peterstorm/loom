@@ -896,8 +896,6 @@
     "engine/src/machine/ledger.ts::read.kind",
     "engine/src/orchestration/completion-check-runner.ts::decision.kind",
     "engine/src/orchestration/completion-check-runner.ts::decision.kind",
-    "engine/src/orchestration/completion-check-runner.ts::leader.kind",
-    "engine/src/orchestration/completion-check-runner.ts::phase.kind",
     "engine/src/orchestration/completion-check-runner.ts::settled.kind",
     "engine/src/orchestration/effect-runner.ts::intent.kind",
     "engine/src/orchestration/harness-capture-runtime.ts::route.kind",

@@ -183,3 +183,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0167](ADR-0167-each-task-attempt-works-in-its-own-worktree.md) | Each Task attempt works in its own worktree | Accepted (2026-12-22) | design for loom#248; as its steps land amends ADR-0116, ADR-0081, ADR-0080 |
 | [ADR-0168](ADR-0168-a-reshaped-type-travels-with-the-files-that-depend-on-its-shape.md) | A reshaped type travels with the files that depend on its shape | Accepted (2026-12-24) | loom#375; amends ADR-0129 |
 | [ADR-0169](ADR-0169-a-settled-types-file-replaces-the-plans-sketch-of-it.md) | A settled types file replaces the plan's sketch of it | Accepted (2026-12-24) | plan-drift half of loom#250; extends ADR-0044 |
+| [ADR-0170](ADR-0170-a-contract-is-reviewed-before-its-wave-gate.md) | A contract is reviewed before its Wave Gate | Accepted (2026-12-24) | loom#250; extends ADR-0069 |

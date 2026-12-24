@@ -2,11 +2,9 @@
  * Watches what an engine-run command holds of the machine's memory while it
  * runs; `core/run-memory.ts` decides when that is too much.
  */
-import { execFile } from "node:child_process";
-import { readdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
-import { promisify } from "node:util";
 import {
   exhaustsMachine,
   heldByGroup,
@@ -18,6 +16,7 @@ import {
   type ProcessMemory,
 } from "../core/run-memory";
 import { describeCause } from "../utils/describe-cause";
+import { psList, readEachProcess } from "./process-listing";
 
 /** What one look at the system tells. */
 export type MemoryPort = Readonly<{
@@ -27,25 +26,15 @@ export type MemoryPort = Readonly<{
 
 const LOOK_EVERY_MS = 250;
 
-/** A process may end between the listing and its reading; any other failure leaves the sum unknown. */
-function nullOnceEnded(cause: unknown): null {
-  if (cause instanceof Error && "code" in cause && (cause.code === "ENOENT" || cause.code === "ESRCH")) return null;
-  throw cause;
-}
-
 /** What Linux tells in the process file system mounted at `proc`. */
 export const linuxMemory = (proc: string): MemoryPort => ({
   machine: async () => parseMeminfo(await readFile(`${proc}/meminfo`, "utf8")),
-  processes: async () => {
-    const pids = (await readdir(proc)).filter((name) => /^\d+$/u.test(name));
-    const read = await Promise.all(pids.map((pid) => readFile(`${proc}/${pid}/status`, "utf8").then(parseProcessStatus, nullOnceEnded)));
-    return read.filter((process) => process !== null);
-  },
+  processes: () => readEachProcess(proc, "status", parseProcessStatus),
 });
 
 const listedMemory: MemoryPort = {
   machine: async () => ({ total: totalmem(), available: null }),
-  processes: async () => parseProcessList((await promisify(execFile)("ps", ["-A", "-o", "pgid=,rss="], { maxBuffer: 16 * 1024 * 1024 })).stdout),
+  processes: async () => parseProcessList(await psList("pgid=,rss=")),
 };
 
 export const SYSTEM_MEMORY: MemoryPort = process.platform === "linux" ? linuxMemory("/proc") : listedMemory;

@@ -156,9 +156,9 @@ describe("judgeBranchReview", () => {
     expect(judge(changed, [undone(false), read])).toMatchObject({ kind: "reviewed" });
   });
 
-  it("does not take a comments or types review as having read the code", () => {
+  it.each(["errors", "tests", "types", "comments", "architecture", "simplify", "plan-design", "contract"] as const)("does not take a %s review as having read the code", (reviewKind) => {
     const changed = [file("a", "1")];
-    expect(judge(changed, [review("r1", 1, changed, { reviewKind: "comments" })])).toEqual({
+    expect(judge(changed, [review("r1", 1, changed, { reviewKind })])).toEqual({
       kind: "unread", paths: ["a"], standing: [], next: { kind: "full-review", alsoRead: [] },
     });
   });
