@@ -12,6 +12,7 @@
 
 import { taskRolePolicy } from "../distill-task";
 import { observableEntries } from "../file-list-entry";
+import { samePlanPath } from "../plan-path-match";
 import { frozenRedThenGreenEra } from "../proof-obligations";
 import { ENGINE_DEFAULT_TEST_FILES, nonTestFiles } from "../test-file-classification";
 import type { Task, TaskGraph } from "../../types";
@@ -50,13 +51,14 @@ export function skeletonHolderFiles(graph: TaskGraph, task: Task): readonly stri
 }
 
 /**
- * The contracts whose every bound file is a Skeleton the engine wrote. A test
- * of such a contract reaches missing behaviour only as a stub's marker. A file
- * that was there before, or one its Task stubs by hand, may fail in any way.
+ * The contracts whose every bound file is a Skeleton the engine wrote, so that
+ * missing behaviour is expected to show as a stub's marker, or as an assertion
+ * over one. A file that was there before, one its Task stubs by hand, or one
+ * found modified at a Contract Revision (`stale`), may fail in any way.
  */
 export function engineStubbedContracts({ export_bindings = [], skeletons = [] }: Pick<TaskGraph, "export_bindings" | "skeletons">): ReadonlySet<string> {
   const written = (binding: ExportBinding): boolean =>
-    skeletons.some(({ path, contract }) => path === binding.path && contract === binding.contract);
+    skeletons.some(({ path, contract, stale }) => stale === null && samePlanPath(path, binding.path) && contract === binding.contract);
   const unwritten = new Set(export_bindings.filter((binding) => !written(binding)).map(({ contract }) => contract));
   return new Set(export_bindings.map(({ contract }) => contract).filter((contract) => !unwritten.has(contract)));
 }

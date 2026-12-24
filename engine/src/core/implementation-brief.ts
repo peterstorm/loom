@@ -720,7 +720,7 @@ function contractTaskBlock(contract: AcceptanceContract, stubs: ContractStubAuth
         "that throws its `unimplemented: <name>` marker. The acceptance tests therefore import real modules and FAIL by that throw — never " +
         "by a missing import. Do not write a bound file: it belongs to the Task that implements it, and the engine never modifies a file " +
         "you or anyone else has changed. Anything else the tests import must exist when they run. A test that fails any other way (a null helper, " +
-        "a generator that can produce no value, a time limit) is broken, not RED: with an affected runner the engine keeps you working on it.")
+        "a generator that can produce no value, a time limit) is broken, not RED. When the engine wrote every stub and the project declares an affected runner, it keeps you working on such a test.")
       .with({ kind: "contract-task" }, () =>
         "- Stub every function the acceptance tests import, in this Task's other files, so the tests compile and FAIL by assertion or by a thrown \"not implemented\" — never by a missing import or a file that fails to load.")
       .exhaustive(),

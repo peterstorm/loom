@@ -2,7 +2,7 @@
 
 import { SaxesParser } from "saxes";
 import { match } from "ts-pattern";
-import { failureSign, type FailureSign } from "./failure-sign";
+import { failureSign, type FailureSign, type FailureText } from "./failure-sign";
 import type { DomainResult } from "./orchestration-contract/identity";
 import { checkWellFormedness, describeXmlWellFormednessDefect, type XmlWellFormednessDefect } from "./xml-well-formedness";
 
@@ -471,7 +471,7 @@ function readVitestReport(report: Record<string, unknown>): VitestReport {
 }
 
 /** A failure of a Vitest JSON report, which this reader takes no cause from. */
-const FAILED_WITHOUT_CAUSE: ReportedFailure = Object.freeze({ type: null, message: null, sign: "unstated" });
+const FAILED_WITHOUT_CAUSE = reportedFailure({ type: null, message: null, text: "" });
 
 /** The only two Vitest JSON statuses that say an assertion ran. */
 const VITEST_FAILED_STATUS = "failed";
@@ -793,6 +793,8 @@ export const parseTestcaseName = (raw: string | undefined): TestcaseName | null 
  * (`AssertionError` for a behavioral failure, `Error` for a thrown stub or a
  * file that never loaded) and its `message`, each exactly as written, or null,
  * and the `sign` its whole text gives of why it failed (`failure-sign.ts`).
+ * Where the report writes neither (Mocha), `message` is its text's first line.
+ * Made by `reportedFailure` alone, so a sign never contradicts its text.
  */
 export type ReportedFailure = Readonly<{ type: string | null; message: string | null; sign: FailureSign }>;
 
@@ -891,6 +893,16 @@ export const isCollectionErrorTestcase = (testcase: ReportTestcase): boolean =>
     .with("test", "zero-test", () => false)
     .exhaustive();
 
+export function reportedFailure(failure: FailureText): ReportedFailure {
+  const { type, message, text } = failure;
+  const inText = type === null && text.trim() !== "" ? firstLineOf(text.trimStart()) : null;
+  return Object.freeze({ type, message: message ?? inText, sign: failureSign(failure) });
+}
+
+function firstLineOf(text: string): string {
+  return text.replace(/\r?\n[^]*/u, "").trim();
+}
+
 /** The longest exception text a diagnostic carries. */
 const MAX_EXCEPTION_TEXT = 300;
 
@@ -899,7 +911,7 @@ const MAX_EXCEPTION_TEXT = 300;
  * message, bounded so a stack trace cannot flood a diagnostic.
  */
 export function reportedException(failure: ReportedFailure): string {
-  const message = failure.message?.split(/\r?\n/u)[0]?.trim() ?? "";
+  const message = firstLineOf(failure.message ?? "");
   const exception = [failure.type ?? "", message].filter((part) => part !== "").join(": ");
   if (exception === "") return "the report names no exception";
   return exception.length > MAX_EXCEPTION_TEXT ? `${exception.slice(0, MAX_EXCEPTION_TEXT)}…` : exception;
@@ -940,14 +952,10 @@ function projectTestcase(element: ReportElement): ReportTestcase | null {
     classname,
     name: element.attributes.name,
     skipped: element.children.some((child) => child.name === "skipped"),
-    failure: failure === undefined ? null : reportedFailure(failure),
+    failure: failure === undefined ? null : reportedFailure({
+      type: failure.attributes.type ?? null, message: failure.attributes.message ?? null, text: failure.text,
+    }),
   });
-}
-
-function reportedFailure({ attributes, text }: ReportElement): ReportedFailure {
-  const type = attributes.type ?? null;
-  const message = attributes.message ?? null;
-  return Object.freeze({ type, message, sign: failureSign({ type, message, text }) });
 }
 
 /**

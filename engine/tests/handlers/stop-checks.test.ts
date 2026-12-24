@@ -9,6 +9,7 @@
  * writes, and that every infrastructure fault fails open with a named note.
  */
 
+import { binding } from "../fixtures/skeleton-builders";
 import { attemptDigest, attemptRootAt } from "../fixtures/attempt-code-root";
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -675,8 +676,8 @@ describe("runStopChecks: failing open", () => {
     const digest = "a".repeat(64);
     const stubbedGraph = (frozen: FrozenVerificationManifest): TaskGraph => ({
       ...wave1Graph(frozen),
-      export_bindings: [{ path: "src/payload.ts", contract: "CT-1", exports: [{ name: "pay", alias: "Pay" }] as never }],
-      skeletons: [{ path: "src/payload.ts", contract: "CT-1", language: "typescript", origin: "created", engineSha256: digest, typesSha256: digest, stale: null }] as never,
+      export_bindings: [binding("src/payload.ts", "CT-1", ["pay", "PayFn"])],
+      skeletons: [{ path: "src/payload.ts", contract: "CT-1", language: "typescript", origin: "contract-stub", engineSha256: digest, typesSha256: digest, stale: null }],
     });
     const stopOver = (graphOf: typeof wave1Graph) => runStopChecks(
       input(manifest({ affected: true }), "T4", observed(changed(root, "src/ledger.ts")), undefined, graphOf),

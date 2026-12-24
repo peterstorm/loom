@@ -12,7 +12,8 @@ import {
   type AcceptanceContract,
   type AcceptanceTestcase,
 } from "../../src/core/acceptance-contract";
-import { classifyTestcase, readTestReport, reportTestcases, type ReportTestcase } from "../../src/core/structured-test-report";
+import { classifyTestcase,
+  reportedFailure, readTestReport, reportTestcases, type ReportTestcase } from "../../src/core/structured-test-report";
 import { contract, frozenPaths, surface, task } from "../fixtures/contract-status-fixtures";
 import { digest } from "../fixtures/acceptance-fixtures";
 
@@ -29,7 +30,7 @@ const frozen = (): AcceptanceContract => contract({
 const contractTask = task("T1", 1, [SURFACE.types, SURFACE.acceptance]);
 const report = (cases: readonly ReportTestcase[]) => ({ ok: true as const, value: cases });
 const testcase = (name: string, outcome: ReportTestcase["outcome"], file: string = SURFACE.acceptance, failureType = "AssertionError"): ReportTestcase =>
-  classifyTestcase({ file, classname: file, name, skipped: outcome === "skipped", failure: outcome === "failed" ? { type: failureType, message: null, sign: "assertion" } : null });
+  classifyTestcase({ file, classname: file, name, skipped: outcome === "skipped", failure: outcome === "failed" ? reportedFailure({ type: failureType, message: null, text: "" }) : null });
 const REPORT_DIGEST = digest("e");
 
 describe("stopCheckExpectation", () => {

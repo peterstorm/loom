@@ -34,7 +34,7 @@
 
 import { match } from "ts-pattern";
 import type { AcceptanceExpectation } from "./acceptance-contract/gate";
-import { judgeAffectedRun, renderBlockingAffectedFinding } from "./affected-stop-check";
+import { judgeAffectedRun, NO_RED_ASKED, renderBlockingAffectedFinding } from "./affected-stop-check";
 import type { AffectedRunVerdict, BlockingAffectedFinding } from "./affected-stop-check-types";
 import { declaredDeletions, retainedFiles } from "./declared-deletions";
 import { taskRolePolicy } from "./distill-task";
@@ -277,7 +277,7 @@ function judgedRun(run: MatrixTestRun, expectation: AcceptanceExpectation): Judg
   if (isStoppedRun(run)) return Object.freeze({ kind: "stopped", why: describeStoppedRun(run) });
   const report = reportOf(run);
   if (!report.ok) return unobservable(report.error);
-  const verdict = judgeAffectedRun(parseJunitTestcasesUnder(report.value.bytes, report.value.runRoot), expectation);
+  const verdict = judgeAffectedRun(parseJunitTestcasesUnder(report.value.bytes, report.value.runRoot), expectation, NO_RED_ASKED);
   return verdict.kind === "unobservable" ? unobservable(verdict.reason) : Object.freeze({ kind: "judged", verdict });
 }
 

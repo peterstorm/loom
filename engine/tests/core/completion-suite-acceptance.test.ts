@@ -18,7 +18,8 @@ import {
 import { canonicalJson, type JsonValue } from "../../src/core/review-packet";
 import { sha256Hex } from "../../src/core/digest";
 import type { ArtifactDigest } from "../../src/core/orchestration-contract";
-import { classifyTestcase, type ReportTestcase } from "../../src/core/structured-test-report";
+import { classifyTestcase,
+  reportedFailure, type ReportTestcase } from "../../src/core/structured-test-report";
 import { authorizeWaveCompletionSuite, freezeVerificationManifest } from "../../src/core/verification-manifest";
 import type { ActiveWaveGateRegistration, PlanContract } from "../../src/types";
 import { value } from "../fixtures/parse-result";
@@ -79,7 +80,7 @@ const contracts: readonly AcceptanceContract[] = (() => {
 const RED_EXPECTATION = acceptanceExpectation(contracts, TASKS, 1);
 
 const testcase = (name: string, outcome: ReportTestcase["outcome"], classname = "tests/acceptance/payload.acceptance.test.ts"): ReportTestcase =>
-  classifyTestcase({ file: classname, classname, name, skipped: outcome === "skipped", failure: outcome === "failed" ? { type: "AssertionError", message: null, sign: "assertion" } : null });
+  classifyTestcase({ file: classname, classname, name, skipped: outcome === "skipped", failure: outcome === "failed" ? reportedFailure({ type: "AssertionError", message: null, text: "" }) : null });
 
 function result(
   exitCode: number,

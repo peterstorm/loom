@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   classLevelErrorOf,
   classifyTestcase,
+  reportedFailure,
   describeClassLevelError,
   isCollectionErrorTestcase,
   readTestReport,
@@ -178,7 +179,7 @@ describe("reportTestcases — the per-testcase projection of a JUnit report", ()
 
   it("names a class-level error's class with whatever of the exception the report wrote", () => {
     const at = (type: string | null, message: string | null): string => {
-      const testcase = classifyTestcase({ file: "com.acme.SetupIT", classname: "com.acme.SetupIT", name: "", skipped: false, failure: { type, message, sign: "other" } });
+      const testcase = classifyTestcase({ file: "com.acme.SetupIT", classname: "com.acme.SetupIT", name: "", skipped: false, failure: reportedFailure({ type, message, text: "" }) });
       if (testcase.kind !== "class-level-error") throw new Error("fixture is not a class-level error");
       return describeClassLevelError(classLevelErrorOf(testcase));
     };
@@ -199,7 +200,7 @@ describe("reportTestcases — the per-testcase projection of a JUnit report", ()
 
 describe("classifyTestcase — the one classification of a testcase entry", () => {
   const failures: fc.Arbitrary<ReportedFailure | null> = fc.option(
-    fc.record({ type: fc.option(fc.string(), { nil: null }), message: fc.option(fc.string(), { nil: null }), sign: fc.constantFrom("assertion", "stub", "unstated", "other") }),
+    fc.record({ type: fc.option(fc.string(), { nil: null }), message: fc.option(fc.string(), { nil: null }), text: fc.string() }).map(reportedFailure),
     { nil: null },
   );
   const names = (classname: string): fc.Arbitrary<string | undefined> =>
@@ -235,7 +236,7 @@ describe("classifyTestcase — the one classification of a testcase entry", () =
   });
 
   it("Vitest's synthetic case for a file that never loaded is a collection error, not a class-level error", () => {
-    const failure = { type: "Error", message: null, sign: "other" } as const;
+    const failure = reportedFailure({ type: "Error", message: null, text: "" });
     expect(classifyTestcase({ file: "tests/a.test.ts", classname: "tests/a.test.ts", name: "tests/a.test.ts", skipped: false, failure }).kind)
       .toBe("collection-error");
   });

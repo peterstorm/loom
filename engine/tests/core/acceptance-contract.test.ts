@@ -1,4 +1,3 @@
-import { failureSign } from "../../src/core/failure-sign";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
@@ -31,7 +30,8 @@ import {
   type FailedReportTestcase,
   type FrozenPathObservation,
 } from "../../src/core/acceptance-contract";
-import { classifyTestcase, type ReportTestcase } from "../../src/core/structured-test-report";
+import { classifyTestcase,
+  reportedFailure, type ReportTestcase } from "../../src/core/structured-test-report";
 import type { PlanContract } from "../../src/types";
 import { ACCEPTANCE_RED_WINDOW } from "../../src/core/verification-policy";
 import { digest, seen } from "../fixtures/acceptance-fixtures";
@@ -82,7 +82,7 @@ const testcase = (
   classname,
   name,
   skipped: outcome === "skipped",
-  failure: outcome === "failed" ? { type: failureType, message: failureMessage, sign: failureSign({ type: failureType, message: failureMessage, text: "" }) } : null,
+  failure: outcome === "failed" ? reportedFailure({ type: failureType, message: failureMessage, text: "" }) : null,
 });
 
 const RED_REPORT: readonly ReportTestcase[] = [
@@ -545,7 +545,7 @@ describe("Bun-shaped testcases — the gate attributes by file, never by the des
   // Bun writes the describe chain (empty at top level) as classname and the
   // test file as `file`; reading classname would attribute nothing.
   const bun = (name: string, classname: string, file = "tests/acceptance/payload.acceptance.test.ts"): ReportTestcase =>
-    classifyTestcase({ file, classname, name, skipped: false, failure: { type: "AssertionError", message: null, sign: "assertion" } });
+    classifyTestcase({ file, classname, name, skipped: false, failure: reportedFailure({ type: "AssertionError", message: null, text: "" }) });
   it("observes, judges and classifies a describe-titled and a top-level testcase by their file", () => {
     const expectation = acceptanceExpectation([contract()], TASKS, 1);
     const cases = [bun(ROSTER[0].name, "payload"), bun(ROSTER[1].name, "")];

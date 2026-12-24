@@ -279,8 +279,10 @@ export type BlockingAffectedFinding =
 
 /** One failing testcase of a frozen acceptance file that the Task's Wave
  *  expects RED, by the Wave Gate's rule (`isExpectedRedAcceptanceFailure`):
- *  reported, never blocking. `file` is the declared acceptance path. */
-export type ExcusedAcceptanceTestcase = Readonly<{ file: string; name: string }>;
+ *  reported, never blocking. `file` is the declared acceptance path.
+ *  `causeUnstated` marks one that was asked why it failed, over stubs the
+ *  engine wrote, and whose report does not say: nobody checked it. */
+export type ExcusedAcceptanceTestcase = Readonly<{ file: string; name: string; causeUnstated: boolean }>;
 
 /** The verdict on one affected run's JUnit report. A report with zero
  *  testcases is `passed` with `zero-tests` (AS-023). The stop reads a pass
@@ -299,8 +301,8 @@ export type AffectedRunVerdict =
 /** `judgeAffectedRun`: pure and total over the parsed report and what the
  *  Task's Wave owes each contract (`graphAcceptanceExpectation(graph, wave)`).
  *  `stubbed` names the contracts whose REDs must show why they failed
- *  (`engineStubbedContracts`); without it no RED is asked. */
-export type JudgeAffectedRunFn = (projection: JunitTestcasesResult, expectation: AcceptanceExpectation, stubbed?: ReadonlySet<string>) => AffectedRunVerdict;
+ *  (`engineStubbedContracts`), or is `NO_RED_ASKED`. */
+export type JudgeAffectedRunFn = (projection: JunitTestcasesResult, expectation: AcceptanceExpectation, stubbed: ReadonlySet<string>) => AffectedRunVerdict;
 
 // --- Stop shell ---
 
@@ -493,7 +495,8 @@ export const ACCEPTANCE_BLOCK_HEADING = "## Acceptance stop check";
  *  `— was skipped, but …`, or, for one that failed of something else,
  *  `— failed, but not by an assertion or a stub's marker: <exception>`;
  *  the run's expected-RED acceptance failures follow under
- *  `AFFECTED_EXCUSED_HEADING`, each reading `- '<name>' (<file>)`. */
+ *  `AFFECTED_EXCUSED_HEADING`, each reading `- '<name>' (<file>)`, and, for one
+ *  with `causeUnstated`, `— not checked: the report does not say why it failed`. */
 export const AFFECTED_BLOCK_HEADING = "## Affected-test stop check";
 
 /** The heading of the Task mutation check's part of a block message. It is
