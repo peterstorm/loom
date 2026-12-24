@@ -59,8 +59,8 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 24 files |
-| `engine/` | The engine: 789 src files / ~209.4k lines TS; `engine/tests/` holds 1204 TS files / ~326.1k lines (fixtures and helpers included), of which 1038 test files are executed (1013 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 49 modules / 17.1k lines | — |
+| `engine/` | The engine: about 790 src files / 210k lines TS; `engine/tests/` holds about 1200 TS files / 326k lines (fixtures and helpers included) | — |
+| `pi/` | Pi adapter: about 50 modules / 17k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
@@ -1277,9 +1277,10 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1038 executed test files / ~326.1k lines** — 1013 under `engine/tests/` (1204 TS files there
-  including fixtures and helpers; core 429 test files, handlers 222, pi 66,
-  linter 47, orchestration 51, utils 39, machine 34, acceptance 20, security 20, …)
+- **About 1040 executed test files** (326k lines of TS under `engine/tests/`,
+  fixtures and helpers included) — most under `engine/tests/`
+  (by directory, about: core 430, handlers 220, pi 65, linter 45, orchestration 50,
+  utils 40, machine 35, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
@@ -1682,7 +1683,7 @@ scope-classification.ts — standalone-review scope policy ·
 security-* (adjudication/audit-contract/audit-start/coverage/disposition/findings/lenses/lens-select/reports/sandbox/verification) — the audit program's pure machinery ·
 served-model.ts — which model a provider serves right now, decided from what the shell observed ·
 served-model-cause.ts — why a `served` routing target's model is unknown, as one closed union ·
-settled-types-notice.ts — the types files that replaced the plan's sketch of them, said to implementers and Wave reviewers alike (ADR-0169) ·
+settled-types-notice.ts — the types files that replaced the plan's sketch of them, said to implementers, Wave reviewers and their verifiers alike (ADR-0169) ·
 set-phase.ts — the `set-phase` loop-back: an operator moves `current_phase` back, optionally dropping one artifact ·
 sibling-entry-point.ts — the one plan shape the plan model and the owner-verification core share, in a dependency-free leaf ·
 spawn-admission.ts — the pure decision that accepts or blocks one Pi subagent spawn batch before any state mutation ·
@@ -1810,7 +1811,7 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, 781 ln); agy worker machinery (agy-worker-tool,
+extension.ts (registration shell, about 780 ln); agy worker machinery (agy-worker-tool,
 agy-worker-boundary, agy-worker-brief, agy-worker-receipt, agy-worker, agy-workspace — optional
 headless Antigravity backend with isolated worktree/read-only launch and
 fail-closed hook receipt); spawn machinery (spawn-{claims,
