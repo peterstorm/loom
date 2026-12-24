@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { HookResult, TaskGraph } from "../types";
 import {
   locateDeclaredTaskGraph,
@@ -49,8 +49,8 @@ import {
   type DistillSnapshotPort,
 } from "../core/distill-snapshot";
 import { distillSnapshotRef, isDistillTask } from "../core/distill-task";
-import { canonicalTaskGraphPath, projectRootOfCanonicalStatePath } from "../core/engine-owned-paths";
-import { STATE_PATH_VARIABLE } from "../core/state-file-location";
+import { canonicalTaskGraphPath } from "../core/engine-owned-paths";
+import { governsAgentWorktrees } from "../orchestration/attempt-worktrees-default";
 import { isolatesAttempts } from "../core/verification-manifest";
 import { nonEmpty, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
 import { attemptGraphOf } from "../orchestration/attempt-code-root";
@@ -143,15 +143,6 @@ function spawnTaskGraph(spawnCwd: string | undefined): DomainResult<SpawnTaskGra
   }
   const declared = locateDeclaredTaskGraph(spawnCwd);
   return declared.ok ? success({ statePath: declared.value.graphPath, base: declared.value.base }) : declared;
-}
-
-/**
- * Whether an agent's hooks, started inside a worktree of `root`, will find this
- * State File. A relative `LOOM_STATE_PATH` names another file there.
- */
-function governsAgentWorktrees(statePath: string, root: string): boolean {
-  const override = process.env[STATE_PATH_VARIABLE];
-  return override ? isAbsolute(override) : projectRootOfCanonicalStatePath(resolve(statePath)) === root;
 }
 
 /**

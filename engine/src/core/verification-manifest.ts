@@ -28,8 +28,11 @@ import { sha256Bytes, sha256Hex } from "./digest";
 import {
   ATTEMPT_WORKTREES_USES,
   mayCopyIntoAttempt,
+  isOwnWorktrees,
+  OWN_WORKTREES,
   SHARED_MAIN_TREE,
   type AttemptWorktreesSetting,
+  type OwnWorktrees,
 } from "./attempt-worktrees-setting";
 import { DISTILL_PASS_SETTINGS, type DistillPassSetting } from "./distill-pass-setting";
 import {
@@ -158,7 +161,7 @@ export type VerificationManifest =
       distillPass?: DistillPassSetting;
       /** Whether a Task's stop asks for its mutation check (ADR-0071); absent means `on`. */
       taskMutationCheck?: TaskMutationCheckSetting;
-      /** Whether a Task attempt works in a worktree of its own (ADR-0167); absent means it does not. */
+      /** Whether a Task attempt works in a worktree of its own (ADR-0167); absent, population decides (`isolatingAttemptsByDefault`). */
       attemptWorktrees?: AttemptWorktreesSetting;
     }>;
 
@@ -191,9 +194,11 @@ type FrozenVerificationManifestBase = Readonly<{
  * `taskMutationCheck` is the operator's Task-mutation-check switch (ADR-0071),
  * frozen and read the same way (`taskMutationCheckSetting`).
  *
- * `attemptWorktrees` is the operator's switch for attempts in worktrees of
- * their own (ADR-0167), frozen the same way; `attemptWorktreesSetting` reads
- * it, absent as off.
+ * `attemptWorktrees` says whether attempts work in worktrees of their own
+ * (ADR-0167): the operator's switch, or the one `on` population seals under
+ * either source where none was declared (`isolatingAttemptsByDefault`). Absent
+ * means off (`attemptWorktreesSetting`): attempts could not be isolated, or the
+ * TaskGraph was frozen before population decided it.
  */
 export type FrozenVerificationManifest =
   | FrozenVerificationManifestBase & Readonly<{
@@ -204,7 +209,7 @@ export type FrozenVerificationManifest =
       testFiles?: EngineDefaultTestFiles;
       distillPass?: never;
       taskMutationCheck?: never;
-      attemptWorktrees?: never;
+      attemptWorktrees?: OwnWorktrees;
     }>
   | FrozenVerificationManifestBase & Readonly<{
       source: OperatorFileSource;
@@ -892,9 +897,9 @@ type FrozenOptionalFields = Readonly<{
   attemptWorktrees: AttemptWorktreesSetting | null;
 }>;
 
-/** What the engine default seals beside its classification: no runner and no declared switch. */
+/** What the engine default seals beside its classification and where attempts work: no runner and no declared switch. */
 const NOTHING_DECLARED = {
-  acceptanceRunner: null, affectedRunner: null, distillPass: null, taskMutationCheck: null, attemptWorktrees: null,
+  acceptanceRunner: null, affectedRunner: null, distillPass: null, taskMutationCheck: null,
 } as const;
 
 function manifestAuthorityJson(
@@ -931,9 +936,9 @@ function manifestAuthorityJson(
 const ENGINE_DEFAULT_SOURCE: EngineDefaultSource = freeze({ kind: "engine-default" as const });
 
 /** What a frozen manifest is sealed from: the engine default authorizes nothing,
- *  and carries at most the engine-default classification. */
+ *  and carries at most the engine-default classification and where attempts work. */
 type FrozenAuthority =
-  | Readonly<{ kind: "engine-default"; testFiles: EngineDefaultTestFiles | null }>
+  | Readonly<{ kind: "engine-default"; testFiles: EngineDefaultTestFiles | null; attemptWorktrees: OwnWorktrees | null }>
   | FrozenOptionalFields & Readonly<{
       kind: "operator-file";
       source: OperatorFileSource;
@@ -942,16 +947,18 @@ type FrozenAuthority =
 
 type EngineDefaultFrozenManifest = Extract<FrozenVerificationManifest, Readonly<{ source: EngineDefaultSource }>>;
 type OperatorFileFrozenManifest = Extract<FrozenVerificationManifest, Readonly<{ source: OperatorFileSource }>>;
+type EngineDefaultAuthority = Extract<FrozenAuthority, { kind: "engine-default" }>;
 type OperatorFileAuthority = Extract<FrozenAuthority, { kind: "operator-file" }>;
 
-function engineDefaultManifest(testFiles: EngineDefaultTestFiles | null): EngineDefaultFrozenManifest {
+function engineDefaultManifest({ testFiles, attemptWorktrees }: EngineDefaultAuthority): EngineDefaultFrozenManifest {
   return freeze({
     schemaVersion: VERIFICATION_MANIFEST_SCHEMA_VERSION,
     kind: "frozen-verification-manifest",
     source: ENGINE_DEFAULT_SOURCE,
-    manifestDigest: digestJson(manifestAuthorityJson(ENGINE_DEFAULT_SOURCE, [], { ...NOTHING_DECLARED, testFiles })),
+    manifestDigest: digestJson(manifestAuthorityJson(ENGINE_DEFAULT_SOURCE, [], { ...NOTHING_DECLARED, testFiles, attemptWorktrees })),
     projectChecks: Object.freeze([] as const),
     ...(testFiles === null ? {} : { testFiles }),
+    ...(attemptWorktrees === null ? {} : { attemptWorktrees }),
   });
 }
 
@@ -975,27 +982,46 @@ function operatorFileManifest(authority: OperatorFileAuthority): OperatorFileFro
 }
 
 function frozenManifest(authority: FrozenAuthority): FrozenVerificationManifest {
-  return authority.kind === "engine-default" ? engineDefaultManifest(authority.testFiles) : operatorFileManifest(authority);
+  return authority.kind === "engine-default" ? engineDefaultManifest(authority) : operatorFileManifest(authority);
 }
 
 /** The authority a freezer seals: the classification is always present. */
 type I6EraAuthority =
-  | Readonly<{ kind: "engine-default"; testFiles: EngineDefaultTestFiles }>
+  | EngineDefaultAuthority & Readonly<{ testFiles: EngineDefaultTestFiles }>
   | OperatorFileAuthority & Readonly<{ testFiles: FrozenTestFiles }>;
 
 /** Seal an authority that carries its classification, keeping it on the result's type. */
 function i6EraManifest(authority: I6EraAuthority): I6EraVerificationManifest {
   return authority.kind === "engine-default"
-    ? freeze({ ...engineDefaultManifest(authority.testFiles), testFiles: authority.testFiles })
+    ? freeze({ ...engineDefaultManifest(authority), testFiles: authority.testFiles })
     : freeze({ ...operatorFileManifest(authority), testFiles: authority.testFiles });
 }
 
-const ENGINE_DEFAULT_MANIFEST = i6EraManifest({ kind: "engine-default", testFiles: ENGINE_DEFAULT_TEST_FILES });
-const PRE_I6_ENGINE_DEFAULT_MANIFEST = frozenManifest({ kind: "engine-default", testFiles: null });
+const ENGINE_DEFAULT_MANIFEST = i6EraManifest({ kind: "engine-default", testFiles: ENGINE_DEFAULT_TEST_FILES, attemptWorktrees: null });
+const PRE_I6_ENGINE_DEFAULT_MANIFEST = frozenManifest({ kind: "engine-default", testFiles: null, attemptWorktrees: null });
+
+/** `manifest` sealed again so that attempts work in worktrees of their own, or as it is when the operator said where they work. */
+export function isolatingAttemptsByDefault(manifest: I6EraVerificationManifest): I6EraVerificationManifest {
+  if (manifest.attemptWorktrees !== undefined) return manifest;
+  return manifest.source.kind === "engine-default"
+    ? i6EraManifest({ kind: "engine-default", testFiles: ENGINE_DEFAULT_TEST_FILES, attemptWorktrees: OWN_WORKTREES })
+    : i6EraManifest({
+        kind: "operator-file",
+        source: manifest.source,
+        checks: manifest.projectChecks,
+        acceptanceRunner: manifest.acceptanceRunner ?? null,
+        affectedRunner: manifest.affectedRunner ?? null,
+        testFiles: manifest.testFiles,
+        distillPass: manifest.distillPass ?? null,
+        taskMutationCheck: manifest.taskMutationCheck ?? null,
+        attemptWorktrees: OWN_WORKTREES,
+      });
+}
 
 /**
- * The authority population freezes when `.loom/verification-manifest.json` is
- * absent. It can never accept project commands, and it carries the engine
+ * The authority of a project with no `.loom/verification-manifest.json`, which
+ * population seals again where attempts can be isolated
+ * (`isolatingAttemptsByDefault`). It can never accept project commands, and it carries the engine
  * default test-file classification (FR-014).
  */
 export function defaultVerificationManifest(): I6EraVerificationManifest {
@@ -1193,8 +1219,9 @@ function frozenFieldErrors(fields: FrozenFields): string[] {
   if (engineDefault && taskMutationCheck !== null) {
     errors.push("frozenVerificationManifest engine-default source cannot carry a taskMutationCheck setting");
   }
-  if (engineDefault && attemptWorktrees !== null) {
-    errors.push("frozenVerificationManifest engine-default source cannot carry an attemptWorktrees setting");
+  const worktrees = valueOrNull(attemptWorktrees);
+  if (engineDefault && worktrees !== null && !isOwnWorktrees(worktrees)) {
+    errors.push("frozenVerificationManifest engine-default source cannot carry a declared attemptWorktrees setting");
   }
   if (!declaredDigest.ok) errors.push(`frozenVerificationManifest.manifestDigest: ${declaredDigest.error.message}`);
   if (engineDefault && checks.ok && checks.value.length > 0) {
@@ -1215,6 +1242,8 @@ function canonicalFrozenManifest(
         kind: "engine-default",
         // frozenFieldErrors refused an operator-manifest classification under this source.
         testFiles: frozenTestFiles === null ? null : ENGINE_DEFAULT_TEST_FILES,
+        // Nor did it admit any setting but population's own.
+        attemptWorktrees: valueOrNull(fields.attemptWorktrees) === null ? null : OWN_WORKTREES,
       })
     : frozenManifest({
         kind: "operator-file",

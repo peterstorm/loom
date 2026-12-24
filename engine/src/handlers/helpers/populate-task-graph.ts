@@ -17,14 +17,18 @@ import { taskGraphPath } from "../../config";
 import { runningEngineIdentity, StateManager } from "../../state-manager";
 import { productionModelBindingDeps, type ParsedPlan, type PlanBindingDeps } from "./validate-model-bindings";
 import { admitDecomposition, observeRecordedPlan, renderAdmissionFailure } from "./decompose-admission";
+import { renderWorktreesDefault } from "../../core/attempt-worktrees-setting";
+import { observeWorktreesDefault } from "../../orchestration/attempt-worktrees-default";
 import { observePopulationAuthority, type CanonicalGitRootObservation, type PopulationAuthority } from "./population-authority";
 import { populationPlanDesignRequirement } from "../../core/plan-design-review";
 import { argumentValue, hasFlag } from "./cli-args";
 import {
   VERIFICATION_MANIFEST_SOURCE_PATH,
   deriveProjectVerificationCoverage,
+  isolatingAttemptsByDefault,
   renderProjectVerificationCoverage,
   type FrozenVerificationManifest,
+  type I6EraVerificationManifest,
 } from "../../core/verification-manifest";
 import { observeSpecIndex } from "../../orchestration/spec-index-observation";
 import { specIndexUnavailableMessage } from "../../core/requirement-coverage";
@@ -199,14 +203,15 @@ async function populateFromDecompose(
     bindingDeps,
   });
   if (admission.kind !== "admitted") return { kind: "error", message: renderAdmissionFailure(admission) };
-  const prepared = preparePopulation(authority.value, existing.value, admission.decompose, admission.plan, parsedArgs.value);
+  const { manifest, notice } = settleAttemptWorktrees(authority.value.manifest, statePath);
+  const prepared = preparePopulation({ ...authority.value, manifest }, existing.value, admission.decompose, admission.plan, parsedArgs.value);
   if (!prepared.ok) return prepared.result;
   const applied = await applyPopulation(
     store, existing.value, prepared.value.command, admission.plan, reply.digest, prepared.value.runnerHint,
   );
   if (!applied.ok) return applied.result;
   announcePinnedEngine(applied.value.state, materialize);
-  return populatedResult(applied.value, prepared.value.manifest);
+  return populatedResult(applied.value, prepared.value.manifest, notice);
 }
 
 /**
@@ -403,8 +408,21 @@ async function applyPopulation(
   return applied.ok ? { ok: true, value: applied.value } : refusal(applied.message);
 }
 
+/**
+ * The manifest to freeze, with where attempts work settled for good (ADR-0167),
+ * and what to tell an operator who did not declare it, null when they did.
+ */
+function settleAttemptWorktrees(
+  manifest: I6EraVerificationManifest,
+  statePath: string,
+): Readonly<{ manifest: I6EraVerificationManifest; notice: string | null }> {
+  if (manifest.attemptWorktrees !== undefined) return { manifest, notice: null };
+  const decided = observeWorktreesDefault(statePath);
+  return { manifest: decided.use === "on" ? isolatingAttemptsByDefault(manifest) : manifest, notice: renderWorktreesDefault(decided) };
+}
+
 /** What population reports: the summary and notices on stderr, the frozen verification coverage to the session. */
-function populatedResult(populated: PopulatedGraph, manifest: FrozenVerificationManifest): HookResult {
+function populatedResult(populated: PopulatedGraph, manifest: FrozenVerificationManifest, worktrees: string | null): HookResult {
   process.stderr.write(`${populationSummary(populated)}\n`);
   // Rendered from the persisted observation, the one record later readers see.
   const observation = populated.state.proof_boundary_observation;
@@ -414,6 +432,7 @@ function populatedResult(populated: PopulatedGraph, manifest: FrozenVerification
   // not choose says so, beside the summary that shows none was added.
   const distillNote = distillPlanNote(populated.distillPlan);
   if (distillNote !== null) process.stderr.write(`${distillNote}\n`);
+  if (worktrees !== null) process.stderr.write(`${worktrees}\n`);
   const evidenceNotice = testEvidenceModeNotice(populated.state.test_evidence, manifest);
   process.stderr.write(`${evidenceNotice}\n`);
   const unjudgedNotice = unjudgedWavesNotice(populated.state).map((line) => `${line}.`);
@@ -426,6 +445,7 @@ function populatedResult(populated: PopulatedGraph, manifest: FrozenVerification
       "later source edits do not change this TaskGraph's frozen authority." +
       (boundaryNotice === null ? "" : ` ${boundaryNotice}`) +
       (distillNote === null ? "" : ` ${distillNote}`) +
+      (worktrees === null ? "" : ` ${worktrees}`) +
       ` ${[evidenceNotice, ...unjudgedNotice].join(" ")}`,
   };
 }

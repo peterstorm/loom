@@ -157,6 +157,20 @@ function stateBytes(path: string): string {
   return readFileSync(path, "utf-8");
 }
 
+/** What `run` returned, and everything it wrote to stderr. */
+async function hearing<Result>(run: () => Promise<Result>): Promise<Readonly<{ result: Result; stderr: string }>> {
+  const chunks: string[] = [];
+  const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    chunks.push(String(chunk));
+    return true;
+  });
+  try {
+    return { result: await run(), stderr: chunks.join("") };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
 function existingTask(id: string, status: Task["status"]): Task {
   return taskFixture({ id, description: "x", agent: "code-implementer-agent", wave: 1, status, depends_on: [] });
 }
@@ -406,18 +420,10 @@ describe("populate-task-graph — protected verification manifest authority", ()
       materialized.push(revision);
       return { kind: "materialized", root: "/store/copy", retired: [] };
     });
-    const stderr: string[] = [];
-    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
-      stderr.push(String(chunk));
-      return true;
-    });
-    try {
-      expect((await handler(decomposeJson(plan), [])).kind).toBe("passthrough");
-    } finally {
-      spy.mockRestore();
-    }
+    const { result, stderr } = await hearing(() => handler(decomposeJson(plan), []));
+    expect(result.kind).toBe("passthrough");
     expect(materialized).toEqual([runningEngineIdentity().revision]);
-    expect(stderr.join("")).toContain("is materialized at /store/copy");
+    expect(stderr).toContain("is materialized at /store/copy");
   });
 
   it("materializes nothing for a self-hosted graph, which runs the checkout (ADR-0115)", async () => {
@@ -432,19 +438,11 @@ describe("populate-task-graph — protected verification manifest authority", ()
       materializations += 1;
       return () => ({ kind: "materialized", root: "/store/copy", retired: [] });
     });
-    const stderr: string[] = [];
-    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
-      stderr.push(String(chunk));
-      return true;
-    });
-    try {
-      expect((await handler(decomposeJson(plan), [])).kind).toBe("passthrough");
-    } finally {
-      spy.mockRestore();
-    }
+    const { result, stderr } = await hearing(() => handler(decomposeJson(plan), []));
+    expect(result.kind).toBe("passthrough");
     expect((JSON.parse(stateBytes(statePath)) as TaskGraph).engine_revision).toEqual({ schemaVersion: 1, kind: "self-hosted" });
     expect(materializations).toBe(0);
-    expect(stderr.join("")).not.toContain("materialized");
+    expect(stderr).not.toContain("materialized");
   });
 
   it("records self-hosted when the repository holds the engine package, a pin otherwise (loom#198, Cause 4)", () => {
@@ -455,6 +453,44 @@ describe("populate-task-graph — protected verification manifest authority", ()
       .toEqual({ kind: "observed", pin: { schemaVersion: 1, kind: "pinned", revision, adoptions: [] } });
     expect(observeEngineRevision({ kind: "not-a-repository", cause: "fixture" }, { packageRoot: "/plugins/loom", revision }))
       .toEqual({ kind: "observed", pin: { schemaVersion: 1, kind: "pinned", revision, adoptions: [] } });
+  });
+
+  it.each([
+    ["isolates attempts by default, and says which ignored files they lack", manifestDocument(), "on"],
+    ["keeps a declared off, and says nothing", { ...manifestDocument(), schemaVersion: 2, attemptWorktrees: { use: "off", ignoredFiles: [] } }, "off"],
+  ] as const)("%s", async (_case, manifest, use) => {
+    const dir = tempDir();
+    execFileSync("git", ["init", "--quiet"], { cwd: dir });
+    const plan = modelFreePlan(dir);
+    const statePath = writeState(dir, plan, []);
+    writeManifest(dir, manifest);
+    writeFileSync(join(dir, ".gitignore"), ".env\n");
+    writeFileSync(join(dir, ".env"), "");
+    execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--quiet", "--allow-empty", "-m", "fixture"], { cwd: dir });
+    process.chdir(dir);
+
+    const { result, stderr } = await hearing(() => populate(decomposeJson(plan), []));
+
+    expect(result.kind, JSON.stringify(result)).toBe("passthrough");
+    expect((JSON.parse(stateBytes(statePath)) as TaskGraph).verification_manifest?.attemptWorktrees).toEqual({ use, ignoredFiles: [] });
+    const said = result.kind === "passthrough" ? result.systemMessage ?? "" : "";
+    expect(said.includes("works in a Git worktree of its own")).toBe(use === "on");
+    expect(said.includes("here: .env")).toBe(use === "on");
+    expect(stderr.includes("here: .env")).toBe(use === "on");
+    expect(stderr).not.toContain("null");
+  });
+
+  it("tells a project whose attempts cannot be isolated why, and freezes no setting", async () => {
+    const dir = tempDir();
+    execFileSync("git", ["init", "--quiet"], { cwd: dir });
+    const plan = modelFreePlan(dir);
+    const statePath = writeState(dir, plan, []);
+    process.chdir(dir);
+
+    expect(await populate(decomposeJson(plan), [])).toMatchObject({
+      kind: "passthrough", systemMessage: expect.stringContaining("Task attempts share the main tree: the repository has no commit to start a worktree from."),
+    });
+    expect((JSON.parse(stateBytes(statePath)) as TaskGraph).verification_manifest).toEqual(defaultVerificationManifest());
   });
 
   it("prefers the Git root and preserves custom-layout compatibility inside a repository", async () => {

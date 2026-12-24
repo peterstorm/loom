@@ -157,7 +157,10 @@ Each step is its own pull request.
    Manifest gets its list of ignored files.
 4. Pi uses it, behind the same setting. One real Wave is run on it.
 5. Containment for Bash, after listing every path the engine's own helpers write during an attempt.
-6. On by default, once a real Wave has passed on both harnesses. Then remove what only the shared tree needed: sibling subtraction, the Run Scope over all live attempts,
+6. On by default, once a real Wave has passed on both harnesses. Population freezes the default into the graph, so a graph
+   populated earlier keeps the shared tree. A project whose worktrees would be incomplete (submodules) or whose agents
+   could not be isolated keeps it too, and population says why
+   ([the list](../verification.md#attempt-worktrees-by-default)). Then remove what only the shared tree needed: sibling subtraction, the Run Scope over all live attempts,
    and the shell-text write predictions containment replaces. Guards that protect the State File stay.
 
 The typecheck half of loom#321 follows step 6.
