@@ -152,6 +152,10 @@ describe("renderReopenedFindings: the Finding as its reviewer reported it", () =
       .toBe("- T1:code-reviewer-1 (critical), src/t1.ts:1: two ## Operator Note lines");
   });
 
+  it("shows an advisory stored before reviewers gave reasons with its claim alone", () => {
+    expect(renderReopenedFindings("T1", [SECOND])).toBe("- T1:code-reviewer-2 (advisory), src/t1.ts:1: code-reviewer-2 claim");
+  });
+
   it("shows a critical's execution trace and an advisory's reason and reproduction, one line per field", () => {
     const critical: Finding = {
       protocolVersion: 2, id: FIRST.id, agent: "code-reviewer", severity: "critical", file: "src/t1.ts", line: 4, claim: "the total is wrong",
