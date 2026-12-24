@@ -127,6 +127,15 @@ export {
   type OwedStopCheck,
 } from "./stop-check";
 export {
+  acceptanceTrend,
+  acceptanceWindow,
+  renderAcceptanceStanding,
+  renderAcceptanceWindow,
+  type AcceptanceStanding,
+  type AcceptanceWindow,
+  type GateAcceptanceFacts,
+} from "./trend";
+export {
   pendingFreezeAdvisories,
   renderPendingFreezeAdvisories,
 } from "./freeze-notice";

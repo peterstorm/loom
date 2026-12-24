@@ -5,7 +5,9 @@
  * and commits completion of one protected Wave. Every phase lives in its own
  * module and answers with a WavePhase; starting and replacing a run live in
  * wave-gate-start.ts and wave-gate-replacement.ts. */
-import { canonicalStructuralEquals } from '../../../core/orchestration-contract';
+import { canonicalStructuralEquals, nonEmpty } from '../../../core/orchestration-contract';
+import type { CompletedWaveGateRegistration } from '../../../types';
+import { waveAcceptanceNotice } from '../../../core/contract-status';
 import { isRecord } from '../../../core/plain-record';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { observeTaskGraphProjectBoundary, TASK_GRAPH_PATH } from '../../../config';
@@ -78,6 +80,15 @@ function verifyCompletedWaveProtocols(handle: RunDirHandle, registration: Regist
   }
 }
 
+/** The `done` action of a completed Wave: its receipt, and how the acceptance tests its gate ran stand (loom#278). */
+function completedWaveAction(
+  graph: TaskGraph,
+  { runId, wave, completionReceipt }: CompletedWaveGateRegistration,
+): FacadeDriveResult {
+  const acceptanceStanding = nonEmpty(waveAcceptanceNotice(graph, wave));
+  return { ok: true, action: { kind: "done", runId, outcome: completionReceipt, ...(acceptanceStanding === null ? {} : { acceptanceStanding }) } };
+}
+
 /**
  * Resume a Wave Gate run. `catalog` is the catalog a Refutation Panel with no
  * record is minted under: today's in production; a replay of a run written
@@ -133,7 +144,7 @@ async function resumeWaveGateAfter(
         if (history === undefined || !provenEqualTo(history.completionReceipt, receipt)) {
           return waveBlocked(handle, "terminal Wave Gate checkpoint does not match protected completion history");
         }
-        return { ok: true, action: { kind: "done", runId: handle.runId, outcome: receipt } };
+        return completedWaveAction(graph, history);
       }
       return waveBlocked(handle, `unknown or non-terminal Wave Gate checkpoint kind: ${String(raw.kind ?? "missing")}`);
     }
@@ -154,7 +165,7 @@ async function resumeWaveGateAfter(
         kind: "wave-gate-done",
         receipt: completed.completionReceipt,
       }));
-      return { ok: true, action: { kind: "done", runId: handle.runId, outcome: completed.completionReceipt } };
+      return completedWaveAction(graph, completed);
     }
     const active = graph.active_wave_gate;
     if (active === undefined || active.runId !== handle.runId || active.wave !== registration.input.wave ||
@@ -268,7 +279,7 @@ async function resumeWaveGateAfter(
         : commit;
     });
     await handle.writeCheckpoint(JSON.stringify({ schemaVersion: 1, kind: "wave-gate-done", receipt: committed.receipt }));
-    return { ok: true, action: { kind: "done", runId: handle.runId, outcome: committed.receipt } };
+    return completedWaveAction(committed.graph, committed.completedRegistration);
   } catch (error) {
     return waveBlocked(handle, reportUncaughtWaveGateFailure(handle.runId, error));
   }

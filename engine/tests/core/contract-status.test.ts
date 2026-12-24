@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import * as acceptanceContract from "../../src/core/acceptance-contract";
 import { dueWaves as ownedDueWaves } from "../../src/core/acceptance-contract/tasks";
 import type { AcceptanceContract, AcceptanceTestcase, FrozenPathDigest } from "../../src/core/acceptance-contract";
-import { contractStatusView, renderContractStatus } from "../../src/core/contract-status";
+import { contractStatusView, renderContractStatus, unjudgedWindowNotice, waveAcceptanceNotice } from "../../src/core/contract-status";
 import { NO_ACCEPTANCE_CONTRACTS } from "../../src/core/contract-status-types";
 import {
   isPureModule,
@@ -13,9 +13,9 @@ import {
 } from "../../src/linter/programmatic/no-io-in-pure-modules";
 import type { Task, TaskGraph } from "../../src/types";
 import { LOOM_PURITY_SCOPE } from "../linter/loom-project-config";
-import { digest } from "../fixtures/acceptance-fixtures";
+import { digest, projectedFacts } from "../fixtures/acceptance-fixtures";
 import { contract as contractFixture, task as fixtureTask, type ContractOptions } from "../fixtures/contract-status-fixtures";
-import { graphFixture } from "../fixtures/task-lifecycle";
+import { completedWaveGateFixture, graphFixture } from "../fixtures/task-lifecycle";
 
 const REPO_ROOT = resolve(__dirname, "../../..");
 
@@ -220,6 +220,48 @@ describe("renderContractStatus", () => {
     ]);
     expect(contractStatusView(graph(tasks, [owing]))[0]!.seamDeferral).toEqual(owing.runtimeSeamDeferral);
     expect(contractStatusView(graph(tasks, [contract({ id: "CT-1", freeze: frozen })]))[0]!.seamDeferral).toBeNull();
+  });
+
+  describe("with completed Wave Gates and Waves nobody judges (loom#278)", () => {
+    const tasks: readonly Task[] = [task("T1", 1), { ...task("T2", 2), spec_contributions: ["AS-001"] }, task("T3", 4, ["AS-001"])];
+    const built = graph(tasks, [contract({ id: "CT-1", title: "Ingress", freeze: { state: "awaiting-red" } })]);
+    /** Wave `wave`'s archived gate, which saw the contract's one test end as `outcome`. */
+    const archived = (wave: number, outcome: "passed" | "failed") => {
+      const gate = completedWaveGateFixture({ runId: `run.wave-${wave}`, wave });
+      const acceptance = acceptanceContract.acceptanceObservation(
+        acceptanceContract.graphAcceptanceExpectation(built, 1), [projectedFacts(ACCEPTANCE, { "AS-001: wins": outcome })]);
+      return { ...gate, completionSuite: { ...gate.completionSuite, acceptance } };
+    };
+    // Wave 3's gate ran no acceptance test: its receipt records no acceptance.
+    const run: TaskGraph = {
+      ...built,
+      wave_gate_history: [archived(1, "failed"), archived(2, "passed"), completedWaveGateFixture({ runId: "run.wave-3", wave: 3 }), archived(4, "failed")],
+    };
+    const WINDOW = "built from Wave 2, but no gate requires an acceptance test to pass before Wave 4";
+    const REGRESSED = `0 of 1 acceptance tests pass at Wave 4; passed at Wave 2 and no longer do: ${ACCEPTANCE} › AS-001: wins`;
+
+    it("the contract shows its unjudged Waves, then how its tests stood at each gate that ran them", () => {
+      expect(renderContractStatus(run)).toEqual([
+        "CT-1  Ingress  (contract Task T1)",
+        "awaiting RED",
+        "AS-001 due Wave 4",
+        WINDOW,
+        "0 of 1 acceptance tests pass at Wave 1",
+        "1 of 1 acceptance tests pass at Wave 2",
+        REGRESSED,
+      ]);
+    });
+
+    it("a completed gate is told its own Wave's standing only, and nothing when it ran no acceptance test", () => {
+      expect(waveAcceptanceNotice(run, 4)).toEqual([`CT-1: ${REGRESSED}`]);
+      expect(waveAcceptanceNotice(run, 3)).toEqual([]);
+      expect(waveAcceptanceNotice(built, 1)).toEqual([]);
+    });
+
+    it("population is told each contract's unjudged Waves, and nothing for one judged where it is first built", () => {
+      expect(unjudgedWindowNotice(built)).toEqual([`CT-1: ${WINDOW}`]);
+      expect(unjudgedWindowNotice(graph([task("T1", 1), task("T3", 2, ["AS-001"])], built.acceptance_contracts))).toEqual([]);
+    });
   });
 
   it("contracts render in TaskGraph order", () => {

@@ -1054,6 +1054,17 @@ describe("registered Wave reviewer protocol", () => {
     expect(await resume(p, handle)).toEqual(done);
   }, 60_000);
 
+  it("tells the operator how the contract's acceptance tests stand when the Wave completes, and again on a replay (loom#278)", async () => {
+    const p = project([], X_CONTRACT_FILES);
+    await contractWave(p);
+    const { handle, action } = await start(p);
+    await capture(handle, action.requests![0]!.authority, specCheckFooter());
+    for (const { authority } of action.requests!.slice(1)) await capture(handle, authority, payload(handle, authority));
+    const done = await resume(p, handle);
+    expect(done, JSON.stringify(done)).toMatchObject({ kind: "done", acceptanceStanding: ["CT-1: 0 of 1 acceptance tests pass at Wave 1"] });
+    expect(await resume(p, handle)).toEqual(done);
+  }, 60_000);
+
   it("refuses a shortened protected current reviewer roster rather than finalizing partial prior resolution", async () => {
     const priors = mixedPriors();
     const p = project(priors);

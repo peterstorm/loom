@@ -62,8 +62,12 @@ _Avoid_: Stop gate, pre-gate (it gates nothing the Wave Gate owns)
 The operator-only way to change an **Acceptance Contract**'s frozen bytes: it re-stamps them, clears the roster for the next gate to re-record, appends an audited revision, and returns the current Wave's implemented claimants to revalidation. Refused while a Wave Gate is live, before the freeze, while any claimant sits in a completed Wave, and while the revised acceptance tests, read with their **Acceptance Support Modules**, do not reference every declared runtime seam. A contract that carries a **Runtime Seam Deferral** may defer again, to a pending Task of a Wave after the current one.
 _Avoid_: Unfreeze, test fix, override
 
+**Acceptance Trend**:
+How many of an **Acceptance Contract**'s tests passed at each completed Wave Gate, and which passed at one and no longer did at the next. It is read from the receipts those gates archived, includes tests that are not due, and never blocks.
+_Avoid_: Test history, progress, burndown
+
 **Contract Status**:
-The read-only view of every **Acceptance Contract** in a TaskGraph: its **Contract Task**, its **Acceptance Freeze** state, any **Runtime Seam Deferral** it owes, and the Wave by which each covered Requirement is due.
+The read-only view of every **Acceptance Contract** in a TaskGraph: its **Contract Task**, its **Acceptance Freeze** state, any **Runtime Seam Deferral** it owes, the Wave by which each covered Requirement is due, the Waves in which it is built but not yet judged, and its **Acceptance Trend**.
 _Avoid_: Contract report, freeze dump, contract list
 
 ## Relationships
