@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runDispatch } from "../../../src/handlers/subagent-stop/dispatch";
 import { UNKEPT_BLOCK_COUNTERS, type StopCheckShellPorts } from "../../../src/handlers/subagent-stop/acceptance-stop-check";
-import { SPELL_WRITES_AS_GIVEN } from "../../fixtures/stop-check-runners";
+import { KEEPS_OPEN_NOWHERE, SPELL_WRITES_AS_GIVEN } from "../../fixtures/stop-check-runners";
 import { publishImplementationAttemptSidecar } from "../../../src/implementation-attempt-sidecar";
 import {
   createImplementationAttemptAuthority,
@@ -104,6 +104,7 @@ const inertPorts = (): StopCheckShellPorts => ({
   blocks: UNKEPT_BLOCK_COUNTERS,
   pathExists: () => true,
   spellWrite: SPELL_WRITES_AS_GIVEN,
+  keepOpen: KEEPS_OPEN_NOWHERE,
   now: () => Date.now(),
 });
 

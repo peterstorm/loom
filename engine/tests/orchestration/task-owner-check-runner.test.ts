@@ -31,7 +31,10 @@ import { obligationsDigest } from "../../src/core/owner-verification/obligations
 import { ownerObservationDecision } from "../../src/core/owner-verification/owed-verification";
 import type { InvariantVerdict } from "../../src/core/owner-verification/types";
 import type { HookResult, Task, TaskGraph } from "../../src/types";
-import { taskOwnerCheckDuty, type OwedTaskOwnerCheck, type TaskOwnerCheckResult } from "../../src/core/task-owner-check";
+import { STILL_FAILED, undecided } from "../../src/core/open-stop-checks";
+import { keepOpenStopChecks, openStopChecksPath, readOpenStopChecks } from "../../src/orchestration/open-stop-checks-store";
+import { semanticAttemptReceipt } from "../fixtures/implementation-settlement";
+import { taskOwnerCheckDuty, taskOwnerCheckUnavailable, type OwedTaskOwnerCheck, type TaskOwnerCheckResult } from "../../src/core/task-owner-check";
 import { createOwnerCheckHandler, type OwnerCheckPorts } from "../../src/handlers/helpers/owner-check";
 import { runOwnerVerification } from "../../src/orchestration/owner-verification-runner";
 import { observeTaskOwnerCheck, readTaskOwnerCheckRecord } from "../../src/orchestration/task-owner-check-record";
@@ -256,6 +259,31 @@ describe("helper owner-check — the record a stop reads", () => {
     expect(printed).toBe("Task owner check for T1: unavailable — no Git repository here. It did not decide and will not block your stop.\n");
     expect(runs).toBe(0);
     expect(readTaskOwnerCheckRecord(canonicalRoot(repo.root), "T1", records)).toEqual({ ok: true, value: { kind: "not-run" } });
+  }, TIMEOUT_MS);
+
+  it("brings the owner entry of the last stop's Open Stop Checks up to date, or says it could not (ADR-0171)", async () => {
+    const repo = build({ waveChanges: "owner", matrixTest: "discriminating" });
+    const receipt = semanticAttemptReceipt("T1", 1, []);
+    await repo.manager.update((graph) => ({ ...graph, tasks: graph.tasks.map((task) => ({ ...task, implementation_attempt_history: [receipt] })) }));
+    const affected = { check: "affected", standing: STILL_FAILED } as const;
+    const left = [affected, { check: "owner", standing: undecided("it never ran") }] as const;
+    const path = openStopChecksPath(receipt.authorityDigest);
+    try {
+      expect(keepOpenStopChecks(receipt.authorityDigest, left)).toBeNull();
+      const unavailable = await helped(repo, recordDirectory(), { run: async () => taskOwnerCheckUnavailable("the runner is gone") });
+      expect(unavailable.printed).not.toContain("Status may still show");
+      expect(readOpenStopChecks(receipt.authorityDigest)).toEqual(success([affected, { check: "owner", standing: undecided("its last run was unavailable: the runner is gone") }]));
+
+      expect((await helped(repo, recordDirectory())).printed).toContain("Task owner check for T1: clean.");
+      expect(readOpenStopChecks(receipt.authorityDigest)).toEqual(success([affected]));
+
+      writeFileSync(path, "{ not json");
+      const { result, printed } = await helped(repo, recordDirectory(), { run: async () => taskOwnerCheckUnavailable("the runner is gone") });
+      expect(result).toEqual({ kind: "passthrough" });
+      expect(printed).toContain(`\nStatus may still show the earlier result: ${path} is not JSON`);
+    } finally {
+      rmSync(path, { force: true });
+    }
   }, TIMEOUT_MS);
 
   it("prints why a Task owes nothing, and runs nothing", async () => {

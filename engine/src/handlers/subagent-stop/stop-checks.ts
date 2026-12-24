@@ -30,7 +30,8 @@
  * Total: every infrastructure fault fails OPEN with a note naming its cause,
  * and the stop proceeds for the Wave Gate to judge. The outcome carries only
  * text (INV-3): nothing here reaches settlement, proof, receipts or Wave Gate
- * evidence.
+ * evidence. What the stop did not answer is also left as the attempt's Open
+ * Stop Checks (ADR-0171), which only status reads.
  */
 
 import { join } from "node:path";
@@ -90,6 +91,15 @@ import {
   type OwedTaskOwnerCheck,
   type TaskOwnerCheckObservation,
 } from "../../core/task-owner-check";
+import {
+  AFFECTED_NOTE_LEAVES_OPEN,
+  OPEN_STOP_CHECK_NAMES,
+  recordCauseStanding,
+  STILL_FAILED,
+  undecided,
+  type OpenStanding,
+  type OpenStopCheck,
+} from "../../core/open-stop-checks";
 import { TASK_RECORD_CHECK_OFF, type TaskRecordStopVerdict, type TaskRecordUnavailable } from "../../core/task-record";
 import { changedFilesAtStop, NO_CHANGED_FILES } from "../../core/changed-files";
 import { NO_ATTEMPT_TREE, type AttemptTree } from "../../core/attempt-tree";
@@ -225,8 +235,11 @@ export function epochChangedFiles<Root extends string>(
 type CheckResult =
   | Readonly<{ kind: "idle" }>
   | Readonly<{ kind: "passed"; note: string | null }>
-  | Readonly<{ kind: "failing"; part: (blocksRemaining: number) => string }>
-  | Readonly<{ kind: "note"; note: string }>;
+  | Readonly<{ kind: "failing"; part: (blocksRemaining: number) => string; standing: OpenStanding }>
+  /** The check had nothing to answer, and the stop says why. */
+  | Readonly<{ kind: "note"; note: string }>
+  /** The check did not decide. `note` is null when the stop already says so for several checks at once. */
+  | Readonly<{ kind: "undecided"; reason: string; note: string | null }>;
 
 /** A check the plan turned on, with its runner. Everything else has already settled into a result. */
 type Arm<Plan> = Readonly<{ kind: "runnable"; plan: Plan }> | CheckResult;
@@ -240,15 +253,23 @@ const runnerOutput = (run: Extract<CompletionCheckRunnerResult, { ok: true }>): 
   tail([run.value.diagnostics.stdoutTail, run.value.diagnostics.stderrTail].filter((part) => part.trim() !== "").join("\n"));
 
 const acceptanceNote = (taskId: string, why: string): CheckResult => Object.freeze({
-  kind: "note",
+  kind: "undecided",
+  reason: why,
   note: `acceptance stop check for ${taskId} did not decide (${why}); the stop proceeds and the Wave Gate judges`,
 });
 
-const affectedNoteText = (taskId: string, kind: AffectedStopCheckNoteKind, detail: string | null = null): string =>
-  `affected stop check for ${taskId}: ${AFFECTED_NOTE_TEXT[kind]}${detail === null ? "" : ` (${detail})`}; the stop proceeds`;
+const affectedReason = (kind: AffectedStopCheckNoteKind, detail: string | null): string =>
+  `${AFFECTED_NOTE_TEXT[kind]}${detail === null ? "" : ` (${detail})`}`;
 
-const affectedNote = (taskId: string, kind: AffectedStopCheckNoteKind, detail: string | null = null): CheckResult =>
-  Object.freeze({ kind: "note", note: affectedNoteText(taskId, kind, detail) });
+const affectedNoteText = (taskId: string, kind: AffectedStopCheckNoteKind, detail: string | null = null): string =>
+  `affected stop check for ${taskId}: ${affectedReason(kind, detail)}; the stop proceeds`;
+
+const affectedNote = (taskId: string, kind: AffectedStopCheckNoteKind, detail: string | null = null): CheckResult => {
+  const note = affectedNoteText(taskId, kind, detail);
+  return AFFECTED_NOTE_LEAVES_OPEN[kind]
+    ? Object.freeze({ kind: "undecided", reason: affectedReason(kind, detail), note })
+    : Object.freeze({ kind: "note", note });
+};
 
 // --- Arms: what the plan leaves for each check ---
 
@@ -314,7 +335,7 @@ function recordObservation<Owed, Observation>(
 }
 
 /** A record-reading arm's verdict as the stop's result; it runs no runner. */
-const recordArmResult = <Cause>(
+const recordArmResult = <Cause extends Readonly<{ kind: string }>>(
   verdict: TaskRecordStopVerdict<Cause>,
   render: (cause: Cause, command: string, blocksRemaining: number) => string,
 ): CheckResult =>
@@ -322,9 +343,9 @@ const recordArmResult = <Cause>(
     .returnType<CheckResult>()
     .with({ kind: "idle" }, () => IDLE)
     .with({ kind: "passed" }, () => Object.freeze({ kind: "passed", note: null }))
-    .with({ kind: "note" }, ({ note }) => Object.freeze({ kind: "note", note }))
+    .with({ kind: "note" }, ({ reason, note }) => Object.freeze({ kind: "undecided", reason, note }))
     .with({ kind: "failing" }, ({ cause, command }) =>
-      Object.freeze({ kind: "failing", part: (remaining: number) => render(cause, command, remaining) }))
+      Object.freeze({ kind: "failing", part: (remaining: number) => render(cause, command, remaining), standing: recordCauseStanding(cause) }))
     .exhaustive();
 
 /** The mutation arm's result: `taskMutationStopVerdict` over the record `helper mutation-check` left. */
@@ -342,7 +363,7 @@ function ownerResult(input: StopChecksInput, graph: TaskGraph, resolvedRoot: Res
 }
 
 const lintNote = (taskId: string, why: string): CheckResult =>
-  Object.freeze({ kind: "note", note: `lint stop check for ${taskId} did not decide (${why}); the stop proceeds and the settlement judges` });
+  Object.freeze({ kind: "undecided", reason: why, note: `lint stop check for ${taskId} did not decide (${why}); the stop proceeds and the settlement judges` });
 
 /**
  * The lint arm's result (ADR-0164): this attempt's writes, with what the
@@ -364,7 +385,7 @@ function lintResult(input: StopChecksInput, graph: TaskGraph, resolvedRoot: Reso
     const { value } = linted;
     return value.kind === "clean"
       ? Object.freeze({ kind: "passed", note: null })
-      : Object.freeze({ kind: "failing", part: (remaining: number) => renderChangedFileLintBlock(value, remaining) });
+      : Object.freeze({ kind: "failing", part: (remaining: number) => renderChangedFileLintBlock(value, remaining), standing: STILL_FAILED });
   } catch (cause) {
     return lintNote(input.taskId, describeCause(cause));
   }
@@ -400,7 +421,7 @@ async function runAcceptance(taskId: string, plan: OnAcceptance, root: AttemptRe
   if (verdict.kind === "passed") return Object.freeze({ kind: "passed", note: null });
   if (verdict.kind === "unobservable") return note(verdict.reason);
   const output = runnerOutput(run);
-  return Object.freeze({ kind: "failing", part: (remaining) => renderStopCheckBlock(verdict.testcases, output, remaining) });
+  return Object.freeze({ kind: "failing", part: (remaining) => renderStopCheckBlock(verdict.testcases, output, remaining), standing: STILL_FAILED });
 }
 
 /** What the affected judge and renderer read from the TaskGraph for one Task. */
@@ -438,7 +459,11 @@ async function runAffected(
     case "failing": {
       const output = runnerOutput(run);
       const attribution = Object.freeze({ declared: [...declared, ...affectedRunnerFiles(plan.command.cwd, plan.selections)], repositoryRoot: root });
-      return Object.freeze({ kind: "failing", part: (remaining) => renderAffectedBlock(verdict.testcases, verdict.excused, attribution, output, remaining) });
+      return Object.freeze({
+        kind: "failing",
+        part: (remaining) => renderAffectedBlock(verdict.testcases, verdict.excused, attribution, output, remaining),
+        standing: STILL_FAILED,
+      });
     }
   }
 }
@@ -461,14 +486,34 @@ const isRunnable = <Plan>(arm: Arm<Plan>): arm is Readonly<{ kind: "runnable"; p
  */
 function admitted<Plan>(taskId: string, arm: Arm<Plan>, admission: BlockAdmission): Arm<Plan> {
   if (!isRunnable(arm) || admission.kind === "may-block") return arm;
-  return Object.freeze({ kind: "note", note: `stop checks for ${taskId}: ${admission.note}` });
+  return Object.freeze({ kind: "undecided", reason: admission.note, note: `stop checks for ${taskId}: ${admission.note}` });
 }
 
 const notesOf = (results: Results): readonly string[] =>
   STOP_CHECK_NAMES.flatMap((name) => {
     const result = results[name];
-    return result.kind === "note" ? [result.note] : result.kind === "passed" && result.note !== null ? [result.note] : [];
+    const note = result.kind === "idle" || result.kind === "failing" ? null : result.note;
+    return note === null ? [] : [note];
   });
+
+/** How a result leaves its check, or null when it is answered or had nothing to answer. */
+const standingOf = (result: CheckResult): OpenStanding | null =>
+  match(result)
+    .returnType<OpenStanding | null>()
+    .with({ kind: "idle" }, { kind: "passed" }, { kind: "note" }, () => null)
+    .with({ kind: "undecided" }, ({ reason }) => undecided(reason))
+    .with({ kind: "failing" }, ({ standing }) => standing)
+    .exhaustive();
+
+/** The Open Stop Checks the results leave. */
+const openOf = (results: Results): readonly OpenStopCheck[] =>
+  OPEN_STOP_CHECK_NAMES.flatMap((check) => {
+    const standing = check === "all" ? null : standingOf(results[check]);
+    return standing === null ? [] : [Object.freeze({ check, standing })];
+  });
+
+/** What a stop decided: its outcome, and the checks it leaves open. */
+type Decided = Readonly<{ outcome: StopChecksOutcome; open: readonly OpenStopCheck[] }>;
 
 /** The stop the results belong to: whose Task it is, and whose counters a block writes. */
 type Stopper = Pick<StopChecksInput, "taskId" | "agentKey">;
@@ -478,7 +523,7 @@ const blockParts = (blocking: BlockingChecks<EveryCheck<Failing>>): StopChecksBl
   mapSomeChecks<EveryCheck<Blocking<Failing>>, string>(blocking, (name, { failure, blocks }) => failure.part(CAPS[name] - blocks));
 
 /** Settle the results into one outcome, writing only the counters the decision names. */
-function settle({ taskId, agentKey }: Stopper, results: Results, issued: Issued, ports: StopCheckShellPorts, extraNotes: readonly string[]): StopChecksOutcome {
+function settledOutcome({ taskId, agentKey }: Stopper, results: Results, issued: Issued, ports: StopCheckShellPorts, extraNotes: readonly string[]): StopChecksOutcome {
   const decision = stopCheckBlockDecision<EveryCheck<Failing>>(issued, {
     acceptance: failingOf(results.acceptance),
     affected: failingOf(results.affected),
@@ -502,6 +547,9 @@ function settle({ taskId, agentKey }: Stopper, results: Results, issued: Issued,
     message: notes.length === 0 ? body : `${body}\n\nStop-check notes:\n${notes.map((note) => `- ${note}`).join("\n")}`,
   });
 }
+
+const settle = (stopper: Stopper, results: Results, issued: Issued, ports: StopCheckShellPorts, extraNotes: readonly string[]): Decided =>
+  Object.freeze({ outcome: settledOutcome(stopper, results, issued, ports, extraNotes), open: openOf(results) });
 
 /** What the planner asks of the attempt's tree at `root`, as every stop shell and the plan view answer it. */
 export const attemptTreeAt = <Root extends string>(
@@ -539,12 +587,11 @@ const unlockedResults = (
   lint: lintResult(input, graph, resolvedRoot, observation),
 });
 
-async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promise<StopChecksOutcome> {
+async function decide(input: StopChecksInput, graph: TaskGraph, ports: StopCheckShellPorts): Promise<Decided> {
   const { taskId } = input;
-  const graph = input.loadGraph();
   const resolvedRoot = ports.attemptRoot(input.stateFilePath, taskId);
   const { observation, plan } = observedPlan(input, graph, resolvedRoot, ports);
-  if (plan.kind === "unknown-task") return Object.freeze({ kind: "skip" });
+  if (plan.kind === "unknown-task") return Object.freeze({ outcome: Object.freeze({ kind: "skip" }), open: [] });
 
   const planned = Object.freeze({
     acceptance: acceptanceArm(taskId, plan.acceptance, resolvedRoot.ok ? null : resolvedRoot.reason),
@@ -579,14 +626,13 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
   // Released on every path, and its fault named on every path: a crash under the lock still reports it.
   const releaseFault = lock.release();
   const lockNotes = releaseFault === null ? [] : [`stop checks for ${taskId}: ${releaseFault}`];
-  const crashed = (cause: unknown): StopChecksOutcome =>
-    Object.freeze({ kind: "note", message: [crashNote(taskId, cause), ...lockNotes].join("\n") });
   try {
     if (ran.ok) return settle(input, { ...ran.results, ...unlocked }, issued, ports, lockNotes);
     // The checks that need no lock already decided; a runner's crash does not discard them.
-    return settle(input, { acceptance: IDLE, affected: IDLE, ...unlocked }, issued, ports, [crashNote(taskId, ran.cause), ...lockNotes]);
+    const stopped = { acceptance: stoppedBy(ran.cause, acceptance), affected: stoppedBy(ran.cause, affected) };
+    return settle(input, { ...stopped, ...unlocked }, issued, ports, [crashNote(taskId, ran.cause), ...lockNotes]);
   } catch (cause) {
-    return crashed(cause);
+    return crashed(taskId, cause, lockNotes);
   }
 }
 
@@ -616,6 +662,16 @@ async function runAdmitted(
 
 const crashNote = (taskId: string, cause: unknown): string => `stop checks for ${taskId} crashed and did not decide: ${describeCause(cause)}`;
 
+/** A stop whose checks crashed as a whole: it proceeds, and none of them is answered. */
+const crashed = (taskId: string, cause: unknown, notes: readonly string[]): Decided => Object.freeze({
+  outcome: Object.freeze({ kind: "note", message: [crashNote(taskId, cause), ...notes].join("\n") }),
+  open: [Object.freeze({ check: "all", standing: undecided(`they crashed: ${describeCause(cause)}`) })],
+});
+
+/** An arm once a crash under the lock stopped the runner checks: a runnable one was not answered, and the crash note says so for both. */
+const stoppedBy = <Plan>(cause: unknown, arm: Arm<Plan>): CheckResult =>
+  isRunnable(arm) ? Object.freeze({ kind: "undecided", reason: `the check crashed: ${describeCause(cause)}`, note: null }) : arm;
+
 /** A non-runnable arm is already its result; a runnable one that never ran contributes nothing. */
 const resultOf = <Plan>(arm: Arm<Plan>): CheckResult => isRunnable(arm) ? IDLE : arm;
 
@@ -639,18 +695,35 @@ async function runAffectedWithinBudget(
   return runAffected(input.taskId, plan, context, root, ports);
 }
 
+/** Decide the stop over the graph as it is now, and keep what it leaves open under the attempt it judged. */
+async function decideAndKeep(input: StopChecksInput, ports: StopCheckShellPorts): Promise<Readonly<{ outcome: StopChecksOutcome; keepFault: string | null }>> {
+  let graph: TaskGraph;
+  try {
+    graph = input.loadGraph();
+  } catch (error) {
+    // Without the graph no attempt is known to keep anything for; the settlement cannot load it either.
+    return { outcome: crashed(input.taskId, error, []).outcome, keepFault: null };
+  }
+  let decided: Decided;
+  try {
+    decided = await decide(input, graph, ports);
+  } catch (error) {
+    decided = crashed(input.taskId, error, []);
+  }
+  const attempt = graph.tasks.find(({ id }) => id === input.taskId)?.active_implementation_attempt;
+  return { outcome: decided.outcome, keepFault: attempt === undefined ? null : ports.keepOpen(attempt.authorityDigest, decided.open) };
+}
+
 /**
  * Decide the stop. Total: every fault becomes a note, and a stop that
- * proceeds clears every one of the agent's block counters.
+ * proceeds clears every one of the agent's block counters. A blocked stop
+ * keeps its open checks too: an agent that already handed back settles all
+ * the same, and one that works on replaces them at its next stop.
  */
 export async function runStopChecks(input: StopChecksInput, ports: StopCheckShellPorts): Promise<StopChecksOutcome> {
-  let outcome: StopChecksOutcome;
-  try {
-    outcome = await decide(input, ports);
-  } catch (error) {
-    outcome = { kind: "note", message: crashNote(input.taskId, error) };
-  }
-  if (outcome.kind === "block") return outcome;
+  const { outcome, keepFault } = await decideAndKeep(input, ports);
+  const unkept = keepFault === null ? [] : [`what stays open could not be kept for status: ${keepFault}`];
+  if (outcome.kind === "block") return unkept.length === 0 ? outcome : { kind: "block", message: [outcome.message, "", ...unkept].join("\n") };
   const faults: string[] = [];
   for (const name of STOP_CHECK_NAMES) {
     try {
@@ -659,9 +732,10 @@ export async function runStopChecks(input: StopChecksInput, ports: StopCheckShel
       faults.push(describeCause(error));
     }
   }
-  if (faults.length === 0) return outcome;
-  const cleared = `a block counter could not be cleared: ${faults.join("; ")}`;
-  return { kind: "note", message: outcome.kind === "note" ? `${outcome.message}\n${cleared}` : `stop checks for ${input.taskId}: ${cleared}` };
+  const notes = [...(faults.length === 0 ? [] : [`a block counter could not be cleared: ${faults.join("; ")}`]), ...unkept];
+  if (notes.length === 0) return outcome;
+  const said = notes.join("\n");
+  return { kind: "note", message: outcome.kind === "note" ? `${outcome.message}\n${said}` : `stop checks for ${input.taskId}: ${said}` };
 }
 
 /** The operator line a report-only run prints, or null when there is nothing to say. */

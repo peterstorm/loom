@@ -6,8 +6,11 @@
  * check is off and only the acceptance check runs.
  */
 import { attemptRootAt } from "../fixtures/attempt-code-root";
+import { rmSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { piStopResponse, reportImplementationStopChecks } from "../../../pi/subagent-stop";
+import { STILL_FAILED } from "../../src/core/open-stop-checks";
+import { openStopChecksPath, readOpenStopChecks } from "../../src/orchestration/open-stop-checks-store";
 import { STOP_CHECK_NOTES_HEADING } from "../../src/core/stop-check-note";
 import {
   REPORT_ONLY_STOP_CHECK_PORTS,
@@ -19,6 +22,7 @@ import type { TaskGraph } from "../../src/types";
 import { parseCanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { contract, frozenPaths, surface, task } from "../fixtures/contract-status-fixtures";
+import { heldReservation } from "../fixtures/graph-agents";
 import { observedRun } from "../fixtures/stop-check-runners";
 
 const SURFACE = surface("payload");
@@ -85,6 +89,20 @@ describe("Pi reportImplementationStopChecks", () => {
     expect(note?.message).toContain(NAME);
     expect(stderr).toHaveBeenCalledWith(`loom(pi): ${note?.message}\n`);
     expect(ports.runs).toBe(1);
+  });
+
+  it("leaves what the ended agent did not answer as the attempt's Open Stop Checks (ADR-0171)", async () => {
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const held = heldReservation("T2", "2026-12-24T00:00:00.000Z", { wave: 2 });
+    const attempt = held.active_implementation_attempt?.authorityDigest;
+    if (attempt === undefined) throw new Error("fixture: the attempt is in flight");
+    const attempted = (): TaskGraph => ({ ...graph(), tasks: graph().tasks.map((entry) => entry.id === "T2" ? { ...entry, ...held } : entry) });
+    try {
+      await reportImplementationStopChecks(manager(attempted), "T2", NO_WRITES, failingPorts());
+      expect(readOpenStopChecks(attempt)).toEqual({ ok: true, value: [{ check: "acceptance", standing: STILL_FAILED }] });
+    } finally {
+      rmSync(openStopChecksPath(attempt), { force: true });
+    }
   });
 
   it("runs nothing for a result with no Task", async () => {

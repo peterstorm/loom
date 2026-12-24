@@ -130,6 +130,9 @@ import {
 } from "../../core/implementation-brief";
 import { renderTaskImplementationBrief } from "../../orchestration/implementation-brief";
 import { observeSkeletons } from "../../orchestration/skeleton-observation";
+import { readOpenStopChecks } from "../../orchestration/open-stop-checks-store";
+import { openStopChecksNotObserved, openStopChecksReport, tasksWithOpenChecks, type OpenStopChecksReport } from "../../core/open-stop-checks";
+import { LOOM_COMMANDS } from "../../utils/loom-package-root";
 import {
   skeletonReportScope,
   skeletonStatusReport,
@@ -682,6 +685,13 @@ function skeletonStatusObservation(
     : skeletonsUnobserved(observed.error);
 }
 
+/** What the stops of the current Wave's attempts left open (ADR-0171). */
+function openStopChecksObservation(parsedGraph: ReturnType<typeof parseStatusGraph>): OpenStopChecksReport {
+  if (!parsedGraph.ok) return openStopChecksNotObserved(`protected graph unavailable: ${parsedGraph.error}`);
+  const observed = tasksWithOpenChecks(parsedGraph.value).map(({ taskId, attempt }) => ({ taskId, open: readOpenStopChecks(attempt) }));
+  return openStopChecksReport(observed, LOOM_COMMANDS);
+}
+
 export async function currentOrchestrationStatus(
   args: readonly string[] = [],
   statePath: string = TASK_GRAPH_PATH,
@@ -709,6 +719,7 @@ async function deriveCurrentOrchestrationStatus(
     implementationReservations: implementationReservationObservation(parsedGraph, statePath),
     skeletons: skeletonStatusObservation(parsedGraph, statePath),
     spawnWidth: spawnWidthOf(emissionParentOf(process.env)),
+    openStopChecks: openStopChecksObservation(parsedGraph),
   });
   const base = binding.observation;
   const observation: ActiveRunDirectoryObservation = binding.kind === "bound"

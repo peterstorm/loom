@@ -363,24 +363,24 @@ describe("taskOwnerCheckStopVerdict — what one stop does", () => {
     ["an unavailable run", taskOwnerCheckUnavailable("the family's files changed"), "its last run was unavailable: the family's files changed"],
   ] as const)("notes %s, and the stop proceeds", (_name, result, detail) => {
     const decided = taskOwnerCheckStopVerdict("T1", current(result));
-    expect(decided).toEqual({ kind: "note", note: expect.stringContaining(detail) });
+    expect(decided).toEqual({ kind: "note", reason: expect.stringContaining(detail), note: expect.stringContaining(detail) });
     if (decided.kind === "note") expect(decided.note).toMatch(/the stop proceeds and the Wave Gate judges$/);
   });
 
   it("notes a survivor the Task does not answer", () => {
     const reporting = owed(FAMILY, "T3");
     expect(taskOwnerCheckStopVerdict("T3", { kind: "observed", duty: reporting, standing: { kind: "current", result: SURVIVORS }, command: COMMAND }))
-      .toEqual({ kind: "note", note: expect.stringContaining("this Task does not list it") });
+      .toEqual({ kind: "note", reason: expect.stringContaining("this Task does not list it"), note: expect.stringContaining("this Task does not list it") });
   });
 
   it("notes a current record that judged an Invariant the duty does not owe", () => {
     expect(taskOwnerCheckStopVerdict("T1", current(FOREIGN)))
-      .toEqual({ kind: "note", note: expect.stringContaining("its record is not of this duty: it judged INV-7") });
+      .toMatchObject({ kind: "note", reason: expect.stringContaining("its record is not of this duty: it judged INV-7") });
   });
 
   it("notes every fault", () => {
     expect(taskOwnerCheckStopVerdict("T1", { kind: "unavailable", reason: "EIO" }))
-      .toEqual({ kind: "note", note: "Task owner check for T1 did not hold the stop (EIO); the stop proceeds and the Wave Gate judges" });
+      .toEqual({ kind: "note", reason: "EIO", note: "Task owner check for T1 did not hold the stop (EIO); the stop proceeds and the Wave Gate judges" });
   });
 
   it("reads a record of another Task or other bytes as stale", () => {

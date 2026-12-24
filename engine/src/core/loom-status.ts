@@ -78,6 +78,7 @@ import {
   renderOwnerVerificationStatus,
   type OwnerVerificationStatusReport,
 } from "./owner-verification/status";
+import { openStopChecksNotObserved, renderOpenStopChecks, type OpenStopChecksReport } from "./open-stop-checks";
 import {
   renderSkeletonStatus,
   skeletonsUnobserved,
@@ -97,6 +98,8 @@ export type StatusDeps = GateDeps & Readonly<{
   implementationReservations?: GraphAgentsObservation;
   skeletons?: SkeletonStatusReport;
   spawnWidth?: SpawnWidth;
+  /** What the stops of the current Wave's attempts left open (ADR-0171); without it status says it was not observed. */
+  openStopChecks?: OpenStopChecksReport;
 }>;
 
 /**
@@ -114,6 +117,8 @@ export type LoomStatusDocument = LoomStatus & Readonly<{
   skeletons: SkeletonStatusReport;
   /** Every Wave's friction digest and the Waves worth a retro now (ADR-0083); never blocking. */
   retro: RetroStatusReport;
+  /** The stop checks the current Wave's stops let through without an answer (ADR-0171); never blocking. */
+  openStopChecks: OpenStopChecksReport;
 }>;
 
 const SKELETONS_NOT_OBSERVED: SkeletonStatusReport =
@@ -831,6 +836,7 @@ export function deriveLoomStatusFromParsedGraph(
     ownerVerification: ownerVerificationReportOf(deps.currentWaveCompletionResult),
     skeletons,
     retro: retroStatusReport(parsed),
+    openStopChecks: deps.openStopChecks ?? openStopChecksNotObserved("status was derived without reading them"),
   });
 }
 
@@ -899,7 +905,7 @@ function projectCoverageDiagnostic(status: LoomStatus): readonly string[] {
 
 /** Versioned human renderer over the same values used by the JSON renderer. */
 export function renderLoomStatusHuman(document: LoomStatusDocument): string {
-  const { ownerVerification, skeletons, retro, ...status } = document;
+  const { ownerVerification, skeletons, retro, openStopChecks, ...status } = document;
   const fact = (name: keyof CanonicalStatusFacts): string => {
     const value = status.facts[name];
     return value.kind === "known"
@@ -924,6 +930,7 @@ export function renderLoomStatusHuman(document: LoomStatusDocument): string {
     ...renderOwnerVerificationStatus(ownerVerification),
     ...renderSkeletonStatus(skeletons),
     ...renderRetroStatus(retro),
+    ...renderOpenStopChecks(openStopChecks),
     `- nextAction: ${status.next.action.kind}`,
     `- nextActionPayload: ${JSON.stringify(status.next.action)}`,
     "- reasons:",

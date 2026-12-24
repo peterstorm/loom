@@ -669,7 +669,7 @@ const inconclusiveText = (invalid: number): string =>
   `none of its ${invalid} mutant(s) could be judged, because each only broke test collection or ran no test`;
 
 const proceeds = (taskId: string, why: string): TaskMutationStopVerdict =>
-  Object.freeze({ kind: "note", note: `Task mutation check for ${taskId} did not decide (${why}); the stop proceeds` });
+  Object.freeze({ kind: "note", reason: why, note: `Task mutation check for ${taskId} did not decide (${why}); the stop proceeds` });
 
 export function taskMutationStopVerdict(taskId: string, observation: TaskMutationObservation): TaskMutationStopVerdict {
   if (observation.kind === "off") return Object.freeze({ kind: "idle" });

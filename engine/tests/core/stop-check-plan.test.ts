@@ -32,7 +32,7 @@ import {
   frozenRunnerManifest,
   offLine,
 } from "../fixtures/stop-check-plan-fixtures";
-import { ACCEPTANCE_REPORT, argvOf, SPELL_WRITES_AS_GIVEN } from "../fixtures/stop-check-runners";
+import { ACCEPTANCE_REPORT, argvOf, KEEPS_OPEN_NOWHERE, SPELL_WRITES_AS_GIVEN } from "../fixtures/stop-check-runners";
 import { graphFixture } from "../fixtures/task-lifecycle";
 import { TASK_RECORD_CHECK_OFF } from "../../src/core/task-record";
 
@@ -279,6 +279,7 @@ async function liveStop(graph: TaskGraph, taskId: string): Promise<LiveStop> {
     blocks: UNKEPT_BLOCK_COUNTERS,
     pathExists: () => true,
     spellWrite: SPELL_WRITES_AS_GIVEN,
+    keepOpen: KEEPS_OPEN_NOWHERE,
     now: () => Date.now(),
   };
   const outcome = await runStopChecks({

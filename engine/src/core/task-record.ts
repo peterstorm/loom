@@ -163,7 +163,8 @@ export const TASK_RECORD_CHECK_OFF: Readonly<{ kind: "off" }> = Object.freeze({ 
 export type TaskRecordStopVerdict<Cause> =
   | Readonly<{ kind: "idle" }>
   | Readonly<{ kind: "passed" }>
-  | Readonly<{ kind: "note"; note: string }>
+  /** The check did not hold the stop: `reason` is why, `note` the sentence the stop reports. */
+  | Readonly<{ kind: "note"; reason: string; note: string }>
   | Readonly<{ kind: "failing"; cause: Cause; command: string }>;
 
 /** The longest one record check's helper run (`helper mutation-check`, `helper owner-check`) may take; a run it cannot fit is not judged. */

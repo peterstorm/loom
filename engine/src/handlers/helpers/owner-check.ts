@@ -27,10 +27,12 @@ import {
   renderTaskOwnerCheckReport,
   TASK_OWNER_CHECK_OFF_TEXT,
   taskOwnerCheckDuty,
+  taskOwnerCheckStopVerdict,
   taskOwnerCheckUnavailable,
   type OwedTaskOwnerCheck,
   type TaskOwnerCheckResult,
 } from "../../core/task-owner-check";
+import { restateOpenStopCheck } from "../../orchestration/open-stop-checks-store";
 import { observeTaskOwnerCheckDigest, writeTaskOwnerCheckRecord } from "../../orchestration/task-owner-check-record";
 import { runTaskOwnerCheck, type TaskOwnerCheckRunInput } from "../../orchestration/task-owner-check-runner";
 import { describeCause } from "../../utils/describe-cause";
@@ -129,6 +131,9 @@ export function createOwnerCheckHandler(ports: OwnerCheckPorts = PRODUCTION_PORT
     const outcome = await runAndRecord(graph, duty, root.root, ports);
     if (!outcome.ok) return { kind: "error", message: outcome.message };
     ports.write(`${report(duty, outcome.value)}\n`);
+    const verdict = taskOwnerCheckStopVerdict(taskId, { kind: "observed", duty, standing: { kind: "current", result: outcome.value }, command: "" });
+    const unkept = restateOpenStopCheck(graph, taskId, "owner", verdict);
+    if (unkept !== null) ports.write(unkept);
     return { kind: "passthrough" };
   };
 }

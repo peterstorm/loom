@@ -376,7 +376,7 @@ export type TaskOwnerCheckBlockCause =
 export type TaskOwnerCheckStopVerdict = TaskRecordStopVerdict<TaskOwnerCheckBlockCause>;
 
 const proceeds = (taskId: string, why: string): TaskOwnerCheckStopVerdict =>
-  Object.freeze({ kind: "note", note: `Task owner check for ${taskId} did not hold the stop (${why}); the stop proceeds and the Wave Gate judges` });
+  Object.freeze({ kind: "note", reason: why, note: `Task owner check for ${taskId} did not hold the stop (${why}); the stop proceeds and the Wave Gate judges` });
 
 export function taskOwnerCheckStopVerdict(taskId: string, observation: TaskOwnerCheckObservation): TaskOwnerCheckStopVerdict {
   if (observation.kind === "off") return Object.freeze({ kind: "idle" });
