@@ -13,6 +13,8 @@
  * Pure and total over repository-relative POSIX paths.
  */
 
+import { CANONICAL_TASK_GRAPH_PATHS } from "./engine-owned-paths";
+
 /** The lock the State File's write boundary holds in the State File's directory. */
 export const TASK_GRAPH_LOCK_NAME = ".task_graph" as const;
 
@@ -60,3 +62,7 @@ export function isStateWriteCompanion(path: string, statePath: string): boolean 
 export function isEngineOwnedRuntimePath(path: string, statePath: string | null): boolean {
   return statePath !== null && (path === statePath || isStateWriteCompanion(path, statePath));
 }
+
+/** Whether `path` is a State File at a canonical location or one of its write companions, for an observer that settles no attempt. */
+export const isCanonicalStatePath = (path: string): boolean =>
+  CANONICAL_TASK_GRAPH_PATHS.some((statePath) => isEngineOwnedRuntimePath(path, statePath));

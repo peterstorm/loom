@@ -68,6 +68,8 @@ export type WorktreeClaim =
  * An attempt has one worktree: `candidate` is refused while it has another
  * whose directory is there. One recorded as its own without its lock is taken
  * again from the start: the claim was cut short, or the harness unlocked it.
+ * Taking asks for a clean worktree here too, so one unlocked while its files
+ * were being copied is refused: nothing tells that copy from an agent's work.
  */
 export function decideClaim(worktrees: readonly SeenWorktree[], candidate: SeenWorktree, attempt: AttemptName): WorktreeClaim {
   const { owner, lockReason } = candidate;

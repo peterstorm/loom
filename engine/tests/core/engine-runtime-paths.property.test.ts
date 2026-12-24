@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
   TASK_GRAPH_LOCK_NAME,
+  isCanonicalStatePath,
   isEngineOwnedRuntimePath,
   isStateWriteCompanion,
 } from "../../src/core/engine-runtime-paths";
@@ -28,6 +29,11 @@ describe("State File write companions", () => {
   it("claims the State File's own staging leaves", () => {
     expect(isEngineOwnedRuntimePath(`${STATE}.tmp-123-456-abcdefgh`, STATE)).toBe(true);
     expect(isEngineOwnedRuntimePath(`${STATE}.claim-123-456-abcdefgh`, STATE)).toBe(true);
+  });
+
+  it("knows the canonical State Files of both harnesses, and their locks, without a settlement", () => {
+    expect([".claude/state/active_task_graph.json", ".pi/state/active_task_graph.json", ".pi/state/.task_graph"].map(isCanonicalStatePath)).toEqual([true, true, true]);
+    expect([".custom/state/active_task_graph.json", ".claude/state/other.json", ".task_graph"].map(isCanonicalStatePath)).toEqual([false, false, false]);
   });
 
   it("claims nothing when no State File is inside the repository", () => {

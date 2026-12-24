@@ -26,6 +26,7 @@ import type { ActiveAgent, AgentId, SessionId } from "../machine";
 import { readRunBytesNoFollow } from "../utils/no-follow-fs";
 import { parseFirstUserPrompt } from "../parsers/parse-transcript";
 import { readyAttemptWorktree } from "../orchestration/attempt-worktree-readiness";
+import { unconfinedReported } from "../orchestration/session-bash-environment";
 import { StateManager } from "../state-manager";
 import { resolveAgentTranscriptPath } from "../utils/agent-transcript-path";
 import {
@@ -216,7 +217,7 @@ export function ensureReadyImplementationBinding(
   { directory, ...agent }: RosteredBindingRequest & Readonly<{ directory: string }>,
 ): ImplementationBindingOutcome | null {
   return bindRostered(agent, (bound, graph) => {
-    const ready = readyAttemptWorktree({ graph, authority: bound.authority, directory });
+    const ready = readyAttemptWorktree({ graph, authority: bound.authority, directory, unconfinedReported: unconfinedReported(agent.sessionId) });
     return ready.ok ? bound : Object.freeze({ kind: "pending", reason: `the worktree of its attempt is not ready: ${ready.error}` });
   });
 }

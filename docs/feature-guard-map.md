@@ -58,7 +58,7 @@ Two persistence domains carry all authority:
 | `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, 13 vendored security lenses, per-command runbooks | 39 files |
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
-| `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 24 files |
+| `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 26 files |
 | `engine/` | The engine: about 790 src files / 210k lines TS; `engine/tests/` holds about 1200 TS files / 326k lines (fixtures and helpers included) | — |
 | `pi/` | Pi adapter: about 50 modules / 17k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
@@ -254,6 +254,13 @@ misspelled Loom agent passes this gate and is still held by the direct-edit guar
   while the main tree holds uncommitted work. The edit and Bash guards ask the same question
   (`claudeHookCallerAttempt`), so whichever call comes first prepares it and the others wait. It fails
   **closed**; a read that is no subagent's in `.claude/worktrees/agent-*` leaves the shim at once.
+- **`confine-bash`** (ADR-0167, no hook: a script every shell reads first) — in an attempt's prepared
+  worktree the shell starts again under bubblewrap or Seatbelt, with the main tree and the shared Git
+  directory read-only. It guards by what is written, not by how the command is spelled, and leaves the
+  command's text alone, so permission rules and evidence see the original. `core/bash-confinement.ts`
+  decides the limits; `orchestration/bash-confinement.ts` finds the sandbox while preparing. In Claude
+  Code the `confine-bash` start hook has the session's shells read it
+  (`orchestration/session-bash-environment.ts`), and each spawn checks that they do.
 - **`guard-red-then-green`** (ADR-0124, on `Edit|Write|MultiEdit|Bash`) — refuses the write that would
   be an implementation attempt's first write to a Task implementation file while its epoch records no
   qualifying red. After such a write no continuation of the epoch shows I6, so the refusal removes no
@@ -1755,7 +1762,7 @@ surface-stop-check-notes, type-diagnostics;
 **subagent-stop/** — dispatch, capture-orchestration-result, advance-phase, decompose-capture-stop (the decompose agent's admitted capture, both harnesses),
 update-task-status, store-reviewer-findings, store-spec-check-findings, stop-checks
 (one shell, both checks), acceptance-stop-check (shared I/O), java-test-tree (the bounded test-root read, ADR-0111), cleanup-subagent-flag;
-**session-start/** — cleanup-stale-subagents, lint-coverage, resume-after-clear;
+**session-start/** — cleanup-stale-subagents, confine-bash, lint-coverage, resume-after-clear;
 **subagent-start/** — mark-subagent-active (binding + machine + attempt, four jobs).
 
 **machine/** — advance (pure reducer), evidence (identity brands, attribution,

@@ -83,6 +83,7 @@ import { lintEditedFile } from "../engine/src/handlers/post-tool-use/lint-file";
 import { typeDiagnosticsAdvisory } from "../engine/src/handlers/type-diagnostics-runner";
 import { publishLoomReviewAuthorityBridge } from "../engine/src/handlers/helpers/programs/review-authority-bridge";
 import { assertAnchoredFilesystemPlatformSupported } from "../engine/src/utils/no-follow-fs";
+import { confinePiBash } from "./bash-confinement";
 import { materializePiResources } from "./resources";
 import { validatePiAgentDefinitionFile } from "../engine/src/utils/render-pi-agent";
 import { buildPiRoutingContext } from "../engine/src/utils/model-routing-context";
@@ -330,6 +331,7 @@ export default function (
   // Make package-relative references work in Pi subprocesses (notably the
   // subagent example extension, which inherits process.env when it spawns `pi`).
   process.env.CLAUDE_PLUGIN_ROOT = LOADED_RUNTIME_IDENTITY.packageRoot;
+  confinePiBash(process.env, LOADED_RUNTIME_IDENTITY.packageRoot, process.cwd());
   // Commands executed by Pi's Bash tool inherit process environment. This
   // handshake binds every fresh mutating CLI process to the exact source bytes
   // this extension loaded, preventing mutable-checkout split brain.

@@ -15,6 +15,7 @@ import {
   canonicalTaskGraphPath,
   engineOwnedPathClass,
   isEngineEvidencePath,
+  isInAgentWorktree,
   projectOfAgentWorktree,
   projectRootOfCanonicalStatePath,
   RUN_LAYOUT_COMPONENTS,
@@ -95,6 +96,8 @@ describe("an agent's own worktree", () => {
       const path = agentWorktreePath("/repo", harness, "a1");
       expect([projectOfAgentWorktree(path), projectOfAgentWorktree(`${path}/src/deep`)]).toEqual(["/repo", "/repo"]);
       expect(projectOfAgentWorktree(`/repo/${harness}/worktrees/mine`)).toBeNull();
+      expect([`${harness}/worktrees/agent-a1/`, `${harness}/worktrees/agent-a1/src/a.ts`].map(isInAgentWorktree)).toEqual([true, true]);
+      expect([`${harness}/worktrees/mine/a.ts`, `${harness}/worktrees/.gitignore`, "src/worktrees/agent-a1/a.ts"].map(isInAgentWorktree)).toEqual([false, false, false]);
     }
   });
 });
