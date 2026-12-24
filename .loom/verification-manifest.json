@@ -216,6 +216,27 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/revision-authority-repair.xml"
       }
+    },
+    {
+      "id": "project:test-collection-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/test-collection.test.ts",
+        "tests/orchestration/test-collection-probe.test.ts",
+        "tests/handlers/helpers/plan-edit-collection.test.ts",
+        "tests/handlers/helpers/planned-contract-tasks.test.ts",
+        "--outputFile=../.loom/completion-reports/test-collection-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/test-collection-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

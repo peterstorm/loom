@@ -9,7 +9,7 @@
  *    baseline must be extended (`rescopeBaselineDuty`), and the repository
  *    files the previewed edit owes the Removal rule
  *    (`observePlanEditRemovals`, ADR-0143), and ask the affected runner
- *    whether it collects each test file the edit adds
+ *    whether it collects each test file the edit answers for
  *    (`observePlanEditCollection`, ADR-0175), outside the lock, because all
  *    three are slow;
  * 3. decide and commit in one StateManager update that re-checks quiescence
@@ -17,7 +17,7 @@
  *    the locked Task's `start_sha`, so a Task re-registered in between never
  *    takes bytes from the wrong commit, and refuses an edit that leaves a
  *    Declared Deletion's references out of scope (`planEditRemovalRefusal`)
- *    or adds a test file the runner does not collect (`judgePlanEditCollection`).
+ *    or answers for a test file the runner does not collect (`judgePlanEditCollection`).
  */
 
 import { observeTaskGraphProjectBoundary, taskGraphPath } from "../../config";
@@ -35,8 +35,8 @@ import type { HookResult, TaskGraph } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
 import { captureDeclaredArtifactBaselineAtRevision } from "../../utils/declared-artifact-snapshot";
 import { resolveBaseDirectory } from "../../utils/no-follow-fs";
-import { judgePlanEditCollection } from "../../core/test-collection";
-import type { ProbeCollection } from "../../orchestration/test-collection-probe";
+import { judgePlanEditCollection, renderCollectionNotice } from "../../core/test-collection";
+import { probeCollection, type ProbeCollection } from "../../orchestration/test-collection-probe";
 import { observePlanEditCollection } from "./plan-edit-collection";
 import { observePlanEditRemovals } from "./plan-edit-removals";
 import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
@@ -79,7 +79,7 @@ function outcomeMessage(outcome: TaskRescope): string {
 export function createRescopeTaskOperation(
   subagentActive: SubagentActivity = graphSubagentActivity,
   readBaselines: BaselineReader = readAtRevision,
-  probe?: ProbeCollection,
+  probe: ProbeCollection = probeCollection,
 ): (args: readonly string[]) => Promise<HookResult> {
   return async (args) => {
     const request = parseTaskRescopeArgs(args);
@@ -110,7 +110,7 @@ export function createRescopeTaskOperation(
         return { state: written ?? locked, value: { outcome: decided.value, notices } };
       });
       if (outcome.kind === "rescoped") process.stdout.write(`${JSON.stringify(outcome.audit, null, 2)}\n`);
-      process.stdout.write(outcomeMessage(outcome) + notices.map((notice) => `Test collection: ${notice}.\n`).join(""));
+      process.stdout.write(outcomeMessage(outcome) + notices.map((notice) => `${renderCollectionNotice(notice)}\n`).join(""));
       return { kind: "allow" };
     } catch (error) {
       return { kind: "error", message: `rescope-task refused without changing state: ${describeCause(error)}` };

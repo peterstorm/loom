@@ -31,8 +31,8 @@ import type { DomainResult } from "../../core/orchestration-contract";
 import { planEditRemovalRefusal } from "../../core/plan-edit-removals";
 import { StateManager } from "../../state-manager";
 import type { HookResult, TaskGraph } from "../../types";
-import { judgePlanEditCollection } from "../../core/test-collection";
-import type { ProbeCollection } from "../../orchestration/test-collection-probe";
+import { judgePlanEditCollection, renderCollectionNotice } from "../../core/test-collection";
+import { probeCollection, type ProbeCollection } from "../../orchestration/test-collection-probe";
 import { observePlanEditCollection } from "./plan-edit-collection";
 import { observePlanEditRemovals } from "./plan-edit-removals";
 import { subagentActiveRefusal, type QuiescentOperation, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
@@ -62,7 +62,7 @@ type RosterCommand<Request, Outcome> = Readonly<{
 function rosterOperation<Request, Outcome>(
   spec: RosterCommand<Request, Outcome>,
   subagentActive: SubagentActivity,
-  probe: ProbeCollection | undefined,
+  probe: ProbeCollection,
 ): (args: readonly string[]) => Promise<HookResult> {
   return async (args) => {
     const request = spec.parse(args);
@@ -99,7 +99,7 @@ function rosterOperation<Request, Outcome>(
         if (refusals.length > 0) throw new PlanChangeRefused({ kind: "test-file-uncollected", message: refusals.join("; ") });
         return { state: written ?? locked, value: { outcome: decided.value, notices } };
       });
-      process.stdout.write(spec.report(outcome) + notices.map((notice) => `Test collection: ${notice}.\n`).join(""));
+      process.stdout.write(spec.report(outcome) + notices.map((notice) => `${renderCollectionNotice(notice)}\n`).join(""));
       return { kind: "allow" };
     } catch (error) {
       if (error instanceof PlanChangeRefused) {
@@ -145,12 +145,12 @@ const WITHDRAW_TASK: RosterCommand<WithdrawTaskRequest, WithdrawTask> = {
 };
 
 /** `add-task` over an injected subagent probe and collection probe; production uses the evidence ledger and the affected runner. */
-export const createAddTaskOperation = (subagentActive: SubagentActivity = graphSubagentActivity, probe?: ProbeCollection) =>
+export const createAddTaskOperation = (subagentActive: SubagentActivity = graphSubagentActivity, probe: ProbeCollection = probeCollection) =>
   rosterOperation(ADD_TASK, subagentActive, probe);
 
 /** `withdraw-task` over an injected subagent probe: withdraw an added Task that was never dispatched. */
 export const createWithdrawTaskOperation = (subagentActive: SubagentActivity = graphSubagentActivity) =>
-  rosterOperation(WITHDRAW_TASK, subagentActive, undefined);
+  rosterOperation(WITHDRAW_TASK, subagentActive, probeCollection);
 
 export const addTaskOperation = createAddTaskOperation();
 export const withdrawTaskOperation = createWithdrawTaskOperation();

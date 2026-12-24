@@ -19,12 +19,13 @@ import {
   observeCollection,
   planEditCollectionQuestion,
   readCollectionRun,
+  renderCollectionNotice,
+  type CollectingRunner,
   type CollectingTask,
   type CollectionObservation,
   type CollectionRun,
   type RunUnloadable,
 } from "../../src/core/test-collection";
-import { ENGINE_DEFAULT_TEST_FILES } from "../../src/core/test-file-classification";
 import type { MatrixTestRun } from "../../src/core/owner-verification/types";
 import { parseRunRoot } from "../../src/core/report-run-root";
 import { agentCommandGraph, i6RunnerManifest } from "../fixtures/i6-runner-manifest";
@@ -44,7 +45,13 @@ const POLICIES = {
 
 const task = (id: string, wave: number, file_list: readonly string[], extra: Partial<CollectingTask> = {}): CollectingTask =>
   ({ id, wave, file_list, verification_policy: POLICIES.newTests, ...extra });
-const declared = (tasks: readonly CollectingTask[]) => declaredTests(tasks, ENGINE_DEFAULT_TEST_FILES);
+/** The fixture manifest's runner in a graph whose `writers` each write an Acceptance Contract. */
+function collecting(...writers: readonly string[]): CollectingRunner {
+  const runner = collectingRunnerOf(i6RunnerManifest(), writers.map((contractTask) => ({ id: "CT-1", contractTask })));
+  if (runner === null) throw new Error("the fixture manifest declares an affected runner");
+  return runner;
+}
+const declared = (tasks: readonly CollectingTask[]) => declaredTests(tasks, collecting());
 
 const read = (named: readonly string[], unmatched = 0): CollectionRun => ({ kind: "read", named, unmatched });
 const UNREAD: CollectionRun = { kind: "unread", reason: "the runner wrote no report" };
@@ -87,7 +94,8 @@ describe("readCollectionRun", () => {
     ["a runner that could not start", { kind: "spawn-failed", message: "ENOENT" }, "the runner could not run: ENOENT"],
     ["a timeout", { kind: "timed-out", elapsedMs: 5 }, "the runner did not finish in time"],
     ["a memory stop", { kind: "out-of-memory", heldBytes: 5 }, "the runner was stopped for its memory use"],
-    ["no report", { kind: "exited", exitCode: 1, signal: null, report: { kind: "missing" } }, "the runner wrote no report"],
+    ["no report", { kind: "exited", exitCode: 1, signal: null, report: { kind: "missing" } }, "the runner wrote no report (exit 1)"],
+    ["no report from a killed runner", { kind: "exited", exitCode: null, signal: "SIGKILL", report: { kind: "missing" } }, "the runner wrote no report (SIGKILL)"],
     ["an unreadable report file", { kind: "exited", exitCode: 1, signal: null, report: { kind: "unreadable", reason: "EACCES" } }, "the runner's report cannot be read: EACCES"],
   ])("reads %s as unread, saying why", (_, run, reason) => {
     expect(readCollectionRun(run, ["src/a.test.ts"])).toEqual({ kind: "unread", reason });
@@ -138,9 +146,9 @@ describe("observeCollection", () => {
   });
 
   it("is undetermined when a run, or the control's run, cannot be read", async () => {
-    expect(await observeCollection(["a"], ["c"], async () => UNREAD)).toEqual({ kind: "undetermined", asked: ["a"], reason: "the runner wrote no report" });
+    expect(await observeCollection(["a"], ["c"], async () => UNREAD)).toEqual({ kind: "undetermined", asked: ["a"], uncollected: [], reason: "the runner wrote no report" });
     const controlUnread: RunUnloadable = async ([first]) => (first === "a" ? read([]) : UNREAD);
-    expect(await observeCollection(["a"], ["c"], controlUnread)).toEqual({ kind: "undetermined", asked: ["a"], reason: "the runner wrote no report" });
+    expect(await observeCollection(["a"], ["c"], controlUnread)).toEqual({ kind: "undetermined", asked: ["a"], uncollected: [], reason: "the runner wrote no report" });
   });
 
   it("is undetermined when a report names only files it cannot match", async () => {
@@ -169,7 +177,7 @@ describe("controlFiles", () => {
     }));
   });
 
-  it("takes every other test file while they fit", () => {
+  it("takes all the other test files while they fit", () => {
     const tests = Array.from({ length: MAX_CONTROL_FILES + 1 }, (_, index) => `t${index}.test.ts`);
     expect(controlFiles(tests, ["t0.test.ts"])).toEqual(tests.slice(1));
   });
@@ -179,7 +187,8 @@ describe("mayConfigureCollection", () => {
   it.each([
     ["vitest.config.ts", "apps/x/a.test.ts"],
     ["tools/vitest.workspace.mts", "apps/x/a.test.ts"],
-    ["test/setup.ts", "apps/x/a.test.ts"],
+    ["vitest.shared.ts", "apps/x/a.test.ts"],
+    ["test/karma.conf.js", "apps/x/a.test.ts"],
     ["tests/conftest.py", "apps/x/test_a.py"],
     ["package.json", "apps/x/a.test.ts"],
     ["apps/x/package.json", "apps/x/a.test.ts"],
@@ -195,6 +204,11 @@ describe("mayConfigureCollection", () => {
     ["apps/y/package.json", "apps/x/a.test.ts"],
     ["apps/xy/package.json", "apps/x/a.test.ts"],
     ["docs/config-guide/readme.md", "docs/a.test.ts"],
+    ["src/config.ts", "src/config.test.ts"],
+    ["src/server-config.ts", "src/server.test.ts"],
+    ["src/workspace.ts", "src/workspace.test.ts"],
+    ["test/setup.ts", "apps/x/a.test.ts"],
+    ["src/jester.ts", "src/jester.test.ts"],
   ])("%s does not configure how %s is collected", (file, test) => {
     expect(mayConfigureCollection(file, test)).toBe(false);
   });
@@ -205,7 +219,13 @@ describe("declaredTests", () => {
     expect(declared([
       task("T1", 1, ["src/a.ts", "src/a.test.ts", "src/gone.test.ts", "../out.test.ts"], { deleted_files: ["src/gone.test.ts"] }),
       { id: "T2", wave: 2, verification_policy: POLICIES.newTests },
-    ])).toEqual([{ taskId: "T1", wave: 1, file: "src/a.test.ts", mustRun: true }]);
+    ])).toEqual([{ taskId: "T1", wave: 1, file: "src/a.test.ts", mustRun: true, configurer: null }]);
+  });
+
+  it("does not expect the affected runner to run an Acceptance Contract writer's tests", () => {
+    const writer = task("T1", 1, ["src/contract.ts", "src/contract.test.ts"]);
+    expect(declaredTests([writer], collecting("T1")).map(({ mustRun }) => mustRun)).toEqual([false]);
+    expect(declaredTests([writer], collecting("T2")).map(({ mustRun }) => mustRun)).toEqual([true]);
   });
 
   it.each<[string, readonly string[], keyof typeof POLICIES, boolean]>([
@@ -222,9 +242,21 @@ describe("declaredTests", () => {
   it("holds an edit only to the test files it adds, per Task", () => {
     const before = [task("T1", 1, ["src/a.ts", "src/a.test.ts"]), task("T2", 1, ["src/b.ts"])];
     const after = [task("T1", 1, ["src/a.ts", "src/a.test.ts", "src/c.test.ts"]), task("T2", 1, ["src/b.ts", "src/a.test.ts"])];
-    expect(newlyDeclaredTests(before, after, ENGINE_DEFAULT_TEST_FILES).map(({ taskId, file }) => [taskId, file]))
+    expect(newlyDeclaredTests(before, after, collecting()).map(({ taskId, file }) => [taskId, file]))
       .toEqual([["T1", "src/c.test.ts"], ["T2", "src/a.test.ts"]]);
-    expect(newlyDeclaredTests(after, after, ENGINE_DEFAULT_TEST_FILES)).toEqual([]);
+    expect(newlyDeclaredTests(after, after, collecting())).toEqual([]);
+  });
+
+  it.each<[string, readonly CollectingTask[], readonly CollectingTask[]]>([
+    ["gives a Test-File Task its first implementation file", [task("T1", 1, ["src/a.test.ts"])], [task("T1", 1, ["src/a.test.ts", "src/a.ts"])]],
+    [
+      "takes away the configuration change the test waited for",
+      [task("T0", 1, ["src/x.ts", "vitest.config.ts"]), task("T1", 1, ["src/a.ts", "src/a.test.ts"])],
+      [task("T0", 1, ["src/x.ts"]), task("T1", 1, ["src/a.ts", "src/a.test.ts"])],
+    ],
+  ])("holds an edit to a test it was declared with when the edit %s, and not the edit that undoes it", (_, settles, fatal) => {
+    expect(newlyDeclaredTests(settles, fatal, collecting()).map(({ taskId, file }) => [taskId, file])).toEqual([["T1", "src/a.test.ts"]]);
+    expect(newlyDeclaredTests(fatal, settles, collecting())).toEqual([]);
   });
 });
 
@@ -234,7 +266,7 @@ describe("judgeCollection", () => {
   const judge = (tasks: readonly CollectingTask[], observation: CollectionObservation = observed([TEST], [TEST])) => {
     const [first, ...rest] = declared(tasks);
     if (first === undefined) throw new Error("the Tasks under test declare a test file");
-    return judgeCollection([first, ...rest], tasks, observation);
+    return judgeCollection([first, ...rest], observation);
   };
 
   it("says nothing of a collected file", () => {
@@ -249,6 +281,18 @@ describe("judgeCollection", () => {
     });
   });
 
+  it.each([
+    ["the test itself", ["lib/a.ts", "lib/config.test.ts"]],
+    ["the test itself, named after a runner", ["lib/a.ts", "lib/vitest.config.test.ts"]],
+    ["the source beside it", ["lib/config.ts", "lib/config.test.ts"]],
+    ["another test", ["lib/a.ts", "lib/a.test.ts", "lib/jest.config.spec.ts"]],
+  ])("never takes %s for a configuration change", (_, files) => {
+    const tests = files.filter((file) => file !== "lib/a.ts" && file !== "lib/config.ts");
+    const { refusals, notices } = judge([task("T1", 1, files)], observed(tests, tests));
+    expect(refusals).toHaveLength(tests.length);
+    expect(notices).toEqual([]);
+  });
+
   it("names the Task that changes the configuration too late", () => {
     const { refusals, notices } = judge([T4, task("T20", 6, ["vitest.config.ts"]), task("T19", 5, ["vitest.config.ts"])]);
     expect(notices).toEqual([]);
@@ -261,7 +305,11 @@ describe("judgeCollection", () => {
     expect(notices).toEqual([expect.stringContaining(`Task T1 changes \`vitest.config.ts\` in Wave ${wave}, so make sure`)]);
   });
 
-  it.each(["implemented", "completed"])("expects nothing more of a configuration Task that is %s: the runner was asked after it", (status) => {
+  it("still waits for the configuration change of a failed Task, which is attempted again", () => {
+    expect(judge([T4, task("T1", 1, ["vitest.config.ts"], { status: "failed" })]).refusals).toEqual([]);
+  });
+
+  it.each(["implemented", "completed"] as const)("expects nothing more of a configuration Task that is %s: the runner was asked after it", (status) => {
     expect(judge([T4, task("T1", 1, ["vitest.config.ts"], { status })]).refusals).toHaveLength(1);
   });
 
@@ -272,21 +320,35 @@ describe("judgeCollection", () => {
   });
 
   it("refuses nothing it could not determine, and says why", () => {
-    expect(judge([T4], { kind: "undetermined", asked: [TEST], reason: "the runner wrote no report" })).toEqual({
+    expect(judge([T4], { kind: "undetermined", asked: [TEST], uncollected: [], reason: "the runner wrote no report" })).toEqual({
       refusals: [],
       notices: [`Loom could not tell whether the affectedRunner collects \`${TEST}\`: the runner wrote no report`],
     });
   });
 
+  it("refuses a file known to be uncollected though the others could not be told", () => {
+    const tasks = [task("T1", 1, ["src/a.ts", "src/a.test.ts", "lib/b.test.ts"])];
+    const seen: CollectionObservation = { kind: "undetermined", asked: ["src/a.test.ts", "lib/b.test.ts"], uncollected: ["lib/b.test.ts"], reason: "x" };
+    expect(judge(tasks, seen)).toEqual({
+      refusals: [expect.stringContaining("declares the test file `lib/b.test.ts`")],
+      notices: ["Loom could not tell whether the affectedRunner collects `src/a.test.ts`: x"],
+    });
+    expect(judge([task("T1", 1, ["src/a.ts", "lib/b.test.ts"])], { ...seen, asked: ["lib/b.test.ts"] }).notices).toEqual([]);
+  });
+
+  it("prints a notice as one labelled sentence", () => {
+    expect(renderCollectionNotice("look here")).toBe("Test collection: look here.");
+  });
+
   it("judges a file two Tasks declare for each of them, and names it once in a notice", () => {
     const later = task("T9", 3, ["apps/x/b.ts", TEST]);
     expect(judge([T4, later]).refusals).toEqual([expect.stringContaining("Task T4 (Wave 2)"), expect.stringContaining("Task T9 (Wave 3)")]);
-    expect(judge([T4, later], { kind: "undetermined", asked: [TEST], reason: "x" }).notices)
+    expect(judge([T4, later], { kind: "undetermined", asked: [TEST], uncollected: [], reason: "x" }).notices)
       .toEqual([`Loom could not tell whether the affectedRunner collects \`${TEST}\`: x`]);
   });
 
   it("refuses a file nobody asked about, whatever was observed", () => {
-    for (const observation of [NOTHING_ASKED, { kind: "undetermined", asked: [], reason: "x" } as const]) {
+    for (const observation of [NOTHING_ASKED, { kind: "undetermined", asked: [], uncollected: [], reason: "x" } as const]) {
       expect(judge([T4], observation)).toEqual({ refusals: [expect.stringContaining(`\`${TEST}\` went unasked. Run the command again`)], notices: [] });
     }
   });
@@ -299,7 +361,7 @@ describe("plan edits", () => {
   it("asks the graph's runner about the test files the edit adds", () => {
     const question = planEditCollectionQuestion(before, after);
     expect(question?.tests.map(({ file }) => file)).toEqual(["src/other.test.ts"]);
-    expect(question?.collecting).toEqual(collectingRunnerOf(i6RunnerManifest()));
+    expect(question?.collecting).toEqual(collecting());
   });
 
   it("asks nothing when the edit adds no test file, or the graph admits agents' own commands", () => {
@@ -314,6 +376,6 @@ describe("plan edits", () => {
   });
 
   it("has no collecting runner without an affected runner", () => {
-    expect(collectingRunnerOf(undefined)).toBeNull();
+    expect(collectingRunnerOf(undefined, [])).toBeNull();
   });
 });

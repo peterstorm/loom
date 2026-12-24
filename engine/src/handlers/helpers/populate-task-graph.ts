@@ -26,7 +26,8 @@ import {
   renderProjectVerificationCoverage,
   type FrozenVerificationManifest,
 } from "../../core/verification-manifest";
-import type { ProbeCollection } from "../../orchestration/test-collection-probe";
+import { renderCollectionNotice } from "../../core/test-collection";
+import { probeCollection, type ProbeCollection } from "../../orchestration/test-collection-probe";
 import { observeSpecIndex } from "../../orchestration/spec-index-observation";
 import { specIndexUnavailableMessage } from "../../core/requirement-coverage";
 import { captureDeclaredArtifactBaselineAtRevision } from "../../utils/declared-artifact-snapshot";
@@ -410,7 +411,7 @@ function populatedResult(populated: PopulatedGraph, manifest: FrozenVerification
   const evidenceNotice = testEvidenceModeNotice(populated.state.test_evidence, manifest);
   process.stderr.write(`${evidenceNotice}\n`);
   const unjudgedNotice = unjudgedWavesNotice(populated.state).map((line) => `${line}.`);
-  const collectionNotice = collectionNotices.map((notice) => `Test collection: ${notice}.`);
+  const collectionNotice = collectionNotices.map(renderCollectionNotice);
   for (const line of [...unjudgedNotice, ...collectionNotice]) process.stderr.write(`${line}\n`);
 
   return {
@@ -438,7 +439,7 @@ type PopulationPorts = Readonly<{
   readPlan: ReadPlan;
   materialize: () => MaterializePinnedEngine;
   openStore: OpenPopulationStore;
-  probe: ProbeCollection | undefined;
+  probe: ProbeCollection;
 }>;
 
 /**
@@ -452,7 +453,7 @@ export const createPopulateTaskGraphHandler = (
   readPlan: ReadPlan = productionModelBindingDeps.readPlan,
   materialize: () => MaterializePinnedEngine = () => materializeRunningEngine(runningEngineIdentity().packageRoot),
   openStore: OpenPopulationStore = (statePath) => StateManager.fromPath(statePath),
-  probe?: ProbeCollection,
+  probe: ProbeCollection = probeCollection,
 ): HookHandler =>
   (stdin, args) => populateFromDecompose({ readPlan, materialize, openStore, probe }, stdin, args);
 

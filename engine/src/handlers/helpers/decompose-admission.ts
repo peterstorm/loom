@@ -54,9 +54,9 @@ import { taskDependencyErrors } from "../../state-manager";
 import { scanPinningTests } from "../../utils/pinning-test-scan";
 import { readRemovalSources } from "../../utils/removal-scan";
 import { collectingRunnerOf, declaredTests, judgeCollection } from "../../core/test-collection";
-import { probeCollection, type ProbeCollection } from "../../orchestration/test-collection-probe";
+import type { ProbeCollection } from "../../orchestration/test-collection-probe";
 import type { PopulationAuthority } from "./population-authority";
-import { checkPlanModelBindings, type ParsedPlan, type PlanBindingDeps, type PlanBindingCheck } from "./validate-model-bindings";
+import { checkPlanModelBindings, plannedContractTasks, type ParsedPlan, type PlanBindingDeps, type PlanBindingCheck } from "./validate-model-bindings";
 
 export type DecompositionAdmission =
   | Readonly<{ kind: "admitted"; reply: DecomposeReply; decompose: DecomposeInput; plan: ParsedPlan }>
@@ -201,17 +201,17 @@ export type CollectedAdmissionAuthority = Readonly<{ plan: PlanObservation; popu
 export async function admitCollectedDecomposition(
   reply: DecomposeReply,
   { plan, population, bindingDeps }: CollectedAdmissionAuthority,
-  probe: ProbeCollection = probeCollection,
+  probe: ProbeCollection,
 ): Promise<CollectedAdmission> {
   const { manifest, projectRoot } = population;
   const admission = admitDecomposition(reply, { plan, testFileSuffixes: manifest.testFiles.suffixes, projectRoot, bindingDeps });
   if (admission.kind !== "admitted") return admission;
-  const collecting = collectingRunnerOf(manifest);
   const { tasks } = admission.decompose;
-  const tests = collecting === null ? null : nonEmpty(declaredTests(tasks, collecting.testFiles));
+  const collecting = collectingRunnerOf(manifest, plannedContractTasks(admission.plan.models, tasks));
+  const tests = collecting === null ? null : nonEmpty(declaredTests(tasks, collecting));
   if (collecting === null || tests === null) return { ...admission, notices: [] };
   const observation = await probe(projectRoot, collecting, tests.map(({ file }) => file));
-  const { refusals, notices } = judgeCollection(tests, tasks, observation);
+  const { refusals, notices } = judgeCollection(tests, observation);
   const defects = nonEmpty(refusals);
   return defects === null ? { ...admission, notices } : { kind: "refused", defects };
 }

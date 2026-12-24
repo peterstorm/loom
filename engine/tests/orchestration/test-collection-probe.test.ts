@@ -1,49 +1,31 @@
 /**
  * The collection probe over a real Git repository and a real runner process
- * (ADR-0175). The runner stands in for a test framework: `collect.json` holds
- * the path prefixes it collects, it reports every collected file it cannot
- * load as one failed testcase, and `fail-setup` makes its own setup fail,
- * which writes the same empty report as collecting nothing (as Vitest does).
+ * (ADR-0175): the stand-in of `fixtures/collecting-runner`, then the installed
+ * Vitest.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { collectingRunnerOf, UNLOADABLE_TEST, type CollectingRunner } from "../../src/core/test-collection";
-import { probeCollection } from "../../src/orchestration/test-collection-probe";
+import { createProbeCollection, probeCollection } from "../../src/orchestration/test-collection-probe";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { collectingRunnerSource, RUNNER_REPORT } from "../fixtures/collecting-runner";
 import { mutationManifest } from "../fixtures/task-mutation";
-import { VITEST_COLLECTED_NOTHING } from "../fixtures/test-collection";
-
-const REPORT = ".loom/completion-reports/affected.junit.xml";
-const RUNNER = `
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-const files = process.argv.slice(2);
-const prefixes = JSON.parse(readFileSync("collect.json", "utf8"));
-const collected = existsSync("fail-setup") ? [] : files.filter((file) => prefixes.some((prefix) => file.startsWith(prefix)));
-if (existsSync("no-report")) process.exit(1);
-const cases = collected.map((file) => {
-  const loads = !readFileSync(file, "utf8").includes("loom collection probe");
-  return '<testcase classname="' + file + '" name="load">' + (loads ? "" : "<failure/>") + "</testcase>";
-});
-writeFileSync("${REPORT}", cases.length === 0 ? ${JSON.stringify(VITEST_COLLECTED_NOTHING)} :
-  '<?xml version="1.0"?><testsuites><testsuite name="s" tests="' + cases.length + '">' + cases.join("") + "</testsuite></testsuites>");
-process.exit(1);
-`;
 
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-/** A committed repository whose runner collects `apps/`, holding one test file it collects and `files`. */
-function repository(files: Readonly<Record<string, string>> = {}): string {
+/** A committed repository whose runner collects `apps/`, holding one test file it collects, `files` and `links` to absolute targets. */
+function repository(files: Readonly<Record<string, string>> = {}, links: (root: string) => Readonly<Record<string, string>> = () => ({})): string {
   const root = canonicalTempDir("loom-collection-probe-");
   roots.push(root);
   const git = (...args: readonly string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
   const contents: Readonly<Record<string, string>> = {
     ".gitignore": ".loom/completion-reports/\n",
-    "runner.mjs": RUNNER,
+    "runner.mjs": collectingRunnerSource(),
     "collect.json": '["apps/"]',
     "apps/existing.test.ts": "export {};\n",
     ...files,
@@ -52,6 +34,7 @@ function repository(files: Readonly<Record<string, string>> = {}): string {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
   }
+  for (const [path, target] of Object.entries(links(root))) symlinkSync(target, join(root, path));
   git("init", "--quiet");
   git("add", "--all");
   git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "--message", "base");
@@ -63,9 +46,9 @@ function collecting(over: Readonly<{ cwd?: string; command?: readonly [string, .
   const runner = collectingRunnerOf(mutationManifest({
     affectedRunner: {
       executable, args: [...args, "{files}"], cwd: over.cwd ?? ".", timeoutMs: 30_000,
-      report: { kind: "required-file", path: REPORT },
+      report: { kind: "required-file", path: RUNNER_REPORT },
     },
-  }));
+  }), []);
   if (runner === null) throw new Error("fixture manifest declares a runner");
   return runner;
 }
@@ -99,7 +82,32 @@ describe("probeCollection", () => {
 
   it("is undetermined when the runner leaves no report", async () => {
     expect(await probeCollection(repository({ "no-report": "" }), collecting(), ["apps/new.test.ts"]))
-      .toMatchObject({ kind: "undetermined", reason: "the runner wrote no report" });
+      .toMatchObject({ kind: "undetermined", reason: "the runner wrote no report (exit 1)" });
+  });
+
+  it("keeps a file outside the runner's directory uncollected when nothing can be told of the others", async () => {
+    const root = repository({ "web/runner.mjs": collectingRunnerSource("../"), "web/collect.json": "[]", "web/no-report": "" });
+    expect(await probeCollection(root, collecting({ cwd: "web" }), ["lib/a.test.ts", "web/b.test.ts"]))
+      .toMatchObject({ kind: "undetermined", asked: ["lib/a.test.ts", "web/b.test.ts"], uncollected: ["lib/a.test.ts"] });
+  });
+
+  it("stops at its budget, whatever the runner's own limit", { timeout: 15_000 }, async () => {
+    const root = repository({ slow: "" });
+    for (const budgetMs of [0, 2_000]) {
+      expect(await createProbeCollection(budgetMs)(root, collecting(), ["apps/new.test.ts"]))
+        .toMatchObject({ kind: "undetermined", reason: "the runner did not finish in time" });
+    }
+    expect(worktrees(root)).toBe(1);
+  });
+
+  it("never writes through a link: a linked test file is replaced in the copy, one beneath a linked directory is not asked about", async () => {
+    const root = repository({}, (at) => ({ "apps/link.test.ts": join(at, "apps/existing.test.ts"), linked: join(at, "apps") }));
+    expect(await probeCollection(root, collecting(), ["apps/link.test.ts"]))
+      .toEqual({ kind: "observed", asked: ["apps/link.test.ts"], uncollected: [] });
+    expect(await probeCollection(root, collecting(), ["linked/sub/new.test.ts"]))
+      .toMatchObject({ kind: "undetermined", reason: expect.stringContaining("linked, above linked/sub/new.test.ts, is a symbolic link") });
+    expect(readFileSync(join(root, "apps/existing.test.ts"), "utf8")).toBe("export {};\n");
+    expect(existsSync(join(root, "apps/sub"))).toBe(false);
   });
 
   it("is undetermined outside a Git repository", async () => {
@@ -109,7 +117,7 @@ describe("probeCollection", () => {
   });
 
   it("asks once about a file two Tasks declare, whose report path is relative to the runner's directory", async () => {
-    const root = repository({ "web/runner.mjs": RUNNER.replace(REPORT, `../${REPORT}`), "web/collect.json": '["apps/"]' });
+    const root = repository({ "web/runner.mjs": collectingRunnerSource("../"), "web/collect.json": '["apps/"]' });
     const asked = ["web/apps/a.test.ts", "web/lib/b.test.ts", "web/apps/a.test.ts"];
     expect(await probeCollection(root, collecting({ cwd: "web" }), asked))
       .toEqual({ kind: "observed", asked: ["web/apps/a.test.ts", "web/lib/b.test.ts"], uncollected: ["web/lib/b.test.ts"] });
@@ -135,7 +143,7 @@ describe("probeCollection over the installed Vitest", () => {
     const root = repository({
       ".gitignore": ".loom/completion-reports/\nnode_modules\n",
       "vitest.config.mjs": 'export default { test: { include: ["apps/**/*.test.ts"] } };\n',
-      "package.json": JSON.stringify({ scripts: { affected: `vitest ${mode} --reporter=junit --outputFile=${REPORT}` } }),
+      "package.json": JSON.stringify({ scripts: { affected: `vitest ${mode} --reporter=junit --outputFile=${RUNNER_REPORT}` } }),
     });
     symlinkSync(INSTALLED, join(root, "node_modules"));
     const vitest = collecting({ command: ["npm", "run", "affected", "--"] });

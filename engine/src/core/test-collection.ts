@@ -22,8 +22,10 @@
  *   empty report (measured with Vitest's `globalSetup`);
  * - everything else is undetermined, which refuses nothing.
  *
- * `judgeCollection` then reads the roster. An uncollected file is refused when
- * its Task must run it, unless a Task changes the runner's configuration in
+ * `declaredTests` reads from the roster what each test file owes: whether its
+ * Task must run it, and which Task may change the runner's configuration
+ * first. `judgeCollection` puts the two together. An uncollected file is
+ * refused when its Task must run it, unless that configuration change comes in
  * time: what is collected then is not known yet. Every other uncollected file
  * is a notice.
  *
@@ -36,15 +38,16 @@ import { parseFileListEntry } from "./file-list-entry";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 import type { MatrixTestRun } from "./owner-verification/types";
 import { normalizePlanPath } from "./plan-path-match";
-import { frozenRedThenGreenEra } from "./proof-obligations";
-import type { TestFileClassification } from "./red-then-green-types";
+import { frozenRedThenGreenEra, redThenGreenOwing, redThenGreenScope, type RedThenGreenScope } from "./proof-obligations";
 import { attributeReportedFile } from "./report-file-attribution";
 import { readTestReport, reportedTestFiles } from "./structured-test-report";
+import { declaredTaskFiles, type DeclaredTaskFilesSource } from "./task-artifact-expectation";
+import type { ScopeAuthority } from "./task-scope-rules";
 import { engineRunnable } from "./test-evidence-authority";
-import { classifyDeclaredTaskFiles, type FrozenTestFiles } from "./test-file-classification";
+import { classifyDeclaredTaskFiles, isTestFileBySuffixes, type FrozenTestFiles } from "./test-file-classification";
 import type { AffectedRunner, FrozenVerificationManifest } from "./verification-manifest";
-import { requiresNewTests, requiresRegression, taskVerificationPolicy, type TaskVerificationPolicySource } from "./verification-policy";
-import type { TaskGraph } from "../types";
+import { requiresRegression, taskVerificationPolicy, type TaskVerificationPolicySource } from "./verification-policy";
+import type { TaskGraph, TaskStatus } from "../types";
 
 /**
  * What every asked file holds in the isolated copy. It parses as JavaScript
@@ -57,62 +60,115 @@ export const UNLOADABLE_TEST = 'throw new Error("loom collection probe: this fil
 /** How many existing test files are asked about when no declared one is collected, to show that the runner works. */
 export const MAX_CONTROL_FILES = 20;
 
-/** The runner whose runs alone prove a Task, and the classification that says which files are tests. */
-export type CollectingRunner = Readonly<{ runner: AffectedRunner; testFiles: FrozenTestFiles }>;
+/** The runner whose runs alone prove a Task, the classification that says which files are tests, and the scope that says who owes I6. */
+export type CollectingRunner = Readonly<{ runner: AffectedRunner; testFiles: FrozenTestFiles; scope: RedThenGreenScope }>;
 
 /** A manifest's collecting runner, or null when it declares none: agents' own test commands then count, and no one runner decides. */
-export function collectingRunnerOf(manifest: FrozenVerificationManifest | undefined): CollectingRunner | null {
+export function collectingRunnerOf(manifest: FrozenVerificationManifest | undefined, contracts: ScopeAuthority["contracts"]): CollectingRunner | null {
   const runnable = engineRunnable(manifest);
   const era = frozenRedThenGreenEra(manifest);
-  return runnable.ok && era.kind === "owed-if-new-tests" ? Object.freeze({ runner: runnable.value.runner, testFiles: era.testFiles }) : null;
+  return runnable.ok && era.kind === "owed-if-new-tests"
+    ? Object.freeze({ runner: runnable.value.runner, testFiles: era.testFiles, scope: redThenGreenScope(manifest, contracts) })
+    : null;
 }
 
 /** The parts of a Task the question reads: an authored decompose Task, or a stored one. */
-export type CollectingTask = TaskVerificationPolicySource & Readonly<{
-  id: string;
+export type CollectingTask = TaskVerificationPolicySource & DeclaredTaskFilesSource & Readonly<{
   wave: number;
-  file_list?: readonly string[];
-  deleted_files?: readonly string[];
   /** Absent on an authored Task, which has not run. */
-  status?: string;
+  status?: TaskStatus;
 }>;
 
-/** One test file a Task declares and does not delete; `mustRun` when the Task cannot settle unless a run shows it. */
-export type DeclaredTest = Readonly<{ taskId: string; wave: number; file: string; mustRun: boolean }>;
+/** A file a Task declares that may configure the runner. */
+type Configurer = Readonly<{ taskId: string; wave: number; file: string }>;
 
 /**
- * Whether the Task's Proof needs a run of each test file it declares. Its new
- * tests do: the I6 green attributes every one (FR-012). A Task that declares
- * nothing but test files owes no I6 (ADR-0144); its passing-tests proof runs
- * each of them only under a regression waiver (ADR-0106), and otherwise any
- * regression pass settles it.
+ * One test file a Task declares and does not delete: `mustRun` when the Task
+ * cannot settle unless a run shows it, and the first Task by Wave that may
+ * change what the runner collects of it.
  */
-const mustRunEachTest = (task: CollectingTask, { implementationFiles }: TestFileClassification): boolean => {
+export type DeclaredTest = Readonly<{ taskId: string; wave: number; file: string; mustRun: boolean; configurer: Configurer | null }>;
+
+/**
+ * Whether the Task's Proof needs a run of each test file it declares, by the
+ * one I6 duty rule (`redThenGreenOwing`). A Task that owes I6 does: its green
+ * attributes every one (FR-012). A Test-File Task does only under a regression
+ * waiver (ADR-0144, ADR-0106); otherwise any regression pass settles it. No
+ * other Task does, an Acceptance Contract's writer included: its tests must
+ * stay red, and the Wave Gate runs them with the acceptance runner.
+ */
+const mustRunEachTest = (task: CollectingTask, scope: RedThenGreenScope): boolean => {
   const policy = taskVerificationPolicy(task);
-  return implementationFiles.length === 0 ? !requiresRegression(policy) : requiresNewTests(policy);
+  const owing = redThenGreenOwing(scope, declaredTaskFiles(task), policy);
+  return owing.kind === "owed" || (owing.exemption.kind === "test-file-task" && !requiresRegression(policy));
 };
+
+const CONFIGURATION_NAME = /^(?:vite|vitest|jest|mocha|ava|karma|playwright|cypress|bunfig|conftest)[.-]|\.(?:config|conf|workspace)\./i;
+const CONFIGURATION_FORMAT = /(?:^|\/)\.[^/]+$|\.(?:json|jsonc|toml|ini|cfg|xml|ya?ml|gradle|kts)$/i;
+
+const directoryOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+const holds = (directory: string, path: string): boolean => directory === "" || path.startsWith(`${directory}/`);
+
+/**
+ * Whether a change of `file` could change what the runner collects of `test`:
+ * a file named as a runner's configuration anywhere, or one in a configuration
+ * format in a directory above the test. Any other file is not seen, one a
+ * configuration imports under a name of its own included.
+ */
+export function mayConfigureCollection(file: string, test: string): boolean {
+  const path = normalizePlanPath(file);
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return CONFIGURATION_NAME.test(name) || (CONFIGURATION_FORMAT.test(path) && holds(directoryOf(path), normalizePlanPath(test)));
+}
+
+/** The runner was asked after these Tasks' changes. A failed Task is attempted again, so its change may still come. */
+const changesAreIn = ({ status }: CollectingTask): boolean => status === "implemented" || status === "completed";
+
+/** The first file, by Wave, that a Task whose changes are not in yet declares and that may configure the collection of `test`. A test file configures nothing. */
+function firstConfigurer(tasks: readonly CollectingTask[], test: string, { suffixes }: FrozenTestFiles): Configurer | null {
+  const configurers = tasks.filter((task) => !changesAreIn(task)).flatMap(({ id, wave, file_list = [] }) =>
+    file_list
+      .filter((file) => !isTestFileBySuffixes(file, suffixes) && mayConfigureCollection(file, test))
+      .map((file) => ({ taskId: id, wave, file })));
+  return configurers.reduce<Configurer | null>((first, next) => (first === null || next.wave < first.wave ? next : first), null);
+}
 
 /**
  * Every test file the Tasks declare, under the frozen classification: no
  * Declared Deletion, and no entry that is not a repository path (ADR-0142).
  */
-export const declaredTests = (tasks: readonly CollectingTask[], testFiles: FrozenTestFiles): readonly DeclaredTest[] =>
+export const declaredTests = (tasks: readonly CollectingTask[], { testFiles, scope }: CollectingRunner): readonly DeclaredTest[] =>
   tasks.flatMap((task) => {
-    const classification = classifyDeclaredTaskFiles(task, testFiles);
-    const mustRun = mustRunEachTest(task, classification);
-    return classification.testFiles
+    const mustRun = mustRunEachTest(task, scope);
+    return classifyDeclaredTaskFiles(task, testFiles).testFiles
       .filter((file) => parseFileListEntry(file).ok)
-      .map((file) => ({ taskId: task.id, wave: task.wave, file, mustRun }));
+      .map((file) => ({ taskId: task.id, wave: task.wave, file, mustRun, configurer: firstConfigurer(tasks, file, testFiles) }));
   });
 
-/** The test files an edit declares that the graph before it did not: an edit never answers for what was already there. */
+/** The configuration change that comes by the test's own Wave, or null. */
+const configuredInTime = ({ wave, configurer }: DeclaredTest): Configurer | null =>
+  configurer !== null && configurer.wave <= wave ? configurer : null;
+
+/** Whether the plan is refused when the runner does not collect the test today. */
+const mustBeCollected = (test: DeclaredTest): boolean => test.mustRun && configuredInTime(test) === null;
+
+/**
+ * The tests an edit answers for: each one it declares, and each one it makes
+ * fatal when uncollected, by giving its Task an implementation file or by
+ * taking away the configuration change it waited for. An edit never answers
+ * for what was already so.
+ */
 export function newlyDeclaredTests(
   before: readonly CollectingTask[],
   after: readonly CollectingTask[],
-  testFiles: FrozenTestFiles,
+  collecting: CollectingRunner,
 ): readonly DeclaredTest[] {
-  const had = new Set(declaredTests(before, testFiles).map(({ taskId, file }) => `${taskId}\0${file}`));
-  return declaredTests(after, testFiles).filter(({ taskId, file }) => !had.has(`${taskId}\0${file}`));
+  const keyOf = ({ taskId, file }: DeclaredTest): string => `${taskId}\0${file}`;
+  const had = new Map(declaredTests(before, collecting).map((test) => [keyOf(test), test]));
+  return declaredTests(after, collecting).filter((test) => {
+    const earlier = had.get(keyOf(test));
+    return earlier === undefined || (mustBeCollected(test) && !mustBeCollected(earlier));
+  });
 }
 
 /** What one run over unloadable files showed: the asked files it names, and how many entries match none of them. */
@@ -128,7 +184,8 @@ export function readCollectionRun(run: MatrixTestRun, files: readonly string[]):
     .with({ kind: "spawn-failed" }, ({ message }) => unread(`the runner could not run: ${message}`))
     .with({ kind: "timed-out" }, () => unread("the runner did not finish in time"))
     .with({ kind: "out-of-memory" }, () => unread("the runner was stopped for its memory use"))
-    .with({ kind: "exited", report: { kind: "missing" } }, () => unread("the runner wrote no report"))
+    .with({ kind: "exited", report: { kind: "missing" } }, ({ exitCode, signal }) =>
+      unread(`the runner wrote no report (${signal ?? `exit ${exitCode}`})`))
     .with({ kind: "exited", report: { kind: "unreadable" } }, ({ report }) => unread(`the runner's report cannot be read: ${report.reason}`))
     .with({ kind: "exited", report: { kind: "produced" } }, ({ report }) => {
       const ran = reportedTestFiles(readTestReport(report.bytes));
@@ -140,10 +197,14 @@ export function readCollectionRun(run: MatrixTestRun, files: readonly string[]):
     .exhaustive();
 }
 
-/** What the probe learned of the asked files. */
+/**
+ * What the probe learned of the asked files: which are uncollected for
+ * certain, and either that the runner collects all the others or why it could
+ * not be told of them.
+ */
 export type CollectionObservation =
   | Readonly<{ kind: "observed"; asked: readonly string[]; uncollected: readonly string[] }>
-  | Readonly<{ kind: "undetermined"; asked: readonly string[]; reason: string }>;
+  | Readonly<{ kind: "undetermined"; asked: readonly string[]; uncollected: readonly string[]; reason: string }>;
 
 /** One run of the affected runner over `files`, each unloadable in the isolated copy. */
 export type RunUnloadable = (files: NonEmpty<string>) => Promise<CollectionRun>;
@@ -154,7 +215,7 @@ export async function observeCollection(
   controls: readonly string[],
   run: RunUnloadable,
 ): Promise<CollectionObservation> {
-  const undetermined = (reason: string): CollectionObservation => Object.freeze({ kind: "undetermined", asked, reason });
+  const undetermined = (reason: string): CollectionObservation => Object.freeze({ kind: "undetermined", asked, uncollected: [], reason });
   let left = nonEmpty(asked);
   let collectedOne = false;
   while (left !== null) {
@@ -188,45 +249,17 @@ export function controlFiles(repositoryTests: readonly string[], asked: readonly
   return others.filter((_, index) => index % stride === 0);
 }
 
-const CONFIGURATION_NAME = /(?:config|workspace|setup|conftest)/i;
-const CONFIGURATION_FORMAT = /(?:^|\/)\.[^/]+$|\.(?:json|jsonc|toml|ini|cfg|xml|ya?ml|gradle|kts)$/i;
-
-const directoryOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf("/")));
-const holds = (directory: string, path: string): boolean => directory === "" || path.startsWith(`${directory}/`);
-
-/**
- * Whether a change of `file` could change what the runner collects of `test`:
- * a file named for configuration anywhere, or one in a configuration format
- * in a directory above the test. Read wide on purpose: a file read as
- * configuration defers a refusal, never causes one.
- */
-export function mayConfigureCollection(file: string, test: string): boolean {
-  const path = normalizePlanPath(file);
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  return CONFIGURATION_NAME.test(name) || (CONFIGURATION_FORMAT.test(path) && holds(directoryOf(path), normalizePlanPath(test)));
-}
-
 /** What the roster makes of an observation: files to refuse, and what to tell the operator. */
 export type CollectionJudgement = Readonly<{ refusals: readonly string[]; notices: readonly string[] }>;
-
-type Configurer = Readonly<{ taskId: string; wave: number; file: string }>;
-
-const hasRun = ({ status }: CollectingTask): boolean => status === "implemented" || status === "completed";
-
-/** The first file, by Wave, a Task that has not run yet declares that may configure the collection of `test`. */
-function firstConfigurer(tasks: readonly CollectingTask[], test: string, isDue: (wave: number) => boolean): Configurer | null {
-  const configurers = tasks.filter((task) => !hasRun(task) && isDue(task.wave)).flatMap(({ id, wave, file_list = [] }) =>
-    file_list.filter((file) => mayConfigureCollection(file, test)).map((file) => ({ taskId: id, wave, file })));
-  return configurers.reduce<Configurer | null>((first, next) => (first === null || next.wave < first.wave ? next : first), null);
-}
 
 const quoted = (paths: readonly string[]): string => [...new Set(paths)].map((path) => `\`${path}\``).join(", ");
 
 const refusalOf = (refusal: string): CollectionJudgement => ({ refusals: [refusal], notices: [] });
 const noticeOf = (notice: string): CollectionJudgement => ({ refusals: [], notices: [notice] });
 
-function judgeUncollected({ taskId, wave, file, mustRun }: DeclaredTest, tasks: readonly CollectingTask[]): CollectionJudgement {
-  const inTime = firstConfigurer(tasks, file, (due) => due <= wave);
+function judgeUncollected(test: DeclaredTest): CollectionJudgement {
+  const { taskId, wave, file, mustRun, configurer: late } = test;
+  const inTime = configuredInTime(test);
   if (inTime !== null) {
     return noticeOf(`the affectedRunner does not collect \`${file}\` (Task ${taskId}, Wave ${wave}) today. Task ${inTime.taskId} changes ` +
       `\`${inTime.file}\` in Wave ${inTime.wave}, so make sure that change has the runner collect it`);
@@ -235,7 +268,6 @@ function judgeUncollected({ taskId, wave, file, mustRun }: DeclaredTest, tasks: 
     return noticeOf(`the affectedRunner does not collect \`${file}\` (Task ${taskId}, Wave ${wave}). The Task can settle without it, ` +
       "so no engine run will show whether it passes");
   }
-  const late = firstConfigurer(tasks, file, (due) => due > wave);
   const remedy = late === null
     ? `Declare the test where the runner collects it, or have a Task of Wave ${wave} or earlier declare and change the runner's configuration`
     : `Task ${late.taskId} changes \`${late.file}\` only in Wave ${late.wave}: move that change to Wave ${wave} or earlier, or declare the test where the runner collects it now`;
@@ -248,16 +280,16 @@ export const NOTHING_ASKED: CollectionObservation = Object.freeze({ kind: "obser
 
 /**
  * What a plan edit from `before` to `after` asks of the graph's collecting
- * runner; null when it declares no new test file, or when the graph does not
- * hold its Tasks to engine runs.
+ * runner; null when it answers for no test file (`newlyDeclaredTests`), or when
+ * the graph does not hold its Tasks to engine runs.
  */
 export function planEditCollectionQuestion(
   before: TaskGraph,
   after: TaskGraph,
 ): Readonly<{ collecting: CollectingRunner; tests: NonEmpty<DeclaredTest> }> | null {
-  const collecting = after.test_evidence === undefined ? null : collectingRunnerOf(after.verification_manifest);
+  const collecting = after.test_evidence === undefined ? null : collectingRunnerOf(after.verification_manifest, after.acceptance_contracts ?? []);
   if (collecting === null) return null;
-  const tests = nonEmpty(newlyDeclaredTests(before.tasks, after.tasks, collecting.testFiles));
+  const tests = nonEmpty(newlyDeclaredTests(before.tasks, after.tasks, collecting));
   return tests === null ? null : { collecting, tests };
 }
 
@@ -266,28 +298,28 @@ const NOTHING_TO_SAY: CollectionJudgement = Object.freeze({ refusals: Object.fre
 /** Judge a plan edit by an observation made for its preview: what the locked edit asks must have been asked. */
 export function judgePlanEditCollection(before: TaskGraph, after: TaskGraph, observation: CollectionObservation): CollectionJudgement {
   const question = planEditCollectionQuestion(before, after);
-  return question === null ? NOTHING_TO_SAY : judgeCollection(question.tests, after.tasks, observation);
+  return question === null ? NOTHING_TO_SAY : judgeCollection(question.tests, observation);
 }
 
 /** Judge `tests` against what was observed. A test the probe did not ask about is refused: the roster changed meanwhile. */
-export function judgeCollection(
-  tests: NonEmpty<DeclaredTest>,
-  tasks: readonly CollectingTask[],
-  observation: CollectionObservation,
-): CollectionJudgement {
-  const unasked = tests.filter(({ file }) => !observation.asked.includes(file)).map(({ file }) => file);
+export function judgeCollection(tests: NonEmpty<DeclaredTest>, observation: CollectionObservation): CollectionJudgement {
+  const { asked, uncollected } = observation;
+  const unasked = tests.filter(({ file }) => !asked.includes(file)).map(({ file }) => file);
   if (unasked.length > 0) {
     return refusalOf(`the TaskGraph changed while the affectedRunner was asked about its test files, so ${quoted(unasked)} went unasked. Run the command again`);
   }
-  return match(observation)
-    .returnType<CollectionJudgement>()
-    .with({ kind: "undetermined" }, ({ reason }) => ({
-      refusals: [],
-      notices: [`Loom could not tell whether the affectedRunner collects ${quoted(tests.map(({ file }) => file))}: ${reason}`],
-    }))
-    .with({ kind: "observed" }, ({ uncollected }) => {
-      const judged = tests.filter(({ file }) => uncollected.includes(file)).map((test) => judgeUncollected(test, tasks));
-      return { refusals: judged.flatMap(({ refusals }) => refusals), notices: judged.flatMap(({ notices }) => notices) };
-    })
-    .exhaustive();
+  const judged = tests.filter(({ file }) => uncollected.includes(file)).map(judgeUncollected);
+  const untold = observation.kind === "undetermined" ? tests.filter(({ file }) => !uncollected.includes(file)).map(({ file }) => file) : [];
+  return {
+    refusals: judged.flatMap(({ refusals }) => refusals),
+    notices: [
+      ...judged.flatMap(({ notices }) => notices),
+      ...(observation.kind === "undetermined" && untold.length > 0
+        ? [`Loom could not tell whether the affectedRunner collects ${quoted(untold)}: ${observation.reason}`]
+        : []),
+    ],
+  };
 }
+
+/** One notice as every helper prints it. */
+export const renderCollectionNotice = (notice: string): string => `Test collection: ${notice}.`;

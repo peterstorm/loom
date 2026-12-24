@@ -8,10 +8,12 @@
  * copy, a runner or a report that fails says nothing about the plan.
  */
 
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { beneathCwd } from "../core/affected-stop-check-types";
 import {
   controlFiles,
+  NOTHING_ASKED,
   observeCollection,
   readCollectionRun,
   UNLOADABLE_TEST,
@@ -39,11 +41,18 @@ export type ProbeCollection = (
   files: readonly string[],
 ) => Promise<CollectionObservation>;
 
-/** Whether the runner's directory holds `file`: a runner is never handed a file outside it. */
-const isWithin = (cwd: string, file: string): boolean => cwd === "." || file.startsWith(`${cwd}/`);
+/** Refuse a file beneath a linked directory: writing it would leave the copy for wherever the link leads. */
+function assertNoLinkedParent(copy: string, file: string): void {
+  for (let parent = dirname(file); parent !== "."; parent = dirname(parent)) {
+    if (lstatSync(join(copy, parent), { throwIfNoEntry: false })?.isSymbolicLink() === true) {
+      throw new Error(`${parent}, above ${file}, is a symbolic link`);
+    }
+  }
+}
 
 function writeUnloadable(copy: string, files: readonly string[]): void {
   for (const file of files) {
+    assertNoLinkedParent(copy, file);
     const target = join(copy, file);
     // A link would be written through, to whatever it names.
     rmSync(target, { force: true });
@@ -65,32 +74,33 @@ async function runUnloadable(copy: CanonicalRepositoryRoot, runner: AffectedRunn
   return readCollectionRun(matrixTestRunOf(execution, Date.now() - started, copy), files);
 }
 
-/** The production probe. Never throws. */
-export const probeCollection: ProbeCollection = async (root, { runner, testFiles }, declared) => {
+/** The probe whose runs of one question take at most `budgetMs` together. Never throws. */
+export const createProbeCollection = (budgetMs: number): ProbeCollection => async (root, { runner, testFiles }, declared) => {
   // Tasks of different Waves may declare one file, and a report path that matches two asked files is attributed to neither.
   const files = [...new Set(declared)];
-  const undetermined = (reason: string): CollectionObservation => ({ kind: "undetermined", asked: files, reason });
-  // A file outside the runner's directory is uncollected by the runner's own command, without asking.
-  const askable = nonEmpty(files.filter((file) => isWithin(runner.cwd, file)));
-  const outside = files.filter((file) => !isWithin(runner.cwd, file));
-  if (askable === null) return { kind: "observed", asked: files, uncollected: outside };
+  // The runner is never handed a file outside its directory, so it collects none of them, whatever it says of the others.
+  const outside = files.filter((file) => !beneathCwd(runner.cwd, file));
+  const withOutside = (seen: CollectionObservation): CollectionObservation => ({ ...seen, asked: files, uncollected: [...seen.uncollected, ...outside] });
+  const undetermined = (reason: string): CollectionObservation => withOutside({ kind: "undetermined", asked: files, uncollected: [], reason });
+  const askable = nonEmpty(files.filter((file) => beneathCwd(runner.cwd, file)));
+  if (askable === null) return withOutside(NOTHING_ASKED);
   try {
     const repositoryRoot = parseCanonicalRepositoryRoot(root);
     if (!repositoryRoot.ok) return undetermined(`the repository root ${root} is not canonical`);
     const listing = listRepositoryFiles(root);
     if (!listing.ok) return undetermined(listing.error);
     const controls = controlFiles(
-      listing.files.filter((file) => isWithin(runner.cwd, file) && isTestFileBySuffixes(file, testFiles.suffixes)),
+      listing.files.filter((file) => beneathCwd(runner.cwd, file) && isTestFileBySuffixes(file, testFiles.suffixes)),
       askable,
     );
-    const deadline = Date.now() + COLLECTION_BUDGET_MS;
+    const deadline = Date.now() + budgetMs;
     const observed = await withIsolatedWorktree({ repositoryRoot: repositoryRoot.value, runnerCwd: runner.cwd }, (copy) =>
       observeCollection(askable, controls, (named) => runUnloadable(copy, runner, named, deadline - Date.now())));
-    if (!observed.ok) return undetermined(`${observed.error.kind}: ${observed.error.detail}`);
-    return observed.value.kind === "undetermined"
-      ? undetermined(observed.value.reason)
-      : { kind: "observed", asked: files, uncollected: [...observed.value.uncollected, ...outside] };
+    return observed.ok ? withOutside(observed.value) : undetermined(`${observed.error.kind}: ${observed.error.detail}`);
   } catch (cause) {
     return undetermined(describeCause(cause));
   }
 };
+
+/** The production probe. */
+export const probeCollection: ProbeCollection = createProbeCollection(COLLECTION_BUDGET_MS);

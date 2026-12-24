@@ -28,21 +28,28 @@ no engine run could show them red or green. Everything needed to see this was th
 - **When a file is uncollected.** Only when a run over the uncollected files alone leaves a report that names no file, and
   the same runner did name some other file, asked about or one of at most 20 existing test files. Alone, because a runner
   that stops at its first failure leaves the rest out. Some other file, because Vitest writes the same empty report when
-  its `globalSetup` fails. A file outside the runner's directory is uncollected without a run.
+  its `globalSetup` fails. A file outside the runner's directory is uncollected without a run,
+  and stays so when nothing can be told of the others.
 - **Everything else is undetermined and refuses nothing**: a missing or unreadable report, one that does not say which files
   ran, a timeout (120 s for all runs of one question). The operator gets a notice.
 - **What the empty report means is the report's own word** (`reportedTestFiles`): it holds nothing and claims nothing. The
   summary reader refuses that report on purpose, since a run of nothing must never count as a pass.
-- **Which Tasks must show each file.** One that owes new tests, whose green names every test file; and a Test-File Task
-  under a regression waiver. Any other Task can settle without the file, so for it an uncollected file is a notice: a Task
-  may rightly keep an end-to-end spec the unit runner leaves out.
-- **A Task that changes the configuration in time defers the refusal.** When a Task that has not run yet declares, in the
-  same Wave or an earlier one, a file that may configure the runner, the operator gets a notice naming it. When such a Task
-  comes later, the refusal names it and its Wave. Files are read as configuration by name and format, widely: a wrong guess
-  loses a refusal and never causes one.
+- **Which Tasks must show each file.** One that owes red-then-green, by the one duty rule (`redThenGreenOwing`): its green
+  names every test file. And a Test-File Task under a regression waiver. Any other Task can settle without the file, so for
+  it an uncollected file is a notice: a Task may rightly keep an end-to-end spec the unit runner leaves out. An Acceptance
+  Contract's writer is such a Task too, because its tests must stay red and the acceptance runner runs them.
+- **A Task that changes the configuration in time defers the refusal.** When a Task that is not implemented yet declares, in
+  the same Wave or an earlier one, a file that may configure the runner, the operator gets a notice naming it. A failed Task
+  counts, because it is attempted again. When such a Task comes later, the refusal names it and its Wave.
+- **What may configure the runner** is read from the file's name (vitest.shared.ts, app.config.ts, conftest.py), or
+  from a configuration format in a directory above the test (`package.json`, `pom.xml`). A test file never does. A file wrongly
+  read as configuration loses a refusal. A configuration file with a name of its own is not seen, and the refusal stands;
+  have the Task that changes it declare the runner's main configuration file too, as a May-Change File when that one stays.
 - **When it is asked.** At the decompose stop on Claude Code and Pi, at population, and by
   `validate-task-graph --decompose-payload`, each only once the reply is admitted otherwise. `add-task` and `rescope-task`
-  ask about the test files the edit adds, outside the lock; an edit that outgrew the question under the lock is refused.
+  ask about the test files the edit answers for: those it adds, and those it makes fatal when uncollected (it gives a
+  Test-File Task an implementation file, or takes away the configuration change a test waited for). They ask outside the
+  lock; an edit that outgrew the question under the lock is refused.
 
 ## Consequences
 - The decompose agent is told which file is not collected, and why, while it can still correct the plan.
@@ -52,4 +59,5 @@ no engine run could show them red or green. Everything needed to see this was th
 - A deferred file is not asked about again when its Wave starts. If the configuration change misses it, the attempt fails
   as before.
 - `vitest related` may also run existing tests that import an asked file. Whatever the frozen command does outside the
-  repository it does here too, as in every run of it.
+  repository it does here too, as in every run of it. The probe itself writes only in the copy: a test file that is a link
+  is replaced there, and one beneath a linked directory is undetermined.

@@ -35,7 +35,7 @@ export const collectingAllBut = (...uncollected: readonly string[]): AskedProbe 
 
 /** A runner that tells nothing, for `reason`. */
 export const collectionUndetermined = (reason: string): AskedProbe =>
-  probeAnswering((asked) => ({ kind: "undetermined", asked, reason }));
+  probeAnswering((asked) => ({ kind: "undetermined", asked, uncollected: [], reason }));
 
 /** An executing graph only engine runs prove, its one pending new-tests Task T1 declaring `files` in Wave 1. */
 export function engineRunGraph(files: readonly string[]): TaskGraph {

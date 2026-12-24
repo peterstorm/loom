@@ -58,6 +58,8 @@ import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
 import { admitCollectedDecomposition, observeRecordedPlan, renderAdmissionFailure } from "./decompose-admission";
 import { observePopulationAuthority } from "./population-authority";
+import { renderCollectionNotice } from "../../core/test-collection";
+import { probeCollection } from "../../orchestration/test-collection-probe";
 export type { ValidationResult } from "./validation-result";
 
 const VALID_PHASES = new Set<string>(PHASE_ORDER);
@@ -668,13 +670,14 @@ async function admitDecomposePayload(raw: unknown): Promise<HookResult> {
   if (!authority.ok) return refusedPayload(authority.error);
   const plan = observeRecordedPlan(state, productionModelBindingDeps.readPlan);
   if (plan.kind === "unavailable") return refusedPayload(`Decompose admission unavailable: ${plan.cause}`);
-  const admission = await admitCollectedDecomposition(reply.value, { plan, population: authority.value, bindingDeps: productionModelBindingDeps });
+  const observed = { plan, population: authority.value, bindingDeps: productionModelBindingDeps };
+  const admission = await admitCollectedDecomposition(reply.value, observed, probeCollection);
   if (admission.kind !== "admitted") return { kind: "error", message: renderAdmissionFailure(admission) };
   process.stdout.write(`${admission.reply.digest}\n`);
   process.stderr.write(
     `Decompose payload admitted: ${admission.decompose.tasks.length} tasks; its decompose stop captures digest ${admission.reply.digest}\n`,
   );
-  for (const notice of admission.notices) process.stderr.write(`Test collection: ${notice}.\n`);
+  for (const notice of admission.notices) process.stderr.write(`${renderCollectionNotice(notice)}\n`);
   return { kind: "passthrough" };
 }
 
