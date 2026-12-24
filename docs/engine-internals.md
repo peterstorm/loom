@@ -178,7 +178,7 @@ Reviewer packets assemble a fixed inventory of sections, exact per protocol vers
 | `standalone-frozen-diff` | (Standalone) one unified diff per scoped file, baseline → exact frozen bytes |
 | `owner-map` | (Wave, code-reviewer + architecture-tech-lead on owner-family Tasks) the second-copy rule and the Task's owned-family duties |
 | `contract-surface` | (Wave, type-design-analyzer + architecture-tech-lead on contract Tasks) the Acceptance Contract surfaces to judge |
-| `settled-types` | (Wave, every packet once a contract's types file is frozen) the types files that replace the plan's sketch of them (ADR-0169) |
+| `settled-types` | (Wave, every packet, its Refutation Panel's included, once a contract's types file is frozen) the types files that replace the plan's sketch of them (ADR-0169) |
 | `plan-design-lens` | (Plan design review) the design lens text |
 | `standalone-lineage`, `standalone-assessment-roster` | (Successor v3) the inherited origins, each row's standing, citable decisions and allowed verdicts |
 | `refutation-authority` / `wave-refutation-authority` | (Verifiers) the lens name and the complete critical set |

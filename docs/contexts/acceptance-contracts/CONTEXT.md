@@ -63,7 +63,7 @@ The operator-only way to change an **Acceptance Contract**'s frozen bytes: it re
 _Avoid_: Unfreeze, test fix, override
 
 **Settled Types Notice**:
-What an implementation brief and every Wave review packet say once an **Acceptance Freeze** covers a types file: that file, not the plan's sketch or plan text copied from it, is right about the types it declares. It names the last **Contract Revision**. A contract awaiting red, or without a types file, is not in it.
+What an implementation brief and every packet of a schema-2 Wave review, its **Refutation Panel**'s included, say once an **Acceptance Freeze** covers a types file: that file, not the plan's sketch or plan text copied from it, is right about the types it declares. It names the last **Contract Revision** that changed the file. A contract awaiting red, or without a types file, is not in it.
 _Avoid_: Plan sync, plan update, contract diff
 
 **Contract Status**:

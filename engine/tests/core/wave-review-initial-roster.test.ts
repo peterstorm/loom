@@ -212,7 +212,7 @@ describe("a re-review narrows from the documents roster as from any derived rost
     task: { id: task.id, description: task.description, agent: task.agent, reviewGeneration: 0, planContext: null,
       specAnchors: [], specContributions: [], declaredFiles: task.file_list ?? [], modifiedFiles: task.files_modified ?? [],
       proof: null, testResult: null, priorFindings: [] },
-    planFile: null, ownerMap: null, contractSurface: null,
+    planFile: null, ownerMap: null, contractSurface: null, settledTypes: null,
   });
 
   it("a doc edit after a narrowed basis of the documents roster issues comment-analyzer: the basis showed no lens section by construction", () => {

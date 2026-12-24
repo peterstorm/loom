@@ -82,7 +82,7 @@ import {
   type ReviewedContractSurface,
 } from "./contract-surface-section";
 import { DECIDED_ADVISORIES_SECTION, renderDecidedAdvisories } from "./decided-advisories-section";
-import { renderSettledTypesNotice, SETTLED_TYPES_SECTION } from "./settled-types-notice";
+import { renderSettledTypesNotice, settledTypesSections } from "./settled-types-notice";
 import {
   projectRequirementCoverage,
   renderRequirementCoverage,
@@ -489,20 +489,23 @@ export function derivedWaveTaskReview(graph: TaskGraph, schemaVersion: 1 | 2, ta
  * reviewer protocol and the roster, the Task's identity, description, plan
  * context, Requirement anchors and contributions, declared and modified files,
  * Review Generation, proof and test result, the owner-map obligations and
- * contract surfaces its packets carry with the plan file they cite, and the
- * reviewed workspace scope and head the frozen source is read from. The
+ * contract surfaces its packets carry with the plan file they cite, the
+ * settled-types notice, and the reviewed workspace scope and head the frozen
+ * source is read from. The notice is left out while there is none, so an
+ * acceptance sealed before it existed keeps its digest (ADR-0169). The
  * install records it on the Review Run, and an acceptance seals it with its
  * Findings (`acceptedSubjectDigest`); a carry is admissible only while it is
  * unchanged. `review` is the Task's `derivedWaveTaskReview`, the derivation
  * its packets are built from.
  */
 export function waveTaskSubjectDigest(
-  graph: Pick<TaskGraph, "plan_file">,
+  graph: Pick<TaskGraph, "plan_file" | "acceptance_contracts">,
   task: Task,
   review: DerivedWaveTaskReview,
   protocol: ReviewerProtocolDescriptor,
   bytes: Readonly<{ scope: readonly string[]; headSha: string }>,
 ): SubjectDigest {
+  const settledTypes = renderSettledTypesNotice(graph.acceptance_contracts ?? []);
   return subjectDigestOf({
     protocol,
     roster: review.roster,
@@ -522,6 +525,7 @@ export function waveTaskSubjectDigest(
     planFile: graph.plan_file ?? null,
     ownerMap: review.ownerMap,
     contractSurfaces: review.contractSurfaces,
+    ...(settledTypes === null ? {} : { settledTypes }),
     workspace: { scope: bytes.scope, headSha: bytes.headSha },
   });
 }
@@ -1456,9 +1460,7 @@ export function prepareWaveReviewBatch(
   // types files have replaced its text (ADR-0169). A freeze changes only when a
   // gate completes or in a Contract Revision, which a live gate refuses, so a
   // batch rebuilt while it collects renders the same text.
-  const settledTypesText = registration.schemaVersion === 2 ? renderSettledTypesNotice(graph.acceptance_contracts ?? []) : null;
-  const settledTypesSection = settledTypesText === null ? null : encodeByteSection(SETTLED_TYPES_SECTION, settledTypesText);
-  if (settledTypesSection !== null && !settledTypesSection.ok) return failure(settledTypesSection.error.message);
+  const settledTypes = settledTypesSections(registration.schemaVersion, graph.acceptance_contracts ?? []);
 
   const subjects = waveReviewSubjects(issuedRosters);
   const requests: IssuedWaveReviewRequest[] = [];
@@ -1557,7 +1559,7 @@ export function prepareWaveReviewBatch(
       ...(sourceSection === null ? [] : [sourceSection]),
       ...(ownerMapSection === null ? [] : [ownerMapSection]),
       ...(contractSurfaceSection === null ? [] : [contractSurfaceSection]),
-      ...(settledTypesSection === null ? [] : [settledTypesSection.value]),
+      ...settledTypes,
       ...(decidedSection === null ? [] : [decidedSection.value]),
       ...(coverageSection === null ? [] : [coverageSection.value]),
     ];

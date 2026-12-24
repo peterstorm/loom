@@ -30,6 +30,7 @@ import {
 import { reviewFileContentOfBytes, type ReviewFileContent } from "./reviewed-file";
 import { basisAuthorityOf, reviewBasisOf } from "./review-narrowing";
 import { admitReviewedWorkspace, type ReviewedWorkspaceObservation } from "./reviewed-workspace";
+import { renderSettledTypesNotice, SETTLED_TYPES_SECTION } from "./settled-types-notice";
 import { parseWaveFrozenSource, WAVE_FROZEN_SOURCE_SECTION, type WaveFrozenSource } from "./wave-frozen-source";
 import type { NarrowedTaskReview } from "./wave-gate-program";
 import {
@@ -46,8 +47,8 @@ import {
 /**
  * What the shell read of one Task's basis: the Review Packets of the basis
  * run that name the basis Review Packet, by role, with the frozen source, the
- * Task context and the plan file they present, and the owner-map and
- * contract-surface sections of the roles that are owed them.
+ * Task context, the plan file and the settled-types notice they present, and
+ * the owner-map and contract-surface sections of the roles that are owed them.
  */
 export type BasisPacketView = Readonly<{
   runId: string;
@@ -60,6 +61,8 @@ export type BasisPacketView = Readonly<{
   ownerMap: string | null;
   /** The contract-surface section a contract-surface role's packet carried, or null when it carried none. */
   contractSurface: string | null;
+  /** The settled-types notice every packet of the basis carried, or null when none did. */
+  settledTypes: string | null;
 }>;
 
 /** The shell's read of one basis, or why it could not read it. */
@@ -94,12 +97,12 @@ export function basisPacketView(
       const context = readWaveReviewContext([packet], packet.digest);
       if (context.kind !== "loaded" || context.value.task === null || context.value.taskRun?.taskId !== taskId ||
           context.value.packetId !== packetId) return [];
-      return [{ role, packet, task: context.value.task, planFile: context.value.planFile }];
+      return [{ role, packet, task: context.value.task, planFile: context.value.planFile, settledTypes: sectionText(packet, SETTLED_TYPES_SECTION) }];
     });
     const [first] = mine;
     if (first === undefined) return refuse(`holds no Review Packet ${packetId} of Task ${taskId}`);
-    if (mine.some(({ task, planFile }) => !canonicalStructuralEquals({ ...task, priorFindings: [] }, { ...first.task, priorFindings: [] }) ||
-        planFile !== first.planFile)) {
+    if (mine.some(({ task, planFile, settledTypes }) => !canonicalStructuralEquals({ ...task, priorFindings: [] }, { ...first.task, priorFindings: [] }) ||
+        planFile !== first.planFile || settledTypes !== first.settledTypes)) {
       return refuse(`its Review Packets of Task ${taskId} disagree`);
     }
     const sourceText = sectionText(first.packet, WAVE_FROZEN_SOURCE_SECTION);
@@ -118,6 +121,7 @@ export function basisPacketView(
       planFile: first.planFile,
       ownerMap: owed(OWNER_MAP_ROLES, OWNER_MAP_SECTION),
       contractSurface: owed(CONTRACT_SURFACE_ROLES, CONTRACT_SURFACE_SECTION),
+      settledTypes: first.settledTypes,
     }) };
   } catch (error) {
     return refuse(error instanceof Error ? error.message : String(error));
@@ -241,6 +245,7 @@ function beforeSide(view: BasisPacketView, basis: CurrentAcceptedReviewAuthority
     planFile: view.planFile,
     ownerMap: basisSection(view, OWNER_MAP_ROLES, view.ownerMap, basis),
     contractSurface: basisSection(view, CONTRACT_SURFACE_ROLES, view.contractSurface, basis),
+    settledTypes: view.settledTypes,
   };
   return Object.freeze({ files: Object.freeze(view.frozenSource.files.map(frozenFile)), context: Object.freeze(context) });
 }
@@ -264,6 +269,7 @@ function afterSide(graph: TaskGraph, task: Task, review: DerivedWaveTaskReview, 
       kind: "observed",
       text: isNonEmpty(review.contractSurfaces) ? renderContractSurfaceSection(planFile, review.contractSurfaces) : null,
     }),
+    settledTypes: renderSettledTypesNotice(graph.acceptance_contracts ?? []),
   };
   const files = workspace.artifacts.map(({ path, contentBase64 }) => Object.freeze({ path, content: observedContent(contentBase64) }));
   return Object.freeze({ files: Object.freeze(files), context: Object.freeze(context) });

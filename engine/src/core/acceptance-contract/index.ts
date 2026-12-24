@@ -62,6 +62,7 @@ export {
   frozenPaths,
   redWindowPolicy,
   redWindowTaskIds,
+  settledTypesPath,
   writerFrozenPaths,
   type ContractWriterProblem,
 } from "./tasks";

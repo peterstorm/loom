@@ -24,13 +24,21 @@ difference as a finding.
 
 ## Decision
 - **One notice, one owner.** `core/settled-types-notice.ts` lists the types file of every Acceptance Contract that is
-  frozen or revised, with the last Contract Revision, and says that file is right wherever plan text differs. A
-  contract still awaiting red, or without a types file, is not listed.
+  frozen or revised, with the last Contract Revision that changed that file, and says the file is right wherever plan
+  text differs. A contract still awaiting red, or without a types file, is not listed.
 - **The implementer reads it under the plan context** in the implementation brief, whatever the Task's role in the
   contract: any Task may use the types. With nothing settled the brief is unchanged.
 - **Every packet of a schema-2 Wave review carries it** as the `settled-types` section, the spec check's included, so
   code that follows the file is not reported for leaving the plan. Without a settled types file, and for a schema-1
   registration, a packet keeps its bytes.
+- **The verifiers of that Wave's Refutation Panel get the same section.** They judge the reviewers' claims, so they must
+  not refute or uphold one from text the reviewers were told is outdated. The `/spec-check` command tells its agent to
+  read the section before the plan.
+- **An acceptance is sealed with it.** The notice is part of what a reviewer is shown, so it is in the Subject Digest
+  (ADR-0091) and in the context a re-review is compared by (ADR-0094). When a types file settles or is revised, no
+  Task's acceptance is carried and no roster narrows across it, since any Task may use the types. A Contract Revision
+  that changes only acceptance tests leaves the notice, and so both, alone. While nothing is settled the digest is what
+  it was before this decision.
 - **Both harnesses get it.** Claude Code and Pi render the same brief and packets.
 
 ## Consequences

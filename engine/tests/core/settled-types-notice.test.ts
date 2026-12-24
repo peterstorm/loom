@@ -2,7 +2,9 @@
  * The settled-types notice (loom#250, ADR-0169): which types files have
  * replaced the plan's sketch of them, and where that is said. An
  * implementation brief says it under the plan context, and every packet of a
- * schema-2 Wave review carries it as a section.
+ * schema-2 Wave review carries it as a section, which a later start reads back
+ * from its Review Basis. The Refutation Panel's packets are covered in
+ * reviewer-protocol-wave.integration.test.ts.
  */
 
 import { rmSync } from "node:fs";
@@ -10,12 +12,13 @@ import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AcceptanceContract } from "../../src/core/acceptance-contract";
 import { renderSettledTypesNotice, SETTLED_TYPES_SECTION } from "../../src/core/settled-types-notice";
+import { basisPacketView } from "../../src/core/wave-review-roles";
 import type { TaskGraph } from "../../src/types";
-import { digest } from "../fixtures/acceptance-fixtures";
-import { contract, frozenPaths, surface } from "../fixtures/contract-status-fixtures";
+import { contract, contractRevision, frozenPaths, surface } from "../fixtures/contract-status-fixtures";
 import {
   issueWaveBatchFixture,
   packetDigests,
+  packetOf,
   projectWithPlanFile,
   reviewedTaskFixture,
   reviewGraphFixture,
@@ -35,10 +38,7 @@ const FROZEN: AcceptanceContract["freeze"] = {
   roster: [{ file: PRICING.acceptance, name: "AS-001: prices an order", anchors: ["AS-001"] }],
 };
 const REVISED: AcceptanceContract["freeze"] = { state: "revised", paths: PATHS };
-const revision = (number: number): AcceptanceContract["revisions"][number] => ({
-  revision: number, reason: "the sketch missed a case",
-  previous: [{ path: PRICING.types, sha256: digest("b") }], paths: PATHS, revalidatedTaskIds: [],
-});
+const revision = (number: number, changed?: string) => contractRevision(PRICING, number, changed);
 
 const pricing = (freeze: AcceptanceContract["freeze"], revisions: AcceptanceContract["revisions"] = []): AcceptanceContract =>
   contract({ id: "CT-1", title: "Order pricing", contractTask: "T1", surface: PRICING, anchors: ["AS-001"], freeze, revisions });
@@ -59,9 +59,14 @@ describe("renderSettledTypesNotice", () => {
   it.each([
     ["revised, before a gate re-records its roster", pricing(REVISED, [revision(1)]), 1],
     ["revised twice and frozen again", pricing(FROZEN, [revision(1), revision(2)]), 2],
-  ] as const)("names the last Contract Revision of a contract %s", (_name, declared, last) => {
+    ["whose later revision changed only a test", pricing(FROZEN, [revision(1), revision(2, PRICING.acceptance)]), 1],
+  ] as const)("names the last Contract Revision that changed the types file of a contract %s", (_name, declared, last) => {
     expect(renderSettledTypesNotice([declared]))
       .toContain(`- \`src/pricing-types.ts\` (CT-1: Order pricing; frozen, last changed by Contract Revision ${last})`);
+  });
+
+  it("names no Contract Revision when none changed the types file", () => {
+    expect(renderSettledTypesNotice([pricing(FROZEN, [revision(1, PRICING.acceptance)])])).toBe(renderSettledTypesNotice([pricing(FROZEN)]));
   });
 
   it.each([
@@ -104,7 +109,28 @@ describe("Wave review packets", () => {
   });
 
   it("carry no such section while the contract is still being written", () => {
-    expect(issue([pricing(AWAITING)]).packets.map((packet) => sectionTextOf(packet, SETTLED_TYPES_SECTION)).every((text) => text === null)).toBe(true);
+    const { packets } = issue([pricing(AWAITING)]);
+    expect(packets.length).toBeGreaterThan(1);
+    for (const packet of packets) expect(sectionTextOf(packet, SETTLED_TYPES_SECTION)).toBeNull();
+  });
+
+  it.each([["settled", FROZEN], ["still being written", AWAITING]] as const)(
+    "show a later start the notice they carried while the types were %s",
+    (_name, freeze) => {
+      const batch = issue([pricing(freeze)]);
+      const packetId = batch.taskRuns.find(({ taskId }) => taskId === "T2")!.packetId;
+      const packets = batch.packets.map((packet) => ({ role: packet.role, packet }));
+      expect(basisPacketView("run.previous", packetId, "T2", packets))
+        .toMatchObject({ ok: true, value: { settledTypes: renderSettledTypesNotice([pricing(freeze)]) } });
+    },
+  );
+
+  it("of one basis that carry different notices are refused as that basis", () => {
+    const [settled, unsettled] = [issue([pricing(FROZEN)]), issue([pricing(AWAITING)])];
+    const packetId = settled.taskRuns.find(({ taskId }) => taskId === "T2")!.packetId;
+    const mixed = [packetOf(settled, "code-reviewer", "T2"), packetOf(unsettled, "comment-analyzer", "T2")];
+    expect(basisPacketView("run.previous", packetId, "T2", mixed.map((packet) => ({ role: packet.role, packet }))))
+      .toEqual({ ok: false, error: "basis run run.previous: its Review Packets of Task T2 disagree" });
   });
 
   it("of a schema-1 registration keep the bytes they had before the notice existed", () => {

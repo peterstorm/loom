@@ -7,25 +7,32 @@
  * freezes the bytes that survived. Nothing rewrites the plan, so from that
  * freeze on the sketch and every `plan_context` copied from it may describe
  * types that no longer exist. This notice says which file to read instead.
- * An implementation brief prints it under the plan context, and each Wave
- * review packet carries it as a section, so the writer and the reviewers of a
+ * An implementation brief prints it under the plan context, and every packet
+ * of a schema-2 Wave review carries it as a section, as do the packets of that
+ * Wave's Refutation Panel, so the writer, the reviewers and the verifiers of a
  * Task judge one text. Pure.
  */
 
-import { match } from "ts-pattern";
-import type { AcceptanceContract } from "./acceptance-contract";
+import { settledTypesPath, type AcceptanceContract, type ContractRevision } from "./acceptance-contract";
+import { encodeByteSection, type ByteSection } from "./context-packets";
 
-/** The byte-section label of the notice in a Wave review packet. */
+/** The byte-section label of the notice in a Wave review or refutation packet. */
 export const SETTLED_TYPES_SECTION = "settled-types";
 
-/** The contract's types file and how it settled, or no line: it is still being written, or the contract shares no types file. */
-const settledTypesLine = ({ id, title, types, freeze, revisions }: AcceptanceContract): readonly string[] =>
-  match(freeze)
-    .with({ state: "awaiting-red" }, () => [])
-    .with({ state: "frozen" }, { state: "revised" }, () => types.kind === "none"
-      ? []
-      : [`- \`${types.path}\` (${id}: ${title}; frozen${revisions.length === 0 ? "" : `, last changed by Contract Revision ${revisions.length}`})`])
-    .exhaustive();
+/** Whether `revision` changed the bytes at `path`, and not only the contract's other frozen files. */
+function revisedPath({ previous, paths }: ContractRevision, path: string): boolean {
+  const digestIn = (side: ContractRevision["paths"]): string | undefined => side.find((frozen) => frozen.path === path)?.sha256;
+  return digestIn(previous) !== digestIn(paths);
+}
+
+/** The contract's settled types file and the last Contract Revision that changed it, or no line while it has none. */
+function settledTypesLine(contract: AcceptanceContract): readonly string[] {
+  const path = settledTypesPath(contract);
+  if (path === null) return [];
+  const last = contract.revisions.findLast((revision) => revisedPath(revision, path));
+  const changed = last === undefined ? "" : `, last changed by Contract Revision ${last.revision}`;
+  return [`- \`${path}\` (${contract.id}: ${contract.title}; frozen${changed})`];
+}
 
 /** The notice over `contracts`, or null while no types file has replaced the plan's sketch of it. */
 export function renderSettledTypesNotice(contracts: readonly AcceptanceContract[]): string | null {
@@ -38,4 +45,18 @@ export function renderSettledTypesNotice(contracts: readonly AcceptanceContract[
       "copied from it into the Task, describes one differently, that text is outdated: read the file, and follow it. The rest of the plan " +
       "still holds. Code that follows a file instead of the outdated text does what the Task asks.",
   ].join("\n");
+}
+
+/**
+ * The notice as the sections a packet of a Wave Gate registered under
+ * `schemaVersion` adds: one, or none while nothing is settled. A schema-1
+ * registration predates the notice, so its packets keep their bytes. Text under
+ * a fixed label always encodes, so a refusal here is an engine defect: it throws.
+ */
+export function settledTypesSections(schemaVersion: 1 | 2, contracts: readonly AcceptanceContract[]): readonly ByteSection[] {
+  const text = schemaVersion === 2 ? renderSettledTypesNotice(contracts) : null;
+  if (text === null) return [];
+  const section = encodeByteSection(SETTLED_TYPES_SECTION, text);
+  if (!section.ok) throw new Error(section.error.message);
+  return Object.freeze([section.value]);
 }
