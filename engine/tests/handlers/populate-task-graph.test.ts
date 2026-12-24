@@ -1519,11 +1519,15 @@ describe("population refusal carries the runner to declare (loom#198, Cause 3)",
     expect(refused).toMatchObject({ kind: "error", message: expect.stringContaining("declares the test file `src/a.test.ts`, which the project's affectedRunner does not collect") });
     expect(stateBytes(statePath)).toBe(before);
 
-    const installed = await populateWith(collectionUndetermined("the runner wrote no report"));
-    expect(installed).toMatchObject({
-      kind: "passthrough",
-      systemMessage: expect.stringContaining("Test collection: Loom could not tell whether the affectedRunner collects `src/a.test.ts`: the runner wrote no report."),
-    });
+    const notice = "Test collection: Loom could not tell whether the affectedRunner collects `src/a.test.ts`: the runner wrote no report.";
+    const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      expect(await populateWith(collectionUndetermined("the runner wrote no report")))
+        .toMatchObject({ kind: "passthrough", systemMessage: expect.stringContaining(notice) });
+      expect(said.mock.calls.map(([line]) => line)).toContain(`${notice}\n`);
+    } finally {
+      said.mockRestore();
+    }
   });
 
   it("appends the detected preset when I6-owing Tasks have no engine runner", async () => {
