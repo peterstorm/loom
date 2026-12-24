@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DESKTOP_VLLM_ROUTE } from "../../src/core/model-profiles";
-import { FIXTURE_PI_AGENT_DIR_ENV } from "../fixtures/fixture-pi-agent-directory";
+import { FIXTURE_PI_AGENT_DIR_ENV, fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory";
 import { withEnvOverlay } from "../fixtures/env-overlay";
 import setup from "./fixture-pi-route";
 
@@ -17,10 +17,12 @@ describe("the fixture Pi route", () => {
   it("answers while the process that started it is blocked, and is gone after the run", async () => {
     await withEnvOverlay({ [FIXTURE_PI_AGENT_DIR_ENV]: undefined }, async () => {
       const teardown = await setup();
-      const directory = process.env[FIXTURE_PI_AGENT_DIR_ENV] ?? "none";
-      const { providers } = JSON.parse(readFileSync(join(directory, "models.json"), "utf8")) as { providers: Record<string, { baseUrl: string }> };
-      const base = providers[DESKTOP_VLLM_ROUTE.provider]?.baseUrl ?? "none";
+      let directory = "";
+      let base = "";
       try {
+        directory = fixturePiAgentDirectory();
+        const { providers } = JSON.parse(readFileSync(join(directory, "models.json"), "utf8")) as { providers: Record<string, { baseUrl: string }> };
+        base = providers[DESKTOP_VLLM_ROUTE.provider]?.baseUrl ?? "none";
         expect(askedWhileBlocked(`${base}/models`)).toBe(`200 {"object":"list","data":[{"id":"${DESKTOP_VLLM_ROUTE.model}","object":"model"}]}`);
         expect(askedWhileBlocked(`${base}/other`)).toBe("404 {}");
       } finally {

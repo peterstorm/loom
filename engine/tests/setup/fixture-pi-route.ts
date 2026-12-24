@@ -29,11 +29,12 @@ import { FIXTURE_PI_AGENT_DIR_ENV } from "../fixtures/fixture-pi-agent-directory
 export default async function setup(): Promise<() => Promise<void>> {
   const server = new Worker(new URL("./fixture-pi-route-server.mjs", import.meta.url), { workerData: { model: DESKTOP_VLLM_ROUTE.model } });
   const [port]: unknown[] = await once(server, "message");
+  if (typeof port !== "number") throw new Error(`fixture Pi route posted no TCP port: ${JSON.stringify(port)}`);
   const agentDir = mkdtempSync(join(tmpdir(), "loom-fixture-pi-agent-"));
   writeFileSync(join(agentDir, "models.json"), JSON.stringify({
     providers: {
       [DESKTOP_VLLM_ROUTE.provider]: {
-        baseUrl: `http://127.0.0.1:${String(port)}/v1`,
+        baseUrl: `http://127.0.0.1:${port}/v1`,
         api: "openai-completions",
         models: [{ id: DESKTOP_VLLM_ROUTE.model }],
       },
