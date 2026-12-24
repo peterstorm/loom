@@ -26,10 +26,22 @@ import { Worker } from "node:worker_threads";
 import { DESKTOP_VLLM_ROUTE } from "../../src/core/model-profiles";
 import { FIXTURE_PI_AGENT_DIR_ENV } from "../fixtures/fixture-pi-agent-directory";
 
+/** The port `server` posts once it listens. A thread that ends first is an error: waiting on it would let Vitest exit cleanly with no test run. */
+export async function postedPort(server: Worker): Promise<number> {
+  const waiting = new AbortController();
+  const ended = once(server, "exit", waiting).then(([code]) => { throw new Error(`fixture Pi route ended before it listened (exit code ${String(code)})`); });
+  try {
+    const [port]: unknown[] = await Promise.race([once(server, "message", waiting), ended]);
+    if (typeof port !== "number") throw new Error(`fixture Pi route posted no TCP port: ${JSON.stringify(port)}`);
+    return port;
+  } finally {
+    waiting.abort();
+  }
+}
+
 export default async function setup(): Promise<() => Promise<void>> {
   const server = new Worker(new URL("./fixture-pi-route-server.mjs", import.meta.url), { workerData: { model: DESKTOP_VLLM_ROUTE.model } });
-  const [port]: unknown[] = await once(server, "message");
-  if (typeof port !== "number") throw new Error(`fixture Pi route posted no TCP port: ${JSON.stringify(port)}`);
+  const port = await postedPort(server);
   const agentDir = mkdtempSync(join(tmpdir(), "loom-fixture-pi-agent-"));
   writeFileSync(join(agentDir, "models.json"), JSON.stringify({
     providers: {
