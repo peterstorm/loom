@@ -49,14 +49,14 @@ export const parseModule = (path: string, text: string): ts.SourceFile =>
 
 /**
  * Every syntax error the parser reported, as `line:column message`; `[]` for
- * clean text. Null when this TypeScript exposes no parse diagnostics at all,
- * so a caller can fail closed rather than read silence as clean.
+ * clean text. A TypeScript that exposes no parse diagnostics cannot prove any
+ * text clean, so that is reported as an error too.
  */
-export const syntaxErrorsOf = (source: ts.SourceFile): readonly string[] | null => {
+export const syntaxErrorsOf = (source: ts.SourceFile): readonly string[] => {
   // The parser's own diagnostics are not in the public typings, so they are
   // read as unknown and proven an array before use.
   const diagnostics: unknown = "parseDiagnostics" in source ? source.parseDiagnostics : undefined;
-  if (!Array.isArray(diagnostics)) return null;
+  if (!Array.isArray(diagnostics)) return ["this TypeScript exposes no parse diagnostics, so no file can be proven well-formed"];
   return diagnostics.map((diagnostic: ts.Diagnostic) => {
     const { line, character } = source.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
     return `${line + 1}:${character + 1} ${ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")}`;

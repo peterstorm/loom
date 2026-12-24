@@ -24,6 +24,9 @@
  * two re-resolves the stamped types and blocks on them. A prepared name a
  * skeleton write left behind is reported as a note, never a refusal.
  *
+ * A changed file that does not parse is refused (loom#376): once frozen, no
+ * Task may put it right, and every run over it fails.
+ *
  * Pure: the shell supplies its observations of the frozen paths and the
  * skeleton refresh it already wrote.
  */
@@ -40,9 +43,11 @@ import {
   renderRuntimeSeamGaps,
   type AcceptanceContract,
   type ContractRevision,
+  type FrozenPathDigest,
   type FrozenPathObservations,
 } from "./acceptance-contract";
 import { canonicalStructuralEquals, type DomainResult } from "./orchestration-contract";
+import { renderSourceSyntaxProblem, sourceSyntaxProblem, type SourceSyntaxProblem } from "./owner-verification/source-syntax";
 import { normalizePlanPath } from "./plan-path-match";
 import type { LeftPreparedName, SkeletonProblem } from "./skeleton/problems";
 import { installSkeletonRecords } from "./skeleton/records";
@@ -75,6 +80,7 @@ export type ContractRevisionRefusalKind =
   | "unreadable-path"
   | "observation-stale"
   | "unchanged"
+  | "does-not-parse"
   | "runtime-seam-bypassed";
 
 export type ContractRevisionRefusal = Readonly<{ kind: ContractRevisionRefusalKind; message: string }>;
@@ -181,6 +187,19 @@ const waveReopeningRefusal = (refusal: WaveReopeningRefusal): DomainResult<never
       refuse("implementation-active", `Contract Revision refused while implementation reservations are active: ${holders.join(", ")}`))
     .exhaustive();
 
+/** The syntax problem of every observed file whose bytes differ from `frozen`.
+ *  A file the revision leaves alone is not judged: the operator may have no
+ *  reason to touch it, and Loom's Java grammar can refuse what javac accepts. */
+const revisedSyntaxProblems = (
+  frozen: readonly FrozenPathDigest[],
+  observations: FrozenPathObservations,
+): readonly SourceSyntaxProblem[] =>
+  frozen.flatMap(({ path, sha256 }) => {
+    const seen = observations.get(path);
+    const problem = seen?.kind === "digest" && seen.sha256 !== sha256 ? sourceSyntaxProblem(path, seen.text) : null;
+    return problem === null ? [] : [problem];
+  });
+
 /** Exactly `--contract CT-<n>` and a non-blank `--reason`, each once, in either order. */
 export function parseContractRevisionArgs(args: readonly string[]): DomainResult<ContractRevisionRequest, string> {
   const fail = (problem: string) => freeze({ ok: false as const, error: `${problem}. ${USAGE}` });
@@ -252,6 +271,10 @@ export function reviseAcceptanceContract(
   }
   if (canonicalStructuralEquals(contract.freeze.paths, observed.value)) {
     return refuse("unchanged", `${contract.id}'s frozen bytes are unchanged; edit them before recording a revision`);
+  }
+  const unparseable = revisedSyntaxProblems(contract.freeze.paths, observations);
+  if (unparseable.length > 0) {
+    return refuse("does-not-parse", `${contract.id}'s revised ${unparseable.map(renderSourceSyntaxProblem).join("; ")}`);
   }
   // A revision settles acceptance bytes as the freeze does, so it is held to
   // the same runtime seams (ADR-0109). A contract still owing a deferred seam

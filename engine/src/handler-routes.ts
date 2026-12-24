@@ -29,7 +29,7 @@ export const KNOWN_HANDLERS: Readonly<Record<string, ReadonlySet<string>>> = {
   "helper": new Set([
     "populate-task-graph", "write-verification-manifest", "upgrade-spec-trace", "amend-spec-trace", "amend-spec", "revise-contract", "contract-status", "stop-check-plan", "red-then-green-status", "validate-task-graph", "repair-task-graph",
     "store-review-findings", "store-spec-check", "mark-tests-passed",
-    "suggest-spec-anchors", "extract-task-id", "store-test-evidence",
+    "suggest-spec-anchors", "extract-task-id",
     "reconcile-implementation-proof", "set-phase", "cleanup-state", "complete-orchestration", "lint-wave-gate", "validate-lint-rules",
     "panel-contract", "model-profiles", "review-packet", "reopen-completed-wave",
     "model-calibration", "panel-program", "orchestration", "family-sites",
@@ -102,7 +102,6 @@ export const PI_RUNTIME_HANDSHAKE_ROUTES: ReadonlySet<string> = new Set([
   "helper/store-review-findings",
   "helper/store-spec-check",
   "helper/mark-tests-passed",
-  "helper/store-test-evidence",
   "helper/reconcile-implementation-proof",
   "helper/set-phase",
   "helper/accept-plan-design-review",

@@ -136,15 +136,20 @@ describe("parseModule and syntaxErrorsOf: the parse both INV-1 seams share", () 
   });
 
   it("parses a .ts path as TypeScript without JSX, so JSX there is a syntax error", () => {
-    expect(syntaxErrorsOf(parseModule("src/app.ts", "export const App = () => <div>hi</div>;\n"))?.length).toBeGreaterThan(0);
+    expect(syntaxErrorsOf(parseModule("src/app.ts", "export const App = () => <div>hi</div>;\n")).length).toBeGreaterThan(0);
     expect(syntaxErrorsOf(parseModule("src/cast.ts", "export const n = <number>(1 as unknown);\n"))).toEqual([]);
   });
 
   it("reports every syntax error as line:column and message", () => {
     const errors = syntaxErrorsOf(parseModule("src/broken.ts", "export const ok = 1;\nconst = = ;\n"));
-    expect(errors).not.toBeNull();
-    expect(errors!.length).toBeGreaterThan(0);
-    expect(errors![0]).toMatch(/^2:\d+ \S/);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors[0]).toMatch(/^2:\d+ \S/);
+  });
+
+  it("does not report a file clean when the parser exposes no diagnostics", () => {
+    const silent = parseModule("src/app.ts", "export const ok = 1;\n");
+    expect(Reflect.deleteProperty(silent, "parseDiagnostics")).toBe(true);
+    expect(syntaxErrorsOf(silent)).toEqual(["this TypeScript exposes no parse diagnostics, so no file can be proven well-formed"]);
   });
 });
 

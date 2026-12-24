@@ -90,9 +90,6 @@ export const outcome = (
 /** A failure that is both logged and reported to Pi as a processing error. */
 export const processingFailure = (message: string): PiResultOutcome => outcome([message], [message]);
 
-/** Text of the parent's own tool-call content, a reviewer's last task-id fallback. */
-export type ParentPromptText = string;
-
 /** The assistant and tool-result text a reviewer or spec-check transcript carries, in order. */
 export const transcriptTextOf = (messages: readonly PiMessage[]): string =>
   messages
@@ -563,7 +560,7 @@ export function renderReviewEvidence(
   switch (application.kind) {
     case "missing":
       return processingFailure(
-        `WARNING: ${agentType} review task ${taskId} disappeared before evidence application — findings NOT stored`,
+        `WARNING: ${agentType} review task ${taskId} is not in the task graph — findings NOT stored`,
       );
     case "authority-rejected":
       return processingFailure(`WARNING: ${agentType} review task ${taskId} ${application.problem} — findings NOT stored`);
@@ -591,7 +588,7 @@ export function renderFailedReviewEvidence(
           );
     case "missing":
       return processingFailure(
-        `loom(pi): ${failure}; review task ${taskId} disappeared under the state lock — review evidence NOT stored`,
+        `loom(pi): ${failure}; review task ${taskId} is not in the task graph — review evidence NOT stored`,
       );
     case "authority-rejected":
       return processingFailure(

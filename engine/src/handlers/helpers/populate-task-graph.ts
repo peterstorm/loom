@@ -158,8 +158,7 @@ function populationSummary({ state, waves }: Extract<TaskGraphPopulationResult, 
  * Decompose stdin is agent-controlled text: it may DESCRIBE work (the
  * decompose Task fields) but never carry execution state. A payload that
  * pre-stamps `test_result`, `status` or `review_status` is refused by name at
- * admission (ADR-0129): trusted verdicts exist only via the evidence ledger,
- * mirroring the refusal in store-test-evidence.
+ * admission (ADR-0129): trusted verdicts exist only via the evidence ledger.
  */
 async function populateFromDecompose(
   readPlan: ReadPlan,

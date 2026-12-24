@@ -188,7 +188,6 @@ export const WHITELISTED_HELPERS: readonly string[] = [
   "revise-contract",
   "repair-task-graph",
   "review-packet",
-  "store-test-evidence",
   "reconcile-implementation-proof",
   "set-phase",
   "cleanup-state",

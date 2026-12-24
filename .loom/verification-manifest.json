@@ -197,6 +197,25 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/failure-sign-repair.xml"
       }
+    },
+    {
+      "id": "project:revision-authority-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/docs/contract-revision-authority.test.ts",
+        "tests/core/source-syntax.test.ts",
+        "--outputFile=../.loom/completion-reports/revision-authority-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/revision-authority-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

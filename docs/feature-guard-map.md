@@ -475,7 +475,7 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   and no failures; zero executed tests (none declared, or all skipped, pending or todo)
   is a trusted **non-pass** (ADR-0100). A later file write demotes an
   earlier pass. Untrusted verdicts carry a label naming how weak they are
-  (`low-trust`, `degraded`, `fallback`, `snapshot-read-failed`, `helper-reported`).
+  (`low-trust`, `degraded`, `fallback`, `snapshot-read-failed`).
 - **Attribution** (pure `attributeEvidence`): a call with `agent_id` records only
   under that agent's binding line; reserved/unsafe/duplicated ids record nothing —
   never credited to a sibling. Calls with no `agent_id` fall back to the
@@ -1734,7 +1734,7 @@ wave-* (21 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope
 wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
 shell-* (13 modules) — the shared bash grammar (see §4.4) ·
-owner-verification/* (21 modules) — obligations, coverage, import graph, per-language readers (Java syntax and reach), mutation plan, outcome, verdict, integrity ·
+owner-verification/* (24 modules) — obligations, coverage, import graph, per-language readers (Java syntax and reach), a file's syntax problem, mutation plan, outcome, verdict, integrity ·
 acceptance-contract/* (16 modules) — model, tasks, binding, anchor rule, gate, freeze, wire, stop checks, the acceptance trend ·
 orchestration-contract/* (12 modules) — the shared kernel: identity, rosters, artifacts, effects, publication, actions
 

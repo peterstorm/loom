@@ -158,6 +158,18 @@ describe("revise-contract helper", () => {
     expect(new StateManager(statePath).load().acceptance_contracts?.[0]?.freeze.state).toBe("revised");
   });
 
+  it("refuses without writing when the edited acceptance file does not parse (loom#376)", async () => {
+    const { root, statePath } = fixture();
+    write(root, ACCEPTANCE, "it('AS-001: one call wins', () => { (const settled = settle(website);) });\n");
+    const before = readFileSync(statePath, "utf8");
+
+    expect(await reviseContract("", ARGS)).toMatchObject({
+      kind: "error",
+      message: expect.stringContaining(`CT-1's revised '${ACCEPTANCE}' does not parse: 1:`),
+    });
+    expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
   it("refuses without writing while a project-bound subagent is active", async () => {
     const { root, statePath } = fixture();
     write(root, TYPES, "export type Payload = { readonly id: number };\n");

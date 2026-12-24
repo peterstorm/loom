@@ -192,6 +192,8 @@ SPEC_CHECK_VERDICT: PASSED' | bun {LOOM_DIR}/engine/src/cli.ts helper store-spec
 echo 'ADVISORY: original finding — reason for downgrade' | bun {LOOM_DIR}/engine/src/cli.ts helper store-review-findings --task T1
 ```
 
+`N` is the run's current Wave. The helper refuses a footer without `SPEC_CHECK_WAVE` or without the `SPEC_CHECK_OVERRIDE` reason, and assumes neither.
+
 Then return to the registered Wave Gate: resume its exact Run Directory with `helper orchestration resume`, or start a fresh `/wave-gate` when no registration is active. Only the registered Wave Gate completes a Wave.
 
 ## Helpers you may run directly
@@ -214,7 +216,7 @@ Hooks and `/wave-gate` drive most state-writing helpers themselves (`store-revie
 | `cleanup-state` | Abort (below) |
 | `record-retro` | Recording a written or skipped retro (Completion, below; `/retro`) |
 
-The guard's list also holds `store-test-evidence`, `reconcile-implementation-proof` and `upgrade-spec-trace`. Run one of those by hand only for a recovery that `docs/operations.md` or `docs/reference/recovery.md` names.
+The guard's list also holds `reconcile-implementation-proof` and `upgrade-spec-trace`. Run one of those by hand only for a recovery that `docs/operations.md` or `docs/reference/recovery.md` names.
 
 **Outside the guard's scope when invoked as documented** (they name no guarded path):
 
