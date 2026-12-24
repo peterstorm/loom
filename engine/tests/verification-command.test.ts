@@ -229,12 +229,11 @@ describe("canonical verification command", () => {
   });
 
   it("the Change Gate mutates this repository's source, never the helpers its tests share, and still runs what those helpers affect (ADR-0152)", () => {
-    const [source, helper, setup, test] = ["engine/src/config.ts", "engine/tests/fixtures/repository-roots.ts", "engine/tests/setup/isolated-home.ts", "engine/tests/types.test.ts"];
-    const changed = [source, helper, setup, test].map((path) => ({ path, standing: "file" as const }));
-    const scope = changeScopeOf(changed, changed.map(({ path }) => path), repositoryManifest());
-    expect(scope.mutable).toEqual([source]);
-    expect(scope.tests).toEqual([test]);
-    expect(scope.affecting).toEqual([source, helper, setup, test]);
+    const paths = ["engine/src/config.ts", "engine/tests/fixtures/repository-roots.ts", "engine/tests/setup/isolated-home.ts", "engine/tests/types.test.ts"];
+    const scope = changeScopeOf(paths.map((path) => ({ path, standing: "file" })), paths, repositoryManifest());
+    expect(scope.mutable).toEqual(["engine/src/config.ts"]);
+    expect(scope.tests).toEqual(["engine/tests/types.test.ts"]);
+    expect(scope.affecting).toEqual(paths);
   });
 
   it.each([
