@@ -154,6 +154,13 @@ export function runnerCommandWithin(runner: AffectedRunner, files: NonEmpty<stri
   return limited.value.kind === "project-command" ? success(limited.value) : failure("the re-authorized runner command is not a project command");
 }
 
+/**
+ * One execution of the runner's command in an isolated workspace: `runOnce` in
+ * production; at a Task's stop, `runOnce` behind the Task owner check's
+ * deadline.
+ */
+export type ExecuteMatrixTest = (workspace: MutationWorkspace, command: MatrixTestCommand, owner: OwnerVariant) => Promise<MatrixTestRun>;
+
 /** One execution of `command` in the isolated workspace, with the workspace's one rewritable file as `owner` says. */
 export async function runOnce(workspace: MutationWorkspace, command: MatrixTestCommand, owner: OwnerVariant): Promise<MatrixTestRun> {
   return workspace.runWithOwner(owner, async (at) => {

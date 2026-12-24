@@ -84,9 +84,9 @@ import {
   readRepositoryText,
   resolveWaveBase,
   runOnce,
-  type MatrixTestCommand,
+  type ExecuteMatrixTest,
 } from "./mutation-run-steps";
-import { withMutationWorkspace, type MutationWorkspace, type OwnerVariant } from "./owner-mutation-workspace";
+import { withMutationWorkspace, type OwnerVariant } from "./owner-mutation-workspace";
 
 export type OwnerVerificationInput = Readonly<{
   /** The real, reviewed workspace. */
@@ -147,13 +147,6 @@ export type RunMatrixTest = (owner: OwnerVariant, limitMs: number) => Promise<Ma
 export type RunTiming = Readonly<{ longestRunMs: number; now: () => number }>;
 
 /**
- * One execution of the matrix test's command in an obligation's isolated
- * copy: `runOnce` at the gate; at a Task's stop, `runOnce` behind the
- * Task owner check's deadline.
- */
-export type ExecuteMatrixTest = (workspace: MutationWorkspace, command: MatrixTestCommand, owner: OwnerVariant) => Promise<MatrixTestRun>;
-
-/**
  * What every obligation's run reads besides the obligation itself. The gate
  * and a Task owner check (ADR-0092) differ only in the paths each run must
  * reach (`ScopedRun.due`) and in `execute`, how one matrix-test run is
@@ -187,7 +180,7 @@ export async function runPlan(
 ): Promise<MutationEvidence> {
   const started = now();
   const baseline = classifyBaseline(await run(BASELINE, longestRunMs), matrixTest);
-  const limitMs = mutantLimitMs(now() - started, longestRunMs);
+  const limitMs = mutantLimitMs({ unmutatedMs: now() - started, longestRunMs });
   if (plan === null) return { kind: "owner-unchanged", baseline };
   if (baseline.kind !== "green") return { kind: "owner-changed", baseline, plan, results: [] };
   const results: MutantResult[] = [];

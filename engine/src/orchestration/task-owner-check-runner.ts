@@ -21,7 +21,7 @@
 
 import { mapNonEmpty } from "../core/orchestration-contract/identity";
 import { shortenedTo } from "../core/completion-suite";
-import { leastUnmutatedMs } from "../core/owner-verification/mutation-plan";
+import { ranUnder, unmutatedLimit } from "../core/owner-verification/mutation-plan";
 import { obligationRunOf } from "../core/owner-verification/owed-verification";
 import type { MatrixTestRun } from "../core/owner-verification/types";
 import {
@@ -33,8 +33,8 @@ import {
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
-import { runOnce } from "./mutation-run-steps";
-import { verifyObligations, type ExecuteMatrixTest, type ScopedRun } from "./owner-verification-runner";
+import { runOnce, type ExecuteMatrixTest } from "./mutation-run-steps";
+import { verifyObligations, type ScopedRun } from "./owner-verification-runner";
 import { TASK_RECORD_CHECK_DEADLINE_MS } from "../core/task-record";
 
 export type TaskOwnerCheckRunInput = Readonly<{
@@ -46,23 +46,23 @@ export type TaskOwnerCheckRunInput = Readonly<{
   now: () => number;
 }>;
 
-/** Why no further run may launch before `deadlineMs`, or null while the time left holds one of `timeoutMs`. */
-export function deadlineRefusal(deadlineMs: number, now: number, timeoutMs: number): string | null {
-  const left = deadlineMs - now;
-  return left >= timeoutMs
-    ? null
-    : `not launched: the Task owner check's ${TASK_RECORD_CHECK_DEADLINE_MS / 1000} s deadline cannot hold another run ` +
-      `(${Math.max(left, 0)} ms left, it needs ${timeoutMs} ms)`;
-}
+/** The run that was not launched because `leftMs` before the deadline does not hold the `neededMs` it needs. */
+const notLaunched = (leftMs: number, neededMs: number): MatrixTestRun => ({
+  kind: "spawn-failed",
+  message: `not launched: the Task owner check's ${TASK_RECORD_CHECK_DEADLINE_MS / 1000} s deadline cannot hold another run ` +
+    `(${Math.max(leftMs, 0)} ms left, it needs ${neededMs} ms)`,
+});
 
-/** `execute` behind the deadline: a run the time left cannot hold is never launched, and only the unmutated one is cut to fit it. */
+/** `execute` behind the deadline: a mutant's run launches only when its whole limit fits, and the unmutated one gets its `unmutatedLimit`. */
 export function withinDeadline(execute: ExecuteMatrixTest, deadlineMs: number, now: () => number): ExecuteMatrixTest {
   return async (workspace, command, owner): Promise<MatrixTestRun> => {
-    const at = now();
-    const unmutated = owner.kind === "baseline";
-    const refused = deadlineRefusal(deadlineMs, at, unmutated ? leastUnmutatedMs(command.timeoutMs) : command.timeoutMs);
-    if (refused !== null) return { kind: "spawn-failed", message: refused };
-    return execute(workspace, unmutated ? shortenedTo(command, deadlineMs - at) : command, owner);
+    const leftMs = deadlineMs - now();
+    if (owner.kind === "mutant") {
+      return leftMs >= command.timeoutMs ? execute(workspace, command, owner) : notLaunched(leftMs, command.timeoutMs);
+    }
+    const limit = unmutatedLimit({ longestRunMs: command.timeoutMs, leftMs });
+    if (limit.kind === "too-late") return notLaunched(leftMs, limit.neededMs);
+    return ranUnder(limit, await execute(workspace, shortenedTo(command, limit.limitMs), owner));
   };
 }
 

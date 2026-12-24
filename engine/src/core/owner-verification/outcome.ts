@@ -70,9 +70,11 @@ const infrastructure = (kind: OwnerInfrastructureFailureKind, detail: string): R
 export const isStoppedRun = (run: MatrixTestRun): run is StoppedRun => run.kind === "timed-out" || run.kind === "out-of-memory";
 
 /** Why the engine stopped a run, as what the run did. */
-export const describeStoppedRun = (run: StoppedRun): string => run.kind === "timed-out"
-  ? `exceeded its time limit after ${run.elapsedMs} ms`
-  : `was stopped, holding ${gigabytes(run.heldBytes)} while the machine ran out of memory`;
+export function describeStoppedRun(run: StoppedRun): string {
+  if (run.kind === "out-of-memory") return `was stopped, holding ${gigabytes(run.heldBytes)} while the machine ran out of memory`;
+  const why = run.cutByDeadline === true ? ": the check's own deadline left it no more, so a longer runner timeout would not help" : "";
+  return `exceeded its time limit after ${run.elapsedMs} ms${why}`;
+}
 
 /** The one reading both classifiers share: the report first, the exit only for a passing report. */
 function readRun(run: MatrixTestRun, matrixTest: string): RunReading {

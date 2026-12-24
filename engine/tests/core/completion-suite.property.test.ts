@@ -677,7 +677,7 @@ describe("shortenedTo", () => {
   const command = authorized.value;
 
   it("property: a shortened command is still an authorized one, never longer than it was, and otherwise the same", () => {
-    fc.assert(fc.property(fc.double({ min: -1_000, max: 200_000, noNaN: true }), (limitMs) => {
+    fc.assert(fc.property(fc.double(), (limitMs) => {
       const shortened = shortenedTo(command, limitMs);
       expect(parseAuthorizedWaveCompletionCheck(shortened)).toEqual({ ok: true, value: shortened });
       expect(shortened.timeoutMs).toBeLessThanOrEqual(command.timeoutMs);
@@ -686,6 +686,6 @@ describe("shortenedTo", () => {
   });
 
   it("takes the limit it is given, in whole milliseconds", () => {
-    expect([shortenedTo(command, 1_500.9).timeoutMs, shortenedTo(command, 90_000).timeoutMs, shortenedTo(command, -5).timeoutMs]).toEqual([1_500, 60_000, 1]);
+    expect([shortenedTo(command, 1_500.9).timeoutMs, shortenedTo(command, 90_000).timeoutMs, shortenedTo(command, -5).timeoutMs, shortenedTo(command, Number.NaN).timeoutMs]).toEqual([1_500, 60_000, 1, 1]);
   });
 });

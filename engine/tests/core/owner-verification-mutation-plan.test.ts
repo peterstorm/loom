@@ -7,13 +7,14 @@ import {
   TASK_MUTATION_OPERATORS,
   WAVE_GATE_OPERATORS,
   applyMutant,
-  leastUnmutatedMs,
   mutantLimitMs,
   mutationPlan,
   mutationPlanOf,
   mutationPlanRefusalText,
   parseMutantCap,
+  ranUnder,
   taskMutants,
+  unmutatedLimit,
 } from "../../src/core/owner-verification/mutation-plan";
 import { parseJava } from "../../src/core/owner-verification/java-syntax";
 import { sha256Hex } from "../../src/core/digest";
@@ -39,7 +40,7 @@ const rows = (ownerText: string, plan: MutationPlan): readonly (readonly [Mutati
   plan.mutants.map((mutant) => [mutant.operator, mutant.line, applyMutant(ownerText, mutant).split("\n")[mutant.line - 1]!] as const);
 
 describe("engine constants", () => {
-  it("FR-012: the per-Invariant cap is 24 and the per-mutant limit 60 s", () => {
+  it("FR-012: the per-Invariant cap is 24 and a mutant's shortest limit 30 s", () => {
     expect(MUTANT_CAP_PER_INVARIANT).toBe(24);
     expect(parseMutantCap(24)).toEqual({ ok: true, value: MUTANT_CAP_PER_INVARIANT });
     expect(MIN_MUTANT_LIMIT_MS).toBe(30_000);
@@ -52,20 +53,35 @@ describe("engine constants", () => {
     ["the runner's own when that is under the shortest limit", 800, 5_000, 5_000],
     ["a whole number of milliseconds", 10_000.4, 240_000, 30_002],
   ])("FR-012: a mutant's limit is measured: %s", (_label, unmutatedMs, longestRunMs, limitMs) => {
-    expect(mutantLimitMs(unmutatedMs, longestRunMs)).toBe(limitMs);
+    expect(mutantLimitMs({ unmutatedMs, longestRunMs })).toBe(limitMs);
   });
 
   it("property: a mutant always gets at least as long as its unmutated tests took, and never longer than the runner may", () => {
     const longest = fc.integer({ min: 1, max: 600_000 });
     fc.assert(fc.property(longest, fc.double({ min: 0, max: 1, noNaN: true }), (longestRunMs, share) => {
       const unmutatedMs = longestRunMs * share;
-      expect(mutantLimitMs(unmutatedMs, longestRunMs)).toBeGreaterThanOrEqual(Math.floor(unmutatedMs));
-      expect(mutantLimitMs(unmutatedMs, longestRunMs)).toBeLessThanOrEqual(longestRunMs);
+      expect(mutantLimitMs({ unmutatedMs, longestRunMs })).toBeGreaterThanOrEqual(Math.floor(unmutatedMs));
+      expect(mutantLimitMs({ unmutatedMs, longestRunMs })).toBeLessThanOrEqual(longestRunMs);
     }));
   });
 
-  it("starts an unmutated run with the shortest limit left, or with the runner's own when that is less", () => {
-    expect([leastUnmutatedMs(240_000), leastUnmutatedMs(5_000)]).toEqual([30_000, 5_000]);
+  it.each([
+    ["all the runner may take while the time left holds it", 240_000, 240_000, { kind: "runner", limitMs: 240_000 }],
+    ["the time left when that is less", 240_000, 239_999, { kind: "deadline", limitMs: 239_999 }],
+    ["the time left down to the shortest limit", 240_000, 30_000, { kind: "deadline", limitMs: 30_000 }],
+    ["nothing below the shortest limit", 240_000, 29_999, { kind: "too-late", neededMs: 30_000 }],
+    ["a short runner's whole limit", 5_000, 5_000, { kind: "runner", limitMs: 5_000 }],
+    ["nothing below a short runner's whole limit", 5_000, 4_999, { kind: "too-late", neededMs: 5_000 }],
+  ])("ADR-0172: an unmutated run gets %s", (_label, longestRunMs, leftMs, limit) => {
+    expect(unmutatedLimit({ longestRunMs, leftMs })).toEqual(limit);
+  });
+
+  it("ADR-0172: only a run stopped at the deadline's limit is marked as cut by it", () => {
+    const [stopped, failed] = [{ kind: "timed-out", elapsedMs: 9 }, { kind: "spawn-failed", message: "gone" }] as const;
+    const [byDeadline, byRunner] = [{ kind: "deadline", limitMs: 9 }, { kind: "runner", limitMs: 9 }] as const;
+    expect(ranUnder(byDeadline, stopped)).toEqual({ ...stopped, cutByDeadline: true });
+    expect(ranUnder(byRunner, stopped)).toEqual(stopped);
+    expect(ranUnder(byDeadline, failed)).toEqual(failed);
   });
 });
 

@@ -65,6 +65,7 @@ import { parseModule, syntaxErrorsOf } from "./import-graph";
 import { parseJava } from "./java-syntax";
 import { ownerLanguageOf, unsupportedPathText } from "./language";
 import type {
+  MatrixTestRun,
   Mutant,
   MutantCap,
   MutationOperator,
@@ -99,15 +100,29 @@ const MUTANT_LIMIT_FACTOR = 3;
  * (ADR-0172). A mutant stopped at its limit counts as killed, so the limit is
  * measured and generous, and only the longest run the runner may have cuts it.
  */
-export const mutantLimitMs = (unmutatedMs: number, longestRunMs: number): number =>
+export const mutantLimitMs = ({ unmutatedMs, longestRunMs }: Readonly<{ unmutatedMs: number; longestRunMs: number }>): number =>
   Math.min(longestRunMs, Math.max(MIN_MUTANT_LIMIT_MS, Math.ceil(unmutatedMs * MUTANT_LIMIT_FACTOR)));
 
+/** How long an unmutated run may take, and whether the runner or the check's deadline says so; or how much time it lacks to start. */
+export type UnmutatedLimit =
+  | Readonly<{ kind: "too-late"; neededMs: number }>
+  | Readonly<{ kind: "runner" | "deadline"; limitMs: number }>;
+
 /**
- * The least time left before a check's deadline that an unmutated run is
- * started with. The deadline may cut that run short: stopped, it decides
- * nothing, so no kill is claimed for it.
+ * What an unmutated run gets with `leftMs` before a check's deadline
+ * (ADR-0172): all the runner may take, or the time left when that is less but
+ * still the shortest limit. The deadline may cut only this run: stopped, it
+ * decides nothing, so no kill is claimed for it.
  */
-export const leastUnmutatedMs = (longestRunMs: number): number => Math.min(longestRunMs, MIN_MUTANT_LIMIT_MS);
+export function unmutatedLimit({ longestRunMs, leftMs }: Readonly<{ longestRunMs: number; leftMs: number }>): UnmutatedLimit {
+  if (leftMs >= longestRunMs) return { kind: "runner", limitMs: longestRunMs };
+  const neededMs = Math.min(longestRunMs, MIN_MUTANT_LIMIT_MS);
+  return leftMs >= neededMs ? { kind: "deadline", limitMs: leftMs } : { kind: "too-late", neededMs };
+}
+
+/** `run` as it went under `limit`: one the deadline's limit stopped says so, or it would read as a slow test. */
+export const ranUnder = (limit: UnmutatedLimit, run: MatrixTestRun): MatrixTestRun =>
+  limit.kind === "deadline" && run.kind === "timed-out" ? { ...run, cutByDeadline: true } : run;
 
 export const parseMutantCap: ParseMutantCapFn = (raw) =>
   Number.isInteger(raw) && raw > 0 ? success(mintCap(raw)) : failure({ kind: "not-positive-integer", raw });

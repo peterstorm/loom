@@ -35,12 +35,14 @@ The run that measures the right limit already happens: the tests run once unmuta
 run took, at least 30 s, and never more than the runner may.**
 
 - **One rule.** `mutantLimitMs` in `core/owner-verification/mutation-plan.ts`, asked by all three checks and by the
-  Change Gate. The Change Gate's quick tests each get a limit from their own trial run.
+  Change Gate. The Change Gate's quick tests each get a limit from their own trial run. Its longest run is its own five
+  minutes, whatever the runner's `timeoutMs` says: it answers for no Task and has a budget of 30 minutes.
 - **Generous on purpose.** A false kill hides an untested line, so the factor and the 30 s floor leave room for a busy
   machine. Mutation tools commonly allow about one and a half times.
 - **The deadline cuts only the unmutated run.** It starts with at least 30 s left (or the runner's whole limit, when
-  shorter) and gets the time that remains. Stopped, it decides nothing, so nothing false follows. A mutant's run
-  is never cut to fit: it launches only while its whole limit does.
+  shorter) and gets the time that remains. Stopped, it decides nothing, so nothing false follows, and the reason says
+  the deadline stopped it, not the runner's timeout. A mutant's run is never cut to fit: it launches only while its
+  whole limit does. `unmutatedLimit`, beside `mutantLimitMs`, decides this for both Task checks.
 - **The reported bound** (`boundMs`, NFR-004) counts every run at the runner's own limit: the longest it could take,
   known without measuring.
 
