@@ -40,6 +40,7 @@ import {
 } from "../core/reservation-liveness";
 import { observeGraphAgents } from "../graph-agent-observation";
 import { materializeTaskSkeletons } from "../orchestration/skeleton-materialization";
+import { reshapeStartRefusal } from "../orchestration/reshape-start";
 import { renderLeftPreparedName } from "../core/skeleton/problems";
 import {
   describeDistillSnapshotFailure,
@@ -48,11 +49,10 @@ import {
   type DistillSnapshotPort,
 } from "../core/distill-snapshot";
 import { distillSnapshotRef, isDistillTask } from "../core/distill-task";
-import type { AttemptTree } from "../core/attempt-worktree";
 import { canonicalTaskGraphPath } from "../core/engine-owned-paths";
 import { governsAgentWorktrees } from "../orchestration/attempt-worktrees-default";
 import { isolatesAttempts } from "../core/verification-manifest";
-import { success, type DomainResult } from "../core/orchestration-contract/identity";
+import { nonEmpty, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
 import { attemptGraphOf } from "../orchestration/attempt-code-root";
 import { sweepFinishedAttempts } from "../orchestration/attempt-settlement";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../orchestration/distill-snapshot";
@@ -62,12 +62,9 @@ import { LockContentionError } from "../utils/lock-contention";
 type RepositoryChangeBaseline = ArtifactBaseline<"repository-change">;
 
 export type TaskExecutionRegistrationOutcome =
-  | Readonly<{
-      kind: "registered";
-      authorities: readonly ImplementationAttemptAuthority[];
-      /** Where the harness must run the registered agents (ADR-0167): the tree they share, or a worktree each. */
-      runsIn: AttemptTree["kind"];
-    }>
+  /** `runsIn` is where the harness must run the registered agents (ADR-0167): the tree they share, or a worktree each. */
+  | Readonly<{ kind: "registered"; runsIn: "main"; authorities: readonly ImplementationAttemptAuthority[] }>
+  | Readonly<{ kind: "registered"; runsIn: "worktree"; authorities: NonEmpty<ImplementationAttemptAuthority> }>
   | Readonly<{ kind: "block"; message: string }>;
 
 /** A batch with no implementation Task in it, or one no TaskGraph governs. */
@@ -243,6 +240,10 @@ export async function registerTaskExecutionBatch(
     };
   }
 
+  // The files that depend on a type these Tasks reshape, as earlier Waves left them (ADR-0168).
+  const reshaping = reshapeStartRefusal(repository.root, state, taskIds);
+  if (reshaping !== null) return { kind: "block", message: `BLOCKED: ${reshaping}` };
+
   // Skeletons materialize before any baseline is captured (AD-1): the
   // engine's bytes are part of every baseline this attempt starts from, so
   // they are never attributed to the implementer. A stage-two problem, or a
@@ -366,11 +367,10 @@ export async function registerTaskExecutionBatch(
         message: "BLOCKED: " + registration.escalated.map((escalation) => describeEscalation(escalation, "reclaim")).join("; "),
       };
     }
-    return {
-      kind: "registered",
-      authorities: registration.authorities,
-      runsIn: isolatesAttempts(registration.state.verification_manifest) ? "worktree" : "main",
-    };
+    const isolated = isolatesAttempts(registration.state.verification_manifest) ? nonEmpty(registration.authorities) : null;
+    return isolated === null
+      ? { kind: "registered", runsIn: "main", authorities: registration.authorities }
+      : { kind: "registered", runsIn: "worktree", authorities: isolated };
   } catch (error) {
     // The spawn is refused, so no agent runs over any attempt here and no
     // restore will read these snapshots. A contended lock and a locked refusal

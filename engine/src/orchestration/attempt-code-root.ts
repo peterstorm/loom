@@ -7,6 +7,8 @@
  * the lookups they share throw when the State File is gone.
  */
 import { realpathSync } from "node:fs";
+import { dirname } from "node:path";
+import { sharedGitDirectory } from "../attempt-record";
 import {
   observeSharedCodeRoot,
   observeSharedRepositoryRoot,
@@ -21,8 +23,18 @@ import { CanonicalTaskGraphPath } from "../core/implementation-sidecar-scope";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 import { StateManager } from "../state-manager";
 import { describeCause } from "../utils/describe-cause";
+import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
 import { codeRootHolding, describePreparationFailure, preparedCodeRoot } from "./attempt-worktree";
+
+/** The tree that holds the graph at `stateFilePath` when it shares its Git directory with `tree`, or null. Throws when Git cannot name the root of one that does. */
+export function siblingTreeOfGraph(tree: ResolvedBaseDirectory, stateFilePath: string): ResolvedBaseDirectory | null {
+  const shared = sharedGitDirectory(dirname(stateFilePath));
+  if (shared === null || shared !== sharedGitDirectory(tree)) return null;
+  const holding = observeSharedRepositoryRoot(stateFilePath);
+  if (!holding.ok) throw new Error(holding.reason);
+  return holding.root;
+}
 
 /** The graph at `stateFilePath`, as its attempts are named after it. Throws when no file is there. */
 export const attemptGraphOf = (stateFilePath: string): AttemptGraph =>

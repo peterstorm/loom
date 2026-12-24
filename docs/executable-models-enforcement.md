@@ -66,7 +66,7 @@ Declaring an owner makes it an obligation the Wave Gate checks.
   time limit of 60 s clamped to the runner's own timeout. The matrix test
   must first pass unmutated: a red baseline blocks and runs no mutant. The
   runner's JUnit report decides each mutant: a failing testcase kills it, a
-  timeout kills it, only collection errors make it invalid, a passing report
+  timeout or [taking the machine's memory](verification.md#memory) kills it, only collection errors make it invalid, a passing report
   means it survived. Any survivor blocks. A missing, unreadable or empty
   report, a spawn failure, or a passing report with a non-zero exit is an
   infrastructure failure that blocks and is never a kill. The real workspace

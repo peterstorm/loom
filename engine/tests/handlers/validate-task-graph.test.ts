@@ -37,6 +37,7 @@ const AUTHORED_ANSWERS = {
   plan_obligations: [],
   pinning_waivers: [],
   removed_symbols: [],
+  reshaped_types: [],
   deleted_files: [],
 } as const;
 

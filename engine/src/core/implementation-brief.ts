@@ -42,6 +42,7 @@ import {
 import { taskRoleOf, type TaskRole } from "./distill-task";
 import { match } from "ts-pattern";
 import { invariantRoles, type OwnedInvariant } from "./plan-paths";
+import { renderSettledTypesNotice } from "./settled-types-notice";
 import { contractTaskIdsOf, duePaths, owesInWave, type TaskOwnerDuty } from "./owner-verification/obligations";
 import type { OwnerObligation } from "./owner-verification/types";
 import { ANCHOR_RULE_BRIEF, contractRole, coveredAnchors, frozenPaths, type AcceptanceContract, type RuntimeSeam } from "./acceptance-contract";
@@ -704,7 +705,8 @@ function contractTaskBlock(contract: AcceptanceContract, stubs: ContractStubAuth
       : `- No shared types file: ${contract.types.reason}`,
     "- Acceptance tests — dedicated files. Name every testcase after the Requirement it decides, and give every declared anchor of a file at least one testcase.",
     `  ${ANCHOR_RULE_BRIEF}`,
-    "  When the project declares an affected runner, the engine applies this rule to your acceptance testcases when you stop and keeps you working while one breaks it.",
+    "  Every testcase in an acceptance file must fail, too: a check of the test's own helpers, or of anything else that already works, belongs in another test file.",
+    "  When the project declares an affected runner, the engine applies both rules to your acceptance testcases when you stop and keeps you working while one breaks either.",
     "  Each file and its declared anchors, the only ids its testcases may anchor:",
     ...contract.acceptance.map(({ path, anchors }) => `  - \`${path}\` — ${anchors.join(", ")}`),
     ...(contract.supportedDomain === null
@@ -1299,6 +1301,16 @@ const BASELINE_ARM_NOTE =
   "the file, so that run is the one settlement reads.";
 
 /**
+ * The `{plan_context}` section: the Task's plan text, then the types files
+ * that have replaced what it says about them (ADR-0169).
+ */
+function planContextSection(task: Task, contracts: readonly AcceptanceContract[]): string {
+  const context = task.plan_context?.trim() || "None recorded for this Task; read the full plan.";
+  const settledTypes = renderSettledTypesNotice(contracts);
+  return settledTypes === null ? context : `${context}\n\n${settledTypes}`;
+}
+
+/**
  * Render one Task's implementation brief, or refuse with the exact reason the
  * brief could not be admissible.
  */
@@ -1379,7 +1391,7 @@ export function renderImplementationBrief(
     spec_anchors_formatted: anchors.value,
     spec_contributions_formatted: contributions.value,
     scenario_test_names: scenarioTestNames(task.spec_anchors ?? [], index),
-    plan_context: task.plan_context?.trim() || "None recorded for this Task; read the full plan.",
+    plan_context: planContextSection(task, input.contracts),
     invariant_ownership: invariantOwnership(task, input.roster, input.contracts, input.ownership),
     acceptance_contract: acceptanceContractSection(task, input.contracts, input.roster, input.frozenSignatures.graph.export_bindings),
     frozen_signatures: renderFrozenSignatures(task, input.frozenSignatures),

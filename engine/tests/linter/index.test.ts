@@ -12,7 +12,7 @@
  * - Stateless behavior (FR-010)
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -369,7 +369,7 @@ describe("lintFile", () => {
 
     it("lintFiles applies the same frame", () => {
       const { rulesDir, inSrc, inApps } = projectUnderApps();
-      const results = lintFiles([inSrc, inApps], "full", defaultDir, rulesDir, 5000);
+      const results = lintFiles([inSrc, inApps], "full", defaultDir, rulesDir);
 
       expect(excludingRulesReported(results.get(inSrc))).toEqual(EXCLUDING_RULES);
       expect(excludingRulesReported(results.get(inApps))).toEqual([]);
@@ -389,7 +389,7 @@ describe("lintFile", () => {
       const link = join(tempDir, "linked-shop");
       symlinkSync(root, link);
       const linkedRulesDir = join(link, ".claude", "linter", "rules");
-      const results = lintFiles([inSrc, inApps], "full", defaultDir, linkedRulesDir, 5000);
+      const results = lintFiles([inSrc, inApps], "full", defaultDir, linkedRulesDir);
 
       expect(excludingRulesReported(results.get(inSrc))).toEqual(EXCLUDING_RULES);
       expect(excludingRulesReported(results.get(inApps))).toEqual([]);
@@ -534,6 +534,47 @@ describe("lintFile", () => {
 
       const result2 = lintFile(filePath, "immediate", defaultDir, projectDir);
       expect(result2).toEqual({ kind: "pass" });
+    });
+  });
+
+  describe("the time each entry point spends on a file (ADR-0002)", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    /** A host on which `stepMs` pass between two readings of the clock. */
+    const hostTaking = (stepMs: number): void => {
+      let now = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => (now += stepMs));
+    };
+    const cleanFile = (): string => {
+      const filePath = join(tempDir, "clean.ts");
+      writeFileSync(filePath, "const x = 1;\n");
+      writeRule(defaultDir, "rule.json", makeValidRule());
+      return filePath;
+    };
+
+    it("a slow host makes the edit hook give up, but does not change a batch's verdict on a clean file", () => {
+      const filePath = cleanFile();
+      hostTaking(100);
+      expect(lintFile(filePath, "immediate", defaultDir, null)).toEqual({ kind: "error", message: "Execution exceeded timeout of 50ms" });
+      expect(lintFiles([filePath], "immediate", defaultDir, null).get(filePath)).toEqual({ kind: "pass" });
+    });
+
+    it("a batch's budget starts again for each file", () => {
+      const first = cleanFile();
+      const second = join(tempDir, "second.ts");
+      writeFileSync(second, "const y = 2;\n");
+      const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+      lintFiles([first], "immediate", defaultDir, null);
+      // One file spends just under 9 s here, so two on one deadline would overrun it.
+      hostTaking(9000 / clock.mock.calls.length);
+      expect([...lintFiles([first, second], "immediate", defaultDir, null).values()]).toEqual([{ kind: "pass" }, { kind: "pass" }]);
+    });
+
+    it("a batch still fails closed on a rule that runs away", () => {
+      const filePath = cleanFile();
+      hostTaking(20_000);
+      expect(lintFiles([filePath], "immediate", defaultDir, null).get(filePath))
+        .toEqual({ kind: "error", message: "Execution exceeded timeout of 10000ms" });
     });
   });
 

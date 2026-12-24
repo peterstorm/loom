@@ -13,9 +13,11 @@ import { evaluateTaskProof } from "../../../../src/core/proof-obligations";
 import { BASE_WAVE_REVIEW_AGENTS, ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS } from "../../../../src/core/agent-catalog-projections";
 import { OWNER_MAP_SECTION, renderOwnerMapSection } from "../../../../src/core/owner-verification/owner-map";
 import { CONTRACT_SURFACE_SECTION, isContractSurfaceRole, renderContractSurfaceSection } from "../../../../src/core/contract-surface-section";
-import { contract } from "../../../fixtures/contract-status-fixtures";
+import { contract, contractRevision, frozenPaths } from "../../../fixtures/contract-status-fixtures";
 import { ownerObligation } from "../../../fixtures/owner-obligation";
-import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
+import type { FrozenPathDigest } from "../../../../src/core/acceptance-contract";
+import { sha256Hex } from "../../../../src/core/digest";
+import { parseArtifactDigest, type AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
 import { EMISSION_DESCRIPTOR_MARKER, parseEmissionDescriptor } from "../../../../src/core/issued-emission-capability";
 import { REVIEWER_EXTRACTION_RETRY_INSTRUCTION, reviewerRetryInstruction } from "../../../../src/core/reviewer-retry";
 import { REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_IMPACT_RUBRIC_V1, waveReviewerPayloadSchemaV5For,
@@ -24,7 +26,9 @@ import { WAVE_PRIOR_OMISSION_RULE, WAVE_V5_ENVELOPE_HINT } from "../../../../src
 import { checkReviews } from "../../../../src/core/wave-gate-checks";
 import { parseReviewerEvidence } from "../../../../src/core/review-output";
 import { priorOmissionMessage, registeredWaveGateRun } from "../../../../src/core/prior-assessment-ledger";
+import { renderSettledTypesNotice, SETTLED_TYPES_SECTION } from "../../../../src/core/settled-types-notice";
 import { reviewerPayloadKindLine, waveV5PayloadLines } from "../../../../src/core/spawn-task-text";
+import { sectionTextOf } from "../../../fixtures/wave-review-issuance";
 import {
   issuedWavePacketIdentity, issuedWaveReviewerPayload, waveReviewerPayload, waveReviewerPayloadWithIdentity,
 } from "../../../fixtures/wave-reviewer-payload";
@@ -613,6 +617,21 @@ describe("registered Wave reviewer protocol", () => {
       reviewer_protocol: WAVE_REVIEWER_PROTOCOL_V5 });
   }, 60_000);
 
+  it("loom#433: a finished Wave Gate says what a broken first answer reported and its retry left out", async () => {
+    const p = project(mixedPriors());
+    const { handle, action } = await start(p);
+    const [specCheck, first, ...siblings] = action.requests!;
+    await capture(handle, specCheck!.authority, specCheckFooter());
+    for (const { authority } of siblings) await submit(p, handle, authority, payload(handle, authority));
+    const broken = '{"findings":[{"severity":"critical","file":"src/x.ts","line":1,"claim":"x is off by one"}] "prior_findings":[]}';
+    const retry = (await submit(p, handle, first!.authority, broken)).requests![0]!;
+    expect(retry.task).toContain("[critical] src/x.ts:1 — x is off by one");
+    const done = await submit(p, handle, retry.authority, payload(handle, retry.authority));
+    expect(done).toMatchObject({ kind: "done", unansweredFindings: { kind: "open", attempts: [{
+      role: first!.authority.role, requestId: first!.authority.requestId, transcript: first!.authority.outputSlot.path,
+      open: { kind: "findings", findings: [{ severity: "critical", claim: "x is off by one" }] } }] } });
+  }, 60_000);
+
   it("ADR-0084, ADR-0128: restarting an exhausted v2-registered Wave Gate registers the replacement under v5", async () => {
     const p = project();
     const { handle } = await start(p);
@@ -1037,6 +1056,33 @@ describe("registered Wave reviewer protocol", () => {
     expect(graph(p).tasks[0]!.findings).toEqual([]);
     expect(graph(p).tasks[0]!.refuted_findings?.map(({ finding }) => finding)).toEqual(originalFindings);
     expect(await resume(p, handle)).toEqual(done);
+  }, 60_000);
+
+  it("tells the Refutation Panel which types files replaced the plan's text, as it told the reviewers (ADR-0169)", async () => {
+    const p = project([], X_CONTRACT_FILES);
+    await contractWave(p);
+    // The gate compares the freeze with the files on disk before it issues anything.
+    const onDisk = ({ path }: FrozenPathDigest): FrozenPathDigest =>
+      ({ path, sha256: value(parseArtifactDigest(sha256Hex(readFileSync(join(p.root, path), "utf8")))) });
+    const [types, acceptance] = frozenPaths(X_SURFACE, "a");
+    const paths = [onDisk(types), onDisk(acceptance)] as const;
+    const settled = { ...X_CONTRACT, freeze: { state: "revised" as const, paths }, revisions: [{ ...contractRevision(X_SURFACE, 1), paths }] };
+    await new StateManager(p.statePath).update((state) => ({ ...state, acceptance_contracts: [settled] }));
+    const { handle, action } = await start(p);
+    await capture(handle, action.requests![0]!.authority, specCheckFooter());
+    for (const [index, { authority }] of action.requests!.slice(1).entries()) {
+      await capture(handle, authority, payload(handle, authority, index === 0 ? [criticalDraft] : []));
+    }
+    const panel = await resume(p, handle);
+    expect(panel.kind, JSON.stringify(panel)).toBe("spawn-batch");
+    const told = [...action.requests!, ...panel.requests!];
+    expect(panel.requests!.every(({ authority }) => authority.role === "review-verifier-agent")).toBe(true);
+    for (const { authority } of told) {
+      expect(sectionTextOf(value(handle.readContext(authority.contextDigest)), SETTLED_TYPES_SECTION), authority.role)
+        .toBe(renderSettledTypesNotice([settled]));
+    }
+    // Rebuilt on the next resume, the panel is the batch already issued.
+    expect((await resume(p, handle)).requests?.map(({ authority }) => authority)).toEqual(panel.requests!.map(({ authority }) => authority));
   }, 60_000);
 
   it("refuses a shortened protected current reviewer roster rather than finalizing partial prior resolution", async () => {

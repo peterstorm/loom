@@ -136,6 +136,25 @@ most of them to that bound.
   by construction. Every other retry frame keeps 2048. A section an earlier engine bounded at
   2048 bytes is still canonical, because its decoded reason re-encodes to the same bytes.
 
+- **Amended 2026-12-23 (loom#433).** An answer that was not valid JSON used to yield nothing, so a critical was lost
+  to one missing comma: its retry heard only the syntax error and answered with no findings.
+  - Such an answer is now read by `engine/src/core/broken-json-reader.ts`, which needs no comma and no matching
+    bracket. An entry with a `claim` or a `severity` key is listed or counted, and the count is the least there can
+    be. The reading is a guess, so the note also quotes the answer's text, as data, whatever was read: at least 1 KiB
+    of the budget, less the frame, is kept for it. Quoting only when nothing was read was tried first, and lost a
+    critical whose claim lacked its quote.
+  - A finished run's `done` action reports, as `unansweredFindings`, what a refused attempt reported and its own
+    admitted retry does not account for: neither the same claim nor the same line of the same file, where only a
+    critical accounts for a finding that is not known to be an advisory. A claim made at two places needs two answers.
+    An answer in which nothing could be read is open as a whole, and a run that cannot be read says so. An answer
+    that was guessed at and whose every guessed finding is accounted for is not open: that would mark every retry of
+    a broken answer, and the note already quoted the answer to the retry. An archived v1 run reports nothing.
+    A retry may have withdrawn a finding on purpose, but no payload can say so, and a reworded finding on another
+    line is listed too. So the list blocks nothing; it tells the operator what to check.
+    It is not in `result.json`, whose bytes are replayed from admitted evidence alone.
+  - After `orchestration restart`, a carried slot's refused attempt belongs to the earlier run, and the new run's
+    `done` does not report it.
+
 ### An issued retry is re-observed, not re-derived
 - `currentWaveTaskReviewRetries` re-derives each outstanding slot's retry and, before this change, threw whenever
   a stored current retry carried a different diagnostic.

@@ -53,8 +53,9 @@ import { blocksRemainingLine } from "./task-record";
 /**
  * Judge one affected run: a fold over the Wave Gate's own per-testcase
  * classifier (`classifyReportTestcase`). An expected-RED failure is excused;
- * an unanchored testcase and every other failure block, including a
- * collection error in an acceptance file. Both lists name a testcase by the
+ * an unanchored testcase, an acceptance testcase that did not fail in its
+ * contract's RED Wave and every other failure block, including a collection
+ * error in an acceptance file. Both lists name a testcase by the
  * same file identity. A Surefire class-level error blocks naming its class
  * and exception. A zero-test entry (a class Surefire ran and found no test
  * in) is no test: a report of only those ran zero tests.
@@ -76,6 +77,8 @@ function blockingFinding(judged: ReportTestcaseClass): readonly BlockingAffected
   switch (judged.kind) {
     case "unanchored":
       return [freeze({ kind: "unanchored", file: judged.file, name: judged.name, outcome: judged.outcome, anchors: judged.anchors })];
+    case "not-red":
+      return [freeze({ kind: "not-red", file: judged.file, name: judged.name, outcome: judged.outcome })];
     case "blocking":
       return [failingFinding(judged.file, judged.failed)];
     case "expected-red":
@@ -289,13 +292,14 @@ export const renderExcusedAcceptanceTestcase = ({ file, name }: ExcusedAcceptanc
 /**
  * One blocking affected finding as every diagnostic names it, its file shown
  * as `shown`: `'<name>' (<file>) — failed`, `… — failed to collect`,
- * `… — names none of its file's declared anchors (…)` (`unanchoredReason`), or, for a
- * class-level error, which has no name, the one sentence every reader names it
+ * `… — names none of its file's declared anchors (…)` (`unanchoredReason`),
+ * `… — passed, but must fail in this Wave` (or `— was skipped, but …`), or, for a class-level error, which has no name, the one sentence every reader names it
  * by (`describeClassLevelError`): `<class> failed outside any one test (a
  * class-level error): <exception>`.
  */
 export function renderBlockingAffectedFinding(finding: BlockingAffectedFinding, shown: string = finding.file): string {
   if (finding.kind === "unanchored") return `'${finding.name}' (${shown}) — ${unanchoredReason(finding.anchors)}`;
+  if (finding.kind === "not-red") return `'${finding.name}' (${shown}) — ${finding.outcome === "passed" ? "passed" : "was skipped"}, but must fail in this Wave`;
   switch (finding.outcome) {
     case "failed":
       return `'${finding.name}' (${shown}) — failed`;
@@ -315,6 +319,13 @@ const UNANCHORED_GUIDANCE =
   `Your Wave Gate refuses an acceptance testcase that names none of its file's declared anchors, whether it passes or fails: ` +
   `rename each one above that says so to hold one of the listed anchors as '${ANCHOR_FORM}', the id immediately followed by a colon.`;
 
+/** What an agent does about an acceptance testcase that is not RED when it must be. */
+const NOT_RED_GUIDANCE =
+  "Your Wave Gate refuses to freeze an acceptance file while a testcase in it does not fail: until a later Task implements the contract, every one must fail. " +
+  "Move a testcase that checks the test's own helpers, or anything else that already works, to a test file that is no acceptance file of the contract. " +
+  "Otherwise make it decide the behaviour that is still missing. " +
+  "If your Task does not write that acceptance file, leave it alone, say so and stop.";
+
 /** The affected check's part of a block message: what is failing, what fails
  *  without blocking, and what the agent may do about it. */
 export function renderAffectedBlock(
@@ -327,10 +338,11 @@ export function renderAffectedBlock(
   const lines = testcases.map((testcase) =>
     `- ${renderBlockingAffectedFinding(testcase, attributeReportedFile(attribution.declared, testcase.file, attribution.repositoryRoot) ?? testcase.file)}`);
   return [
-    "LOOM AFFECTED-TEST STOP CHECK: tests affected by the files your attempt changed are failing.",
-    "Keep working until they pass:",
+    "LOOM AFFECTED-TEST STOP CHECK: tests affected by the files your attempt changed, or declared by your Task, are not as this Wave needs them.",
+    "Keep working until each one below is put right:",
     ...lines,
     ...(testcases.some(({ kind }) => kind === "unanchored") ? ["", UNANCHORED_GUIDANCE] : []),
+    ...(testcases.some(({ kind }) => kind === "not-red") ? ["", NOT_RED_GUIDANCE] : []),
     ...(excused.length === 0 ? [] : ["", AFFECTED_EXCUSED_HEADING, ...excused.map((testcase) => `- ${renderExcusedAcceptanceTestcase(testcase)}`)]),
     "",
     "Failures can also come from a sibling Task editing concurrently; if your own code is correct, say that and stop.",

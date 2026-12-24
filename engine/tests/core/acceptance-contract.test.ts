@@ -494,8 +494,16 @@ describe("classifyReportTestcase — the one per-testcase classification the gat
 
   it("is clear for anything that did not fail and is not refused", () => {
     const red = acceptanceExpectation([contract()], TASKS, 1);
-    expect(classifyReportTestcase(red, testcase(ROSTER[0].name, "passed"))).toEqual({ kind: "clear" });
+    expect(classifyReportTestcase(acceptanceExpectation([contract(FROZEN)], TASKS, 2), testcase(ROSTER[0].name, "passed"))).toEqual({ kind: "clear" });
     expect(classifyReportTestcase(red, testcase("plain", "skipped", null, "tests/core/other.test.ts"))).toEqual({ kind: "clear" });
+  });
+
+  it("loom#250: refuses a testcase that did not fail in its contract's RED Wave, as the gate does", () => {
+    const red = acceptanceExpectation([contract()], TASKS, 1);
+    for (const outcome of ["passed", "skipped"] as const) {
+      expect(classifyReportTestcase(red, testcase(ROSTER[0].name, outcome)))
+        .toEqual({ kind: "not-red", contract: "CT-1", file: ACCEPTANCE, name: ROSTER[0].name, outcome });
+    }
   });
 
   it("narrows only failed testcases", () => {
@@ -521,7 +529,9 @@ describe("classifyReportTestcase — the one per-testcase classification the gat
         expect(classified.kind === "unanchored")
           .toBe(judged.failures.some(({ kind }) => kind === "acceptance-testcase-unanchored"));
         expect(classified.kind === "expected-red").toBe(judged.excusedCheckIds.length > 0);
-        expect(classified.kind === "clear").toBe(outcome !== "failed" && classified.kind !== "unanchored");
+        const refusedNotRed = judged.failures.some(({ kind }) => kind === "acceptance-not-red");
+        expect(classified.kind === "not-red").toBe(refusedNotRed && classified.kind !== "unanchored");
+        expect(classified.kind === "clear").toBe(outcome !== "failed" && classified.kind !== "unanchored" && !refusedNotRed);
       },
     ));
   });

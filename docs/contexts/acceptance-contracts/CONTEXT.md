@@ -62,6 +62,10 @@ _Avoid_: Stop gate, pre-gate (it gates nothing the Wave Gate owns)
 The operator-only way to change an **Acceptance Contract**'s frozen bytes: it re-stamps them, clears the roster for the next gate to re-record, appends an audited revision, and returns the current Wave's implemented claimants to revalidation. Refused while a Wave Gate is live, before the freeze, while any claimant sits in a completed Wave, and while the revised acceptance tests, read with their **Acceptance Support Modules**, do not reference every declared runtime seam. A contract that carries a **Runtime Seam Deferral** may defer again, to a pending Task of a Wave after the current one.
 _Avoid_: Unfreeze, test fix, override
 
+**Settled Types Notice**:
+What an implementation brief and every packet of a schema-2 Wave review, its **Refutation Panel**'s included, say once an **Acceptance Freeze** covers a types file: that file, not the plan's sketch or plan text copied from it, is right about the types it declares. It names the last **Contract Revision** that changed the file. A contract awaiting red, or without a types file, is not in it.
+_Avoid_: Plan sync, plan update, contract diff
+
 **Contract Status**:
 The read-only view of every **Acceptance Contract** in a TaskGraph: its **Contract Task**, its **Acceptance Freeze** state, any **Runtime Seam Deferral** it owes, and the Wave by which each covered Requirement is due.
 _Avoid_: Contract report, freeze dump, contract list

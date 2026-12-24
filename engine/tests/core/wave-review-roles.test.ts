@@ -18,6 +18,7 @@ import { invalidateTaskReview } from "../../src/core/review-output";
 import { reviewBasisOf } from "../../src/core/review-narrowing";
 import { REVIEWER_PAYLOAD_EXAMPLE_V2, reviewerDraftV2Schema, WAVE_REVIEWER_PROTOCOL_V4 } from "../../src/core/reviewer-contract";
 import { reviewedWorkspaceObservation, type ReviewedWorkspaceObservation } from "../../src/core/reviewed-workspace";
+import { renderSettledTypesNotice } from "../../src/core/settled-types-notice";
 import { returnToRevalidation } from "../../src/core/task-revalidation";
 import { redThenGreenScope } from "../../src/core/proof-obligations";
 import { waveFrozenSource } from "../../src/core/wave-frozen-source";
@@ -50,6 +51,7 @@ import {
 import { parseRegisteredFacadeProgram } from "../../src/handlers/helpers/programs/registration";
 import type { Task, TaskCommonMetadata, TaskGraph } from "../../src/types";
 import { findingId } from "../fixtures/finding-id";
+import { contract, frozenPaths, surface } from "../fixtures/contract-status-fixtures";
 import { value } from "../fixtures/parse-result";
 import { activeWaveGateFixture, graphFixture, satisfiedProof, taskFixture } from "../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
@@ -98,7 +100,7 @@ function basisView(task: Task, files: Readonly<Record<string, string>> = BEFORE,
     task: { id: task.id, description: task.description, agent: task.agent, reviewGeneration: 0, planContext: null,
       specAnchors: [], specContributions: [], declaredFiles: task.file_list ?? [], modifiedFiles: task.files_modified ?? [],
       proof: null, testResult: null, priorFindings: [] },
-    planFile: null, ownerMap: null, contractSurface: null,
+    planFile: null, ownerMap: null, contractSurface: null, settledTypes: null,
   };
 }
 
@@ -169,6 +171,17 @@ describe("a fresh start issues a changed Task only the roles its change needs", 
     expect(plan(implemented(), BEFORE)).toMatchObject([{ kind: "full", reason: { kind: "change", change: { kind: "unchanged" } } }]);
     expect(plan(implemented(), COMMENT_EDIT, { freshReview: true })).toMatchObject([{ kind: "full", reason: { kind: "fresh-review" } }]);
     expect(narrowedReviewsOf(plan(implemented(), BEFORE))).toBeUndefined();
+  });
+
+  it("types settled since the basis are a context change, and the same notice on both sides is none (ADR-0169)", () => {
+    const PRICING = surface("pricing");
+    const frozen = contract({ id: "CT-1", contractTask: "T0", surface: PRICING, anchors: ["AS-001"], freeze: { state: "revised", paths: frozenPaths(PRICING, "a") } });
+    const reopened: Task = { ...implemented(), review_basis: basisAcceptance(implemented()) };
+    const graph: TaskGraph = { ...graphFixture([reopened]), acceptance_contracts: [frozen] };
+    expect(plan(implemented(), COMMENT_EDIT, { graph })).toMatchObject([{ kind: "full", reason: { kind: "change", change: { kind: "context-changed" } } }]);
+    const told: BasisPacketView = { ...basisView(reopened), settledTypes: renderSettledTypesNotice([frozen]) };
+    expect(narrowedChoices(plan(implemented(), COMMENT_EDIT, { graph, bases: new Map([["T1", { ok: true, value: told }]]) })))
+      .toEqual([[["comment-analyzer"], ["comment"]]]);
   });
 
   it("a missing, unreadable or mismatched basis issues the full roster", () => {

@@ -228,6 +228,7 @@ describe("classifyTaskBaseline", () => {
   it.each<[string, MatrixTestRun, RegExp]>([
     ["a runner that could not start", { kind: "spawn-failed", message: "spawn vitest ENOENT" }, /could not start: spawn vitest ENOENT/],
     ["a timeout", { kind: "timed-out", elapsedMs: 60_000 }, /exceeded its time limit after 60000 ms/],
+    ["a run that took the machine's memory", { kind: "out-of-memory", heldBytes: 23 * 1024 ** 3 }, /unmutated run was stopped, holding 23.0 GB while the machine ran out of memory/],
     ["a missing report", exited(null), /without writing its report/],
     ["an unreadable report", { kind: "exited", exitCode: 0, signal: null, report: { kind: "unreadable", reason: "EACCES" } }, /could not be read: EACCES/],
     ["a report that is no JUnit", exited(encode("not xml")), /.+/],
@@ -243,6 +244,21 @@ describe("classifyTaskBaseline", () => {
     const expectation = graphAcceptanceExpectation({ acceptance_contracts: [awaiting], tasks: [task("T1", 1, [SURFACE.types, SURFACE.acceptance])] }, 1);
     const report = junitReport([{ file: SURFACE.acceptance, name: "AS-001: one valid call wins", outcome: "failed" }, passed("debits")]);
     expect(classifyTaskBaseline(exited(report), expectation)).toEqual({ kind: "green" });
+
+    // loom#250: one that passes there blocks the stop, but nothing failed in this run and no mutant died of it.
+    const early = (cases: readonly JunitCase[]) => exited(junitReport([{ file: SURFACE.acceptance, name: "AS-001: one valid call wins", outcome: "passed" }, ...cases]));
+    expect(classifyTaskBaseline(early([passed("debits")]), expectation)).toEqual({ kind: "green" });
+    expect(classifyTaskBaseline(early([failed("credits")]), expectation)).toEqual({ kind: "red", failures: [`'credits' (${TEST}) — failed`] });
+    expect(classifyTaskMutantRun(early([passed("debits")]), expectation)).toEqual({ kind: "survived" });
+    expect(classifyTaskMutantRun(early([uncollected]), expectation)).toEqual({ kind: "invalid", why: "collection-broke" });
+    expect(classifyTaskMutantRun(early([failed("credits")]), expectation)).toEqual({ kind: "killed" });
+
+    // A name that anchors nothing is refused whatever its outcome, but only a failing one failed.
+    const unanchored = (outcome: JunitCase["outcome"]) => exited(junitReport([{ file: SURFACE.acceptance, name: "names no anchor", outcome }]));
+    expect(classifyTaskBaseline(unanchored("passed"), expectation)).toEqual({ kind: "green" });
+    expect(classifyTaskMutantRun(unanchored("passed"), expectation)).toEqual({ kind: "survived" });
+    expect(classifyTaskBaseline(unanchored("failed"), expectation)).toMatchObject({ kind: "red" });
+    expect(classifyTaskMutantRun(unanchored("failed"), expectation)).toEqual({ kind: "killed" });
   });
 
   it("property: a baseline is red exactly when some testcase failed, whatever else passed", () => {
@@ -297,6 +313,7 @@ describe("classifyTaskMutantRun", () => {
   it.each<[string, MatrixTestRun, string]>([
     ["a failing testcase kills", exited(junitReport([passed("debits"), failed("credits")])), "killed"],
     ["a timeout kills", { kind: "timed-out", elapsedMs: 60_000 }, "killed"],
+    ["taking the machine's memory kills", { kind: "out-of-memory", heldBytes: 23 * 1024 ** 3 }, "killed"],
     ["an all-passing run is a survivor", exited(junitReport([passed("debits")])), "survived"],
     ["a run of no testcase is invalid", exited(junitReport([])), "invalid"],
     ["a run whose only failure is a collection error is invalid", exited(junitReport([uncollected])), "invalid"],
@@ -458,9 +475,11 @@ describe("taskMutationStopped", () => {
       { mutant: mutant("src/audit.ts", 9), outcome: "untested" },
       { mutant: mutant("src/audit.ts", 11), outcome: "invalid" },
     ];
-    expect(taskMutationStopped({ reason: "no time left", judged }, 16)).toEqual({ kind: "unavailable", reason: [
+    const letLive = [mutant("src/audit.ts", 13)];
+    expect(taskMutationStopped({ reason: "no time left", judged, letLive }, 16)).toEqual({ kind: "unavailable", reason: [
       "no time left",
       "judged 5 of 16 mutant(s)",
+      "let live by the changed tests asked first, so left to the wider run: src/audit.ts:13:3 guard-removal",
       `survived: ${IMPL}:5:3 guard-removal`,
       "survived with no test run: src/audit.ts:9:3 guard-removal",
       `killed: ${IMPL}:2:3 guard-removal, ${IMPL}:7:3 comparison-flip`,
@@ -469,7 +488,7 @@ describe("taskMutationStopped", () => {
   });
 
   it("says so when it judged none", () => {
-    expect(taskMutationStopped({ reason: "no time left", judged: [] }, 3)).toEqual({ kind: "unavailable", reason: "no time left; judged 0 of 3 mutant(s)" });
+    expect(taskMutationStopped({ reason: "no time left", judged: [], letLive: [] }, 3)).toEqual({ kind: "unavailable", reason: "no time left; judged 0 of 3 mutant(s)" });
   });
 });
 

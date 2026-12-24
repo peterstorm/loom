@@ -49,7 +49,7 @@ import {
 } from "../engine/src/machine";
 import type { SessionRunBinding } from "../engine/src/orchestration/session-run-bindings";
 import { makeAgentWorktree } from "../engine/src/orchestration/agent-worktree";
-import { unconfinedNotice } from "../engine/src/orchestration/bash-confinement";
+import { findSandbox, unconfinedNotice } from "../engine/src/orchestration/bash-confinement";
 import { isolatingMainTree, readyAttemptWorktree } from "../engine/src/orchestration/attempt-worktree-readiness";
 import { removeWorktree } from "../engine/src/orchestration/main-tree-copy";
 import type { ImplementationAttemptAuthority } from "../engine/src/core/implementation-completion";
@@ -67,6 +67,7 @@ import { issuePiWriteGrant } from "./write-grant";
 import { LOOM_INTERACTIVE_SUBAGENT_TOOL } from "./interactive-subagent";
 import { LOOM_AGY_WORKER_TOOL } from "./agy-worker-tool";
 import { agyWorkerRequestRefusal } from "./agy-worker-brief";
+import { childShellFault } from "./child-shell";
 import {
   associatePiSpawnLifecycle,
   piSpawnCwd,
@@ -187,6 +188,12 @@ function orThrow<T>(result: DomainResult<T, string>): T {
   return result.value;
 }
 
+/** Tell the operator why nothing confines a child's Bash commands, when `fault` says so; whether it did. */
+function reportUnconfined(fault: string | null): boolean {
+  if (fault !== null) process.stderr.write(`loom(pi): ${unconfinedNotice(fault)}\n`);
+  return fault !== null;
+}
+
 /**
  * Prepare the worktree of every registered attempt, by its slot; why one is not
  * ready, or null. The project may have begun or stopped isolating its attempts
@@ -198,6 +205,7 @@ function readyBatchWorktrees(
   graphPath: string,
   authorities: readonly (ImplementationAttemptAuthority | null)[],
   worktrees: SpawnClaims["agentWorktrees"],
+  unconfinedReported: boolean,
 ): string | null {
   // Work done in a worktree no attempt owns would never be installed.
   if (runsIn === "main") return worktrees.length === 0 ? null : "this project no longer gives attempts worktrees of their own; send this spawn again";
@@ -207,7 +215,7 @@ function readyBatchWorktrees(
     if (authority === null) continue;
     const made = worktrees.find((worktree) => worktree.slot === slot);
     if (made === undefined) return `no worktree was made for Task ${authority.taskId}; send this spawn again`;
-    const ready = readyAttemptWorktree({ graph, authority, directory: made.path });
+    const ready = readyAttemptWorktree({ graph, authority, directory: made.path, unconfinedReported: () => unconfinedReported });
     if (!ready.ok) return `the worktree of Task ${authority.taskId} is not ready: ${ready.error}`;
   }
   return null;
@@ -629,10 +637,13 @@ async function reserveFromLedger(
       "implementation authority alignment lost its structural spawn association",
     );
   }
-  const unready = readyBatchWorktrees(taskRegistration.runsIn, orchestrationGraphPath, alignment.authoritiesBySlot, claims.agentWorktrees);
+  const [isolated] = claims.agentWorktrees;
+  const sandbox = isolated === undefined ? null : findSandbox();
+  const unconfinedReported = reportUnconfined(sandbox === null || sandbox.ok ? null : sandbox.error);
+  const unready = readyBatchWorktrees(taskRegistration.runsIn, orchestrationGraphPath, alignment.authoritiesBySlot, claims.agentWorktrees, unconfinedReported);
   if (unready !== null) return refuseRegisteredBatch(taskRegistration.authorities, unready);
-  const unconfined = claims.agentWorktrees.length > 0 ? unconfinedNotice() : null;
-  if (unconfined !== null) process.stderr.write(`loom(pi): ${unconfined}\n`);
+  // Asked in a prepared worktree: the settings there may lack what the main tree's ignored file says.
+  if (isolated !== undefined && !unconfinedReported) reportUnconfined(childShellFault(isolated.path));
   // Parse every slot's role claims at the producer: a contradictory slot
   // refuses the registered batch here, never at settlement.
   const reservedItem = (state: SpawnLifecycleState): DomainResult<PiSpawnReservationItem, string> => {

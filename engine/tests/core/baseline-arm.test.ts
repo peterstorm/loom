@@ -204,7 +204,8 @@ describe("baselineArmObservation: what a baseline arm's run observed, and why it
 
   it.each([
     ["could not start", { kind: "spawn-failed", message: "worktree-failed: no space left" }, "it could not run: worktree-failed: no space left"],
-    ["timed out", { kind: "timed-out", elapsedMs: 240_000 }, "it timed out after 240000 ms"],
+    ["timed out", { kind: "timed-out", elapsedMs: 240_000 }, "it exceeded its time limit after 240000 ms"],
+    ["took the machine's memory", { kind: "out-of-memory", heldBytes: 23 * 1024 ** 3 }, "it was stopped, holding 23.0 GB while the machine ran out of memory"],
     ["was killed", { kind: "exited", exitCode: null, signal: "SIGKILL", report: { kind: "missing" } }, "it was killed by SIGKILL"],
     ["wrote no report", { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } }, "it wrote no report"],
     ["left an unreadable report", { kind: "exited", exitCode: 1, signal: null, report: { kind: "unreadable", reason: "EACCES" } }, "its report could not be read: EACCES"],

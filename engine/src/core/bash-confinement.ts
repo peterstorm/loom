@@ -17,23 +17,64 @@ import { quoteShellArgument } from "./shell-quoting";
 /** What confines a command: bubblewrap on Linux, Seatbelt on macOS, each by the absolute path it was found at. */
 export type Sandbox = Readonly<{ kind: "bubblewrap" | "seatbelt"; program: string }>;
 
-/** Absolute, symlink-free paths. A later list wins over an earlier one where they overlap. */
+declare const REAL_PATH: unique symbol;
+
+/**
+ * An absolute path without a symlink in it. A sandbox judges a write by where
+ * it really lands, so a limit named through a link could protect nothing.
+ * `orchestration/bash-confinement.ts` resolves them; `below` names what lies in one.
+ */
+export type RealPath = string & { readonly [REAL_PATH]: true };
+
+/** `name` in the directory at `directory`. Pass only a name that is no symlink there: nothing here checks it. */
+const below = (directory: RealPath, name: string): RealPath => `${directory}/${name}` as RealPath;
+
+/** A later list wins over an earlier one where they overlap. */
 export type WriteLimits = Readonly<{
   /** Directories nothing is written in. */
-  readOnly: readonly string[];
-  /** Directories inside those that stay writable. */
-  writable: readonly string[];
-  /** Directories inside those that stay writable and in place: one that could be moved away could be replaced, sealed files and all. */
-  pinned: readonly string[];
-  /** Files inside those that do not change. */
-  sealed: readonly string[];
+  readOnly: readonly RealPath[];
+  /** Directories inside those that stay writable, and in place: one that could be moved away could be replaced, sealed files and all. */
+  writable: readonly RealPath[];
+  /** Files and directories inside those that do not change. */
+  sealed: readonly RealPath[];
 }>;
 
-const bubblewrapWords = ({ readOnly, writable, pinned, sealed }: WriteLimits): readonly string[] => [
+/** The name of the file, in Git's directory for the worktree, that `hooks/scripts/confine-bash.sh` reads. */
+export const CONFINEMENT_FILE = "loom-confinement";
+
+/** The name of the file, in the same directory, that names the worktree's attempt (`attempt-record.ts`). */
+export const ATTEMPT_RECORD_FILE = "loom-attempt";
+
+/** Where Git keeps the attempt's worktree. */
+export type AttemptPlace = Readonly<{
+  mainTree: RealPath;
+  /** Git's directory for the main tree when that is itself a linked worktree, or null: it lies among those of the attempts. */
+  mainAdmin: RealPath | null;
+  root: RealPath;
+  admin: RealPath;
+  shared: RealPath;
+}>;
+
+/**
+ * What a command in the attempt's worktree may write. Sealed are the worktree's
+ * pointer to Git, Git's own pointers back, Loom's record and these limits, and
+ * `mainAdmin` as a whole: it lies in the writable `worktrees`, and holds the
+ * main tree's index and HEAD.
+ */
+export const attemptLimits = ({ mainTree, mainAdmin, root, admin, shared }: AttemptPlace): WriteLimits => ({
+  readOnly: [mainTree, shared],
+  writable: [below(shared, "worktrees"), root, admin],
+  sealed: [
+    ...(mainAdmin === null ? [] : [mainAdmin]),
+    below(root, ".git"), ...[ATTEMPT_RECORD_FILE, "commondir", "gitdir", CONFINEMENT_FILE].map((name) => below(admin, name)),
+  ],
+});
+
+const bubblewrapWords = ({ readOnly, writable, sealed }: WriteLimits): readonly string[] => [
   "--dev-bind", "/", "/",
   ...readOnly.flatMap((path) => ["--ro-bind", path, path]),
   // A mount point cannot be renamed, though a directory that only holds one can.
-  ...[...writable, ...pinned].flatMap((path) => ["--bind", path, path]),
+  ...writable.flatMap((path) => ["--bind", path, path]),
   ...sealed.flatMap((path) => ["--ro-bind", path, path]),
   "--",
 ];
@@ -42,10 +83,10 @@ const bubblewrapWords = ({ readOnly, writable, pinned, sealed }: WriteLimits): r
 const profileString = (path: string): string => `"${path.replace(/["\\]/g, "\\$&")}"`;
 
 /** The last rule that matches a path decides. */
-const seatbeltProfile = ({ readOnly, writable, pinned, sealed }: WriteLimits): string => {
-  const rule = (verdict: "allow" | "deny", filter: "subpath" | "literal", paths: readonly string[]): string =>
+const seatbeltProfile = ({ readOnly, writable, sealed }: WriteLimits): string => {
+  const rule = (verdict: "allow" | "deny", filter: "subpath" | "literal", paths: readonly RealPath[]): string =>
     paths.map((path) => `(${verdict} file-write* (${filter} ${profileString(path)}))`).join("");
-  return `(version 1)(allow default)${rule("deny", "subpath", readOnly)}${rule("allow", "subpath", writable)}${rule("deny", "literal", [...pinned, ...sealed])}`;
+  return `(version 1)(allow default)${rule("deny", "subpath", readOnly)}${rule("allow", "subpath", writable)}${rule("deny", "literal", writable)}${rule("deny", "subpath", sealed)}`;
 };
 
 /** The words that, put before a command's own, run it under `limits`. */
@@ -56,11 +97,8 @@ export const confiningWords = ({ kind, program }: Sandbox, limits: WriteLimits):
     .with("seatbelt", () => [program, "-p", seatbeltProfile(limits)])
     .exhaustive();
 
-/** The name of the file, in Git's directory for the worktree, that `hooks/scripts/confine-bash.sh` reads. */
-export const CONFINEMENT_FILE = "loom-confinement";
-
 /**
- * What that file holds: the shell starts itself again under `limits`, with the
+ * What `CONFINEMENT_FILE` holds: the shell starts itself again under `limits`, with the
  * command it was given. `loom_shell` and `loom_command` are the script's.
  */
 export const confinementFile = (sandbox: Sandbox, limits: WriteLimits): string =>

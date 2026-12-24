@@ -181,7 +181,9 @@ jobs:
       # restricts that through AppArmor by default, which would turn those
       # tests into a console warning. Lift the restriction on the Linux leg and
       # make an unavailable sandbox FAIL the suite there (LOOM_REQUIRE_SANDBOX).
-      # macOS has no `unshare`: its leg keeps the skip and never sets the flag.
+      # The Bash containment tests (ADR-0167) need bubblewrap, and zsh for one case.
+      # macOS has no `unshare`, so the security-audit tests stay skipped there. It
+      # has Seatbelt: LOOM_REQUIRE_SEATBELT makes a missing one fail the containment tests.
       - name: Enable unprivileged user namespaces for the sandbox tests
         if: runner.os == 'Linux'
         shell: bash
@@ -189,7 +191,14 @@ jobs:
           set -euo pipefail
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           unshare --map-root-user --mount --net true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap zsh
+          bwrap --dev-bind / / true
           echo "LOOM_REQUIRE_SANDBOX=1" >> "$GITHUB_ENV"
+      - name: Require Seatbelt for the containment tests
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "LOOM_REQUIRE_SEATBELT=1" >> "$GITHUB_ENV"
       - name: Verify
         shell: bash
         env:

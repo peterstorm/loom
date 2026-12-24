@@ -19,6 +19,8 @@ import {
 } from "../../core/verification-manifest";
 import type { WorktreesDefault } from "../../core/attempt-worktrees-setting";
 import { observeWorktreesDefault } from "../../orchestration/attempt-worktrees-default";
+import { frozenReportPaths } from "../../core/verification-manifest-install";
+import { reportPathsRefusal } from "../../orchestration/manifest-report-paths";
 import { readRunBytesNoFollow, resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { runGit } from "../../utils/git-execution-policy";
 
@@ -185,6 +187,11 @@ export function observePopulationAuthority(statePath: string): PopulationAuthori
   if (!projectRoot.ok) return { ok: false, error: `Verification manifest authority unavailable: ${projectRoot.error}` };
   const manifest = prepareVerificationManifest(projectRoot.value);
   if (!manifest.ok) return { ok: false, error: `Verification manifest authority unavailable: ${manifest.error}` };
+  // Outside a repository no Git change is observed, so a report cannot be read as one.
+  const refusal = repositoryRoot.kind === "repository"
+    ? reportPathsRefusal(repositoryRoot.root, frozenReportPaths(manifest.value))
+    : null;
+  if (refusal !== null) return { ok: false, error: `Verification manifest authority unavailable: ${refusal}` };
   const worktreesDefault = manifest.value.attemptWorktrees === undefined ? observeWorktreesDefault(statePath) : null;
   return {
     ok: true,

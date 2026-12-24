@@ -46,6 +46,7 @@ const decomposeTask: fc.Arbitrary<DecomposeTask> = fc.record({
   plan_obligations: fc.constant([]),
   pinning_waivers: fc.constant([]),
   removed_symbols: fc.constant([]),
+  reshaped_types: fc.constant([]),
   deleted_files: fc.constant([]),
 });
 
@@ -179,7 +180,7 @@ describe("parseDecomposeInput — a Task is admitted only with every field answe
   });
 
   it("admits an explicit empty answer for every list field and an empty plan_context", () => {
-    const empties = { depends_on: [], judged_paths: [], file_list: [], plan_obligations: [], pinning_waivers: [], removed_symbols: [], deleted_files: [], spec_anchors: [], spec_contributions: [], plan_context: "" };
+    const empties = { depends_on: [], judged_paths: [], file_list: [], plan_obligations: [], pinning_waivers: [], removed_symbols: [], reshaped_types: [], deleted_files: [], spec_anchors: [], spec_contributions: [], plan_context: "" };
     fc.assert(fc.property(decomposeInput, (input) => {
       expect(decode(withFirstTask(input, empties)).ok).toBe(true);
     }));
@@ -224,6 +225,7 @@ describe("parseDecomposeInput — a Task is admitted only with every field answe
       ["pinning_waivers", ["src/a.ts"]],
       ["removed_symbols", "hysteresis"],
       ["removed_symbols", [{ symbol: "hysteresis", path: "src/a.ts" }]],
+      ["reshaped_types", [{ type: "Round", path: "src/a.ts", waivers: [] }]],
       ["deleted_files", "src/a.ts"],
       ["deleted_files", null],
       ["deleted_files", [7]],
@@ -314,6 +316,15 @@ describe("parseDecomposeInput — plan obligations, pinning waivers and symbol r
       expect(errorsOf(decode(withFirstTask(input, { file_list: [], removed_symbols: [removal] })))).toContain(
         `Task ${input.tasks[0].id}: removed_symbols[0].path '${path}' is not in this Task's file_list; a Task removes a symbol only from a file it declares`,
       );
+    }));
+  });
+
+  it("reads a reshaped type only from a file the Task declares (loom#375)", () => {
+    fc.assert(fc.property(decomposeInput, sourcePath, (input, path) => {
+      const reshape = { type: "Round", path, change: "case", waivers: [] };
+      const decoded = decode(withFirstTask(input, { file_list: [path], reshaped_types: [reshape] }));
+      expect(decoded.ok && decoded.value.tasks[0].reshaped_types).toEqual([reshape]);
+      expect(decode(withFirstTask(input, { file_list: [], reshaped_types: [reshape] })).ok).toBe(false);
     }));
   });
 });

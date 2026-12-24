@@ -7,7 +7,7 @@
  */
 
 import { lstatSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { Task } from "../../types";
 import {
   buildTaskLocalByteObservation,
@@ -23,15 +23,15 @@ import { attemptReopenBaseline, isCommentsOnlyScope } from "../../core/reopen-sc
 import { readCommentFingerprint } from "./comment-scope-observation";
 import { sha256Bytes } from "../../core/digest";
 import { parseGitSha } from "../../core/git-sha";
-import { isEngineOwnedRuntimePath } from "../../core/engine-runtime-paths";
+import { isStateFilePath } from "../../core/engine-runtime-paths";
 import type { DomainResult } from "../../core/orchestration-contract";
 import type { SkeletonRecord } from "../../core/skeleton/types";
 import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
+import { siblingTreeOfGraph } from "../../orchestration/attempt-code-root";
 import { readRepositoryLeafNoFollow, type RepositoryLeaf } from "../../orchestration/repository-leaf";
 import { captureDeclaredArtifactBaseline } from "../../utils/declared-artifact-snapshot";
 import { changedRepositoryArtifactsSince } from "../../utils/repository-change-baseline";
 import { canonicalRepositoryPaths, partitionWriteEvidence } from "../../utils/repository-path";
-import { resolveCanonicalGitRepositoryRoot } from "../../utils/workspace-digest";
 import * as git from "../../utils/git";
 import {
   decideNewTestEvidence,
@@ -136,27 +136,23 @@ function authorityHead(
 /** Project the exact authoritative State File into repository-relative path
  *  authority. An attempt's worktree is judged against a baseline of the main
  *  tree, which may list the State File there, so one outside the judged tree is
- *  named by its place in its own. One in no Git tree cannot appear in a Git
- *  change observation and needs no exclusion. */
+ *  named by its place in its own. One in no tree of the same repository cannot
+ *  appear in a Git change observation and needs no exclusion. */
 export function authoritativeStateRepositoryPath(
   repositoryRoot: ResolvedBaseDirectory,
   authoritativeStatePath: string,
 ): string | null {
   const absoluteStatePath = resolve(authoritativeStatePath);
-  const holding = holdsPath(repositoryRoot, absoluteStatePath) ? repositoryRoot : repositoryRootAround(absoluteStatePath);
+  const holding = holdsPath(repositoryRoot, absoluteStatePath) ? repositoryRoot : siblingTreeOfGraph(repositoryRoot, absoluteStatePath);
   return holding === null ? null
     : canonicalRepositoryPaths(holding, [absoluteStatePath], "authoritative State File")[0] ?? null;
 }
 
 function holdsPath(root: ResolvedBaseDirectory, absolutePath: string): boolean {
   const fromRoot = relative(root, absolutePath);
-  return !(fromRoot === "" || fromRoot === ".." || fromRoot.startsWith("../") ||
-    fromRoot.startsWith("..\\") || isAbsolute(fromRoot));
-}
-
-function repositoryRootAround(absolutePath: string): ResolvedBaseDirectory | null {
-  const root = resolveCanonicalGitRepositoryRoot(dirname(absolutePath));
-  return root.ok ? root.value : null;
+  const [first] = fromRoot.split(sep);
+  // An absolute answer names another Windows drive.
+  return first !== "" && first !== ".." && !isAbsolute(fromRoot);
 }
 
 /**
@@ -218,14 +214,16 @@ function observeAvailableTaskScope(
     const authoritativeStatePath = args.authoritativeStatePath === undefined
       ? null
       : authoritativeStateRepositoryPath(args.repositoryRoot, args.authoritativeStatePath);
-    // Only the exact State File selected for this settlement, with the lock
-    // and staging leaves its write boundary creates beside it, is engine-owned.
-    // Ignored runtime artifacts never enter the Git-visible observation; every
-    // other changed path remains byte-scope evidence regardless of namespace.
+    // Only a State File, the one selected for this settlement or one at a
+    // canonical location, with the lock and staging leaves its write boundary
+    // creates beside it, is engine-owned: an attempt's worktree is a copy
+    // without them. Ignored runtime artifacts never enter the Git-visible
+    // observation; every other changed path remains byte-scope evidence
+    // regardless of namespace.
     const repositoryChangedPaths = changedRepositoryArtifactsSince(
       args.repositoryRoot,
       baselines.repository,
-    ).filter((path) => !isEngineOwnedRuntimePath(path, authoritativeStatePath));
+    ).filter((path) => !isStateFilePath(path, authoritativeStatePath));
     const reopenScope = baselines.reopen === null
       ? {}
       : {

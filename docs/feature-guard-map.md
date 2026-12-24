@@ -58,14 +58,14 @@ Two persistence domains carry all authority:
 | `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, 13 vendored security lenses, per-command runbooks | 39 files |
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
-| `hooks/` | hooks.json (Claude Code bindings) + 23 shell shims + 1 script shells source | 26 files |
-| `engine/` | The engine: 786 src files / ~208.9k lines TS; `engine/tests/` holds 1202 TS files / ~325.6k lines (fixtures and helpers included), of which 1037 test files are executed (1012 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 50 modules / 17.1k lines | — |
+| `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 26 files |
+| `engine/` | The engine: about 790 src files / 210k lines TS; `engine/tests/` holds about 1200 TS files / 326k lines (fixtures and helpers included) | — |
+| `pi/` | Pi adapter: about 50 modules / 17k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 195 docs incl. **166 ADRs** (index test-enforced) | — |
+| `docs/` | 197 docs incl. **168 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -258,7 +258,9 @@ misspelled Loom agent passes this gate and is still held by the direct-edit guar
   worktree the shell starts again under bubblewrap or Seatbelt, with the main tree and the shared Git
   directory read-only. It guards by what is written, not by how the command is spelled, and leaves the
   command's text alone, so permission rules and evidence see the original. `core/bash-confinement.ts`
-  decides the limits; `orchestration/bash-confinement.ts` finds the sandbox while preparing.
+  decides the limits; `orchestration/bash-confinement.ts` finds the sandbox while preparing. In Claude
+  Code the `confine-bash` start hook has the session's shells read it
+  (`orchestration/session-bash-environment.ts`), and each spawn checks that they do.
 - **`guard-red-then-green`** (ADR-0124, on `Edit|Write|MultiEdit|Bash`) — refuses the write that would
   be an implementation attempt's first write to a Task implementation file while its epoch records no
   qualifying red. After such a write no continuation of the epoch shows I6, so the refusal removes no
@@ -734,7 +736,8 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   names every finding the refused attempt reported, in the one diagnostic both the
   attempt-2 retry and `review_error` read. *Why:* a refused payload is never partially
   admitted, so before this a real finding could live only in a refused transcript
-  that nothing reads.
+  that nothing reads. An answer that is not JSON is read and quoted too, and a finished run
+  reports what a refused attempt said and its retry left out (`unansweredFindings`, #433).
 - **Resolved ≠ refuted**: resolved requires every expected reviewer to verify the fix
   against one immutable packet; refuted requires panel adjudication (or audited manual
   override). Both retained forever — a wrong refutation is a shipped bug, and a
@@ -1112,8 +1115,11 @@ typed waiver (`pinning-tests.ts` over the shell's `pinning-test-scan`). Every Ta
 `deleted_files`, the declared paths it removes from the repository (`declared-deletions.ts`, ADR-0134). Every
 Removal (a symbol or string literal in `removed_symbols`, or a Declared Deletion) holds every file that references
 it, in its own `file_list`, a pending dependency's (one that already ran answers nothing, ADR-0145), or declared deleted by a Task of its Wave or an earlier one; a named removal may waive a reference with a reason,
-a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). `rescope-task` and `withdraw-task`
-apply the same rule to the graph they would write, refusing only what the edit introduces
+a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). Every type a Task reshapes (`reshaped_types`: a new case, constructor component or required member) holds
+the files that depend on its shape in the Task's own `file_list`, declared deleted by a Task of its Wave or an earlier one, or in a typed waiver; a dependency answers nothing
+(`type-reshapes.ts` over the same scan, ADR-0168). Population stores the declaration, and registering the Task's first attempt
+judges it again over the files earlier Waves wrote (`reshape-start.ts`); its refusal carries the `rescope-task` command that answers it. `rescope-task` and `withdraw-task`
+apply the Removal rule to the graph they would write, refusing only what the edit introduces
 (`plan-edit-removals.ts`). A refused reply blocks a
 live Claude agent with every defect (dispatch returns the block before cleanup); a settled refusal,
 bound to the digest of the plan it judged, must reach the re-spawn verbatim while that plan stands.
@@ -1279,9 +1285,10 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1037 executed test files / ~325.6k lines** — 1012 under `engine/tests/` (1202 TS files there
-  including fixtures and helpers; core 427 test files, handlers 222, pi 66,
-  linter 47, orchestration 52, utils 39, machine 34, acceptance 20, security 20, …)
+- **About 1040 executed test files** (326k lines of TS under `engine/tests/`,
+  fixtures and helpers included) — most under `engine/tests/`
+  (by directory, about: core 430, handlers 220, pi 65, linter 45, orchestration 55,
+  utils 40, machine 35, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
@@ -1289,7 +1296,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (166 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (168 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1667,7 +1674,9 @@ reopen-scope-standing.ts — how the scope a reopening granted a Task stands: no
 report-file-attribution.ts/report-run-root.ts — reported↔declared attribution; report root reading ·
 repository-path.ts — host-native path → canonical repo-relative ·
 request-attempt.ts — the Request Attempt Claim: which child answers one issued request attempt, and whether a spawn duplicates it (ADR-0119) ·
+reshape-start.ts — a Task's Type Reshapes judged again before its first attempt, and the `rescope-task` command a refusal carries (loom#375, ADR-0168) ·
 requirement-coverage.ts — spec index × task claims join ·
+run-memory.ts — when an engine-run command is stopped for the machine's memory ·
 retired-wave-review-runs.ts — retired Wave review runs as protected provenance (ADR-0091) ·
 retry-appendix-frame.ts — one retry appendix's fixed frame around its single diagnostic ·
 review-* (authority-receipt/change/ed-workspace/emission-route/narrowing/output/packet/panel/protocol/retry) — review authority machinery; change classification and the Review Basis (ADR-0094) ·
@@ -1684,6 +1693,7 @@ scope-classification.ts — standalone-review scope policy ·
 security-* (adjudication/audit-contract/audit-start/coverage/disposition/findings/lenses/lens-select/reports/sandbox/verification) — the audit program's pure machinery ·
 served-model.ts — which model a provider serves right now, decided from what the shell observed ·
 served-model-cause.ts — why a `served` routing target's model is unknown, as one closed union ·
+settled-types-notice.ts — the types files that replaced the plan's sketch of them, said to implementers, Wave reviewers and their verifiers alike (ADR-0169) ·
 set-phase.ts — the `set-phase` loop-back: an operator moves `current_phase` back, optionally dropping one artifact ·
 sibling-entry-point.ts — the one plan shape the plan model and the owner-verification core share, in a dependency-free leaf ·
 spawn-admission.ts — the pure decision that accepts or blocks one Pi subagent spawn batch before any state mutation ·
@@ -1699,6 +1709,7 @@ task-* (artifact-expectation/attribution/dependencies/graph-population/id/implem
 test-evidence.ts/test-file-classification.ts — evidence precedence; the one test-file classifier: test, Test Support File or implementation (INV-2, ADR-0152) ·
 test-support-reach.ts — Test Support Files and the tests that reach them (#264, ADR-0111) ·
 tool-vocabulary.ts — tool and test-runner vocabulary (TEST_COMMAND_PATTERNS, FILE_MODIFYING_TOOLS, SUBAGENT_SPAWN_TOOLS) ·
+type-reshapes.ts — a type that gains a case, a constructor component or a required member travels with the files that depend on its shape (loom#375, ADR-0168) ·
 type-diagnostics.ts — compiler-in-the-loop advisory diagnostics ·
 unified-diff.ts — deterministic line-based diff ·
 user-decision.ts — the decision input `decide` reads ·
@@ -1752,7 +1763,7 @@ surface-stop-check-notes, type-diagnostics;
 **subagent-stop/** — dispatch, capture-orchestration-result, advance-phase, decompose-capture-stop (the decompose agent's admitted capture, both harnesses),
 update-task-status, store-reviewer-findings, store-spec-check-findings, stop-checks
 (one shell, both checks), acceptance-stop-check (shared I/O), java-test-tree (the bounded test-root read, ADR-0111), cleanup-subagent-flag;
-**session-start/** — cleanup-stale-subagents, lint-coverage, resume-after-clear;
+**session-start/** — cleanup-stale-subagents, confine-bash, lint-coverage, resume-after-clear;
 **subagent-start/** — mark-subagent-active (binding + machine + attempt, four jobs).
 
 **machine/** — advance (pure reducer), evidence (identity brands, attribution,
@@ -1774,7 +1785,7 @@ mutation-run-steps, owner-mutation-workspace, task-mutation-{record,runner},
 skeleton-{materialization,observation,refresh,revision,writer},
 frozen-{path,surface}-observation, artifact-probe, spec-index-observation,
 context/stored-context-packets, standalone-{panel-context,read-coverage-evidence},
-completion-check-runner, git-remediation, claude-run-authority,
+completion-check-runner, run-memory-watch (what a command holds, looked at while it runs), git-remediation, claude-run-authority,
 claude-transcript-file, distill-snapshot (git adapter), scope-tree-store (paths as a Git tree), main-tree-copy (a worktree holding what the main tree holds), attempt-base (what an attempt started from), attempt-installer (an attempt into the main tree), attempt-worktree (prepare and sweep), implementation-brief (shell),
 repository-leaf, session-run-bindings, wave-spec-check-documents,
 contract-{conformance-observation,stub-materialization}, remediation-candidate.
@@ -1810,7 +1821,7 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, 783 ln); agy worker machinery (agy-worker-tool,
+extension.ts (registration shell, about 780 ln); agy worker machinery (agy-worker-tool,
 agy-worker-boundary, agy-worker-brief, agy-worker-receipt, agy-worker, agy-workspace — optional
 headless Antigravity backend with isolated worktree/read-only launch and
 fail-closed hook receipt); spawn machinery (spawn-{claims,

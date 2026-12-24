@@ -21,7 +21,7 @@ import { attemptRootAt } from "../fixtures/attempt-code-root";
 import type { AttemptRepositoryRoot } from "../../src/attempt-workspace";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   ACCEPTANCE_BLOCK_HEADING,
@@ -53,6 +53,7 @@ import {
 import type { CompletionCheckRunnerResult } from "../../src/orchestration/completion-check-runner";
 import type { HookHandler, HookResult } from "../../src/types";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
+import { filesOnDisk, leaveAttemptFiles } from "../fixtures/attempt-files";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { inMemoryBlockCounters } from "../fixtures/stop-check-block-counters";
 import {
@@ -187,16 +188,7 @@ async function liveAttempt(root: string, statePath: string, { agentId, taskId, w
     via,
   }));
   appendEvidence(sessionId, epochOf(id, type), events);
-  for (const { path, onDisk } of writes) {
-    if (!onDisk || path.startsWith("/")) continue;
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), `// ${path}\n`);
-  }
-  writeFileSync(transcriptPath(agentId), [
-    { type: "system", subtype: "init", cwd: root, session_id: SESSION, tools: ["Bash"] },
-    { type: "user", uuid: "user-1", message: { role: "user", content: `Task ID: ${taskId}` }, parent_tool_use_id: null },
-    { type: "assistant", uuid: "assistant-1", message: { role: "assistant", content: [{ type: "text", text: "Implementation complete." }], model: "claude-fixture" }, requestId: "request-1" },
-  ].map((line) => JSON.stringify(line)).join("\n") + "\n");
+  leaveAttemptFiles({ root, session: SESSION, taskId, files: filesOnDisk(writes), transcript: transcriptPath(agentId) });
 }
 
 const stopStdin = (agentId: string): string => JSON.stringify({
@@ -403,6 +395,20 @@ describe("I7 blocks on failing affected tests (CT-2)", () => {
     expect(fake.reads.map(({ path }) => path)).toEqual([join(at.root, AFFECTED_REPORT)]);
     expect([...fake.counters.affected.values()].every((blocks) => blocks === 0)).toBe(true);
     expect(calls).toHaveLength(1);
+  });
+
+  it("loom#435: a declared test file the ledger saw no write to is run beside the changed source file", async () => {
+    const at = await project(manifest({ affected: true }), [
+      { agentId: "agent-ledger", taskId: "T3", writes: [{ path: "src/ledger.ts", onDisk: true }] },
+    ]);
+    // No FileWrite in this epoch's ledger: as if a shell command the ledger did not parse, or an earlier attempt, wrote it.
+    writeFileSync(join(at.root, "src/ledger.test.ts"), "// src/ledger.test.ts\n");
+    const fake = fakePorts(at, { affected: { kind: "report", cases: [failing("src/ledger.test.ts", LEDGER_TEST)] } });
+
+    const result = await runDispatch(stopStdin("agent-ledger"), [], recordingCleanup().cleanup, fake.ports);
+
+    expect(result.kind).toBe("block");
+    expect(affectedLaunches(fake.launches).map(({ argv }) => argv)).toEqual([affectedArgv("src/ledger.ts", "src/ledger.test.ts")]);
   });
 });
 

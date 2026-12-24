@@ -152,7 +152,7 @@ _Avoid_: Diff, modified files, touched files
 ### Stop checks
 
 **Affected-Test Stop Check**:
-At every implementation Agent's stop, the engine runs the manifest's affected runner over the attempt's **Changed Files**, each **Test Support File** among them replaced by the tests that reach it; a failing affected test blocks the stop, a bounded number of times, so the same Agent keeps working. It fails open on every fault, is report-only on Pi, and is never completion evidence.
+At every implementation Agent's stop, the engine runs the manifest's affected runner over the attempt's **Changed Files**, each **Test Support File** among them replaced by the tests that reach it, and over the test files the Task declares; a failing test of that run blocks the stop, a bounded number of times, so the same Agent keeps working. It fails open on every fault, is report-only on Pi, and is never completion evidence.
 _Avoid_: Affected gate, regression check, test cadence
 
 **Task Mutation Check**:

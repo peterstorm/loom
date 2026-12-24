@@ -7,8 +7,8 @@
  * beside the State File. None of them is a Task's write, so none may count
  * against a Task's scope, whether or not the project Git-ignores them.
  *
- * Ownership is exact: it is anchored to the one State File selected for the
- * settlement, never inferred from a directory namespace.
+ * Ownership is exact: it is anchored to a State File, the one in use or one at
+ * a canonical location, never inferred from a directory namespace.
  *
  * Pure and total over repository-relative POSIX paths.
  */
@@ -66,3 +66,12 @@ export function isEngineOwnedRuntimePath(path: string, statePath: string | null)
 /** Whether `path` is a State File at a canonical location or one of its write companions, for an observer that settles no attempt. */
 export const isCanonicalStatePath = (path: string): boolean =>
   CANONICAL_TASK_GRAPH_PATHS.some((statePath) => isEngineOwnedRuntimePath(path, statePath));
+
+/**
+ * Whether `path` is no attempt's work because a State File is written there:
+ * the one in use, at `statePath`, or any at a canonical location. An attempt's
+ * worktree holds none of them, so its byte scope counts none of them either:
+ * both sides ask here (ADR-0167).
+ */
+export const isStateFilePath = (path: string, statePath: string | null): boolean =>
+  isCanonicalStatePath(path) || isEngineOwnedRuntimePath(path, statePath);

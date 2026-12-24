@@ -17,6 +17,8 @@ import { observeAttemptCodeRoot } from "../../src/orchestration/attempt-code-roo
 import { readyAttemptWorktree } from "../../src/orchestration/attempt-worktree-readiness";
 import { StateManager } from "../../src/state-manager";
 import { ARMED_ARTIFACT, armedClaudeImplementation, rearmClaudeImplementation, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../fixtures/claude-implementation-attempt";
+import { withEnvOverlaySync } from "../fixtures/env-overlay";
+import { gitOnlyPath } from "../fixtures/git-only-path";
 import { git, write } from "../fixtures/git-repository";
 import { frozenDocument } from "../fixtures/manifest-documents";
 import { settleAttemptFault } from "../../src/core/implementation-application";
@@ -50,7 +52,7 @@ const managerOf = ({ statePath }: ArmedClaudeImplementation): StateManager => {
 };
 
 const ready = (one: ArmedClaudeImplementation, directory: string, authority: ImplementationAttemptAuthority = one.authority) =>
-  readyAttemptWorktree({ graph: managerOf(one), authority, directory });
+  readyAttemptWorktree({ graph: managerOf(one), authority, directory, unconfinedReported: () => true });
 
 const OK = { ok: true, value: null };
 
@@ -101,12 +103,22 @@ describe("readyAttemptWorktree", () => {
   it("refuses with a reason, never a throw, when the graph cannot be read or is no longer in a repository", async () => {
     const one = await arm("on");
     const graph = managerOf(one);
-    const asking = { graph, authority: one.authority, directory: one.root };
+    const asking = { graph, authority: one.authority, directory: one.root, unconfinedReported: () => true };
     rmSync(join(one.root, ".git"), { recursive: true });
     expect(readyAttemptWorktree(asking)).toEqual({ ok: false, error: expect.stringContaining("the protected TaskGraph's repository root is unavailable") });
     rmSync(one.statePath);
     writeFileSync(one.statePath, "{");
     expect(readyAttemptWorktree(asking)).toEqual({ ok: false, error: expect.stringMatching(/./) });
+  });
+
+  it.runIf(process.platform === "linux")("reads the unconfined report only for a worktree without a sandbox, and refuses with the reason when it cannot", async () => {
+    const [isolated, sharing] = [await arm("on"), await arm("off")];
+    const unreadable = (): boolean => { throw new Error("the report cannot be read"); };
+    const asked = (one: ArmedClaudeImplementation) => withEnvOverlaySync({ PATH: gitOnlyPath(join(one.root, ".claude", "git-only")) }, () =>
+      readyAttemptWorktree({ graph: managerOf(one), authority: one.authority, directory: join(one.root, ".claude", "worktrees", "agent-1"), unconfinedReported: unreadable }));
+    for (const one of [isolated, sharing]) worktree(one.root, "agent-1");
+    expect(asked(isolated)).toEqual({ ok: false, error: expect.stringContaining("the report cannot be read") });
+    expect(asked(sharing)).toEqual(OK);
   });
 });
 
@@ -209,7 +221,7 @@ describe("hooks asking at the same moment", () => {
       import { readyAttemptWorktree } from ${JSON.stringify(join(ENGINE, "src/orchestration/attempt-worktree-readiness.ts"))};
       import { StateManager } from ${JSON.stringify(join(ENGINE, "src/state-manager.ts"))};
       import { appendFileSync } from "node:fs";
-      const ready = readyAttemptWorktree({ graph: StateManager.fromPath(${JSON.stringify(one.statePath)}), authority: ${JSON.stringify(one.authority)}, directory: ${JSON.stringify(path)} });
+      const ready = readyAttemptWorktree({ graph: StateManager.fromPath(${JSON.stringify(one.statePath)}), authority: ${JSON.stringify(one.authority)}, directory: ${JSON.stringify(path)}, unconfinedReported: () => true });
       if (ready.ok) appendFileSync(${JSON.stringify(join(path, ARMED_ARTIFACT))}, "// written\\n");
       process.stdout.write(JSON.stringify(ready));`;
     const run = () => new Promise<string>((resolve) => {
