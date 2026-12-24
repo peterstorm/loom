@@ -9,8 +9,8 @@
  *
  * `--decompose-payload` is a thin shell over decompose admission, the one
  * judgement of a decompose answer: it admits the payload against the run's
- * TaskGraph (its recorded plan, its frozen manifest's test suffixes, the
- * repository's pinning tests) exactly as the decompose stop and population
+ * TaskGraph (its recorded plan, its frozen manifest's test suffixes and
+ * affected runner, the repository's pinning tests) exactly as the decompose stop and population
  * do, writes nothing, and prints the digest the stop would capture.
  */
 
@@ -56,7 +56,7 @@ import { adrWaveErrors, waveGapErrors } from "../../core/roster-waves";
 import { decomposeReplyFrom } from "../../core/decompose-capture";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
-import { admitDecomposition, observeRecordedPlan, renderAdmissionFailure } from "./decompose-admission";
+import { admitCollectedDecomposition, observeRecordedPlan, renderAdmissionFailure } from "./decompose-admission";
 import { observePopulationAuthority } from "./population-authority";
 export type { ValidationResult } from "./validation-result";
 
@@ -650,7 +650,7 @@ const refusedPayload = (message: string): HookResult => ({ kind: "error", messag
  * digest the stop captures for this payload (stdout), the one owner of the
  * payload's canonical form.
  */
-function admitDecomposePayload(raw: unknown): HookResult {
+async function admitDecomposePayload(raw: unknown): Promise<HookResult> {
   const reply = decomposeReplyFrom(raw);
   if (!reply.ok) return refusedPayload(`the payload is not JSON data: ${reply.error}`);
   const statePath = taskGraphPath();
@@ -668,17 +668,13 @@ function admitDecomposePayload(raw: unknown): HookResult {
   if (!authority.ok) return refusedPayload(authority.error);
   const plan = observeRecordedPlan(state, productionModelBindingDeps.readPlan);
   if (plan.kind === "unavailable") return refusedPayload(`Decompose admission unavailable: ${plan.cause}`);
-  const admission = admitDecomposition(reply.value, {
-    testFileSuffixes: authority.value.manifest.testFiles.suffixes,
-    projectRoot: authority.value.projectRoot,
-    plan,
-    bindingDeps: productionModelBindingDeps,
-  });
+  const admission = await admitCollectedDecomposition(reply.value, { plan, population: authority.value, bindingDeps: productionModelBindingDeps });
   if (admission.kind !== "admitted") return { kind: "error", message: renderAdmissionFailure(admission) };
   process.stdout.write(`${admission.reply.digest}\n`);
   process.stderr.write(
     `Decompose payload admitted: ${admission.decompose.tasks.length} tasks; its decompose stop captures digest ${admission.reply.digest}\n`,
   );
+  for (const notice of admission.notices) process.stderr.write(`Test collection: ${notice}.\n`);
   return { kind: "passthrough" };
 }
 
@@ -721,7 +717,7 @@ const handler: HookHandler = async (stdin, args) => {
   let json: Record<string, unknown>;
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (isDecomposePayload) return admitDecomposePayload(parsed);
+    if (isDecomposePayload) return await admitDecomposePayload(parsed);
     // `JSON.parse` yields any JSON value, not an object. Assigning `null`, an
     // array, or a bare number straight into `Record<string, unknown>` compiled
     // fine and then threw an uncaught TypeError on the first property access

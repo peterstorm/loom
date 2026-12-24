@@ -22,10 +22,11 @@ import {
   type DecomposeCaptureDecision,
 } from "../../core/decompose-capture";
 import { parseFinalPayload, type FinalPayloadCandidate } from "../../core/harness-capture";
-import { nonEmptyOf } from "../../core/orchestration-contract/identity";
+import { nonEmptyOf, type NonEmpty } from "../../core/orchestration-contract/identity";
 import type { Phase, TaskGraph } from "../../types";
-import { admitDecomposition, observedPlanDigest, observeRecordedPlan, type PlanObservation } from "../helpers/decompose-admission";
+import { admitCollectedDecomposition, observedPlanDigest, observeRecordedPlan, type PlanObservation } from "../helpers/decompose-admission";
 import { observePopulationAuthority } from "../helpers/population-authority";
+import type { ProbeCollection } from "../../orchestration/test-collection-probe";
 import { productionModelBindingDeps, type PlanBindingDeps } from "../helpers/validate-model-bindings";
 
 /** The TaskGraph store both harnesses hand the capture. */
@@ -69,25 +70,26 @@ export type DecomposeStopArgs = Readonly<{
   liveness: AgentLiveness;
   now: string;
   bindingDeps?: PlanBindingDeps;
+  probe?: ProbeCollection;
 }>;
 
-type Admitted = Readonly<{ ok: true; value: CapturedAdmission }> | Readonly<{ ok: false; cause: string }>;
+/** What admission found, and what an admitted answer still leaves the operator to see to. */
+type Admitted =
+  | Readonly<{ ok: true; value: CapturedAdmission; notices: readonly string[] }>
+  | Readonly<{ ok: false; cause: string }>;
 
-function admitAnswer(plan: PlanObservation, args: DecomposeStopArgs, bindingDeps: PlanBindingDeps): Admitted {
-  if (!args.answer.ok) return { ok: true, value: { ok: false, defects: nonEmptyOf(args.answer.defect) } };
+const answerRefused = (defects: NonEmpty<string>): Admitted => ({ ok: true, value: { ok: false, defects }, notices: [] });
+
+async function admitAnswer(plan: PlanObservation, args: DecomposeStopArgs, bindingDeps: PlanBindingDeps): Promise<Admitted> {
+  if (!args.answer.ok) return answerRefused(nonEmptyOf(args.answer.defect));
   const reply = parseDecomposeAnswer(args.answer.text);
-  if (!reply.ok) return { ok: true, value: { ok: false, defects: nonEmptyOf(reply.defect) } };
+  if (!reply.ok) return answerRefused(nonEmptyOf(reply.defect));
   const authority = observePopulationAuthority(args.statePath);
   if (!authority.ok) return { ok: false, cause: authority.error };
-  const admission = admitDecomposition(reply.value, {
-    plan,
-    testFileSuffixes: authority.value.manifest.testFiles.suffixes,
-    projectRoot: authority.value.projectRoot,
-    bindingDeps,
-  });
+  const admission = await admitCollectedDecomposition(reply.value, { plan, population: authority.value, bindingDeps }, args.probe);
   return match(admission)
-    .with({ kind: "admitted" }, ({ reply: admitted }): Admitted => ({ ok: true, value: { ok: true, digest: admitted.digest } }))
-    .with({ kind: "refused" }, ({ defects }): Admitted => ({ ok: true, value: { ok: false, defects } }))
+    .with({ kind: "admitted" }, ({ reply: admitted, notices }): Admitted => ({ ok: true, value: { ok: true, digest: admitted.digest }, notices }))
+    .with({ kind: "refused" }, ({ defects }) => answerRefused(defects))
     .with({ kind: "unavailable" }, ({ cause }): Admitted => ({ ok: false, cause }))
     .exhaustive();
 }
@@ -110,7 +112,7 @@ export async function captureDecomposeStop(args: DecomposeStopArgs): Promise<Dec
   const bindingDeps = args.bindingDeps ?? productionModelBindingDeps;
   const plan = observeRecordedPlan(state, bindingDeps.readPlan);
   if (plan.kind === "unavailable") return failed(plan.cause);
-  const admitted = admitAnswer(plan, args, bindingDeps);
+  const admitted = await admitAnswer(plan, args, bindingDeps);
   if (!admitted.ok) return failed(admitted.cause);
   const stop = { agentId: args.agentId, liveness: args.liveness, planSha256: observedPlanDigest(plan), admission: admitted.value };
   let recorded: Recorded;
@@ -129,7 +131,8 @@ export async function captureDecomposeStop(args: DecomposeStopArgs): Promise<Dec
     .with({ kind: "admitted" }, ({ record }): DecomposeStopOutcome => ({
       kind: "admitted",
       message: `decompose-agent's decomposition is admitted and captured (digest ${record.payloadSha256}). ` +
-        "Pipe its reply, unchanged, to populate-task-graph; any other payload is refused",
+        "Pipe its reply, unchanged, to populate-task-graph; any other payload is refused" +
+        admitted.notices.map((notice) => `. Note: ${notice}`).join(""),
     }))
     .with({ kind: "hold-open" }, ({ message }): DecomposeStopOutcome => ({ kind: "hold-open", message }))
     .with({ kind: "refused" }, ({ message }): DecomposeStopOutcome => ({ kind: "refused", message }))

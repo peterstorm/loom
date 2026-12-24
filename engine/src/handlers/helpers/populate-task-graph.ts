@@ -16,7 +16,7 @@ import type { HookHandler, HookResult, TaskGraph } from "../../types";
 import { taskGraphPath } from "../../config";
 import { runningEngineIdentity, StateManager } from "../../state-manager";
 import { productionModelBindingDeps, type ParsedPlan, type PlanBindingDeps } from "./validate-model-bindings";
-import { admitDecomposition, observeRecordedPlan, renderAdmissionFailure } from "./decompose-admission";
+import { admitCollectedDecomposition, observeRecordedPlan, renderAdmissionFailure } from "./decompose-admission";
 import { observePopulationAuthority, type CanonicalGitRootObservation, type PopulationAuthority } from "./population-authority";
 import { populationPlanDesignRequirement } from "../../core/plan-design-review";
 import { argumentValue, hasFlag } from "./cli-args";
@@ -26,6 +26,7 @@ import {
   renderProjectVerificationCoverage,
   type FrozenVerificationManifest,
 } from "../../core/verification-manifest";
+import type { ProbeCollection } from "../../orchestration/test-collection-probe";
 import { observeSpecIndex } from "../../orchestration/spec-index-observation";
 import { specIndexUnavailableMessage } from "../../core/requirement-coverage";
 import { captureDeclaredArtifactBaselineAtRevision } from "../../utils/declared-artifact-snapshot";
@@ -161,9 +162,7 @@ function populationSummary({ state, waves }: Extract<TaskGraphPopulationResult, 
  * admission (ADR-0129): trusted verdicts exist only via the evidence ledger.
  */
 async function populateFromDecompose(
-  readPlan: ReadPlan,
-  materialize: () => MaterializePinnedEngine,
-  openStore: OpenPopulationStore,
+  { readPlan, materialize, openStore, probe }: PopulationPorts,
   stdin: string,
   args: string[],
 ): Promise<HookResult> {
@@ -191,12 +190,7 @@ async function populateFromDecompose(
   if (plan.kind === "unavailable") return { kind: "error", message: `Decompose admission unavailable: ${plan.cause}` };
   // Admitted again here, not trusted from the capture: the plan or the
   // repository may have moved since the agent answered.
-  const admission = admitDecomposition(reply, {
-    plan,
-    testFileSuffixes: authority.value.manifest.testFiles.suffixes,
-    projectRoot: authority.value.projectRoot,
-    bindingDeps,
-  });
+  const admission = await admitCollectedDecomposition(reply, { plan, population: authority.value, bindingDeps }, probe);
   if (admission.kind !== "admitted") return { kind: "error", message: renderAdmissionFailure(admission) };
   const prepared = preparePopulation(authority.value, existing.value, admission.decompose, admission.plan, parsedArgs.value);
   if (!prepared.ok) return prepared.result;
@@ -205,7 +199,7 @@ async function populateFromDecompose(
   );
   if (!applied.ok) return applied.result;
   announcePinnedEngine(applied.value.state, materialize);
-  return populatedResult(applied.value, prepared.value.manifest);
+  return populatedResult(applied.value, prepared.value.manifest, admission.notices);
 }
 
 /**
@@ -403,7 +397,7 @@ async function applyPopulation(
 }
 
 /** What population reports: the summary and notices on stderr, the frozen verification coverage to the session. */
-function populatedResult(populated: PopulatedGraph, manifest: FrozenVerificationManifest): HookResult {
+function populatedResult(populated: PopulatedGraph, manifest: FrozenVerificationManifest, collectionNotices: readonly string[]): HookResult {
   process.stderr.write(`${populationSummary(populated)}\n`);
   // Rendered from the persisted observation, the one record later readers see.
   const observation = populated.state.proof_boundary_observation;
@@ -416,7 +410,8 @@ function populatedResult(populated: PopulatedGraph, manifest: FrozenVerification
   const evidenceNotice = testEvidenceModeNotice(populated.state.test_evidence, manifest);
   process.stderr.write(`${evidenceNotice}\n`);
   const unjudgedNotice = unjudgedWavesNotice(populated.state).map((line) => `${line}.`);
-  for (const line of unjudgedNotice) process.stderr.write(`${line}\n`);
+  const collectionNotice = collectionNotices.map((notice) => `Test collection: ${notice}.`);
+  for (const line of [...unjudgedNotice, ...collectionNotice]) process.stderr.write(`${line}\n`);
 
   return {
     kind: "passthrough",
@@ -425,7 +420,7 @@ function populatedResult(populated: PopulatedGraph, manifest: FrozenVerification
       "later source edits do not change this TaskGraph's frozen authority." +
       (boundaryNotice === null ? "" : ` ${boundaryNotice}`) +
       (distillNote === null ? "" : ` ${distillNote}`) +
-      ` ${[evidenceNotice, ...unjudgedNotice].join(" ")}`,
+      ` ${[evidenceNotice, ...unjudgedNotice, ...collectionNotice].join(" ")}`,
   };
 }
 
@@ -438,17 +433,27 @@ export type PopulationStore = Readonly<{
 /** Opens the store at a TaskGraph path, or null when there is no graph there. */
 export type OpenPopulationStore = (statePath: string) => PopulationStore | null;
 
+/** What population does outside its own process; production's are the defaults below. */
+type PopulationPorts = Readonly<{
+  readPlan: ReadPlan;
+  materialize: () => MaterializePinnedEngine;
+  openStore: OpenPopulationStore;
+  probe: ProbeCollection | undefined;
+}>;
+
 /**
  * The populate helper over `readPlan`, the one read it makes of the plan,
- * `materialize`, the engine store write it makes, and `openStore`, the
- * TaskGraph it reads and writes under the lock; production reads the file,
- * materializes the running package and opens the StateManager.
+ * `materialize`, the engine store write it makes, `openStore`, the
+ * TaskGraph it reads and writes under the lock, and `probe`, the question it
+ * asks the affected runner; production reads the file, materializes the
+ * running package, opens the StateManager and runs the runner.
  */
 export const createPopulateTaskGraphHandler = (
   readPlan: ReadPlan = productionModelBindingDeps.readPlan,
   materialize: () => MaterializePinnedEngine = () => materializeRunningEngine(runningEngineIdentity().packageRoot),
   openStore: OpenPopulationStore = (statePath) => StateManager.fromPath(statePath),
+  probe?: ProbeCollection,
 ): HookHandler =>
-  (stdin, args) => populateFromDecompose(readPlan, materialize, openStore, stdin, args);
+  (stdin, args) => populateFromDecompose({ readPlan, materialize, openStore, probe }, stdin, args);
 
 export default createPopulateTaskGraphHandler();

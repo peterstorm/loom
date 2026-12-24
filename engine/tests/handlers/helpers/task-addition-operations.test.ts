@@ -6,7 +6,7 @@
  */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAddTaskOperation, createWithdrawTaskOperation } from "../../../src/handlers/helpers/task-addition-operations";
 import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestration-operations";
 import { orchestrationHandler } from "../../../src/handlers/helpers/orchestration";
@@ -15,6 +15,8 @@ import { parseTaskGraph } from "../../../src/state-file-wire";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { sealedWaveGraph, waveTask } from "../../fixtures/sealed-wave";
 import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
+import type { TaskGraph } from "../../../src/types";
+import { collectingAllBut, collectionUndetermined, engineRunGraph } from "../../fixtures/test-collection";
 
 const cleanup: string[] = [];
 let previousStatePath: string | undefined;
@@ -24,13 +26,13 @@ afterEach(() => {
   for (const path of cleanup.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-function installState(): string {
+function installState(graph: TaskGraph = sealedWaveGraph()): string {
   previousStatePath = process.env.LOOM_STATE_PATH;
   const root = canonicalTempDir("loom-add-task-");
   cleanup.push(root);
   const statePath = join(root, ".claude", "state", "active_task_graph.json");
   mkdirSync(join(root, ".claude", "state"), { recursive: true });
-  writeFileSync(statePath, JSON.stringify(sealedWaveGraph()));
+  writeFileSync(statePath, JSON.stringify(graph));
   process.env.LOOM_STATE_PATH = statePath;
   return statePath;
 }
@@ -128,6 +130,36 @@ describe("add-task shell", () => {
       expect(result.message).not.toContain("refused without changing state");
     }
     expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+});
+
+describe("add-task asks whether the affected runner collects its test files (ADR-0175)", () => {
+  const WITH_TEST = ["--file", "src/serve.ts", "--file", "src/serve.test.ts", "--description", "Serve leads", "--reason", "the plan forgot it"] as const;
+  const engineRunState = (): string => installState(engineRunGraph(["src/t1.ts", "src/t1.test.ts"]));
+
+  it("refuses an uncollected test file its Task must run, without writing", async () => {
+    const statePath = engineRunState();
+    const before = readFileSync(statePath, "utf8");
+    const { probe, asked } = collectingAllBut("src/serve.test.ts");
+    expect(await createAddTaskOperation(quiescentActivity, probe)([...WITH_TEST])).toMatchObject({
+      kind: "error",
+      message: expect.stringContaining("add-task refused without changing state (test-file-uncollected): Task T2 (Wave 1) declares the test file `src/serve.test.ts`"),
+    });
+    expect(asked).toEqual([["src/serve.test.ts"]]);
+    expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
+  it("commits a collected one, and says what it could not determine", async () => {
+    engineRunState();
+    expect(await createAddTaskOperation(quiescentActivity, collectingAllBut().probe)([...WITH_TEST])).toEqual({ kind: "allow" });
+    engineRunState();
+    const said = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      expect(await createAddTaskOperation(quiescentActivity, collectionUndetermined("no report").probe)([...WITH_TEST])).toEqual({ kind: "allow" });
+      expect(said.mock.calls.at(-1)?.[0]).toContain("Test collection: Loom could not tell whether the affectedRunner collects `src/serve.test.ts`: no report.\n");
+    } finally {
+      said.mockRestore();
+    }
   });
 });
 

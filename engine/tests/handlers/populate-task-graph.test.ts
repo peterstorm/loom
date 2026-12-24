@@ -29,6 +29,7 @@ import {
 import { capturedSpecCheck } from "../../src/core/spec-check";
 import { CANONICAL_SPEC, canonicalSpecBeside, ownerOfRemaining } from "../fixtures/spec-index-fixture";
 import { AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
+import { collectingAllBut, collectionUndetermined } from "../fixtures/test-collection";
 import { artifactDigestOfBytes, sha256Hex } from "../../src/core/digest";
 import { parseArtifactDigest, parseOrchestrationRunId, type ArtifactDigest } from "../../src/core/orchestration-contract/identity";
 import {
@@ -1503,6 +1504,27 @@ describe("population refusal carries the runner to declare (loom#198, Cause 3)",
     process.chdir(dir);
     return dir;
   }
+
+  it("asks the affected runner again at population: refuses an uncollected test file, and installs with a notice when it cannot tell (ADR-0175)", async () => {
+    const dir = repository({});
+    const plan = modelFreePlan(dir);
+    const statePath = writeState(dir, plan, [], { current_phase: "decompose" });
+    writeManifest(dir, runnerManifestDocument());
+    const payload = hintDecompose(plan, implTask({}));
+    captureDecomposition(payload);
+    const before = stateBytes(statePath);
+    const populateWith = ({ probe }: ReturnType<typeof collectingAllBut>) => createPopulateTaskGraphHandler(undefined, undefined, undefined, probe)(payload, []);
+
+    const refused = await populateWith(collectingAllBut("src/a.test.ts"));
+    expect(refused).toMatchObject({ kind: "error", message: expect.stringContaining("declares the test file `src/a.test.ts`, which the project's affectedRunner does not collect") });
+    expect(stateBytes(statePath)).toBe(before);
+
+    const installed = await populateWith(collectionUndetermined("the runner wrote no report"));
+    expect(installed).toMatchObject({
+      kind: "passthrough",
+      systemMessage: expect.stringContaining("Test collection: Loom could not tell whether the affectedRunner collects `src/a.test.ts`: the runner wrote no report."),
+    });
+  });
 
   it("appends the detected preset when I6-owing Tasks have no engine runner", async () => {
     const dir = repository({ devDependencies: { mocha: "10" } });
