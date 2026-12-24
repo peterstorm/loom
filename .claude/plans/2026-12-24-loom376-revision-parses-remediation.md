@@ -16,3 +16,7 @@ Nine accepted: the comment on skipped files gives the real reason; type annotati
 ## Validation
 
 Typecheck, lint, the docs tests and the direct suites, the mutants of each changed source file, then the Change Gate with `--base HEAD --fix`.
+
+## Second round
+
+Fix Review `parse-1-fix` found the repaired sentence still wrong, and 3 of 3 verifiers upheld it: `block-direct-edits` admits the orchestrator's own Edit while a bound implementer is running. The page no longer lists which parts are enforced. It says the rule is an instruction that nothing checks. Same check, `project:revision-authority-repair`; the page as reviewed fails its second test.
