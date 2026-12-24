@@ -16,6 +16,7 @@
 
 import { match } from "ts-pattern";
 import { describeEnvironmentFixes, receiptFaultOf } from "./attempt-fault";
+import { declaredDeletions } from "./declared-deletions";
 import { ENVIRONMENT_BLOCK_CAP } from "./environment-block-cap";
 import { describeSettlement } from "./implementation-application";
 import type { TaskGraph } from "../types";
@@ -31,7 +32,7 @@ export type SettledTransition = Exclude<ImplementationCompletionTransition, { ki
 
 /** A settlement as it was applied: what settled, and the graph it settled in. */
 export type AppliedSettlement = Readonly<{
-  state: Pick<TaskGraph, "verification_manifest">;
+  state: Pick<TaskGraph, "tasks" | "verification_manifest">;
   transition: SettledTransition;
 }>;
 
@@ -40,14 +41,16 @@ type JudgedSettlement = Extract<SettledTransition, { basis: "judged" }>;
 /**
  * The declared files a judged attempt failed for leaving as they were, when
  * that is all it failed for and it did change another file it owed; null
- * otherwise. An attempt that changed nothing it owed did no work to keep.
+ * otherwise. An attempt that changed nothing it owed did no work to keep, and
+ * a Declared Deletion left in place is work not done, which no mark excuses.
  */
-function filesWronglyOwed({ proof, failures }: JudgedSettlement): NonEmpty<string> | null {
+function filesWronglyOwed({ proof, failures }: JudgedSettlement, deletions: readonly string[]): NonEmpty<string> | null {
   const unchanged = failures.flatMap((failure) =>
     failure.kind === "proof-obligation-failure" && failure.failure.kind === "declared-artifact-not-changed" ? [failure.failure.artifact] : []);
   const changedAnother = proof.obligations.some((obligation) =>
     obligation.kind === "declared-artifact-changed" && obligation.mayStayUnchanged !== true && !unchanged.includes(obligation.artifact));
-  return changedAnother && unchanged.length === failures.length ? nonEmpty(unchanged) : null;
+  const undeleted = unchanged.some((path) => deletions.includes(path));
+  return changedAnother && !undeleted && unchanged.length === failures.length ? nonEmpty(unchanged) : null;
 }
 
 /**
@@ -58,7 +61,7 @@ function filesWronglyOwed({ proof, failures }: JudgedSettlement): NonEmpty<strin
  * the main tree and fail.
  */
 function unchangedFilesRemedy(taskId: string, settlement: AppliedSettlement, judged: JudgedSettlement): string | null {
-  const files = filesWronglyOwed(judged);
+  const files = filesWronglyOwed(judged, settlement.state.tasks.filter(({ id }) => id === taskId).flatMap(declaredDeletions));
   if (files === null) return null;
   const task = `--task ${quoteShellArgument(taskId)}`;
   const mark = `helper orchestration rescope-task ${task} ${files.map((file) => `--may-change-file ${quoteShellArgument(file)}`).join(" ")} ` +

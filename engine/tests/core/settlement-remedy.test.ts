@@ -27,7 +27,7 @@ import {
 } from "../fixtures/settlement-attempt";
 
 /** A graph whose attempts share the main tree, as every graph with no manifest does. */
-const SHARED: AppliedSettlement["state"] = {};
+const SHARED: AppliedSettlement["state"] = { tasks: [] };
 const settlementRemedy = (taskId: string, transition: SettledTransition) => remedyApplied(taskId, { state: SHARED, transition });
 const reportSettlement = (taskId: string, transition: SettledTransition) => reportApplied(taskId, { state: SHARED, transition });
 
@@ -108,7 +108,7 @@ describe("settlementRemedy", () => {
     it("marks the files, then dispatches again where the work is in the attempt's own worktree", () => {
       const isolated = frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] } });
       const transition = judged(owing(files), ["src/a.ts"]);
-      expect(remedyApplied("T1", { state: { verification_manifest: isolated }, transition })).toBe(`${MARK}dispatch the Task again`);
+      expect(remedyApplied("T1", { state: { ...SHARED, verification_manifest: isolated }, transition })).toBe(`${MARK}dispatch the Task again`);
     });
 
     it("comes after the remediation of an attempt that escalated", () => {
