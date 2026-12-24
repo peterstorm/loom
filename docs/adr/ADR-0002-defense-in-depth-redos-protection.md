@@ -45,7 +45,7 @@ Patterns that fail static analysis are rejected immediately. The rule is marked 
 
 During execution, the rule executor tracks elapsed time with an amortized deadline check every 100 lines and after each regex rule. If cumulative time has exceeded 50ms when a check runs, execution halts and the linter returns a fail-closed error.
 
-*(Amended 2026-12-24.)* The 50ms is the edit hook's budget, because an edit waits for it. A batch (`lintFiles`: a Task's settlement, the Wave Gate, the Change Gate, `lint-project`) gives each file 10 seconds, and no caller can lower it. The batches used to inherit the hook's budget, so a clean 4,700-line file could fail a gate on a loaded host, and did on a CI runner.
+*(Amended 2026-12-24.)* The 50ms is the edit hook's budget, because an edit waits for it. A batch (`lintFiles`: a Task's settlement, the Wave Gate, the Change Gate, `lint-project`) gives each file 10 seconds, and no caller can lower it. The settlement and gate batches used to inherit the hook's budget (`lint-project` already passed its own 10 seconds), so a clean 4,700-line file could fail a gate on a loaded host, and did on a CI runner. A batch has no ceiling of its own: one would make a file's verdict depend on how many files came before it.
 
 The checker is cooperative. It cannot preempt one synchronous JavaScript regex match already in progress, and programmatic handlers are checked before invocation but are not interrupted while running. The deadline therefore bounds ordinary iterative work, not the duration of arbitrary blocking regex or handler code.
 

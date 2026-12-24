@@ -559,6 +559,15 @@ describe("lintFile", () => {
       expect(lintFiles([filePath], "immediate", defaultDir, null).get(filePath)).toEqual({ kind: "pass" });
     });
 
+    it("a batch's budget starts again for each file", () => {
+      const first = cleanFile();
+      const second = join(tempDir, "second.ts");
+      writeFileSync(second, "const y = 2;\n");
+      // One file spends 9 s here, so two on one deadline would overrun it.
+      hostTaking(3000);
+      expect([...lintFiles([first, second], "immediate", defaultDir, null).values()]).toEqual([{ kind: "pass" }, { kind: "pass" }]);
+    });
+
     it("a batch still fails closed on a rule that runs away", () => {
       const filePath = cleanFile();
       hostTaking(20_000);

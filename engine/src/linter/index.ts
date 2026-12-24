@@ -44,8 +44,9 @@ const HOOK_TIMEOUT_MS = 50;
 /**
  * What a batch spends on one file (ms). A batch's answer decides something: a
  * Task's settlement, a Wave Gate, a Change Gate, the project lint. So the
- * budget only stops a rule that runs away; a loaded host must not turn a clean
- * file into a lint error, as the hook's budget did (ADR-0002).
+ * budget is only a backstop, checked between lines and rules, never inside one
+ * match or handler: a loaded host must not turn a clean file into a lint
+ * error, as the hook's budget did (ADR-0002).
  */
 const BATCH_TIMEOUT_MS = 10_000;
 
