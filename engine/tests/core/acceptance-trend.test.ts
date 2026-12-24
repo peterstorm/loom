@@ -3,7 +3,9 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  acceptanceExpectation,
   acceptanceTrend,
+  judgeAcceptance,
   renderAcceptanceStanding,
   renderUnjudgedWaves,
   unjudgedWaves,
@@ -18,6 +20,8 @@ import { contract, frozenPaths, surface, task } from "../fixtures/contract-statu
 const INGRESS = surface("ingress");
 const FILE = INGRESS.acceptance;
 const INGRESS_CONTRACT = contract({ id: "CT-1", surface: INGRESS, anchors: ["AS-001", "AS-002"], freeze: { state: "awaiting-red" } });
+
+const entryOf = (name: string, anchor: string) => ({ file: FILE, name, anchors: [anchor] as const });
 
 /** One check's report: each named test of `file` with its outcome. */
 const report = (outcomes: Readonly<Record<string, ReportTestcaseOutcome>>, file = FILE) => projectedFacts(file, outcomes);
@@ -75,6 +79,21 @@ describe("a contract's acceptance trend", () => {
     };
     expect(trend(gate(1, broken))).toEqual([]);
     expect(trend(gate(1, report({ old: "passed" })), gate(2, report({ renamed: "failed" })))[1]).toEqual({ wave: 2, tests: [tested("renamed", FAILING)] });
+  });
+
+  it("shows as passing exactly the due tests the gate does not refuse as not GREEN", () => {
+    const names = ["AS-001: wins", "AS-001: ties", "AS-002: loses"] as const;
+    const contracted = contract({ id: "CT-1", surface: INGRESS, anchors: ["AS-001", "AS-002"], freeze: { state: "frozen", wave: 1, paths: frozenPaths(INGRESS, "a"),
+      roster: [entryOf(names[0], "AS-001"), entryOf(names[1], "AS-001"), entryOf(names[2], "AS-002")] } });
+    // AS-001 is due at Wave 2; AS-002 is still pending there.
+    const expectation = acceptanceExpectation([contracted], [task("T1", 1, [INGRESS.types, FILE]), task("T2", 2, ["src/a.ts"], ["AS-001"]), task("T3", 3, ["src/b.ts"], ["AS-002"])], 2);
+    const outcome = fc.constantFrom<ReportTestcaseOutcome>("passed", "failed", "skipped");
+    fc.assert(fc.property(fc.tuple(outcome, outcome, outcome), (outcomes) => {
+      const facts = report(Object.fromEntries(names.map((name, index) => [name, outcomes[index]!])));
+      const notPassing = trend(gate(2, facts))[0]!.tests.filter(({ state }) => state.kind !== "passing").map(({ name }) => name);
+      const refused = judgeAcceptance(expectation, [facts]).failures.flatMap((each) => each.kind === "acceptance-not-green" ? each.testcases : []);
+      expect(refused.map(({ name }) => name)).toEqual(notPassing.filter((name) => name.startsWith("AS-001")));
+    }));
   });
 
   it("holds for any history: a test is regressed exactly when it does not pass and did one standing earlier", () => {

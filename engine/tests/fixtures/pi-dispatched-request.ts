@@ -107,7 +107,7 @@ function isPrintedRequest(raw: unknown): raw is PrintedRequest {
 }
 
 /** The printed action, its shape kept: a `kind`, and its requests when it printed any. */
-function parsePrintedAction(raw: unknown): PrintedAction {
+export function parsePrintedAction(raw: unknown): PrintedAction {
   if (!isRecord(raw) || typeof raw.kind !== "string") throw new Error(`the façade printed no action: ${JSON.stringify(raw)}`);
   const { requests } = raw;
   if (requests === undefined) return Object.freeze({ ...raw, kind: raw.kind });
