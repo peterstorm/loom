@@ -62,3 +62,19 @@ export function renderUnansweredReport(report: UnansweredReport): string {
   ]);
   return ["Unconfirmed: reported by a refused attempt and left out by its accepted retry", ...lines].join("\n");
 }
+
+/** `action` as printed: a finished run's also carries the report, when there is one. */
+export function withUnansweredFindings<Action extends Readonly<{ kind: string }>>(
+  run: ReviewTranscripts,
+  action: Action,
+): Action | (Action & Readonly<{ unansweredFindings: UnansweredReport }>) {
+  if (action.kind !== "done") return action;
+  const report = unansweredReport(run);
+  return report === null ? action : { ...action, unansweredFindings: report };
+}
+
+/** A finished review's `summary`, followed by the report when there is one. */
+export function summaryWithUnanswered(run: ReviewTranscripts, summary: string): string {
+  const report = unansweredReport(run);
+  return report === null ? summary : `${summary}\n\n${renderUnansweredReport(report)}`;
+}

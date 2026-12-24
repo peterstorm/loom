@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { captureKey } from "../../src/core/harness-capture";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
 import type { RunDirectoryError } from "../../src/orchestration/run-directory-handle";
-import { renderUnansweredReport, unansweredAttempts, unansweredReport } from "../../src/orchestration/unanswered-findings";
+import { renderUnansweredReport, summaryWithUnanswered, unansweredAttempts, unansweredReport, withUnansweredFindings } from "../../src/orchestration/unanswered-findings";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 
 type Captured = Readonly<{ request: AgentRequestAuthority; answer: string | null }>;
@@ -67,5 +67,23 @@ describe("unansweredAttempts", () => {
 
   it.each(["readIssuedRequests", "readCapturedAttempts"] as const)("says so when %s fails", (read) => {
     expect(unansweredAttempts({ ...run([]), [read]: () => ({ ok: false, error: UNREADABLE }) })).toEqual({ ok: false, error: UNREADABLE });
+  });
+});
+
+describe("what a run prints", () => {
+  const open = run([{ request: request(1), answer: REPORTED }, { request: request(2), answer: CLEAN }]);
+  const settled = run([{ request: request(1), answer: REPORTED }]);
+  const done = { kind: "done", runId: "run.unanswered" } as const;
+
+  it("carries the report on a finished run with something open, and on no other action", () => {
+    expect(withUnansweredFindings(open, done)).toEqual({ ...done, unansweredFindings: unansweredReport(open) });
+    expect(withUnansweredFindings(settled, done)).toBe(done);
+    const waiting = { kind: "spawn-batch" } as const;
+    expect(withUnansweredFindings(open, waiting)).toBe(waiting);
+  });
+
+  it("puts the report after a review's summary when something is open", () => {
+    expect(summaryWithUnanswered(open, "0 criticals")).toMatch(/^0 criticals\n\nUnconfirmed: .*\n- \[critical\] src\/a\.ts:4 — lost critical/u);
+    expect(summaryWithUnanswered(settled, "0 criticals")).toBe("0 criticals");
   });
 });
