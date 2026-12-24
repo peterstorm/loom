@@ -982,7 +982,7 @@ async function runProjectCommand(
   if (graceMs === null || hardKillWaitMs === null || tailBytes === null) {
     return failed({ kind: "invalid-runner-authority", message: "runner bounds must be positive bounded integers" });
   }
-  const killedWaitMs = options.hardKillWaitMs === undefined ? DEFAULT_KILLED_WAIT_MS : hardKillWaitMs;
+  const killedWaitMs = options.hardKillWaitMs ?? DEFAULT_KILLED_WAIT_MS;
   const emptyDiagnostics = Object.freeze({
     stdoutTail: "", stderrTail: "", stdoutTruncated: false, stderrTruncated: false,
   });
