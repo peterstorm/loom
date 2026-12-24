@@ -17,8 +17,9 @@
  */
 
 import { match, P } from "ts-pattern";
-import type { Task, TaskGraph } from "../types";
+import type { TaskGraph } from "../types";
 import { STOP_CHECK_NAMES, type AffectedStopCheckNoteKind, type StopCheckName } from "./affected-stop-check-types";
+import { latestAttemptOf, type LatestAttempt } from "./attempt-worktree";
 import type { ImplementationAuthorityDigest } from "./implementation-completion";
 import type { LoomCommands } from "./loom-cli-command";
 import { failure, isNonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
@@ -26,7 +27,6 @@ import { isRecord } from "./plain-record";
 import type { TaskMutationBlockCause } from "./task-mutation-check";
 import type { TaskOwnerCheckBlockCause } from "./task-owner-check";
 import { exactKeys, type TaskRecordFinding } from "./task-record";
-import { isolatesAttempts } from "./verification-manifest";
 
 /** The stop checks a stop can leave open: every one but lint. */
 export type OpenableCheck = Exclude<StopCheckName, "lint">;
@@ -147,33 +147,19 @@ export function parseOpenStopChecks(raw: unknown, attempt: ImplementationAuthori
 
 // --- What status shows ---
 
-/** The Task's latest attempt: the one in flight, even before its first stop, else the last one settled. */
-export const latestAttemptOf = (task: Task): ImplementationAuthorityDigest | null =>
-  task.active_implementation_attempt?.authorityDigest ?? task.implementation_attempt_history?.at(-1)?.authorityDigest ?? null;
-
-/**
- * Whether a check run now reads the code of the Task's latest attempt. A shared
- * tree holds every attempt's. An isolated one's is in its worktree while it is
- * in flight, and in the main tree only once it was implemented: any other
- * attempt's files went with its worktree.
- */
-export const reachesLatestAttempt = (graph: Pick<TaskGraph, "verification_manifest">, task: Task): boolean =>
-  !isolatesAttempts(graph.verification_manifest) || task.active_implementation_attempt !== undefined ||
-  task.implementation_attempt_history?.at(-1)?.transition === "implemented";
-
-/** One Task of the current Wave, its latest attempt, and whether a check run now reads that attempt's code. */
-export type AttemptedTask = Readonly<{ taskId: string; attempt: ImplementationAuthorityDigest; reachable: boolean }>;
+/** One Task of the current Wave and its latest attempt. */
+export type AttemptedTask = LatestAttempt & Readonly<{ taskId: string }>;
 
 /** The Tasks whose open checks still matter: attempted, in the current execute Wave, and not completed by its Wave Gate. */
 export function tasksWithOpenChecks(graph: TaskGraph): readonly AttemptedTask[] {
   if (graph.current_phase !== "execute") return [];
   return graph.tasks.flatMap((task) => {
-    const attempt = task.wave === graph.current_wave && task.status !== "completed" ? latestAttemptOf(task) : null;
-    return attempt === null ? [] : [Object.freeze({ taskId: task.id, attempt, reachable: reachesLatestAttempt(graph, task) })];
+    const latest = task.wave === graph.current_wave && task.status !== "completed" ? latestAttemptOf(graph, task) : null;
+    return latest === null ? [] : [Object.freeze({ taskId: task.id, ...latest })];
   });
 }
 
-/** What was read for one Task. */
+/** What was read for one Task, and whether a check run now would read its latest attempt's code. */
 export type ObservedOpenChecks = Readonly<{ taskId: string; reachable: boolean; open: DomainResult<readonly OpenStopCheck[], string> }>;
 
 /** One open check as status reports it, with who answers it or what does. */

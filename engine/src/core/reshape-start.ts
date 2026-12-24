@@ -42,10 +42,10 @@ const reshapeView = (task: Task): ReshapeTaskView => ({
 /** The Tasks one spawn starts, and the reservations it first reclaims from agents that are gone, whose receipts no history holds yet. */
 export type BatchStart = Readonly<{ taskIds: readonly string[]; reclaims: ReadonlyMap<string, JudgedReclaim> }>;
 
-function startsFirstAttempt(task: Task, reclaim: JudgedReclaim | undefined): boolean {
-  const ended = [...(task.implementation_attempt_history ?? []).map(({ failureKinds }) => failureKinds), ...(reclaim === undefined ? [] : [reclaimFailureKinds(reclaim)])];
-  return task.reopen_scope === undefined && ended.every(recordsNoRun);
-}
+const startsFirstAttempt = (task: Task, reclaim: JudgedReclaim | undefined): boolean =>
+  task.reopen_scope === undefined &&
+  (task.implementation_attempt_history ?? []).every(({ failureKinds }) => recordsNoRun(failureKinds)) &&
+  (reclaim === undefined || recordsNoRun(reclaimFailureKinds(reclaim)));
 
 /** The Tasks whose reshapes `start` judges, in roster order. */
 const judgedTasks = (graph: TaskGraph, { taskIds, reclaims }: BatchStart): readonly Task[] =>

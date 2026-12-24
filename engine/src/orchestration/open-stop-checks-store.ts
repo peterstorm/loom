@@ -12,12 +12,11 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { PERSISTENT_SUBAGENT_STORES } from "../config";
 import type { ImplementationAuthorityDigest } from "../core/implementation-completion";
+import { latestAttemptOf } from "../core/attempt-worktree";
 import {
   findingStanding,
-  latestAttemptOf,
   openStopChecksJson,
   parseOpenStopChecks,
-  reachesLatestAttempt,
   restated,
   type OpenStanding,
   type OpenStopCheck,
@@ -73,13 +72,13 @@ export function restateOpenStopCheck(
 
 function restate(graph: TaskGraph, taskId: string, check: "mutation" | "owner", standing: OpenStanding | null): string | null {
   const task = graph.tasks.find(({ id }) => id === taskId);
-  if (task === undefined) return null;
-  const attempt = latestAttemptOf(task);
-  if (attempt === null) return null;
+  const latest = task === undefined ? null : latestAttemptOf(graph, task);
+  if (latest === null) return null;
+  const { attempt, reachable } = latest;
   const open = readOpenStopChecks(attempt);
   if (!open.ok) return open.error;
   if (!open.value.some((entry) => entry.check === check)) return null;
-  return reachesLatestAttempt(graph, task)
+  return reachable
     ? keepOpenStopChecks(attempt, restated(open.value, check, standing))
     : `this run read the main tree, and the files of ${taskId}'s last attempt were never installed there`;
 }

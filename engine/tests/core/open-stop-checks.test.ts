@@ -6,16 +6,15 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { latestAttemptOf } from "../../src/core/attempt-worktree";
 import {
   AFFECTED_NOTE_LEAVES_OPEN,
   findingStanding,
-  latestAttemptOf,
   openStopChecksJson,
   openStopChecksNotObserved,
   openStopChecksReport,
   OPENABLE_CHECKS,
   parseOpenStopChecks,
-  reachesLatestAttempt,
   renderOpenStopChecks,
   restated,
   STILL_FAILED,
@@ -119,17 +118,21 @@ describe("the Tasks whose open checks still matter", () => {
   const both = { implementation_attempt_history: settled, ...held };
 
   it("reads the attempt in flight before the last one settled, and none from a Task never attempted", () => {
-    expect(latestAttemptOf({ ...taskFixture(task("T1", 1, ["src/a.ts"])), ...both })).toBe(held.active_implementation_attempt?.authorityDigest);
-    expect(latestAttemptOf({ ...taskFixture(task("T1", 1, ["src/a.ts"])), implementation_attempt_history: settled })).toBe(settled[1]?.authorityDigest);
-    expect(latestAttemptOf(taskFixture(task("T1", 1, ["src/a.ts"])))).toBeNull();
+    const never = taskFixture(task("T1", 1, ["src/a.ts"]));
+    expect(latestAttemptOf({}, { ...never, ...both })).toEqual({ attempt: held.active_implementation_attempt?.authorityDigest, reachable: true });
+    expect(latestAttemptOf({}, { ...never, implementation_attempt_history: settled })).toEqual({ attempt: settled[1]?.authorityDigest, reachable: true });
+    expect(latestAttemptOf({}, never)).toBeNull();
   });
 
   it("reaches an isolated attempt in flight or installed, and every attempt of a shared tree", () => {
-    const isolated = { verification_manifest: frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] } }) };
-    const lost = { ...taskFixture(task("T1", 1, ["src/a.ts"])), implementation_attempt_history: settled };
-    const installed = { ...lost, implementation_attempt_history: [{ ...settled[1], transition: "implemented" }] } as unknown as Task;
-    expect([lost, { ...lost, ...both }, installed].map((row) => reachesLatestAttempt(isolated, row))).toEqual([false, true, true]);
-    expect(reachesLatestAttempt({}, lost)).toBe(true);
+    const isolated = { ...graphFixture([]), verification_manifest: frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] } }) };
+    const installed = { ...settled[0], transition: "implemented" };
+    const row = (id: string, ...history: readonly object[]) =>
+      ({ ...taskFixture(task(id, 1, [`src/${id}.ts`])), implementation_attempt_history: history }) as unknown as Task;
+    const tasks = [row("T1", ...settled), { ...row("T2", ...settled), ...held }, row("T3", installed), row("T4", installed, ...settled)];
+    const reachable = (graph: TaskGraph) => tasksWithOpenChecks({ ...graph, tasks }).map((attempted) => attempted.reachable);
+    expect(reachable(isolated)).toEqual([false, true, true, false]);
+    expect(reachable(graphFixture([]))).toEqual([true, true, true, true]);
   });
 
   it("lists attempted Tasks of the current execute Wave that its Wave Gate has not completed", () => {

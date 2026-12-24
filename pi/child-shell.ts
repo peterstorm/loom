@@ -25,7 +25,7 @@ export function bashEnvFault({ shell, args }: Readonly<{ shell: string; args: re
     : `Pi's shell ${shell} failed on an empty command: ${probe.stderr.trim() || `it exited with ${probe.status ?? probe.signal}`}`;
 }
 
-/** Whether a child in `directory` reads the project's own settings: a project nobody decided to trust may go either way, by a flag, an extension or a default only the child sees. */
+/** Whether a child in `directory` reads the project's own settings. A stored decision is taken as the child's, though a flag or an extension there could override it. Without one it may go either way. */
 function projectSettingsRead(directory: string): NonEmpty<boolean> {
   const trusted = hasTrustRequiringProjectResources(directory) ? new ProjectTrustStore(getAgentDir()).get(directory) : true;
   return trusted === null ? [true, false] : [trusted];

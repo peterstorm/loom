@@ -122,7 +122,7 @@ export function contractUnderReview(graph: ContractGraph, files: readonly string
   const contracts = graph.acceptance_contracts ?? [];
   const named = contracts.find((contract) => {
     const paths = frozenPaths(contract);
-    return files.length === paths.length && namesAll(files, paths) && namesAll(paths, files);
+    return files.length === paths.length && namesAll(files, paths);
   });
   if (named === undefined) {
     return failure({ kind: "not-a-contract", declared: contracts.map((contract) => ({ id: contract.id, files: frozenPaths(contract) })) });

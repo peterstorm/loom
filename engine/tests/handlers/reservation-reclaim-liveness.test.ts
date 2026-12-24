@@ -234,14 +234,15 @@ describe("a gone agent's reservation is reclaimed with its reason", () => {
     ]);
   });
 
-  it("does not judge the Task's Type Reshapes again: the lost agent may have written the file that uses the new shape (ADR-0168)", async () => {
-    const authority = writeHeldGraph(5 * MINUTE, () => ({ reshaped_types: [{ type: "Kind", path: "src/a.ts", change: "case", waivers: [] }] }));
-    claim(WORKER, authority);
-    transcript(SESSION, WORKER, [ASSISTANT_RECORD, API_ERROR_RECORD], 3 * MINUTE);
+  it("judges the Task's Type Reshapes again only when no agent ran: a lost one may have written the file that uses the new shape (ADR-0168)", async () => {
     mkdirSync(join(root, "src"));
     writeFileSync(join(root, "src", "a.ts"), "type Kind = 1");
     writeFileSync(join(root, "src", "uses.ts"), "switch (x as Kind) {}");
+    const authority = writeHeldGraph(45 * MINUTE, () => ({ reshaped_types: [{ type: "Kind", path: "src/a.ts", change: "case", waivers: [] }] }));
 
+    expect(await respawnT1()).toMatchObject({ kind: "block", message: expect.stringContaining("src/uses.ts may have to cover the new case") });
+    claim(WORKER, authority);
+    transcript(SESSION, WORKER, [ASSISTANT_RECORD, API_ERROR_RECORD], 3 * MINUTE);
     expect(await respawnT1()).toMatchObject({ kind: "registered" });
   });
 
