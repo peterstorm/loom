@@ -321,6 +321,34 @@ describe("reviseAcceptanceContract", () => {
     });
   });
 
+  describe("a revised file that does not parse (loom#376)", () => {
+    const BROKEN = "it('AS-001: one call wins', () => { expect(wins()).toBe(1; });";
+
+    it("refuses, naming the file and the place", () => {
+      expect(refusal(populated(), observed(seen(digest("a")), seen(digest("d"), BROKEN)))).toEqual({
+        kind: "does-not-parse",
+        message: `CT-1's revised '${ACCEPTANCE}' does not parse: 1:58 ')' expected.`,
+      });
+    });
+
+    it("names every broken file at once", () => {
+      const { kind, message } = refusal(populated(), observed(seen(digest("c"), "export type = 1;"), seen(digest("d"), BROKEN)));
+      expect(kind).toBe("does-not-parse");
+      expect(message).toContain(`'${TYPES}' does not parse`);
+      expect(message).toContain(`; '${ACCEPTANCE}' does not parse`);
+    });
+
+    it("does not judge a file the revision leaves as it was frozen", () => {
+      expect(revised(populated(), observed(seen(digest("c")), seen(digest("b"), BROKEN))).revision.revision).toBe(1);
+    });
+
+    it("reports the syntax error before a runtime seam the broken file does not name", () => {
+      const seamed: AcceptanceContract = { ...CONTRACT, runtimeSeams: [{ symbol: "proxyToWorker", source: "uds-proxy" }] };
+      expect(refusal(populated({ acceptance_contracts: [seamed] }), observed(seen(digest("a")), seen(digest("d"), BROKEN))))
+        .toMatchObject({ kind: "does-not-parse" });
+    });
+  });
+
   it("refuses when the bytes did not change", () => {
     const digests = observed(seen(digest("a")), seen(digest("b")));
     expect(refusal(populated(), digests)).toMatchObject({ kind: "unchanged" });
