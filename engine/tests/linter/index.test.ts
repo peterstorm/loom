@@ -563,8 +563,10 @@ describe("lintFile", () => {
       const first = cleanFile();
       const second = join(tempDir, "second.ts");
       writeFileSync(second, "const y = 2;\n");
-      // One file spends 9 s here, so two on one deadline would overrun it.
-      hostTaking(3000);
+      const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+      lintFiles([first], "immediate", defaultDir, null);
+      // One file spends just under 9 s here, so two on one deadline would overrun it.
+      hostTaking(9000 / clock.mock.calls.length);
       expect([...lintFiles([first, second], "immediate", defaultDir, null).values()]).toEqual([{ kind: "pass" }, { kind: "pass" }]);
     });
 
