@@ -1,11 +1,18 @@
 /** What a completed Wave Gate tells the operator about its contracts' acceptance tests (loom#278), through the real CLI. */
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { specCheckFooter } from "../../../fixtures/spec-check-footer";
 import { capture, contractWave, disposeWaveProjects, payload, project, resume, start, X_CONTRACT_FILES } from "../../../fixtures/wave-gate-project";
 
 afterEach(disposeWaveProjects);
+
+it("leaves no fixture project on disk once they are disposed of", () => {
+  const { root } = project();
+  expect(existsSync(root)).toBe(true);
+  disposeWaveProjects();
+  expect(existsSync(root)).toBe(false);
+});
 
 describe("a completed Wave Gate", () => {
   it("tells the operator how the contract's acceptance tests stand when the Wave completes, on a replay, and after a crash before the checkpoint (loom#278)", async () => {
