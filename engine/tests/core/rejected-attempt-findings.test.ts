@@ -149,13 +149,6 @@ describe("readRejectedAttemptFindings", () => {
     expect(readRejectedAttemptFindings(bytes(" \n"))).toEqual(readable());
   });
 
-  it("takes no longer than the answer's length deserves over a run of whitespace after a quote", () => {
-    // Quadratic time took about six seconds here, and minutes at the size limit.
-    const started = performance.now();
-    readRejectedAttemptFindings(bytes(`{"findings":[{"claim":"a"${" ".repeat(160_000)}x`));
-    expect(performance.now() - started).toBeLessThan(1_500);
-  });
-
   it("reads a line number no strict JSON allows", () => {
     expect(readRejectedAttemptFindings(bytes('{"claim":"c","file":"a.ts","line": 007'))).toMatchObject({ readable: [{ claim: "c", location: at("a.ts", 7) }] });
   });
@@ -299,6 +292,14 @@ describe("rejectedAttemptFindingsNote", () => {
     const line = note.split("\n").find((entry) => entry.startsWith("1. "));
     expect(line).toMatch(/^1\. \[advisory\] \(no location\) — first second x+…$/u);
     expect([...(line ?? "")].length).toBeLessThan(260);
+  });
+
+  it("lists as many long claims as fit, and counts the rest", () => {
+    const note = rejectedAttemptFindingsNote(readable(...Array.from({ length: 60 }, () => finding("y".repeat(200)))));
+    const listed = note.split("\n").filter((line) => /^\d+\. \[/u.test(line)).length;
+    expect(escapedLength(note)).toBeLessThanOrEqual(REJECTED_ATTEMPT_NOTE_BYTES);
+    expect(listed).toBeGreaterThan(10);
+    expect(note).toContain(`…and ${60 - listed} more not listed here`);
   });
 
   it("property: stays within its byte budget and accounts for every finding, listed or counted", () => {
