@@ -65,16 +65,16 @@ import { readTestReport, reportTestcases, type JunitTestcasesResult } from "../.
 import { digest } from "../fixtures/acceptance-fixtures";
 import { contract, frozenPaths, surface, task } from "../fixtures/contract-status-fixtures";
 
-type Case = Readonly<{ file: string; name: string; outcome: "passed" | "failed" | "skipped" }>;
+type Case = Readonly<{ file: string; name: string; outcome: "passed" | "failed" | "skipped"; failure?: string }>;
 
 /** What every failing case of `junit` reports. */
 const EXCEPTION = "AssertionError: expected 1 to be 2";
 
 const junit = (cases: readonly Case[]): JunitTestcasesResult => reportTestcases(readTestReport(new TextEncoder().encode(
   `<?xml version="1.0"?><testsuites tests="${cases.length}"><testsuite name="suite" tests="${cases.length}">` +
-  cases.map(({ file, name, outcome }) =>
+  cases.map(({ file, name, outcome, failure }) =>
     `<testcase classname="${file}" name="${name}">` +
-    (outcome === "failed" ? `<failure type="AssertionError" message="expected 1 to be 2"/>` : "") +
+    (outcome === "failed" ? failure ?? `<failure type="AssertionError" message="expected 1 to be 2"/>` : "") +
     (outcome === "skipped" ? "<skipped/>" : "") +
     "</testcase>").join("") +
   "</testsuite></testsuites>")));
@@ -279,6 +279,23 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
         ({ kind: "unanchored", file: SURFACE.acceptance, name, outcome, anchors: ["AS-001", "AS-002"] })),
       excused: [{ file: SURFACE.acceptance, name: AS_001 }],
     });
+  });
+
+  it("loom#250: in the contract Wave, over the engine's own stubs, blocks a RED that shows neither an assertion nor a stub's marker, and only there", () => {
+    const thrown = (type: string, message: string): Case =>
+      ({ ...acceptanceCase(AS_002, "failed"), failure: `<failure type="${type}" message="${message}"/>` });
+    const nullHelper = junit([acceptanceCase(AS_001, "failed"), thrown("TypeError", "x is undefined")]);
+    const stubbed = new Set(["CT-1"]);
+    expect(judgeAffectedRun(nullHelper, red(1), stubbed)).toEqual({
+      kind: "failing",
+      testcases: [{ kind: "unexplained-red", file: SURFACE.acceptance, name: AS_002, outcome: "failed", exception: "TypeError: x is undefined" }],
+      excused: [{ file: SURFACE.acceptance, name: AS_001 }],
+    });
+    expect(judgeAffectedRun(junit([thrown("Error", "unimplemented: pay")]), red(1), stubbed).kind).toBe("excused");
+    // Another contract's stubs, stubs somebody else wrote, or a later Wave: the gate's excuse stands.
+    expect(judgeAffectedRun(nullHelper, red(1), new Set(["CT-2"])).kind).toBe("excused");
+    expect(judgeAffectedRun(nullHelper, red(1)).kind).toBe("excused");
+    expect(judgeAffectedRun(junit([thrown("TypeError", "x is undefined")]), green(2), stubbed).kind).toBe("excused");
   });
 
   it("loom#250: in the contract Wave, blocks every anchored acceptance testcase that passes or is skipped, and only there", () => {
@@ -736,6 +753,16 @@ describe("renderAffectedBlock", () => {
     expect(message).toContain("to a test file that is no acceptance file of the contract");
     expect(message).toContain("If your Task does not write that acceptance file, leave it alone");
     expect(renderAffectedBlock(failing, [], { declared: [], repositoryRoot: null }, "", 1)).not.toContain("refuses to freeze an acceptance file");
+  });
+
+  it("loom#250: says what an unexplained RED threw, and that the test is what to put right", () => {
+    const message = renderAffectedBlock([
+      { kind: "unexplained-red", file: SURFACE.acceptance, name: AS_002, outcome: "failed", exception: "TypeError: x is undefined" },
+    ], [], { declared: [], repositoryRoot: null }, "", 1);
+
+    expect(message).toContain(`- '${AS_002}' (${SURFACE.acceptance}) — failed, but not by an assertion or a stub's marker: TypeError: x is undefined`);
+    expect(message).toContain("Put the test right");
+    expect(renderAffectedBlock(failing, [], { declared: [], repositoryRoot: null }, "", 1)).not.toContain("Put the test right");
   });
 
   it("appends the runner output tail when there is one", () => {

@@ -197,7 +197,7 @@ describe("gateRuntimeSeamCheck — which check a gate owes", () => {
 const REPORT = digest("e");
 const testcase = (name: string, outcome: "passed" | "failed"): ReportTestcase => classifyTestcase({
   file: ACCEPTANCE, classname: ACCEPTANCE, name, skipped: false,
-  failure: outcome === "failed" ? { type: "Error", message: "unimplemented: assistantWorld" } : null,
+  failure: outcome === "failed" ? { type: "Error", message: "unimplemented: assistantWorld", sign: "stub" } : null,
 });
 const facts = (expectation: AcceptanceExpectation, outcome: "passed" | "failed") => [observeAcceptanceFacts(expectation, "verify", REPORT, {
   ok: true,

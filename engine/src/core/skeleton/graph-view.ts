@@ -1,7 +1,8 @@
 /**
  * The skeleton core's read of a TaskGraph: a Task's production files (never
- * an entry that is not a repository path, ADR-0142), and
- * which of them it holds bindings at (`skeletonHolderFiles`). Both
+ * an entry that is not a repository path, ADR-0142),
+ * which of them it holds bindings at (`skeletonHolderFiles`), and which
+ * contracts are stubbed by the engine alone (`engineStubbedContracts`). Both
  * the outcome derivation (`outcomes.ts`, INV-4 owner) and the conformance
  * scope (`scope.ts`, INV-5 owner) depend on this module, never on each
  * other, so each invariant owner stays independent. The G2 fields
@@ -14,6 +15,7 @@ import { observableEntries } from "../file-list-entry";
 import { frozenRedThenGreenEra } from "../proof-obligations";
 import { ENGINE_DEFAULT_TEST_FILES, nonTestFiles } from "../test-file-classification";
 import type { Task, TaskGraph } from "../../types";
+import type { ExportBinding } from "./persisted";
 
 /**
  * A Task's production files: its non-test file_list paths (`nonTestFiles`),
@@ -45,4 +47,16 @@ export function productionFiles(graph: TaskGraph, task: Task): readonly string[]
  */
 export function skeletonHolderFiles(graph: TaskGraph, task: Task): readonly string[] {
   return taskRolePolicy(task).holdsSkeletons ? productionFiles(graph, task) : Object.freeze([]);
+}
+
+/**
+ * The contracts whose every bound file is a Skeleton the engine wrote. A test
+ * of such a contract reaches missing behaviour only as a stub's marker. A file
+ * that was there before, or one its Task stubs by hand, may fail in any way.
+ */
+export function engineStubbedContracts({ export_bindings = [], skeletons = [] }: Pick<TaskGraph, "export_bindings" | "skeletons">): ReadonlySet<string> {
+  const written = (binding: ExportBinding): boolean =>
+    skeletons.some(({ path, contract }) => path === binding.path && contract === binding.contract);
+  const unwritten = new Set(export_bindings.filter((binding) => !written(binding)).map(({ contract }) => contract));
+  return new Set(export_bindings.map(({ contract }) => contract).filter((contract) => !unwritten.has(contract)));
 }

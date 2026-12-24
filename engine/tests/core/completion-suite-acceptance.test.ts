@@ -79,7 +79,7 @@ const contracts: readonly AcceptanceContract[] = (() => {
 const RED_EXPECTATION = acceptanceExpectation(contracts, TASKS, 1);
 
 const testcase = (name: string, outcome: ReportTestcase["outcome"], classname = "tests/acceptance/payload.acceptance.test.ts"): ReportTestcase =>
-  classifyTestcase({ file: classname, classname, name, skipped: outcome === "skipped", failure: outcome === "failed" ? { type: "AssertionError", message: null } : null });
+  classifyTestcase({ file: classname, classname, name, skipped: outcome === "skipped", failure: outcome === "failed" ? { type: "AssertionError", message: null, sign: "assertion" } : null });
 
 function result(
   exitCode: number,

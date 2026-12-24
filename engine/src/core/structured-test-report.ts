@@ -2,6 +2,7 @@
 
 import { SaxesParser } from "saxes";
 import { match } from "ts-pattern";
+import { failureSign, type FailureSign } from "./failure-sign";
 import type { DomainResult } from "./orchestration-contract/identity";
 import { checkWellFormedness, describeXmlWellFormednessDefect, type XmlWellFormednessDefect } from "./xml-well-formedness";
 
@@ -469,6 +470,9 @@ function readVitestReport(report: Record<string, unknown>): VitestReport {
   });
 }
 
+/** A failure of a Vitest JSON report, which this reader takes no cause from. */
+const FAILED_WITHOUT_CAUSE: ReportedFailure = Object.freeze({ type: null, message: null, sign: "unstated" });
+
 /** The only two Vitest JSON statuses that say an assertion ran. */
 const VITEST_FAILED_STATUS = "failed";
 const VITEST_PASSED_STATUS = "passed";
@@ -487,7 +491,7 @@ function vitestTestcases(report: Record<string, unknown>): readonly ReportTestca
     const file = entry.name as string;
     const assertions = (entry.assertionResults ?? []) as readonly Record<string, unknown>[];
     if (assertions.length === 0 && entry.status === VITEST_FAILED_STATUS) {
-      testcases.push(classifyTestcase({ file, classname: file, name: file, skipped: false, failure: Object.freeze({ type: null, message: null }) }));
+      testcases.push(classifyTestcase({ file, classname: file, name: file, skipped: false, failure: FAILED_WITHOUT_CAUSE }));
     }
     for (const assertion of assertions) {
       if (typeof assertion.fullName !== "string" || assertion.fullName.trim() === "") return null;
@@ -497,7 +501,7 @@ function vitestTestcases(report: Record<string, unknown>): readonly ReportTestca
         name: assertion.fullName,
         // A status that is neither a pass nor a failure (skipped, pending, todo, disabled) is a skip.
         skipped: assertion.status !== VITEST_PASSED_STATUS && assertion.status !== VITEST_FAILED_STATUS,
-        failure: assertion.status === VITEST_FAILED_STATUS ? Object.freeze({ type: null, message: null }) : null,
+        failure: assertion.status === VITEST_FAILED_STATUS ? FAILED_WITHOUT_CAUSE : null,
       }));
     }
   }
@@ -517,6 +521,8 @@ type ReportElement = Readonly<{
   attributes: Readonly<Record<string, string>>;
   children: readonly ReportElement[];
   comments: readonly string[];
+  /** The character data directly inside a `<failure>` or `<error>`; empty on every other element. */
+  text: string;
 }>;
 
 /**
@@ -551,13 +557,20 @@ const recognizesJunit = (document: JunitDocument): boolean =>
 const unusableDocument = (defect: XmlWellFormednessDefect | null, recognized: boolean): JunitDocument =>
   defect !== null && recognized ? { kind: "not-well-formed", defect } : { kind: "malformed", recognized };
 
+const isFailureElement = ({ name }: Readonly<{ name: string }>): boolean => name === "failure" || name === "error";
+
+/** Add character data to the element the parse is inside, when that is a failure. */
+function keepFailureText(element: { name: string; text: string } | undefined, text: string): void {
+  if (element !== undefined && isFailureElement(element)) element.text += text;
+}
+
 const JUNIT_ELEMENT_NAMES: ReadonlySet<string> = new Set(["testsuites", "testsuite", "testcase"]);
 
 /** Saxes owns the XML grammar. Local builder mutation never escapes this pure parse.
  * No DTD is accepted and no entity resolver is installed; predefined/numeric
  * XML entities are decoded by saxes, not by report-specific string rewriting. */
 function parseJunitDocument(content: string): JunitDocument {
-  type Builder = { name: string; attributes: Record<string, string>; children: Builder[]; comments: string[] };
+  type Builder = { name: string; attributes: Record<string, string>; children: Builder[]; comments: string[]; text: string };
   if (Buffer.byteLength(content, "utf8") > MAX_STRUCTURED_REPORT_BYTES) return { kind: "malformed", recognized: false };
   const stack: Builder[] = [];
   const roots: Builder[] = [];
@@ -579,7 +592,7 @@ function parseJunitDocument(content: string): JunitDocument {
     const element: Builder = {
       name: tag.uri === "" ? tag.name : `{${tag.uri}}${tag.local}`,
       attributes: Object.fromEntries(Object.values(tag.attributes).map((attribute) => [attribute.name, attribute.value])),
-      children: [], comments: [],
+      children: [], comments: [], text: "",
     };
     const parent = stack.at(-1);
     if (parent) parent.children.push(element);
@@ -587,6 +600,8 @@ function parseJunitDocument(content: string): JunitDocument {
     stack.push(element);
   });
   parser.on("closetag", () => { stack.pop(); });
+  parser.on("text", (text) => { keepFailureText(stack.at(-1), text); });
+  parser.on("cdata", (text) => { keepFailureText(stack.at(-1), text); });
   parser.on("comment", (comment) => { stack.at(-1)?.comments.push(comment); });
   // Error events are retained through close: even a late syntax error poisons
   // the entire document. Recognizing a format never authorizes invalid XML.
@@ -637,7 +652,7 @@ function sumJunitCounts(counts: readonly (JunitCounts | null)[]): JunitCounts | 
 
 function testcaseCounts(element: ReportElement): JunitCounts | null {
   const skipped = element.children.filter((child) => child.name === "skipped");
-  const failed = element.children.filter((child) => child.name === "failure" || child.name === "error");
+  const failed = element.children.filter(isFailureElement);
   // Node emits both skipped(type=todo) and failure for a failing TODO case.
   if (skipped.length > 1 || (skipped.length > 0 && failed.length > 0 && skipped[0].attributes.type !== "todo")) return null;
   return { total: 1, failed: skipped.length === 0 && failed.length > 0 ? 1 : 0, skipped: skipped.length };
@@ -776,9 +791,10 @@ export const parseTestcaseName = (raw: string | undefined): TestcaseName | null 
 /**
  * The first `<failure>`/`<error>` of a failed testcase entry: its `type`
  * (`AssertionError` for a behavioral failure, `Error` for a thrown stub or a
- * file that never loaded) and its `message`, each exactly as written, or null.
+ * file that never loaded) and its `message`, each exactly as written, or null,
+ * and the `sign` its whole text gives of why it failed (`failure-sign.ts`).
  */
-export type ReportedFailure = Readonly<{ type: string | null; message: string | null }>;
+export type ReportedFailure = Readonly<{ type: string | null; message: string | null; sign: FailureSign }>;
 
 /**
  * Where a testcase entry belongs. `file` is the entry's own `file` attribute
@@ -918,14 +934,20 @@ function projectTestcase(element: ReportElement): ReportTestcase | null {
   const classname = element.attributes.classname ?? "";
   const file = nonBlank(element.attributes.file) ?? nonBlank(classname);
   if (file === null) return null;
-  const failure = element.children.find((child) => child.name === "failure" || child.name === "error");
+  const failure = element.children.find(isFailureElement);
   return classifyTestcase({
     file,
     classname,
     name: element.attributes.name,
     skipped: element.children.some((child) => child.name === "skipped"),
-    failure: failure === undefined ? null : Object.freeze({ type: failure.attributes.type ?? null, message: failure.attributes.message ?? null }),
+    failure: failure === undefined ? null : reportedFailure(failure),
   });
+}
+
+function reportedFailure({ attributes, text }: ReportElement): ReportedFailure {
+  const type = attributes.type ?? null;
+  const message = attributes.message ?? null;
+  return Object.freeze({ type, message, sign: failureSign({ type, message, text }) });
 }
 
 /**

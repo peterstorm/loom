@@ -53,23 +53,34 @@ import { blocksRemainingLine } from "./task-record";
 
 // --- Judging an affected run ---
 
+const NO_STUBBED_CONTRACTS: ReadonlySet<string> = new Set();
+
+/**
+ * Whether a failure the gate excuses points at its test and not at missing
+ * behaviour: in its contract's RED Wave, over stubs the engine wrote, it shows
+ * neither an assertion nor a stub's marker. A report that gives no cause is not one.
+ */
+const isUnexplainedRed = ({ contract, phase, failure }: Extract<ReportTestcaseClass, { kind: "expected-red" }>, stubbed: ReadonlySet<string>): boolean =>
+  phase === "red" && failure.sign === "other" && stubbed.has(contract);
+
 /**
  * Judge one affected run: a fold over the Wave Gate's own per-testcase
  * classifier (`classifyReportTestcase`). An expected-RED failure is excused;
  * an unanchored testcase, an acceptance testcase that did not fail in its
- * contract's RED Wave and every other failure block, including a collection
+ * contract's RED Wave, one that failed there without showing why
+ * (`isUnexplainedRed`) and every other failure block, including a collection
  * error in an acceptance file. Both lists name a testcase by the
  * same file identity. A Surefire class-level error blocks naming its class
  * and exception. A zero-test entry (a class Surefire ran and found no test
  * in) is no test: a report of only those ran zero tests.
  */
-export const judgeAffectedRun: JudgeAffectedRunFn = (projection, expectation): AffectedRunVerdict => {
+export const judgeAffectedRun: JudgeAffectedRunFn = (projection, expectation, stubbed = NO_STUBBED_CONTRACTS): AffectedRunVerdict => {
   if (!projection.ok) return freeze({ kind: "unobservable", reason: `the affected runner's report could not be read: ${projection.error.message}` });
   if (projection.value.every(({ kind }) => kind === "zero-test")) return freeze({ kind: "passed", observed: "zero-tests" });
   const judged = projection.value.map((testcase) => classifyReportTestcase(expectation, testcase));
   const excused = judged.flatMap((testcase) =>
-    testcase.kind === "expected-red" ? [freeze({ file: testcase.file, name: testcase.name })] : []);
-  const failing = nonEmpty(judged.flatMap(blockingFinding));
+    testcase.kind === "expected-red" && !isUnexplainedRed(testcase, stubbed) ? [freeze({ file: testcase.file, name: testcase.name })] : []);
+  const failing = nonEmpty(judged.flatMap((testcase) => blockingFinding(testcase, stubbed)));
   if (failing !== null) return freeze({ kind: "failing", testcases: failing, excused: freeze(excused) });
   const allExcused = nonEmpty(excused);
   return allExcused === null ? freeze({ kind: "passed", observed: "some-tests" }) : freeze({ kind: "excused", excused: allExcused });
@@ -84,8 +95,8 @@ export type FinishedRunVerdict = AffectedRunVerdict | Readonly<{ kind: "failed-e
  * it. A failure in the report explains the exit, an excused one included, so
  * what else such a run lost goes unseen (ADR-0028).
  */
-export function judgeFinishedRun(exitCode: number | null, projection: JunitTestcasesResult, expectation: AcceptanceExpectation): FinishedRunVerdict {
-  const verdict = judgeAffectedRun(projection, expectation);
+export function judgeFinishedRun(exitCode: number | null, projection: JunitTestcasesResult, expectation: AcceptanceExpectation, stubbed?: ReadonlySet<string>): FinishedRunVerdict {
+  const verdict = judgeAffectedRun(projection, expectation, stubbed);
   return verdict.kind === "passed" && exitCode !== 0 ? freeze({ kind: "failed-exit", exitCode }) : verdict;
 }
 
@@ -106,7 +117,7 @@ export function outputEnds(output: Readonly<{ stdout: string; stderr: string }>)
 }
 
 /** The finding one classified testcase blocks the stop for, if any. */
-function blockingFinding(judged: ReportTestcaseClass): readonly BlockingAffectedFinding[] {
+function blockingFinding(judged: ReportTestcaseClass, stubbed: ReadonlySet<string>): readonly BlockingAffectedFinding[] {
   switch (judged.kind) {
     case "unanchored":
       return [freeze({ kind: "unanchored", file: judged.file, name: judged.name, outcome: judged.outcome, anchors: judged.anchors })];
@@ -115,6 +126,9 @@ function blockingFinding(judged: ReportTestcaseClass): readonly BlockingAffected
     case "blocking":
       return [failingFinding(judged.file, judged.failed)];
     case "expected-red":
+      return isUnexplainedRed(judged, stubbed)
+        ? [freeze({ kind: "unexplained-red", file: judged.file, name: judged.name, outcome: "failed", exception: reportedException(judged.failure) })]
+        : [];
     case "clear":
       return [];
     default: {
@@ -326,13 +340,29 @@ export const renderExcusedAcceptanceTestcase = ({ file, name }: ExcusedAcceptanc
  * One blocking affected finding as every diagnostic names it, its file shown
  * as `shown`: `'<name>' (<file>) — failed: <exception>`, `… — failed to collect: <exception>`,
  * `… — names none of its file's declared anchors (…)` (`unanchoredReason`),
- * `… — passed, but must fail in this Wave` (or `— was skipped, but …`), or, for a class-level error, which has no name, the one sentence every reader names it
+ * `… — passed, but must fail in this Wave` (or `— was skipped, but …`),
+ * `… — failed, but not by an assertion or a stub's marker: <exception>`, or, for a class-level error, which has no name, the one sentence every reader names it
  * by (`describeClassLevelError`): `<class> failed outside any one test (a
  * class-level error): <exception>`.
  */
 export function renderBlockingAffectedFinding(finding: BlockingAffectedFinding, shown: string = finding.file): string {
-  if (finding.kind === "unanchored") return `'${finding.name}' (${shown}) — ${unanchoredReason(finding.anchors)}`;
-  if (finding.kind === "not-red") return `'${finding.name}' (${shown}) — ${finding.outcome === "passed" ? "passed" : "was skipped"}, but must fail in this Wave`;
+  switch (finding.kind) {
+    case "unanchored":
+      return `'${finding.name}' (${shown}) — ${unanchoredReason(finding.anchors)}`;
+    case "not-red":
+      return `'${finding.name}' (${shown}) — ${finding.outcome === "passed" ? "passed" : "was skipped"}, but must fail in this Wave`;
+    case "unexplained-red":
+      return `'${finding.name}' (${shown}) — failed, but not by an assertion or a stub's marker: ${finding.exception}`;
+    case "failing":
+      return renderFailingFinding(finding, shown);
+    default: {
+      const unreachable: never = finding;
+      return unreachable;
+    }
+  }
+}
+
+function renderFailingFinding(finding: Extract<BlockingAffectedFinding, { kind: "failing" }>, shown: string): string {
   switch (finding.outcome) {
     case "failed":
       return `'${finding.name}' (${shown}) — failed: ${finding.exception}`;
@@ -359,6 +389,12 @@ const NOT_RED_GUIDANCE =
   "Otherwise make it decide the behaviour that is still missing. " +
   "If your Task does not write that acceptance file, leave it alone, say so and stop.";
 
+/** What an agent does about an acceptance testcase that failed of something other than missing behaviour. */
+const UNEXPLAINED_RED_GUIDANCE =
+  "Each acceptance testcase above that failed another way stopped before it asserted anything or reached a stub, so implementing the contract may never turn it green, and its file is about to be frozen. " +
+  "Put the test right: a null helper, a generator that cannot produce a value, a time limit. " +
+  "If missing behaviour really does fail this way, or your Task does not write that acceptance file, say so and stop.";
+
 /** The affected check's part of a block message: what is failing, what fails
  *  without blocking, and what the agent may do about it. */
 export function renderAffectedBlock(
@@ -376,6 +412,7 @@ export function renderAffectedBlock(
     ...lines,
     ...(testcases.some(({ kind }) => kind === "unanchored") ? ["", UNANCHORED_GUIDANCE] : []),
     ...(testcases.some(({ kind }) => kind === "not-red") ? ["", NOT_RED_GUIDANCE] : []),
+    ...(testcases.some(({ kind }) => kind === "unexplained-red") ? ["", UNEXPLAINED_RED_GUIDANCE] : []),
     ...(excused.length === 0 ? [] : ["", AFFECTED_EXCUSED_HEADING, ...excused.map((testcase) => `- ${renderExcusedAcceptanceTestcase(testcase)}`)]),
     "",
     "Failures can also come from a sibling Task editing concurrently; if your own code is correct, say that and stop.",

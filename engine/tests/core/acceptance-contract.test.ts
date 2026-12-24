@@ -1,3 +1,4 @@
+import { failureSign } from "../../src/core/failure-sign";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
@@ -81,7 +82,7 @@ const testcase = (
   classname,
   name,
   skipped: outcome === "skipped",
-  failure: outcome === "failed" ? { type: failureType, message: failureMessage } : null,
+  failure: outcome === "failed" ? { type: failureType, message: failureMessage, sign: failureSign({ type: failureType, message: failureMessage, text: "" }) } : null,
 });
 
 const RED_REPORT: readonly ReportTestcase[] = [
@@ -464,7 +465,10 @@ describe("classifyReportTestcase — the one per-testcase classification the gat
   it("names an attributed failure by its declared acceptance path, whether excused or blocking", () => {
     const red = acceptanceExpectation([contract()], TASKS, 1);
     expect(classifyReportTestcase(red, failed(ROSTER[0].name)))
-      .toEqual({ kind: "expected-red", file: ACCEPTANCE, name: ROSTER[0].name });
+      .toEqual({
+        kind: "expected-red", contract: "CT-1", phase: "red", file: ACCEPTANCE, name: ROSTER[0].name,
+        failure: { type: "AssertionError", message: null, sign: "assertion" },
+      });
     const wave2 = acceptanceExpectation([contract(FROZEN)], TASKS, 2);
     const due = failed(ROSTER[0].name);
     expect(classifyReportTestcase(wave2, due)).toEqual({ kind: "blocking", file: ACCEPTANCE, failed: due });
@@ -541,7 +545,7 @@ describe("Bun-shaped testcases — the gate attributes by file, never by the des
   // Bun writes the describe chain (empty at top level) as classname and the
   // test file as `file`; reading classname would attribute nothing.
   const bun = (name: string, classname: string, file = "tests/acceptance/payload.acceptance.test.ts"): ReportTestcase =>
-    classifyTestcase({ file, classname, name, skipped: false, failure: { type: "AssertionError", message: null } });
+    classifyTestcase({ file, classname, name, skipped: false, failure: { type: "AssertionError", message: null, sign: "assertion" } });
   it("observes, judges and classifies a describe-titled and a top-level testcase by their file", () => {
     const expectation = acceptanceExpectation([contract()], TASKS, 1);
     const cases = [bun(ROSTER[0].name, "payload"), bun(ROSTER[1].name, "")];
@@ -549,7 +553,7 @@ describe("Bun-shaped testcases — the gate attributes by file, never by the des
     expect(fact.kind === "projected" ? fact.testcases.map(({ file }) => file) : []).toEqual([ACCEPTANCE, ACCEPTANCE]);
     expect(judgeAcceptance(expectation, [fact])).toEqual({ failures: [], excusedCheckIds: ["verify"] });
     expect(classifyReportTestcase(expectation, cases[1]!))
-      .toEqual({ kind: "expected-red", file: ACCEPTANCE, name: ROSTER[1].name });
+      .toMatchObject({ kind: "expected-red", file: ACCEPTANCE, name: ROSTER[1].name });
   });
 
   it("renders an unattributed Bun testcase by its reported file, not its describe title", () => {

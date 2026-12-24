@@ -29,7 +29,7 @@ const frozen = (): AcceptanceContract => contract({
 const contractTask = task("T1", 1, [SURFACE.types, SURFACE.acceptance]);
 const report = (cases: readonly ReportTestcase[]) => ({ ok: true as const, value: cases });
 const testcase = (name: string, outcome: ReportTestcase["outcome"], file: string = SURFACE.acceptance, failureType = "AssertionError"): ReportTestcase =>
-  classifyTestcase({ file, classname: file, name, skipped: outcome === "skipped", failure: outcome === "failed" ? { type: failureType, message: null } : null });
+  classifyTestcase({ file, classname: file, name, skipped: outcome === "skipped", failure: outcome === "failed" ? { type: failureType, message: null, sign: "assertion" } : null });
 const REPORT_DIGEST = digest("e");
 
 describe("stopCheckExpectation", () => {

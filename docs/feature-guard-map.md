@@ -1623,6 +1623,7 @@ distill-task.ts — the one engine-added Task a Wave carries (ADR-0068) ·
 emission-ingestion/observation/tool.ts — the emission vocabulary and frozen registry ·
 engine-runtime-paths.ts — repository paths the engine writes while an attempt is live ·
 exact-data.ts — exact own-data snapshots of untrusted JSON-shaped values ·
+failure-sign.ts — what a failed testcase shows of why it failed: an assertion, a stub's marker, no stated cause, or something else (loom#250) ·
 family-sites.ts — the family-site metric (counting raw second sites) ·
 file-reference.ts — File References: whether one repository file references another (a path spelled, a TS/JS import resolved as TypeScript maps it, a JVM class or Rust module name), shared by the Pinning Test and Removal rules (ADR-0143) ·
 findings.ts/findings-shape.ts — Finding identity (agent, ordinal) and shape ·
