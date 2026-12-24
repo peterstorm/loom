@@ -118,7 +118,7 @@ describe("captureDecomposeStop", () => {
     const defective = singleTaskPayload(plan, { extra: true });
     const defects = [
       "Task T1: unknown field \"extra\"; a decompose Task carries exactly id, description, agent, wave, depends_on, spec_anchors, " +
-        "spec_contributions, verification_policy, plan_context, file_list, judged_paths, plan_obligations, pinning_waivers, removed_symbols, reshaped_types, deleted_files",
+        "spec_contributions, verification_policy, plan_context, file_list, judged_paths, plan_obligations, pinning_waivers, removed_symbols, reshaped_types, deleted_files, may_change_files",
       MISSING_DEPENDS_ON,
     ] as const;
 

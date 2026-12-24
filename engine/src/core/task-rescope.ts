@@ -31,6 +31,11 @@
  * longer reshapes that type, and one that takes a waived file no longer waives
  * it (`rescopedReshapes`).
  *
+ * `--may-change-file` marks a path of the resulting file list a May-Change
+ * File (ADR-0174): the Task may write it and owes no change to it. This is the
+ * repair for a Task that settled failed only because a file it listed rightly
+ * stayed as it was. A path that is removed or declared deleted loses its mark.
+ *
  * Pure: the shell observes the added files' baselines (`rescopeBaselineDuty`
  * says which, at which revision) and commits the result.
  */
@@ -44,6 +49,7 @@ import { coupledSetGaps, coupledSetKey, describeCoupledSetGap } from "./coupled-
 import { declaredAsGone, declaredDeletions, deletedFilesField } from "./declared-deletions";
 import { isDistillTask } from "./distill-task";
 import { flagEntryRefusal, parseFileListEntry } from "./file-list-entry";
+import { mayChangeFiles, mayChangeFilesField, mayChangeProblem } from "./may-change-files";
 import type { DomainResult } from "./orchestration-contract";
 import { derivePendingTaskProof, redThenGreenScope, taskRedThenGreenEra, testFileTaskFiles, type TestsOnlyScope } from "./proof-obligations";
 import { parseReviewPath } from "./review-packet";
@@ -65,7 +71,8 @@ import type { Task, TaskGraph, TaskRescopedEdit } from "../types";
 
 export const TASK_RESCOPE_USAGE =
   "Usage: helper orchestration rescope-task --task <id> [--add-file <path>]... [--add-sealed-file <path>]... " +
-  "[--remove-file <path>]... [--delete-file <path>]... [--waive-file <path>]... --reason <text>";
+  "[--remove-file <path>]... [--delete-file <path>]... [--waive-file <path>]... " +
+  "[--may-change-file <path>]... --reason <text>";
 
 /** One path to add, and whether it was named with `--add-sealed-file` (it must then be one a completed Wave sealed). */
 export type RescopeAddition = Readonly<{ path: string; sealed: boolean }>;
@@ -79,6 +86,8 @@ export type TaskRescopeRequest = Readonly<{
   delete: readonly string[];
   /** Files to waive for every type the Task reshapes (ADR-0168); none may be in the resulting file list. */
   waive: readonly string[];
+  /** Paths to declare May-Change Files (ADR-0174); each must be in the resulting file list. */
+  mayChange: readonly string[];
   reason: string;
 }>;
 
@@ -108,6 +117,8 @@ export type TaskRescopeRefusal = Readonly<{
     | "path-not-deletable"
     /** A `--waive-file` path of a Task that reshapes no type, or one the resulting file list holds (ADR-0168). */
     | "path-not-waivable"
+    /** A `--may-change-file` path outside the resulting file list or declared deleted, or a file list left with no file that must change (ADR-0174). */
+    | "path-not-may-change"
     | "empty-file-list"
     | "unprovable-scope"
     | "contract-writer"
@@ -141,18 +152,24 @@ const refuse = (kind: TaskRescopeRefusal["kind"], message: string): DomainResult
 /** Every flag `rescope-task` takes. */
 const RESCOPE_TASK_FLAGS: ReadonlySet<string> = new Set([
   "--task", "--reason", "--add-file", "--add-sealed-file", "--remove-file", "--delete-file", "--waive-file",
+  "--may-change-file",
 ]);
 
 /** Why the paths a request names contradict each other, or name none; null when they do not. */
-function pathListProblem({ add, remove, deletions, waive }: Readonly<Record<"add" | "remove" | "deletions" | "waive", readonly string[]>>): string | null {
+function pathListProblem(
+  { add, remove, deletions, waive, mayChange }: Readonly<Record<"add" | "remove" | "deletions" | "waive" | "mayChange", readonly string[]>>,
+): string | null {
   const named = [...add, ...remove];
-  if (named.length + deletions.length + waive.length === 0) {
-    return "name at least one --add-file, --add-sealed-file, --remove-file, --delete-file or --waive-file";
+  const lists = [named, deletions, waive, mayChange];
+  if (lists.every((paths) => paths.length === 0)) {
+    return "name at least one --add-file, --add-sealed-file, --remove-file, --delete-file, --waive-file or --may-change-file";
   }
-  const repeated = [named, deletions, waive].flatMap((paths) => paths.filter((path, index) => paths.indexOf(path) !== index))[0];
+  const repeated = lists.flatMap((paths) => paths.filter((path, index) => paths.indexOf(path) !== index))[0];
   if (repeated !== undefined) return `${repeated} is named twice`;
   const removedDeletion = deletions.find((path) => remove.includes(path));
   if (removedDeletion !== undefined) return `${removedDeletion} is both removed and declared deleted`;
+  const owedChange = mayChange.find((path) => remove.includes(path) || deletions.includes(path));
+  if (owedChange !== undefined) return `${owedChange} is marked as one that may stay unchanged, and also removed or declared deleted`;
   const addedWaiver = waive.find((path) => add.includes(path));
   return addedWaiver === undefined ? null : `${addedWaiver} is both added and waived`;
 }
@@ -160,10 +177,12 @@ function pathListProblem({ add, remove, deletions, waive }: Readonly<Record<"add
 /**
  * Exactly one `--task`, one non-blank `--reason`, and any number of distinct
  * repository-relative `--add-file`, `--add-sealed-file`, `--remove-file`,
- * `--delete-file` and `--waive-file` paths, at least one in all. No path is
- * named twice among the additions and removals, none twice among the deletions
- * or the waivers, none is both removed and declared deleted, and none both
- * added and waived; a path may be added and declared deleted.
+ * `--delete-file`, `--waive-file` and `--may-change-file` paths, at least one
+ * in all. No path is named twice among the additions and removals, none twice
+ * among the deletions, the waivers or the May-Change Files, none is both
+ * removed and declared deleted, none both added and waived, and no May-Change
+ * File is removed or declared deleted; a path may be added and declared
+ * deleted, or added and marked.
  */
 export function parseTaskRescopeArgs(args: readonly string[]): DomainResult<TaskRescopeRequest, string> {
   const fail = (problem: string) => freeze({ ok: false as const, error: `${problem}. ${TASK_RESCOPE_USAGE}` });
@@ -173,6 +192,7 @@ export function parseTaskRescopeArgs(args: readonly string[]): DomainResult<Task
   const remove: string[] = [];
   const deletions: string[] = [];
   const waive: string[] = [];
+  const mayChange: string[] = [];
   for (let index = 0; index < args.length; index += 2) {
     const flag = args[index];
     const value = args[index + 1];
@@ -191,25 +211,29 @@ export function parseTaskRescopeArgs(args: readonly string[]): DomainResult<Task
       if (!path.ok) return fail(path.errors.join("; "));
       remove.push(path.value);
     } else {
-      // An added, deleted or waived path names a file: never a glob or directory (ADR-0142).
+      // An added, deleted, waived or marked path names a file: never a glob or directory (ADR-0142).
       const path = parseFileListEntry(value, flag);
       if (!path.ok) return fail(flagEntryRefusal(flag, value, path.error));
       if (flag === "--delete-file") deletions.push(path.value);
       else if (flag === "--waive-file") waive.push(path.value);
+      else if (flag === "--may-change-file") mayChange.push(path.value);
       else add.push(freeze({ path: path.value, sealed: flag === "--add-sealed-file" }));
     }
   }
   if (task === undefined) return fail("--task must name the Task to re-scope");
   const taskId = parseTaskId(task, "--task");
   if (!taskId.ok) return fail(taskId.error.errors.join("; "));
-  const conflict = pathListProblem({ add: add.map(({ path }) => path), remove, deletions, waive });
+  const conflict = pathListProblem({ add: add.map(({ path }) => path), remove, deletions, waive, mayChange });
   if (conflict !== null) return fail(conflict);
   if (reason === undefined) return fail("--reason must say why the plan changes");
   const parsedReason = parsePlanEditReason(reason);
   if (!parsedReason.ok) return fail(`--reason ${parsedReason.error}`);
   return freeze({
     ok: true as const,
-    value: freeze({ taskId: taskId.value, add: freeze(add), remove: freeze(remove), delete: freeze(deletions), waive: freeze(waive), reason: parsedReason.value }),
+    value: freeze({
+      taskId: taskId.value, add: freeze(add), remove: freeze(remove), delete: freeze(deletions), waive: freeze(waive),
+      mayChange: freeze(mayChange), reason: parsedReason.value,
+    }),
   });
 }
 
@@ -341,8 +365,40 @@ function baselineRefusal(task: PendingTask, added: readonly string[], observed: 
   return unread.length === 0 ? null : `the start_sha baseline of ${unread.join(", ")} was not observed`;
 }
 
+/** A re-scoped Task's declarations over its new file list. */
+type RescopedFiles = Readonly<{
+  fileList: readonly string[];
+  deleted: readonly string[];
+  mayChange: readonly string[];
+  reshapes: readonly TypeReshape[];
+}>;
+
 /**
- * The Task with its new file list, Declared Deletions and Type Reshapes: a Proof re-derived
+ * The May-Change Files of a re-scoped Task, in `fileList` order: the ones it
+ * had and the newly `marking` ones, less a path that left the file list or is
+ * now declared deleted. Refused when a marked path is not the Task's to mark,
+ * or when no file would be left that must change (`mayChangeProblem`).
+ */
+function rescopedMayChange(
+  task: Task,
+  marking: readonly string[],
+  { fileList, deleted }: Pick<RescopedFiles, "fileList" | "deleted">,
+): DomainResult<readonly string[], TaskRescopeRefusal> {
+  const unlisted = marking.filter((path) => !fileList.includes(path));
+  if (unlisted.length > 0) {
+    return refuse("path-not-may-change", `${unlisted.join(", ")} ${unlisted.length === 1 ? "is" : "are"} not in ${task.id}'s file_list; ` +
+      "only a file it declares may stay unchanged, so add it with --add-file in the same re-scope");
+  }
+  const kept = mayChangeFiles(task).filter((path) => !deleted.includes(path));
+  const mayChange = fileList.filter((path) => marking.includes(path) || kept.includes(path));
+  const problem = mayChangeProblem({ fileList, deleted }, mayChange);
+  return problem === null
+    ? freeze({ ok: true as const, value: freeze(mayChange) })
+    : refuse("path-not-may-change", `${task.id}'s may_change_files ${problem}`);
+}
+
+/**
+ * The Task with its new file list, Declared Deletions, May-Change Files and Type Reshapes: a Proof re-derived
  * for it, the population baseline extended by `observed` (absent when the
  * Task had none), the attempt baseline cleared, and recorded skeleton
  * outcomes of removed paths dropped. A tests-only (ADR-0093) or refactor
@@ -352,11 +408,11 @@ function baselineRefusal(task: PendingTask, added: readonly string[], observed: 
 function rescopedTask(
   graph: TaskGraph,
   task: PendingTask,
-  files: Readonly<{ fileList: readonly string[]; deleted: readonly string[]; reshapes: readonly TypeReshape[] }>,
+  files: RescopedFiles,
   observed: ObservedBaselines | null,
   reopenScope: RescopedReopenScope | undefined,
 ): Task {
-  const { fileList, deleted, reshapes } = files;
+  const { fileList, deleted, mayChange, reshapes } = files;
   const scope = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
   const baselineOf = new Map([...(task.artifact_baseline ?? []), ...(observed?.entries ?? [])].map((entry) => [entry.artifact, entry] as const));
   const artifactBaseline = task.artifact_baseline === undefined
@@ -367,12 +423,13 @@ function rescopedTask(
     }));
   const {
     attempt_artifact_baseline: _staleAttemptBaseline, reopen_scope: _staleScope, deleted_files: _staleDeletions,
-    reshaped_types: _staleReshapes, ...rest
+    may_change_files: _staleMayChange, reshaped_types: _staleReshapes, ...rest
   } = task;
   return freeze({
     ...rest,
     file_list: freeze(fileList),
     ...deletedFilesField(deleted),
+    ...mayChangeFilesField(mayChange),
     ...reshapedTypesField(reshapes),
     ...(artifactBaseline === undefined ? {} : { artifact_baseline: artifactBaseline }),
     ...(task.skeleton_outcomes === undefined
@@ -383,7 +440,7 @@ function rescopedTask(
       verificationPolicy: taskVerificationPolicy(task),
       declaredArtifacts: fileList,
       ...taskArtifactScope(
-        { agent: task.agent, implementation_attestation: task.implementation_attestation, reopen_scope: reopenScope },
+        { agent: task.agent, implementation_attestation: task.implementation_attestation, reopen_scope: reopenScope, may_change_files: mayChange },
         testFileTaskFiles(scope, declaredTaskFiles({ ...task, file_list: fileList, deleted_files: deleted })),
       ),
       redThenGreen: taskRedThenGreenEra(scope, task.id),
@@ -412,7 +469,7 @@ type RescopedReopenScope = TestsOnlyScope | RefactorScope;
 function rescopedReopenScope(
   graph: TaskGraph,
   task: Task,
-  files: Readonly<{ fileList: readonly string[]; deleted: readonly string[] }>,
+  files: Pick<RescopedFiles, "fileList" | "deleted">,
 ): DomainResult<RescopedReopenScope | undefined, TaskRescopeRefusal> {
   if (task.reopen_scope === undefined) return freeze({ ok: true as const, value: undefined });
   if (isCommentsOnlyScope(task.reopen_scope)) {
@@ -437,8 +494,9 @@ function rescopedReopenScope(
  * them at the revision `rescopeBaselineDuty` named; they must be read at the
  * Task's `start_sha` and cover every added path when the Task carries a
  * population baseline. Idempotent: a request whose additions are all present,
- * whose removals are all absent, whose deletions are all declared and whose
- * waivers are all recorded changes nothing.
+ * whose removals are all absent, whose deletions are all declared, whose
+ * waivers are all recorded and whose May-Change Files are all marked changes
+ * nothing.
  */
 export function rescopeTask(
   graph: TaskGraph,
@@ -459,7 +517,8 @@ export function rescopeTask(
   const declaring = request.delete.filter((path) => !alreadyDeleted.includes(path));
   const declaredReshapes = reshapedTypes(task);
   const waiving = request.waive.filter((path) => declaredReshapes.length === 0 || declaredReshapes.some((reshape) => !waives(reshape, path)));
-  if (added.length + removed.length + declaring.length + waiving.length === 0) {
+  const marking = request.mayChange.filter((path) => !mayChangeFiles(task).includes(path));
+  if ([added, removed, declaring, waiving, marking].every((paths) => paths.length === 0)) {
     return freeze({ ok: true as const, value: freeze({ kind: "unchanged" as const, taskId: request.taskId }) });
   }
   if (task.status !== "pending") return refuse("not-pending", `${task.id} is ${task.status}; only a pending Task is re-scoped (reopen it first)`);
@@ -505,7 +564,9 @@ export function rescopeTask(
   }
   // A removed path leaves the file list, and its declaration with it.
   const deleted = fileList.filter((path) => alreadyDeleted.includes(path) || declaring.includes(path));
-  const files = freeze({ fileList, deleted, reshapes });
+  const mayChange = rescopedMayChange(task, marking, { fileList, deleted });
+  if (!mayChange.ok) return mayChange;
+  const files = freeze({ fileList, deleted, mayChange: mayChange.value, reshapes });
   const scopeProblem = taskTestFileProblem(
     { ...declaredTaskFiles({ ...task, file_list: fileList, deleted_files: deleted }), policy: taskVerificationPolicy(task) },
     { manifest: graph.verification_manifest, contracts: graph.acceptance_contracts ?? [] },
@@ -534,7 +595,8 @@ export function rescopeTask(
   const audit = taskRescopedEdit({
     wave: task.wave, taskId: task.id, added, removed, baselineRevision: baselineRevisionFor(task, added),
     sealed: additions.flatMap(({ path, sealed }) => (sealed ? [path] : [])),
-    deleted: deleted.filter((path) => declaring.includes(path)), waived: waiving, reason: request.reason,
+    deleted: deleted.filter((path) => declaring.includes(path)), waived: waiving,
+    mayChange: mayChange.value.filter((path) => marking.includes(path)), reason: request.reason,
   });
   // Every input was proven above (parsed paths, a change, the reason); a refusal here is a broken invariant.
   if (!audit.ok) throw new Error(`rescope-task built an invalid audit: ${audit.error}`);

@@ -229,7 +229,7 @@ describe("rescope-task shell", () => {
 
   it("refuses malformed arguments before reading any graph", async () => {
     const result = await createRescopeTaskOperation(quiescentActivity, noRead)(["--task", "T1", "--reason", "r"]);
-    expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("name at least one --add-file, --add-sealed-file, --remove-file, --delete-file or --waive-file") });
+    expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("name at least one --add-file, --add-sealed-file, --remove-file, --delete-file, --waive-file or --may-change-file") });
   });
 
   it("refuses without writing while a subagent is active", async () => {
@@ -279,6 +279,25 @@ describe("rescope-task --delete-file (loom#340, ADR-0134)", () => {
       added: [], removed: [], deleted: ["src/t1-legacy.test.ts"], baselineRevision: null, reason: "the rewrite retires the legacy test",
     }]);
     expect(stdout.join("")).toContain("T1 re-scoped: declared deleted src/t1-legacy.test.ts.");
+  });
+});
+
+describe("rescope-task --may-change-file (loom#366, ADR-0174)", () => {
+  it("marks a listed file, audits it and says so; a repeat says nothing changed", async () => {
+    const statePath = installState(pendingTask("T1", ["src/t1.ts", "src/t1.test.ts", "bun.lock"]));
+    const args = ["--task", "T1", "--may-change-file", "bun.lock", "--reason", "no dependency moved"];
+    const said = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      expect(await createRescopeTaskOperation(quiescentActivity, noRead)(args)).toEqual({ kind: "allow" });
+      expect(said.mock.calls.at(-1)?.[0]).toContain("T1 re-scoped: may now stay unchanged: bun.lock. ");
+      expect(await createRescopeTaskOperation(quiescentActivity, noRead)(args)).toEqual({ kind: "allow" });
+      expect(said.mock.calls.at(-1)?.[0]).toBe("T1's file_list, Declared Deletions, waivers and May-Change Files already match; nothing changed.\n");
+    } finally {
+      said.mockRestore();
+    }
+    const graph = written(statePath);
+    expect(graph.tasks.find(({ id }) => id === "T1")?.may_change_files).toEqual(["bun.lock"]);
+    expect(graph.wave_plan_edits).toMatchObject([{ added: [], removed: [], mayChange: ["bun.lock"] }]);
   });
 });
 

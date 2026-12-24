@@ -56,7 +56,8 @@ export type ProofObligation =
   | Readonly<{ kind: "new-tests" }>
   | Readonly<{ kind: "red-then-green" }>
   | Readonly<{ kind: "attempt-scope-attested" }>
-  | Readonly<{ kind: "declared-artifact-changed"; artifact: string }>
+  /** `mayStayUnchanged` marks a May-Change File (ADR-0174): leaving it as it was is no failure. Absent on every other artifact. */
+  | Readonly<{ kind: "declared-artifact-changed"; artifact: string; mayStayUnchanged?: true }>
   | Readonly<{ kind: "declared-artifact-attested"; artifact: string }>
   | Readonly<{ kind: "behaviour-preserved" }>
   /** A tests-only attempt (ADR-0093): at least one of `testFiles` changed since
@@ -82,6 +83,7 @@ export type ProofObligation =
    *  the pre-implementation bytes, before the epoch's first implementation write. */
   | Readonly<{ kind: "green-before-implementation-write"; testFiles: NonEmpty<string> }>;
 
+type ArtifactChangedObligation = Extract<ProofObligation, { kind: "declared-artifact-changed" }>;
 type ImplementationChangedObligation = Extract<ProofObligation, { kind: "implementation-changed" }>;
 type GreenBeforeWriteObligation = Extract<ProofObligation, { kind: "green-before-implementation-write" }>;
 
@@ -396,14 +398,16 @@ const isDeclaredArtifactExpectation = (value: unknown): value is DeclaredArtifac
  * `taskArtifactScope` is the one reader of a Task that builds it.
  */
 export type ArtifactScopeInput =
-  | Readonly<{ declaredArtifactExpectation: DeclaredArtifactExpectation; testsOnly?: never; testFileTask?: never; commentsOnly?: never; refactor?: never }>
-  | Readonly<{ declaredArtifactExpectation?: never; testsOnly: TestsOnlyScope; testFileTask?: never; commentsOnly?: never; refactor?: never }>
+  /** `mayChange`: the May-Change Files among the declared artifacts (ADR-0174). Only the `changed` expectation has any. */
+  | Readonly<{ declaredArtifactExpectation: "changed"; mayChange?: readonly string[]; testsOnly?: never; testFileTask?: never; commentsOnly?: never; refactor?: never }>
+  | Readonly<{ declaredArtifactExpectation: Exclude<DeclaredArtifactExpectation, "changed">; mayChange?: never; testsOnly?: never; testFileTask?: never; commentsOnly?: never; refactor?: never }>
+  | Readonly<{ declaredArtifactExpectation?: never; mayChange?: never; testsOnly: TestsOnlyScope; testFileTask?: never; commentsOnly?: never; refactor?: never }>
   /** A Test-File Task (ADR-0144): its test files, the whole of its kept `file_list` (`testFileTaskFiles`). */
-  | Readonly<{ declaredArtifactExpectation?: never; testsOnly?: never; testFileTask: NonEmpty<string>; commentsOnly?: never; refactor?: never }>
+  | Readonly<{ declaredArtifactExpectation?: never; mayChange?: never; testsOnly?: never; testFileTask: NonEmpty<string>; commentsOnly?: never; refactor?: never }>
   /** A comments-only reopening (ADR-0149). */
-  | Readonly<{ declaredArtifactExpectation?: never; testsOnly?: never; testFileTask?: never; commentsOnly: CommentsOnlyProofScope; refactor?: never }>
+  | Readonly<{ declaredArtifactExpectation?: never; mayChange?: never; testsOnly?: never; testFileTask?: never; commentsOnly: CommentsOnlyProofScope; refactor?: never }>
   /** A refactor reopening (ADR-0151). */
-  | Readonly<{ declaredArtifactExpectation?: never; testsOnly?: never; testFileTask?: never; commentsOnly?: never; refactor: RefactorProofScope }>;
+  | Readonly<{ declaredArtifactExpectation?: never; mayChange?: never; testsOnly?: never; testFileTask?: never; commentsOnly?: never; refactor: RefactorProofScope }>;
 
 /**
  * Small decomposition-owned input from which obligations are deterministically
@@ -698,8 +702,8 @@ export type ProofEvidence =
   | Readonly<{ kind: "attempt-scope-attested" }>
   /** The artifact's bytes changed, or, with `basis`, it was left byte-identical
    *  for a reason the basis names: a frozen path of a contract the Task writes
-   *  (ADR-0104), or a member of a coupled file set another declared member of
-   *  which changed (ADR-0137). Every record written before ADR-0104 carries no
+   *  (ADR-0104), a member of a coupled file set another declared member of
+   *  which changed (ADR-0137), or a May-Change File (ADR-0174). Every record written before ADR-0104 carries no
    *  `basis`. */
   | Readonly<{ kind: "declared-artifact-changed"; artifact: string; basis?: DeclaredArtifactChangedBasis }>
   | Readonly<{ kind: "declared-artifact-attested"; artifact: string }>
@@ -750,8 +754,15 @@ export type FreezeHoldBasis = Readonly<{ kind: "held-for-freeze"; contract: stri
  */
 export type CoupledSetChangeBasis = Readonly<{ kind: "coupled-set-changed"; changed: string }>;
 
+/**
+ * Why an unchanged declared artifact still satisfies `declared-artifact-changed`
+ * (ADR-0174): its obligation marks it a May-Change File, one the Task may
+ * write but owes no change to.
+ */
+export type MayChangeBasis = Readonly<{ kind: "may-stay-unchanged" }>;
+
 /** Every reason an unchanged declared artifact is still satisfied. */
-export type DeclaredArtifactChangedBasis = FreezeHoldBasis | CoupledSetChangeBasis;
+export type DeclaredArtifactChangedBasis = FreezeHoldBasis | CoupledSetChangeBasis | MayChangeBasis;
 
 export type PendingProofResult = Readonly<{
   state: "pending";
@@ -837,7 +848,7 @@ export function deriveProofObligations(input: ProofObligationInput): NonEmpty<Pr
     ...(input.redThenGreen !== undefined && redThenGreenRule(input.redThenGreen, policy)
       ? [Object.freeze({ kind: "red-then-green" as const })]
       : []),
-    ...scopeObligations(expectation, artifacts),
+    ...scopeObligations(expectation, artifacts, normalizedPaths(input.mayChange ?? [])),
   ];
   return nonEmptyOf(Object.freeze({ kind: "task-completed" }), ...tail);
 }
@@ -920,11 +931,19 @@ function testsPassObligation(testFiles: NonEmpty<string>, policy: VerificationPo
     : Object.freeze({ kind: "test-files-pass", testFiles });
 }
 
-/** The obligations the declared artifacts owe under one expectation, in artifact order. */
-function scopeObligations(expectation: DeclaredArtifactExpectation, artifacts: readonly string[]): readonly ProofObligation[] {
+/** The mark is left out, not false, when there is none, so earlier records stay byte-identical. */
+const artifactChangedObligation = (artifact: string, mayStayUnchanged: boolean): ArtifactChangedObligation =>
+  Object.freeze({ kind: "declared-artifact-changed", artifact, ...(mayStayUnchanged ? { mayStayUnchanged } : {}) });
+
+/** The obligations the declared artifacts owe under one expectation, in artifact order; `mayChange` marks those that may stay as they were (ADR-0174). */
+function scopeObligations(
+  expectation: DeclaredArtifactExpectation,
+  artifacts: readonly string[],
+  mayChange: readonly string[],
+): readonly ProofObligation[] {
   switch (expectation) {
     case "changed":
-      return artifacts.map((artifact) => Object.freeze({ kind: "declared-artifact-changed" as const, artifact }));
+      return artifacts.map((artifact) => artifactChangedObligation(artifact, mayChange.includes(artifact)));
     case "attested":
       return [
         Object.freeze({ kind: "attempt-scope-attested" as const }),
@@ -1051,19 +1070,21 @@ const holdingContract = (observed: ObservedProofEvidence, artifact: string): str
   observed.contractTask.heldForFreeze.find((held) => samePlanPath(held.artifact, artifact))?.contract;
 
 /**
- * Unchanged, the basis that still satisfies `artifact`: a freeze hold first
- * (ADR-0104), then the first of `declared` that is another member of its
- * coupled file set and changed (ADR-0137).
+ * Unchanged, the basis that still satisfies the obligation's artifact: a
+ * freeze hold first (ADR-0104), then the first of `declared` that is another
+ * member of its coupled file set and changed (ADR-0137), then the
+ * obligation's own mark that it may stay as it was (ADR-0174).
  */
 const unchangedBasis = (
   observed: ObservedProofEvidence,
-  artifact: string,
+  { artifact, mayStayUnchanged }: ArtifactChangedObligation,
   declared: readonly string[],
 ): DeclaredArtifactChangedBasis | undefined => {
   const contract = holdingContract(observed, artifact);
   if (contract !== undefined) return Object.freeze({ kind: "held-for-freeze", contract });
   const changed = declared.find((member) => coupledWith(artifact, member) && changedPaths(observed).includes(member));
-  return changed === undefined ? undefined : Object.freeze({ kind: "coupled-set-changed", changed });
+  if (changed !== undefined) return Object.freeze({ kind: "coupled-set-changed", changed });
+  return mayStayUnchanged === true ? Object.freeze({ kind: "may-stay-unchanged" }) : undefined;
 };
 
 /**
@@ -1072,12 +1093,13 @@ const unchangedBasis = (
  * refused as `still unimplemented` rather than as `not-changed`. Then the
  * artifact is satisfied when it changed (engine bytes were already
  * subtracted from `filesModified`, FR-012), or, unchanged, when it is a
- * frozen path its contract writer holds for the freeze (ADR-0104), or a
+ * frozen path its contract writer holds for the freeze (ADR-0104), a
  * member of a coupled file set another member of which, among `declared`
- * (every artifact the Proof owes a change), changed (ADR-0137).
+ * (the artifact of every such obligation), changed (ADR-0137), or a
+ * May-Change File (ADR-0174).
  */
 const evaluateDeclaredArtifactChanged = (
-  obligation: Extract<ProofObligation, { kind: "declared-artifact-changed" }>,
+  obligation: ArtifactChangedObligation,
   observed: ObservedProofEvidence,
   declared: readonly string[],
 ): EvaluatedProofResult => {
@@ -1097,13 +1119,13 @@ const evaluateDeclaredArtifactChanged = (
   if (changedPaths(observed).includes(artifact)) {
     return Object.freeze({ state: "satisfied", obligation, evidence: Object.freeze({ kind: "declared-artifact-changed", artifact }) });
   }
-  const basis = unchangedBasis(observed, artifact, declared);
+  const basis = unchangedBasis(observed, obligation, declared);
   return basis === undefined
     ? Object.freeze({ state: "failed", obligation, failure: Object.freeze({ kind: "declared-artifact-not-changed", artifact }) })
     : Object.freeze({ state: "satisfied", obligation, evidence: Object.freeze({ kind: "declared-artifact-changed", artifact, basis }) });
 };
 
-/** The artifacts a Proof owes a change, in obligation order: what a coupled member may be rescued by (ADR-0137). */
+/** The artifacts of a Proof's `declared-artifact-changed` obligations, in order: what a coupled member may be rescued by when it changed (ADR-0137). */
 const declaredChangedArtifacts = (obligations: readonly ProofObligation[]): readonly string[] =>
   Object.freeze(obligations.flatMap((obligation) => obligation.kind === "declared-artifact-changed" ? [obligation.artifact] : []));
 
@@ -1601,11 +1623,19 @@ export function parseProofObligation(raw: unknown, path = "obligation"): ProofPa
     return parseExactRecordArm<ProofObligation>(raw, path, ["kind"], () =>
       ok(Object.freeze({ kind })));
   }
-  if (raw.kind === "declared-artifact-changed" || raw.kind === "declared-artifact-attested") {
-    const kind = raw.kind;
+  if (raw.kind === "declared-artifact-changed") {
+    return parseExactRecordArm<ProofObligation>(raw, path, ["kind", "artifact", "mayStayUnchanged"], () => {
+      const artifact = parseNonEmptyString(raw.artifact, `${path}.artifact`);
+      if (!artifact.ok) return artifact;
+      return raw.mayStayUnchanged === undefined || raw.mayStayUnchanged === true
+        ? ok(artifactChangedObligation(artifact.value, raw.mayStayUnchanged === true))
+        : fail([`${path}.mayStayUnchanged must be true when present`]);
+    });
+  }
+  if (raw.kind === "declared-artifact-attested") {
     return parseExactRecordArm<ProofObligation>(raw, path, ["kind", "artifact"], () => {
       const artifact = parseNonEmptyString(raw.artifact, `${path}.artifact`);
-      return artifact.ok ? ok(Object.freeze({ kind, artifact: artifact.value })) : artifact;
+      return artifact.ok ? ok(Object.freeze({ kind: "declared-artifact-attested", artifact: artifact.value })) : artifact;
     });
   }
   if (raw.kind === "test-file-task-changed") {
@@ -2295,7 +2325,7 @@ function parseBehaviourPreservedBasis(raw: unknown, path: string): ProofParseRes
   return fail([`${path}.kind must be unchanged, restored, or tests-passed`]);
 }
 
-/** A `declared-artifact-changed` basis, each arm exactly: a freeze hold (ADR-0104) or a changed coupled member (ADR-0137). */
+/** A `declared-artifact-changed` basis, each arm exactly: a freeze hold (ADR-0104), a changed coupled member (ADR-0137) or a May-Change File (ADR-0174). */
 function parseDeclaredArtifactChangedBasis(raw: unknown, path: string): ProofParseResult<DeclaredArtifactChangedBasis> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
   // `raw.kind` is wire data, an open domain: `.otherwise` names the unknown kind.
@@ -2308,7 +2338,9 @@ function parseDeclaredArtifactChangedBasis(raw: unknown, path: string): ProofPar
       const changed = parseNonEmptyString(raw.changed, `${path}.changed`);
       return changed.ok ? ok(Object.freeze({ kind: "coupled-set-changed", changed: changed.value })) : changed;
     }))
-    .otherwise(() => fail([`${path}.kind must be held-for-freeze or coupled-set-changed`]));
+    .with("may-stay-unchanged", (kind) =>
+      parseExactRecordArm<DeclaredArtifactChangedBasis>(raw, path, ["kind"], () => ok(Object.freeze({ kind }))))
+    .otherwise(() => fail([`${path}.kind must be held-for-freeze, coupled-set-changed or may-stay-unchanged`]));
 }
 
 /** The `declared-artifact-changed` arm: plain when the bytes changed (every
@@ -2590,6 +2622,29 @@ function coupledSetBasisErrors(results: readonly ProofObligationResult[]): reado
   });
 }
 
+/**
+ * What a `may-stay-unchanged` basis rests on (ADR-0174): the mark is on the
+ * Proof's own obligation and on its result alike, and only a marked artifact
+ * is satisfied for staying as it was. So a stored result cannot excuse a file
+ * the Task owes a change to.
+ */
+function mayChangeErrors(obligations: readonly ProofObligation[], results: readonly ProofObligationResult[]): readonly string[] {
+  return obligations.flatMap((obligation, index) => {
+    const result = results[index];
+    if (obligation.kind !== "declared-artifact-changed" || result?.obligation.kind !== "declared-artifact-changed") return [];
+    const excused = result.state === "satisfied" && result.evidence.kind === "declared-artifact-changed" &&
+      result.evidence.basis?.kind === "may-stay-unchanged";
+    return [
+      ...(obligation.mayStayUnchanged === result.obligation.mayStayUnchanged
+        ? []
+        : [`proof.results[${index}].obligation.mayStayUnchanged must equal its obligation's`]),
+      ...(excused && obligation.mayStayUnchanged !== true
+        ? [`proof.results[${index}].evidence.basis may-stay-unchanged needs an obligation marked mayStayUnchanged`]
+        : []),
+    ];
+  });
+}
+
 function parseProofParts(raw: Record<string, unknown>): ProofParseResult<ParsedProofParts> {
   const obligations = parseNonEmptyArray(raw.obligations, "proof.obligations", parseProofObligation);
   const results = parseNonEmptyArray(raw.results, "proof.results", parseProofObligationResult);
@@ -2604,6 +2659,7 @@ function parseProofParts(raw: Record<string, unknown>): ProofParseResult<ParsedP
     }
   });
   errors.push(...coupledSetBasisErrors(results.value));
+  errors.push(...mayChangeErrors(obligations.value, results.value));
   errors.push(...testsOnlyShapeErrors(obligations.value, results.value));
   errors.push(...refactorShapeErrors(obligations.value, results.value));
   return errors.length > 0

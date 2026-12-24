@@ -10,8 +10,19 @@ import {
   settleImplementationAttempt,
   type ImplementationAttemptSettlementReceipt,
 } from "../../src/core/implementation-completion";
-import { derivePendingTaskProof, type TaskProof } from "../../src/core/proof-obligations";
-import { reportSettlement, settlementRemedy, type SettledTransition } from "../../src/core/settlement-remedy";
+import {
+  derivePendingTaskProof,
+  NO_CONTRACT_TASK_OBSERVATION,
+  type ContractTaskObservation,
+  type TaskProof,
+} from "../../src/core/proof-obligations";
+import {
+  reportSettlement as reportApplied,
+  settlementRemedy as remedyApplied,
+  type AppliedSettlement,
+  type SettledTransition,
+} from "../../src/core/settlement-remedy";
+import { frozenDocument } from "../fixtures/manifest-documents";
 import { trustedPassEvidence } from "../fixtures/task-lifecycle";
 import {
   attemptAuthority,
@@ -19,6 +30,11 @@ import {
   observedImplementation,
   pendingProof,
 } from "../fixtures/settlement-attempt";
+
+/** A graph whose attempts share the main tree, as every graph with no manifest does. */
+const SHARED: AppliedSettlement["state"] = { tasks: [] };
+const settlementRemedy = (taskId: string, transition: SettledTransition) => remedyApplied(taskId, { state: SHARED, transition });
+const reportSettlement = (taskId: string, transition: SettledTransition) => reportApplied(taskId, { state: SHARED, transition });
 
 const observedAtStep = (step: number) => `2026-09-01T00:01:${String(step).padStart(2, "0")}.000Z`;
 
@@ -72,6 +88,65 @@ describe("settlementRemedy", () => {
     expect(drifted.receipt.failureKinds).toContain("proof:attempt-scope-drifted");
     expect(settlementRemedy("T1", drifted))
       .toBe(`T1 is escalated: after fixing the cause, remediate it: ${remediateCommand(drifted.receipt.receiptId)}`);
+  });
+
+  describe("an attempt that failed only for leaving declared files as they were (loom#366, ADR-0174)", () => {
+    const owing = (files: readonly string[], mayChange: readonly string[] = []) => derivePendingTaskProof({
+      verificationPolicy: { regression: { kind: "required" }, newTests: { kind: "waived", reason: "existing-tests-sufficient" } },
+      declaredArtifacts: files, declaredArtifactExpectation: "changed", mayChange,
+    });
+    const judged = (
+      proof: TaskProof, changed: readonly string[], attempt: 1 | 2 = 1, taskCompleted = true, contractTask: ContractTaskObservation = NO_CONTRACT_TASK_OBSERVATION,
+    ) => {
+      const history = attempt === 1 ? [] : [settle([], 1, 1, completed(false, 1)).receipt];
+      return settle(history, attempt, attempt, {
+        ...completed(taskCompleted, attempt), evidence: { ...trustedPassEvidence(changed, { newTestsWritten: false }), taskCompleted, contractTask },
+      }, proof);
+    };
+    const MARK = "It failed only for leaving src/b.ts, it's.lock unchanged. If that was right, mark what may stay unchanged: " +
+      "helper orchestration rescope-task --task 'T1' --may-change-file 'src/b.ts' --may-change-file 'it'\\''s.lock' --reason '<why they were right already>'; then ";
+    const ATTEST = "settle the work as it stands, with no new red-then-green: helper orchestration attest --task 'T1' --reason '<why the work is complete>'";
+    const files = ["src/a.ts", "src/b.ts", "it's.lock"];
+
+    it("marks the files, then attests the work a shared tree holds", () => {
+      expect(settlementRemedy("T1", judged(owing(files), ["src/a.ts"]))).toBe(MARK + ATTEST);
+    });
+
+    it("marks the files, then dispatches again where the work is in the attempt's own worktree", () => {
+      const isolated = frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] } });
+      const transition = judged(owing(files), ["src/a.ts"]);
+      expect(remedyApplied("T1", { state: { ...SHARED, verification_manifest: isolated }, transition })).toBe(`${MARK}dispatch the Task again`);
+    });
+
+    it("comes after the remediation of an attempt that escalated", () => {
+      const escalation = judged(owing(files), ["src/a.ts"], 2);
+      expect(escalation).toMatchObject({ kind: "escalation-required", basis: "judged" });
+      expect(settlementRemedy("T1", escalation))
+        .toBe(`T1 is escalated: after fixing the cause, remediate it: ${remediateCommand(escalation.receipt.receiptId)}. ${MARK}${ATTEST}`);
+    });
+
+    it.each<[string, TaskProof, readonly string[], boolean]>([
+      ["it changed no file it owed", owing(["src/a.ts", "src/b.ts"]), [], true],
+      ["it changed only a file that may stay unchanged", owing(["src/a.ts", "src/b.ts"], ["src/b.ts"]), ["src/b.ts"], true],
+      ["it failed for something else too", owing(["src/a.ts", "src/b.ts"]), ["src/a.ts"], false],
+    ])("says nothing of it when %s", (_label, proof, changed, taskCompleted) => {
+      const transition = judged(proof, changed, 1, taskCompleted);
+      expect(transition).toMatchObject({ kind: "retry-required", basis: "judged" });
+      expect(settlementRemedy("T1", transition)).toBeNull();
+    });
+
+    it("counts a file that is excused as unchanged for no work: a held frozen path, or a lockfile whose manifest may change", () => {
+      const held = judged(owing(["src/frozen.ts", "src/b.ts"]), [], 1, true, {
+        conformance: { kind: "not-owed" }, heldForFreeze: [{ artifact: "src/frozen.ts", contract: "CT-1" }],
+      });
+      const coupled = judged(owing(["package.json", "bun.lock", "src/b.ts"], ["package.json"]), ["package.json"]);
+      for (const transition of [held, coupled]) {
+        expect(transition).toMatchObject({
+          kind: "retry-required", failures: [{ failure: { kind: "declared-artifact-not-changed", artifact: "src/b.ts" } }],
+        });
+        expect(settlementRemedy("T1", transition)).toBeNull();
+      }
+    });
   });
 
   it("counts down the environment blocks below the cap and names the fix for each recorded fault", () => {

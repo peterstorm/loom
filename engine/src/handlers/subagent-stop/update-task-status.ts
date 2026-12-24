@@ -158,7 +158,7 @@ async function settleFault(
     kind: "error",
     message:
       `update-task-status: ${authority.taskId} cannot become implemented: ` +
-      reportSettlement(authority.taskId, settlement.transition),
+      reportSettlement(authority.taskId, settlement),
   };
 }
 
@@ -499,7 +499,7 @@ export const runUpdateTaskStatus = async (
       `update-task-status: ${authority.taskId} result ignored (${settlement.reason}); current authority preserved\n`,
     );
   }
-  const reported = reportSettlement(authority.taskId, settlement.transition);
+  const reported = reportSettlement(authority.taskId, settlement);
   process.stderr.write(`Task ${authority.taskId} settlement: ${reported}.\n`);
   const updated = settlement.state;
   const currentWave = updated.current_wave ?? 1;

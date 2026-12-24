@@ -136,6 +136,7 @@ import { classifyTaskFiles } from "./core/test-file-classification";
 import { parseDeclaredArtifactBaseline, type DeclaredArtifactBaseline } from "./core/artifact-baseline";
 import { parseStoredReshapedTypes } from "./core/type-reshapes";
 import { declaredAsGone, declaredDeletions, parseStoredDeletedFiles } from "./core/declared-deletions";
+import { parseStoredMayChangeFiles } from "./core/may-change-files";
 import {
   parseSettledFloor,
   parseSpecIndexObservation,
@@ -1360,7 +1361,7 @@ function parsePlanEditHeader(
 /** An optional path list of a plan edit: absent is none; present, a non-empty array of paths. */
 function optionalPathList(
   record: Record<string, unknown>,
-  field: "sealed" | "deleted" | "waived",
+  field: "sealed" | "deleted" | "waived" | "mayChange",
   label: string,
   whenNone: string,
 ): ParseResult<readonly string[]> {
@@ -1382,7 +1383,7 @@ function parseTaskRescopedEdit(
   label: string,
   roster: PlanEditRoster,
 ): ParseResult<WavePlanEdit> {
-  const header = parsePlanEditHeader(record, TASK_RESCOPED_EDIT_FIELDS, ["sealed", "deleted", "waived"], label, roster);
+  const header = parsePlanEditHeader(record, TASK_RESCOPED_EDIT_FIELDS, ["sealed", "deleted", "waived", "mayChange"], label, roster);
   if (!header.ok) return header;
   const { wave, taskId } = header.value;
   if (!isStringArray(record.added) || !isStringArray(record.removed)) return parseErr(`${label}.added and .removed must be arrays of paths`);
@@ -1394,11 +1395,13 @@ function parseTaskRescopedEdit(
   if (!deleted.ok) return deleted;
   const waived = optionalPathList(record, "waived", label, "no file was waived");
   if (!waived.ok) return waived;
+  const mayChange = optionalPathList(record, "mayChange", label, "no file was marked as one that may stay unchanged");
+  if (!mayChange.ok) return mayChange;
   const reason = parsePlanEditReason(record.reason);
   if (!reason.ok) return parseErr(`${label}.reason ${reason.error}`);
   const edit = taskRescopedEdit({
     wave, taskId, added: record.added, removed: record.removed, baselineRevision: revision,
-    sealed: sealed.value, deleted: deleted.value, waived: waived.value, reason: reason.value,
+    sealed: sealed.value, deleted: deleted.value, waived: waived.value, mayChange: mayChange.value, reason: reason.value,
   });
   return edit.ok ? parseOk(edit.value) : parseErr(`${label} ${edit.error}`);
 }
@@ -2028,7 +2031,7 @@ function loadedTask(
 const STORED_TASK_FIELDS: Readonly<Partial<Record<string, true>>> = Object.freeze({
   id: true, description: true, agent: true, wave: true, depends_on: true, spec_anchors: true,
   spec_contributions: true, spec_anchor_hashes: true, verification_policy: true, new_tests_required: true,
-  reshaped_types: true,
+  reshaped_types: true, may_change_files: true,
   plan_context: true, file_list: true, deleted_files: true, test_result: true, test_evidence: true, new_test_observation: true,
   files_modified: true, review_status: true, review_generation: true, review_run: true,
   accepted_review_authority: true, review_basis: true, review_error: true, review_evidence_failures: true,
@@ -2101,8 +2104,9 @@ function parseStoredString(raw: unknown, field: string, label: string): ParseRes
     : parseErr(`${label}: ${field} must be a string when present, got ${JSON.stringify(raw)}`);
 }
 
-/** A stored Task's names, Wave, dependencies and files, with its Declared Deletions and Type Reshapes. */
-type StoredTaskShape = Pick<Task, "description" | "agent" | "wave" | "depends_on" | "file_list" | "deleted_files" | "reshaped_types" | "files_modified">;
+/** A stored Task's names, Wave, dependencies and files, with its Declared Deletions, May-Change Files and Type Reshapes. */
+type StoredTaskShape = Pick<Task,
+  "description" | "agent" | "wave" | "depends_on" | "file_list" | "deleted_files" | "may_change_files" | "reshaped_types" | "files_modified">;
 
 /** Structural fields: a drifted or hand-edited graph fails here, not inside typed gate logic. */
 function parseStoredTaskShape(t: Readonly<Record<string, unknown>>, label: string): ParseResult<StoredTaskShape> {
@@ -2122,6 +2126,8 @@ function parseStoredTaskShape(t: Readonly<Record<string, unknown>>, label: strin
   if (!fileList.ok) return fileList;
   const deletedFiles = parseStoredDeletedFiles(t.deleted_files, fileList.value ?? [], label);
   if (!deletedFiles.ok) return parseErr(deletedFiles.error);
+  const mayChange = parseStoredMayChangeFiles(t.may_change_files, label, { fileList: fileList.value ?? [], deleted: deletedFiles.value ?? [] });
+  if (!mayChange.ok) return parseErr(mayChange.error);
   const reshapes = parseStoredReshapedTypes(t.reshaped_types, fileList.value ?? [], label);
   if (!reshapes.ok) return parseErr(reshapes.error);
   if (filesModified !== undefined && !isStringArray(filesModified)) {
@@ -2134,6 +2140,7 @@ function parseStoredTaskShape(t: Readonly<Record<string, unknown>>, label: strin
     depends_on: dependsOn,
     ...present("file_list", fileList.value),
     ...present("deleted_files", deletedFiles.value),
+    ...present("may_change_files", mayChange.value),
     ...present("reshaped_types", reshapes.value),
     ...present("files_modified", filesModified),
   });
@@ -3016,7 +3023,7 @@ function parseStoredLifecycle(
       verificationPolicy: verification.policy,
       declaredArtifacts: fileList,
       ...taskArtifactScope(
-        { agent: shape.agent, implementation_attestation: t.implementation_attestation },
+        { agent: shape.agent, implementation_attestation: t.implementation_attestation, may_change_files: shape.may_change_files },
         testFileTaskFiles(scope, declaredTaskFiles({
           id, agent: shape.agent, implementation_attestation: t.implementation_attestation, file_list: fileList, deleted_files: declaredDeletions(shape),
         })),
@@ -3029,7 +3036,7 @@ function parseStoredLifecycle(
   if (!proof.ok) return parseErr(`${label}: invalid proof: ${proof.error}`);
   const reopened = taskReopenScope(t, proof.value, { id, status, fileList, deleted: declaredDeletions(shape) }, scope, label);
   if (!reopened.ok) return reopened;
-  const derivation = { t, id, fileList, deleted: declaredDeletions(shape), policy: verification.policy, scope };
+  const derivation = { t, id, shape, policy: verification.policy, scope };
   if (!storedObligationsDerived(proof.value.obligations, derivation, reopened.value.scope)) {
     return parseErr(`${label}: proof obligations do not exactly match verification policy and file_list`);
   }
@@ -3041,8 +3048,7 @@ function parseStoredLifecycle(
 type StoredProofDerivation = Readonly<{
   t: Readonly<Record<string, unknown>>;
   id: TaskId;
-  fileList: readonly string[];
-  deleted: readonly string[];
+  shape: StoredTaskShape;
   policy: VerificationPolicy;
   scope: RedThenGreenScope;
 }>;
@@ -3062,19 +3068,19 @@ type StoredProofDerivation = Readonly<{
  */
 function storedObligationsDerived(
   stored: readonly ProofObligation[],
-  { t, id, fileList, deleted, policy, scope }: StoredProofDerivation,
+  { t, id, shape, policy, scope }: StoredProofDerivation,
   reopenScope: ReopenProofScope | null,
 ): boolean {
   const derive = (artifactScope: ArtifactScopeInput): readonly ProofObligation[] => deriveProofObligations({
     verificationPolicy: policy,
-    declaredArtifacts: fileList,
+    declaredArtifacts: shape.file_list ?? [],
     ...artifactScope,
     redThenGreen: taskRedThenGreenEra(scope, id),
   });
   if (reopenScope !== null) return proofObligationsMatch(stored, derive(reopenScope));
-  const expectation = { agent: t.agent, implementation_attestation: t.implementation_attestation };
-  const testFileTask = testFileTaskFiles(scope, declaredTaskFiles({ ...expectation, id, file_list: fileList, deleted_files: deleted }));
-  if (proofObligationsMatch(stored, derive(taskArtifactScope(expectation, testFileTask)))) return true;
+  const task = { ...shape, id, implementation_attestation: t.implementation_attestation };
+  const testFileTask = testFileTaskFiles(scope, declaredTaskFiles(task));
+  if (proofObligationsMatch(stored, derive(taskArtifactScope(task, testFileTask)))) return true;
   return testFileTask !== null && proofObligationsMatch(stored, derive({ declaredArtifactExpectation: "changed" }));
 }
 
@@ -3151,7 +3157,7 @@ function parseStoredReviewState(
 
 /**
  * Whether stored obligations are exactly the derived ones: same kinds in
- * order, same artifacts and tests-only file sets. Total over the kinds, so a
+ * order, same artifacts, May-Change marks and tests-only file sets. Total over the kinds, so a
  * new kind that carries data cannot be matched by its kind alone.
  */
 function proofObligationsMatch(actual: readonly ProofObligation[], expected: readonly ProofObligation[]): boolean {
@@ -3168,8 +3174,6 @@ function proofObligationsMatch(actual: readonly ProofObligation[], expected: rea
         return true;
       case "declared-artifact-changed":
       case "declared-artifact-attested":
-        return (derived.kind === "declared-artifact-changed" || derived.kind === "declared-artifact-attested") &&
-          obligation.artifact === derived.artifact;
       case "test-files-changed":
       case "test-file-task-changed":
       case "implementation-files-unchanged":
