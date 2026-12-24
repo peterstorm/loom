@@ -161,7 +161,21 @@ describe("admitDecomposition", () => {
     expect(admit(singleTaskPayload(plan, { ...renaming, file_list: ["src/t1.ts", "src/router.ts"] }), authority).kind).toBe("admitted");
   });
 
-  it("reads no source file for a roster that removes nothing", () => {
+  it("refuses a new required member whose implementers the Task does not own, and admits it once it does (#375)", () => {
+    const { plan, authority } = repository(MODEL_FREE, {
+      "src/t1.ts": "export interface TickRunner { tick(): void }\n",
+      "src/loop.ts": "import type { TickRunner } from \"./t1\";\nexport const loop: TickRunner = { tick() {} };\n",
+    });
+    const reshaping = { depends_on: [], reshaped_types: [{ type: "TickRunner", path: "src/t1.ts", change: "implementation", waivers: [] }] };
+
+    expect(admit(singleTaskPayload(plan, reshaping), authority)).toEqual({
+      kind: "refused",
+      defects: [expect.stringMatching(/^Task T1 adds a required member to 'TickRunner' in 'src\/t1\.ts'.*: src\/loop\.ts\. Add each/u)],
+    });
+    expect(admit(singleTaskPayload(plan, { ...reshaping, file_list: ["src/t1.ts", "src/loop.ts"] }), authority).kind).toBe("admitted");
+  });
+
+  it("reads no source file for a roster that removes and reshapes nothing", () => {
     const { plan, authority } = repository(MODEL_FREE, { "src/generated.ts": "x".repeat(4 * 1024 * 1024 + 1) });
     expect(admit(singleTaskPayload(plan), authority).kind).toBe("admitted");
     const removing = { depends_on: [], removed_symbols: [{ symbol: "hysteresis", path: "src/t1.ts", waivers: [] }] };

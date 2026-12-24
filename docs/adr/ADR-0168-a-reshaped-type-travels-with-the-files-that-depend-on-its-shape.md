@@ -1,0 +1,61 @@
+# ADR-0168: A reshaped type travels with the files that depend on its shape
+
+## Status
+Accepted (2026-12-24). First part of loom#375. Amends the Task field set of
+[ADR-0129](ADR-0129-a-decomposition-is-admitted-only-when-every-obligation-is-answered.md), from fifteen fields to
+sixteen. Extends the reasoning of
+[ADR-0133](ADR-0133-a-task-that-removes-a-symbol-holds-its-callers.md) from what a Task takes away to what a type gains.
+
+## Context
+A Task can break files it does not own without removing anything. In alert-bridge's website-monitors run:
+
+- one Task added cases to sealed types and enums, and 14 files outside its list stopped compiling: two exhaustive
+  switches in main code, 12 tests and fixtures;
+- one added a method to an interface that three tests implement anonymously;
+- one added a constructor parameter that a lifecycle test calls.
+
+Maven compiles a module's tests together, so each such file failed every engine run of its Wave. Rust crates and
+TypeScript project references do the same. Most of the run's 24 plan edits repaired this one class.
+
+ADR-0133 and ADR-0143 cover the other half: a name or file that goes. Nothing asked decompose about a type that grows.
+
+## Options Considered
+1. **Compute the compile closure with a compiler or language server.** Exact, but it needs a toolchain per language
+   before any Task has run, and the changed code does not exist yet (ADR-0133, option 2).
+2. **Treat every declared file that defines a type as reshaped.** No declaration to forget. But most changes to a
+   type's file break nobody (a new function, an optional field), so nearly every Task would owe waivers, and waivers
+   written by the dozen say nothing.
+3. **One declaration without the kind of change.** Every file that spells the type is a reference. For a widely used
+   type most of those only pass it on, and a new case cannot break them.
+4. **A typed declaration that says what the type gains (chosen).** The kind decides which files depend on it.
+
+## Decision
+- **Every decompose Task answers `reshaped_types`**, `[]` for none. Each entry is exactly
+  `{type, path, change, waivers}`: the type's name, the file in the Task's own `file_list` that defines it, what it
+  gains, and `{path, reason}` waivers as in ADR-0133.
+- **What depends on the shape** is a file of the defining file's Reference Family that spells the type as a whole
+  identifier and, by `change`:
+
+  | `change` | The type gains | Also needed |
+  |---|---|---|
+  | `case` | a case of a sealed type, enum or union | the file spells a construct that covers cases (`switch`, `match`, `when`, `case`, `instanceof`, `satisfies`, `assertNever`, `Record`) |
+  | `construction` | a record component, constructor parameter or required field | on the JVM, the file calls the constructor, takes the record apart, names `Type::new` or extends the type; elsewhere nothing, since an object literal builds a type it only annotates |
+  | `implementation` | a required member of an interface or abstract class | nothing, since a lambda implements a type it only annotates |
+
+- **The Task itself answers.** Each such file is in the Task's own `file_list`, in the `deleted_files` of a Task of its
+  Wave or an earlier one, or waived. A Task it depends on does not answer, unlike for a Removal: a caller can stop
+  using a name before the name goes, but it cannot fit a shape that does not exist yet.
+- **Admission refuses** a type whose file does not exist or does not spell it, every dependent file left out (all
+  named together), and a waiver that answers nothing.
+- **One read, one judge.** The scan is the Removals' (`readScopeWith` adds the families), and `parseWaivers` and
+  `judgeReferences` in `core/removals.ts` serve both rules. The rule is `core/type-reshapes.ts`.
+- Population does not store the field: like `removed_symbols`, it is a decompose-time answer.
+
+## Consequences
+- The three Tasks above are refused at decompose, with the files named, where those files already exist.
+- **A file an earlier Wave has yet to write is not seen.** Admission reads the repository as it is before the run. The
+  part of loom#375 left open is to store the declaration and judge it again when the Task starts.
+- The reading is lexical. A switch over a value that never spells its type is missed. A file that spells it for another
+  reason needs a waiver.
+- A change nobody must answer (an optional field, a default method, a new subtype of an open type) is not declared.
+  An undeclared breaking change is not detected; the rule makes a declared one safe.
