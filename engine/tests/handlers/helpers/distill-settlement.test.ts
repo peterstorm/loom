@@ -229,13 +229,13 @@ function world(attempt: ImplementationAttemptAuthority, options: WorldOptions = 
   return { files, ports, snapshots, calls, stored, observations: () => observations };
 }
 
-const T3 = (state: TaskGraph): Task => {
+const passTask = (state: TaskGraph): Task => {
   const task = state.tasks.find(({ id }) => id === "T3");
   if (task === undefined) throw new Error("fixture: T3 missing after settlement");
   return task;
 };
 
-const settledTask = (settled: ExactImplementationSettlement): Task => T3(settled.application.state);
+const settledTask = (settled: ExactImplementationSettlement): Task => passTask(settled.application.state);
 
 const restores = ({ calls }: World): readonly string[] => calls.filter((call) => call.startsWith("restore"));
 
@@ -565,6 +565,7 @@ describe("a Distill Task attempt whose starting code was red (ADR-0177)", () => 
   const slugOf = (label: string): string => label.replace(/\W+/g, "-");
   const RED = run(failing(DECLARED_TEST));
   const GREEN = run(passing(DECLARED_TEST));
+  const CRASHED = testRun(RED_RUN, 1, null);
 
   /** The Wave with a sibling that also declares `DECLARED_TEST`. */
   const waveGraph = (attempt: ImplementationAttemptAuthority): TaskGraph => {
@@ -595,6 +596,7 @@ describe("a Distill Task attempt whose starting code was red (ADR-0177)", () => 
   };
 
   const NOT_RERUN = "proof:distill-baseline-unproven:baseline-not-rerun";
+  const RUN_FAILED = "proof:distill-baseline-unproven:baseline-run-failed";
   const redKind = (...shown: readonly string[]) =>
     `proof:distill-baseline-unproven:baseline-red ${JSON.stringify({ omitted: 0, shown })}`;
   const refused = (kind: "retry-required" | "escalation-required", ...failureKinds: readonly string[]) =>
@@ -633,8 +635,19 @@ describe("a Distill Task attempt whose starting code was red (ADR-0177)", () => 
     ["an unrelated failure in its last run", [run(passing(DECLARED_TEST), failing(OTHER_TEST))], refused("retry-required", redKind(OTHER_TEST))],
     ["a red run after its first edit", [edit, RED, GREEN], IMPLEMENTED],
     ["no run at all", [], IMPLEMENTED],
+    ["a last run that crashed before it reported a test", [GREEN, CRASHED], refused("retry-required", RUN_FAILED)],
+    ["a crashed run, then one that passes", [CRASHED, GREEN], IMPLEMENTED],
   ])("judges %s", (label, events, outcome) => {
     expect(first(slugOf(label), events).settled.application).toMatchObject(outcome);
+  });
+
+  it("lets a covering run drop a failing file only a Task of another Wave declares", () => {
+    const attempt = authorityFor("T3", "distill-red-other-wave");
+    const graph = waveGraph(attempt);
+    const state = { ...graph, tasks: [...graph.tasks, siblingTaskFixture({ id: "T4", wave: 2, file_list: ["src/d.ts", OTHER_TEST] })] };
+    const events = [run(passing(DECLARED_TEST), failing(OTHER_TEST)), GREEN];
+
+    expect(settleOver(state, attempt, { kind: "read", events }).settled.application).toMatchObject(IMPLEMENTED);
   });
 
   it("does not count the acceptance file of a contract whose red window the pass runs in", () => {
@@ -667,7 +680,7 @@ describe("a Distill Task attempt whose starting code was red (ADR-0177)", () => 
 
   /** `settled`'s graph with T3 dispatched again as `attempt`, under the appendix its lineage owes now. */
   function dispatchedAgain(state: TaskGraph, attempt: ImplementationAttemptAuthority): TaskGraph {
-    const task = T3(state);
+    const task = passTask(state);
     const derivation = deriveTaskImplementationDispatch(task, undefined);
     if (derivation.kind !== "dispatch") throw new Error(`fixture: T3 is owed no dispatch (${derivation.kind})`);
     const prompt = `Task ID: T3\n${derivation.dispatch.promptAppendix ?? ""}`;
@@ -691,7 +704,7 @@ describe("a Distill Task attempt whose starting code was red (ADR-0177)", () => 
   };
 
   it("tells the retry which files were red, and that it must run them first", () => {
-    const derivation = deriveTaskImplementationDispatch(T3(first("appendix", [RED]).settled.application.state), undefined);
+    const derivation = deriveTaskImplementationDispatch(passTask(first("appendix", [RED]).settled.application.state), undefined);
 
     expect(derivation).toMatchObject({ kind: "dispatch" });
     const appendix = derivation.kind === "dispatch" ? derivation.dispatch.promptAppendix : null;
@@ -703,8 +716,33 @@ describe("a Distill Task attempt whose starting code was red (ADR-0177)", () => 
     ["no run", [], refused("escalation-required", NOT_RERUN)],
     ["a run only after its first edit", [edit, GREEN], refused("escalation-required", NOT_RERUN)],
     ["a baseline still red", [RED], refused("escalation-required", redKind(DECLARED_TEST))],
+    ["a rerun that crashed before it reported a test", [CRASHED], refused("escalation-required", RUN_FAILED)],
   ])("judges a retry with %s", (label, events, outcome) => {
     expect(second(slugOf(label), events).application).toMatchObject(outcome);
+  });
+
+  it("fails a retry that changed nothing and ran only another file green, leaving out the red file a sibling declares", () => {
+    const settled = second("left-out", [run(passing(OTHER_TEST))]);
+
+    expect(settled.application).toMatchObject(refused("escalation-required", NOT_RERUN));
+    expect(settledTask(settled)).toMatchObject({
+      proof: { state: "failed", failures: [{ kind: "distill-baseline-unproven", gap: { kind: "baseline-not-rerun", files: [DECLARED_TEST] } }] },
+    });
+    expect(checkImplementationProof([settledTask(settled)])).toMatchObject({
+      passed: false, reason: expect.stringContaining(`distill-baseline-unproven:baseline-not-rerun (${DECLARED_TEST})`),
+    });
+  });
+
+  it("owes a retry a run that reports its results after a baseline run that reported none", () => {
+    const failed = first("crashed-first", [CRASHED]).settled.application;
+    expect(failed).toMatchObject(refused("retry-required", RUN_FAILED));
+    const retry = (label: string, events: readonly Evidence[]) => {
+      const attempt = authorityFor("T3", `distill-red-crashed-${label}`, 2);
+      return settleOver(dispatchedAgain(failed.state, attempt), attempt, { kind: "read", events }).settled.application;
+    };
+
+    expect(retry("none", [])).toMatchObject(refused("escalation-required", NOT_RERUN));
+    expect(retry("green", [GREEN])).toMatchObject(IMPLEMENTED);
   });
 
   it.each<[string, () => TaskGraph]>([
@@ -717,15 +755,15 @@ describe("a Distill Task attempt whose starting code was red (ADR-0177)", () => 
     if (!reopened.ok) throw new Error(reopened.error.message);
     if (reopened.value.kind !== "reopened") throw new Error("expected a committed reopening");
     expect(reopened.value.audit.reopenedTaskIds).toEqual(["T1"]);
-    expect(T3(reopened.value.graph)).toEqual(T3(state));
-    expect(distillDispatchBlockers(reopened.value.graph.tasks, new Set(), T3(reopened.value.graph))).toEqual(["T1"]);
+    expect(passTask(reopened.value.graph)).toEqual(passTask(state));
+    expect(distillDispatchBlockers(reopened.value.graph.tasks, new Set(), passTask(reopened.value.graph))).toEqual(["T1"]);
   });
 
   it("owes no rerun once an escalation was remediated: the fresh lineage starts over", () => {
     const escalated = second("remediated", [RED]).application;
-    const terminal = T3(escalated.state).implementation_attempt_history?.at(-1);
+    const terminal = passTask(escalated.state).implementation_attempt_history?.at(-1);
     if (terminal === undefined) throw new Error("fixture: no terminal receipt");
-    const remediated = remediateImplementationEscalation(T3(escalated.state), {
+    const remediated = remediateImplementationEscalation(passTask(escalated.state), {
       executing: false, terminalReceiptId: terminal.receiptId, observedAt: "2026-11-11T00:02:00.000Z",
     });
     if (!remediated.ok) throw new Error(renderImplementationLifecycleError(remediated.error));

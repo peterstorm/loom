@@ -510,15 +510,17 @@ Population adds one engine-owned Distill Task to every Wave that has implementat
 - A baseline run is one the TaskGraph's test-evidence policy admits, with recorded per-file results, made before the pass's first write to its files and over the bytes it started from. A run after a write is none, even when the write was reverted.
 - A test file another Task of the Wave declares is red until a later baseline run passes it. A narrower run that leaves it out does not clear it.
 - Any other test file is red only when the last baseline run reports it failing. To drop an unrelated failure, the pass runs the covering tests alone.
-- The acceptance files of a contract whose red window the pass runs in never count.
-- A pass with no baseline run is not failed for that. The one exception is a retry of a pass that failed on a red baseline: it must run the tests again before it edits.
+- The acceptance files of a contract whose red window the pass runs in never count. Neither does a file its Task declares as deleted, unless the last baseline run still reports it failing.
+- A run that exits non-zero and records no per-file results (a compile error, a crashed runner) refuses the baseline until a later baseline run records some. A run with an unknown exit code, or one the policy does not admit, decides nothing.
+- A pass with no baseline run is not failed for that. The one exception is a retry of a pass that failed on a red baseline or on such a failed run. It must make at least one baseline run. Each red file the receipt names that a Task of the Wave still declares must also be in a baseline run that executes its tests. A run of other files does not do. A red file no Task of the Wave declares may be left out.
 
 The failure is `distill-baseline-unproven`, and its receipt failure kind names the gap:
 
 | Failure kind | Meaning |
 |---|---|
 | `proof:distill-baseline-unproven:baseline-red {…}` | The baseline runs showed these test files failing. The entry holds the files, and counts those that did not fit. |
-| `proof:distill-baseline-unproven:baseline-not-rerun` | The attempt before was red, and this one made no baseline run. |
+| `proof:distill-baseline-unproven:baseline-run-failed` | The last baseline run exited non-zero and recorded no per-file results. The stored Proof holds its command and exit code. |
+| `proof:distill-baseline-unproven:baseline-not-rerun` | The attempt before was refused for its starting code, and this one made no baseline run, or left out a red file a Task of the Wave declares. The stored Proof names the files left out. |
 | `proof:distill-baseline-unproven:ledger-unavailable` | No judgment reached the Proof. It fails closed. An unreadable ledger settles as an environment fault instead. |
 
 It fails the pass whether or not it changed a file. Changed files are still written back. It is an ordinary semantic failure: one retry, whose appendix lists the red files, then escalation. The settlement tells you that the Wave's own code is red, which files fail and which Tasks of the Wave declare them. The pass may not fix that code, so:

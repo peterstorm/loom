@@ -237,6 +237,28 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/test-collection-repair.xml"
       }
+    },
+    {
+      "id": "project:distill-baseline-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/distill-baseline.property.test.ts",
+        "tests/core/distill-baseline-question.test.ts",
+        "tests/core/implementation-retry.test.ts",
+        "tests/core/settlement-remedy.test.ts",
+        "tests/handlers/helpers/distill-settlement.test.ts",
+        "--outputFile=../.loom/completion-reports/distill-baseline-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/distill-baseline-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

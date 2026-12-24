@@ -26,7 +26,7 @@ import {
   type SemanticAttempt,
 } from "./implementation-completion";
 import { CHANGED_FILE_LINT_FAILURE_KIND_PREFIX, parseChangedFileLintFailureKind } from "./changed-file-lint";
-import { isRedBaselineFailureKind, parseRedBaselineFailureKind } from "./distill-baseline";
+import { parseRedBaselineFailureKind, redBeforeOf, type RedBefore } from "./distill-baseline";
 import { DISTILL_APPENDIX_LABEL, distillPromptAppendix, taskRolePolicy } from "./distill-task";
 import {
   UNRECOGNIZED_AGENT_FAULT_GUIDANCE,
@@ -365,24 +365,34 @@ const RED_BASELINE_HEADING =
   "Red distill baseline (ADR-0177): before the previous attempt's first edit, its own runs showed these test files failing:";
 
 const RED_BASELINE_DUTY =
-  "Run them before any edit: this attempt fails without a run over the starting code. If one still fails, edit nothing, " +
-  "report it and stop: another Task's code is wrong, and this pass cannot fix it.";
+  "Run them before any edit. This attempt fails without a run over the starting code, and when no such run includes a listed file that " +
+  "a Task of this Wave still declares. If one still fails, edit nothing, report it and stop: another Task's code is wrong, and this pass cannot fix it.";
+
+const FAILED_BASELINE_RUN_LINE =
+  "Failed baseline run (ADR-0177): the previous attempt's last test run before its first edit exited non-zero and reported no test results. " +
+  "Run the tests that cover your files before any edit: this attempt fails without a run over the starting code that reports its results. " +
+  "If it fails the same way, edit nothing, report it and stop.";
 
 /**
- * The retry appendix's red-baseline section (ADR-0177): the test files that
- * failed over the starting code, and what the retry owes because of them. An
- * unreadable entry is shown verbatim, never dropped.
+ * The retry appendix's red-baseline sections (ADR-0177): the test files that
+ * failed over the starting code, or the run that failed and reported none, and
+ * what the retry owes because of them. An unreadable entry is shown verbatim,
+ * never dropped.
  */
 function redBaselineLines(failureKinds: readonly string[]): readonly string[] {
-  const lines = failureKinds.filter(isRedBaselineFailureKind).flatMap((kind) => {
-    const entry = parseRedBaselineFailureKind(kind);
-    if (entry === null) return [`  - unreadable receipt entry: ${JSON.stringify(kind)}`];
-    return [
-      ...entry.shown.map((file) => `  - ${oneLine(file)}`),
-      ...(entry.omitted === 0 ? [] : [`  - and ${entry.omitted} more file${entry.omitted === 1 ? "" : "s"} not shown`]),
-    ];
-  });
-  return lines.length === 0 ? [] : [RED_BASELINE_HEADING, ...lines, RED_BASELINE_DUTY];
+  return failureKinds.flatMap((kind) => match(parseRedBaselineFailureKind(kind))
+    .returnType<readonly string[]>()
+    .with(null, () => [])
+    .with({ kind: "run-failed" }, () => [FAILED_BASELINE_RUN_LINE])
+    .with({ kind: "unreadable" }, () =>
+      [RED_BASELINE_HEADING, `  - unreadable receipt entry: ${JSON.stringify(kind)}`, RED_BASELINE_DUTY])
+    .with({ kind: "red-files" }, ({ entry: { shown, omitted } }) => [
+      RED_BASELINE_HEADING,
+      ...shown.map((file) => `  - ${oneLine(file)}`),
+      ...(omitted === 0 ? [] : [`  - and ${omitted} more file${omitted === 1 ? "" : "s"} not shown`]),
+      RED_BASELINE_DUTY,
+    ])
+    .exhaustive());
 }
 
 const AGENT_FAULTS_HEADING =
@@ -408,8 +418,8 @@ function agentFaultLines(failureKinds: readonly string[]): readonly string[] {
  * The exact attempt-2 retry appendix: the authority line, then — when the
  * predecessor was refused for contract violations — every violation to fix,
  * and those an amended binding withdrew (`RetryAppendixBindings`), then every
- * lint finding it left (ADR-0164), every test file a distill pass found red
- * before it edited (ADR-0177) and every agent fault that consumed it. All
+ * lint finding it left (ADR-0164), what a distill pass found red before it
+ * edited (ADR-0177) and every agent fault that consumed it. All
  * derive from the retry context and the stamp alone, so status, the spawn gate
  * and the brief render the same bytes.
  */
@@ -847,14 +857,15 @@ export function deriveImplementationRetryDisposition(
 }
 
 /**
- * Whether a Distill Task's attempt must show a run over the code it starts
- * from (ADR-0177): attempt 1 of its lineage failed on a red baseline. A
- * remediated escalation starts a fresh lineage, which owes none.
+ * The refused baseline a Distill Task's attempt must run again (ADR-0177):
+ * what attempt 1 of its lineage recorded of the code it started from, or null
+ * when it recorded none. A remediated escalation starts a fresh lineage, which
+ * owes no run.
  */
-export function owesBaselineRerun(task: RetryableImplementationTask): boolean {
+export function redBaselineBefore(task: RetryableImplementationTask): RedBefore | null {
   // The bindings shape only the appendix, which is not read here.
   const disposition = deriveImplementationRetryDisposition(task, undefined);
-  return disposition.kind === "retry" && disposition.predecessor.failureKinds.some(isRedBaselineFailureKind);
+  return disposition.kind === "retry" ? redBeforeOf(disposition.predecessor.failureKinds) : null;
 }
 
 /** Require the exact engine-derived retry appendix before attempt-2 authority can be minted. */

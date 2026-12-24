@@ -152,7 +152,10 @@ describe("behaviour-preserved over a red baseline (ADR-0177)", () => {
   const RED: JudgedDistillBaselineGap = {
     kind: "baseline-red", run: { index: 2, command: "npx vitest run" }, files: ["tests/order.test.ts", "tests/price.test.ts"],
   };
-  const NOT_RERUN: JudgedDistillBaselineGap = { kind: "baseline-not-rerun" };
+  const RUN_FAILED: JudgedDistillBaselineGap = { kind: "baseline-run-failed", run: RED.run, exit: 2 };
+  const NOT_RERUN: JudgedDistillBaselineGap = { kind: "baseline-not-rerun", files: ["tests/order.test.ts"] };
+  const NO_RERUN_AT_ALL: JudgedDistillBaselineGap = { kind: "baseline-not-rerun", files: [] };
+  const JUDGED = [RED, RUN_FAILED, NOT_RERUN, NO_RERUN_AT_ALL];
   const unproven = (gap: JudgedDistillBaselineGap): DistillBaselineObservation => ({ kind: "unproven", gap });
   const failed = (gap: DistillBaselineGap) => ({
     state: "failed", failures: [{ kind: "distill-baseline-unproven", gap }],
@@ -165,7 +168,7 @@ describe("behaviour-preserved over a red baseline (ADR-0177)", () => {
     ["the tests pass after a change", (distillBaseline) =>
       attempt({ distillBaseline, filesModified: ["src/price.ts"], testResult: { verdict: "trusted-pass" } })],
   ])("fails first, whatever would else have satisfied it: %s", (_label, observed) => {
-    for (const gap of [RED, NOT_RERUN]) expect(evaluateTaskProof(DISTILL, observed(unproven(gap)))).toMatchObject(failed(gap));
+    for (const gap of JUDGED) expect(evaluateTaskProof(DISTILL, observed(unproven(gap)))).toMatchObject(failed(gap));
     expect(evaluateTaskProof(DISTILL, observed({ kind: "not-red", run: RED.run }))).toMatchObject({ state: "satisfied" });
   });
 
@@ -180,7 +183,8 @@ describe("behaviour-preserved over a red baseline (ADR-0177)", () => {
   });
 
   it("stores each gap in a Proof that reads back", () => {
-    for (const observed of [attempt({ distillBaseline: unproven(RED) }), attempt({ distillBaseline: unproven(NOT_RERUN) }), observedEvidence({ taskCompleted: true, filesModified: [] })]) {
+    const judged = JUDGED.map((gap) => attempt({ distillBaseline: unproven(gap) }));
+    for (const observed of [...judged, observedEvidence({ taskCompleted: true, filesModified: [] })]) {
       const proof = evaluateTaskProof(DISTILL, observed);
       expect(proof.state).toBe("failed");
       expect(parseTaskProof(JSON.parse(JSON.stringify(proof)))).toEqual({ ok: true, value: proof });
@@ -191,7 +195,14 @@ describe("behaviour-preserved over a red baseline (ADR-0177)", () => {
     ["a red gap with no file", { ...RED, files: [] }],
     ["a red gap with no run", { kind: "baseline-red", files: RED.files }],
     ["a red gap with a blank file", { ...RED, files: [""] }],
+    ["a failed run that exited 0", { ...RUN_FAILED, exit: 0 }],
+    ["a failed run with a fractional exit", { ...RUN_FAILED, exit: 1.5 }],
+    ["a failed run with no exit", { kind: "baseline-run-failed", run: RED.run }],
+    ["a failed run that names no run", { kind: "baseline-run-failed", exit: 1 }],
+    ["a missing rerun with no file list", { kind: "baseline-not-rerun" }],
+    ["a missing rerun that names a file twice", { kind: "baseline-not-rerun", files: ["a.test.ts", "a.test.ts"] }],
     ["an unknown gap", { kind: "baseline-green" }],
+    ["a gap that is no object", "baseline-red"],
   ])("refuses a stored failure and an observation carrying %s", (_label, gap) => {
     const obligations = [{ kind: "task-completed" }, { kind: "behaviour-preserved" }];
     const failure = { kind: "distill-baseline-unproven", gap };
@@ -210,13 +221,14 @@ describe("behaviour-preserved over a red baseline (ADR-0177)", () => {
     expect(parseTaskProof({ state: "failed", obligations, results, failures: [failure] })).toMatchObject({ ok: false });
   });
 
-  it.each<DistillBaselineObservation>([NO_BASELINE_RUN, { kind: "not-red", run: RED.run }, unproven(RED), unproven(NOT_RERUN)])(
+  it.each<DistillBaselineObservation>([NO_BASELINE_RUN, { kind: "not-red", run: RED.run }, ...JUDGED.map(unproven)])(
     "reads the observation %j back", (distillBaseline) => {
       expect(parseObservedProofEvidence(JSON.parse(JSON.stringify({ ...OBSERVED, distillBaseline }))))
         .toMatchObject({ ok: true, value: { distillBaseline } });
     });
 
   it.each<[string, unknown]>([
+    ["that is no object", "not-red"],
     ["of no kind", {}],
     ["of an unknown kind", { kind: "green" }],
     ["that is not red and names no run", { kind: "not-red" }],

@@ -14,13 +14,14 @@ import { describe, expect, it } from "vitest";
 import {
   describeDistillBaselineGap,
   distillBaselineFailureKind,
-  isRedBaselineFailureKind,
   judgeDistillBaseline,
   nameRedFiles,
   parseRedBaselineFailureKind,
+  redBeforeOf,
   type DistillBaselineGap,
   type DistillBaselineObservation,
   type DistillBaselineQuestion,
+  type RedBefore,
 } from "../../src/core/distill-baseline";
 import { nonEmpty, type NonEmpty } from "../../src/core/orchestration-contract";
 import type { TestFileResult } from "../../src/core/red-then-green-types";
@@ -55,8 +56,11 @@ const QUESTION: DistillBaselineQuestion = {
   scope: [IMPL, FIXTURE],
   waveFiles: [IMPL, FIXTURE, TEST_A],
   pendingAcceptanceFiles: [],
-  rerunOwed: false,
+  redBefore: null,
 };
+/** What the attempt before showed: TEST_A red, or a refused baseline whose receipt names no file. */
+const A_WAS_RED: RedBefore = { files: [TEST_A] };
+const UNNAMED_RED: RedBefore = { files: [] };
 
 const judgeEvents = (events: readonly Evidence[], overrides: Partial<DistillBaselineQuestion> = {}): DistillBaselineObservation =>
   judgeDistillBaseline(events, { ...QUESTION, ...overrides }, ROOT, AGENT_COMMAND_EVIDENCE);
@@ -66,7 +70,9 @@ const red = (index: number, ...files: NonEmpty<string>): DistillBaselineObservat
   ({ kind: "unproven", gap: { kind: "baseline-red", run: { index, command: commandAt(index) }, files } });
 const notRed = (index: number): DistillBaselineObservation => ({ kind: "not-red", run: { index, command: commandAt(index) } });
 const NO_RUN: DistillBaselineObservation = { kind: "no-baseline-run" };
-const NOT_RERUN: DistillBaselineObservation = { kind: "unproven", gap: { kind: "baseline-not-rerun" } };
+const notRerun = (...files: readonly string[]): DistillBaselineObservation => ({ kind: "unproven", gap: { kind: "baseline-not-rerun", files } });
+const runFailed = (index: number, exit = 1): DistillBaselineObservation =>
+  ({ kind: "unproven", gap: { kind: "baseline-run-failed", run: { index, command: commandAt(index) }, exit } });
 
 // --- The reference model, over abstract steps only ---
 
@@ -75,17 +81,22 @@ const A_PASSES: ReadonlySet<Step> = new Set(["unrelated-red", "green", "partial-
 /** Runs that count and say nothing of TEST_A: none of its testcases ran. */
 const A_SILENT: ReadonlySet<Step> = new Set(["empty-green", "skipped-green"]);
 
-function expected(steps: readonly Step[], rerunOwed: boolean): DistillBaselineObservation {
+/** The admitted run that failed and reported no file. */
+const CRASHED: Step = "legacy-red";
+
+function expected(steps: readonly Step[], redBefore: RedBefore | null): DistillBaselineObservation {
   const write = steps.findIndex((step) => IMPLEMENTATION_WRITES.has(step));
-  const runs = steps
-    .slice(0, write === -1 ? steps.length : write)
-    .map((step, index) => ({ step, index }))
-    .filter(({ step }) => A_FAILS.has(step) || A_PASSES.has(step) || A_SILENT.has(step));
+  const before = steps.slice(0, write === -1 ? steps.length : write).map((step, index) => ({ step, index }));
+  const runs = before.filter(({ step }) => A_FAILS.has(step) || A_PASSES.has(step) || A_SILENT.has(step));
   const last = runs.at(-1);
-  if (last === undefined) return rerunOwed ? NOT_RERUN : NO_RUN;
-  if (last.step === "unrelated-red") return red(last.index, REPORTED_UNRELATED);
+  const crash = before.findLast(({ step }) => step === CRASHED);
   const latestOfA = runs.findLast(({ step }) => !A_SILENT.has(step));
-  return latestOfA !== undefined && A_FAILS.has(latestOfA.step) ? red(latestOfA.index, TEST_A) : notRed(last.index);
+  if (latestOfA !== undefined && A_FAILS.has(latestOfA.step)) return red(latestOfA.index, TEST_A);
+  if (crash !== undefined && crash.index > (last?.index ?? -1)) return runFailed(crash.index);
+  if (last?.step === "unrelated-red") return red(last.index, REPORTED_UNRELATED);
+  if (redBefore !== null && latestOfA === undefined && redBefore.files.includes(TEST_A)) return notRerun(TEST_A);
+  if (last === undefined) return redBefore === null ? NO_RUN : notRerun();
+  return notRed(last.index);
 }
 
 describe("judgeDistillBaseline: which runs are baseline runs", () => {
@@ -106,9 +117,80 @@ describe("judgeDistillBaseline: which runs are baseline runs", () => {
     expect(judge(steps)).toEqual(observation);
   });
 
-  it.each<Step>([...NON_QUALIFYING_RUNS])("a %s is no baseline run", (step) => {
+  it.each<Step>([...NON_QUALIFYING_RUNS].filter((step) => step !== CRASHED))("a %s is no baseline run", (step) => {
     expect(judge([step])).toEqual(NO_RUN);
     expect(judge(["red", step])).toEqual(red(0, TEST_A));
+  });
+});
+
+describe("judgeDistillBaseline: a baseline run that failed and reported no file", () => {
+  const crashed = (index: number): Evidence => testRun(commandAt(index), 2, null);
+  const run = (index: number, ...results: readonly TestFileResult[]): Evidence =>
+    testRun(commandAt(index), results.some(({ failed }) => failed > 0) ? 1 : 0, results);
+
+  it("refuses the baseline, with no report at all or one that lists no file", () => {
+    expect(judgeEvents([crashed(0)])).toEqual(runFailed(0, 2));
+    expect(judge(["legacy-red"])).toEqual(runFailed(0));
+  });
+
+  it("stands until a later baseline run reports its files, and refuses one that passed before it", () => {
+    expect(judge(["legacy-red", "green"])).toEqual(notRed(1));
+    expect(judge(["green", "legacy-red"])).toEqual(runFailed(1));
+  });
+
+  it("is cleared by no run that itself shows nothing: a pass with no results, or a run with no known exit", () => {
+    for (const silent of ["reportless", "legacy-green", "untrusted-green"] as const) {
+      expect(judge(["legacy-red", silent])).toEqual(runFailed(0));
+    }
+  });
+
+  it("decides nothing after the first scope write, nor with an unknown exit", () => {
+    expect(judge(["green", "write-impl", "legacy-red"])).toEqual(notRed(0));
+    expect(judgeEvents([testRun(commandAt(0), null, null)])).toEqual(NO_RUN);
+  });
+
+  it("does not hide a red file the Wave declares, and drops an unrelated failure from the run before it", () => {
+    expect(judge(["red", "legacy-red"])).toEqual(red(0, TEST_A));
+    expect(judgeEvents([run(0, passing(REPORTED_A), failing(REPORTED_B)), crashed(1)])).toEqual(runFailed(1, 2));
+  });
+
+  it("comes before what a retry still owes", () => {
+    expect(judge(["legacy-red"], { redBefore: A_WAS_RED })).toEqual(runFailed(0));
+  });
+});
+
+describe("judgeDistillBaseline: what a retry of a refused baseline owes", () => {
+  const other = testRun(commandAt(0), 0, [passing(REPORTED_B)]);
+
+  it("owes a run whatever the attempt before named, and names the red files still undecided", () => {
+    for (const steps of [[], ["write-impl", "green"], ["reportless"]] as const) {
+      expect(judge(steps, { redBefore: A_WAS_RED })).toEqual(notRerun(TEST_A));
+      expect(judge(steps, { redBefore: UNNAMED_RED })).toEqual(notRerun());
+    }
+  });
+
+  it("is not satisfied by a green run that leaves a red file out", () => {
+    expect(judgeEvents([other], { redBefore: A_WAS_RED })).toEqual(notRerun(TEST_A));
+    expect(judgeEvents([other], { redBefore: { files: [`./${TEST_A}`] } })).toEqual(notRerun(TEST_A));
+    expect(judge(["skipped-green"], { redBefore: A_WAS_RED })).toEqual(notRerun(TEST_A));
+  });
+
+  it("is satisfied by a run that passes the file, and red again by one that fails it", () => {
+    expect(judge(["green"], { redBefore: A_WAS_RED })).toEqual(notRed(0));
+    expect(judge(["red"], { redBefore: A_WAS_RED })).toEqual(red(0, TEST_A));
+  });
+
+  it("lets a covering run drop a red file no Task of the Wave declares, or one now pending", () => {
+    expect(judge(["green"], { redBefore: { files: [REPORTED_UNRELATED] } })).toEqual(notRed(0));
+    expect(judgeEvents([other], { redBefore: A_WAS_RED, waveFiles: [IMPL] })).toEqual(notRed(0));
+    expect(judgeEvents([other], { redBefore: A_WAS_RED, pendingAcceptanceFiles: [TEST_A] })).toEqual(notRed(0));
+  });
+
+  it("names every undecided file, sorted, and only those", () => {
+    const waveFiles = [IMPL, TEST_B, TEST_A];
+    const redBefore = { files: [TEST_B, TEST_A] };
+    expect(judge([], { waveFiles, redBefore })).toEqual(notRerun(...[TEST_A, TEST_B].sort()));
+    expect(judgeEvents([other], { waveFiles, redBefore })).toEqual(notRerun(TEST_A));
   });
 });
 
@@ -151,29 +233,31 @@ describe("judgeDistillBaseline: which failing file counts", () => {
     expect(judgeEvents([run(0, failing(REPORTED_A), failing(REPORTED_B))], { pendingAcceptanceFiles: [TEST_A] })).toEqual(red(0, REPORTED_B));
   });
 
-  it("credits a file two siblings declare once: naming it twice makes no report ambiguous", () => {
-    expect(judgeEvents([run(0, failing(REPORTED_A))], { waveFiles: [TEST_A, `./${TEST_A}`, TEST_A] })).toEqual(red(0, TEST_A));
+  it("leaves out a reported path that could be a pending acceptance file or another declared one", () => {
+    const files = { waveFiles: ["web/tests/pay.test.ts"], pendingAcceptanceFiles: ["api/tests/pay.test.ts"] };
+    expect(judgeEvents([run(0, failing("tests/pay.test.ts"))], files)).toEqual(notRed(0));
+    expect(judgeEvents([run(0, failing("tests/pay.test.ts"), failing("tests/tax.test.ts"))], files)).toEqual(red(0, "tests/tax.test.ts"));
+    expect(judgeEvents([run(0, failing("web/tests/pay.test.ts"))], files)).toEqual(red(0, "web/tests/pay.test.ts"));
   });
 
-  it("owes a run when the attempt before was red, and is satisfied by any baseline run that is not red", () => {
-    expect(judge([], { rerunOwed: true })).toEqual(NOT_RERUN);
-    expect(judge(["write-impl", "green"], { rerunOwed: true })).toEqual(NOT_RERUN);
-    expect(judge(["green"], { rerunOwed: true })).toEqual(notRed(0));
-    expect(judge(["red"], { rerunOwed: true })).toEqual(red(0, TEST_A));
+  it("credits a file two siblings declare once: naming it twice makes no report ambiguous", () => {
+    expect(judgeEvents([run(0, failing(REPORTED_A))], { waveFiles: [TEST_A, `./${TEST_A}`, TEST_A] })).toEqual(red(0, TEST_A));
   });
 });
 
 describe("judgeDistillBaseline: properties over arbitrary epochs", () => {
+  const redBeforeArb = fc.constantFrom<RedBefore | null>(null, A_WAS_RED, UNNAMED_RED, { files: [REPORTED_UNRELATED] });
+
   it("agrees with the reference model on every epoch", () => {
-    fc.assert(fc.property(epochArb, fc.boolean(), (steps, rerunOwed) => {
-      expect(judge(steps, { rerunOwed })).toEqual(expected(steps, rerunOwed));
-    }), { numRuns: 2000 });
+    fc.assert(fc.property(epochArb, redBeforeArb, (steps, redBefore) => {
+      expect(judge(steps, { redBefore })).toEqual(expected(steps, redBefore));
+    }), { numRuns: 3000 });
   });
 
   it("nothing after the first scope write changes the verdict", () => {
-    fc.assert(fc.property(epochArb, epochArb, fc.boolean(), (before, after, rerunOwed) => {
+    fc.assert(fc.property(epochArb, epochArb, redBeforeArb, (before, after, redBefore) => {
       const steps: readonly Step[] = [...before, "write-impl"];
-      expect(judge([...steps, ...after], { rerunOwed })).toEqual(judge(steps, { rerunOwed }));
+      expect(judge([...steps, ...after], { redBefore })).toEqual(judge(steps, { redBefore }));
     }), { numRuns: 1000 });
   });
 
@@ -184,10 +268,13 @@ describe("judgeDistillBaseline: properties over arbitrary epochs", () => {
     }), { numRuns: 500 });
   });
 
-  it("an owed rerun changes only the verdict on an epoch with no baseline run", () => {
-    fc.assert(fc.property(epochArb, (steps) => {
+  it("a retry is never judged more kindly: what it owes only turns a verdict that refused nothing into a refusal", () => {
+    fc.assert(fc.property(epochArb, redBeforeArb, (steps, redBefore) => {
       const free = judge(steps);
-      expect(judge(steps, { rerunOwed: true })).toEqual(free.kind === "no-baseline-run" ? NOT_RERUN : free);
+      const owed = judge(steps, { redBefore });
+      if (free.kind === "unproven") expect(owed).toEqual(free);
+      else if (owed.kind === "unproven") expect(owed.gap.kind).toBe("baseline-not-rerun");
+      else expect(owed).toEqual(free);
     }), { numRuns: 1000 });
   });
 });
@@ -225,6 +312,14 @@ describe("judgeDistillBaseline: an engine run is bound to the bytes it ran over 
     expect(judgeEngine([engineRed(scoped({ kind: "unobserved", reason: "old receipt" }), 0)])).toEqual(NO_RUN);
     expect(judgeEngine(renderAll(["red"]))).toEqual(NO_RUN);
   });
+
+  it("binds a run that failed and reported no file the same way", () => {
+    const crashed = (origin: TestRunOrigin): Evidence => ({ kind: "TestRun", origin, command: commandAt(0), exit: 1, report: null });
+    expect(judgeEngine([crashed(BOUND)])).toEqual(runFailed(0));
+    expect(judgeEngine([crashed(REWRITTEN)])).toEqual(NO_RUN);
+    expect(judgeEngine([crashed(scoped({ kind: "unobserved", reason: "old receipt" }))])).toEqual(NO_RUN);
+    expect(judgeEngine(renderAll(["legacy-red"]))).toEqual(NO_RUN);
+  });
 });
 
 describe("distill-baseline gaps as receipts and messages", () => {
@@ -234,12 +329,14 @@ describe("distill-baseline gaps as receipts and messages", () => {
 
   it.each<[DistillBaselineGap, string, string]>([
     [redGap("a.test.ts", "b.test.ts"), 'proof:distill-baseline-unproven:baseline-red {"omitted":0,"shown":["a.test.ts","b.test.ts"]}', "baseline-red (a.test.ts, b.test.ts)"],
-    [{ kind: "baseline-not-rerun" }, "proof:distill-baseline-unproven:baseline-not-rerun", "baseline-not-rerun"],
+    [{ kind: "baseline-run-failed", run: { index: 3, command: "npx vitest run" }, exit: 2 }, "proof:distill-baseline-unproven:baseline-run-failed", "baseline-run-failed (exit 2, no test results)"],
+    [{ kind: "baseline-not-rerun", files: [] }, "proof:distill-baseline-unproven:baseline-not-rerun", "baseline-not-rerun"],
+    [{ kind: "baseline-not-rerun", files: ["a.test.ts"] }, "proof:distill-baseline-unproven:baseline-not-rerun", "baseline-not-rerun (a.test.ts)"],
     [{ kind: "ledger-unavailable" }, "proof:distill-baseline-unproven:ledger-unavailable", "ledger-unavailable"],
   ])("mints one receipt kind and one message for %j", (gap, kind, message) => {
     expect(distillBaselineFailureKind(gap, MAX)).toBe(kind);
     expect(describeDistillBaselineGap(gap)).toBe(message);
-    expect(isRedBaselineFailureKind(kind)).toBe(gap.kind === "baseline-red");
+    expect(parseRedBaselineFailureKind(kind) !== null).toBe(gap.kind === "baseline-red" || gap.kind === "baseline-run-failed");
   });
 
   it("property: a red receipt stays within its bound and reads back as a prefix of the files and a count of the rest", () => {
@@ -249,22 +346,54 @@ describe("distill-baseline gaps as receipts and messages", () => {
       if (files === null) throw new Error("fixture: no file");
       const kind = distillBaselineFailureKind(redGap(...files), bound);
       expect(kind.length).toBeLessThanOrEqual(bound);
-      const entry = parseRedBaselineFailureKind(kind);
-      expect(entry).toEqual({ shown: names.slice(0, entry?.shown.length), omitted: names.length - (entry?.shown.length ?? 0) });
+      const record = parseRedBaselineFailureKind(kind);
+      if (record?.kind !== "red-files") throw new Error("a minted red baseline reads back as one");
+      const { shown, omitted } = record.entry;
+      expect(shown).toEqual(names.slice(0, shown.length));
+      expect(shown.length + omitted).toBe(names.length);
+      expect(redBeforeOf(["proof:task-completed", kind])).toEqual({ files: shown });
     }), { numRuns: 300 });
   });
 
+  const PREFIX = "proof:distill-baseline-unproven:baseline-red ";
+
   it.each([
-    "proof:distill-baseline-unproven:baseline-not-rerun",
-    "proof:distill-baseline-unproven:baseline-red not json",
-    "proof:distill-baseline-unproven:baseline-red []",
-    'proof:distill-baseline-unproven:baseline-red {"shown":["a"]}',
-    'proof:distill-baseline-unproven:baseline-red {"omitted":0,"shown":[]}',
-    'proof:distill-baseline-unproven:baseline-red {"omitted":-1,"shown":["a"]}',
-    'proof:distill-baseline-unproven:baseline-red {"omitted":0,"shown":[" "]}',
-    'proof:distill-baseline-unproven:baseline-red {"omitted":0,"shown":["a"],"more":1}',
-  ])("reads no entry from %s", (kind) => {
-    expect(parseRedBaselineFailureKind(kind)).toBeNull();
+    "not json",
+    "[]",
+    '{"shown":["a"]}',
+    '{"omitted":0,"shown":[]}',
+    '{"omitted":-1,"shown":["a"]}',
+    '{"omitted":0.5,"shown":["a"]}',
+    '{"omitted":"1","shown":["a"]}',
+    '{"omitted":null,"shown":["a"]}',
+    '{"omitted":-1,"shown":[]}',
+    '{"omitted":0,"shown":"a"}',
+    '{"omitted":0,"shown":[" "]}',
+    '{"omitted":0,"shown":["a",1]}',
+    '{"omitted":0,"shown":["a"],"more":1}',
+  ])("says so of a red entry it cannot read, which still owes a run: %s", (json) => {
+    expect(parseRedBaselineFailureKind(`${PREFIX}${json}`)).toEqual({ kind: "unreadable" });
+    expect(redBeforeOf([`${PREFIX}${json}`])).toEqual({ files: [] });
+  });
+
+  it("reads an entry too long to name any file, which still owes a run", () => {
+    const kind = distillBaselineFailureKind(redGap("a".repeat(MAX)), MAX);
+    expect(parseRedBaselineFailureKind(kind)).toEqual({ kind: "red-files", entry: { shown: [], omitted: 1 } });
+    expect(redBeforeOf([kind])).toEqual({ files: [] });
+  });
+
+  it("records a failed run as a refused baseline that names no file", () => {
+    expect(parseRedBaselineFailureKind("proof:distill-baseline-unproven:baseline-run-failed")).toEqual({ kind: "run-failed" });
+    expect(redBeforeOf(["proof:distill-baseline-unproven:baseline-run-failed"])).toEqual({ files: [] });
+  });
+
+  it("reads no refused baseline from any other kind, even one whose tail would read as an entry", () => {
+    const entry = '{"omitted":0,"shown":["a"]}';
+    for (const kind of ["proof:distill-baseline-unproven:baseline-not-rerun", entry, `${"x".repeat(PREFIX.length)}${entry}`]) {
+      expect(parseRedBaselineFailureKind(kind)).toBeNull();
+      expect(redBeforeOf([kind])).toBeNull();
+    }
+    expect(redBeforeOf([])).toBeNull();
   });
 
   it("names at most twenty files, on one line, and counts the rest", () => {

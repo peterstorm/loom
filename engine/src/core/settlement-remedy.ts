@@ -97,9 +97,12 @@ function redCodeStatement(waveTasks: AppliedSettlement["state"]["tasks"], gap: D
       return `The Wave's own code is red, not the pass: before its first edit, its runs showed ${nameRedFiles(files)} failing` +
         `${owners.length === 0 ? "" : ` (${owners.join("; ")})`}. Reopen the Task whose code is wrong`;
     })
-    .with({ kind: "baseline-not-rerun" }, () =>
-      "The attempt before found the Wave's own code red, and this one ran no test before its first edit to show otherwise. " +
-      "If it is still red, reopen the Task whose code is wrong")
+    .with({ kind: "baseline-run-failed" }, ({ run, exit }) =>
+      `The pass's last test run before its first edit exited ${exit} and reported no test results: ${run.command.replace(/\s+/gu, " ")}. ` +
+      "Run it again yourself. If the Wave's code breaks it (it does not compile, say), reopen the Task whose code is wrong")
+    .with({ kind: "baseline-not-rerun" }, ({ files }) =>
+      `The attempt before found the Wave's own code red, and this one ran no test${files.length === 0 ? "" : ` of ${nameRedFiles(files)}`} ` +
+      "before its first edit to show otherwise. If it is still red, reopen the Task whose code is wrong")
     .with({ kind: "ledger-unavailable" }, () => null)
     .exhaustive();
 }

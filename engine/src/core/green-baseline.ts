@@ -28,7 +28,7 @@ import { match } from "ts-pattern";
 import type { Evidence } from "../machine/types";
 import type { NonEmpty } from "./orchestration-contract";
 import { isGreenRun, precedesFirstImplementationWrite, readImplementationEpoch, type EpochReading, type QualifyingRun } from "./red-then-green";
-import type { RunRef, TestFileClassification } from "./red-then-green-types";
+import type { RunRef } from "./red-then-green-types";
 import type { TestEvidencePolicy } from "./test-evidence-policy";
 
 /** A refactor scope's two file lists, each non-empty: the test files a green must run, the implementation files it precedes a write to. */
@@ -94,16 +94,6 @@ export type GreenBaselineFailureKind = `proof:green-baseline-unproven:${GreenBas
 export const greenBaselineFailureKind = (gap: GreenBaselineGap): GreenBaselineFailureKind =>
   `proof:green-baseline-unproven:${gap.kind}`;
 
-/** The classification the shared epoch reading takes: a refactor scope deletes and creates nothing it judges,
- *  and lists no Test Support File, so a write to one is no implementation write (ADR-0152). */
-const classificationOf = (files: RefactorFiles): TestFileClassification => Object.freeze({
-  testFiles: files.testFiles,
-  deletedTestFiles: Object.freeze([]),
-  testSupportFiles: Object.freeze([]),
-  implementationFiles: files.implementationFiles,
-  createdImplementationFiles: Object.freeze([]),
-});
-
 /** The qualifying greens before the epoch's first implementation write, split by whether each ran over the pre-implementation bytes. */
 function greensBeforeWrite(epoch: EpochReading, testFiles: readonly string[]): Readonly<{ bound: QualifyingRun | undefined; unbound: boolean }> {
   const greens = epoch.qualifyingRuns.filter((run) => precedesFirstImplementationWrite(epoch, run) && isGreenRun(run, testFiles));
@@ -132,7 +122,8 @@ export function readGreenBaseline(
   repositoryRoot: string,
   policy: TestEvidencePolicy,
 ): GreenBaselineProgress {
-  const epoch = readImplementationEpoch(events, classificationOf(files), repositoryRoot, policy);
+  // A refactor scope lists no Test Support File, so a write to one is no implementation write (ADR-0152).
+  const epoch = readImplementationEpoch(events, { reportTargets: files.testFiles, firstWriteTargets: files.implementationFiles }, repositoryRoot, policy);
   const greens = greensBeforeWrite(epoch, files.testFiles);
   return progressOf(epoch.firstImplementationWrite?.path ?? null, greens.bound?.ref, epoch.holdsUntrustedRun || greens.unbound);
 }

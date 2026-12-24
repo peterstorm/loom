@@ -715,9 +715,11 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
 - **Red distill baseline (ADR-0177, loom#331 C5).** A Distill Task's `behaviour-preserved` is
   judged first by the code the pass started from: `judgeDistillBaseline` reads the epoch as the
   green-baseline judge does and fails the pass when its runs before the first scope write leave a
-  Wave-declared test file red, or when the last of them reports any other file failing. Pending
-  acceptance files never count. It fails an unchanged and a restored scope alike, the retry after it
-  owes a baseline run, and the settlement remedy names the files, their declarers and `reopen-task`.
+  Wave-declared test file red, when the last of them reports any other file failing, or when the last
+  of them exited non-zero with no per-file results. Pending acceptance files never count. It fails an
+  unchanged and a restored scope alike, and the settlement remedy names the files, their declarers and
+  `reopen-task`. The retry after it owes a baseline run, and one that decides each red file its
+  receipt names that a Task of the Wave still declares, so it cannot leave the red file out.
   **Residual:** a pass that runs no test before its first edit leaves nothing to judge.
 
 ### 4.7 Review authority
@@ -1638,6 +1640,7 @@ digest.ts — SHA-256 over bytes as the branded ArtifactDigest ·
 dispatch-holds.ts — the one hold rule shared by status, registration, and the brief ·
 disposition-count.ts — a Review Run's dispositions_seen, the only mint of DispositionCount (ADR-0131) ·
 distill-baseline.ts — whether a distill pass started from red code, judged from its own runs, and the receipt and message of each gap (loom#331, ADR-0177) ·
+distill-baseline-question.ts — what that judge is asked of one pass, read from the TaskGraph (ADR-0177) ·
 distill-pass-setting.ts — the operator's distill-pass switch (ADR-0068) ·
 distill-snapshot.ts — the bytes a Distill Task attempt's scope froze ·
 scope-tree.ts — declared paths as one Git tree ·

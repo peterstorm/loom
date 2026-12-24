@@ -95,8 +95,10 @@ describe("proofFailureKind", () => {
   });
 
   it("names a distill-baseline failure with no failing file by its gap alone", () => {
-    expect(proofFailureKind({ kind: "distill-baseline-unproven", gap: { kind: "baseline-not-rerun" } }))
+    expect(proofFailureKind({ kind: "distill-baseline-unproven", gap: { kind: "baseline-not-rerun", files: [] } }))
       .toBe("proof:distill-baseline-unproven:baseline-not-rerun");
+    expect(proofFailureKind({ kind: "distill-baseline-unproven", gap: { kind: "baseline-run-failed", run: { index: 0, command: "npx vitest run" }, exit: 1 } }))
+      .toBe("proof:distill-baseline-unproven:baseline-run-failed");
     expect(proofFailureKind({ kind: "distill-baseline-unproven", gap: { kind: "ledger-unavailable" } }))
       .toBe("proof:distill-baseline-unproven:ledger-unavailable");
   });

@@ -29,11 +29,9 @@ import {
 import type { DomainResult, NonEmpty } from "../../core/orchestration-contract";
 import { environmentFault, type EnvironmentFault, type EnvironmentFaultKind } from "../../core/attempt-fault";
 import { owedTestFilesPass, refactorScopeOfProof, type ProofEvaluationPolicy } from "../../core/proof-obligations";
-import { pendingAcceptanceFiles } from "../../core/acceptance-contract";
 import { judgeDistillBaseline, type DistillBaselineObservation } from "../../core/distill-baseline";
-import { observableEntries } from "../../core/file-list-entry";
+import { distillBaselineQuestion } from "../../core/distill-baseline-question";
 import { judgeGreenBaseline, type GreenBaselineObservation } from "../../core/green-baseline";
-import { owesBaselineRerun } from "../../core/implementation-retry";
 import { installAttemptOf } from "../../orchestration/attempt-settlement";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../../orchestration/distill-snapshot";
 import type { NewTestRunEvidence } from "../../core/new-test-observation";
@@ -298,15 +296,11 @@ function judgeAttemptDistillBaseline(
   if (!isDistillTask(task)) return { kind: "not-owed" };
   const { ledger } = facts;
   if (ledger.kind === "unreadable") return unreadableLedger(task, facts, ledger.reason);
-  const siblings = state.tasks.filter(({ id, wave }) => id !== task.id && wave === task.wave);
   return {
     kind: "judged",
-    observation: judgeDistillBaseline(ledger.events, {
-      scope: observableEntries(task.file_list ?? []),
-      waveFiles: observableEntries(siblings.flatMap(({ file_list }) => file_list ?? [])),
-      pendingAcceptanceFiles: pendingAcceptanceFiles(state.acceptance_contracts ?? [], task, state.tasks),
-      rerunOwed: owesBaselineRerun(task),
-    }, repositoryRoot, testEvidencePolicyAt(state.test_evidence, repositoryRoot, task)),
+    observation: judgeDistillBaseline(
+      ledger.events, distillBaselineQuestion(state, task), repositoryRoot, testEvidencePolicyAt(state.test_evidence, repositoryRoot, task),
+    ),
   };
 }
 

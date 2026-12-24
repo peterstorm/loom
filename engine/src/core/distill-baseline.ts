@@ -3,10 +3,11 @@
  * from code whose tests fail?
  *
  * A distill pass proves it changed no behaviour by the tests that pass before
- * and after it. When they fail before it, the Wave's own code is red: an
+ * and after it. When they fail before it, the code it starts from is red: an
  * unchanged scope is then no preserved behaviour worth settling on, and
  * neither is a restored one. So a red baseline fails the pass, whatever the
- * pass did after it.
+ * pass did after it. The red is usually the Wave's own work, but a failure
+ * older than the Wave counts too when the last baseline run reports it.
  *
  * It reads the epoch exactly as I6 and the green baseline do
  * (`readImplementationEpoch`: the same admitted, qualifying runs and the same
@@ -22,6 +23,12 @@
  *   An unrelated failure in a full-suite run is dropped by a covering run
  *   that passes after it.
  *
+ * A baseline run that failed and reported no file at all (a compile error, a
+ * crashed runner) refuses the baseline too, until a later baseline run reports
+ * its files. A retry of a pass refused for its starting code owes a baseline
+ * run, and one that decides each file the attempt before showed red, as long
+ * as a Task of the Wave still declares it.
+ *
  * Acceptance files still pending in their red window are failures the plan
  * expects, so they never make a baseline red.
  *
@@ -34,34 +41,46 @@ import { nonEmpty, type NonEmpty } from "./orchestration-contract";
 import { compareStrings } from "./ordering";
 import { hasExactKeys, isRecord } from "./plain-record";
 import { normalizePlanPath } from "./plan-path-match";
-import { precedesFirstImplementationWrite, readImplementationEpoch, type QualifyingRun } from "./red-then-green";
+import { precedesFirstImplementationWrite, readImplementationEpoch, type QualifyingRun, type UnreportedFailure } from "./red-then-green";
 import type { RunRef, TestFileResult } from "./red-then-green-types";
-import { repositoryRelative } from "./report-file-attribution";
+import { attributeReportedFile, repositoryRelative } from "./report-file-attribution";
 import type { TestEvidencePolicy } from "./test-evidence-policy";
 import { ranTestcases } from "./test-files-run-verdict";
 
-/** What one Distill Task attempt is judged against, read from its TaskGraph. */
+/** What the attempt before showed of a refused baseline: the red files its receipt names, none when it names none. */
+export type RedBefore = Readonly<{ files: readonly string[] }>;
+
+/** What one Distill Task attempt is judged against, read from its TaskGraph (`distillBaselineQuestion`). */
 export type DistillBaselineQuestion = Readonly<{
   /** The Distill Task's own files: a write to one ends the baseline. */
   scope: readonly string[];
-  /** Every file another Task of its Wave declares. A reported test file reaches one through the shared attribution rule. */
+  /** Every file another Task of its Wave declares and keeps. A reported test file reaches one through the shared attribution rule. */
   waveFiles: readonly string[];
   /** The acceptance files of each contract the Task runs in the red window of (`pendingAcceptanceFiles`). */
   pendingAcceptanceFiles: readonly string[];
-  /** Whether the attempt before this one failed on a red baseline (`owesBaselineRerun`), so this one must show a baseline run. */
-  rerunOwed: boolean;
+  /** The refused baseline of the attempt before this one, which this one must run again; null when there is none. */
+  redBefore: RedBefore | null;
 }>;
 
 /**
- * Why the judge refuses the baseline:
+ * Why the judge refuses the baseline, with this precedence:
+ *
+ *   baseline-red > baseline-run-failed > baseline-not-rerun
+ *
  * - `baseline-red`: `files` failed over the starting code; `run` is the
  *   latest baseline run that reports one of them failing;
- * - `baseline-not-rerun`: the attempt before found the baseline red, and this
- *   one made no baseline run, so nothing shows it is green now.
+ * - `baseline-run-failed`: the last baseline run exited non-zero and reported
+ *   no file, so it shows no passing code;
+ * - `baseline-not-rerun`: the attempt before was refused for its starting
+ *   code, and this one has not shown it green. `files` are the red files a
+ *   Task of the Wave still declares that no baseline run decided. It is empty
+ *   only when there was no baseline run at all, and the attempt before named
+ *   no file a Task of the Wave still declares.
  */
 export type JudgedDistillBaselineGap =
   | Readonly<{ kind: "baseline-red"; run: RunRef; files: NonEmpty<string> }>
-  | Readonly<{ kind: "baseline-not-rerun" }>;
+  | Readonly<{ kind: "baseline-run-failed"; run: RunRef; exit: number }>
+  | Readonly<{ kind: "baseline-not-rerun"; files: readonly string[] }>;
 
 /**
  * Every gap a `distill-baseline-unproven` failure names: the judge's, and
@@ -84,24 +103,34 @@ type RedFile = Readonly<{ file: string; run: RunRef }>;
 const failing = (results: readonly TestFileResult[]): boolean =>
   results.some(({ failed, collectionError }) => failed > 0 || collectionError);
 
-/** Whether a run says anything about a file: a run that skipped its every testcase neither fails nor passes it. */
-const decides = (results: readonly TestFileResult[]): boolean => failing(results) || ranTestcases(results) > 0;
+/** The latest run that says anything about the declared `file`: a run that skipped its every testcase neither fails nor passes it. */
+const latestDeciding = (runs: readonly QualifyingRun[], file: string): QualifyingRun | undefined =>
+  runs.findLast(({ results }) => {
+    const reported = results.get(file) ?? [];
+    return failing(reported) || ranTestcases(reported) > 0;
+  });
 
 /** The declared `file` when the latest run that decides it fails it. */
 function redDeclaredFile(runs: readonly QualifyingRun[], file: string): readonly RedFile[] {
-  const latest = runs.findLast((run) => decides(run.results.get(file) ?? []));
+  const latest = latestDeciding(runs, file);
   return latest !== undefined && failing(latest.results.get(file) ?? []) ? [{ file, run: latest.ref }] : [];
 }
 
 /**
  * The files `run` reports failing that no Task of the Wave declares, by
  * repository path where the report shows one. Trimmed, as the stored Proof
- * reads its files back, so two names cannot turn equal there.
+ * reads its files back, so two names cannot turn equal there. A result that
+ * could be a pending acceptance file is left out, even when its relative path
+ * matches another declared file as well and so was attributed to neither.
  */
-const redUndeclaredFiles = (run: QualifyingRun, repositoryRoot: string): readonly RedFile[] =>
+const redUndeclaredFiles = (run: QualifyingRun, pending: ReadonlySet<string>, repositoryRoot: string): readonly RedFile[] =>
   run.undeclaredResults
     .filter((result) => failing([result]))
+    .filter(({ file }) => ![...pending].some((acceptance) => attributeReportedFile([acceptance], file, repositoryRoot) !== null))
     .map(({ file }) => ({ file: (repositoryRelative(normalizePlanPath(file), repositoryRoot) ?? file).trim(), run: run.ref }));
+
+/** The runs over the starting code: those that report files, and the failure that followed them all when the last one reported none. */
+type BaselineRuns = Readonly<{ reported: readonly QualifyingRun[]; failedLast: UnreportedFailure | null }>;
 
 function baselineRuns(
   events: readonly Evidence[],
@@ -109,15 +138,34 @@ function baselineRuns(
   declared: readonly string[],
   repositoryRoot: string,
   policy: TestEvidencePolicy,
-): readonly QualifyingRun[] {
-  const epoch = readImplementationEpoch(events, {
-    testFiles: declared, implementationFiles: scope, deletedTestFiles: [], testSupportFiles: [], createdImplementationFiles: [],
-  }, repositoryRoot, policy);
-  return epoch.qualifyingRuns.filter((run) => precedesFirstImplementationWrite(epoch, run) && run.overPreImplementationBytes);
+): BaselineRuns {
+  const epoch = readImplementationEpoch(events, { reportTargets: declared, firstWriteTargets: scope }, repositoryRoot, policy);
+  const overStartingCode = (run: Pick<QualifyingRun, "ref" | "overPreImplementationBytes">): boolean =>
+    precedesFirstImplementationWrite(epoch, run) && run.overPreImplementationBytes;
+  const reported = epoch.qualifyingRuns.filter(overStartingCode);
+  const failed = epoch.unreportedFailures.findLast(overStartingCode);
+  const lastReported = reported.at(-1)?.ref.index ?? -1;
+  return { reported, failedLast: failed !== undefined && failed.ref.index > lastReported ? failed : null };
 }
 
-const unproven = (gap: JudgedDistillBaselineGap): DistillBaselineObservation =>
-  Object.freeze({ kind: "unproven", gap: Object.freeze(gap) });
+/** The red files, or null for none, with the latest run that shows one of them failing. */
+function redGap(red: readonly RedFile[]): JudgedDistillBaselineGap | null {
+  const files = nonEmpty([...new Set(red.map(({ file }) => file))].sort(compareStrings));
+  if (files === null) return null;
+  const run = red.map((entry) => entry.run).reduce((latest, ref) => (ref.index > latest.index ? ref : latest));
+  return { kind: "baseline-red", run, files };
+}
+
+const runFailedGap = (failed: UnreportedFailure | null): JudgedDistillBaselineGap | null =>
+  failed === null ? null : { kind: "baseline-run-failed", run: failed.ref, exit: failed.exit };
+
+/** What a retry still owes: a baseline run at all, and one that decides each file `redBefore` names that is still in `waveOwn`. */
+function rerunGap(runs: readonly QualifyingRun[], redBefore: RedBefore | null, waveOwn: readonly string[]): JudgedDistillBaselineGap | null {
+  if (redBefore === null) return null;
+  const before = new Set(redBefore.files.map(normalizePlanPath));
+  const files = waveOwn.filter((file) => before.has(file) && latestDeciding(runs, file) === undefined).sort(compareStrings);
+  return runs.length > 0 && files.length === 0 ? null : { kind: "baseline-not-rerun", files: Object.freeze(files) };
+}
 
 /**
  * Judge the baseline over one epoch's ordered events. `policy` is the
@@ -132,17 +180,16 @@ export function judgeDistillBaseline(
   const pending = new Set(question.pendingAcceptanceFiles.map(normalizePlanPath));
   // Each path once: the attribution rule credits a suffix match only when it is the only one.
   const declared = [...new Set([...question.waveFiles.map(normalizePlanPath), ...pending])];
-  const runs = baselineRuns(events, question.scope, declared, repositoryRoot, policy);
-  const last = runs.at(-1);
-  if (last === undefined) return question.rerunOwed ? unproven({ kind: "baseline-not-rerun" }) : Object.freeze({ kind: "no-baseline-run" });
-  const red = [
-    ...declared.filter((file) => !pending.has(file)).flatMap((file) => redDeclaredFile(runs, file)),
-    ...redUndeclaredFiles(last, repositoryRoot),
-  ];
-  const files = nonEmpty([...new Set(red.map(({ file }) => file))].sort(compareStrings));
-  if (files === null) return Object.freeze({ kind: "not-red", run: last.ref });
-  const run = red.map((entry) => entry.run).reduce((latest, ref) => (ref.index > latest.index ? ref : latest));
-  return unproven({ kind: "baseline-red", run, files });
+  const waveOwn = declared.filter((file) => !pending.has(file));
+  const { reported, failedLast } = baselineRuns(events, question.scope, declared, repositoryRoot, policy);
+  const last = reported.at(-1);
+  // A failure that reported no file ran after `last`, so an undeclared file fails in no last run then.
+  const undeclared = last === undefined || failedLast !== null ? [] : redUndeclaredFiles(last, pending, repositoryRoot);
+  const gap = redGap([...waveOwn.flatMap((file) => redDeclaredFile(reported, file)), ...undeclared])
+    ?? runFailedGap(failedLast)
+    ?? rerunGap(reported, question.redBefore, waveOwn);
+  if (gap !== null) return Object.freeze({ kind: "unproven", gap: Object.freeze(gap) });
+  return Object.freeze(last === undefined ? { kind: "no-baseline-run" } : { kind: "not-red", run: last.ref });
 }
 
 // --- The settlement receipt's entry ---
@@ -152,11 +199,26 @@ const FAILURE_KIND_PREFIX = "proof:distill-baseline-unproven:";
 /** The label a red baseline's receipt failure kind starts with; the JSON of a {@link RedBaselineReceiptEntry} follows it. */
 const BASELINE_RED_FAILURE_KIND_PREFIX = `${FAILURE_KIND_PREFIX}baseline-red `;
 
+/** The receipt failure kind of a baseline run that failed and reported no file. */
+const BASELINE_RUN_FAILED_FAILURE_KIND = `${FAILURE_KIND_PREFIX}baseline-run-failed`;
+
 /** The most files one receipt entry or message names; the rest are counted. The stored Proof keeps them all. */
 const MAX_NAMED_FILES = 20;
 
-/** The failing files a receipt names, and how many it leaves out. */
-export type RedBaselineReceiptEntry = Readonly<{ shown: readonly string[]; omitted: number }>;
+/** A count of at least one file. Only {@link isFileCount} mints it. */
+type FileCount = number & { readonly __brand: "FileCount" };
+
+/** The failing files a receipt names, and how many it leaves out. An entry that names none leaves out at least one. */
+export type RedBaselineReceiptEntry =
+  | Readonly<{ shown: NonEmpty<string>; omitted: number }>
+  | Readonly<{ shown: readonly []; omitted: FileCount }>;
+
+/** What one receipt failure kind records of a refused baseline that a retry must run again. */
+export type RefusedBaselineRecord =
+  | Readonly<{ kind: "red-files"; entry: RedBaselineReceiptEntry }>
+  | Readonly<{ kind: "run-failed" }>
+  /** A red baseline whose entry cannot be read: a run is still owed. */
+  | Readonly<{ kind: "unreadable" }>;
 
 function redBaselineFailureKind(files: NonEmpty<string>, maxLength: number): string {
   const encoded = (shown: number): string =>
@@ -169,29 +231,45 @@ function redBaselineFailureKind(files: NonEmpty<string>, maxLength: number): str
 export function distillBaselineFailureKind(gap: DistillBaselineGap, maxLength: number): string {
   return match(gap)
     .with({ kind: "baseline-red" }, ({ files }) => redBaselineFailureKind(files, maxLength))
+    .with({ kind: "baseline-run-failed" }, () => BASELINE_RUN_FAILED_FAILURE_KIND)
     .with({ kind: "baseline-not-rerun" }, { kind: "ledger-unavailable" }, ({ kind }) => `${FAILURE_KIND_PREFIX}${kind}`)
     .exhaustive();
 }
 
-/** Whether a receipt failure kind records a red distill baseline. */
-export const isRedBaselineFailureKind = (kind: string): boolean => kind.startsWith(BASELINE_RED_FAILURE_KIND_PREFIX);
-
 const isFileName = (raw: unknown): raw is string => typeof raw === "string" && raw.trim() !== "";
 
-/** The entry of a failure kind {@link distillBaselineFailureKind} minted for a red baseline, or null for any other text. */
-export function parseRedBaselineFailureKind(kind: string): RedBaselineReceiptEntry | null {
-  if (!isRedBaselineFailureKind(kind)) return null;
+const isCount = (raw: unknown): raw is number => typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0;
+
+const isFileCount = (raw: unknown): raw is FileCount => isCount(raw) && raw > 0;
+
+function parseReceiptEntry(json: string): RedBaselineReceiptEntry | null {
   let raw: unknown;
   try {
-    raw = JSON.parse(kind.slice(BASELINE_RED_FAILURE_KIND_PREFIX.length));
+    raw = JSON.parse(json);
   } catch {
     return null;
   }
   if (!isRecord(raw) || !hasExactKeys(raw, ["omitted", "shown"])) return null;
   const { omitted, shown } = raw;
   if (!Array.isArray(shown) || !shown.every(isFileName)) return null;
-  if (typeof omitted !== "number" || !Number.isSafeInteger(omitted) || omitted < 0 || shown.length + omitted === 0) return null;
-  return Object.freeze({ shown: Object.freeze([...shown]), omitted });
+  const named = nonEmpty(shown);
+  if (named !== null) return isCount(omitted) ? Object.freeze({ shown: named, omitted }) : null;
+  return isFileCount(omitted) ? Object.freeze({ shown: [] as const, omitted }) : null;
+}
+
+/** What a receipt failure kind records of a baseline refused for its starting code, or null for any other kind. */
+export function parseRedBaselineFailureKind(kind: string): RefusedBaselineRecord | null {
+  if (kind === BASELINE_RUN_FAILED_FAILURE_KIND) return Object.freeze({ kind: "run-failed" });
+  if (!kind.startsWith(BASELINE_RED_FAILURE_KIND_PREFIX)) return null;
+  const entry = parseReceiptEntry(kind.slice(BASELINE_RED_FAILURE_KIND_PREFIX.length));
+  return Object.freeze(entry === null ? { kind: "unreadable" } : { kind: "red-files", entry });
+}
+
+/** The refused baseline `failureKinds` record, or null when they record none. An entry that names no file still owes a run. */
+export function redBeforeOf(failureKinds: readonly string[]): RedBefore | null {
+  const records = failureKinds.map(parseRedBaselineFailureKind).filter((record) => record !== null);
+  if (records.length === 0) return null;
+  return Object.freeze({ files: Object.freeze(records.flatMap((record) => (record.kind === "red-files" ? record.entry.shown : []))) });
 }
 
 // --- What a reader sees ---
@@ -203,10 +281,12 @@ export function nameRedFiles(files: readonly string[]): string {
   return `${named}${more > 0 ? ` and ${more} more` : ""}`;
 }
 
-/** One gap as an operator reads it: its kind, with the failing files of a red baseline. */
+/** One gap as an operator reads it: its kind, with the files it names or the exit code of the failed run. */
 export function describeDistillBaselineGap(gap: DistillBaselineGap): string {
   return match(gap)
     .with({ kind: "baseline-red" }, ({ kind, files }) => `${kind} (${nameRedFiles(files)})`)
-    .with({ kind: "baseline-not-rerun" }, { kind: "ledger-unavailable" }, ({ kind }) => kind)
+    .with({ kind: "baseline-run-failed" }, ({ kind, exit }) => `${kind} (exit ${exit}, no test results)`)
+    .with({ kind: "baseline-not-rerun" }, ({ kind, files }) => (files.length === 0 ? kind : `${kind} (${nameRedFiles(files)})`))
+    .with({ kind: "ledger-unavailable" }, ({ kind }) => kind)
     .exhaustive();
 }

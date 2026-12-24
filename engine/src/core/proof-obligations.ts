@@ -1841,6 +1841,15 @@ function parseRunRef(raw: unknown, path: string): ProofParseResult<RunRef> {
   });
 }
 
+/** A run that exited non-zero, with its exit code. */
+function parseFailedRun(raw: Record<string, unknown>, path: string): ProofParseResult<Readonly<{ run: RunRef; exit: number }>> {
+  const run = parseRunRef(raw.run, `${path}.run`);
+  const exit = typeof raw.exit === "number" && Number.isSafeInteger(raw.exit) && raw.exit !== 0 ? raw.exit : null;
+  return run.ok && exit !== null
+    ? ok(Object.freeze({ run: run.value, exit }))
+    : fail([...(run.ok ? [] : run.errors), ...(exit !== null ? [] : [`${path}.exit must be a non-zero safe integer`])]);
+}
+
 type RedThenGreenFacts = Readonly<{ red: RunRef; implementationWrite: string; green: RunRef }>;
 
 /** The three ordered I6 facts: a red run, an implementation write, then a later green run. */
@@ -1950,8 +1959,18 @@ function parseDistillBaselineGap(raw: unknown, path = "gap"): ProofParseResult<D
   // `raw.kind` is wire data, an open domain: `.otherwise` names the unknown kind.
   return match(raw.kind)
     .returnType<ProofParseResult<DistillBaselineGap>>()
-    .with(P.union("baseline-not-rerun", "ledger-unavailable"), (kind) =>
+    .with("ledger-unavailable", (kind) =>
       parseExactRecordArm<DistillBaselineGap>(raw, path, ["kind"], () => ok(Object.freeze({ kind }))))
+    .with("baseline-not-rerun", (kind) =>
+      parseExactRecordArm<DistillBaselineGap>(raw, path, ["kind", "files"], () => {
+        const files = parseDistinctPaths(raw.files, `${path}.files`);
+        return files.ok ? ok(Object.freeze({ kind, files: files.value })) : files;
+      }))
+    .with("baseline-run-failed", (kind) =>
+      parseExactRecordArm<DistillBaselineGap>(raw, path, ["kind", "run", "exit"], () => {
+        const failed = parseFailedRun(raw, path);
+        return failed.ok ? ok(Object.freeze({ kind, ...failed.value })) : failed;
+      }))
     .with("baseline-red", (kind) =>
       parseExactRecordArm<DistillBaselineGap>(raw, path, ["kind", "run", "files"], () => {
         const run = parseRunRef(raw.run, `${path}.run`);
@@ -2041,12 +2060,8 @@ function parseTestFilesPassGap(raw: unknown, path = "gap"): ProofParseResult<Tes
           : fail([`${path}.failed must be a positive safe integer`])))
     .with("runner-exit-nonzero", (kind) =>
       parseExactRecordArm<TestFilesPassGap>(raw, path, ["kind", "run", "exit"], () => {
-        const run = parseRunRef(raw.run, `${path}.run`);
-        const exitValid = typeof raw.exit === "number" && Number.isSafeInteger(raw.exit) && raw.exit !== 0;
-        if (!run.ok || !exitValid) {
-          return fail([...(run.ok ? [] : run.errors), ...(exitValid ? [] : [`${path}.exit must be a non-zero safe integer`])]);
-        }
-        return ok(Object.freeze({ kind, run: run.value, exit: raw.exit as number }));
+        const failed = parseFailedRun(raw, path);
+        return failed.ok ? ok(Object.freeze({ kind, ...failed.value })) : failed;
       }))
     .otherwise(() => fail([`${path}.kind is not a recognized test-files-pass gap`]));
 }

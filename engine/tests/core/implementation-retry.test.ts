@@ -16,7 +16,7 @@ import {
   authorizeImplementationSpawn,
   createImplementationAttemptContext,
   deriveImplementationRetryDisposition,
-  owesBaselineRerun,
+  redBaselineBefore,
   parseImplementationAttemptContext,
   parseImplementationRetryContext,
   renderImplementationRetryContext,
@@ -635,10 +635,29 @@ describe("the retry appendix carries the predecessor's contract violations (FR-0
       expect(retryOf([unreadable]).disposition.promptAppendix.split("\n")).toContain(`  - unreadable receipt entry: ${JSON.stringify(unreadable)}`);
     });
 
-    it("owes a rerun exactly when the predecessor's baseline was red", () => {
-      expect(owesBaselineRerun(retryOf([redKind(["tests/a.test.ts"])]).task)).toBe(true);
-      expect(owesBaselineRerun(retryOf(["proof:distill-baseline-unproven:baseline-not-rerun"]).task)).toBe(false);
-      expect(owesBaselineRerun(retryOf(["proof:task-completed"]).task)).toBe(false);
+    const RUN_FAILED = "proof:distill-baseline-unproven:baseline-run-failed";
+
+    it("says when the attempt before had only a run that failed and reported no results", () => {
+      const lines = retryOf([RUN_FAILED]).disposition.promptAppendix.split("\n");
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toMatch(/^Failed baseline run \(ADR-0177\): .*exited non-zero and reported no test results\. Run the tests that cover your files before any edit/);
+    });
+
+    it("reads the red files a retry must run again, and that a run is owed when none can be named", () => {
+      const before = (kind: string) => redBaselineBefore(retryOf([kind]).task);
+      expect(before(redKind(["tests/a.test.ts", "tests/b.test.ts"]))).toEqual({ files: ["tests/a.test.ts", "tests/b.test.ts"] });
+      expect(before(RUN_FAILED)).toEqual({ files: [] });
+      expect(before("proof:distill-baseline-unproven:baseline-red {\"omitted\":0, truncated")).toEqual({ files: [] });
+      expect(before("proof:distill-baseline-unproven:baseline-not-rerun")).toBeNull();
+      expect(before("proof:task-completed")).toBeNull();
+      expect(redBaselineBefore(retryTask([]))).toBeNull();
+    });
+
+    it("still owes the files after an environment fault blocked attempt 2", () => {
+      const { receipt, task } = retryOf([redKind(["tests/a.test.ts"])]);
+      const blocked = settle(authority(2, "attempt-two-blocked", 3), [receipt], unavailable("2026-09-01T00:03:00.000Z"));
+      expect(blocked.transition).toBe("infrastructure-blocked");
+      expect(redBaselineBefore({ ...task, implementation_attempt_history: [receipt, blocked] })).toEqual({ files: ["tests/a.test.ts"] });
     });
   });
 
