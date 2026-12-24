@@ -33,7 +33,7 @@ import type { InvariantVerdict } from "../../src/core/owner-verification/types";
 import type { HookResult, Task, TaskGraph } from "../../src/types";
 import { STILL_FAILED, undecided } from "../../src/core/open-stop-checks";
 import { keepOpenStopChecks, openStopChecksPath, readOpenStopChecks } from "../../src/orchestration/open-stop-checks-store";
-import { semanticAttemptReceipt } from "../fixtures/implementation-settlement";
+import { startAttempt } from "../fixtures/graph-agents";
 import { taskOwnerCheckDuty, taskOwnerCheckUnavailable, type OwedTaskOwnerCheck, type TaskOwnerCheckResult } from "../../src/core/task-owner-check";
 import { createOwnerCheckHandler, type OwnerCheckPorts } from "../../src/handlers/helpers/owner-check";
 import { runOwnerVerification } from "../../src/orchestration/owner-verification-runner";
@@ -263,19 +263,18 @@ describe("helper owner-check — the record a stop reads", () => {
 
   it("brings the owner entry of the last stop's Open Stop Checks up to date, or says it could not (ADR-0171)", async () => {
     const repo = build({ waveChanges: "owner", matrixTest: "discriminating" });
-    const receipt = semanticAttemptReceipt("T1", 1, []);
-    await repo.manager.update((graph) => ({ ...graph, tasks: graph.tasks.map((task) => ({ ...task, implementation_attempt_history: [receipt] })) }));
+    const attempt = await startAttempt(repo.manager, "T1");
     const affected = { check: "affected", standing: STILL_FAILED } as const;
     const left = [affected, { check: "owner", standing: undecided("it never ran") }] as const;
-    const path = openStopChecksPath(receipt.authorityDigest);
+    const path = openStopChecksPath(attempt);
     try {
-      expect(keepOpenStopChecks(receipt.authorityDigest, left)).toBeNull();
+      expect(keepOpenStopChecks(attempt, left)).toBeNull();
       const unavailable = await helped(repo, recordDirectory(), { run: async () => taskOwnerCheckUnavailable("the runner is gone") });
       expect(unavailable.printed).not.toContain("Status may still show");
-      expect(readOpenStopChecks(receipt.authorityDigest)).toEqual(success([affected, { check: "owner", standing: undecided("its last run was unavailable: the runner is gone") }]));
+      expect(readOpenStopChecks(attempt)).toEqual(success([affected, { check: "owner", standing: undecided("its last run was unavailable: the runner is gone") }]));
 
       expect((await helped(repo, recordDirectory())).printed).toContain("Task owner check for T1: clean.");
-      expect(readOpenStopChecks(receipt.authorityDigest)).toEqual(success([affected]));
+      expect(readOpenStopChecks(attempt)).toEqual(success([affected]));
 
       writeFileSync(path, "{ not json");
       const { result, printed } = await helped(repo, recordDirectory(), { run: async () => taskOwnerCheckUnavailable("the runner is gone") });

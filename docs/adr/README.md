@@ -184,3 +184,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0168](ADR-0168-a-reshaped-type-travels-with-the-files-that-depend-on-its-shape.md) | A reshaped type travels with the files that depend on its shape | Accepted (2026-12-24) | loom#375; amends ADR-0129 |
 | [ADR-0169](ADR-0169-a-settled-types-file-replaces-the-plans-sketch-of-it.md) | A settled types file replaces the plan's sketch of it | Accepted (2026-12-24) | plan-drift half of loom#250; extends ADR-0044 |
 | [ADR-0170](ADR-0170-a-contract-is-reviewed-before-its-wave-gate.md) | A contract is reviewed before its Wave Gate | Accepted (2026-12-24) | loom#250; extends ADR-0069 |
+| [ADR-0171](ADR-0171-what-a-stop-lets-through-unanswered-stays-visible.md) | What a stop lets through unanswered stays visible | Accepted (2026-12-24) | undecided-state part of loom#279; amends ADR-0028 |

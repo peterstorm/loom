@@ -9,9 +9,10 @@ import {
   type GraphAgentsObservation,
   type ObservedGraphAgents,
 } from "../../src/core/reservation-liveness";
-import { createImplementationAttemptAuthority, type ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
+import { createImplementationAttemptAuthority, type ImplementationAttemptAuthority, type ImplementationAuthorityDigest } from "../../src/core/implementation-completion";
 import type { DeclaredArtifactBaseline } from "../../src/core/artifact-baseline";
 import { parseAgentId, parseAgentType, parseSessionId, type AgentId, type AgentType, type SessionId } from "../../src/machine/evidence";
+import type { StateManager } from "../../src/state-manager";
 import type { Task } from "../../src/types";
 import { labelledValue } from "./parse-result";
 
@@ -104,6 +105,22 @@ export function heldReservation(taskId: string, reservedAt: string, options: Hel
       attempt_repository_baseline: [...(options.dirtySetBaseline ?? [])],
     }),
   };
+}
+
+/** Put an attempt of `taskId` in flight in `manager`'s TaskGraph, reserved when none of its files existed. Its authority digest. */
+export async function startAttempt(manager: StateManager, taskId: string): Promise<ImplementationAuthorityDigest> {
+  const task = manager.load().tasks.find(({ id }) => id === taskId);
+  if (task === undefined) throw new Error(`fixture: the TaskGraph holds no ${taskId}`);
+  const scope = [...new Set([...(task.file_list ?? []), ...(task.files_modified ?? [])])];
+  const options = { wave: task.wave, dirtySetBaseline: [], taskScopeBaseline: scope.map((artifact) => ({ artifact, snapshot: { kind: "missing" as const } })) };
+  const at = new Date().toISOString();
+  const held = heldReservation(taskId, at, options);
+  await manager.update((graph) => ({
+    ...graph,
+    executing_tasks: [taskId],
+    tasks: graph.tasks.map((entry) => entry.id === taskId ? { ...entry, ...held } : entry),
+  }));
+  return heldAuthority(taskId, at, options).authorityDigest;
 }
 
 /**

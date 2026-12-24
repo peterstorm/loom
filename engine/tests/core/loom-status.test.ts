@@ -51,7 +51,7 @@ import {
   TS_TYPES_TEXT,
 } from "../fixtures/skeleton-repo";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
-import { graphObservedAt, heldReservation } from "../fixtures/graph-agents";
+import { graphObservedAt, startAttempt } from "../fixtures/graph-agents";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { openStopChecksReport, renderOpenStopChecks, undecided } from "../../src/core/open-stop-checks";
 import { keepOpenStopChecks, openStopChecksPath } from "../../src/orchestration/open-stop-checks-store";
@@ -413,19 +413,12 @@ describe("the status document's Open Stop Checks (ADR-0171)", () => {
 // helper orchestration status, spawned as an operator types it
 // ---------------------------------------------------------------------------
 
-type RawTask = Readonly<Record<string, unknown>>;
 type ReportedJson = Readonly<{ kind: string; wave?: number; tasks?: readonly Readonly<{ taskId: string }>[] }>;
 
 describe("helper orchestration status --json", () => {
-  it("ADR-0171: shows what the last stop of an attempt in flight left open", () => {
+  it("ADR-0171: shows what the last stop of an attempt in flight left open", async () => {
     const repo = skeletonRepo();
-    const files = new StateManager(repo.statePath).load().tasks.find(({ id }) => id === "T4")?.file_list ?? [];
-    const held = heldReservation("T4", new Date().toISOString(), {
-      wave: 2, taskScopeBaseline: files.map((artifact) => ({ artifact, snapshot: { kind: "missing" as const } })), dirtySetBaseline: [],
-    });
-    const attempt = held.active_implementation_attempt?.authorityDigest;
-    if (attempt === undefined) throw new Error("fixture: the attempt is in flight");
-    repo.rewriteState((state) => ({ ...state, executing_tasks: ["T4"], tasks: (state.tasks as RawTask[]).map((entry) => entry.id === "T4" ? { ...entry, ...held } : entry) }));
+    const attempt = await startAttempt(new StateManager(repo.statePath), "T4");
     try {
       expect(keepOpenStopChecks(attempt, [{ check: "affected", standing: undecided("the affected runner timed out") }])).toBeNull();
       const run = orchestrationStatus(repo, false);

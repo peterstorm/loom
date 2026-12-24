@@ -18,19 +18,20 @@ import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { PERSISTENT_SUBAGENT_STORES } from "../../../src/config";
 import { isRecord } from "../../../src/core/plain-record";
 import { renderTaskMutationReport, taskMutationDuty, taskMutationResultOf, taskMutationUnavailable, type TaskMutationResult } from "../../../src/core/task-mutation-check";
 import { createMutationCheckHandler, type MutationCheckPorts } from "../../../src/handlers/helpers/mutation-check";
 import { observeTaskMutation, readTaskMutationRecord } from "../../../src/orchestration/task-mutation-record";
 import type { TaskMutationRunInput } from "../../../src/orchestration/task-mutation-runner";
 import { StateManager } from "../../../src/state-manager";
-import type { HookResult, Task } from "../../../src/types";
+import type { HookResult } from "../../../src/types";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../../../src/utils/workspace-digest";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { loomCommandsAt } from "../../fixtures/loom-package-root";
 import { stateFileJson, task, writeStateFile } from "../../fixtures/contract-status-fixtures";
 import { taskFixture } from "../../fixtures/task-lifecycle";
-import { semanticAttemptReceipt } from "../../fixtures/implementation-settlement";
+import { startAttempt } from "../../fixtures/graph-agents";
 import { STILL_FAILED, undecided, type OpenStopCheck } from "../../../src/core/open-stop-checks";
 import { keepOpenStopChecks, openStopChecksPath, readOpenStopChecks } from "../../../src/orchestration/open-stop-checks-store";
 import { mutationManifest, START_SHA, talliedResult, type MutationManifestOverrides } from "../../fixtures/task-mutation";
@@ -60,7 +61,7 @@ function tempDir(prefix: string): string {
 type Workspace = Readonly<{ root: CanonicalRepositoryRoot; statePath: string; records: string; write: (path: string, text: string) => void }>;
 
 /** A repository root holding T1's declared files and a TaskGraph under which T1 owes the check. */
-function workspace(manifest: MutationManifestOverrides = {}, attempted: Pick<Task, "implementation_attempt_history"> = {}): Workspace {
+function workspace(manifest: MutationManifestOverrides = {}): Workspace {
   const directory = tempDir("loom-mutation-check-helper-");
   const parsed = parseCanonicalRepositoryRoot(directory);
   if (!parsed.ok) throw new Error(`fixture root is not canonical: ${directory}`);
@@ -71,7 +72,7 @@ function workspace(manifest: MutationManifestOverrides = {}, attempted: Pick<Tas
   };
   write(IMPL, "export const debit = (balance: number, amount: number): number => balance - amount;\n");
   write(TEST, "// the Task's test\n");
-  const raw: unknown = JSON.parse(stateFileJson([taskFixture({ ...task("T1", 1, [IMPL, TEST]), start_sha: START_SHA, ...attempted })]));
+  const raw: unknown = JSON.parse(stateFileJson([taskFixture({ ...task("T1", 1, [IMPL, TEST]), start_sha: START_SHA })]));
   if (!isRecord(raw)) throw new Error("a State File is a JSON object");
   const statePath = writeStateFile(root, JSON.stringify({ ...raw, verification_manifest: mutationManifest(manifest) }));
   return { root, statePath, records: tempDir("loom-mutation-check-records-"), write };
@@ -231,17 +232,21 @@ describe("helper mutation-check: a run and its record", () => {
 });
 
 describe("helper mutation-check: the stop's Open Stop Checks (ADR-0171)", () => {
-  // The attempt whose stop left them is settled: the helper is run after it.
-  const receipt = semanticAttemptReceipt("T1", 1, []);
-  const attempt = receipt.authorityDigest;
-  const attempted = { implementation_attempt_history: [receipt] };
   const AFFECTED: OpenStopCheck = { check: "affected", standing: undecided("the affected runner timed out") };
   const NEVER_RAN: OpenStopCheck = { check: "mutation", standing: undecided("it never ran") };
   const survived: TaskMutationResult = taskMutationResultOf([{
     mutant: { id: "m", path: IMPL, line: 1, column: 1, start: 0, end: 6, operator: "statement-removal", original: "export", replacement: ";" },
     outcome: "survived",
   }], 1);
-  afterEach(() => rmSync(openStopChecksPath(attempt), { recursive: true, force: true }));
+
+  /** A workspace whose T1 has an attempt in flight, and what that attempt's last stop left open. */
+  async function stopped(open: readonly OpenStopCheck[]) {
+    const at = workspace();
+    const attempt = await startAttempt(new StateManager(at.statePath), "T1");
+    expect(keepOpenStopChecks(attempt, open)).toBeNull();
+    return { at, attempt };
+  }
+  afterEach(() => rmSync(PERSISTENT_SUBAGENT_STORES.openStopChecks.dir(), { recursive: true, force: true }));
 
   it.each<[string, TaskMutationResult, readonly OpenStopCheck[]]>([
     ["a clean run closes its entry", CLEAN, [AFFECTED]],
@@ -249,22 +254,22 @@ describe("helper mutation-check: the stop's Open Stop Checks (ADR-0171)", () => 
     ["an unavailable run keeps it undecided, with the new reason", taskMutationUnavailable("the baseline is red"),
       [AFFECTED, { check: "mutation", standing: undecided("its last run was unavailable: the baseline is red") }]],
   ])("%s, and leaves the others", async (_label, result, open) => {
-    expect(keepOpenStopChecks(attempt, [AFFECTED, NEVER_RAN])).toBeNull();
-    const ran = await helper(workspace({}, attempted), undefined, {}, async () => result);
+    const { at, attempt } = await stopped([AFFECTED, NEVER_RAN]);
+    const ran = await helper(at, undefined, {}, async () => result);
     expect(ran.printed).toBe(`${renderTaskMutationReport("T1", result)}\n`);
     expect(readOpenStopChecks(attempt)).toEqual({ ok: true, value: open });
   });
 
   it("opens nothing the last stop did not leave open", async () => {
-    expect(keepOpenStopChecks(attempt, [AFFECTED])).toBeNull();
-    await helper(workspace({}, attempted), undefined, {}, async () => survived);
+    const { at, attempt } = await stopped([AFFECTED]);
+    await helper(at, undefined, {}, async () => survived);
     expect(readOpenStopChecks(attempt)).toEqual({ ok: true, value: [AFFECTED] });
   });
 
   it("says when the record could not be brought up to date, after the result", async () => {
-    expect(keepOpenStopChecks(attempt, [NEVER_RAN])).toBeNull();
+    const { at, attempt } = await stopped([NEVER_RAN]);
     writeFileSync(openStopChecksPath(attempt), "{ not json");
-    const { result, printed } = await helper(workspace({}, attempted));
+    const { result, printed } = await helper(at);
     expect(result).toEqual({ kind: "passthrough" });
     expect(printed).toMatch(/clean[\s\S]*\nStatus may still show the earlier result: .*is not JSON/);
   });

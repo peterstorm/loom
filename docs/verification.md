@@ -330,7 +330,7 @@ A Task cannot settle on a file that fails lint ([ADR-0164](adr/ADR-0164-a-task-s
 
 ### Stop-check notes reach the orchestrator
 
-A stop check that fails open, or reports only, leaves a note naming the cause. That note is the only trace of a check that did not decide, so it goes to the orchestrating session as well as the operator.
+A stop check that fails open, or reports only, leaves a note naming the cause. The note is shown once, to the orchestrating session as well as the operator. What the stop let through unanswered also stays in status, as [Open Stop Checks](#open-stop-checks).
 
 - **Claude Code.** A SubagentStop `systemMessage` reaches the operator's terminal but never the orchestrating model. So the dispatcher also writes the note to `<LOOM_SUBAGENT_DIR>/<session>.<agent>.stop-check-note.json` before settlement, so a settlement failure cannot lose it, and names it in any settlement or cleanup error. The `surface-stop-check-notes` PostToolUse hook on the orchestrator's `Task`/`Agent` calls takes every note of its session, deletes each one, and adds them to the model's context as `additionalContext`, under the heading "Loom stop checks did not decide, or reported only, for these Tasks". It also shows them to the operator.
   - A foreground spawn's note is waiting when its call returns.
@@ -338,6 +338,22 @@ A stop check that fails open, or reports only, leaves a note naming the cause. T
   - A claimed sidecar is renamed before it is read, so concurrent hooks never deliver a note twice. An unreadable sidecar is named once and removed. An undelivered note is swept with the other runtime files after the stale-subagent TTL.
   - The shim skips the bun spawn when no note sidecar exists at all.
 - **Pi.** The parent settles after the child has ended. Each report line goes to the operator through the extension's operator sink: to the UI when there is one, otherwise to stderr as a `[loom]` line. The lines are also appended under the same heading to the subagent tool result the parent model reads. When settlement raises processing errors, the notes follow the error text that replaces the result.
+
+### Open Stop Checks
+
+A stop can proceed although a check did not decide, or although one failed: at its block cap, after a hand-back, and always on Pi. Those are the attempt's Open Stop Checks, and `helper orchestration status` lists them for the current Wave until they are answered or the Wave Gate completes the Task ([ADR-0171](adr/ADR-0171-what-a-stop-lets-through-unanswered-stays-visible.md)):
+
+```text
+- openStopChecks (never blocking):
+  - T5 Task mutation check: undecided, it never ran — nothing later decides it; run bun …/engine/src/cli.ts helper mutation-check --task 'T5'
+  - T6 affected tests: undecided, the affected runner timed out — only the Wave's own checks can still run these tests
+```
+
+- **Standing.** `undecided` with its reason, or `failed`. A check that had nothing to answer is not listed, and neither is lint: the settlement lints the same files. `stop checks` stands for all of them when the stop crashed as a whole.
+- **Kept per attempt.** Each stop replaces what the attempt's last one left, on Claude Code and on Pi. A new attempt starts with none. The record is `<LOOM_SUBAGENT_DIR>/open-stop-checks/<attempt digest>.json`.
+- **Answering one.** `helper mutation-check` or `helper owner-check` run after the stop updates its own line. No later run updates the other lines.
+- **Never blocking, and not completion evidence.** Status names them and its next action does not change. Settlement, Proof, receipts and the Wave Gate never read them.
+- **`not observed`** means status could not load the TaskGraph. A record that cannot be read is named with its reason.
 
 ### Pi evidence ledger recorder
 
