@@ -306,6 +306,12 @@ export const PERSISTENT_SUBAGENT_STORES = Object.freeze({
    * `orchestration/capture-attestation-store.ts`.
    */
   captureAttestations: persistentStore("security-capture-attestations"),
+  /**
+   * The Open Stop Checks of each attempt (ADR-0171): what its last stop let
+   * through without an answer. A swept record would read as "nothing open".
+   * Owned by `orchestration/open-stop-checks-store.ts`.
+   */
+  openStopChecks: persistentStore("open-stop-checks"),
 } satisfies Readonly<Record<string, PersistentSubagentStore>>);
 
 /** Subagent-dir entries the SessionStart stale sweep never removes: exactly

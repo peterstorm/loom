@@ -30,10 +30,12 @@ import {
   renderTaskMutationReport,
   TASK_MUTATION_OFF_TEXT,
   taskMutationDuty,
+  taskMutationFinding,
   taskMutationUnavailable,
   type OwedTaskMutation,
   type TaskMutationResult,
 } from "../../core/task-mutation-check";
+import { restateOpenStopCheck } from "../../orchestration/open-stop-checks-store";
 import { observeTaskMutationDigest, writeTaskMutationRecord } from "../../orchestration/task-mutation-record";
 import { runTaskMutationCheck, type TaskMutationRunInput } from "../../orchestration/task-mutation-runner";
 import { describeCause } from "../../utils/describe-cause";
@@ -125,6 +127,8 @@ export function createMutationCheckHandler(ports: MutationCheckPorts = PRODUCTIO
     const outcome = await runAndRecord(graph, duty, root.root, ports);
     if (!outcome.ok) return { kind: "error", message: outcome.message };
     ports.write(`${renderTaskMutationReport(taskId, outcome.result)}\n`);
+    const unkept = restateOpenStopCheck(graph, taskId, "mutation", taskMutationFinding(outcome.result));
+    if (unkept !== null) ports.write(unkept);
     return { kind: "passthrough" };
   };
 }

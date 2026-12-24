@@ -573,6 +573,7 @@ describe("taskRecordStanding and taskMutationStopVerdict", () => {
   it("never passes an inconclusive record: it is a note naming why the run judged nothing", () => {
     expect(taskMutationStopVerdict("T2", observedAs({ kind: "current", result: INCONCLUSIVE_RESULT }))).toEqual({
       kind: "note",
+      reason: "its last run was inconclusive: none of its 2 mutant(s) could be judged, because each only broke test collection or ran no test",
       note: "Task mutation check for T2 did not decide (its last run was inconclusive: none of its 2 mutant(s) could be judged, " +
         "because each only broke test collection or ran no test); the stop proceeds",
     });
@@ -587,9 +588,9 @@ describe("taskRecordStanding and taskMutationStopVerdict", () => {
 
   it("fails open: an unavailable run and an unobservable record are notes that name the cause, never a block", () => {
     const unavailable = taskMutationStopVerdict("T2", observedAs({ kind: "current", result: taskMutationUnavailable("the unmutated tests fail") }));
-    expect(unavailable).toEqual({ kind: "note", note: "Task mutation check for T2 did not decide (its last run was unavailable: the unmutated tests fail); the stop proceeds" });
+    expect(unavailable).toEqual({ kind: "note", reason: "its last run was unavailable: the unmutated tests fail", note: "Task mutation check for T2 did not decide (its last run was unavailable: the unmutated tests fail); the stop proceeds" });
     expect(taskMutationStopVerdict("T2", { kind: "unavailable", reason: "its record is unreadable: EACCES" }))
-      .toEqual({ kind: "note", note: "Task mutation check for T2 did not decide (its record is unreadable: EACCES); the stop proceeds" });
+      .toEqual({ kind: "note", reason: "its record is unreadable: EACCES", note: "Task mutation check for T2 did not decide (its record is unreadable: EACCES); the stop proceeds" });
   });
 
   it("property: a stop is held only by a record that is missing, stale or names survivors, and passes only a clean or empty one", () => {

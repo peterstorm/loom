@@ -9,7 +9,7 @@
  * writes, and that every infrastructure fault fails open with a named note.
  */
 
-import { attemptRootAt } from "../fixtures/attempt-code-root";
+import { attemptDigest, attemptRootAt } from "../fixtures/attempt-code-root";
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -67,11 +67,14 @@ import {
   affectedArgv,
   argvOf,
   checkNameOf,
+  KEEPS_OPEN_NOWHERE,
   observedRun,
   parsedRun,
   SPELL_WRITES_AS_GIVEN,
 } from "../fixtures/stop-check-runners";
 import { TASK_RECORD_CHECK_OFF } from "../../src/core/task-record";
+import { STILL_FAILED, undecided, type OpenStopCheck } from "../../src/core/open-stop-checks";
+import { heldReservation, holding } from "../fixtures/graph-agents";
 
 const SURFACE = surface("payload");
 const OWED = "AS-001: one valid call wins";
@@ -176,6 +179,7 @@ type FakeOptions = Readonly<{
   lock?: "free" | "held" | "release-fails";
   root?: "ok" | "unavailable";
   clearFails?: boolean;
+  keepOpen?: StopCheckShellPorts["keepOpen"];
 }>;
 
 function fakePorts(root: ReturnType<typeof repositoryRoot>, options: FakeOptions = {}) {
@@ -242,6 +246,7 @@ function fakePorts(root: ReturnType<typeof repositoryRoot>, options: FakeOptions
     blocks,
     pathExists: () => true,
     spellWrite: SPELL_WRITES_AS_GIVEN,
+    keepOpen: options.keepOpen ?? KEEPS_OPEN_NOWHERE,
     now: () => clock.ms,
   };
   return { ports, launches, locks, counters, clock };
@@ -263,6 +268,7 @@ function input(
     loadGraph: () => build(frozen),
     stateFilePath: "/repo/.loom/active_task_graph.json",
     taskId,
+    attempt: null,
     agentKey: "session.agent",
     changedFiles: () => observation,
     taskMutation: () => TASK_RECORD_CHECK_OFF,
@@ -727,6 +733,145 @@ describe("runStopChecks: failing open", () => {
     const outcome = await runStopChecks(input(manifest({ affected: true }), "T3", observed(changed(root, "src/ledger.ts"))), fake.ports);
 
     expect(outcome).toEqual({ kind: "note", message: "stop checks for T3: a block counter could not be cleared: EROFS: counter directory is read-only" });
+  });
+});
+
+describe("runStopChecks: what a stop leaves open (ADR-0171)", () => {
+  const ATTEMPT = attemptDigest("a");
+  /** What one stop of T2 by `ATTEMPT` keeps, over both runners, with `overrides` on its input and `portsOf` on its ports. */
+  async function kept(options: FakeOptions, overrides: Partial<StopChecksInput> = {}, portsOf = (ports: StopCheckShellPorts) => ports) {
+    const root = repositoryRoot();
+    const calls: (readonly OpenStopCheck[])[] = [];
+    const fake = fakePorts(root, {
+      ...options,
+      keepOpen: (attempt, open) => {
+        expect(attempt).toBe(ATTEMPT);
+        calls.push(open);
+        return null;
+      },
+    });
+    const stop = input(manifest({ acceptance: true, affected: true }), "T2", observed(changed(root, "src/payload.ts")), fake.clock.ms);
+    const outcome = await runStopChecks({ ...stop, attempt: ATTEMPT, ...overrides }, portsOf(fake.ports));
+    return { outcome, calls };
+  }
+  const PASSES: FakeOptions = {
+    acceptance: { kind: "report", cases: [passing(SURFACE.acceptance, OWED)] },
+    affected: { kind: "report", cases: [passing("src/payload.test.ts", "payload > parses")] },
+  };
+
+  it("keeps an empty set when every check passed, so an earlier stop's is replaced", async () => {
+    expect(await kept(PASSES)).toEqual({ outcome: { kind: "passed" }, calls: [[]] });
+  });
+
+  it("keeps a failing check as failed on a blocked stop too: a handed-back agent settles all the same", async () => {
+    const { outcome, calls } = await kept({ ...PASSES, affected: { kind: "report", cases: [failing("src/payload.test.ts", "payload > parses")] } });
+    expect(outcome.kind).toBe("block");
+    expect(calls).toEqual([[{ check: "affected", standing: STILL_FAILED }]]);
+  });
+
+  it("keeps each check that did not decide, with its reason and none of its note's framing", async () => {
+    const { calls } = await kept({ acceptance: { kind: "no-report" }, affected: { kind: "killed" } });
+    expect(calls).toEqual([[
+      { check: "acceptance", standing: undecided("the runner produced no report (missing)") },
+      { check: "affected", standing: undecided("the affected runner was killed (SIGTERM)") },
+    ]]);
+  });
+
+  it("keeps nothing for a check that had nothing to answer, though the stop notes it", async () => {
+    const { outcome, calls } = await kept({ ...PASSES, affected: { kind: "report", cases: [] } });
+    expect(textOf(outcome)).toContain(AFFECTED_NOTE_TEXT["zero-tests"]);
+    const unchanged = await kept(PASSES, { changedFiles: () => observed(NO_CHANGED_FILES) });
+    expect(textOf(unchanged.outcome)).toContain(AFFECTED_NOTE_TEXT["no-changed-files"]);
+    expect([calls, unchanged.calls]).toEqual([[[]], [[]]]);
+  });
+
+  it("keeps a check past its cap as undecided, naming the cap", async () => {
+    const { calls } = await kept({ ...PASSES, blocks: { acceptance: { kind: "count", blocks: ACCEPTANCE_STOP_CHECK_MAX_BLOCKS } } });
+    expect(calls).toEqual([[{ check: "acceptance", standing: undecided(`the acceptance stop check reached its ${ACCEPTANCE_STOP_CHECK_MAX_BLOCKS}-block cap`) }]]);
+  });
+
+  it("keeps a record check by how its record stands, and never the lint check", async () => {
+    const command = "run it";
+    const { calls } = await kept(PASSES, {
+      taskMutation: () => { throw new Error("EIO"); },
+      lint: () => ({ ok: false, error: "rules directory unreadable" }),
+    });
+    // T2 owes the mutation check under this manifest; its record could not be asked for.
+    expect(calls).toEqual([[{ check: "mutation", standing: undecided("EIO") }]]);
+    const missing = await kept(PASSES, { taskMutation: () => ({ kind: "observed", standing: { kind: "not-run" }, command }) });
+    expect(missing.calls).toEqual([[{ check: "mutation", standing: undecided("it never ran") }]]);
+  });
+
+  const CRASHED = "stop checks for T2 crashed and did not decide: runner port defect";
+  const CRASH = undecided("the check crashed: runner port defect");
+
+  it("keeps the acceptance answer when the affected runner crashes after it, and says the crash once", async () => {
+    const { outcome, calls } = await kept({ ...PASSES, affected: { kind: "throws" } });
+    expect(outcome).toEqual({ kind: "note", message: CRASHED });
+    expect(calls).toEqual([[{ check: "affected", standing: CRASH }]]);
+  });
+
+  it("still blocks for failing acceptance tests when the affected runner crashes after them", async () => {
+    const { outcome, calls } = await kept({ acceptance: { kind: "report", cases: [failing(SURFACE.acceptance, OWED)] }, affected: { kind: "throws" } });
+    expect(outcome.kind).toBe("block");
+    expect(textOf(outcome)).toContain(OWED);
+    expect(textOf(outcome).split(CRASHED)).toHaveLength(2);
+    expect(calls).toEqual([[{ check: "acceptance", standing: STILL_FAILED }, { check: "affected", standing: CRASH }]]);
+  });
+
+  it("keeps both runner checks as undecided when the acceptance runner crashes: the affected one then never runs", async () => {
+    const { outcome, calls } = await kept({ ...PASSES, acceptance: { kind: "throws" } });
+    expect(outcome).toEqual({ kind: "note", message: CRASHED });
+    expect(calls).toEqual([[{ check: "acceptance", standing: CRASH }, { check: "affected", standing: CRASH }]]);
+  });
+
+  it.each<[string, Partial<StopChecksInput>, string]>([
+    ["before any check answered", { changedFiles: () => { throw new Error("ledger port defect"); } }, "ledger port defect"],
+    ["because the TaskGraph does not load", { loadGraph: () => { throw new Error("state file is corrupt"); } }, "state file is corrupt"],
+  ])("keeps the whole stop as undecided when it crashes %s", async (_label, overrides, cause) => {
+    expect(await kept(PASSES, overrides)).toEqual({
+      outcome: { kind: "note", message: `stop checks for T2 crashed and did not decide: ${cause}` },
+      calls: [[{ check: "all", standing: undecided(`they crashed: ${cause}`) }]],
+    });
+  });
+
+  it("keeps the whole stop as undecided when a block cannot be counted, and lets the stop proceed", async () => {
+    const failed: FakeOptions = { ...PASSES, affected: { kind: "report", cases: [failing("src/payload.test.ts", "payload > parses")] } };
+    const { outcome, calls } = await kept(failed, {}, (ports) => ({ ...ports, blocks: { ...ports.blocks, record: () => { throw new Error("EROFS"); } } }));
+    expect(outcome).toEqual({ kind: "note", message: "stop checks for T2 crashed and did not decide: EROFS" });
+    expect(calls).toEqual([[{ check: "all", standing: undecided("they crashed: EROFS") }]]);
+  });
+
+  it("keeps a superseded agent's late stop under its own attempt, never the one now in flight", async () => {
+    const newer = heldReservation("T2", "2026-12-24T00:00:00.000Z", { wave: 2 });
+    expect(newer.active_implementation_attempt?.authorityDigest).not.toBe(ATTEMPT);
+    const { calls } = await kept({ ...PASSES, affected: { kind: "timed-out" } }, {
+      loadGraph: () => holding(graph(manifest({ acceptance: true, affected: true })), "T2", newer),
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("asks the store nothing for a stop whose attempt the harness cannot name", async () => {
+    const root = repositoryRoot();
+    const { ports } = fakePorts(root, { ...PASSES, keepOpen: () => { throw new Error("must not be asked"); } });
+    const stop = input(manifest({ affected: true }), "T3", observed(changed(root, "src/ledger.ts")));
+    expect(await runStopChecks(stop, ports)).toEqual({ kind: "passed" });
+  });
+
+  it("says so when what stays open could not be kept, on a stop that passes, notes or blocks", async () => {
+    const root = repositoryRoot();
+    const said = "what stays open could not be kept for status: EROFS";
+    const failed: Run = { kind: "report", cases: [failing("src/payload.test.ts", "payload > parses")] };
+    const outcomes: StopChecksOutcome[] = [];
+    for (const affected of [PASSES.affected, { kind: "timed-out" } as const, failed]) {
+      const fake = fakePorts(root, { ...PASSES, ...(affected === undefined ? {} : { affected }), keepOpen: () => "EROFS" });
+      const stop = input(manifest({ acceptance: true, affected: true }), "T2", observed(changed(root, "src/payload.ts")), fake.clock.ms);
+      outcomes.push(await runStopChecks({ ...stop, attempt: ATTEMPT }, fake.ports));
+    }
+    expect(outcomes.map(({ kind }) => kind)).toEqual(["note", "note", "block"]);
+    expect(outcomes[0]).toEqual({ kind: "note", message: `stop checks for T2: ${said}` });
+    expect(textOf(outcomes[1]!)).toContain(`\n${said}`);
+    expect(textOf(outcomes[2]!)).toMatch(new RegExp(`\n\n${said}$`));
   });
 });
 

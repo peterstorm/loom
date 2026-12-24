@@ -50,6 +50,7 @@ import { isRepoRelativePlanPath, normalizePlanPath } from "./plan-path-match";
 import { isRecord, type UnknownRecord } from "./plain-record";
 import {
   exactKeys,
+  findingStopVerdict,
   parseTaskRecord,
   recordedTask,
   taskRecordAnswerLines,
@@ -59,6 +60,7 @@ import {
   type ObservedTaskFile,
   type TaskRecord,
   type TaskRecordDigest,
+  type TaskRecordFinding,
   type TaskRecordObservation,
   type TaskRecordStanding,
   type TaskRecordStopVerdict,
@@ -664,34 +666,37 @@ export type TaskMutationBlockCause =
  */
 export type TaskMutationStopVerdict = TaskRecordStopVerdict<TaskMutationBlockCause>;
 
-/** Why an inconclusive run judged nothing, as the helper and a stop note both say it. */
-const inconclusiveText = (invalid: number): string =>
-  `none of its ${invalid} mutant(s) could be judged, because each only broke test collection or ran no test`;
-
-const proceeds = (taskId: string, why: string): TaskMutationStopVerdict =>
-  Object.freeze({ kind: "note", note: `Task mutation check for ${taskId} did not decide (${why}); the stop proceeds` });
-
-export function taskMutationStopVerdict(taskId: string, observation: TaskMutationObservation): TaskMutationStopVerdict {
-  if (observation.kind === "off") return Object.freeze({ kind: "idle" });
-  if (observation.kind === "unavailable") return proceeds(taskId, observation.reason);
-  const { standing, command } = observation;
-  if (standing.kind !== "current") return Object.freeze({ kind: "failing", cause: standing, command });
-  const { result } = standing;
+/** What one run's result says to its Task. An inconclusive or unavailable run decided nothing. */
+export function taskMutationFinding(result: TaskMutationResult): TaskRecordFinding<TaskMutationBlockCause> {
   switch (result.kind) {
     case "no-mutants":
     case "clean":
       return Object.freeze({ kind: "passed" });
     case "inconclusive":
-      return proceeds(taskId, `its last run was inconclusive: ${inconclusiveText(result.invalid)}`);
+      return Object.freeze({ kind: "undecided", reason: `its last run was inconclusive: ${inconclusiveText(result.invalid)}` });
     case "unavailable":
-      return proceeds(taskId, `its last run was unavailable: ${result.reason}`);
+      return Object.freeze({ kind: "undecided", reason: `its last run was unavailable: ${result.reason}` });
     case "survivors":
-      return Object.freeze({ kind: "failing", cause: Object.freeze({ kind: "survivors", survivors: result.survivors }), command });
+      return Object.freeze({ kind: "failing", cause: Object.freeze({ kind: "survivors", survivors: result.survivors }) });
     default: {
       const unreachable: never = result;
       return unreachable;
     }
   }
+}
+
+/** Why an inconclusive run judged nothing, as the helper and a stop note both say it. */
+const inconclusiveText = (invalid: number): string =>
+  `none of its ${invalid} mutant(s) could be judged, because each only broke test collection or ran no test`;
+
+export function taskMutationStopVerdict(taskId: string, observation: TaskMutationObservation): TaskMutationStopVerdict {
+  const noteOf = (why: string): string => `Task mutation check for ${taskId} did not decide (${why}); the stop proceeds`;
+  if (observation.kind === "off") return Object.freeze({ kind: "idle" });
+  if (observation.kind === "unavailable") return Object.freeze({ kind: "note", reason: observation.reason, note: noteOf(observation.reason) });
+  const { standing, command } = observation;
+  return standing.kind === "current"
+    ? findingStopVerdict(taskMutationFinding(standing.result), command, noteOf)
+    : Object.freeze({ kind: "failing", cause: standing, command });
 }
 
 // ---------------------------------------------------------------------------

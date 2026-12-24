@@ -13,7 +13,9 @@
  *
  * The Task mutation check (ADR-0071) is held to the same rule: the record
  * `helper mutation-check` leaves is varied over every outcome that lets the
- * stop proceed, and the settlement must not move.
+ * stop proceed, and the settlement must not move. Every stop here keeps its
+ * Open Stop Checks (ADR-0171) through the production store, so they are held
+ * to it too.
  */
 
 import { attemptRootAt } from "../fixtures/attempt-code-root";
@@ -31,13 +33,16 @@ import {
 import { taskMutationResultOf, taskMutationUnavailable, type TaskMutationResult } from "../../src/core/task-mutation-check";
 import { freezeVerificationManifest } from "../../src/core/verification-manifest";
 import { createMutationCheckHandler } from "../../src/handlers/helpers/mutation-check";
-import type { StopCheckShellPorts } from "../../src/handlers/subagent-stop/acceptance-stop-check";
+import { PRODUCTION_STOP_CHECK_PORTS, type StopCheckShellPorts } from "../../src/handlers/subagent-stop/acceptance-stop-check";
 import { runDispatch } from "../../src/handlers/subagent-stop/dispatch";
 import { registerTaskExecutionBatch } from "../../src/handlers/task-execution";
 import { publishImplementationAttemptSidecar } from "../../src/implementation-attempt-sidecar";
 import { appendEvidence, epochOf, markAgentActive, parseAgentId, parseAgentType, parseSessionId, type Evidence } from "../../src/machine";
 import type { CompletionCheckRunnerResult } from "../../src/orchestration/completion-check-runner";
-import type { HookResult } from "../../src/types";
+import { latestAttemptOf } from "../../src/core/open-stop-checks";
+import { readOpenStopChecks } from "../../src/orchestration/open-stop-checks-store";
+import { parseTaskGraph } from "../../src/state-file-wire";
+import type { HookResult, TaskGraph } from "../../src/types";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { stateFileJson, task, writeStateFile } from "../fixtures/contract-status-fixtures";
@@ -185,6 +190,7 @@ function ports(at: Project, outcome: Outcome): StopCheckShellPorts {
     }).counters,
     pathExists: () => true,
     spellWrite: SPELL_WRITES_AS_GIVEN,
+    keepOpen: PRODUCTION_STOP_CHECK_PORTS.keepOpen,
     // The hook started `hookAgeMs` ago; the clock does not move during the stop.
     now: (() => { let first = true; return () => { const reading = first ? now - (outcome.hookAgeMs ?? 0) : now; first = false; return reading; }; })(),
   };
@@ -208,7 +214,7 @@ function normalized(text: string): string {
     .replace(/("(?:authorityDigest|receiptId)": ")([0-9a-f]{64})"/g, (_match, key: string, digest: string) => `${key}${name(digest)}"`);
 }
 
-async function settle(outcome: Outcome): Promise<Readonly<{ result: HookResult; settled: string }>> {
+async function settle(outcome: Outcome): Promise<Readonly<{ result: HookResult; settled: string; open: readonly string[] }>> {
   vi.useFakeTimers({ toFake: ["Date"], now: FIXED_NOW });
   const at = await project();
   const mutation = outcome.mutation === undefined ? CLEAN : outcome.mutation;
@@ -219,31 +225,45 @@ async function settle(outcome: Outcome): Promise<Readonly<{ result: HookResult; 
     hook_event_name: "SubagentStop",
   }), [], async () => ({ kind: "passthrough" }), ports(at, outcome));
   vi.useRealTimers();
-  return { result, settled: normalized(readFileSync(at.statePath, "utf8")) };
+  const raw = readFileSync(at.statePath, "utf8");
+  const [task] = parsedGraph(raw).tasks;
+  const attempt = task === undefined ? null : latestAttemptOf(task);
+  if (attempt === null) throw new Error("the fixture's stop belongs to no attempt");
+  const open = readOpenStopChecks(attempt);
+  if (!open.ok) throw new Error(open.error);
+  return { result, settled: normalized(raw), open: open.value.map(({ check, standing }) => `${check} ${standing.kind}`) };
+}
+
+function parsedGraph(raw: string): TaskGraph {
+  const parsed = parseTaskGraph(JSON.parse(raw));
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.error));
+  return parsed.value;
 }
 
 const BASELINE: Outcome = { run: "passes" };
 
 describe("INV-3: settlement is byte-identical under every affected-check outcome", () => {
-  it.each<[string, Outcome, AffectedStopCheckNoteKind | null]>([
-    ["all affected tests pass", { run: "passes" }, null],
-    ["zero affected tests are found", { run: "zero-tests" }, "zero-tests"],
-    ["failing tests at the block cap", { run: "fails", affectedBlocks: { kind: "count", blocks: 3 } }, "cap-reached"],
-    ["an unreadable block counter", { run: "fails", affectedBlocks: { kind: "unreadable", reason: "counter is not JSON" } }, "counter-unreadable"],
-    ["the runner timing out", { run: "timed-out" }, "timed-out"],
-    ["the runner being killed", { run: "killed" }, "killed"],
-    ["no readable report", { run: "no-report" }, "no-readable-report"],
-    ["a runner that cannot start", { run: "start-failed" }, "start-failed"],
-    ["a runner that does not complete", { run: "did-not-complete" }, "did-not-complete"],
-    ["an exhausted hook budget", { run: "fails", hookAgeMs: STOP_HOOK_BUDGET_MS }, "budget-exhausted"],
-    ["a runner lock another stop holds", { run: "fails", lockHeld: true }, "lock-held"],
-  ])("AS-027: FR-026: with %s, the stop proceeds and the settled TaskGraph equals the all-pass settlement", async (_label, outcome, note) => {
+  it.each<[string, Outcome, AffectedStopCheckNoteKind | null, readonly string[]]>([
+    ["all affected tests pass", { run: "passes" }, null, []],
+    ["zero affected tests are found", { run: "zero-tests" }, "zero-tests", []],
+    ["failing tests at the block cap", { run: "fails", affectedBlocks: { kind: "count", blocks: 3 } }, "cap-reached", ["affected undecided"]],
+    ["an unreadable block counter", { run: "fails", affectedBlocks: { kind: "unreadable", reason: "counter is not JSON" } }, "counter-unreadable", ["affected undecided"]],
+    ["the runner timing out", { run: "timed-out" }, "timed-out", ["affected undecided"]],
+    ["the runner being killed", { run: "killed" }, "killed", ["affected undecided"]],
+    ["no readable report", { run: "no-report" }, "no-readable-report", ["affected undecided"]],
+    ["a runner that cannot start", { run: "start-failed" }, "start-failed", ["affected undecided"]],
+    ["a runner that does not complete", { run: "did-not-complete" }, "did-not-complete", ["affected undecided"]],
+    ["an exhausted hook budget", { run: "fails", hookAgeMs: STOP_HOOK_BUDGET_MS }, "budget-exhausted", ["affected undecided"]],
+    ["a runner lock another stop holds", { run: "fails", lockHeld: true }, "lock-held", ["affected undecided"]],
+  ])("AS-027: FR-026: with %s, the stop proceeds and the settled TaskGraph equals the all-pass settlement", async (_label, outcome, note, open) => {
     const baseline = await settle(BASELINE);
     const observed = await settle(outcome);
 
     expect(observed.result.kind).toBe("passthrough");
     if (note !== null && observed.result.kind === "passthrough") expect(observed.result.systemMessage).toContain(AFFECTED_NOTE_TEXT[note]);
     expect(observed.settled).toBe(baseline.settled);
+    expect(baseline.open).toEqual([]);
+    expect(observed.open).toEqual(open);
     // The frozen manifest names the affected runner by design; nothing else may.
     const { verification_manifest: _frozen, ...settled } = JSON.parse(observed.settled) as Record<string, unknown>;
     expect(JSON.stringify(settled)).not.toMatch(/affected|related|ledger > balances/);
@@ -267,16 +287,20 @@ describe("ADR-0071: settlement is byte-identical under every Task mutation check
     expect(observed.result.kind).toBe("passthrough");
     if (note !== null && observed.result.kind === "passthrough") expect(observed.result.systemMessage).toContain(note);
     expect(observed.settled).toBe(baseline.settled);
+    // What the record says stays open; the cap only ended the holding.
+    const survivors = outcome.mutation?.kind === "survivors";
+    expect(observed.open).toEqual(note === null ? [] : [survivors ? "mutation failed" : "mutation undecided"]);
     const { verification_manifest: _frozen, ...settled } = JSON.parse(observed.settled) as Record<string, unknown>;
     expect(JSON.stringify(settled)).not.toMatch(/mutation|mutant|survivor|statement-removal/i);
   });
 
-  it.each<[string, Outcome]>([
-    ["no run", { run: "passes", mutation: null }],
-    ["survivors", { run: "passes", mutation: SURVIVORS }],
-  ])("with %s below the cap, the stop is held and nothing is settled", async (_label, outcome) => {
+  it.each<[string, Outcome, string]>([
+    ["no run", { run: "passes", mutation: null }, "mutation undecided"],
+    ["survivors", { run: "passes", mutation: SURVIVORS }, "mutation failed"],
+  ])("with %s below the cap, the stop is held and nothing is settled", async (_label, outcome, open) => {
     const observed = await settle(outcome);
     expect(observed.result.kind).toBe("block");
     expect(observed.settled).toMatch(/"status":\s*"pending"/);
+    expect(observed.open).toEqual([open]);
   });
 });

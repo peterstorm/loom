@@ -311,13 +311,14 @@ describe("sortTaskOwnerFindings — who answers each finding", () => {
   it("a Task not listing the matrix test only reports them, naming the file that answers", () => {
     const sorted = sortTaskOwnerFindings(judgedOf(reporting, SURVIVORS));
     expect(sorted.blocking).toEqual([]);
+    expect(sorted.decided).toBe(true);
     expect(sorted.noted).toEqual([expect.stringContaining(`only ${MATRIX} answers this, and this Task does not list it`)]);
   });
 
   it("a red baseline and an infrastructure verdict are noted for any Task", () => {
     for (const duty of [answering, reporting]) {
-      expect(sortTaskOwnerFindings(judgedOf(duty, RED))).toEqual({ blocking: [], noted: [expect.stringContaining("is red against the unmutated workspace")] });
-      expect(sortTaskOwnerFindings(judgedOf(duty, REFUSED))).toEqual({ blocking: [], noted: [expect.stringContaining("infrastructure failure (spawn-failed)")] });
+      expect(sortTaskOwnerFindings(judgedOf(duty, RED))).toEqual({ blocking: [], noted: [expect.stringContaining("is red against the unmutated workspace")], decided: false });
+      expect(sortTaskOwnerFindings(judgedOf(duty, REFUSED))).toEqual({ blocking: [], noted: [expect.stringContaining("infrastructure failure (spawn-failed)")], decided: false });
     }
   });
 
@@ -363,24 +364,30 @@ describe("taskOwnerCheckStopVerdict — what one stop does", () => {
     ["an unavailable run", taskOwnerCheckUnavailable("the family's files changed"), "its last run was unavailable: the family's files changed"],
   ] as const)("notes %s, and the stop proceeds", (_name, result, detail) => {
     const decided = taskOwnerCheckStopVerdict("T1", current(result));
-    expect(decided).toEqual({ kind: "note", note: expect.stringContaining(detail) });
+    expect(decided).toEqual({ kind: "note", reason: expect.stringContaining(detail), note: expect.stringContaining(detail) });
     if (decided.kind === "note") expect(decided.note).toMatch(/the stop proceeds and the Wave Gate judges$/);
   });
 
-  it("notes a survivor the Task does not answer", () => {
+  it("reports a survivor another Task answers, and does not call that undecided", () => {
     const reporting = owed(FAMILY, "T3");
-    expect(taskOwnerCheckStopVerdict("T3", { kind: "observed", duty: reporting, standing: { kind: "current", result: SURVIVORS }, command: COMMAND }))
-      .toEqual({ kind: "note", note: expect.stringContaining("this Task does not list it") });
+    const stopWith = (result: TaskOwnerCheckResult) =>
+      taskOwnerCheckStopVerdict("T3", { kind: "observed", duty: reporting, standing: { kind: "current", result }, command: COMMAND });
+    expect(stopWith(SURVIVORS)).toEqual({
+      kind: "reported",
+      note: expect.stringMatching(/^Task owner check for T3 did not hold the stop \(.*this Task does not list it.*; the stop proceeds and the Wave Gate judges$/s),
+    });
+    // Beside a red baseline, part of the check judged nothing.
+    expect(stopWith(MIXED)).toMatchObject({ kind: "note", reason: expect.stringContaining("this Task does not list it") });
   });
 
   it("notes a current record that judged an Invariant the duty does not owe", () => {
     expect(taskOwnerCheckStopVerdict("T1", current(FOREIGN)))
-      .toEqual({ kind: "note", note: expect.stringContaining("its record is not of this duty: it judged INV-7") });
+      .toMatchObject({ kind: "note", reason: expect.stringContaining("its record is not of this duty: it judged INV-7") });
   });
 
   it("notes every fault", () => {
     expect(taskOwnerCheckStopVerdict("T1", { kind: "unavailable", reason: "EIO" }))
-      .toEqual({ kind: "note", note: "Task owner check for T1 did not hold the stop (EIO); the stop proceeds and the Wave Gate judges" });
+      .toEqual({ kind: "note", reason: "EIO", note: "Task owner check for T1 did not hold the stop (EIO); the stop proceeds and the Wave Gate judges" });
   });
 
   it("reads a record of another Task or other bytes as stale", () => {

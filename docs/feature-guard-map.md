@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 198 docs incl. **169 ADRs** (index test-enforced) | — |
+| `docs/` | 199 docs incl. **170 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -546,6 +546,9 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   a target (ADR-0111). The
   Acceptance Stop Check enforces what a claimant owes when its agent tries to stop
   with contract obligations open (skeleton conformance included).
+- **Open Stop Checks (ADR-0171)**: what a stop let through without an answer (undecided,
+  or failed at its cap) stays listed in `helper orchestration status` for the Wave, on
+  Claude Code and Pi. It blocks nothing and is not completion evidence.
 - **Lint settles a Task (ADR-0164)**: the Wave Gate's full-tier lint also runs over a
   Task's changed files at its stop (blocks) and at its settlement (refuses), so the
   agent that wrote a violation fixes it, not a remediation after the Wave.
@@ -1296,7 +1299,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (169 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (170 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1644,6 +1647,7 @@ machine-integrity.ts/machine-pins.ts — ADR-0076 digest pins (generated) ·
 model-calibration.ts — pure deterministic calibration scoring ·
 model-profiles.ts/model-routing.ts — loom-owned model policy and Pi routing ·
 orchestration-completion.ts — finish conditions for a finished TaskGraph ·
+open-stop-checks.ts — what an attempt's last stop let through unanswered: the record, its parser, the status report (ADR-0171) ·
 ordering.ts — deterministic ordering primitives ·
 owner-check-authority.ts — the owner check's authority, named by suite + gate ·
 panel-* (authority/contract/kernel/program/verdict-source) — the panel machinery ·

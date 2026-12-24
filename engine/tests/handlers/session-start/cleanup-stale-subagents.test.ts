@@ -182,9 +182,9 @@ describe("staleEntries (pure) — group max mtime governs", () => {
     expect(staleEntries(mtimes, cutoff, new Set([sessionGroupKey("uncertain")]))).toEqual(["dead.machine"]);
   });
 
-  it("never sweeps a persistent store — the run registry and the capture attestations outlive every session", () => {
+  it("never sweeps a persistent store — the run registry, the capture attestations and the open stop checks outlive every session", () => {
     const stores = Object.values(PERSISTENT_SUBAGENT_STORES).map(({ entry }) => entry);
-    expect(stores.sort()).toEqual(["security-audit-runs", "security-capture-attestations"]);
+    expect(stores.sort()).toEqual(["open-stop-checks", "security-audit-runs", "security-capture-attestations"]);
     const mtimes = new Map([...stores.map((entry) => [entry, 0] as const), ["stray-old", 0]]);
     expect(staleEntries(mtimes, cutoff)).toEqual(["stray-old"]);
     expect([...PERSISTENT_SUBAGENT_DIR_ENTRIES].sort()).toEqual(stores);

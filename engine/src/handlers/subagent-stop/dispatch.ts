@@ -430,6 +430,7 @@ export const runDispatch = async (
       loadGraph: () => manager.load(),
       stateFilePath: manager.getPath(),
       taskId: sidecar.authority.taskId,
+      attempt: sidecar.authority.authorityDigest,
       agentKey: `${sidecar.sessionId}.${sidecar.agentId}`,
       changedFiles: epochChangedFiles(epoch, stopCheckPorts),
       taskMutation: observeTaskMutation(LOOM_COMMANDS),

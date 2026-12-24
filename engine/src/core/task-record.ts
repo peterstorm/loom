@@ -17,6 +17,8 @@
  *   Task or of other bytes is stale.
  * - `TaskRecordObservation` and `TaskRecordStopVerdict`: what a stop shell
  *   observed for a record-reading arm, and what the arm decides from it.
+ *   `TaskRecordFinding` is what a result says by itself, which the stop and
+ *   the helper that produced it both read.
  * - `TASK_RECORD_CHECK_DEADLINE_MS`, `TASK_RECORD_CHECK_BASH_TIMEOUT_MS`,
  *   `taskRecordAnswerLines` and `blocksRemainingLine`: the budget both helpers
  *   run under, and how both arms end their part of a block message. The
@@ -25,6 +27,7 @@
  * Pure and total: no I/O, no clock, no throw.
  */
 
+import { match } from "ts-pattern";
 import { sha256Bytes, sha256Hex } from "./digest";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { compareStrings } from "./ordering";
@@ -159,12 +162,36 @@ export type TaskRecordObservation<Result, Context extends object = object> =
 /** The observation of a stop that asks nothing of a record-reading arm. */
 export const TASK_RECORD_CHECK_OFF: Readonly<{ kind: "off" }> = Object.freeze({ kind: "off" });
 
+/** What one run's result says to the Task it ran for, whenever it is read. */
+export type TaskRecordFinding<Cause> =
+  | Readonly<{ kind: "passed" }>
+  /** The run decided, and what it found is not this Task's to answer. */
+  | Readonly<{ kind: "reported"; reason: string }>
+  | Readonly<{ kind: "undecided"; reason: string }>
+  | Readonly<{ kind: "failing"; cause: Cause }>;
+
 /** What a record-reading arm decides at one stop: nothing, a pass, a note, or a block for `Cause`. */
 export type TaskRecordStopVerdict<Cause> =
   | Readonly<{ kind: "idle" }>
   | Readonly<{ kind: "passed" }>
-  | Readonly<{ kind: "note"; note: string }>
+  /** The check decided and holds nothing against this Task; `note` is the sentence the stop reports. */
+  | Readonly<{ kind: "reported"; note: string }>
+  /** The check did not decide: `reason` is why, `note` the sentence the stop reports. */
+  | Readonly<{ kind: "note"; reason: string; note: string }>
   | Readonly<{ kind: "failing"; cause: Cause; command: string }>;
+
+/** A current record's finding as the arm's verdict; `noteOf` words why the stop proceeds. */
+export const findingStopVerdict = <Cause>(
+  finding: TaskRecordFinding<Cause>,
+  command: string,
+  noteOf: (reason: string) => string,
+): TaskRecordStopVerdict<Cause> =>
+  match<TaskRecordFinding<Cause>, TaskRecordStopVerdict<Cause>>(finding)
+    .with({ kind: "passed" }, () => Object.freeze({ kind: "passed" }))
+    .with({ kind: "reported" }, ({ reason }) => Object.freeze({ kind: "reported", note: noteOf(reason) }))
+    .with({ kind: "undecided" }, ({ reason }) => Object.freeze({ kind: "note", reason, note: noteOf(reason) }))
+    .with({ kind: "failing" }, ({ cause }) => Object.freeze({ kind: "failing", cause, command }))
+    .exhaustive();
 
 /** The longest one record check's helper run (`helper mutation-check`, `helper owner-check`) may take; a run it cannot fit is not judged. */
 export const TASK_RECORD_CHECK_DEADLINE_MS = 480_000;

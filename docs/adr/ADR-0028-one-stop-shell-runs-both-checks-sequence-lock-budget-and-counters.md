@@ -5,6 +5,10 @@ Accepted (2026-10-17). Records AD-10 of the G4 slice 2 plan
 (`.claude/plans/2026-10-16-g4-slice-2-oracle.md`). Builds on AD-1 (one planner, two pure judges) and AD-9
 (`planStopChecks` with changed files as an explicit input).
 
+Amended by [ADR-0171](ADR-0171-what-a-stop-lets-through-unanswered-stays-visible.md) (2026-12-24): the outcome still
+carries text only, and the stop also keeps what it did not answer as the attempt's Open Stop Checks. A runner that
+crashes no longer discards the other runner's finished result.
+
 ## Context
 G4 slice 1 gave the SubagentStop hook one check: the acceptance stop check. It runs the claimant's owed
 acceptance testcases under a per-repository runner lock and blocks the stop at most

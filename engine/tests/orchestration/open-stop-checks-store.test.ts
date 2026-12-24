@@ -1,0 +1,104 @@
+/** The Open Stop Checks store on real files (ADR-0171), under a re-pointed runtime directory. */
+
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { STILL_FAILED, undecided, type OpenStopCheck } from "../../src/core/open-stop-checks";
+import { keepOpenStopChecks, openStopChecksPath, readOpenStopChecks, restateOpenStopCheck } from "../../src/orchestration/open-stop-checks-store";
+import { attemptDigest } from "../fixtures/attempt-code-root";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { task } from "../fixtures/contract-status-fixtures";
+import { semanticAttemptReceipt } from "../fixtures/implementation-settlement";
+import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
+
+const ATTEMPT = attemptDigest("a");
+const OPEN: readonly OpenStopCheck[] = [{ check: "affected", standing: STILL_FAILED }, { check: "mutation", standing: undecided("it never ran") }];
+const saved = process.env.LOOM_SUBAGENT_DIR;
+let root = "";
+
+beforeEach(() => {
+  root = canonicalTempDir("loom-open-stop-checks-");
+  process.env.LOOM_SUBAGENT_DIR = root;
+});
+afterEach(() => {
+  if (saved === undefined) delete process.env.LOOM_SUBAGENT_DIR;
+  else process.env.LOOM_SUBAGENT_DIR = saved;
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("the Open Stop Checks store", () => {
+  it("reads an attempt that left nothing as nothing open, before the store exists", () => {
+    expect(readOpenStopChecks(ATTEMPT)).toEqual({ ok: true, value: [] });
+    expect(keepOpenStopChecks(ATTEMPT, [])).toBeNull();
+    expect(existsSync(dirname(openStopChecksPath(ATTEMPT)))).toBe(false);
+  });
+
+  it("keeps what the last stop left, for that attempt alone, and drops the file once nothing is open", () => {
+    expect(keepOpenStopChecks(ATTEMPT, OPEN)).toBeNull();
+    const bytes = readFileSync(openStopChecksPath(ATTEMPT));
+    expect(keepOpenStopChecks(ATTEMPT, OPEN)).toBeNull();
+    expect(readFileSync(openStopChecksPath(ATTEMPT)).equals(bytes)).toBe(true);
+    expect(readOpenStopChecks(ATTEMPT)).toEqual({ ok: true, value: OPEN });
+    expect(readOpenStopChecks(attemptDigest("b"))).toEqual({ ok: true, value: [] });
+    expect(keepOpenStopChecks(ATTEMPT, [])).toBeNull();
+    expect(existsSync(openStopChecksPath(ATTEMPT))).toBe(false);
+  });
+
+  it("returns an unreadable, damaged or foreign record as a failure naming its file, never as nothing open", () => {
+    const path = openStopChecksPath(ATTEMPT);
+    expect(keepOpenStopChecks(attemptDigest("b"), OPEN)).toBeNull();
+    const foreign = readFileSync(openStopChecksPath(attemptDigest("b")), "utf8");
+    for (const [text, cause] of [["{ not json", "is not JSON"], [foreign, "another attempt's"]] as const) {
+      writeFileSync(path, text);
+      expect(readOpenStopChecks(ATTEMPT)).toEqual({ ok: false, error: expect.stringMatching(new RegExp(`^${path}.*${cause}`)) });
+    }
+    rmSync(path);
+    symlinkSync(path, path);
+    expect(readOpenStopChecks(ATTEMPT)).toEqual({ ok: false, error: expect.stringMatching(new RegExp(`^${path}: .*ELOOP`)) });
+  });
+
+  it("returns why a record could not be written or dropped", () => {
+    const path = openStopChecksPath(ATTEMPT);
+    mkdirSync(path, { recursive: true });
+    expect(keepOpenStopChecks(ATTEMPT, OPEN)).toContain(path);
+    expect(keepOpenStopChecks(ATTEMPT, [])).toContain(path);
+  });
+});
+
+describe("a record check that ran again after the stop", () => {
+  const SETTLED = semanticAttemptReceipt("T1", 1, []);
+  const DIGEST = SETTLED.authorityDigest;
+  const graph = graphFixture([
+    { ...taskFixture(task("T1", 1, ["src/a.ts"])), implementation_attempt_history: [SETTLED] },
+    taskFixture(task("T2", 1, ["src/b.ts"])),
+  ]);
+  const open = () => readOpenStopChecks(DIGEST);
+
+  it("restates its own entry of the latest attempt, then closes it", () => {
+    keepOpenStopChecks(DIGEST, OPEN);
+    expect(restateOpenStopCheck(graph, "T1", "mutation", { kind: "undecided", reason: "the baseline is red" })).toBeNull();
+    expect(open()).toEqual({ ok: true, value: [OPEN[0], { check: "mutation", standing: undecided("the baseline is red") }] });
+    expect(restateOpenStopCheck(graph, "T1", "mutation", { kind: "passed" })).toBeNull();
+    expect(open()).toEqual({ ok: true, value: [OPEN[0]] });
+  });
+
+  it("opens nothing the stop had answered, and writes nothing then", () => {
+    keepOpenStopChecks(DIGEST, OPEN);
+    const written = statSync(openStopChecksPath(DIGEST)).ino;
+    expect(restateOpenStopCheck(graph, "T1", "owner", { kind: "undecided", reason: "x" })).toBeNull();
+    expect(open()).toEqual({ ok: true, value: OPEN });
+    expect(statSync(openStopChecksPath(DIGEST)).ino).toBe(written);
+  });
+
+  it("has nothing to update for a Task never attempted or not in the TaskGraph", () => {
+    for (const taskId of ["T2", "T9"]) expect(restateOpenStopCheck(graph, taskId, "mutation", { kind: "passed" })).toBeNull();
+    expect(existsSync(dirname(openStopChecksPath(DIGEST)))).toBe(false);
+  });
+
+  it("says in one line that status may be out of date when the record cannot be read", () => {
+    keepOpenStopChecks(DIGEST, OPEN);
+    writeFileSync(openStopChecksPath(DIGEST), "{");
+    expect(restateOpenStopCheck(graph, "T1", "mutation", { kind: "passed" }))
+      .toMatch(/^Status may still show the earlier result: .* is not JSON: .*\n$/);
+  });
+});
