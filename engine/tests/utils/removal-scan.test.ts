@@ -121,7 +121,7 @@ describe("readRemovalSources", () => {
     expect(readRemovalSources(root, families("ecmascript"))).toEqual({
       ok: false,
       error: `file src/escape.ts is a symlink to ${join(outside, "caller.ts")}, outside the repository; ` +
-        "it cannot be scanned, so whether it references a removal is unknown",
+        "it cannot be scanned, so whether a declared removal or reshape breaks it is unknown",
     });
   });
 });

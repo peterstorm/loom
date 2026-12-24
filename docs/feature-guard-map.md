@@ -1108,7 +1108,7 @@ typed waiver (`pinning-tests.ts` over the shell's `pinning-test-scan`). Every Ta
 Removal (a symbol or string literal in `removed_symbols`, or a Declared Deletion) holds every file that references
 it, in its own `file_list`, a pending dependency's (one that already ran answers nothing, ADR-0145), or declared deleted by a Task of its Wave or an earlier one; a named removal may waive a reference with a reason,
 a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). Every type a Task reshapes (`reshaped_types`: a new case, constructor component or required member) holds
-the files that depend on its shape in the Task's own `file_list` or a typed waiver; a dependency answers nothing
+the files that depend on its shape in the Task's own `file_list`, declared deleted by a Task of its Wave or an earlier one, or in a typed waiver; a dependency answers nothing
 (`type-reshapes.ts` over the same scan, ADR-0168). `rescope-task` and `withdraw-task`
 apply the Removal rule to the graph they would write, refusing only what the edit introduces
 (`plan-edit-removals.ts`). A refused reply blocks a

@@ -38,14 +38,14 @@ ADR-0133 and ADR-0143 cover the other half: a name or file that goes. Nothing as
 
   | `change` | The type gains | Also needed |
   |---|---|---|
-  | `case` | a case of a sealed type, enum or union | the file spells a construct that covers cases (`switch`, `match`, `when`, `case`, `instanceof`, `satisfies`, `assertNever`, `Record`) |
-  | `construction` | a record component, constructor parameter or required field | on the JVM, the file calls the constructor, takes the record apart, names `Type::new` or extends the type; elsewhere nothing, since an object literal builds a type it only annotates |
+  | `case` | a case of a sealed type, enum or union | the file spells a construct that covers cases (`switch`, `match`, `when`, `case`, `instanceof`, `satisfies`, `assertNever`, `Record`, a mapped type) |
+  | `construction` | a record component, constructor parameter or required field | on the JVM, the file calls the constructor, takes the record apart, names `Type::new` or `::Type`, or extends the type; elsewhere nothing, since an object literal builds a type it only annotates |
   | `implementation` | a required member of an interface or abstract class | nothing, since a lambda implements a type it only annotates |
 
 - **The Task itself answers.** Each such file is in the Task's own `file_list`, in the `deleted_files` of a Task of its
   Wave or an earlier one, or waived. A Task it depends on does not answer, unlike for a Removal: a caller can stop
   using a name before the name goes, but it cannot fit a shape that does not exist yet.
-- **Admission refuses** a type whose file does not exist or does not spell it, every dependent file left out (all
+- **Admission refuses** a type whose file does not exist, does not spell it or is deleted by the same Task, every dependent file left out (all
   named together), and a waiver that answers nothing.
 - **One read, one judge.** The scan is the Removals' (`readScopeWith` adds the families), and `parseWaivers` and
   `judgeReferences` in `core/removals.ts` serve both rules. The rule is `core/type-reshapes.ts`.
@@ -55,6 +55,8 @@ ADR-0133 and ADR-0143 cover the other half: a name or file that goes. Nothing as
 - The three Tasks above are refused at decompose, with the files named, where those files already exist.
 - **A file an earlier Wave has yet to write is not seen.** Admission reads the repository as it is before the run. The
   part of loom#375 left open is to store the declaration and judge it again when the Task starts.
+- **Plan edits do not judge the rule.** `rescope-task` or `withdraw-task` can leave a dependent file outside the
+  Task's list again, as with `removed_symbols`. Storing the declaration would close this too.
 - The reading is lexical. A switch over a value that never spells its type is missed. A file that spells it for another
   reason needs a waiver.
 - A change nobody must answer (an optional field, a default method, a new subtype of an open type) is not declared.

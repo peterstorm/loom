@@ -29,23 +29,24 @@ const broken = (change: ShapeChange, type: string, path: string, files: Readonly
 describe("what depends on a type's shape", () => {
   it.each([
     ["switch (kind) { }"], ["return match(kind)"], ["when (kind) { }"], ["case PING -> 1"], ["kind instanceof Ping"],
-    ["{} satisfies Table"], ["assertNever(kind)"], ["Record<string, number>"],
+    ["{} satisfies Table"], ["assertNever(kind)"], ["Record<string, number>"], ["{ [K in RoundKind]: string }"], ["{[ $k  in keyof T]: 1}"],
   ])("a new case: a file that spells the type and covers cases with %s", (construct) => {
     expect(broken("case", "RoundKind", KIND, {
       [KIND]: "enum RoundKind {}",
       "src/main/A.java": `RoundKind kind; ${construct}`,
-      "src/main/PassesItOn.java": "RoundKind kind; send(kind); int rematch, $case;",
+      "src/main/PassesItOn.java": "RoundKind kind; send(kind); int rematch, $case; for (k in kinds) a[kin]; b[k inside];",
       "src/main/Other.java": `Kind kind; ${construct}`,
     })).toEqual(["src/main/A.java"]);
   });
 
   it.each([
     ["new Round(1)"], ["new Round<>(1)"], ["new Round<String> (1)"], ["case Round(var id) -> id"], ["map(Round::new)"], ["class Late extends Round {}"],
+    ["map(::Round)"], ["map(:: Round)"], ["Round[String](1)"], ["Round [A, B] (1)"], ["class Late extends Outer.Round {}"], ["class Late extends a.b . Round<X> {}"],
   ])("a new component, on the JVM: %s", (use) => {
     expect(broken("construction", "Round", "src/Round.java", {
       "src/Round.java": "record Round(int id) {}",
       "src/A.java": use,
-      "src/Reads.java": "Round round; round.id(); List<Round> rounds; Round::id; new RoundTrip(); extends Rounds",
+      "src/Reads.java": "Round round; round.id(); List<Round> rounds; Round::id; new RoundTrip(); extends Rounds; ::Rounds; extends Round.Inner2x; Round[] all; f(::other)",
     })).toEqual(["src/A.java"]);
   });
 
@@ -102,6 +103,17 @@ describe("who answers a reshape", () => {
     expect(problems([earlier, holding([reshape("RoundKind", KIND, "case")])], files)).toMatchObject([{ references: both }]);
   });
 
+  it("each reshape of each Task for itself, in roster order, then declared order", () => {
+    const spelling = { "src/Tick.java": "interface Tick {}", "src/T.java": "Tick tick;" };
+    const first = holding([reshape("RoundKind", KIND, "case"), reshape("Tick", "src/Tick.java", "implementation")], { id: "T1", wave: 1, fileList: [KIND, "src/Tick.java", both[1]!] });
+    const second = holding([reshape("RoundKind", KIND, "case")], { fileList: [KIND, both[0]!] });
+    expect(problems([first, second], { ...files, ...spelling })).toMatchObject([
+      { taskId: "T1", wave: 1, reshape: { type: "RoundKind" }, references: [both[0]] },
+      { taskId: "T1", wave: 1, reshape: { type: "Tick" }, references: ["src/T.java"] },
+      { taskId: "T2", wave: 2, reshape: { type: "RoundKind" }, references: [both[1]] },
+    ]);
+  });
+
   it("property: owning, deleting or waiving every named file leaves no problem, and leaving any one out names exactly it", () => {
     const names = fc.uniqueArray(fc.stringMatching(/^[A-Z][a-z]{1,6}$/), { minLength: 1, maxLength: 6 });
     const answered = names.chain((all) => fc.tuple(fc.constant(all), fc.array(fc.constantFrom("own", "delete", "waive"), { minLength: all.length, maxLength: all.length }), fc.nat({ max: all.length - 1 })));
@@ -126,6 +138,12 @@ describe("a declaration that does not hold", () => {
     ]);
     expect(said([holding([reshape("RoundKinds", KIND, "case")])], { [KIND]: "enum RoundKind {}" })).toEqual([
       expect.stringMatching(/does not spell 'RoundKinds'; name the type as other files spell it/u),
+    ]);
+  });
+
+  it("reshapes a type in a file the same Task deletes", () => {
+    expect(said([holding([reshape("RoundKind", KIND, "case")], { deletedFiles: [KIND] })], { [KIND]: "enum RoundKind {}" })).toEqual([
+      "Task T2 adds a case to 'RoundKind' in 'src/main/RoundKind.java', but deletes 'src/main/RoundKind.java' too; drop one, or, for a type that moves, declare the deletion alone",
     ]);
   });
 

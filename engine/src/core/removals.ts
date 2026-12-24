@@ -380,14 +380,18 @@ function dependencyClosure(byId: ReadonlyMap<string, RemovalTaskView>, holder: R
  */
 type ScannedSources = Readonly<{ texts: ReadonlyMap<string, string>; scanned: readonly ScannedFile[] }>;
 
+/** The other files of `definingPath`'s Reference Family whose text `refers` to what it defines, sorted. */
+export const familyReferences = (texts: ReadonlyMap<string, string>, definingPath: string, refers: (text: string) => boolean): readonly string[] =>
+  [...texts]
+    .filter(([path, text]) => path !== definingPath && referenceFamilyOf(path) === referenceFamilyOf(definingPath) && refers(text))
+    .map(([path]) => path)
+    .sort();
+
 /** The other repository files that reference `removal`, sorted. */
 function referencesOf(removal: Removal, sources: ScannedSources): readonly string[] {
-  const referencing = removal.kind === "file"
-    ? sources.scanned.filter((file) => referencesFile(file, removal.path)).map(({ path }) => path)
-    : [...sources.texts].filter(([path, text]) =>
-      path !== removal.path && referenceFamilyOf(path) === referenceFamilyOf(removal.path) && spellsName(text, removal))
-      .map(([path]) => path);
-  return [...referencing].sort();
+  return removal.kind === "file"
+    ? sources.scanned.filter((file) => referencesFile(file, removal.path)).map(({ path }) => path).sort()
+    : familyReferences(sources.texts, removal.path, (text) => spellsName(text, removal));
 }
 
 /** A named removal's declaration problems: its defining file must exist and spell the name. */
@@ -408,6 +412,10 @@ function declarationProblems(taskId: string, removal: NamedRemoval, texts: Reado
  * through every Wave between.
  */
 export type JudgedRemoval = Readonly<{ taskId: string; wave: number; removal: Removal; scope: ReadonlySet<string> }>;
+
+/** The files gone for a Task of `wave`: a later Wave's deletion leaves a file broken through every Wave between. */
+export const deletedByWave = (deletions: ReadonlyArray<Readonly<{ path: string; wave: number }>>, wave: number): readonly string[] =>
+  deletions.filter((deletion) => deletion.wave <= wave).map(({ path }) => path);
 
 /** A waiver that answers nothing: its file is no reference, or is in scope already. */
 export type WaiverDefect = Readonly<{ kind: "waiver-not-referencing" | "waiver-moot"; waived: string }>;
@@ -450,7 +458,7 @@ export function judgedRemovals(roster: readonly RemovalTaskView[]): readonly Jud
     const answering = dependencyClosure(byId, holder).filter(({ progress }) => progress === "pending");
     const scope: ReadonlySet<string> = new Set([
       ...[holder, ...answering].flatMap(({ fileList }) => fileList),
-      ...deletions.filter(({ wave }) => wave <= holder.wave).map(({ path }) => path),
+      ...deletedByWave(deletions, holder.wave),
     ]);
     return holder.removals.map((removal) => Object.freeze({ taskId: holder.id, wave: holder.wave, removal, scope }));
   }));

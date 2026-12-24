@@ -7,14 +7,14 @@
  * names what it breaks. Yet an exhaustive switch, a constructor call or an
  * anonymous implementation elsewhere stops compiling, and where a module's
  * tests compile together one such file fails every run of the Wave
- * (alert-bridge website monitors: seven Tasks, most of 24 plan edits).
+ * (alert-bridge website monitors: six Tasks, most of 24 plan edits).
  *
  * A Task declares each in `reshaped_types`, `{type, path, change, waivers}`.
  * What depends on the shape is a file of the defining file's Reference Family
  * that spells the type as a whole identifier and, by `change`:
  *
  * - `case` (a sealed type, enum or union gains a case): also spells a
- *   construct that must cover every case (`COVERS_CASES`);
+ *   construct that may have to cover every case (`COVERS_CASES`);
  * - `construction` (a record component, constructor parameter or required
  *   field): on the JVM, constructs, deconstructs or extends the type; in any
  *   other family every spelling, since a TypeScript object literal or a Rust
@@ -39,6 +39,8 @@ import { match } from "ts-pattern";
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 import { isRecord, surplusKeyOf } from "./plain-record";
 import {
+  deletedByWave,
+  familyReferences,
   isIdentifier,
   isRemovalSource,
   judgeReferences,
@@ -115,18 +117,30 @@ export function parseReshapedTypes(raw: unknown, label: string, fileList: readon
   return defects === null ? { ok: true, value: Object.freeze(reshapes) } : { ok: false, errors: defects };
 }
 
-/** A construct that must cover every case of a type, in any language: a branch over it, or a table keyed by it. */
-const COVERS_CASES = /(?<![\w$])(?:switch|match|when|case|instanceof|satisfies|assertNever|Record)(?![\w$])/u;
+/**
+ * What a file that covers every case of a type is recognised by, in any
+ * language: a branch, or a table keyed by it (`Record`, `satisfies`, a mapped
+ * type). It asks only whether the file holds one, not over which type.
+ */
+const COVERS_CASES = /(?<![\w$])(?:switch|match|when|case|instanceof|satisfies|assertNever|Record)(?![\w$])|\[\s*[\w$]+\s+in\s/u;
 
-/** `type` with the generic arguments a use may give it, as a pattern: the name is an identifier, whose one special character is `$`. */
-const typePattern = (type: string): string => `(?<![\\w$])${type.replaceAll("$", "\\$")}(?![\\w$])\\s*(?:<[^()]*>)?`;
+/**
+ * Whether a JVM file calls the type's constructor (type arguments in `<>`, or
+ * `[]` in Scala), takes a record apart, names the constructor (`Type::new`,
+ * Kotlin's `::Type`), or extends the type, by a qualified name too.
+ */
+function constructsOnJvm(text: string, type: string): boolean {
+  // The name is an identifier, whose one special character is `$`.
+  const name = `(?<![\\w$])${type.replaceAll("$", "\\$")}(?![\\w$])`;
+  return [
+    `${name}\\s*(?:<[^()]*>|\\[[^()]*\\])?\\s*(?:\\(|::\\s*new(?![\\w$]))`,
+    `::\\s*${name}`,
+    `(?<![\\w$])extends\\s+(?:[\\w$]+\\s*\\.\\s*)*${name}`,
+  ].some((pattern) => new RegExp(pattern, "u").test(text));
+}
 
-/** Whether a JVM file calls the type's constructor, takes a record apart, names `Type::new`, or extends it. */
-const constructsOnJvm = (text: string, type: string): boolean =>
-  new RegExp(`${typePattern(type)}\\s*(?:\\(|::\\s*new(?![\\w$]))|(?<![\\w$])extends\\s+${typePattern(type)}`, "u").test(text);
-
-/** Whether the file at `path` depends on what `change` alters in the type. */
-function dependsOnShape(path: string, text: string, { type, change }: TypeReshape): boolean {
+/** Whether a file of the defining file's family depends on what `change` alters in the type. */
+function dependsOnShape(text: string, { type, path, change }: TypeReshape): boolean {
   return spellsSymbol(text, type) && match(change)
     .with("case", () => COVERS_CASES.test(text))
     .with("construction", () => referenceFamilyOf(path) !== "jvm" || constructsOnJvm(text, type))
@@ -144,25 +158,23 @@ export type ReshapeTaskView = Readonly<{
 }>;
 
 export type ReshapeProblem = Readonly<{ taskId: string; reshape: TypeReshape }> & (
-  | Readonly<{ kind: "defining-file-absent" | "type-not-in-defining-file" }>
+  | Readonly<{ kind: "defining-file-absent" | "defining-file-deleted" | "type-not-in-defining-file" }>
   | Readonly<{ kind: "references-out-of-scope"; wave: number; references: NonEmpty<string> }>
   | Readonly<{ kind: WaiverDefect["kind"]; waived: string }>
 );
 
 /** One reshape's problems: its declaration, then the files it leaves broken, then its waivers. */
 function problemsOf(
-  { id: taskId, wave }: ReshapeTaskView,
+  { id: taskId, wave, deletedFiles }: ReshapeTaskView,
   reshape: TypeReshape,
   scope: ReadonlySet<string>,
   texts: ReadonlyMap<string, string>,
 ): readonly ReshapeProblem[] {
+  if (deletedFiles.includes(reshape.path)) return [{ kind: "defining-file-deleted", taskId, reshape }];
   const defining = texts.get(reshape.path);
   if (defining === undefined) return [{ kind: "defining-file-absent", taskId, reshape }];
   if (!spellsSymbol(defining, reshape.type)) return [{ kind: "type-not-in-defining-file", taskId, reshape }];
-  const references = [...texts]
-    .filter(([path, text]) => path !== reshape.path && referenceFamilyOf(path) === referenceFamilyOf(reshape.path) && dependsOnShape(path, text, reshape))
-    .map(([path]) => path)
-    .sort();
+  const references = familyReferences(texts, reshape.path, (text) => dependsOnShape(text, reshape));
   const { unreached, defects } = judgeReferences(references, scope, reshape.waivers);
   return [
     ...(unreached === null ? [] : [{ kind: "references-out-of-scope" as const, taskId, wave, reshape, references: unreached }]),
@@ -178,9 +190,9 @@ function problemsOf(
  */
 export function reshapeProblems(roster: readonly ReshapeTaskView[], sources: RemovalSources): readonly ReshapeProblem[] {
   const texts = new Map([...sources.texts].filter(([path]) => isRemovalSource(sources.scope, path)));
+  const deletions = roster.flatMap(({ wave, deletedFiles }) => deletedFiles.map((path) => ({ path, wave })));
   return Object.freeze(roster.filter(({ reshapes }) => reshapes.length > 0).flatMap((holder) => {
-    const gone = roster.filter(({ wave }) => wave <= holder.wave).flatMap(({ deletedFiles }) => deletedFiles);
-    const scope = new Set([...holder.fileList, ...gone]);
+    const scope = new Set([...holder.fileList, ...deletedByWave(deletions, holder.wave)]);
     return holder.reshapes.flatMap((reshape) => problemsOf(holder, reshape, scope, texts));
   }));
 }
@@ -209,6 +221,9 @@ export function renderReshapeProblem(problem: ReshapeProblem): string {
     .with({ kind: "defining-file-absent" }, () =>
       `Task ${taskId} ${describeChange(change)} '${type}' in '${path}', but '${path}' does not exist; reshaped_types names a type ` +
         "the repository already holds, so name the file that defines it, or drop the entry for a type this Task creates")
+    .with({ kind: "defining-file-deleted" }, () =>
+      `Task ${taskId} ${describeChange(change)} '${type}' in '${path}', but deletes '${path}' too; drop one, or, for a type that ` +
+        "moves, declare the deletion alone")
     .with({ kind: "type-not-in-defining-file" }, () =>
       `Task ${taskId} ${describeChange(change)} '${type}' in '${path}', but '${path}' does not spell '${type}'; name the type as ` +
         "other files spell it and the file that defines it")

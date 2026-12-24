@@ -175,13 +175,25 @@ describe("admitDecomposition", () => {
     expect(admit(singleTaskPayload(plan, { ...reshaping, file_list: ["src/t1.ts", "src/loop.ts"] }), authority).kind).toBe("admitted");
   });
 
+  it("lets a deletion by a Task of the Wave answer a reshaped type's implementer (#375)", () => {
+    const { plan, authority } = repository(MODEL_FREE, {
+      "src/t1.ts": "export interface TickRunner { tick(): void }\n",
+      "src/loop.ts": "import type { TickRunner } from \"./t1\";\nexport const loop: TickRunner = { tick() {} };\n",
+    });
+    const reshaping = { depends_on: [], reshaped_types: [{ type: "TickRunner", path: "src/t1.ts", change: "implementation", waivers: [] }] };
+    expect(admit(singleTaskPayload(plan, { ...reshaping, file_list: ["src/t1.ts", "src/loop.ts"], deleted_files: ["src/loop.ts"] }), authority).kind).toBe("admitted");
+    expect(admit(singleTaskPayload(plan, { ...reshaping, deleted_files: ["src/t1.ts"] }), authority)).toMatchObject({
+      kind: "refused", defects: expect.arrayContaining([expect.stringContaining("but deletes 'src/t1.ts' too")]),
+    });
+  });
+
   it("reads no source file for a roster that removes and reshapes nothing", () => {
     const { plan, authority } = repository(MODEL_FREE, { "src/generated.ts": "x".repeat(4 * 1024 * 1024 + 1) });
     expect(admit(singleTaskPayload(plan), authority).kind).toBe("admitted");
     const removing = { depends_on: [], removed_symbols: [{ symbol: "hysteresis", path: "src/t1.ts", waivers: [] }] };
     expect(admit(singleTaskPayload(plan, removing), authority)).toEqual({
       kind: "unavailable",
-      cause: "removal scan failed: file src/generated.ts is larger than 4194304 bytes and cannot be scanned",
+      cause: "reading the files a declared removal or reshape can break failed: file src/generated.ts is larger than 4194304 bytes and cannot be scanned",
     });
   });
 
