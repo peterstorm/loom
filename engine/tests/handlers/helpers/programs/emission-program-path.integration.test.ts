@@ -29,6 +29,7 @@ import { LOCAL_PI_BINDING } from "../../../fixtures/local-pi-binding";
 import { value } from "../../../fixtures/parse-result";
 import { catalogAuthority, mustAuthority, reviewerAuthority } from "../../../fixtures/reviewer-request";
 import { claudeChildRequests, runAt } from "../../../fixtures/claude-child-task";
+import { specText } from "../../../fixtures/wave-gate-project";
 import { EMISSION_DESCRIPTOR_MARKER, parseEmissionDescriptor } from "../../../../src/core/issued-emission-capability";
 import {
   DESKTOP_VLLM_ROUTE,
@@ -94,30 +95,6 @@ afterEach(() => { for (const root of waveCliRoots.splice(0)) rmSync(root, { recu
 
 const waveCli = fileURLToPath(new URL("../../../../src/cli.ts", import.meta.url));
 
-const waveSpecText = `# Feature: Wave fixture
-
-## User Scenarios
-
-### US1: [P1] Review a Wave
-
-**Acceptance Scenarios:**
-- AS-001: Given evidence, When accepted, Then the Wave progresses
-
-## Functional Requirements
-
-- FR-001: System MUST review the exact Wave
-
-## Out of Scope
-
-- OOS-001: Unrelated work
-
-## Appendix: Glossary
-
-| Term | Definition |
-|------|------------|
-| Wave evidence | Exact issued evidence |
-`;
-
 function waveEmissionProject(): { root: string; runsRoot: string } {
   const root = canonicalTempDir("loom-t6-wave-wiring-");
   waveCliRoots.push(root);
@@ -125,7 +102,7 @@ function waveEmissionProject(): { root: string; runsRoot: string } {
   const runsRoot = ignoredRunsRoot(root);
   mkdirSync(join(root, ".claude", "state"), { recursive: true });
   writeFileSync(join(root, "src", "x.ts"), "export const x = 1;\n");
-  writeFileSync(join(root, "spec.md"), waveSpecText);
+  writeFileSync(join(root, "spec.md"), specText);
   writeFileSync(join(root, "plan.md"), "# Model-free plan\n");
   git(root, ["init", "-q"]);
   git(root, ["add", ".gitignore", "src/x.ts", "spec.md", "plan.md"]);

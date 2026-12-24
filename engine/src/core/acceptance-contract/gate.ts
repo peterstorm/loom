@@ -198,7 +198,7 @@ export function observeAcceptanceFacts(
   return freeze({ kind: "projected", checkId, reportDigest, testcases: Object.freeze(testcases), otherFailures });
 }
 
-type TestcaseRef = Readonly<{ file: string; name: string }>;
+export type TestcaseRef = Readonly<{ file: string; name: string }>;
 
 export type AcceptanceFailure =
   | Readonly<{ kind: "acceptance-unobservable"; contract: string; reason: string }>
@@ -216,7 +216,7 @@ export type AcceptanceJudgment = Readonly<{
   excusedCheckIds: readonly string[];
 }>;
 
-const sameTestcase = (left: TestcaseRef, right: TestcaseRef): boolean =>
+export const sameTestcase = (left: TestcaseRef, right: TestcaseRef): boolean =>
   left.file === right.file && left.name === right.name;
 
 /** The anchors a testcase decides among those its own acceptance file declares. */
@@ -235,8 +235,12 @@ export function observedRoster(expected: ContractGateExpectation, observed: read
   return roster;
 }
 
+/** Whether some check's report shows this collected testcase passing: what a gate that needs it GREEN asks. */
+export const isObservedPassing = (observed: readonly ObservedAcceptanceTestcase[], entry: TestcaseRef): boolean =>
+  observed.some((testcase) => sameTestcase(testcase, entry) && !testcase.collectionError && testcase.outcome === "passed");
+
 /** The collected (real) testcases of one acceptance file. */
-const collectedIn = (file: ContractAcceptanceFile, observed: readonly ObservedAcceptanceTestcase[]): readonly ObservedAcceptanceTestcase[] =>
+export const collectedIn = (file: ContractAcceptanceFile, observed: readonly ObservedAcceptanceTestcase[]): readonly ObservedAcceptanceTestcase[] =>
   observed.filter((testcase) => testcase.file === file.path && !testcase.collectionError);
 
 /**
@@ -299,9 +303,7 @@ function contractFailures(
     return failures;
   }
   const roster = expected.roster ?? observedRoster(expected, observed);
-  const passed = (entry: TestcaseRef): boolean =>
-    observed.some((testcase) => sameTestcase(testcase, entry) && !testcase.collectionError && testcase.outcome === "passed");
-  const notGreen = refs(roster.filter((entry) => isDue(expected, entry.anchors, wave) && !passed(entry)));
+  const notGreen = refs(roster.filter((entry) => isDue(expected, entry.anchors, wave) && !isObservedPassing(observed, entry)));
   if (notGreen !== null) failures.push(freeze({ kind: "acceptance-not-green", contract, testcases: notGreen }));
   const missing = refs(roster.filter((entry) =>
     !isDue(expected, entry.anchors, wave) && !observed.some((testcase) => sameTestcase(testcase, entry))));

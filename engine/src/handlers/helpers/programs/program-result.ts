@@ -12,6 +12,7 @@ import type {
   ArtifactRef,
   ArtifactSetPublished,
   AwaitUserAction,
+  NonEmpty,
   SpawnRequest,
   OrchestrationRunId,
   ProtectedWaveStateCommitted,
@@ -85,6 +86,8 @@ export type FacadeDoneAction =
       outcome: ProtectedWaveStateCommitted | ArtifactRef | StandaloneDispositionPublishedOutcome | RemediationInstalledOutcome;
       /** What refused reviewer attempts reported and their own retries do not account for, or that it could not be read; absent when nothing is open. */
       unansweredFindings?: UnansweredReport;
+      /** Per Acceptance Contract the completed Wave's gate ran, how many of its tests pass and which stopped passing; absent when it ran none. */
+      acceptanceStanding?: NonEmpty<string>;
     }>;
 
 export type FacadeAction =
