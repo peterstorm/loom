@@ -137,7 +137,9 @@ type QuickAnswer =
  * mutants tend to die in the same test, so most cost one short run. A kill
  * settles a mutant here, and so does breaking a quick test's collection when
  * every quick run was asked and none kills it: the whole affected run holds that
- * test, so the mutant cannot survive there. Another test may still have killed it
+ * test, so the mutant cannot survive there. The first run in this worktree may
+ * take the longest one may: it can have a whole build to do, which the quick
+ * limits, measured in a worktree already built, know nothing of. Another test may still have killed it
  * there; that kill is given up here, and `decide` sees that it changes no result.
  * Any other mutant goes to that run, whose word is final.
  */
@@ -148,12 +150,15 @@ export async function runFileMutantsQuickFirst(
   expectation: AcceptanceExpectation,
   budget: TaskMutationBudget,
 ): Promise<FileRuns> {
+  let built = false;
   const quickly = async (mutant: TaskMutant, runs: readonly QuickRun[]): Promise<QuickAnswer> => {
     const variant: OwnerVariant = { kind: "mutant", text: applyMutant(text, mutant) };
     let answer: QuickAnswer = { kind: runs.length === 0 ? "unanswered" : "let-live" };
     for (const quickRun of runs) {
-      if (exhausted(budget, quickRun.limitMs) !== null) return { kind: "unanswered" };
-      const outcome = classifyTaskMutantRun(await quickRun.run(variant, quickRun.limitMs), expectation);
+      const limitMs = built ? quickRun.limitMs : budget.longestRunMs;
+      if (exhausted(budget, limitMs) !== null) return { kind: "unanswered" };
+      const outcome = classifyTaskMutantRun(await quickRun.run(variant, limitMs), expectation);
+      built = true;
       if (outcome.kind === "killed") return { kind: "killed", killer: quickRun };
       if (outcome.kind === "invalid" && outcome.why === "collection-broke") answer = { kind: "invalid" };
       else if (outcome.kind !== "survived" && answer.kind !== "invalid") answer = { kind: "unanswered" };

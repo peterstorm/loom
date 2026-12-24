@@ -9,6 +9,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { checkFixRoundCorrection } from "../../src/core/fix-round-disposition";
+import { convergenceReportOf } from "../../src/core/fix-round-convergence";
 import { nonEmptyOf, type NonEmpty } from "../../src/core/orchestration-contract";
 import { brokenFixRoundRule, standaloneDispositionSchema, type FixRoundConvergenceRecord,
   type StandaloneDispositionRecordV2, type StandalonePublicationReference } from "../../src/core/standalone-lineage-contract";
@@ -49,7 +50,7 @@ const record = (...args: Parameters<typeof stored>): StandaloneDispositionRecord
   return result.record;
 };
 
-/** Round 2 with no surviving critical: its advisories default to deferred. */
+/** Round 2: its advisories default to deferred. */
 const deferredByDefault = (rounds: NonEmpty<StandalonePublicationReference> = nonEmptyOf(ROUND_1, ROUND_2)) =>
   fixRoundConvergenceFixture(rounds, { later: rounds.slice(1).map(() => ({ selfInflicted: 2, earlier: 0, untraceable: 0 })) });
 
@@ -115,20 +116,28 @@ describe("the advisory default", () => {
     expect(read(stored(deferredByDefault(), [{ decision: "accepted", instruction: "accept the five, file the rest as one issue" }])).ok).toBe(true);
   });
 
-  it("triages on merit while a critical survives: an uninstructed acceptance stands", () => {
+  it("refuses an uninstructed acceptance in a later round while a critical survives too (loom#425)", () => {
     const blocked = fixRoundConvergenceFixture(nonEmptyOf(ROUND_1, ROUND_2), { survivingCriticals: 1, later: [{ selfInflicted: 2, earlier: 0, untraceable: 0 }] });
-    expect(blocked.report.advisoryDefault).toBe("triage-on-merit");
-    expect(read(stored(blocked, [{ decision: "accepted", instruction: null }])).ok).toBe(true);
+    expect(blocked.report.recommendation).toEqual({ kind: "continue", reason: "surviving-criticals" });
+    expect(read(stored(blocked, [{ decision: "accepted", instruction: null }])).ok).toBe(false);
   });
 
-  it("refuses exactly the deferred-default records with an uninstructed acceptance, whatever else is decided", () => {
+  it("keeps a record published under schema 1, which triaged on merit while a critical survived", () => {
+    const { rounds, report } = fixRoundConvergenceFixture(nonEmptyOf(ROUND_1, ROUND_2));
+    const headRevision = report.rounds[0].headRevision;
+    const published = convergenceReportOf({ schemaVersion: 1, first: { runId: "review-1", headRevision, survivingCriticals: 0, advisories: 1 },
+      later: [{ runId: "review-2", headRevision, survivingCriticals: 1, attribution: { selfInflicted: 2, earlier: 0, untraceable: 0 } }] });
+    expect(read(stored({ rounds, report: published }, [{ decision: "accepted", instruction: null }])).ok).toBe(true);
+  });
+
+  it("refuses exactly the later rounds with an uninstructed acceptance, whatever else is decided", () => {
     const entry = fc.record({ decision: fc.constantFrom("accepted" as const, "deferred" as const, "dismissed" as const),
       instruction: fc.option(fc.constantFrom("accept it", "yes, fix that one"), { nil: null }) });
     fc.assert(fc.property(fc.array(entry, { maxLength: 8 }), fc.boolean(), (entries, critical) => {
       const convergence = fixRoundConvergenceFixture(nonEmptyOf(ROUND_1, ROUND_2),
         { survivingCriticals: critical ? 1 : 0, later: [{ selfInflicted: 1, earlier: 1, untraceable: 0 }] });
       const uninstructed = entries.some(({ decision, instruction }) => decision === "accepted" && instruction === null);
-      expect(read(stored(convergence, entries)).ok).toBe(!(uninstructed && !critical));
+      expect(read(stored(convergence, entries)).ok).toBe(!uninstructed);
     }));
   });
 });

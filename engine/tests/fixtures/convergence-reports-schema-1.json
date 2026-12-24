@@ -1,0 +1,372 @@
+{
+ "a first round": {
+  "schemaVersion": 1,
+  "kind": "fix-round-convergence",
+  "rounds": [
+   {
+    "kind": "first",
+    "round": 1,
+    "runId": "review-1",
+    "headRevision": "1111111111111111111111111111111111111111",
+    "survivingCriticals": 0,
+    "advisories": 5
+   }
+  ],
+  "summary": "round 1: 0 surviving criticals, 5 advisories; continue: first round; advisory default: triage-on-merit",
+  "recommendation": {
+   "kind": "continue",
+   "reason": "first-round"
+  },
+  "advisoryDefault": "triage-on-merit"
+ },
+ "a first round with a critical": {
+  "schemaVersion": 1,
+  "kind": "fix-round-convergence",
+  "rounds": [
+   {
+    "kind": "first",
+    "round": 1,
+    "runId": "review-1",
+    "headRevision": "1111111111111111111111111111111111111111",
+    "survivingCriticals": 1,
+    "advisories": 5
+   }
+  ],
+  "summary": "round 1: 1 surviving critical, 5 advisories; continue: a critical survives; advisory default: triage-on-merit",
+  "recommendation": {
+   "kind": "continue",
+   "reason": "surviving-criticals"
+  },
+  "advisoryDefault": "triage-on-merit"
+ },
+ "a later round with a critical": {
+  "schemaVersion": 1,
+  "kind": "fix-round-convergence",
+  "rounds": [
+   {
+    "kind": "first",
+    "round": 1,
+    "runId": "review-1",
+    "headRevision": "1111111111111111111111111111111111111111",
+    "survivingCriticals": 0,
+    "advisories": 5
+   },
+   {
+    "kind": "later",
+    "round": 2,
+    "runId": "review-2",
+    "headRevision": "2222222222222222222222222222222222222222",
+    "survivingCriticals": 1,
+    "advisories": 9,
+    "trend": "rising",
+    "attribution": {
+     "selfInflicted": 9,
+     "earlier": 0,
+     "untraceable": 0
+    },
+    "selfInflictedShare": {
+     "selfInflicted": 9,
+     "traceable": 9,
+     "percent": 100
+    }
+   }
+  ],
+  "summary": "round 1: 0 surviving criticals, 5 advisories; round 2: 1 surviving critical, 9 advisories (rising from 5), 9 of 9 traceable self-inflicted (100%); continue: a critical survives; advisory default: triage-on-merit",
+  "recommendation": {
+   "kind": "continue",
+   "reason": "surviving-criticals"
+  },
+  "advisoryDefault": "triage-on-merit"
+ },
+ "converging": {
+  "schemaVersion": 1,
+  "kind": "fix-round-convergence",
+  "rounds": [
+   {
+    "kind": "first",
+    "round": 1,
+    "runId": "review-1",
+    "headRevision": "1111111111111111111111111111111111111111",
+    "survivingCriticals": 2,
+    "advisories": 9
+   },
+   {
+    "kind": "later",
+    "round": 2,
+    "runId": "review-2",
+    "headRevision": "2222222222222222222222222222222222222222",
+    "survivingCriticals": 0,
+    "advisories": 6,
+    "trend": "falling",
+    "attribution": {
+     "selfInflicted": 2,
+     "earlier": 3,
+     "untraceable": 1
+    },
+    "selfInflictedShare": {
+     "selfInflicted": 2,
+     "traceable": 5,
+     "percent": 40
+    }
+   }
+  ],
+  "summary": "round 1: 2 surviving criticals, 9 advisories; round 2: 0 surviving criticals, 6 advisories (falling from 9), 2 of 5 traceable self-inflicted (40%), 1 untraceable; continue: advisories are falling and at most half are self-inflicted; advisory default: deferred",
+  "recommendation": {
+   "kind": "continue",
+   "reason": "converging"
+  },
+  "advisoryDefault": "deferred"
+ },
+ "converging, mostly unmeasured": {
+  "schemaVersion": 1,
+  "kind": "fix-round-convergence",
+  "rounds": [
+   {
+    "kind": "first",
+    "round": 1,
+    "runId": "review-1",
+    "headRevision": "1111111111111111111111111111111111111111",
+    "survivingCriticals": 0,
+    "advisories": 30
+   },
+   {
+    "kind": "later",
+    "round": 2,
+    "runId": "review-2",
+    "headRevision": "2222222222222222222222222222222222222222",
+    "survivingCriticals": 0,
+    "advisories": 26,
+    "trend": "falling",
+    "attribution": {
+     "selfInflicted": 0,
+     "earlier": 1,
+     "untraceable": 25
+    },
+    "selfInflictedShare": {
+     "selfInflicted": 0,
+     "traceable": 1,
+     "percent": 0
+    }
+   }
+  ],
+  "summary": "round 1: 0 surviving criticals, 30 advisories; round 2: 0 surviving criticals, 26 advisories (falling from 30), 0 of 1 traceable self-inflicted (0%), 25 untraceable: mostly unmeasured; continue: advisories are falling and at most half of the traceable ones are self-inflicted, but most could not be traced; advisory default: deferred",
+  "recommendation": {
+   "kind": "continue",
+   "reason": "converging-mostly-unmeasured"
+  },
+  "advisoryDefault": "deferred"
+ },
+ "falling, untraced": {
+  "schemaVersion": 1,
+  "kind": "fix-round-convergence",
+  "rounds": [
+   {
+    "kind": "first",
+    "round": 1,
+    "runId": "review-1",
+    "headRevision": "1111111111111111111111111111111111111111",
+    "survivingCriticals": 0,
+    "advisories": 5
+   },
+   {
+    "kind": "later",
+    "round": 2,
+    "runId": "review-2",
+    "headRevision": "2222222222222222222222222222222222222222",
+    "survivingCriticals": 0,
+    "advisories": 3,
+    "trend": "falling",
+    "attribution": {
+     "selfInflicted": 0,
+     "earlier": 0,
+     "untraceable": 3
+    },
+    "selfInflictedShare": null
+   }
+  ],
+  "summary": "round 1: 0 surviving criticals, 5 advisories; round 2: 0 surviving criticals, 3 advisories (falling from 5), none traceable; continue: advisories are falling, but none could be traced to a commit; advisory default: deferred",
+  "recommendation": {
+   "kind": "continue",
+   "reason": "falling-untraced"
+  },
+  "advisoryDefault": "deferred"
+ },
+ "a round that found nothing": {
+  "schemaVersion": 1,
+  "kind": "fix-round-convergence",
+  "rounds": [
+   {
+    "kind": "first",
+    "round": 1,
+    "runId": "review-1",
+    "headRevision": "1111111111111111111111111111111111111111",
+    "survivingCriticals": 0,
+    "advisories": 5
+   },
+   {
+    "kind": "later",
+    "round": 2,
+    "runId": "review-2",
+    "headRevision": "2222222222222222222222222222222222222222",
+    "survivingCriticals": 0,
+    "advisories": 0,
+    "trend": "falling",
+    "attribution": {
+     "selfInflicted": 0,
+     "earlier": 0,
+     "untraceable": 0
+    },
+    "selfInflictedShare": null
+   }
+  ],
+  "summary": "round 1: 0 surviving criticals, 5 advisories; round 2: 0 surviving criticals, 0 advisories (falling from 5), none traceable; continue: advisories are falling, but none could be traced to a commit; advisory default: deferred",
+  "recommendation": {
+   "kind": "continue",
+   "reason": "falling-untraced"
+  },
+  "advisoryDefault": "deferred"
+ },
+ "stopped, not falling": {
+  "schemaVersion": 1,
+  "kind": "fix-round-convergence",
+  "rounds": [
+   {
+    "kind": "first",
+    "round": 1,
+    "runId": "review-1",
+    "headRevision": "1111111111111111111111111111111111111111",
+    "survivingCriticals": 0,
+    "advisories": 2
+   },
+   {
+    "kind": "later",
+    "round": 2,
+    "runId": "review-2",
+    "headRevision": "2222222222222222222222222222222222222222",
+    "survivingCriticals": 0,
+    "advisories": 2,
+    "trend": "flat",
+    "attribution": {
+     "selfInflicted": 0,
+     "earlier": 2,
+     "untraceable": 0
+    },
+    "selfInflictedShare": {
+     "selfInflicted": 0,
+     "traceable": 2,
+     "percent": 0
+    }
+   }
+  ],
+  "summary": "round 1: 0 surviving criticals, 2 advisories; round 2: 0 surviving criticals, 2 advisories (flat from 2), 0 of 2 traceable self-inflicted (0%); stop: noise floor (advisories-not-falling); advisory default: deferred",
+  "recommendation": {
+   "kind": "stop-noise-floor",
+   "reasons": [
+    "advisories-not-falling"
+   ]
+  },
+  "advisoryDefault": "deferred"
+ },
+ "stopped, mostly self-inflicted": {
+  "schemaVersion": 1,
+  "kind": "fix-round-convergence",
+  "rounds": [
+   {
+    "kind": "first",
+    "round": 1,
+    "runId": "review-1",
+    "headRevision": "1111111111111111111111111111111111111111",
+    "survivingCriticals": 0,
+    "advisories": 23
+   },
+   {
+    "kind": "later",
+    "round": 2,
+    "runId": "review-2",
+    "headRevision": "2222222222222222222222222222222222222222",
+    "survivingCriticals": 0,
+    "advisories": 27,
+    "trend": "rising",
+    "attribution": {
+     "selfInflicted": 8,
+     "earlier": 11,
+     "untraceable": 8
+    },
+    "selfInflictedShare": {
+     "selfInflicted": 8,
+     "traceable": 19,
+     "percent": 42
+    }
+   },
+   {
+    "kind": "later",
+    "round": 3,
+    "runId": "review-3",
+    "headRevision": "3333333333333333333333333333333333333333",
+    "survivingCriticals": 0,
+    "advisories": 26,
+    "trend": "falling",
+    "attribution": {
+     "selfInflicted": 19,
+     "earlier": 7,
+     "untraceable": 0
+    },
+    "selfInflictedShare": {
+     "selfInflicted": 19,
+     "traceable": 26,
+     "percent": 73
+    }
+   }
+  ],
+  "summary": "round 1: 0 surviving criticals, 23 advisories; round 2: 0 surviving criticals, 27 advisories (rising from 23), 8 of 19 traceable self-inflicted (42%), 8 untraceable; round 3: 0 surviving criticals, 26 advisories (falling from 27), 19 of 26 traceable self-inflicted (73%); stop: noise floor (mostly-self-inflicted); advisory default: deferred",
+  "recommendation": {
+   "kind": "stop-noise-floor",
+   "reasons": [
+    "mostly-self-inflicted"
+   ]
+  },
+  "advisoryDefault": "deferred"
+ },
+ "stopped for both reasons": {
+  "schemaVersion": 1,
+  "kind": "fix-round-convergence",
+  "rounds": [
+   {
+    "kind": "first",
+    "round": 1,
+    "runId": "review-1",
+    "headRevision": "1111111111111111111111111111111111111111",
+    "survivingCriticals": 0,
+    "advisories": 5
+   },
+   {
+    "kind": "later",
+    "round": 2,
+    "runId": "review-2",
+    "headRevision": "2222222222222222222222222222222222222222",
+    "survivingCriticals": 0,
+    "advisories": 6,
+    "trend": "rising",
+    "attribution": {
+     "selfInflicted": 6,
+     "earlier": 0,
+     "untraceable": 0
+    },
+    "selfInflictedShare": {
+     "selfInflicted": 6,
+     "traceable": 6,
+     "percent": 100
+    }
+   }
+  ],
+  "summary": "round 1: 0 surviving criticals, 5 advisories; round 2: 0 surviving criticals, 6 advisories (rising from 5), 6 of 6 traceable self-inflicted (100%); stop: noise floor (advisories-not-falling, mostly-self-inflicted); advisory default: deferred",
+  "recommendation": {
+   "kind": "stop-noise-floor",
+   "reasons": [
+    "advisories-not-falling",
+    "mostly-self-inflicted"
+   ]
+  },
+  "advisoryDefault": "deferred"
+ }
+}

@@ -6,10 +6,10 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { latestAttemptOf } from "../../src/core/attempt-worktree";
 import {
   AFFECTED_NOTE_LEAVES_OPEN,
   findingStanding,
-  latestAttemptOf,
   openStopChecksJson,
   openStopChecksNotObserved,
   openStopChecksReport,
@@ -33,6 +33,7 @@ import { heldReservation } from "../fixtures/graph-agents";
 import { semanticAttemptReceipt } from "../fixtures/implementation-settlement";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { invariantId } from "../fixtures/owner-obligation";
+import { frozenDocument } from "../fixtures/manifest-documents";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 import { task } from "../fixtures/contract-status-fixtures";
 
@@ -117,9 +118,21 @@ describe("the Tasks whose open checks still matter", () => {
   const both = { implementation_attempt_history: settled, ...held };
 
   it("reads the attempt in flight before the last one settled, and none from a Task never attempted", () => {
-    expect(latestAttemptOf({ ...taskFixture(task("T1", 1, ["src/a.ts"])), ...both })).toBe(held.active_implementation_attempt?.authorityDigest);
-    expect(latestAttemptOf({ ...taskFixture(task("T1", 1, ["src/a.ts"])), implementation_attempt_history: settled })).toBe(settled[1]?.authorityDigest);
-    expect(latestAttemptOf(taskFixture(task("T1", 1, ["src/a.ts"])))).toBeNull();
+    const never = taskFixture(task("T1", 1, ["src/a.ts"]));
+    expect(latestAttemptOf({}, { ...never, ...both })).toEqual({ attempt: held.active_implementation_attempt?.authorityDigest, reachable: true });
+    expect(latestAttemptOf({}, { ...never, implementation_attempt_history: settled })).toEqual({ attempt: settled[1]?.authorityDigest, reachable: true });
+    expect(latestAttemptOf({}, never)).toBeNull();
+  });
+
+  it("reaches an isolated attempt in flight or installed, and every attempt of a shared tree", () => {
+    const isolated = { ...graphFixture([]), verification_manifest: frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] } }) };
+    const installed = { ...settled[0], transition: "implemented" };
+    const row = (id: string, ...history: readonly object[]) =>
+      ({ ...taskFixture(task(id, 1, [`src/${id}.ts`])), implementation_attempt_history: history }) as unknown as Task;
+    const tasks = [row("T1", ...settled), { ...row("T2", ...settled), ...held }, row("T3", installed), row("T4", installed, ...settled)];
+    const reachable = (graph: TaskGraph) => tasksWithOpenChecks({ ...graph, tasks }).map((attempted) => attempted.reachable);
+    expect(reachable(isolated)).toEqual([false, true, true, false]);
+    expect(reachable(graphFixture([]))).toEqual([true, true, true, true]);
   });
 
   it("lists attempted Tasks of the current execute Wave that its Wave Gate has not completed", () => {
@@ -129,7 +142,7 @@ describe("the Tasks whose open checks still matter", () => {
       ...graphFixture([row("T1", 1), row("T2", 2), taskFixture(task("T3", 1, ["src/T3.ts"])), row("T4", 1, "completed")]),
       current_wave: 1,
     };
-    expect(tasksWithOpenChecks(graph)).toEqual([{ taskId: "T1", attempt: settled[1]?.authorityDigest }]);
+    expect(tasksWithOpenChecks(graph)).toEqual([{ taskId: "T1", attempt: settled[1]?.authorityDigest, reachable: true }]);
     expect(tasksWithOpenChecks({ ...graph, current_phase: "decompose" })).toEqual([]);
   });
 });
@@ -137,10 +150,10 @@ describe("the Tasks whose open checks still matter", () => {
 describe("the status report", () => {
   it("names each open check with what still answers it, and each record it could not read", () => {
     const report = openStopChecksReport([
-      { taskId: "T1", open: success(OPENABLE_CHECKS.map((check) => ({ check, standing: check === "affected" ? STILL_FAILED : undecided("why") }))) },
-      { taskId: "T2", open: success([]) },
-      { taskId: "T3", open: failure("EACCES") },
-      { taskId: "T4", open: success([{ check: "all", standing: undecided("why") }]) },
+      { taskId: "T1", reachable: true, open: success(OPENABLE_CHECKS.map((check) => ({ check, standing: check === "affected" ? STILL_FAILED : undecided("why") }))) },
+      { taskId: "T2", reachable: true, open: success([]) },
+      { taskId: "T3", reachable: true, open: failure("EACCES") },
+      { taskId: "T4", reachable: true, open: success([{ check: "all", standing: undecided("why") }]) },
     ], COMMANDS);
     expect(report).toMatchObject({ kind: "observed", tasks: [{ taskId: "T1" }, { taskId: "T4" }], unreadable: [{ taskId: "T3", reason: "EACCES" }] });
     expect(renderOpenStopChecks(report)).toEqual([
@@ -151,6 +164,17 @@ describe("the status report", () => {
       `  - T1 Task owner check: undecided, why — the Wave Gate verifies it; to know now, run ${COMMANDS.ownerCheck("T1")}`,
       "  - T4 stop checks: undecided, why — the Wave Gate still judges the Task",
       "  - T3: its record cannot be read (EACCES)",
+    ]);
+  });
+
+  it("names no command for an attempt whose files no check can read any more", () => {
+    const open = success(OPENABLE_CHECKS.map((check) => ({ check, standing: STILL_FAILED })));
+    const gone = "that attempt's files were never installed; the Task's next attempt is checked anew";
+    expect(renderOpenStopChecks(openStopChecksReport([{ taskId: "T1", reachable: false, open }], COMMANDS)).slice(1)).toEqual([
+      "  - T1 acceptance tests: failed — the Wave Gate runs these tests",
+      "  - T1 affected tests: failed — only the Wave's own checks can still run these tests",
+      `  - T1 Task mutation check: failed — ${gone}`,
+      `  - T1 Task owner check: failed — ${gone}`,
     ]);
   });
 

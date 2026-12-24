@@ -19,8 +19,8 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
-  FIX_ROUND_LIMIT, advisoryLocation, assessConvergence, attributeRound, compareWithHead, parseBlamePorcelain,
-  type AdvisoryAttribution, type AdvisoryLocation, type FixRounds, type HeadBytes, type HeadReader, type ReviewedBytes, type ReviewedRound,
+  FIX_ROUND_LIMIT, findingLocation, assessConvergence, attributeRound, compareWithHead, convergenceReportOf, parseBlamePorcelain,
+  type FindingAttribution, type FindingLocation, type FixRounds, type HeadBytes, type HeadReader, type ReviewedBytes, type ReviewedRound,
 } from "../../src/core/fix-round-convergence";
 import type { ReviewPath } from "../../src/core/review-path";
 import type { GitSha } from "../../src/core/git-sha";
@@ -82,10 +82,10 @@ describe("parseBlamePorcelain", () => {
 });
 
 const FILES = ["src/a.ts", "src/b.ts", "src/c.ts", "src/dirty.ts"];
-const location: fc.Arbitrary<AdvisoryLocation> = fc.tuple(
+const location: fc.Arbitrary<FindingLocation> = fc.tuple(
   fc.option(fc.constantFrom(...FILES, "../outside.ts"), { nil: null }),
   fc.option(fc.integer({ min: 1, max: 8 }), { nil: null }),
-).map(([file, line]) => advisoryLocation(file, line));
+).map(([file, line]) => findingLocation(file, line));
 
 const digestOf = fc.constantFrom("1", "2").map(digit => digit.repeat(64));
 const reviewedBytes: fc.Arbitrary<ReviewedBytes> = fc.oneof(
@@ -100,12 +100,13 @@ const scopeFile = fc.record({ reviewed: reviewedBytes, head: headBytes, lines: f
 /** A later round over every file in `FILES`, its advisories, and the commits written since the previous round. */
 const round = fc.record({
   advisories: fc.array(location, { maxLength: 20 }),
+  criticals: fc.array(location, { maxLength: 5 }),
   writtenSincePrevious: fc.subarray(COMMITS).map(names => new Set(names)),
   files: fc.tuple(...FILES.map(() => scopeFile)),
-}).map(({ advisories, writtenSincePrevious, files }) => {
+}).map(({ advisories, criticals, writtenSincePrevious, files }) => {
   const table = new Map(FILES.map((file, index) => [file, files[index]!]));
   const reviewed: ReviewedRound = {
-    review: { runId: "review-2", headRevision: COMMITS[0]!, survivingCriticals: 0 },
+    runId: "review-2", headRevision: COMMITS[0]!, scope: "branch", criticals, inheritedCriticals: 0,
     reviewed: new Map([...table].map(([file, { reviewed: bytes }]) => [file as ReviewPath, bytes])),
     advisories,
   };
@@ -128,13 +129,13 @@ function headOf(table: ScopeTable): Readonly<{ head: HeadReader<never>; reads: s
   } };
 }
 
-const attributed = (reviewed: ReviewedRound, writtenSincePrevious: ReadonlySet<GitSha>, table: ScopeTable): readonly AdvisoryAttribution[] => {
+const attributed = (reviewed: ReviewedRound, writtenSincePrevious: ReadonlySet<GitSha>, table: ScopeTable): readonly FindingAttribution[] => {
   const result = attributeRound(reviewed, writtenSincePrevious, headOf(table).head);
   if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.error)}`);
   return result.value.advisories;
 };
 
-const selfInflicted = (attributions: readonly AdvisoryAttribution[]) => attributions.filter(({ kind }) => kind === "self-inflicted").length;
+const selfInflicted = (attributions: readonly FindingAttribution[]) => attributions.filter(({ kind }) => kind === "self-inflicted").length;
 
 describe("attributeRound", () => {
   it("attributes every advisory exactly once", () => {
@@ -165,7 +166,7 @@ describe("attributeRound", () => {
     fc.assert(fc.property(round, ({ round: reviewed, writtenSincePrevious, table }) => {
       const { head, reads } = headOf(table);
       expect(attributeRound(reviewed, writtenSincePrevious, head).ok).toBe(true);
-      const located = new Set(reviewed.advisories.flatMap(({ file, line }) => file !== null && line !== null ? [file] : []));
+      const located = new Set([...reviewed.criticals, ...reviewed.advisories].flatMap(({ file, line }) => file !== null && line !== null ? [file] : []));
       expect(reads.filter(read => read.startsWith("bytes ")).map(read => read.slice(6)).sort()).toEqual([...located].sort());
       const blamed = reads.filter(read => read.startsWith("blame ")).map(read => read.slice(6));
       expect(new Set(blamed).size).toBe(blamed.length);
@@ -188,25 +189,50 @@ describe("compareWithHead", () => {
   });
 });
 
-const attribution: fc.Arbitrary<AdvisoryAttribution> = fc.oneof(
-  commitName.map((commit): AdvisoryAttribution => ({ kind: "self-inflicted", commit })),
-  commitName.map((commit): AdvisoryAttribution => ({ kind: "earlier", commit })),
+const attribution: fc.Arbitrary<FindingAttribution> = fc.oneof(
+  commitName.map((commit): FindingAttribution => ({ kind: "self-inflicted", commit })),
+  commitName.map((commit): FindingAttribution => ({ kind: "earlier", commit })),
   fc.constantFrom("no-location", "uncommitted-at-review", "absent-at-head", "past-end-of-file" as const)
-    .map((cause): AdvisoryAttribution => ({ kind: "untraceable", cause })),
+    .map((cause): FindingAttribution => ({ kind: "untraceable", cause })),
 );
 
-const review = (index: number, survivingCriticals: number) =>
-  ({ runId: `review-${index}`, headRevision: COMMITS[index % COMMITS.length], survivingCriticals });
+const identity = (index: number) => ({ runId: `review-${index}`, headRevision: COMMITS[index % COMMITS.length]! });
 
 const fixRounds: fc.Arbitrary<FixRounds> = fc.record({
   first: fc.record({ criticals: fc.nat({ max: 2 }), advisories: fc.nat({ max: 30 }) }),
-  later: fc.array(fc.record({ criticals: fc.nat({ max: 2 }), advisories: fc.array(attribution, { maxLength: 30 }) }), { maxLength: 5 }),
+  later: fc.array(fc.record({ scope: fc.constantFrom("branch" as const, "branch" as const, "fix" as const),
+    criticals: fc.array(attribution, { maxLength: 2 }), inheritedCriticals: fc.nat({ max: 1 }),
+    advisories: fc.array(attribution, { maxLength: 30 }) }), { maxLength: 5 }),
 }).map(({ first, later }) => ({
-  first: { ...review(1, first.criticals), advisories: first.advisories },
-  later: later.map((round, index) => ({ ...review(index + 2, round.criticals), advisories: round.advisories })),
+  first: { ...identity(1), survivingCriticals: first.criticals, advisories: first.advisories },
+  later: later.map((round, index) => ({ ...identity(index + 2), ...round })),
 }));
 
+/** The same rounds as a schema 1 report counted them: a Fix Review like every later round, and criticals only as a number. */
+const v1Report = fixRounds.map(({ first, later }) => convergenceReportOf({ schemaVersion: 1, first, later: later.map((round) => {
+  const count = (kind: FindingAttribution["kind"]) => round.advisories.filter(each => each.kind === kind).length;
+  return { runId: round.runId, headRevision: round.headRevision, survivingCriticals: round.criticals.length + round.inheritedCriticals,
+    attribution: { selfInflicted: count("self-inflicted"), earlier: count("earlier"), untraceable: count("untraceable") } };
+}) }));
+
 describe("assessConvergence", () => {
+  it("accounts for every surviving critical of a later round", () => {
+    fc.assert(fc.property(fixRounds, (rounds) => {
+      const [, ...reports] = assessConvergence(rounds).rounds;
+      expect(reports.map(({ survivingCriticals }) => survivingCriticals))
+        .toEqual(rounds.later.map(({ criticals, inheritedCriticals }) => criticals.length + inheritedCriticals));
+    }));
+  });
+
+  it("gives the same report of the other rounds when a Fix Review is left out, but for their numbers", () => {
+    fc.assert(fc.property(fixRounds, (rounds) => {
+      const unnumbered = (reports: ReturnType<typeof assessConvergence>["rounds"]) =>
+        reports.filter(({ kind }) => kind !== "fix-review").map(({ round: _round, ...rest }) => rest);
+      const without = { ...rounds, later: rounds.later.filter(({ scope }) => scope === "branch") };
+      expect(unnumbered(assessConvergence(rounds).rounds)).toEqual(unnumbered(assessConvergence(without).rounds));
+    }));
+  });
+
   it("accounts for every advisory of a later round, and its share stays within 0-100%", () => {
     fc.assert(fc.property(fixRounds, (rounds) => {
       for (const report of assessConvergence(rounds).rounds) {
@@ -240,20 +266,20 @@ describe("assessConvergence", () => {
     }));
   });
 
-  it("never stops on a first round or while a critical survives, and defers by default only in a later round without one", () => {
+  it("never stops on a first round or while a critical survives, and defers by default in every later round", () => {
     fc.assert(fc.property(fixRounds, (rounds) => {
       const report = assessConvergence(rounds);
       const latest = report.rounds[report.rounds.length - 1];
       if (latest.kind === "first" || latest.survivingCriticals > 0) expect(report.recommendation.kind).toBe("continue");
-      expect(report.advisoryDefault).toBe(latest.kind === "later" && latest.survivingCriticals === 0 ? "deferred" : "triage-on-merit");
+      expect(report.advisoryDefault).toBe(latest.kind === "first" ? "triage-on-merit" : "deferred");
     }));
   });
 
-  it("reports the share as unmeasured exactly when a later round falls with nothing traceable", () => {
+  it("reports the share as unmeasured exactly when a later round's advisories fall with none traceable", () => {
     fc.assert(fc.property(fixRounds, (rounds) => {
       const report = assessConvergence(rounds);
       const latest = report.rounds[report.rounds.length - 1];
-      const untraced = latest.kind === "later" && latest.survivingCriticals === 0 && latest.trend === "falling" && latest.selfInflictedShare === null;
+      const untraced = latest.kind === "later" && latest.survivingCriticals === 0 && latest.trend === "falling" && latest.advisories > 0 && latest.selfInflictedShare === null;
       const isUntraced = report.recommendation.kind === "continue" && report.recommendation.reason === "falling-untraced";
       expect(isUntraced).toBe(untraced);
     }));
@@ -300,6 +326,20 @@ describe("the stored convergence report", () => {
     }));
   });
 
+  it("reads a schema 1 report back by the rules it was written with", () => {
+    fc.assert(fc.property(v1Report, (report) => {
+      expect(readBack(stored(report))).toEqual(report);
+    }));
+  });
+
+  it("refuses a stored count the rebuild does not give, in either schema version", () => {
+    fc.assert(fc.property(fc.oneof(fixRounds.map(assessConvergence), v1Report).filter(({ rounds }) => rounds.length > 1), (report) => {
+      const [first, second, ...rest] = stored(report).rounds as Record<string, Record<string, unknown>>[];
+      const edited = { ...second, attribution: { ...second!.attribution, invented: 0 } };
+      expect(readBack({ ...stored(report), rounds: [first, edited, ...rest] })).toBeNull();
+    }));
+  });
+
   it("refuses a stored report whose verdict, default or summary was edited", () => {
     fc.assert(fc.property(fixRounds, (rounds) => {
       const report = stored(assessConvergence(rounds));
@@ -308,7 +348,7 @@ describe("the stored convergence report", () => {
         { ...report, advisoryDefault: report.advisoryDefault === "deferred" ? "triage-on-merit" : "deferred" },
         { ...report, recommendation: (report.recommendation as { kind: string }).kind === "continue"
           ? { kind: "stop-noise-floor", reasons: ["advisories-not-falling"] } : { kind: "continue", reason: "converging" } },
-        { ...report, schemaVersion: 2 },
+        { ...report, schemaVersion: 3 },
         { ...report, extra: true },
       ];
       for (const edited of edits) expect(readBack(edited)).toBeNull();
@@ -329,17 +369,17 @@ describe("the stored convergence report", () => {
   });
 
   it("refuses a report with no rounds, or with rounds missing their facts", () => {
-    expect(readBack({ schemaVersion: 1, kind: "fix-round-convergence", rounds: [] })).toBeNull();
+    expect(readBack({ schemaVersion: 2, kind: "fix-round-convergence", rounds: [] })).toBeNull();
     expect(readBack(null)).toBeNull();
-    expect(readBack({ rounds: [{ kind: "first", runId: "review-1" }] })).toBeNull();
-    expect(readBack({ rounds: [{ kind: "first", runId: "review-1", headRevision: COMMITS[0], survivingCriticals: -1, advisories: 0 }] })).toBeNull();
-    expect(readBack({ rounds: [{ kind: "first", runId: "review-1", headRevision: "not-a-commit", survivingCriticals: 0, advisories: 0 }] })).toBeNull();
+    expect(readBack({ schemaVersion: 2, rounds: [{ kind: "first", runId: "review-1" }] })).toBeNull();
+    expect(readBack({ schemaVersion: 2, rounds: [{ kind: "first", runId: "review-1", headRevision: COMMITS[0], survivingCriticals: -1, advisories: 0 }] })).toBeNull();
+    expect(readBack({ schemaVersion: 2, rounds: [{ kind: "first", runId: "review-1", headRevision: "not-a-commit", survivingCriticals: 0, advisories: 0 }] })).toBeNull();
   });
 
   it("holds at most FIX_ROUND_LIMIT rounds", () => {
     const branch = (count: number): FixRounds => ({
       first: { runId: "review-1", headRevision: COMMITS[0]!, survivingCriticals: 0, advisories: 1 },
-      later: Array.from({ length: count - 1 }, (_, index) => ({ runId: `review-${index + 2}`, headRevision: COMMITS[0]!, survivingCriticals: 0, advisories: [] })),
+      later: Array.from({ length: count - 1 }, (_, index) => ({ runId: `review-${index + 2}`, headRevision: COMMITS[0]!, scope: "branch" as const, criticals: [], inheritedCriticals: 0, advisories: [] })),
     });
     const atLimit = assessConvergence(branch(FIX_ROUND_LIMIT));
     expect(readBack(stored(atLimit))).toEqual(atLimit);

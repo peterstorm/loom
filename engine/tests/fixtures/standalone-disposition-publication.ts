@@ -42,7 +42,8 @@ const NO_ATTRIBUTION: AttributionCounts = Object.freeze({ selfInflicted: 0, earl
 /**
  * The convergence the engine records for a branch whose rounds are `rounds`,
  * oldest first: the first round raised `firstAdvisories`, and each later round
- * carries its own attribution counts. Every round reviewed the same head.
+ * carries its own attribution counts. Every round reviewed the same head, and
+ * a later round's surviving criticals are untraceable.
  */
 export function fixRoundConvergenceFixture(rounds: NonEmpty<StandalonePublicationReference>,
   options: Readonly<{ firstAdvisories?: number; survivingCriticals?: number; later?: readonly AttributionCounts[] }> = {}): FixRoundConvergenceRecord {
@@ -51,8 +52,9 @@ export function fixRoundConvergenceFixture(rounds: NonEmpty<StandalonePublicatio
   const [first, ...later] = rounds;
   const survivingCriticals = options.survivingCriticals ?? 0;
   if (options.later !== undefined && options.later.length !== later.length) throw new Error("one attribution per later round");
-  const report = convergenceReportOf(
-    { runId: first.runId, headRevision, survivingCriticals, advisories: options.firstAdvisories ?? 1 },
-    later.map((round, index) => ({ runId: round.runId, headRevision, survivingCriticals, attribution: options.later?.[index] ?? NO_ATTRIBUTION })));
+  const report = convergenceReportOf({ schemaVersion: 2,
+    first: { runId: first.runId, headRevision, survivingCriticals, advisories: options.firstAdvisories ?? 1 },
+    later: later.map((round, index) => ({ runId: round.runId, headRevision, scope: "branch",
+      criticalAttribution: { ...NO_ATTRIBUTION, untraceable: survivingCriticals, inherited: 0 }, attribution: options.later?.[index] ?? NO_ATTRIBUTION })) });
   return Object.freeze({ rounds, report });
 }

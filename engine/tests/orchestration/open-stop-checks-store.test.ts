@@ -9,6 +9,7 @@ import { attemptDigest } from "../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { task } from "../fixtures/contract-status-fixtures";
 import { semanticAttemptReceipt } from "../fixtures/implementation-settlement";
+import { frozenDocument } from "../fixtures/manifest-documents";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 
 const ATTEMPT = attemptDigest("a");
@@ -93,6 +94,15 @@ describe("a record check that ran again after the stop", () => {
   it("has nothing to update for a Task never attempted or not in the TaskGraph", () => {
     for (const taskId of ["T2", "T9"]) expect(restateOpenStopCheck(graph, taskId, "mutation", { kind: "passed" })).toBeNull();
     expect(existsSync(dirname(openStopChecksPath(DIGEST)))).toBe(false);
+  });
+
+  it("keeps the entry of an isolated attempt that was never installed, and says what the run read instead", () => {
+    keepOpenStopChecks(DIGEST, OPEN);
+    const isolated = { ...graph, verification_manifest: frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] } }) };
+    expect(restateOpenStopCheck(isolated, "T1", "mutation", { kind: "passed" }))
+      .toBe("Status may still show the earlier result: this run read the main tree, and the files of T1's last attempt were never installed there\n");
+    expect(restateOpenStopCheck(isolated, "T1", "owner", { kind: "passed" })).toBeNull();
+    expect(open()).toEqual({ ok: true, value: OPEN });
   });
 
   it("says in one line that status may be out of date when the record cannot be read", () => {

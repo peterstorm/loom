@@ -186,3 +186,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0170](ADR-0170-a-contract-is-reviewed-before-its-wave-gate.md) | A contract is reviewed before its Wave Gate | Accepted (2026-12-24) | loom#250; extends ADR-0069 |
 | [ADR-0171](ADR-0171-what-a-stop-lets-through-unanswered-stays-visible.md) | What a stop lets through unanswered stays visible | Accepted (2026-12-24) | undecided-state part of loom#279; amends ADR-0028 |
 | [ADR-0172](ADR-0172-a-mutants-time-limit-is-measured-from-its-unmutated-tests.md) | A mutant's time limit is measured from its unmutated tests | Accepted (2026-12-24) | budget part of loom#279; amends ADR-0036, ADR-0071, ADR-0092 |
+| [ADR-0173](ADR-0173-a-later-fix-round-keeps-its-change-small.md) | A later Fix Round keeps its change small | Accepted (2026-12-24) | second part of loom#425; amends ADR-0157, ADR-0160, ADR-0161 |

@@ -1,141 +1,25 @@
 /**
  * The Fix Review and `helper branch-review` end to end (loom#425): a branch is
- * reviewed, fixed, and asked again. Real Git, real Run Directories and the
- * orchestration helper itself; reviewers and panel are scripted through the
- * engine's own capture seam.
+ * reviewed, fixed, and asked again. What a completed program leaves in the
+ * ledger is tested in `programs/branch-review-record.integration.test.ts`.
  */
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FIX_REVIEW_LENS_SECTION, FIX_REVIEWERS } from "../../../src/core/fix-review";
-import type { AgentRequestAuthority } from "../../../src/core/orchestration-contract";
-import { REVIEWER_PAYLOAD_EXAMPLE_V2 } from "../../../src/core/reviewer-contract";
-import { standaloneOriginReference } from "../../../src/core/standalone-finding-origin";
-import type { StandalonePublicationReference } from "../../../src/core/standalone-lineage-contract";
 import { createBranchReviewHandler } from "../../../src/handlers/helpers/branch-review";
-import { orchestrationHandler, type Emission } from "../../../src/handlers/helpers/orchestration";
-import { resolveEmissionEnvironment } from "../../../src/utils/emission-environment";
-import { keepCompletion } from "../../../src/handlers/helpers/programs";
-import type { FacadeAction } from "../../../src/handlers/helpers/programs/program-result";
+import { readFixRoundConvergence } from "../../../src/handlers/helpers/programs/fix-round-evidence";
 import { parseRegistration } from "../../../src/handlers/helpers/programs/registration";
-import { readStandaloneDispositionSource } from "../../../src/handlers/helpers/programs/standalone-disposition";
-import { openRunDirectory, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
-import { sha256Bytes } from "../../../src/core/digest";
-import { STANDALONE_FROZEN_DIFF_SECTION } from "../../../src/core/standalone-read-coverage";
-import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
-import { committedRepository, git, gitResult, ignoredRunsRoot, write } from "../../fixtures/git-repository";
+import { spawnGit } from "../../../src/utils/git-execution-policy";
+import {
+  ask, at, branch, commit, diffOf, disposeFrom, fixReview, FULL, IDENTITY, orchestrate, review, scopeOf, start, temp, useBranchReviews, type Scripted,
+} from "../../fixtures/branch-reviews";
+import { git, gitResult, write } from "../../fixtures/git-repository";
 import { value } from "../../fixtures/parse-result";
-import { disposeFixturePiSessions, withFixturePiSession as inDirectory } from "../../fixtures/pi-session";
-import { captureReviewedTranscript, readCoverageSubmitArgs } from "../../fixtures/read-coverage";
+import { withFixturePiSession as inDirectory } from "../../fixtures/pi-session";
+import { readCoverageSubmitArgs } from "../../fixtures/read-coverage";
 
-type Requests = readonly Readonly<{ authority: AgentRequestAuthority }>[];
-type Action = Readonly<{ kind: string; requests: Requests }>;
-type Scripted = Readonly<{ severity: "critical" | "advisory"; file: string; line: number; claim: string }>;
-
-const temporary: string[] = [];
-const temp = (prefix: string): string => { const path = canonicalTempDir(prefix); temporary.push(path); return path; };
-const savedLedger = process.env.LOOM_BRANCH_REVIEW_DIR;
-beforeEach(() => { process.env.LOOM_BRANCH_REVIEW_DIR = join(temp("loom-branch-ledger-"), "reviews"); });
-afterEach(() => {
-  disposeFixturePiSessions();
-  for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true });
-  if (savedLedger === undefined) delete process.env.LOOM_BRANCH_REVIEW_DIR;
-  else process.env.LOOM_BRANCH_REVIEW_DIR = savedLedger;
-});
-
-const IDENTITY = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"] as const;
-const commit = (root: string, message: string): void => { git(root, ["add", "-A"]); git(root, [...IDENTITY, "commit", "-qm", message]); };
-
-/** `main` holds two files; the branch `feature` changes one and adds another. */
-function branch(): string {
-  const root = temp("loom-branch-review-");
-  ignoredRunsRoot(root);
-  committedRepository(root, { "src/kept.ts": "export const kept = 1;\n", "src/pay.ts": "export const pay = () => 1;\n" });
-  git(root, ["branch", "-M", "main"]);
-  git(root, ["checkout", "-qb", "feature"]);
-  write(root, "src/pay.ts", "export const pay = () => 2;\n");
-  write(root, "src/refund.ts", "export const refund = () => 0;\n");
-  commit(root, "feature");
-  return root;
-}
-
-/** One orchestration helper call in `root`: its result, the action it printed, and what it said on stderr. */
-async function orchestrate(root: string, args: readonly string[], input: unknown = "") {
-  const printed: string[] = [];
-  const said: string[] = [];
-  const unused = (): never => { throw new Error("an unannounced parent probes no route"); };
-  const emission: Emission = {
-    environment: resolveEmissionEnvironment({ env: {}, bindingDir: join(root, "runs") }),
-    routeGateFacts: unused, probe: unused, reviewRequestExpanders: new Set(),
-    output: { stdout: (text) => { printed.push(text); }, stderr: (text) => { said.push(text); } },
-  };
-  const stdin = typeof input === "string" ? input : JSON.stringify(input);
-  const result = await inDirectory(root, async () => orchestrationHandler(() => emission)(stdin, [...args]));
-  return { result, said: said.join(""), action: printed.length === 0 ? null : JSON.parse(printed.join("")) as Action };
-}
-
-const at = (root: string, run: string): readonly string[] => ["--runs-root", join(root, "runs"), "--run", run];
-const start = (root: string, run: string, input: unknown) => orchestrate(root, ["start", "standalone-review", ...at(root, run)], input);
-
-const scopeOf = (handle: RunDirHandle): readonly string[] =>
-  (value(handle.readProgramRegistration()) as { authority: { scope: string[] } }).authority.scope;
-
-/** Each file of the diff a review's first reviewer had to read, and how it was shown. */
-function diffOf({ handle, requests }: Awaited<ReturnType<typeof review>>): readonly (readonly [string, string])[] {
-  const packet = value(handle.readContext(requests[0]?.authority.contextDigest ?? ""));
-  const section = packet.fixedContext.find(({ label }) => label === STANDALONE_FROZEN_DIFF_SECTION);
-  const diff = JSON.parse(Buffer.from(section?.bytes ?? []).toString()) as { files: { path: string; kind: string }[] };
-  return diff.files.map(({ path, kind }) => [path, kind]);
-}
-
-function publicationOf(root: string, run: string): StandalonePublicationReference {
-  const locator = join(root, "runs", run);
-  return { locator, runId: run, resultDigest: sha256Bytes(readFileSync(join(locator, "result.json"))) };
-}
-
-/** Drive one review to done: its first reviewer reports `findings`, and the panel gives every critical `verdict`. */
-async function review(root: string, run: string, input: unknown, findings: readonly Scripted[] = [], verdict: "upheld" | "refuted" = "upheld") {
-  const started = await start(root, run, input);
-  if (started.action?.kind !== "spawn-batch") throw new Error(JSON.stringify(started));
-  const handle = value(openRunDirectory(join(root, "runs"), run));
-  const capture = async (authority: AgentRequestAuthority, payload: unknown) =>
-    value(await captureReviewedTranscript(handle, authority, [...Buffer.from(JSON.stringify(payload))]));
-  const [example] = REVIEWER_PAYLOAD_EXAMPLE_V2.findings;
-  const drafts = findings.map((finding) => finding.severity === "critical" ? { ...example, ...finding } : { ...finding, reason: "Scripted." });
-  for (const [index, { authority }] of started.action.requests.entries()) {
-    await capture(authority, { schemaVersion: 2, kind: "standalone-review", findings: index === 0 ? drafts : [] });
-  }
-  let next = await orchestrate(root, ["resume", ...at(root, run)]);
-  if (next.action?.kind === "spawn-batch") {
-    for (const { authority } of next.action.requests) {
-      const section = value(handle.readContext(authority.contextDigest)).fixedContext[0];
-      const context = JSON.parse(Buffer.from(section?.bytes ?? []).toString()) as { lens: string; findings: { id: string }[] };
-      await capture(authority, { criterion: context.lens, verdicts: context.findings.map(({ id }) => ({ finding_id: id, verdict, reasoning: `Judged through ${context.lens}.` })) });
-    }
-    next = await orchestrate(root, ["resume", ...at(root, run)]);
-  }
-  expect(next.action?.kind, JSON.stringify(next)).toBe("done");
-  return { handle, requests: started.action.requests, said: next.said, publication: publicationOf(root, run) };
-}
-
-const FULL = { kind: "code", files: null, dryRun: false } as const;
-const fixReview = (...since: readonly StandalonePublicationReference[]) => ({ kind: "fix", files: null, dryRun: false, since });
-
-async function ask(root: string) {
-  const written: string[] = [];
-  const result = await createBranchReviewHandler({ cwd: () => root, write: (text) => { written.push(text); } })("", []);
-  return { kind: result.kind, text: "message" in result ? String(result.message) : written.join("") };
-}
-
-/** Start a disposition from `cwd`: every advisory of `source` deferred. */
-async function disposeFrom(cwd: string, location: readonly string[], source: StandalonePublicationReference, round: unknown) {
-  const { inventory } = value(await readStandaloneDispositionSource(source));
-  const entries = inventory.filter((row) => ("draft" in row.finding ? row.finding.draft.severity : row.finding.severity) === "advisory")
-    .map((row) => ({ origin: standaloneOriginReference(row.origin), decision: "deferred", reason: "Polish.", instruction: null }));
-  return orchestrate(cwd, ["start", "standalone-disposition", ...location], {
-    source, previous: null, record: { schemaVersion: 2, source, provenance: "DECLARED", revision: { kind: "initial" }, round, entries },
-  });
-}
+useBranchReviews();
 
 const LOST_ROW: Scripted = { severity: "critical", file: "src/pay.ts", line: 1, claim: "pay loses a row" };
 
@@ -439,37 +323,6 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     }
   });
 
-  it("refuses to call a second Fix Round the first, and names the one before it", async () => {
-    const root = branch();
-    const first = await review(root, "round-1", FULL, [{ severity: "advisory", file: "src/pay.ts", line: 1, claim: "Name the constant" }]);
-    const dispose = (run: string, source: StandalonePublicationReference, round: unknown) => disposeFrom(root, at(root, run), source, round);
-    const policy = await dispose("policy-1", first.publication, { kind: "first" });
-    expect(policy.action?.kind, JSON.stringify(policy)).toBe("done");
-    const { publication } = (policy.action as unknown as { outcome: { publication: unknown } }).outcome;
-    write(root, "src/pay.ts", "export const pay = () => 3;\n");
-    commit(root, "fix");
-    const second = await review(root, "fix-1", fixReview(first.publication));
-    const again = await dispose("policy-2", second.publication, { kind: "first" });
-    expect(again.result).toMatchObject({ kind: "error", message: expect.stringContaining("policy-1 already closed one") });
-    expect(again.result).toMatchObject({ message: expect.stringContaining(JSON.stringify(publication)) });
-    const later = await dispose("policy-2", second.publication, { kind: "later", previous: publication });
-    expect(later.action?.kind).toBe("done");
-    // A source that cannot be read is refused by the publication, in its own words, not by the check for earlier rounds.
-    const gone = { ...second.publication, locator: join(root, "runs", "never-run") };
-    const unreadable = await orchestrate(root, ["start", "standalone-disposition", ...at(root, "policy-x")], {
-      source: gone, previous: null, record: { schemaVersion: 2, source: gone, provenance: "DECLARED", revision: { kind: "initial" }, round: { kind: "first" }, entries: [] },
-    });
-    expect(unreadable.result).toMatchObject({ kind: "error", message: expect.stringMatching(/ENOENT.*never-run/s) });
-
-    // With two rounds closed the refusal names the later one; a round whose Run Directory is gone cannot be named.
-    write(root, "src/pay.ts", "export const pay = () => 4;\n");
-    commit(root, "fix again");
-    const third = await review(root, "fix-2", fixReview(second.publication));
-    expect((await dispose("policy-3", third.publication, { kind: "first" })).result).toMatchObject({ message: expect.stringContaining("policy-2 already closed one") });
-    for (const run of ["policy-1", "policy-2"]) rmSync(join(root, "runs", run), { recursive: true });
-    expect((await dispose("policy-3", third.publication, { kind: "first" })).action?.kind).toBe("done");
-  });
-
   it("records and looks for Fix Rounds in the repository --repo names, wherever the command runs", async () => {
     const root = branch();
     const elsewhere = branch();
@@ -491,19 +344,37 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     expect((await orchestrate(elsewhere, ["resume", ...at(root, "policy-1"), "--repo"])).result).toMatchObject({ kind: "error", message: expect.stringContaining("--repo requires") });
   });
 
-  it("neither accepts nor records a round for a repository that does not hold the reviewed head", async () => {
+  it("measures a full round after a Fix Review from the last full round, and counts no refuted critical", async () => {
     const root = branch();
-    const elsewhere = temp("loom-elsewhere-");
-    committedRepository(elsewhere, { "other.md": "Another repository\n" });
-    const first = await review(root, "round-1", FULL);
-    const refused = await disposeFrom(elsewhere, at(root, "policy-1"), first.publication, { kind: "first" });
-    expect(refused.result).toMatchObject({ kind: "error", message: expect.stringContaining(`which the repository at ${elsewhere} does not hold`) });
-    expect(readdirSync(join(root, "runs"))).toEqual(["round-1"]);
+    const first = await review(root, "round-1", FULL, [{ severity: "advisory", file: "src/pay.ts", line: 1, claim: "Name the constant" }]);
+    write(root, "src/pay.ts", "export const pay = () => 3;\n");
+    commit(root, "fix");
+    await review(root, "fix-1", fixReview(first.publication), [{ severity: "critical", file: "src/pay.ts", line: 1, claim: "Pays three" }], "refuted");
+    // Nothing was committed since the Fix Review, yet the line is still the fix's.
+    await review(root, "round-2", FULL, [{ severity: "advisory", file: "src/pay.ts", line: 1, claim: "Name it now" }]);
+    const report = value(await inDirectory(root, () =>
+      readFixRoundConvergence(join(root, "runs"), ["round-1", "fix-1", "round-2"], { git: spawnGit, root })));
+    expect(report.rounds[1]).toMatchObject({ kind: "fix-review", survivingCriticals: 0,
+      criticalAttribution: { selfInflicted: 0, earlier: 0, untraceable: 0, inherited: 0 } });
+    expect(report.rounds[2]).toMatchObject({ kind: "later", trend: "flat", attribution: { selfInflicted: 1, earlier: 0, untraceable: 0 } });
+  });
 
-    const resumed = await orchestrate(elsewhere, ["resume", ...at(root, "round-1")]);
-    expect(resumed.action?.kind).toBe("done");
-    expect(resumed.said).toContain("does not hold");
-    expect(readdirSync(process.env.LOOM_BRANCH_REVIEW_DIR ?? "")).toHaveLength(1);
+  it("counts a Fix Review as its own kind of round, and traces the critical it found to the fix", async () => {
+    const root = branch();
+    const first = await review(root, "round-1", FULL, [{ severity: "advisory", file: "src/pay.ts", line: 1, claim: "Name the constant" }]);
+    write(root, "src/pay.ts", "export const pay = () => 3;\n");
+    commit(root, "fix");
+    const broken = await review(root, "fix-1", fixReview(first.publication), [{ severity: "critical", file: "src/pay.ts", line: 1, claim: "Pays three" }]);
+    write(root, "src/pay.ts", "export const pay = () => 2;\n");
+    commit(root, "fix the fix");
+    await review(root, "fix-2", fixReview(broken.publication));
+    const report = async (...rounds: readonly string[]) =>
+      value(await inDirectory(root, () => readFixRoundConvergence(join(root, "runs"), ["round-1", ...rounds], { git: spawnGit, root })));
+    const found = await report("fix-1");
+    expect(found.rounds[1]).toMatchObject({ kind: "fix-review", survivingCriticals: 1, advisories: 0,
+      criticalAttribution: { selfInflicted: 1, earlier: 0, untraceable: 0, inherited: 0 } });
+    expect(found).toMatchObject({ recommendation: { kind: "continue", reason: "surviving-criticals" }, advisoryDefault: "deferred" });
+    expect((await report("fix-1", "fix-2")).recommendation).toEqual({ kind: "stop-fix-reviewed" });
   });
 
   it("asks for a full review once the review a Fix Review would name is gone", async () => {
@@ -515,35 +386,11 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("Run a full review of the branch.") });
   });
 
-  it("says when a record cannot be kept or read, and never answers past it", async () => {
-    const root = branch();
-    const ledger = process.env.LOOM_BRANCH_REVIEW_DIR ?? "";
-    writeFileSync(ledger, "a file where the ledger's directory belongs");
-    const first = await review(root, "round-1", FULL);
-    expect(first.said).toContain("branch-review-not-recorded");
-    expect(first.said).toContain("resume this Run with --repo <the repository it reviewed>");
-    rmSync(ledger);
-    expect((await orchestrate(root, ["resume", ...at(root, "round-1")])).said).not.toContain("branch-review-not-recorded");
-    expect(await ask(root)).toMatchObject({ kind: "passthrough" });
-
-    const [repository] = readdirSync(ledger);
-    writeFileSync(join(ledger, repository ?? "", "branch-review.broken.json"), "{");
-    expect(await ask(root)).toMatchObject({ kind: "error", text: expect.stringContaining("is not JSON") });
-  });
-
   it.skipIf(process.getuid?.() === 0)("says which changed file it cannot read, and never answers past it", async () => {
     const root = branch();
     await review(root, "round-1", FULL);
     chmodSync(join(root, "src/pay.ts"), 0o000);
     expect(await ask(root)).toMatchObject({ kind: "error", text: expect.stringMatching(/src\/pay\.ts.*EACCES/s) });
-  });
-
-  it("says why a completed review whose published result was altered leaves no record", async () => {
-    const root = branch();
-    const { handle } = await review(root, "round-1", FULL);
-    appendFileSync(join(root, "runs", "round-1", "result.json"), "\n");
-    const done = { kind: "done", runId: handle.runId, outcome: {} } as unknown as FacadeAction;
-    expect(await inDirectory(root, () => keepCompletion(handle, done, root))).toEqual(expect.stringContaining("published standalone result bytes differ"));
   });
 
   it("refuses a registration whose frozen scope is not the one its input asks for", async () => {

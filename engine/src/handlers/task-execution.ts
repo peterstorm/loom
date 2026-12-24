@@ -226,7 +226,8 @@ export async function registerTaskExecutionBatch(
   }
   const livenessFor = (snapshot: TaskGraph): ReadonlyMap<string, ReservationLiveness> =>
     reservationLivenessByTask(snapshot, observed);
-  const ownershipError = taskExecutionOwnershipError(state, taskIds, mode, livenessFor(state));
+  const liveness = livenessFor(state);
+  const ownershipError = taskExecutionOwnershipError(state, taskIds, mode, liveness);
   if (ownershipError !== null) return { kind: "block", message: `BLOCKED: ${ownershipError}` };
 
   for (const taskId of taskIds) {
@@ -250,7 +251,7 @@ export async function registerTaskExecutionBatch(
   }
 
   // The files that depend on a type these Tasks reshape, as earlier Waves left them (ADR-0168).
-  const reshaping = reshapeStartRefusal(repository.root, state, taskIds);
+  const reshaping = reshapeStartRefusal(repository.root, state, { taskIds, reclaims: reclaimableFrom(state, liveness) });
   if (reshaping !== null) return { kind: "block", message: `BLOCKED: ${reshaping}` };
 
   // Skeletons materialize before any baseline is captured (AD-1): the

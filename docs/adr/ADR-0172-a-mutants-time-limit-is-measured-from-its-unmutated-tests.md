@@ -43,6 +43,9 @@ run took, at least 30 s, and never more than the runner may.**
   shorter) and gets the time that remains. Stopped, it decides nothing, so nothing false follows, and the reason says
   the deadline stopped it, not the runner's timeout. A mutant's run is never cut to fit: it launches only while its
   whole limit does. `unmutatedLimit`, beside `mutantLimitMs`, decides this for both Task checks.
+- **A quick test's limit is not for the first run.** The Change Gate times the quick tests in one worktree, where all but
+  the first find the code already built, and then runs the mutants in new ones. The first run in each therefore gets the
+  runner's own limit: a slow first build is not a killed mutant.
 - **The reported bound** (`boundMs`, NFR-004) counts every run at the runner's own limit: the longest it could take,
   known without measuring.
 

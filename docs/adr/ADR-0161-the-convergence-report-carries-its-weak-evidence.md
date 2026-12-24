@@ -3,7 +3,8 @@
 ## Status
 Accepted (2026-12-21). Closes loom#415. Amends [ADR-0157](ADR-0157-fix-rounds-stop-at-the-noise-floor.md) (a new
 continue reason) and [ADR-0160](ADR-0160-the-disposition-records-its-fix-round.md) (the repository the rounds are
-read in is an explicit input).
+read in is an explicit input). Amended by [ADR-0173](ADR-0173-a-later-fix-round-keeps-its-change-small.md): the report's
+`schemaVersion` is now 2, and it can recommend `stop-fix-reviewed`.
 
 ## Context
 Rounds 2 and 3 of `/review-and-fix` on PR #414 deferred twenty advisories against the Fix Round convergence report
