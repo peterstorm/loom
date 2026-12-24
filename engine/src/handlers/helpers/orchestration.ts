@@ -358,7 +358,7 @@ function usage(): HookResult {
       "  correlate --runs-root <root> --run <run-directory> --request <id> --harness <pi|claude> --native-id <id> --agent <role>",
       "  decide  --runs-root <root> --run <run-directory> --request <decision-id>",
       "          (a Wave Gate's approval is refused while any advisory it issued has no disposition)",
-      "  disposition < {\"dispositions\":[{\"finding\":\"<task>:<finding-id>\",\"decision\":\"fixed|deferred|dismissed\",\"reason\":\"<why>\",\"target\":\"<Wave or Task>\"}]}",
+      "  disposition < {\"dispositions\":[{\"finding\":\"<task>:<finding-id>\",\"decision\":\"fixed|deferred|dismissed\",\"reason\":\"<why>\",\"target\":\"<pending Task of a later Wave>|after-run\"}]}",
       "          (records the decision on advisories of the active Wave on the TaskGraph, at the Wave Gate's advisory pause or after",
       "          abandoning it; a deferred or dismissed advisory is not reissued to reviewers while its bytes hold; target is for deferred only;",
       "          a reopen-task --finding for it ends that decision, so it is issued again and must be decided again if it stays open;",

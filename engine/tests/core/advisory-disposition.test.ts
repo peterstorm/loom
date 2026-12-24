@@ -123,6 +123,12 @@ describe("openAdvisories: what still holds approval", () => {
       .toEqual([["T1:code-reviewer-1", "legacy-deferral"]]);
   });
 
+  it("closes a re-raised advisory with the decision of the one it repeats, as the prior selector reads it", () => {
+    const reraised = { ...finding("code-reviewer-7", "advisory"), claim: ADVISORY.claim };
+    const graph = twoWaves({ tasks: [task("T1", [ADVISORY, reraised])], advisory_dispositions: [disposition({ decision: "dismissed", target: null })] });
+    expect(reasons(graph, 1)).toEqual([]);
+  });
+
   it("holds a routed deferral until the target Wave decides it again, and never on fixed", () => {
     const routed = [deferredTo("T4")];
     expect(reasons(twoWaves({ advisory_dispositions: routed }), 2)).toEqual([["T1:code-reviewer-1", "awaiting-redecision"]]);

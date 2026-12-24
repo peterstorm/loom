@@ -1198,9 +1198,19 @@ describe("orchestration CLI", () => {
     expect(replay.stdout).toContain("already reopened; nothing changed");
     expect(readFileSync(statePath, "utf8")).toBe(committedBytes);
 
-    const notImplemented = await runCli(["reopen-task", "--wave", "1", "--task", "T1", "--reason", "another"], "", root);
+    // The same Findings under another reason are no replay: the pending Task itself refuses it.
+    const notImplemented = await runCli(
+      ["reopen-task", "--wave", "1", "--task", "T1", "--reason", "another", "--finding", "T1:comment-analyzer-1"], "", root);
     expect(notImplemented.status).not.toBe(0);
     expect(notImplemented.stderr).toContain("T1 is pending");
+    expect(readFileSync(statePath, "utf8")).toBe(committedBytes);
+
+    // Other Findings than the pending reopening named conflict with it.
+    const otherFindings = await runCli([...unnamedReopen, "--no-finding", "T1"], "", root);
+    expect(otherFindings.status).not.toBe(0);
+    expect(otherFindings.stderr).toContain(
+      "T1 already await the reopening for T1:comment-analyzer-1, and this request is for no named Finding",
+    );
     expect(readFileSync(statePath, "utf8")).toBe(committedBytes);
   });
 
