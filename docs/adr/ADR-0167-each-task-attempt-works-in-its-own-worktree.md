@@ -124,6 +124,10 @@ settles as implemented.**
     such as `.modules.yaml`, is linked.
   - *A sandbox that works, but not for one worktree,* fails that worktree's preparation. One that disappears later, or a
     file of limits that does not start it, stops the agent's commands. None falls back to an unconfined shell.
+  - *Unconfined only when the operator was told.* The spawn and the preparation each look for a sandbox, and the second look
+    may fail where the first did not. An attempt whose spawn reported nothing is then not prepared, and its agent's next
+    call tries again. In Claude Code the spawn leaves its report in the session's files for the hook that prepares.
+  - *Not tried:* a session whose Bash Claude Code itself already sandboxes. A sandbox may not start inside another one.
 - **Clean-up.** A worktree is removed at the first dispatch after its settlement, or when the graph closes; not at the
   settlement itself, because the agent's other stop hooks may still run in it. One that failed, conflicted or lost its agent is kept
   for the retry, and swept when its Task settles or the graph closes. A file of Loom's in the directory Git keeps for the

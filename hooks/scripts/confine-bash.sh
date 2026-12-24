@@ -4,7 +4,8 @@
 # again inside the sandbox Loom prepared there (ADR-0167, "Containment"), before
 # it reads one word of the command. The command itself is not rewritten: the
 # user's permission rules, Loom's guards and the transcript all see it as it was
-# written. Anywhere else this does nothing, and starts no process.
+# written. Anywhere else this confines nothing and starts no process; it only
+# reads the BASH_ENV it replaced, if any (last block).
 if [ -z "${LOOM_CONFINED:-}" ]; then
   if [ -n "${ZSH_VERSION:-}" ]; then
     loom_shell=zsh

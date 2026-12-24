@@ -4,7 +4,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { confinePiBash } from "../../../pi/bash-confinement";
 import { linkedWorktreeAt, recordAttempt } from "../../src/attempt-record";
@@ -49,13 +49,16 @@ function attempt(harness: ".claude" | ".pi" = ".claude", { linkedMain = false } 
 
 type Run = Readonly<{ status: number | null; stdout: string; stderr: string }>;
 
+/** The environment of a shell nothing has confined yet, also when the suite itself runs in one. */
+const UNCONFINED_ENV: NodeJS.ProcessEnv = { ...process.env, LOOM_CONFINED: undefined, LOOM_OUTER_BASH_ENV: undefined, BASH_ENV: undefined };
+
 /** As Claude Code runs a command: the shell first sources the session's environment file. */
 const inClaudeCode = (cwd: string, command: string): Run =>
-  spawnSync("bash", ["-c", `. ${quoteShellArgument(SCRIPT)} && eval ${quoteShellArgument(command)}`], { cwd, encoding: "utf8" });
+  spawnSync("bash", ["-c", `. ${quoteShellArgument(SCRIPT)} && eval ${quoteShellArgument(command)}`], { cwd, encoding: "utf8", env: UNCONFINED_ENV });
 
 /** As a Pi subagent runs one: with the environment its extension set up. */
 function inPi(cwd: string, command: string, base: NodeJS.ProcessEnv = {}): Run {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...base };
+  const env: NodeJS.ProcessEnv = { ...UNCONFINED_ENV, ...base };
   confinePiBash(env, PLUGIN_ROOT, cwd);
   return spawnSync("bash", ["-c", command], { cwd, encoding: "utf8", env });
 }
@@ -124,6 +127,16 @@ describe.skipIf(!sandbox.ok).each(HARNESSES)("a command in a confined worktree, 
     expect(readFileSync(file, "utf8")).toBe(before);
   });
 
+  it("is confined where Git names the worktree's directory by a relative path too", () => {
+    const { main, worktree, admin } = confined();
+    writeFileSync(join(worktree, ".git"), `gitdir: ${relative(worktree, admin)}\n`);
+    mkdirSync(join(worktree, "src"));
+    for (const cwd of [worktree, join(worktree, "src")]) {
+      expect(run(cwd, `echo x > ${quoteShellArgument(join(main, "a.ts"))}`).status, cwd).not.toBe(0);
+    }
+    expect(readFileSync(join(main, "a.ts"), "utf8")).toBe("v1\n");
+  });
+
   it("keeps the command's own words, output and exit status, from a directory below the root too", () => {
     const { worktree } = confined();
     mkdirSync(join(worktree, "src"));
@@ -160,7 +173,7 @@ describe("the script every shell sources", () => {
   it.runIf(sandbox.ok && spawnSync("zsh", ["-c", ":"]).status === 0)("confines a zsh the same way", () => {
     const { main, worktree } = attempt();
     expect(confineBash(main, worktree).ok).toBe(true);
-    const zsh = (command: string): Run => spawnSync("zsh", ["-c", `. ${quoteShellArgument(SCRIPT)} && eval ${quoteShellArgument(command)}`], { cwd: worktree, encoding: "utf8" });
+    const zsh = (command: string): Run => spawnSync("zsh", ["-c", `. ${quoteShellArgument(SCRIPT)} && eval ${quoteShellArgument(command)}`], { cwd: worktree, encoding: "utf8", env: UNCONFINED_ENV });
     expect(zsh("echo x > ../../../a.ts").status).not.toBe(0);
     expect(zsh('echo "$ZSH_VERSION$LOOM_CONFINED" > own.ts').status).toBe(0);
     expect(readFileSync(join(worktree, "own.ts"), "utf8")).toMatch(/^\d.*1\n$/);
@@ -230,8 +243,12 @@ describe("without a sandbox that works", () => {
 
   it("fails for a sandbox that works elsewhere and not here, and leaves no limits behind", () => {
     const { main, worktree, file } = attempt();
-    expect(confineBash(main, worktree, { ok: true, value: { kind: "bubblewrap", program: "/bin/false" } })).toMatchObject({ ok: false, error: expect.stringContaining("cannot confine") });
-    expect(existsSync(file)).toBe(false);
+    const refusing = join(temporary("loom-confine-refusing-"), "bwrap");
+    writeFileSync(refusing, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    for (const [program, why] of [[refusing, /cannot confine .*: it exited with 1$/], ["/nowhere/bwrap", /cannot confine .*: it is gone$/]] as const) {
+      expect(confineBash(main, worktree, { ok: true, value: { kind: "bubblewrap", program } })).toMatchObject({ ok: false, error: expect.stringMatching(why) });
+      expect(existsSync(file)).toBe(false);
+    }
   });
 
   it("refuses the main tree itself", () => {

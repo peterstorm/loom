@@ -24,17 +24,18 @@ import { describeCause } from "../utils/describe-cause";
 import { withLockSync } from "../utils/lock";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
 import { isolatedAttempt, type IsolatedAttempt } from "./attempt-code-root";
-import { describePreparationFailure, firstPrepared, prepareAttempt, preparedCodeRoot, type Prepared } from "./attempt-worktree";
+import { describePreparationFailure, firstPrepared, prepareAttempt, preparedCodeRoot, type AttemptPreparation, type Prepared } from "./attempt-worktree";
 
 export type AttemptAsking = Readonly<{
   graph: StateManager;
   authority: ImplementationAttemptAuthority;
   /** Where the agent's harness runs it: the worktree it made, or any directory in it. */
   directory: string;
+  unconfinedReported: AttemptPreparation["unconfinedReported"];
 }>;
 
 /** Prepare the worktree that holds `directory` for the attempt. */
-function prepare({ mainTree, attempt }: IsolatedAttempt, directory: string, stateFile: string, graph: TaskGraph, taskId: string): Prepared<unknown> {
+function prepare({ mainTree, attempt }: IsolatedAttempt, { graph: manager, authority: { taskId }, directory, unconfinedReported }: AttemptAsking, graph: TaskGraph): Prepared<unknown> {
   const task = graph.tasks.find(({ id }) => id === taskId);
   const earlier = unfinishedAttempts(task?.implementation_attempt_history ?? [])
     .map((authorityDigest) => ({ graph: attempt.graph, authorityDigest }));
@@ -42,12 +43,13 @@ function prepare({ mainTree, attempt }: IsolatedAttempt, directory: string, stat
   return retries.ok
     ? prepareAttempt({
         mainTree,
-        stateFile,
+        stateFile: manager.getPath(),
         worktree: directory,
         declared: task?.file_list ?? [],
         ignoredFiles: attemptWorktreesSetting(graph.verification_manifest).ignoredFiles,
         attempt,
         retries: retries.value?.authorityDigest ?? null,
+        unconfinedReported,
       })
     : retries;
 }
@@ -73,7 +75,8 @@ const lockOf = (authorityDigest: ImplementationAuthorityDigest): string => {
  * once it is ready changes nothing, from whatever directory: the agent may have
  * moved, and which files it may write is the edit guard's to say.
  */
-export function readyAttemptWorktree({ graph: manager, authority, directory }: AttemptAsking): DomainResult<null, string> {
+export function readyAttemptWorktree(asking: AttemptAsking): DomainResult<null, string> {
+  const { graph: manager, authority } = asking;
   try {
     const graph = manager.load();
     const tree = attemptTreeOf(graph, authority.taskId);
@@ -84,7 +87,7 @@ export function readyAttemptWorktree({ graph: manager, authority, directory }: A
     if (preparedCodeRoot(isolated.value.mainTree, isolated.value.attempt).ok) return success(null);
     const prepared = withLockSync(
       lockOf(tree.authorityDigest),
-      () => prepare(isolated.value, directory, manager.getPath(), graph, authority.taskId),
+      () => prepare(isolated.value, asking, graph),
       PREPARATION_LOCK_WAIT,
     );
     return prepared.ok ? success(null) : failure(describePreparationFailure(prepared.error));

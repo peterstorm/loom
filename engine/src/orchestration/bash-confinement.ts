@@ -48,7 +48,11 @@ export function findSandbox(platform: NodeJS.Platform = process.platform, path: 
   return failure(refusals.length > 0 ? refusals.join("; ") : `no sandbox is installed (${platform === "linux" ? "bubblewrap" : platform})`);
 }
 
-/** What the operator is told when attempts work in worktrees of their own and nothing confines their Bash. */
+/**
+ * What the operator is told when nothing confines the Bash of an agent in a
+ * worktree of its own: at its spawn, and at the start of a session whose shells
+ * cannot be set up.
+ */
 export const unconfinedNotice = (reason: string): string =>
   `loom: containment is off, so a Bash command of an implementation agent can still write to the main checkout: ${reason}`;
 

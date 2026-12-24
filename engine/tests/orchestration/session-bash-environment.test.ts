@@ -9,9 +9,11 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import hooks from "../../../hooks/hooks.json";
 import { quoteShellArgument } from "../../src/core/shell-quoting";
-import { confineSessionShells, sessionShellsFault } from "../../src/orchestration/session-bash-environment";
+import { isRecord } from "../../src/core/plain-record";
+import { confineSessionShells, recordContainmentReport, sessionShellsFault, unconfinedReported } from "../../src/orchestration/session-bash-environment";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { applyEnvOverlayUntilRestored } from "../fixtures/env-overlay";
+import { sessionIdOf } from "../fixtures/machine-identities";
 
 const PLUGIN_ROOT = resolve(import.meta.dirname, "../../..");
 const HOOK = join(PLUGIN_ROOT, "hooks", "scripts", "confine-bash-session.sh");
@@ -30,7 +32,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-const session = (sessionId = "s-1", pluginRoot: string | undefined = PLUGIN_ROOT) => ({ sessionId, pluginRoot });
+const session = (sessionId = "s-1", pluginRoot: string | undefined = PLUGIN_ROOT) => ({ sessionId: sessionIdOf(sessionId), pluginRoot });
 
 describe("the shells of a session", () => {
   it("read the script once the start hook has run, however often, after what their file held", () => {
@@ -56,9 +58,9 @@ describe("the shells of a session", () => {
   });
 
   it("are reported when the hook never ran, ran for another session, or its line is gone since", () => {
-    expect(sessionShellsFault(session())).toContain("without Loom's session hook");
+    expect(sessionShellsFault(session())).toContain("no record of this session's start hook");
     expect(confineSessionShells(session(), environment)).toBeNull();
-    expect(sessionShellsFault(session("s-2"))).toContain("without Loom's session hook");
+    expect(sessionShellsFault(session("s-2"))).toContain("no record of this session's start hook");
     writeFileSync(environment, "export THEIRS=1\n");
     expect(sessionShellsFault(session())).toContain("does not name Loom's script");
     rmSync(environment);
@@ -68,17 +70,36 @@ describe("the shells of a session", () => {
   it.each([
     ["Claude Code names no file", undefined, "named no environment file"],
     ["the file cannot be written", "/nowhere/at/all.sh", "ENOENT"],
-  ])("are not confined when %s, and the hook says why", (_case, file, why) => {
+  ])("are not confined when %s, and the hook says why, also after a start that worked", (_case, file, why) => {
+    expect(confineSessionShells(session(), environment)).toBeNull();
     expect(confineSessionShells(session(), file)).toContain(why);
     expect(sessionShellsFault(session())).not.toBeNull();
   });
 
-  it("are not confined by a plugin that is not there, or for a session whose id names a path", () => {
-    expect(confineSessionShells({ sessionId: "s-1", pluginRoot: undefined }, environment)).toContain("CLAUDE_PLUGIN_ROOT");
-    expect(sessionShellsFault({ sessionId: "s-1", pluginRoot: undefined })).toContain("CLAUDE_PLUGIN_ROOT");
+  it("are not confined by a plugin that is not there", () => {
+    expect(confineSessionShells({ ...session(), pluginRoot: undefined }, environment)).toContain("CLAUDE_PLUGIN_ROOT");
+    expect(sessionShellsFault({ ...session(), pluginRoot: undefined })).toContain("CLAUDE_PLUGIN_ROOT");
     expect(confineSessionShells(session("s-1", join(root, "gone")), environment)).toContain("ENOENT");
-    expect(confineSessionShells(session("../s"), environment)).toContain("cannot name a file");
-    expect(sessionShellsFault(session("../s"))).toContain("cannot name a file");
+  });
+});
+
+describe("what a spawn told the operator", () => {
+  it("is kept for its session until a spawn has nothing to tell", () => {
+    const [mine, other] = [sessionIdOf("s-1"), sessionIdOf("s-2")];
+    expect(recordContainmentReport(mine, null)).toBeNull();
+    expect(unconfinedReported(mine)).toBe(false);
+    expect(recordContainmentReport(mine, "no sandbox")).toBe("no sandbox");
+    expect([unconfinedReported(mine), unconfinedReported(other)]).toEqual([true, false]);
+    expect(recordContainmentReport(mine, null)).toBeNull();
+    expect(unconfinedReported(mine)).toBe(false);
+  });
+
+  it("says so when it cannot be kept, or an earlier report cannot be withdrawn", () => {
+    const mine = sessionIdOf("s-1");
+    // A directory in the report's place can be neither written nor removed as a file.
+    mkdirSync(join(root, "subagents", "s-1.unconfined-report"), { recursive: true });
+    expect(recordContainmentReport(mine, "no sandbox")).toMatch(/^no sandbox \(.*EISDIR/);
+    expect(recordContainmentReport(mine, null)).toMatch(/^an earlier report cannot be withdrawn \(/);
   });
 });
 
@@ -101,12 +122,13 @@ describe("the SessionStart hook", () => {
     const messageOf = (env: NodeJS.ProcessEnv): unknown => {
       const { status, stdout } = start(env);
       expect(status).toBe(0);
-      return (JSON.parse(stdout) as { systemMessage?: unknown }).systemMessage;
+      const output: unknown = JSON.parse(stdout);
+      return isRecord(output) ? output.systemMessage : undefined;
     };
     expect(messageOf({ CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT })).toMatch(/containment is off.*named no environment file/);
     expect(messageOf({ CLAUDE_ENV_FILE: environment })).toMatch(/not confined.*CLAUDE_PLUGIN_ROOT unset/);
-    for (const input of ["{}", "not JSON"]) {
-      expect(start({ CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, CLAUDE_ENV_FILE: environment }, input), input).toMatchObject({ status: 0, stdout: expect.stringContaining("cannot name a file") });
+    for (const [input, why] of [["{}", "no string session_id"], ["not JSON", "not JSON"], ["", "input is empty"], ['{"session_id":"../s"}', "cannot name session files"]] as const) {
+      expect(start({ CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, CLAUDE_ENV_FILE: environment }, input), input).toMatchObject({ status: 0, stdout: expect.stringContaining(why) });
     }
     writeFileSync(environment, "");
     chmodSync(environment, 0o400);

@@ -58,8 +58,8 @@ Two persistence domains carry all authority:
 | `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, 13 vendored security lenses, per-command runbooks | 39 files |
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
-| `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 26 files |
-| `engine/` | The engine: 789 src files / ~209.2k lines TS; `engine/tests/` holds 1203 TS files / ~326.0k lines (fixtures and helpers included), of which 1037 test files are executed (1012 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `hooks/` | hooks.json (Claude Code bindings) + 23 shell shims and the sourced `confine-bash.sh` | 26 files |
+| `engine/` | The engine: 789 src files / ~209.2k lines TS; `engine/tests/` holds 1203 TS files / ~326.1k lines (fixtures and helpers included), of which 1037 test files are executed (1012 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 50 modules / 17.1k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -1281,7 +1281,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1037 executed test files / ~326.0k lines** — 1012 under `engine/tests/` (1203 TS files there
+- **1037 executed test files / ~326.1k lines** — 1012 under `engine/tests/` (1203 TS files there
   including fixtures and helpers; core 427 test files, handlers 222, pi 66,
   linter 47, orchestration 52, utils 39, machine 34, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds

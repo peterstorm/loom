@@ -46,7 +46,7 @@ function harnessWorktree(mainTree: string, name: string): string {
 }
 
 const preparing = (mainTree: CanonicalRepositoryRoot, over: Partial<AttemptPreparation> = {}): AttemptPreparation => ({
-  mainTree, stateFile: join(mainTree, ".claude/state/active_task_graph.json"), worktree: over.worktree ?? harnessWorktree(mainTree, "one"), declared: ["src/a.ts"], ignoredFiles: [], attempt: FIRST, retries: null, ...over,
+  mainTree, stateFile: join(mainTree, ".claude/state/active_task_graph.json"), worktree: over.worktree ?? harnessWorktree(mainTree, "one"), declared: ["src/a.ts"], ignoredFiles: [], attempt: FIRST, retries: null, unconfinedReported: true, ...over,
 });
 
 function prepared(preparation: AttemptPreparation) {
@@ -82,19 +82,28 @@ describe("prepareAttempt", () => {
 
   it("leaves the State File out, wherever the graph's is kept", () => {
     const mainTree = repository();
-    for (const path of ["custom/graph.json", ".claude/state/active_task_graph.json", "custom/other.json"]) write(mainTree, path, "{}\n");
+    const theirs = ["custom/graph.json", "custom/.task_graph", ".claude/state/active_task_graph.json"];
+    for (const path of [...theirs, "custom/other.json"]) write(mainTree, path, "{}\n");
     const root = prepared(preparing(mainTree, { stateFile: join(mainTree, "custom/graph.json") }));
-    expect(["custom/graph.json", ".claude/state/active_task_graph.json", "custom/other.json"].map((path) => existsSync(join(root, path)))).toEqual([false, false, true]);
+    expect([...theirs, "custom/other.json"].filter((path) => existsSync(join(root, path)))).toEqual(["custom/other.json"]);
   });
 
-  /** A bubblewrap that works for no limits at all, and does `confining` when it is to confine a worktree. */
-  function withSandbox(confining: string, operation: () => void): void {
+  /** A bubblewrap that runs `probing` when there are no limits, and `confining` when it is to confine a worktree. */
+  function withSandbox(confining: string, operation: () => void, probing = "exit 0"): void {
     const bin = canonicalTempDir("loom-attempt-sandbox-");
     roots.push(bin);
-    write(bin, "bwrap", `#!/bin/sh\ncase "$*" in *--ro-bind*) ${confining};; esac\n`);
+    write(bin, "bwrap", `#!/bin/sh\ncase "$*" in *--ro-bind*) ${confining};; *) ${probing};; esac\n`);
     chmodSync(join(bin, "bwrap"), 0o755);
     withEnvOverlaySync({ PATH: `${bin}${delimiter}${process.env.PATH}` }, operation);
   }
+  /** No bubblewrap that works, anywhere on the path. */
+  const withoutSandbox = (operation: () => void): void => {
+    const bin = canonicalTempDir("loom-attempt-no-sandbox-");
+    roots.push(bin);
+    const gitPath = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+    symlinkSync(gitPath, join(bin, "git"));
+    withEnvOverlaySync({ PATH: bin }, operation);
+  };
   const limitsOf = (mainTree: string): string => join(mainTree, ".git", "worktrees", "one", "loom-confinement");
 
   it.runIf(process.platform === "linux")("confines the Bash commands run in it", () => {
@@ -108,6 +117,20 @@ describe("prepareAttempt", () => {
     withSandbox("echo no such mount >&2; exit 1", () =>
       expect(prepareAttempt(preparing(mainTree))).toMatchObject({ ok: false, error: { kind: "copy-failed", detail: expect.stringMatching(/cannot confine .*no such mount/) } }));
     expect([bases(mainTree), existsSync(limitsOf(mainTree))]).toEqual(["", false]);
+  });
+
+  it.runIf(process.platform === "linux")("starts unconfined only when the operator was told, and is prepared by the next call once the sandbox works again", () => {
+    const mainTree = repository();
+    const untold = preparing(mainTree, { unconfinedReported: false });
+    withoutSandbox(() =>
+      expect(prepareAttempt(untold)).toMatchObject({ ok: false, error: { kind: "copy-failed", detail: expect.stringMatching(/started as confined, and no sandbox works now: no sandbox is installed/) } }));
+    expect(bases(mainTree)).toBe("");
+    withSandbox("exit 0", () => prepared(untold));
+    expect(existsSync(limitsOf(mainTree))).toBe(true);
+
+    const told = repository();
+    withoutSandbox(() => prepared(preparing(told)));
+    expect(existsSync(limitsOf(told))).toBe(false);
   });
 
   it("leaves a prepared worktree alone, even when the main tree has moved on", () => {
