@@ -462,7 +462,7 @@ describe("taskMutationStopped", () => {
     expect(taskMutationStopped({ reason: "no time left", judged, letLive }, 16)).toEqual({ kind: "unavailable", reason: [
       "no time left",
       "judged 5 of 16 mutant(s)",
-      "not killed by the changed tests asked first, so a test there would spare the wider run: src/audit.ts:13:3 guard-removal",
+      "let live by the changed tests asked first, so left to the wider run: src/audit.ts:13:3 guard-removal",
       `survived: ${IMPL}:5:3 guard-removal`,
       "survived with no test run: src/audit.ts:9:3 guard-removal",
       `killed: ${IMPL}:2:3 guard-removal, ${IMPL}:7:3 comparison-flip`,

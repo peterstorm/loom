@@ -114,12 +114,12 @@ export async function runFileMutants(
   return success(runs);
 }
 
-/** What the quick runs say of one mutant together. `let-live` (each was asked) and `not-asked` (one was not) leave it to the whole affected run. */
+/** What the quick runs say of one mutant together. `let-live` (it passed each of them) and `unanswered` (one was not asked, or gave no verdict) leave it to the whole affected run. */
 type QuickAnswer =
   | Readonly<{ kind: "killed"; killer: RunTaskFile }>
   | Readonly<{ kind: "invalid" }>
   | Readonly<{ kind: "let-live" }>
-  | Readonly<{ kind: "not-asked" }>;
+  | Readonly<{ kind: "unanswered" }>;
 
 /**
  * `runFileMutants`, asking the `quick` runs first, each known to pass
@@ -140,12 +140,13 @@ export async function runFileMutantsQuickFirst(
 ): Promise<FileRuns> {
   const quickly = async (mutant: TaskMutant, runs: readonly RunTaskFile[]): Promise<QuickAnswer> => {
     const variant: OwnerVariant = { kind: "mutant", text: applyMutant(text, mutant) };
-    let answer: QuickAnswer = { kind: runs.length === 0 ? "not-asked" : "let-live" };
+    let answer: QuickAnswer = { kind: runs.length === 0 ? "unanswered" : "let-live" };
     for (const run of runs) {
-      if (exhausted(budget) !== null) return { kind: "not-asked" };
+      if (exhausted(budget) !== null) return { kind: "unanswered" };
       const outcome = classifyTaskMutantRun(await run(variant), expectation);
       if (outcome.kind === "killed") return { kind: "killed", killer: run };
       if (outcome.kind === "invalid" && outcome.why === "collection-broke") answer = { kind: "invalid" };
+      else if (outcome.kind !== "survived" && answer.kind !== "invalid") answer = { kind: "unanswered" };
     }
     return answer;
   };
@@ -161,7 +162,7 @@ export async function runFileMutantsQuickFirst(
       })
       .with({ kind: "invalid" }, () => { settled.set(mutant, { mutant, outcome: "invalid" }); })
       .with({ kind: "let-live" }, () => { letLive.push(mutant); })
-      .with({ kind: "not-asked" }, () => undefined)
+      .with({ kind: "unanswered" }, () => undefined)
       .exhaustive();
   }
   const open = nonEmpty(file.mutants.filter((mutant) => !settled.has(mutant)));
@@ -392,7 +393,7 @@ async function runFiles(
     const text = texts.get(file.path);
     if (text === undefined) return stopped(`${file.path} holds a mutant but its text was not read`, runs);
     const ran = await runFile(input, file, text, quick, deadlineMs).catch((cause: unknown) => stopped(ranInto(cause)));
-    if (!ran.ok) return stopped(ran.error.reason, [...runs, ...ran.error.judged], ran.error.letLive);
+    if (!ran.ok) return failure({ ...ran.error, judged: [...runs, ...ran.error.judged] });
     runs.push(...ran.value);
   }
   return success(runs);

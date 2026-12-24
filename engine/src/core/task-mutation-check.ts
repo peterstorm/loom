@@ -365,8 +365,8 @@ export type TaskMutantRun = Readonly<{ mutant: TaskMutant; outcome: "killed" | "
 
 /**
  * A run that ended before it judged every mutant: why, and the mutants it had
- * judged by then. `letLive` holds the others that every changed test was asked
- * about and none killed: only a wider run can still kill them.
+ * judged by then. `letLive` holds the others that passed every changed test
+ * asked first. A changed test that was left out may still kill one.
  */
 export type StoppedMutation = Readonly<{ reason: string; judged: readonly TaskMutantRun[]; letLive: readonly TaskMutant[] }>;
 
@@ -429,13 +429,12 @@ const placesUnder = (label: string, mutants: readonly TaskMutant[]): readonly st
 /**
  * A stopped run's result. It decides nothing, but its reason names every mutant
  * already judged, so stopping hides none, and first those the changed tests let
- * live: a test that kills them is what lets the next run decide without the
- * wider one.
+ * live: they are among the mutants the wider run was needed for.
  */
 export function taskMutationStopped({ reason, judged, letLive }: StoppedMutation, selected: number): TaskMutationResult {
   return taskMutationUnavailable([
     `${reason}; judged ${judged.length} of ${selected} mutant(s)`,
-    ...placesUnder("not killed by the changed tests asked first, so a test there would spare the wider run", letLive),
+    ...placesUnder("let live by the changed tests asked first, so left to the wider run", letLive),
     ...Object.entries(JUDGED_AS).flatMap(([outcome, label]) =>
       placesUnder(label, judged.filter((run) => run.outcome === outcome).map(({ mutant }) => mutant))),
   ].join("; "));
