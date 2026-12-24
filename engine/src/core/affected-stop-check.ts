@@ -327,7 +327,7 @@ export function renderAffectedBlock(
   const lines = testcases.map((testcase) =>
     `- ${renderBlockingAffectedFinding(testcase, attributeReportedFile(attribution.declared, testcase.file, attribution.repositoryRoot) ?? testcase.file)}`);
   return [
-    "LOOM AFFECTED-TEST STOP CHECK: tests affected by the files your attempt changed are failing.",
+    "LOOM AFFECTED-TEST STOP CHECK: tests affected by the files your attempt changed, or declared by your Task, are failing.",
     "Keep working until they pass:",
     ...lines,
     ...(testcases.some(({ kind }) => kind === "unanchored") ? ["", UNANCHORED_GUIDANCE] : []),
