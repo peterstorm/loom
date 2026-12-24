@@ -7,7 +7,8 @@
  *   re-assessing the advisory until its owner resolves it.
  * - `deferred` to a pending Task of a later Wave or past the run, and
  *   `dismissed`, each with a reason: a Finding is not reissued to reviewers
- *   while the region it was decided over holds (`issuedPriorFindings`).
+ *   while the region it was decided over holds, unless the Task was last
+ *   reopened for it (`issuedPriorFindings`).
  *
  * The list is append-only; the latest record for an advisory is its standing
  * decision. The record's constructor, parser and identities are in
@@ -31,6 +32,7 @@ import type {
 } from "./advisory-disposition-shape";
 import { advisoryIdentity, dispositionIdentity, findingRef } from "./advisory-disposition-wire";
 import { parseFindingId } from "./findings";
+import { reopenedFindings } from "./reopening-findings";
 import type { ReviewedArtifact } from "./reviewed-workspace";
 import { parseTaskId, type TaskId } from "./task-id";
 import type { Finding, Task, TaskGraph } from "../types";
@@ -299,18 +301,23 @@ export function openAdvisories(
  * The prior Findings a fresh review of `task` is issued over `artifacts`, its
  * reviewed bytes: every active Finding but an advisory whose governing
  * decision (`effectiveDisposition`) is a deferral or dismissal whose anchor
- * still holds over those bytes. The rule behind `waveReviewPriorFindings`,
- * which every issuing site reads. A Finding left out stays active on the
- * Task, because a run resolves only the priors it issued.
+ * still holds over those bytes. An advisory the Task's last reopening named
+ * (`reopenedFindings`, ADR-0176) is issued whatever was decided about it, so
+ * every reviewer owes a verdict on it. The rule behind
+ * `waveReviewPriorFindings`, which every issuing site reads. A Finding left
+ * out stays active on the Task, because a run resolves only the priors it
+ * issued.
  */
 export function issuedPriorFindings(
   task: Pick<Task, "id" | "findings">,
   dispositions: readonly AdvisoryDisposition[] | undefined,
+  reopenings: TaskGraph["task_reopening_history"],
   artifacts: readonly ReviewedArtifact[],
 ): readonly Finding[] {
   const standing = standingDispositions(dispositions);
+  const reopenedFor = reopenedFindings(task, reopenings);
   return freeze((task.findings ?? []).filter((finding) => {
-    if (finding.severity !== "advisory") return true;
+    if (finding.severity !== "advisory" || reopenedFor.includes(finding)) return true;
     const decided = effectiveDisposition(task, finding, standing);
     return decided === undefined || !decisionAnchorHolds(decided, finding.file, artifacts);
   }));

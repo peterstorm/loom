@@ -34,6 +34,7 @@ import { parseReviewNarrowing } from "./core/review-narrowing";
 import {
   findingIdCollisionError,
   findingsLockstepError,
+  parseFindingId,
   parseStoredFindingsField,
   parseStoredRefutationsField,
   parseStoredResolutionsField,
@@ -132,6 +133,7 @@ import {
   type RescopedReopenNeeds,
 } from "./core/reopen-scope";
 import { scopeGrantsOf, unpairedScopeGrant } from "./core/reopen-scope-standing";
+import { reopenedFindingName, type ReopenedFinding } from "./core/reopening-findings";
 import { classifyTaskFiles } from "./core/test-file-classification";
 import { parseDeclaredArtifactBaseline, type DeclaredArtifactBaseline } from "./core/artifact-baseline";
 import { parseStoredReshapedTypes } from "./core/type-reshapes";
@@ -1190,6 +1192,40 @@ function parseReopenedTaskIds(
   return ids.ok ? parseOk(ids.value) : parseErr(reopenedTaskIdsRefusalMessage(ids.error, label));
 }
 
+/** One Finding a reopening audit names, under `label`: exactly its Task and its id. */
+function parseReopenedFindingEntry(raw: unknown, label: string): ParseResult<ReopenedFinding> {
+  if (!isRecord(raw)) return parseErr(`${label} must be an object`);
+  const fieldsError = exactFieldsError(raw, ["taskId", "findingId"], [], label);
+  if (fieldsError !== null) return parseErr(fieldsError);
+  const taskId = parseTaskIdAt(raw.taskId, `${label}.taskId`);
+  if (!taskId.ok) return taskId;
+  const findingId = parseFindingId(raw.findingId);
+  return findingId === null
+    ? parseErr(`${label}.findingId must be a task-local Finding id, got ${JSON.stringify(raw.findingId)}`)
+    : parseOk(Object.freeze({ taskId: taskId.value, findingId }));
+}
+
+/**
+ * The Findings one reopening audit says it was for (ADR-0176), or undefined
+ * when it names none: a non-empty list of distinct Findings, each of a Task
+ * the operator named, so of a reopened Task that was not swept back. Whether
+ * a Finding is still on its Task is not checked: it may since be resolved.
+ */
+function parseReopenedFindings(raw: unknown, label: string, ids: ReopenedTaskIds): ParseResult<NonEmpty<ReopenedFinding> | undefined> {
+  if (raw === undefined) return parseOk(undefined);
+  const path = `${label}.findings`;
+  const parsed = parseOptionalLog(raw, path, parseReopenedFindingEntry);
+  if (!parsed.ok) return parsed;
+  const findings = nonEmpty(parsed.value ?? []);
+  if (findings === null) return parseErr(`${path} must be a non-empty array when present`);
+  const foreign = findings.find(({ taskId }) => !ids.reopenedTaskIds.includes(taskId));
+  if (foreign !== undefined) return parseErr(`${path}: ${foreign.taskId} is not among ${label}.reopenedTaskIds`);
+  const swept = findings.find(({ taskId }) => ids.sweptDistillTaskIds?.includes(taskId));
+  if (swept !== undefined) return parseErr(`${path}: ${swept.taskId} was swept back, not named by the operator`);
+  const repeated = repeatedIdentity(findings.map(reopenedFindingName), `${path} names a Finding more than once`);
+  return repeated === null ? parseOk(findings) : parseErr(repeated);
+}
+
 /** Parse one immutable audit of implemented active-Wave Tasks reopened for
  *  re-implementation. Every reopened id must name a Task of the audited Wave. */
 function parseTaskReopeningAudit(
@@ -1199,7 +1235,7 @@ function parseTaskReopeningAudit(
 ): ParseResult<TaskReopeningAudit> {
   if (!isRecord(raw)) return parseErr(`${label} must be an object`);
   const record = raw as Record<string, unknown>;
-  const fieldsError = exactFieldsError(record, TASK_REOPENING_AUDIT_FIELDS, [SWEPT_DISTILL_TASK_IDS_FIELD, "needs"], label);
+  const fieldsError = exactFieldsError(record, TASK_REOPENING_AUDIT_FIELDS, [SWEPT_DISTILL_TASK_IDS_FIELD, "needs", "findings"], label);
   if (fieldsError !== null) return parseErr(fieldsError);
   if (record.schemaVersion !== 1 || record.kind !== "implemented-tasks-reopened") {
     return parseErr(`${label} has invalid schema or kind`);
@@ -1226,6 +1262,8 @@ function parseTaskReopeningAudit(
   if (needs !== undefined && needs !== "tests" && needs !== "comments" && needs !== "refactor") {
     return parseErr(`${label}.needs must be "tests", "comments" or "refactor" when present`);
   }
+  const findings = parseReopenedFindings(record.findings, label, reopenedIds.value);
+  if (!findings.ok) return findings;
   return parseOk(Object.freeze({
     schemaVersion: 1,
     kind: "implemented-tasks-reopened",
@@ -1234,6 +1272,7 @@ function parseTaskReopeningAudit(
     reason: reason.value,
     abandonedRunId: abandonedRunId === null ? null : abandonedRunId.value,
     ...(needs === undefined ? {} : { needs }),
+    ...(findings.value === undefined ? {} : { findings: findings.value }),
   }));
 }
 

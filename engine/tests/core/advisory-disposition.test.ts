@@ -20,6 +20,9 @@ import type { AdvisoryDisposition } from "../../src/core/advisory-disposition-sh
 import { parseDispositionInput, recordAdvisoryDispositions } from "../../src/core/advisory-disposition-record";
 import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import { capturedSpecCheck } from "../../src/core/spec-check";
+import { parseTaskId } from "../../src/core/task-id";
+import { reopenedTaskIds } from "../../src/core/task-revalidation";
+import { waveReviewPriorFindings } from "../../src/core/wave-review-authority";
 import { waveAdvisoryApprovalRefusal } from "../../src/core/wave-gate-membership";
 import type { RegisteredWaveGateProgram } from "../../src/core/wave-gate-program";
 import type { Finding, TaskGraph } from "../../src/types";
@@ -31,6 +34,12 @@ import {
   ADVISORY, CRITICAL, DIGEST, ELSEWHERE, FINDING_REF, LEGACY, LEGACY_RECORD, SPEC_HIGH,
   artifacts, atWave, deferredTo, disposition, fixed, observe, task, twoWaves,
 } from "../fixtures/advisory-disposition";
+
+const taskId = (raw: string) => {
+  const parsed = parseTaskId(raw);
+  if (!parsed.ok) throw new Error(raw);
+  return parsed.value;
+};
 
 describe("waveAdvisories: the one advisory derivation", () => {
   it("names a Task's advisory Findings, or its legacy claims when it stores none, in Task order", () => {
@@ -126,29 +135,44 @@ describe("issuedPriorFindings and effectiveDisposition: the one prior selector",
     });
 
   it("issues every active Finding when nothing is decided", () => {
-    expect(issuedPriorFindings(t1, undefined, bytes)).toEqual([ADVISORY, CRITICAL, ELSEWHERE]);
+    expect(issuedPriorFindings(t1, undefined, undefined, bytes)).toEqual([ADVISORY, CRITICAL, ELSEWHERE]);
   });
 
   it("leaves out a deferred or dismissed advisory while its lines hold, across an edit elsewhere in its file", () => {
     for (const decision of ["deferred", "dismissed"] as const) {
       const records = [decided("code-reviewer-1", decision)];
-      expect(issuedPriorFindings(t1, records, bytes)).toEqual([CRITICAL, ELSEWHERE]);
-      expect(issuedPriorFindings(t1, records, artifacts({ "src/t1.ts": "line one\nline two\nline three\nline four" })))
+      expect(issuedPriorFindings(t1, records, undefined, bytes)).toEqual([CRITICAL, ELSEWHERE]);
+      expect(issuedPriorFindings(t1, records, undefined, artifacts({ "src/t1.ts": "line one\nline two\nline three\nline four" })))
         .toEqual([CRITICAL, ELSEWHERE]);
-      expect(issuedPriorFindings(t1, records, artifacts({ "src/t1.ts": "LINE ONE\nline two" }))).toEqual([ADVISORY, CRITICAL, ELSEWHERE]);
+      expect(issuedPriorFindings(t1, records, undefined, artifacts({ "src/t1.ts": "LINE ONE\nline two" }))).toEqual([ADVISORY, CRITICAL, ELSEWHERE]);
     }
   });
 
   it("keeps a version 1 record's whole-file meaning", () => {
     const legacy = storedDisposition({ ...LEGACY, decision: "dismissed", target: null, anchor: anchorDigest("src/t1.ts", bytes) });
-    expect(issuedPriorFindings(t1, [legacy], bytes)).toEqual([CRITICAL, ELSEWHERE]);
-    expect(issuedPriorFindings(t1, [legacy], artifacts({ "src/t1.ts": "line one\nline two\nmore" }))).toEqual([ADVISORY, CRITICAL, ELSEWHERE]);
+    expect(issuedPriorFindings(t1, [legacy], undefined, bytes)).toEqual([CRITICAL, ELSEWHERE]);
+    expect(issuedPriorFindings(t1, [legacy], undefined, artifacts({ "src/t1.ts": "line one\nline two\nmore" }))).toEqual([ADVISORY, CRITICAL, ELSEWHERE]);
   });
 
   it("never leaves out a fixed advisory or a critical, and the latest decision stands", () => {
-    expect(issuedPriorFindings(t1, [fixed()], bytes)).toEqual([ADVISORY, CRITICAL, ELSEWHERE]);
-    expect(issuedPriorFindings(t1, [decided("code-reviewer-3", "dismissed")], bytes)).toEqual([ADVISORY, CRITICAL, ELSEWHERE]);
-    expect(issuedPriorFindings(t1, [decided("code-reviewer-1", "dismissed"), fixed()], bytes)).toEqual([ADVISORY, CRITICAL, ELSEWHERE]);
+    expect(issuedPriorFindings(t1, [fixed()], undefined, bytes)).toEqual([ADVISORY, CRITICAL, ELSEWHERE]);
+    expect(issuedPriorFindings(t1, [decided("code-reviewer-3", "dismissed")], undefined, bytes)).toEqual([ADVISORY, CRITICAL, ELSEWHERE]);
+    expect(issuedPriorFindings(t1, [decided("code-reviewer-1", "dismissed"), fixed()], undefined, bytes)).toEqual([ADVISORY, CRITICAL, ELSEWHERE]);
+  });
+
+  it("issues a decided advisory the Task's last reopening named, though its lines hold (ADR-0176)", () => {
+    const records = [decided("code-reviewer-1", "dismissed")];
+    const reopening = (reopened: string, names: boolean) => ({
+      schemaVersion: 1 as const, kind: "implemented-tasks-reopened" as const, wave: 1, ...value(reopenedTaskIds([taskId(reopened)], [])), reason: "r", abandonedRunId: null,
+      ...(names ? { findings: [{ taskId: taskId(reopened), findingId: ADVISORY.id }] as const } : {}),
+    });
+    const ALL = [ADVISORY, CRITICAL, ELSEWHERE];
+    expect(issuedPriorFindings(t1, records, [reopening("T1", true)], bytes)).toEqual(ALL);
+    expect(issuedPriorFindings(t1, records, [reopening("T1", true), reopening("T2", true)], bytes)).toEqual(ALL);
+    expect(issuedPriorFindings(t1, records, [reopening("T1", true), reopening("T1", false)], bytes)).toEqual([CRITICAL, ELSEWHERE]);
+    expect(issuedPriorFindings(t1, records, [reopening("T2", true)], bytes)).toEqual([CRITICAL, ELSEWHERE]);
+    const graph = twoWaves({ advisory_dispositions: records, task_reopening_history: [reopening("T1", true)] });
+    expect(waveReviewPriorFindings(graph, t1, bytes, "fresh").findings).toEqual(ALL);
   });
 
   it("gives a re-raised Finding of the same Task, file and claim the decision of the one it repeats", () => {
@@ -156,7 +180,7 @@ describe("issuedPriorFindings and effectiveDisposition: the one prior selector",
     const other: Finding = { ...reraised, id: ADVISORY.id.replace("1", "8") as Finding["id"], claim: "a different point" };
     const withReraise = { ...t1, findings: [...(t1.findings ?? []), reraised, other] };
     const records = [decided("code-reviewer-1", "dismissed")];
-    expect(issuedPriorFindings(withReraise, records, bytes)).toEqual([CRITICAL, ELSEWHERE, other]);
+    expect(issuedPriorFindings(withReraise, records, undefined, bytes)).toEqual([CRITICAL, ELSEWHERE, other]);
     expect(effectiveDisposition(withReraise, reraised, standingDispositions(records))).toBe(records[0]);
     expect(effectiveDisposition({ ...withReraise, id: "T2" }, reraised, standingDispositions(records))).toBeUndefined();
     expect(effectiveDisposition(withReraise, reraised, standingDispositions([fixed()]))).toBeUndefined();
@@ -172,7 +196,7 @@ describe("issuedPriorFindings and effectiveDisposition: the one prior selector",
       (shapes, chosen, edit) => {
         const findings = shapes.map(({ severity, file }, index) => ({ ...finding(`code-reviewer-${index + 1}`, severity, file), claim: `claim ${index}` }));
         const records = findings.flatMap(({ id, file }, index) => chosen[index] === true ? [decided(id, "dismissed", bytes, file)] : []);
-        const issued = issuedPriorFindings({ id: "T1", findings }, records, edit ? edited : bytes);
+        const issued = issuedPriorFindings({ id: "T1", findings }, records, undefined, edit ? edited : bytes);
         const ids = findings.map(({ id }) => id);
         expect(issued.map(({ id }) => ids.indexOf(id))).toEqual([...issued.map(({ id }) => ids.indexOf(id))].sort((a, b) => a - b));
         expect(issued.filter(({ severity }) => severity === "critical")).toEqual(findings.filter(({ severity }) => severity === "critical"));

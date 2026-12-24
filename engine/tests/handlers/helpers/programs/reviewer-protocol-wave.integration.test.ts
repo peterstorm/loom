@@ -1310,9 +1310,16 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     return p;
   }
 
+  /** The reopening of `id` for every Finding open on it, each named as `reopen-task` requires (ADR-0176). */
+  const reopeningForOpenFindings = (p: ReturnType<typeof project>, id: string) => {
+    const open = graph(p).tasks.find((task) => task.id === id)?.findings ?? [];
+    return value(parseTaskReopeningArgs(["--wave", "1", "--task", id, "--reason", "fix the advisory",
+      ...open.flatMap((finding) => ["--finding", `${id}:${finding.id}`])]));
+  };
+
   /** `reopen-task <id>`, then the Task re-implemented over `content`, as its brief would. */
   async function reopenAndReimplement(p: ReturnType<typeof project>, id: string, content: string) {
-    const request = value(parseTaskReopeningArgs(["--wave", "1", "--task", id, "--reason", "fix the advisory"]));
+    const request = reopeningForOpenFindings(p, id);
     await new StateManager(p.statePath).update((locked) => {
       const reopened = reopenImplementedTasks(locked, request);
       if (!reopened.ok || reopened.value.kind !== "reopened") throw new Error(JSON.stringify(reopened));
@@ -1487,7 +1494,7 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     expect(t5.proof?.obligations.map(({ kind }) => kind)).toEqual(["task-completed", "regression-test-pass", "implementation-changes-comment-only"]);
 
     // T6 was reopened by default; its comment fix is in the worktree. A code edit first is refused by name.
-    const request = value(parseTaskReopeningArgs(["--wave", "1", "--task", "T6", "--reason", "fix the advisory"]));
+    const request = reopeningForOpenFindings(p, "T6");
     await new StateManager(p.statePath).update((locked) => {
       const outcome = reopenImplementedTasks(locked, request);
       if (!outcome.ok || outcome.value.kind !== "reopened") throw new Error(JSON.stringify(outcome));

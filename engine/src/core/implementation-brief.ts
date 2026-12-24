@@ -70,7 +70,8 @@ import { renderSkeletonOutcome } from "./skeleton/outcomes";
 import { conformanceScope } from "./skeleton/scope";
 import { renderStaleSkeleton, staleSkeletons, taskSkeletonOutcomes, type UnresolvedSkeletonBinding } from "./skeleton/status";
 import type { ExportBinding, FrozenAdt, FrozenSurface, PathObservation } from "./skeleton/types";
-import type { PlanInvariant, Task, TaskGraph, WaveImplementationDispatch } from "../types";
+import { renderReopenedFindings } from "./reopening-findings";
+import type { Finding, PlanInvariant, Task, TaskGraph, WaveImplementationDispatch } from "../types";
 import { extractTaskId } from "../utils/extract-task-id";
 
 /** The binding rule documents an implementation brief can inline. */
@@ -125,6 +126,7 @@ const BRIEF_VARIABLES = [
   "predecessor_outputs",
   "verification_policy",
   "implementation_retry_context",
+  "reopened_findings",
   "operator_note",
   "deferred_advisories",
   "task_description",
@@ -186,6 +188,9 @@ export type ImplementationBriefInput = Readonly<{
   /** The advisories deferred to this Task and its own recorded `fixed`
    *  (`taskAdvisoryObligations`, ADR-0131), so neither depends on a note. */
   advisories: TaskAdvisoryObligations;
+  /** The open Findings the Task's last reopening named (`reopenedFindings`,
+   *  ADR-0176); empty when it named none or the Task was never reopened. */
+  reopenedFindings: readonly Finding[];
   /** What the shell observed for the Frozen Signatures section (G2 AD-13).
    *  Its graph's export-binding stamp also decides, per contract, whether the
    *  engine or the contract Task writes the contract's stubs. */
@@ -1390,6 +1395,7 @@ export function renderImplementationBrief(
       ...(input.testEvidence === undefined ? [] : ["", engineRunSection(task, input)]),
     ].join("\n"),
     implementation_retry_context: dispatch.promptAppendix ?? NO_RETRY_CONTEXT,
+    reopened_findings: renderReopenedFindings(task.id, input.reopenedFindings),
     operator_note: bulleted(input.operatorNotes, NO_OPERATOR_NOTE),
     deferred_advisories: renderTaskAdvisories(input.advisories),
     task_description: task.description,

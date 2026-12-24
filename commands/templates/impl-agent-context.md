@@ -73,6 +73,12 @@ When it carries a `LOOM_IMPLEMENTATION_ATTESTATION_CONTEXT` appendix, this attem
 
 When it carries a `LOOM_DISTILL_PASS: 1` appendix, this Task is its Wave's distill pass. The appendix then replaces "Required Workflow" below: you implement nothing, write no test and create no file. Where another section of this brief reads as an instruction to implement, the appendix wins.
 
+## Findings This Dispatch Is For
+
+{reopened_findings}
+
+Each Finding listed here is one the operator reopened this Task for (ADR-0176), shown as the reviewer reported it. Fix each one within this Task's file list. Your Wave's reviewers must each say whether it is resolved. If you judge one wrong, or it cannot be fixed within your files, change nothing for it and say so in your report.
+
 ## Operator Note
 
 {operator_note}

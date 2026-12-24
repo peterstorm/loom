@@ -83,7 +83,7 @@ function ownership(fileList: readonly string[], stamp: readonly OwnerObligation[
     repositoryRoot: "/repo",
     restoreSource: UNREAD_RESTORE_SOURCE,
     commands: loomCommandsAt("/loom"),
-    operatorNotes: [], advisories: NO_TASK_ADVISORIES,
+    operatorNotes: [], advisories: NO_TASK_ADVISORIES, reopenedFindings: [],
     ownership: briefOwnership(stamp, INVARIANTS, value.file_list ?? []),
     frozenSignatures: unobservedSkeletons(graphFixture(graph.roster)),
   };

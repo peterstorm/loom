@@ -123,8 +123,8 @@ Use this when a Wave Gate Finding, critical or advisory, must be fixed in a Task
 bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration abandon \
   --runs-root ".claude/reviews/wave-gate-runs" --run "<run-id>" --reason "fix comment-analyzer-1 first"
 bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration reopen-task \
-  --wave 2 --task T4 --reason "comment-analyzer-1: the comment contradicts the code"
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration brief --task T4 --note "fix comment-analyzer-1"
+  --wave 2 --task T4 --finding T4:comment-analyzer-1 --reason "the comment contradicts the code"
+bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration brief --task T4
 ```
 
 `reopen-task` is the engine operation that makes an `implemented` Task of the active Wave dispatchable again ([ADR-0045](../adr/ADR-0045-an-implemented-task-is-reopened-through-one-engine-operation.md)). Under the TaskGraph lock it requires all of the following:
@@ -134,7 +134,10 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration brief --task T4 --note "f
 - `active_wave_gate` absent, or an abandoned tombstone for that Wave that names no successor (abandoning with `--superseded-by` authorizes exactly that successor, so start it instead);
 - no executing Task, no active implementation attempt, and no active subagent (checked before and under the lock);
 - every `--task` (one or more, distinct) is `implemented` in that Wave, with an implementation lineage that can derive a dispatch (an escalated lineage is remediated first, with `helper orchestration remediate`);
+- each `--finding <task-id>:<finding-id>` an open Finding of a `--task` (`finding-not-open` otherwise), and every `--task` with open Findings answered by one or by `--no-finding <task-id>` (`findings-unnamed` otherwise, listing the open ids);
 - a non-blank `--reason` of at most 512 characters.
+
+The audit records the named Findings ([ADR-0176](../adr/ADR-0176-a-reopening-names-its-findings-by-id.md)). The Task's brief carries each one that is still open, as its reviewer reported it, and its next review is issued each, a deferred or dismissed advisory included. A later reopening of the Task replaces them.
 
 It then applies the transition a Contract Revision uses. The abandoned run's review epoch, spec-check, suite receipt and tombstone are retired, the run is recorded in `retired_wave_review_runs`, and review evidence that run accepted is kept as Findings. The other Tasks keep the acceptances that run recorded, and the next fresh Wave Gate carries each one whose Subject Digest is unchanged ([ADR-0091](../adr/ADR-0091-a-fresh-wave-gate-carries-unchanged-tasks-accepted-reviews.md)); a disposition recorded on one of their advisories does not stop that carry. Each named Task returns to protected `pending` revalidation at a new Review Generation, and its Findings stay as prior Findings for the next Review Run, less the advisories [deferred or dismissed](#recording-advisory-dispositions) over a region that did not change. The Wave's gate bits reset (`impl_complete: false`, `tests_passed: null`, `reviews_complete: false`), and the Wave's other Tasks stay `implemented`, except its `implemented` Distill Task, which returns with them (see [The distill pass](../verification.md#the-distill-pass-distill-task)). One `implemented-tasks-reopened` audit is appended to `task_reopening_history`, recording the Wave, the Task ids, the Distill Tasks among them that the engine swept back unnamed (`sweptDistillTaskIds`, absent when there is none), the reason, and the abandoned run id (or `null`). Status then owes each reopened Task an `initial-implementation` dispatch, `brief` renders it, and the Wave Gate cannot start until each settles afresh. Re-running the same command while those Tasks still await re-implementation changes nothing. The same request after they are `pending` but with a different reason, or for a Task that is no longer `implemented`, is refused. `populate-task-graph --force` is never the recovery: it resets every Task and discards all settled evidence.
 
@@ -144,7 +147,7 @@ When new or strengthened test rows close the Finding (a surviving mutant, an unc
 
 ```bash
 bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration reopen-task \
-  --wave 2 --task T4 --reason "mutation-1: the boundary mutant survives" --needs tests
+  --wave 2 --task T4 --no-finding T4 --reason "INV-3's boundary mutant survives" --needs tests
 ```
 
 The default, `--needs implementation`, is the full re-implementation described above. A tests-only reopening also stores a protected `reopen_scope` on each named Task: its `file_list` split by the frozen Test-File Classification into `testFiles` and `implementationFiles`, and `reopening`, the position of this reopening's audit in `task_reopening_history`. The Task's first attempt after the reopening captures `reopen_baseline` at registration; the State File refuses a registered attempt without it. The Task's pending Proof is derived from that scope: `task-completed`, a passing-tests proof, `test-files-changed` (at least one test file differs from the baseline) and `implementation-files-unchanged` (none of the implementation files does). The passing-tests proof is `regression-test-pass` while the Task's policy requires regression. Under a regression waiver (an Acceptance Contract's red window, say) it is `test-files-pass` instead ([ADR-0106](../adr/ADR-0106-a-tests-only-reopening-under-a-waived-regression-owes-a-passing-run-of-its-test-files.md)): a trusted ledger run, after the attempt's last write to a scope test file, that collected every scope test file, ran at least one test in each, failed none, had no collection error and exited 0. The waiver takes away the full suite, never that run. A gap fails the attempt as `proof:test-files-pass-unproven:<gap>`, one of `run-missing`, `run-before-last-test-write`, `test-file-not-collected`, `test-file-collection-error`, `test-file-failed`, `test-file-ran-no-tests`, `runner-exit-nonzero` or `ledger-unavailable`. The Proof never owes both. It owes no `new-tests` and no I6 `red-then-green` order, so no production edit is ever needed, and an implementation file whose bytes differ from the baseline at the end fails as `implementation-files-changed`, naming the files (a fully reverted write leaves no difference). The State File proves each scope, and the settled Proof that records it, against the audit it names and the frozen classification. The audit records `needs: "tests"` (a default reopening records no `needs`), status prints the tests-only appendix in the dispatch it owes, and the brief states the obligations and lists the off-limits files.
@@ -157,7 +160,7 @@ When the Finding is about a comment in an implementation file (a stale or wrong 
 
 ```bash
 bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration reopen-task \
-  --wave 4 --task T61 --reason "T61:comment-analyzer-1: the header misdescribes the module" \
+  --wave 4 --task T61 --finding T61:comment-analyzer-1 --reason "the header misdescribes the module" \
   --needs comments --runs-root .claude/reviews/wave-gate-runs
 ```
 
@@ -183,7 +186,7 @@ When the Finding asks for a change to implementation files that keeps their beha
 
 ```bash
 bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration reopen-task \
-  --wave 4 --task T25 --reason "T25:type-design-analyzer-2: narrow the status union" --needs refactor
+  --wave 4 --task T25 --finding T25:type-design-analyzer-2 --reason "narrow the status union" --needs refactor
 ```
 
 No `--runs-root`: it is refused with `--needs refactor`. Each named Task stores a protected `reopen_scope` of `{needs: "refactor", implementationFiles, testFiles, reopening}`, its `file_list` split by the frozen Test-File Classification (deleted test files dropped), both lists non-empty. Like a tests-only scope, the Task's first attempt captures `reopen_baseline` at registration, and every attempt is measured from it. The pending Proof is `task-completed`, the passing-tests proof (`regression-test-pass`, or `test-files-pass` over the scope's test files under a regression waiver), `implementation-changed` (at least one scope implementation file differs from the reopen baseline; failure `implementation-not-changed`) and `green-before-implementation-write` over the scope's test files. It owes no `new-tests` and no I6 `red-then-green`.

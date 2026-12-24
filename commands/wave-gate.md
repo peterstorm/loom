@@ -172,7 +172,8 @@ A deferred or dismissed advisory is not reissued to later reviewers while the
 region it was decided over holds: its line and two lines either side, found
 anywhere in its file (its whole file when it names no line in it, the Task's
 reviewed files when it names no reviewed file). An edit elsewhere in the file
-keeps it decided. A new advisory of the same Task with the same file and claim
+keeps it decided. An advisory its Task was last reopened for with `--finding`
+is reissued all the same (ADR-0176). A new advisory of the same Task with the same file and claim
 takes the same decision. Every reviewer of the Task reads its decided
 advisories, with their reasons, in the packet's `decided-advisories` section,
 and is told not to raise one again without naming what changed. A fixed
@@ -209,18 +210,20 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration abandon \
   --run "<exact-active_wave_gate.runId>" \
   --reason "<why: the Finding to fix>"
 
-# 2. Reopen each affected implemented Task of the active Wave. Add
+# 2. Reopen each affected implemented Task of the active Wave, naming each
+#    Finding to fix by its id. Add
 #    --needs tests when new test rows close the Finding,
 #    --needs comments --runs-root <runs-root> when a comment fix does, or
 #    --needs refactor when a behaviour-preserving change does (below).
 bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration reopen-task \
   --wave <N> --task <task-id> [--task <task-id>]... \
+  --finding <task-id>:<finding-id> [--finding <task-id>:<finding-id>]... [--no-finding <task-id>]... \
   --reason "<the Finding to fix>" [--needs implementation|tests|comments|refactor] \
   [--runs-root "<exact-active_wave_gate.runsRoot>"]
 
-# 3. Dispatch each reopened Task from its brief, carrying the Finding.
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration brief \
-  --task <task-id> --note "<the Finding to fix>"
+# 3. Dispatch each reopened Task from its brief, which carries each named
+#    Finding as its reviewer reported it. --note adds only what it does not say.
+bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration brief --task <task-id>
 ```
 
 4. Once every reopened Task settles, start a fresh Wave Gate with `start
@@ -243,6 +246,14 @@ while any implementation reservation, attempt or subagent is active, for a Wave
 other than the active one or one that already completed, when the abandoned run
 names a successor, and for any Task that is not `implemented` in the active
 Wave. Repeating the same command after it succeeds changes nothing.
+
+**Name the Findings** (ADR-0176). A named Task with open Findings, advisories
+included, is refused unless the command names at least one of them with
+`--finding` or says with `--no-finding <task-id>` that the reopening is for
+none; the refusal lists the open ids. Name every Finding the fix must close,
+because only the named ones reach the agent. The fresh Wave Gate issues each
+named one to the Task's reviewers, a deferred or dismissed advisory included,
+and each reviewer owes a verdict on it.
 
 **Name what the Finding needs** (ADR-0093). The default, `--needs
 implementation`, is a full re-implementation: the Task owes its whole Proof

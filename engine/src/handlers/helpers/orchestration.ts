@@ -28,7 +28,8 @@
  *                               --reason <text>
  *   helper orchestration attest --task <task-id> --reason <text>
  *   helper orchestration reopen-task --wave <N> --task <task-id> [--task <task-id>]...
- *                               --reason <text> [--needs implementation|tests|comments] [--runs-root <dir>]
+ *                               [--finding <task-id>:<finding-id>]... [--no-finding <task-id>]...
+ *                               --reason <text> [--needs implementation|tests|comments|refactor] [--runs-root <dir>]
  *   helper orchestration rescope-reopening --wave <N> --task <task-id> --needs comments --runs-root <dir>
  *                               --reason <text>
  *   helper orchestration rescope-task --task <task-id> [--add-file <path>]... [--add-sealed-file <path>]... [--remove-file <path>]...
@@ -273,7 +274,8 @@ const OPERATOR_OPERATIONS_USAGE: readonly string[] = [
   "          (retires the exact terminal implementation escalation so the next status offers a fresh attempt-1 dispatch; prior receipts stay in history)",
   "  attest   --task <task-id> --reason <text>",
   "          (arms implementation re-attestation: rewrites the Task's pending proof to attested obligations + regression-only policy; the next dispatch runs a verify-only child whose writes settle as drift, never as attested)",
-  "  reopen-task --wave <N> --task <task-id> [--task <task-id>]... --reason <text> [--needs implementation|tests|comments] [--runs-root <dir>]",
+  "  reopen-task --wave <N> --task <task-id> [--task <task-id>]... [--finding <task-id>:<finding-id>]... [--no-finding <task-id>]... --reason <text>",
+  "          [--needs implementation|tests|comments|refactor] [--runs-root <dir>]",
   "          (after abandoning the Wave's run: returns implemented Tasks of the active Wave to revalidation so status owes each a fresh dispatch; Findings stay as prior Findings, other Tasks stay implemented; audited and idempotent;",
   "           --needs tests: the Finding needs new or strengthened tests only, so the Proof owes changed test files, no implementation-file change and passing tests, and no red-then-green order;",
   "           --needs comments --runs-root <dir>: the Finding is the text of a comment only, so the Proof owes implementation files that differ from the Review Basis read from <dir> only in comments, and passing tests, and no red-then-green order)",

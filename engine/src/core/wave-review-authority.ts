@@ -185,17 +185,18 @@ export type WaveReviewPriors = Readonly<{ findings: readonly Finding[]; ids: rea
  * Run's priors reads this one selector, so the priors a reviewer is shown are
  * the ones its run requires it to assess, and a carried run is judged against
  * the set a fresh issuance would select. A fresh issuance is
- * `issuedPriorFindings`.
+ * `issuedPriorFindings`, so it always holds the Findings the Task's last
+ * reopening named (ADR-0176).
  */
 export function waveReviewPriorFindings(
-  graph: Pick<TaskGraph, "advisory_dispositions">,
+  graph: Pick<TaskGraph, "advisory_dispositions" | "task_reopening_history">,
   task: Task,
   artifacts: readonly ReviewedArtifact[],
   basis: PriorFindingBasis,
 ): WaveReviewPriors {
   const run = task.review_run;
   const findings = basis === "fresh" || run === undefined
-    ? issuedPriorFindings(task, graph.advisory_dispositions, artifacts)
+    ? issuedPriorFindings(task, graph.advisory_dispositions, graph.task_reopening_history, artifacts)
     : (task.findings ?? []).filter(({ id }) => run.prior_finding_ids.includes(id));
   return Object.freeze({ findings: Object.freeze(findings), ids: Object.freeze(findings.map(({ id }) => id)) });
 }

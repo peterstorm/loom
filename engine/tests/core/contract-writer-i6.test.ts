@@ -255,7 +255,7 @@ describe("the brief states no I6 duty to a contract writer", () => {
       repositoryRoot: "/repo",
       restoreSource: UNREAD_RESTORE_SOURCE,
       commands: loomCommandsAt("/loom"),
-      operatorNotes: [], advisories: NO_TASK_ADVISORIES,
+      operatorNotes: [], advisories: NO_TASK_ADVISORIES, reopenedFindings: [],
     });
     if (!rendered.ok) throw new Error(rendered.error.message);
     return rendered.value.prompt;

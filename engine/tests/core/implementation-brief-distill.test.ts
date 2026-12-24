@@ -85,7 +85,7 @@ const render = (task: Task, overrides: Partial<ImplementationBriefInput> = {}): 
     repositoryRoot: "/repo",
     restoreSource: UNREAD_RESTORE_SOURCE,
     commands: loomCommandsAt("/loom"),
-    operatorNotes: [], advisories: NO_TASK_ADVISORIES,
+    operatorNotes: [], advisories: NO_TASK_ADVISORIES, reopenedFindings: [],
     frozenSignatures: unobservedSkeletons(graphFixture(ROSTER)),
     ...overrides,
   });

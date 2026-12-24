@@ -17,6 +17,7 @@ import type { ImplementationAttemptContext } from "./core/implementation-retry";
 import type { StoredVerificationPolicy } from "./core/verification-policy";
 import type { DeclaredArtifactBaseline } from "./core/artifact-baseline";
 import type { RecordedReopenNeeds, ReopenScope, RescopedReopenNeeds } from "./core/reopen-scope";
+import type { ReopenedFinding } from "./core/reopening-findings";
 import type { IssuedReviewPacketRegistration } from "./core/review-packet";
 import type {
   AcceptedWaveCompletionReceipt,
@@ -861,6 +862,11 @@ export type TaskReopeningAudit = Readonly<{
    *  re-implementation, so an audit of a reopening that named no `--needs` is
    *  byte-identical to before. */
   needs?: RecordedReopenNeeds;
+  /** The Findings the operator named as what the reopening is for (ADR-0176),
+   *  in TaskGraph then Finding order; absent when none was named and on every
+   *  earlier audit. Each is of a Task the operator named, never a swept one,
+   *  and may since have been resolved. */
+  findings?: OrchestrationNonEmpty<ReopenedFinding>;
 }> & ReopenedTaskIds;
 
 /** Immutable audit of one Task, reopened and still pending its retry as a
@@ -1684,7 +1690,8 @@ export interface TaskGraph {
   /** The operator's decision on each advisory a Wave Gate raised
    *  (`orchestration disposition`, ADR-0090), append-only: the latest record
    *  per advisory stands. A deferred or dismissed advisory is not reissued to
-   *  reviewers while its anchored bytes hold (`issuedPriorFindings`).
+   *  reviewers while its anchored bytes hold, unless its Task was last
+   *  reopened for it (`issuedPriorFindings`).
    *  Re-population drops them with the Tasks they named. */
   readonly advisory_dispositions?: readonly AdvisoryDisposition[];
   /** Accepted quiescent-Wave result bound to the exact active registration. */

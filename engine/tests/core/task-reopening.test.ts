@@ -101,11 +101,13 @@ function paused(overrides: Partial<TaskGraph> = {}): TaskGraph {
 }
 
 const REASON = "comment-analyzer-1: fix the contradicting comment";
-/** A request through the operator grammar: Wave 1, T1, `REASON` unless overridden. */
-const request = (overrides: Partial<{ wave: number; taskIds: readonly string[]; reason: string }> = {}): TaskReopeningRequest => {
+/** A request through the operator grammar: Wave 1, T1, `REASON`, and for no Finding of T1, unless overridden. */
+const request = (overrides: Partial<{ wave: number; taskIds: readonly string[]; reason: string; grounds: readonly string[] }> = {}): TaskReopeningRequest => {
+  const taskIds = overrides.taskIds ?? ["T1"];
   const parsed = parseTaskReopeningArgs([
     "--wave", String(overrides.wave ?? 1),
-    ...(overrides.taskIds ?? ["T1"]).flatMap((id) => ["--task", id]),
+    ...taskIds.flatMap((id) => ["--task", id]),
+    ...(overrides.grounds ?? (taskIds.includes("T1") ? ["--no-finding", "T1"] : [])),
     "--reason", overrides.reason ?? REASON,
   ]);
   if (!parsed.ok) throw new Error(parsed.error);
@@ -134,7 +136,7 @@ describe("parseTaskReopeningArgs", () => {
   it("accepts one wave, repeated distinct tasks and a trimmed reason, in any order", () => {
     expect(parseTaskReopeningArgs(["--reason", "  fix it ", "--task", "T2", "--wave", "3", "--task", "T1"])).toEqual({
       ok: true,
-      value: { wave: 3, taskIds: ["T2", "T1"], reason: "fix it", needs: "implementation" },
+      value: { wave: 3, taskIds: ["T2", "T1"], reason: "fix it", grounds: [], needs: "implementation" },
     });
   });
 
@@ -155,6 +157,8 @@ describe("parseTaskReopeningArgs", () => {
     [["--wave", "1", "--task", "--reason", "r"], "--task needs a value"],
     [["--wave", "1", "--task", "T1", "--reason"], "--reason needs a value"],
     [["--wave", "1", "--task", "T1", "--reason", "r", "--json"], "unknown argument '--json'"],
+    [["--wave", "1", "--task", "T1", "--reason", "r", "--finding"], "--finding needs a value"],
+    [["--wave", "1", "--task", "T1", "--reason", "r", "--finding", "T2:code-reviewer-1"], "--finding T2:code-reviewer-1 is of a Task no --task names"],
   ] as const)("refuses %j", (args, problem) => {
     const parsed = parseTaskReopeningArgs(args);
     expect(parsed.ok).toBe(false);
@@ -297,6 +301,35 @@ describe("reopenImplementedTasks", () => {
   });
 });
 
+describe("reopenImplementedTasks names the Findings it is for (ADR-0176)", () => {
+  const NAMED = request({ grounds: ["--finding", "T1:comment-analyzer-1"] });
+  const FINDINGS = [{ taskId: "T1", findingId: "comment-analyzer-1" }];
+
+  it("records the named Finding in the audit, and reads it back through the State File", () => {
+    const graph = committed(paused(), NAMED);
+    expect(graph.task_reopening_history).toMatchObject([{ reopenedTaskIds: ["T1"], findings: FINDINGS }]);
+    const parsed = parseTaskGraph(JSON.parse(JSON.stringify(graph)));
+    expect(parsed.ok, parsed.ok ? "" : parsed.error).toBe(true);
+    if (parsed.ok) expect(parsed.value.task_reopening_history).toEqual(graph.task_reopening_history);
+  });
+
+  it("refuses to pass over an open Finding, or to name one that is not open", () => {
+    expect(refusal(paused(), request({ grounds: [] }))).toMatchObject({ kind: "findings-unnamed", message: expect.stringContaining("T1:comment-analyzer-1") });
+    expect(refusal(paused(), request({ grounds: ["--finding", "T1:code-reviewer-1"] })).kind).toBe("finding-not-open");
+  });
+
+  it("asks only about the Tasks it reopens", () => {
+    expect(reopened(paused(), request({ taskIds: ["T2"] })).audit).not.toHaveProperty("findings");
+  });
+
+  it("replays a repeat that names the same Findings, and refuses one that names others", () => {
+    const graph = committed(paused(), NAMED);
+    expect(reopened(graph, NAMED)).toEqual({ kind: "already-reopened", audit: graph.task_reopening_history?.[0] });
+    expect(refusal(graph, REQUEST).kind).toBe("not-implemented");
+    expect(refusal(committed(paused()), NAMED).kind).toBe("not-implemented");
+  });
+});
+
 describe("reopenableWave: the one Wave precondition Contract Revision and Task Reopening share", () => {
   const refused = (graph: TaskGraph): WaveReopeningRefusal => {
     const result = reopenableWave(graph);
@@ -362,6 +395,14 @@ describe("task_reopening_history on the State File boundary", () => {
     ["an untrimmed reason", [{ ...audit, reason: " fix " }], "trimmed non-blank"],
     ["an over-long reason", [{ ...audit, reason: "x".repeat(513) }], "at most 512"],
     ["a malformed run id", [{ ...audit, abandonedRunId: "" }], "abandonedRunId"],
+    ["Findings that are no list", [{ ...audit, findings: {} }], "findings must be an array"],
+    ["an empty list of Findings", [{ ...audit, findings: [] }], "findings must be a non-empty array"],
+    ["a Finding that is no object", [{ ...audit, findings: ["T1:code-reviewer-1"] }], "must be an object"],
+    ["a Finding with another field", [{ ...audit, findings: [{ taskId: "T1", findingId: "code-reviewer-1", claim: "c" }] }], "unknown field(s): claim"],
+    ["a Finding of a malformed Task id", [{ ...audit, findings: [{ taskId: "one", findingId: "code-reviewer-1" }] }], "taskId"],
+    ["a malformed Finding id", [{ ...audit, findings: [{ taskId: "T1", findingId: "code reviewer" }] }], "must be a task-local Finding id"],
+    ["a Finding named twice", [{ ...audit, findings: [{ taskId: "T1", findingId: "code-reviewer-1" }, { taskId: "T1", findingId: "code-reviewer-1" }] }], "names a Finding more than once"],
+    ["a Finding of a Task not reopened", [{ ...audit, findings: [{ taskId: "T2", findingId: "code-reviewer-1" }] }], "T2 is not among"],
     ["one run in two audits", [audit, audit], "one abandoned Wave Gate run in two audits"],
   ])("refuses %s", (_name, history, problem) => {
     const parsed = withHistory(history);
