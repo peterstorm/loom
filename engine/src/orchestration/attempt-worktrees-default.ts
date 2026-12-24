@@ -40,9 +40,9 @@ function answer(root: string, args: readonly string[]): string {
 /** Whether Git has what `args` asks for, where a silent exit 1 is its "no". Throws like `answer` on any other failure. */
 function has(root: string, args: readonly string[]): boolean {
   const outcome = ask(root, args);
-  if (gitCleanNegative(outcome)) return false;
-  if (!gitExitedWith(outcome, [0])) throw unanswered(args, outcome);
-  return true;
+  const present = gitExitedWith(outcome, [0]);
+  if (!present && !gitCleanNegative(outcome)) throw unanswered(args, outcome);
+  return present;
 }
 
 const withoutCommit = (root: string): string | null =>
