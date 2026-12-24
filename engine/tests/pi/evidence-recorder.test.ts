@@ -26,6 +26,7 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { graphFixture } from "../fixtures/task-lifecycle";
 import {
   createPiEvidenceRecorder,
   piChildEvidence,
@@ -411,7 +412,7 @@ describe("spawn reservation mints the grant's evidence ledger address", () => {
     process.env.LOOM_SUBAGENT_DIR = join(root, "subagents");
     delete process.env.LOOM_ORCHESTRATION_RUNS_ROOT;
     delete process.env.LOOM_ORCHESTRATION_RUN_DIR;
-    writeFileSync(join(root, "graph.json"), "{}\n");
+    writeFileSync(join(root, "graph.json"), JSON.stringify(graphFixture([])));
   });
 
   afterEach(() => {

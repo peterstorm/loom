@@ -5,7 +5,7 @@
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { decideAttemptInstallation, type DeclaredTree } from "../../src/core/attempt-installation";
+import { decideAttemptInstallation, leftAsStarted, type DeclaredTree } from "../../src/core/attempt-installation";
 import type { ScopeTreeEntry, ScopeTreeMode } from "../../src/core/scope-tree";
 
 type Tree = ReadonlyMap<string, ScopeTreeEntry>;
@@ -51,6 +51,15 @@ const pathsOf = (trees: Parameters<typeof decideAttemptInstallation>[0]): readon
   if (decision.kind !== "install") throw new Error(`conflict on ${decision.paths.join(", ")}`);
   return decision.paths;
 };
+
+describe("leftAsStarted", () => {
+  it("property: holds exactly when installing would change nothing in the tree the attempt started from", () => {
+    fc.assert(fc.property(treeArb, treeArb, fc.boolean(), (base, other, same) => {
+      const attempt = same ? [...base].reverse() : other;
+      expect(leftAsStarted({ base, attempt })).toBe(pathsOf({ base, attempt, main: base }).length === 0);
+    }));
+  });
+});
 
 describe("decideAttemptInstallation", () => {
   it("property: over an untouched main tree, leaves exactly what the attempt left", () => {

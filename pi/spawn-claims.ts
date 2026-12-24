@@ -3,14 +3,14 @@
  * the staged launch batch (its Admission Revision and emission launches),
  * issued write grants and the child prompts they rewrote, the review run its
  * standalone spawn bound as current, the request attempts its correlators
- * claimed, the roster entries reserved, the task-graph pointer lease — as
- * immutable data.
+ * claimed, the worktrees made for its children, the roster entries reserved,
+ * the task-graph pointer lease — as immutable data.
  *
  * The ledger has two layers. Its durable claims (`DurableSpawnClaims`: grants,
  * roster entries, the pointer lease) outlive the `tool_call` that took them and
  * are what cleanup debt records. Its process-local claims (launches, prompt
- * rewrites, the witness binding, request attempt claims) exist only while
- * admission runs. A dispatched child keeps its attempt claim until its result
+ * rewrites, the witness binding, request attempt claims, children's worktrees)
+ * exist only while admission runs. A dispatched child keeps its attempt claim until its result
  * is judged: this ledger never withdraws it, and it is withdrawn later only
  * when the launcher proves the child refused before its Task prompt
  * (`withdrawPiUndispatchedAttempt`) or its capture fails retriably
@@ -62,6 +62,7 @@ import type { SessionRunBinding } from "../engine/src/orchestration/session-run-
 import type { AgentRequestAuthority } from "../engine/src/core/orchestration-contract";
 import type { AttemptSpawn } from "../engine/src/core/request-attempt";
 import { failure, success, type DomainResult } from "../engine/src/core/orchestration-contract/identity";
+import type { CanonicalRepositoryRoot } from "../engine/src/utils/workspace-digest";
 import { cleanupFailureSuffix, runPiCleanupActions } from "./cleanup-actions";
 import type {
   PiIssuedWriteGrant,
@@ -86,6 +87,19 @@ export type PiAttemptClaim = Readonly<{
   binding: SessionRunBinding;
   request: AgentRequestAuthority;
   spawn: AttemptSpawn;
+}>;
+
+/**
+ * The worktree Loom made for one implementation child, whose spawn item now
+ * starts in it (ADR-0167), with the `cwd` the item declared before. A refused
+ * admission removes it. Once the batch is dispatched it is its attempt's, whose
+ * sweep clears it, so it is never cleanup debt.
+ */
+export type PiAgentWorktree = Readonly<{
+  slot: number;
+  path: string;
+  mainTree: CanonicalRepositoryRoot;
+  declaredCwd: unknown;
 }>;
 
 /** The least a claimed roster entry carries: the id its removal names. */
@@ -114,6 +128,8 @@ export type SpawnClaims = DurableSpawnClaims & Readonly<{
   /** The request attempts claimed for this batch's children, at most one per
    *  request, in claim order. */
   attemptClaims: readonly PiAttemptClaim[];
+  /** The worktrees made for this batch's children, at most one per slot. */
+  agentWorktrees: readonly PiAgentWorktree[];
 }>;
 
 export const NO_DURABLE_SPAWN_CLAIMS: DurableSpawnClaims = Object.freeze({
@@ -128,6 +144,7 @@ export const NO_SPAWN_CLAIMS: SpawnClaims = Object.freeze({
   promptRewrites: Object.freeze([]),
   witnessRun: null,
   attemptClaims: Object.freeze([]),
+  agentWorktrees: Object.freeze([]),
 });
 
 /** Record a request attempt the batch claimed for one child; a second claim of
@@ -137,6 +154,15 @@ export function claimRequestAttempt(claims: SpawnClaims, claim: PiAttemptClaim):
     return failure(`spawn batch already holds a claimed attempt of request ${claim.request.requestId}`);
   }
   return success(Object.freeze({ ...claims, attemptClaims: Object.freeze([...claims.attemptClaims, claim]) }));
+}
+
+/** Record the worktree made for a slot's child; a slot that already has one is
+ *  refused, because the item could then be restored to only one of two cwds. */
+export function claimAgentWorktree(claims: SpawnClaims, worktree: PiAgentWorktree): DomainResult<SpawnClaims, string> {
+  if (claims.agentWorktrees.some(({ slot }) => slot === worktree.slot)) {
+    return failure(`spawn item ${worktree.slot + 1} already has a worktree of its own`);
+  }
+  return success(Object.freeze({ ...claims, agentWorktrees: Object.freeze([...claims.agentWorktrees, Object.freeze({ ...worktree })]) }));
 }
 
 /** Record a roster entry the batch is about to mark active; an entry already
@@ -215,7 +241,8 @@ export type SpawnClaim =
   | Readonly<{ kind: "write-grant"; grant: PiIssuedWriteGrant }>
   | Readonly<{ kind: "grant-injection"; rewrite: SpawnPromptRewrite }>
   | Readonly<{ kind: "staged-launches" }>
-  | Readonly<{ kind: "request-attempt"; claim: PiAttemptClaim }>;
+  | Readonly<{ kind: "request-attempt"; claim: PiAttemptClaim }>
+  | Readonly<{ kind: "agent-worktree"; worktree: PiAgentWorktree }>;
 
 /** Record any claim under the ledger's one refusal rule: a claim is refused
  *  exactly when recording it would let the ledger owe less than was taken. */
@@ -235,6 +262,8 @@ export function recordSpawnClaim(claims: SpawnClaims, claim: SpawnClaim): Domain
       return success(claimStagedLaunches(claims));
     case "request-attempt":
       return claimRequestAttempt(claims, claim.claim);
+    case "agent-worktree":
+      return claimAgentWorktree(claims, claim.worktree);
   }
 }
 
@@ -259,6 +288,8 @@ export function unownedOnRefusal(claim: SpawnClaim): SpawnClaims {
       return Object.freeze({ ...NO_SPAWN_CLAIMS, launchesStaged: true });
     case "request-attempt":
       return Object.freeze({ ...NO_SPAWN_CLAIMS, attemptClaims: Object.freeze([claim.claim]) });
+    case "agent-worktree":
+      return Object.freeze({ ...NO_SPAWN_CLAIMS, agentWorktrees: Object.freeze([claim.worktree]) });
   }
 }
 
@@ -310,6 +341,7 @@ export type SpawnRollbackStep =
   | Readonly<{ kind: "restore-prompt"; slot: number; originalTask: string }>
   | Readonly<{ kind: "retract-witness-run"; binding: SessionRunBinding }>
   | Readonly<{ kind: "withdraw-attempt-claim"; claim: PiAttemptClaim }>
+  | Readonly<{ kind: "remove-agent-worktree"; worktree: PiAgentWorktree }>
   | DurableReleaseStep;
 
 const revokeStep = ({ slot, token }: PiIssuedWriteGrant): RevokeGrantStep =>
@@ -344,6 +376,7 @@ export function planSpawnRollback(claims: SpawnClaims): readonly SpawnRollbackSt
     ...orphanRestoreSteps(claims),
     ...claims.attemptClaims.map((claim) => Object.freeze({ kind: "withdraw-attempt-claim" as const, claim })),
     ...(claims.witnessRun === null ? [] : [Object.freeze({ kind: "retract-witness-run" as const, binding: claims.witnessRun })]),
+    ...claims.agentWorktrees.map((worktree) => Object.freeze({ kind: "remove-agent-worktree" as const, worktree })),
     ...rosterAndPointerSteps(claims),
   ]);
 }
@@ -395,6 +428,8 @@ export function spawnRollbackStepLabel(step: SpawnRollbackStep, toolCallId: stri
       return `retract unwitnessed review run ${step.binding.runId}`;
     case "withdraw-attempt-claim":
       return `withdraw attempt claim of request ${step.claim.request.requestId}`;
+    case "remove-agent-worktree":
+      return `remove the worktree made for spawn item ${step.worktree.slot + 1}`;
     default:
       return durableReleaseStepLabel(step, ADMISSION_RELEASE_PHRASING);
   }
@@ -441,6 +476,8 @@ export type SpawnClaimReleases = DurableClaimReleases & Readonly<{
   witnessRetracted: boolean;
   /** The request ids whose attempt claims were withdrawn. */
   withdrawnAttempts: ReadonlySet<string>;
+  /** The slots whose worktree was removed. */
+  removedWorktrees: ReadonlySet<number>;
 }>;
 
 /** The durable claims still owed after a release attempt: exactly those whose
@@ -465,6 +502,7 @@ export function remainingSpawnClaims(claims: SpawnClaims, releases: SpawnClaimRe
     promptRewrites: Object.freeze(claims.promptRewrites.filter(({ slot }) => !releases.restoredSlots.has(slot))),
     witnessRun: releases.witnessRetracted ? null : claims.witnessRun,
     attemptClaims: Object.freeze(claims.attemptClaims.filter(({ request }) => !releases.withdrawnAttempts.has(request.requestId))),
+    agentWorktrees: Object.freeze(claims.agentWorktrees.filter(({ slot }) => !releases.removedWorktrees.has(slot))),
   });
 }
 
@@ -524,6 +562,8 @@ export type SpawnClaimReleasePorts = DurableClaimReleasePorts & Readonly<{
   /** Withdraw one undispatched child's attempt claim; throws when the run
    *  directory refused or could not perform the withdrawal. */
   withdrawAttemptClaim: (claim: PiAttemptClaim) => Promise<void>;
+  /** Give the spawn item its declared `cwd` back and remove the worktree; throws when it is left behind. */
+  removeAgentWorktree: (worktree: PiAgentWorktree) => void;
 }>;
 
 /** Release exactly this pointer lease, or throw naming the ownership lost. */
@@ -606,6 +646,7 @@ export async function releaseSpawnClaims(
     restoredSlots: new Set<number>(),
     witnessRetracted: false,
     withdrawnAttempts: new Set<string>(),
+    removedWorktrees: new Set<number>(),
   };
   const errors = await attemptEvery(planSpawnRollback(claims), labelOf, async (step) => {
     switch (step.kind) {
@@ -624,6 +665,10 @@ export async function releaseSpawnClaims(
       case "withdraw-attempt-claim":
         await ports.withdrawAttemptClaim(step.claim);
         local.withdrawnAttempts.add(step.claim.request.requestId);
+        return;
+      case "remove-agent-worktree":
+        ports.removeAgentWorktree(step.worktree);
+        local.removedWorktrees.add(step.worktree.slot);
         return;
       default:
         return releaseDurableStep(step, ports, durable);
@@ -665,6 +710,7 @@ export function orphanedOnRelease(claim: SpawnClaim, releases: DurableClaimRelea
     case "witness-run":
     case "staged-launches":
     case "request-attempt":
+    case "agent-worktree":
       return null;
   }
 }

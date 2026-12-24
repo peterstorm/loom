@@ -8,11 +8,15 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AttemptName } from "../../src/core/attempt-name";
+import { makerLabel } from "../../src/core/attempt-worktree";
+import { makeAgentWorktree } from "../../src/orchestration/agent-worktree";
 import { installAttempt } from "../../src/orchestration/attempt-installer";
 import { prepareAttempt, sweepAttempts, type AttemptPreparation } from "../../src/orchestration/attempt-worktree";
+import { NO_HOOKS } from "../../src/utils/git-execution-policy";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { attemptNamed } from "../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { withGitShim } from "../fixtures/git-path-shim";
 import { committedRepository, git, gitResult, write } from "../fixtures/git-repository";
 
 const roots: string[] = [];
@@ -341,6 +345,25 @@ describe("prepareAttempt", () => {
     expect(worktrees(mainTree)).toContain(`locked loom attempt ${FIRST.graph}/${FIRST.authorityDigest}`);
   });
 
+  it("reports a harness's lock Git will not release", async () => {
+    const mainTree = repository();
+    const worktree = harnessWorktree(mainTree, "one");
+    git(mainTree, ["worktree", "lock", "--reason", "claude agent one", worktree]);
+    const bin = canonicalTempDir("loom-attempt-git-");
+    roots.push(bin);
+    await withGitShim(bin, { command: ["-C", mainTree, ...NO_HOOKS, "worktree", "unlock"], script: "echo cannot release >&2; exit 1" }, () =>
+      expect(prepareAttempt(preparing(mainTree, { worktree }))).toEqual({ ok: false, error: { kind: "copy-failed", detail: expect.stringContaining("cannot release") } }));
+  });
+
+  it("has Git ignore the harness's worktrees in a project that does not", () => {
+    const mainTree = repository();
+    const listed = (): string => gitResult(mainTree, ["status", "--porcelain", "--untracked-files=all"]).stdout;
+    const worktree = harnessWorktree(mainTree, "agent-one");
+    expect(listed()).toContain(".claude/worktrees/agent-one/");
+    prepared(preparing(mainTree, { worktree }));
+    expect(listed()).toBe("");
+  });
+
   it("links the dependencies, and copies them for a Task that may install packages", () => {
     const mainTree = repository({ "package.json": "{}\n", "packages/own/index.js": "own\n" });
     write(mainTree, "node_modules/ext/index.js", "ext\n");
@@ -417,7 +440,7 @@ describe("prepareAttempt", () => {
   it.each<[string, (admin: string) => void, RegExp]>([
     ["cannot be read", (admin) => { mkdirSync(join(admin, "loom-attempt")); }, /reading which attempt has which worktree failed: .*EISDIR/],
     ["cannot be written", (admin) => { symlinkSync("nowhere/at-all", join(admin, "loom-attempt")); }, /recording whose worktree .*two is failed: .*ENOENT/],
-    ["has no lock to go with it", (admin) => { chmodSync(admin, 0o500); }, /could not open '.*locked' for writing/],
+    ["has no room beside it", (admin) => { chmodSync(admin, 0o500); }, /recording whose worktree .*two is failed: .*EACCES/],
   ])("does not prepare a worktree whose record %s, and says so", (_label, damage, detail) => {
     const mainTree = repository();
     const worktree = harnessWorktree(mainTree, "two");
@@ -476,6 +499,17 @@ describe("prepareAttempt", () => {
     expect(read(mainTree, "pkg/notes")).toBe("untracked\n");
   });
 
+  it("starts a retry from the main tree when the failed attempt changed none of its files", () => {
+    const mainTree = repository();
+    write(prepared(preparing(mainTree)), "src/b.ts", "not one of its files\n");
+    write(mainTree, "src/a.ts", "a person's edit since\n");
+    const retry = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, retries: FIRST.authorityDigest }));
+    expect(read(retry, "src/a.ts")).toBe("a person's edit since\n");
+    write(retry, "src/a.ts", "on top of it\n");
+    expect(installAttempt({ mainTree, codeRoot: retry, declared: ["src/a.ts"], attempt: SECOND })).toMatchObject({ ok: true, value: { kind: "install" } });
+    expect(read(mainTree, "src/a.ts")).toBe("on top of it\n");
+  });
+
   it("answers for a prepared retry without its failed attempt, which may be swept by then", () => {
     const mainTree = repository();
     prepared(preparing(mainTree));
@@ -521,6 +555,65 @@ describe("sweepAttempts", () => {
     }
     expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
     expect([existsSync(stuck), bases(mainTree)]).toEqual([false, ""]);
+  });
+
+  it("clears a worktree Loom made for an agent whose maker has exited, and keeps one still being made", () => {
+    const mainTree = repository();
+    const being = makeAgentWorktree(mainTree, ".pi", "being-made");
+    const left = makeAgentWorktree(mainTree, ".pi", "left");
+    if (!being.ok || !left.ok) throw new Error("no worktree");
+    const exited = spawnSync("true").pid;
+    git(mainTree, ["worktree", "unlock", left.value]);
+    git(mainTree, ["worktree", "lock", "--reason", makerLabel({ pid: exited, start: { kind: "unrecorded", why: "platform" } }), left.value]);
+    expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
+    expect([existsSync(being.value), existsSync(left.value)]).toEqual([true, false]);
+  });
+
+  it.each([[true, "locks"], [false, "clears"]])("finds a worktree whose claim was cut short once its maker's lock was gone (retried: %s), and %s it", async (retried) => {
+    const mainTree = repository();
+    const made = makeAgentWorktree(mainTree, ".pi", "one");
+    if (!made.ok) throw new Error(made.error);
+    const bin = canonicalTempDir("loom-attempt-git-");
+    roots.push(bin);
+    await withGitShim(bin, { command: ["-C", mainTree, ...NO_HOOKS, "worktree", "lock"], script: "exit 1" }, () =>
+      expect(prepareAttempt(preparing(mainTree, { worktree: made.value }))).toMatchObject({ ok: false, error: { kind: "copy-failed" } }));
+    expect(worktrees(mainTree)).not.toContain("locked");
+    expect(bases(mainTree)).toBe("");
+    // The attempt's next hook finishes the claim; without one, the sweep clears it.
+    const again = preparing(mainTree, { worktree: made.value });
+    if (retried) {
+      // What was written there since is somebody's, and is not discarded.
+      write(made.value, "src/mine.ts", "someone's\n");
+      expect(prepareAttempt(again)).toMatchObject({ ok: false, error: { kind: "worktree-in-use" } });
+      rmSync(join(made.value, "src/mine.ts"));
+      prepared(again);
+      expect(worktrees(mainTree)).toContain(`locked loom attempt ${FIRST.graph}/${FIRST.authorityDigest}`);
+    }
+    expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
+    expect(existsSync(made.value)).toBe(false);
+  });
+
+  it("keeps a branch Claude Code made that holds a commit the main tree lacks, and says so once", () => {
+    const mainTree = repository();
+    const path = join(mainTree, ".claude", "worktrees", "agent-one");
+    git(mainTree, ["worktree", "add", "--quiet", "-b", "worktree-agent-one", path]);
+    write(path, "src/a.ts", "committed there\n");
+    git(path, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "--all", "-m", "work"]);
+    prepared(preparing(mainTree, { worktree: path }));
+    expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([expect.stringContaining("branch worktree-agent-one was kept")]);
+    expect(gitResult(mainTree, ["branch", "--list", "worktree-*"]).stdout).toContain("worktree-agent-one");
+    expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
+  });
+
+  it("keeps a branch of that name beside a worktree that is not the harness's", () => {
+    const mainTree = repository();
+    const outside = canonicalTempDir("loom-attempt-outside-");
+    roots.push(outside);
+    const path = join(outside, "agent-one");
+    git(mainTree, ["worktree", "add", "--quiet", "-b", "worktree-agent-one", path]);
+    prepared(preparing(mainTree, { worktree: path }));
+    expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);
+    expect([existsSync(path), gitResult(mainTree, ["branch", "--list", "worktree-*"]).stdout.trim()]).toEqual([false, "worktree-agent-one"]);
   });
 
   it("leaves another graph's attempts in the same repository alone", () => {
