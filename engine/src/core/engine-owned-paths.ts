@@ -62,8 +62,18 @@ export const RUN_DIRECTORY_ROOTS: readonly string[] = Object.freeze(
   HARNESS_DIRECTORY_NAMES.map((harness) => harnessPath(harness, REVIEWS_DIRECTORY_NAME)),
 );
 
-/** Where Claude Code puts the worktree of an agent it isolates, under the project's root: `.claude/worktrees/agent-<agent id>`. */
-const AGENT_WORKTREE = /^(.+)[\\/]\.claude[\\/]worktrees[\\/]agent-[^\\/]+(?:[\\/]|$)/;
+/**
+ * Where an agent's own worktree is, under the project's root. Claude Code puts
+ * one at `.claude/worktrees/agent-<agent id>`, and Loom gives Pi's agents the
+ * same layout under `.pi`.
+ */
+const AGENT_WORKTREE = new RegExp(
+  String.raw`^(.+)[\\/](?:${HARNESS_DIRECTORY_NAMES.map((name) => name.replace(".", String.raw`\.`)).join("|")})[\\/]worktrees[\\/]agent-[^\\/]+(?:[\\/]|$)`,
+);
+
+/** The worktree of the agent `id`, in the harness directory of `project`. */
+export const agentWorktreePath = (project: string, harness: HarnessDirectoryName, id: string): string =>
+  join(project, harness, "worktrees", `agent-${id}`);
 
 /** The project whose agent's worktree holds the absolute `directory`, or null anywhere else. */
 export const projectOfAgentWorktree = (directory: string): string | null => AGENT_WORKTREE.exec(directory)?.[1] ?? null;

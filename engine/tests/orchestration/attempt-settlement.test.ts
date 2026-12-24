@@ -12,8 +12,8 @@ import { TRUSTED_LEDGER_ONLY_POLICY, type ProofTestResult } from "../../src/core
 import { completeOrchestration } from "../../src/handlers/helpers/complete-orchestration";
 import { productionExactSettlementPorts, settleAndPersistExactImplementation } from "../../src/handlers/helpers/exact-implementation-settlement";
 import { registerTaskExecutionBatch } from "../../src/handlers/task-execution";
-import { observeAttemptCodeRoot } from "../../src/orchestration/attempt-code-root";
-import { installAttemptOf } from "../../src/orchestration/attempt-settlement";
+import { attemptGraphOf, observeAttemptCodeRoot } from "../../src/orchestration/attempt-code-root";
+import { installAttemptOf, sweepFinishedAttempts } from "../../src/orchestration/attempt-settlement";
 import { readyAttemptWorktree } from "../../src/orchestration/attempt-worktree-readiness";
 import { StateManager } from "../../src/state-manager";
 import { ARMED_ARTIFACT, armedClaudeImplementation, armedTask, rearmClaudeImplementation, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../fixtures/claude-implementation-attempt";
@@ -171,6 +171,24 @@ describe("clearing away worktrees", () => {
     const dispatched = await registerTaskExecutionBatch([{ kind: "implementation", prompt: "Task ID: T2", description: "two" }], "parallel", noAgentsNow(), one.root);
     expect(dispatched).toMatchObject({ kind: "registered", runsIn: "worktree" });
     expect([existsSync(first), existsSync(second), bases(one), harnessBranches(one)]).toEqual([false, false, "", ""]);
+  });
+
+  it("has nothing to clear outside a Git repository, and says so when the repository cannot be told", async () => {
+    const one = await working();
+    const graph = attemptGraphOf(one.statePath);
+    const { tasks } = managerOf(one).load();
+    write(one.root, ".git/config", "not a config\n");
+    expect(sweepFinishedAttempts(one.statePath, graph, tasks)).toEqual([expect.stringContaining("repository root is unavailable")]);
+    rmSync(join(one.root, ".git"), { recursive: true });
+    expect(sweepFinishedAttempts(one.statePath, graph, tasks)).toEqual([]);
+  });
+
+  it("registers a sibling while a worktree is there in a project that does not ignore them", async () => {
+    const one = await working();
+    start(one, "agent-1");
+    expect(gitResult(one.root, ["status", "--porcelain", "--untracked-files=all"]).stdout).not.toContain("worktrees");
+    expect(await registerTaskExecutionBatch([{ kind: "implementation", prompt: "Task ID: T2", description: "two" }], "parallel", noAgentsNow(), one.root))
+      .toMatchObject({ kind: "registered" });
   });
 
   it("does not hold up a dispatch when one cannot be cleared, and says so", async () => {

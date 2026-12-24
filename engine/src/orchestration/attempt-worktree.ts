@@ -2,7 +2,8 @@
  * Prepares and clears away the worktree one attempt works in (ADR-0167,
  * "Preparation" and "Clean-up").
  *
- * The harness makes the worktree; `prepareAttempt` claims it for the attempt
+ * Claude Code makes its agents' worktrees, Loom makes Pi's
+ * (`agent-worktree.ts`); `prepareAttempt` claims one for the attempt
  * (`attempt-record.ts`), brings it to what the main tree holds now
  * (`main-tree-copy.ts`) and records the declared files as the attempt's base
  * (`attempt-base.ts`). The base is recorded last, so it is also the proof of
@@ -23,6 +24,7 @@ import { linkedWorktreeAt, recordAttempt, recordedAttempts } from "../attempt-re
 import { isolatedCodeRoot, type IsolatedCodeRoot } from "../attempt-workspace";
 import { attemptLabel, type AttemptGraph, type AttemptName } from "../core/attempt-name";
 import {
+  abandonedWorktrees,
   decideClaim,
   decideSweep,
   mayInstallPackages,
@@ -30,14 +32,16 @@ import {
   type SeenWorktree,
   type WorktreeClaim,
 } from "../core/attempt-worktree";
-import type { DeclaredTree } from "../core/attempt-installation";
+import { leftAsStarted, type DeclaredTree } from "../core/attempt-installation";
 import { projectOfAgentWorktree } from "../core/engine-owned-paths";
 import type { ImplementationAuthorityDigest } from "../core/implementation-completion";
 import type { DomainResult } from "../core/orchestration-contract";
 import { describeScopeTreeFailure } from "../core/scope-tree";
+import { observeHostProcess } from "../machine/host-process";
 import { describeCause } from "../utils/describe-cause";
 import { inspectRepositoryPath } from "../utils/repository-path";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../utils/workspace-digest";
+import { ignoreAgentWorktrees } from "./agent-worktree";
 import {
   attemptTrees,
   basedAttempts,
@@ -60,7 +64,7 @@ export type AttemptPreparation = Readonly<{
   /** Files and directories Git ignores that the project's Verification Manifest names: the attempt needs them, and they are never its work. */
   ignoredFiles: readonly string[];
   attempt: AttemptName;
-  /** The failed attempt of the same graph this one retries: its declared files are carried over, and its base stays the base. */
+  /** The failed attempt of the same graph this one retries. The declared files it changed are carried over, and its base stays the base. */
   retries: ImplementationAuthorityDigest | null;
 }>;
 
@@ -129,7 +133,13 @@ function linkedWorktree(mainTree: CanonicalRepositoryRoot, worktrees: readonly S
 /** What a retry starts from: the declared leaves the failed attempt left. */
 type FailedAttempt = Readonly<{ name: AttemptName; left: DeclaredTree }>;
 
-/** Read the failed attempt before anything is changed, so a retry whose failed attempt cannot be read leaves everything as it was. */
+/**
+ * Read the failed attempt before anything is changed, so a retry whose failed
+ * attempt cannot be read leaves everything as it was. One that changed none of
+ * its declared files leaves nothing to continue: the retry starts from the main
+ * tree. Claude Code deletes a worktree itself only when its agent changed
+ * nothing at all.
+ */
 function readFailed(worktrees: readonly SeenWorktree[], { mainTree, declared, attempt, retries }: AttemptPreparation): Prepared<FailedAttempt | null> {
   if (retries === null) return { ok: true, value: null };
   const name = { graph: attempt.graph, authorityDigest: retries };
@@ -140,10 +150,11 @@ function readFailed(worktrees: readonly SeenWorktree[], { mainTree, declared, at
   if (!found.ok) return found;
   if (found.value.registered !== worktree) return notAWorktree(worktree.path, `Git takes it for ${found.value.root}`);
   const trees = attemptTrees({ mainTree, codeRoot: found.value.root, declared, attempt: name });
-  return trees.ok ? { ok: true, value: { name, left: trees.value.attempt } } : trees;
+  if (!trees.ok) return trees;
+  return { ok: true, value: leftAsStarted(trees.value) ? null : { name, left: trees.value.attempt } };
 }
 
-/** Carry the claim out. A worktree the attempt has not held yet must be clean: preparing discards what is there. */
+/** Carry the claim out. A worktree the attempt does not hold must be clean: preparing discards what is there. Each step may be repeated, so a claim cut short is simply carried out again. */
 function claim(path: string, decision: WorktreeClaim, { mainTree, attempt }: AttemptPreparation): Prepared<null> {
   const inUse = (detail: string): Prepared<never> => ({ ok: false, error: { kind: "worktree-in-use", path, detail } });
   if (decision.kind === "held") return { ok: true, value: null };
@@ -158,17 +169,18 @@ function claim(path: string, decision: WorktreeClaim, { mainTree, attempt }: Att
   // A base recorded for a worktree that is gone would vouch for this one, which nothing has prepared.
   const forgotten = forgetAttemptBase(mainTree, attempt);
   if (!forgotten.ok) return forgotten;
+  try {
+    // Recorded before its maker's lock goes: with neither, no sweep would find it after a crash.
+    recordAttempt(path, attempt);
+    ignoreAgentWorktrees(path);
+  } catch (cause) {
+    return copyFailed(`recording whose worktree ${path} is failed: ${describeCause(cause)}`);
+  }
   // A harness may hold a lock of its own on the worktree it made. It may drop that one before its last hook has run.
   const unlocked = decision.unlock ? git(mainTree, ["worktree", "unlock", path]) : null;
   if (unlocked?.ok === false) return copyFailed(unlocked.error);
   const locked = git(mainTree, ["worktree", "lock", "--reason", attemptLabel(attempt), path]);
-  if (!locked.ok) return copyFailed(locked.error);
-  try {
-    recordAttempt(path, attempt);
-    return { ok: true, value: null };
-  } catch (cause) {
-    return copyFailed(`recording whose worktree ${path} is failed: ${describeCause(cause)}`);
-  }
+  return locked.ok ? { ok: true, value: null } : copyFailed(locked.error);
 }
 
 /**
@@ -218,8 +230,8 @@ export function prepareAttempt(preparation: AttemptPreparation): Prepared<Isolat
   const found = linkedWorktree(mainTree, worktrees.value, worktree);
   if (!found.ok) return found;
   const { root: codeRoot, registered } = found.value;
-  const decision = decideClaim(worktrees.value, registered, attempt);
-  if (decision.kind === "held") {
+  // Prepared once, it is never touched again, even when the harness has unlocked it since.
+  if (worktreesOf([registered], attempt).length > 0) {
     const ready = hasAttemptBase(mainTree, attempt);
     if (!ready.ok) return ready;
     if (ready.value) return { ok: true, value: codeRoot };
@@ -229,7 +241,7 @@ export function prepareAttempt(preparation: AttemptPreparation): Prepared<Isolat
   if (!carried.ok) return carried;
   const failed = readFailed(worktrees.value, preparation);
   if (!failed.ok) return failed;
-  const claimed = claim(registered.path, decision, preparation);
+  const claimed = claim(registered.path, decideClaim(worktrees.value, registered, attempt), preparation);
   if (!claimed.ok) return claimed;
   const copied = copyInto(codeRoot, preparation);
   if (!copied.ok) return copyFailed(copied.error);
@@ -284,28 +296,38 @@ export function codeRootHolding(mainTree: CanonicalRepositoryRoot, directory: st
 
 /**
  * Claude Code makes a branch `worktree-<name>` with each agent's worktree, and
- * leaves it behind. Preparing detached the worktree from it, so it holds no
- * work; `-d` refuses should it hold a commit the main tree lacks. Pi makes none.
+ * leaves it behind; Loom makes Pi's worktrees without one. Preparing detached
+ * the worktree from it, so it holds no work, and `-d` keeps one that holds a
+ * commit the main tree lacks. Why it was kept, empty when it was not.
  */
-const dropHarnessBranch = (mainTree: CanonicalRepositoryRoot, worktree: string): void => {
-  if (projectOfAgentWorktree(worktree) !== null) git(mainTree, ["branch", "--quiet", "-d", `worktree-${basename(worktree)}`]);
+const dropHarnessBranch = (mainTree: CanonicalRepositoryRoot, worktree: string): readonly string[] => {
+  if (projectOfAgentWorktree(worktree) === null) return [];
+  const branch = `worktree-${basename(worktree)}`;
+  if (!git(mainTree, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]).ok) return [];
+  const dropped = git(mainTree, ["branch", "--quiet", "-d", branch]);
+  return dropped.ok ? [] : [`branch ${branch} was kept: ${dropped.error}`];
 };
 
 /**
  * Clear away every attempt of `graph` not in `live`: its worktree, then its
- * base. The problems, empty when nothing is left over; one that cannot be
- * cleared does not stop the others, and the next sweep finds it again.
+ * base. A worktree Loom made for an agent that was never started goes too. The
+ * problems, empty when nothing is left over. A worktree or base that cannot be
+ * cleared does not stop the others, and the next sweep finds it again; a branch
+ * kept for its commits is reported this once.
  */
 export function sweepAttempts(mainTree: CanonicalRepositoryRoot, graph: AttemptGraph, live: ReadonlySet<ImplementationAuthorityDigest>): readonly string[] {
   const worktrees = seenWorktrees(mainTree);
   if (!worktrees.ok) return [worktrees.error];
   const based = basedAttempts(mainTree, graph);
   if (!based.ok) return [describeScopeTreeFailure(based.error)];
-  return decideSweep(worktrees.value, based.value, graph, live).flatMap(({ attempt, worktrees: paths }) => {
+  const abandoned = abandonedWorktrees(worktrees.value, (maker) => observeHostProcess(maker).kind === "exited")
+    .flatMap((path) => removeWorktree(mainTree, path) ?? []);
+  const finished = decideSweep(worktrees.value, based.value, graph, live).flatMap(({ attempt, worktrees: paths }) => {
     const stuck = paths.flatMap((path) => removeWorktree(mainTree, path) ?? []);
     if (stuck.length > 0) return stuck;
-    for (const path of paths) dropHarnessBranch(mainTree, path);
+    const kept = paths.flatMap((path) => dropHarnessBranch(mainTree, path));
     const forgotten = forgetAttemptBase(mainTree, attempt);
-    return forgotten.ok ? [] : [describeScopeTreeFailure(forgotten.error)];
+    return forgotten.ok ? kept : [...kept, describeScopeTreeFailure(forgotten.error)];
   });
+  return [...abandoned, ...finished];
 }

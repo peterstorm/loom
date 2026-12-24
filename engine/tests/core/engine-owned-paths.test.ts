@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
+  agentWorktreePath,
   CANONICAL_TASK_GRAPH_PATHS,
   COMPLETION_REPORT_ROOT,
   HARNESS_DIRECTORY_NAMES,
@@ -14,6 +15,7 @@ import {
   canonicalTaskGraphPath,
   engineOwnedPathClass,
   isEngineEvidencePath,
+  projectOfAgentWorktree,
   projectRootOfCanonicalStatePath,
   RUN_LAYOUT_COMPONENTS,
   runsRootBesideStateFile,
@@ -84,6 +86,16 @@ describe("the derivations beside a State File", () => {
   it("keeps the run layout set immutable at runtime", () => {
     expect(() => (RUN_LAYOUT_COMPONENTS as Set<string>).add("evil-runs")).toThrow();
     expect(RUN_LAYOUT_COMPONENTS.has("evil-runs")).toBe(false);
+  });
+});
+
+describe("an agent's own worktree", () => {
+  it("names its project from anywhere inside it, on each harness, and a person's worktree names none", () => {
+    for (const harness of HARNESS_DIRECTORY_NAMES) {
+      const path = agentWorktreePath("/repo", harness, "a1");
+      expect([projectOfAgentWorktree(path), projectOfAgentWorktree(`${path}/src/deep`)]).toEqual(["/repo", "/repo"]);
+      expect(projectOfAgentWorktree(`/repo/${harness}/worktrees/mine`)).toBeNull();
+    }
   });
 });
 

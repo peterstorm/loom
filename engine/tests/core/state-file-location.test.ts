@@ -83,6 +83,14 @@ describe("locateStateFile", () => {
     }
   });
 
+  it("is the one a relative override names in the project, for an agent that inherited it in its worktree", () => {
+    const AGENT = `${ROOT}/.pi/worktrees/agent-a1b2`;
+    const at = (present: readonly string[]) => locateStateFile(AGENT, { LOOM_STATE_PATH: "state/graph.json" }, "pi", {
+      isPresent: (path) => present.includes(path), attemptStateFileOf: () => failure("never asked"), repositoryRootOf: () => success(null),
+    });
+    expect(at([`${ROOT}/state/graph.json`, `${AGENT}/state/graph.json`])).toEqual(success(`${ROOT}/state/graph.json`));
+  });
+
   it("is the attempt's own graph in its worktree, whatever State File is written there", () => {
     fc.assert(fc.property(fc.subarray(places), fc.constantFrom("claude" as const, "pi" as const), (present, harness) => {
       const probes = { isPresent: (path: string) => present.includes(path), repositoryRootOf: () => success(ROOT) };

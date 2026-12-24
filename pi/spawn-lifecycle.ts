@@ -24,6 +24,7 @@
  * I/O, so a crash that escapes it fails closed under that stage's name.
  */
 
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import type { SpawnAdmission } from "../engine/src/core/spawn-admission";
 import type { ExecutionBatchMode, TaskExecutionSpawn } from "../engine/src/core/validate-task-execution";
@@ -47,6 +48,9 @@ import {
   parseAgentType,
 } from "../engine/src/machine";
 import type { SessionRunBinding } from "../engine/src/orchestration/session-run-bindings";
+import { makeAgentWorktree } from "../engine/src/orchestration/agent-worktree";
+import { isolatingMainTree, readyAttemptWorktree } from "../engine/src/orchestration/attempt-worktree-readiness";
+import { removeWorktree } from "../engine/src/orchestration/main-tree-copy";
 import type { ImplementationAttemptAuthority } from "../engine/src/core/implementation-completion";
 import { planPiWriteGrants } from "../engine/src/core/pi-write-grant-plan";
 import { extractTaskId } from "../engine/src/utils/extract-task-id";
@@ -66,6 +70,7 @@ import {
   associatePiSpawnLifecycle,
   piSpawnCwd,
   piSpawnItem,
+  replacePiSpawnCwd,
   replacePiSpawnTask,
   type PiSpawnLifecycleAssociation,
 } from "./tool-input";
@@ -175,6 +180,38 @@ export const reservePiSpawnLifecycleHoldingForTesting = (
   ports: PiSpawnLifecyclePorts,
 ): Promise<PiSpawnRefusal | undefined> => reserveFromLedger(held, request, ports);
 
+/** The value, or its reason thrown to the refusal that rolls the batch back. */
+function orThrow<T>(result: DomainResult<T, string>): T {
+  if (!result.ok) throw new Error(result.error);
+  return result.value;
+}
+
+/**
+ * Prepare the worktree of every registered attempt, by its slot; why one is not
+ * ready, or null. The project may have begun or stopped isolating its attempts
+ * between the look that made `worktrees` and the registration that says where
+ * the batch `runsIn`; either way the batch is refused.
+ */
+function readyBatchWorktrees(
+  runsIn: "main" | "worktree",
+  graphPath: string,
+  authorities: readonly (ImplementationAttemptAuthority | null)[],
+  worktrees: SpawnClaims["agentWorktrees"],
+): string | null {
+  // Work done in a worktree no attempt owns would never be installed.
+  if (runsIn === "main") return worktrees.length === 0 ? null : "this project no longer gives attempts worktrees of their own; send this spawn again";
+  const graph = StateManager.fromPath(graphPath);
+  if (graph === null) return `the TaskGraph ${graphPath} disappeared while its attempts were being prepared`;
+  for (const [slot, authority] of authorities.entries()) {
+    if (authority === null) continue;
+    const made = worktrees.find((worktree) => worktree.slot === slot);
+    if (made === undefined) return `no worktree was made for Task ${authority.taskId}; send this spawn again`;
+    const ready = readyAttemptWorktree({ graph, authority, directory: made.path });
+    if (!ready.ok) return `the worktree of Task ${authority.taskId} is not ready: ${ready.error}`;
+  }
+  return null;
+}
+
 async function reserveFromLedger(
   held: SpawnClaims,
   request: PiSpawnLifecycleRequest,
@@ -282,6 +319,11 @@ async function reserveFromLedger(
     restorePrompt: (slot: number, originalTask: string) => replacePiSpawnTask(event.input, slot, originalTask),
     retractWitnessRun: (binding: SessionRunBinding) => reviewWitnesses.retract(safeSessionId, binding),
     withdrawAttemptClaim: withdrawPiAttemptClaim,
+    removeAgentWorktree: ({ slot, path, mainTree, declaredCwd }) => {
+      replacePiSpawnCwd(event.input, slot, declaredCwd);
+      const leftover = removeWorktree(mainTree, path);
+      if (leftover !== null) throw new Error(leftover);
+    },
   });
   const rollbackLabel = (step: SpawnRollbackStep): string => spawnRollbackStepLabel(step, toolCallId);
   // Record a claim in the ledger; a refusal, with whatever it left unowned
@@ -308,6 +350,8 @@ async function reserveFromLedger(
     parentSessions.retainSpawnCleanupDebt(safeSessionId, toolCallId, debt.reservation);
     return errors;
   };
+  // The batch registers in the graph its items declared, whatever worktrees they are given below.
+  const registrationCwd = spawnGraphPath === null ? undefined : piSpawnCwd(event.input, 0, cwd);
   // Observe the graph's agents before this prospective batch writes its own
   // roster rows (ADR-0123). Those rows prove only that admission is in
   // progress: untyped and hosted by this live parent, read afterwards they
@@ -396,6 +440,22 @@ async function reserveFromLedger(
         }
         return Object.freeze({ ...state, reviewAuthority: authority });
       }));
+    }
+    // A project may give each attempt a worktree of its own (ADR-0167). Pi
+    // makes none, and a child's grant and launch are bound to the directory it
+    // starts in, so Loom makes them here; they are prepared once the attempts
+    // are registered. The worktree is claimed before its item is changed.
+    const implementations = spawnLifecycle.filter(({ admission }) => admission.taskExecutionSpawn.kind === "implementation");
+    const graph = orchestrationGraphActive && implementations.length > 0 ? StateManager.fromPath(orchestrationGraphPath) : null;
+    const mainTree = graph === null ? null : orThrow(isolatingMainTree(graph));
+    if (mainTree !== null) {
+      if (!isRecord(event.input)) throw new Error("Pi implementation input became malformed before its worktrees were made");
+      for (const { slot } of implementations) {
+        const path = orThrow(makeAgentWorktree(mainTree, ".pi", randomUUID()));
+        const declaredCwd = piSpawnItem(event.input, slot).cwd;
+        await claim({ kind: "agent-worktree", worktree: { slot, path, mainTree, declaredCwd } });
+        replacePiSpawnCwd(event.input, slot, path);
+      }
     }
     // Implementation items get the classic whole-session capability bound
     // to their task-graph Task ID. Phase/panel agents (non-implementation)
@@ -518,7 +578,7 @@ async function reserveFromLedger(
           spawnLifecycle.map(({ dispatchTaskExecutionSpawn }) => dispatchTaskExecutionSpawn),
           executionMode,
           graphAgents,
-          spawnGraphPath === null ? undefined : piSpawnCwd(event.input, 0, cwd),
+          registrationCwd,
         )
       : NOTHING_REGISTERED;
   } catch (error) {
@@ -550,7 +610,7 @@ async function reserveFromLedger(
   ): Promise<PiSpawnRefusal> => {
     const registrationRollback = await rollbackTaskExecutionRegistration(
       authorities,
-      spawnGraphPath === null ? undefined : piSpawnCwd(event.input, 0, cwd),
+      registrationCwd,
     );
     const cleanupErrors = await rollbackLifecycle();
     return {
@@ -561,13 +621,6 @@ async function reserveFromLedger(
       ])}`,
     };
   };
-  // Its agents would write to the main tree, and settlement would look for their work in worktrees nobody made.
-  if (taskRegistration.runsIn === "worktree") {
-    return refuseRegisteredBatch(
-      taskRegistration.authorities,
-      "this project's Verification Manifest gives each attempt a worktree of its own (attemptWorktrees), which Loom does not make on Pi yet; run this Wave on Claude Code",
-    );
-  }
   if (!alignment.ok) return refuseRegisteredBatch(taskRegistration.authorities, alignment.error);
   if (alignment.authoritiesBySlot.length !== spawnLifecycle.length) {
     return refuseRegisteredBatch(
@@ -575,6 +628,8 @@ async function reserveFromLedger(
       "implementation authority alignment lost its structural spawn association",
     );
   }
+  const unready = readyBatchWorktrees(taskRegistration.runsIn, orchestrationGraphPath, alignment.authoritiesBySlot, claims.agentWorktrees);
+  if (unready !== null) return refuseRegisteredBatch(taskRegistration.authorities, unready);
   // Parse every slot's role claims at the producer: a contradictory slot
   // refuses the registered batch here, never at settlement.
   const reservedItem = (state: SpawnLifecycleState): DomainResult<PiSpawnReservationItem, string> => {

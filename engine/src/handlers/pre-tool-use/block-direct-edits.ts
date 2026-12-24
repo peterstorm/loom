@@ -51,17 +51,34 @@ import {
   TASK_GRAPH_POINTER_SUFFIX,
   type SessionId,
 } from "../../machine/evidence";
+import { describeCause } from "../../utils/describe-cause";
 import { failClosedGuard } from "./pre-tool-use-input";
 import {
   ensureReadyImplementationBinding,
   observeImplementationBinding,
 } from "../implementation-binding";
 
+/** The session's `.active` roster: its entries, null when the session has none, or why it could not be read. */
+type ActiveRosterObservation =
+  | Readonly<{ kind: "read"; roster: readonly ActiveAgent[] | null }>
+  | Readonly<{ kind: "unreadable"; reason: string }>;
+
+function observeActiveRoster(sessionId: SessionId): ActiveRosterObservation {
+  const activeFile = `${subagentDir()}/${sessionId}.active`;
+  try {
+    return { kind: "read", roster: statSync(activeFile).size === 0 ? null : readActiveAgentRoles(sessionId) };
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT"
+      ? { kind: "read", roster: null }
+      : { kind: "unreadable", reason: `cannot check ${activeFile}: ${describeCause(e)}` };
+  }
+}
+
 /**
  * Adapter for core's `ActiveRosterProbe`: the session's `.active` roster, or
  * `null` when no active subagent can be proven.
  *
- * `null` covers BOTH an absent flag and an unstatable one — neither proves a
+ * `null` covers BOTH an absent roster and an unreadable one — neither proves a
  * subagent is running, and the gate fails closed on that answer. The failure is
  * announced rather than swallowed: silence here would make a permissions or
  * race problem indistinguishable from "no subagent active".
@@ -71,17 +88,10 @@ import {
  * guarantee `ledger.ts`'s `sessionScopedPath` provides.
  */
 export const activeRosterProbe: ActiveRosterProbe = (sessionId) => {
-  const activeFile = `${subagentDir()}/${sessionId}.active`;
-  try {
-    if (statSync(activeFile).size === 0) return null;
-    return readActiveAgentRoles(sessionId);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
-    process.stderr.write(
-      `block-direct-edits: cannot check ${activeFile}: ${e instanceof Error ? e.message : String(e)} — falling through to block\n`,
-    );
-    return null;
-  }
+  const observed = observeActiveRoster(sessionId);
+  if (observed.kind === "read") return observed.roster;
+  process.stderr.write(`block-direct-edits: ${observed.reason} — falling through to block\n`);
+  return null;
 };
 
 /**
@@ -406,12 +416,19 @@ const claudeAttemptTree = (sessionId: SessionId | null, caller: CallerBinding | 
  * rostered implementation caller whose binding is pending or refused answers
  * `unbound`, and the guard fails closed on it as the edit guard does.
  * `undefined` when the call has no parseable session or its caller is no
- * rostered implementation Agent.
+ * rostered implementation Agent. A subagent whose session's roster cannot be
+ * read may be one, so it answers `unbound` too.
  */
 export function claudeHookCallerAttempt(input: PreToolUseInput): CallerAttempt | undefined {
   const sessionId = parseSessionId(input.session_id);
   if (sessionId === null) return undefined;
-  const caller = callerBinding(input, sessionId, activeRosterProbe(sessionId));
+  const observed = observeActiveRoster(sessionId);
+  if (observed.kind === "unreadable") {
+    return parseReportedAgentId(input.agent_id ?? "") === null
+      ? undefined
+      : Object.freeze({ kind: "unbound", binding: Object.freeze({ kind: "pending", reason: observed.reason }) });
+  }
+  const caller = callerBinding(input, sessionId, observed.roster);
   const binding = caller?.binding ?? null;
   if (binding === null) return undefined;
   if (binding.kind !== "bound") return Object.freeze({ kind: "unbound", binding });

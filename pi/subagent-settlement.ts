@@ -13,7 +13,10 @@
  */
 
 import type { TestEvidence } from "../engine/src/core/test-evidence";
-import type { ResolvedTestEvidence } from "../engine/src/core/implementation-evidence";
+import { resolveTestEvidence, type ResolvedTestEvidence } from "../engine/src/core/implementation-evidence";
+import { PI_STRUCTURED_EVIDENCE_POLICY, TRUSTED_LEDGER_ONLY_POLICY, type ProofEvaluationPolicy } from "../engine/src/core/proof-obligations";
+import type { RegressionScope } from "../engine/src/core/regression-attribution";
+import type { TestEvidencePolicy } from "../engine/src/core/test-evidence-policy";
 import { match } from "ts-pattern";
 import {
   decidePhaseResult,
@@ -316,7 +319,8 @@ export function retireCompletedImplementation(
  */
 export type ImplementationTestObservation =
   | Readonly<{ kind: "structured"; evidence: TestEvidence }>
-  | Readonly<{ kind: "missing" }>;
+  /** `why` is the operator's log line: what the pairing saw instead. */
+  | Readonly<{ kind: "missing"; why: string }>;
 
 export type ImplementationTranscriptObservation =
   | Readonly<{ kind: "malformed"; fault: AttemptFault }>
@@ -358,11 +362,10 @@ export function observeImplementationTranscript(
   return {
     kind: "accepted",
     writeTargets,
-    test: testResult === null ? { kind: "missing" } : { kind: "structured", evidence: testResult },
-    log: [
-      ...(testResult === null ? [missingStructuredEvidenceLog(taskId, testDiagnostics)] : []),
-      ...unprovableWriteCallLog(taskId, unprovableWriteCalls, "files_modified"),
-    ],
+    test: testResult === null
+      ? { kind: "missing", why: missingStructuredEvidenceLog(taskId, testDiagnostics) }
+      : { kind: "structured", evidence: testResult },
+    log: unprovableWriteCallLog(taskId, unprovableWriteCalls, "files_modified"),
   };
 }
 
@@ -381,9 +384,43 @@ export function unprovableWriteCallLog(
     `loom(pi): ${subject} transcript write call names no provable target (${refusal}) — not attributed to ${attributedTo}`);
 }
 
+/** The test evidence one Pi attempt settles on, the policy that judges it, and what the operator is told. */
+export type PiTestEvidence = Readonly<{
+  test: ResolvedTestEvidence | null;
+  proofEvaluationPolicy: ProofEvaluationPolicy;
+  log: readonly string[];
+}>;
+
+/**
+ * Which test evidence settles a Pi attempt. A graph that froze engine-run
+ * evidence counts only runs the engine made, and those reach the child's
+ * ledger epoch, not the transcript as a known runner: it is judged from the
+ * ledger alone, exactly as Claude Code's stop judges it. Any other graph is
+ * judged from the transcript's own test commands.
+ */
+export function piTestEvidence(
+  transcript: ImplementationTestObservation,
+  ledger: LedgerObservation,
+  policy: TestEvidencePolicy,
+  scope: RegressionScope,
+): PiTestEvidence {
+  return match(policy)
+    .with({ kind: "engine-run" }, (engineRuns): PiTestEvidence => ({
+      test: resolveTestEvidence(ledger.kind === "read" ? ledger.events : [], engineRuns, "", false, ledger.kind !== "read", scope),
+      proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY,
+      log: [],
+    }))
+    .with({ kind: "agent-command" }, (): PiTestEvidence => ({
+      test: implementationTestResult(transcript),
+      proofEvaluationPolicy: PI_STRUCTURED_EVIDENCE_POLICY,
+      log: transcript.kind === "missing" ? [transcript.why] : [],
+    }))
+    .exhaustive();
+}
+
 /** The untrusted, provenance-labelled test result an implementation
  *  observation contributes, or `null` when it proves none. */
-export function implementationTestResult(test: ImplementationTestObservation): ResolvedTestEvidence | null {
+function implementationTestResult(test: ImplementationTestObservation): ResolvedTestEvidence | null {
   return match(test)
     .with({ kind: "structured" }, ({ evidence }): ResolvedTestEvidence => ({
       result: {
