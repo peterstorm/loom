@@ -32,6 +32,7 @@ Hooks act only while a run is active: most shims read the run's State File first
 
 | Matcher | Script → handler | What it does | Crash |
 |---|---|---|---|
+| — | `confine-bash-session.sh` → `session-start confine-bash` | Has every Bash command of the session read `confine-bash.sh` first, which confines the ones run in an attempt's worktree (ADR-0167). When it cannot, it says so as a `systemMessage` on stdout, because nobody reads the stderr of a hook that succeeded | non-blocking |
 | — | `cleanup-stale-subagents.sh` → `session-start cleanup-stale-subagents` | Sweeps subagent state idle past the shared TTL; never deletes the starting session or one whose TaskGraph still exists, and keeps one whose run binding names an open run for up to seven days more | non-blocking |
 | `clear` | `resume-after-clear.sh` → `session-start resume-after-clear` | Re-injects the active run's context after `/clear` | non-blocking |
 | `startup\|clear` | `lint-coverage.sh` → `session-start lint-coverage` | Reports the project's lint coverage state at session start | non-blocking |
@@ -52,7 +53,7 @@ Hooks act only while a run is active: most shims read the run's State File first
 Two layers decide what happens when something is broken:
 
 - **A crash outside the handler** (dynamic-import failure, stdin error) exits **2 (blocking)** for the eleven PreToolUse gate routes listed in `FAIL_CLOSED_ROUTES` (`engine/src/handler-routes.ts`) and **1 (non-blocking)** for everything else. Exit 1 is non-blocking for a PreToolUse hook, so a gate route must never fail with it: a guard that crashes open is no guard.
-- **The shim's own failure posture**: when the runtime itself is unavailable (`CLAUDE_PLUGIN_ROOT` unset, `bun` off PATH) the gates fail closed with a stderr line — a guard that silently disables itself on PATH drift is no guard — while the recorders, the dispatcher and the SessionStart scripts fail open loudly: SubagentStop and SessionStart must never brick a session, but a silent skip says so on stderr. `guard-red-then-green` is the one PreToolUse guard that fails open, in the shim and in the handler: it only moves the I6 verdict stop gives earlier, so a guard that blocked on its own fault would deadlock a path stop accepts. It still says why: the shim on stderr, the handler as a `systemMessage` (and on stderr) for every call it could not judge, an unattributable caller and an unparseable session id included.
+- **The shim's own failure posture**: when the runtime itself is unavailable (`CLAUDE_PLUGIN_ROOT` unset, `bun` off PATH) the gates fail closed with a stderr line — a guard that silently disables itself on PATH drift is no guard — while the recorders, the dispatcher and the SessionStart scripts fail open loudly: SubagentStop and SessionStart must never brick a session, but a silent skip says so on stderr (`confine-bash-session.sh` as a `systemMessage`). `guard-red-then-green` is the one PreToolUse guard that fails open, in the shim and in the handler: it only moves the I6 verdict stop gives earlier, so a guard that blocked on its own fault would deadlock a path stop accepts. It still says why: the shim on stderr, the handler as a `systemMessage` (and on stderr) for every call it could not judge, an unattributable caller and an unparseable session id included.
 
 ## Where the depth lives
 

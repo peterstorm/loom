@@ -5,7 +5,10 @@
 # it reads one word of the command. The command itself is not rewritten: the
 # user's permission rules, Loom's guards and the transcript all see it as it was
 # written. Anywhere else this confines nothing and starts no process; it only
-# reads the BASH_ENV it replaced, if any (last block).
+# reads the BASH_ENV it replaced, if any (last block). A shell that was given no
+# command, as one that runs a script file, is left alone wherever it is: bash
+# reads BASH_ENV for those too, and a tool's wrapper script that the harness
+# starts itself is not the agent's command.
 if [ -z "${LOOM_CONFINED:-}" ]; then
   if [ -n "${ZSH_VERSION:-}" ]; then
     loom_shell=zsh

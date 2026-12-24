@@ -23,7 +23,7 @@ import { attemptReopenBaseline, isCommentsOnlyScope } from "../../core/reopen-sc
 import { readCommentFingerprint } from "./comment-scope-observation";
 import { sha256Bytes } from "../../core/digest";
 import { parseGitSha } from "../../core/git-sha";
-import { isEngineOwnedRuntimePath } from "../../core/engine-runtime-paths";
+import { isStateFilePath } from "../../core/engine-runtime-paths";
 import type { DomainResult } from "../../core/orchestration-contract";
 import type { SkeletonRecord } from "../../core/skeleton/types";
 import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
@@ -214,14 +214,16 @@ function observeAvailableTaskScope(
     const authoritativeStatePath = args.authoritativeStatePath === undefined
       ? null
       : authoritativeStateRepositoryPath(args.repositoryRoot, args.authoritativeStatePath);
-    // Only the exact State File selected for this settlement, with the lock
-    // and staging leaves its write boundary creates beside it, is engine-owned.
-    // Ignored runtime artifacts never enter the Git-visible observation; every
-    // other changed path remains byte-scope evidence regardless of namespace.
+    // Only a State File, the one selected for this settlement or one at a
+    // canonical location, with the lock and staging leaves its write boundary
+    // creates beside it, is engine-owned: an attempt's worktree is a copy
+    // without them. Ignored runtime artifacts never enter the Git-visible
+    // observation; every other changed path remains byte-scope evidence
+    // regardless of namespace.
     const repositoryChangedPaths = changedRepositoryArtifactsSince(
       args.repositoryRoot,
       baselines.repository,
-    ).filter((path) => !isEngineOwnedRuntimePath(path, authoritativeStatePath));
+    ).filter((path) => !isStateFilePath(path, authoritativeStatePath));
     const reopenScope = baselines.reopen === null
       ? {}
       : {

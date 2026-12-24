@@ -107,6 +107,10 @@ describe("CI verification contract", () => {
     }
   });
 
+  it("requires Seatbelt on the macOS leg, so its containment tests cannot all be skipped", () => {
+    expect(workflow).toMatch(/if: runner\.os == 'macOS'\n\s+shell: bash\n\s+run: echo "LOOM_REQUIRE_SEATBELT=1" >> "\$GITHUB_ENV"/);
+  });
+
   it("shards verify by Verify Slice, and the matrix slices together run the whole command on each OS", () => {
     expect(workflow).toContain("LOOM_VERIFY_SLICE: ${{ matrix.slice.value }}");
     const slices = [...workflow.matchAll(/- \{ name: ([a-z0-9-]+), value: "?([^"}]+?)"? \}/g)].map((match) => ({ name: match[1], value: match[2] }));

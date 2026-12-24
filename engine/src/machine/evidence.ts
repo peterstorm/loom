@@ -163,7 +163,7 @@ export const TASK_GRAPH_POINTER_SUFFIX = ".task_graph" as const;
 /** The per-session record of the file Claude Code sources before each Bash command of the session. */
 export const BASH_ENVIRONMENT_SUFFIX = ".bash-environment" as const;
 
-/** Present while the last spawn of the session told the operator that containment is off. */
+/** The attempts, one per line, whose spawn told the operator that nothing confines the agent's Bash. */
 export const UNCONFINED_REPORT_SUFFIX = ".unconfined-report" as const;
 
 /**

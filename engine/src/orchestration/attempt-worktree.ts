@@ -58,7 +58,7 @@ import { writeScopeTree } from "./scope-tree-store";
 
 export type AttemptPreparation = Readonly<{
   mainTree: CanonicalRepositoryRoot;
-  /** The State File of the attempt's graph, absolute. It is never copied: the copy would be a second graph. */
+  /** The State File of the attempt's graph. It is never copied: the copy would be a second graph. */
   stateFile: string;
   /** The worktree the harness made for the attempt. */
   worktree: string;
@@ -69,8 +69,8 @@ export type AttemptPreparation = Readonly<{
   attempt: AttemptName;
   /** The failed attempt of the same graph this one retries. The declared files it changed are carried over, and its base stays the base. */
   retries: ImplementationAuthorityDigest | null;
-  /** Whether the operator was told that nothing confines this agent's Bash. Only then may it start without a sandbox. */
-  unconfinedReported: boolean;
+  /** Whether the operator was told that nothing confines this agent's Bash. Only then may it start without a sandbox. Asked only when there is none. */
+  unconfinedReported: () => boolean;
 }>;
 
 export type AttemptPreparationFailure =
@@ -217,7 +217,7 @@ function copyInto(root: CanonicalRepositoryRoot, preparation: AttemptPreparation
   if (!checkedOut.ok) return checkedOut;
   const cleaned = git(root, ["clean", "-ffd", "--quiet"]);
   if (!cleaned.ok) return cleaned;
-  const copied = copyMainTree(mainTree, root, ".", mayInstallPackages(declared) ? "private" : "linked", stateFile);
+  const copied = copyMainTree(mainTree, root, stateFile, ".", mayInstallPackages(declared) ? "private" : "linked");
   return copied.ok ? copyIgnorable(root, preparation) : copied;
 }
 
@@ -253,7 +253,7 @@ export function prepareAttempt(preparation: AttemptPreparation): Prepared<Isolat
   const confined = confineBash(mainTree, codeRoot);
   if (!confined.ok) return copyFailed(confined.error);
   // The spawn asked for a sandbox itself, and may have found one that fails now. The next call prepares it again.
-  if (confined.value.kind === "unconfined" && !unconfinedReported) {
+  if (confined.value.kind === "unconfined" && !unconfinedReported()) {
     return copyFailed(`its agent was started as confined, and no sandbox works now: ${confined.value.reason}`);
   }
   const based = failed.value === null ? recordAttemptBase(codeRoot, declared, attempt) : carryOver(codeRoot, failed.value, preparation);
