@@ -17,10 +17,12 @@ import { orchestrationHandler, type Emission } from "../../../src/handlers/helpe
 import { resolveEmissionEnvironment } from "../../../src/utils/emission-environment";
 import { keepCompletion } from "../../../src/handlers/helpers/programs";
 import type { FacadeAction } from "../../../src/handlers/helpers/programs/program-result";
+import { readFixRoundConvergence } from "../../../src/handlers/helpers/programs/fix-round-evidence";
 import { parseRegistration } from "../../../src/handlers/helpers/programs/registration";
 import { readStandaloneDispositionSource } from "../../../src/handlers/helpers/programs/standalone-disposition";
 import { openRunDirectory, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
 import { sha256Bytes } from "../../../src/core/digest";
+import { spawnGit } from "../../../src/utils/git-execution-policy";
 import { STANDALONE_FROZEN_DIFF_SECTION } from "../../../src/core/standalone-read-coverage";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { committedRepository, git, gitResult, ignoredRunsRoot, write } from "../../fixtures/git-repository";
@@ -504,6 +506,59 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     expect(resumed.action?.kind).toBe("done");
     expect(resumed.said).toContain("does not hold");
     expect(readdirSync(process.env.LOOM_BRANCH_REVIEW_DIR ?? "")).toHaveLength(1);
+  });
+
+  /** Amend the last commit and have Git forget the one it replaced. */
+  const amendAndPrune = (root: string): void => {
+    write(root, "src/refund.ts", "export const refund = () => 9;\n");
+    git(root, ["add", "-A"]);
+    git(root, [...IDENTITY, "commit", "-q", "--amend", "-m", "amended"]);
+    git(root, ["reflog", "expire", "--expire=now", "--all"]);
+    git(root, ["gc", "-q", "--prune=now"]);
+  };
+  const headOf = (root: string): string => gitResult(root, ["rev-parse", "HEAD"]).stdout.trim();
+
+  it("still closes the first Fix Round, and records it, once Git pruned the amended head its review read", async () => {
+    const root = branch();
+    const reviewed = headOf(root);
+    const first = await review(root, "round-1", FULL);
+    amendAndPrune(root);
+    expect(() => gitResult(root, ["cat-file", "-e", reviewed])).toThrow("cat-file");
+    expect((await orchestrate(root, ["resume", ...at(root, "round-1")])).said).not.toContain("branch-review-not-recorded");
+    const policy = await disposeFrom(root, at(root, "policy-1"), first.publication, { kind: "first" });
+    expect(policy.action?.kind, JSON.stringify(policy)).toBe("done");
+    expect(policy.said).not.toContain("branch-review-not-recorded");
+  });
+
+  it("asks for a new review when an earlier round is on the branch and the head this one read was pruned", async () => {
+    const root = branch();
+    const first = await review(root, "round-1", FULL);
+    expect((await disposeFrom(root, at(root, "policy-1"), first.publication, { kind: "first" })).action?.kind).toBe("done");
+    write(root, "src/pay.ts", "export const pay = () => 3;\n");
+    commit(root, "fix");
+    const reviewed = headOf(root);
+    const second = await review(root, "fix-1", fixReview(first.publication));
+    amendAndPrune(root);
+    expect((await disposeFrom(root, at(root, "policy-2"), second.publication, { kind: "first" })).result).toEqual({ kind: "error", message:
+      expect.stringMatching(new RegExp(`policy-1 already closed one\\. The commit this round reviewed, ${reviewed}, .* review the branch again`, "u")) });
+  });
+
+  it("counts a Fix Review as its own kind of round, and traces the critical it found to the fix", async () => {
+    const root = branch();
+    const first = await review(root, "round-1", FULL, [{ severity: "advisory", file: "src/pay.ts", line: 1, claim: "Name the constant" }]);
+    write(root, "src/pay.ts", "export const pay = () => 3;\n");
+    commit(root, "fix");
+    const broken = await review(root, "fix-1", fixReview(first.publication), [{ severity: "critical", file: "src/pay.ts", line: 1, claim: "Pays three" }]);
+    write(root, "src/pay.ts", "export const pay = () => 2;\n");
+    commit(root, "fix the fix");
+    await review(root, "fix-2", fixReview(broken.publication));
+    const report = async (...rounds: readonly string[]) =>
+      value(await inDirectory(root, () => readFixRoundConvergence(join(root, "runs"), ["round-1", ...rounds], { git: spawnGit, root })));
+    const found = await report("fix-1");
+    expect(found.rounds[1]).toMatchObject({ kind: "fix-review", survivingCriticals: 1, advisories: 0,
+      criticalAttribution: { selfInflicted: 1, earlier: 0, untraceable: 0, inherited: 0 } });
+    expect(found).toMatchObject({ recommendation: { kind: "continue", reason: "surviving-criticals" }, advisoryDefault: "deferred" });
+    expect((await report("fix-1", "fix-2")).recommendation).toEqual({ kind: "stop-fix-reviewed" });
   });
 
   it("asks for a full review once the review a Fix Review would name is gone", async () => {

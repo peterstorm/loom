@@ -1,6 +1,6 @@
 ---
 name: review-and-fix
-version: "9.0.0"
+version: "9.1.0"
 description: "Review a PR, adjudicate critical findings, remediate, validate, and install an exact verified Git index."
 ---
 
@@ -133,9 +133,13 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
   --round "<first-review-run-id>" --round "<earlier-review-run-id>" ... --round "<this-review-run-id>"
 ```
 
-Relay its `summary`. Its `advisoryDefault` sets this round's advisory policy
-(Phase 2). When `recommendation.kind` is `stop-noise-floor`, say so with its
-numbers and do not start another round unless the user asks for one
+Name Fix Reviews among the rounds too. Relay its `summary`. Its `advisoryDefault`
+sets this round's advisory policy (Phase 2). When a round's
+`criticalAttribution.selfInflicted` is not zero, say that the last fix wrote those
+lines, and look at that fix before repairing it again. When `recommendation.kind`
+is `stop-noise-floor`, say so with its numbers and do not start another round
+unless the user asks for one. `stop-fix-reviewed` means the last fix was read and
+no critical survives
 ([standalone review: Fix Round convergence](../../docs/standalone-review.md#fix-round-convergence)).
 
 The previous round's policy publication, recorded in its plan, is what this
@@ -166,16 +170,15 @@ in-scope fix is practical. Defer or dismiss only with a concrete evidence-based
 reason. An explicit user instruction about a specific advisory overrides this
 default. Never add an advisory or refuted critical to `defectFamily`.
 
-In a later Fix Round whose convergence report gives `advisoryDefault:
-"deferred"`, every advisory is `deferred` by default, its reason citing the
-report. Accept one only when the user explicitly says to; the evidence alone no
+In every later Fix Round the convergence report gives `advisoryDefault:
+"deferred"`, also while a critical survives: repair the critical and nothing
+else. There, every advisory is `deferred` by default, its reason citing the report. Accept one only when the user explicitly says to; the evidence alone no
 longer suffices. Quote the user's words in that entry's `instruction`. The
 engine refuses to publish an accepted advisory with a `null` instruction in
 such a round, and it cannot see the conversation, so never write an instruction
 the user did not give. List the deferred advisories in the plan, or in the report
 when no fix follows and no plan is written, and offer to file them as one
-issue. A first round, or a round with a surviving critical, keeps the default
-above (`triage-on-merit`).
+issue. A first round keeps the default above (`triage-on-merit`).
 
 ### Publish the advisory decisions
 

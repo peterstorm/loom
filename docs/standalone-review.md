@@ -157,7 +157,7 @@ with Git in the repository `--repo <repository>` names on `start standalone-disp
 by default the directory the command runs from. The closed round is looked up and recorded
 there too. That must be the repository the rounds reviewed: a round whose reviewed head it does not hold is refused, and the refusal names
 the repository. When that report's `advisoryDefault` is
-`deferred` (a later round with no surviving critical), an `accepted` entry with a
+`deferred` (every later round), an `accepted` entry with a
 `null` instruction is refused, and the refusal names it. The round and the instruction
 are declared: the engine records them and checks them against each other, but cannot
 see the conversation. A malformed declaration is refused naming the first field at
@@ -228,26 +228,34 @@ line last written by a first-parent commit after the previous round's head is
 line or no canonical repository path, on a file whose reviewed bytes the head
 does not hold (an edit staged, unstaged or untracked at review), on a file
 absent at the head, or past the file's end, is **untraceable**. `selfInflictedShare` is self-inflicted over
-traceable, `null` when nothing was traceable. The summary names a round's
+traceable, `null` when nothing was traceable. `criticalAttribution` counts the
+surviving criticals the same way, with `inherited` for those a successor carries
+on from an earlier review ([ADR-0173](adr/ADR-0173-a-later-fix-round-keeps-its-change-small.md)).
+A Fix Review is a round of kind `fix-review`. It asks for criticals alone, so it
+has no trend, and the next round is compared with the latest one before it that
+was no Fix Review. The summary names a round's
 untraceable advisories, and calls its share `mostly unmeasured` when they
 outnumber the traceable ones.
 
 `recommendation` judges the latest round. `stop-noise-floor` means no critical
 survives and either its advisories did not fall (`advisories-not-falling`) or
 more than half of its traceable advisories are self-inflicted
-(`mostly-self-inflicted`). Every reason that held is named. Otherwise it is
+(`mostly-self-inflicted`). Every reason that held is named. A later round that
+found nothing stops with `no-advisories`. `stop-fix-reviewed` means the latest
+round is a Fix Review and no critical survives. Otherwise it is
 `continue`, with the reason `surviving-criticals`, `first-round` or
 `converging`; `converging-mostly-unmeasured` when it is converging but more of
 its advisories are untraceable than traceable, so its share is mostly
 unmeasured; or `falling-untraced` when the advisories fell but none could be
-traced. `advisoryDefault` is `deferred` in a later round with no surviving
-critical and `triage-on-merit` otherwise. `summary` is the whole report in one
-line.
+traced. `advisoryDefault` is `triage-on-merit` in a first round and `deferred` in
+every later one, also while a critical survives. `summary` is the whole report in
+one line. New reports are `schemaVersion: 2`. A `schemaVersion: 1` report in a
+published disposition is still read, by the rules it was written with.
 
 The rounds must be one branch's history: each reviewed head must descend from
 the one before, and no round may be named twice. A Run that is not a completed,
 authenticated Standalone Review refuses the report, as does Git output the
-engine cannot read exactly. So does a broken review: an advisory on a file the
+engine cannot read exactly. So does a broken review: a Finding on a file the
 review recorded no bytes for, or a head that holds a directory or submodule
 where the review read a file.
 
@@ -327,7 +335,9 @@ input, ready to paste:
   takes the same `--repo`.
   A record that cannot be read makes the answer undecided (exit 1).
 - **The first round.** A disposition that declares `round: {"kind":"first"}` is
-  refused when this branch already closed a round before the reviewed head. The
+  refused when this branch already closed a round before the reviewed head. When
+  that head was amended and Git pruned it, the branch checked out now is asked, and
+  the refusal asks for a new review. The
   refusal names that round's publication. A round whose Run Directory is gone
   cannot be named, so it does not count.
 

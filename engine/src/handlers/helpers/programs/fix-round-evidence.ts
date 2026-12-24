@@ -17,8 +17,8 @@ import { dirname } from "node:path";
 import { canonicalStructuralEquals, type NonEmpty } from "../../../core/orchestration-contract";
 import { mapNonEmpty } from "../../../core/orchestration-contract/identity";
 import {
-  FIX_ROUND_LIMIT, assessConvergence, attributeRound, parseBlamePorcelain, parseCommitListing, reviewedRoundOf,
-  type AsReviewedFile, type ConvergenceReport, type HeadBytes, type HeadReader, type LaterFixRound, type ReviewedRound, type RoundReview, type UnreadableRound,
+  FIX_ROUND_LIMIT, assessConvergence, attributeRound, firstRoundOf, parseBlamePorcelain, parseCommitListing, reviewedRoundOf,
+  type AsReviewedFile, type ConvergenceReport, type HeadBytes, type HeadReader, type LaterFixRound, type ReviewedRound, type RoundIdentity, type UnreadableRound,
 } from "../../../core/fix-round-convergence";
 import type { GitSha } from "../../../core/git-sha";
 import { failure, success, type DomainResult } from "../../../core/orchestration-contract/identity";
@@ -45,7 +45,7 @@ type RoundLocation = Readonly<{ runsRoot: string; run: string; expected: Standal
 async function readRound({ runsRoot, run, expected }: RoundLocation): Promise<ProgramParse<ReviewedRound>> {
   const authenticated = await readAuthenticatedStandaloneRun(runsRoot, run);
   if (!authenticated.ok) return refused(`Fix Round ${run}: ${authenticated.message}`);
-  const { done, lineage } = authenticated.value;
+  const { done, lineage, registration } = authenticated.value;
   if (expected !== null && !canonicalStructuralEquals(lineage.publication, expected)) {
     return refused(`Fix Round ${run}: its published result is not the one the disposition chain recorded`);
   }
@@ -53,14 +53,16 @@ async function readRound({ runsRoot, run, expected }: RoundLocation): Promise<Pr
   if (!projection.ok) return refused(`Fix Round ${run}: ${projection.error.message}`);
   const emittedHere = (origin: (typeof projection.value.inventory)[number]["origin"]): boolean =>
     "publication" in origin && canonicalStructuralEquals(origin.publication, lineage.publication);
+  const { inventory, counts } = projection.value;
+  const located = (rows: typeof inventory) => rows.filter(row => emittedHere(row.origin)).map(({ finding: { file, line } }) => ({ file, line }));
+  const criticals = located(inventory.filter(({ finding, state }) => finding.severity === "critical" && state === "active"));
   const round = reviewedRoundOf({
     runId: lineage.publication.runId,
     headRevision: done.authority.changedPaths.headRevision,
-    survivingCriticals: projection.value.counts.survivingCritical,
+    scope: registration.input.kind === "fix" ? "fix" : "branch",
     snapshot: lineage.snapshot,
-    advisories: projection.value.inventory
-      .filter(row => row.finding.severity === "advisory" && emittedHere(row.origin))
-      .map(({ finding }) => ({ file: finding.file, line: finding.line })),
+    criticals, inheritedCriticals: counts.survivingCritical - criticals.length,
+    advisories: located(inventory.filter(({ finding }) => finding.severity === "advisory")),
   });
   return round.ok ? { ok: true, value: round.value } : refused(`Fix Round ${run}: ${describeUnreadable(round.error)}`);
 }
@@ -84,7 +86,7 @@ export type RoundGit = Readonly<{ git: GitSpawn; root: string }>;
  * later answer is read in that repository, so a round whose head it lacks was
  * reviewed elsewhere: run from the repository the rounds reviewed.
  */
-export function holdsReviewedHead(port: RoundGit, round: Pick<RoundReview, "runId" | "headRevision">): ProgramParse<true> {
+export function holdsReviewedHead(port: RoundGit, round: RoundIdentity): ProgramParse<true> {
   const outcome = port.git(["cat-file", "-e", round.headRevision], { cwd: port.root, maxBuffer: LISTING_OUTPUT_LIMIT });
   if (gitExitedWith(outcome, [0])) return { ok: true, value: true };
   if (gitCleanNegative(outcome)) {
@@ -152,20 +154,20 @@ const headReader = (port: RoundGit, head: GitSha): HeadReader<GitRefusal> => Obj
 });
 
 function laterRound(port: RoundGit, previous: ReviewedRound, round: ReviewedRound): ProgramParse<LaterFixRound> {
-  const { headRevision } = round.review;
-  const ordered = descends(port, previous.review.headRevision, headRevision);
+  const { runId, headRevision } = round;
+  const ordered = descends(port, previous.headRevision, headRevision);
   if (!ordered.ok) return ordered;
   if (!ordered.value) {
-    return refused(`Fix Round ${round.review.runId} reviewed ${headRevision}, which does not descend from ${previous.review.headRevision}, `
-      + `the head Fix Round ${previous.review.runId} reviewed: name the rounds of one branch, oldest first`);
+    return refused(`Fix Round ${runId} reviewed ${headRevision}, which does not descend from ${previous.headRevision}, `
+      + `the head Fix Round ${previous.runId} reviewed: name the rounds of one branch, oldest first`);
   }
-  const writtenSincePrevious = firstParentCommitsBetween(port, previous.review.headRevision, headRevision);
+  const writtenSincePrevious = firstParentCommitsBetween(port, previous.headRevision, headRevision);
   if (!writtenSincePrevious.ok) return writtenSincePrevious;
   const attributed = attributeRound(round, writtenSincePrevious.value, headReader(port, headRevision));
   if (attributed.ok) return { ok: true, value: attributed.value };
   const { error } = attributed;
   return refused(error.kind === "git-refusal" ? error.message
-    : `Fix Round ${round.review.runId}: an advisory names ${error.file}, which the review recorded no bytes for`);
+    : `Fix Round ${runId}: a Finding names ${error.file}, which the review recorded no bytes for`);
 }
 
 /** The convergence report of `runs`, a branch's Fix Rounds oldest first, each a completed Standalone Review Run under `runsRoot`. */
@@ -198,7 +200,7 @@ async function convergenceOf(locations: NonEmpty<RoundLocation>, port: RoundGit)
   // A first round alone asks Git nothing; once Git attributes, it must be the rounds' own repository.
   if (rest.length > 0) {
     for (const round of rounds) {
-      const held = holdsReviewedHead(port, round.review);
+      const held = holdsReviewedHead(port, round);
       if (!held.ok) return held;
     }
   }
@@ -208,5 +210,5 @@ async function convergenceOf(locations: NonEmpty<RoundLocation>, port: RoundGit)
     if (!attributed.ok) return attributed;
     later.push(attributed.value);
   }
-  return { ok: true, value: assessConvergence({ first: Object.freeze({ ...first.review, advisories: first.advisories.length }), later }) };
+  return { ok: true, value: assessConvergence({ first: firstRoundOf(first), later }) };
 }
