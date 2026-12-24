@@ -34,10 +34,17 @@ describe("the fixture Pi route", () => {
     });
   });
 
+  it("leaves a later error of the server thread to be reported", async () => {
+    const server = new Worker("require('node:worker_threads').parentPort.postMessage(80)", { eval: true });
+    expect(await postedPort(server)).toBe(80);
+    expect(server.listenerCount("error")).toBe(0);
+    await server.terminate();
+  });
+
   it.each([
     ["ends before it listens", "process.exit(3)", "ended before it listened (exit code 3)"],
     ["fails", "throw new Error('no socket')", "no socket"],
-    ["posts something else", "require('node:worker_threads').parentPort.postMessage('soon')", 'posted no TCP port: "soon"'],
+    ["posts something else", "require('node:worker_threads').parentPort.postMessage('soon')", "posted no TCP port"],
   ])("refuses a server thread that %s", async (_what, script, message) => {
     await expect(postedPort(new Worker(script, { eval: true }))).rejects.toThrow(message);
   });

@@ -23,17 +23,18 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
+import { z } from "zod";
 import { DESKTOP_VLLM_ROUTE } from "../../src/core/model-profiles";
 import { FIXTURE_PI_AGENT_DIR_ENV } from "../fixtures/fixture-pi-agent-directory";
 
 /** The port `server` posts once it listens. A thread that ends first is an error: waiting on it would let Vitest exit cleanly with no test run. */
 export async function postedPort(server: Worker): Promise<number> {
+  // Stops both waits, so a later error of the thread is not taken by a listener nobody reads.
   const waiting = new AbortController();
   const ended = once(server, "exit", waiting).then(([code]) => { throw new Error(`fixture Pi route ended before it listened (exit code ${String(code)})`); });
   try {
     const [port]: unknown[] = await Promise.race([once(server, "message", waiting), ended]);
-    if (typeof port !== "number") throw new Error(`fixture Pi route posted no TCP port: ${JSON.stringify(port)}`);
-    return port;
+    return z.number("the fixture Pi route posted no TCP port").parse(port);
   } finally {
     waiting.abort();
   }

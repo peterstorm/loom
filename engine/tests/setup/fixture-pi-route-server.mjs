@@ -6,5 +6,4 @@ const server = createServer((request, response) => {
   const listed = request.url === "/v1/models";
   response.writeHead(listed ? 200 : 404, { "content-type": "application/json" });
   response.end(JSON.stringify(listed ? { object: "list", data: [{ id: workerData.model, object: "model" }] } : {}));
-});
-server.listen(0, "127.0.0.1", () => parentPort.postMessage(server.address().port));
+}).listen(0, "127.0.0.1", () => parentPort.postMessage(server.address().port));
