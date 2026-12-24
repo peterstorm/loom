@@ -2025,10 +2025,11 @@ function loadedTask(
  * key outside it is refused, since the loaded Task is built from parsed
  * values only and an unlisted field would vanish on the next write.
  */
-const STORED_TASK_FIELDS: ReadonlySet<string> = new Set(Object.keys({
+const STORED_TASK_FIELDS: Readonly<Record<string, boolean>> = Object.freeze({
   id: true, description: true, agent: true, wave: true, depends_on: true, spec_anchors: true,
   spec_contributions: true, spec_anchor_hashes: true, verification_policy: true, new_tests_required: true,
-  plan_context: true, file_list: true, deleted_files: true, reshaped_types: true, test_result: true, test_evidence: true, new_test_observation: true,
+  reshaped_types: true,
+  plan_context: true, file_list: true, deleted_files: true, test_result: true, test_evidence: true, new_test_observation: true,
   files_modified: true, review_status: true, review_generation: true, review_run: true,
   accepted_review_authority: true, review_basis: true, review_error: true, review_evidence_failures: true,
   review_prior_unassessed: true, findings: true, critical_findings: true, advisory_findings: true, refuted_findings: true,
@@ -2040,11 +2041,11 @@ const STORED_TASK_FIELDS: ReadonlySet<string> = new Set(Object.keys({
   implementation_retry_predecessor_receipt_id: true, implementation_attestation: true, reopen_scope: true,
   reopen_baseline: true, implementation_attempt_history: true, skeleton_outcomes: true, status: true, proof: true,
   revalidation_required: true,
-} as const satisfies { readonly [Field in keyof Task]-?: true }));
+} as const satisfies { readonly [Field in keyof Task]-?: true });
 
 /** The first stored key no Task field names, as its refusal, or null. */
 function unknownTaskFieldError(t: Readonly<Record<string, unknown>>, label: string): string | null {
-  const unknown = Object.keys(t).find((key) => !STORED_TASK_FIELDS.has(key));
+  const unknown = Object.keys(t).find((key) => STORED_TASK_FIELDS[key] !== true);
   return unknown === undefined
     ? null
     : `${label}: unknown Task field ${JSON.stringify(unknown)}; the State File stores only the fields this engine writes`;

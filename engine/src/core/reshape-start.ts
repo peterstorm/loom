@@ -59,24 +59,24 @@ function taking(graph: TaskGraph, task: Task, path: string): Taking {
     : { kind: "cannot", why: plain };
 }
 
-/** One Task's refusal: what its reshapes leave broken, the command that takes the files, and the ones it cannot take. */
-function refusalOf(graph: TaskGraph, task: Task, sources: RemovalSources): string | null {
-  const unanswered = nonEmpty([...unansweredReshapes(reshapeView(task), graph.tasks.map(reshapeView), sources)]);
-  if (unanswered === null) return null;
+/** One Task's refusal, none when its reshapes leave nothing broken: what they do, the command that takes the files, and the ones it cannot take. */
+function refusalOf(graph: TaskGraph, task: Task, sources: RemovalSources): readonly string[] {
+  const unanswered = unansweredReshapes(reshapeView(task), graph.tasks.map(reshapeView), sources);
+  if (unanswered.length === 0) return [];
   const takings = [...new Set(unanswered.flatMap(({ references }) => references))].map((path) => taking(graph, task, path));
   const added = takings.flatMap((entry) => (entry.kind === "takes" ? [entry.argument] : []));
   const barred = takings.flatMap((entry) => (entry.kind === "cannot" ? [entry.why] : []));
-  return [
+  return [[
     `${task.id} ${unanswered.map(describeUnanswered).join("; it also ")}. Nothing in ${task.id}'s file_list or its Wave's deleted_files answers for them, so its attempt could not leave them working.`,
     ...(added.length === 0
       ? []
       : [`Take them: helper orchestration rescope-task --task ${task.id} ${added.join(" ")} --reason "<why>".`]),
     ...(barred.length === 0 ? [] : [`It cannot take these: ${barred.join("; ")}.`]),
     "Waive a file the change cannot break with --waive-file <path> in the same command.",
-  ].join(" ");
+  ].join(" ")];
 }
 
 /** Why the Tasks `taskIds` may not start over `sources`, one refusal per Task, or null when they may. */
 export function reshapeStartRefusals(graph: TaskGraph, taskIds: readonly string[], sources: RemovalSources): NonEmpty<string> | null {
-  return nonEmpty(judgedTasks(graph, taskIds).flatMap((task) => refusalOf(graph, task, sources) ?? []));
+  return nonEmpty(judgedTasks(graph, taskIds).flatMap((task) => refusalOf(graph, task, sources)));
 }
