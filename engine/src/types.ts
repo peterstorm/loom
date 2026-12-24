@@ -36,6 +36,7 @@ import type { MutationPolicy, OwnerObligation } from "./core/owner-verification/
 import type { SiblingEntryPoint } from "./core/sibling-entry-point";
 import type { InvariantId } from "./core/invariant-id";
 import type { TaskId } from "./core/task-id";
+import type { TypeReshape } from "./core/type-reshapes";
 import type { AdvisoryDisposition } from "./core/advisory-disposition-shape";
 import type { ProjectRelativePath } from "./core/phase-artifact-paths";
 // The G2 values (AD-4) are owned by their dependency-free leaf, which imports
@@ -411,6 +412,13 @@ interface TaskCommonMetadataBase {
    * before the field existed.
    */
   readonly deleted_files?: OrchestrationNonEmpty<string>;
+  /**
+   * The Type Reshapes this Task declared (loom#375, ADR-0168), judged again
+   * before its first attempt. Non-empty when present; each `path` is in
+   * `file_list` (`parseStoredReshapedTypes` proves it on load). Absent is none,
+   * as on every graph stored before the field existed.
+   */
+  readonly reshaped_types?: OrchestrationNonEmpty<TypeReshape>;
   /** Test outcome + trust provenance; absent until an impl agent completes. */
   readonly test_result?: TaskTestResult;
   readonly test_evidence?: string;
@@ -1083,12 +1091,15 @@ export type TaskRescopedEdit = Readonly<{
   taskId: string;
   /** Paths added, in file-list order; disjoint from `removed`. */
   added: readonly string[];
-  /** Paths removed, in their former file-list order. At least one of `added`, `removed` and `deleted` is non-empty. */
+  /** Paths removed, in their former file-list order. At least one of `added`, `removed`, `deleted` and `waived` is non-empty. */
   removed: readonly string[];
   /** Paths newly declared as Declared Deletions (`--delete-file`, loom#340), in
    *  file-list order. Omitted, never empty, when none was (including audits
    *  written before this field existed). */
   deleted?: OrchestrationNonEmpty<string>;
+  /** Files newly waived for every type the Task reshapes (`--waive-file`, loom#375), in request
+   *  order. Omitted, never empty, when none was. */
+  waived?: OrchestrationNonEmpty<string>;
   /** The added paths a completed Wave's Task lists, named explicitly with `--add-sealed-file`
    *  (ADR-0081); a subset of `added`. Omitted, never empty, when no added path was sealed
    *  (including audits written before this field existed). */

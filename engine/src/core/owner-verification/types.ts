@@ -291,6 +291,11 @@ export type MatrixTestReport =
   | Readonly<{ kind: "unreadable"; reason: string }>
   | Readonly<{ kind: "produced"; bytes: Uint8Array; runRoot: RunRoot }>;
 
+/** A run the engine stopped at a limit: its time, or the machine's memory. */
+export type StoppedRun =
+  | Readonly<{ kind: "timed-out"; elapsedMs: number }>
+  | Readonly<{ kind: "out-of-memory"; heldBytes: number }>;
+
 /**
  * One run of the matrix test through the frozen `affectedRunner`, as the
  * shell observed it. Only the structured report decides kill and survival;
@@ -299,7 +304,7 @@ export type MatrixTestReport =
  */
 export type MatrixTestRun =
   | Readonly<{ kind: "spawn-failed"; message: string }>
-  | Readonly<{ kind: "timed-out"; elapsedMs: number }>
+  | StoppedRun
   | Readonly<{ kind: "exited"; exitCode: number | null; signal: string | null; report: MatrixTestReport }>;
 
 /**
@@ -312,6 +317,8 @@ export type MatrixTestRun =
  * - `unexpected-error`: a step built to return its failure as data threw
  *   anyway, an engine defect or an unanticipated exception; the detail
  *   names the step and the error.
+ * - `baseline-timed-out`: the unmutated run was stopped at a limit, its time
+ *   or the machine's memory; the detail says which.
  * - `owner-unparseable`: the owner module has syntax errors, so its
  *   mutation sites cannot be trusted.
  * - `unsupported-language`: the obligation's owner, matrix test or a due
@@ -351,7 +358,8 @@ export type OwnerInfrastructureFailure = Readonly<{ kind: OwnerInfrastructureFai
 
 /**
  * One mutant's run. Two outcomes kill: `killed` (a failing non-collection
- * testcase) and `timed-out` (the run exceeded its time limit). They stay
+ * testcase) and `timed-out` (the run was stopped at its time limit, or for
+ * taking the machine's memory). They stay
  * apart so the evidence shows which, and neither ever survives or blocks.
  * `invalid` (the report shows only collection or import errors, naming the
  * failed files) is neither killed nor survived.
@@ -405,7 +413,7 @@ declare const VERIFIED_MUTATION: unique symbol;
  * A completed mutation run of one owner. Branded: only `VerifiedMutationOfFn`
  * builds one, so its counts always agree.
  * - `killed` counts the mutants a failing testcase killed and `timedOut` the
- *   mutants killed by exceeding their time limit: both are kills, the same
+ *   mutants whose run was stopped at a limit: both are kills, the same
  *   two kills `MutantOutcome` names, and a timed-out mutant is counted in
  *   `timedOut` only.
  * - `invalid` counts the mutants that only failed to collect; `survivors`

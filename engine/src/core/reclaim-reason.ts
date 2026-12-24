@@ -63,3 +63,12 @@ export function recordedReclaimOf(failureKinds: readonly string[]): RecordedRecl
   const reason = failureKinds.flatMap((kind) => kind.startsWith(REASON_PREFIX) ? [kind.slice(REASON_PREFIX.length)] : []).at(0);
   return reason !== undefined && isReclaimReason(reason) ? reason : "unrecorded";
 }
+
+/** The reclaims of a reservation under which no agent took a turn. */
+const WITHOUT_A_RUN: readonly ReclaimReason[] = ["spawn-withdrawn", "unclaimed", "agent-never-started"];
+
+/** Whether a receipt's failure kinds record an attempt no agent ever ran, so it changed nothing. */
+export function recordsNoRun(failureKinds: readonly string[]): boolean {
+  const reclaim = recordedReclaimOf(failureKinds);
+  return WITHOUT_A_RUN.some((reason) => reason === reclaim);
+}
