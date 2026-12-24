@@ -19,8 +19,9 @@
  *
  * Each run of a mutant is limited by what the same tests took unmutated
  * (ADR-0172), and launches only while the time left before the deadline holds
- * its whole limit; the unmutated run gets what is left. Otherwise, and on every fault, the result is `unavailable`, which
- * never blocks a stop. `runTaskMutationCheck` never throws.
+ * its whole limit; the unmutated run gets what is left. Otherwise, and on every
+ * fault, the result is `unavailable`, which never blocks a stop.
+ * `runTaskMutationCheck` never throws.
  *
  * Steps 1 to 3 know no Task: `runChangedLineMutation` takes the base, the
  * files and the runner, and the Change Gate (ADR-0162) runs the same steps
@@ -79,6 +80,7 @@ function exhausted({ deadlineMs, now }: TaskMutationBudget, neededMs: number): s
   const left = deadlineMs - now();
   return left >= neededMs ? null : `its deadline cannot hold another run (${Math.max(left, 0)} ms left, it needs ${neededMs} ms)`;
 }
+
 /**
  * The sequencing policy for one file: the unmutated run first, then each
  * mutant in plan order. A red or unobservable baseline, an unobservable
