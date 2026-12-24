@@ -3,7 +3,9 @@
  * retries do not answer for (loom#433). A refused attempt's findings reach its
  * retry (ADR-0110), but nothing makes the retry repeat or withdraw them, so
  * whoever reads the result is told which ones are still open. Read from the
- * run's own transcripts, so every reading of a finished run says the same.
+ * run's own transcripts, so every reading of a finished run says the same. A slot
+ * that `orchestration restart` carried over has its refused attempt in the
+ * earlier run, and is not looked at.
  */
 import { captureKey } from "../core/harness-capture";
 import { nonEmpty, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";

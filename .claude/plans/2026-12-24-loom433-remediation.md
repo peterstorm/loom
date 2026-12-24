@@ -49,6 +49,12 @@ The engine listed one critical of the comment-analyzer's refused first attempt t
 - `code-simplifier-4`: **accepted**. Done as proposed.
 - `code-simplifier-5`: **accepted**. The function now reads the report once.
 
+## Second review
+
+`broken-answer-2` over the whole branch: no criticals, 26 advisories. Fixed: quadratic time over whitespace after a quote; an archived v1 run reported as unread; a finding of unknown severity answered by an advisory; one claim at two places answered once; the count of damaged entries; the nullable text, now a `listed` or `guessed` variant; the command texts, which named the transcript for one of two cases. Not built: marking a guessed answer whose every guessed finding is answered (it would mark every retry of a broken answer), and the report in `inspect --json`; both are documented.
+
+The remediation used a declared Change Gate exception for the mutation step: 9 of 16 mutants were judged before the time limit, all killed. The required gate on GitHub judges the step again.
+
 ## Validation
 
 Typecheck, lint, the docs tests and the direct suites, then the Change Gate with `--base HEAD --fix`.

@@ -24,9 +24,9 @@ import { WAVE_REVIEWER_RETRY_REASON_BYTES } from "../../src/core/reviewer-retry"
 const bytes = (raw: unknown) => new TextEncoder().encode(typeof raw === "string" ? raw : JSON.stringify(raw));
 const utf8Length = (text: string) => new TextEncoder().encode(text).byteLength;
 const escapedLength = (text: string) => utf8Length(JSON.stringify(text).slice(1, -1));
-const readable = (...findings: RejectedAttemptFinding[]): RejectedAttemptFindings => ({ readable: findings, unreadable: 0, text: null });
+const readable = (...findings: RejectedAttemptFinding[]): RejectedAttemptFindings => ({ kind: "listed", readable: findings, unreadable: 0 });
 /** The same read from an answer that has no findings list, which is kept beside them. */
-const guessed = (text: string, ...findings: RejectedAttemptFinding[]): RejectedAttemptFindings => ({ ...readable(...findings), text });
+const guessed = (text: string, ...findings: RejectedAttemptFinding[]): RejectedAttemptFindings => ({ kind: "guessed", readable: findings, unreadable: 0, text });
 const at = (file: string, line: number | null = null) => ({ file, line });
 
 describe("readRejectedAttemptFindings", () => {
@@ -52,7 +52,7 @@ describe("readRejectedAttemptFindings", () => {
       { severity: "critical", claim: "   " }, "not an object", { claim: 4 },
     ] };
     expect(readRejectedAttemptFindings(bytes(payload))).toEqual({
-      readable: [{ severity: "unstated", location: null, claim: "still a claim" }], unreadable: 3, text: null,
+      kind: "listed", readable: [{ severity: "unstated", location: null, claim: "still a claim" }], unreadable: 3,
     });
   });
 
@@ -134,6 +134,28 @@ describe("readRejectedAttemptFindings", () => {
     }
   });
 
+  it("counts an entry with a damaged claim key beside one with a damaged severity key", () => {
+    const text = '{"findings":[{"severity":"critical","claim: "lost"},{"severity: "advisory","claim":"second"}]}';
+    const { readable: read, unreadable } = readRejectedAttemptFindings(bytes(text));
+    expect(read.length + unreadable).toBeGreaterThanOrEqual(2);
+    expect(read).toContainEqual(expect.objectContaining({ claim: "second" }));
+  });
+
+  it("counts by its keys an entry of which no object could be told", () => {
+    expect(readRejectedAttemptFindings(bytes('the "severity": and "claim": of it, and another "claim": here'))).toMatchObject({ readable: [], unreadable: 2 });
+  });
+
+  it("reads a blank answer as one that lists nothing", () => {
+    expect(readRejectedAttemptFindings(bytes(" \n"))).toEqual(readable());
+  });
+
+  it("takes no longer than the answer's length deserves over a run of whitespace after a quote", () => {
+    // Quadratic time took about six seconds here, and minutes at the size limit.
+    const started = performance.now();
+    readRejectedAttemptFindings(bytes(`{"findings":[{"claim":"a"${" ".repeat(160_000)}x`));
+    expect(performance.now() - started).toBeLessThan(1_500);
+  });
+
   it("reads a line number no strict JSON allows", () => {
     expect(readRejectedAttemptFindings(bytes('{"claim":"c","file":"a.ts","line": 007'))).toMatchObject({ readable: [{ claim: "c", location: at("a.ts", 7) }] });
   });
@@ -171,9 +193,27 @@ describe("unansweredFindings", () => {
 
   it.each([
     ["the same line of another file", { ...one, file: "src/b.ts", claim: "x" }],
+    ["another line of the file", { ...one, line: 5, claim: "x" }],
     ["a remark on a critical's line", { ...one, severity: "advisory", claim: "x" }],
   ])("does not take %s for an answer", (_case, admitted) => {
     expect(unansweredFindings(answer(one), answer(admitted))).toMatchObject({ kind: "findings" });
+  });
+
+  it("takes an advisory in other words on its line for an answer to an advisory, and not to a finding whose severity is unknown", () => {
+    const reworded = answer({ ...two, claim: "the lookup is made twice" });
+    expect(unansweredFindings(answer(two), reworded)).toBeNull();
+    expect(unansweredFindings(answer({ ...two, severity: "blocker" }), reworded)).toMatchObject({ kind: "findings", findings: [{ severity: "unstated" }] });
+  });
+
+  it.each([["another file", { file: "src/c.ts" }], ["another line", { line: 40 }]])("asks for a claim made twice twice, once in %s", (_case, elsewhere) => {
+    const again = { ...one, ...elsewhere };
+    expect(unansweredFindings(answer(one, again), answer(one))).toMatchObject({ findings: [{ location: at(again.file, again.line) }] });
+    expect(unansweredFindings(answer(one, again), answer(again, one))).toBeNull();
+    expect(unansweredFindings(answer(one), answer(again))).toBeNull();
+  });
+
+  it("says nothing of an archived v1 answer, which is words and lists nothing", () => {
+    expect(unansweredFindings(bytes("CRITICAL: a.ts drops the lock."), bytes("CRITICAL_COUNT: 1\nCRITICAL: a.ts drops the lock."))).toBeNull();
   });
 
   it("tells two claims apart that only differ after what a note shows of them", () => {
@@ -244,7 +284,7 @@ describe("rejectedAttemptFindingsNote", () => {
   });
 
   it("counts the entries it cannot read, so every entry is listed or counted", () => {
-    expect(rejectedAttemptFindingsNote({ readable: [finding("naming drifts")], unreadable: 2, text: null })).toBe([
+    expect(rejectedAttemptFindingsNote({ kind: "listed", readable: [finding("naming drifts")], unreadable: 2 })).toBe([
       "",
       "",
       "The refused attempt also reported 3 finding(s) (1 advisory, 2 without a readable claim); none was recorded, because the whole attempt was refused:",
@@ -266,7 +306,7 @@ describe("rejectedAttemptFindingsNote", () => {
     const location = fc.option(fc.record({ file: fc.string({ minLength: 1, maxLength: 80 }),
       line: fc.option(fc.integer({ min: 1, max: 10_000 }), { nil: null }) }), { nil: null });
     const entry = fc.record({ severity, location, claim: fc.string({ minLength: 1, maxLength: 600 }) });
-    const reported = fc.record({ readable: fc.array(entry, { maxLength: 128 }), unreadable: fc.nat({ max: 128 }), text: fc.constant(null) })
+    const reported = fc.record({ kind: fc.constant("listed" as const), readable: fc.array(entry, { maxLength: 128 }), unreadable: fc.nat({ max: 128 }) })
       .filter(({ readable, unreadable }) => readable.length + unreadable > 0);
     fc.assert(fc.property(reported, (findings) => {
       const total = findings.readable.length + findings.unreadable;

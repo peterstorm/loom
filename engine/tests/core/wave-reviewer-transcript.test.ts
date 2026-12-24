@@ -214,7 +214,7 @@ describe("resolveWaveReviewerTranscript — current protocol (v2)", () => {
         rejectedAttemptFindingsNote({ readable: [
           { severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "new defect" },
           { severity: "critical", location: { file: "src/outside.ts", line: 4 }, claim: "new defect" },
-        ], unreadable: 0, text: null }),
+        ], unreadable: 0, kind: "listed" }),
     });
   });
 
@@ -329,7 +329,7 @@ describe("reviewerRejectionReason", () => {
   it("names the admitted findings a refused transition discarded (ADR-0110)", () => {
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2, { request_id: "request:code-reviewer:2" })]));
     expect(reviewerRejectionReason(task, ROLE, currentPayload([critical]), v2)).toBe("current evidence does not match issued request/context" +
-      rejectedAttemptFindingsNote({ readable: [{ severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "new defect" }], unreadable: 0, text: null }));
+      rejectedAttemptFindingsNote({ readable: [{ severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "new defect" }], unreadable: 0, kind: "listed" }));
   });
 
   it("reports the transition error when a reviewer resolves a prior Finding it re-emits", () => {
@@ -355,7 +355,7 @@ describe("an omitted issued prior refuses attempt 1 and retries naming it (ADR-0
   const omitting = json({ schemaVersion: 2, kind: "wave-review", packetId: PACKET, generation: GENERATION, prior_findings: [], findings: [critical] });
   const omission = priorOmissionMessage([PRIOR_ID]);
   const refusal = `${omission} at /prior_findings` +
-    rejectedAttemptFindingsNote({ readable: [{ severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "new defect" }], unreadable: 0, text: null });
+    rejectedAttemptFindingsNote({ readable: [{ severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "new defect" }], unreadable: 0, kind: "listed" });
 
   it("refuses attempt 1 as evidence-failed, naming the omitted ID, that its retry is final, and the attempt's findings", () => {
     const task = reviewTask(currentRun([ROLE], [currentSlot(v2)]));

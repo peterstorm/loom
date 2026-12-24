@@ -17,8 +17,12 @@ export type LooseObject = ReadonlyMap<string, string | number | boolean | null>;
 
 type Frame = { readonly members: Map<string, string | number | boolean | null>; key: string | null };
 
-/** What may follow a string that has ended: its colon, a closing bracket, the next bracket or key with or without a comma, or the end. */
-const AFTER_STRING = /\s*(?:$|[:}\]]|,\s*(?:$|[{}[\]]|"[^"\\\n]*$)|,?\s*"[^"\\\n]*"\s*:)/y;
+/**
+ * What may follow a string that has ended: its colon, a closing bracket, a comma
+ * and the next bracket, the next key with or without a comma, or the end. No two
+ * runs of whitespace meet in it, or a long one would take quadratic time.
+ */
+const AFTER_STRING = /\s*(?:$|[:}\]]|,\s*(?:$|[{}[\]]|"[^"\\\n]*$)|(?:,\s*)?"[^"\\\n]*"\s*:)/y;
 const SCALAR = /-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|true|false|null/y;
 const COLON = /\s*:/y;
 
@@ -48,22 +52,21 @@ function stringValue(raw: string): string {
 export function looseObjects(text: string): readonly LooseObject[] {
   const objects: LooseObject[] = [];
   const open: Frame[] = [];
-  const begin = (): Frame => {
+  const enter = (): Frame => {
     const frame: Frame = { members: new Map(), key: null };
     objects.push(frame.members);
+    open.push(frame);
     return frame;
   };
-  const top = (): Frame => {
-    const frame = open.at(-1) ?? begin();
-    if (open.length === 0) open.push(frame);
-    return frame;
-  };
+  const top = (): Frame => open.at(-1) ?? enter();
   const assign = (value: string | number | boolean | null): void => {
-    const current = top();
-    const { key } = current;
+    const { key, members } = top();
     if (key === null) return;
-    const frame = current.members.has(key) ? begin() : current;
-    if (frame !== current) open.splice(-1, 1, frame);
+    if (members.has(key)) {
+      open.pop();
+      enter();
+    }
+    const frame = top();
     frame.members.set(key, value);
     frame.key = null;
   };
@@ -71,7 +74,7 @@ export function looseObjects(text: string): readonly LooseObject[] {
     const character = text[at];
     if (character === "{") {
       top().key = null;
-      open.push(begin());
+      enter();
     } else if (character === "}") {
       open.pop();
     } else if (character === '"') {
