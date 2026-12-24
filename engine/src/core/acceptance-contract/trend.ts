@@ -33,11 +33,10 @@ function standingAt(
 ): AcceptanceStanding | null {
   const observed = facts.flatMap((fact) => fact.kind === "projected" ? fact.testcases : []);
   const collected = acceptance.flatMap((file) => collectedIn(file, observed));
-  const passedBefore = (test: TestcaseRef): boolean =>
-    previous?.tests.some((earlier) => sameTestcase(earlier, test) && earlier.state.kind === "passing") ?? false;
   const stateOf = (test: TestcaseRef): AcceptanceTestStanding["state"] => {
     if (isObservedPassing(observed, test)) return { kind: "passing" };
-    return previous !== undefined && passedBefore(test) ? { kind: "regressed", passedAt: previous.wave } : { kind: "failing" };
+    const passed = previous?.tests.find((earlier) => sameTestcase(earlier, test) && earlier.state.kind === "passing");
+    return previous === undefined || passed === undefined ? { kind: "failing" } : { kind: "regressed", passedAt: previous.wave };
   };
   const tests = nonEmpty(collected
     .filter((test, index) => collected.findIndex((other) => sameTestcase(other, test)) === index)
@@ -79,30 +78,28 @@ export type AcceptanceWindowTask = ContractTaskView & Readonly<{ spec_contributi
 export type UnjudgedWaves = Readonly<{ builtFrom: number; judgedFrom: number }>;
 
 /**
- * The first Wave whose gate can require a test of the contract, or null when
- * none can. A gate requires a test once every Requirement it names is due, so
+ * The first Wave whose gate can require a test of the contract, or Infinity
+ * when none can. A gate requires a test once every Requirement it names is due, so
  * a frozen roster decides it exactly. Before the freeze no test is known, and
  * the earliest due Requirement is the earliest Wave it can be.
  */
-function firstJudgedWave(contract: AcceptanceContract, tasks: readonly ContractTaskView[]): number | null {
+function firstJudgedWave(contract: AcceptanceContract, tasks: readonly ContractTaskView[]): number {
   const due = dueWaves(contract, tasks);
   const required = contract.freeze.state === "frozen"
     ? contract.freeze.roster.map(({ anchors }) => Math.max(...anchors.map((anchor) => due[anchor] ?? Number.POSITIVE_INFINITY)))
     : Object.values(due);
-  const first = Math.min(...required);
-  return Number.isFinite(first) ? first : null;
+  return Math.min(...required);
 }
 
 /** The Waves that build toward the contract before any gate judges it, or null when there are none. */
 export function unjudgedWaves(contract: AcceptanceContract, tasks: readonly AcceptanceWindowTask[]): UnjudgedWaves | null {
   const judgedFrom = firstJudgedWave(contract, tasks);
-  if (judgedFrom === null) return null;
   const covered = coveredAnchors(contract);
   const builtFrom = Math.min(...tasks
     .filter(({ id, spec_anchors, spec_contributions }) =>
       claims(contract, { id, spec_anchors: [...spec_anchors ?? [], ...spec_contributions ?? []] }, covered))
     .map(({ wave }) => wave));
-  return builtFrom < judgedFrom ? freeze({ builtFrom, judgedFrom }) : null;
+  return builtFrom < judgedFrom && Number.isFinite(judgedFrom) ? freeze({ builtFrom, judgedFrom }) : null;
 }
 
 /** The operator line of a contract's unjudged Waves. */
