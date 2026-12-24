@@ -7,6 +7,7 @@
  */
 import { taskRolePolicy } from "./distill-task";
 import { declaredDeletions } from "./declared-deletions";
+import { mayChangeFiles } from "./may-change-files";
 import type { NonEmpty } from "./orchestration-contract";
 import type { ArtifactScopeInput, DeclaredArtifactExpectation, TaskFileScope } from "./proof-obligations";
 import { reopenProofScope, type ReopenScope } from "./reopen-scope";
@@ -43,15 +44,17 @@ export const declaredTaskFiles = (task: DeclaredTaskFilesSource): TaskFileScope 
   expectation: taskArtifactExpectation(task),
 });
 
-/** What `taskArtifactScope` reads: the expectation's fields and a parsed reopen scope. */
-export type ArtifactScopeSource = ArtifactExpectationSource & Readonly<{ reopen_scope?: ReopenScope }>;
+/** What `taskArtifactScope` reads: the expectation's fields, a parsed reopen scope and the May-Change Files. */
+export type ArtifactScopeSource = ArtifactExpectationSource &
+  Readonly<{ reopen_scope?: ReopenScope; may_change_files?: readonly string[] }>;
 
 /**
  * What a Task's declared artifacts owe, as the Proof derivation takes it: a
  * tests-only reopening's scope (ADR-0093), a comments-only one's (ADR-0149)
  * or a refactor one's (ADR-0151) while one is in force; else a
  * Test-File Task's test files (ADR-0144); else its
- * `DeclaredArtifactExpectation`. Every derivation of a Task's obligations
+ * `DeclaredArtifactExpectation`, with its May-Change Files (ADR-0174) when
+ * that is `changed`. Every derivation of a Task's obligations
  * spreads this, so none can derive a tests-only Task's Proof as a full
  * re-implementation's. Task Reopening and the State File refuse a tests-only
  * scope on a Distill Task or an attesting one.
@@ -67,7 +70,12 @@ export type ArtifactScopeSource = ArtifactExpectationSource & Readonly<{ reopen_
 export function taskArtifactScope(task: ArtifactScopeSource, testFileTask: NonEmpty<string> | null): ArtifactScopeInput {
   const scope = task.reopen_scope;
   if (scope !== undefined) return reopenProofScope(scope);
-  return testFileTask !== null ? { testFileTask } : { declaredArtifactExpectation: taskArtifactExpectation(task) };
+  if (testFileTask !== null) return { testFileTask };
+  const declaredArtifactExpectation = taskArtifactExpectation(task);
+  const mayChange = mayChangeFiles(task);
+  return declaredArtifactExpectation === "changed" && mayChange.length > 0
+    ? { declaredArtifactExpectation, mayChange }
+    : { declaredArtifactExpectation };
 }
 
 /** The observations of changed declared artifacts a settlement holds. */
