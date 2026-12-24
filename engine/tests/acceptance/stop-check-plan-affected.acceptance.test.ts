@@ -20,7 +20,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   AFFECTED_OUTSIDE_CWD_PREFIX,
@@ -46,6 +46,7 @@ import {
 } from "../../src/machine";
 import type { HookResult, Task, TaskGraph } from "../../src/types";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
+import { filesOnDisk, leaveAttemptFiles } from "../fixtures/attempt-files";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { statePathIn, task, writeStateFile } from "../fixtures/contract-status-fixtures";
 import { acceptancePlanLines, affectedOffSection, frozenContract, stopCheckGraph } from "../fixtures/stop-check-plan-fixtures";
@@ -93,7 +94,7 @@ afterEach(() => {
 const TASKS: readonly Task[] = [
   task("T1", 1, [PAYLOAD_TYPES, PAYLOAD_ACCEPTANCE]),
   task("T2", 2, ["src/payload.ts", "src/payload.test.ts", "src/scratch.ts"], ["AS-001"]),
-  task("T3", 2, ["src/ledger.ts", "src/ledger.test.js", "-e"]),
+  task("T3", 2, ["src/ledger.ts", "src/ledger.test.js", "src/ledger.test.ts", "-e"]),
 ];
 
 const CONTRACT: AcceptanceContract = frozenContract({
@@ -105,7 +106,8 @@ const CONTRACT: AcceptanceContract = frozenContract({
 
 /** One FileWrite fact on the attempt's epoch. `onDisk` says whether the file exists at stop time. */
 type Write = Readonly<{ path: string; via?: "tool" | "shell"; onDisk: boolean }>;
-type Attempt = Readonly<{ agentId: string; taskId: "T2" | "T3"; writes: readonly Write[] }>;
+/** `unrecorded` files are on disk with no FileWrite in the ledger. */
+type Attempt = Readonly<{ agentId: string; taskId: "T2" | "T3"; writes: readonly Write[]; unrecorded?: readonly string[] }>;
 type Project = Readonly<{ root: string; canonicalRoot: CanonicalRepositoryRoot; statePath: string; graph: TaskGraph }>;
 
 /** A fresh committed Git project holding the State File, with every attempt reserved by the production spawn registration. */
@@ -143,7 +145,7 @@ async function project(frozen: FrozenVerificationManifest, attempts: readonly At
 const transcriptPath = (agentId: string): string => join(process.env.LOOM_SUBAGENT_DIR ?? "", `${agentId}.transcript.jsonl`);
 
 /** What SubagentStart, the write gate, the PostToolUse recorder and the agent's transcript leave for one attempt. */
-async function liveAttempt(root: string, statePath: string, { agentId, taskId, writes }: Attempt, authority: ImplementationAttemptAuthority): Promise<void> {
+async function liveAttempt(root: string, statePath: string, { agentId, taskId, writes, unrecorded = [] }: Attempt, authority: ImplementationAttemptAuthority): Promise<void> {
   publishImplementationAttemptSidecar({ sessionId: SESSION, agentId, taskGraphPath: statePath, authority });
   const sessionId = parseSessionId(SESSION);
   const id = parseAgentId(agentId);
@@ -152,16 +154,7 @@ async function liveAttempt(root: string, statePath: string, { agentId, taskId, w
   await markAgentActive(sessionId, id, type);
   const events: Evidence[] = writes.map(({ path, via = "tool" }) => ({ kind: "FileWrite", path: path.startsWith("/") ? path : join(root, path), via }));
   appendEvidence(sessionId, epochOf(id, type), events);
-  for (const { path, onDisk } of writes) {
-    if (!onDisk || path.startsWith("/")) continue;
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), `// ${path}\n`);
-  }
-  writeFileSync(transcriptPath(agentId), [
-    { type: "system", subtype: "init", cwd: root, session_id: SESSION, tools: ["Bash"] },
-    { type: "user", uuid: "user-1", message: { role: "user", content: `Task ID: ${taskId}` }, parent_tool_use_id: null },
-    { type: "assistant", uuid: "assistant-1", message: { role: "assistant", content: [{ type: "text", text: "Implementation complete." }], model: "claude-fixture" }, requestId: "request-1" },
-  ].map((line) => JSON.stringify(line)).join("\n") + "\n");
+  leaveAttemptFiles({ root, session: SESSION, taskId, files: [...filesOnDisk(writes), ...unrecorded], transcript: transcriptPath(agentId) });
 }
 
 type PlanRun = Readonly<{ result: HookResult; lines: readonly string[] }>;
@@ -219,6 +212,25 @@ describe("stop-check-plan renders the affected plan (CT-2)", () => {
       "    src/ledger.ts",
       "  cwd: .",
       `  argv: ${JSON.stringify(affectedArgv("src/ledger.ts"))}`,
+      `  report: ${AFFECTED_REPORT}`,
+    ]);
+  });
+
+  it("loom#435: names a declared test that is on disk but was never recorded as written, and passes it to the runner", async () => {
+    await project(manifest({ affected: true }), [
+      { agentId: "agent-ledger", taskId: "T3", writes: [{ path: "src/ledger.ts", onDisk: true }], unrecorded: ["src/ledger.test.ts"] },
+    ]);
+
+    const { lines } = await plan("T3");
+
+    expect(lines.slice(lines.indexOf(AFFECTED_SECTION_HEADING))).toEqual([
+      AFFECTED_SECTION_HEADING,
+      "  changed files:",
+      "    src/ledger.ts",
+      "  declared tests:",
+      "    src/ledger.test.ts",
+      "  cwd: .",
+      `  argv: ${JSON.stringify(affectedArgv("src/ledger.ts", "src/ledger.test.ts"))}`,
       `  report: ${AFFECTED_REPORT}`,
     ]);
   });
@@ -324,6 +336,8 @@ describe("stop-check-plan and the live hook share one plan (CT-2)", () => {
       { agentId: "agent-payload", taskId: "T2", writes: [{ path: "src/payload.test.ts", onDisk: true }, { path: "src/payload.ts", onDisk: true }] }],
     ["a non-claimant with changed files", { acceptance: true, affected: true },
       { agentId: "agent-ledger", taskId: "T3", writes: [{ path: "src/ledger.ts", onDisk: true }, { path: "src/ledger.test.js", via: "shell", onDisk: true }] }],
+    ["a non-claimant whose declared test has no recorded write", { affected: true },
+      { agentId: "agent-ledger", taskId: "T3", writes: [{ path: "src/ledger.ts", onDisk: true }], unrecorded: ["src/ledger.test.ts"] }],
     ["a claimant whose only changed file was deleted", { acceptance: true, affected: true },
       { agentId: "agent-payload", taskId: "T2", writes: [{ path: "src/scratch.ts", onDisk: false }] }],
     ["a claimant with no affected runner frozen", { acceptance: true },
