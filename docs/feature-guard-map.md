@@ -1110,7 +1110,8 @@ Removal (a symbol or string literal in `removed_symbols`, or a Declared Deletion
 it, in its own `file_list`, a pending dependency's (one that already ran answers nothing, ADR-0145), or declared deleted by a Task of its Wave or an earlier one; a named removal may waive a reference with a reason,
 a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). Every type a Task reshapes (`reshaped_types`: a new case, constructor component or required member) holds
 the files that depend on its shape in the Task's own `file_list`, declared deleted by a Task of its Wave or an earlier one, or in a typed waiver; a dependency answers nothing
-(`type-reshapes.ts` over the same scan, ADR-0168). `rescope-task` and `withdraw-task`
+(`type-reshapes.ts` over the same scan, ADR-0168). Population stores the declaration, and registering the Task's first attempt
+judges it again over the files earlier Waves wrote (`reshape-start.ts`); its refusal carries the `rescope-task` command that answers it. `rescope-task` and `withdraw-task`
 apply the Removal rule to the graph they would write, refusing only what the edit introduces
 (`plan-edit-removals.ts`). A refused reply blocks a
 live Claude agent with every defect (dispatch returns the block before cleanup); a settled refusal,
@@ -1666,7 +1667,9 @@ reopen-scope-standing.ts — how the scope a reopening granted a Task stands: no
 report-file-attribution.ts/report-run-root.ts — reported↔declared attribution; report root reading ·
 repository-path.ts — host-native path → canonical repo-relative ·
 request-attempt.ts — the Request Attempt Claim: which child answers one issued request attempt, and whether a spawn duplicates it (ADR-0119) ·
+reshape-start.ts — a Task's Type Reshapes judged again before its first attempt, and the `rescope-task` command a refusal carries (loom#375, ADR-0168) ·
 requirement-coverage.ts — spec index × task claims join ·
+run-memory.ts — when an engine-run command is stopped for the machine's memory ·
 retired-wave-review-runs.ts — retired Wave review runs as protected provenance (ADR-0091) ·
 retry-appendix-frame.ts — one retry appendix's fixed frame around its single diagnostic ·
 review-* (authority-receipt/change/ed-workspace/emission-route/narrowing/output/packet/panel/protocol/retry) — review authority machinery; change classification and the Review Basis (ADR-0094) ·
@@ -1775,7 +1778,7 @@ mutation-run-steps, owner-mutation-workspace, task-mutation-{record,runner},
 skeleton-{materialization,observation,refresh,revision,writer},
 frozen-{path,surface}-observation, artifact-probe, spec-index-observation,
 context/stored-context-packets, standalone-{panel-context,read-coverage-evidence},
-completion-check-runner, git-remediation, claude-run-authority,
+completion-check-runner, run-memory-watch (what a command holds, looked at while it runs), git-remediation, claude-run-authority,
 claude-transcript-file, distill-snapshot (git adapter), scope-tree-store (paths as a Git tree), main-tree-copy (a worktree holding what the main tree holds), attempt-base (what an attempt started from), attempt-installer (an attempt into the main tree), attempt-worktree (prepare and sweep), implementation-brief (shell),
 repository-leaf, session-run-bindings, wave-spec-check-documents,
 contract-{conformance-observation,stub-materialization}, remediation-candidate.

@@ -351,6 +351,10 @@ export const isRemovalSource = (scope: RemovalReadScope, path: string): boolean 
  */
 export type RemovalSources = Readonly<{ scope: RemovalReadScope; texts: ReadonlyMap<string, string> }>;
 
+/** The texts of a read that its scope names: all a rule judges. */
+export const textsInScope = ({ scope, texts }: RemovalSources): ReadonlyMap<string, string> =>
+  new Map([...texts].filter(([path]) => isRemovalSource(scope, path)));
+
 export type RemovalProblem =
   | Readonly<{ kind: "defining-file-absent"; taskId: string; removal: NamedRemoval }>
   | Readonly<{ kind: "name-not-in-defining-file"; taskId: string; removal: NamedRemoval }>
@@ -473,7 +477,7 @@ export function judgedRemovals(roster: readonly RemovalTaskView[]): readonly Jud
  */
 export function removalProblems(roster: readonly RemovalTaskView[], sources: RemovalSources): readonly RemovalProblem[] {
   const judged = judgedRemovals(roster);
-  const texts = new Map([...sources.texts].filter(([path]) => isRemovalSource(sources.scope, path)));
+  const texts = textsInScope(sources);
   const scanned = (): readonly ScannedFile[] => {
     const corpus = referenceCorpus(texts.keys(), texts);
     return [...texts].map(([path, text]) => scanFile(corpus, path, text));
