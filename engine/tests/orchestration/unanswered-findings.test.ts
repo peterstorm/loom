@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { captureKey } from "../../src/core/harness-capture";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
 import type { RunDirectoryError } from "../../src/orchestration/run-directory-handle";
-import { unansweredAttempts } from "../../src/orchestration/unanswered-findings";
+import { renderUnansweredReport, unansweredAttempts, unansweredReport } from "../../src/orchestration/unanswered-findings";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 
 type Captured = Readonly<{ request: AgentRequestAuthority; answer: string | null }>;
@@ -27,8 +27,8 @@ const run = (captured: readonly Captured[], unreadable: string | null = null): P
 describe("unansweredAttempts", () => {
   it.each(["standalone-review", "wave-gate"])("names what a refused %s attempt reported and its retry left out", (program) => {
     expect(unansweredAttempts(run([{ request: request(1, { program }), answer: REPORTED }, { request: request(2, { program }), answer: CLEAN }]))).toEqual({ ok: true, value: [{
-      role: "code-reviewer", requestId: "request:reviewer:1", unreadable: 0,
-      readable: [{ severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "lost critical" }],
+      role: "code-reviewer", requestId: "request:reviewer:1", transcript: "transcripts/slot-1/attempt-1.raw",
+      open: { kind: "findings", unreadable: 0, findings: [{ severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "lost critical" }] },
     }] });
   });
 
@@ -45,6 +45,24 @@ describe("unansweredAttempts", () => {
 
   it.each(["request:reviewer:1", "request:reviewer:2"])("says so when the transcript of %s cannot be read, instead of naming nothing", (unreadable) => {
     expect(unansweredAttempts(run([{ request: request(1), answer: REPORTED }, { request: request(2), answer: CLEAN }], unreadable))).toEqual({ ok: false, error: UNREADABLE });
+  });
+
+  it("reports a run it cannot read as that, and one with nothing open as nothing", () => {
+    const report = unansweredReport(run([{ request: request(1), answer: REPORTED }, { request: request(2), answer: CLEAN }], "request:reviewer:1"));
+    expect(report).toEqual({ kind: "not-read", reason: UNREADABLE.message });
+    expect(renderUnansweredReport(report!)).toContain(UNREADABLE.message);
+    expect(unansweredReport(run([{ request: request(1), answer: REPORTED }]))).toBeNull();
+  });
+
+  it("renders each finding with its place, and where to read what could not be told apart", () => {
+    const words = `{"findings":[{"claim":"no place"},{"file":"b.ts","claim":"no line"},{"severity":"critical","file":"a.ts","line":4,"claim":"placed"},{"claim":4}]}`;
+    expect(renderUnansweredReport(unansweredReport(run([{ request: request(1), answer: words }, { request: request(2), answer: CLEAN }]))!).split("\n")).toEqual([
+      "Unconfirmed: reported by a refused attempt and left out by its accepted retry",
+      "- [unstated] (no location) — no place (code-reviewer, transcripts/slot-1/attempt-1.raw)",
+      "- [unstated] b.ts — no line (code-reviewer, transcripts/slot-1/attempt-1.raw)",
+      "- [critical] a.ts:4 — placed (code-reviewer, transcripts/slot-1/attempt-1.raw)",
+      "- code-reviewer: read transcripts/slot-1/attempt-1.raw; it reports what could not be told apart",
+    ]);
   });
 
   it.each(["readIssuedRequests", "readCapturedAttempts"] as const)("says so when %s fails", (read) => {

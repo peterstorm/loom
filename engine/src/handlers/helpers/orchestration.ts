@@ -226,7 +226,7 @@ import {
 import { advisoryDecisionApproved, waveAdvisoryApprovalRefusal, waveGateDecisionMismatch } from "../../core/wave-gate-membership";
 import { advisoryDispositionOperation } from "./advisory-disposition";
 import { parseUserDecision } from "../../core/user-decision";
-import { unansweredAttempts } from "../../orchestration/unanswered-findings";
+import { renderUnansweredReport, unansweredReport } from "../../orchestration/unanswered-findings";
 import { parseBoundedReviewerJson } from '../../core/reviewer-protocol';
 import { parseOrchestrationOperation, type OrchestrationOperation } from "./orchestration-operations";
 import { remediateOperation } from "./remediate-implementation-escalation";
@@ -945,9 +945,12 @@ async function observeStandaloneReview(
 ): Promise<Readonly<{ checkpoint: ObservedFact<string | null>; reviewSummary: string | null }>> {
   const inspected = await inspectStandaloneFacade(handle, registration);
   if (!inspected.ok) return { checkpoint: unavailable(inspected.message), reviewSummary: null };
+  const checkpoint = observed(serializeStandaloneReviewMachineState(inspected.value));
+  if (inspected.value.kind !== "done") return { checkpoint, reviewSummary: null };
+  const unanswered = unansweredReport(handle);
   return {
-    checkpoint: observed(serializeStandaloneReviewMachineState(inspected.value)),
-    reviewSummary: inspected.value.kind === "done" ? renderStandaloneReviewSummary(inspected.value.result) : null,
+    checkpoint,
+    reviewSummary: [renderStandaloneReviewSummary(inspected.value.result), ...(unanswered === null ? [] : [renderUnansweredReport(unanswered)])].join("\n\n"),
   };
 }
 
@@ -1377,16 +1380,15 @@ export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, 
   }
   return printed(
     emission.output,
-    reportUnverifiedRoutes(withSpawnChunks(withReviewRequestMarkers(withUnansweredFindings(handle, action, emission), parent, emission), parent), verdict.unverified),
+    reportUnverifiedRoutes(withSpawnChunks(withReviewRequestMarkers(withUnansweredFindings(handle, action), parent, emission), parent), verdict.unverified),
   );
 }
 
-/** `action` as printed: a finished run also names what its refused attempts reported and no admitted answer accounts for (loom#433). */
-function withUnansweredFindings(handle: RunDirHandle, action: FacadeAction, emission: Emission): FacadeAction {
+/** `action` as printed: a finished run also names what its refused attempts reported and their own retries do not account for (loom#433). */
+function withUnansweredFindings(handle: RunDirHandle, action: FacadeAction): FacadeAction {
   if (action.kind !== "done") return action;
-  const open = unansweredAttempts(handle);
-  if (!open.ok) emission.output.stderr(`${JSON.stringify({ kind: "unanswered-findings-not-read", runId: handle.runId, reason: open.error.message })}\n`);
-  return open.ok && open.value !== null ? { ...action, unansweredFindings: open.value } : action;
+  const report = unansweredReport(handle);
+  return report === null ? action : { ...action, unansweredFindings: report };
 }
 
 /** `action` as printed to `parent`: a spawn batch also carries `parent`'s

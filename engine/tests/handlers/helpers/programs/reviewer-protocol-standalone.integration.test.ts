@@ -217,7 +217,10 @@ describe("standalone registered protocol delivery and publication", () => {
     expect(retry.task).not.toContain("End with a `### Machine Summary`");
     expect((await resume(p.root, handle)).requests).toEqual(rejected.requests);
     const finished = await submit(p.root, handle, retry.authority, currentEmpty);
-    expect([finished.kind, "unansweredFindings" in finished]).toEqual(["done", false]);
+    // Nothing could be told apart in the refused answer, so the operator is sent to it.
+    expect(finished).toMatchObject({ kind: "done", unansweredFindings: { kind: "open", attempts: [{
+      requestId: requests[0]!.authority.requestId, transcript: requests[0]!.authority.outputSlot.path, open: { kind: "unread", unreadable: 0 },
+    }] } });
     expect((await resume(p.root, handle)).kind).toBe("done");
     expect(value(await inspectStandaloneFacade(handle, registration)).kind).toBe("done");
     const resultBytes = readFileSync(join(handle.runDirectory, "result.json"));
@@ -275,10 +278,13 @@ describe("standalone registered protocol delivery and publication", () => {
 
     for (const authority of others) await submit(p.root, handle, authority, currentEmpty);
     const done = await submit(p.root, handle, retry.authority, currentEmpty);
-    expect(done).toMatchObject({ kind: "done", unansweredFindings: [{
-      role: first!.role, requestId: first!.requestId, unreadable: 0, readable: [{ severity: "critical", location: { file: "src/a.ts", line: 1 }, claim }],
-    }] });
+    expect(done).toMatchObject({ kind: "done", unansweredFindings: { kind: "open", attempts: [{
+      role: first!.role, requestId: first!.requestId, transcript: first!.outputSlot.path,
+      open: { kind: "findings", unreadable: 0, findings: [{ severity: "critical", location: { file: "src/a.ts", line: 1 }, claim }] },
+    }] } });
     expect(await resume(p.root, handle)).toEqual(done);
+    const inspected = await collectedChild("bun", [cli, "helper", "orchestration", "inspect", "--runs-root", p.runsRoot, "--run", "run.current"], { cwd: p.root, env: facadeParentEnvironment("pi", p.root) }, "");
+    expect(inspected.stdout).toContain(`- [critical] src/a.ts:1 — ${claim} (${first!.role}, ${first!.outputSlot.path})`);
   }, 60_000);
 
   it("delivers the archived contract for all seven historical roles at all four issuance/recovery prefixes without rewriting frozen bytes", async () => {

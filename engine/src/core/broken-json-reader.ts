@@ -1,13 +1,15 @@
 /**
  * Reads the objects out of text that was meant to be JSON and is not: a
  * missing comma or bracket, an unescaped quote, an answer cut off in the
- * middle. Used only for text a strict parse already refused, to tell what it
- * reported (ADR-0110); nothing read here is ever admitted.
+ * middle. Used for an answer in which a strict parse finds no findings list, to
+ * tell what it reported (ADR-0110); nothing read here is ever admitted.
  *
- * It needs no comma and no matching bracket. A string ends at a quote that
- * something a JSON string can be followed by comes after, so a quote inside a
- * claim does not end it. An object that gets a key twice is two objects whose
- * bracket between them is missing. Total: any text gives a list. Pure.
+ * It needs no comma and no matching bracket. A string ends at a quote followed
+ * by what may follow a JSON string here: a colon, a closing bracket, or the next
+ * member. Any other quote belongs to the string, so a claim that quotes
+ * something is kept whole unless its quote is followed by one of those. An
+ * object that gets a key twice is two objects whose bracket between them is
+ * missing. Total: any text gives a list. Pure.
  */
 
 /** One object's own scalar members. A nested object is an object of its own. */
@@ -15,8 +17,8 @@ export type LooseObject = ReadonlyMap<string, string | number | boolean | null>;
 
 type Frame = { readonly members: Map<string, string | number | boolean | null>; key: string | null };
 
-/** What may follow a string that has ended: its colon, a closing bracket, a comma and the next value, the next key, or the end. */
-const AFTER_STRING = /\s*(?:$|[:}\]]|,\s*(?:$|["{}[\]]|-?\d|(?:true|false|null)\b)|"[^"\\\n]*"\s*:)/y;
+/** What may follow a string that has ended: its colon, a closing bracket, the next bracket or key with or without a comma, or the end. */
+const AFTER_STRING = /\s*(?:$|[:}\]]|,\s*(?:$|[{}[\]]|"[^"\\\n]*$)|,?\s*"[^"\\\n]*"\s*:)/y;
 const SCALAR = /-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|true|false|null/y;
 const COLON = /\s*:/y;
 
@@ -57,11 +59,13 @@ export function looseObjects(text: string): readonly LooseObject[] {
     return frame;
   };
   const assign = (value: string | number | boolean | null): void => {
-    const { key, members } = top();
+    const current = top();
+    const { key } = current;
     if (key === null) return;
-    if (members.has(key)) open.splice(-1, 1, begin());
-    top().members.set(key, value);
-    top().key = null;
+    const frame = current.members.has(key) ? begin() : current;
+    if (frame !== current) open.splice(-1, 1, frame);
+    frame.members.set(key, value);
+    frame.key = null;
   };
   for (let at = 0; at < text.length; at += 1) {
     const character = text[at];

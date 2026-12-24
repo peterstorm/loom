@@ -139,13 +139,17 @@ most of them to that bound.
 - **Amended 2026-12-23 (loom#433).** An answer that was not valid JSON used to yield nothing, so a critical was lost
   to one missing comma: its retry heard only the syntax error and answered with no findings.
   - Such an answer is now read by `engine/src/core/broken-json-reader.ts`, which needs no comma and no matching
-    bracket. Every `claim` key is listed or counted. When no finding can be told apart, the note quotes the answer's
-    text, as data.
-  - A finished run's `done` action lists, as `unansweredFindings`, what a refused attempt reported and its admitted
-    retry does not account for: neither the same claim nor the same line of the same file. A retry may have withdrawn
-    a finding on purpose, but no payload can say so, and a reworded finding on another line is listed too. So the
-    list blocks nothing; it tells the operator what to check. It is not in `result.json`, whose bytes are replayed
-    from admitted evidence alone.
+    bracket. An entry with a `claim` or a `severity` key is listed or counted. The reading is a guess, so the note
+    also quotes the answer's text, as data, whatever was read: at least 1 KiB of the budget, less the frame, is kept
+    for it. Quoting only when nothing was read was tried first, and lost a critical whose claim lacked its quote.
+  - A finished run's `done` action reports, as `unansweredFindings`, what a refused attempt reported and its own
+    admitted retry does not account for: neither the same claim nor the same line of the same file, where only a
+    critical accounts for a critical. An answer in which nothing could be read is open as a whole, and a run that
+    cannot be read says so. A retry may have withdrawn a finding on purpose, but no payload can say so, and a
+    reworded finding on another line is listed too. So the list blocks nothing; it tells the operator what to check.
+    It is not in `result.json`, whose bytes are replayed from admitted evidence alone.
+  - After `orchestration restart`, a carried slot's refused attempt belongs to the earlier run, and the new run's
+    `done` does not report it.
 
 ### An issued retry is re-observed, not re-derived
 - `currentWaveTaskReviewRetries` re-derives each outstanding slot's retry and, before this change, threw whenever

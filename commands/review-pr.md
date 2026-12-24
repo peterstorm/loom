@@ -136,8 +136,10 @@ Execute only the one typed action `start` or `resume` returns:
   duplicate or reorder a request.
 - `blocked` — stop and report the complete diagnostic.
 - `done` — report the result (step 5). When it carries `unansweredFindings`
-  (reported by a refused attempt, left out by its accepted retry, judged by
-  nobody), report each one as unconfirmed beside the result.
+  (reported by a refused attempt, not matched to its accepted retry), report
+  each one the result does not already state in other words as unconfirmed,
+  name the transcript to read where `open.kind` is `unread`, and for
+  `kind: "not-read"` say that it could not be checked, and why.
 
 After a complete batch:
 

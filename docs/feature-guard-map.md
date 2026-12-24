@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 24 files |
-| `engine/` | The engine: 784 src files / ~208.6k lines TS; `engine/tests/` holds 1199 TS files / ~324.7k lines (fixtures and helpers included), of which 1034 test files are executed (1009 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 784 src files / ~208.7k lines TS; `engine/tests/` holds 1199 TS files / ~324.8k lines (fixtures and helpers included), of which 1034 test files are executed (1009 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 49 modules / 16.9k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -729,8 +729,8 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   names every finding the refused attempt reported, in the one diagnostic both the
   attempt-2 retry and `review_error` read. *Why:* a refused payload is never partially
   admitted, so before this a real finding could live only in a refused transcript
-  that nothing reads. An answer that is not JSON is read too, and a finished run lists
-  what a refused attempt reported and its retry left out (`unansweredFindings`, #433).
+  that nothing reads. An answer that is not JSON is read and quoted too, and a finished run
+  reports what a refused attempt said and its retry left out (`unansweredFindings`, #433).
 - **Resolved ≠ refuted**: resolved requires every expected reviewer to verify the fix
   against one immutable packet; refuted requires panel adjudication (or audited manual
   override). Both retained forever — a wrong refutation is a shipped bug, and a
@@ -1275,7 +1275,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1034 executed test files / ~324.7k lines** — 1009 under `engine/tests/` (1199 TS files there
+- **1034 executed test files / ~324.8k lines** — 1009 under `engine/tests/` (1199 TS files there
   including fixtures and helpers; core 426 test files, handlers 222, pi 65,
   linter 47, orchestration 51, utils 39, machine 34, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
