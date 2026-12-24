@@ -11,9 +11,11 @@ import { compareStrings } from "./ordering";
 import { fail, isRecord, ok, type ParseResult } from "./panel-kernel";
 import { parseReviewPath, type ReviewPath } from "./review-packet";
 import { nonEmptyOf } from "./orchestration-contract";
+import { CONTRACT_REVIEWERS } from "./contract-review";
 import { FIX_REVIEWERS } from "./fix-review";
 import { PLAN_DESIGN_REVIEWERS, planDesignLens } from "./plan-design-review";
 import {
+  CONTRACT_REVIEW_KIND,
   FIX_REVIEW_KIND,
   PLAN_DESIGN_REVIEW_KIND,
   parseStandaloneReviewKind,
@@ -41,12 +43,12 @@ export {
 export type StandaloneReviewProfile = Readonly<{
   /** The roster the kind fixes, or `scope-selected` when the scope facts select it. */
   roster: Readonly<{ kind: "fixed"; reviewers: NonEmpty<StandaloneReviewerRole> }> | Readonly<{ kind: "scope-selected" }>;
-  /** What an explicit `files` scope must name: any scope, or exactly one file (named for the operator). */
+  /** What `files` must name (for the operator, in `names`): any scope, or exactly one file. A kind with a start input of its own (fix, contract) says there what its files are. */
   scope: Readonly<{ kind: "any" }> | Readonly<{ kind: "exactly-one-file"; names: string }>;
   /** What the read obligation is taken against: the baseline revision, or the whole document. */
   readObligation: "baseline-diff" | "whole-document";
-  /** The extra packet section a role's lens adds, or null. */
-  lens: (role: StandaloneReviewerRole) => string | null;
+  /** The extra packet section that tells a reviewer what the kind asks: none, one the kind has for a role, or one all reviewers share, which the start must prepare from what it reviews. */
+  lens: Readonly<{ kind: "none" }> | Readonly<{ kind: "per-role"; of: (role: StandaloneReviewerRole) => string | null }> | Readonly<{ kind: "prepared-at-start" }>;
   /** Whether a successor may continue a review of this kind. */
   successor: Readonly<{ kind: "allowed" }> | Readonly<{ kind: "refused"; reason: string }>;
 }>;
@@ -55,7 +57,7 @@ const SCOPE_SELECTED_PROFILE: StandaloneReviewProfile = Object.freeze({
   roster: Object.freeze({ kind: "scope-selected" }),
   scope: Object.freeze({ kind: "any" }),
   readObligation: "baseline-diff",
-  lens: () => null,
+  lens: Object.freeze({ kind: "none" }),
   successor: Object.freeze({ kind: "allowed" }),
 });
 
@@ -69,7 +71,7 @@ const PLAN_DESIGN_PROFILE: StandaloneReviewProfile = Object.freeze({
   roster: Object.freeze({ kind: "fixed", reviewers: nonEmptyOf<StandaloneReviewerRole>(...PLAN_DESIGN_REVIEWERS) }),
   scope: Object.freeze({ kind: "exactly-one-file", names: "the plan" }),
   readObligation: "whole-document",
-  lens: planDesignLens,
+  lens: Object.freeze({ kind: "per-role", of: planDesignLens }),
   successor: Object.freeze({
     kind: "refused",
     reason: "a plan-design review has no successor; start a fresh plan-design review of the edited plan",
@@ -86,8 +88,22 @@ const FIX_REVIEW_PROFILE: StandaloneReviewProfile = Object.freeze({
   roster: Object.freeze({ kind: "fixed", reviewers: FIX_REVIEWERS }),
   scope: Object.freeze({ kind: "any" }),
   readObligation: "baseline-diff",
-  lens: () => null,
+  lens: Object.freeze({ kind: "prepared-at-start" }),
   successor: Object.freeze({ kind: "refused", reason: "a Fix Review has no successor; review the next fixes with another Fix Review" }),
+});
+
+/**
+ * The contract review (ADR-0170). It reads one contract's files whole, before
+ * the code they describe exists, under the lens its start prepares from that
+ * contract. What is changed after it is read by the Wave Gate, so it has no
+ * successor.
+ */
+const CONTRACT_REVIEW_PROFILE: StandaloneReviewProfile = Object.freeze({
+  roster: Object.freeze({ kind: "fixed", reviewers: CONTRACT_REVIEWERS }),
+  scope: Object.freeze({ kind: "any" }),
+  readObligation: "whole-document",
+  lens: Object.freeze({ kind: "prepared-at-start" }),
+  successor: Object.freeze({ kind: "refused", reason: "a contract review has no successor; the Wave Gate reviews what is changed after it" }),
 });
 
 const STANDALONE_REVIEW_PROFILES = Object.freeze({
@@ -101,6 +117,7 @@ const STANDALONE_REVIEW_PROFILES = Object.freeze({
   all: SCOPE_SELECTED_PROFILE,
   [PLAN_DESIGN_REVIEW_KIND]: PLAN_DESIGN_PROFILE,
   [FIX_REVIEW_KIND]: FIX_REVIEW_PROFILE,
+  [CONTRACT_REVIEW_KIND]: CONTRACT_REVIEW_PROFILE,
 } satisfies Readonly<Record<StandaloneReviewKind, StandaloneReviewProfile>>);
 
 /**

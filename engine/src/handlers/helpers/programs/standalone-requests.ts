@@ -6,6 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { match } from 'ts-pattern';
 import { reproveStandaloneSuccessorReviewerContext } from '../../../core/standalone-successor-reviewer';
 import {
   AGENT_REQUIRED_SKILLS,
@@ -21,7 +22,7 @@ import {
 } from '../../../core/orchestration-contract';
 import { serializeAdjudicatedStandaloneReview } from '../../../core/standalone-review-records';
 import {
-  selectStandaloneReviewers, standaloneReviewProfile, type StandaloneReviewKind, type StandaloneReviewMetadata,
+  selectStandaloneReviewers, standaloneReviewProfile, type StandaloneReviewKind, type StandaloneReviewMetadata, type StandaloneReviewProfile, type StandaloneReviewerRole,
 } from '../../../core/standalone-review-scope';
 import { PLAN_DESIGN_LENS_SECTION } from '../../../core/plan-design-review';
 import { type FrozenStandaloneReviewAuthority } from '../../../core/standalone-review-model';
@@ -160,14 +161,29 @@ function lensSection({ label, text }: ReviewLens): ByteSection {
   return section.value;
 }
 
+/** The lens sections of `role`'s packet. A kind whose start prepares its lens never goes out without one. */
+function lensSections(lens: StandaloneReviewProfile["lens"], role: StandaloneReviewerRole, prepared: ReviewLens | undefined): readonly ByteSection[] {
+  return match(lens)
+    .with({ kind: "none" }, () => [])
+    .with({ kind: "per-role" }, ({ of }) => {
+      const text = of(role);
+      return text === null ? [] : [lensSection({ label: PLAN_DESIGN_LENS_SECTION, text })];
+    })
+    .with({ kind: "prepared-at-start" }, () => {
+      if (prepared === undefined) throw new Error("a review of this kind needs the lens its start prepares");
+      return [lensSection(prepared)];
+    })
+    .exhaustive();
+}
+
 export function standalonePackets(
   runId: string,
   reviewMetadata: StandaloneReviewMetadata,
   scope: readonly string[],
   headRevision: string,
   readCoverage?: StandaloneReadCoverageStart,
-  /** A lens every reviewer of this one review shares, beside the one its kind gives the role. */
-  sharedLens?: ReviewLens,
+  /** The lens the start prepared, for a kind whose profile asks for one. */
+  preparedLens?: ReviewLens,
 ): Readonly<{
   contexts: readonly Readonly<{ attempts: readonly [string, string] }>[];
   packets: readonly ContextPacket[];
@@ -192,8 +208,6 @@ export function standalonePackets(
       if (!requestId.ok) throw new Error(requestId.error.message);
       const section = encodeByteSection("standalone-review-authority", JSON.stringify({ runId, scope, role, attempt }));
       if (!section.ok) throw new Error(section.error.message);
-      // A kind with a lens (the plan design review, ADR-0070) adds it to the role's packet.
-      const lens = profile.lens(role);
       const packet = buildReviewerContextPacket({
         requestId: requestId.value,
         role,
@@ -202,8 +216,7 @@ export function standalonePackets(
           section.value,
           sourceSection,
           ...(diffSection === null ? [] : [diffSection.value]),
-          ...(lens === null ? [] : [lensSection({ label: PLAN_DESIGN_LENS_SECTION, text: lens })]),
-          ...(sharedLens === undefined ? [] : [lensSection(sharedLens)]),
+          ...lensSections(profile.lens, role, preparedLens),
         ]),
         variableContext: Object.freeze([]),
       }, REVIEWER_PROTOCOL_V2);

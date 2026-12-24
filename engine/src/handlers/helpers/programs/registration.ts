@@ -16,7 +16,7 @@ import { type FrozenStandaloneReviewAuthority } from '../../../core/standalone-r
 import { FIX_REVIEW_SOURCE_LIMIT } from '../../../core/fix-review';
 import { standalonePublicationReferenceSchema, type StandalonePublicationReference } from '../../../core/standalone-lineage-contract';
 import { changedPathUnion } from '../../../core/scope-classification';
-import { FIX_REVIEW_KIND } from '../../../core/standalone-review-kinds';
+import { CONTRACT_REVIEW_KIND, FIX_REVIEW_KIND } from '../../../core/standalone-review-kinds';
 import { parseStandaloneReviewKind, standaloneReviewProfile, type StandaloneReviewKind } from '../../../core/standalone-review-scope';
 import {
   parseReviewerProtocolDescriptorV2, parseWaveReviewerProtocolDescriptor,
@@ -50,19 +50,32 @@ type StandaloneReadObligation =
 
 export type RegisteredStandaloneProgram = RegisteredStandaloneSuccessorProgram | (RegisteredReviewerProtocol<ReviewerProtocolDescriptorV2> & StandaloneReadObligation & Readonly<{
   kind: "standalone-review";
-  input: BranchReviewStartInput | FixReviewStartInput;
+  input: FreshReviewStartInput;
   authority: unknown;
 }>);
 
+/** The kinds whose start input has a shape, and a parser, of its own. */
+const OWN_INPUT_KINDS = [FIX_REVIEW_KIND, CONTRACT_REVIEW_KIND] as const;
+type OwnInputKind = (typeof OWN_INPUT_KINDS)[number];
+const hasOwnInput = (kind: StandaloneReviewKind): kind is OwnInputKind => OWN_INPUT_KINDS.some((own) => own === kind);
+
 /** A review of what the branch changed, or of named files. */
 export type BranchReviewStartInput = Readonly<{
-  kind: Exclude<StandaloneReviewKind, typeof FIX_REVIEW_KIND>; files: readonly string[] | null; dryRun: boolean;
+  kind: Exclude<StandaloneReviewKind, OwnInputKind>; files: readonly string[] | null; dryRun: boolean;
+}>;
+
+/** A review of one Acceptance Contract before its freeze (ADR-0170). `files` are that contract's, never what the branch changed. */
+export type ContractReviewStartInput = Readonly<{
+  kind: typeof CONTRACT_REVIEW_KIND; files: NonEmpty<string>; dryRun: boolean;
 }>;
 
 /** A review of what changed since the completed reviews `since` names (loom#425). The engine derives its files. */
 export type FixReviewStartInput = Readonly<{
   kind: typeof FIX_REVIEW_KIND; files: null; dryRun: boolean; since: NonEmpty<StandalonePublicationReference>;
 }>;
+
+/** What starts a review that continues no other. */
+export type FreshReviewStartInput = BranchReviewStartInput | ContractReviewStartInput | FixReviewStartInput;
 
 /**
  * Whether the Run was registered with the read obligation (ADR-0022). Only a
@@ -110,21 +123,37 @@ function parseFixReviewStartInput(raw: object): ProgramParse<FixReviewStartInput
   return { ok: true, value: Object.freeze({ kind: FIX_REVIEW_KIND, files: null, dryRun: raw.dryRun, since: nonEmptyOf(first, ...rest) }) };
 }
 
+const contractReviewStartSchema = z.strictObject({
+  kind: z.literal(CONTRACT_REVIEW_KIND),
+  files: z.tuple([z.string().min(1)]).rest(z.string().min(1)).readonly(),
+  dryRun: z.boolean(),
+}).readonly();
+
+function parseContractReviewStartInput(raw: object): ProgramParse<ContractReviewStartInput> {
+  const input = contractReviewStartSchema.safeParse(raw);
+  return input.success ? { ok: true, value: input.data }
+    : { ok: false, message: "a contract review's input is exactly kind \"contract\", files naming one Acceptance Contract's files, and dryRun" };
+}
+
+/** The kind a raw start input states, read as own data. */
+const statedKind = (raw: object): unknown => Object.getOwnPropertyDescriptor(raw, "kind")?.value;
+
 export function parseStandaloneStartInput(raw: unknown): ProgramParse<RegisteredStandaloneProgram["input"]> {
   if (typeof raw === "object" && raw !== null && Object.hasOwn(raw, "schemaVersion")) return parseStandaloneSuccessorStartInput(raw);
-  if (typeof raw === "object" && raw !== null && Object.getOwnPropertyDescriptor(raw, "kind")?.value === FIX_REVIEW_KIND) return parseFixReviewStartInput(raw);
+  if (typeof raw === "object" && raw !== null && statedKind(raw) === FIX_REVIEW_KIND) return parseFixReviewStartInput(raw);
+  if (typeof raw === "object" && raw !== null && statedKind(raw) === CONTRACT_REVIEW_KIND) return parseContractReviewStartInput(raw);
   if (!exactObject(raw, ["kind", "files", "dryRun"])) {
     return { ok: false, message: "standalone-review input must contain exactly kind, files, and dryRun" };
   }
   const kind = parseStandaloneReviewKind(raw.kind);
-  if (kind === null || kind === FIX_REVIEW_KIND) return { ok: false, message: "standalone-review kind is invalid" };
+  if (kind === null || hasOwnInput(kind)) return { ok: false, message: "standalone-review kind is invalid" };
   if (raw.files !== null && (!Array.isArray(raw.files) || raw.files.length === 0 ||
       raw.files.some((path) => typeof path !== "string" || path.length === 0))) {
     return { ok: false, message: "standalone-review files must be null or a non-empty string array" };
   }
   // A kind that reviews one named document never takes the changed-path union.
   const { scope } = standaloneReviewProfile([kind]);
-  if (scope.kind === "exactly-one-file" && (raw.files === null || raw.files.length !== 1)) {
+  if (scope.kind === "exactly-one-file" && raw.files?.length !== 1) {
     return { ok: false, message: `standalone-review kind ${kind} requires files to name exactly ${scope.names}` };
   }
   if (typeof raw.dryRun !== "boolean") return { ok: false, message: "standalone-review dryRun must be boolean" };
@@ -136,7 +165,7 @@ export function parseStandaloneStartInput(raw: unknown): ProgramParse<Registered
 }
 
 /** Whether the frozen scope is the one `input` asks for. A Fix Review's is the engine's own: the whole change, and the files its criticals are in. */
-function scopeFollowsInput(input: BranchReviewStartInput | FixReviewStartInput, { scopeSource, scope, changedPaths }: FrozenStandaloneReviewAuthority): boolean {
+function scopeFollowsInput(input: FreshReviewStartInput, { scopeSource, scope, changedPaths }: FrozenStandaloneReviewAuthority): boolean {
   if (input.kind === FIX_REVIEW_KIND) return scopeSource === "explicit" && changedPathUnion(changedPaths).every((path) => scope.some((scoped) => scoped === path));
   return input.files === null ? scopeSource === "changed-path-union" : scopeSource === "explicit" && canonicalStructuralEquals(input.files, scope);
 }

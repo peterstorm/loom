@@ -234,9 +234,16 @@ describe("judgePlanDesignEvidence", () => {
 });
 
 describe("planDesignLens", () => {
+  /** The lens the plan design profile has for `role`. */
+  const profileLens = (role: (typeof STANDALONE_REVIEWER_ROLES)[number]): string | null => {
+    const { lens } = standaloneReviewProfile([PLAN_DESIGN_REVIEW_KIND]);
+    if (lens.kind !== "per-role") throw new Error(`a plan design review has a lens per role, not ${lens.kind}`);
+    return lens.of(role);
+  };
+
   it("gives every plan design reviewer its own lens, naming the role", () => {
     const lenses = PLAN_DESIGN_REVIEWERS.map((role) => {
-      const lens = standaloneReviewProfile([PLAN_DESIGN_REVIEW_KIND]).lens(role);
+      const lens = profileLens(role);
       expect(lens).toBe(planDesignLens(role));
       expect(lens).toContain(`### Your lens: ${role}`);
       expect(lens).toContain("Rate a finding critical when the plan, built as written");
@@ -246,10 +253,10 @@ describe("planDesignLens", () => {
   });
 
   it("gives no lens outside a plan design review or outside its roster", () => {
+    expect(standaloneReviewProfile(["architecture"]).lens).toEqual({ kind: "none" });
     for (const role of STANDALONE_REVIEWER_ROLES) {
-      expect(standaloneReviewProfile(["architecture"]).lens(role)).toBeNull();
       if (!PLAN_DESIGN_REVIEWERS.some((member) => member === role)) {
-        expect(standaloneReviewProfile([PLAN_DESIGN_REVIEW_KIND]).lens(role)).toBeNull();
+        expect(profileLens(role)).toBeNull();
       }
     }
   });

@@ -50,6 +50,10 @@ _Avoid_: Seam waiver, seam exemption (nothing is waived: the check is moved, not
 What the contract Wave's accepted gate stamps on an **Acceptance Contract**: the digest of every frozen path and the roster of testcases it observed failing. A contract is awaiting red, then frozen, then revised after a **Contract Revision** until a gate re-records the roster. Every later gate re-hashes the frozen paths and blocks on drift. The stamp lands with the Wave's completion, after the advisory decision, so an abandoned run freezes nothing.
 _Avoid_: Snapshot, lock, baseline
 
+**Contract Review**:
+A Standalone Review of kind `contract` that reads one **Acceptance Contract**'s files after its **Contract Task** wrote them and before the **Acceptance Freeze**: two reviewers, for type design and for what the tests let through. One is owed per contract and orchestration; status names it, and it blocks nothing (ADR-0170).
+_Avoid_: Pre-gate, contract gate, stop review
+
 **Red Window**:
 The Waves from a contract Wave through the last Wave completing one of its covered Requirements. A testcase is pending until the Wave completing all its Requirements and due after. A pending failure is excused only at the Wave Gate, so Tasks in the window carry the engine-only regression waiver `acceptance-red-window` and the gate's suite is their regression authority.
 _Avoid_: Grace period, expected-failure list
