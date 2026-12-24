@@ -144,7 +144,7 @@ function openBase(
 
   const added = git(repositoryRoot, ["worktree", "add", "--detach", directory, "HEAD"]);
   if (!added.ok) return abandon(`the isolated copy could not be made: ${added.error}`);
-  const copied = copyMainTree(repositoryRoot, directory, runnerCwd);
+  const copied = copyMainTree(repositoryRoot, directory, null, runnerCwd);
   if (!copied.ok) return abandon(copied.error);
   const root = parseCanonicalRepositoryRoot(directory);
   if (!root.ok) return abandon(`the isolated copy's root is not canonical: ${"message" in root.error ? root.error.message : root.error.kind}`);

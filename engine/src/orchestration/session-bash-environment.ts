@@ -6,20 +6,16 @@
  * the file's name; a later spawn reads both back, and an agent whose shells
  * would skip the script never goes unreported.
  */
-import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, constants, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { orAbsent } from "../attempt-record";
 import { subagentDir } from "../config";
+import type { ImplementationAuthorityDigest } from "../core/implementation-completion";
 import { quoteShellArgument } from "../core/shell-quoting";
 import { BASH_ENVIRONMENT_SUFFIX, UNCONFINED_REPORT_SUFFIX, type SessionFileSuffix, type SessionId } from "../machine/evidence";
 import { describeCause } from "../utils/describe-cause";
 
 const sessionFile = (sessionId: SessionId, suffix: SessionFileSuffix): string => join(subagentDir(), `${sessionId}${suffix}`);
-
-function writeSessionFile(path: string, content: string): void {
-  mkdirSync(subagentDir(), { recursive: true, mode: 0o700 });
-  writeFileSync(path, `${content}\n`);
-}
 
 const scriptOf = (pluginRoot: string): string => join(pluginRoot, "hooks", "scripts", "confine-bash.sh");
 const lineFor = (pluginRoot: string): string => `. ${quoteShellArgument(scriptOf(pluginRoot))}`;
@@ -42,7 +38,8 @@ export function confineSessionShells({ sessionId, pluginRoot }: SessionShells, e
     const content = contentOf(environmentFile);
     // Another hook may have left its last line open.
     if (!holdsLine(content, line)) appendFileSync(environmentFile, `${/[^\n]$/.test(content) ? "\n" : ""}${line}\n`);
-    writeSessionFile(record, environmentFile);
+    mkdirSync(subagentDir(), { recursive: true, mode: 0o700 });
+    writeFileSync(record, `${environmentFile}\n`);
     return null;
   } catch (cause) {
     return describeCause(cause);
@@ -61,20 +58,26 @@ export function sessionShellsFault({ sessionId, pluginRoot }: SessionShells): st
   }
 }
 
+/** One attempt a session spawned an agent for. */
+export type SpawnedAttempt = Readonly<{ sessionId: SessionId; attempt: ImplementationAuthorityDigest }>;
+
 /**
- * Keep whether the operator is being told, at a spawn, that containment is off:
- * the agent's worktree is prepared later, by another hook, and may start
- * unconfined only then. What to tell: the fault, or why it could not be kept.
+ * Keep that the operator is told, at its spawn, that nothing confines this
+ * attempt's agent: its worktree is prepared later, by another hook, and may
+ * start unconfined only then. One line per attempt, so what a sibling's spawn
+ * found says nothing about this one. What to tell: `fault`, and why that could
+ * not be kept when it could not.
  */
-export function recordContainmentReport(sessionId: SessionId, fault: string | null): string | null {
+export function recordUnconfinedReport({ sessionId, attempt }: SpawnedAttempt, fault: string): string {
   try {
-    const report = sessionFile(sessionId, UNCONFINED_REPORT_SUFFIX);
-    if (fault === null) rmSync(report, { force: true });
-    else writeSessionFile(report, fault);
+    mkdirSync(subagentDir(), { recursive: true, mode: 0o700 });
+    appendFileSync(sessionFile(sessionId, UNCONFINED_REPORT_SUFFIX), `${attempt}\n`);
     return fault;
   } catch (cause) {
-    return `${fault ?? "an earlier report cannot be withdrawn"} (${describeCause(cause)})`;
+    return `${fault} (${describeCause(cause)})`;
   }
 }
 
-export const unconfinedReported = (sessionId: SessionId): boolean => existsSync(sessionFile(sessionId, UNCONFINED_REPORT_SUFFIX));
+/** Whether it was told so. Throws when the reports cannot be read. */
+export const unconfinedReported = ({ sessionId, attempt }: SpawnedAttempt): boolean =>
+  holdsLine(contentOf(sessionFile(sessionId, UNCONFINED_REPORT_SUFFIX)), attempt);

@@ -4,6 +4,7 @@ import {
   TASK_GRAPH_LOCK_NAME,
   isCanonicalStatePath,
   isEngineOwnedRuntimePath,
+  isStateFilePath,
   isStateWriteCompanion,
 } from "../../src/core/engine-runtime-paths";
 
@@ -34,6 +35,12 @@ describe("State File write companions", () => {
   it("knows the canonical State Files of both harnesses, and their locks, without a settlement", () => {
     expect([".claude/state/active_task_graph.json", ".pi/state/active_task_graph.json", ".pi/state/.task_graph"].map(isCanonicalStatePath)).toEqual([true, true, true]);
     expect([".custom/state/active_task_graph.json", ".claude/state/other.json", ".task_graph"].map(isCanonicalStatePath)).toEqual([false, false, false]);
+  });
+
+  it("counts the State File in use and every canonical one as no attempt's work, and nothing else", () => {
+    const paths = [".custom/graph.json", ".custom/.task_graph", ".pi/state/active_task_graph.json", STATE, ".custom/other.json", "src/a.ts"];
+    expect(paths.map((path) => isStateFilePath(path, ".custom/graph.json"))).toEqual([true, true, true, true, false, false]);
+    expect(paths.map((path) => isStateFilePath(path, null))).toEqual([false, false, true, true, false, false]);
   });
 
   it("claims nothing when no State File is inside the repository", () => {

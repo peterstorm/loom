@@ -37,7 +37,7 @@ const managerOf = ({ statePath }: ArmedClaudeImplementation): StateManager => {
 function start(one: ArmedClaudeImplementation, name: string, authority: ImplementationAttemptAuthority = one.authority): string {
   const path = join(one.root, ".claude", "worktrees", name);
   git(one.root, ["worktree", "add", "--quiet", "-b", `worktree-${name}`, path]);
-  expect(readyAttemptWorktree({ graph: managerOf(one), authority, directory: path, unconfinedReported: true })).toEqual({ ok: true, value: null });
+  expect(readyAttemptWorktree({ graph: managerOf(one), authority, directory: path, unconfinedReported: () => true })).toEqual({ ok: true, value: null });
   return path;
 }
 

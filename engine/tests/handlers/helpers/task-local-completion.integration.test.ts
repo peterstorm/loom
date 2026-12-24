@@ -197,6 +197,23 @@ describe("Task-local completion observation shell", () => {
     expect(observed.attributedAttemptChangedPaths).toEqual([]);
   });
 
+  it("excludes a State File at a canonical location that is not the one in use: no worktree received it", () => {
+    const fixture = repository();
+    for (const directory of [".custom/state", ".pi/state"]) {
+      mkdirSync(join(fixture.root, directory), { recursive: true });
+      writeFileSync(join(fixture.root, directory, "active_task_graph.json"), "{\"revision\":1}\n");
+    }
+
+    const observed = observeTaskLocalCompletion({
+      repositoryRoot: fixture.root, task: fixture.task, authority: fixture.authority,
+      parserModifiedPaths: [], parserPathLabel: "test transcript paths", siblingOwnedPaths: [], engineSkeletons: [],
+      authoritativeStatePath: join(fixture.root, ".custom", "state", "active_task_graph.json"),
+    });
+
+    expect(observed.byteScope).toEqual({ kind: "accepted" });
+    expect(observed.attributedAttemptChangedPaths).toEqual([]);
+  });
+
   it("keeps an unowned review-namespace write as out-of-scope evidence", () => {
     const fixture = repository();
     mkdirSync(join(fixture.root, ".claude", "reviews"), { recursive: true });
