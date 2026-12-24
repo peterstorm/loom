@@ -488,7 +488,7 @@ describe("renderImplementationBrief", () => {
       expect(section).toContain(`  ${ANCHOR_RULE_BRIEF}`);
       expect(section).toContain(`\`/${ANCHOR_MENTION_SOURCE}/\``);
       expect(section).toContain("`<ANCHOR>: …`");
-      expect(section).toContain("the engine applies this rule to your acceptance testcases when you stop");
+      expect(section).toContain("the engine applies both rules to your acceptance testcases when you stop");
       expect(section).toContain("Each file and its declared anchors, the only ids its testcases may anchor:\n  - `engine/tests/acceptance/brief.acceptance.test.ts` — FR-001, AS-001");
     });
 

@@ -35,7 +35,7 @@
 import { match } from "ts-pattern";
 import type { AcceptanceExpectation } from "./acceptance-contract/gate";
 import { judgeAffectedRun, renderBlockingAffectedFinding } from "./affected-stop-check";
-import type { AffectedRunVerdict } from "./affected-stop-check-types";
+import type { AffectedRunVerdict, BlockingAffectedFinding } from "./affected-stop-check-types";
 import { declaredDeletions, retainedFiles } from "./declared-deletions";
 import { taskRolePolicy } from "./distill-task";
 import { DECISION_RECORD_AGENT } from "./model-profiles";
@@ -278,6 +278,14 @@ function judgedRun(run: MatrixTestRun, expectation: AcceptanceExpectation): Judg
   return verdict.kind === "unobservable" ? unobservable(verdict.reason) : Object.freeze({ kind: "judged", verdict });
 }
 
+/**
+ * What failed in a run whose stop would block, or null when nothing did: an
+ * acceptance testcase that passes where the Wave Gate wants it RED blocks the
+ * stop, but it is no failure of this run, and no mutant was killed by it.
+ */
+const failuresIn = ({ testcases }: Extract<ReadVerdict, { kind: "failing" }>): NonEmpty<BlockingAffectedFinding> | null =>
+  nonEmpty(testcases.filter(({ kind }) => kind !== "not-red"));
+
 const GREEN: TaskBaseline = Object.freeze({ kind: "green" });
 const UNTESTED: TaskBaseline = Object.freeze({ kind: "untested" });
 
@@ -292,8 +300,10 @@ export function classifyTaskBaseline(run: MatrixTestRun, expectation: Acceptance
       return verdict.observed === "zero-tests" ? UNTESTED : GREEN;
     case "excused":
       return GREEN;
-    case "failing":
-      return Object.freeze({ kind: "red", failures: mapNonEmpty(verdict.testcases, (finding) => renderBlockingAffectedFinding(finding)) });
+    case "failing": {
+      const failures = failuresIn(verdict);
+      return failures === null ? GREEN : Object.freeze({ kind: "red", failures: mapNonEmpty(failures, (finding) => renderBlockingAffectedFinding(finding)) });
+    }
     default: {
       const unreachable: never = verdict;
       return unreachable;
@@ -321,8 +331,11 @@ export function classifyTaskMutantRun(run: MatrixTestRun, expectation: Acceptanc
       return verdict.observed === "zero-tests" ? RAN_NO_TEST : SURVIVED;
     case "excused":
       return SURVIVED;
-    case "failing":
-      return verdict.testcases.every(({ outcome }) => outcome !== "failed") ? COLLECTION_BROKE : KILLED;
+    case "failing": {
+      const failures = failuresIn(verdict);
+      if (failures === null) return SURVIVED;
+      return failures.every(({ outcome }) => outcome !== "failed") ? COLLECTION_BROKE : KILLED;
+    }
     default: {
       const unreachable: never = verdict;
       return unreachable;
