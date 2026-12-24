@@ -24,11 +24,7 @@ import { findingFixture } from "../fixtures/finding";
 import { findingId } from "../fixtures/finding-id";
 import { value } from "../fixtures/parse-result";
 
-const taskId = (raw: string) => {
-  const parsed = parseTaskId(raw);
-  if (!parsed.ok) throw new Error(raw);
-  return parsed.value;
-};
+const taskId = (raw: string) => value(parseTaskId(raw));
 const T1 = taskId("T1");
 const T2 = taskId("T2");
 const FIRST = findingFixture("code-reviewer-1", "critical");

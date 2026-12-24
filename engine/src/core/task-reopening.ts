@@ -166,12 +166,12 @@ export function needsRequest(needs: ReopenNeeds, runsRoot: string | undefined): 
 /**
  * Exactly one `--wave <N>`, one or more distinct `--task <id>`, any distinct
  * `--finding <task-id>:<finding-id>` and `--no-finding <task-id>` of those
- * Tasks (`parseFindingGrounds`), one non-blank
- * `--reason` of at most `MAX_TASK_REOPENING_REASON_LENGTH` characters, at most
- * one `--needs implementation|tests|comments|refactor` (absent is `implementation`),
- * and, exactly when it is `comments`, one `--runs-root` naming the Wave Gate
- * runs root the Review Basis is read from, in any order. A value that is
- * itself a flag is refused.
+ * Tasks (`parseFindingGrounds`), one non-blank `--reason` of at most
+ * `MAX_TASK_REOPENING_REASON_LENGTH` characters, at most one
+ * `--needs implementation|tests|comments|refactor` (absent is
+ * `implementation`), and, exactly when it is `comments`, one `--runs-root`
+ * naming the Wave Gate runs root the Review Basis is read from, in any order.
+ * A value that is itself a flag is refused.
  */
 export function parseTaskReopeningArgs(args: readonly string[]): DomainResult<TaskReopeningRequest, string> {
   const fail = (problem: string) => freeze({ ok: false as const, error: `${problem}. ${TASK_REOPENING_USAGE}` });
@@ -423,11 +423,11 @@ function reopenScopes(
  * precondition (`reopenableWave`), then this operation's own Wave and target
  * checks, then whether its named Tasks' open Findings are answered (ADR-0176),
  * then, under a scoped `--needs`, whether each named Task's Proof can be
- * scoped so. `observed` is what the shell read of
- * each target's Review Basis and worktree, for `--needs comments` only. Replaying a committed reopening whose Tasks still await
- * re-implementation changes nothing, and is answered first: a re-dispatched
- * reopened Task holds a reservation the precondition would refuse. A repeat
- * naming other `--needs` is refused just as early.
+ * scoped so. `observed` is what the shell read of each target's Review Basis
+ * and worktree, for `--needs comments` only. Replaying a committed reopening
+ * whose Tasks still await re-implementation changes nothing, and is answered
+ * first: a re-dispatched reopened Task holds a reservation the precondition
+ * would refuse. A repeat naming other `--needs` is refused just as early.
  *
  * Under a scoped `--needs` the transition returns each named Task under its
  * scope, with the pending Proof that scope derives, in one rewrite (ADR-0093,

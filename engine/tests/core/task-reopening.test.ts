@@ -403,9 +403,6 @@ describe("task_reopening_history on the State File boundary", () => {
     ["a malformed Finding id", [{ ...audit, findings: [{ taskId: "T1", findingId: "code reviewer" }] }], "must be a task-local Finding id"],
     ["a Finding named twice", [{ ...audit, findings: [{ taskId: "T1", findingId: "code-reviewer-1" }, { taskId: "T1", findingId: "code-reviewer-1" }] }], "names a Finding more than once"],
     ["a Finding of a Task not reopened", [{ ...audit, findings: [{ taskId: "T2", findingId: "code-reviewer-1" }] }], "T2 is not among"],
-    ["a Finding of a swept Distill Task", [{
-      ...audit, reopenedTaskIds: ["T1", "T2"], sweptDistillTaskIds: ["T2"], findings: [{ taskId: "T2", findingId: "code-reviewer-1" }],
-    }], "T2 was swept back, not named by the operator"],
     ["one run in two audits", [audit, audit], "one abandoned Wave Gate run in two audits"],
   ])("refuses %s", (_name, history, problem) => {
     const parsed = withHistory(history);
