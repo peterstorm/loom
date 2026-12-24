@@ -182,7 +182,8 @@ jobs:
       # tests into a console warning. Lift the restriction on the Linux leg and
       # make an unavailable sandbox FAIL the suite there (LOOM_REQUIRE_SANDBOX).
       # The Bash containment tests (ADR-0167) need bubblewrap, and zsh for one case.
-      # macOS has no `unshare`: its leg keeps the skip and never sets the flag.
+      # macOS has no `unshare`: its leg keeps that skip. It has Seatbelt, so there
+      # the containment tests alone must run (LOOM_REQUIRE_SEATBELT).
       - name: Enable unprivileged user namespaces for the sandbox tests
         if: runner.os == 'Linux'
         shell: bash
@@ -194,6 +195,10 @@ jobs:
           sudo apt-get install -y -qq bubblewrap zsh
           bwrap --dev-bind / / true
           echo "LOOM_REQUIRE_SANDBOX=1" >> "$GITHUB_ENV"
+      - name: Require Seatbelt for the containment tests
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "LOOM_REQUIRE_SEATBELT=1" >> "$GITHUB_ENV"
       - name: Verify
         shell: bash
         env:

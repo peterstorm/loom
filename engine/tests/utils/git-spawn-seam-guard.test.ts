@@ -28,6 +28,7 @@ const SPAWN_AUTHORITY_ALLOWLIST: Readonly<Record<string, string>> = Object.freez
     "runs the operator's verification-manifest project command (any executable, no shell); its Git probes use the seam",
   "engine/src/orchestration/bash-confinement.ts":
     "tries the machine's sandbox (bubblewrap or Seatbelt) on an empty command, to learn whether it works",
+  "pi/child-shell.ts": "asks the shell Pi would give a child whether it reads BASH_ENV, with an empty command",
   "pi/interactive-subagent.ts": "spawns the Pi RPC subagent child process",
   "pi/agy-worker.ts": "spawns the headless agy worker child process",
   "engine/src/utils/served-model-probe.ts":

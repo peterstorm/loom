@@ -21,6 +21,7 @@ import { engineRunOrigin } from "../fixtures/engine-run-policy";
 import { applyEnvOverlayUntilRestored, withEnvOverlay } from "../fixtures/env-overlay";
 import { piProcess, type FakePi } from "../fixtures/fake-pi";
 import { fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory";
+import { gitOnlyPath } from "../fixtures/git-only-path";
 import { withGitShim } from "../fixtures/git-path-shim";
 import { committedRepository, gitResult, write } from "../fixtures/git-repository";
 import { frozenDocument } from "../fixtures/manifest-documents";
@@ -117,14 +118,11 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
   });
 
   it.runIf(process.platform === "linux").each([["on", [expect.stringContaining("no sandbox is installed (bubblewrap)")]], ["off", []]] as const)("says on stderr when children in worktrees of their own (%s) are not confined", async (use, notices) => {
-    const empty = join(temp, "no-sandbox");
-    mkdirSync(empty, { recursive: true });
-    const gitOnly = join(empty, "git");
-    if (!existsSync(gitOnly)) writeFileSync(gitOnly, `#!/bin/sh\nexec ${execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim()} "$@"\n`, { mode: 0o755 });
+    const gitOnly = gitOnlyPath(join(temp, `no-sandbox-${use}`));
     plan(use);
     const written = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     try {
-      expect(await withEnvOverlay({ PATH: empty }, () => dispatch(piProcess(), "call-1", [item("T1")]))).toEqual([undefined]);
+      expect(await withEnvOverlay({ PATH: gitOnly }, () => dispatch(piProcess(), "call-1", [item("T1")]))).toEqual([undefined]);
       expect(written.mock.calls.map(([text]) => String(text)).filter((text) => text.includes("containment is off"))).toEqual(notices);
     } finally {
       written.mockRestore();

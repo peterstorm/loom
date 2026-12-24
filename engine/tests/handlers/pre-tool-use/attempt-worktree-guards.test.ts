@@ -3,8 +3,7 @@
  * through the real handlers: the spawn is rewritten to start in one, the
  * agent's first write waits for it to be prepared, and its edits stay in it.
  */
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SUBAGENT_DIR } from "../../../src/config";
@@ -13,13 +12,15 @@ import blockDirectEdits from "../../../src/handlers/pre-tool-use/block-direct-ed
 import guardRedThenGreen from "../../../src/handlers/pre-tool-use/guard-red-then-green";
 import guardSubagentAuthority from "../../../src/handlers/pre-tool-use/guard-subagent-authority";
 import readyWorktree from "../../../src/handlers/pre-tool-use/ready-attempt-worktree";
-import { confineSessionShells, recordContainmentReport, unconfinedReported } from "../../../src/orchestration/session-bash-environment";
+import { confineSessionShells, recordUnconfinedReport, unconfinedReported } from "../../../src/orchestration/session-bash-environment";
 import { claudeContainmentFault, createValidateTaskExecutionHandler } from "../../../src/handlers/pre-tool-use/validate-task-execution";
 import { fsSessionRegistry } from "../../../src/machine";
 import { ARMED_ARTIFACT, armedClaudeImplementation, armedTask, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../../fixtures/claude-implementation-attempt";
 import { withEnvOverlay, withEnvOverlaySync } from "../../fixtures/env-overlay";
+import { gitOnlyPath } from "../../fixtures/git-only-path";
 import { git } from "../../fixtures/git-repository";
 import { frozenDocument } from "../../fixtures/manifest-documents";
+import { StateManager } from "../../../src/state-manager";
 import { agentIdOf, IMPLEMENTER_TYPE, sessionIdOf } from "../../fixtures/machine-identities";
 
 const armed: ArmedClaudeImplementation[] = [];
@@ -46,9 +47,20 @@ async function running(use: "on" | "off"): Promise<ArmedClaudeImplementation> {
   process.env.LOOM_STATE_PATH = one.statePath;
   writeFileSync(join(SUBAGENT_DIR, `${one.sessionId}.active`), `${one.agentId}\t${IMPLEMENTER_TYPE}\n`);
   // As its spawn does where no sandbox works, so these tests need none.
-  recordContainmentReport(sessionIdOf(one.sessionId), "none is needed here");
+  recordUnconfinedReport(spawnedAttempt(one), "none is needed here");
   return one;
 }
+
+/** T1's attempt, as its spawn and its worktree's preparation both name it. */
+const spawnedAttempt = (one: ArmedClaudeImplementation) => ({ sessionId: sessionIdOf(one.sessionId), attempt: one.authority.authorityDigest });
+/** Forget every report of the session, as when no spawn of it told the operator anything. */
+const forgetReports = (one: ArmedClaudeImplementation): void => rmSync(join(SUBAGENT_DIR, `${one.sessionId}.unconfined-report`), { force: true });
+/** The attempt T2's spawn registered. */
+const secondAttempt = (one: ArmedClaudeImplementation) => {
+  const attempt = StateManager.fromPath(one.statePath)?.load().tasks.find(({ id }) => id === "T2")?.active_implementation_attempt?.authorityDigest;
+  if (attempt === undefined) throw new Error("T2 has no attempt");
+  return { sessionId: sessionIdOf(one.sessionId), attempt };
+};
 
 function worktree(root: string): string {
   const path = join(root, ".claude", "worktrees", "agent-a-1");
@@ -90,27 +102,25 @@ describe("the spawn of an implementation agent", () => {
     });
   });
 
-  it("tells the operator when the agent's Bash commands are not confined, keeps that it did, and starts it all the same", async () => {
+  it("tells the operator when the agent's Bash commands are not confined, keeps that it did for this attempt alone, and starts it all the same", async () => {
     const one = await running("on");
-    const session = sessionIdOf(one.sessionId);
-    recordContainmentReport(session, null);
+    forgetReports(one);
     expect(await spawn(one, "loom:code-implementer-agent", "**Task ID:** T2", "no sandbox")).toMatchObject({
       kind: "pre-tool-use-rewrite", updatedInput: { isolation: "worktree" }, systemMessage: expect.stringMatching(/containment is off.*no sandbox$/),
     });
-    expect(unconfinedReported(session)).toBe(true);
+    expect([unconfinedReported(secondAttempt(one)), unconfinedReported(spawnedAttempt(one))]).toEqual([true, false]);
   });
 
-  it("withdraws an earlier report when the agent's Bash commands are confined", async () => {
+  it("keeps no report for an agent whose Bash commands are confined, and leaves a sibling's", async () => {
     const one = await running("on");
     await spawn(one, "loom:code-implementer-agent", "**Task ID:** T2");
-    expect(unconfinedReported(sessionIdOf(one.sessionId))).toBe(false);
+    expect([unconfinedReported(secondAttempt(one)), unconfinedReported(spawnedAttempt(one))]).toEqual([false, true]);
   });
 
   it("reports containment as off for a session whose id names no file", async () => {
-    const one = await running("on");
+    await running("on");
     const input = { session_id: "../s", tool_name: "Agent", tool_input: { subagent_type: "loom:code-implementer-agent", prompt: "**Task ID:** T2", description: "two" } };
     expect(await createValidateTaskExecutionHandler([], undefined, () => null)(JSON.stringify(input), [])).toMatchObject({ systemMessage: expect.stringContaining("cannot name a file") });
-    expect(one.sessionId).not.toBe("../s");
   });
 
   it("asks this session's own shells unless told otherwise: one that never ran the session hook is not confined", async () => {
@@ -149,6 +159,11 @@ describe("the spawn of an implementation agent", () => {
 });
 
 describe("the first write of an agent in its own worktree", () => {
+  /** T2's spawn, which tells the operator; T1's told nothing. */
+  const spawnUnconfined = (one: ArmedClaudeImplementation) => createValidateTaskExecutionHandler([], undefined, () => "no sandbox")(JSON.stringify({
+    session_id: one.sessionId, tool_name: "Agent", tool_input: { subagent_type: "loom:code-implementer-agent", prompt: "**Task ID:** T2", description: "two" },
+  }), []);
+
   it("prepares the worktree, and is then admitted", async () => {
     const one = await running("on");
     writeFileSync(join(one.root, ARMED_ARTIFACT), "uncommitted\n");
@@ -160,14 +175,12 @@ describe("the first write of an agent in its own worktree", () => {
   it.runIf(process.platform === "linux")("waits while no sandbox works and the operator was not told so", async () => {
     const one = await running("on");
     const path = worktree(one.root);
-    const gitOnly = join(one.root, ".git", "git-only");
-    mkdirSync(gitOnly);
-    symlinkSync(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), join(gitOnly, "git"));
-    const session = sessionIdOf(one.sessionId);
+    const gitOnly = gitOnlyPath(join(one.root, ".git", "git-only"));
     const write = () => withEnvOverlay({ PATH: gitOnly }, () => edit(one, path, join(path, ARMED_ARTIFACT)));
-    recordContainmentReport(session, null);
+    forgetReports(one);
+    await spawnUnconfined(one);
     expect(await write()).toEqual({ kind: "block", message: expect.stringMatching(/started as confined, and no sandbox works now/) });
-    recordContainmentReport(session, "no sandbox");
+    recordUnconfinedReport(spawnedAttempt(one), "no sandbox");
     expect(await write()).toMatchObject({ kind: "allow" });
   });
 

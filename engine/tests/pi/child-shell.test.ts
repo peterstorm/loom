@@ -1,0 +1,55 @@
+/** Whether the shell Pi would run a child's Bash commands in reads the confining script (ADR-0167). */
+import { spawnSync } from "node:child_process";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { bashEnvFault, childShellFault } from "../../../pi/child-shell";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { withEnvOverlaySync } from "../fixtures/env-overlay";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+const temporary = (): string => {
+  const directory = canonicalTempDir("loom-child-shell-");
+  roots.push(directory);
+  return directory;
+};
+const bash = spawnSync("/bin/sh", ["-c", "command -v bash"], { encoding: "utf8" }).stdout.trim();
+
+describe("bashEnvFault", () => {
+  it("finds nothing wrong with bash", () => {
+    expect(bashEnvFault({ shell: bash, args: ["-c"] })).toBeNull();
+  });
+
+  it("names a shell that skips BASH_ENV, bash under the name sh included", () => {
+    const sh = join(temporary(), "sh");
+    symlinkSync(bash, sh);
+    expect(bashEnvFault({ shell: sh, args: ["-c"] })).toBe(`Pi runs Bash commands with ${sh}, which does not read BASH_ENV`);
+  });
+
+  it("names a shell that cannot be run", () => {
+    expect(bashEnvFault({ shell: "/nowhere/bash", args: ["-c"] })).toMatch(/^Pi's shell \/nowhere\/bash cannot be run: .*ENOENT/);
+  });
+});
+
+describe("childShellFault", () => {
+  /** A project whose own Pi settings name `shellPath`, for a user who has none. */
+  const inProject = (shellPath: string): string | null => {
+    const [project, agentDirectory] = [temporary(), temporary()];
+    mkdirSync(join(project, ".pi"));
+    writeFileSync(join(project, ".pi", "settings.json"), JSON.stringify({ shellPath }));
+    return withEnvOverlaySync({ PI_CODING_AGENT_DIR: agentDirectory }, () => childShellFault(project));
+  };
+
+  it("asks the shell the project's settings name", () => {
+    const sh = join(temporary(), "sh");
+    symlinkSync(bash, sh);
+    expect([inProject(bash), inProject(sh)]).toEqual([null, expect.stringContaining(`${sh}, which does not read BASH_ENV`)]);
+  });
+
+  it("says so when Pi cannot tell which shell it would use", () => {
+    expect(inProject("/nowhere/bash")).toBe("Pi's shell cannot be told: Custom shell path not found: /nowhere/bash");
+  });
+});

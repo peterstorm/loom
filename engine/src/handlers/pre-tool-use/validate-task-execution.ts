@@ -22,6 +22,7 @@ import { preToolUseRewriteResult, type HookHandler } from "../../types";
 import { failClosedGuard } from "./pre-tool-use-input";
 import { registerTaskExecutionBatch } from "../task-execution";
 import { classifyTaskExecutionSpawn } from "../../core/validate-task-execution";
+import type { ImplementationAttemptAuthority } from "../../core/implementation-completion";
 import { claudeAgentTypeRefusal } from "../../core/model-profiles";
 import { CLAUDE_SPAWN_TOOLS, SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabulary";
 import { firstSpawnVeto, SPAWN_VETOES } from "./spawn-vetoes";
@@ -29,7 +30,7 @@ import type { SpawnVetoEntry } from "./spawn-veto-entry";
 import { expandSpawnMarkers, SPAWN_MARKER_EXPANDERS, spawnVetoPayloads, type SpawnMarkerExpanders } from "./spawn-markers";
 import { parseSessionId, type SessionId } from "../../machine/evidence";
 import { findSandbox, unconfinedNotice } from "../../orchestration/bash-confinement";
-import { recordContainmentReport, sessionShellsFault } from "../../orchestration/session-bash-environment";
+import { recordUnconfinedReport, sessionShellsFault } from "../../orchestration/session-bash-environment";
 import { claudeDuplicateSpawnRefusal, claudeRunContext } from "../../orchestration/claude-run-authority";
 
 const promptOf = (toolInput: Readonly<Record<string, unknown>>): string =>
@@ -43,12 +44,12 @@ export function claudeContainmentFault(sessionId: SessionId, sandbox: ReturnType
   return sandbox.ok ? sessionShellsFault({ sessionId, pluginRoot: process.env.CLAUDE_PLUGIN_ROOT }) : sandbox.error;
 }
 
-/** The same, kept for the hook that will prepare the agent's worktree. */
-function reportedFault(rawSessionId: string, containmentFault: (sessionId: SessionId) => string | null): string | null {
+/** The same, kept for the hook that will prepare the worktree of the attempt just registered. */
+function reportedFault(rawSessionId: string, [spawned]: readonly ImplementationAttemptAuthority[], containmentFault: (sessionId: SessionId) => string | null): string | null {
   const sessionId = parseSessionId(rawSessionId);
-  return sessionId === null
-    ? `the session id ${JSON.stringify(rawSessionId)} cannot name a file`
-    : recordContainmentReport(sessionId, containmentFault(sessionId));
+  if (sessionId === null) return `the session id ${JSON.stringify(rawSessionId)} cannot name a file`;
+  const fault = containmentFault(sessionId);
+  return fault === null || spawned === undefined ? fault : recordUnconfinedReport({ sessionId, attempt: spawned.authorityDigest }, fault);
 }
 
 export function createValidateTaskExecutionHandler(
@@ -87,7 +88,7 @@ export function createValidateTaskExecutionHandler(
     })]);
     if (registered.kind === "block") return registered;
     if (registered.runsIn === "worktree") {
-      const fault = reportedFault(input.session_id, containmentFault);
+      const fault = reportedFault(input.session_id, registered.authorities, containmentFault);
       return preToolUseRewriteResult({ ...toolInput, ...IN_OWN_WORKTREE }, fault === null ? undefined : unconfinedNotice(fault));
     }
     return expanded === null ? { kind: "allow" } : preToolUseRewriteResult(toolInput);

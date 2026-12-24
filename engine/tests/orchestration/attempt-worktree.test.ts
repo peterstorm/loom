@@ -5,7 +5,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AttemptName } from "../../src/core/attempt-name";
 import { makerLabel } from "../../src/core/attempt-worktree";
@@ -17,6 +17,7 @@ import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from 
 import { attemptNamed } from "../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { withEnvOverlaySync } from "../fixtures/env-overlay";
+import { gitOnlyPath } from "../fixtures/git-only-path";
 import { withGitShim } from "../fixtures/git-path-shim";
 import { committedRepository, git, gitResult, write } from "../fixtures/git-repository";
 
@@ -88,11 +89,21 @@ describe("prepareAttempt", () => {
     expect([...theirs, "custom/other.json"].filter((path) => existsSync(join(root, path)))).toEqual(["custom/other.json"]);
   });
 
-  /** A bubblewrap that runs `probing` when there are no limits, and `confining` when it is to confine a worktree. */
-  function withSandbox(confining: string, operation: () => void, probing = "exit 0"): void {
+  it("leaves a State File out that is named through a link", () => {
+    const mainTree = repository();
+    write(mainTree, "custom/graph.json", "{}\n");
+    const link = join(canonicalTempDir("loom-attempt-link-"), "main");
+    roots.push(dirname(link));
+    symlinkSync(mainTree, link);
+    const root = prepared(preparing(mainTree, { stateFile: join(link, "custom/graph.json") }));
+    expect(existsSync(join(root, "custom/graph.json"))).toBe(false);
+  });
+
+  /** A bubblewrap that works when there are no limits, and runs `confining` when it is to confine a worktree. */
+  function withSandbox(confining: string, operation: () => void): void {
     const bin = canonicalTempDir("loom-attempt-sandbox-");
     roots.push(bin);
-    write(bin, "bwrap", `#!/bin/sh\ncase "$*" in *--ro-bind*) ${confining};; *) ${probing};; esac\n`);
+    write(bin, "bwrap", `#!/bin/sh\ncase "$*" in *--ro-bind*) ${confining};; *) exit 0;; esac\n`);
     chmodSync(join(bin, "bwrap"), 0o755);
     withEnvOverlaySync({ PATH: `${bin}${delimiter}${process.env.PATH}` }, operation);
   }
@@ -100,9 +111,7 @@ describe("prepareAttempt", () => {
   const withoutSandbox = (operation: () => void): void => {
     const bin = canonicalTempDir("loom-attempt-no-sandbox-");
     roots.push(bin);
-    const gitPath = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
-    symlinkSync(gitPath, join(bin, "git"));
-    withEnvOverlaySync({ PATH: bin }, operation);
+    withEnvOverlaySync({ PATH: gitOnlyPath(bin) }, operation);
   };
   const limitsOf = (mainTree: string): string => join(mainTree, ".git", "worktrees", "one", "loom-confinement");
 

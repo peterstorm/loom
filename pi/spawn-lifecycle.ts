@@ -67,6 +67,7 @@ import { issuePiWriteGrant } from "./write-grant";
 import { LOOM_INTERACTIVE_SUBAGENT_TOOL } from "./interactive-subagent";
 import { LOOM_AGY_WORKER_TOOL } from "./agy-worker-tool";
 import { agyWorkerRequestRefusal } from "./agy-worker-brief";
+import { childShellFault } from "./child-shell";
 import {
   associatePiSpawnLifecycle,
   piSpawnCwd,
@@ -109,6 +110,7 @@ import {
 } from "./spawn-reservation";
 import type { SpawnBatchGraphAuthority } from "./spawn-preparation";
 import type { DomainResult } from "../engine/src/core/orchestration-contract/identity";
+import type { CanonicalRepositoryRoot } from "../engine/src/utils/workspace-digest";
 import type { EngineRevision } from "../engine/src/types";
 
 /** A `tool_call` refusal in the shape Pi reads. */
@@ -187,11 +189,12 @@ function orThrow<T>(result: DomainResult<T, string>): T {
   return result.value;
 }
 
-/** Tell the operator when no sandbox works here; whether it did. */
-function reportUnconfined(): boolean {
+/** Tell the operator when nothing confines the Bash commands of children of `mainTree`; whether it did. */
+function reportUnconfined(mainTree: CanonicalRepositoryRoot): boolean {
   const sandbox = findSandbox();
-  if (!sandbox.ok) process.stderr.write(`loom(pi): ${unconfinedNotice(sandbox.error)}\n`);
-  return !sandbox.ok;
+  const fault = sandbox.ok ? childShellFault(mainTree) : sandbox.error;
+  if (fault !== null) process.stderr.write(`loom(pi): ${unconfinedNotice(fault)}\n`);
+  return fault !== null;
 }
 
 /**
@@ -637,7 +640,8 @@ async function reserveFromLedger(
       "implementation authority alignment lost its structural spawn association",
     );
   }
-  const unconfinedReported = claims.agentWorktrees.length > 0 && reportUnconfined();
+  const [isolated] = claims.agentWorktrees;
+  const unconfinedReported = isolated !== undefined && reportUnconfined(isolated.mainTree);
   const unready = readyBatchWorktrees(taskRegistration.runsIn, orchestrationGraphPath, alignment.authoritiesBySlot, claims.agentWorktrees, unconfinedReported);
   if (unready !== null) return refuseRegisteredBatch(taskRegistration.authorities, unready);
   // Parse every slot's role claims at the producer: a contradictory slot

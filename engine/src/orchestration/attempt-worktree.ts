@@ -58,7 +58,7 @@ import { writeScopeTree } from "./scope-tree-store";
 
 export type AttemptPreparation = Readonly<{
   mainTree: CanonicalRepositoryRoot;
-  /** The State File of the attempt's graph, absolute. It is never copied: the copy would be a second graph. */
+  /** The State File of the attempt's graph. It is never copied: the copy would be a second graph. */
   stateFile: string;
   /** The worktree the harness made for the attempt. */
   worktree: string;
@@ -217,7 +217,7 @@ function copyInto(root: CanonicalRepositoryRoot, preparation: AttemptPreparation
   if (!checkedOut.ok) return checkedOut;
   const cleaned = git(root, ["clean", "-ffd", "--quiet"]);
   if (!cleaned.ok) return cleaned;
-  const copied = copyMainTree(mainTree, root, ".", mayInstallPackages(declared) ? "private" : "linked", stateFile);
+  const copied = copyMainTree(mainTree, root, stateFile, ".", mayInstallPackages(declared) ? "private" : "linked");
   return copied.ok ? copyIgnorable(root, preparation) : copied;
 }
 
