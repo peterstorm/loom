@@ -978,11 +978,11 @@ async function runProjectCommand(
 
   const graceMs = boundedInteger(options.terminationGraceMs, DEFAULT_TERMINATION_GRACE_MS, MAX_TERMINATION_BOUND_MS);
   const hardKillWaitMs = boundedInteger(options.hardKillWaitMs, DEFAULT_HARD_KILL_WAIT_MS, MAX_TERMINATION_BOUND_MS);
-  const killedWaitMs = boundedInteger(options.hardKillWaitMs, DEFAULT_KILLED_WAIT_MS, MAX_TERMINATION_BOUND_MS);
   const tailBytes = boundedInteger(options.diagnosticTailBytes, DEFAULT_DIAGNOSTIC_TAIL_BYTES, MAX_DIAGNOSTIC_TAIL_BYTES);
-  if (graceMs === null || hardKillWaitMs === null || killedWaitMs === null || tailBytes === null) {
+  if (graceMs === null || hardKillWaitMs === null || tailBytes === null) {
     return failed({ kind: "invalid-runner-authority", message: "runner bounds must be positive bounded integers" });
   }
+  const killedWaitMs = options.hardKillWaitMs === undefined ? DEFAULT_KILLED_WAIT_MS : hardKillWaitMs;
   const emptyDiagnostics = Object.freeze({
     stdoutTail: "", stderrTail: "", stdoutTruncated: false, stderrTruncated: false,
   });

@@ -4,7 +4,7 @@
  * test has to fill the machine it runs on.
  */
 import { execFileSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { heldByGroup, type MachineMemory } from "../../src/core/run-memory";
@@ -107,6 +107,15 @@ describe("a command that does not", () => {
     expect(await run(FINISHES, { memory })).toMatchObject(finished);
   });
 
+  it("is no longer watched once it has ended", async () => {
+    let looks = 0;
+    await run(FINISHES, { memory: { ...SYSTEM_MEMORY, machine: async () => { looks++; return null; } } });
+    const seen = looks;
+    expect(seen).toBeGreaterThan(0);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(looks).toBe(seen);
+  });
+
   it("still ends at its time limit", async () => {
     const result = await run(NEVER_ENDS, { terminationGraceMs: 50 }, { timeoutMs: 600 });
     expect(result).toMatchObject({ ok: true, value: { execution: { process: { timedOut: true } } } });
@@ -156,7 +165,14 @@ describe("the watch", () => {
 
   it.runIf(process.platform === "linux")("has the kernel take the command, and what it starts, before other programs", async () => {
     const reads = `setTimeout(() => process.stdout.write(require("node:child_process").execFileSync("cat", ["/proc/self/oom_score_adj"])), 300);`;
-    const result = await run(reads, {});
-    expect(result).toMatchObject({ ok: true, value: { execution: { diagnostics: { stdoutTail: "1000\n" } } } });
+    // Run by the engine itself, this process has that preference already and its children would inherit it.
+    const own = "/proc/self/oom_score_adj";
+    const inherited = readFileSync(own, "utf8");
+    writeFileSync(own, "0");
+    try {
+      expect(await run(reads, {})).toMatchObject({ ok: true, value: { execution: { diagnostics: { stdoutTail: "1000\n" } } } });
+    } finally {
+      writeFileSync(own, inherited);
+    }
   });
 });
