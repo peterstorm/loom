@@ -1,8 +1,8 @@
-/** `judgeFinishedRun`: an affected run's report read beside its exit code (loom#420). */
+/** `judgeFinishedRun` and `outputEnds`: an affected run's report read beside its exit code, and its output when only that code failed (loom#420). */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { emptyAcceptanceExpectation } from "../../src/core/acceptance-contract";
-import { judgeAffectedRun, judgeFinishedRun } from "../../src/core/affected-stop-check";
+import { judgeAffectedRun, judgeFinishedRun, OUTPUT_END_CHARS, outputEnds } from "../../src/core/affected-stop-check";
 import { parseJunitTestcasesUnder, parseRunRoot } from "../../src/core/report-run-root";
 
 const EXPECTATION = emptyAcceptanceExpectation(1);
@@ -31,5 +31,26 @@ describe("judgeFinishedRun", () => {
   it("keeps an unreadable report unobservable, whatever the exit code", () => {
     const unreadable = parsed("not xml");
     for (const exitCode of [0, 1]) expect(judgeFinishedRun(exitCode, unreadable, EXPECTATION).kind).toBe("unobservable");
+  });
+});
+
+describe("outputEnds", () => {
+  it("shows both streams, so a warning on one never hides the cause on the other", () => {
+    expect(outputEnds({ stdout: "1 passed\nERROR: coverage below threshold\n\n", stderr: "(node:1) deprecated\n" }))
+      .toEqual(["stdout ends: 1 passed ERROR: coverage below threshold", "stderr ends: (node:1) deprecated"]);
+  });
+
+  it("leaves out a blank stream", () => {
+    expect(outputEnds({ stdout: " \n", stderr: "" })).toEqual([]);
+    expect(outputEnds({ stdout: "", stderr: "killed" })).toEqual(["stderr ends: killed"]);
+  });
+
+  it("property: a long stream keeps its end, marked as cut, and a short one is whole", () => {
+    fc.assert(fc.property(fc.integer({ min: 0, max: 2 * OUTPUT_END_CHARS }), (padding) => {
+      const [shown] = outputEnds({ stdout: `${"x".repeat(padding)}END`, stderr: "" });
+      expect(shown?.endsWith("END")).toBe(true);
+      expect(shown?.includes("…")).toBe(padding + 3 > OUTPUT_END_CHARS);
+      expect(shown?.length).toBeLessThanOrEqual("stdout ends: …".length + OUTPUT_END_CHARS);
+    }));
   });
 });

@@ -4,7 +4,8 @@
  *   verdict. Each testcase is classified by the Wave Gate's own
  *   `classifyReportTestcase`, so the stop excuses and refuses exactly what
  *   the gate would.
- * - `judgeFinishedRun` reads that verdict beside the runner's exit code.
+ * - `judgeFinishedRun` reads that verdict beside the runner's exit code, and
+ *   `outputEnds` is what a note shows of the output when only that code failed.
  * - `stopCheckBlockDecision` is the whole block-counter transition rule for
  *   every check in `STOP_CHECK_NAMES`, applying `blockAdmission`, the per-check cap gate.
  * - `renderAffectedBlock` and `renderStopChecksBlock` build the one combined
@@ -45,6 +46,7 @@ import { ANCHOR_FORM, unanchoredReason } from "./acceptance-contract/anchor-rule
 import { classifyReportTestcase, type AcceptanceExpectation, type ReportTestcaseClass } from "./acceptance-contract/gate";
 import { freeze, nonEmpty } from "./acceptance-contract/kernel";
 import type { NonEmpty } from "./orchestration-contract";
+import { oneLine } from "./rejected-attempt-findings";
 import { attributeReportedFile } from "./report-file-attribution";
 import { classLevelErrorOf, describeClassLevelError, reportedException, type FailedReportTestcase, type JunitTestcasesResult } from "./structured-test-report";
 import { blocksRemainingLine } from "./task-record";
@@ -85,6 +87,22 @@ export type FinishedRunVerdict = AffectedRunVerdict | Readonly<{ kind: "failed-e
 export function judgeFinishedRun(exitCode: number | null, projection: JunitTestcasesResult, expectation: AcceptanceExpectation): FinishedRunVerdict {
   const verdict = judgeAffectedRun(projection, expectation);
   return verdict.kind === "passed" && exitCode !== 0 ? freeze({ kind: "failed-exit", exitCode }) : verdict;
+}
+
+/** The longest end of one output stream a note carries. */
+export const OUTPUT_END_CHARS = 400;
+
+/**
+ * How each stream of a runner's output ends, on one line, for a run whose
+ * report explains nothing. A blank stream is left out. Both are shown because
+ * nothing records which one the runner wrote to last.
+ */
+export function outputEnds(output: Readonly<{ stdout: string; stderr: string }>): readonly string[] {
+  return (["stdout", "stderr"] as const).flatMap((stream) => {
+    const line = oneLine(output[stream]);
+    if (line === "") return [];
+    return [`${stream} ends: ${line.length <= OUTPUT_END_CHARS ? line : `…${line.slice(-OUTPUT_END_CHARS)}`}`];
+  });
 }
 
 /** The finding one classified testcase blocks the stop for, if any. */

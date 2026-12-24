@@ -656,7 +656,7 @@ describe("runStopChecks: failing open", () => {
   it.each<[string, readonly Testcase[], number]>([
     ["every reported test passed", [passing("src/ledger.test.ts", LEDGER_TEST)], 1],
     ["it reported no test", [], 7],
-  ])("loom#420: a runner that exits as failed though %s is undecided, naming the exit code and the runner's last line, and never a pass", async (_label, cases, exitCode) => {
+  ])("loom#420: a runner that exits as failed though %s is undecided, naming the exit code and how its output ends, and never a pass", async (_label, cases, exitCode) => {
     const root = repositoryRoot();
     const kept: (readonly OpenStopCheck[])[] = [];
     const fake = fakePorts(root, { affected: { kind: "report", cases, exitCode }, keepOpen: (_attempt, open) => { kept.push(open); return null; } });
@@ -664,7 +664,7 @@ describe("runStopChecks: failing open", () => {
 
     const outcome = await runStopChecks({ ...stop, attempt: attemptDigest("a") }, fake.ports);
 
-    const reason = `${AFFECTED_NOTE_TEXT["failed-exit"]} (exit code ${exitCode}; its output ends: affected runner stdout)`;
+    const reason = `${AFFECTED_NOTE_TEXT["failed-exit"]} (exit code ${exitCode}; stdout ends: affected runner stdout)`;
     expect(outcome).toEqual({ kind: "note", message: `affected stop check for T3: ${reason}; the stop proceeds` });
     expect(kept).toEqual([[{ check: "affected", standing: undecided(reason) }]]);
   });
