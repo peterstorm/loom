@@ -244,6 +244,21 @@ describe("classifyTaskBaseline", () => {
     const expectation = graphAcceptanceExpectation({ acceptance_contracts: [awaiting], tasks: [task("T1", 1, [SURFACE.types, SURFACE.acceptance])] }, 1);
     const report = junitReport([{ file: SURFACE.acceptance, name: "AS-001: one valid call wins", outcome: "failed" }, passed("debits")]);
     expect(classifyTaskBaseline(exited(report), expectation)).toEqual({ kind: "green" });
+
+    // loom#250: one that passes there blocks the stop, but nothing failed in this run and no mutant died of it.
+    const early = (cases: readonly JunitCase[]) => exited(junitReport([{ file: SURFACE.acceptance, name: "AS-001: one valid call wins", outcome: "passed" }, ...cases]));
+    expect(classifyTaskBaseline(early([passed("debits")]), expectation)).toEqual({ kind: "green" });
+    expect(classifyTaskBaseline(early([failed("credits")]), expectation)).toEqual({ kind: "red", failures: [`'credits' (${TEST}) — failed`] });
+    expect(classifyTaskMutantRun(early([passed("debits")]), expectation)).toEqual({ kind: "survived" });
+    expect(classifyTaskMutantRun(early([uncollected]), expectation)).toEqual({ kind: "invalid", why: "collection-broke" });
+    expect(classifyTaskMutantRun(early([failed("credits")]), expectation)).toEqual({ kind: "killed" });
+
+    // A name that anchors nothing is refused whatever its outcome, but only a failing one failed.
+    const unanchored = (outcome: JunitCase["outcome"]) => exited(junitReport([{ file: SURFACE.acceptance, name: "names no anchor", outcome }]));
+    expect(classifyTaskBaseline(unanchored("passed"), expectation)).toEqual({ kind: "green" });
+    expect(classifyTaskMutantRun(unanchored("passed"), expectation)).toEqual({ kind: "survived" });
+    expect(classifyTaskBaseline(unanchored("failed"), expectation)).toMatchObject({ kind: "red" });
+    expect(classifyTaskMutantRun(unanchored("failed"), expectation)).toEqual({ kind: "killed" });
   });
 
   it("property: a baseline is red exactly when some testcase failed, whatever else passed", () => {

@@ -704,7 +704,8 @@ function contractTaskBlock(contract: AcceptanceContract, stubs: ContractStubAuth
       : `- No shared types file: ${contract.types.reason}`,
     "- Acceptance tests — dedicated files. Name every testcase after the Requirement it decides, and give every declared anchor of a file at least one testcase.",
     `  ${ANCHOR_RULE_BRIEF}`,
-    "  When the project declares an affected runner, the engine applies this rule to your acceptance testcases when you stop and keeps you working while one breaks it.",
+    "  Every testcase in an acceptance file must fail, too: a check of the test's own helpers, or of anything else that already works, belongs in another test file.",
+    "  When the project declares an affected runner, the engine applies both rules to your acceptance testcases when you stop and keeps you working while one breaks either.",
     "  Each file and its declared anchors, the only ids its testcases may anchor:",
     ...contract.acceptance.map(({ path, anchors }) => `  - \`${path}\` — ${anchors.join(", ")}`),
     ...(contract.supportedDomain === null
