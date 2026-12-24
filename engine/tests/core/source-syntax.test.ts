@@ -22,6 +22,7 @@ describe("sourceSyntaxProblem", () => {
     ["src/order.ts", "export type = 1;", "typescript"],
     ["src/order.d.ts", "export declare const = 1;", "typescript"],
     ["src/order.ts", "export const View = () => <p>hi</p>;", "typescript"],
+    ["src/order.mjs", "export const = 1;", "typescript"],
     [JAVA_TEST, FROZEN_BROKEN, "java"],
     ["contracts/Settle.java", "record Settle(String id {}", "java"],
   ])("finds the syntax error in %s: %j", (path, text, language) => {
@@ -31,6 +32,10 @@ describe("sourceSyntaxProblem", () => {
   it("keeps every diagnostic TypeScript gives, each with its place", () => {
     expect(sourceSyntaxProblem("src/a.ts", "const a = ;\nconst b = ;\n")?.diagnostics)
       .toEqual(["1:11 Expression expected.", "2:11 Expression expected."]);
+  });
+
+  it("lets a JavaScript file carry type annotations, as a Flow project's does", () => {
+    expect(sourceSyntaxProblem("src/order.js", "// @flow\nconst id: number = 1;\n")).toBeNull();
   });
 
   it("leaves a language Loom has no parser for alone, whatever its text", () => {

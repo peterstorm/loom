@@ -56,13 +56,10 @@ import type {
 
 type Parsed = Readonly<{ ok: true; source: ts.SourceFile }> | Readonly<{ ok: false; problem: SurfaceProblem }>;
 
-/** The parsed file, or `unparseable` with every syntax error; fails closed when the parser exposes no diagnostics. */
+/** The parsed file, or `unparseable` with every syntax error. */
 const parse = (path: string, text: string): Parsed => {
   const source = parseModule(path, text);
   const errors = syntaxErrorsOf(source);
-  if (errors === null) {
-    return { ok: false, problem: { kind: "unparseable", path, detail: "this TypeScript exposes no parse diagnostics" } };
-  }
   return errors.length > 0
     ? { ok: false, problem: { kind: "unparseable", path, detail: errors.join("; ") } }
     : { ok: true, source };

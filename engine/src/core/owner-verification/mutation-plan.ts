@@ -297,10 +297,10 @@ function positionsIn(text: string): (offset: number) => Readonly<{ line: number;
   };
 }
 
-/** The TypeScript reader: the compiler's tree, or its syntax errors (failing closed when it reports none). */
+/** The TypeScript reader: the compiler's tree, or its syntax errors. */
 function typescriptSites(path: string, text: string): DomainResult<readonly ReportedSite[], MutationPlanRefusal> {
   const source = parseModule(path, text);
-  const errors = syntaxErrorsOf(source) ?? ["the TypeScript parser exposes no parse diagnostics, so the owner cannot be proven well-formed"];
+  const errors = syntaxErrorsOf(source);
   if (isNonEmpty(errors)) return failure({ kind: "owner-unparseable", diagnostics: errors });
   return success(allSites(source).map((site): ReportedSite => {
     const start = site.node.getStart(source);

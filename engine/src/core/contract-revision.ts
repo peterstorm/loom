@@ -187,19 +187,16 @@ const waveReopeningRefusal = (refusal: WaveReopeningRefusal): DomainResult<never
       refuse("implementation-active", `Contract Revision refused while implementation reservations are active: ${holders.join(", ")}`))
     .exhaustive();
 
-/** The syntax problem of every path whose bytes the revision changes. An
- *  unchanged one was frozen by a run that collected its tests, so it is not
- *  asked again. */
+/** The syntax problem of every observed file whose bytes differ from `frozen`.
+ *  A file the revision leaves alone is not judged: the operator may have no
+ *  reason to touch it, and Loom's Java grammar can refuse what javac accepts. */
 const revisedSyntaxProblems = (
-  previous: readonly FrozenPathDigest[],
-  revised: readonly FrozenPathDigest[],
+  frozen: readonly FrozenPathDigest[],
   observations: FrozenPathObservations,
 ): readonly SourceSyntaxProblem[] =>
-  revised.flatMap(({ path, sha256 }) => {
-    const observation = observations.get(path);
-    const unchanged = previous.some((frozen) => frozen.path === path && frozen.sha256 === sha256);
-    if (unchanged || observation?.kind !== "digest") return [];
-    const problem = sourceSyntaxProblem(path, observation.text);
+  frozen.flatMap(({ path, sha256 }) => {
+    const seen = observations.get(path);
+    const problem = seen?.kind === "digest" && seen.sha256 !== sha256 ? sourceSyntaxProblem(path, seen.text) : null;
     return problem === null ? [] : [problem];
   });
 
@@ -275,7 +272,7 @@ export function reviseAcceptanceContract(
   if (canonicalStructuralEquals(contract.freeze.paths, observed.value)) {
     return refuse("unchanged", `${contract.id}'s frozen bytes are unchanged; edit them before recording a revision`);
   }
-  const unparseable = revisedSyntaxProblems(contract.freeze.paths, observed.value, observations);
+  const unparseable = revisedSyntaxProblems(contract.freeze.paths, observations);
   if (unparseable.length > 0) {
     return refuse("does-not-parse", `${contract.id}'s revised ${unparseable.map(renderSourceSyntaxProblem).join("; ")}`);
   }
