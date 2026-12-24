@@ -59,8 +59,8 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 24 files |
-| `engine/` | The engine: 788 src files / ~209.3k lines TS; `engine/tests/` holds 1203 TS files / ~325.9k lines (fixtures and helpers included), of which 1037 test files are executed (1012 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 49 modules / 17.1k lines | — |
+| `engine/` | The engine: about 790 src files / 210k lines TS; `engine/tests/` holds about 1200 TS files / 326k lines (fixtures and helpers included) | — |
+| `pi/` | Pi adapter: about 50 modules / 17k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
@@ -729,7 +729,8 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   names every finding the refused attempt reported, in the one diagnostic both the
   attempt-2 retry and `review_error` read. *Why:* a refused payload is never partially
   admitted, so before this a real finding could live only in a refused transcript
-  that nothing reads.
+  that nothing reads. An answer that is not JSON is read and quoted too, and a finished run
+  reports what a refused attempt said and its retry left out (`unansweredFindings`, #433).
 - **Resolved ≠ refuted**: resolved requires every expected reviewer to verify the fix
   against one immutable packet; refuted requires panel adjudication (or audited manual
   override). Both retained forever — a wrong refutation is a shipped bug, and a
@@ -1276,9 +1277,10 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1037 executed test files / ~325.9k lines** — 1012 under `engine/tests/` (1203 TS files there
-  including fixtures and helpers; core 428 test files, handlers 222, pi 66,
-  linter 47, orchestration 51, utils 39, machine 34, acceptance 20, security 20, …)
+- **About 1040 executed test files** (326k lines of TS under `engine/tests/`,
+  fixtures and helpers included) — most under `engine/tests/`
+  (by directory, about: core 430, handlers 220, pi 65, linter 45, orchestration 50,
+  utils 40, machine 35, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
@@ -1809,7 +1811,7 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, 781 ln); agy worker machinery (agy-worker-tool,
+extension.ts (registration shell, about 780 ln); agy worker machinery (agy-worker-tool,
 agy-worker-boundary, agy-worker-brief, agy-worker-receipt, agy-worker, agy-workspace — optional
 headless Antigravity backend with isolated worktree/read-only launch and
 fail-closed hook receipt); spawn machinery (spawn-{claims,

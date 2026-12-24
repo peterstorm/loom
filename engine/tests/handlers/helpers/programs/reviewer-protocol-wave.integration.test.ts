@@ -613,6 +613,21 @@ describe("registered Wave reviewer protocol", () => {
       reviewer_protocol: WAVE_REVIEWER_PROTOCOL_V5 });
   }, 60_000);
 
+  it("loom#433: a finished Wave Gate says what a broken first answer reported and its retry left out", async () => {
+    const p = project(mixedPriors());
+    const { handle, action } = await start(p);
+    const [specCheck, first, ...siblings] = action.requests!;
+    await capture(handle, specCheck!.authority, specCheckFooter());
+    for (const { authority } of siblings) await submit(p, handle, authority, payload(handle, authority));
+    const broken = '{"findings":[{"severity":"critical","file":"src/x.ts","line":1,"claim":"x is off by one"}] "prior_findings":[]}';
+    const retry = (await submit(p, handle, first!.authority, broken)).requests![0]!;
+    expect(retry.task).toContain("[critical] src/x.ts:1 — x is off by one");
+    const done = await submit(p, handle, retry.authority, payload(handle, retry.authority));
+    expect(done).toMatchObject({ kind: "done", unansweredFindings: { kind: "open", attempts: [{
+      role: first!.authority.role, requestId: first!.authority.requestId, transcript: first!.authority.outputSlot.path,
+      open: { kind: "findings", findings: [{ severity: "critical", claim: "x is off by one" }] } }] } });
+  }, 60_000);
+
   it("ADR-0084, ADR-0128: restarting an exhausted v2-registered Wave Gate registers the replacement under v5", async () => {
     const p = project();
     const { handle } = await start(p);
