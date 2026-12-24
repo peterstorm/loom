@@ -5,7 +5,7 @@
  *
  * Every step reads `planStopChecks`, the one plan the live stop shell
  * consumes (INV-1), so the view and the checks cannot disagree on anything the
- * TaskGraph and the changed files decide.
+ * TaskGraph, the changed files and the attempt's tree decide.
  * - CT-1: `stopCheckPlanView` and `renderStopCheckPlan` project and print the
  *   acceptance arm in the frozen CT-1 grammar.
  * - CT-2: `stopChecksPlanView` and `renderStopChecksPlan` add the affected
@@ -17,6 +17,7 @@
 
 import { match } from "ts-pattern";
 import {
+  AFFECTED_DECLARED_TESTS_HEADING,
   AFFECTED_OFF_REASON_TEXT,
   AFFECTED_OUTSIDE_CWD_PREFIX,
   AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX,
@@ -26,6 +27,7 @@ import {
   AFFECTED_UNREACHED_SUPPORT_PREFIX,
   renderTestSupportSelection,
   selectedChangedFiles,
+  selectedDeclaredTests,
   selectedTestSupport,
   type AcceptancePlan,
   type AffectedOffReason,
@@ -48,7 +50,7 @@ import {
   type StopCheckRunnerCommand,
 } from "../stop-check-plan-types";
 import { NO_CHANGED_FILES } from "../changed-files";
-import { NO_TEST_SUPPORT_REACH } from "../test-support-reach";
+import { NO_ATTEMPT_TREE } from "../attempt-tree";
 import { freeze } from "./kernel";
 import { planStopChecks } from "./stop-check-planner";
 
@@ -84,14 +86,14 @@ const affectedView = (plan: AffectedPlan): AffectedStopCheckView =>
 
 /** The CT-1 view asks only about the acceptance arm, which no changed file affects. */
 export const stopCheckPlanView: StopCheckPlanViewFn = (graph, taskId) => {
-  const plan = planStopChecks(graph, taskId, NO_CHANGED_FILES, NO_TEST_SUPPORT_REACH);
+  const plan = planStopChecks(graph, taskId, NO_CHANGED_FILES, NO_ATTEMPT_TREE);
   return plan.kind === "unknown-task"
     ? freeze({ kind: "unknown-task", taskId })
     : acceptanceView(taskId, plan.wave, plan.acceptance);
 };
 
-export const stopChecksPlanView: StopChecksPlanViewFn = (graph, taskId, changed, support) => {
-  const plan = planStopChecks(graph, taskId, changed, support);
+export const stopChecksPlanView: StopChecksPlanViewFn = (graph, taskId, changed, tree) => {
+  const plan = planStopChecks(graph, taskId, changed, tree);
   return plan.kind === "unknown-task"
     ? freeze<StopChecksPlanView>({ kind: "unknown-task", taskId })
     : freeze({ kind: "known", acceptance: acceptanceView(taskId, plan.wave, plan.acceptance), affected: affectedView(plan.affected) });
@@ -149,6 +151,7 @@ const affectedLines = (view: AffectedStopCheckView): readonly string[] => [
     .with({ kind: "on" }, ({ selections, command }) => [
       ...section("  changed files:", selectedChangedFiles(selections)),
       ...section(`  ${AFFECTED_TEST_SUPPORT_HEADING}`, selectedTestSupport(selections).map(renderTestSupportSelection)),
+      ...section(`  ${AFFECTED_DECLARED_TESTS_HEADING}`, selectedDeclaredTests(selections)),
       `  cwd: ${command.cwd}`,
       `  argv: ${JSON.stringify(command.argv)}`,
       `  report: ${command.reportPath}`,
@@ -164,8 +167,8 @@ export const renderStopCheckPlan: RenderStopCheckPlanFn = (graph, taskId) => {
   return view.kind === "unknown-task" ? unknownTask(taskId) : freeze({ kind: "rendered", lines: freeze(acceptanceLines(view)) });
 };
 
-export const renderStopChecksPlan: RenderStopChecksPlanFn = (graph, taskId, changed, support) => {
-  const view = stopChecksPlanView(graph, taskId, changed, support);
+export const renderStopChecksPlan: RenderStopChecksPlanFn = (graph, taskId, changed, tree) => {
+  const view = stopChecksPlanView(graph, taskId, changed, tree);
   return view.kind === "unknown-task"
     ? unknownTask(taskId)
     : freeze({ kind: "rendered", lines: freeze([...acceptanceLines(view.acceptance), ...affectedLines(view.affected)] as const) });
