@@ -13,31 +13,41 @@
  * `tests/fixtures/pi-session.ts` sets `PI_CODING_AGENT_DIR` to that directory
  * for every fixture Pi session.
  *
- * The server lives in Vitest's main process on purpose: test workers run CLI
- * children through `spawnSync`, which blocks the worker's own event loop, so a
- * server inside a worker could not answer its own children.
+ * The server has a thread of its own on purpose. A test worker blocks its event
+ * loop in `spawnSync`, so it could not answer its own children, and Vitest's
+ * main process transforms every test file: a pause longer than the route
+ * probe's limit refused the batch of whichever test asked.
  */
-import { createServer } from "node:http";
+import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
+import { z } from "zod";
 import { DESKTOP_VLLM_ROUTE } from "../../src/core/model-profiles";
 import { FIXTURE_PI_AGENT_DIR_ENV } from "../fixtures/fixture-pi-agent-directory";
 
+/** The port `server` posts once it listens. A thread that ends first is an error: waiting on it would let Vitest exit cleanly with no test run. */
+export async function postedPort(server: Worker): Promise<number> {
+  // Stops both waits, so a later error of the thread is not taken by a listener nobody reads.
+  const waiting = new AbortController();
+  const ended = once(server, "exit", waiting).then(([code]) => { throw new Error(`fixture Pi route ended before it listened (exit code ${String(code)})`); });
+  try {
+    const [port]: unknown[] = await Promise.race([once(server, "message", waiting), ended]);
+    return z.number("the fixture Pi route posted no TCP port").parse(port);
+  } finally {
+    waiting.abort();
+  }
+}
+
 export default async function setup(): Promise<() => Promise<void>> {
-  const server = createServer((request, response) => {
-    const listed = request.url === "/v1/models";
-    response.writeHead(listed ? 200 : 404, { "content-type": "application/json" });
-    response.end(JSON.stringify(listed ? { object: "list", data: [{ id: DESKTOP_VLLM_ROUTE.model, object: "model" }] } : {}));
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("fixture Pi route has no TCP address");
+  const server = new Worker(new URL("./fixture-pi-route-server.mjs", import.meta.url), { workerData: { model: DESKTOP_VLLM_ROUTE.model } });
+  const port = await postedPort(server);
   const agentDir = mkdtempSync(join(tmpdir(), "loom-fixture-pi-agent-"));
   writeFileSync(join(agentDir, "models.json"), JSON.stringify({
     providers: {
       [DESKTOP_VLLM_ROUTE.provider]: {
-        baseUrl: `http://127.0.0.1:${address.port}/v1`,
+        baseUrl: `http://127.0.0.1:${port}/v1`,
         api: "openai-completions",
         models: [{ id: DESKTOP_VLLM_ROUTE.model }],
       },
@@ -56,7 +66,7 @@ export default async function setup(): Promise<() => Promise<void>> {
   // Workers are started after global setup and inherit this environment.
   process.env[FIXTURE_PI_AGENT_DIR_ENV] = agentDir;
   return async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await server.terminate();
     rmSync(agentDir, { recursive: true, force: true });
   };
 }
