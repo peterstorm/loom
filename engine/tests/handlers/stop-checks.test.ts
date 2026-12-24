@@ -291,7 +291,8 @@ describe("runStopChecks: the affected check blocks on failing affected tests", (
     expect(textOf(outcome)).toContain("'audit > logs' (src/audit.test.ts)");
     expect(textOf(outcome)).not.toContain("ledger > opens");
     expect(textOf(outcome)).toContain(`at most ${AFFECTED_STOP_CHECK_MAX_BLOCKS - 1} more time(s)`);
-    expect(fake.launches.map(({ check, argv }) => [check, argv])).toEqual([["affected", affectedArgv("src/ledger.ts")]]);
+    // T3 also declares src/ledger.test.ts, so it runs beside the changed file (loom#435).
+    expect(fake.launches.map(({ check, argv }) => [check, argv])).toEqual([["affected", affectedArgv("src/ledger.ts", "src/ledger.test.ts")]]);
     expect(fake.counters.affected.get("session.agent")).toBe(1);
     expect(fake.counters.acceptance.has("session.agent")).toBe(false);
   });

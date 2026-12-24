@@ -404,6 +404,20 @@ describe("I7 blocks on failing affected tests (CT-2)", () => {
     expect([...fake.counters.affected.values()].every((blocks) => blocks === 0)).toBe(true);
     expect(calls).toHaveLength(1);
   });
+
+  it("loom#435: a declared test file the ledger saw no write to is run beside the changed source file", async () => {
+    const at = await project(manifest({ affected: true }), [
+      { agentId: "agent-ledger", taskId: "T3", writes: [{ path: "src/ledger.ts", onDisk: true }] },
+    ]);
+    // Written by a shell command no write was read from, or by an earlier attempt.
+    writeFileSync(join(at.root, "src/ledger.test.ts"), "// src/ledger.test.ts\n");
+    const fake = fakePorts(at, { affected: { kind: "report", cases: [failing("src/ledger.test.ts", LEDGER_TEST)] } });
+
+    const result = await runDispatch(stopStdin("agent-ledger"), [], recordingCleanup().cleanup, fake.ports);
+
+    expect(result.kind).toBe("block");
+    expect(affectedLaunches(fake.launches).map(({ argv }) => argv)).toEqual([affectedArgv("src/ledger.ts", "src/ledger.test.ts")]);
+  });
 });
 
 // --- Changed files ---

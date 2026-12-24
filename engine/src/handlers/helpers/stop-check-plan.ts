@@ -3,7 +3,7 @@
  * Task's stop.
  * - The acceptance check: the owed testcases by contract, the acceptance
  *   files, the runner cwd, argv and report path, or the one reason it is off.
- * - The affected check: the Task's current changed files, the runner argv
+ * - The affected check: the Task's current changed files and its other declared tests, the runner argv
  *   after `{files}` expansion, its cwd and report path, or the one reason it
  *   is off.
  *
@@ -31,7 +31,7 @@ import type { HookHandler, TaskGraph } from "../../types";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
 import { renderStopChecksPlan } from "../../core/acceptance-contract/stop-check-plan";
-import type { ChangedFiles, RenderStopChecksPlanFn } from "../../core/affected-stop-check-types";
+import { NO_DECLARED_FILE_EXISTS, type ChangedFiles, type DeclaredFileExists, type RenderStopChecksPlanFn } from "../../core/affected-stop-check-types";
 import { NO_CHANGED_FILES } from "../../core/changed-files";
 import { NO_TEST_SUPPORT_REACH, type TestSupportReach } from "../../core/test-support-reach";
 import type { LedgerObservation } from "../../core/red-then-green-types";
@@ -140,14 +140,14 @@ export const claudeLiveAttemptEvidence: LiveAttemptEvidenceFn = (taskId, statePa
   }
 };
 
-/** The changed files the plan renders, their Test Support reach as the live stop
- *  resolves it, and the note an uninspectable attempt owes: none without a live
+/** The changed files the plan renders, their Test Support reach and the declared
+ *  files that exist as the live stop resolves them, and the note an uninspectable attempt owes: none without a live
  *  attempt, else the epoch's, or why they cannot be read. */
 function planChangedFiles(live: LiveAttemptEvidence, statePath: string, taskId: string, graph: TaskGraph, ports: StopCheckPlanPorts):
-  Readonly<{ ok: true; changed: ChangedFiles; support: TestSupportReach; note: string | null }> | Readonly<{ ok: false; message: string }> {
-  if (live.kind === "no-live-attempt") return { ok: true, changed: NO_CHANGED_FILES, support: NO_TEST_SUPPORT_REACH, note: null };
+  Readonly<{ ok: true; changed: ChangedFiles; support: TestSupportReach; exists: DeclaredFileExists; note: string | null }> | Readonly<{ ok: false; message: string }> {
+  if (live.kind === "no-live-attempt") return { ok: true, changed: NO_CHANGED_FILES, support: NO_TEST_SUPPORT_REACH, exists: NO_DECLARED_FILE_EXISTS, note: null };
   if (live.kind === "uninspectable") {
-    return { ok: true, changed: NO_CHANGED_FILES, support: NO_TEST_SUPPORT_REACH, note: `note: ${live.reason}; the affected plan above may name too few changed files` };
+    return { ok: true, changed: NO_CHANGED_FILES, support: NO_TEST_SUPPORT_REACH, exists: NO_DECLARED_FILE_EXISTS, note: `note: ${live.reason}; the affected plan above may name too few changed files` };
   }
   const root = ports.attemptRoot(statePath, taskId);
   if (!root.ok) return { ok: false, message: `stop-check-plan: ${root.reason}` };
@@ -157,6 +157,7 @@ function planChangedFiles(live: LiveAttemptEvidence, statePath: string, taskId: 
         ok: true,
         changed: observed.changed,
         support: ports.testSupportReach?.(root.root, graph.verification_manifest, observed.changed) ?? NO_TEST_SUPPORT_REACH,
+        exists: (path) => ports.pathExists(root.root, path),
         note: null,
       }
     : { ok: false, message: `stop-check-plan: ${observed.reason}` };
@@ -199,7 +200,7 @@ export function createStopCheckPlanHandler(
     // An unknown id has no live attempt, so the renderer refuses it naming the id.
     const changed = planChangedFiles(liveAttemptEvidence(parsed.taskId, manager.getPath()), manager.getPath(), parsed.taskId, graph, ports);
     if (!changed.ok) return { kind: "error", message: changed.message };
-    return renderedResult(write, render(graph, parsed.taskId, changed.changed, changed.support), changed.note);
+    return renderedResult(write, render(graph, parsed.taskId, changed.changed, changed.support, changed.exists), changed.note);
   };
 }
 

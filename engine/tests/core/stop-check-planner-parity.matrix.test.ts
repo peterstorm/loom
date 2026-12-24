@@ -98,6 +98,9 @@ function repositoryRoot(): CanonicalRepositoryRoot {
   return parsed.value;
 }
 
+/** As the recording ports answer: a row's declared tests all run. */
+const EVERY_FILE_EXISTS = (): boolean => true;
+
 type Command = Readonly<{ argv: readonly string[]; cwd: string; reportPath: string }>;
 
 const PASSING_REPORT = new TextEncoder().encode(`<testsuites><testsuite name="s" tests="1"><testcase classname="${SURFACE.acceptance}" name="${OWED}"/></testsuite></testsuites>`);
@@ -130,7 +133,7 @@ function recordingPorts(root: CanonicalRepositoryRoot, reportOnly: boolean, test
 
 /** The commands the owner's plan forms, in the order the shell must run them. */
 function plannedCommands(g: TaskGraph, taskId: string, changed: ChangedFiles): readonly Command[] {
-  const plan = planStopChecks(g, taskId, changed, NO_TEST_SUPPORT_REACH);
+  const plan = planStopChecks(g, taskId, changed, NO_TEST_SUPPORT_REACH, EVERY_FILE_EXISTS);
   if (plan.kind === "unknown-task") return [];
   const on = [plan.acceptance, plan.affected].flatMap((arm) => arm.kind === "on" ? [arm] : []);
   return on.map(({ command, reportPath }) => ({ argv: argvOf(command), cwd: command.cwd, reportPath }));
@@ -138,14 +141,14 @@ function plannedCommands(g: TaskGraph, taskId: string, changed: ChangedFiles): r
 
 /** The commands the view shows, in its order. */
 function viewedCommands(g: TaskGraph, taskId: string, changed: ChangedFiles): readonly Command[] {
-  const view = stopChecksPlanView(g, taskId, changed, NO_TEST_SUPPORT_REACH);
+  const view = stopChecksPlanView(g, taskId, changed, NO_TEST_SUPPORT_REACH, EVERY_FILE_EXISTS);
   if (view.kind === "unknown-task") return [];
   return [view.acceptance, view.affected].flatMap((arm) => arm.kind === "on" ? [{ argv: arm.command.argv, cwd: arm.command.cwd, reportPath: arm.command.reportPath }] : []);
 }
 
 /** The argv lines the rendered plan prints, acceptance first. */
 const renderedArgv = (g: TaskGraph, taskId: string, changed: ChangedFiles): readonly (readonly string[])[] => {
-  const rendering = renderStopChecksPlan(g, taskId, changed, NO_TEST_SUPPORT_REACH);
+  const rendering = renderStopChecksPlan(g, taskId, changed, NO_TEST_SUPPORT_REACH, EVERY_FILE_EXISTS);
   return rendering.kind === "rendered"
     ? rendering.lines.flatMap((line) => line.trimStart().startsWith("argv: ") ? [JSON.parse(line.trimStart().slice("argv: ".length)) as string[]] : [])
     : [];
@@ -202,7 +205,7 @@ describe("INV-1: the live stop shells and the plan view act on the one plan", ()
     const kinds = new Set(ROWS.flatMap(({ acceptance, affected, taskId, files }) => {
       const root = "/repo";
       const changed = changedFilesAtStop(files.map((path): Evidence => ({ kind: "FileWrite", path: join(root, path), via: "tool" })), root, () => true);
-      const plan = planStopChecks(graph(manifest(acceptance, affected)), taskId, changed, NO_TEST_SUPPORT_REACH);
+      const plan = planStopChecks(graph(manifest(acceptance, affected)), taskId, changed, NO_TEST_SUPPORT_REACH, EVERY_FILE_EXISTS);
       return plan.kind === "unknown-task"
         ? ["unknown-task"]
         : [
@@ -252,7 +255,7 @@ describe("INV-1 over Test Support Files (loom#264, ADR-0111): every entry point 
     const events = files.map((path): Evidence => ({ kind: "FileWrite", path: join(root, path), via: "tool" }));
     const changed = changedFilesAtStop(events, root, () => true);
     const support = observeJavaTestSupportReach(root, g.verification_manifest, changed);
-    const plan = planStopChecks(g, "T3", changed, support);
+    const plan = planStopChecks(g, "T3", changed, support, EVERY_FILE_EXISTS);
     if (plan.kind !== "known") throw new Error("T3 is known");
     const planned = plan.affected.kind === "on" ? [{ argv: argvOf(plan.affected.command), cwd: ".", reportPath: AFFECTED_REPORT }] : [];
 
@@ -274,7 +277,7 @@ describe("INV-1 over Test Support Files (loom#264, ADR-0111): every entry point 
 
     expect(claude.launched()).toEqual(planned);
     expect(pi.launched()).toEqual(planned);
-    const view = stopChecksPlanView(g, "T3", changed, support);
+    const view = stopChecksPlanView(g, "T3", changed, support, EVERY_FILE_EXISTS);
     expect(view.kind === "known" && view.affected.kind === "on" ? view.affected.command.argv : null)
       .toEqual(planned[0]?.argv ?? null);
     if (runs === null) {

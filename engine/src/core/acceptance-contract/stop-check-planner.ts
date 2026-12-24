@@ -6,7 +6,8 @@
  *   `acceptanceRunnerCheck`.
  * - The affected check: the frozen `affectedRunner`, one selection per changed
  *   file beneath its cwd, each changed Test Support File carrying the reach the
- *   shell resolved for it (`testSupportFileOf`, ADR-0111), and the command from
+ *   shell resolved for it (`testSupportFileOf`, ADR-0111), one per other test
+ *   file the Task declares and the tree holds, and the command from
  *   `affectedRunnerCheck` over the files those selections give the runner.
  *
  * The live stop shell and `helper stop-check-plan`'s view both consume this
@@ -33,12 +34,16 @@ import {
   type AffectedSelection,
   type ChangedFilePath,
   type ChangedFiles,
+  type ChangedSelection,
+  type DeclaredFileExists,
   type PlanStopChecksFn,
   type StopChecksPlan,
 } from "../affected-stop-check-types";
-import type { NonEmpty } from "../orchestration-contract";
+import { concatNonEmpty, type NonEmpty } from "../orchestration-contract";
+import { frozenRedThenGreenEra } from "../proof-obligations";
+import { parseReviewPath } from "../review-path";
 import { javaTestClassification, testSupportFileOf, type TestSupportReach } from "../test-support-reach";
-import type { FrozenTestFiles } from "../test-file-classification";
+import { testFileClassOf, type FrozenTestFiles } from "../test-file-classification";
 import type { StopCheckOffReason } from "../stop-check-plan-types";
 import { acceptanceRunnerCheck, affectedRunnerCheck, type FrozenVerificationManifest } from "../verification-manifest";
 import type { Task, TaskGraph } from "../../types";
@@ -60,10 +65,29 @@ function acceptancePlan(graph: TaskGraph, task: Task): AcceptancePlan {
 
 /** One changed file beneath the cwd as a selection: a Test Support File with
  *  the reach the shell resolved for it (ADR-0111), or an ordinary changed file. */
-const selectionOf = (classification: FrozenTestFiles | null, reach: TestSupportReach) => (path: ChangedFilePath): AffectedSelection =>
+const selectionOf = (classification: FrozenTestFiles | null, reach: TestSupportReach) => (path: ChangedFilePath): ChangedSelection =>
   testSupportFileOf(classification, path) === null
     ? freeze({ kind: "changed", path })
     : freeze({ kind: "test-support", path, reach: reach(path) });
+
+/** The test files `task` declares that exist beneath the cwd, in declared order,
+ *  each once. A manifest that froze no classification cannot tell a test file,
+ *  so it names none. */
+function declaredTests(
+  manifest: FrozenVerificationManifest,
+  task: Task,
+  cwd: string,
+  exists: DeclaredFileExists,
+): readonly ChangedFilePath[] {
+  const era = frozenRedThenGreenEra(manifest);
+  if (era.kind === "not-owed") return [];
+  const declared = (task.file_list ?? []).flatMap((raw) => {
+    const path = parseReviewPath(raw);
+    return path.ok ? [path.value] : [];
+  });
+  return [...new Set(declared)]
+    .filter((path) => testFileClassOf(path, era.testFiles) === "test" && beneathCwd(cwd, path) && exists(path));
+}
 
 /** Why there is nothing to run when every selection is a Test Support File the
  *  runner gets nothing for: none is reached, or those reached are reached only
@@ -82,30 +106,39 @@ function nothingToRun(inCwd: NonEmpty<ChangedFilePath>, selections: readonly Aff
 
 /** The off-reason precedence is the order the steps run in: no runner, then
  *  no changed files beneath the runner cwd, then nothing to run for the Test
- *  Support Files, then the command refused. */
-function affectedPlan(manifest: FrozenVerificationManifest | undefined, changed: ChangedFiles, reach: TestSupportReach): AffectedPlan {
+ *  Support Files, then the command refused. The declared tests never turn the
+ *  check on by themselves: an attempt that changed nothing has nothing to test. */
+function affectedPlan(
+  manifest: FrozenVerificationManifest | undefined,
+  task: Task,
+  changed: ChangedFiles,
+  reach: TestSupportReach,
+  exists: DeclaredFileExists,
+): AffectedPlan {
   const off = (reason: AffectedOffReason): AffectedPlan => freeze({ kind: "off", reason: freeze(reason) });
   const runner = manifest?.affectedRunner;
-  if (runner === undefined) return off({ kind: "no-runner" });
+  if (manifest === undefined || runner === undefined) return off({ kind: "no-runner" });
   if (changed.kind === "none") return off({ kind: "no-changed-files", outsideCwd: null });
   const inCwd = nonEmpty(changed.files.filter((path) => beneathCwd(runner.cwd, path)));
   if (inCwd === null) return off({ kind: "no-changed-files", outsideCwd: changed.files });
-  const selections = mapNonEmpty(inCwd, selectionOf(javaTestClassification(manifest), reach));
-  const files = nonEmpty(affectedRunnerFiles(runner.cwd, selections));
-  if (files === null) return off(nothingToRun(inCwd, selections));
-  const command = affectedRunnerCheck(runner, files);
+  const ofChanged = mapNonEmpty(inCwd, selectionOf(javaTestClassification(manifest), reach));
+  const forChanged = nonEmpty(affectedRunnerFiles(runner.cwd, ofChanged));
+  if (forChanged === null) return off(nothingToRun(inCwd, ofChanged));
+  const tests = declaredTests(manifest, task, runner.cwd, exists).filter((path) => !forChanged.includes(path));
+  const selections = concatNonEmpty<AffectedSelection>([], ofChanged, tests.map((path) => freeze({ kind: "declared-test", path })));
+  const command = affectedRunnerCheck(runner, concatNonEmpty([], forChanged, tests));
   if (!command.ok) return off({ kind: "command-refused", errors: command.error.errors });
   return freeze({ kind: "on", selections: freeze(selections), command: command.value, reportPath: runner.report.path });
 }
 
-/** Both checks' plans for `taskId`'s stop, over the changed files the shell derived and their Test Support reach. */
-export const planStopChecks: PlanStopChecksFn = (graph, taskId, changed, support): StopChecksPlan => {
+/** Both checks' plans for `taskId`'s stop, over the changed files the shell derived, their Test Support reach and the declared files that exist. */
+export const planStopChecks: PlanStopChecksFn = (graph, taskId, changed, support, exists): StopChecksPlan => {
   const task = graph.tasks.find(({ id }) => id === taskId);
   if (task === undefined) return freeze({ kind: "unknown-task" });
   return freeze({
     kind: "known",
     wave: task.wave,
     acceptance: acceptancePlan(graph, task),
-    affected: affectedPlan(graph.verification_manifest, changed, support),
+    affected: affectedPlan(graph.verification_manifest, task, changed, support, exists),
   });
 };

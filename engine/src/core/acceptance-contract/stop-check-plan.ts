@@ -17,6 +17,7 @@
 
 import { match } from "ts-pattern";
 import {
+  AFFECTED_DECLARED_TESTS_HEADING,
   AFFECTED_OFF_REASON_TEXT,
   AFFECTED_OUTSIDE_CWD_PREFIX,
   AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX,
@@ -24,8 +25,10 @@ import {
   AFFECTED_STOP_CHECK_OFF,
   AFFECTED_TEST_SUPPORT_HEADING,
   AFFECTED_UNREACHED_SUPPORT_PREFIX,
+  NO_DECLARED_FILE_EXISTS,
   renderTestSupportSelection,
   selectedChangedFiles,
+  selectedDeclaredTests,
   selectedTestSupport,
   type AcceptancePlan,
   type AffectedOffReason,
@@ -84,14 +87,14 @@ const affectedView = (plan: AffectedPlan): AffectedStopCheckView =>
 
 /** The CT-1 view asks only about the acceptance arm, which no changed file affects. */
 export const stopCheckPlanView: StopCheckPlanViewFn = (graph, taskId) => {
-  const plan = planStopChecks(graph, taskId, NO_CHANGED_FILES, NO_TEST_SUPPORT_REACH);
+  const plan = planStopChecks(graph, taskId, NO_CHANGED_FILES, NO_TEST_SUPPORT_REACH, NO_DECLARED_FILE_EXISTS);
   return plan.kind === "unknown-task"
     ? freeze({ kind: "unknown-task", taskId })
     : acceptanceView(taskId, plan.wave, plan.acceptance);
 };
 
-export const stopChecksPlanView: StopChecksPlanViewFn = (graph, taskId, changed, support) => {
-  const plan = planStopChecks(graph, taskId, changed, support);
+export const stopChecksPlanView: StopChecksPlanViewFn = (graph, taskId, changed, support, exists) => {
+  const plan = planStopChecks(graph, taskId, changed, support, exists);
   return plan.kind === "unknown-task"
     ? freeze<StopChecksPlanView>({ kind: "unknown-task", taskId })
     : freeze({ kind: "known", acceptance: acceptanceView(taskId, plan.wave, plan.acceptance), affected: affectedView(plan.affected) });
@@ -149,6 +152,7 @@ const affectedLines = (view: AffectedStopCheckView): readonly string[] => [
     .with({ kind: "on" }, ({ selections, command }) => [
       ...section("  changed files:", selectedChangedFiles(selections)),
       ...section(`  ${AFFECTED_TEST_SUPPORT_HEADING}`, selectedTestSupport(selections).map(renderTestSupportSelection)),
+      ...section(`  ${AFFECTED_DECLARED_TESTS_HEADING}`, selectedDeclaredTests(selections)),
       `  cwd: ${command.cwd}`,
       `  argv: ${JSON.stringify(command.argv)}`,
       `  report: ${command.reportPath}`,
@@ -164,8 +168,8 @@ export const renderStopCheckPlan: RenderStopCheckPlanFn = (graph, taskId) => {
   return view.kind === "unknown-task" ? unknownTask(taskId) : freeze({ kind: "rendered", lines: freeze(acceptanceLines(view)) });
 };
 
-export const renderStopChecksPlan: RenderStopChecksPlanFn = (graph, taskId, changed, support) => {
-  const view = stopChecksPlanView(graph, taskId, changed, support);
+export const renderStopChecksPlan: RenderStopChecksPlanFn = (graph, taskId, changed, support, exists) => {
+  const view = stopChecksPlanView(graph, taskId, changed, support, exists);
   return view.kind === "unknown-task"
     ? unknownTask(taskId)
     : freeze({ kind: "rendered", lines: freeze([...acceptanceLines(view.acceptance), ...affectedLines(view.affected)] as const) });

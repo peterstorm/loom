@@ -44,6 +44,7 @@ import {
   AFFECTED_UNREACHED_SUPPORT_PREFIX,
   AFFECTED_STOP_CHECK_MAX_BLOCKS,
   affectedRunnerFiles,
+  NO_DECLARED_FILE_EXISTS,
   SETTLEMENT_RESERVE_MS,
   STOP_CHECK_NAMES,
   STOP_HOOK_BUDGET_MS,
@@ -501,22 +502,24 @@ function settle({ taskId, agentKey }: Stopper, results: Results, issued: Issued,
 }
 
 /**
- * The stop's plan over what the shell observed: the changed files, and the
- * reach of each changed Test Support File (ADR-0111). Without a root there
- * are neither.
+ * The stop's plan over what the shell observed: the changed files, the reach
+ * of each changed Test Support File (ADR-0111) and which declared files
+ * exist. Without a root there are none of them.
  */
 function observedPlan(
   input: StopChecksInput,
   graph: TaskGraph,
   resolvedRoot: ResolvedRoot,
-  testSupportReach: StopCheckShellPorts["testSupportReach"],
+  ports: Pick<StopCheckShellPorts, "pathExists" | "testSupportReach">,
 ): Readonly<{ observation: AffectedObservation; plan: StopChecksPlan }> {
   const observation = resolvedRoot.ok ? input.changedFiles(resolvedRoot.root) : Object.freeze({ kind: "no-root" as const, reason: resolvedRoot.reason });
   const changed = observation.kind === "observed" ? observation.changed : NO_CHANGED_FILES;
-  const support = resolvedRoot.ok
-    ? testSupportReach?.(resolvedRoot.root, graph.verification_manifest, changed) ?? NO_TEST_SUPPORT_REACH
-    : NO_TEST_SUPPORT_REACH;
-  return Object.freeze({ observation, plan: planStopChecks(graph, input.taskId, changed, support) });
+  if (!resolvedRoot.ok) {
+    return Object.freeze({ observation, plan: planStopChecks(graph, input.taskId, changed, NO_TEST_SUPPORT_REACH, NO_DECLARED_FILE_EXISTS) });
+  }
+  const { root } = resolvedRoot;
+  const support = ports.testSupportReach?.(root, graph.verification_manifest, changed) ?? NO_TEST_SUPPORT_REACH;
+  return Object.freeze({ observation, plan: planStopChecks(graph, input.taskId, changed, support, (path) => ports.pathExists(root, path)) });
 }
 
 /** The arms that run no runner. They are settled before the lock is taken. */
@@ -535,7 +538,7 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
   const { taskId } = input;
   const graph = input.loadGraph();
   const resolvedRoot = ports.attemptRoot(input.stateFilePath, taskId);
-  const { observation, plan } = observedPlan(input, graph, resolvedRoot, ports.testSupportReach);
+  const { observation, plan } = observedPlan(input, graph, resolvedRoot, ports);
   if (plan.kind === "unknown-task") return Object.freeze({ kind: "skip" });
 
   const planned = Object.freeze({
