@@ -38,10 +38,10 @@ import { readRunBytesNoFollow, writeRunBytesExclusiveNoFollow } from '../../../u
 import { captureKey } from '../../../core/harness-capture';
 import { type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { standaloneReviewerProtocolResolver, readRegisteredStandaloneAuthority } from './reviewer-protocol-resolution';
-import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, safeScope, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart } from './standalone-requests';
+import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, safeScope, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart, type ReviewLens } from './standalone-requests';
 import { deriveChangedPaths, gitText, metadata, reviewBaseline, type DerivedChangedPaths } from './changed-paths';
 import type { PreparedFixReview } from './fix-review-start';
-import { FIX_REVIEW_KIND } from '../../../core/standalone-review-kinds';
+import type { PreparedContractReview } from './contract-review';
 import { changedPathUnion, deriveReviewScope, recordsOnlyRefusal } from '../../../core/scope-classification';
 import { STANDALONE_READ_COVERAGE_V1, readCoverageBudgetProblem } from '../../../core/standalone-read-coverage';
 import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '../../../core/reviewer-retry';
@@ -52,7 +52,7 @@ import { renderIssuedRequestBatch } from './spawn-task';
 import { observeStandaloneRetry } from './retry-appendix-observation';
 import type { RetryAppendix } from '../../../core/issued-request-task';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
-import type { BranchReviewStartInput, FixReviewStartInput, RegisteredStandaloneProgram } from './registration';
+import type { BranchReviewStartInput, FreshReviewStartInput, RegisteredStandaloneProgram } from './registration';
 import { CURRENT_PI_CATALOG, type PiCatalog } from '../../../core/model-profiles';
 
 const preparedSuccessorStarts = new WeakSet<object>();
@@ -176,18 +176,17 @@ function reportLeftOutRecords(runId: string, records: readonly string[]): void {
   process.stderr.write(`${JSON.stringify({ kind: "standalone-review-records-left-out", runId, records, review: "name them with --files" })}\n`);
 }
 
-export async function startStandaloneFacade(
-  handle: RunDirHandle,
-  input: RegisteredStandaloneProgram["input"],
-): Promise<FacadeDriveResult> {
-  if ("schemaVersion" in input) return failed("successor start requires preflight before Run creation");
-  if (input.kind === FIX_REVIEW_KIND) return failed("a Fix Review start requires preflight before Run creation");
-  return startFreshReview(handle, input, () => ({ changed: deriveChangedPaths() }));
-}
+/** Start a review that needs no preflight. A successor, a Fix Review and a contract review each start from what theirs prepared. */
+export const startStandaloneFacade = (handle: RunDirHandle, input: BranchReviewStartInput): Promise<FacadeDriveResult> =>
+  startFreshReview(handle, input, () => ({ changed: deriveChangedPaths(), scope: input.files }));
+
+/** Start the contract review its preflight prepared (`prepareContractReviewStart`). */
+export const startPreparedContractReview = (handle: RunDirHandle, { input, lens }: PreparedContractReview): Promise<FacadeDriveResult> =>
+  startFreshReview(handle, input, () => ({ changed: deriveChangedPaths(), scope: input.files, lens }));
 
 /** Start the Fix Review its preflight prepared (`prepareFixReviewStart`). */
 export const startPreparedFixReview = (handle: RunDirHandle, prepared: PreparedFixReview): Promise<FacadeDriveResult> =>
-  startFreshReview(handle, prepared.input, () => ({ changed: prepared.changed, fix: prepared }));
+  startFreshReview(handle, prepared.input, () => prepared);
 
 /** The scope a fresh review reads: the files the operator named, or the derived change without its Orchestration Records. */
 function freshScope(files: readonly string[] | null, changed: DerivedChangedPaths) {
@@ -207,12 +206,12 @@ function untouchedBy(changed: DerivedChangedPaths, scope: readonly string[]): re
 
 async function startFreshReview(
   handle: RunDirHandle,
-  input: BranchReviewStartInput | FixReviewStartInput,
-  observe: () => Readonly<{ changed: DerivedChangedPaths; fix?: PreparedFixReview }>,
+  input: FreshReviewStartInput,
+  /** The change, the files the review names (null leaves them to the change), and the lens its preflight prepared. */
+  observe: () => Readonly<{ changed: DerivedChangedPaths; scope: readonly string[] | null; lens?: ReviewLens }>,
 ): Promise<FacadeDriveResult> {
   try {
-    const { changed, fix } = observe();
-    const named = fix?.scope ?? input.files;
+    const { changed, scope: named, lens } = observe();
     const resolved = freshScope(named, changed);
     if (!resolved.ok) return failed(resolved.message);
     const { scope } = resolved;
@@ -222,7 +221,7 @@ async function startFreshReview(
     // diff. A scope too large for one reviewer to read is refused here, before
     // anything is registered or issued.
     const packetSet = standalonePackets(handle.runId, reviewMetadata, scope, changed.authority.head_revision,
-      standaloneReadCoverageStart(input.kind, reviewBaseline(changed), untouchedBy(changed, scope)), fix?.lens);
+      standaloneReadCoverageStart(input.kind, reviewBaseline(changed), untouchedBy(changed, scope)), lens);
     const budget = packetSet.frozenDiff === null ? "read-coverage frozen diff was not built" : readCoverageBudgetProblem(packetSet.frozenDiff);
     if (budget !== null) return failed(budget);
     const prepared = prepareFreshStandaloneReview({

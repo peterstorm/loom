@@ -270,6 +270,8 @@ Review aspects are `code`, `errors`, `tests`, `types`, `comments`, `architecture
 - `simplify` runs `code-simplifier` (the `distill` skill in review mode). Under `all` it joins whenever the scope changes source or test files.
 - `architecture` runs `architecture-tech-lead` (the `deepen` skill in review mode). Under `all` it always joins. For any other aspect it joins automatically when the scope has more than 500 additions, more than 10 files, or new structure.
 
+A review of kind `contract` is started by `/loom`, not as an aspect: `type-design-analyzer` and `pr-test-analyzer` read one Acceptance Contract's files after its contract Task wrote them and before a Wave Gate freezes them. Status names the contract and the exact start input under `contract-review-owed` ([ADR-0170](adr/ADR-0170-a-contract-is-reviewed-before-its-wave-gate.md)).
+
 A later review of the same work can be started as an explicit successor of an earlier one, which keeps the earlier Findings and their history ([standalone review](standalone-review.md#standalone-lineage)).
 
 ## `/review-and-fix`

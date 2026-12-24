@@ -77,7 +77,7 @@ export function parseRecorded(raw: unknown): DomainResult<Recorded, string> {
 /** Whether a kind's reviewers read their scope for correctness. A comments or types review vouches for no code. */
 const VOUCHES: Readonly<Record<StandaloneReviewKind, boolean>> = Object.freeze({
   all: true, code: true, fix: true,
-  errors: false, tests: false, types: false, comments: false, architecture: false, simplify: false, "plan-design": false,
+  errors: false, tests: false, types: false, comments: false, architecture: false, simplify: false, "plan-design": false, contract: false,
 });
 const vouches = ({ reviewKind }: BranchReviewRecord): boolean => VOUCHES[reviewKind];
 

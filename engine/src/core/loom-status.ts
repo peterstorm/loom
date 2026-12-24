@@ -71,6 +71,7 @@ import {
 } from "./wave-status-facts";
 import { classifyImplementationWindow, describeEscalation, type StandingEscalation } from "./implementation-window";
 import { endedScopeNote } from "./reopening-rescope";
+import { renderOwedContractReview, type OwedContractReview } from "./contract-review";
 import type { GraphAgentsObservation } from "./reservation-liveness";
 import { SPAWN_WIDTH, type SpawnWidth } from "./spawn-width";
 import {
@@ -97,6 +98,8 @@ import {
 export type StatusDeps = GateDeps & Readonly<{
   implementationReservations?: GraphAgentsObservation;
   skeletons?: SkeletonStatusReport;
+  /** The contract reviews this orchestration still owes (ADR-0170). */
+  contractReviews?: readonly OwedContractReview[];
   spawnWidth?: SpawnWidth;
   /** What the stops of the current Wave's attempts left open (ADR-0171); without it status says it was not observed. */
   openStopChecks?: OpenStopChecksReport;
@@ -654,7 +657,11 @@ function unstartedWaveStatus(
       standingEscalation(task),
       task.taskId,
     )),
-  ], nonEmptyOf(statusReason(windowReasonKind(recovery), message)), skeletonsUnobservedReason(recovery, skeletons));
+  ], nonEmptyOf(statusReason(windowReasonKind(recovery), message)), [
+    ...skeletonsUnobservedReason(recovery, skeletons),
+    ...(deps.contractReviews ?? []).map((owed) =>
+      statusReason("contract-review-owed", renderOwedContractReview(owed), owed.contract.contractTask)),
+  ]);
 
   return canonicalRecord({
     schemaVersion: 1,

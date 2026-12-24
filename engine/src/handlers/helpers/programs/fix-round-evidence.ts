@@ -94,7 +94,8 @@ export function holdsReviewedHead(port: RoundGit, round: Pick<RoundReview, "runI
   return refused(`git cat-file -e ${round.headRevision} ${describeGitOutcome(outcome)}`);
 }
 
-function descends(port: RoundGit, previous: GitSha, head: GitSha): ProgramParse<boolean> {
+/** Whether `head` is `previous` or comes after it, or why Git could not say. */
+export function descends(port: RoundGit, previous: GitSha, head: GitSha): ProgramParse<boolean> {
   const outcome = port.git(["merge-base", "--is-ancestor", previous, head], { cwd: port.root, maxBuffer: LISTING_OUTPUT_LIMIT });
   if (gitExitedWith(outcome, [0])) return { ok: true, value: true };
   if (gitCleanNegative(outcome)) return { ok: true, value: false };
