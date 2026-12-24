@@ -24,7 +24,8 @@ import {
   type RuntimeSeamCheck,
   type SeamOwnerTaskView,
 } from "../../src/core/acceptance-contract";
-import { classifyTestcase, type ReportTestcase } from "../../src/core/structured-test-report";
+import { classifyTestcase,
+  reportedFailure, type ReportTestcase } from "../../src/core/structured-test-report";
 import type { PlanContract } from "../../src/types";
 import { digest, seen } from "../fixtures/acceptance-fixtures";
 
@@ -197,7 +198,7 @@ describe("gateRuntimeSeamCheck — which check a gate owes", () => {
 const REPORT = digest("e");
 const testcase = (name: string, outcome: "passed" | "failed"): ReportTestcase => classifyTestcase({
   file: ACCEPTANCE, classname: ACCEPTANCE, name, skipped: false,
-  failure: outcome === "failed" ? { type: "Error", message: "unimplemented: assistantWorld" } : null,
+  failure: outcome === "failed" ? reportedFailure({ type: "Error", message: "unimplemented: assistantWorld", text: "" }) : null,
 });
 const facts = (expectation: AcceptanceExpectation, outcome: "passed" | "failed") => [observeAcceptanceFacts(expectation, "verify", REPORT, {
   ok: true,

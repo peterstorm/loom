@@ -266,17 +266,23 @@ export type PlanStopChecksFn = (graph: TaskGraph, taskId: string, changed: Chang
  *  - `unanchored`: refused by the anchor rule (`anchor-rule.ts`) whatever its
  *    outcome; `anchors` are its file's declared anchors.
  *  - `not-red`: an acceptance testcase that did not fail in the Wave that must
- *    see its contract RED. */
+ *    see its contract RED.
+ *  - `unexplained-red`: one that failed there, but neither by an assertion nor
+ *    by a stub's marker, though the engine wrote every stub of its contract.
+ *    The Wave Gate would freeze it: only the stop asks (loom#250). */
 export type BlockingAffectedFinding =
   | Readonly<{ kind: "failing"; file: string; name: string; exception: string; outcome: "failed" | "collection-error" }>
   | (ClassLevelError & Readonly<{ kind: "failing"; outcome: "class-level-error" }>)
   | Readonly<{ kind: "unanchored"; file: string; name: string; outcome: ReportTestcaseOutcome; anchors: NonEmpty<string> }>
-  | Readonly<{ kind: "not-red"; file: string; name: string; outcome: NotRedAcceptanceTestcase["outcome"] }>;
+  | Readonly<{ kind: "not-red"; file: string; name: string; outcome: NotRedAcceptanceTestcase["outcome"] }>
+  | Readonly<{ kind: "unexplained-red"; file: string; name: string; outcome: "failed"; exception: string }>;
 
 /** One failing testcase of a frozen acceptance file that the Task's Wave
  *  expects RED, by the Wave Gate's rule (`isExpectedRedAcceptanceFailure`):
- *  reported, never blocking. `file` is the declared acceptance path. */
-export type ExcusedAcceptanceTestcase = Readonly<{ file: string; name: string }>;
+ *  reported, never blocking. `file` is the declared acceptance path.
+ *  `causeUnstated` marks one that was asked why it failed, over stubs the
+ *  engine wrote, and whose report does not say: nobody checked it. */
+export type ExcusedAcceptanceTestcase = Readonly<{ file: string; name: string; causeUnstated: boolean }>;
 
 /** The verdict on one affected run's JUnit report. A report with zero
  *  testcases is `passed` with `zero-tests` (AS-023). The stop reads a pass
@@ -293,8 +299,10 @@ export type AffectedRunVerdict =
   | Readonly<{ kind: "unobservable"; reason: string }>;
 
 /** `judgeAffectedRun`: pure and total over the parsed report and what the
- *  Task's Wave owes each contract (`graphAcceptanceExpectation(graph, wave)`). */
-export type JudgeAffectedRunFn = (projection: JunitTestcasesResult, expectation: AcceptanceExpectation) => AffectedRunVerdict;
+ *  Task's Wave owes each contract (`graphAcceptanceExpectation(graph, wave)`).
+ *  `stubbed` names the contracts whose REDs must show why they failed
+ *  (`engineStubbedContracts`), or is `NO_RED_ASKED`. */
+export type JudgeAffectedRunFn = (projection: JunitTestcasesResult, expectation: AcceptanceExpectation, stubbed: ReadonlySet<string>) => AffectedRunVerdict;
 
 // --- Stop shell ---
 
@@ -484,9 +492,11 @@ export const ACCEPTANCE_BLOCK_HEADING = "## Acceptance stop check";
  *  `— failed to collect: <exception>` or, for an unanchored acceptance testcase, `— names none of its file's
  *  declared anchors (…)` with the form its name must take, or, for one that
  *  is not RED when it must be, `— passed, but must fail in this Wave` or
- *  `— was skipped, but …`;
+ *  `— was skipped, but …`, or, for one that failed of something else,
+ *  `— failed, but not by an assertion or a stub's marker: <exception>`;
  *  the run's expected-RED acceptance failures follow under
- *  `AFFECTED_EXCUSED_HEADING`, each reading `- '<name>' (<file>)`. */
+ *  `AFFECTED_EXCUSED_HEADING`, each reading `- '<name>' (<file>)`, and, for one
+ *  with `causeUnstated`, `— not checked: the report does not say why it failed`. */
 export const AFFECTED_BLOCK_HEADING = "## Affected-test stop check";
 
 /** The heading of the Task mutation check's part of a block message. It is

@@ -109,6 +109,7 @@ import { changedFilesAtStop, NO_CHANGED_FILES } from "../../core/changed-files";
 import { NO_ATTEMPT_TREE, type AttemptTree } from "../../core/attempt-tree";
 import { NO_TEST_SUPPORT_REACH } from "../../core/test-support-reach";
 import { sha256Bytes } from "../../core/digest";
+import { engineStubbedContracts } from "../../core/skeleton/graph-view";
 import type { LedgerObservation } from "../../core/red-then-green-types";
 import { parseJunitTestcasesUnder } from "../../core/report-run-root";
 import { renderChangedFileLintBlock, type ChangedFileLint } from "../../core/changed-file-lint";
@@ -436,12 +437,12 @@ async function runAcceptance(taskId: string, plan: OnAcceptance, root: AttemptRe
 }
 
 /** What the affected judge and renderer read from the TaskGraph for one Task. */
-type AffectedContext = Readonly<{ declared: readonly string[]; expectation: AcceptanceExpectation }>;
+type AffectedContext = Readonly<{ declared: readonly string[]; expectation: AcceptanceExpectation; stubbed: ReadonlySet<string> }>;
 
 async function runAffected(
   taskId: string,
   plan: OnAffected,
-  { declared, expectation }: AffectedContext,
+  { declared, expectation, stubbed }: AffectedContext,
   root: AttemptRepositoryRoot,
   ports: StopCheckShellPorts,
 ): Promise<CheckResult> {
@@ -456,7 +457,7 @@ async function runAffected(
   if (outcome.report.kind !== "produced") return note("no-readable-report", outcome.report.kind);
   const read = readBack(ports, root, outcome.report);
   if (!read.ok) return note("no-readable-report", read.reason);
-  const verdict = judgeFinishedRun(outcome.exitCode, parseJunitTestcasesUnder(read.bytes, root), expectation);
+  const verdict = judgeFinishedRun(outcome.exitCode, parseJunitTestcasesUnder(read.bytes, root), expectation, stubbed);
   switch (verdict.kind) {
     case "passed":
       return Object.freeze({ kind: "passed", note: verdict.observed === "zero-tests" ? affectedNoteText(taskId, "zero-tests") : null });
@@ -716,6 +717,7 @@ async function runAffectedWithinBudget(
   const context: AffectedContext = Object.freeze({
     declared: graph.tasks.find(({ id }) => id === input.taskId)?.file_list ?? [],
     expectation: graphAcceptanceExpectation(graph, wave),
+    stubbed: engineStubbedContracts(graph),
   });
   return runAffected(input.taskId, plan, context, root, ports);
 }
