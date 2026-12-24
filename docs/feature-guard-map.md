@@ -1276,9 +1276,10 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **About 1040 executed test files / 326k lines** — most under `engine/tests/`
-  (core about 430 test files, handlers 220, pi 66,
-  linter 47, orchestration 52, utils 39, machine 34, acceptance 20, security 20, …)
+- **About 1040 executed test files** (326k lines of TS under `engine/tests/`,
+  fixtures and helpers included) — most under `engine/tests/`
+  (by directory, about: core 430, handlers 220, pi 65, linter 45, orchestration 50,
+  utils 40, machine 35, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker

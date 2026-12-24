@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { escapeRegExp } from "../../src/core/shell-command-head";
 
 // Derived-and-verified doc facts: every volatile count docs/feature-guard-map.md
 // states is derived here from the tree at test time, so a change that moves a
@@ -41,6 +42,8 @@ const engineTestFiles = testTs.filter((f) => f.endsWith(".test.ts"));
 const calProbes = [...walk("calibration"), ...walk("probes")].filter((f) => /\.test\.(ts|mjs)$/.test(f));
 const executed = engineTestFiles.length + calProbes.length;
 
+/** The directories of `engine/tests/` whose test files §7 counts. */
+const suiteDirectories = ["core", "handlers", "pi", "linter", "orchestration", "utils", "machine", "acceptance", "security"];
 const testFilesIn = (dir: string): number => walk(join("engine/tests", dir)).filter((f) => f.endsWith(".test.ts")).length;
 
 const docsMd = walk("docs").filter((f) => f.endsWith(".md"));
@@ -62,7 +65,7 @@ const layoutRow = (label: string): string => {
 
 /** The number each `#` of `phrase` stands for in `text`, where the phrase stands once. */
 function stated(text: string, phrase: string): readonly number[] {
-  const pattern = phrase.split("#").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("(\\d+)");
+  const pattern = phrase.split("#").map(escapeRegExp).join("(\\d+)");
   const found = [...text.matchAll(new RegExp(pattern, "g"))];
   expect(found, phrase).toHaveLength(1);
   return found.flatMap((match) => match.slice(1).map(Number));
@@ -88,6 +91,14 @@ describe("a size stated as about", () => {
     expect(stated("about 12 files (a+b), 3k lines", "about # files (a+b), #k lines")).toEqual([12, 3]);
     expect(() => stated("about 1 file, about 2 file", "about # file")).toThrow();
     expect(() => stated("no size", "about # file")).toThrow();
+  });
+
+  it("is refused when any one number is off, each held to its own actual size", () => {
+    const check = (...actual: readonly number[]) => () => expectAbout("about 12 files, 3k lines", "about # files, #k lines", actual);
+    expect(check(12, 3)).not.toThrow();
+    expect(check(12, 5)).toThrow();
+    expect(check(3, 12)).toThrow();
+    expect(check(12)).toThrow();
   });
 });
 
@@ -122,8 +133,8 @@ describe("feature-guard-map derived facts", () => {
 
   it("§7's suite inventory is about the tree's, and exact for what rarely changes", () => {
     const flattened = guardMap.split("\n").map((l) => l.trim()).join(" ");
-    expectAbout(flattened, "About # executed test files / #k lines", [executed, testTsLines / 1000]);
-    expectAbout(flattened, "core about # test files, handlers #, pi #, linter #, orchestration #, utils #, machine #, acceptance #, security #", ["core", "handlers", "pi", "linter", "orchestration", "utils", "machine", "acceptance", "security"].map(testFilesIn));
+    expectAbout(flattened, "About # executed test files** (#k lines of TS under `engine/tests/`, fixtures and helpers included)", [executed, testTsLines / 1000]);
+    expectAbout(flattened, `by directory, about: ${suiteDirectories.map((dir) => `${dir} #`).join(", ")}`, suiteDirectories.map(testFilesIn));
     expect(flattened).toContain(`and ${calProbes.length} under \`calibration/\` and \`probes/\``);
   });
 
