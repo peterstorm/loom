@@ -82,7 +82,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0065](ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md) | The manifest helper compares authority, not bytes, and replaces it only before population | Accepted (2026-11-10) | — |
 | [ADR-0066](ADR-0066-security-audit-is-a-registered-program.md) | Security audit is a registered program, not a skill-side workflow | Accepted (2026-11-07) | — |
 | [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113, ADR-0117, ADR-0120, ADR-0147 |
-| [ADR-0068](ADR-0068-the-distill-pass-is-an-engine-added-task-per-wave.md) | The distill pass is an engine-added Task per Wave | Accepted (2026-11-11) | amended by ADR-0130 |
+| [ADR-0068](ADR-0068-the-distill-pass-is-an-engine-added-task-per-wave.md) | The distill pass is an engine-added Task per Wave | Accepted (2026-11-11) | amended by ADR-0130, ADR-0177 |
 | [ADR-0069](ADR-0069-the-contract-task-wave-review-judges-the-contract-surface.md) | The Contract Task's Wave review judges the contract surface | Accepted (2026-11-12) | amended by ADR-0114 |
 | [ADR-0070](ADR-0070-the-plan-design-review-gates-decompose.md) | The plan design review gates decompose | Accepted (2026-11-12) | — |
 | [ADR-0071](ADR-0071-the-task-mutation-check-names-surviving-mutants-before-the-stop.md) | The Task mutation check names surviving mutants before the stop | Accepted (2026-11-12) | amended by ADR-0172 |
@@ -189,3 +189,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0173](ADR-0173-a-later-fix-round-keeps-its-change-small.md) | A later Fix Round keeps its change small | Accepted (2026-12-24) | second part of loom#425; amends ADR-0157, ADR-0160, ADR-0161 |
 | [ADR-0174](ADR-0174-a-declared-file-may-stay-unchanged.md) | A declared file may stay unchanged | Accepted (2026-12-24) | closes loom#366; amends ADR-0104, ADR-0129, ADR-0137 |
 | [ADR-0175](ADR-0175-a-declared-test-file-must-be-one-the-runner-collects.md) | A declared test file must be one the runner collects | Accepted (2026-12-24) | closes loom#367; amends ADR-0129 |
+| [ADR-0177](ADR-0177-a-distill-pass-fails-over-a-red-baseline.md) | A distill pass fails over a red baseline | Accepted (2026-12-24) | part of loom#331 (C5); amends ADR-0068 |

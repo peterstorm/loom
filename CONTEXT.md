@@ -255,7 +255,7 @@ The stop checks an attempt's last stop let through without an answer: each one u
 _Avoid_: skipped checks, pending checks, failed-open list; not **Proof Obligations**, which settlement judges
 
 **Distill Task**:
-The one engine-added **Task** a **Wave** may carry: a fresh Agent applies the `distill` Skill to the files the Wave's other Tasks implemented, after they settle and before the **Wave Gate**. It has no Requirement trace, is exempt from Wave review, and may legitimately change nothing.
+The one engine-added **Task** a **Wave** may carry: a fresh Agent applies the `distill` Skill to the files the Wave's other Tasks implemented, after they settle and before the **Wave Gate**. It has no Requirement trace, is exempt from Wave review, and may legitimately change nothing. It fails when its own runs show that the code it started from was red: that is the Wave's fault, so the Task whose code is wrong is reopened (ADR-0177).
 _Avoid_: Distill phase, simplification Task, cleanup Task, refactor Task, distill step (it is a Task with its own attempt, not a step of another Task)
 
 **Owner Verification**:

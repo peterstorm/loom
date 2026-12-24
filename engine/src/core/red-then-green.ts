@@ -21,7 +21,8 @@
  * The epoch reading (`readImplementationEpoch`) and the green rule
  * (`isGreenRun`) are shared with the refactor scope's green-baseline judge
  * (`green-baseline.ts`, ADR-0151), which asks the same facts in the other
- * order: a green before the first implementation write.
+ * order: a green before the first implementation write. The distill-baseline
+ * judge (`distill-baseline.ts`, ADR-0177) shares the epoch reading alone.
  */
 
 import { match, P } from "ts-pattern";
@@ -57,7 +58,9 @@ type TestRunFact = Extract<Evidence, { kind: "TestRun" }>;
 /**
  * A trusted ledger run: an exit code and a parsed report with recorded
  * per-file results. `results` carries only the results attributed to a Task
- * test file, keyed by that declared file. `overPreImplementationBytes` is
+ * test file, keyed by that declared file; `undeclaredResults` the rest, as
+ * reported (only the distill-baseline judge reads them, ADR-0177).
+ * `overPreImplementationBytes` is
  * the fact the I6 red binding reads (ADR-0127): whether the run ran over each
  * implementation file at its attempt-baseline or proof-baseline bytes. It
  * decides nothing here; `progressOf` asks it of the one red it selects.
@@ -66,6 +69,7 @@ export type QualifyingRun = Readonly<{
   ref: RunRef;
   exit: number;
   results: ReadonlyMap<string, readonly TestFileResult[]>;
+  undeclaredResults: readonly TestFileResult[];
   overPreImplementationBytes: boolean;
 }>;
 
@@ -103,26 +107,41 @@ export type EpochReading = Readonly<{
 export const precedesFirstImplementationWrite = (epoch: EpochReading, run: QualifyingRun): boolean =>
   epoch.firstImplementationWrite === null || run.ref.index < epoch.firstImplementationWrite.runsFrom;
 
+/** One report's per-file results, split by whether each reaches a declared test file. */
+type SplitResults = Readonly<{
+  declared: ReadonlyMap<string, readonly TestFileResult[]>;
+  undeclared: readonly TestFileResult[];
+}>;
+
+/** A run's recorded per-file results split by the attribution rule (INV-5), or null for a run whose report records none. */
+function splitResults(
+  run: Readonly<{ report: TestRunFact["report"] }>,
+  testFiles: readonly string[],
+  repositoryRoot: string,
+): SplitResults | null {
+  const files = run.report?.files;
+  if (files?.kind !== "recorded") return null;
+  const byFile = new Map<string, TestFileResult[]>();
+  const undeclared: TestFileResult[] = [];
+  for (const result of files.results) {
+    const declared = attributeReportedFile(testFiles, result.file, repositoryRoot);
+    if (declared === null) undeclared.push(result);
+    else byFile.set(declared, [...(byFile.get(declared) ?? []), result]);
+  }
+  return Object.freeze({ declared: byFile, undeclared: Object.freeze(undeclared) });
+}
+
 /**
  * A run's recorded per-file results attributed to the declared `testFiles`
  * (INV-5), keyed by the declared file, or null for a run whose report records
  * no per-file results. A declared file the report did not list has no entry.
  * The test-files-pass rule (`test-files-run-verdict.ts`) reads runs through it too.
  */
-export function attributedResults(
+export const attributedResults = (
   run: Readonly<{ report: TestRunFact["report"] }>,
   testFiles: readonly string[],
   repositoryRoot: string,
-): ReadonlyMap<string, readonly TestFileResult[]> | null {
-  const files = run.report?.files;
-  if (files?.kind !== "recorded") return null;
-  const byFile = new Map<string, TestFileResult[]>();
-  for (const result of files.results) {
-    const declared = attributeReportedFile(testFiles, result.file, repositoryRoot);
-    if (declared !== null) byFile.set(declared, [...(byFile.get(declared) ?? []), result]);
-  }
-  return byFile;
-}
+): ReadonlyMap<string, readonly TestFileResult[]> | null => splitResults(run, testFiles, repositoryRoot)?.declared ?? null;
 
 /**
  * One epoch read once: its qualifying runs (each with whether it ran over the
@@ -155,7 +174,7 @@ export function readImplementationEpoch(
       const written = runShowsImplementationWrite(policy, event, classification.implementationFiles);
       if (written !== null) firstImplementationWrite = observedWrite(written, index);
     }
-    const results = admitted ? attributedResults(event, classification.testFiles, repositoryRoot) : null;
+    const results = admitted ? splitResults(event, classification.testFiles, repositoryRoot) : null;
     if (results === null || event.exit === null) {
       holdsUntrustedRun = true;
       continue;
@@ -163,7 +182,8 @@ export function readImplementationEpoch(
     qualifyingRuns.push(Object.freeze({
       ref: Object.freeze({ index, command: event.command }),
       exit: event.exit,
-      results,
+      results: results.declared,
+      undeclaredResults: results.undeclared,
       overPreImplementationBytes: redShowsPreImplementationBytes(policy, event, classification.implementationFiles),
     }));
   }

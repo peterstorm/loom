@@ -53,6 +53,7 @@ import {
 import type { RedThenGreenObservation } from "./red-then-green-types";
 import type { ChangedFileLint } from "./changed-file-lint";
 import type { TestFilesPassObservation } from "./test-files-pass";
+import type { DistillBaselineObservation } from "./distill-baseline";
 import type { GreenBaselineObservation } from "./green-baseline";
 import { invalidateTaskReview } from "./review-output";
 import { parseReviewPath, type ReviewPath } from "./review-packet";
@@ -414,6 +415,10 @@ export type IncomingImplementationEvidence = Readonly<{
    *  exactly when the Task's Proof is a refactor scope's and the settlement
    *  shell judged its ledger. */
   greenBaseline?: GreenBaselineObservation;
+  /** The distill-baseline judgment over the attempt epoch (ADR-0177), present
+   *  exactly when the Task is a Distill Task and the settlement shell judged
+   *  its ledger. */
+  distillBaseline?: DistillBaselineObservation;
   /** The settlement shell's one observation of the Task against the
    *  Acceptance Contracts: its conformance verdict (AD-5) and the frozen
    *  paths of the contracts it writes that hold a regular file (ADR-0104).
@@ -871,6 +876,7 @@ export function settleObservedImplementation(
       ...(incoming.redThenGreen === undefined ? {} : { redThenGreen: incoming.redThenGreen }),
       ...(incoming.testFilesPass === undefined ? {} : { testFilesPass: incoming.testFilesPass }),
       ...(incoming.greenBaseline === undefined ? {} : { greenBaseline: incoming.greenBaseline }),
+      ...(incoming.distillBaseline === undefined ? {} : { distillBaseline: incoming.distillBaseline }),
       contractTask: incoming.contractTask,
       changedFileLint: incoming.changedFileLint,
       ...(incoming.restoredAfter === undefined ? {} : { restoredAfter: incoming.restoredAfter }),

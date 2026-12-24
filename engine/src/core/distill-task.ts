@@ -297,6 +297,7 @@ export function distillPromptAppendix(task: Readonly<{ id: string; file_list?: r
     ...scope.map((path) => `- ${path}`),
     "Rules the engine checks at settlement:",
     "1. Before your first edit, run the tests that cover these files and see them pass. An edit made before a passing run is refused.",
+    "   If they fail, edit nothing, report the failing tests and stop. The pass then fails whatever you do after it, so the operator can reopen the Task whose code is wrong.",
     "2. Apply one catalog move at a time and re-run the same tests after it.",
     "3. Edit only the files listed above. Never edit a test file, and never change an exported signature: that is a deepening, so report it instead.",
     "4. Finish with one bare, report-writing test run after your last edit, as your prompt's final verification table shows.",

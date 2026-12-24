@@ -23,7 +23,10 @@ import {
   type SettledTransition,
 } from "../../src/core/settlement-remedy";
 import { frozenDocument } from "../fixtures/manifest-documents";
-import { trustedPassEvidence } from "../fixtures/task-lifecycle";
+import type { DistillBaselineObservation } from "../../src/core/distill-baseline";
+import type { NonEmpty } from "../../src/core/orchestration-contract";
+import { DISTILL_VERIFICATION_POLICY } from "../../src/core/verification-policy";
+import { distillTaskFixture, observedEvidence, siblingTaskFixture, trustedPassEvidence } from "../fixtures/task-lifecycle";
 import {
   attemptAuthority,
   faultObservation as faultObservedAt,
@@ -146,6 +149,59 @@ describe("settlementRemedy", () => {
         });
         expect(settlementRemedy("T1", transition)).toBeNull();
       }
+    });
+  });
+
+  describe("a distill pass that started from red code (ADR-0177)", () => {
+    const DISTILL_PROOF = derivePendingTaskProof({
+      verificationPolicy: DISTILL_VERIFICATION_POLICY, declaredArtifacts: ["src/t2.ts"], declaredArtifactExpectation: "preserved",
+    });
+    /** T1 is the pass of Wave 1 here; T4 is in another Wave. */
+    const WAVE: AppliedSettlement["state"] = {
+      tasks: [
+        distillTaskFixture({ id: "T1", wave: 1, scope: ["src/t2.ts"], status: "pending" }),
+        siblingTaskFixture({ id: "T2", status: "implemented", file_list: ["src/t2.ts", "tests/pay.test.ts"] }),
+        siblingTaskFixture({ id: "T3", status: "implemented", file_list: ["src/t3.ts", "./tests/pay.test.ts", "tests/tax.test.ts"] }),
+        siblingTaskFixture({ id: "T4", wave: 2, file_list: ["src/t4.ts", "tests/tax.test.ts"] }),
+      ],
+    };
+    const judged = (distillBaseline: DistillBaselineObservation | undefined, attempt: 1 | 2 = 1) => {
+      const history = attempt === 1 ? [] : [settle([], 1, 1, completed(false, 1)).receipt];
+      return settle(history, attempt, attempt, {
+        ...completed(true, attempt),
+        evidence: observedEvidence({ taskCompleted: true, filesModified: [], ...(distillBaseline === undefined ? {} : { distillBaseline }) }),
+      }, DISTILL_PROOF);
+    };
+    const red = (...files: NonEmpty<string>): DistillBaselineObservation =>
+      ({ kind: "unproven", gap: { kind: "baseline-red", run: { index: 0, command: "npx vitest run" }, files } });
+    const REOPEN = "eopen the Task whose code is wrong: helper orchestration reopen-task --wave 1 --task '<the Task whose code is wrong>' " +
+      "--reason '<which test fails and why>'; once it is implemented, dispatch T1 again";
+    const remedy = (transition: SettledTransition) => remedyApplied("T1", { state: WAVE, transition });
+
+    it("names the failing files, the Tasks of the Wave that declare them, and the reopening", () => {
+      expect(remedy(judged(red("tests/pay.test.ts", "tests/tax.test.ts")))).toBe(
+        "The Wave's own code is red, not the pass: before its first edit, its runs showed tests/pay.test.ts, tests/tax.test.ts failing " +
+        `(T2 declares tests/pay.test.ts; T3 declares tests/pay.test.ts, tests/tax.test.ts). R${REOPEN}`,
+      );
+    });
+
+    it("names no declarer for a file no Task of the Wave declares", () => {
+      expect(remedy(judged(red("tests/other.test.ts")))).toBe(
+        `The Wave's own code is red, not the pass: before its first edit, its runs showed tests/other.test.ts failing. R${REOPEN}`,
+      );
+    });
+
+    it("comes after the remediation of a pass that escalated", () => {
+      const escalation = judged({ kind: "unproven", gap: { kind: "baseline-not-rerun" } }, 2);
+      expect(escalation).toMatchObject({ kind: "escalation-required", basis: "judged" });
+      expect(remedy(escalation)).toBe(
+        `T1 is escalated: after fixing the cause, remediate it: ${remediateCommand(escalation.receipt.receiptId)}. ` +
+        `The attempt before found the Wave's own code red, and this one ran no test before its first edit to show otherwise. If it is still red, r${REOPEN}`,
+      );
+    });
+
+    it("sends no one to reopen a Task when no code was judged", () => {
+      expect(remedy(judged(undefined))).toBeNull();
     });
   });
 

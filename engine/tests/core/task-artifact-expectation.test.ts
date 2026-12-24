@@ -214,6 +214,7 @@ const settleDistill = (now: string, reported: readonly string[], testResult?: Ta
       taskCompleted: true,
       contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" },
       newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN,
+      distillBaseline: { kind: "no-baseline-run" },
       ...(testResult === undefined ? {} : { testResult }),
     },
     TRUSTED_LEDGER_ONLY_POLICY,

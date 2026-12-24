@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 203 docs incl. **174 ADRs** (index test-enforced) | — |
+| `docs/` | 204 docs incl. **175 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -706,6 +706,13 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   recovers a full reopening stuck on I6, or restores a refactor scope an escalation ended
   (ADR-0159), and the State File proves the scope by the audit or a re-scope that recorded
   `needs: "refactor"`, bounding re-grants by the Task's escalations.
+- **Red distill baseline (ADR-0177, loom#331 C5).** A Distill Task's `behaviour-preserved` is
+  judged first by the code the pass started from: `judgeDistillBaseline` reads the epoch as the
+  green-baseline judge does and fails the pass when its runs before the first scope write leave a
+  Wave-declared test file red, or when the last of them reports any other file failing. Pending
+  acceptance files never count. It fails an unchanged and a restored scope alike, the retry after it
+  owes a baseline run, and the settlement remedy names the files, their declarers and `reopen-task`.
+  **Residual:** a pass that runs no test before its first edit leaves nothing to judge.
 
 ### 4.7 Review authority
 
@@ -1304,7 +1311,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (174 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (175 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1622,6 +1629,7 @@ defect-family-accounting.ts — pure defect-family accounting kernel ·
 digest.ts — SHA-256 over bytes as the branded ArtifactDigest ·
 dispatch-holds.ts — the one hold rule shared by status, registration, and the brief ·
 disposition-count.ts — a Review Run's dispositions_seen, the only mint of DispositionCount (ADR-0131) ·
+distill-baseline.ts — whether a distill pass started from red code, judged from its own runs, and the receipt and message of each gap (loom#331, ADR-0177) ·
 distill-pass-setting.ts — the operator's distill-pass switch (ADR-0068) ·
 distill-snapshot.ts — the bytes a Distill Task attempt's scope froze ·
 scope-tree.ts — declared paths as one Git tree ·

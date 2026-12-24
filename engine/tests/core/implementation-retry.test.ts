@@ -9,12 +9,14 @@ import {
   type ImplementationAttemptSettlementReceipt,
 } from "../../src/core/implementation-completion";
 import { changedFileLintFailureKind, lintFindingOf } from "../../src/core/changed-file-lint";
+import { distillBaselineFailureKind } from "../../src/core/distill-baseline";
 import { nonEmptyOf } from "../../src/core/orchestration-contract/identity";
 import { environmentFault } from "../../src/core/attempt-fault";
 import {
   authorizeImplementationSpawn,
   createImplementationAttemptContext,
   deriveImplementationRetryDisposition,
+  owesBaselineRerun,
   parseImplementationAttemptContext,
   parseImplementationRetryContext,
   renderImplementationRetryContext,
@@ -610,6 +612,33 @@ describe("the retry appendix carries the predecessor's contract violations (FR-0
     it("shows an entry it cannot read verbatim", () => {
       const unreadable = "proof:changed-files-fail-lint {\"omitted\":0, truncated";
       expect(retryOf([unreadable]).disposition.promptAppendix.split("\n")).toContain(`  - unreadable receipt entry: ${JSON.stringify(unreadable)}`);
+    });
+  });
+
+  describe("the red-baseline section (ADR-0177)", () => {
+    const redKind = (files: readonly string[]) => distillBaselineFailureKind(
+      { kind: "baseline-red", run: { index: 0, command: "npx vitest run" }, files: nonEmptyOf(files[0] ?? "", ...files.slice(1)) }, 4_096);
+
+    it("names the red files that fit, counts the rest, and owes the run", () => {
+      const files = Array.from({ length: 60 }, (_, index) => `tests/${"deep/".repeat(20)}${index}.test.ts`);
+      const lines = retryOf([redKind(files)]).disposition.promptAppendix.split("\n");
+      const heading = lines.findIndex((line) => line.startsWith("Red distill baseline"));
+      const shown = lines.filter((line) => line.startsWith("  - tests/")).length;
+      expect(lines[heading + 1]).toBe(`  - ${files[0]}`);
+      expect(shown).toBeLessThan(files.length);
+      expect(lines).toContain(`  - and ${files.length - shown} more files not shown`);
+      expect(lines.at(-1)).toMatch(/^Run them before any edit/);
+    });
+
+    it("shows an entry it cannot read verbatim", () => {
+      const unreadable = "proof:distill-baseline-unproven:baseline-red {\"omitted\":0, truncated";
+      expect(retryOf([unreadable]).disposition.promptAppendix.split("\n")).toContain(`  - unreadable receipt entry: ${JSON.stringify(unreadable)}`);
+    });
+
+    it("owes a rerun exactly when the predecessor's baseline was red", () => {
+      expect(owesBaselineRerun(retryOf([redKind(["tests/a.test.ts"])]).task)).toBe(true);
+      expect(owesBaselineRerun(retryOf(["proof:distill-baseline-unproven:baseline-not-rerun"]).task)).toBe(false);
+      expect(owesBaselineRerun(retryOf(["proof:task-completed"]).task)).toBe(false);
     });
   });
 

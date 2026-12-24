@@ -505,15 +505,37 @@ Population adds one engine-owned Distill Task to every Wave that has implementat
 - Its brief carries a `LOOM_DISTILL_PASS: 1` appendix that lists its files and replaces the implementation workflow. The spawn gate compares the appendix line for line with the Task's protected file list.
 - At the Wave Gate it is registered with its Wave and issued no reviewer. Its review status reads `not required (exempt from Wave review: distill-task)`; the other Tasks' Review Packets read the distilled bytes. `helper store-review-findings --task <its id>` is refused for the same reason.
 
-**How it settles.** Its Proof holds two obligations, `task-completed` and `behaviour-preserved`. The evidence of the second records which basis held:
+**A red baseline fails the pass.** The engine first asks whether the code the pass started from was red ([ADR-0177](adr/ADR-0177-a-distill-pass-fails-over-a-red-baseline.md)). It reads the attempt's own test runs from the ledger.
+
+- A baseline run is one the TaskGraph's test-evidence policy admits, with recorded per-file results, made before the pass's first write to its files and over the bytes it started from. A run after a write is none, even when the write was reverted.
+- A test file another Task of the Wave declares is red until a later baseline run passes it. A narrower run that leaves it out does not clear it.
+- Any other test file is red only when the last baseline run reports it failing. To drop an unrelated failure, the pass runs the covering tests alone.
+- The acceptance files of a contract whose red window the pass runs in never count.
+- A pass with no baseline run is not failed for that. The one exception is a retry of a pass that failed on a red baseline: it must run the tests again before it edits.
+
+The failure is `distill-baseline-unproven`, and its receipt failure kind names the gap:
+
+| Failure kind | Meaning |
+|---|---|
+| `proof:distill-baseline-unproven:baseline-red {…}` | The baseline runs showed these test files failing. The entry holds the files, and counts those that did not fit. |
+| `proof:distill-baseline-unproven:baseline-not-rerun` | The attempt before was red, and this one made no baseline run. |
+| `proof:distill-baseline-unproven:ledger-unavailable` | No judgment reached the Proof. It fails closed. An unreadable ledger settles as an environment fault instead. |
+
+It fails the pass whether or not it changed a file. Changed files are still written back. It is an ordinary semantic failure: one retry, whose appendix lists the red files, then escalation. The settlement tells you that the Wave's own code is red, which files fail and which Tasks of the Wave declare them. The pass may not fix that code, so:
+
+1. Reopen the Task whose code is wrong: `helper orchestration reopen-task --wave <n> --task <id> --reason "<which test fails and why>"`. It need not be the Task that declares the failing test. This is allowed while the pass has failed or is escalated.
+2. When the pass escalated, remediate it with the command the settlement prints.
+3. Once the reopened Task is implemented, status offers the pass again.
+
+**How it settles otherwise.** Its Proof holds two obligations, `task-completed` and `behaviour-preserved`. The evidence of the second records which basis held:
 
 | Basis | Meaning |
 |---|---|
-| `unchanged` | The pass left every file as it found it. No test run is owed. |
+| `unchanged` | The pass left every file as it found it. No test run is owed, but one that showed the code red fails the pass. |
 | `tests-passed` | The pass changed files, a trusted passing run follows its last edit, and no changed file breaks a frozen signature. |
 | `restored` | The pass changed files and could not prove it preserved behaviour, so the engine wrote every file back. `after` lists the failure kinds that caused it, for example `"after": ["proof:regression-tests-failed"]`. |
 
-- A restored pass settles `implemented`: its edits are gone, the Wave loses nothing, and no retry is dispatched. Read `after` to see what the pass could not prove.
+- A restored pass whose baseline was not red settles `implemented`: its edits are gone, the Wave loses nothing, and no retry is dispatched. Read `after` to see what the pass could not prove.
 - A write outside its file list is not restored, because the engine holds no bytes for it. It fails the attempt as it does for any Task: one retry, then escalation.
 - A restore that fails, or that leaves a file differing from what the attempt started with, settles `infrastructure-blocked` (`distill-restore-failed`, an environment fault). The message names the Git tree that still holds the attempt's starting bytes, `refs/loom/distill/<authority digest>`.
 

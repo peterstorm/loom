@@ -19,6 +19,7 @@ import {
   type ProofObligationInput,
   type ProofTestResult,
 } from "../../src/core/proof-obligations";
+import type { DistillBaselineGap, DistillBaselineObservation, JudgedDistillBaselineGap } from "../../src/core/distill-baseline";
 import type { NonEmpty } from "../../src/core/orchestration-contract";
 import type { ConformanceViolation } from "../../src/core/skeleton/types";
 import { observedEvidence } from "../fixtures/task-lifecycle";
@@ -37,12 +38,15 @@ const DISTILL: ProofObligationInput = {
 /** What a test states of an attempt whose scope was not restored. */
 type AttemptOverrides = Partial<ObservedProofFacts> & Readonly<{ filesModified?: readonly string[] }>;
 
+/** The pass ran no test before its first edit: its baseline blocks nothing. */
+const NO_BASELINE_RUN: DistillBaselineObservation = { kind: "no-baseline-run" };
+
 const attempt = (overrides: AttemptOverrides): ObservedProofEvidence =>
-  observedEvidence({ taskCompleted: true, filesModified: [], ...overrides });
+  observedEvidence({ taskCompleted: true, filesModified: [], distillBaseline: NO_BASELINE_RUN, ...overrides });
 
 /** The observation the shell takes after writing the snapshot back for `reasons`. */
 const restoredAttempt = (...reasons: NonEmpty<string>): ObservedProofEvidence =>
-  observedEvidence({ taskCompleted: true, filesModified: [], restoredAfter: reasons });
+  observedEvidence({ taskCompleted: true, filesModified: [], distillBaseline: NO_BASELINE_RUN, restoredAfter: reasons });
 
 const RETYPED: ConformanceViolation = { subject: "priceOrder", reason: "retyped", remedy: null };
 const violating = (artifact: string): ContractTaskObservation => ({
@@ -78,7 +82,7 @@ describe("behaviour-preserved", () => {
   it("is restored whatever test verdict travels with it, and keeps a copy of the reasons, never the caller's list", () => {
     const reasons: NonEmpty<string> = ["proof:regression-tests-failed", "task-byte-scope-violation"];
     const observed = observedEvidence({
-      taskCompleted: true, testResult: { verdict: "trusted-fail" }, filesModified: [], restoredAfter: reasons,
+      taskCompleted: true, testResult: { verdict: "trusted-fail" }, filesModified: [], distillBaseline: NO_BASELINE_RUN, restoredAfter: reasons,
     });
 
     const preserved = evaluateTaskProof(DISTILL, observed).results[1];
@@ -143,6 +147,90 @@ describe("behaviour-preserved", () => {
     }));
   });
 });
+
+describe("behaviour-preserved over a red baseline (ADR-0177)", () => {
+  const RED: JudgedDistillBaselineGap = {
+    kind: "baseline-red", run: { index: 2, command: "npx vitest run" }, files: ["tests/order.test.ts", "tests/price.test.ts"],
+  };
+  const NOT_RERUN: JudgedDistillBaselineGap = { kind: "baseline-not-rerun" };
+  const unproven = (gap: JudgedDistillBaselineGap): DistillBaselineObservation => ({ kind: "unproven", gap });
+  const failed = (gap: DistillBaselineGap) => ({
+    state: "failed", failures: [{ kind: "distill-baseline-unproven", gap }],
+  });
+
+  it.each<[string, (distillBaseline: DistillBaselineObservation) => ObservedProofEvidence]>([
+    ["the scope is unchanged", (distillBaseline) => attempt({ distillBaseline })],
+    ["the scope was restored", (distillBaseline) =>
+      observedEvidence({ taskCompleted: true, filesModified: [], distillBaseline, restoredAfter: ["proof:regression-tests-failed"] })],
+    ["the tests pass after a change", (distillBaseline) =>
+      attempt({ distillBaseline, filesModified: ["src/price.ts"], testResult: { verdict: "trusted-pass" } })],
+  ])("fails first, whatever would else have satisfied it: %s", (_label, observed) => {
+    for (const gap of [RED, NOT_RERUN]) expect(evaluateTaskProof(DISTILL, observed(unproven(gap)))).toMatchObject(failed(gap));
+    expect(evaluateTaskProof(DISTILL, observed({ kind: "not-red", run: RED.run }))).toMatchObject({ state: "satisfied" });
+  });
+
+  it("names the red baseline instead of the failing tests a change ended on", () => {
+    const observed = attempt({ distillBaseline: unproven(RED), filesModified: ["src/price.ts"], testResult: { verdict: "trusted-fail" } });
+    expect(evaluateTaskProof(DISTILL, observed)).toMatchObject(failed(RED));
+  });
+
+  it("fails closed when no judgment was observed", () => {
+    expect(evaluateTaskProof(DISTILL, observedEvidence({ taskCompleted: true, filesModified: [] })))
+      .toMatchObject(failed({ kind: "ledger-unavailable" }));
+  });
+
+  it("stores each gap in a Proof that reads back", () => {
+    for (const observed of [attempt({ distillBaseline: unproven(RED) }), attempt({ distillBaseline: unproven(NOT_RERUN) }), observedEvidence({ taskCompleted: true, filesModified: [] })]) {
+      const proof = evaluateTaskProof(DISTILL, observed);
+      expect(proof.state).toBe("failed");
+      expect(parseTaskProof(JSON.parse(JSON.stringify(proof)))).toEqual({ ok: true, value: proof });
+    }
+  });
+
+  it.each<[string, unknown]>([
+    ["a red gap with no file", { ...RED, files: [] }],
+    ["a red gap with no run", { kind: "baseline-red", files: RED.files }],
+    ["a red gap with a blank file", { ...RED, files: [""] }],
+    ["an unknown gap", { kind: "baseline-green" }],
+  ])("refuses a stored failure and an observation carrying %s", (_label, gap) => {
+    const obligations = [{ kind: "task-completed" }, { kind: "behaviour-preserved" }];
+    const failure = { kind: "distill-baseline-unproven", gap };
+    const results = [
+      { state: "satisfied", obligation: obligations[0], evidence: { kind: "task-completed" } },
+      { state: "failed", obligation: obligations[1], failure },
+    ];
+    expect(parseTaskProof({ state: "failed", obligations, results, failures: [failure] })).toMatchObject({ ok: false });
+    expect(parseObservedProofEvidence({ ...OBSERVED, distillBaseline: { kind: "unproven", gap } })).toMatchObject({ ok: false });
+  });
+
+  it("refuses the failure on any other obligation", () => {
+    const obligations = [{ kind: "task-completed" }];
+    const failure = { kind: "distill-baseline-unproven", gap: NOT_RERUN };
+    const results = [{ state: "failed", obligation: obligations[0], failure }];
+    expect(parseTaskProof({ state: "failed", obligations, results, failures: [failure] })).toMatchObject({ ok: false });
+  });
+
+  it.each<DistillBaselineObservation>([NO_BASELINE_RUN, { kind: "not-red", run: RED.run }, unproven(RED), unproven(NOT_RERUN)])(
+    "reads the observation %j back", (distillBaseline) => {
+      expect(parseObservedProofEvidence(JSON.parse(JSON.stringify({ ...OBSERVED, distillBaseline }))))
+        .toMatchObject({ ok: true, value: { distillBaseline } });
+    });
+
+  it.each<[string, unknown]>([
+    ["of no kind", {}],
+    ["of an unknown kind", { kind: "green" }],
+    ["that is not red and names no run", { kind: "not-red" }],
+    ["that says its own ledger was unavailable: no judge mints that", { kind: "unproven", gap: { kind: "ledger-unavailable" } }],
+    ["with a field it does not have", { kind: "no-baseline-run", run: RED.run }],
+  ])("refuses an observation %s", (_label, distillBaseline) => {
+    expect(parseObservedProofEvidence({ ...OBSERVED, distillBaseline })).toMatchObject({ ok: false });
+  });
+});
+
+/** An observation as it crosses the parse boundary, with nothing changed. */
+const OBSERVED = {
+  taskCompleted: true, filesModified: [], changedFileLint: { kind: "clean" }, contractTask: { conformance: { kind: "not-owed" }, heldForFreeze: [] },
+};
 
 describe("behaviour-preserved at the parse boundaries", () => {
   it("reads the preserved expectation and refuses any other spelling", () => {

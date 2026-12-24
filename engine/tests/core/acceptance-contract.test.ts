@@ -19,6 +19,7 @@ import {
   parseAcceptanceContracts,
   parseAcceptanceExpectation,
   parseAcceptanceReportFacts,
+  pendingAcceptanceFiles,
   redWindowTaskIds,
   renderAcceptanceFailure,
   stampAcceptanceFreezes,
@@ -186,6 +187,11 @@ describe("contractRole — the one rule for a Task's part in a contract", () => 
     for (const task of tasks) {
       expect(contractRole(contract(), task, tasks).kind !== "none").toBe(window.has(task.id));
     }
+  });
+
+  it("gives the pending acceptance files to a Task inside the red window only", () => {
+    const pendingFor = (id: string) => pendingAcceptanceFiles([contract()], tasks.find((task) => task.id === id)!, tasks);
+    expect(tasks.map(({ id }) => [id, pendingFor(id)])).toEqual([["T1", []], ["T2", []], ["T3", []], ["T4", []], ["T5", [ACCEPTANCE]]]);
   });
 
   it("agrees with contractClaimants on who is a claimant", () => {

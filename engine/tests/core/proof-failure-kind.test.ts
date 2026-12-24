@@ -71,6 +71,10 @@ const CASES: { readonly [Kind in ProofFailure["kind"]]: Case } = {
     failure: { kind: "green-baseline-unproven", gap: { kind: "green-missing", untrustedOnly: false } },
     label: "proof:green-baseline-unproven:green-missing",
   },
+  "distill-baseline-unproven": {
+    failure: { kind: "distill-baseline-unproven", gap: { kind: "baseline-red", run: { index: 0, command: "run" }, files: ["src/order.test.ts"] } },
+    label: 'proof:distill-baseline-unproven:baseline-red {"omitted":0,"shown":["src/order.test.ts"]}',
+  },
 };
 
 describe("proofFailureKind", () => {
@@ -88,6 +92,13 @@ describe("proofFailureKind", () => {
       .toBe("proof:green-baseline-unproven:implementation-write-missing");
     expect(proofFailureKind({ kind: "green-baseline-unproven", gap: { kind: "ledger-unavailable" } }))
       .toBe("proof:green-baseline-unproven:ledger-unavailable");
+  });
+
+  it("names a distill-baseline failure with no failing file by its gap alone", () => {
+    expect(proofFailureKind({ kind: "distill-baseline-unproven", gap: { kind: "baseline-not-rerun" } }))
+      .toBe("proof:distill-baseline-unproven:baseline-not-rerun");
+    expect(proofFailureKind({ kind: "distill-baseline-unproven", gap: { kind: "ledger-unavailable" } }))
+      .toBe("proof:distill-baseline-unproven:ledger-unavailable");
   });
 
   it("names a test-files-pass failure by its gap", () => {
