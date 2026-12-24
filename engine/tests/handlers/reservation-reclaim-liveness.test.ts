@@ -234,6 +234,17 @@ describe("a gone agent's reservation is reclaimed with its reason", () => {
     ]);
   });
 
+  it("does not judge the Task's Type Reshapes again: the lost agent may have written the file that uses the new shape (ADR-0168)", async () => {
+    const authority = writeHeldGraph(5 * MINUTE, () => ({ reshaped_types: [{ type: "Kind", path: "src/a.ts", change: "case", waivers: [] }] }));
+    claim(WORKER, authority);
+    transcript(SESSION, WORKER, [ASSISTANT_RECORD, API_ERROR_RECORD], 3 * MINUTE);
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "a.ts"), "type Kind = 1");
+    writeFileSync(join(root, "src", "uses.ts"), "switch (x as Kind) {}");
+
+    expect(await respawnT1()).toMatchObject({ kind: "registered" });
+  });
+
   it("reclaims a claimant whose own transcript has been silent past the horizon, as agent-silent", async () => {
     const authority = writeHeldGraph(2 * SILENCE_HORIZON_MS);
     claim(WORKER, authority);

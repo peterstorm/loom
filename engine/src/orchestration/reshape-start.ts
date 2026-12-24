@@ -8,13 +8,13 @@
  * change breaks is then unknown.
  */
 
-import { reshapeStartReadScope, reshapeStartRefusals } from "../core/reshape-start";
+import { reshapeStartReadScope, reshapeStartRefusals, type BatchStart } from "../core/reshape-start";
 import type { TaskGraph } from "../types";
 import { readRemovalSources } from "../utils/removal-scan";
 
-/** Why the Tasks `taskIds` may not start in the repository at `root`, or null when they may. */
-export function reshapeStartRefusal(root: string, graph: TaskGraph, taskIds: readonly string[]): string | null {
-  const read = readRemovalSources(root, reshapeStartReadScope(graph, taskIds));
-  if (!read.ok) return `the repository cannot be read for the types ${taskIds.join(", ")} reshape: ${read.error}`;
-  return reshapeStartRefusals(graph, taskIds, read.value)?.join(" ") ?? null;
+/** Why the Tasks of `start` may not start in the repository at `root`, or null when they may. */
+export function reshapeStartRefusal(root: string, graph: TaskGraph, start: BatchStart): string | null {
+  const read = readRemovalSources(root, reshapeStartReadScope(graph, start));
+  if (!read.ok) return `the repository cannot be read for the types ${start.taskIds.join(", ")} reshape: ${read.error}`;
+  return reshapeStartRefusals(graph, start, read.value)?.join(" ") ?? null;
 }

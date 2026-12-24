@@ -250,7 +250,7 @@ export async function registerTaskExecutionBatch(
   }
 
   // The files that depend on a type these Tasks reshape, as earlier Waves left them (ADR-0168).
-  const reshaping = reshapeStartRefusal(repository.root, state, taskIds);
+  const reshaping = reshapeStartRefusal(repository.root, state, { taskIds, reclaims: reclaimableFrom(state, livenessFor(state)) });
   if (reshaping !== null) return { kind: "block", message: `BLOCKED: ${reshaping}` };
 
   // Skeletons materialize before any baseline is captured (AD-1): the

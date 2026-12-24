@@ -1,7 +1,7 @@
 /** A Task's Type Reshapes judged again before its first attempt (loom#375, ADR-0168). */
 import { describe, expect, it } from "vitest";
-import { reshapeStartReadScope, reshapeStartRefusals } from "../../src/core/reshape-start";
-import { reclaimFailureKinds, type ReclaimReason } from "../../src/core/reclaim-reason";
+import { reshapeStartReadScope, reshapeStartRefusals, type BatchStart } from "../../src/core/reshape-start";
+import { reclaimFailureKinds, type JudgedReclaim, type ReclaimReason } from "../../src/core/reclaim-reason";
 import { parseTaskRescopeArgs, rescopeTask } from "../../src/core/task-rescope";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import type { TypeReshape } from "../../src/core/type-reshapes";
@@ -24,8 +24,9 @@ const graphOf = (reshaping: Task, others: readonly Task[] = []): TaskGraph => pr
   wave_gate_history: [completedWaveGateFixture({ runId: "run.wave-1", wave: 1 })],
 });
 
-const refusals = (graph: TaskGraph, files: Readonly<Record<string, string>>, taskIds = ["T3"]) =>
-  reshapeStartRefusals(graph, taskIds, { scope: { kind: "every-text-file" }, texts: new Map(Object.entries({ [KIND]: "type Kind = 1", ...files })) });
+const starting = (...taskIds: readonly string[]): BatchStart => ({ taskIds, reclaims: new Map() });
+const refusals = (graph: TaskGraph, files: Readonly<Record<string, string>>, start = starting("T3")) =>
+  reshapeStartRefusals(graph, start, { scope: { kind: "every-text-file" }, texts: new Map(Object.entries({ [KIND]: "type Kind = 1", ...files })) });
 
 describe("what a first attempt may start over", () => {
   it("a repository where nothing else depends on the change", () => {
@@ -111,12 +112,23 @@ describe("which starts are judged", () => {
   ])("%s", (_label, task, taskIds, judged) => {
     const base = graphOf(T3);
     const graph: TaskGraph = { ...base, tasks: base.tasks.map((stored) => (stored.id === "T3" ? task : stored)) };
-    expect(refusals(graph, files, [...taskIds]) ?? []).toHaveLength(judged);
-    expect(reshapeStartReadScope(graph, taskIds)).toEqual({ kind: "families", families: new Set(judged === 1 ? ["ecmascript"] : []) });
+    const start = starting(...taskIds);
+    expect(refusals(graph, files, start) ?? []).toHaveLength(judged);
+    expect(reshapeStartReadScope(graph, start)).toEqual({ kind: "families", families: new Set(judged === 1 ? ["ecmascript"] : []) });
+  });
+
+  it.each<[string, JudgedReclaim, number]>([
+    ["took a turn", "agent-aborted", 0],
+    ["never started", "agent-never-started", 1],
+    ["never claimed it", "unclaimed", 1],
+  ])("the one that reclaims a reservation whose agent %s", (_label, reason, judged) => {
+    const start: BatchStart = { taskIds: ["T3"], reclaims: new Map([["T3", reason]]) };
+    expect(refusals(graphOf(T3), files, start) ?? []).toHaveLength(judged);
+    expect(refusals(graphOf(T3), files, { ...start, reclaims: new Map([["T4", reason]]) })).toHaveLength(1);
   });
 
   it("each Task of a batch for itself", () => {
     const other = i6PlanTask("T6", 2, ["src/six.ts", "src/six.test.ts"], { reshaped_types: [kind({ path: "src/six.ts" })] });
-    expect(refusals(graphOf(T3, [other]), files, ["T3", "T6"])?.map((message) => message.slice(0, 2))).toEqual(["T3", "T6"]);
+    expect(refusals(graphOf(T3, [other]), files, starting("T3", "T6"))?.map((message) => message.slice(0, 2))).toEqual(["T3", "T6"]);
   });
 });

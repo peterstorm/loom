@@ -205,6 +205,35 @@ describe("unansweredFindings", () => {
     expect(unansweredFindings(answer(one), answer(again))).toBeNull();
   });
 
+  it("lets a claim that moved answer once, for the nearest place it was made at", () => {
+    const left = (reported: readonly object[], ...admitted: readonly object[]) => {
+      const open = unansweredFindings(answer(...reported), answer(...admitted));
+      return open?.kind === "findings" ? open.findings.map(({ location }) => location) : open;
+    };
+    const [near, far, elsewhere, unplaced] = [{ ...one, line: 10 }, { ...one, line: 20 }, { ...one, file: "src/c.ts", line: 19 }, { ...one, line: null }];
+    expect(left([near, elsewhere], { ...one, line: 12 })).toEqual([at("src/c.ts", 19)]);
+    expect(left([elsewhere, near], { ...one, line: 12 })).toEqual([at("src/c.ts", 19)]);
+    expect(left([near, far], { ...one, line: 19 })).toEqual([at("src/a.ts", 10)]);
+    expect(left([elsewhere, unplaced, near], { ...one, line: 12 })).toEqual([at("src/c.ts", 19), at("src/a.ts")]);
+    expect(left([elsewhere, unplaced], { ...one, line: 12 })).toEqual([at("src/c.ts", 19)]);
+    expect(left([near, far], { ...one, line: 12 }, { ...one, line: 13 })).toBeNull();
+    expect(left([near, near], near)).toBeNull();
+  });
+
+  it("does not take a repeated claim for an answer to another claim on its line", () => {
+    const beside = { ...one, claim: "the lock is never released" };
+    expect(unansweredFindings(answer(one, beside), answer(one))).toMatchObject({ findings: [{ claim: beside.claim }] });
+    expect(unansweredFindings(answer(one, beside), answer({ ...one, claim: "both defects, in other words" }))).toBeNull();
+  });
+
+  it("property: an answer with n findings leaves at least the claims made at more than n places open", () => {
+    const places = fc.uniqueArray(fc.integer({ min: 1, max: 50 }), { minLength: 1, maxLength: 8 });
+    fc.assert(fc.property(places, places, (reported, admitted) => {
+      const open = unansweredFindings(answer(...reported.map((line) => ({ ...one, line }))), answer(...admitted.map((line) => ({ ...one, line }))));
+      expect(open?.kind === "findings" ? open.findings.length : 0).toBe(Math.max(0, reported.length - admitted.length));
+    }));
+  });
+
   it("says nothing of an archived v1 answer, which is words and lists nothing", () => {
     expect(unansweredFindings(bytes("CRITICAL: a.ts drops the lock."), bytes("CRITICAL_COUNT: 1\nCRITICAL: a.ts drops the lock."))).toBeNull();
   });

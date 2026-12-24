@@ -117,10 +117,13 @@ export type ContractReviewRefusal =
   | Readonly<{ kind: "already-frozen"; id: string }>
   | Readonly<{ kind: "not-yet-written"; id: string; contractTask: string }>;
 
-/** The one contract whose files are exactly `files`, once its contract Task has written it and before its freeze. */
+/** The one contract whose files are exactly `files`, each named once, once its contract Task has written it and before its freeze. */
 export function contractUnderReview(graph: ContractGraph, files: readonly string[]): DomainResult<AcceptanceContract, ContractReviewRefusal> {
   const contracts = graph.acceptance_contracts ?? [];
-  const named = contracts.find((contract) => namesAll(files, frozenPaths(contract)) && namesAll(frozenPaths(contract), files));
+  const named = contracts.find((contract) => {
+    const paths = frozenPaths(contract);
+    return files.length === paths.length && namesAll(files, paths) && namesAll(paths, files);
+  });
   if (named === undefined) {
     return failure({ kind: "not-a-contract", declared: contracts.map((contract) => ({ id: contract.id, files: frozenPaths(contract) })) });
   }

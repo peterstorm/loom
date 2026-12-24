@@ -391,7 +391,7 @@ describe("the status document's skeleton report", () => {
 
 describe("the status document's Open Stop Checks (ADR-0171)", () => {
   const COMMANDS = loomCommandsAt("/opt/loom");
-  const open = openStopChecksReport([{ taskId: "T2", open: { ok: true, value: [{ check: "mutation", standing: undecided("it never ran") }] } }], COMMANDS);
+  const open = openStopChecksReport([{ taskId: "T2", reachable: true, open: { ok: true, value: [{ check: "mutation", standing: undecided("it never ran") }] } }], COMMANDS);
 
   it("carries the report in --json and renders it for a reader, and blocks nothing", () => {
     const graph = { ok: true as const, value: GRAPH };
