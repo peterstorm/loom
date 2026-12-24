@@ -1,6 +1,8 @@
 /** A Task's Type Reshapes judged again before its first attempt (loom#375, ADR-0168). */
 import { describe, expect, it } from "vitest";
 import { reshapeStartReadScope, reshapeStartRefusals } from "../../src/core/reshape-start";
+import { reclaimFailureKinds, type ReclaimReason } from "../../src/core/reclaim-reason";
+import { parseTaskRescopeArgs, rescopeTask } from "../../src/core/task-rescope";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import type { TypeReshape } from "../../src/core/type-reshapes";
 import type { Task, TaskGraph } from "../../src/types";
@@ -41,8 +43,32 @@ describe("what a first attempt may start over", () => {
   it("not one where a sibling holds the file, which the Task cannot take", () => {
     const [message, ...rest] = refusals(graphOf(T3), { "src/peer.ts": SWITCH }) ?? [];
     expect(rest).toEqual([]);
-    expect(message).toContain("It cannot take these: src/peer.ts is already T4's, in the same Wave.");
+    expect(message).toContain("It cannot take these: src/peer.ts is already T4's, in the same Wave. " +
+      "Waive a file the change cannot break: helper orchestration rescope-task --task T3 --waive-file <path> --reason \"<why>\".");
     expect(message).not.toContain("Take them:");
+    expect(message).not.toContain("in the same command");
+  });
+
+  it("not one another Task's contract froze, even when its Wave is sealed: no flag takes it", () => {
+    const base = graphOf(T3);
+    const frozen = { ...base, acceptance_contracts: [{ id: "CT-1", contractTask: "T1", types: { kind: "none" }, acceptance: [{ path: "src/early.test.ts", anchors: [] }] }] } as unknown as TaskGraph;
+    const [message] = refusals(frozen, { "src/early.test.ts": SWITCH }) ?? [];
+    expect(message).toContain("It cannot take these: src/early.test.ts is frozen by CT-1; only its contract Task T1 lists it.");
+    expect(message).not.toContain("--add-sealed-file");
+  });
+
+  it("whatever the command it prints leaves: applied, that command answers every file it names", () => {
+    const files = { "src/early.ts": SWITCH, "src/free one.ts": SWITCH, "src/it's.ts": SWITCH };
+    const graph = graphOf(T3);
+    const [message = ""] = refusals(graph, files) ?? [];
+    const command = /rescope-task (.*?) --reason/u.exec(message)?.[1] ?? "";
+    // The three spellings the command quotes with: a bare word, a quoted one, and an escaped quote inside it.
+    const words = [...command.matchAll(/(?:'[^']*'|\\.|[^\s'\\])+/gu)].map(([word]) => word.replace(/'([^']*)'|\\(.)/gu, "$1$2"));
+    const request = parseTaskRescopeArgs([...words, "--reason", "they cover it"]);
+    if (!request.ok) throw new Error(request.error);
+    const outcome = rescopeTask(graph, request.value, null);
+    if (!outcome.ok || outcome.value.kind !== "rescoped") throw new Error("expected the printed command to re-scope the Task");
+    expect(refusals(outcome.value.graph, files)).toBeNull();
   });
 
   it("a waived file, one its Wave deletes, but not one a later Wave deletes", () => {
@@ -70,13 +96,17 @@ describe("what a first attempt may start over", () => {
 
 describe("which starts are judged", () => {
   const files = { "src/free.ts": SWITCH };
-  const settled = { ...T3, implementation_attempt_history: [{}] } as unknown as Task;
+  const after = (...attempts: ReadonlyArray<readonly string[]>) =>
+    ({ ...T3, implementation_attempt_history: attempts.map((failureKinds) => ({ failureKinds })) }) as unknown as Task;
+  const reclaimed = (reason: ReclaimReason) => reclaimFailureKinds(reason);
   const reopened = { ...T3, reopen_scope: { needs: "tests" } } as unknown as Task;
 
   it.each<[string, Task, readonly string[], number]>([
     ["a first attempt", T3, ["T3"], 1],
     ["another Task's", T3, ["T4"], 0],
-    ["a later attempt", settled, ["T3"], 0],
+    ["a later attempt", after(["regression-failed"]), ["T3"], 0],
+    ["a later attempt, once an agent ran and was lost", after(reclaimed("unclaimed"), reclaimed("agent-aborted")), ["T3"], 0],
+    ["the first an agent runs, after a spawn withdrawn, one nobody claimed and one that never started", after(reclaimed("spawn-withdrawn"), reclaimed("unclaimed"), reclaimed("agent-never-started")), ["T3"], 1],
     ["a reopening by scope", reopened, ["T3"], 0],
   ])("%s", (_label, task, taskIds, judged) => {
     const base = graphOf(T3);

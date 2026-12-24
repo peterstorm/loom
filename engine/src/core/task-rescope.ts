@@ -28,7 +28,8 @@
  * `--waive-file` waives a file for every type the Task reshapes (ADR-0168):
  * the answer to a start refused over a file the change cannot break
  * (`reshape-start.ts`). A Task that no longer lists a type's defining file no
- * longer reshapes that type.
+ * longer reshapes that type, and one that takes a waived file no longer waives
+ * it (`rescopedReshapes`).
  *
  * Pure: the shell observes the added files' baselines (`rescopeBaselineDuty`
  * says which, at which revision) and commits the result.
@@ -57,7 +58,7 @@ import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectatio
 import { parseTaskId, type TaskId } from "./task-id";
 import { reopenableWave, waveReopeningRefusalMessage } from "./task-revalidation";
 import { renderTaskScopeProblem, taskTestFileProblem } from "./task-scope-rules";
-import { reshapedTypes, reshapedTypesField, waives, waivingFiles, type TypeReshape } from "./type-reshapes";
+import { rescopedReshapes, reshapedTypes, reshapedTypesField, waives, type TypeReshape } from "./type-reshapes";
 import { taskVerificationPolicy } from "./verification-policy";
 import { parsePlanEditReason, taskRescopedEdit } from "./wave-plan-edit";
 import type { Task, TaskGraph, TaskRescopedEdit } from "../types";
@@ -124,7 +125,13 @@ export type RescopeBaselineDuty = Readonly<{ revision: string; paths: readonly s
 type PendingTask = Extract<Task, Readonly<{ status: "pending" }>>;
 
 export type TaskRescope =
-  | Readonly<{ kind: "rescoped"; graph: TaskGraph; audit: TaskRescopedEdit }>
+  | Readonly<{
+    kind: "rescoped";
+    graph: TaskGraph;
+    audit: TaskRescopedEdit;
+    /** The declarations that left with their defining files: no later start judges those types for this Task. */
+    droppedReshapes: readonly TypeReshape[];
+  }>
   | Readonly<{ kind: "unchanged"; taskId: TaskId }>;
 
 const freeze = Object.freeze;
@@ -251,15 +258,42 @@ function unknownRemovals(graph: TaskGraph, task: Task, request: TaskRescopeReque
 /** The flags an operation names plain and sealed paths with, for its refusal sentences. */
 export type PathFlags = Readonly<{ plain: string; sealed: string }>;
 
-const RESCOPE_FLAGS: PathFlags = Object.freeze({ plain: "--add-file", sealed: "--add-sealed-file" });
+/** The flags `rescope-task` names them with. */
+export const RESCOPE_FLAGS: PathFlags = Object.freeze({ plain: "--add-file", sealed: "--add-sealed-file" });
+
+/** How a path may join a Task's scope: freely, as code that `sealedBy` sealed in a completed Wave, or not at all. */
+export type PathAdmission =
+  | Readonly<{ kind: "plain" }>
+  | Readonly<{ kind: "sealed"; sealedBy: Task }>
+  | Readonly<{ kind: "barred"; why: string }>;
 
 /**
- * Why `path` cannot join the scope of the Task `owner` (one Task of `graph`,
- * or one about to join it) in `graph`, or null. One owner per path within a
- * Wave; no protected verification path; no Acceptance Contract path frozen
- * for another Task. A path a completed Wave sealed joins only when
- * `namedSealed`, and a path named sealed must be one (ADR-0081). Shared by
- * `rescope-task` and `add-task` (ADR-0086).
+ * How `path` may join the scope of the Task `owner` (one Task of `graph`, or
+ * one about to join it) in `graph`. One owner per path within a Wave; no
+ * protected verification path; no Acceptance Contract path frozen for another
+ * Task: no flag lifts those, so they are judged before the seal is.
+ */
+export function pathAdmission(graph: TaskGraph, owner: Readonly<{ id: string; wave: number }>, path: string): PathAdmission {
+  const barred = (why: string): PathAdmission => ({ kind: "barred", why });
+  if (isProtectedVerificationPath(path)) return barred(`${path} is a protected verification path; no Task lists it`);
+  const completedWaves = new Set((graph.wave_gate_history ?? []).map(({ wave }) => wave));
+  let sealedBy: Task | undefined;
+  for (const other of graph.tasks) {
+    if (other.id === owner.id || !(other.file_list ?? []).includes(path)) continue;
+    if (other.wave === owner.wave) return barred(`${path} is already ${other.id}'s, in the same Wave`);
+    if (completedWaves.has(other.wave)) sealedBy ??= other;
+  }
+  const frozen = (graph.acceptance_contracts ?? []).find((contract) =>
+    contract.contractTask !== owner.id && frozenPaths(contract).includes(path));
+  if (frozen !== undefined) return barred(`${path} is frozen by ${frozen.id}; only its contract Task ${frozen.contractTask} lists it`);
+  return sealedBy === undefined ? { kind: "plain" } : { kind: "sealed", sealedBy };
+}
+
+/**
+ * Why `path` cannot join the scope of `owner` as it was named, or null: a
+ * path a completed Wave sealed joins only when `namedSealed`, and a path named
+ * sealed must be one (ADR-0081). Shared by `rescope-task` and `add-task`
+ * (ADR-0086).
  */
 export function pathAdmissionRefusal(
   graph: TaskGraph,
@@ -268,21 +302,12 @@ export function pathAdmissionRefusal(
   namedSealed: boolean,
   flags: PathFlags,
 ): string | null {
-  if (isProtectedVerificationPath(path)) return `${path} is a protected verification path; no Task lists it`;
-  const completedWaves = new Set((graph.wave_gate_history ?? []).map(({ wave }) => wave));
-  let sealedBy: Task | undefined;
-  for (const other of graph.tasks) {
-    if (other.id === owner.id || !(other.file_list ?? []).includes(path)) continue;
-    if (other.wave === owner.wave) return `${path} is already ${other.id}'s, in the same Wave`;
-    if (completedWaves.has(other.wave)) sealedBy ??= other;
-  }
-  if (sealedBy !== undefined && !namedSealed) {
-    return `${path} belongs to ${sealedBy.id} of completed Wave ${sealedBy.wave}; name it with ${flags.sealed} to take sealed code into ${owner.id}`;
-  }
-  if (sealedBy === undefined && namedSealed) return `${path} is not sealed by a completed Wave; name it with ${flags.plain}`;
-  const frozen = (graph.acceptance_contracts ?? []).find((contract) =>
-    contract.contractTask !== owner.id && frozenPaths(contract).includes(path));
-  return frozen === undefined ? null : `${path} is frozen by ${frozen.id}; only its contract Task ${frozen.contractTask} lists it`;
+  return match(pathAdmission(graph, owner, path))
+    .with({ kind: "barred" }, ({ why }) => why)
+    .with({ kind: "plain" }, () => (namedSealed ? `${path} is not sealed by a completed Wave; name it with ${flags.plain}` : null))
+    .with({ kind: "sealed" }, ({ sealedBy }) => (namedSealed ? null
+      : `${path} belongs to ${sealedBy.id} of completed Wave ${sealedBy.wave}; name it with ${flags.sealed} to take sealed code into ${owner.id}`))
+    .exhaustive();
 }
 
 /** Why a listed `path` cannot leave its Task's file list in `graph`, or null. */
@@ -470,15 +495,14 @@ export function rescopeTask(
     return refuse("path-not-deletable", `${undeclarable.join(", ")} ${undeclarable.length === 1 ? "is" : "are"} not in ${task.id}'s file_list; ` +
       "a Task deletes only a file it declares, so add it with --add-file in the same re-scope");
   }
-  const keptReshapes = declaredReshapes.filter(({ path }) => fileList.includes(path));
-  if (waiving.length > 0 && keptReshapes.length === 0) {
+  const reshapes = rescopedReshapes(declaredReshapes, fileList, { paths: waiving, reason: request.reason });
+  if (waiving.length > 0 && reshapes.length === 0) {
     return refuse("path-not-waivable", `${task.id} reshapes no type, so it has no waiver to record`);
   }
   const held = waiving.filter((path) => fileList.includes(path));
   if (held.length > 0) {
     return refuse("path-not-waivable", `${held.join(", ")} ${held.length === 1 ? "is" : "are"} in ${task.id}'s file_list already; only a file it does not hold is waived`);
   }
-  const reshapes = waivingFiles(keptReshapes, waiving, request.reason);
   // A removed path leaves the file list, and its declaration with it.
   const deleted = fileList.filter((path) => alreadyDeleted.includes(path) || declaring.includes(path));
   const files = freeze({ fileList, deleted, reshapes });
@@ -520,6 +544,7 @@ export function rescopeTask(
       kind: "rescoped" as const,
       graph: freeze({ ...graph, tasks: freeze(tasks), wave_plan_edits: freeze([...(graph.wave_plan_edits ?? []), audit.value]) }),
       audit: audit.value,
+      droppedReshapes: freeze(declaredReshapes.filter(({ path }) => !fileList.includes(path))),
     }),
   });
 }

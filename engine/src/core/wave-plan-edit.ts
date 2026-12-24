@@ -76,7 +76,8 @@ export type TaskRescopedEditInput = Readonly<{
 /**
  * A `task-rescoped` edit, or why it is not one: a Wave of at least 1,
  * distinct review paths with at least one change, none both added and removed
- * and none both removed and declared deleted, no path both added and waived, a baseline revision that is an
+ * and none both removed and declared deleted, no waived path that is added or
+ * declared deleted (the Task then lists it), a baseline revision that is an
  * exact Git commit id when something was added to a baselined Task and null
  * otherwise, sealed paths that are distinct added paths, and a reason
  * `parsePlanEditReason` admits. Whether the Task exists in that Wave, whether
@@ -100,6 +101,8 @@ export function taskRescopedEdit(input: TaskRescopedEditInput): DomainResult<Tas
   }
   const addedWaiver = waived.value.find((path) => added.value.includes(path));
   if (addedWaiver !== undefined) return fail(`both adds and waives ${addedWaiver}`);
+  const deletedWaiver = waived.value.find((path) => deleted.value.includes(path));
+  if (deletedWaiver !== undefined) return fail(`both waives ${deletedWaiver} and declares its deletion`);
   const both = added.value.find((path) => removed.value.includes(path));
   if (both !== undefined) return fail(`both adds and removes ${both}`);
   const removedDeletion = deleted.value.find((path) => removed.value.includes(path));

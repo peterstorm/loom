@@ -43,11 +43,11 @@ import {
   deletedByWave,
   familyReferences,
   isIdentifier,
-  isRemovalSource,
   judgeReferences,
   parseWaivers,
   referenceFamilyOf,
   spellsSymbol,
+  textsInScope,
   type ReferenceWaiver,
   type RemovalSources,
   type WaiverDefect,
@@ -145,11 +145,20 @@ export const reshapedTypesField = (reshapes: readonly TypeReshape[]): Readonly<{
 /** Whether `reshape` waives the file `path`. */
 export const waives = (reshape: TypeReshape, path: string): boolean => reshape.waivers.some((waiver) => waiver.path === path);
 
-/** `reshapes` with every one of `paths` waived for each type, for `reason`; a waiver already there keeps its own reason. */
-export const waivingFiles = (reshapes: readonly TypeReshape[], paths: readonly string[], reason: string): readonly TypeReshape[] =>
-  reshapes.map((reshape) => {
+/**
+ * `reshapes` for a Task that now lists `fileList` and waives `paths` for each
+ * type: a type whose defining file it no longer lists is gone, a waiver
+ * already there keeps its own reason, and no file it lists is waived, since
+ * holding a file answers for it.
+ */
+export const rescopedReshapes = (
+  reshapes: readonly TypeReshape[],
+  fileList: readonly string[],
+  { paths, reason }: Readonly<{ paths: readonly string[]; reason: string }>,
+): readonly TypeReshape[] =>
+  reshapes.filter(({ path }) => fileList.includes(path)).map((reshape) => {
     const fresh = paths.filter((path) => !waives(reshape, path)).map((path) => Object.freeze({ path, reason }));
-    return Object.freeze({ ...reshape, waivers: Object.freeze([...reshape.waivers, ...fresh]) });
+    return Object.freeze({ ...reshape, waivers: Object.freeze([...reshape.waivers, ...fresh].filter(({ path }) => !fileList.includes(path))) });
   });
 
 /**
@@ -198,13 +207,9 @@ export type ReshapeProblem = Readonly<{ taskId: string; reshape: TypeReshape }> 
   | Readonly<{ kind: WaiverDefect["kind"]; waived: string }>
 );
 
-/** The files `holder` need not hold itself: its own, and those deleted by its Wave. */
+/** The files that answer for `holder`: its own `file_list`, and those a Task of its Wave or an earlier one declares deleted. */
 const scopeOf = (holder: ReshapeTaskView, roster: readonly ReshapeTaskView[]): ReadonlySet<string> =>
   new Set([...holder.fileList, ...deletedByWave(roster.flatMap(({ wave, deletedFiles }) => deletedFiles.map((path) => ({ path, wave }))), holder.wave)]);
-
-/** The texts the read scope names, path to text. */
-const readTexts = (sources: RemovalSources): ReadonlyMap<string, string> =>
-  new Map([...sources.texts].filter(([path]) => isRemovalSource(sources.scope, path)));
 
 /** The other files that depend on what `reshape` changes, against `scope` and the reshape's waivers. */
 const judgeDependents = (reshape: TypeReshape, scope: ReadonlySet<string>, texts: ReadonlyMap<string, string>) =>
@@ -235,7 +240,7 @@ function problemsOf(
  * `file_list`, deleted by its Wave, or waived.
  */
 export function reshapeProblems(roster: readonly ReshapeTaskView[], sources: RemovalSources): readonly ReshapeProblem[] {
-  const texts = readTexts(sources);
+  const texts = textsInScope(sources);
   return Object.freeze(roster.filter(({ reshapes }) => reshapes.length > 0).flatMap((holder) => {
     const scope = scopeOf(holder, roster);
     return holder.reshapes.flatMap((reshape) => problemsOf(holder, reshape, scope, texts));
@@ -248,10 +253,11 @@ export type UnansweredReshape = Readonly<{ reshape: TypeReshape; references: Non
 /**
  * What `holder` leaves unanswered in the repository as it is now. Only the
  * files count: a type that moved since its declaration is still spelled by the
- * files that depend on it, and a waiver that answers nothing breaks nobody.
+ * files that depend on it, and a waiver that answers nothing breaks nobody. A
+ * type an earlier Wave renamed is spelled by none, so nothing is found for it.
  */
 export function unansweredReshapes(holder: ReshapeTaskView, roster: readonly ReshapeTaskView[], sources: RemovalSources): readonly UnansweredReshape[] {
-  const texts = readTexts(sources);
+  const texts = textsInScope(sources);
   const scope = scopeOf(holder, roster);
   return holder.reshapes.flatMap((reshape) => {
     const { unreached } = judgeDependents(reshape, scope, texts);

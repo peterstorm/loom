@@ -55,11 +55,14 @@ ADR-0133 and ADR-0143 cover the other half: a name or file that goes. Nothing as
   anything is reserved, while a file that depends on the changed shape is unanswered. Only files count here: a type that
   moved since its declaration is still spelled by the files that depend on it, and a waiver that answers nothing breaks
   nobody.
-- **Only the first attempt is judged.** A later attempt, or a reopened Task, finds the change itself in the repository
-  and files written for the new shape.
+- **Only the first attempt is judged.** Once an agent has run for the Task, or a scoped Reopening returned it, the
+  repository may hold the change itself and files written for the new shape. A later attempt is not judged even when the
+  earlier one left nothing behind. A reservation no agent ran under (its spawn withdrawn, never claimed
+  or never started) is no attempt.
 - **The refusal carries its remedy**: one `rescope-task` command that takes every file the Task may take, sealed ones
   with `--add-sealed-file`, and why it cannot take each of the others. `rescope-task --waive-file <path>` waives a file
-  for every type the Task reshapes, and the audit records it. Taking a type's defining file off a Task drops its entry.
+  for every type the Task reshapes, and the audit records it. Taking a type's defining file off a Task drops its entry,
+  which the command says. Taking a waived file into the Task drops that waiver.
 
 ## Consequences
 - The three Tasks above are refused at decompose, with the files named, where those files already exist, and before
@@ -68,6 +71,7 @@ ADR-0133 and ADR-0143 cover the other half: a name or file that goes. Nothing as
   `withdraw-task` left out, the start names. After it, an edit that takes a dependent file off the Task is not judged.
 - **A sibling that starts to depend on the type while the Task runs is not seen.** The Wave's own checks find it.
 - A Task added with `add-task` declares no reshape, and a graph populated before this rule stores none.
+- A type an earlier Wave renamed is not seen at the start: no file spells the old name, so nothing is found for it.
 - A Task that reshapes a type starts with a read of that type's language family. No other start reads anything more.
 - The reading is lexical. A switch over a value that never spells its type is missed. A file that spells it for another
   reason needs a waiver.

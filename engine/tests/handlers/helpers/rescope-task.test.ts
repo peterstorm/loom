@@ -100,6 +100,19 @@ describe("rescope-task shell", () => {
     expect(written(statePath).wave_plan_edits?.[0]).toMatchObject({ waived: ["src/log.ts"] });
   });
 
+  it("says which type the Task no longer reshapes when it gives up the type's file", async () => {
+    installState(pendingTask("T1", ["src/t1.ts", "src/t1.test.ts"], {
+      reshaped_types: [{ type: "Kind", path: "src/t1.ts", change: "case", waivers: [] }],
+    }));
+    const said = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      expect(await createRescopeTaskOperation(quiescentActivity, noRead)(["--task", "T1", "--remove-file", "src/t1.ts", "--reason", "moved"])).toEqual({ kind: "allow" });
+      expect(said.mock.calls.at(-1)?.[0]).toContain("T1 re-scoped: removed src/t1.ts; no longer declared to reshape 'Kind', whose file src/t1.ts it gave up. ");
+    } finally {
+      said.mockRestore();
+    }
+  });
+
   it("is idempotent: a repeat leaves the State File byte-identical", async () => {
     const statePath = installState();
     await createRescopeTaskOperation(quiescentActivity, noRead)([...ARGS]);

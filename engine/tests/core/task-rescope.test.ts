@@ -551,6 +551,7 @@ describe("taskRescopedEdit: the one constructor of the audit", () => {
     ["an overlap", { removed: ["src/a.ts"] }, "both adds and removes src/a.ts"],
     ["a removed path declared deleted", { added: [], removed: ["src/b.ts"], deleted: ["src/b.ts"] }, "both removes src/b.ts and declares its deletion"],
     ["a path added and waived", { waived: ["src/a.ts"] }, "both adds and waives src/a.ts"],
+    ["a path deleted and waived", { deleted: ["src/b.ts"], waived: ["src/b.ts"] }, "both waives src/b.ts and declares its deletion"],
     ["a repeated waiver", { waived: ["src/b.ts", "src/b.ts"] }, "names src/b.ts twice"],
     ["a repeated deletion", { deleted: ["src/a.ts", "src/a.ts"] }, "names src/a.ts twice"],
     ["a revision with nothing added", { added: [], removed: ["src/a.ts"], baselineRevision: START }, "must be null when nothing was added"],
@@ -639,12 +640,32 @@ describe("rescopeTask: --waive-file answers a start refused for a reshaped type 
     expect(byId(committed(reshaping, waiving("T2", "--add-file", "src/b.ts")), "T2").reshaped_types).toEqual([kind, shape]);
   });
 
+  const single = graph({}, [task("T2", 1, FILES, { reshaped_types: [kind] })]);
+
+  it("reshapes nothing once its only type's file leaves it, and says which type it dropped", () => {
+    const req = waiving("T2", "--remove-file", "src/t2.ts");
+    expect("reshaped_types" in byId(committed(single, req), "T2")).toBe(false);
+    expect(decided(single, req)).toMatchObject({ droppedReshapes: [kind] });
+    expect(decided(single, waiving("T2", "--remove-file", "src/shape.ts"))).toMatchObject({ droppedReshapes: [] });
+  });
+
+  it("waives no file it holds: taking a waived file drops the waiver, so giving it up again asks anew", () => {
+    const taken = committed(reshaping, waiving("T2", "--add-file", "src/a.ts"));
+    expect(byId(taken, "T2").reshaped_types).toEqual([{ ...kind, waivers: [] }, shape]);
+    expect(byId(committed(taken, waiving("T2", "--remove-file", "src/a.ts")), "T2").reshaped_types).toEqual([{ ...kind, waivers: [] }, shape]);
+  });
+
   it.each<[string, TaskRescopeRequest, string]>([
     ["a Task that reshapes no type", waiving("T1", "--waive-file", "src/b.ts"), "T1 reshapes no type, so it has no waiver to record"],
     ["a file the Task holds", waiving("T2", "--waive-file", "src/t2.test.ts"), "src/t2.test.ts is in T2's file_list already"],
     ["files the Task holds", waiving("T2", "--waive-file", "src/t2.test.ts", "--waive-file", "src/shape.ts"), "src/t2.test.ts, src/shape.ts are in"],
   ])("refuses to waive for %s", (_label, req, message) => {
     expect(refusal(reshaping, req)).toMatchObject({ kind: "path-not-waivable", message: expect.stringContaining(message) });
+  });
+
+  it("refuses to waive for a type the same edit takes off the Task", () => {
+    expect(refusal(single, waiving("T2", "--remove-file", "src/t2.ts", "--waive-file", "src/b.ts")))
+      .toMatchObject({ kind: "path-not-waivable", message: "T2 reshapes no type, so it has no waiver to record" });
   });
 });
 

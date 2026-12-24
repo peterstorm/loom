@@ -2025,7 +2025,7 @@ function loadedTask(
  * key outside it is refused, since the loaded Task is built from parsed
  * values only and an unlisted field would vanish on the next write.
  */
-const STORED_TASK_FIELDS: Readonly<Record<string, boolean>> = Object.freeze({
+const STORED_TASK_FIELDS: Readonly<Partial<Record<string, true>>> = Object.freeze({
   id: true, description: true, agent: true, wave: true, depends_on: true, spec_anchors: true,
   spec_contributions: true, spec_anchor_hashes: true, verification_policy: true, new_tests_required: true,
   reshaped_types: true,

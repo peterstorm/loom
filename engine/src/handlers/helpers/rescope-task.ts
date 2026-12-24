@@ -1,8 +1,8 @@
 /**
  * `helper orchestration rescope-task` (loom#198, Cause 3): add files to, or
  * remove files from, one pending Task's `file_list`, declare listed files
- * deleted (ADR-0134), or waive files for the types it reshapes (ADR-0168), audited as a `WavePlanEdit`. A thin shell over the pure
- * `rescopeTask`:
+ * deleted (ADR-0134), or waive files for the types it reshapes (ADR-0168),
+ * audited as a `WavePlanEdit`. A thin shell over the pure `rescopeTask`:
  *
  * 1. refuse while a subagent is active;
  * 2. read the added files at the Task's `start_sha` when its population
@@ -63,6 +63,7 @@ function outcomeMessage(outcome: TaskRescope): string {
     ...(removed.length === 0 ? [] : [`removed ${removed.join(", ")}`]),
     ...(deleted.length === 0 ? [] : [`declared deleted ${deleted.join(", ")}`]),
     ...(waived.length === 0 ? [] : [`waived for the types it reshapes: ${waived.join(", ")}`]),
+    ...outcome.droppedReshapes.map(({ type, path }) => `no longer declared to reshape '${type}', whose file ${path} it gave up`),
   ].join("; ");
   return `${taskId} re-scoped: ${changes}. Dispatch it from helper orchestration brief --task ${taskId}.\n`;
 }
