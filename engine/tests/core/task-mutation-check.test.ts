@@ -458,9 +458,11 @@ describe("taskMutationStopped", () => {
       { mutant: mutant("src/audit.ts", 9), outcome: "untested" },
       { mutant: mutant("src/audit.ts", 11), outcome: "invalid" },
     ];
-    expect(taskMutationStopped({ reason: "no time left", judged }, 16)).toEqual({ kind: "unavailable", reason: [
+    const letLive = [mutant("src/audit.ts", 13)];
+    expect(taskMutationStopped({ reason: "no time left", judged, letLive }, 16)).toEqual({ kind: "unavailable", reason: [
       "no time left",
       "judged 5 of 16 mutant(s)",
+      "not killed by the changed tests asked first, so a test there would spare the wider run: src/audit.ts:13:3 guard-removal",
       `survived: ${IMPL}:5:3 guard-removal`,
       "survived with no test run: src/audit.ts:9:3 guard-removal",
       `killed: ${IMPL}:2:3 guard-removal, ${IMPL}:7:3 comparison-flip`,
@@ -469,7 +471,7 @@ describe("taskMutationStopped", () => {
   });
 
   it("says so when it judged none", () => {
-    expect(taskMutationStopped({ reason: "no time left", judged: [] }, 3)).toEqual({ kind: "unavailable", reason: "no time left; judged 0 of 3 mutant(s)" });
+    expect(taskMutationStopped({ reason: "no time left", judged: [], letLive: [] }, 3)).toEqual({ kind: "unavailable", reason: "no time left; judged 0 of 3 mutant(s)" });
   });
 });
 
