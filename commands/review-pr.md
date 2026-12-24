@@ -135,7 +135,12 @@ Execute only the one typed action `start` or `resume` returns:
   so a chunk never exceeds what the harness runs at once. Never change, drop,
   duplicate or reorder a request.
 - `blocked` — stop and report the complete diagnostic.
-- `done` — report the result (step 5).
+- `done` — report the result (step 5). When it carries `unansweredFindings`
+  (reported by a refused attempt, not matched to its accepted retry), report
+  each one the result does not already state in other words as unconfirmed,
+  name the transcript to read where `open.kind` is `unread` or
+  `open.unreadable` is above zero, and for `kind: "not-read"` say that it
+  could not be checked, and why.
 
 After a complete batch:
 
