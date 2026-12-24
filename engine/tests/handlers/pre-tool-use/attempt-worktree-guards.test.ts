@@ -3,8 +3,9 @@
  * through the real handlers: the spawn is rewritten to start in one, the
  * agent's first write waits for it to be prepared, and its edits stay in it.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SUBAGENT_DIR } from "../../../src/config";
 import { shouldBlockDirectEdit, type AttemptWriteTree, type EditTargets } from "../../../src/core/block-direct-edits";
@@ -12,9 +13,11 @@ import blockDirectEdits from "../../../src/handlers/pre-tool-use/block-direct-ed
 import guardRedThenGreen from "../../../src/handlers/pre-tool-use/guard-red-then-green";
 import guardSubagentAuthority from "../../../src/handlers/pre-tool-use/guard-subagent-authority";
 import readyWorktree from "../../../src/handlers/pre-tool-use/ready-attempt-worktree";
-import { createValidateTaskExecutionHandler } from "../../../src/handlers/pre-tool-use/validate-task-execution";
+import { confineSessionShells, recordContainmentReport, unconfinedReported } from "../../../src/orchestration/session-bash-environment";
+import { claudeContainmentFault, createValidateTaskExecutionHandler } from "../../../src/handlers/pre-tool-use/validate-task-execution";
 import { fsSessionRegistry } from "../../../src/machine";
 import { ARMED_ARTIFACT, armedClaudeImplementation, armedTask, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../../fixtures/claude-implementation-attempt";
+import { withEnvOverlay, withEnvOverlaySync } from "../../fixtures/env-overlay";
 import { git } from "../../fixtures/git-repository";
 import { frozenDocument } from "../../fixtures/manifest-documents";
 import { agentIdOf, IMPLEMENTER_TYPE, sessionIdOf } from "../../fixtures/machine-identities";
@@ -23,7 +26,7 @@ const armed: ArmedClaudeImplementation[] = [];
 const previousState = process.env.LOOM_STATE_PATH;
 afterEach(() => {
   for (const one of armed.splice(0).reverse()) {
-    rmSync(join(SUBAGENT_DIR, `${one.sessionId}.active`), { force: true });
+    for (const suffix of [".active", ".unconfined-report"]) rmSync(join(SUBAGENT_DIR, `${one.sessionId}${suffix}`), { force: true });
     one.dispose();
   }
   if (previousState === undefined) delete process.env.LOOM_STATE_PATH;
@@ -42,6 +45,8 @@ async function running(use: "on" | "off"): Promise<ArmedClaudeImplementation> {
   armed.push(one);
   process.env.LOOM_STATE_PATH = one.statePath;
   writeFileSync(join(SUBAGENT_DIR, `${one.sessionId}.active`), `${one.agentId}\t${IMPLEMENTER_TYPE}\n`);
+  // As its spawn does where no sandbox works, so these tests need none.
+  recordContainmentReport(sessionIdOf(one.sessionId), "none is needed here");
   return one;
 }
 
@@ -57,14 +62,61 @@ const edit = (one: ArmedClaudeImplementation, cwd: string, file_path: string) =>
   blockDirectEdits(call(one, cwd, "Write", { file_path, content: "x" }), []);
 
 describe("the spawn of an implementation agent", () => {
-  const spawn = (one: ArmedClaudeImplementation, subagent_type: string, prompt: string) =>
-    createValidateTaskExecutionHandler([])(JSON.stringify({ session_id: one.sessionId, tool_name: "Agent", tool_input: { subagent_type, prompt, description: "two" } }), []);
+  const spawn = (one: ArmedClaudeImplementation, subagent_type: string, prompt: string, fault: string | null = null) =>
+    createValidateTaskExecutionHandler([], undefined, () => fault)(JSON.stringify({ session_id: one.sessionId, tool_name: "Agent", tool_input: { subagent_type, prompt, description: "two" } }), []);
 
   it("starts in a worktree of its own, its other input unchanged, when the project says so", async () => {
     expect(await spawn(await running("on"), "loom:code-implementer-agent", "**Task ID:** T2")).toEqual({
       kind: "pre-tool-use-rewrite",
       updatedInput: { subagent_type: "loom:code-implementer-agent", prompt: "**Task ID:** T2", description: "two", isolation: "worktree" },
     });
+  });
+
+  it("asks whether the session's shells load the script only where a sandbox works", () => {
+    const sandbox = { kind: "bubblewrap", program: "/usr/bin/bwrap" } as const;
+    const pluginRoot = resolve(import.meta.dirname, "../../../..");
+    const [never, started] = [sessionIdOf("never-started"), sessionIdOf(`started-${process.pid}`)];
+    const environment = join(SUBAGENT_DIR, `${started}.env.sh`);
+    withEnvOverlaySync({ CLAUDE_PLUGIN_ROOT: pluginRoot }, () => {
+      expect(claudeContainmentFault(never, { ok: false, error: "no sandbox is installed" })).toBe("no sandbox is installed");
+      expect(claudeContainmentFault(never, { ok: true, value: sandbox })).toContain("no record of this session's start hook");
+      try {
+        mkdirSync(SUBAGENT_DIR, { recursive: true });
+        expect(confineSessionShells({ sessionId: started, pluginRoot }, environment)).toBeNull();
+        expect(claudeContainmentFault(started, { ok: true, value: sandbox })).toBeNull();
+      } finally {
+        for (const file of [environment, join(SUBAGENT_DIR, `${started}.bash-environment`)]) rmSync(file, { force: true });
+      }
+    });
+  });
+
+  it("tells the operator when the agent's Bash commands are not confined, keeps that it did, and starts it all the same", async () => {
+    const one = await running("on");
+    const session = sessionIdOf(one.sessionId);
+    recordContainmentReport(session, null);
+    expect(await spawn(one, "loom:code-implementer-agent", "**Task ID:** T2", "no sandbox")).toMatchObject({
+      kind: "pre-tool-use-rewrite", updatedInput: { isolation: "worktree" }, systemMessage: expect.stringMatching(/containment is off.*no sandbox$/),
+    });
+    expect(unconfinedReported(session)).toBe(true);
+  });
+
+  it("withdraws an earlier report when the agent's Bash commands are confined", async () => {
+    const one = await running("on");
+    await spawn(one, "loom:code-implementer-agent", "**Task ID:** T2");
+    expect(unconfinedReported(sessionIdOf(one.sessionId))).toBe(false);
+  });
+
+  it("reports containment as off for a session whose id names no file", async () => {
+    const one = await running("on");
+    const input = { session_id: "../s", tool_name: "Agent", tool_input: { subagent_type: "loom:code-implementer-agent", prompt: "**Task ID:** T2", description: "two" } };
+    expect(await createValidateTaskExecutionHandler([], undefined, () => null)(JSON.stringify(input), [])).toMatchObject({ systemMessage: expect.stringContaining("cannot name a file") });
+    expect(one.sessionId).not.toBe("../s");
+  });
+
+  it("asks this session's own shells unless told otherwise: one that never ran the session hook is not confined", async () => {
+    const one = await running("on");
+    const input = { session_id: one.sessionId, tool_name: "Agent", tool_input: { subagent_type: "loom:code-implementer-agent", prompt: "**Task ID:** T2", description: "two" } };
+    expect(await createValidateTaskExecutionHandler([])(JSON.stringify(input), [])).toMatchObject({ kind: "pre-tool-use-rewrite", systemMessage: expect.stringContaining("containment is off") });
   });
 
   it("is refused while its Task already has an agent, and not rewritten", async () => {
@@ -103,6 +155,20 @@ describe("the first write of an agent in its own worktree", () => {
     const path = worktree(one.root);
     expect(await edit(one, path, join(path, ARMED_ARTIFACT))).toMatchObject({ kind: "allow" });
     expect(readFileSync(join(path, ARMED_ARTIFACT), "utf8")).toBe("uncommitted\n");
+  });
+
+  it.runIf(process.platform === "linux")("waits while no sandbox works and the operator was not told so", async () => {
+    const one = await running("on");
+    const path = worktree(one.root);
+    const gitOnly = join(one.root, ".git", "git-only");
+    mkdirSync(gitOnly);
+    symlinkSync(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), join(gitOnly, "git"));
+    const session = sessionIdOf(one.sessionId);
+    const write = () => withEnvOverlay({ PATH: gitOnly }, () => edit(one, path, join(path, ARMED_ARTIFACT)));
+    recordContainmentReport(session, null);
+    expect(await write()).toEqual({ kind: "block", message: expect.stringMatching(/started as confined, and no sandbox works now/) });
+    recordContainmentReport(session, "no sandbox");
+    expect(await write()).toMatchObject({ kind: "allow" });
   });
 
   it.each([["Bash", { command: "npm test" }], ["Write", { file_path: ARMED_ARTIFACT, content: "x" }]] as const)(

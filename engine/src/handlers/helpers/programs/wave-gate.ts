@@ -233,7 +233,7 @@ async function resumeWaveGateAfter(
     }
     const current = deriveWaveReadiness(refreshed, currentWaveGateDeps(refreshed, handle.runDirectory));
     if (!current.ok) return waveBlocked(handle, current.error.reasons.map(({ message }) => message).join("; "));
-    const refutation = await driveWaveRefutation(context, current.value, catalog);
+    const refutation = await driveWaveRefutation(context, current.value, catalog, refreshed.acceptance_contracts ?? []);
     if (refutation.kind !== "proceed") return conclude(refutation);
     const advisory = await driveWaveAdvisoryDecision(handle, current.value);
     if (advisory.kind !== "proceed") return conclude(advisory);

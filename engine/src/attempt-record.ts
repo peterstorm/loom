@@ -8,7 +8,7 @@
  * and starts no process. An absent file is no attempt, and neither is one that
  * does not read as an attempt's; a file that cannot be read is thrown.
  */
-import { lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { attemptLabel, attemptOfLabel, type AttemptName } from "./core/attempt-name";
 
@@ -61,6 +61,12 @@ function gitTreeOf(directory: string): GitTree | null {
   }
 }
 
+/** The Git directory that every tree of the repository around `directory` shares, without links, or null outside Git. */
+export function sharedGitDirectory(directory: string): string | null {
+  const tree = gitTreeOf(directory);
+  return tree === null ? null : realpathSync.native(tree.shared);
+}
+
 /** The linked worktree that holds `directory`, or null in a main tree and outside Git. */
 export function linkedWorktreeAt(directory: string): LinkedWorktree | null {
   const tree = gitTreeOf(directory);
@@ -75,8 +81,11 @@ export const linkedWorktrees = (shared: string): readonly LinkedWorktree[] =>
     return marker === null ? [] : [{ root: dirname(resolve(admin, marker)), admin, shared }];
   });
 
+/** Where the attempt is recorded in Git's directory for a worktree. */
+export const recordFile = (admin: string): string => join(admin, RECORD);
+
 /** The attempt recorded in Git's directory for a worktree, or null when it is no attempt's. */
-export const recordedAttempt = (admin: string): AttemptName | null => attemptOfLabel(line(join(admin, RECORD)) ?? "");
+export const recordedAttempt = (admin: string): AttemptName | null => attemptOfLabel(line(recordFile(admin)) ?? "");
 
 /** The attempts that have a worktree of the repository `directory` is in, by the worktree's root. */
 export function recordedAttempts(directory: string): ReadonlyMap<string, AttemptName> {
@@ -91,5 +100,5 @@ export function recordedAttempts(directory: string): ReadonlyMap<string, Attempt
 export function recordAttempt(directory: string, attempt: AttemptName): void {
   const worktree = linkedWorktreeAt(directory);
   if (worktree === null) throw new Error(`${directory} is not a linked worktree`);
-  writeFileSync(join(worktree.admin, RECORD), `${attemptLabel(attempt)}\n`);
+  writeFileSync(recordFile(worktree.admin), `${attemptLabel(attempt)}\n`);
 }

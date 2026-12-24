@@ -66,6 +66,10 @@ _Avoid_: Unfreeze, test fix, override
 How many of an **Acceptance Contract**'s tests passed at each completed Wave Gate, and which passed at one and no longer did at the next. It is read from the receipts those gates archived, includes tests that are not due, and never blocks.
 _Avoid_: Test history, progress, burndown
 
+**Settled Types Notice**:
+What an implementation brief and every packet of a schema-2 Wave review, its **Refutation Panel**'s included, say once an **Acceptance Freeze** covers a types file: that file, not the plan's sketch or plan text copied from it, is right about the types it declares. It names the last **Contract Revision** that changed the file. A contract awaiting red, or without a types file, is not in it.
+_Avoid_: Plan sync, plan update, contract diff
+
 **Contract Status**:
 The read-only view of every **Acceptance Contract** in a TaskGraph: its **Contract Task**, its **Acceptance Freeze** state, any **Runtime Seam Deferral** it owes, the Wave by which each covered Requirement is due, the Waves in which it is built but not yet judged, and its **Acceptance Trend**.
 _Avoid_: Contract report, freeze dump, contract list

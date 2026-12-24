@@ -61,6 +61,8 @@ export type ReviewContextFacts = Readonly<{
   planFile: string | null;
   ownerMap: SectionFact;
   contractSurface: SectionFact;
+  /** The settled-types notice, or null when there is none. Every reviewer packet carries it, so any one shows it. */
+  settledTypes: string | null;
 }>;
 
 /** One side of the comparison: the reviewed files and the presented context. */

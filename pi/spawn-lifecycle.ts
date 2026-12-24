@@ -49,6 +49,7 @@ import {
 } from "../engine/src/machine";
 import type { SessionRunBinding } from "../engine/src/orchestration/session-run-bindings";
 import { makeAgentWorktree } from "../engine/src/orchestration/agent-worktree";
+import { findSandbox, unconfinedNotice } from "../engine/src/orchestration/bash-confinement";
 import { isolatingMainTree, readyAttemptWorktree } from "../engine/src/orchestration/attempt-worktree-readiness";
 import { removeWorktree } from "../engine/src/orchestration/main-tree-copy";
 import type { ImplementationAttemptAuthority } from "../engine/src/core/implementation-completion";
@@ -186,6 +187,13 @@ function orThrow<T>(result: DomainResult<T, string>): T {
   return result.value;
 }
 
+/** Tell the operator when no sandbox works here; whether it did. */
+function reportUnconfined(): boolean {
+  const sandbox = findSandbox();
+  if (!sandbox.ok) process.stderr.write(`loom(pi): ${unconfinedNotice(sandbox.error)}\n`);
+  return !sandbox.ok;
+}
+
 /**
  * Prepare the worktree of every registered attempt, by its slot; why one is not
  * ready, or null. The project may have begun or stopped isolating its attempts
@@ -197,6 +205,7 @@ function readyBatchWorktrees(
   graphPath: string,
   authorities: readonly (ImplementationAttemptAuthority | null)[],
   worktrees: SpawnClaims["agentWorktrees"],
+  unconfinedReported: boolean,
 ): string | null {
   // Work done in a worktree no attempt owns would never be installed.
   if (runsIn === "main") return worktrees.length === 0 ? null : "this project no longer gives attempts worktrees of their own; send this spawn again";
@@ -206,7 +215,7 @@ function readyBatchWorktrees(
     if (authority === null) continue;
     const made = worktrees.find((worktree) => worktree.slot === slot);
     if (made === undefined) return `no worktree was made for Task ${authority.taskId}; send this spawn again`;
-    const ready = readyAttemptWorktree({ graph, authority, directory: made.path });
+    const ready = readyAttemptWorktree({ graph, authority, directory: made.path, unconfinedReported });
     if (!ready.ok) return `the worktree of Task ${authority.taskId} is not ready: ${ready.error}`;
   }
   return null;
@@ -628,7 +637,8 @@ async function reserveFromLedger(
       "implementation authority alignment lost its structural spawn association",
     );
   }
-  const unready = readyBatchWorktrees(taskRegistration.runsIn, orchestrationGraphPath, alignment.authoritiesBySlot, claims.agentWorktrees);
+  const unconfinedReported = claims.agentWorktrees.length > 0 && reportUnconfined();
+  const unready = readyBatchWorktrees(taskRegistration.runsIn, orchestrationGraphPath, alignment.authoritiesBySlot, claims.agentWorktrees, unconfinedReported);
   if (unready !== null) return refuseRegisteredBatch(taskRegistration.authorities, unready);
   // Parse every slot's role claims at the producer: a contradictory slot
   // refuses the registered batch here, never at settlement.

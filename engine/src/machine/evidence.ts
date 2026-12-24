@@ -160,6 +160,12 @@ export const TASK_GRAPH_POINTER_LEASES_SUFFIX = ".task-graph-pointer-leases.json
 /** The per-session pointer naming the TaskGraph file the session is bound to. */
 export const TASK_GRAPH_POINTER_SUFFIX = ".task_graph" as const;
 
+/** The per-session record of the file Claude Code sources before each Bash command of the session. */
+export const BASH_ENVIRONMENT_SUFFIX = ".bash-environment" as const;
+
+/** Present while the last spawn of the session told the operator that containment is off. */
+export const UNCONFINED_REPORT_SUFFIX = ".unconfined-report" as const;
+
 /**
  * Every per-session file suffix written under SUBAGENT_DIR — the single
  * source of truth for the ledger's path helpers (ledger.ts) and the
@@ -178,6 +184,8 @@ export const SESSION_SUFFIXES = [
   ORCHESTRATION_RUNS_SUFFIX,
   IMPLEMENTATION_ATTEMPT_SIDECAR_SUFFIX,
   TASK_GRAPH_POINTER_BINDING_SUFFIX,
+  BASH_ENVIRONMENT_SUFFIX,
+  UNCONFINED_REPORT_SUFFIX,
 ] as const;
 
 export type SessionFileSuffix = (typeof SESSION_SUFFIXES)[number];

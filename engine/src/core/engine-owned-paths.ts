@@ -78,6 +78,9 @@ export const agentWorktreePath = (project: string, harness: HarnessDirectoryName
 /** The project whose agent's worktree holds the absolute `directory`, or null anywhere else. */
 export const projectOfAgentWorktree = (directory: string): string | null => AGENT_WORKTREE.exec(directory)?.[1] ?? null;
 
+/** Whether a repository-relative `path` is in an agent's worktree: work of its own, never a change of the tree around it. */
+export const isInAgentWorktree = (path: string): boolean => projectOfAgentWorktree(`./${path}`) !== null;
+
 /** The canonical State File path of one harness. */
 export const canonicalTaskGraphPath = (harness: HarnessDirectoryName): string =>
   harnessPath(harness, STATE_DIRECTORY_NAME, TASK_GRAPH_FILE_NAME);

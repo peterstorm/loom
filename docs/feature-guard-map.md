@@ -58,14 +58,14 @@ Two persistence domains carry all authority:
 | `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, 13 vendored security lenses, per-command runbooks | 39 files |
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
-| `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 24 files |
+| `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 26 files |
 | `engine/` | The engine: about 790 src files / 210k lines TS; `engine/tests/` holds about 1200 TS files / 326k lines (fixtures and helpers included) | — |
 | `pi/` | Pi adapter: about 50 modules / 17k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 196 docs incl. **167 ADRs** (index test-enforced) | — |
+| `docs/` | 197 docs incl. **168 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -254,6 +254,13 @@ misspelled Loom agent passes this gate and is still held by the direct-edit guar
   while the main tree holds uncommitted work. The edit and Bash guards ask the same question
   (`claudeHookCallerAttempt`), so whichever call comes first prepares it and the others wait. It fails
   **closed**; a read that is no subagent's in `.claude/worktrees/agent-*` leaves the shim at once.
+- **`confine-bash`** (ADR-0167, no hook: a script every shell reads first) — in an attempt's prepared
+  worktree the shell starts again under bubblewrap or Seatbelt, with the main tree and the shared Git
+  directory read-only. It guards by what is written, not by how the command is spelled, and leaves the
+  command's text alone, so permission rules and evidence see the original. `core/bash-confinement.ts`
+  decides the limits; `orchestration/bash-confinement.ts` finds the sandbox while preparing. In Claude
+  Code the `confine-bash` start hook has the session's shells read it
+  (`orchestration/session-bash-environment.ts`), and each spawn checks that they do.
 - **`guard-red-then-green`** (ADR-0124, on `Edit|Write|MultiEdit|Bash`) — refuses the write that would
   be an implementation attempt's first write to a Task implementation file while its epoch records no
   qualifying red. After such a write no continuation of the epoch shows I6, so the refusal removes no
@@ -1289,7 +1296,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (167 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (168 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1686,6 +1693,7 @@ scope-classification.ts — standalone-review scope policy ·
 security-* (adjudication/audit-contract/audit-start/coverage/disposition/findings/lenses/lens-select/reports/sandbox/verification) — the audit program's pure machinery ·
 served-model.ts — which model a provider serves right now, decided from what the shell observed ·
 served-model-cause.ts — why a `served` routing target's model is unknown, as one closed union ·
+settled-types-notice.ts — the types files that replaced the plan's sketch of them, said to implementers, Wave reviewers and their verifiers alike (ADR-0169) ·
 set-phase.ts — the `set-phase` loop-back: an operator moves `current_phase` back, optionally dropping one artifact ·
 sibling-entry-point.ts — the one plan shape the plan model and the owner-verification core share, in a dependency-free leaf ·
 spawn-admission.ts — the pure decision that accepts or blocks one Pi subagent spawn batch before any state mutation ·
@@ -1755,7 +1763,7 @@ surface-stop-check-notes, type-diagnostics;
 **subagent-stop/** — dispatch, capture-orchestration-result, advance-phase, decompose-capture-stop (the decompose agent's admitted capture, both harnesses),
 update-task-status, store-reviewer-findings, store-spec-check-findings, stop-checks
 (one shell, both checks), acceptance-stop-check (shared I/O), java-test-tree (the bounded test-root read, ADR-0111), cleanup-subagent-flag;
-**session-start/** — cleanup-stale-subagents, lint-coverage, resume-after-clear;
+**session-start/** — cleanup-stale-subagents, confine-bash, lint-coverage, resume-after-clear;
 **subagent-start/** — mark-subagent-active (binding + machine + attempt, four jobs).
 
 **machine/** — advance (pure reducer), evidence (identity brands, attribution,

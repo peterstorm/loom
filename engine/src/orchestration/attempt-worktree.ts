@@ -52,11 +52,14 @@ import {
   recordAttemptBase,
   type AttemptBaseFailure,
 } from "./attempt-base";
+import { confineBash } from "./bash-confinement";
 import { copyMainTree, copyPath, git, registeredWorktrees, removeWorktree, type Step } from "./main-tree-copy";
 import { writeScopeTree } from "./scope-tree-store";
 
 export type AttemptPreparation = Readonly<{
   mainTree: CanonicalRepositoryRoot;
+  /** The State File of the attempt's graph, absolute. It is never copied: the copy would be a second graph. */
+  stateFile: string;
   /** The worktree the harness made for the attempt. */
   worktree: string;
   /** The Task's declared paths, repository-relative. */
@@ -66,6 +69,8 @@ export type AttemptPreparation = Readonly<{
   attempt: AttemptName;
   /** The failed attempt of the same graph this one retries. The declared files it changed are carried over, and its base stays the base. */
   retries: ImplementationAuthorityDigest | null;
+  /** Whether the operator was told that nothing confines this agent's Bash. Only then may it start without a sandbox. */
+  unconfinedReported: boolean;
 }>;
 
 export type AttemptPreparationFailure =
@@ -205,14 +210,14 @@ function copyIgnorable(root: CanonicalRepositoryRoot, { mainTree, declared, igno
 
 /** Bring the worktree to what the main tree holds, whatever an interrupted preparation left in it. */
 function copyInto(root: CanonicalRepositoryRoot, preparation: AttemptPreparation): Step<void> {
-  const { mainTree, declared } = preparation;
+  const { mainTree, declared, stateFile } = preparation;
   const head = git(mainTree, ["rev-parse", "--verify", "HEAD"]);
   if (!head.ok) return head;
   const checkedOut = git(root, ["checkout", "--quiet", "--force", "--detach", head.value.toString("utf-8").trim()]);
   if (!checkedOut.ok) return checkedOut;
   const cleaned = git(root, ["clean", "-ffd", "--quiet"]);
   if (!cleaned.ok) return cleaned;
-  const copied = copyMainTree(mainTree, root, ".", mayInstallPackages(declared) ? "private" : "linked");
+  const copied = copyMainTree(mainTree, root, ".", mayInstallPackages(declared) ? "private" : "linked", stateFile);
   return copied.ok ? copyIgnorable(root, preparation) : copied;
 }
 
@@ -224,7 +229,7 @@ function carryOver(codeRoot: IsolatedCodeRoot, failed: FailedAttempt, { declared
 
 /** Make the worktree ready for the attempt; its code root. Calling it again changes nothing once it has succeeded. */
 export function prepareAttempt(preparation: AttemptPreparation): Prepared<IsolatedCodeRoot> {
-  const { mainTree, worktree, declared, attempt } = preparation;
+  const { mainTree, worktree, declared, attempt, unconfinedReported } = preparation;
   const worktrees = seenWorktrees(mainTree);
   if (!worktrees.ok) return copyFailed(worktrees.error);
   const found = linkedWorktree(mainTree, worktrees.value, worktree);
@@ -245,6 +250,12 @@ export function prepareAttempt(preparation: AttemptPreparation): Prepared<Isolat
   if (!claimed.ok) return claimed;
   const copied = copyInto(codeRoot, preparation);
   if (!copied.ok) return copyFailed(copied.error);
+  const confined = confineBash(mainTree, codeRoot);
+  if (!confined.ok) return copyFailed(confined.error);
+  // The spawn asked for a sandbox itself, and may have found one that fails now. The next call prepares it again.
+  if (confined.value.kind === "unconfined" && !unconfinedReported) {
+    return copyFailed(`its agent was started as confined, and no sandbox works now: ${confined.value.reason}`);
+  }
   const based = failed.value === null ? recordAttemptBase(codeRoot, declared, attempt) : carryOver(codeRoot, failed.value, preparation);
   return based.ok ? { ok: true, value: codeRoot } : based;
 }

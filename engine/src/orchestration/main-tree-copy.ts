@@ -7,7 +7,8 @@
  *   `git status --porcelain=v2 -z --untracked-files=all` names is copied (or
  *   deleted) exactly. Other worktrees of the repository that lie inside the
  *   main tree, which Git lists as untracked directories, are not its content
- *   and are left out.
+ *   and are left out. So is the State File with its lock: a copy would be a
+ *   second graph, out of date at once.
  * - Dependencies: the `node_modules` of the repository root, of the runner
  *   cwd, and of each directory Git lists an ignored entry under (a workspace
  *   package's own, issue #265; `sharedNodeModulesDirectories`). One inside a
@@ -40,6 +41,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import type { RepositoryRelativePath } from "../core/completion-suite";
+import { isCanonicalStatePath, isEngineOwnedRuntimePath } from "../core/engine-runtime-paths";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 import { sharedNodeModulesDirectories } from "../core/owner-verification/node-modules-directories";
 import { statusPaths } from "../core/owner-verification/status-paths";
@@ -98,7 +100,7 @@ export function copyPath(source: string, target: string, path: string): void {
   else throw new Error(`${trimmed} is neither a file, a directory nor a symlink`);
 }
 
-function overlay(source: CanonicalRepositoryRoot, target: string): Step<void> {
+function overlay(source: CanonicalRepositoryRoot, target: string, stateFile: string | null): Step<void> {
   const status = git(source, ["status", "--porcelain=v2", "-z", "--untracked-files=all"]);
   if (!status.ok) return status;
   const paths = statusPaths(status.value.toString("utf-8"));
@@ -107,8 +109,9 @@ function overlay(source: CanonicalRepositoryRoot, target: string): Step<void> {
   if (!worktrees.ok) return worktrees;
   // A worktree that contains the source, as the main checkout does one below it, leaves nothing out.
   const nested = worktrees.value.map(({ path }) => path).filter((path) => path !== source && within(source, path));
+  const statePath = stateFile === null ? null : relative(source, stateFile).split(sep).join("/");
   try {
-    for (const path of paths.value) {
+    for (const path of paths.value.filter((changed) => !isCanonicalStatePath(changed) && !isEngineOwnedRuntimePath(changed, statePath))) {
       if (!nested.some((other) => within(other, join(source, path)))) copyPath(source, target, path);
     }
     return success(undefined);
@@ -131,11 +134,16 @@ function ownPackage(source: string, target: string, entry: string): string | nul
   return path.split(sep).includes("node_modules") || !existsSync(copied) ? null : copied;
 }
 
+/** The dot-directories of a `node_modules` that hold what a package manager installed. Any other is taken for a tool's cache: linked, two trees would write the same one, or fail to where the main tree is read-only. A dot-file is a package manager's own record. */
+const INSTALLED_DOT_DIRECTORIES: ReadonlySet<string> = new Set([".bin", ".bun", ".pnpm", ".prisma", ".store"]);
+
 /** The packages one `node_modules` holds, `@scope/name` included, as paths beneath it. A scope that is itself a link is one entry. */
 function packageEntries(nodeModules: string): readonly string[] {
-  return readdirSync(nodeModules).flatMap((name) => {
-    const entry = join(nodeModules, name);
-    return name.startsWith("@") && lstatSync(entry).isDirectory() ? readdirSync(entry).map((child) => join(name, child)) : [name];
+  return readdirSync(nodeModules, { withFileTypes: true }).flatMap((entry) => {
+    const { name } = entry;
+    if (!entry.isDirectory()) return [name];
+    if (name.startsWith("@")) return readdirSync(join(nodeModules, name)).map((child) => join(name, child));
+    return !name.startsWith(".") || INSTALLED_DOT_DIRECTORIES.has(name) ? [name] : [];
   });
 }
 
@@ -198,15 +206,17 @@ function shareNodeModules(source: CanonicalRepositoryRoot, target: string, runne
 /**
  * Bring `target`, a worktree checked out at the main tree's HEAD, to what the
  * main tree holds. After a failure it is part-way there: remove it, or check it
- * out again and start over.
+ * out again and start over. `stateFile` is the State File in use, absolute, when
+ * there is one: it may be kept elsewhere than where one is looked for.
  */
 export function copyMainTree(
   source: CanonicalRepositoryRoot,
   target: string,
   runnerCwd: RepositoryRelativePath,
   dependencies: DependencyMode = "linked",
+  stateFile: string | null = null,
 ): Step<void> {
-  const overlaid = overlay(source, target);
+  const overlaid = overlay(source, target, stateFile);
   return overlaid.ok ? shareNodeModules(source, target, runnerCwd, dependencies) : overlaid;
 }
 

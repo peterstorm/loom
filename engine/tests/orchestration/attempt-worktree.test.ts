@@ -5,7 +5,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AttemptName } from "../../src/core/attempt-name";
 import { makerLabel } from "../../src/core/attempt-worktree";
@@ -16,6 +16,7 @@ import { NO_HOOKS } from "../../src/utils/git-execution-policy";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { attemptNamed } from "../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { withEnvOverlaySync } from "../fixtures/env-overlay";
 import { withGitShim } from "../fixtures/git-path-shim";
 import { committedRepository, git, gitResult, write } from "../fixtures/git-repository";
 
@@ -45,7 +46,7 @@ function harnessWorktree(mainTree: string, name: string): string {
 }
 
 const preparing = (mainTree: CanonicalRepositoryRoot, over: Partial<AttemptPreparation> = {}): AttemptPreparation => ({
-  mainTree, worktree: over.worktree ?? harnessWorktree(mainTree, "one"), declared: ["src/a.ts"], ignoredFiles: [], attempt: FIRST, retries: null, ...over,
+  mainTree, stateFile: join(mainTree, ".claude/state/active_task_graph.json"), worktree: over.worktree ?? harnessWorktree(mainTree, "one"), declared: ["src/a.ts"], ignoredFiles: [], attempt: FIRST, retries: null, unconfinedReported: true, ...over,
 });
 
 function prepared(preparation: AttemptPreparation) {
@@ -79,6 +80,59 @@ describe("prepareAttempt", () => {
     expect(existsSync(join(root, ".claude/worktrees"))).toBe(false);
   });
 
+  it("leaves the State File out, wherever the graph's is kept", () => {
+    const mainTree = repository();
+    const theirs = ["custom/graph.json", "custom/.task_graph", ".claude/state/active_task_graph.json"];
+    for (const path of [...theirs, "custom/other.json"]) write(mainTree, path, "{}\n");
+    const root = prepared(preparing(mainTree, { stateFile: join(mainTree, "custom/graph.json") }));
+    expect([...theirs, "custom/other.json"].filter((path) => existsSync(join(root, path)))).toEqual(["custom/other.json"]);
+  });
+
+  /** A bubblewrap that runs `probing` when there are no limits, and `confining` when it is to confine a worktree. */
+  function withSandbox(confining: string, operation: () => void, probing = "exit 0"): void {
+    const bin = canonicalTempDir("loom-attempt-sandbox-");
+    roots.push(bin);
+    write(bin, "bwrap", `#!/bin/sh\ncase "$*" in *--ro-bind*) ${confining};; *) ${probing};; esac\n`);
+    chmodSync(join(bin, "bwrap"), 0o755);
+    withEnvOverlaySync({ PATH: `${bin}${delimiter}${process.env.PATH}` }, operation);
+  }
+  /** No bubblewrap that works, anywhere on the path. */
+  const withoutSandbox = (operation: () => void): void => {
+    const bin = canonicalTempDir("loom-attempt-no-sandbox-");
+    roots.push(bin);
+    const gitPath = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+    symlinkSync(gitPath, join(bin, "git"));
+    withEnvOverlaySync({ PATH: bin }, operation);
+  };
+  const limitsOf = (mainTree: string): string => join(mainTree, ".git", "worktrees", "one", "loom-confinement");
+
+  it.runIf(process.platform === "linux")("confines the Bash commands run in it", () => {
+    const mainTree = repository();
+    withSandbox("exit 0", () => prepared(preparing(mainTree)));
+    expect(readFileSync(limitsOf(mainTree), "utf8")).toContain("exec '");
+  });
+
+  it.runIf(process.platform === "linux")("is not prepared when the sandbox refuses this one worktree", () => {
+    const mainTree = repository();
+    withSandbox("echo no such mount >&2; exit 1", () =>
+      expect(prepareAttempt(preparing(mainTree))).toMatchObject({ ok: false, error: { kind: "copy-failed", detail: expect.stringMatching(/cannot confine .*no such mount/) } }));
+    expect([bases(mainTree), existsSync(limitsOf(mainTree))]).toEqual(["", false]);
+  });
+
+  it.runIf(process.platform === "linux")("starts unconfined only when the operator was told, and is prepared by the next call once the sandbox works again", () => {
+    const mainTree = repository();
+    const untold = preparing(mainTree, { unconfinedReported: false });
+    withoutSandbox(() =>
+      expect(prepareAttempt(untold)).toMatchObject({ ok: false, error: { kind: "copy-failed", detail: expect.stringMatching(/started as confined, and no sandbox works now: no sandbox is installed/) } }));
+    expect(bases(mainTree)).toBe("");
+    withSandbox("exit 0", () => prepared(untold));
+    expect(existsSync(limitsOf(mainTree))).toBe(true);
+
+    const told = repository();
+    withoutSandbox(() => prepared(preparing(told)));
+    expect(existsSync(limitsOf(told))).toBe(false);
+  });
+
   it("leaves a prepared worktree alone, even when the main tree has moved on", () => {
     const mainTree = repository();
     const preparation = preparing(mainTree);
@@ -102,6 +156,18 @@ describe("prepareAttempt", () => {
     prepared(preparation);
     expect(read(root, "src/a.ts")).toBe("a v1\n");
     expect(existsSync(join(root, "src/stray.ts"))).toBe(false);
+  });
+
+  it("refuses its own worktree when that was unlocked before a stopped copy could finish", () => {
+    const mainTree = repository();
+    const preparation = preparing(mainTree);
+    const root = prepared(preparation);
+    git(mainTree, ["update-ref", "-d", baseRef(FIRST)]);
+    git(mainTree, ["worktree", "unlock", root]);
+    write(root, "src/a.ts", "half copied, or the agent's\n");
+
+    expect(prepareAttempt(preparation)).toMatchObject({ ok: false, error: { kind: "worktree-in-use", detail: "it holds uncommitted changes" } });
+    expect(read(root, "src/a.ts")).toBe("half copied, or the agent's\n");
   });
 
   it("refuses a worktree that holds uncommitted work, and leaves the work there", () => {
@@ -367,8 +433,16 @@ describe("prepareAttempt", () => {
   it("links the dependencies, and copies them for a Task that may install packages", () => {
     const mainTree = repository({ "package.json": "{}\n", "packages/own/index.js": "own\n" });
     write(mainTree, "node_modules/ext/index.js", "ext\n");
+    write(mainTree, "node_modules/@scope/pkg/index.js", "scoped\n");
+    write(mainTree, "node_modules/.vite-temp/config.mjs", "cache\n");
+    write(mainTree, "node_modules/.bin/ext", "ext\n");
+    write(mainTree, "node_modules/.modules.yaml", "installed: all\n");
     const linked = prepared(preparing(mainTree));
-    expect(readlinkSync(join(linked, "node_modules/ext"))).toBe(join(mainTree, "node_modules/ext"));
+    // One link per package, so a scope is a directory of the attempt's own.
+    for (const name of ["ext", "@scope/pkg"]) expect(readlinkSync(join(linked, "node_modules", name))).toBe(join(mainTree, "node_modules", name));
+    // A tool's cache is each tree's own; what a package manager installed is not.
+    expect(existsSync(join(linked, "node_modules/.vite-temp"))).toBe(false);
+    for (const installed of [".bin", ".modules.yaml"]) expect(readlinkSync(join(linked, "node_modules", installed))).toBe(join(mainTree, "node_modules", installed));
 
     symlinkSync("../packages/own", join(mainTree, "node_modules/own"));
     const own = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), declared: ["package.json"], attempt: SECOND }));
@@ -586,7 +660,10 @@ describe("sweepAttempts", () => {
       write(made.value, "src/mine.ts", "someone's\n");
       expect(prepareAttempt(again)).toMatchObject({ ok: false, error: { kind: "worktree-in-use" } });
       rmSync(join(made.value, "src/mine.ts"));
+      const ignore = join(mainTree, ".pi/worktrees/.gitignore");
+      rmSync(ignore);
       prepared(again);
+      expect(existsSync(ignore)).toBe(true);
       expect(worktrees(mainTree)).toContain(`locked loom attempt ${FIRST.graph}/${FIRST.authorityDigest}`);
     }
     expect(sweepAttempts(mainTree, FIRST.graph, new Set())).toEqual([]);

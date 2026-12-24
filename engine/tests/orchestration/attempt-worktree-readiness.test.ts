@@ -50,7 +50,7 @@ const managerOf = ({ statePath }: ArmedClaudeImplementation): StateManager => {
 };
 
 const ready = (one: ArmedClaudeImplementation, directory: string, authority: ImplementationAttemptAuthority = one.authority) =>
-  readyAttemptWorktree({ graph: managerOf(one), authority, directory });
+  readyAttemptWorktree({ graph: managerOf(one), authority, directory, unconfinedReported: true });
 
 const OK = { ok: true, value: null };
 
@@ -101,7 +101,7 @@ describe("readyAttemptWorktree", () => {
   it("refuses with a reason, never a throw, when the graph cannot be read or is no longer in a repository", async () => {
     const one = await arm("on");
     const graph = managerOf(one);
-    const asking = { graph, authority: one.authority, directory: one.root };
+    const asking = { graph, authority: one.authority, directory: one.root, unconfinedReported: true };
     rmSync(join(one.root, ".git"), { recursive: true });
     expect(readyAttemptWorktree(asking)).toEqual({ ok: false, error: expect.stringContaining("the protected TaskGraph's repository root is unavailable") });
     rmSync(one.statePath);
@@ -209,7 +209,7 @@ describe("hooks asking at the same moment", () => {
       import { readyAttemptWorktree } from ${JSON.stringify(join(ENGINE, "src/orchestration/attempt-worktree-readiness.ts"))};
       import { StateManager } from ${JSON.stringify(join(ENGINE, "src/state-manager.ts"))};
       import { appendFileSync } from "node:fs";
-      const ready = readyAttemptWorktree({ graph: StateManager.fromPath(${JSON.stringify(one.statePath)}), authority: ${JSON.stringify(one.authority)}, directory: ${JSON.stringify(path)} });
+      const ready = readyAttemptWorktree({ graph: StateManager.fromPath(${JSON.stringify(one.statePath)}), authority: ${JSON.stringify(one.authority)}, directory: ${JSON.stringify(path)}, unconfinedReported: true });
       if (ready.ok) appendFileSync(${JSON.stringify(join(path, ARMED_ARTIFACT))}, "// written\\n");
       process.stdout.write(JSON.stringify(ready));`;
     const run = () => new Promise<string>((resolve) => {
