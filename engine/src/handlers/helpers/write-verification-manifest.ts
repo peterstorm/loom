@@ -6,6 +6,7 @@ import { taskGraphPath } from "../../config";
 import { VERIFICATION_MANIFEST_SOURCE_PATH } from "../../core/verification-manifest";
 import {
   canonicalizeManifestSource,
+  manifestReportPaths,
   parseManifestInstallArgs,
   planManifestInstall,
   unresolvedExecutablesWarning,
@@ -98,7 +99,7 @@ const handler: HookHandler = async (stdin, args): Promise<HookResult> => {
   const projectRoot = projectRootFromStatePath(statePath);
   if (!projectRoot.ok) return { kind: "error", message: projectRoot.error };
 
-  const refusal = reportPathsRefusal(projectRoot.value, candidate.value);
+  const refusal = reportPathsRefusal(projectRoot.value, manifestReportPaths(candidate.value));
   if (refusal !== null) return { kind: "error", message: `write-verification-manifest: ${refusal}` };
 
   const target = join(projectRoot.value, VERIFICATION_MANIFEST_SOURCE_PATH);

@@ -1,11 +1,12 @@
 /**
  * Whether a project ignores the reports its Verification Manifest has the
- * engine write. Installing a manifest and populating a graph both ask: one
- * written by hand reaches population without the installer, and a report Git
- * lists would then refuse the first attempt for a write the engine made
- * (loom#446).
+ * engine write. Installing a manifest asks, and so does every observation of
+ * population authority (population, the decompose capture and
+ * `validate-task-graph --decompose-payload`): one written by hand never meets
+ * the installer, and a report Git lists would then refuse the first attempt for
+ * a write the engine made (loom#446).
  */
-import { manifestReportPaths, unignoredReportRefusal, type CanonicalManifest } from "../core/verification-manifest-install";
+import { unignoredReportRefusal } from "../core/verification-manifest-install";
 import { GIT_PROBE_OUTPUT_LIMIT, spawnGit } from "../utils/git-execution-policy";
 import { describeGitOutcome, gitCleanNegative, gitExitedWith, gitStderrText, gitStdoutText } from "../utils/git-spawn-outcome";
 
@@ -37,9 +38,8 @@ function unignoredReportPaths(projectRoot: string, paths: readonly string[]): Un
   return { ok: true, value: Object.freeze(paths.filter((path) => !ignored.has(path))) };
 }
 
-/** Why the project at `projectRoot` cannot run `manifest`: a report Git does not ignore, or a Git that cannot tell. Null when neither. */
-export function reportPathsRefusal(projectRoot: string, manifest: CanonicalManifest): string | null {
-  const paths = manifestReportPaths(manifest);
+/** Why the project at `projectRoot` cannot have reports written at `paths`: Git does not ignore one, or cannot tell. Null when neither. */
+export function reportPathsRefusal(projectRoot: string, paths: readonly string[]): string | null {
   if (paths.length === 0) return null;
   const unignored = unignoredReportPaths(projectRoot, paths);
   return unignored.ok ? unignoredReportRefusal(unignored.value) : unignored.error;

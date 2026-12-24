@@ -488,6 +488,13 @@ describe("populate-task-graph — protected verification manifest authority", ()
     expect(stateBytes(statePath)).toBe(before);
 
     writeFileSync(join(dir, ".gitignore"), ".loom/completion-reports/\n");
+    // Git never ignores a path it tracks, whatever the rules say.
+    mkdirSync(join(dir, ".loom", "completion-reports"), { recursive: true });
+    writeFileSync(join(dir, AFFECTED_RUNNER.report.path), "committed\n");
+    execFileSync("git", ["add", "--force", AFFECTED_RUNNER.report.path], { cwd: dir });
+    expect(await populate(decomposeJson(plan), [])).toMatchObject({ kind: "error", message: expect.stringContaining("Not ignored") });
+
+    execFileSync("git", ["rm", "--quiet", "--cached", AFFECTED_RUNNER.report.path], { cwd: dir });
     expect((await populate(decomposeJson(plan), [])).kind).toBe("passthrough");
   });
 

@@ -5,6 +5,7 @@ import {
   REPLACE_FLAG,
   canonicalizeManifestSource,
   manifestExecutables,
+  frozenReportPaths,
   manifestReportPaths,
   parseManifestInstallArgs,
   planManifestInstall,
@@ -13,6 +14,8 @@ import {
   type CanonicalManifest,
   type ManifestInstallMode,
 } from "../../src/core/verification-manifest-install";
+import { defaultVerificationManifest, freezeVerificationManifest } from "../../src/core/verification-manifest";
+import { ACCEPTANCE_RUNNER, AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
 
 const PATH = ".loom/verification-manifest.json";
 
@@ -179,6 +182,18 @@ describe("manifestReportPaths", () => {
       ],
     };
     expect(manifestReportPaths(canonical(data))).toEqual([other, REPORT]);
+  });
+
+  it("names the same paths once frozen, each runner's included", () => {
+    const text = canonical({
+      schemaVersion: 2, kind: "loom-verification-manifest", checks: [reportingCheck("project:unit", REPORT)],
+      acceptanceRunner: ACCEPTANCE_RUNNER, affectedRunner: AFFECTED_RUNNER,
+    });
+    const frozen = freezeVerificationManifest(new TextEncoder().encode(text));
+    if (!frozen.ok) throw new Error(frozen.error.errors.join("; "));
+    expect(frozenReportPaths(frozen.value)).toEqual([ACCEPTANCE_RUNNER.report.path, AFFECTED_RUNNER.report.path, REPORT].sort());
+    expect(manifestReportPaths(text)).toEqual(frozenReportPaths(frozen.value));
+    expect(frozenReportPaths(defaultVerificationManifest())).toEqual([]);
   });
 });
 
