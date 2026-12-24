@@ -65,7 +65,7 @@ export type TaskMutationBudget = Readonly<{ deadlineMs: number; now: () => numbe
 /** A file's mutants, all judged, or where judging them stopped. */
 type FileRuns = DomainResult<readonly TaskMutantRun[], StoppedMutation>;
 
-const stopped = (reason: string, judged: readonly TaskMutantRun[] = []): FileRuns => failure({ reason, judged });
+const stopped = (reason: string, judged: readonly TaskMutantRun[] = [], letLive: readonly TaskMutant[] = []): FileRuns => failure({ reason, judged, letLive });
 
 const BASELINE: OwnerVariant = Object.freeze({ kind: "baseline" });
 
@@ -114,8 +114,12 @@ export async function runFileMutants(
   return success(runs);
 }
 
-/** What the quick runs say of one mutant together; `open` leaves it to the whole affected run. */
-type QuickAnswer = Readonly<{ kind: "killed"; killer: RunTaskFile }> | Readonly<{ kind: "invalid" }> | Readonly<{ kind: "open" }>;
+/** What the quick runs say of one mutant together. `let-live` (it passed each of them) and `unanswered` (one was not asked, or gave no verdict) leave it to the whole affected run. */
+type QuickAnswer =
+  | Readonly<{ kind: "killed"; killer: RunTaskFile }>
+  | Readonly<{ kind: "invalid" }>
+  | Readonly<{ kind: "let-live" }>
+  | Readonly<{ kind: "unanswered" }>;
 
 /**
  * `runFileMutants`, asking the `quick` runs first, each known to pass
@@ -136,22 +140,30 @@ export async function runFileMutantsQuickFirst(
 ): Promise<FileRuns> {
   const quickly = async (mutant: TaskMutant, runs: readonly RunTaskFile[]): Promise<QuickAnswer> => {
     const variant: OwnerVariant = { kind: "mutant", text: applyMutant(text, mutant) };
-    let answer: QuickAnswer = { kind: "open" };
+    let answer: QuickAnswer = { kind: runs.length === 0 ? "unanswered" : "let-live" };
     for (const run of runs) {
-      if (exhausted(budget) !== null) return { kind: "open" };
+      if (exhausted(budget) !== null) return { kind: "unanswered" };
       const outcome = classifyTaskMutantRun(await run(variant), expectation);
       if (outcome.kind === "killed") return { kind: "killed", killer: run };
       if (outcome.kind === "invalid" && outcome.why === "collection-broke") answer = { kind: "invalid" };
+      else if (outcome.kind !== "survived" && answer.kind !== "invalid") answer = { kind: "unanswered" };
     }
     return answer;
   };
   let order = quick;
   const settled = new Map<TaskMutant, TaskMutantRun>();
+  const letLive: TaskMutant[] = [];
   for (const mutant of file.mutants) {
     const answer = await quickly(mutant, order);
-    if (answer.kind === "open") continue;
-    settled.set(mutant, { mutant, outcome: answer.kind });
-    if (answer.kind === "killed") order = [answer.killer, ...order.filter((run) => run !== answer.killer)];
+    match(answer)
+      .with({ kind: "killed" }, ({ killer }) => {
+        settled.set(mutant, { mutant, outcome: "killed" });
+        order = [killer, ...order.filter((run) => run !== killer)];
+      })
+      .with({ kind: "invalid" }, () => { settled.set(mutant, { mutant, outcome: "invalid" }); })
+      .with({ kind: "let-live" }, () => { letLive.push(mutant); })
+      .with({ kind: "unanswered" }, () => undefined)
+      .exhaustive();
   }
   const open = nonEmpty(file.mutants.filter((mutant) => !settled.has(mutant)));
   const wide = open === null ? success([]) : await runFileMutants(affected, { path: file.path, mutants: open }, text, expectation, budget);
@@ -159,7 +171,9 @@ export async function runFileMutantsQuickFirst(
     const judged = new Map([...settled, ...runs.map((run) => [run.mutant, run] as const)]);
     return file.mutants.flatMap((mutant) => judged.get(mutant) ?? []);
   };
-  return wide.ok ? success(inPlanOrder(wide.value)) : stopped(wide.error.reason, inPlanOrder(wide.error.judged));
+  if (wide.ok) return success(inPlanOrder(wide.value));
+  const { reason, judged } = wide.error;
+  return stopped(reason, inPlanOrder(judged), letLive.filter((mutant) => judged.every((run) => run.mutant !== mutant)));
 }
 
 /** One changed test file, run alone and unmutated, and what stands for it once it is admitted. */
@@ -357,7 +371,11 @@ async function runFile(
     finished.push(runs);
     return runs;
   });
-  return ran.ok ? ran.value : stopped(ran.error, finished.flatMap((runs) => runs.ok ? runs.value : runs.error.judged));
+  return ran.ok ? ran.value : stopped(
+    ran.error,
+    finished.flatMap((runs) => runs.ok ? runs.value : runs.error.judged),
+    finished.flatMap((runs) => runs.ok ? [] : runs.error.letLive),
+  );
 }
 
 const ranInto = (cause: unknown): string => `the check failed while it ran: ${describeCause(cause)}`;
@@ -375,7 +393,7 @@ async function runFiles(
     const text = texts.get(file.path);
     if (text === undefined) return stopped(`${file.path} holds a mutant but its text was not read`, runs);
     const ran = await runFile(input, file, text, quick, deadlineMs).catch((cause: unknown) => stopped(ranInto(cause)));
-    if (!ran.ok) return stopped(ran.error.reason, [...runs, ...ran.error.judged]);
+    if (!ran.ok) return failure({ ...ran.error, judged: [...runs, ...ran.error.judged] });
     runs.push(...ran.value);
   }
   return success(runs);
@@ -402,7 +420,7 @@ async function decide(input: ChangedLineMutation): Promise<TaskMutationResult> {
   const ran = onlyInvalid && admitted.length > 0 ? await under([]) : first;
   if (ran.ok) return taskMutationResultOf(ran.value, selected.candidates);
   const reason = [ran.error.reason, ...(leftOut.length === 0 ? [] : [`changed tests not asked first: ${leftOut.join(", ")}`])].join("; ");
-  return taskMutationStopped({ reason, judged: ran.error.judged }, selected.mutants.length);
+  return taskMutationStopped({ ...ran.error, reason }, selected.mutants.length);
 }
 
 /**
