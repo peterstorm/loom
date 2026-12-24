@@ -50,6 +50,7 @@ import {
   type SpecIndexAvailability,
 } from "./requirement-coverage";
 import { nonEmpty } from "./orchestration-contract";
+import { reshapedTypes, reshapedTypesField, type TypeReshape } from "./type-reshapes";
 
 /** Agent-authored Task fields admitted by the decompose contract. */
 export type AuthoredTask = Readonly<
@@ -68,6 +69,8 @@ export type AuthoredTask = Readonly<
     file_list: readonly string[];
     /** The Declared Deletions it authored (ADR-0134), `[]` or absent for none; population stores them only when non-empty. */
     deleted_files?: readonly string[];
+    /** The Type Reshapes it authored (ADR-0168), `[]` or absent for none; population stores them only when non-empty. */
+    reshaped_types?: readonly TypeReshape[];
   }
 >;
 
@@ -410,6 +413,8 @@ type RoleTaskFields = Readonly<{
   fileList: readonly string[];
   /** The Declared Deletions among `fileList` (loom#340); none for a Distill Task. */
   deletedFiles: readonly string[];
+  /** The types it reshapes (loom#375); none for a Distill Task. */
+  reshapes: readonly TypeReshape[];
   /** The declared-artifact baseline captured at population; undefined leaves the first registration to stamp it. */
   proofBaseline: readonly DeclaredArtifactBaseline[] | undefined;
 }>;
@@ -433,6 +438,7 @@ function authoredTaskFields(
     planContext: task.plan_context,
     fileList: task.file_list,
     deletedFiles: declaredDeletions(task),
+    reshapes: reshapedTypes(task),
     proofBaseline: proofBoundary.kind === "captured" ? proofBoundary.baselines.get(task.id) : undefined,
   };
 }
@@ -460,6 +466,7 @@ function distillTaskFields({ plan }: PopulationInputs["distill"]): RoleTaskField
     planContext: undefined,
     fileList: plan.scope,
     deletedFiles: [],
+    reshapes: [],
     proofBaseline: undefined,
   };
 }
@@ -492,6 +499,7 @@ function populatedTask(source: PopulatedTaskSource, proofBoundary: PopulationPro
     ...(fields.planContext === undefined ? {} : { plan_context: fields.planContext }),
     file_list: Object.freeze([...fields.fileList]),
     ...deletedFilesField(fields.deletedFiles),
+    ...reshapedTypesField(fields.reshapes),
     ...(proofBaseline === undefined ? {} : { artifact_baseline: proofBaseline }),
     ...(proofBoundary.kind === "captured" ? { start_sha: proofBoundary.revision } : {}),
     proof: derivePendingTaskProof({
@@ -569,6 +577,7 @@ export const JOINED_TASK_FIELDS = Object.freeze({
   plan_context: "joined",
   file_list: "joined",
   deleted_files: "joined",
+  reshaped_types: "joined",
   proof: "joined",
   status: "pending",
   revalidation_required: "absent",
