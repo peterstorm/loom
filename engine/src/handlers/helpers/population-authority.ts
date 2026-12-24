@@ -16,6 +16,8 @@ import {
   freezeVerificationManifest,
   type I6EraVerificationManifest,
 } from "../../core/verification-manifest";
+import { canonicalizeManifestSource } from "../../core/verification-manifest-install";
+import { reportPathsRefusal } from "../../orchestration/manifest-report-paths";
 import { readRunBytesNoFollow, resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { runGit } from "../../utils/git-execution-policy";
 
@@ -145,8 +147,12 @@ function resolveManifestProjectRoot(
       };
 }
 
-/** The frozen verification manifest under the resolved project root, or the engine default when none is installed. */
-function prepareVerificationManifest(projectRoot: string): PreparedManifest {
+/**
+ * The frozen verification manifest under the resolved project root, or the
+ * engine default when none is installed. In a repository every report path it
+ * names must be ignored; outside one no Git change is ever observed.
+ */
+function prepareVerificationManifest(projectRoot: string, inRepository: boolean): PreparedManifest {
   const manifestDirectory = join(projectRoot, dirname(VERIFICATION_MANIFEST_SOURCE_PATH));
   const manifestPath = join(projectRoot, VERIFICATION_MANIFEST_SOURCE_PATH);
   const directoryProblem = inspectManifestDirectory(manifestDirectory);
@@ -156,9 +162,11 @@ function prepareVerificationManifest(projectRoot: string): PreparedManifest {
   if (file.kind === "default") return { ok: true, value: file.value };
   if (file.kind === "error") return { ok: false, error: file.error };
   const parsed = freezeVerificationManifest(file.value);
-  return parsed.ok
-    ? { ok: true, value: parsed.value }
-    : { ok: false, error: `${manifestPath} is invalid: ${parsed.error.errors.join("; ")}` };
+  if (!parsed.ok) return { ok: false, error: `${manifestPath} is invalid: ${parsed.error.errors.join("; ")}` };
+  if (!inRepository) return { ok: true, value: parsed.value };
+  const canonical = canonicalizeManifestSource(new TextDecoder().decode(file.value));
+  const refusal = canonical.ok ? reportPathsRefusal(projectRoot, canonical.value) : `it is invalid: ${canonical.error}`;
+  return refusal === null ? { ok: true, value: parsed.value } : { ok: false, error: `${manifestPath}: ${refusal}` };
 }
 
 /** What admission and population observe of the repository, once, before reading a payload. */
@@ -178,7 +186,7 @@ export function observePopulationAuthority(statePath: string): PopulationAuthori
   const repositoryRoot = canonicalGitRoot();
   const projectRoot = resolveManifestProjectRoot(statePath, repositoryRoot);
   if (!projectRoot.ok) return { ok: false, error: `Verification manifest authority unavailable: ${projectRoot.error}` };
-  const manifest = prepareVerificationManifest(projectRoot.value);
+  const manifest = prepareVerificationManifest(projectRoot.value, repositoryRoot.kind === "repository");
   return manifest.ok
     ? { ok: true, value: Object.freeze({ repositoryRoot, projectRoot: projectRoot.value, manifest: manifest.value }) }
     : { ok: false, error: `Verification manifest authority unavailable: ${manifest.error}` };
