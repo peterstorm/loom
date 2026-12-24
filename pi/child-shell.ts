@@ -18,13 +18,16 @@ export function bashEnvFault({ shell, args }: Readonly<{ shell: string; args: re
     env: { ...process.env, BASH_ENV: `$(echo ${READ} >&2)` },
   });
   if (probe.error !== undefined) return `Pi's shell ${shell} cannot be run: ${probe.error.message}`;
-  return probe.stderr.includes(READ) ? null : `Pi runs Bash commands with ${shell}, which does not read BASH_ENV`;
+  if (probe.stderr.includes(READ)) return null;
+  return probe.status === 0
+    ? `Pi runs Bash commands with ${shell}, which does not read BASH_ENV`
+    : `Pi's shell ${shell} failed on an empty command: ${probe.stderr.trim() || `it exited with ${probe.status ?? probe.signal}`}`;
 }
 
-/** The same for the shell a child of the project at `project` uses. */
-export function childShellFault(project: string): string | null {
+/** The same for the shell of a child that Pi starts in `directory`, whose project settings it reads there. */
+export function childShellFault(directory: string): string | null {
   try {
-    return bashEnvFault(getShellConfig(SettingsManager.create(project).getShellPath()));
+    return bashEnvFault(getShellConfig(SettingsManager.create(directory).getShellPath()));
   } catch (cause) {
     return `Pi's shell cannot be told: ${describeCause(cause)}`;
   }

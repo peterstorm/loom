@@ -37,7 +37,7 @@ describe("confiningWords", () => {
 });
 
 describe("attemptLimits", () => {
-  const PLACE = { mainTree: real("/main"), mainAdmin: null, root: real("/main/w"), admin: real("/main/.git/worktrees/w"), shared: real("/main/.git"), record: "loom-attempt" };
+  const PLACE = { mainTree: real("/main"), mainAdmin: null, root: real("/main/w"), admin: real("/main/.git/worktrees/w"), shared: real("/main/.git") };
 
   it("leaves the worktree and Git's entries writable, and seals what says whose worktree it is", () => {
     expect(attemptLimits(PLACE)).toEqual({

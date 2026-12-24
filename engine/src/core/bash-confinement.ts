@@ -26,7 +26,7 @@ declare const REAL_PATH: unique symbol;
  */
 export type RealPath = string & { readonly [REAL_PATH]: true };
 
-/** `name` in the directory at `directory`; never itself a link there. */
+/** `name` in the directory at `directory`. Pass only a name that is no symlink there: nothing here checks it. */
 const below = (directory: RealPath, name: string): RealPath => `${directory}/${name}` as RealPath;
 
 /** A later list wins over an earlier one where they overlap. */
@@ -42,6 +42,9 @@ export type WriteLimits = Readonly<{
 /** The name of the file, in Git's directory for the worktree, that `hooks/scripts/confine-bash.sh` reads. */
 export const CONFINEMENT_FILE = "loom-confinement";
 
+/** The name of the file, in the same directory, that names the worktree's attempt (`attempt-record.ts`). */
+export const ATTEMPT_RECORD_FILE = "loom-attempt";
+
 /** Where Git keeps the attempt's worktree. */
 export type AttemptPlace = Readonly<{
   mainTree: RealPath;
@@ -50,8 +53,6 @@ export type AttemptPlace = Readonly<{
   root: RealPath;
   admin: RealPath;
   shared: RealPath;
-  /** The name, in `admin`, of Loom's record of whose worktree it is. */
-  record: string;
 }>;
 
 /**
@@ -60,12 +61,12 @@ export type AttemptPlace = Readonly<{
  * `mainAdmin` as a whole: it lies in the writable `worktrees`, and holds the
  * main tree's index and HEAD.
  */
-export const attemptLimits = ({ mainTree, mainAdmin, root, admin, shared, record }: AttemptPlace): WriteLimits => ({
+export const attemptLimits = ({ mainTree, mainAdmin, root, admin, shared }: AttemptPlace): WriteLimits => ({
   readOnly: [mainTree, shared],
   writable: [below(shared, "worktrees"), root, admin],
   sealed: [
     ...(mainAdmin === null ? [] : [mainAdmin]),
-    below(root, ".git"), ...[record, "commondir", "gitdir", CONFINEMENT_FILE].map((name) => below(admin, name)),
+    below(root, ".git"), ...[ATTEMPT_RECORD_FILE, "commondir", "gitdir", CONFINEMENT_FILE].map((name) => below(admin, name)),
   ],
 });
 

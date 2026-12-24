@@ -101,10 +101,10 @@ export function copyPath(source: string, target: string, path: string): void {
   else throw new Error(`${trimmed} is neither a file, a directory nor a symlink`);
 }
 
-/** Where in `source` the State File is, however it was named, or null when none is in use or its directory is not there. */
-function statePathIn(source: CanonicalRepositoryRoot, stateFile: string | null): string | null {
-  const directory = stateFile === null ? null : orAbsent(() => realpathSync.native(dirname(stateFile)));
-  return stateFile === null || directory === null ? null : relative(source, join(directory, basename(stateFile))).split(sep).join("/");
+/** Where in `source` the State File is, however it was named, or null when its directory is not there. */
+function statePathIn(source: CanonicalRepositoryRoot, stateFile: string): string | null {
+  const directory = orAbsent(() => realpathSync.native(dirname(stateFile)));
+  return directory === null ? null : relative(source, join(directory, basename(stateFile))).split(sep).join("/");
 }
 
 function overlay(source: CanonicalRepositoryRoot, target: string, stateFile: string | null): Step<void> {
@@ -117,7 +117,7 @@ function overlay(source: CanonicalRepositoryRoot, target: string, stateFile: str
   // A worktree that contains the source, as the main checkout does one below it, leaves nothing out.
   const nested = worktrees.value.map(({ path }) => path).filter((path) => path !== source && within(source, path));
   try {
-    const statePath = statePathIn(source, stateFile);
+    const statePath = stateFile === null ? null : statePathIn(source, stateFile);
     for (const path of paths.value.filter((changed) => !isStateFilePath(changed, statePath))) {
       if (!nested.some((other) => within(other, join(source, path)))) copyPath(source, target, path);
     }
@@ -213,8 +213,8 @@ function shareNodeModules(source: CanonicalRepositoryRoot, target: string, runne
 /**
  * Bring `target`, a worktree checked out at the main tree's HEAD, to what the
  * main tree holds. After a failure it is part-way there: remove it, or check it
- * out again and start over. `stateFile` is the State File in use, or null when
- * the copy serves none: it may be kept elsewhere than where one is looked for.
+ * out again and start over. `stateFile` is the State File in use, which may be
+ * kept elsewhere than where one is looked for, or null when the copy serves none.
  */
 export function copyMainTree(
   source: CanonicalRepositoryRoot,

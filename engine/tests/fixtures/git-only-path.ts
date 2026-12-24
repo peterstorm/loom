@@ -1,4 +1,4 @@
-/** A PATH on which nothing but Git is found, so no sandbox is either. */
+/** A PATH on which nothing but Git is found, so no bubblewrap is either. Seatbelt is found by absolute path and stays. */
 import { spawnSync } from "node:child_process";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";

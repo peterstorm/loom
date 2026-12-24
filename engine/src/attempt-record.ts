@@ -11,9 +11,7 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { attemptLabel, attemptOfLabel, type AttemptName } from "./core/attempt-name";
-
-/** The file, in Git's directory for a worktree, that names its attempt. */
-export const RECORD = "loom-attempt";
+import { ATTEMPT_RECORD_FILE } from "./core/bash-confinement";
 
 const isAbsence = (error: unknown): boolean => {
   const code = (error as NodeJS.ErrnoException | null)?.code;
@@ -83,7 +81,7 @@ export const linkedWorktrees = (shared: string): readonly LinkedWorktree[] =>
   });
 
 /** The attempt recorded in Git's directory for a worktree, or null when it is no attempt's. */
-export const recordedAttempt = (admin: string): AttemptName | null => attemptOfLabel(line(join(admin, RECORD)) ?? "");
+export const recordedAttempt = (admin: string): AttemptName | null => attemptOfLabel(line(join(admin, ATTEMPT_RECORD_FILE)) ?? "");
 
 /** The attempts that have a worktree of the repository `directory` is in, by the worktree's root. */
 export function recordedAttempts(directory: string): ReadonlyMap<string, AttemptName> {
@@ -98,5 +96,5 @@ export function recordedAttempts(directory: string): ReadonlyMap<string, Attempt
 export function recordAttempt(directory: string, attempt: AttemptName): void {
   const worktree = linkedWorktreeAt(directory);
   if (worktree === null) throw new Error(`${directory} is not a linked worktree`);
-  writeFileSync(join(worktree.admin, RECORD), `${attemptLabel(attempt)}\n`);
+  writeFileSync(join(worktree.admin, ATTEMPT_RECORD_FILE), `${attemptLabel(attempt)}\n`);
 }

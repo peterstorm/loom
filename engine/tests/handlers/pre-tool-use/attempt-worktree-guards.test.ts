@@ -73,10 +73,10 @@ const call = ({ sessionId, agentId }: ArmedClaudeImplementation, cwd: string, to
 const edit = (one: ArmedClaudeImplementation, cwd: string, file_path: string) =>
   blockDirectEdits(call(one, cwd, "Write", { file_path, content: "x" }), []);
 
-describe("the spawn of an implementation agent", () => {
-  const spawn = (one: ArmedClaudeImplementation, subagent_type: string, prompt: string, fault: string | null = null) =>
-    createValidateTaskExecutionHandler([], undefined, () => fault)(JSON.stringify({ session_id: one.sessionId, tool_name: "Agent", tool_input: { subagent_type, prompt, description: "two" } }), []);
+const spawn = (one: ArmedClaudeImplementation, subagent_type: string, prompt: string, fault: string | null = null) =>
+  createValidateTaskExecutionHandler([], undefined, () => fault)(JSON.stringify({ session_id: one.sessionId, tool_name: "Agent", tool_input: { subagent_type, prompt, description: "two" } }), []);
 
+describe("the spawn of an implementation agent", () => {
   it("starts in a worktree of its own, its other input unchanged, when the project says so", async () => {
     expect(await spawn(await running("on"), "loom:code-implementer-agent", "**Task ID:** T2")).toEqual({
       kind: "pre-tool-use-rewrite",
@@ -159,11 +159,6 @@ describe("the spawn of an implementation agent", () => {
 });
 
 describe("the first write of an agent in its own worktree", () => {
-  /** T2's spawn, which tells the operator; T1's told nothing. */
-  const spawnUnconfined = (one: ArmedClaudeImplementation) => createValidateTaskExecutionHandler([], undefined, () => "no sandbox")(JSON.stringify({
-    session_id: one.sessionId, tool_name: "Agent", tool_input: { subagent_type: "loom:code-implementer-agent", prompt: "**Task ID:** T2", description: "two" },
-  }), []);
-
   it("prepares the worktree, and is then admitted", async () => {
     const one = await running("on");
     writeFileSync(join(one.root, ARMED_ARTIFACT), "uncommitted\n");
@@ -178,7 +173,8 @@ describe("the first write of an agent in its own worktree", () => {
     const gitOnly = gitOnlyPath(join(one.root, ".git", "git-only"));
     const write = () => withEnvOverlay({ PATH: gitOnly }, () => edit(one, path, join(path, ARMED_ARTIFACT)));
     forgetReports(one);
-    await spawnUnconfined(one);
+    // T2's spawn tells the operator; T1's told nothing.
+    await spawn(one, "loom:code-implementer-agent", "**Task ID:** T2", "no sandbox");
     expect(await write()).toEqual({ kind: "block", message: expect.stringMatching(/started as confined, and no sandbox works now/) });
     recordUnconfinedReport(spawnedAttempt(one), "no sandbox");
     expect(await write()).toMatchObject({ kind: "allow" });

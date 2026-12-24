@@ -47,7 +47,7 @@ function harnessWorktree(mainTree: string, name: string): string {
 }
 
 const preparing = (mainTree: CanonicalRepositoryRoot, over: Partial<AttemptPreparation> = {}): AttemptPreparation => ({
-  mainTree, stateFile: join(mainTree, ".claude/state/active_task_graph.json"), worktree: over.worktree ?? harnessWorktree(mainTree, "one"), declared: ["src/a.ts"], ignoredFiles: [], attempt: FIRST, retries: null, unconfinedReported: true, ...over,
+  mainTree, stateFile: join(mainTree, ".claude/state/active_task_graph.json"), worktree: over.worktree ?? harnessWorktree(mainTree, "one"), declared: ["src/a.ts"], ignoredFiles: [], attempt: FIRST, retries: null, unconfinedReported: () => true, ...over,
 });
 
 function prepared(preparation: AttemptPreparation) {
@@ -130,7 +130,7 @@ describe("prepareAttempt", () => {
 
   it.runIf(process.platform === "linux")("starts unconfined only when the operator was told, and is prepared by the next call once the sandbox works again", () => {
     const mainTree = repository();
-    const untold = preparing(mainTree, { unconfinedReported: false });
+    const untold = preparing(mainTree, { unconfinedReported: () => false });
     withoutSandbox(() =>
       expect(prepareAttempt(untold)).toMatchObject({ ok: false, error: { kind: "copy-failed", detail: expect.stringMatching(/started as confined, and no sandbox works now: no sandbox is installed/) } }));
     expect(bases(mainTree)).toBe("");

@@ -29,6 +29,16 @@ describe("bashEnvFault", () => {
     expect(bashEnvFault({ shell: sh, args: ["-c"] })).toBe(`Pi runs Bash commands with ${sh}, which does not read BASH_ENV`);
   });
 
+  it("says why a shell failed, instead of blaming BASH_ENV", () => {
+    const [loud, silent] = ["echo no profile >&2; exit 3", "exit 3"].map((body) => {
+      const shell = join(temporary(), "bash");
+      writeFileSync(shell, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      return { shell, fault: bashEnvFault({ shell, args: ["-c"] }) };
+    });
+    expect(loud!.fault).toBe(`Pi's shell ${loud!.shell} failed on an empty command: no profile`);
+    expect(silent!.fault).toBe(`Pi's shell ${silent!.shell} failed on an empty command: it exited with 3`);
+  });
+
   it("names a shell that cannot be run", () => {
     expect(bashEnvFault({ shell: "/nowhere/bash", args: ["-c"] })).toMatch(/^Pi's shell \/nowhere\/bash cannot be run: .*ENOENT/);
   });

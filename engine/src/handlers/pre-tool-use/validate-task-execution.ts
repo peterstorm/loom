@@ -23,6 +23,7 @@ import { failClosedGuard } from "./pre-tool-use-input";
 import { registerTaskExecutionBatch } from "../task-execution";
 import { classifyTaskExecutionSpawn } from "../../core/validate-task-execution";
 import type { ImplementationAttemptAuthority } from "../../core/implementation-completion";
+import type { NonEmpty } from "../../core/orchestration-contract/identity";
 import { claudeAgentTypeRefusal } from "../../core/model-profiles";
 import { CLAUDE_SPAWN_TOOLS, SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabulary";
 import { firstSpawnVeto, SPAWN_VETOES } from "./spawn-vetoes";
@@ -44,12 +45,12 @@ export function claudeContainmentFault(sessionId: SessionId, sandbox: ReturnType
   return sandbox.ok ? sessionShellsFault({ sessionId, pluginRoot: process.env.CLAUDE_PLUGIN_ROOT }) : sandbox.error;
 }
 
-/** The same, kept for the hook that will prepare the worktree of the attempt just registered. */
-function reportedFault(rawSessionId: string, [spawned]: readonly ImplementationAttemptAuthority[], containmentFault: (sessionId: SessionId) => string | null): string | null {
+/** The same, kept for the hook that will prepare the worktree of the attempt just registered: this harness spawns one agent at a time. */
+function reportedFault(rawSessionId: string, [spawned]: NonEmpty<ImplementationAttemptAuthority>, containmentFault: (sessionId: SessionId) => string | null): string | null {
   const sessionId = parseSessionId(rawSessionId);
   if (sessionId === null) return `the session id ${JSON.stringify(rawSessionId)} cannot name a file`;
   const fault = containmentFault(sessionId);
-  return fault === null || spawned === undefined ? fault : recordUnconfinedReport({ sessionId, attempt: spawned.authorityDigest }, fault);
+  return fault === null ? null : recordUnconfinedReport({ sessionId, attempt: spawned.authorityDigest }, fault);
 }
 
 export function createValidateTaskExecutionHandler(

@@ -8,7 +8,7 @@
 import { spawnSync } from "node:child_process";
 import { realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import { linkedWorktreeAt, RECORD } from "../attempt-record";
+import { linkedWorktreeAt } from "../attempt-record";
 import type { IsolatedCodeRoot } from "../attempt-workspace";
 import { attemptLimits, CONFINEMENT_FILE, confinementFile, confiningWords, type RealPath, type Sandbox, type WriteLimits } from "../core/bash-confinement";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
@@ -81,7 +81,6 @@ export function confineBash(mainTree: CanonicalRepositoryRoot, worktree: Isolate
     root: realPath(linked.root),
     admin: realPath(linked.admin),
     shared: realPath(linked.shared),
-    record: RECORD,
   });
   // A shell that starts meanwhile reads a whole file or none.
   writeFileSync(`${file}.new`, confinementFile(sandbox.value, limits));

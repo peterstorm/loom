@@ -110,7 +110,6 @@ import {
 } from "./spawn-reservation";
 import type { SpawnBatchGraphAuthority } from "./spawn-preparation";
 import type { DomainResult } from "../engine/src/core/orchestration-contract/identity";
-import type { CanonicalRepositoryRoot } from "../engine/src/utils/workspace-digest";
 import type { EngineRevision } from "../engine/src/types";
 
 /** A `tool_call` refusal in the shape Pi reads. */
@@ -189,10 +188,8 @@ function orThrow<T>(result: DomainResult<T, string>): T {
   return result.value;
 }
 
-/** Tell the operator when nothing confines the Bash commands of children of `mainTree`; whether it did. */
-function reportUnconfined(mainTree: CanonicalRepositoryRoot): boolean {
-  const sandbox = findSandbox();
-  const fault = sandbox.ok ? childShellFault(mainTree) : sandbox.error;
+/** Tell the operator why nothing confines a child's Bash commands, when `fault` says so; whether it did. */
+function reportUnconfined(fault: string | null): boolean {
   if (fault !== null) process.stderr.write(`loom(pi): ${unconfinedNotice(fault)}\n`);
   return fault !== null;
 }
@@ -218,7 +215,7 @@ function readyBatchWorktrees(
     if (authority === null) continue;
     const made = worktrees.find((worktree) => worktree.slot === slot);
     if (made === undefined) return `no worktree was made for Task ${authority.taskId}; send this spawn again`;
-    const ready = readyAttemptWorktree({ graph, authority, directory: made.path, unconfinedReported });
+    const ready = readyAttemptWorktree({ graph, authority, directory: made.path, unconfinedReported: () => unconfinedReported });
     if (!ready.ok) return `the worktree of Task ${authority.taskId} is not ready: ${ready.error}`;
   }
   return null;
@@ -641,9 +638,12 @@ async function reserveFromLedger(
     );
   }
   const [isolated] = claims.agentWorktrees;
-  const unconfinedReported = isolated !== undefined && reportUnconfined(isolated.mainTree);
+  const sandbox = isolated === undefined ? null : findSandbox();
+  const unconfinedReported = reportUnconfined(sandbox === null || sandbox.ok ? null : sandbox.error);
   const unready = readyBatchWorktrees(taskRegistration.runsIn, orchestrationGraphPath, alignment.authoritiesBySlot, claims.agentWorktrees, unconfinedReported);
   if (unready !== null) return refuseRegisteredBatch(taskRegistration.authorities, unready);
+  // Asked in a prepared worktree: the settings there may lack what the main tree's ignored file says.
+  if (isolated !== undefined && !unconfinedReported) reportUnconfined(childShellFault(isolated.path));
   // Parse every slot's role claims at the producer: a contradictory slot
   // refuses the registered batch here, never at settlement.
   const reservedItem = (state: SpawnLifecycleState): DomainResult<PiSpawnReservationItem, string> => {

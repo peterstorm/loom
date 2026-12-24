@@ -5,7 +5,7 @@
  * when its result settles. A batch that is refused leaves nothing behind.
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -124,6 +124,29 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     try {
       expect(await withEnvOverlay({ PATH: gitOnly }, () => dispatch(piProcess(), "call-1", [item("T1")]))).toEqual([undefined]);
       expect(written.mock.calls.map(([text]) => String(text)).filter((text) => text.includes("containment is off"))).toEqual(notices);
+    } finally {
+      written.mockRestore();
+    }
+  });
+
+  it.runIf(process.platform === "linux")("asks the shell with the settings the child's worktree holds, not an ignored file only the main tree has", async () => {
+    const bash = execFileSync("/bin/sh", ["-c", "command -v bash"], { encoding: "utf8" }).trim();
+    const shells = mkdtempSync(join(temp, "shells-"));
+    symlinkSync(bash, join(shells, "sh"));
+    write(shells, "bwrap", "#!/bin/sh\nexit 0\n");
+    chmodSync(join(shells, "bwrap"), 0o755);
+    // The user's own setting is a shell that skips BASH_ENV; the project overrides it in a file Git ignores.
+    const user = mkdtempSync(join(temp, "user-"));
+    cpSync(piAgentDir, user, { recursive: true });
+    writeFileSync(join(user, "settings.json"), JSON.stringify({ shellPath: join(shells, "sh") }));
+    plan();
+    write(root, ".git/info/exclude", ".pi/settings.json\n");
+    write(root, ".pi/settings.json", JSON.stringify({ shellPath: bash }));
+    const written = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      expect(await withEnvOverlay({ PATH: `${shells}:${process.env.PATH}`, PI_CODING_AGENT_DIR: user }, () => dispatch(piProcess(), "call-1", [item("T1")]))).toEqual([undefined]);
+      expect(written.mock.calls.map(([text]) => String(text)).filter((text) => text.includes("containment is off")))
+        .toEqual([expect.stringContaining(`${join(shells, "sh")}, which does not read BASH_ENV`)]);
     } finally {
       written.mockRestore();
     }

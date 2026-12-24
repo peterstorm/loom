@@ -218,7 +218,7 @@ export function ensureReadyImplementationBinding(
 ): ImplementationBindingOutcome | null {
   return bindRostered(agent, (bound, graph) => {
     const { authority } = bound;
-    const told = unconfinedReported({ sessionId: agent.sessionId, attempt: authority.authorityDigest });
+    const told = () => unconfinedReported({ sessionId: agent.sessionId, attempt: authority.authorityDigest });
     const ready = readyAttemptWorktree({ graph, authority, directory, unconfinedReported: told });
     return ready.ok ? bound : Object.freeze({ kind: "pending", reason: `the worktree of its attempt is not ready: ${ready.error}` });
   });
