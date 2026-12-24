@@ -12,7 +12,7 @@ import blockDirectEdits from "../../../src/handlers/pre-tool-use/block-direct-ed
 import guardRedThenGreen from "../../../src/handlers/pre-tool-use/guard-red-then-green";
 import guardSubagentAuthority from "../../../src/handlers/pre-tool-use/guard-subagent-authority";
 import readyWorktree from "../../../src/handlers/pre-tool-use/ready-attempt-worktree";
-import { createValidateTaskExecutionHandler } from "../../../src/handlers/pre-tool-use/validate-task-execution";
+import { claudeContainmentFault, createValidateTaskExecutionHandler } from "../../../src/handlers/pre-tool-use/validate-task-execution";
 import { fsSessionRegistry } from "../../../src/machine";
 import { ARMED_ARTIFACT, armedClaudeImplementation, armedTask, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../../fixtures/claude-implementation-attempt";
 import { git } from "../../fixtures/git-repository";
@@ -57,14 +57,32 @@ const edit = (one: ArmedClaudeImplementation, cwd: string, file_path: string) =>
   blockDirectEdits(call(one, cwd, "Write", { file_path, content: "x" }), []);
 
 describe("the spawn of an implementation agent", () => {
-  const spawn = (one: ArmedClaudeImplementation, subagent_type: string, prompt: string) =>
-    createValidateTaskExecutionHandler([])(JSON.stringify({ session_id: one.sessionId, tool_name: "Agent", tool_input: { subagent_type, prompt, description: "two" } }), []);
+  const spawn = (one: ArmedClaudeImplementation, subagent_type: string, prompt: string, fault: string | null = null) =>
+    createValidateTaskExecutionHandler([], undefined, () => fault)(JSON.stringify({ session_id: one.sessionId, tool_name: "Agent", tool_input: { subagent_type, prompt, description: "two" } }), []);
 
   it("starts in a worktree of its own, its other input unchanged, when the project says so", async () => {
     expect(await spawn(await running("on"), "loom:code-implementer-agent", "**Task ID:** T2")).toEqual({
       kind: "pre-tool-use-rewrite",
       updatedInput: { subagent_type: "loom:code-implementer-agent", prompt: "**Task ID:** T2", description: "two", isolation: "worktree" },
     });
+  });
+
+  it("asks whether the session's shells load the script only where a sandbox works", () => {
+    const sandbox = { kind: "bubblewrap", program: "/usr/bin/bwrap" } as const;
+    expect(claudeContainmentFault("never-started", { ok: false, error: "no sandbox is installed" })).toBe("no sandbox is installed");
+    expect(claudeContainmentFault("never-started", { ok: true, value: sandbox })).toMatch(/CLAUDE_PLUGIN_ROOT is not set|started without Loom's session hook/);
+  });
+
+  it("tells the operator when the agent's Bash commands are not confined, and starts it all the same", async () => {
+    expect(await spawn(await running("on"), "loom:code-implementer-agent", "**Task ID:** T2", "no sandbox")).toMatchObject({
+      kind: "pre-tool-use-rewrite", updatedInput: { isolation: "worktree" }, systemMessage: expect.stringMatching(/containment is off.*no sandbox$/),
+    });
+  });
+
+  it("asks this session's own shells unless told otherwise: one that never ran the session hook is not confined", async () => {
+    const one = await running("on");
+    const input = { session_id: one.sessionId, tool_name: "Agent", tool_input: { subagent_type: "loom:code-implementer-agent", prompt: "**Task ID:** T2", description: "two" } };
+    expect(await createValidateTaskExecutionHandler([])(JSON.stringify(input), [])).toMatchObject({ kind: "pre-tool-use-rewrite", systemMessage: expect.stringContaining("containment is off") });
   });
 
   it("is refused while its Task already has an agent, and not rewritten", async () => {

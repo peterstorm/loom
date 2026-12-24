@@ -58,8 +58,8 @@ Two persistence domains carry all authority:
 | `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, 13 vendored security lenses, per-command runbooks | 39 files |
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
-| `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 26 files |
-| `engine/` | The engine: 786 src files / ~208.9k lines TS; `engine/tests/` holds 1202 TS files / ~325.5k lines (fixtures and helpers included), of which 1036 test files are executed (1011 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `hooks/` | hooks.json (Claude Code bindings) + 24 shell scripts | 26 files |
+| `engine/` | The engine: 788 src files / ~209.1k lines TS; `engine/tests/` holds 1203 TS files / ~325.8k lines (fixtures and helpers included), of which 1037 test files are executed (1012 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 50 modules / 17.1k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -258,7 +258,9 @@ misspelled Loom agent passes this gate and is still held by the direct-edit guar
   worktree the shell starts again under bubblewrap or Seatbelt, with the main tree and the shared Git
   directory read-only. It guards by what is written, not by how the command is spelled, and leaves the
   command's text alone, so permission rules and evidence see the original. `core/bash-confinement.ts`
-  decides the limits; `orchestration/bash-confinement.ts` finds the sandbox while preparing.
+  decides the limits; `orchestration/bash-confinement.ts` finds the sandbox while preparing. In Claude
+  Code the `confine-bash` start hook has the session's shells read it
+  (`orchestration/session-bash-environment.ts`), and each spawn checks that they do.
 - **`guard-red-then-green`** (ADR-0124, on `Edit|Write|MultiEdit|Bash`) — refuses the write that would
   be an implementation attempt's first write to a Task implementation file while its epoch records no
   qualifying red. After such a write no continuation of the epoch shows I6, so the refusal removes no
@@ -1279,9 +1281,9 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1036 executed test files / ~325.5k lines** — 1011 under `engine/tests/` (1202 TS files there
+- **1037 executed test files / ~325.8k lines** — 1012 under `engine/tests/` (1203 TS files there
   including fixtures and helpers; core 427 test files, handlers 222, pi 66,
-  linter 47, orchestration 51, utils 39, machine 34, acceptance 20, security 20, …)
+  linter 47, orchestration 52, utils 39, machine 34, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
@@ -1752,7 +1754,7 @@ surface-stop-check-notes, type-diagnostics;
 **subagent-stop/** — dispatch, capture-orchestration-result, advance-phase, decompose-capture-stop (the decompose agent's admitted capture, both harnesses),
 update-task-status, store-reviewer-findings, store-spec-check-findings, stop-checks
 (one shell, both checks), acceptance-stop-check (shared I/O), java-test-tree (the bounded test-root read, ADR-0111), cleanup-subagent-flag;
-**session-start/** — cleanup-stale-subagents, lint-coverage, resume-after-clear;
+**session-start/** — cleanup-stale-subagents, confine-bash, lint-coverage, resume-after-clear;
 **subagent-start/** — mark-subagent-active (binding + machine + attempt, four jobs).
 
 **machine/** — advance (pure reducer), evidence (identity brands, attribution,

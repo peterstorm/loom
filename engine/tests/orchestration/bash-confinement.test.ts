@@ -3,7 +3,7 @@
  * sandbox: the shell is started the way each harness starts it.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { confinePiBash } from "../../../pi/bash-confinement";
@@ -18,7 +18,6 @@ import { committedRepository, git, gitResult, write } from "../fixtures/git-repo
 
 const PLUGIN_ROOT = resolve(import.meta.dirname, "../../..");
 const SCRIPT = join(PLUGIN_ROOT, "hooks", "scripts", "confine-bash.sh");
-const SESSION_SCRIPT = join(PLUGIN_ROOT, "hooks", "scripts", "confine-bash-session.sh");
 const sandbox = findSandbox();
 
 const roots: string[] = [];
@@ -32,12 +31,14 @@ function temporary(prefix: string): string {
   return directory;
 }
 
-/** A main tree with an attempt's worktree, laid out as a harness does; its path holds what a careless quoting breaks on. */
-function attempt(harness: ".claude" | ".pi" = ".claude") {
+/** A main tree, a linked worktree itself when asked, with an attempt's worktree, laid out as a harness does; its path holds what a careless quoting breaks on. */
+function attempt(harness: ".claude" | ".pi" = ".claude", { linkedMain = false } = {}) {
   const directory = join(temporary("loom-confine-"), "it's a $HOME");
   mkdirSync(directory);
   committedRepository(directory, { ".gitignore": ".claude/\n.pi/\n", "a.ts": "v1\n" });
-  const main = resolveCanonicalGitRepositoryRoot(directory);
+  const beside = `${directory} beside`;
+  if (linkedMain) git(directory, ["worktree", "add", "--quiet", "--detach", beside]);
+  const main = resolveCanonicalGitRepositoryRoot(linkedMain ? beside : directory);
   if (!main.ok) throw new Error("not a repository");
   const worktree = join(main.value, harness, "worktrees", "agent-1");
   git(main.value, ["worktree", "add", "--quiet", "--detach", worktree]);
@@ -50,7 +51,7 @@ type Run = Readonly<{ status: number | null; stdout: string; stderr: string }>;
 
 /** As Claude Code runs a command: the shell first sources the session's environment file. */
 const inClaudeCode = (cwd: string, command: string): Run =>
-  spawnSync("bash", ["-c", `. '${SCRIPT}' && eval '${command.replaceAll("'", "'\\''")}'`], { cwd, encoding: "utf8" });
+  spawnSync("bash", ["-c", `. ${quoteShellArgument(SCRIPT)} && eval ${quoteShellArgument(command)}`], { cwd, encoding: "utf8" });
 
 /** As a Pi subagent runs one: with the environment its extension set up. */
 function inPi(cwd: string, command: string, base: NodeJS.ProcessEnv = {}): Run {
@@ -59,12 +60,16 @@ function inPi(cwd: string, command: string, base: NodeJS.ProcessEnv = {}): Run {
   return spawnSync("bash", ["-c", command], { cwd, encoding: "utf8", env });
 }
 
+it.runIf(process.env.LOOM_REQUIRE_SANDBOX === "1")("has a sandbox that works where one is required, so nothing below is skipped", () => {
+  expect(sandbox).toMatchObject({ ok: true });
+});
+
 const HARNESSES = [["Claude Code", ".claude", inClaudeCode], ["Pi", ".pi", inPi]] as const;
 
 describe.skipIf(!sandbox.ok).each(HARNESSES)("a command in a confined worktree, run by %s", (_name, harness, run) => {
-  const confined = () => {
-    const made = attempt(harness);
-    expect(confineBash(made.main, made.worktree)).toEqual({ ok: true, value: null });
+  const confined = (shape: { linkedMain?: boolean } = {}) => {
+    const made = attempt(harness, shape);
+    expect(confineBash(made.main, made.worktree)).toEqual({ ok: true, value: { kind: "confined" } });
     return made;
   };
 
@@ -77,6 +82,19 @@ describe.skipIf(!sandbox.ok).each(HARNESSES)("a command in a confined worktree, 
     expect(existsSync(join(main, "new.ts"))).toBe(false);
     expect(existsSync(join(main, ".git", "hooks", "post-checkout"))).toBe(false);
     expect(gitResult(main, ["for-each-ref", "refs/heads/planted"]).stdout).toBe("");
+  });
+
+  it("cannot change a main tree that is a linked worktree itself, its index and HEAD in Git's directory included", () => {
+    const { main, worktree } = confined({ linkedMain: true });
+    const { admin: mainAdmin, shared } = linkedWorktreeAt(main)!;
+    const before = readFileSync(join(mainAdmin, "HEAD"), "utf8");
+    for (const path of [join(main, "a.ts"), join(mainAdmin, "HEAD"), join(mainAdmin, "index"), join(shared, "hooks", "post-checkout")]) {
+      expect(run(worktree, `echo x > ${quoteShellArgument(path)}`).status, path).not.toBe(0);
+    }
+    expect(run(worktree, `mv ${quoteShellArgument(mainAdmin)} ${quoteShellArgument(`${mainAdmin}-moved`)}`).status).not.toBe(0);
+    expect(run(worktree, "git update-ref refs/heads/planted HEAD").status).not.toBe(0);
+    expect(readFileSync(join(mainAdmin, "HEAD"), "utf8")).toBe(before);
+    expect(run(worktree, "echo own > own.ts && git status --short")).toMatchObject({ status: 0, stdout: "?? own.ts\n" });
   });
 
   it("writes its own worktree and the temporary directory, restores a file, and makes a worktree of its own", () => {
@@ -95,8 +113,13 @@ describe.skipIf(!sandbox.ok).each(HARNESSES)("a command in a confined worktree, 
       expect(run(worktree, `rm -f ${quoteShellArgument(target)}`).status, target).not.toBe(0);
     }
     // Moved away, either directory could be replaced by one that says something else.
-    for (const directory of [admin, worktree]) {
-      expect(run(worktree, `mv ${quoteShellArgument(directory)} ${quoteShellArgument(`${directory}-moved`)}`).status, directory).not.toBe(0);
+    const elsewhere = temporary("loom-confine-away-");
+    for (const directory of [admin, worktree, join(admin, "..")]) {
+      for (const target of [`${directory}-moved`, join(elsewhere, "moved")]) {
+        // `mv` would copy to another filesystem and then fail to delete; only the rename itself moves the directory.
+        const rename = `require("node:fs").renameSync(${JSON.stringify(directory)}, ${JSON.stringify(target)})`;
+        expect(run(worktree, `node -e ${quoteShellArgument(rename)}`).status, `${directory} to ${target}`).not.toBe(0);
+      }
     }
     expect(readFileSync(file, "utf8")).toBe(before);
   });
@@ -122,6 +145,34 @@ describe("the script every shell sources", () => {
     writeFileSync(file, `export LOOM_CONFINED=1\nexec '/nowhere/bwrap' -- "$loom_shell" -c "$loom_command"\n`);
     expect(inClaudeCode(worktree, "echo x > ../../../a.ts").status).not.toBe(0);
     expect(readFileSync(join(main, "a.ts"), "utf8")).toBe("v1\n");
+  });
+
+  it.each([["is empty", ""], ["is cut short", "export LOOM_CONFINED=1\n"], ["cannot be read", null]])("runs nothing when the file with the limits %s", (_case, content) => {
+    const { main, worktree, file } = attempt();
+    writeFileSync(file, content ?? "x");
+    if (content === null) chmodSync(file, 0o000);
+    const result = inClaudeCode(worktree, "echo x > ../../../a.ts");
+    // Root reads any file.
+    if (content !== null || process.getuid?.() !== 0) expect(result).toMatchObject({ status: 126, stderr: expect.stringContaining("the command was not run") });
+    expect(readFileSync(join(main, "a.ts"), "utf8")).toBe("v1\n");
+  });
+
+  it.runIf(sandbox.ok && spawnSync("zsh", ["-c", ":"]).status === 0)("confines a zsh the same way", () => {
+    const { main, worktree } = attempt();
+    expect(confineBash(main, worktree).ok).toBe(true);
+    const zsh = (command: string): Run => spawnSync("zsh", ["-c", `. ${quoteShellArgument(SCRIPT)} && eval ${quoteShellArgument(command)}`], { cwd: worktree, encoding: "utf8" });
+    expect(zsh("echo x > ../../../a.ts").status).not.toBe(0);
+    expect(zsh('echo "$ZSH_VERSION$LOOM_CONFINED" > own.ts').status).toBe(0);
+    expect(readFileSync(join(worktree, "own.ts"), "utf8")).toMatch(/^\d.*1\n$/);
+  });
+
+  it("expands that BASH_ENV as bash itself would", () => {
+    const { worktree } = attempt(".pi");
+    const home = temporary('loom-confine-"home"-');
+    writeFileSync(join(home, "outer.sh"), "FROM_OUTER=yes\n");
+    for (const outer of ["$OUTER_HOME/outer.sh", join(home, "outer.sh")]) {
+      expect(inPi(worktree, 'echo "$FROM_OUTER[${loom_outer-}]"', { OUTER_HOME: home, BASH_ENV: outer }), outer).toMatchObject({ stdout: "yes[]\n", stderr: "" });
+    }
   });
 
   it("still reads the BASH_ENV a Pi subagent was started with", () => {
@@ -151,40 +202,28 @@ describe("confinePiBash", () => {
   });
 });
 
-describe("the SessionStart script", () => {
-  const start = (env: NodeJS.ProcessEnv): Run => spawnSync("bash", [SESSION_SCRIPT], { input: "{}", encoding: "utf8", env: { PATH: process.env.PATH, ...env } });
-
-  it("adds its line to the session's environment file once, after what is there", () => {
-    const file = join(temporary("loom-confine-session-"), "env.sh");
-    writeFileSync(file, "export THEIRS=1\n");
-    for (let time = 0; time < 2; time += 1) expect(start({ CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, CLAUDE_ENV_FILE: file })).toMatchObject({ status: 0, stdout: "", stderr: "" });
-    expect(readFileSync(file, "utf8")).toBe(`export THEIRS=1\n. '${SCRIPT}'\n`);
-  });
-
-  it.each([["no environment file", { CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT }], ["no plugin root", { CLAUDE_ENV_FILE: "/nowhere" }]])("says that agents are not confined when there is %s", (_case, env) => {
-    expect(start(env)).toMatchObject({ status: 0, stderr: expect.stringContaining("are not confined") });
-  });
-});
-
 describe("without a sandbox that works", () => {
   it("names what is missing, or what is wrong with what is there", () => {
     const directory = temporary("loom-confine-path-");
     expect(findSandbox("linux", directory)).toEqual({ ok: false, error: "no sandbox is installed (bubblewrap)" });
     expect(findSandbox("win32", directory)).toEqual({ ok: false, error: "no sandbox is installed (win32)" });
+    // A path entry that is a file holds no program either.
+    const file = join(directory, "file");
+    writeFileSync(file, "");
+    expect(findSandbox("linux", file)).toEqual({ ok: false, error: "no sandbox is installed (bubblewrap)" });
     writeFileSync(join(directory, "bwrap"), "#!/bin/sh\necho 'no user namespaces' >&2; exit 1\n", { mode: 0o755 });
     expect(findSandbox("linux", directory)).toEqual({ ok: false, error: `${join(directory, "bwrap")}: no user namespaces` });
   });
 
-  it("tells the operator that containment is off, and says nothing when it is on", () => {
-    expect(unconfinedNotice({ ok: false, error: "no sandbox is installed (bubblewrap)" })).toContain("containment is off");
-    expect(unconfinedNotice({ ok: true, value: { kind: "bubblewrap", program: "/bin/bwrap" } })).toBeNull();
+  it("tells the operator that containment is off, and why", () => {
+    expect(unconfinedNotice("no sandbox is installed (bubblewrap)")).toMatch(/containment is off.*: no sandbox is installed \(bubblewrap\)$/);
   });
 
   it("leaves the worktree without limits, whether or not an earlier preparation set some", () => {
     const { main, worktree, file } = attempt();
     for (const prepareEarlier of [() => undefined, () => { writeFileSync(file, "old"); }]) {
       prepareEarlier();
-      expect(confineBash(main, worktree, { ok: false, error: "none" })).toEqual({ ok: true, value: null });
+      expect(confineBash(main, worktree, { ok: false, error: "none" })).toEqual({ ok: true, value: { kind: "unconfined", reason: "none" } });
       expect(existsSync(file)).toBe(false);
     }
   });

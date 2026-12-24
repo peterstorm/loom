@@ -123,6 +123,25 @@
       }
     },
     {
+      "id": "project:session-containment-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/orchestration/session-bash-environment.test.ts",
+        "tests/orchestration/bash-confinement.test.ts",
+        "--outputFile=../.loom/completion-reports/session-containment-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/session-containment-repair.xml"
+      }
+    },
+    {
       "id": "project:agy-worker-brief-repair",
       "scope": "wave",
       "executable": "npm",

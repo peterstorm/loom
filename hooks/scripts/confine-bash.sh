@@ -23,13 +23,20 @@ if [ -z "${LOOM_CONFINED:-}" ]; then
       esac
       if [ -f "$loom_admin/loom-confinement" ]; then
         . "$loom_admin/loom-confinement"
+        # Read to its end, that file has replaced this shell.
+        echo "loom: $loom_admin/loom-confinement does not confine this shell, so the command was not run" >&2
+        exit 126
       fi
     fi
     loom_tree="${loom_tree%/*}"
   done
   unset loom_shell loom_command loom_tree loom_admin
 fi
-# The BASH_ENV this one took the place of.
-if [ -n "${LOOM_OUTER_BASH_ENV:-}" ] && [ -r "$LOOM_OUTER_BASH_ENV" ]; then
-  . "$LOOM_OUTER_BASH_ENV"
+# The BASH_ENV this one took the place of. Bash expands its value first, as in "$HOME/env.sh".
+if [ -n "${LOOM_OUTER_BASH_ENV:-}" ]; then
+  eval "loom_outer=\"${LOOM_OUTER_BASH_ENV//\"/\\\"}\""
+  if [ -r "$loom_outer" ]; then
+    . "$loom_outer"
+  fi
+  unset loom_outer
 fi

@@ -49,7 +49,7 @@ import {
 } from "../engine/src/machine";
 import type { SessionRunBinding } from "../engine/src/orchestration/session-run-bindings";
 import { makeAgentWorktree } from "../engine/src/orchestration/agent-worktree";
-import { unconfinedNotice } from "../engine/src/orchestration/bash-confinement";
+import { findSandbox, unconfinedNotice } from "../engine/src/orchestration/bash-confinement";
 import { isolatingMainTree, readyAttemptWorktree } from "../engine/src/orchestration/attempt-worktree-readiness";
 import { removeWorktree } from "../engine/src/orchestration/main-tree-copy";
 import type { ImplementationAttemptAuthority } from "../engine/src/core/implementation-completion";
@@ -631,8 +631,8 @@ async function reserveFromLedger(
   }
   const unready = readyBatchWorktrees(taskRegistration.runsIn, orchestrationGraphPath, alignment.authoritiesBySlot, claims.agentWorktrees);
   if (unready !== null) return refuseRegisteredBatch(taskRegistration.authorities, unready);
-  const unconfined = claims.agentWorktrees.length > 0 ? unconfinedNotice() : null;
-  if (unconfined !== null) process.stderr.write(`loom(pi): ${unconfined}\n`);
+  const sandbox = claims.agentWorktrees.length > 0 ? findSandbox() : null;
+  if (sandbox?.ok === false) process.stderr.write(`loom(pi): ${unconfinedNotice(sandbox.error)}\n`);
   // Parse every slot's role claims at the producer: a contradictory slot
   // refuses the registered batch here, never at settlement.
   const reservedItem = (state: SpawnLifecycleState): DomainResult<PiSpawnReservationItem, string> => {

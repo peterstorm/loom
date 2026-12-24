@@ -109,17 +109,21 @@ settles as implemented.**
     Instead, every shell first reads `hooks/scripts/confine-bash.sh`: Claude Code sources the session's environment file
     before each command, a subagent's included, and bash reads `BASH_ENV`, which Loom sets in a Pi subagent's process. In
     a prepared worktree the shell then starts itself again in the sandbox, with the command it was given. Rules, guards,
-    evidence and transcript all see the command as it was written. Both were probed with real agents.
+    evidence and transcript all see the command as it was written. Both were probed with real agents. Claude Code names the
+    session's environment file only to a start hook, so that hook records it, and each spawn looks whether the line is still
+    there: a session whose shells skip the script reports containment as off, however well the sandbox works.
   - *What stays writable.* The worktree, and Git's `worktrees` directory, because `helper run-tests`, `mutation-check` and
     `owner-check` make worktrees of their own there. Of the attempt's own entry in it, what says whose worktree it is, and
-    the limits themselves, cannot be changed or moved away. No helper an agent runs writes the State File. Outside the
+    the limits themselves, cannot be changed, and no writable directory can be moved away and replaced. A main tree that is
+    itself a linked worktree has its entry there too, and that is read-only as a whole. No helper an agent runs writes the State File. Outside the
     repository nothing changes: the subagent directory holds the locks and records those helpers write, so its evidence
     is still protected by the text guards alone, and so is another attempt's entry in `worktrees`.
   - *Not `git add` or `git commit`.* Objects and refs are read-only. An attempt's brief allows neither.
   - *Tool caches.* A cache directory inside `node_modules` (`.vite-temp`, `.cache`) is not linked: every tree makes its
-    own. Vitest could not load its configuration through a link into a read-only tree.
-  - *A sandbox that works, but not for one worktree,* fails that worktree's preparation. One that disappears later stops
-    the agent's commands. Neither falls back to an unconfined shell.
+    own. Vitest could not load its configuration through a link into a read-only tree. A package manager's record there,
+    such as `.modules.yaml`, is linked.
+  - *A sandbox that works, but not for one worktree,* fails that worktree's preparation. One that disappears later, or a
+    file of limits that does not start it, stops the agent's commands. None falls back to an unconfined shell.
 - **Clean-up.** A worktree is removed at the first dispatch after its settlement, or when the graph closes; not at the
   settlement itself, because the agent's other stop hooks may still run in it. One that failed, conflicted or lost its agent is kept
   for the retry, and swept when its Task settles or the graph closes. A file of Loom's in the directory Git keeps for the

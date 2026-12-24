@@ -27,7 +27,8 @@ import { CLAUDE_SPAWN_TOOLS, SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabu
 import { firstSpawnVeto, SPAWN_VETOES } from "./spawn-vetoes";
 import type { SpawnVetoEntry } from "./spawn-veto-entry";
 import { expandSpawnMarkers, SPAWN_MARKER_EXPANDERS, spawnVetoPayloads, type SpawnMarkerExpanders } from "./spawn-markers";
-import { unconfinedNotice } from "../../orchestration/bash-confinement";
+import { findSandbox, unconfinedNotice } from "../../orchestration/bash-confinement";
+import { sessionShellsFault } from "../../orchestration/session-bash-environment";
 import { claudeDuplicateSpawnRefusal, claudeRunContext } from "../../orchestration/claude-run-authority";
 
 const promptOf = (toolInput: Readonly<Record<string, unknown>>): string =>
@@ -36,9 +37,15 @@ const promptOf = (toolInput: Readonly<Record<string, unknown>>): string =>
 /** What makes Claude Code start the agent in a worktree of its own. */
 const IN_OWN_WORKTREE = { isolation: "worktree" } as const;
 
+/** Why the Bash commands of an agent this session starts are not confined, or null when they are. */
+export function claudeContainmentFault(sessionId: string, sandbox: ReturnType<typeof findSandbox> = findSandbox()): string | null {
+  return sandbox.ok ? sessionShellsFault({ sessionId, pluginRoot: process.env.CLAUDE_PLUGIN_ROOT }) : sandbox.error;
+}
+
 export function createValidateTaskExecutionHandler(
   vetoes: readonly SpawnVetoEntry[] = SPAWN_VETOES,
   expanders: SpawnMarkerExpanders = SPAWN_MARKER_EXPANDERS,
+  containmentFault: (sessionId: string) => string | null = (sessionId) => claudeContainmentFault(sessionId),
 ): HookHandler {
   // Malformed hook input on a spawn-gate route: fail CLOSED. An uncaught
   // parse crash exits 1 (NON-blocking for PreToolUse), waving the Task
@@ -70,7 +77,10 @@ export function createValidateTaskExecutionHandler(
       description: (toolInput.description as string) ?? "",
     })]);
     if (registered.kind === "block") return registered;
-    if (registered.runsIn === "worktree") return preToolUseRewriteResult({ ...toolInput, ...IN_OWN_WORKTREE }, unconfinedNotice() ?? undefined);
+    if (registered.runsIn === "worktree") {
+      const fault = containmentFault(input.session_id);
+      return preToolUseRewriteResult({ ...toolInput, ...IN_OWN_WORKTREE }, fault === null ? undefined : unconfinedNotice(fault));
+    }
     return expanded === null ? { kind: "allow" } : preToolUseRewriteResult(toolInput);
   });
 }

@@ -21,19 +21,42 @@ export type Sandbox = Readonly<{ kind: "bubblewrap" | "seatbelt"; program: strin
 export type WriteLimits = Readonly<{
   /** Directories nothing is written in. */
   readOnly: readonly string[];
-  /** Directories inside those that stay writable. */
+  /** Directories inside those that stay writable, and in place: one that could be moved away could be replaced, sealed files and all. */
   writable: readonly string[];
-  /** Directories inside those that stay writable and in place: one that could be moved away could be replaced, sealed files and all. */
-  pinned: readonly string[];
-  /** Files inside those that do not change. */
+  /** Files and directories inside those that do not change. */
   sealed: readonly string[];
 }>;
 
-const bubblewrapWords = ({ readOnly, writable, pinned, sealed }: WriteLimits): readonly string[] => [
+/** The name of the file, in Git's directory for the worktree, that `hooks/scripts/confine-bash.sh` reads. */
+export const CONFINEMENT_FILE = "loom-confinement";
+
+/** Where Git keeps the attempt's worktree. */
+export type AttemptPlace = Readonly<{
+  mainTree: string;
+  /** Git's directory for the main tree when that is itself a linked worktree, or null: it lies among those of the attempts. */
+  mainAdmin: string | null;
+  root: string;
+  admin: string;
+  shared: string;
+  /** Loom's record of whose worktree it is. */
+  record: string;
+}>;
+
+/** What a command in the attempt's worktree may write. Sealed are the worktree's pointer to Git, Git's own pointers back, Loom's record and these limits. */
+export const attemptLimits = ({ mainTree, mainAdmin, root, admin, shared, record }: AttemptPlace): WriteLimits => ({
+  readOnly: [mainTree, shared],
+  writable: [`${shared}/worktrees`, root, admin],
+  sealed: [
+    ...(mainAdmin === null ? [] : [mainAdmin]),
+    `${root}/.git`, record, ...["commondir", "gitdir", CONFINEMENT_FILE].map((name) => `${admin}/${name}`),
+  ],
+});
+
+const bubblewrapWords = ({ readOnly, writable, sealed }: WriteLimits): readonly string[] => [
   "--dev-bind", "/", "/",
   ...readOnly.flatMap((path) => ["--ro-bind", path, path]),
   // A mount point cannot be renamed, though a directory that only holds one can.
-  ...[...writable, ...pinned].flatMap((path) => ["--bind", path, path]),
+  ...writable.flatMap((path) => ["--bind", path, path]),
   ...sealed.flatMap((path) => ["--ro-bind", path, path]),
   "--",
 ];
@@ -42,10 +65,10 @@ const bubblewrapWords = ({ readOnly, writable, pinned, sealed }: WriteLimits): r
 const profileString = (path: string): string => `"${path.replace(/["\\]/g, "\\$&")}"`;
 
 /** The last rule that matches a path decides. */
-const seatbeltProfile = ({ readOnly, writable, pinned, sealed }: WriteLimits): string => {
+const seatbeltProfile = ({ readOnly, writable, sealed }: WriteLimits): string => {
   const rule = (verdict: "allow" | "deny", filter: "subpath" | "literal", paths: readonly string[]): string =>
     paths.map((path) => `(${verdict} file-write* (${filter} ${profileString(path)}))`).join("");
-  return `(version 1)(allow default)${rule("deny", "subpath", readOnly)}${rule("allow", "subpath", writable)}${rule("deny", "literal", [...pinned, ...sealed])}`;
+  return `(version 1)(allow default)${rule("deny", "subpath", readOnly)}${rule("allow", "subpath", writable)}${rule("deny", "literal", writable)}${rule("deny", "subpath", sealed)}`;
 };
 
 /** The words that, put before a command's own, run it under `limits`. */
@@ -56,11 +79,8 @@ export const confiningWords = ({ kind, program }: Sandbox, limits: WriteLimits):
     .with("seatbelt", () => [program, "-p", seatbeltProfile(limits)])
     .exhaustive();
 
-/** The name of the file, in Git's directory for the worktree, that `hooks/scripts/confine-bash.sh` reads. */
-export const CONFINEMENT_FILE = "loom-confinement";
-
 /**
- * What that file holds: the shell starts itself again under `limits`, with the
+ * What `CONFINEMENT_FILE` holds: the shell starts itself again under `limits`, with the
  * command it was given. `loom_shell` and `loom_command` are the script's.
  */
 export const confinementFile = (sandbox: Sandbox, limits: WriteLimits): string =>

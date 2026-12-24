@@ -58,6 +58,8 @@ import { writeScopeTree } from "./scope-tree-store";
 
 export type AttemptPreparation = Readonly<{
   mainTree: CanonicalRepositoryRoot;
+  /** The State File of the attempt's graph, absolute. It is never copied: the copy would be a second graph. */
+  stateFile: string;
   /** The worktree the harness made for the attempt. */
   worktree: string;
   /** The Task's declared paths, repository-relative. */
@@ -206,14 +208,14 @@ function copyIgnorable(root: CanonicalRepositoryRoot, { mainTree, declared, igno
 
 /** Bring the worktree to what the main tree holds, whatever an interrupted preparation left in it. */
 function copyInto(root: CanonicalRepositoryRoot, preparation: AttemptPreparation): Step<void> {
-  const { mainTree, declared } = preparation;
+  const { mainTree, declared, stateFile } = preparation;
   const head = git(mainTree, ["rev-parse", "--verify", "HEAD"]);
   if (!head.ok) return head;
   const checkedOut = git(root, ["checkout", "--quiet", "--force", "--detach", head.value.toString("utf-8").trim()]);
   if (!checkedOut.ok) return checkedOut;
   const cleaned = git(root, ["clean", "-ffd", "--quiet"]);
   if (!cleaned.ok) return cleaned;
-  const copied = copyMainTree(mainTree, root, ".", mayInstallPackages(declared) ? "private" : "linked");
+  const copied = copyMainTree(mainTree, root, ".", mayInstallPackages(declared) ? "private" : "linked", stateFile);
   return copied.ok ? copyIgnorable(root, preparation) : copied;
 }
 

@@ -5,7 +5,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AttemptName } from "../../src/core/attempt-name";
 import { makerLabel } from "../../src/core/attempt-worktree";
@@ -16,6 +16,7 @@ import { NO_HOOKS } from "../../src/utils/git-execution-policy";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { attemptNamed } from "../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { withEnvOverlaySync } from "../fixtures/env-overlay";
 import { withGitShim } from "../fixtures/git-path-shim";
 import { committedRepository, git, gitResult, write } from "../fixtures/git-repository";
 
@@ -45,7 +46,7 @@ function harnessWorktree(mainTree: string, name: string): string {
 }
 
 const preparing = (mainTree: CanonicalRepositoryRoot, over: Partial<AttemptPreparation> = {}): AttemptPreparation => ({
-  mainTree, worktree: over.worktree ?? harnessWorktree(mainTree, "one"), declared: ["src/a.ts"], ignoredFiles: [], attempt: FIRST, retries: null, ...over,
+  mainTree, stateFile: join(mainTree, ".claude/state/active_task_graph.json"), worktree: over.worktree ?? harnessWorktree(mainTree, "one"), declared: ["src/a.ts"], ignoredFiles: [], attempt: FIRST, retries: null, ...over,
 });
 
 function prepared(preparation: AttemptPreparation) {
@@ -77,6 +78,36 @@ describe("prepareAttempt", () => {
       .toEqual(["committed after the worktree was made\n", "a, uncommitted\n", "untracked\n"]);
     expect(existsSync(join(root, "src/b.ts"))).toBe(false);
     expect(existsSync(join(root, ".claude/worktrees"))).toBe(false);
+  });
+
+  it("leaves the State File out, wherever the graph's is kept", () => {
+    const mainTree = repository();
+    for (const path of ["custom/graph.json", ".claude/state/active_task_graph.json", "custom/other.json"]) write(mainTree, path, "{}\n");
+    const root = prepared(preparing(mainTree, { stateFile: join(mainTree, "custom/graph.json") }));
+    expect(["custom/graph.json", ".claude/state/active_task_graph.json", "custom/other.json"].map((path) => existsSync(join(root, path)))).toEqual([false, false, true]);
+  });
+
+  /** A bubblewrap that works for no limits at all, and does `confining` when it is to confine a worktree. */
+  function withSandbox(confining: string, operation: () => void): void {
+    const bin = canonicalTempDir("loom-attempt-sandbox-");
+    roots.push(bin);
+    write(bin, "bwrap", `#!/bin/sh\ncase "$*" in *--ro-bind*) ${confining};; esac\n`);
+    chmodSync(join(bin, "bwrap"), 0o755);
+    withEnvOverlaySync({ PATH: `${bin}${delimiter}${process.env.PATH}` }, operation);
+  }
+  const limitsOf = (mainTree: string): string => join(mainTree, ".git", "worktrees", "one", "loom-confinement");
+
+  it.runIf(process.platform === "linux")("confines the Bash commands run in it", () => {
+    const mainTree = repository();
+    withSandbox("exit 0", () => prepared(preparing(mainTree)));
+    expect(readFileSync(limitsOf(mainTree), "utf8")).toContain("exec '");
+  });
+
+  it.runIf(process.platform === "linux")("is not prepared when the sandbox refuses this one worktree", () => {
+    const mainTree = repository();
+    withSandbox("echo no such mount >&2; exit 1", () =>
+      expect(prepareAttempt(preparing(mainTree))).toMatchObject({ ok: false, error: { kind: "copy-failed", detail: expect.stringMatching(/cannot confine .*no such mount/) } }));
+    expect([bases(mainTree), existsSync(limitsOf(mainTree))]).toEqual(["", false]);
   });
 
   it("leaves a prepared worktree alone, even when the main tree has moved on", () => {
@@ -379,13 +410,16 @@ describe("prepareAttempt", () => {
   it("links the dependencies, and copies them for a Task that may install packages", () => {
     const mainTree = repository({ "package.json": "{}\n", "packages/own/index.js": "own\n" });
     write(mainTree, "node_modules/ext/index.js", "ext\n");
+    write(mainTree, "node_modules/@scope/pkg/index.js", "scoped\n");
     write(mainTree, "node_modules/.vite-temp/config.mjs", "cache\n");
     write(mainTree, "node_modules/.bin/ext", "ext\n");
+    write(mainTree, "node_modules/.modules.yaml", "installed: all\n");
     const linked = prepared(preparing(mainTree));
-    expect(readlinkSync(join(linked, "node_modules/ext"))).toBe(join(mainTree, "node_modules/ext"));
+    // One link per package, so a scope is a directory of the attempt's own.
+    for (const name of ["ext", "@scope/pkg"]) expect(readlinkSync(join(linked, "node_modules", name))).toBe(join(mainTree, "node_modules", name));
     // A tool's cache is each tree's own; what a package manager installed is not.
     expect(existsSync(join(linked, "node_modules/.vite-temp"))).toBe(false);
-    expect(readlinkSync(join(linked, "node_modules/.bin"))).toBe(join(mainTree, "node_modules/.bin"));
+    for (const installed of [".bin", ".modules.yaml"]) expect(readlinkSync(join(linked, "node_modules", installed))).toBe(join(mainTree, "node_modules", installed));
 
     symlinkSync("../packages/own", join(mainTree, "node_modules/own"));
     const own = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), declared: ["package.json"], attempt: SECOND }));

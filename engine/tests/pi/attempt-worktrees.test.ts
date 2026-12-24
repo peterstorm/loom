@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PI_SUBAGENT_ENV } from "../../../pi/subagent-process";
 import { piGrantedAgentId } from "../../../pi/write-grant";
 import { parseReportSummary } from "../../src/core/structured-test-report";
@@ -114,6 +114,31 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     await finish(pi, "call-1", tasks);
     expect([savedTask("T1")?.["status"], savedTask("T2")?.["status"]]).toEqual(["implemented", "implemented"]);
     expect([inMain("src/one.ts"), inMain("src/two.ts")]).toEqual(["one, done\n", "two, done\n"]);
+  });
+
+  it.runIf(process.platform === "linux").each([["on", [expect.stringContaining("no sandbox is installed (bubblewrap)")]], ["off", []]] as const)("says on stderr when children in worktrees of their own (%s) are not confined", async (use, notices) => {
+    const empty = join(temp, "no-sandbox");
+    mkdirSync(empty, { recursive: true });
+    const gitOnly = join(empty, "git");
+    if (!existsSync(gitOnly)) writeFileSync(gitOnly, `#!/bin/sh\nexec ${execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim()} "$@"\n`, { mode: 0o755 });
+    plan(use);
+    const written = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      expect(await withEnvOverlay({ PATH: empty }, () => dispatch(piProcess(), "call-1", [item("T1")]))).toEqual([undefined]);
+      expect(written.mock.calls.map(([text]) => String(text)).filter((text) => text.includes("containment is off"))).toEqual(notices);
+    } finally {
+      written.mockRestore();
+    }
+  });
+
+  it("has a child's shells read the confining script, and leaves the parent's alone", () => {
+    const child = join(root, ".pi", "worktrees", "agent-1");
+    mkdirSync(child, { recursive: true });
+    const register = `const { piProcess } = await import(${JSON.stringify(join(PACKAGE, "engine/tests/fixtures/fake-pi.ts"))}); piProcess(); console.log("BASH_ENV=" + process.env.BASH_ENV);`;
+    const { BASH_ENV: _own, ...env } = process.env;
+    const bashEnvOf = (cwd: string) => execFileSync("bun", ["-e", register], { cwd, env, encoding: "utf8" }).split("\n").filter((line) => line.startsWith("BASH_ENV="));
+    expect(bashEnvOf(child)).toEqual([`BASH_ENV=${join(PACKAGE, "hooks", "scripts", "confine-bash.sh")}`]);
+    expect(bashEnvOf(root)).toEqual(["BASH_ENV=undefined"]);
   });
 
   it("lets a child edit its own worktree and refuses the main tree", async () => {

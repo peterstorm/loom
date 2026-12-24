@@ -8,7 +8,7 @@
  * and starts no process. An absent file is no attempt, and neither is one that
  * does not read as an attempt's; a file that cannot be read is thrown.
  */
-import { lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { attemptLabel, attemptOfLabel, type AttemptName } from "./core/attempt-name";
 
@@ -59,6 +59,12 @@ function gitTreeOf(directory: string): GitTree | null {
     if (found !== null) return found.isFile() ? treeOfPointer(current, line(marker) ?? "") : { kind: "main", shared: marker };
     if (dirname(current) === current) return null;
   }
+}
+
+/** The Git directory that every tree of the repository around `directory` shares, without links, or null outside Git. */
+export function sharedGitDirectory(directory: string): string | null {
+  const tree = gitTreeOf(directory);
+  return tree === null ? null : realpathSync.native(tree.shared);
 }
 
 /** The linked worktree that holds `directory`, or null in a main tree and outside Git. */
