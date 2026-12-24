@@ -216,6 +216,8 @@ describe("unansweredFindings", () => {
     expect(left([near, far], { ...one, line: 19 })).toEqual([at("src/a.ts", 10)]);
     expect(left([elsewhere, unplaced, near], { ...one, line: 12 })).toEqual([at("src/c.ts", 19), at("src/a.ts")]);
     expect(left([elsewhere, unplaced], { ...one, line: 12 })).toEqual([at("src/c.ts", 19)]);
+    // An answer without a line is near no line of its file, so the first of them is taken.
+    expect(left([far, near], { ...one, line: null })).toEqual([at("src/a.ts", 10)]);
     expect(left([near, far], { ...one, line: 12 }, { ...one, line: 13 })).toBeNull();
     expect(left([near, near], near)).toBeNull();
   });
