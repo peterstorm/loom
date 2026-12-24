@@ -47,6 +47,8 @@ import { slot } from "../fixtures/pi-reserved-slot";
 import { applyImplementationPiResult } from "../../../pi/subagent-result";
 import { graphFixture, protectedGraphFixture, siblingTaskFixture, taskFixture } from "../fixtures/task-lifecycle";
 import { noAgentsNow } from "../fixtures/graph-agents";
+import { failing, passing, testRun } from "../fixtures/red-then-green-epochs";
+import type { Evidence } from "../../src/machine/types";
 
 const roots: string[] = [];
 const ENVIRONMENT = ["LOOM_STATE_PATH", "CLAUDE_PROJECT_DIR", "LOOM_SUBAGENT_DIR"] as const;
@@ -135,6 +137,8 @@ type SettleOptions = Readonly<{
   stateFile?: ExactSettlementStatePort;
   /** The snapshot store; Git's by default. */
   snapshots?: DistillSnapshotPort<ResolvedBaseDirectory>;
+  /** The attempt's evidence epoch; empty by default. */
+  events?: readonly Evidence[];
 }>;
 
 /** Settle and persist through the one entry point both transports use, with production ports. */
@@ -143,11 +147,11 @@ function settle(
   authority: ImplementationAttemptAuthority,
   testResult: TaskTestResult,
   modified: readonly string[],
-  { taskCompleted = true, stateFile = manager(repo), snapshots }: SettleOptions = {},
+  { taskCompleted = true, stateFile = manager(repo), snapshots, events = [] }: SettleOptions = {},
 ): Promise<ExactImplementationSettlement> {
   return settleAndPersistExactImplementation(
     stateFile,
-    settlementFacts(authority, testResult, modified, { taskCompleted }),
+    settlementFacts(authority, testResult, modified, { taskCompleted, ledger: { kind: "read", events } }),
     productionExactSettlementPorts(attemptRootAt(repo.root), repo.statePath),
     snapshots,
   );
@@ -490,8 +494,14 @@ describe("the Claude Code stop transport", () => {
 });
 
 describe("the Pi result transport", () => {
-  /** Deliver `T3`'s Pi result for a registered attempt, under an empty evidence epoch: no trusted test run. */
-  async function delivered(messagesOf: (repo: Repo) => unknown) {
+  const DONE = { role: "assistant", content: [{ type: "text", text: "**Task ID:** T3\n\nDistill pass done." }] };
+  const editingScope = (at: Repo) => [
+    { role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "write", arguments: { path: join(at.root, "src/a.ts") } }] },
+    DONE,
+  ];
+
+  /** Deliver `T3`'s Pi result for a registered attempt that edited `src/a.ts`; its evidence epoch holds `events`, by default none: no trusted test run. */
+  async function delivered(messagesOf: (repo: Repo) => unknown, events: readonly Evidence[] = []) {
     const repo = repository();
     const authority = await register(repo);
     writeFileSync(join(repo.root, "src/a.ts"), "export const a = 1 as number;\n");
@@ -502,16 +512,13 @@ describe("the Pi result transport", () => {
       agentType: DISTILL_AGENT,
       result: { agent: DISTILL_AGENT, task: "Task ID: T3", exitCode: 0, messages: messagesOf(repo) },
       reservedSlot: slot({ agentType: DISTILL_AGENT, taskId: "T3", implementationAuthority: authority }),
-      ledger: { kind: "read", events: [] },
+      ledger: { kind: "read", events },
     });
     return { repo, authority, outcome };
   }
 
   it("restores an unproven pass, settles it implemented, and discards the snapshot once the state is persisted", async () => {
-    const { repo, authority } = await delivered((at) => [
-      { role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "write", arguments: { path: join(at.root, "src/a.ts") } }] },
-      { role: "assistant", content: [{ type: "text", text: "**Task ID:** T3\n\nDistill pass done." }] },
-    ]);
+    const { repo, authority } = await delivered(editingScope);
 
     expect(read(repo, "src/a.ts")).toBe("export const a = 1;\n");
     const task = taskOf(repo);
@@ -521,6 +528,32 @@ describe("the Pi result transport", () => {
       expect.objectContaining({ authorityDigest: authority.authorityDigest, transition: "implemented" }),
     ]);
     expect(distillRefs(repo)).toEqual([]);
+  });
+
+  it("fails a pass over a red baseline as the Claude Code settlement of the same epoch does, restores it, and tells the operator what to reopen (ADR-0177)", async () => {
+    const events: readonly Evidence[] = [
+      testRun("npx vitest run", 1, [failing("tests/a.test.ts")]),
+      { kind: "FileWrite", path: "src/a.ts", via: "tool" },
+      testRun("npx vitest run", 0, [passing("tests/a.test.ts")]),
+    ];
+
+    const pi = await delivered(editingScope, events);
+    const piTask = taskOf(pi.repo);
+    const claude = repository();
+    const authority = await register(claude);
+    writeFileSync(join(claude.root, "src/a.ts"), "export const a = 1 as number;\n");
+    await settle(claude, authority, { verdict: "trusted-pass" }, ["src/a.ts"], { events });
+
+    expect(piTask).toMatchObject({
+      status: "pending", retry_count: 1,
+      proof: { state: "failed", failures: [{ kind: "distill-baseline-unproven", gap: { kind: "baseline-red", files: ["tests/a.test.ts"] } }] },
+    });
+    expect(read(pi.repo, "src/a.ts")).toBe("export const a = 1;\n");
+    expect(distillRefs(pi.repo)).toEqual([]);
+    expect(JSON.stringify(pi.outcome)).toContain("helper orchestration reopen-task --wave 1");
+    expect(taskOf(claude).proof).toEqual(piTask.proof);
+    expect(taskOf(claude).implementation_attempt_history?.map(({ transition, failureKinds }) => ({ transition, failureKinds })))
+      .toEqual(piTask.implementation_attempt_history?.map(({ transition, failureKinds }) => ({ transition, failureKinds })));
   });
 
   it("keeps the snapshot of a result it settles as infrastructure, with the pass still on disk", async () => {

@@ -21,7 +21,8 @@
  * The epoch reading (`readImplementationEpoch`) and the green rule
  * (`isGreenRun`) are shared with the refactor scope's green-baseline judge
  * (`green-baseline.ts`, ADR-0151), which asks the same facts in the other
- * order: a green before the first implementation write.
+ * order: a green before the first implementation write. The distill-baseline
+ * judge (`distill-baseline.ts`, ADR-0177) shares the epoch reading alone.
  */
 
 import { match, P } from "ts-pattern";
@@ -55,9 +56,11 @@ export const isRedThenGreenFailureKind = (kind: string): kind is RedThenGreenFai
 type TestRunFact = Extract<Evidence, { kind: "TestRun" }>;
 
 /**
- * A trusted ledger run: an exit code and a parsed report with recorded
- * per-file results. `results` carries only the results attributed to a Task
- * test file, keyed by that declared file. `overPreImplementationBytes` is
+ * A trusted ledger run: an exit code and a parsed report that lists the
+ * results of at least one file. `results` carries only the results attributed to a Task
+ * test file, keyed by that declared file; `undeclaredResults` the rest, as
+ * reported (only the distill-baseline judge reads them, ADR-0177).
+ * `overPreImplementationBytes` is
  * the fact the I6 red binding reads (ADR-0127): whether the run ran over each
  * implementation file at its attempt-baseline or proof-baseline bytes. It
  * decides nothing here; `progressOf` asks it of the one red it selects.
@@ -66,7 +69,25 @@ export type QualifyingRun = Readonly<{
   ref: RunRef;
   exit: number;
   results: ReadonlyMap<string, readonly TestFileResult[]>;
+  undeclaredResults: readonly TestFileResult[];
   overPreImplementationBytes: boolean;
+}>;
+
+/**
+ * An admitted run that failed and says nothing of any file: a non-zero exit
+ * with no recorded per-file results (a compile error, a crashed runner), or a
+ * report that lists no file (a filter that matched none). It
+ * never qualifies; only the distill-baseline judge reads it (ADR-0177). A run
+ * whose exit is unknown is none: nothing shows it failed.
+ */
+export type UnreportedFailure = Readonly<{ ref: RunRef; exit: number; overPreImplementationBytes: boolean }>;
+
+/** What an epoch is read against: two file lists, each named by the one thing the reading does with it. */
+export type EpochFiles = Readonly<{
+  /** The files a report's per-file results are attributed to. */
+  reportTargets: readonly string[];
+  /** The files whose first write ends the pre-implementation code. */
+  firstWriteTargets: readonly string[];
 }>;
 
 /**
@@ -92,16 +113,42 @@ const ledgerWrite = (path: string, index: number): ImplementationWrite =>
 const observedWrite = (path: string, runIndex: number): ImplementationWrite =>
   Object.freeze({ witness: "observed-bytes", path, runsFrom: runIndex });
 
-/** One epoch's facts, read once into the three things the steps consult. */
+/** One epoch's facts, read once into the things the steps consult. */
 export type EpochReading = Readonly<{
   qualifyingRuns: readonly QualifyingRun[];
   firstImplementationWrite: ImplementationWrite | null;
+  /** The admitted runs that failed with no per-file result, in ledger order. Each is an untrusted run too. */
+  unreportedFailures: readonly UnreportedFailure[];
   holdsUntrustedRun: boolean;
 }>;
 
 /** Whether `run` ran before the epoch's first implementation write: every run does when the epoch has none. */
-export const precedesFirstImplementationWrite = (epoch: EpochReading, run: QualifyingRun): boolean =>
+export const precedesFirstImplementationWrite = (epoch: EpochReading, run: Pick<QualifyingRun, "ref">): boolean =>
   epoch.firstImplementationWrite === null || run.ref.index < epoch.firstImplementationWrite.runsFrom;
+
+/** One report's per-file results, split by whether each reaches a declared test file. */
+type SplitResults = Readonly<{
+  declared: ReadonlyMap<string, readonly TestFileResult[]>;
+  undeclared: readonly TestFileResult[];
+}>;
+
+/** A run's recorded per-file results split by the attribution rule (INV-5), or null for a run whose report records none. */
+function splitResults(
+  run: Readonly<{ report: TestRunFact["report"] }>,
+  testFiles: readonly string[],
+  repositoryRoot: string,
+): SplitResults | null {
+  const files = run.report?.files;
+  if (files?.kind !== "recorded") return null;
+  const byFile = new Map<string, TestFileResult[]>();
+  const undeclared: TestFileResult[] = [];
+  for (const result of files.results) {
+    const declared = attributeReportedFile(testFiles, result.file, repositoryRoot);
+    if (declared === null) undeclared.push(result);
+    else byFile.set(declared, [...(byFile.get(declared) ?? []), result]);
+  }
+  return Object.freeze({ declared: byFile, undeclared: Object.freeze(undeclared) });
+}
 
 /**
  * A run's recorded per-file results attributed to the declared `testFiles`
@@ -109,65 +156,72 @@ export const precedesFirstImplementationWrite = (epoch: EpochReading, run: Quali
  * no per-file results. A declared file the report did not list has no entry.
  * The test-files-pass rule (`test-files-run-verdict.ts`) reads runs through it too.
  */
-export function attributedResults(
+export const attributedResults = (
   run: Readonly<{ report: TestRunFact["report"] }>,
   testFiles: readonly string[],
   repositoryRoot: string,
-): ReadonlyMap<string, readonly TestFileResult[]> | null {
-  const files = run.report?.files;
-  if (files?.kind !== "recorded") return null;
-  const byFile = new Map<string, TestFileResult[]>();
-  for (const result of files.results) {
-    const declared = attributeReportedFile(testFiles, result.file, repositoryRoot);
-    if (declared !== null) byFile.set(declared, [...(byFile.get(declared) ?? []), result]);
-  }
-  return byFile;
+): ReadonlyMap<string, readonly TestFileResult[]> | null => splitResults(run, testFiles, repositoryRoot)?.declared ?? null;
+
+/** `splitResults` of a run that reports at least one file: a report that lists none says no more than one that records none. */
+function reportedResults(run: Pick<TestRunFact, "report">, testFiles: readonly string[], repositoryRoot: string): SplitResults | null {
+  const results = splitResults(run, testFiles, repositoryRoot);
+  return results === null || results.declared.size + results.undeclared.length === 0 ? null : results;
 }
 
 /**
  * One epoch read once: its qualifying runs (each with whether it ran over the
  * pre-implementation bytes, ADR-0127), its first write to a Task
  * implementation file (`ImplementationWrite`: a ledger write, or one a run's
- * observed bytes witness), and whether it holds a TestRun that did not qualify.
+ * observed bytes witness), whether it holds a TestRun that did not qualify,
+ * and which of those failed with no per-file result (`UnreportedFailure`).
  */
 export function readImplementationEpoch(
   events: readonly Evidence[],
-  classification: TestFileClassification,
+  { reportTargets, firstWriteTargets }: EpochFiles,
   repositoryRoot: string,
   policy: TestEvidencePolicy,
 ): EpochReading {
-  const implementationFiles = new Map(
-    classification.implementationFiles.map((file) => [normalizePlanPath(file), file] as const),
-  );
+  const writeTargets = new Map(firstWriteTargets.map((file) => [normalizePlanPath(file), file] as const));
   const qualifyingRuns: QualifyingRun[] = [];
+  const unreportedFailures: UnreportedFailure[] = [];
   let firstImplementationWrite: EpochReading["firstImplementationWrite"] = null;
   let holdsUntrustedRun = false;
   // Local accumulation over one ordered pass; nothing escapes but the frozen reading.
   for (const [index, event] of events.entries()) {
     if (event.kind === "FileWrite" && firstImplementationWrite === null) {
       const relative = repositoryRelative(normalizePlanPath(event.path), repositoryRoot);
-      const declared = relative === null ? undefined : implementationFiles.get(relative);
+      const declared = relative === null ? undefined : writeTargets.get(relative);
       if (declared !== undefined) firstImplementationWrite = ledgerWrite(declared, index);
     }
     if (event.kind !== "TestRun") continue;
     const admitted = admitsTestRun(policy, event);
     if (admitted && firstImplementationWrite === null) {
-      const written = runShowsImplementationWrite(policy, event, classification.implementationFiles);
+      const written = runShowsImplementationWrite(policy, event, firstWriteTargets);
       if (written !== null) firstImplementationWrite = observedWrite(written, index);
     }
-    const results = admitted ? attributedResults(event, classification.testFiles, repositoryRoot) : null;
-    if (results === null || event.exit === null) {
+    if (!admitted || event.exit === null) {
       holdsUntrustedRun = true;
       continue;
     }
-    qualifyingRuns.push(Object.freeze({
+    const run = {
       ref: Object.freeze({ index, command: event.command }),
       exit: event.exit,
-      results,
-      overPreImplementationBytes: redShowsPreImplementationBytes(policy, event, classification.implementationFiles),
-    }));
+      overPreImplementationBytes: redShowsPreImplementationBytes(policy, event, firstWriteTargets),
+    };
+    const results = reportedResults(event, reportTargets, repositoryRoot);
+    if (results === null) {
+      holdsUntrustedRun = true;
+      if (run.exit !== 0) unreportedFailures.push(Object.freeze(run));
+      continue;
+    }
+    qualifyingRuns.push(Object.freeze({ ...run, results: results.declared, undeclaredResults: results.undeclared }));
   }
-  return Object.freeze({ qualifyingRuns: Object.freeze(qualifyingRuns), firstImplementationWrite, holdsUntrustedRun });
+  return Object.freeze({
+    qualifyingRuns: Object.freeze(qualifyingRuns),
+    firstImplementationWrite,
+    unreportedFailures: Object.freeze(unreportedFailures),
+    holdsUntrustedRun,
+  });
 }
 
 /**
@@ -265,7 +319,8 @@ export function readRedThenGreen(
   policy: TestEvidencePolicy,
 ): RedThenGreenReading {
   if (classification.testFiles.length === 0) return NO_TEST_FILES_READING;
-  const epoch = readImplementationEpoch(events, classification, repositoryRoot, policy);
+  const files = { reportTargets: classification.testFiles, firstWriteTargets: classification.implementationFiles };
+  const epoch = readImplementationEpoch(events, files, repositoryRoot, policy);
   const reds = redsOf(epoch, classification);
   return Object.freeze({
     progress: progressOf(epoch, reds, classification),

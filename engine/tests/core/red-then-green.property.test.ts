@@ -13,7 +13,7 @@
 
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { judgeRedThenGreen } from "../../src/core/red-then-green";
+import { judgeRedThenGreen, readImplementationEpoch } from "../../src/core/red-then-green";
 import type {
   JudgeRedThenGreenFn,
   TestFileClassification,
@@ -291,6 +291,30 @@ describe("judgeRedThenGreen: worked cases", () => {
   it("FR-008: a green met only by a legacy fact reports untrusted-only", () => {
     expect(judge(renderAll(["red", "write-impl", "legacy-green"]), CLASSIFIED, ROOT, false, AGENT_COMMAND_EVIDENCE))
       .toEqual({ kind: "unproven", gap: { kind: "green-missing", untrustedOnly: true } });
+  });
+});
+
+// --- The epoch reading the three judges share ---
+
+describe("readImplementationEpoch: a run that shows no file never qualifies, and is never silent", () => {
+  const read = (steps: readonly Step[]) =>
+    readImplementationEpoch(renderAll(steps), { reportTargets: [TEST_A, TEST_B], firstWriteTargets: [IMPL] }, ROOT, AGENT_COMMAND_EVIDENCE);
+
+  it.each<[Step, readonly { index: number; exit: number }[]]>([
+    ["legacy-red", [{ index: 0, exit: 1 }]],
+    ["legacy-green", []],
+    ["fileless-red", [{ index: 0, exit: 1 }]],
+    ["fileless-green", []],
+    ["untrusted-red", []],
+  ])("%s is an untrusted run, a failure only when it is known to have failed", (step, failures) => {
+    const epoch = read([step]);
+    expect(epoch.qualifyingRuns).toEqual([]);
+    expect(epoch.holdsUntrustedRun).toBe(true);
+    expect(epoch.unreportedFailures.map(({ ref, exit }) => ({ index: ref.index, exit }))).toEqual(failures);
+  });
+
+  it("a qualifying run is neither", () => {
+    expect(read(["red", "green"])).toMatchObject({ holdsUntrustedRun: false, unreportedFailures: [] });
   });
 });
 

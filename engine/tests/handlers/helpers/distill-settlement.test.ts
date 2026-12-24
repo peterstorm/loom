@@ -13,7 +13,7 @@ import fc from "fast-check";
 import { DECLARED_ARTIFACT_BASELINE, type ArtifactBaseline } from "../../../src/core/artifact-baseline";
 import { sha256Bytes } from "../../../src/core/digest";
 import type { DistillSnapshotFailure, DistillSnapshotPort } from "../../../src/core/distill-snapshot";
-import { distillSnapshotRef } from "../../../src/core/distill-task";
+import { distillDispatchBlockers, distillSnapshotRef } from "../../../src/core/distill-task";
 import {
   buildTaskLocalByteObservation,
   environmentBlockDetail,
@@ -26,7 +26,15 @@ import {
   type ImplementationAttemptAuthority,
 } from "../../../src/core/implementation-completion";
 import { authorizeImplementationSpawn, createImplementationAttemptContext } from "../../../src/core/implementation-retry";
+import { remediateImplementationEscalation } from "../../../src/core/implementation-lifecycle";
 import { DISTILL_AGENT } from "../../../src/core/model-profiles";
+import type { LedgerObservation, TestFileResult } from "../../../src/core/red-then-green-types";
+import { deriveTaskImplementationDispatch } from "../../../src/core/task-implementation-dispatch";
+import { parseTaskReopeningArgs, reopenImplementedTasks } from "../../../src/core/task-reopening";
+import { checkImplementationProof } from "../../../src/core/wave-gate-checks";
+import { renderImplementationLifecycleError } from "../../../src/handlers/helpers/implementation-lifecycle-errors";
+import type { Evidence } from "../../../src/machine/types";
+import { failing, passing, testRun } from "../../fixtures/red-then-green-epochs";
 import {
   PI_STRUCTURED_EVIDENCE_POLICY,
   TRUSTED_LEDGER_ONLY_POLICY,
@@ -70,15 +78,15 @@ const baselineOf = (files: Files, artifacts: readonly string[]): ArtifactBaselin
 
 const ATTEMPT_BASELINE = baselineOf(START, SCOPE);
 
-function authorityFor(taskId: string, reservationId: string, baseline = ATTEMPT_BASELINE): ImplementationAttemptAuthority {
+function authorityFor(taskId: string, reservationId: string, semanticAttempt: 1 | 2 = 1): ImplementationAttemptAuthority {
   const parsed = createImplementationAttemptAuthority({
     taskId,
     wave: 1,
-    semanticAttempt: 1,
+    semanticAttempt,
     reservationId,
     headSha: "a".repeat(40),
     reservedAt: "2026-11-11T00:00:00.000Z",
-    taskScopeBaseline: baseline,
+    taskScopeBaseline: ATTEMPT_BASELINE,
     dirtySetBaseline: [],
   });
   if (!parsed.ok) throw new Error(parsed.error.errors.join("; "));
@@ -221,11 +229,13 @@ function world(attempt: ImplementationAttemptAuthority, options: WorldOptions = 
   return { files, ports, snapshots, calls, stored, observations: () => observations };
 }
 
-const settledTask = (settled: ExactImplementationSettlement): Task => {
-  const task = settled.application.state.tasks.find(({ id }) => id === "T3");
+const passTask = (state: TaskGraph): Task => {
+  const task = state.tasks.find(({ id }) => id === "T3");
   if (task === undefined) throw new Error("fixture: T3 missing after settlement");
   return task;
 };
+
+const settledTask = (settled: ExactImplementationSettlement): Task => passTask(settled.application.state);
 
 const restores = ({ calls }: World): readonly string[] => calls.filter((call) => call.startsWith("restore"));
 
@@ -541,6 +551,226 @@ describe("persisting a settlement and releasing its snapshot", () => {
         if (commitFails) expect(settled).toBeNull();
       },
     ), { numRuns: 80 });
+  });
+});
+
+describe("a Distill Task attempt whose starting code was red (ADR-0177)", () => {
+  const DECLARED_TEST = "tests/a.test.ts";
+  const OTHER_TEST = "tests/other.test.ts";
+  const ACCEPTANCE_TEST = "tests/pay.acceptance.test.ts";
+  const RED_RUN = "npx vitest run";
+  const run = (...results: readonly TestFileResult[]): Evidence =>
+    testRun(RED_RUN, results.some(({ failed }) => failed > 0) ? 1 : 0, results);
+  const edit: Evidence = { kind: "FileWrite", path: "src/a.ts", via: "tool" };
+  const slugOf = (label: string): string => label.replace(/\W+/g, "-");
+  const RED = run(failing(DECLARED_TEST));
+  const GREEN = run(passing(DECLARED_TEST));
+  const CRASHED = testRun(RED_RUN, 1, null);
+
+  /** The Wave with a sibling that also declares `DECLARED_TEST`. */
+  const waveGraph = (attempt: ImplementationAttemptAuthority): TaskGraph => {
+    const graph = graphWith(attempt, DISTILL_AGENT);
+    return {
+      ...graph,
+      tasks: graph.tasks.map((task) => task.id === "T1"
+        ? siblingTaskFixture({ id: "T1", status: "implemented", file_list: ["src/a.ts", DECLARED_TEST] })
+        : task),
+    };
+  };
+  /** Settle `attempt` over `events`; the pass edited its scope exactly when `events` holds a write. */
+  function settleOver(
+    state: TaskGraph,
+    attempt: ImplementationAttemptAuthority,
+    ledger: LedgerObservation,
+    testResult: TaskTestResult = TRUSTED_PASS,
+  ) {
+    const w = world(attempt);
+    const edited = ledger.kind === "read" && ledger.events.includes(edit);
+    if (edited) w.files.set("src/a.ts", "a distilled\n");
+    const facts = { ...factsFor(attempt, testResult, edited ? ["src/a.ts"] : []), ledger };
+    return { w, settled: settleExactImplementation(state, facts, w.ports, w.snapshots) };
+  }
+  const first = (label: string, events: readonly Evidence[], testResult?: TaskTestResult) => {
+    const attempt = authorityFor("T3", `distill-red-${label}`);
+    return settleOver(waveGraph(attempt), attempt, { kind: "read", events }, testResult);
+  };
+
+  const NOT_RERUN = "proof:distill-baseline-unproven:baseline-not-rerun";
+  const RUN_FAILED = "proof:distill-baseline-unproven:baseline-run-failed";
+  const redKind = (...shown: readonly string[]) =>
+    `proof:distill-baseline-unproven:baseline-red ${JSON.stringify({ omitted: 0, shown })}`;
+  const refused = (kind: "retry-required" | "escalation-required", ...failureKinds: readonly string[]) =>
+    ({ kind: "applied", transition: { kind, basis: "judged", receipt: { failureKinds } } });
+  const IMPLEMENTED = { kind: "applied", transition: { kind: "implemented" } };
+
+  it("fails a pass that changed nothing", () => {
+    const { settled, w } = first("unchanged", [RED]);
+
+    expect(settled.application).toMatchObject(refused("retry-required", redKind(DECLARED_TEST)));
+    expect(settledTask(settled)).toMatchObject({
+      status: "pending", retry_count: 1,
+      proof: { state: "failed", failures: [{ kind: "distill-baseline-unproven", gap: { kind: "baseline-red", run: { index: 0, command: RED_RUN }, files: [DECLARED_TEST] } }] },
+    });
+    expect(restores(w)).toEqual([]);
+    expect(checkImplementationProof([settledTask(settled)])).toMatchObject({
+      passed: false, reason: expect.stringContaining(`distill-baseline-unproven:baseline-red (${DECLARED_TEST})`),
+    });
+  });
+
+  it("restores and still fails a pass that edited the red code to green", () => {
+    const { settled, w } = first("edited-green", [RED, edit, GREEN]);
+
+    expect(settled.application).toMatchObject(refused("retry-required", redKind(DECLARED_TEST)));
+    expect(Object.fromEntries(w.files)).toEqual(Object.fromEntries(START));
+    expect(restores(w)).toHaveLength(1);
+    expect(w.observations()).toBe(2);
+    expect(protectedGraphFixture(JSON.parse(JSON.stringify(settled.application.state))).tasks.find(({ id }) => id === "T3"))
+      .toMatchObject({ status: "pending", files_modified: [] });
+  });
+
+  it.each<[string, readonly Evidence[], typeof IMPLEMENTED | ReturnType<typeof refused>]>([
+    ["a red the pass re-ran green before editing", [RED, GREEN, edit, GREEN], IMPLEMENTED],
+    ["a run narrowed past a red file a sibling declares", [RED, run(passing(OTHER_TEST))], refused("retry-required", redKind(DECLARED_TEST))],
+    ["an unrelated failure, then a run over the covering tests", [run(passing(DECLARED_TEST), failing(OTHER_TEST)), GREEN], IMPLEMENTED],
+    ["an unrelated failure in its last run", [run(passing(DECLARED_TEST), failing(OTHER_TEST))], refused("retry-required", redKind(OTHER_TEST))],
+    ["a red run after its first edit", [edit, RED, GREEN], IMPLEMENTED],
+    ["no run at all", [], IMPLEMENTED],
+    ["a last run that crashed before it reported a test", [GREEN, CRASHED], refused("retry-required", RUN_FAILED)],
+    ["a crashed run, then one that passes", [CRASHED, GREEN], IMPLEMENTED],
+  ])("judges %s", (label, events, outcome) => {
+    expect(first(slugOf(label), events).settled.application).toMatchObject(outcome);
+  });
+
+  it("lets a covering run drop a failing file only a Task of another Wave declares", () => {
+    const attempt = authorityFor("T3", "distill-red-other-wave");
+    const graph = waveGraph(attempt);
+    const state = { ...graph, tasks: [...graph.tasks, siblingTaskFixture({ id: "T4", wave: 2, file_list: ["src/d.ts", OTHER_TEST] })] };
+    const events = [run(passing(DECLARED_TEST), failing(OTHER_TEST)), GREEN];
+
+    expect(settleOver(state, attempt, { kind: "read", events }).settled.application).toMatchObject(IMPLEMENTED);
+  });
+
+  it("does not count the acceptance file of a contract whose red window the pass runs in", () => {
+    const attempt = authorityFor("T3", "distill-red-window");
+    const graph = waveGraph(attempt);
+    const state: TaskGraph = {
+      ...graph,
+      tasks: [...graph.tasks, siblingTaskFixture({ id: "T4", wave: 2, spec_anchors: ["AS-001"], spec_contributions: [] })],
+      acceptance_contracts: [{
+        schemaVersion: 1, id: "CT-1", title: "Pay", statement: "One call pays once.", contractTask: "T1",
+        types: { kind: "file", path: "src/a.ts" }, acceptance: [{ path: ACCEPTANCE_TEST, anchors: ["AS-001"] }],
+        supportedDomain: null, freeze: { state: "awaiting-red" }, revisions: [],
+      }],
+    };
+    const settle = (events: readonly Evidence[]) => settleOver(state, attempt, { kind: "read", events }).settled.application;
+
+    expect(settle([run(passing(DECLARED_TEST), failing(ACCEPTANCE_TEST))])).toMatchObject(IMPLEMENTED);
+    expect(settle([run(failing(DECLARED_TEST), failing(ACCEPTANCE_TEST))])).toMatchObject(refused("retry-required", redKind(DECLARED_TEST)));
+  });
+
+  it("settles an unreadable ledger as infrastructure, spending no attempt", () => {
+    const attempt = authorityFor("T3", "distill-red-unreadable");
+    const { settled } = settleOver(waveGraph(attempt), attempt, { kind: "unreadable", reason: "ledger line 3 is torn" });
+
+    expect(settled.application).toMatchObject({
+      kind: "applied", transition: { kind: "infrastructure-blocked", receipt: { consumesSemanticAttempt: false } },
+    });
+    expect(environmentBlockDetail(settled.application)).toContain("ledger line 3 is torn");
+  });
+
+  /** `settled`'s graph with T3 dispatched again as `attempt`, under the appendix its lineage owes now. */
+  function dispatchedAgain(state: TaskGraph, attempt: ImplementationAttemptAuthority): TaskGraph {
+    const task = passTask(state);
+    const derivation = deriveTaskImplementationDispatch(task, undefined);
+    if (derivation.kind !== "dispatch") throw new Error(`fixture: T3 is owed no dispatch (${derivation.kind})`);
+    const prompt = `Task ID: T3\n${derivation.dispatch.promptAppendix ?? ""}`;
+    const admission = authorizeImplementationSpawn(task, prompt, undefined);
+    if (!admission.ok) throw new Error(admission.error);
+    const reserved: Task = {
+      ...task,
+      active_implementation_attempt: attempt,
+      attempt_artifact_baseline: ATTEMPT_BASELINE,
+      attempt_repository_baseline: [],
+      reserved_at: attempt.reservedAt,
+      active_implementation_context: createImplementationAttemptContext({ authority: attempt, prompt, admission }),
+    };
+    return { ...state, executing_tasks: ["T3"], tasks: state.tasks.map((other) => other.id === "T3" ? reserved : other) };
+  }
+  /** A second attempt over `events`, after a first that found the baseline red. */
+  const second = (label: string, events: readonly Evidence[]) => {
+    const attempt = authorityFor("T3", `distill-red-again-${label}`, 2);
+    const state = dispatchedAgain(first(label, [RED]).settled.application.state, attempt);
+    return settleOver(state, attempt, { kind: "read", events }).settled;
+  };
+
+  it("tells the retry which files were red, and that it must run them first", () => {
+    const derivation = deriveTaskImplementationDispatch(passTask(first("appendix", [RED]).settled.application.state), undefined);
+
+    expect(derivation).toMatchObject({ kind: "dispatch" });
+    const appendix = derivation.kind === "dispatch" ? derivation.dispatch.promptAppendix : null;
+    expect(appendix).toContain(`showed these test files failing:\n  - ${DECLARED_TEST}\nRun them before any edit`);
+  });
+
+  it.each<[string, readonly Evidence[], typeof IMPLEMENTED | ReturnType<typeof refused>]>([
+    ["a green rerun", [GREEN], IMPLEMENTED],
+    ["no run", [], refused("escalation-required", NOT_RERUN)],
+    ["a run only after its first edit", [edit, GREEN], refused("escalation-required", NOT_RERUN)],
+    ["a baseline still red", [RED], refused("escalation-required", redKind(DECLARED_TEST))],
+    ["a rerun that crashed before it reported a test", [CRASHED], refused("escalation-required", RUN_FAILED)],
+  ])("judges a retry with %s", (label, events, outcome) => {
+    expect(second(slugOf(label), events).application).toMatchObject(outcome);
+  });
+
+  it("fails a retry that changed nothing and ran only another file green, leaving out the red file a sibling declares", () => {
+    const settled = second("left-out", [run(passing(OTHER_TEST))]);
+
+    expect(settled.application).toMatchObject(refused("escalation-required", NOT_RERUN));
+    expect(settledTask(settled)).toMatchObject({
+      proof: { state: "failed", failures: [{ kind: "distill-baseline-unproven", gap: { kind: "baseline-not-rerun", files: [DECLARED_TEST] } }] },
+    });
+    expect(checkImplementationProof([settledTask(settled)])).toMatchObject({
+      passed: false, reason: expect.stringContaining(`distill-baseline-unproven:baseline-not-rerun (${DECLARED_TEST})`),
+    });
+  });
+
+  it("owes a retry a run that reports its results after a baseline run that reported none", () => {
+    const failed = first("crashed-first", [CRASHED]).settled.application;
+    expect(failed).toMatchObject(refused("retry-required", RUN_FAILED));
+    const retry = (label: string, events: readonly Evidence[]) => {
+      const attempt = authorityFor("T3", `distill-red-crashed-${label}`, 2);
+      return settleOver(dispatchedAgain(failed.state, attempt), attempt, { kind: "read", events }).settled.application;
+    };
+
+    expect(retry("none", [])).toMatchObject(refused("escalation-required", NOT_RERUN));
+    expect(retry("green", [GREEN])).toMatchObject(IMPLEMENTED);
+  });
+
+  it.each<[string, () => TaskGraph]>([
+    ["failed", () => first("reopen-failed", [RED]).settled.application.state],
+    ["escalated", () => second("reopen-escalated", [RED]).application.state],
+  ])("lets the operator reopen the sibling whose code is wrong while the pass is %s, and leaves the pass as it is", (_label, stateOf) => {
+    const state = stateOf();
+    const reopened = reopenImplementedTasks(state, value(parseTaskReopeningArgs(["--wave", "1", "--task", "T1", "--reason", "tests/a.test.ts fails"])));
+
+    if (!reopened.ok) throw new Error(reopened.error.message);
+    if (reopened.value.kind !== "reopened") throw new Error("expected a committed reopening");
+    expect(reopened.value.audit.reopenedTaskIds).toEqual(["T1"]);
+    expect(passTask(reopened.value.graph)).toEqual(passTask(state));
+    expect(distillDispatchBlockers(reopened.value.graph.tasks, new Set(), passTask(reopened.value.graph))).toEqual(["T1"]);
+  });
+
+  it("owes no rerun once an escalation was remediated: the fresh lineage starts over", () => {
+    const escalated = second("remediated", [RED]).application;
+    const terminal = passTask(escalated.state).implementation_attempt_history?.at(-1);
+    if (terminal === undefined) throw new Error("fixture: no terminal receipt");
+    const remediated = remediateImplementationEscalation(passTask(escalated.state), {
+      executing: false, terminalReceiptId: terminal.receiptId, observedAt: "2026-11-11T00:02:00.000Z",
+    });
+    if (!remediated.ok) throw new Error(renderImplementationLifecycleError(remediated.error));
+    const state = { ...escalated.state, tasks: escalated.state.tasks.map((task) => task.id === "T3" ? remediated.value.task : task) };
+    const attempt = authorityFor("T3", "distill-red-fresh-lineage");
+
+    expect(settleOver(dispatchedAgain(state, attempt), attempt, { kind: "read", events: [] }).settled.application).toMatchObject(IMPLEMENTED);
   });
 });
 

@@ -29,6 +29,8 @@ import {
 import type { DomainResult, NonEmpty } from "../../core/orchestration-contract";
 import { environmentFault, type EnvironmentFault, type EnvironmentFaultKind } from "../../core/attempt-fault";
 import { owedTestFilesPass, refactorScopeOfProof, type ProofEvaluationPolicy } from "../../core/proof-obligations";
+import { judgeDistillBaseline, type DistillBaselineObservation } from "../../core/distill-baseline";
+import { distillBaselineQuestion } from "../../core/distill-baseline-question";
 import { judgeGreenBaseline, type GreenBaselineObservation } from "../../core/green-baseline";
 import { installAttemptOf } from "../../orchestration/attempt-settlement";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../../orchestration/distill-snapshot";
@@ -279,6 +281,29 @@ function judgeAttemptGreenBaseline(
   };
 }
 
+/**
+ * The distill baseline for one settlement (ADR-0177): only a Distill Task
+ * consults the ledger, judged over its own scope and its Wave's files in the
+ * epoch this attempt's transport observed. An unreadable ledger is
+ * infrastructure, as it is for I6.
+ */
+function judgeAttemptDistillBaseline(
+  state: TaskGraph,
+  task: Task,
+  facts: ExactImplementationTransportFacts,
+  repositoryRoot: string,
+): LedgerJudgment<DistillBaselineObservation> {
+  if (!isDistillTask(task)) return { kind: "not-owed" };
+  const { ledger } = facts;
+  if (ledger.kind === "unreadable") return unreadableLedger(task, facts, ledger.reason);
+  return {
+    kind: "judged",
+    observation: judgeDistillBaseline(
+      ledger.events, distillBaselineQuestion(state, task), repositoryRoot, testEvidencePolicyAt(state.test_evidence, repositoryRoot, task),
+    ),
+  };
+}
+
 /** One live attempt, proven current and owed a settlement: what every observation below reads. */
 type SettlementContext = Readonly<{
   state: TaskGraph;
@@ -343,15 +368,38 @@ function observeAttemptBytes(context: SettlementContext): Observed<TaskLocalByte
     : observed(bytes);
 }
 
-/** What the transport did not carry and the shell observes: new tests, I6, test-files-pass, the green baseline, the contract observation and the lint of the changed files. */
-type ObservedAttemptEvidence = Pick<IncomingImplementationEvidence, "newTests" | "redThenGreen" | "testFilesPass" | "greenBaseline" | "contractTask" | "changedFileLint">;
+/** The judgments of the attempt epoch's ledger, each present exactly when the Task owes it. */
+type LedgerJudgments = Pick<IncomingImplementationEvidence, "redThenGreen" | "testFilesPass" | "greenBaseline" | "distillBaseline">;
 
-/** New-test evidence, the I6, test-files-pass and green-baseline judgments and the Task's contract observation (conformance and freeze holds). */
+/** I6, test-files-pass, the green baseline and the distill baseline, or the infrastructure settlement of the first the environment withheld. */
+function judgeAttemptLedger(context: SettlementContext, bytes: TaskLocalByteObservation): Observed<LedgerJudgments> {
+  const { state, task, duty, facts, ports } = context;
+  const { root } = ports.repository;
+  const redThenGreen = judgeAttemptRedThenGreen(task, duty, facts, root, state.test_evidence);
+  if (redThenGreen.kind === "unavailable") return withheld(unavailable(state, facts, redThenGreen.fault, bytes));
+  const testFilesPass = judgeAttemptTestFilesPass(task, facts, root, state.test_evidence);
+  if (testFilesPass.kind === "unavailable") return withheld(unavailable(state, facts, testFilesPass.fault, bytes));
+  const greenBaseline = judgeAttemptGreenBaseline(task, facts, root, state.test_evidence);
+  if (greenBaseline.kind === "unavailable") return withheld(unavailable(state, facts, greenBaseline.fault, bytes));
+  const distillBaseline = judgeAttemptDistillBaseline(state, task, facts, root);
+  if (distillBaseline.kind === "unavailable") return withheld(unavailable(state, facts, distillBaseline.fault, bytes));
+  return observed({
+    ...(redThenGreen.kind === "judged" ? { redThenGreen: redThenGreen.observation } : {}),
+    ...(testFilesPass.kind === "judged" ? { testFilesPass: testFilesPass.observation } : {}),
+    ...(greenBaseline.kind === "judged" ? { greenBaseline: greenBaseline.observation } : {}),
+    ...(distillBaseline.kind === "judged" ? { distillBaseline: distillBaseline.observation } : {}),
+  });
+}
+
+/** What the transport did not carry and the shell observes: new tests, the ledger judgments, the contract observation and the lint of the changed files. */
+type ObservedAttemptEvidence = LedgerJudgments & Pick<IncomingImplementationEvidence, "newTests" | "contractTask" | "changedFileLint">;
+
+/** New-test evidence, the ledger judgments and the Task's contract observation (conformance and freeze holds). */
 function observeAttemptEvidence(
   context: SettlementContext,
   bytes: TaskLocalByteObservation,
 ): Observed<ObservedAttemptEvidence> {
-  const { state, task, duty, facts, ports } = context;
+  const { state, task, facts, ports } = context;
   let newTests: NewTestObservationResult<NewTestEvidence>;
   try {
     newTests = ports.newTests.collect({
@@ -373,12 +421,8 @@ function observeAttemptEvidence(
     return withheldBecause(context, "new-test-observation-unavailable", "new-test observation",
       describeNewTestObservationError(newTests.error), bytes);
   }
-  const redThenGreen = judgeAttemptRedThenGreen(task, duty, facts, ports.repository.root, state.test_evidence);
-  if (redThenGreen.kind === "unavailable") return withheld(unavailable(state, facts, redThenGreen.fault, bytes));
-  const testFilesPass = judgeAttemptTestFilesPass(task, facts, ports.repository.root, state.test_evidence);
-  if (testFilesPass.kind === "unavailable") return withheld(unavailable(state, facts, testFilesPass.fault, bytes));
-  const greenBaseline = judgeAttemptGreenBaseline(task, facts, ports.repository.root, state.test_evidence);
-  if (greenBaseline.kind === "unavailable") return withheld(unavailable(state, facts, greenBaseline.fault, bytes));
+  const judged = judgeAttemptLedger(context, bytes);
+  if (!judged.ok) return judged;
   // Conformance against the frozen contracts (AD-5, INV-5) and the frozen
   // paths a contract writer holds (ADR-0104), in one read; a read failure is infrastructure.
   const contractTask = observeContractTask(ports.repository.root, state, task);
@@ -392,9 +436,7 @@ function observeAttemptEvidence(
   }
   return observed({
     newTests: newTests.value,
-    ...(redThenGreen.kind === "judged" ? { redThenGreen: redThenGreen.observation } : {}),
-    ...(testFilesPass.kind === "judged" ? { testFilesPass: testFilesPass.observation } : {}),
-    ...(greenBaseline.kind === "judged" ? { greenBaseline: greenBaseline.observation } : {}),
+    ...judged.value,
     contractTask: contractTask.value,
     changedFileLint: lint.value,
   });

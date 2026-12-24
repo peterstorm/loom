@@ -6,7 +6,7 @@
 import { lintFindingOf } from "../../src/core/changed-file-lint";
 import { describe, expect, it } from "vitest";
 import { proofFailureKind } from "../../src/core/implementation-completion";
-import { contractViolatedFailureKind, type ProofFailure } from "../../src/core/proof-obligations";
+import { contractViolatedFailureKind, parseProofFailure, type ProofFailure } from "../../src/core/proof-obligations";
 
 type Case = Readonly<{ failure: ProofFailure; label: string }>;
 
@@ -71,11 +71,25 @@ const CASES: { readonly [Kind in ProofFailure["kind"]]: Case } = {
     failure: { kind: "green-baseline-unproven", gap: { kind: "green-missing", untrustedOnly: false } },
     label: "proof:green-baseline-unproven:green-missing",
   },
+  "distill-baseline-unproven": {
+    failure: { kind: "distill-baseline-unproven", gap: { kind: "baseline-red", run: { index: 0, command: "run" }, files: ["src/order.test.ts"] } },
+    label: 'proof:distill-baseline-unproven:baseline-red {"omitted":0,"shown":["src/order.test.ts"]}',
+  },
 };
 
 describe("proofFailureKind", () => {
   it.each(Object.entries(CASES))("mints the receipt label for %s", (_kind, { failure, label }) => {
     expect(proofFailureKind(failure)).toBe(label);
+  });
+
+  it.each(Object.entries(CASES))("reads a stored %s back", (_kind, { failure }) => {
+    expect(parseProofFailure(JSON.parse(JSON.stringify(failure)))).toEqual({ ok: true, value: failure });
+  });
+
+  it("reads a test-files-pass failure back with the exit of the run it names, and refuses exit 0", () => {
+    const failure = (exit: number) => ({ kind: "test-files-pass-unproven", gap: { kind: "runner-exit-nonzero", run: { index: 3, command: "run" }, exit } });
+    expect(parseProofFailure(failure(2))).toEqual({ ok: true, value: failure(2) });
+    expect(parseProofFailure(failure(0))).toMatchObject({ ok: false });
   });
 
   it("names an I6 failure by its unmet step", () => {
@@ -88,6 +102,15 @@ describe("proofFailureKind", () => {
       .toBe("proof:green-baseline-unproven:implementation-write-missing");
     expect(proofFailureKind({ kind: "green-baseline-unproven", gap: { kind: "ledger-unavailable" } }))
       .toBe("proof:green-baseline-unproven:ledger-unavailable");
+  });
+
+  it("names a distill-baseline failure with no failing file by its gap alone", () => {
+    expect(proofFailureKind({ kind: "distill-baseline-unproven", gap: { kind: "baseline-not-rerun", files: [] } }))
+      .toBe("proof:distill-baseline-unproven:baseline-not-rerun");
+    expect(proofFailureKind({ kind: "distill-baseline-unproven", gap: { kind: "baseline-run-failed", run: { index: 0, command: "npx vitest run" }, exit: 1 } }))
+      .toBe("proof:distill-baseline-unproven:baseline-run-failed");
+    expect(proofFailureKind({ kind: "distill-baseline-unproven", gap: { kind: "ledger-unavailable" } }))
+      .toBe("proof:distill-baseline-unproven:ledger-unavailable");
   });
 
   it("names a test-files-pass failure by its gap", () => {

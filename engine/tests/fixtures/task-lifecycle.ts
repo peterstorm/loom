@@ -344,7 +344,7 @@ export function siblingTaskFixture({ id, ...overrides }: SiblingTaskFixtureInput
 export function satisfiedDistillProof(scope: readonly string[]): SatisfiedTaskProof {
   const evaluated = evaluateTaskProof(
     { verificationPolicy: DISTILL_VERIFICATION_POLICY, declaredArtifacts: scope, declaredArtifactExpectation: "preserved" },
-    observedEvidence({ taskCompleted: true, filesModified: [] }),
+    observedEvidence({ taskCompleted: true, filesModified: [], distillBaseline: { kind: "no-baseline-run" } }),
   );
   if (evaluated.state !== "satisfied") throw new Error(`satisfied distill proof fixture is ${evaluated.state}`);
   return evaluated;

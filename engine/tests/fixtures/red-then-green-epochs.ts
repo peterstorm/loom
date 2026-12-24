@@ -89,6 +89,8 @@ export const STEPS = [
   "reportless",       // non-qualifying: no structured report
   "legacy-red",       // non-qualifying: no per-file results
   "legacy-green",     // non-qualifying: no per-file results
+  "fileless-red",     // non-qualifying: exit 1, a report that lists no file (Vitest JSON when a filter matches none)
+  "fileless-green",   // non-qualifying: exit 0, a report that lists no file
   "write-test",       // FileWrite to a Task test file
   "write-impl",       // FileWrite (tool) to a Task implementation file
   "shell-write-impl", // FileWrite (shell) to a Task implementation file
@@ -121,6 +123,8 @@ export function render(step: Step, index: number): Evidence {
     .with("reportless", () => testRun(command, 0, null))
     .with("legacy-red", () => testRun(command, 1, "unrecorded"))
     .with("legacy-green", () => testRun(command, 0, "unrecorded"))
+    .with("fileless-red", () => testRun(command, 1, [], "vitest-json"))
+    .with("fileless-green", () => testRun(command, 0, [], "vitest-json"))
     .with("write-test", () => ({ kind: "FileWrite", path: TEST_A, via: "tool" }))
     .with("write-impl", () => ({ kind: "FileWrite", path: IMPL, via: "tool" }))
     .with("shell-write-impl", () => ({ kind: "FileWrite", path: IMPL, via: "shell" }))
@@ -137,7 +141,7 @@ export const renderAll = (steps: readonly Step[]): readonly Evidence[] => steps.
 // --- The reference model, over abstract steps only ---
 
 export const IMPLEMENTATION_WRITES: ReadonlySet<Step> = new Set(["write-impl", "shell-write-impl", "absolute-write-impl", "write-fixture"]);
-export const NON_QUALIFYING_RUNS: ReadonlySet<Step> = new Set(["untrusted-red", "untrusted-green", "reportless", "legacy-red", "legacy-green"]);
+export const NON_QUALIFYING_RUNS: ReadonlySet<Step> = new Set(["untrusted-red", "untrusted-green", "reportless", "legacy-red", "legacy-green", "fileless-red", "fileless-green"]);
 export const WRITE_STEPS: readonly Step[] = ["write-test", "write-impl", "shell-write-impl", "absolute-write-impl", "write-fixture", "write-outside", "foreign-absolute-write"];
 
 function writtenPath(step: Step): string {

@@ -11,6 +11,7 @@ import {
   type ContractConformance,
 } from "./skeleton/conformance-verdict";
 import { declaredAsGone } from "./declared-deletions";
+import type { DistillBaselineGap, DistillBaselineObservation } from "./distill-baseline";
 import type { GreenBaselineGap, GreenBaselineObservation } from "./green-baseline";
 import { classifyTaskFiles, type FrozenTestFiles } from "./test-file-classification";
 import type { JudgedTestFilesPassGap, TestFileGap, TestFilesPassGap, TestFilesPassObservation } from "./test-files-pass";
@@ -496,6 +497,12 @@ export interface ObservedProofFacts {
    */
   readonly greenBaseline?: GreenBaselineObservation;
   /**
+   * The distill-baseline judgment over the attempt epoch's ledger (ADR-0177),
+   * present when the Task is a Distill Task and the settlement shell judged
+   * its ledger. Absent, `behaviour-preserved` fails as `ledger-unavailable`.
+   */
+  readonly distillBaseline?: DistillBaselineObservation;
+  /**
    * What the settlement shell observed of the Task against the Acceptance
    * Contracts. Required: both settlement paths (the exact settlement and
    * reconcile) decide it through one call to `observeContractTask`, so no path
@@ -575,7 +582,9 @@ export type ProofFailure =
   /** No scope implementation file changed since the refactor reopening (ADR-0151). */
   | Readonly<{ kind: "implementation-not-changed" }>
   /** No qualifying green over the pre-implementation bytes preceded the first implementation write (ADR-0151). */
-  | Readonly<{ kind: "green-baseline-unproven"; gap: GreenBaselineGap }>;
+  | Readonly<{ kind: "green-baseline-unproven"; gap: GreenBaselineGap }>
+  /** The tests failed over the code a distill pass started from, or its retry never ran them again (ADR-0177). */
+  | Readonly<{ kind: "distill-baseline-unproven"; gap: DistillBaselineGap }>;
 
 /** The base ProofFailure kinds whose minted `proof:` labels mark a retry
  *  receipt as terminal attestation drift. `satisfies` binds each entry to a
@@ -1131,8 +1140,16 @@ const declaredChangedArtifacts = (obligations: readonly ProofObligation[]): read
 
 const REGRESSION_OBLIGATION = Object.freeze({ kind: "regression-test-pass" as const });
 
+/** Why the judgment of the starting code refuses a distill pass, or null when it does not (ADR-0177). No judgment at all is a refusal. */
+const distillBaselineGapOf = (observation: DistillBaselineObservation | undefined): DistillBaselineGap | null => {
+  if (observation === undefined) return Object.freeze({ kind: "ledger-unavailable" });
+  return observation.kind === "unproven" ? observation.gap : null;
+};
+
 /**
- * The `behaviour-preserved` arm (ADR-0068). An attempt that left the scope as
+ * The `behaviour-preserved` arm (ADR-0068). The code the pass started from is
+ * judged first (ADR-0177): over a red baseline no later basis counts.
+ * Otherwise, an attempt that left the scope as
  * its baseline captured it preserved behaviour trivially, whether it never
  * wrote or the engine restored it. One that changed the scope owes what an
  * implementation attempt owes for the same bytes: no contract violation in a
@@ -1149,6 +1166,8 @@ const evaluateBehaviourPreserved = (
     obligation,
     evidence: Object.freeze({ kind: "behaviour-preserved", basis: Object.freeze(basis) }),
   });
+  const gap = distillBaselineGapOf(observed.distillBaseline);
+  if (gap !== null) return Object.freeze({ state: "failed", obligation, failure: Object.freeze({ kind: "distill-baseline-unproven", gap }) });
   if (observed.restoredAfter !== undefined) return satisfied({ kind: "restored", after: observed.restoredAfter });
   if (observed.filesModified.length === 0) return satisfied({ kind: "unchanged" });
   const violated = observed.filesModified.flatMap((artifact) => {
@@ -1822,6 +1841,15 @@ function parseRunRef(raw: unknown, path: string): ProofParseResult<RunRef> {
   });
 }
 
+/** A run that exited non-zero, with its exit code. */
+function parseFailedRun(raw: Record<string, unknown>, path: string): ProofParseResult<Readonly<{ run: RunRef; exit: number }>> {
+  const run = parseRunRef(raw.run, `${path}.run`);
+  const exit = typeof raw.exit === "number" && Number.isSafeInteger(raw.exit) && raw.exit !== 0 ? raw.exit : null;
+  return run.ok && exit !== null
+    ? ok(Object.freeze({ run: run.value, exit }))
+    : fail([...(run.ok ? [] : run.errors), ...(exit !== null ? [] : [`${path}.exit must be a non-zero safe integer`])]);
+}
+
 type RedThenGreenFacts = Readonly<{ red: RunRef; implementationWrite: string; green: RunRef }>;
 
 /** The three ordered I6 facts: a red run, an implementation write, then a later green run. */
@@ -1926,6 +1954,57 @@ function parseGreenBaselineObservation(raw: unknown, path = "greenBaseline"): Pr
   return fail([`${path}.kind must be shown or unproven`]);
 }
 
+function parseDistillBaselineGap(raw: unknown, path = "gap"): ProofParseResult<DistillBaselineGap> {
+  if (!isRecord(raw)) return fail([`${path} must be an object`]);
+  // `raw.kind` is wire data, an open domain: `.otherwise` names the unknown kind.
+  return match(raw.kind)
+    .returnType<ProofParseResult<DistillBaselineGap>>()
+    .with("ledger-unavailable", (kind) =>
+      parseExactRecordArm<DistillBaselineGap>(raw, path, ["kind"], () => ok(Object.freeze({ kind }))))
+    .with("baseline-not-rerun", (kind) =>
+      parseExactRecordArm<DistillBaselineGap>(raw, path, ["kind", "files"], () => {
+        const files = parseDistinctPaths(raw.files, `${path}.files`);
+        return files.ok ? ok(Object.freeze({ kind, files: files.value })) : files;
+      }))
+    .with("baseline-run-failed", (kind) =>
+      parseExactRecordArm<DistillBaselineGap>(raw, path, ["kind", "run", "exit"], () => {
+        const failed = parseFailedRun(raw, path);
+        return failed.ok ? ok(Object.freeze({ kind, ...failed.value })) : failed;
+      }))
+    .with("baseline-red", (kind) =>
+      parseExactRecordArm<DistillBaselineGap>(raw, path, ["kind", "run", "files"], () => {
+        const run = parseRunRef(raw.run, `${path}.run`);
+        const files = parseNonEmptyDistinctPaths(raw.files, `${path}.files`);
+        return run.ok && files.ok
+          ? ok(Object.freeze({ kind, run: run.value, files: files.value }))
+          : fail([run, files].flatMap((parsed) => parsed.ok ? [] : parsed.errors));
+      }))
+    .otherwise(() => fail([`${path}.kind is not a recognized distill-baseline gap`]));
+}
+
+function parseDistillBaselineObservation(raw: unknown, path = "distillBaseline"): ProofParseResult<DistillBaselineObservation> {
+  if (!isRecord(raw)) return fail([`${path} must be an object`]);
+  // `raw.kind` is wire data, an open domain: `.otherwise` names the unknown kind.
+  return match(raw.kind)
+    .returnType<ProofParseResult<DistillBaselineObservation>>()
+    .with("no-baseline-run", (kind) =>
+      parseExactRecordArm<DistillBaselineObservation>(raw, path, ["kind"], () => ok(Object.freeze({ kind }))))
+    .with("not-red", (kind) =>
+      parseExactRecordArm<DistillBaselineObservation>(raw, path, ["kind", "run"], () => {
+        const run = parseRunRef(raw.run, `${path}.run`);
+        return run.ok ? ok(Object.freeze({ kind, run: run.value })) : run;
+      }))
+    .with("unproven", (kind) =>
+      parseExactRecordArm<DistillBaselineObservation>(raw, path, ["kind", "gap"], () => {
+        const gap = parseDistillBaselineGap(raw.gap, `${path}.gap`);
+        if (!gap.ok) return gap;
+        return gap.value.kind === "ledger-unavailable"
+          ? fail([`${path}.gap.kind ledger-unavailable is minted by proof evaluation, never by the judge`])
+          : ok(Object.freeze({ kind, gap: gap.value }));
+      }))
+    .otherwise(() => fail([`${path}.kind must be not-red, no-baseline-run or unproven`]));
+}
+
 type TestFilesPassFacts = Readonly<{ run: RunRef; lastTestWrite: string | null }>;
 
 /** The passing run and the last test write it followed (null: the epoch wrote no scope test file). */
@@ -1981,12 +2060,8 @@ function parseTestFilesPassGap(raw: unknown, path = "gap"): ProofParseResult<Tes
           : fail([`${path}.failed must be a positive safe integer`])))
     .with("runner-exit-nonzero", (kind) =>
       parseExactRecordArm<TestFilesPassGap>(raw, path, ["kind", "run", "exit"], () => {
-        const run = parseRunRef(raw.run, `${path}.run`);
-        const exitValid = typeof raw.exit === "number" && Number.isSafeInteger(raw.exit) && raw.exit !== 0;
-        if (!run.ok || !exitValid) {
-          return fail([...(run.ok ? [] : run.errors), ...(exitValid ? [] : [`${path}.exit must be a non-zero safe integer`])]);
-        }
-        return ok(Object.freeze({ kind, run: run.value, exit: raw.exit as number }));
+        const failed = parseFailedRun(raw, path);
+        return failed.ok ? ok(Object.freeze({ kind, ...failed.value })) : failed;
       }))
     .otherwise(() => fail([`${path}.kind is not a recognized test-files-pass gap`]));
 }
@@ -2143,6 +2218,25 @@ function parseObservedArtifactChanges(
     : { filesModified: Object.freeze([...new Set(modified.files)]) });
 }
 
+/** The judgments of the attempt epoch's ledger, each kept only when it was observed. */
+function parseObservedLedgerJudgments(
+  raw: Record<string, unknown>,
+): ProofParseResult<Pick<ObservedProofFacts, "redThenGreen" | "testFilesPass" | "greenBaseline" | "distillBaseline">> {
+  const redThenGreen = raw.redThenGreen === undefined ? undefined : parseRedThenGreenObservation(raw.redThenGreen);
+  const testFilesPass = raw.testFilesPass === undefined ? undefined : parseTestFilesPassObservation(raw.testFilesPass);
+  const greenBaseline = raw.greenBaseline === undefined ? undefined : parseGreenBaselineObservation(raw.greenBaseline);
+  const distillBaseline = raw.distillBaseline === undefined ? undefined : parseDistillBaselineObservation(raw.distillBaseline);
+  const errors = [redThenGreen, testFilesPass, greenBaseline, distillBaseline]
+    .flatMap((parsed) => (parsed === undefined || parsed.ok ? [] : parsed.errors));
+  if (errors.length > 0) return fail(errors);
+  return ok({
+    ...(redThenGreen?.ok ? { redThenGreen: redThenGreen.value } : {}),
+    ...(testFilesPass?.ok ? { testFilesPass: testFilesPass.value } : {}),
+    ...(greenBaseline?.ok ? { greenBaseline: greenBaseline.value } : {}),
+    ...(distillBaseline?.ok ? { distillBaseline: distillBaseline.value } : {}),
+  });
+}
+
 export function parseObservedProofEvidence(raw: unknown): ProofParseResult<ObservedProofEvidence> {
   if (!isRecord(raw)) return fail(["observed proof evidence must be an object"]);
   const exact = parseExactRecordArm(
@@ -2150,7 +2244,7 @@ export function parseObservedProofEvidence(raw: unknown): ProofParseResult<Obser
     "observed proof evidence",
     [
       "taskCompleted", "testResult", "filesModified", "newTestsWritten", "newTestEvidence", "redThenGreen",
-      "testFilesPass", "greenBaseline", "contractTask", "changedFileLint", "restoredAfter",
+      "testFilesPass", "greenBaseline", "distillBaseline", "contractTask", "changedFileLint", "restoredAfter",
     ],
     () => ok(true),
   );
@@ -2162,14 +2256,12 @@ export function parseObservedProofEvidence(raw: unknown): ProofParseResult<Obser
     if (parsed.ok) testResult = parsed.value;
     else errors.push(...parsed.errors);
   }
-  const redThenGreen = raw.redThenGreen === undefined ? undefined : parseRedThenGreenObservation(raw.redThenGreen);
-  const testFilesPass = raw.testFilesPass === undefined ? undefined : parseTestFilesPassObservation(raw.testFilesPass);
-  const greenBaseline = raw.greenBaseline === undefined ? undefined : parseGreenBaselineObservation(raw.greenBaseline);
+  const judgments = parseObservedLedgerJudgments(raw);
   const contractTask = parseContractTaskObservation(raw.contractTask);
   const changedFileLint = parseChangedFileLint(raw.changedFileLint);
   const changes = parseObservedArtifactChanges(raw.filesModified, raw.restoredAfter);
-  for (const parsed of [redThenGreen, testFilesPass, greenBaseline, contractTask, changedFileLint, changes]) {
-    if (parsed !== undefined && !parsed.ok) errors.push(...parsed.errors);
+  for (const parsed of [judgments, contractTask, changedFileLint, changes]) {
+    if (!parsed.ok) errors.push(...parsed.errors);
   }
 
   if (typeof raw.taskCompleted !== "boolean") errors.push("taskCompleted must be a boolean");
@@ -2180,15 +2272,13 @@ export function parseObservedProofEvidence(raw: unknown): ProofParseResult<Obser
     errors.push("newTestEvidence must be a string when present");
   }
 
-  if (errors.length > 0 || !contractTask.ok || !changedFileLint.ok || !changes.ok) return fail(errors);
+  if (errors.length > 0 || !judgments.ok || !contractTask.ok || !changedFileLint.ok || !changes.ok) return fail(errors);
   return ok(Object.freeze({
     taskCompleted: raw.taskCompleted === true,
     ...(testResult === undefined ? {} : { testResult }),
     ...(typeof raw.newTestsWritten === "boolean" ? { newTestsWritten: raw.newTestsWritten } : {}),
     ...(typeof raw.newTestEvidence === "string" ? { newTestEvidence: raw.newTestEvidence } : {}),
-    ...(redThenGreen?.ok ? { redThenGreen: redThenGreen.value } : {}),
-    ...(testFilesPass?.ok ? { testFilesPass: testFilesPass.value } : {}),
-    ...(greenBaseline?.ok ? { greenBaseline: greenBaseline.value } : {}),
+    ...judgments.value,
     contractTask: contractTask.value,
     changedFileLint: changedFileLint.value,
     ...changes.value,
@@ -2202,6 +2292,18 @@ export function parseProofEvaluationPolicy(raw: unknown): ProofParseResult<Proof
       ? ok(Object.freeze({ untrustedPass: raw.untrustedPass }))
       : fail(["proof evaluation policy.untrustedPass must be reject or accept-pi-structured"]));
 }
+
+/** A failure that names a ledger judge's gap: exactly its kind and the gap. */
+const parseGapFailure = <Kind extends ProofFailure["kind"], Gap>(
+  raw: Record<string, unknown>,
+  path: string,
+  kind: Kind,
+  parseGap: (raw: unknown, path: string) => ProofParseResult<Gap>,
+): ProofParseResult<Readonly<{ kind: Kind; gap: Gap }>> =>
+  parseExactRecordArm(raw, path, ["kind", "gap"], () => {
+    const gap = parseGap(raw.gap, `${path}.gap`);
+    return gap.ok ? ok(Object.freeze({ kind, gap: gap.value })) : gap;
+  });
 
 export function parseProofFailure(raw: unknown, path = "failure"): ProofParseResult<ProofFailure> {
   if (!isRecord(raw)) return fail([`${path} must be an object`]);
@@ -2235,20 +2337,13 @@ export function parseProofFailure(raw: unknown, path = "failure"): ProofParseRes
       });
     }
     case "red-then-green-unproven":
-      return parseExactRecordArm<ProofFailure>(raw, path, ["kind", "gap"], () => {
-        const gap = parseRedThenGreenGap(raw.gap, `${path}.gap`);
-        return gap.ok ? ok(Object.freeze({ kind: "red-then-green-unproven", gap: gap.value })) : gap;
-      });
+      return parseGapFailure(raw, path, raw.kind, parseRedThenGreenGap);
     case "test-files-pass-unproven":
-      return parseExactRecordArm<ProofFailure>(raw, path, ["kind", "gap"], () => {
-        const gap = parseTestFilesPassGap(raw.gap, `${path}.gap`);
-        return gap.ok ? ok(Object.freeze({ kind: "test-files-pass-unproven", gap: gap.value })) : gap;
-      });
+      return parseGapFailure(raw, path, raw.kind, parseTestFilesPassGap);
     case "green-baseline-unproven":
-      return parseExactRecordArm<ProofFailure>(raw, path, ["kind", "gap"], () => {
-        const gap = parseGreenBaselineGap(raw.gap, `${path}.gap`);
-        return gap.ok ? ok(Object.freeze({ kind: "green-baseline-unproven", gap: gap.value })) : gap;
-      });
+      return parseGapFailure(raw, path, raw.kind, parseGreenBaselineGap);
+    case "distill-baseline-unproven":
+      return parseGapFailure(raw, path, raw.kind, parseDistillBaselineGap);
     default:
       return parseArtifactProofFailure(raw, path);
   }
@@ -2481,7 +2576,8 @@ function failureMatchesObligation(result: Extract<EvaluatedProofResult, { state:
         && result.failure.artifact === result.obligation.artifact;
     case "behaviour-preserved":
       return REGRESSION_FAILURE_KINDS.includes(result.failure.kind) ||
-        result.failure.kind === "declared-artifact-contract-violated";
+        result.failure.kind === "declared-artifact-contract-violated" ||
+        result.failure.kind === "distill-baseline-unproven";
     case "test-files-changed":
     case "test-file-task-changed":
       return result.failure.kind === "test-files-not-changed";

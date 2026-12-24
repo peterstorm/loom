@@ -12,18 +12,23 @@
  * how to go on when that was right: mark those files, then attest where the
  * attempts share a tree, or dispatch again where each has its own (ADR-0174).
  *
+ * A distill pass that started from red code is told whose files fail and how
+ * to reopen the Task whose code is wrong (ADR-0177).
+ *
  * Pure.
  */
 
 import { match } from "ts-pattern";
 import { describeEnvironmentFixes, receiptFaultOf } from "./attempt-fault";
 import { declaredDeletions } from "./declared-deletions";
+import { nameRedFiles, type DistillBaselineGap } from "./distill-baseline";
 import { ENVIRONMENT_BLOCK_CAP } from "./environment-block-cap";
 import { describeSettlement } from "./implementation-application";
 import type { TaskGraph } from "../types";
 import type { ImplementationCompletionTransition } from "./implementation-completion";
 import { escalationRemedy } from "./implementation-window";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
+import { samePlanPath } from "./plan-path-match";
 import { isAttestationDriftFailureKind } from "./proof-obligations";
 import { quoteShellArgument } from "./shell-quoting";
 import { isolatesAttempts } from "./verification-manifest";
@@ -76,27 +81,73 @@ function unchangedFilesRemedy(taskId: string, state: AppliedSettlement["state"],
   return `It failed only for leaving ${files.join(", ")} unchanged. If that was right, mark what may stay unchanged: ${mark}; then ${goOn}`;
 }
 
+/** Why a distill pass's starting code was refused (ADR-0177), or null when that is not what the attempt failed for. */
+const distillBaselineGap = ({ failures }: JudgedSettlement): DistillBaselineGap | null =>
+  failures.flatMap((failure) =>
+    failure.kind === "proof-obligation-failure" && failure.failure.kind === "distill-baseline-unproven" ? [failure.failure.gap] : []).at(0) ?? null;
+
+/** What a refused gap says of the Wave's code, ending in the reopening it asks for, or null when no code was judged. */
+function redCodeStatement(waveTasks: AppliedSettlement["state"]["tasks"], gap: DistillBaselineGap): string | null {
+  return match(gap)
+    .with({ kind: "baseline-red" }, ({ files }) => {
+      const owners = waveTasks.flatMap(({ id, file_list }) => {
+        const declared = files.filter((file) => (file_list ?? []).some((entry) => samePlanPath(entry, file)));
+        return declared.length === 0 ? [] : [`${id} declares ${nameRedFiles(declared)}`];
+      });
+      return `The Wave's own code is red, not the pass: before its first edit, its runs showed ${nameRedFiles(files)} failing` +
+        `${owners.length === 0 ? "" : ` (${owners.join("; ")})`}. Reopen the Task whose code is wrong`;
+    })
+    .with({ kind: "baseline-run-failed" }, ({ run, exit }) =>
+      `The pass's last test run before its first edit exited ${exit} and reported no test results: ${run.command.replace(/\s+/gu, " ")}. ` +
+      "Run it again yourself. If the Wave's code breaks it (it does not compile, say), reopen the Task whose code is wrong")
+    .with({ kind: "baseline-not-rerun" }, ({ files }) =>
+      `The attempt before found the Wave's own code red, and this one ran no test${files.length === 0 ? "" : ` of ${nameRedFiles(files)}`} ` +
+      "before its first edit to show otherwise. If it is still red, reopen the Task whose code is wrong")
+    .with({ kind: "ledger-unavailable" }, () => null)
+    .exhaustive();
+}
+
+/**
+ * How to go on when the Wave's code was red before the distill pass touched
+ * it (ADR-0177), or null when that is not why it failed. The pass may not fix
+ * the code, so the Task whose code is wrong is reopened first. Which one that
+ * is, the operator judges: a failing file's declarer need not be the Task that
+ * broke it.
+ */
+function redBaselineRemedy(taskId: string, state: AppliedSettlement["state"], judged: JudgedSettlement): string | null {
+  const gap = distillBaselineGap(judged);
+  const wave = state.tasks.find(({ id }) => id === taskId)?.wave;
+  if (gap === null || wave === undefined) return null;
+  const statement = redCodeStatement(state.tasks.filter((task) => task.wave === wave && task.id !== taskId), gap);
+  return statement === null ? null : `${statement}: ` +
+    `helper orchestration reopen-task --wave ${wave} --task '<the Task whose code is wrong>' --reason '<which test fails and why>'; ` +
+    `once it is implemented, dispatch ${taskId} again`;
+}
+
 /**
  * The next step after `transition` settled Task `taskId`'s attempt, or null
  * when the lineage simply goes on (implemented, or a judged retry whose
  * appendix already names its failures). A judged retry that records
  * attestation drift is terminal (the lineage projection escalates it), so it
  * names the remedy like every other escalation. A judged failure that is only
- * about files left as they were names their remedy too, after the
- * remediation when it escalated.
+ * about files left as they were names their remedy too, and so does a distill
+ * pass over a red baseline, after the remediation when it escalated.
  */
 export function settlementRemedy(taskId: string, { state, transition }: AppliedSettlement): string | null {
   const escalated = ({ receipt }: SettledTransition): string =>
     `${taskId} is escalated: ${escalationRemedy({ taskId, receiptId: receipt.receiptId, fault: receiptFaultOf(receipt) })}`;
+  // The two never meet: a Distill Task owes no file a change.
+  const judgedRemedy = (judged: JudgedSettlement): string | null =>
+    unchangedFilesRemedy(taskId, state, judged) ?? redBaselineRemedy(taskId, state, judged);
   return match(transition)
     .with({ kind: "implemented" }, () => null)
     .with({ kind: "retry-required", basis: "judged" }, (retry) =>
-      retry.receipt.failureKinds.some(isAttestationDriftFailureKind) ? escalated(retry) : unchangedFilesRemedy(taskId, state, retry))
+      retry.receipt.failureKinds.some(isAttestationDriftFailureKind) ? escalated(retry) : judgedRemedy(retry))
     .with({ kind: "retry-required", basis: "agent-fault" }, () =>
       `the agent's own fault consumed semantic attempt 1 of ${taskId}; its retry's appendix names the fault`)
     .with({ kind: "escalation-required", basis: "judged" }, (escalation) => {
-      const unchangedFiles = unchangedFilesRemedy(taskId, state, escalation);
-      return `${escalated(escalation)}${unchangedFiles === null ? "" : `. ${unchangedFiles}`}`;
+      const remedy = judgedRemedy(escalation);
+      return `${escalated(escalation)}${remedy === null ? "" : `. ${remedy}`}`;
     })
     .with({ kind: "escalation-required", basis: "agent-fault" }, escalated)
     .with({ kind: "infrastructure-blocked" }, (blocked) => match(blocked.environmentBlocks)

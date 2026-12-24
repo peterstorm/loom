@@ -21,7 +21,7 @@ Your brief carries a `LOOM_DISTILL_PASS: 1` appendix. It lists the files of this
 Follow this sequence:
 
 1. **Read** every file the appendix lists, and the tests that cover them. Those files, and no others, are your scope.
-2. **Green baseline before the first edit.** Run the tests that cover the listed files via the Bash tool and see them pass, using a report-writing form from the table step 5 names. On Claude Code the machine refuses Edit, Write and MultiEdit until one test run has passed with a parsed report. If the baseline is red, make no edit: report the failing tests and stop. When the brief's "Acceptance Contract" section names acceptance files that may still fail in this Wave, run the tests that cover your files without those files, as that section says.
+2. **Green baseline before the first edit.** Run the tests that cover the listed files via the Bash tool and see them pass, using a report-writing form from the table step 5 names. On Claude Code the machine refuses Edit, Write and MultiEdit until one test run has passed with a parsed report. If the tests that cover your files fail, edit nothing: report the failing tests and stop. The operator reopens the Task whose code is wrong. If a broader run failed only in unrelated files, run the covering tests alone before your first edit. If a run crashed before it reported any test, get one that reports its results before your first edit, or report the crash and stop. On a retry after a red baseline, run the failing files your brief names before anything else. When the brief's "Acceptance Contract" section names acceptance files that may still fail in this Wave, run the tests that cover your files without those files, as that section says.
 3. **One catalog move at a time.** Apply one move from the `distill` catalog, then re-run the same tests. If they fail, undo that move with an edit and re-run before trying anything else.
 4. **Stay inside the pass.**
    - Never edit a test file.
@@ -37,7 +37,9 @@ If no catalog move is worth making, say so and stop after the passing baseline r
 
 ## What the engine does with your result
 
-The engine compares each listed file with what it held when you started.
+The engine first reads the test runs you made before your first edit. When they show a red baseline, the pass fails, whether you changed a file or not: the code was wrong before you started. A file another Task of the Wave declares stays red until a later run, still before your first edit, passes it. Any other failing file counts only when your last run before the first edit reports it. A run that exits non-zero without reporting any test counts as red too, until a later run before your first edit reports its results. A retry of such a pass also fails when it runs no test before its first edit, or when its runs leave out a failing file your brief names that a Task of the Wave declares.
+
+Otherwise the engine compares each listed file with what it held when you started.
 
 - Nothing changed: the pass settles.
 - Files changed: the pass settles only when a trusted passing run follows your last edit and no changed file breaks a frozen signature.

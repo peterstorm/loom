@@ -271,3 +271,14 @@ export function contractRole(
   if (anchors !== null) return freeze({ kind: "claimant", anchors });
   return inWindow(redWindow(contract, tasks), task) ? freeze({ kind: "red-window" }) : freeze({ kind: "none" });
 }
+
+/** The acceptance files of each contract a Task runs in the red window of: their failures are the plan's, not the Wave's. */
+export function pendingAcceptanceFiles(
+  contracts: readonly AcceptanceContract[],
+  task: ContractTaskView,
+  tasks: readonly ContractTaskView[],
+): readonly string[] {
+  return contracts
+    .filter((contract) => contractRole(contract, task, tasks).kind === "red-window")
+    .flatMap(({ acceptance }) => acceptance.map(({ path }) => path));
+}

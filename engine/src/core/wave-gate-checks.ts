@@ -29,6 +29,7 @@ import {
 } from "./verification-policy";
 import type { ProofFailure } from "./proof-obligations";
 import { describeLintFailure } from "./changed-file-lint";
+import { describeDistillBaselineGap } from "./distill-baseline";
 import { describeGreenBaselineGap } from "./green-baseline";
 import { describeTestFilesPassGap } from "./test-files-pass";
 import { renderProjectVerificationCoverage } from "./verification-manifest";
@@ -57,6 +58,7 @@ function proofFailureMessage(failure: ProofFailure): string {
     .with({ kind: "changed-files-fail-lint" }, (failed) => `${failed.kind}:${describeLintFailure(failed)}`)
     .with({ kind: "test-files-pass-unproven" }, ({ kind, gap }) => `${kind}:${describeTestFilesPassGap(gap)}`)
     .with({ kind: "green-baseline-unproven" }, ({ kind, gap }) => `${kind}:${describeGreenBaselineGap(gap)}`)
+    .with({ kind: "distill-baseline-unproven" }, ({ kind, gap }) => `${kind}:${describeDistillBaselineGap(gap)}`)
     .with({
       kind: P.union(
         "task-not-completed", "test-result-missing", "regression-tests-failed", "new-tests-not-observed",

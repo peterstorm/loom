@@ -60,6 +60,7 @@ export {
   coveredAnchors,
   dueWaves,
   frozenPaths,
+  pendingAcceptanceFiles,
   redWindowPolicy,
   redWindowTaskIds,
   settledTypesPath,
