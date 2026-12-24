@@ -101,8 +101,9 @@ export function basisPacketView(
     });
     const [first] = mine;
     if (first === undefined) return refuse(`holds no Review Packet ${packetId} of Task ${taskId}`);
-    if (mine.some(({ task, planFile, settledTypes }) => !canonicalStructuralEquals({ ...task, priorFindings: [] }, { ...first.task, priorFindings: [] }) ||
-        planFile !== first.planFile || settledTypes !== first.settledTypes)) {
+    // Each role's packet may list its own prior Findings; the rest of what they present is one text.
+    const presented = ({ task, planFile, settledTypes }: typeof first) => ({ task: { ...task, priorFindings: [] }, planFile, settledTypes });
+    if (mine.some((entry) => !canonicalStructuralEquals(presented(entry), presented(first)))) {
       return refuse(`its Review Packets of Task ${taskId} disagree`);
     }
     const sourceText = sectionText(first.packet, WAVE_FROZEN_SOURCE_SECTION);

@@ -13,6 +13,7 @@
  * Task judge one text. Pure.
  */
 
+import { match } from "ts-pattern";
 import { settledTypesPath, type AcceptanceContract, type ContractRevision } from "./acceptance-contract";
 import { encodeByteSection, type ByteSection } from "./context-packets";
 
@@ -56,7 +57,8 @@ export function renderSettledTypesNotice(contracts: readonly AcceptanceContract[
 export function settledTypesSections(schemaVersion: 1 | 2, contracts: readonly AcceptanceContract[]): readonly ByteSection[] {
   const text = schemaVersion === 2 ? renderSettledTypesNotice(contracts) : null;
   if (text === null) return [];
-  const section = encodeByteSection(SETTLED_TYPES_SECTION, text);
-  if (!section.ok) throw new Error(section.error.message);
-  return Object.freeze([section.value]);
+  return match(encodeByteSection(SETTLED_TYPES_SECTION, text))
+    .with({ ok: true }, ({ value }) => Object.freeze([value]))
+    .with({ ok: false }, ({ error }) => { throw new Error(error.message); })
+    .exhaustive();
 }
