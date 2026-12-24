@@ -66,7 +66,9 @@ async function runUnloadable(copy: CanonicalRepositoryRoot, runner: AffectedRunn
 }
 
 /** The production probe. Never throws. */
-export const probeCollection: ProbeCollection = async (root, { runner, testFiles }, files) => {
+export const probeCollection: ProbeCollection = async (root, { runner, testFiles }, declared) => {
+  // Tasks of different Waves may declare one file, and a report path that matches two asked files is attributed to neither.
+  const files = [...new Set(declared)];
   const undetermined = (reason: string): CollectionObservation => ({ kind: "undetermined", asked: files, reason });
   // A file outside the runner's directory is uncollected by the runner's own command, without asking.
   const askable = nonEmpty(files.filter((file) => isWithin(runner.cwd, file)));

@@ -108,6 +108,13 @@ describe("probeCollection", () => {
     expect(await probeCollection(root, collecting(), ["apps/new.test.ts"])).toMatchObject({ kind: "undetermined", asked: ["apps/new.test.ts"] });
   });
 
+  it("asks once about a file two Tasks declare, whose report path is relative to the runner's directory", async () => {
+    const root = repository({ "web/runner.mjs": RUNNER.replace(REPORT, `../${REPORT}`), "web/collect.json": '["apps/"]' });
+    const asked = ["web/apps/a.test.ts", "web/lib/b.test.ts", "web/apps/a.test.ts"];
+    expect(await probeCollection(root, collecting({ cwd: "web" }), asked))
+      .toEqual({ kind: "observed", asked: ["web/apps/a.test.ts", "web/lib/b.test.ts"], uncollected: ["web/lib/b.test.ts"] });
+  });
+
   it("calls a file outside the runner's directory uncollected without running anything", async () => {
     const root = canonicalTempDir("loom-collection-outside-");
     roots.push(root);

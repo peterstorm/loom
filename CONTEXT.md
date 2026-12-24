@@ -114,6 +114,10 @@ _Avoid_: Removed file (a `--remove-file` takes a path off the list; it does not 
 A path of a Task's `file_list` that the Task may write but owes no change to, declared in its `may_change_files` in `file_list` order. Changed, it is judged like every declared file. Unchanged, it is no failure. Never a **Declared Deletion**, and never every file of the Task (loom#366, ADR-0174).
 _Avoid_: Optional file, read-only file (the Task may write it)
 
+**Uncollected Test File**:
+A test file a Task declares that the project's `affectedRunner` leaves out of its runs, by its own configuration. No engine run can show it red or green. It is fatal to a Task that must show each of its test files run, and a notice to any other. A file the runner's answer says nothing certain about is *undetermined*, never uncollected (loom#367, ADR-0175).
+_Avoid_: Missing test, skipped test (a runner collects a skipped test), ignored test
+
 **Reference Family**:
 The files that can spell a symbol another file defines: TypeScript, JavaScript and their component files are one; Java, Kotlin, Scala and Groovy are one; any other file's family is its extension. A document is never in a source file's family, so a name it mentions is not a reference.
 _Avoid_: Language (bare), file type

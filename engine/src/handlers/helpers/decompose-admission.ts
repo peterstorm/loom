@@ -208,8 +208,8 @@ export async function admitCollectedDecomposition(
   if (admission.kind !== "admitted") return admission;
   const collecting = collectingRunnerOf(manifest);
   const { tasks } = admission.decompose;
-  const tests = collecting === null ? [] : declaredTests(tasks, collecting.testFiles);
-  if (collecting === null || tests.length === 0) return { ...admission, notices: [] };
+  const tests = collecting === null ? null : nonEmpty(declaredTests(tasks, collecting.testFiles));
+  if (collecting === null || tests === null) return { ...admission, notices: [] };
   const observation = await probe(projectRoot, collecting, tests.map(({ file }) => file));
   const { refusals, notices } = judgeCollection(tests, tasks, observation);
   const defects = nonEmpty(refusals);

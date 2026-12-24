@@ -231,8 +231,11 @@ describe("declaredTests", () => {
 describe("judgeCollection", () => {
   const TEST = "apps/x/a.test.ts";
   const T4 = task("T4", 2, ["apps/x/a.ts", TEST]);
-  const judge = (tasks: readonly CollectingTask[], observation: CollectionObservation = observed([TEST], [TEST])) =>
-    judgeCollection(declared(tasks), tasks, observation);
+  const judge = (tasks: readonly CollectingTask[], observation: CollectionObservation = observed([TEST], [TEST])) => {
+    const [first, ...rest] = declared(tasks);
+    if (first === undefined) throw new Error("the Tasks under test declare a test file");
+    return judgeCollection([first, ...rest], tasks, observation);
+  };
 
   it("says nothing of a collected file", () => {
     expect(judge([T4], observed([TEST], []))).toEqual({ refusals: [], notices: [] });
@@ -273,7 +276,13 @@ describe("judgeCollection", () => {
       refusals: [],
       notices: [`Loom could not tell whether the affectedRunner collects \`${TEST}\`: the runner wrote no report`],
     });
-    expect(judgeCollection([], [], { kind: "undetermined", asked: [], reason: "x" })).toEqual({ refusals: [], notices: [] });
+  });
+
+  it("judges a file two Tasks declare for each of them, and names it once in a notice", () => {
+    const later = task("T9", 3, ["apps/x/b.ts", TEST]);
+    expect(judge([T4, later]).refusals).toEqual([expect.stringContaining("Task T4 (Wave 2)"), expect.stringContaining("Task T9 (Wave 3)")]);
+    expect(judge([T4, later], { kind: "undetermined", asked: [TEST], reason: "x" }).notices)
+      .toEqual([`Loom could not tell whether the affectedRunner collects \`${TEST}\`: x`]);
   });
 
   it("refuses a file nobody asked about, whatever was observed", () => {

@@ -131,9 +131,9 @@ export function readCollectionRun(run: MatrixTestRun, files: readonly string[]):
     .with({ kind: "exited", report: { kind: "missing" } }, () => unread("the runner wrote no report"))
     .with({ kind: "exited", report: { kind: "unreadable" } }, ({ report }) => unread(`the runner's report cannot be read: ${report.reason}`))
     .with({ kind: "exited", report: { kind: "produced" } }, ({ report }) => {
-      const testFiles = reportedTestFiles(readTestReport(report.bytes));
-      if (testFiles === null) return unread("the runner's report does not say which test files it ran");
-      const reported = testFiles.map((file) => attributeReportedFile(files, file, report.runRoot));
+      const ran = reportedTestFiles(readTestReport(report.bytes));
+      if (ran === null) return unread("the runner's report does not say which test files it ran");
+      const reported = ran.map((file) => attributeReportedFile(files, file, report.runRoot));
       const named = [...new Set(reported.filter((file) => file !== null))];
       return Object.freeze({ kind: "read" as const, named, unmatched: reported.filter((file) => file === null).length });
     })
@@ -220,7 +220,7 @@ function firstConfigurer(tasks: readonly CollectingTask[], test: string, isDue: 
   return configurers.reduce<Configurer | null>((first, next) => (first === null || next.wave < first.wave ? next : first), null);
 }
 
-const quoted = (paths: readonly string[]): string => paths.map((path) => `\`${path}\``).join(", ");
+const quoted = (paths: readonly string[]): string => [...new Set(paths)].map((path) => `\`${path}\``).join(", ");
 
 const refusalOf = (refusal: string): CollectionJudgement => ({ refusals: [refusal], notices: [] });
 const noticeOf = (notice: string): CollectionJudgement => ({ refusals: [], notices: [notice] });
@@ -271,7 +271,7 @@ export function judgePlanEditCollection(before: TaskGraph, after: TaskGraph, obs
 
 /** Judge `tests` against what was observed. A test the probe did not ask about is refused: the roster changed meanwhile. */
 export function judgeCollection(
-  tests: readonly DeclaredTest[],
+  tests: NonEmpty<DeclaredTest>,
   tasks: readonly CollectingTask[],
   observation: CollectionObservation,
 ): CollectionJudgement {
@@ -283,7 +283,7 @@ export function judgeCollection(
     .returnType<CollectionJudgement>()
     .with({ kind: "undetermined" }, ({ reason }) => ({
       refusals: [],
-      notices: tests.length === 0 ? [] : [`Loom could not tell whether the affectedRunner collects ${quoted(tests.map(({ file }) => file))}: ${reason}`],
+      notices: [`Loom could not tell whether the affectedRunner collects ${quoted(tests.map(({ file }) => file))}: ${reason}`],
     }))
     .with({ kind: "observed" }, ({ uncollected }) => {
       const judged = tests.filter(({ file }) => uncollected.includes(file)).map((test) => judgeUncollected(test, tasks));
