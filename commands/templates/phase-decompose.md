@@ -135,7 +135,11 @@ Use only these agents; validation rejects any other name. Never assign `distill-
     - **A deleted file travels with the files that reference it.** Grep the repository for every file that imports it (a TS/JS import resolves as TypeScript resolves it, to one file: the path, then its extensions, where a `.js` specifier names the `.ts` source, then its directory's `index` file, so `./config` names config.ts before config/index.ts; an alias through the tsconfig or jsconfig `paths` and `baseUrl`; a JVM fully qualified class name or package import; a Rust module path) or names its path (a README, an ADR, `tsconfig.json`, a lint or ignore file). Put each in the same task's `file_list` or the `file_list` of a task it depends on, directly or transitively, or, when it goes too, in the `deleted_files` of a task of the same wave or an earlier one. There is no waiver: a file that names a deleted file is changed or deleted with it. Specs, plans, retrospectives and engine state never count.
 
     Admission (when you stop, and again at population) reads the repository and refuses a deletion whose referencing files are out of scope, naming the task, the deleted file and each of them; and refuses a `deleted_files` path outside the task's `file_list`, a path named twice, and an omitted field; it records the list in `file_list` order. A later `rescope-task` or `withdraw-task` that would take such a file out of scope is refused the same way.
-18. **Every field is an answer.** Every task carries exactly the fields of the Per-Task table: no field may be left out, and no other field may be added. Say "none" explicitly: `[]` for an empty list, `""` for no plan context. Admission (when you stop, and again at population) refuses an omitted field and an unknown field (such as `status` or `findings`), naming the field and the task, and refuses any top-level field outside `spec_trace_version`, `plan_title`, `plan_file`, `spec_file` and `tasks` beside the Task defects; it never fills a default, drops a field or repairs the graph.
+18. **A file the task may leave as it is says so.** Every file of `file_list` must have changed when the task settles, or the attempt fails. When the task may write a file but may rightly not need to, name it in `may_change_files`: the test that pins a file whose change may not reach it (rule 14), a lockfile, a document or fixture that may be right already. Emit `may_change_files: []` when every file must change.
+    - At least one file must owe a change, and a file in `deleted_files` always does. Never name the file the task exists to write, nor the test file it owes new tests in.
+
+    Admission (when you stop, and again at population) refuses a `may_change_files` path outside the task's `file_list`, a deleted one, a path named twice, a list that names every file, and an omitted field.
+19. **Every field is an answer.** Every task carries exactly the fields of the Per-Task table: no field may be left out, and no other field may be added. Say "none" explicitly: `[]` for an empty list, `""` for no plan context. Admission (when you stop, and again at population) refuses an omitted field and an unknown field (such as `status` or `findings`), naming the field and the task, and refuses any top-level field outside `spec_trace_version`, `plan_title`, `plan_file`, `spec_file` and `tasks` beside the Task defects; it never fills a default, drops a field or repairs the graph.
 
 ---
 
@@ -174,7 +178,8 @@ In your output, replace `ABSOLUTE_SPEC_FILE_PATH` and `ABSOLUTE_PLAN_FILE_PATH` 
       "pinning_waivers": [],
       "removed_symbols": [],
       "reshaped_types": [],
-      "deleted_files": []
+      "deleted_files": [],
+      "may_change_files": []
     }
   ]
 }
@@ -209,5 +214,6 @@ In your output, replace `ABSOLUTE_SPEC_FILE_PATH` and `ABSOLUTE_PLAN_FILE_PATH` 
 | `removed_symbols` | yes | object[] | `{"symbol","path","waivers"}`: a symbol this task deletes or renames (the old name), or `{"literal","path","waivers"}`: a string-literal member that is not an identifier; the declared file defining it, and `{"path","reason"}` waivers for files it cannot break (rule 15); can be empty `[]` |
 | `reshaped_types` | yes | object[] | `{"type","path","change","waivers"}`: an existing type whose shape this task changes (`case`, `construction` or `implementation`), the declared file defining it, and `{"path","reason"}` waivers for files the change cannot break (rule 16); can be empty `[]` |
 | `deleted_files` | yes | string[] | Paths of this task's `file_list` it deletes from the repository; every file that references one is in scope or deleted too by a task of the same wave or an earlier one (rule 17); can be empty `[]` |
+| `may_change_files` | yes | string[] | Paths of this task's `file_list` it may write but may rightly leave unchanged; never all of them (rule 18); can be empty `[]` |
 
-No other field is admitted on a task (rule 18).
+No other field is admitted on a task (rule 19).

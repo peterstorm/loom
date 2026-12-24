@@ -32,11 +32,10 @@ export const CAPTURING_AGENT_ID = decomposeAgentId("a0decompose");
  * The decompose answers beyond the authored Task fields, each answered none:
  * the five population checks but does not store (it judges no path, answers
  * no plan obligation, waives no pinning test, removes no symbol, reshapes no
- * type), and
- * `deleted_files`, the Declared Deletions it would store, when it deletes no
- * file.
+ * type), and the two it would store, `deleted_files` and `may_change_files`,
+ * when it deletes no file and every file it declares must change.
  */
-export const NO_OBLIGATIONS = Object.freeze({ judged_paths: [], plan_obligations: [], pinning_waivers: [], removed_symbols: [], reshaped_types: [], deleted_files: [] });
+export const NO_OBLIGATIONS = Object.freeze({ judged_paths: [], plan_obligations: [], pinning_waivers: [], removed_symbols: [], reshaped_types: [], deleted_files: [], may_change_files: [] });
 
 /**
  * A payload value parsed as decompose admission parses it (every field, then

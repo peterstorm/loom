@@ -413,6 +413,14 @@ interface TaskCommonMetadataBase {
    */
   readonly deleted_files?: OrchestrationNonEmpty<string>;
   /**
+   * May-Change Files (loom#366, ADR-0174): the `file_list` paths this Task may
+   * write but owes no change to. Non-empty when present; distinct, in
+   * `file_list` order, none of them a Declared Deletion and never every path
+   * (`parseStoredMayChangeFiles` proves it on load). Absent is none, as on
+   * every graph stored before the field existed.
+   */
+  readonly may_change_files?: OrchestrationNonEmpty<string>;
+  /**
    * The Type Reshapes this Task declared (loom#375, ADR-0168), judged again
    * before its first attempt. Non-empty when present; each `path` is in
    * `file_list` (`parseStoredReshapedTypes` proves it on load). Absent is none,
@@ -1091,7 +1099,7 @@ export type TaskRescopedEdit = Readonly<{
   taskId: string;
   /** Paths added, in file-list order; disjoint from `removed`. */
   added: readonly string[];
-  /** Paths removed, in their former file-list order. At least one of `added`, `removed`, `deleted` and `waived` is non-empty. */
+  /** Paths removed, in their former file-list order. At least one of `added`, `removed`, `deleted`, `waived` and `mayChange` is non-empty. */
   removed: readonly string[];
   /** Paths newly declared as Declared Deletions (`--delete-file`, loom#340), in
    *  file-list order. Omitted, never empty, when none was (including audits
@@ -1100,6 +1108,9 @@ export type TaskRescopedEdit = Readonly<{
   /** Files newly waived for every type the Task reshapes (`--waive-file`, loom#375), in request
    *  order. Omitted, never empty, when none was. */
   waived?: OrchestrationNonEmpty<string>;
+  /** Paths newly declared May-Change Files (`--may-change-file`, loom#366), in file-list order.
+   *  Omitted, never empty, when none was. */
+  mayChange?: OrchestrationNonEmpty<string>;
   /** The added paths a completed Wave's Task lists, named explicitly with `--add-sealed-file`
    *  (ADR-0081); a subset of `added`. Omitted, never empty, when no added path was sealed
    *  (including audits written before this field existed). */

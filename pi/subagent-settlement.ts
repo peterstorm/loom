@@ -494,7 +494,7 @@ export function renderExactPiSettlement(
   if (blocked !== null) log.push(`loom(pi): ${blocked}`);
   // Running out of attempts names its remedy (ADR-0130): how many more
   // blocks escalate, or the fix and the exact remediation command.
-  const remedy = settlementRemedy(taskId, applied.transition);
+  const remedy = settlementRemedy(taskId, applied);
   if (remedy !== null) log.push(`loom(pi): ${remedy}`);
   return outcome(log, blocked === null ? [] : [blocked]);
 }

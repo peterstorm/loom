@@ -105,14 +105,14 @@ describe("parseTaskRescopeArgs", () => {
   it("accepts a task, additions, removals and a trimmed reason, in any order", () => {
     expect(parseTaskRescopeArgs(["--reason", "  scope ", "--remove-file", "src/a.ts", "--task", "T1", "--add-file", "src/a.test.ts"])).toEqual({
       ok: true,
-      value: { taskId: "T1", add: [{ path: "src/a.test.ts", sealed: false }], remove: ["src/a.ts"], delete: [], waive: [], reason: "scope" },
+      value: { taskId: "T1", add: [{ path: "src/a.test.ts", sealed: false }], remove: ["src/a.ts"], delete: [], waive: [], mayChange: [], reason: "scope" },
     });
   });
 
   it("declares a deletion named with --delete-file, alone or beside an addition of the same path", () => {
     expect(parseTaskRescopeArgs(["--task", "T1", "--delete-file", "src/old.test.ts", "--reason", "r"])).toEqual({
       ok: true,
-      value: { taskId: "T1", add: [], remove: [], delete: ["src/old.test.ts"], waive: [], reason: "r" },
+      value: { taskId: "T1", add: [], remove: [], delete: ["src/old.test.ts"], waive: [], mayChange: [], reason: "r" },
     });
     expect(parseTaskRescopeArgs(["--task", "T1", "--add-file", "src/old.ts", "--delete-file", "src/old.ts", "--reason", "r"])).toMatchObject({
       ok: true,
@@ -140,17 +140,21 @@ describe("parseTaskRescopeArgs", () => {
   it("adds a path named with --add-sealed-file and records it as sealed", () => {
     expect(parseTaskRescopeArgs(["--task", "T1", "--add-file", "src/a.ts", "--add-sealed-file", "src/sealed.ts", "--reason", "r"])).toEqual({
       ok: true,
-      value: { taskId: "T1", add: [{ path: "src/a.ts", sealed: false }, { path: "src/sealed.ts", sealed: true }], remove: [], delete: [], waive: [], reason: "r" },
+      value: { taskId: "T1", add: [{ path: "src/a.ts", sealed: false }, { path: "src/sealed.ts", sealed: true }], remove: [], delete: [], waive: [], mayChange: [], reason: "r" },
     });
   });
 
   it.each([
-    [["--task", "T1", "--reason", "r"], "name at least one --add-file, --add-sealed-file, --remove-file, --delete-file or --waive-file"],
+    [["--task", "T1", "--reason", "r"], "name at least one --add-file, --add-sealed-file, --remove-file, --delete-file, --waive-file or --may-change-file"],
     [["--task", "T1", "--delete-file", "src/a.ts", "--delete-file", "src/a.ts", "--reason", "r"], "src/a.ts is named twice"],
     [["--task", "T1", "--remove-file", "src/a.ts", "--delete-file", "src/a.ts", "--reason", "r"], "src/a.ts is both removed and declared deleted"],
     [["--task", "T1", "--delete-file", "../out.ts", "--reason", "r"], "--delete-file"],
     [["--task", "T1", "--waive-file", "src/a.ts", "--waive-file", "src/a.ts", "--reason", "r"], "src/a.ts is named twice"],
     [["--task", "T1", "--add-file", "src/a.ts", "--waive-file", "src/a.ts", "--reason", "r"], "src/a.ts is both added and waived"],
+    [["--task", "T1", "--may-change-file", "src/a.ts", "--may-change-file", "src/a.ts", "--reason", "r"], "src/a.ts is named twice"],
+    [["--task", "T1", "--remove-file", "src/a.ts", "--may-change-file", "src/a.ts", "--reason", "r"], "src/a.ts is marked as one that may stay unchanged, and also removed or declared deleted"],
+    [["--task", "T1", "--delete-file", "src/a.ts", "--may-change-file", "src/a.ts", "--reason", "r"], "src/a.ts is marked as one that may stay unchanged, and also removed or declared deleted"],
+    [["--task", "T1", "--may-change-file", "src/*.ts", "--reason", "r"], "--may-change-file 'src/*.ts' is not a repository path"],
     [["--task", "T1", "--waive-file", "src/", "--reason", "r"], "--waive-file 'src/' is not a repository path"],
     [["--task", "T1", "--add-file", "src/a.ts", "--add-sealed-file", "src/a.ts", "--reason", "r"], "src/a.ts is named twice"],
     [["--add-file", "src/a.ts", "--reason", "r"], "--task must name the Task"],
@@ -387,12 +391,19 @@ describe("wave_plan_edits on the State File", () => {
     expect(loaded(waiving)).toMatchObject({ ok: true, value: { wave_plan_edits: [waiving] } });
   });
 
+  it("loads an edit that marks a file and nothing else", () => {
+    const marking = { ...EDIT, added: [], mayChange: ["src/t1.ts"] };
+    expect(loaded(marking)).toMatchObject({ ok: true, value: { wave_plan_edits: [marking] } });
+  });
+
   it.each<[string, Readonly<Record<string, unknown>>, string]>([
     ["an unknown field", { ...EDIT, extra: 1 }, "unknown field(s): extra"],
     ["a wrong kind", { ...EDIT, kind: "task-renamed" }, "invalid schema or kind"],
     ["a Task of another Wave", { ...EDIT, wave: 2 }, "T1 is not a Task of Wave 2"],
     ["an unknown Task", { ...EDIT, taskId: "T9" }, "T9 is not a Task of Wave 1"],
-    ["no change", { ...EDIT, added: [] }, "adds, removes, deletes and waives nothing"],
+    ["no change", { ...EDIT, added: [] }, "adds, removes, deletes, waives and marks nothing"],
+    ["an empty mayChange list", { ...EDIT, mayChange: [] }, "mayChange is omitted, not empty, when no file was marked as one that may stay unchanged"],
+    ["a removed path marked", { ...EDIT, removed: ["src/t1.ts"], mayChange: ["src/t1.ts"] }, "marks src/t1.ts as one that may stay unchanged and removes it or declares its deletion"],
     ["a path on both sides", { ...EDIT, removed: ["src/t1.test.ts"] }, "both adds and removes src/t1.test.ts"],
     ["an empty waived list", { ...EDIT, waived: [] }, "waived is omitted, not empty, when no file was waived"],
     ["an empty deleted list", { ...EDIT, deleted: [] }, "deleted is omitted, not empty"],
@@ -535,9 +546,9 @@ describe("rescopeTask: contracts, export bindings and the Distill Task, on a pop
 });
 
 describe("taskRescopedEdit: the one constructor of the audit", () => {
-  const VALID: TaskRescopedEditInput = { wave: 1, taskId: "T1", added: ["src/a.ts"], removed: [], baselineRevision: null, sealed: [], deleted: [], waived: [], reason: "why" };
+  const VALID: TaskRescopedEditInput = { wave: 1, taskId: "T1", added: ["src/a.ts"], removed: [], baselineRevision: null, sealed: [], deleted: [], waived: [], mayChange: [], reason: "why" };
   it("builds a valid edit, omitting an empty sealed list", () => {
-    const { sealed: _none, deleted: _noDeletions, waived: _noWaivers, ...expected } = VALID;
+    const { sealed: _none, deleted: _noDeletions, waived: _noWaivers, mayChange: _noMarks, ...expected } = VALID;
     expect(taskRescopedEdit(VALID)).toEqual({ ok: true, value: { schemaVersion: 1, kind: "task-rescoped", ...expected } });
     expect(taskRescopedEdit({ ...VALID, sealed: ["src/a.ts"] })).toMatchObject({ ok: true, value: { sealed: ["src/a.ts"] } });
   });
@@ -547,7 +558,9 @@ describe("taskRescopedEdit: the one constructor of the audit", () => {
   });
   it.each<[string, Partial<TaskRescopedEditInput>, string]>([
     ["wave 0", { wave: 0 }, "wave must be an integer >= 1"],
-    ["no change", { added: [] }, "adds, removes, deletes and waives nothing"],
+    ["no change", { added: [] }, "adds, removes, deletes, waives and marks nothing"],
+    ["a deleted path marked", { deleted: ["src/b.ts"], mayChange: ["src/b.ts"] }, "marks src/b.ts as one that may stay unchanged"],
+    ["a repeated mark", { mayChange: ["src/b.ts", "src/b.ts"] }, "names src/b.ts twice"],
     ["an overlap", { removed: ["src/a.ts"] }, "both adds and removes src/a.ts"],
     ["a removed path declared deleted", { added: [], removed: ["src/b.ts"], deleted: ["src/b.ts"] }, "both removes src/b.ts and declares its deletion"],
     ["a path added and waived", { waived: ["src/a.ts"] }, "both adds and waives src/a.ts"],
@@ -607,6 +620,94 @@ describe("rescopeTask: --delete-file declares a Declared Deletion (loom#340, ADR
     const after = committed(declared, deleting("T3", [], [], ["src/t3-gone.ts"]));
     expect(byId(after, "T3").file_list).toEqual(["src/t3.ts", "src/t3.test.ts"]);
     expect(byId(after, "T3").deleted_files).toBeUndefined();
+  });
+});
+
+describe("rescopeTask: --may-change-file marks a May-Change File (loom#366, ADR-0174)", () => {
+  const marking = (...flags: readonly string[]): TaskRescopeRequest => {
+    const parsed = parseTaskRescopeArgs(["--task", "T2", ...flags, "--reason", "it was right already"]);
+    if (!parsed.ok) throw new Error(parsed.error);
+    return parsed.value;
+  };
+  const marks = (state: TaskGraph) => byId(state, "T2").proof.obligations.flatMap((obligation) =>
+    obligation.kind === "declared-artifact-changed" && obligation.mayStayUnchanged === true ? [obligation.artifact] : []);
+  const MARK_TEST = marking("--may-change-file", "src/t2.test.ts");
+  const marked = committed(graph(), MARK_TEST);
+
+  it("records the mark on the Task, its Proof and the audit, and changes no file", () => {
+    expect(byId(marked, "T2")).toMatchObject({ file_list: ["src/t2.ts", "src/t2.test.ts"], may_change_files: ["src/t2.test.ts"] });
+    expect(marks(marked)).toEqual(["src/t2.test.ts"]);
+    expect(marked.wave_plan_edits?.[0]).toMatchObject({ added: [], removed: [], mayChange: ["src/t2.test.ts"] });
+  });
+
+  it("is idempotent, and audits only what a wider repeat newly marks", () => {
+    expect(decided(marked, MARK_TEST)).toEqual({ kind: "unchanged", taskId: "T2" });
+    const wider = rescoped(marked, marking("--add-file", "src/t2.lock", "--may-change-file", "src/t2.lock", "--may-change-file", "src/t2.test.ts"));
+    expect(byId(wider.graph, "T2").may_change_files).toEqual(["src/t2.test.ts", "src/t2.lock"]);
+    expect(wider.audit).toMatchObject({ added: ["src/t2.lock"], mayChange: ["src/t2.lock"] });
+  });
+
+  it("keeps the mark through an unrelated edit", () => {
+    const after = rescoped(marked, marking("--add-file", "src/extra.ts"));
+    expect(marks(after.graph)).toEqual(["src/t2.test.ts"]);
+    expect("mayChange" in after.audit).toBe(false);
+  });
+
+  it("drops the mark with the file: added again, it owes a change", () => {
+    const withLock = committed(graph(), marking("--add-file", "src/t2.lock", "--may-change-file", "src/t2.lock"));
+    const without = committed(withLock, marking("--remove-file", "src/t2.lock"));
+    expect("may_change_files" in byId(without, "T2")).toBe(false);
+    expect(marks(committed(without, marking("--add-file", "src/t2.lock")))).toEqual([]);
+  });
+
+  it("drops the mark of a file it declares deleted: the deletion is owed", () => {
+    const withOld = committed(graph(), marking("--add-file", "src/old.ts", "--may-change-file", "src/old.ts"));
+    const deleting = committed(withOld, marking("--delete-file", "src/old.ts"));
+    expect(byId(deleting, "T2").deleted_files).toEqual(["src/old.ts"]);
+    expect("may_change_files" in byId(deleting, "T2")).toBe(false);
+  });
+
+  const deletes = committed(graph(), marking("--add-file", "src/old.ts", "--delete-file", "src/old.ts"));
+  it.each<[string, TaskGraph, TaskRescopeRequest, string]>([
+    ["a file the Task does not list", graph(), marking("--may-change-file", "src/a.ts"), "src/a.ts is not in T2's file_list"],
+    ["files the Task does not list", graph(), marking("--may-change-file", "src/a.ts", "--may-change-file", "src/b.ts"), "src/a.ts, src/b.ts are not in T2's file_list"],
+    ["every file it lists", graph(), marking("--may-change-file", "src/t2.ts", "--may-change-file", "src/t2.test.ts"), "T2's may_change_files names every file of file_list"],
+    ["the last file that owed a change", marked, marking("--may-change-file", "src/t2.ts"), "T2's may_change_files names every file of file_list"],
+    ["a file it deletes", deletes, marking("--may-change-file", "src/old.ts"), "T2's may_change_files names 'src/old.ts', which deleted_files names too"],
+  ])("refuses to mark %s", (_label, state, req, message) => {
+    expect(refusal(state, req)).toMatchObject({ kind: "path-not-may-change", message: expect.stringContaining(message) });
+  });
+
+  it("refuses a removal that leaves only files that may stay unchanged", () => {
+    expect(refusal(marked, marking("--remove-file", "src/t2.ts"))).toMatchObject({
+      kind: "path-not-may-change", message: expect.stringContaining("at least one must owe a change"),
+    });
+  });
+});
+
+describe("the State File load admits may_change_files only as population writes it (loom#366, ADR-0174)", () => {
+  const loaded = (patch: Readonly<Record<string, unknown>>) => parseTaskGraph(JSON.parse(JSON.stringify({
+    ...graph(), tasks: graph().tasks.map((stored) => (stored.id === "T2" ? { ...stored, ...patch } : stored)),
+  })));
+
+  it.each<[string, Readonly<Record<string, unknown>>, string]>([
+    ["an empty list", { may_change_files: [] }, "may_change_files must be a non-empty array of file_list paths when present"],
+    ["a path outside file_list", { may_change_files: ["src/a.ts"] }, "may_change_files names 'src/a.ts', which is not in file_list"],
+    ["every file", { may_change_files: ["src/t2.ts", "src/t2.test.ts"] }, "may_change_files names every file of file_list"],
+    ["a Declared Deletion", { deleted_files: ["src/t2.ts"], may_change_files: ["src/t2.ts"] }, "may_change_files names 'src/t2.ts', which deleted_files names too"],
+    ["a mark its Proof does not carry", { may_change_files: ["src/t2.test.ts"] }, "proof obligations do not exactly match verification policy and file_list"],
+  ])("refuses %s", (_label, patch, problem) => {
+    expect(loaded(patch)).toMatchObject({ ok: false, error: expect.stringContaining(problem) });
+  });
+
+  it("refuses a Proof whose mark the Task does not declare", () => {
+    const { proof } = byId(committed(graph(), (() => {
+      const parsed = parseTaskRescopeArgs(["--task", "T2", "--may-change-file", "src/t2.test.ts", "--reason", "r"]);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return parsed.value;
+    })()), "T2");
+    expect(loaded({ proof })).toMatchObject({ ok: false, error: expect.stringContaining("proof obligations do not exactly match") });
+    expect(loaded({ proof, may_change_files: ["src/t2.test.ts"] }).ok).toBe(true);
   });
 });
 

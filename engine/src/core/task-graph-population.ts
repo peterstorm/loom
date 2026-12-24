@@ -3,6 +3,7 @@ import { populationEngineRevision, type EngineRevisionObservation } from "./engi
 import { acceptanceContractsFromPlan, frozenPaths, redWindowPolicy, redWindowTaskIds, type AcceptanceContract } from "./acceptance-contract";
 import type { DeclaredArtifactBaseline } from "./artifact-baseline";
 import { declaredDeletions, deletedFilesField } from "./declared-deletions";
+import { mayChangeFiles, mayChangeFilesField } from "./may-change-files";
 import { match } from "ts-pattern";
 import {
   authoredDistillTaskRefusal,
@@ -69,6 +70,8 @@ export type AuthoredTask = Readonly<
     file_list: readonly string[];
     /** The Declared Deletions it authored (ADR-0134), `[]` or absent for none; population stores them only when non-empty. */
     deleted_files?: readonly string[];
+    /** The May-Change Files it authored (ADR-0174), `[]` or absent for none; population stores them only when non-empty. */
+    may_change_files?: readonly string[];
     /** The Type Reshapes it authored (ADR-0168), `[]` or absent for none; population stores them only when non-empty. */
     reshaped_types?: readonly TypeReshape[];
   }
@@ -413,6 +416,8 @@ type RoleTaskFields = Readonly<{
   fileList: readonly string[];
   /** The Declared Deletions among `fileList` (loom#340); none for a Distill Task. */
   deletedFiles: readonly string[];
+  /** The May-Change Files among `fileList` (loom#366); none for a Distill Task, which owes no change at all. */
+  mayChange: readonly string[];
   /** The types it reshapes (loom#375); none for a Distill Task. */
   reshapes: readonly TypeReshape[];
   /** The declared-artifact baseline captured at population; undefined leaves the first registration to stamp it. */
@@ -438,6 +443,7 @@ function authoredTaskFields(
     planContext: task.plan_context,
     fileList: task.file_list,
     deletedFiles: declaredDeletions(task),
+    mayChange: mayChangeFiles(task),
     reshapes: reshapedTypes(task),
     proofBaseline: proofBoundary.kind === "captured" ? proofBoundary.baselines.get(task.id) : undefined,
   };
@@ -466,6 +472,7 @@ function distillTaskFields({ plan }: PopulationInputs["distill"]): RoleTaskField
     planContext: undefined,
     fileList: plan.scope,
     deletedFiles: [],
+    mayChange: [],
     reshapes: [],
     proofBaseline: undefined,
   };
@@ -499,6 +506,7 @@ function populatedTask(source: PopulatedTaskSource, proofBoundary: PopulationPro
     ...(fields.planContext === undefined ? {} : { plan_context: fields.planContext }),
     file_list: Object.freeze([...fields.fileList]),
     ...deletedFilesField(fields.deletedFiles),
+    ...mayChangeFilesField(fields.mayChange),
     ...reshapedTypesField(fields.reshapes),
     ...(proofBaseline === undefined ? {} : { artifact_baseline: proofBaseline }),
     ...(proofBoundary.kind === "captured" ? { start_sha: proofBoundary.revision } : {}),
@@ -507,7 +515,7 @@ function populatedTask(source: PopulatedTaskSource, proofBoundary: PopulationPro
       declaredArtifacts: fields.fileList,
       // A Test-File Task owes the tests-only Proof (ADR-0144), the one rule `add-task` reaches too.
       ...taskArtifactScope(
-        { agent },
+        { agent, may_change_files: fields.mayChange },
         testFileTaskFiles(scope, declaredTaskFiles({ id: fields.id, agent, file_list: fields.fileList, deleted_files: fields.deletedFiles })),
       ),
       redThenGreen: taskRedThenGreenEra(scope, fields.id),
@@ -577,6 +585,7 @@ export const JOINED_TASK_FIELDS = Object.freeze({
   plan_context: "joined",
   file_list: "joined",
   deleted_files: "joined",
+  may_change_files: "joined",
   reshaped_types: "joined",
   proof: "joined",
   status: "pending",

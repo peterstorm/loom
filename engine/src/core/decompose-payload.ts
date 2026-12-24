@@ -13,8 +13,8 @@
  *
  * - **Nothing is defaulted.** An omitted `depends_on`, `plan_context`,
  *   `judged_paths`, `plan_obligations`, `pinning_waivers`, `removed_symbols`,
- *   `reshaped_types` or `deleted_files` is refused; an explicit `[]` (or `""`) is the answer
- *   "none".
+ *   `reshaped_types`, `deleted_files` or `may_change_files` is refused; an
+ *   explicit `[]` (or `""`) is the answer "none".
  * - **Nothing is dropped.** A key outside the field set is refused by name, so
  *   a misspelled dependency list is never read as an omitted one, and a
  *   payload that pre-stamps execution state (`status`, `test_result`) is
@@ -36,6 +36,7 @@ import { parseDeletedFiles } from "./declared-deletions";
 import { authoredDistillTaskRefusal, taskRolePolicy } from "./distill-task";
 import { fileListEntryRefusal, parseFileListEntry } from "./file-list-entry";
 import { parseJudgedPaths } from "./judged-paths";
+import { parseMayChangeFiles } from "./may-change-files";
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 import { answerRoleErrors, parsePlanObligationRefs, type PlanObligationRef } from "./plan-obligations";
 import { parsePinningWaivers, type PinningWaiver } from "./pinning-tests";
@@ -113,6 +114,7 @@ export const DECOMPOSE_TASK_FIELDS = Object.freeze([
   "removed_symbols",
   "reshaped_types",
   "deleted_files",
+  "may_change_files",
 ] as const);
 
 /** A decompose payload whose top-level shape is admitted; its field values are still unread. */
@@ -120,12 +122,13 @@ export type DecomposeEnvelope = Readonly<Record<string, unknown>> & Readonly<{ t
 
 /**
  * One admitted decompose Task: the authored Task population installs, with
- * every field answered (its Declared Deletions and Type Reshapes included, `[]`
- * for none), plus the decompose-time answers population checks but does not
+ * every field answered (its Declared Deletions, May-Change Files and Type
+ * Reshapes included, `[]` for none), plus the decompose-time answers population checks but does not
  * persist (judged paths, plan obligations, pinning waivers, removed symbols).
  */
 export type DecomposeTask = AuthoredTask & Readonly<{
   deleted_files: readonly string[];
+  may_change_files: readonly string[];
   depends_on: readonly string[];
   spec_anchors: readonly string[];
   spec_contributions: readonly string[];
@@ -354,6 +357,8 @@ export function parseDecomposeTask(raw: unknown, index: number, context: Decompo
   const agent = parseAgent(raw, label, taskId);
   const verificationPolicy = parsePolicy(raw, label);
   const fileList = parseFileList(raw, label, taskId);
+  const declared = fileList.ok ? fileList.value : [];
+  const deletedFiles = parseDeletedFiles(raw.deleted_files, label, declared);
   const planObligations = parsePlanObligationRefs(raw.plan_obligations, label);
   const roleErrors = agent.ok && planObligations.ok ? answerRoleErrors(agent.value, planObligations.value, label) : [];
   const classErrors = verificationPolicy.ok && fileList.ok && planObligations.ok
@@ -372,10 +377,11 @@ export function parseDecomposeTask(raw: unknown, index: number, context: Decompo
     file_list: fileList,
     judged_paths: parseJudgedPaths(raw.judged_paths, taskId),
     plan_obligations: planObligations,
-    pinning_waivers: parsePinningWaivers(raw.pinning_waivers, label, fileList.ok ? fileList.value : [], context.testFileSuffixes),
-    removed_symbols: parseRemovedSymbols(raw.removed_symbols, label, fileList.ok ? fileList.value : []),
-    reshaped_types: parseReshapedTypes(raw.reshaped_types, label, fileList.ok ? fileList.value : []),
-    deleted_files: parseDeletedFiles(raw.deleted_files, label, fileList.ok ? fileList.value : []),
+    pinning_waivers: parsePinningWaivers(raw.pinning_waivers, label, declared, context.testFileSuffixes),
+    removed_symbols: parseRemovedSymbols(raw.removed_symbols, label, declared),
+    reshaped_types: parseReshapedTypes(raw.reshaped_types, label, declared),
+    deleted_files: deletedFiles,
+    may_change_files: parseMayChangeFiles(raw.may_change_files, label, { fileList: declared, deleted: deletedFiles.ok ? deletedFiles.value : [] }),
   }, { before: unknownFields, after: [...roleErrors, ...classErrors] });
   if (!fields.ok) return fields;
   return parsed(Object.freeze({ ...fields.value, verification_policy: serializeVerificationPolicy(fields.value.verification_policy) }));

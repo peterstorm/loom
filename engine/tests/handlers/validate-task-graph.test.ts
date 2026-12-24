@@ -39,6 +39,7 @@ const AUTHORED_ANSWERS = {
   removed_symbols: [],
   reshaped_types: [],
   deleted_files: [],
+  may_change_files: [],
 } as const;
 
 /** Execution state a stored Task carries and an authored one never does. */

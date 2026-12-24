@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 201 docs incl. **172 ADRs** (index test-enforced) | — |
+| `docs/` | 202 docs incl. **173 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1115,7 +1115,7 @@ Task is required and no other is admitted (`DECOMPOSE_TASK_FIELDS`); a verificat
 agree with each path's class; every plan `AD-N` needs its ADR Task and every pipeline node its Task
 (`plan-obligations.ts`); each declared file a test references travels with one of those tests or a
 typed waiver (`pinning-tests.ts` over the shell's `pinning-test-scan`). Every Task answers
-`deleted_files`, the declared paths it removes from the repository (`declared-deletions.ts`, ADR-0134). Every
+`deleted_files`, the declared paths it removes from the repository (`declared-deletions.ts`, ADR-0134), and `may_change_files`, the declared paths it may rightly leave unchanged, never all of them (`may-change-files.ts`, ADR-0174). Every
 Removal (a symbol or string literal in `removed_symbols`, or a Declared Deletion) holds every file that references
 it, in its own `file_list`, a pending dependency's (one that already ran answers nothing, ADR-0145), or declared deleted by a Task of its Wave or an earlier one; a named removal may waive a reference with a reason,
 a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). Every type a Task reshapes (`reshaped_types`: a new case, constructor component or required member) holds
@@ -1150,7 +1150,10 @@ record, and a helper:
   refuse a split — a Task that edits a manifest without its lockfile can
   never produce coherent evidence. The set owes one change, not one per member
   (ADR-0137): an unchanged member's `declared-artifact-changed` is satisfied
-  with `basis: coupled-set-changed` when another declared member changed.
+  with `basis: coupled-set-changed` when another declared member changed. A May-Change File
+  (`may_change_files`, ADR-0174) owes none: unchanged, it is satisfied with `basis: may-stay-unchanged`.
+  `rescope-task --may-change-file` marks one on a pending Task, and `settlement-remedy.ts` prints that
+  command when an attempt failed only for files it left as they were.
 - **Task addition/withdrawal through plan edits (ADR-0086, #217/#212).** Forward Fix is
   retired: `helper orchestration add-task` appends a Task to the active Wave as a
   `task-added` plan edit (`core/task-addition.ts` — sealed paths named with
@@ -1299,7 +1302,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (172 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (173 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1610,6 +1613,8 @@ decompose-admission.ts — the pure decision of decompose admission over the she
 decompose-capture.ts — the decompose stop's decision, the capture record, its digest and plan binding (ADR-0129) ·
 decompose-payload.ts — the agent-authored JSON populate-task-graph reads: exact Task fields, every one answered ·
 declared-deletions.ts — a Task's Declared Deletions: the decompose and stored parses of `deleted_files`, the files a Task keeps, and the two branded readings a classification takes (declared as gone, observed absent) (loom#340, ADR-0134) ·
+file-list-subset.ts — the one rule for a Task field that names some of its `file_list` (`deleted_files`, `may_change_files`), at decompose and on load (ADR-0174) ·
+may-change-files.ts — a Task's May-Change Files: the two parses of `may_change_files`, and why a list cannot stand (loom#366, ADR-0174) ·
 defect-family-accounting.ts — pure defect-family accounting kernel ·
 digest.ts — SHA-256 over bytes as the branded ArtifactDigest ·
 dispatch-holds.ts — the one hold rule shared by status, registration, and the brief ·
