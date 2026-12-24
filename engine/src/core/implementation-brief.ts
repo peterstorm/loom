@@ -29,6 +29,7 @@ import { canonicalRecord, type DomainResult, type NonEmpty } from "./orchestrati
 import type { TaskAdvisoryObligations } from "./advisory-disposition";
 import { advisoryPlace, routedDeferralLine } from "./advisory-lines";
 import type { ParsedSpec } from "./parse-spec";
+import { problemReportSection } from "./problem-report-brief";
 import { predecessorOutputErrorMessage, predecessorOutputs, renderPredecessorOutputs } from "./predecessor-output";
 import { specIndexUnavailableMessage, type SpecIndexAvailability } from "./requirement-coverage";
 import { findResidualPlaceholders } from "./validate-template-substitution";
@@ -176,9 +177,9 @@ export type ImplementationBriefInput = Readonly<{
   restoreSource: RestoreSource;
   /** The active Loom package's printed commands: the engine commands a brief
    *  names are the Task mutation check (`commands.mutationCheck`), the Task
-   *  owner check (`commands.ownerCheck`) and the engine test run
-   *  (`commands.runTests`). */
-  commands: Pick<LoomCommands, "mutationCheck" | "ownerCheck" | "runTests">;
+   *  owner check (`commands.ownerCheck`), the engine test run
+   *  (`commands.runTests`) and the Problem Report (`commands.reportProblem`). */
+  commands: Pick<LoomCommands, "mutationCheck" | "ownerCheck" | "runTests" | "reportProblem">;
   /** The TaskGraph's frozen test-evidence mode (`graph.test_evidence`), absent
    *  on a graph that admits an agent's own test commands. Present, the brief
    *  tells the Task that only `helper run-tests` runs count (loom#198). */
@@ -337,7 +338,7 @@ function testFileTaskLine(files: readonly string[], passProof: TestsOnlyPassProo
   return "**Test-File Task (ADR-0144) — BINDING.** Every file this Task declares is a test file, so it owns no implementation file " +
     "and no red-then-green order is owed. Its Proof replaces `new_tests` and I6 with two obligations: at least one of " +
     `${files.map((file) => `\`${file}\``).join(", ")} changed, and ${testsPassClause(passProof)}. A write to any file outside ` +
-    "this Task's file list fails the attempt; if the tests cannot pass without a production change, stop and say so in your report.";
+    "this Task's file list fails the attempt; if the tests cannot pass without a production change, send a `scope-need` Problem Report and stop.";
 }
 
 /** How a tests-only Proof's passing-tests obligation reads in the brief (ADR-0106). */
@@ -388,8 +389,8 @@ export const ATTESTATION_BRIEF_PARAGRAPH =
   "attempt's to satisfy. Leave every file of this Task byte for byte as it was when the attempt began: never edit, move, " +
   "delete, copy over or restore one, even for a moment, by a file tool or a shell command. The guards refuse such a write, " +
   "and a test run over any other bytes than the attempt began with is refused as evidence. Run the tests over the files as " +
-  "they are, then report what you find. If the code is wrong, say so in your result; the orchestrator reopens the Task " +
-  "for a real attempt.";
+  "they are, then report what you find. If the code is wrong, send a `bug` Problem Report and say so in your result; the " +
+  "orchestrator reopens the Task for a real attempt.";
 
 /**
  * The Verification Policy section: each arm, then what an engine-only waiver,
@@ -791,7 +792,7 @@ function claimantBlock(contract: AcceptanceContract, claims: readonly string[]):
       ? ["Turn these acceptance testcases green; your Wave Gate requires them passing:",
           ...mine.map(({ name, file }) => `- \`${name}\` (\`${file}\`)`)].join("\n")
       : `Turn green every acceptance testcase that names ${claims.join(", ")}; your Wave Gate requires them passing.`,
-    "Testcases of Requirements completed in later Waves may still fail. If an acceptance test is wrong, stop and report it: only an operator Contract Revision changes a frozen file.",
+    "Testcases of Requirements completed in later Waves may still fail. If an acceptance test is wrong, send a `contract-wrong` Problem Report and stop: only an operator Contract Revision changes a frozen file.",
     "When the project declares an acceptance runner, the engine runs these testcases when you stop and keeps you working while one you owe still fails.",
   ].join("\n");
 }
@@ -1147,7 +1148,7 @@ function redThenGreenSection(
       "3. **Green.** A later trusted run that exits 0 in which every one of your test files runs at least one testcase and none fails or fails to collect.",
       "",
       "Test files:",
-      bulleted(classification.testFiles, "None — your file list matches no test file, so I6 fails with `no-test-files`; report it instead of finishing, naming the test file the Task needs (the orchestrator adds it with `helper orchestration rescope-task`)."),
+      bulleted(classification.testFiles, "None — your file list matches no test file, so I6 fails with `no-test-files`; send a `scope-need` Problem Report instead of finishing, naming the test file the Task needs (the orchestrator adds it with `helper orchestration rescope-task`)."),
       ...deletedTestFilesLines(classification.deletedTestFiles),
       "",
       "Implementation files:",
@@ -1393,6 +1394,8 @@ export function renderImplementationBrief(
       ...(mutationCheck === null ? [] : ["", mutationCheck]),
       ...(ownerCheck === null ? [] : ["", ownerCheck]),
       ...(input.testEvidence === undefined ? [] : ["", engineRunSection(task, input)]),
+      "",
+      problemReportSection(task.id, input.commands),
     ].join("\n"),
     implementation_retry_context: dispatch.promptAppendix ?? NO_RETRY_CONTEXT,
     reopened_findings: renderReopenedFindings(task.id, input.reopenedFindings),

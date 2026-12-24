@@ -15,7 +15,7 @@
  * decision about which diagnostics become orchestration processing errors.
  */
 
-import { settleAttemptFault } from "../engine/src/core/implementation-application";
+import { settleReportedFault } from "../engine/src/core/problem-report-collection";
 import { environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
 import { settlementRemedy } from "../engine/src/core/settlement-remedy";
 import type { LedgerObservation } from "../engine/src/core/red-then-green-types";
@@ -190,6 +190,8 @@ type FailedImplementationArgs = Readonly<{
   slot: ReservedSlot | undefined;
   failure: string;
   now: string;
+  /** The child's ledger epoch, read for the Problem Reports it made (ADR-0178). */
+  ledger: LedgerObservation;
 }>;
 
 async function settleFailedExactImplementation(
@@ -202,7 +204,7 @@ async function settleFailedExactImplementation(
   // an environment block, bounded by the Environment Block Cap (ADR-0130).
   const fault = environmentFault("agent-process-failed", args.failure);
   const settlement = await args.store.updateAndReturn((state) => {
-    const applied = settleAttemptFault(state, authority, observedAt.value, fault);
+    const applied = settleReportedFault(state, authority, observedAt.value, fault, args.ledger);
     return {
       state: applicationState(state, applied),
       value: applied,
@@ -279,6 +281,8 @@ type FailedPiResultArgs = Readonly<{
   reservedSlot: ReservedSlot | undefined;
   now: string;
   projectBoundary: TaskGraphProjectBoundary;
+  /** The child's ledger epoch. Only an implementation attempt's settlement reads it. */
+  ledger: LedgerObservation;
 }>;
 
 async function applyFailedSpecCheckResult(args: Readonly<{
@@ -349,7 +353,7 @@ export async function applyFailedPiResult(args: FailedPiResultArgs): Promise<PiR
   // already-settled attempt is ignored, so the applier stays correct in
   // isolation without overwriting that richer proof.
   if (IMPL_AGENTS.has(agentType)) {
-    return applyFailedImplementationResult({ store, slot, failure, now: args.now });
+    return applyFailedImplementationResult({ store, slot, failure, now: args.now, ledger: args.ledger });
   }
   if (PHASE_AGENTS.has(agentType)) {
     const message = `loom(pi): ${failure} — phase was not advanced`;
@@ -510,7 +514,7 @@ async function settleExactPiFault(
   priorLog: readonly string[] = [],
 ): Promise<PiResultOutcome> {
   const settled = await args.store.updateAndReturn((state): Readonly<{ state: TaskGraph; value: LockedPiSettlement }> => {
-    const application = settleAttemptFault(state, args.authority, args.observedAt, fault);
+    const application = settleReportedFault(state, args.authority, args.observedAt, fault, args.ledger);
     return { state: applicationState(state, application), value: { application } };
   });
   return renderExactPiSettlement(args.authority.taskId, priorLog, settled);

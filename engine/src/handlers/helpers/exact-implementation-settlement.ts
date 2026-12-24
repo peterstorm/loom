@@ -37,6 +37,7 @@ import { discardDistillSnapshots, gitDistillSnapshots } from "../../orchestratio
 import type { NewTestRunEvidence } from "../../core/new-test-observation";
 import { judgeRedThenGreen } from "../../core/red-then-green";
 import type { LedgerObservation, RedThenGreenObservation } from "../../core/red-then-green-types";
+import { withProblemReports } from "../../core/problem-report-collection";
 import { observeTaskFiles } from "../../utils/declared-deletion-observation";
 import { judgeTestFilesPass, type TestFilesPassObservation } from "../../core/test-files-pass";
 import { testEvidencePolicyAt } from "../../utils/test-evidence-policy-at";
@@ -583,7 +584,8 @@ function installed({ state, facts, ports }: SettlementContext, settlement: Exact
  * which commits it and then lets the attempt's snapshot go. For a Distill Task
  * this may write the attempt's snapshot back first (`settleDistillAttempt`),
  * and for an implemented attempt it installs the files (`installed`);
- * `distillSnapshots` is the store, Git's in production. */
+ * `distillSnapshots` is the store, Git's in production. The attempt's Problem
+ * Reports are collected last (ADR-0178), over a settlement already decided. */
 export function settleExactImplementation(
   state: TaskGraph,
   facts: ExactImplementationTransportFacts,
@@ -600,7 +602,8 @@ export function settleExactImplementation(
   // One answer to "does this Task owe I6" (the frozen Proof, INV-6).
   const duty = redThenGreenDuty(task, state.verification_manifest);
   const context: SettlementContext = { state, task, duty, facts, ports };
-  return installed(context, isDistillTask(task) ? settleDistillAttempt(context, distillSnapshots) : observeAndSettle(context).settlement);
+  const settled = installed(context, isDistillTask(task) ? settleDistillAttempt(context, distillSnapshots) : observeAndSettle(context).settlement);
+  return Object.freeze({ ...settled, application: withProblemReports(settled.application, facts.authority, facts.ledger) });
 }
 
 /**

@@ -10,7 +10,7 @@
  * - the attesting scope is `attemptScope`, the one definition the Run Scope
  *   capture reads too, so it covers every attempt-baseline artifact;
  * - an empty scope is its own state, and refuses every command but the bare
- *   engine test run, saying why, never a silent allow;
+ *   engine test run and Problem Report, saying why, never a silent allow;
  * - a scope is placed under an absolute project root only, in every spelling;
  * - every command that may write, move, delete or restore a scope file, or a
  *   directory above one, is refused, naming the Task and the file; a refusal
@@ -77,7 +77,8 @@ function placed(scope: AttestedScope): PlacedAttestedScope {
 
 const SCOPE = placed(attestedScopeOf(ATTESTING_TASK));
 const shell = (text: string): AttestedBashCommand => ({ kind: "shell", text });
-const ENGINE_TEST_RUN: AttestedBashCommand = { kind: "engine-test-run" };
+/** What the shell parses a bare `helper run-tests` or `helper report-problem` as. */
+const ENGINE_HELPER: AttestedBashCommand = { kind: "engine-helper" };
 const refusal = (command: string): string | null => attestedBashRefusal("T7", shell(command), context, SCOPE);
 
 describe("attestedScopeOf: the paths an attesting attempt holds", () => {
@@ -177,18 +178,18 @@ describe("attestedBashRefusal: the commands that move an attested byte", () => {
 
   it("admits the bare engine test run that names a scope test file", () => {
     const run = `bun /loom/engine/src/cli.ts helper run-tests --files ${TEST}`;
-    expect(attestedBashRefusal("T7", ENGINE_TEST_RUN, context, SCOPE)).toBeNull();
+    expect(attestedBashRefusal("T7", ENGINE_HELPER, context, SCOPE)).toBeNull();
     // Recognised only as the recorder's sole bare invocation: the same words judged as shell text are judged as written.
     expect(refusal(run)).not.toBeNull();
   });
 
-  it("refuses every command of an attempt whose scope is empty but the bare engine test run, saying why (silent-failure-hunter-3)", () => {
+  it("refuses every command of an attempt whose scope is empty but a bare engine helper, saying why (silent-failure-hunter-3)", () => {
     const empty = placed({ kind: "empty" });
     for (const command of [`rm ${IMPL}`, `cat ${IMPL}`, "git status"]) {
       const message = attestedBashRefusal("T7", shell(command), context, empty);
       expect(message).toContain("T7 is in attestation mode, but its attempt holds no file");
       expect(message).toContain("Report this to the orchestrator");
     }
-    expect(attestedBashRefusal("T7", ENGINE_TEST_RUN, context, empty)).toBeNull();
+    expect(attestedBashRefusal("T7", ENGINE_HELPER, context, empty)).toBeNull();
   });
 });

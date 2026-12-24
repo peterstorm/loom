@@ -81,10 +81,11 @@ const DEFAULT_PROJECT_BOUNDARY = projectBoundaryAt(process.cwd());
 
 type FailedPiArgs = Parameters<typeof applyFailedPiResultWithBoundary>[0];
 const applyFailedPiResult = (
-  args: Omit<FailedPiArgs, "projectBoundary"> & Partial<Pick<FailedPiArgs, "projectBoundary">>,
+  args: Omit<FailedPiArgs, "projectBoundary" | "ledger"> & Partial<Pick<FailedPiArgs, "projectBoundary">>,
 ) => applyFailedPiResultWithBoundary({
   ...args,
   projectBoundary: args.projectBoundary ?? DEFAULT_PROJECT_BOUNDARY,
+  ledger: EMPTY_LEDGER,
 });
 
 type ImplementationPiArgs = Parameters<typeof applyImplementationPiResultWithAuthority>[0];

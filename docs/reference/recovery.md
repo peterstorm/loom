@@ -207,6 +207,32 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration rescope-reopening \
 
 It requires what the comments re-scope requires of the Wave and the Task, reads no Run Directory (`--runs-root` is refused), and refuses for the `refactor-*` reasons above. On success the Task carries the refactor `reopen_scope` citing that reopening and the pending refactor Proof, measured from the bytes its next attempt registers with, and one `pending-reopening-rescoped` audit with `needs: "refactor"` is appended to `reopening_rescope_history`. The State File proves the scope by that audit, so a re-scope recorded for other needs backs nothing. It accepts a re-scope of a scoped reopening, or a second re-scope of one reopening, only while the Task's re-grants across its reopenings do not outnumber its `escalation-required` receipts. Repeating the same command changes nothing. Then dispatch the retry with `brief`.
 
+## Answering a Problem Report
+
+Use this when status lists an entry under `problemReports`, or a Wave Gate refuses to start with `Wave <N> has <k> open Problem Report(s)`. An implementation agent stated a problem its Task may not repair ([Problem Reports](../verification.md#problem-reports), [ADR-0178](../adr/ADR-0178-an-agents-problem-report-is-typed-and-answered.md)).
+
+1. Judge it. The engine does not know whether the agent is right.
+2. If it is right, act on it. Status prints the recovery that fits:
+
+   | The file the report names | Recovery |
+   |---|---|
+   | is frozen by an Acceptance Contract | correct it, then `helper revise-contract` ([A frozen acceptance test or contract types file is wrong](../verification.md#a-frozen-acceptance-test-or-contract-types-file-is-wrong)) |
+   | is needed by a reporting Task that is still pending | [`rescope-task`](#re-scoping-a-pending-task) |
+   | belongs to an implemented Task of the active Wave | [`reopen-task`](#reopening-an-implemented-task-to-fix-a-wave-gate-finding) |
+   | belongs to a Task that is not implemented yet | that Task's `helper orchestration brief`, with a `--note` |
+   | belongs to a completed Wave, or to no Task | [`add-task`](#adding-a-task-to-the-active-wave) |
+
+3. Answer it:
+
+   ```bash
+   bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration answer-report \
+     --report problem-0123456789abcdef --as fixed --reason "reopened T4; the discount is applied once"
+   ```
+
+`--as fixed` says it was repaired, and `--as dismissed` that it is no problem. `--as filed` says it is real and tracked elsewhere. It also needs `--reference` with an issue id (`#12`, with the owner and repository before it for another repository) or an https URL, which the other two refuse. A reason or a reference is one line of at most 500 characters. The engine records the answer and does not check that a `fixed` problem is gone.
+
+An answer is final. The same command again changes nothing, and a different answer is refused, naming the one that stands. When a later attempt of the Task reports the same problem again, a `dismissed` or `filed` one stays closed. After `fixed` it becomes a new open report with its own id, which holds its Wave's gate and says `it was answered fixed before`, with that answer's reason. Look for why the fix did not hold before you answer it. The operation needs no quiet Wave, so it runs while other Tasks do. A subagent may not run it.
+
 ## Recording advisory dispositions
 
 Use this at a Wave Gate's advisory pause, or after abandoning the run to fix some of its advisories, to record what was decided about each advisory ([ADR-0090](../adr/ADR-0090-advisory-decisions-are-recorded-on-the-taskgraph.md), [ADR-0131](../adr/ADR-0131-advisory-and-spec-decisions-are-typed-records-that-close-only-on-what-they-name.md)). `decide {"kind":"approve"}` is refused, naming each open advisory and what it still needs, until every advisory the pending request issued has a decision that closes it.

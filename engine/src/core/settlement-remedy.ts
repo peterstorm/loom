@@ -15,6 +15,8 @@
  * A distill pass that started from red code is told whose files fail and how
  * to reopen the Task whose code is wrong (ADR-0177).
  *
+ * Any settlement also names the Problem Reports its attempt made (ADR-0178).
+ *
  * Pure.
  */
 
@@ -29,6 +31,7 @@ import type { ImplementationCompletionTransition } from "./implementation-comple
 import { escalationRemedy } from "./implementation-window";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 import { samePlanPath } from "./plan-path-match";
+import { newProblemReportsNotice, type ProblemReportLog } from "./problem-report-state";
 import { isAttestationDriftFailureKind } from "./proof-obligations";
 import { quoteShellArgument } from "./shell-quoting";
 import { isolatesAttempts } from "./verification-manifest";
@@ -38,7 +41,7 @@ export type SettledTransition = Exclude<ImplementationCompletionTransition, { ki
 
 /** A settlement as it was applied: what settled, and the graph it settled in. */
 export type AppliedSettlement = Readonly<{
-  state: Pick<TaskGraph, "tasks" | "verification_manifest">;
+  state: Pick<TaskGraph, "tasks" | "verification_manifest"> & ProblemReportLog;
   transition: SettledTransition;
 }>;
 
@@ -133,7 +136,7 @@ function redBaselineRemedy(taskId: string, state: AppliedSettlement["state"], ju
  * about files left as they were names their remedy too, and so does a distill
  * pass over a red baseline, after the remediation when it escalated.
  */
-export function settlementRemedy(taskId: string, { state, transition }: AppliedSettlement): string | null {
+function outcomeRemedy(taskId: string, { state, transition }: AppliedSettlement): string | null {
   const escalated = ({ receipt }: SettledTransition): string =>
     `${taskId} is escalated: ${escalationRemedy({ taskId, receiptId: receipt.receiptId, fault: receiptFaultOf(receipt) })}`;
   // The two never meet: a Distill Task owes no file a change.
@@ -162,7 +165,17 @@ export function settlementRemedy(taskId: string, { state, transition }: AppliedS
     .exhaustive();
 }
 
-/** A settlement as a harness reports it: what settled, then its remedy when one follows. */
+/**
+ * What follows Task `taskId`'s settlement: the remedy of its outcome, then the
+ * Problem Reports the attempt made (ADR-0178), whatever the outcome. Null when
+ * there is neither.
+ */
+export function settlementRemedy(taskId: string, settlement: AppliedSettlement): string | null {
+  const reports = newProblemReportsNotice(settlement.state, settlement.transition.receipt.authorityDigest);
+  return [outcomeRemedy(taskId, settlement), reports].filter((part) => part !== null).join(". ") || null;
+}
+
+/** A settlement as a harness reports it: what settled, then what follows it. */
 export function reportSettlement(taskId: string, settlement: AppliedSettlement): string {
   const remedy = settlementRemedy(taskId, settlement);
   return `${describeSettlement(settlement.transition)}${remedy === null ? "" : `. ${remedy}`}`;

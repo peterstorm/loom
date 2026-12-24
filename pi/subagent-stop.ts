@@ -29,7 +29,7 @@ import { observeChangedFileLint } from "../engine/src/handlers/helpers/changed-f
 import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { match } from "ts-pattern";
 import { settleSpecCheck } from "../engine/src/core/spec-check";
-import { settleAttemptFault } from "../engine/src/core/implementation-application";
+import { settleReportedFault } from "../engine/src/core/problem-report-collection";
 import { environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
 import { reportSettlement } from "../engine/src/core/settlement-remedy";
 import {
@@ -152,7 +152,6 @@ import {
   type PiParentSessions,
   type PiSessionId,
   type PiSpawnReservation,
-  type PiSpawnReservationItem,
 } from "./spawn-reservation";
 
 /**
@@ -345,6 +344,10 @@ type PiStopBatch = Readonly<{
   notifyOperator: (line: string) => void;
 }>;
 
+/** The ledger epoch of the child in the batch's slot `index`: what every settlement of that slot reads. */
+const batchChildLedger = (batch: Pick<PiStopBatch, "resultSessionId" | "grantTokens">, index: number, agentType: string): LedgerObservation =>
+  piImplementationLedger(batch.resultSessionId, batch.grantTokens.get(index) ?? null, agentType, fsSessionRegistry);
+
 /** How one batch's reservation resolved against its owner. */
 type PiStopReservationResolution = Readonly<{
   reservation: OwnedPiSpawnReservation | undefined;
@@ -447,13 +450,16 @@ async function persistCaptureRejection(
   return [failure];
 }
 
-/** Settle a reserved implementation slot whose result processing crashed. */
+/** Settle the batch's reserved implementation slot `index`, whose result processing crashed. */
 async function settleReservedImplementationCrash(
-  reservation: OwnedPiSpawnReservation | undefined,
-  item: PiSpawnReservationItem | undefined,
+  batch: PiStopBatch,
+  index: number,
   diagnostic: string,
 ): Promise<readonly string[]> {
+  const { reservation } = batch;
+  const item = reservation?.items[index];
   if (item?.role !== "implementation") return [];
+  const ledger = batchChildLedger(batch, index, item.agentType);
   const finalizedAt = parseIsoInstant(new Date().toISOString(), "Pi crash-settlement instant");
   if (!finalizedAt.ok) return [finalizedAt.error.errors.join("; ")];
   try {
@@ -468,11 +474,12 @@ async function settleReservedImplementationCrash(
       ? StateManager.fromLocalSession(reservation?.sessionId ?? "", crashBoundary) ?? plainManager
       : plainManager;
     const applied = await manager.updateAndReturn((state) => {
-      const settlement = settleAttemptFault(
+      const settlement = settleReportedFault(
         state,
         item.authority,
         finalizedAt.value,
         environmentFault("result-processing-crashed", diagnostic),
+        ledger,
       );
       if (settlement.kind === "error") throw new Error(JSON.stringify(settlement.error));
       return { state: settlement.state, value: settlement };
@@ -500,10 +507,10 @@ async function settleReservedImplementationCrash(
  * spent, so the Task is dispatched again after /reload.
  */
 async function finalizeReservedImplementations(
-  reservation: OwnedPiSpawnReservation | undefined,
+  batch: PiStopBatch,
   entries: readonly PiSubagentResultEntry[],
-  dispositions: BatchSlotDispositions,
 ): Promise<readonly string[]> {
+  const { reservation, dispositions } = batch;
   if (!reservation || !reservation.items.some((item) => item.kind === "implementation")) return [];
   let manager: StateManager | null;
   try {
@@ -582,7 +589,7 @@ async function finalizeReservedImplementations(
           .exhaustive();
         if (failure === null) continue;
 
-        const applied = settleAttemptFault(state, item.authority, finalizedAt.value, failure);
+        const applied = settleReportedFault(state, item.authority, finalizedAt.value, failure, batchChildLedger(batch, index, item.agentType));
         if (applied.kind === "error") {
           const diagnostic = `Oracle could not finalize ${item.taskId}: ${JSON.stringify(applied.error)}`;
           diagnostics.push(diagnostic);
@@ -1027,6 +1034,7 @@ async function processPiResult(
         reservedSlot: reservedItem,
         now: new Date().toISOString(),
         projectBoundary,
+        ledger: batchChildLedger(batch, resultIndex, agentType),
       }));
     case "phase":
       return emit(await applyPhaseAgentPiResult({
@@ -1064,7 +1072,7 @@ async function processPiResult(
         isRepo: () => projectBoundary.kind === "git-repository",
       };
       // One read of the child's epoch, shared by the report-only stop checks (I7) and settlement (I6).
-      const ledger = piImplementationLedger(batch.resultSessionId, batch.grantTokens.get(resultIndex) ?? null, agentType, fsSessionRegistry);
+      const ledger = batchChildLedger(batch, resultIndex, agentType);
       const stubNote = await reportContractStubs(mgr, taskId, batch.notifyOperator);
       if (stubNote !== null) stopCheckNotes.push(stubNote);
       const note = await reportImplementationStopChecks(
@@ -1172,11 +1180,7 @@ async function settleBatchResults(
         taskIdFailure = `; task-id extraction failed: ${describeCause(error)}`;
       }
       const diagnostic = `result ${resultIndex + 1} for agent ${String(result?.agent ?? "<unknown>")} (task ${taskIdForLog}${taskIdFailure}): ${describeCause(err)}`;
-      const settlementErrors = await settleReservedImplementationCrash(
-        reservation,
-        reservation?.items[resultIndex],
-        diagnostic,
-      );
+      const settlementErrors = await settleReservedImplementationCrash(batch, resultIndex, diagnostic);
       processingErrors.push(diagnostic, ...settlementErrors);
       process.stderr.write(
         `loom(pi): subagent-stop processing failed for ${diagnostic} — continuing with remaining results\n`,
@@ -1276,7 +1280,7 @@ export async function dispatchPiSubagentStop(
   const { reservation } = batch;
 
   if (!spawnedWithoutTaskGraph(reservation)) {
-    processingErrors.push(...await finalizeReservedImplementations(reservation, entries, batch.dispositions));
+    processingErrors.push(...await finalizeReservedImplementations(batch, entries));
   }
   // Silent-stop observability: an exit-0 result with no assistant text is the
   // failure mode the appliers cannot name — they parse the empty transcript

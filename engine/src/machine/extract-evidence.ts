@@ -33,6 +33,7 @@ import { headBase, resolvedInterpreter, shellWords, unquote } from "../core/shel
 import { inlinePrograms, SH_FAMILY_HEADS } from "../core/shell-inline-program";
 import { extractShellWriteTargets } from "../core/shell-write-targets";
 import { parseEngineTestRunReceipt } from "../core/engine-test-run";
+import { parseProblemReportReceipt } from "../core/problem-report";
 import { recordedComparisons } from "../core/testcase-comparison";
 import { AGENT_COMMAND_ORIGIN, type Evidence, type FileWriteFact, type TestReportSummary } from "./types";
 
@@ -227,13 +228,16 @@ export type IsEngineCli = (scriptWord: string) => boolean;
 /** No engine CLI: nothing mints an engine-run TestRun. */
 export const NO_ENGINE_CLI: IsEngineCli = () => false;
 
+/** The helpers whose last output line is a receipt the recorder mints a fact from. */
+type ReceiptHelper = "run-tests" | "report-problem";
+
 /**
- * Whether `command` is exactly one bare `bun <engine cli> helper run-tests …`
+ * Whether `command` is exactly one bare `bun <engine cli> helper <helper> …`
  * invocation: one segment, no environment prefix (which could point the
  * helper at another TaskGraph), no substitution, no redirect, balanced quotes.
  * Anything composed around it could print its own last line.
  */
-function isSoleEngineRunInvocation(command: string, isEngineCli: IsEngineCli, shellWrites: readonly string[]): boolean {
+function isSoleReceiptInvocation(helper: ReceiptHelper, command: string, isEngineCli: IsEngineCli, shellWrites: readonly string[]): boolean {
   if (shellWrites.length > 0) return false;
   const blanked = scanSubstitutions(command, () => []);
   if (blanked.unclosed || blanked.rebuilt !== command) return false;
@@ -245,17 +249,21 @@ function isSoleEngineRunInvocation(command: string, isEngineCli: IsEngineCli, sh
   if (hasUnbalancedQuotes(segment) || stripEnvPrefix(segment) !== segment) return false;
   const words = shellWords(segment).map(unquote);
   return words[0] === "bun" && words[1] !== undefined && isEngineCli(words[1]) &&
-    words[2] === "helper" && words[3] === "run-tests";
+    words[2] === "helper" && words[3] === helper;
 }
 
 /**
  * Whether `command` is the bare engine test run the recorder mints an
- * engine-run TestRun from (`isSoleEngineRunInvocation`, over the command's
+ * engine-run TestRun from (`isSoleReceiptInvocation`, over the command's
  * own shell write targets). The attesting Bash guard (ADR-0127) admits exactly
  * this form, so the run it lets through is the run that counts.
  */
 export const isEngineTestRunCommand = (command: string, isEngineCli: IsEngineCli): boolean =>
-  isSoleEngineRunInvocation(command, isEngineCli, extractShellWriteTargets(command));
+  isSoleReceiptInvocation("run-tests", command, isEngineCli, extractShellWriteTargets(command));
+
+/** Whether `command` is the bare `helper report-problem` the recorder mints a ProblemReport from (ADR-0178); the attesting Bash guard admits it too. */
+export const isProblemReportCommand = (command: string, isEngineCli: IsEngineCli): boolean =>
+  isSoleReceiptInvocation("report-problem", command, isEngineCli, extractShellWriteTargets(command));
 
 /**
  * The engine-run TestRun one `helper run-tests` call minted, or null: the call
@@ -263,7 +271,7 @@ export const isEngineTestRunCommand = (command: string, isEngineCli: IsEngineCli
  * its receipt must be the last line of its output.
  */
 function engineRunTestRun(command: string, run: BashRun, isEngineCli: IsEngineCli, shellWrites: readonly string[]): Evidence | null {
-  if (run.interrupted || !isSoleEngineRunInvocation(command, isEngineCli, shellWrites)) return null;
+  if (run.interrupted || !isSoleReceiptInvocation("run-tests", command, isEngineCli, shellWrites)) return null;
   const receipt = parseEngineTestRunReceipt(run.stdout);
   if (!receipt.ok) return null;
   const { repositoryRoot, manifestDigest, exit, report, testcases, scope } = receipt.value;
@@ -275,6 +283,13 @@ function engineRunTestRun(command: string, run: BashRun, isEngineCli: IsEngineCl
     report,
     ...(testcases === undefined ? {} : { testcases: recordedComparisons(testcases) }),
   };
+}
+
+/** The ProblemReport one `helper report-problem` call minted, or null, by the rule an engine run is minted by. */
+function reportedProblem(command: string, run: BashRun, isEngineCli: IsEngineCli, shellWrites: readonly string[]): Evidence | null {
+  if (run.interrupted || !isSoleReceiptInvocation("report-problem", command, isEngineCli, shellWrites)) return null;
+  const receipt = parseProblemReportReceipt(run.stdout);
+  return receipt.ok ? { kind: "ProblemReport", reported: receipt.value } : null;
 }
 
 /**
@@ -460,6 +475,8 @@ function bashEvidence(
   // named the test files.
   const engineRun = engineRunTestRun(command, run, isEngineCli, shellWrites);
   if (engineRun !== null) events.push(engineRun);
+  const problem = reportedProblem(command, run, isEngineCli, shellWrites);
+  if (problem !== null) events.push(problem);
   const classified = classifyTestCommandDetailed(command);
   if (classified !== null) {
     // The line's exit is attributed to the test segment only when the
