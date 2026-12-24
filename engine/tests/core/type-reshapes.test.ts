@@ -29,7 +29,7 @@ const broken = (change: ShapeChange, type: string, path: string, files: Readonly
 describe("what depends on a type's shape", () => {
   it.each([
     ["switch (kind) { }"], ["return match(kind)"], ["when (kind) { }"], ["case PING -> 1"], ["kind instanceof Ping"],
-    ["{} satisfies Table"], ["assertNever(kind)"], ["Record<string, number>"], ["{ [K in RoundKind]: string }"], ["{[ $k  in keyof T]: 1}"],
+    ["{} satisfies Table"], ["assertNever(kind)"], ["Record<string, number>"], ["{ [K in Kinds]: string }"], ["{[ $k  in keyof T]: 1}"],
   ])("a new case: a file that spells the type and covers cases with %s", (construct) => {
     expect(broken("case", "RoundKind", KIND, {
       [KIND]: "enum RoundKind {}",
@@ -46,7 +46,7 @@ describe("what depends on a type's shape", () => {
     expect(broken("construction", "Round", "src/Round.java", {
       "src/Round.java": "record Round(int id) {}",
       "src/A.java": use,
-      "src/Reads.java": "Round round; round.id(); List<Round> rounds; Round::id; new RoundTrip(); extends Rounds; ::Rounds; extends Round.Inner2x; Round[] all; f(::other)",
+      "src/Reads.java": "Round round; round.id(); List<Round> rounds; Round::id; new RoundTrip(); extends Rounds; ::Rounds; extends Round.Inner {} class B extends Round . Inner {} Round[] all; f(::other)",
     })).toEqual(["src/A.java"]);
   });
 

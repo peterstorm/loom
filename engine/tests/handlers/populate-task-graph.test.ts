@@ -473,6 +473,39 @@ describe("populate-task-graph — protected verification manifest authority", ()
     expect(after.verification_manifest).toEqual(expected.value);
   });
 
+  it("refuses a manifest whose reports Git would list, names the rule to add, and populates once it is there (loom#446)", async () => {
+    const dir = tempDir();
+    execFileSync("git", ["init", "--quiet"], { cwd: dir });
+    const plan = modelFreePlan(dir);
+    const statePath = writeState(dir, plan, []);
+    writeManifest(dir, runnerManifestDocument());
+    const before = stateBytes(statePath);
+
+    const refused = await populate(decomposeJson(plan), []);
+
+    expect(refused).toMatchObject({ kind: "error", message: expect.stringContaining(`Not ignored: ${AFFECTED_RUNNER.report.path}`) });
+    expect(refused).toMatchObject({ message: expect.stringContaining("`.loom/completion-reports/` in .gitignore") });
+    expect(stateBytes(statePath)).toBe(before);
+
+    writeFileSync(join(dir, ".gitignore"), ".loom/completion-reports/\n");
+    // Git never ignores a path it tracks, whatever the rules say.
+    mkdirSync(join(dir, ".loom", "completion-reports"), { recursive: true });
+    writeFileSync(join(dir, AFFECTED_RUNNER.report.path), "committed\n");
+    execFileSync("git", ["add", "--force", AFFECTED_RUNNER.report.path], { cwd: dir });
+    expect(await populate(decomposeJson(plan), [])).toMatchObject({ kind: "error", message: expect.stringContaining("Not ignored") });
+
+    execFileSync("git", ["rm", "--quiet", "--cached", AFFECTED_RUNNER.report.path], { cwd: dir });
+    expect((await populate(decomposeJson(plan), [])).kind).toBe("passthrough");
+  });
+
+  it("asks nothing about reports outside a repository, where no change is observed", async () => {
+    const dir = tempDir();
+    const plan = modelFreePlan(dir);
+    writeState(dir, plan, []);
+    writeManifest(dir, runnerManifestDocument());
+    expect((await populate(decomposeJson(plan), [])).kind).toBe("passthrough");
+  });
+
   it.each([
     {
       label: "missing git",
@@ -1445,6 +1478,7 @@ describe("population refusal carries the runner to declare (loom#198, Cause 3)",
   function repository(packageJson: unknown): string {
     const dir = tempDir();
     execFileSync("git", ["init", "--quiet"], { cwd: dir });
+    writeFileSync(join(dir, ".gitignore"), ".loom/completion-reports/\n");
     writeFileSync(join(dir, "package.json"), JSON.stringify(packageJson));
     process.chdir(dir);
     return dir;

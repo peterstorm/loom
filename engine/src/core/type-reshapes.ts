@@ -135,7 +135,7 @@ function constructsOnJvm(text: string, type: string): boolean {
   return [
     `${name}\\s*(?:<[^()]*>|\\[[^()]*\\])?\\s*(?:\\(|::\\s*new(?![\\w$]))`,
     `::\\s*${name}`,
-    `(?<![\\w$])extends\\s+(?:[\\w$]+\\s*\\.\\s*)*${name}`,
+    `(?<![\\w$])extends\\s+(?:[\\w$]+\\s*\\.\\s*)*${name}(?!\\s*\\.)`,
   ].some((pattern) => new RegExp(pattern, "u").test(text));
 }
 
