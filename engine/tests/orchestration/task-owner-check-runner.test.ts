@@ -38,8 +38,11 @@ import { taskOwnerCheckDuty, taskOwnerCheckUnavailable, type OwedTaskOwnerCheck,
 import { createOwnerCheckHandler, type OwnerCheckPorts } from "../../src/handlers/helpers/owner-check";
 import { runOwnerVerification } from "../../src/orchestration/owner-verification-runner";
 import { observeTaskOwnerCheck, readTaskOwnerCheckRecord } from "../../src/orchestration/task-owner-check-record";
-import { deadlineRefusal, runTaskOwnerCheck } from "../../src/orchestration/task-owner-check-runner";
+import { matrixTestCommand, runOnce } from "../../src/orchestration/mutation-run-steps";
+import type { MutationWorkspace } from "../../src/orchestration/owner-mutation-workspace";
+import { runTaskOwnerCheck, withinDeadline } from "../../src/orchestration/task-owner-check-runner";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { mutationManifest } from "../fixtures/task-mutation";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import {
   buildOwnerVerificationRepo as build,
@@ -71,6 +74,12 @@ function dutyOf(repo: OwnerVerificationRepo, graph: TaskGraph = repo.manager.loa
   if (duty.kind !== "owed") throw new Error(`fixture: T1 owes no owner check (${duty.reason})`);
   return duty;
 }
+
+const dutyRunner = () => {
+  const { affectedRunner } = mutationManifest();
+  if (affectedRunner === undefined) throw new Error("fixture: the manifest freezes a runner");
+  return affectedRunner;
+};
 
 async function taskCheck(
   repo: OwnerVerificationRepo,
@@ -157,10 +166,38 @@ describe("runTaskOwnerCheck — the gate's per-obligation run, at a Task's stop"
     });
   }, TIMEOUT_MS);
 
-  it("deadlineRefusal admits a run exactly while the time left holds its whole limit", () => {
-    expect(deadlineRefusal(1_000, 0, 1_000)).toBeNull();
-    expect(deadlineRefusal(1_000, 1, 1_000)).toContain("(999 ms left, one run may take 1000 ms)");
-    expect(deadlineRefusal(1_000, 5_000, 10)).toContain("(0 ms left");
+  it("lets the unmutated run take the runner's whole limit, and each mutant's command only its measured one (ADR-0172)", async () => {
+    const repo = build({ waveChanges: "owner", matrixTest: "discriminating" });
+    const graph = repo.manager.load();
+    const duty = dutyOf(repo, graph);
+    if (duty.mutation !== "owed") throw new Error("fixture: T1 owes mutation");
+    const { timeoutMs } = dutyRunner();
+    // Longer than the 60 s that once limited every run, so a clamp that came back would show.
+    expect(timeoutMs).toBeGreaterThan(60_000);
+    const launched: (readonly [string, number])[] = [];
+    await runTaskOwnerCheck(
+      { root: canonicalRoot(repo.root), graph, duty: { ...duty, runner: { ...duty.runner, timeoutMs } }, now: () => 0 },
+      (workspace, command, owner) => { launched.push([owner.kind, command.timeoutMs]); return runOnce(workspace, command, owner); },
+    );
+    expect(launched).toEqual([["baseline", timeoutMs], ...Array.from({ length: 5 }, () => ["mutant", 30_000])]);
+  }, TIMEOUT_MS);
+
+  it("cuts the unmutated run to what the deadline leaves, and never a mutant's (ADR-0172)", async () => {
+    const command = matrixTestCommand(dutyRunner(), ["tests/a.matrix.test.ts"]);
+    if (!command.ok) throw new Error(command.error);
+    const longestRunMs = command.value.timeoutMs;
+    const launched: number[] = [];
+    const workspace: MutationWorkspace = { root: canonicalRoot(process.cwd()), runWithOwner: () => { throw new Error("the fake runs nothing"); } };
+    const at = (leftMs: number) => withinDeadline(async (_workspace, { timeoutMs }) => { launched.push(timeoutMs); return { kind: "timed-out", elapsedMs: timeoutMs }; }, leftMs, () => 0);
+    const mutant = { kind: "mutant", text: "" } as const;
+    const refused = (why: string) => ({ kind: "spawn-failed", message: expect.stringContaining(why) });
+
+    expect(await at(longestRunMs - 1)(workspace, command.value, { kind: "baseline" })).toEqual({ kind: "timed-out", elapsedMs: longestRunMs - 1, cutByDeadline: true });
+    expect(await at(longestRunMs - 1)(workspace, command.value, mutant)).toEqual(refused(`(${longestRunMs - 1} ms left, it needs ${longestRunMs} ms)`));
+    expect(await at(longestRunMs)(workspace, command.value, mutant)).toEqual({ kind: "timed-out", elapsedMs: longestRunMs });
+    expect(await at(29_999)(workspace, command.value, { kind: "baseline" })).toEqual(refused("(29999 ms left, it needs 30000 ms)"));
+    expect(await at(-1)(workspace, command.value, mutant)).toEqual(refused("(0 ms left"));
+    expect(launched).toEqual([longestRunMs - 1, longestRunMs]);
   });
 });
 

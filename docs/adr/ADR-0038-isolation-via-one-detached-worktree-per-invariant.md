@@ -102,7 +102,7 @@ run through the frozen `affectedRunner`, and the real workspace digest is checke
   first observation or after the comparison, when no run is left unchecked.
 - The command for each obligation is `matrixTestCommand`. It is built by `affectedRunnerCheck(runner,
   [matrixTest])`, with the validated repo-relative matrix test as the only file, and re-authorized with its
-  timeout clamped by `mutantTimeoutMs`. No command text ever comes from the plan.
+  timeout shortened for each run (ADR-0172). No command text ever comes from the plan.
 - Each run goes through `runProjectCommandAt(check, worktreeRoot)` in
   `engine/src/orchestration/completion-check-runner.ts`. That is the Wave check's process-group runner,
   exported in a form that takes the repository root. The command's `cwd` and report path therefore resolve

@@ -32,7 +32,6 @@ import {
   type NonEmpty,
 } from "../orchestration-contract/identity";
 import type { AffectedRunner } from "../verification-manifest";
-import { mutantTimeoutMs } from "./mutation-plan";
 import { verifyOwed } from "./obligations";
 import type { MutationOwed, OwnerInfrastructureFailure, OwnerObligation, OwnerVerificationObservation } from "./types";
 
@@ -109,7 +108,7 @@ export type VerificationRuns = Readonly<{
   runs: NonEmpty<ObligationRun>;
   /** The obligations that owe mutation, for the reported time bound. */
   verifying: MutationOwed;
-  /** The clamped per-run limit (`mutantTimeoutMs`); 0 when there is no runner. */
+  /** The longest one run may take, the runner's own limit; 0 when there is no runner. */
   perRunMs: number;
 }>;
 
@@ -130,6 +129,6 @@ export function verificationRuns(owed: OwedVerification, runner: AffectedRunner 
   return success(freeze({
     runs,
     verifying,
-    perRunMs: runner === undefined ? 0 : mutantTimeoutMs(runner.timeoutMs),
+    perRunMs: runner?.timeoutMs ?? 0,
   }));
 }

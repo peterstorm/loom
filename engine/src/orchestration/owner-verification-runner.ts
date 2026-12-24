@@ -36,8 +36,9 @@
  * deadline there).
  *
  * No command text ever comes from the plan: the command is the frozen
- * runner's, formed by `affectedRunnerCheck`, and its time limit is clamped by
- * `mutantTimeoutMs`.
+ * runner's, formed by `affectedRunnerCheck`. The unmutated run may take as long
+ * as the runner allows; each mutant's limit comes from how long that run took
+ * (`mutantLimitMs`, ADR-0172).
  *
  * `runOwnerVerification` never throws to its caller, by construction: every
  * repository read is total (`readRepositoryText` returns a file the
@@ -47,10 +48,11 @@
  */
 
 import { failure, mapNonEmpty, nonEmptyOf, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
+import { shortenedTo } from "../core/completion-suite";
 import { parseJsoncText } from "../core/jsonc-text";
 import type { ArtifactDigest } from "../core/orchestration-contract";
 import { siblingCoverage } from "../core/owner-verification/coverage";
-import { mutationPlan, mutationPlanRefusalText, applyMutant, MUTANT_CAP_PER_INVARIANT } from "../core/owner-verification/mutation-plan";
+import { mutantLimitMs, mutationPlan, mutationPlanRefusalText, applyMutant, MUTANT_CAP_PER_INVARIANT } from "../core/owner-verification/mutation-plan";
 import { duePaths, implementationTasks } from "../core/owner-verification/obligations";
 import { pathAliasesOf } from "../core/owner-verification/tsconfig-paths";
 import { waveBaseOf } from "../core/owner-verification/wave-base";
@@ -82,9 +84,9 @@ import {
   readRepositoryText,
   resolveWaveBase,
   runOnce,
-  type MatrixTestCommand,
+  type ExecuteMatrixTest,
 } from "./mutation-run-steps";
-import { withMutationWorkspace, type MutationWorkspace, type OwnerVariant } from "./owner-mutation-workspace";
+import { withMutationWorkspace, type OwnerVariant } from "./owner-mutation-workspace";
 
 export type OwnerVerificationInput = Readonly<{
   /** The real, reviewed workspace. */
@@ -138,15 +140,11 @@ function coverage(scope: ObligationRunScope, { run: { obligation }, due }: Scope
 // Runs
 // ---------------------------------------------------------------------------
 
-/** One matrix-test run with the owner's bytes as `owner` says: the port `runPlan` sequences. */
-export type RunMatrixTest = (owner: OwnerVariant) => Promise<MatrixTestRun>;
+/** One matrix-test run with the owner's bytes as `owner` says, for `limitMs` at most: the port `runPlan` sequences. */
+export type RunMatrixTest = (owner: OwnerVariant, limitMs: number) => Promise<MatrixTestRun>;
 
-/**
- * One execution of the matrix test's command in an obligation's isolated
- * copy: `runOnce` at the gate; at a Task's stop, `runOnce` behind the
- * Task owner check's deadline.
- */
-export type ExecuteMatrixTest = (workspace: MutationWorkspace, command: MatrixTestCommand, owner: OwnerVariant) => Promise<MatrixTestRun>;
+/** What the runs' limits come from: the longest one run may take, and the clock the unmutated run is measured by. */
+export type RunTiming = Readonly<{ longestRunMs: number; now: () => number }>;
 
 /**
  * What every obligation's run reads besides the obligation itself. The gate
@@ -162,6 +160,7 @@ export type ObligationRunScope = Readonly<{
   graph: Pick<TaskGraph, "tasks" | "acceptance_contracts">;
   wave: number;
   execute: ExecuteMatrixTest;
+  now: () => number;
 }>
 
 const BASELINE: OwnerVariant = Object.freeze({ kind: "baseline" });
@@ -170,20 +169,23 @@ const BASELINE: OwnerVariant = Object.freeze({ kind: "baseline" });
  * The mutation sequencing policy: the baseline first; with no plan (the
  * owner is unchanged in the Wave) nothing more; otherwise, only when the
  * baseline is green, each mutant in plan order, and the first infrastructure
- * failure ends the run.
+ * failure ends the run. The baseline's own time sets the mutants' limit.
  */
 export async function runPlan(
   run: RunMatrixTest,
   matrixTest: string,
   ownerText: string,
   plan: MutationPlan | null,
+  { longestRunMs, now }: RunTiming,
 ): Promise<MutationEvidence> {
-  const baseline = classifyBaseline(await run(BASELINE), matrixTest);
+  const started = now();
+  const baseline = classifyBaseline(await run(BASELINE, longestRunMs), matrixTest);
+  const limitMs = mutantLimitMs({ unmutatedMs: now() - started, longestRunMs });
   if (plan === null) return { kind: "owner-unchanged", baseline };
   if (baseline.kind !== "green") return { kind: "owner-changed", baseline, plan, results: [] };
   const results: MutantResult[] = [];
   for (const mutant of plan.mutants) {
-    const outcome = classifyMutantRun(await run({ kind: "mutant", text: applyMutant(ownerText, mutant) }), matrixTest);
+    const outcome = classifyMutantRun(await run({ kind: "mutant", text: applyMutant(ownerText, mutant) }, limitMs), matrixTest);
     if (outcome.kind === "infrastructure") return { kind: "infrastructure", failure: outcome.failure };
     results.push({ mutant, outcome });
   }
@@ -235,10 +237,11 @@ async function mutationEvidence(input: ObligationRunScope, { obligation, runner 
     const ran = await withMutationWorkspace(
       { repositoryRoot: input.root, ownerPath: ownerPath.value, reportPath: runner.report.path, runnerCwd: runner.cwd },
       (workspace) => runPlan(
-        (owner) => input.execute(workspace, command.value, owner),
+        (owner, limitMs) => input.execute(workspace, shortenedTo(command.value, limitMs), owner),
         obligation.matrixTest,
         planned.value.ownerText,
         planned.value.plan,
+        { longestRunMs: command.value.timeoutMs, now: input.now },
       ),
     );
     return ran.ok ? ran.value : { kind: "infrastructure", failure: ran.error };
@@ -300,7 +303,7 @@ export async function verifyObligations(scope: ObligationRunScope, [first, ...re
 }
 
 /** The gate's scope: every run launched as it comes. */
-const gateScope = (input: OwnerVerificationInput): ObligationRunScope => ({ root: input.root, graph: input.graph, wave: input.wave, execute: runOnce });
+const gateScope = (input: OwnerVerificationInput): ObligationRunScope => ({ root: input.root, graph: input.graph, wave: input.wave, execute: runOnce, now: Date.now });
 
 /** Each gate run with the paths due by its Wave. */
 const gateRuns = (input: OwnerVerificationInput, runs: NonEmpty<ObligationRun>): NonEmpty<ScopedRun> =>

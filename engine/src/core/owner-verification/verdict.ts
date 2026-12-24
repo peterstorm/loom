@@ -175,7 +175,8 @@ export const ownerVerificationFailures = (observation: OwnerVerificationObservat
 /**
  * The reported time bound of the mutation runs (NFR-004):
  * Σ over the obligations owing mutation (`verifyOwed`: owed, non-exempt) of
- * (1 baseline + selected mutants) × the per-mutant limit. An obligation
+ * (1 baseline + selected mutants) × the longest one run may take. A mutant's
+ * own limit is measured (`mutantLimitMs`) and usually far shorter. An obligation
  * without a plan bounds its baseline only.
  */
 export const mutationBoundMs = (verifying: MutationOwed, plans: ReadonlyMap<InvariantId, MutationPlan>, perMutantMs: number): number =>

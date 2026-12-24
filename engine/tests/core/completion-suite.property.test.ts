@@ -17,6 +17,7 @@ import {
   parseWaveCompletionSuiteResult,
   parseWaveNumber,
   rejectionFailures,
+  shortenedTo,
   type AuthorizedWaveCompletionSuite,
   type AcceptedWaveCompletionReceipt,
   type CompletionCheckResult,
@@ -665,5 +666,26 @@ describe("pure completion-suite evaluator properties", () => {
         expect(() => (first.receipt.checks as unknown as CompletionCheckResult[]).push(first.receipt.checks[0])).toThrow(TypeError);
       }
     }));
+  });
+});
+
+describe("shortenedTo", () => {
+  const authorized = parseAuthorizedWaveCompletionCheck({
+    kind: "project-command", checkId: "unit", scope: "wave", executable: "vitest", args: ["run"], cwd: ".", timeoutMs: 60_000, reportPolicy: notRequiredPolicy(),
+  });
+  if (!authorized.ok || authorized.value.kind !== "project-command") throw new Error("fixture command");
+  const command = authorized.value;
+
+  it("property: a shortened command is still an authorized one, never longer than it was, and otherwise the same", () => {
+    fc.assert(fc.property(fc.double(), (limitMs) => {
+      const shortened = shortenedTo(command, limitMs);
+      expect(parseAuthorizedWaveCompletionCheck(shortened)).toEqual({ ok: true, value: shortened });
+      expect(shortened.timeoutMs).toBeLessThanOrEqual(command.timeoutMs);
+      expect({ ...shortened, timeoutMs: command.timeoutMs }).toEqual(command);
+    }));
+  });
+
+  it("takes the limit it is given, in whole milliseconds", () => {
+    expect([shortenedTo(command, 1_500.9).timeoutMs, shortenedTo(command, 90_000).timeoutMs, shortenedTo(command, -5).timeoutMs, shortenedTo(command, Number.NaN).timeoutMs]).toEqual([1_500, 60_000, 1, 1]);
   });
 });

@@ -50,7 +50,7 @@ const CHANGE_GATE_TEST_TIMEOUT_MS = 30 * 60_000;
 /** How long every mutant run together may take. */
 const CHANGE_GATE_MUTATION_BUDGET_MS = 30 * 60_000;
 
-/** How long one mutant run may take. The Task check caps a run at 60 s because its whole budget is 8 minutes. */
+/** The longest one run of the mutation step may take. A mutant's own limit is measured (ADR-0172) and is usually far shorter. */
 const CHANGE_GATE_MUTANT_RUN_LIMIT_MS = 5 * 60_000;
 
 /**
@@ -104,7 +104,7 @@ export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGate
     return mutationVerdict(await ports.mutate({
       root, subject: "the change", base, runner, mutable, tests, expectation: NO_EXPECTED_RED, order: CHANGE_GATE_MUTATION_ORDER,
       mutantCap: MUTANT_CAP_PER_CHANGE,
-      runLimitMs: CHANGE_GATE_MUTANT_RUN_LIMIT_MS, budgetMs: CHANGE_GATE_MUTATION_BUDGET_MS, now: ports.now,
+      longestRunMs: CHANGE_GATE_MUTANT_RUN_LIMIT_MS, budgetMs: CHANGE_GATE_MUTATION_BUDGET_MS, now: ports.now,
     }));
   });
   const fixProof = await step("fix-proof", async () => {
