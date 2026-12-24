@@ -85,6 +85,23 @@ describe("probeCollection", () => {
       .toMatchObject({ kind: "undetermined", reason: "the runner wrote no report (exit 1)" });
   });
 
+  it("never reads an earlier run's report as a later run's", async () => {
+    expect(await probeCollection(repository({ "one-report": "" }), collecting(), ["apps/new.test.ts", "lib/new.test.ts"]))
+      .toMatchObject({ kind: "undetermined", reason: "the runner wrote no report (exit 1)" });
+  });
+
+  it("is undetermined, saying why, when it cannot name a file to the runner, or cannot read the repository", async () => {
+    const root = repository({}, (at) => ({ itself: at }));
+    const reasonOf = async (at: string, file: string) => {
+      const seen = await probeCollection(at, collecting(), [file]);
+      return seen.kind === "undetermined" ? seen.reason : seen.kind;
+    };
+    expect(await reasonOf(root, "apps/a\0b.test.ts")).toContain("the runner's command cannot be formed: ");
+    expect(await reasonOf(join(root, "itself"), "apps/a.test.ts")).toBe(`the repository root ${join(root, "itself")} is not canonical`);
+    writeFileSync(join(root, ".git", "config"), "not a configuration\n");
+    expect(await reasonOf(root, "apps/a.test.ts")).toContain("cannot list the repository's files: ");
+  });
+
   it("keeps a file outside the runner's directory uncollected when nothing can be told of the others", async () => {
     const root = repository({ "web/runner.mjs": collectingRunnerSource("../"), "web/collect.json": "[]", "web/no-report": "" });
     expect(await probeCollection(root, collecting({ cwd: "web" }), ["lib/a.test.ts", "web/b.test.ts"]))

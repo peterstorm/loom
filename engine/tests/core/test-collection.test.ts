@@ -30,7 +30,7 @@ import type { MatrixTestRun } from "../../src/core/owner-verification/types";
 import { parseRunRoot } from "../../src/core/report-run-root";
 import { agentCommandGraph, i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { value } from "../fixtures/parse-result";
-import { junitReport } from "../fixtures/task-mutation";
+import { junitReport, mutationManifest } from "../fixtures/task-mutation";
 import { engineRunGraph, VITEST_COLLECTED_NOTHING } from "../fixtures/test-collection";
 
 const RUN_ROOT = value(parseRunRoot("/copy"));
@@ -377,5 +377,6 @@ describe("plan edits", () => {
 
   it("has no collecting runner without an affected runner", () => {
     expect(collectingRunnerOf(undefined, [])).toBeNull();
+    expect(collectingRunnerOf(mutationManifest({ affectedRunner: undefined, taskMutationCheck: "off" }), [])).toBeNull();
   });
 });

@@ -66,9 +66,6 @@ async function runUnloadable(copy: CanonicalRepositoryRoot, runner: AffectedRunn
   const command = runnerCommandWithin(runner, files, Math.min(timeoutMs, runner.timeoutMs));
   if (!command.ok) return { kind: "unread", reason: `the runner's command cannot be formed: ${command.error}` };
   writeUnloadable(copy, files);
-  const report = join(copy, runner.report.path);
-  rmSync(report, { force: true });
-  mkdirSync(dirname(report), { recursive: true });
   const started = Date.now();
   const execution = await runProjectCommandAt(command.value, copy);
   return readCollectionRun(matrixTestRunOf(execution, Date.now() - started, copy), files);

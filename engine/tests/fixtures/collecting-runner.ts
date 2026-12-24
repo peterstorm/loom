@@ -4,7 +4,8 @@
  * collects; it reports each collected file as one testcase, failed when the
  * file cannot be loaded. A file named `fail-setup` makes its own setup fail,
  * which writes the same empty report as collecting nothing (as Vitest does),
- * `no-report` makes it leave none, and `slow` makes it take 20 seconds.
+ * `no-report` makes it leave none, `one-report` makes only its first run
+ * leave one, and `slow` makes it take 20 seconds.
  */
 import { VITEST_COLLECTED_NOTHING } from "./test-collection";
 
@@ -18,6 +19,10 @@ const prefixes = JSON.parse(readFileSync("collect.json", "utf8"));
 const collected = existsSync("fail-setup") ? [] : files.filter((file) => prefixes.some((prefix) => file.startsWith(prefix)));
 if (existsSync("slow")) await new Promise((resolve) => setTimeout(resolve, 20_000));
 if (existsSync("no-report")) process.exit(1);
+if (existsSync("one-report")) {
+  if (readFileSync("one-report", "utf8") === "left") process.exit(1);
+  writeFileSync("one-report", "left");
+}
 const cases = collected.map((file) => {
   const loads = !readFileSync(file, "utf8").includes("loom collection probe");
   return '<testcase classname="' + file + '" name="load">' + (loads ? "" : "<failure/>") + "</testcase>";
