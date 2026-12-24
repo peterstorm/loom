@@ -486,6 +486,24 @@ describe("populateTaskGraph aggregate command", () => {
   });
 });
 
+describe("populateTaskGraph stores a Task's Type Reshapes (loom#375, ADR-0168)", () => {
+  const reshape = { type: "Kind", path: "src/T1.ts", change: "case" as const, waivers: [{ path: "src/log.ts", reason: "only prints it" }] };
+  const stored = (reshaped: AuthoredTask["reshaped_types"]) => {
+    const roster = parseAuthoredTaskRoster([{ ...authoredTask("T1", 1), reshaped_types: reshaped }]);
+    if (!roster.ok) throw new Error(roster.error);
+    const result = populateTaskGraph(graph(), command({ tasks: roster.value }));
+    if (!result.ok) throw new Error(result.error.message);
+    const loaded = parseTaskGraph(JSON.parse(JSON.stringify(result.value.state)));
+    if (!loaded.ok) throw new Error(loaded.error);
+    return loaded.value.tasks[0];
+  };
+
+  it("as declared, through the State File, and stores no empty list", () => {
+    expect(stored([reshape])?.reshaped_types).toEqual([reshape]);
+    expect(stored([])).not.toHaveProperty("reshaped_types");
+  });
+});
+
 describe("populateTaskGraph stamps the plan's Acceptance Contracts", () => {
   // T1 writes CT-1 in Wave 1; T2 completes AS-001 in Wave 2; T3 is later work.
   const contractRoster = () => roster([

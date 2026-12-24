@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { classifyBaseline, classifyMutantRun, verifiedMutationOf } from "../../src/core/owner-verification/outcome";
+import { classifyBaseline, classifyMutantRun, describeStoppedRun, verifiedMutationOf } from "../../src/core/owner-verification/outcome";
 import type { MatrixTestRun } from "../../src/core/owner-verification/types";
 import { mochaXunit, RUN_ROOT } from "../fixtures/mocha-report";
 
@@ -35,6 +35,13 @@ const exited = (cases: readonly Case[], exitCode: number | null = cases.some((te
   ({ kind: "exited", exitCode, signal, report: { kind: "produced", bytes: junit(cases), runRoot: RUN_ROOT } });
 
 const infrastructure = (kind: string) => ({ kind: "infrastructure", failure: { kind, detail: expect.any(String) } });
+
+describe("describeStoppedRun", () => {
+  it("says which limit ended the run", () => {
+    expect(describeStoppedRun({ kind: "timed-out", elapsedMs: 61_000 })).toBe("exceeded its time limit after 61000 ms");
+    expect(describeStoppedRun({ kind: "out-of-memory", heldBytes: 23 * 1024 ** 3 })).toBe("was stopped, holding 23.0 GB while the machine ran out of memory");
+  });
+});
 
 describe("classifyMutantRun", () => {
   it("AS-010: a failing non-collection testcase of the matrix test kills the mutant", () => {
@@ -178,6 +185,7 @@ describe("classifyMutantRun", () => {
 describe("AD-7 table: every row, mutant and baseline", () => {
   const ROWS: readonly (readonly [string, MatrixTestRun, unknown, unknown])[] = [
     ["process timed out", { kind: "timed-out", elapsedMs: 60_000 }, { kind: "timed-out" }, infrastructure("baseline-timed-out")],
+    ["process took the machine's memory", { kind: "out-of-memory", heldBytes: 23 * 1024 ** 3 }, { kind: "timed-out" }, infrastructure("baseline-timed-out")],
     ["spawn failed", { kind: "spawn-failed", message: "EACCES" }, infrastructure("spawn-failed"), infrastructure("spawn-failed")],
     ["report missing", { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } }, infrastructure("report-missing"), infrastructure("report-missing")],
     ["report unreadable", { kind: "exited", exitCode: 0, signal: null, report: { kind: "unreadable", reason: "EISDIR" } }, infrastructure("report-unreadable"), infrastructure("report-unreadable")],

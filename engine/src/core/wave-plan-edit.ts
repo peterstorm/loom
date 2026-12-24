@@ -68,13 +68,16 @@ export type TaskRescopedEditInput = Readonly<{
   sealed: readonly string[];
   /** Paths newly declared as Declared Deletions (ADR-0134); an added path may be one, a removed path may not. */
   deleted: readonly string[];
+  /** Files newly waived for every type the Task reshapes (ADR-0168); none is added by the same edit. */
+  waived: readonly string[];
   reason: string;
 }>;
 
 /**
  * A `task-rescoped` edit, or why it is not one: a Wave of at least 1,
  * distinct review paths with at least one change, none both added and removed
- * and none both removed and declared deleted, a baseline revision that is an
+ * and none both removed and declared deleted, no waived path that is added or
+ * declared deleted (the Task then lists it), a baseline revision that is an
  * exact Git commit id when something was added to a baselined Task and null
  * otherwise, sealed paths that are distinct added paths, and a reason
  * `parsePlanEditReason` admits. Whether the Task exists in that Wave, whether
@@ -91,7 +94,15 @@ export function taskRescopedEdit(input: TaskRescopedEditInput): DomainResult<Tas
   if (!removed.ok) return removed;
   const deleted = distinctPaths(input.deleted, "deleted");
   if (!deleted.ok) return deleted;
-  if (added.value.length + removed.value.length + deleted.value.length === 0) return fail("adds, removes and deletes nothing");
+  const waived = distinctPaths(input.waived, "waived");
+  if (!waived.ok) return waived;
+  if (added.value.length + removed.value.length + deleted.value.length + waived.value.length === 0) {
+    return fail("adds, removes, deletes and waives nothing");
+  }
+  const addedWaiver = waived.value.find((path) => added.value.includes(path));
+  if (addedWaiver !== undefined) return fail(`both adds and waives ${addedWaiver}`);
+  const deletedWaiver = waived.value.find((path) => deleted.value.includes(path));
+  if (deletedWaiver !== undefined) return fail(`both waives ${deletedWaiver} and declares its deletion`);
   const both = added.value.find((path) => removed.value.includes(path));
   if (both !== undefined) return fail(`both adds and removes ${both}`);
   const removedDeletion = deleted.value.find((path) => removed.value.includes(path));
@@ -105,6 +116,7 @@ export function taskRescopedEdit(input: TaskRescopedEditInput): DomainResult<Tas
   if (unadded !== undefined) return fail(`sealed names ${unadded}, which is not added`);
   const sealedPaths = nonEmpty(sealed.value);
   const deletedPaths = nonEmpty(deleted.value);
+  const waivedPaths = nonEmpty(waived.value);
   const reason = parsePlanEditReason(input.reason);
   if (!reason.ok) return fail(`reason ${reason.error}`);
   return freeze({
@@ -117,6 +129,7 @@ export function taskRescopedEdit(input: TaskRescopedEditInput): DomainResult<Tas
       added: added.value,
       removed: removed.value,
       ...(deletedPaths === null ? {} : { deleted: deletedPaths }),
+      ...(waivedPaths === null ? {} : { waived: waivedPaths }),
       baselineRevision: revision,
       ...(sealedPaths === null ? {} : { sealed: sealedPaths }),
       reason: reason.value,

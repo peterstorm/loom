@@ -40,6 +40,7 @@ import {
 } from "../core/reservation-liveness";
 import { observeGraphAgents } from "../graph-agent-observation";
 import { materializeTaskSkeletons } from "../orchestration/skeleton-materialization";
+import { reshapeStartRefusal } from "../orchestration/reshape-start";
 import { renderLeftPreparedName } from "../core/skeleton/problems";
 import {
   describeDistillSnapshotFailure,
@@ -251,6 +252,10 @@ export async function registerTaskExecutionBatch(
       message: `BLOCKED: this project gives each attempt a worktree of its own (attemptWorktrees), and the hooks of an agent in one look for the TaskGraph at ${join(repository.root, canonicalTaskGraphPath(".claude"))}; this one is at ${resolve(statePath)}`,
     };
   }
+
+  // The files that depend on a type these Tasks reshape, as earlier Waves left them (ADR-0168).
+  const reshaping = reshapeStartRefusal(repository.root, state, taskIds);
+  if (reshaping !== null) return { kind: "block", message: `BLOCKED: ${reshaping}` };
 
   // Skeletons materialize before any baseline is captured (AD-1): the
   // engine's bytes are part of every baseline this attempt starts from, so

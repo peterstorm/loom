@@ -103,7 +103,7 @@ A symbol a Task deletes or renames, declared in its `removed_symbols` as `{symbo
 _Avoid_: Breaking change, deleted API, rename (bare)
 
 **Type Reshape**:
-A change to the shape of a type the repository already holds, declared in a Task's `reshaped_types` as `{type, path, change, waivers}`. It gains a `case` (a sealed type, enum or union), a `construction` (a record component, constructor parameter or required field) or an `implementation` (a required member). The files that depend on that change are in the Task's own `file_list`, declared deleted by a Task of its Wave or an earlier one, or waived with a reason. A Task it depends on answers nothing, unlike for a **Removal**: it cannot fit a shape that does not exist yet (loom#375, ADR-0168).
+A change to the shape of a type the repository already holds, declared in a Task's `reshaped_types` as `{type, path, change, waivers}`. It gains a `case` (a sealed type, enum or union), a `construction` (a record component, constructor parameter or required field) or an `implementation` (a required member). The files that depend on that change are in the Task's own `file_list`, declared deleted by a Task of its Wave or an earlier one, or waived with a reason. A Task it depends on answers nothing, unlike for a **Removal**: it cannot fit a shape that does not exist yet. Decompose Admission judges it, and the start of the Task's first attempt judges it again over the files earlier Waves wrote (loom#375, ADR-0168).
 _Avoid_: Breaking change, schema change, compile closure
 
 **Declared Deletion**:

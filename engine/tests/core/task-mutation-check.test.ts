@@ -228,6 +228,7 @@ describe("classifyTaskBaseline", () => {
   it.each<[string, MatrixTestRun, RegExp]>([
     ["a runner that could not start", { kind: "spawn-failed", message: "spawn vitest ENOENT" }, /could not start: spawn vitest ENOENT/],
     ["a timeout", { kind: "timed-out", elapsedMs: 60_000 }, /exceeded its time limit after 60000 ms/],
+    ["a run that took the machine's memory", { kind: "out-of-memory", heldBytes: 23 * 1024 ** 3 }, /unmutated run was stopped, holding 23.0 GB while the machine ran out of memory/],
     ["a missing report", exited(null), /without writing its report/],
     ["an unreadable report", { kind: "exited", exitCode: 0, signal: null, report: { kind: "unreadable", reason: "EACCES" } }, /could not be read: EACCES/],
     ["a report that is no JUnit", exited(encode("not xml")), /.+/],
@@ -312,6 +313,7 @@ describe("classifyTaskMutantRun", () => {
   it.each<[string, MatrixTestRun, string]>([
     ["a failing testcase kills", exited(junitReport([passed("debits"), failed("credits")])), "killed"],
     ["a timeout kills", { kind: "timed-out", elapsedMs: 60_000 }, "killed"],
+    ["taking the machine's memory kills", { kind: "out-of-memory", heldBytes: 23 * 1024 ** 3 }, "killed"],
     ["an all-passing run is a survivor", exited(junitReport([passed("debits")])), "survived"],
     ["a run of no testcase is invalid", exited(junitReport([])), "invalid"],
     ["a run whose only failure is a collection error is invalid", exited(junitReport([uncollected])), "invalid"],

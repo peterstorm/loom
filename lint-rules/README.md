@@ -113,7 +113,7 @@ Every pattern is statically analysed for catastrophic backtracking when it loads
 
 Matching is line by line, so a pattern rarely needs `.*`; prefer `\b` and character classes.
 
-Static rejection is the primary defence. At run time the executor checks a 50ms per-file deadline every 100 lines and after each regex rule, and fails closed when it is exceeded. The deadline is cooperative: JavaScript cannot interrupt one `RegExp.test()` that is already backtracking, and a programmatic handler is checked before it is called, not while it runs. A programmatic rule whose first call does project-wide work declares it (`firstCallSetup`; `no-duplicate-block` builds its clone corpus) and runs after every other rule, so no rule is refused for time a setup spent.
+Static rejection is the primary defence. At run time the executor checks a per-file deadline (50ms in the edit hook; 10 seconds in a batch: a settlement, a gate, `lint-project`) every 100 lines and after each regex rule, and fails closed when it is exceeded. The deadline is cooperative: JavaScript cannot interrupt one `RegExp.test()` that is already backtracking, and a programmatic handler is checked before it is called, not while it runs. A programmatic rule whose first call does project-wide work declares it (`firstCallSetup`; `no-duplicate-block` builds its clone corpus) and runs after every other rule, so no rule is refused for time a setup spent.
 
 ## Project Configuration
 
