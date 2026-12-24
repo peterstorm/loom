@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 24 files |
-| `engine/` | The engine: 788 src files / ~209.4k lines TS; `engine/tests/` holds 1203 TS files / ~326.0k lines (fixtures and helpers included), of which 1037 test files are executed (1012 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `engine/` | The engine: 789 src files / ~209.4k lines TS; `engine/tests/` holds 1204 TS files / ~326.1k lines (fixtures and helpers included), of which 1038 test files are executed (1013 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 49 modules / 17.1k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 196 docs incl. **167 ADRs** (index test-enforced) | — |
+| `docs/` | 197 docs incl. **168 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1277,8 +1277,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1037 executed test files / ~326.0k lines** — 1012 under `engine/tests/` (1203 TS files there
-  including fixtures and helpers; core 428 test files, handlers 222, pi 66,
+- **1038 executed test files / ~326.1k lines** — 1013 under `engine/tests/` (1204 TS files there
+  including fixtures and helpers; core 429 test files, handlers 222, pi 66,
   linter 47, orchestration 51, utils 39, machine 34, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1287,7 +1287,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (167 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (168 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1682,6 +1682,7 @@ scope-classification.ts — standalone-review scope policy ·
 security-* (adjudication/audit-contract/audit-start/coverage/disposition/findings/lenses/lens-select/reports/sandbox/verification) — the audit program's pure machinery ·
 served-model.ts — which model a provider serves right now, decided from what the shell observed ·
 served-model-cause.ts — why a `served` routing target's model is unknown, as one closed union ·
+settled-types-notice.ts — the types files that replaced the plan's sketch of them, said to implementers and Wave reviewers alike (ADR-0169) ·
 set-phase.ts — the `set-phase` loop-back: an operator moves `current_phase` back, optionally dropping one artifact ·
 sibling-entry-point.ts — the one plan shape the plan model and the owner-verification core share, in a dependency-free leaf ·
 spawn-admission.ts — the pure decision that accepts or blocks one Pi subagent spawn batch before any state mutation ·

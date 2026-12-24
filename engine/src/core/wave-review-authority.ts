@@ -82,6 +82,7 @@ import {
   type ReviewedContractSurface,
 } from "./contract-surface-section";
 import { DECIDED_ADVISORIES_SECTION, renderDecidedAdvisories } from "./decided-advisories-section";
+import { renderSettledTypesNotice, SETTLED_TYPES_SECTION } from "./settled-types-notice";
 import {
   projectRequirementCoverage,
   renderRequirementCoverage,
@@ -1451,6 +1452,14 @@ export function prepareWaveReviewBatch(
     ownerMapByTask.set(taskId, ownerMap.value);
   }
 
+  // Every subject of a schema-2 Wave reads the plan, so every packet says which
+  // types files have replaced its text (ADR-0169). A freeze changes only when a
+  // gate completes or in a Contract Revision, which a live gate refuses, so a
+  // batch rebuilt while it collects renders the same text.
+  const settledTypesText = registration.schemaVersion === 2 ? renderSettledTypesNotice(graph.acceptance_contracts ?? []) : null;
+  const settledTypesSection = settledTypesText === null ? null : encodeByteSection(SETTLED_TYPES_SECTION, settledTypesText);
+  if (settledTypesSection !== null && !settledTypesSection.ok) return failure(settledTypesSection.error.message);
+
   const subjects = waveReviewSubjects(issuedRosters);
   const requests: IssuedWaveReviewRequest[] = [];
   const packets: ContextPacket[] = [];
@@ -1548,6 +1557,7 @@ export function prepareWaveReviewBatch(
       ...(sourceSection === null ? [] : [sourceSection]),
       ...(ownerMapSection === null ? [] : [ownerMapSection]),
       ...(contractSurfaceSection === null ? [] : [contractSurfaceSection]),
+      ...(settledTypesSection === null ? [] : [settledTypesSection.value]),
       ...(decidedSection === null ? [] : [decidedSection.value]),
       ...(coverageSection === null ? [] : [coverageSection.value]),
     ];
