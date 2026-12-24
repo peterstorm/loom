@@ -264,6 +264,12 @@ describe("Task Reopening sweeps the Wave's Distill Task back", () => {
       expect(refusal(swept)).toContain(message);
     });
 
+    it("refuses a named Finding of a Task the engine swept back, and takes one of a Task the operator named", () => {
+      const naming = (taskId: string) => loadWith((audit) => ({ ...audit, findings: [{ taskId, findingId: "code-reviewer-1" }] }));
+      expect(naming("T9")).toMatchObject({ ok: false, error: expect.stringContaining("T9 was swept back, not named by the operator") });
+      expect(naming("T1")).toMatchObject({ ok: true });
+    });
+
     it("refuses a sweep with no Task it was swept with", () => {
       const parsed = loadWith((audit) => ({ ...audit, reopenedTaskIds: ["T9"], sweptDistillTaskIds: ["T9"] }));
       expect(parsed).toMatchObject({

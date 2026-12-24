@@ -34,6 +34,7 @@ import { parseReviewNarrowing } from "./core/review-narrowing";
 import {
   findingIdCollisionError,
   findingsLockstepError,
+  parseFindingId,
   parseStoredFindingsField,
   parseStoredRefutationsField,
   parseStoredResolutionsField,
@@ -52,6 +53,7 @@ import type {
   RetiredWaveReviewRun,
   OwnerObligation,
   WaveReopeningAudit,
+  ReopenedFinding,
   ReopenedTaskIds,
   TaskReopeningAudit,
   PendingReopeningRescopeAudit,
@@ -132,6 +134,8 @@ import {
   type RescopedReopenNeeds,
 } from "./core/reopen-scope";
 import { scopeGrantsOf, unpairedScopeGrant } from "./core/reopen-scope-standing";
+import { reopenedFindingName } from "./core/reopening-findings";
+import { parseDispositionCount } from "./core/disposition-count";
 import { classifyTaskFiles } from "./core/test-file-classification";
 import { parseDeclaredArtifactBaseline, type DeclaredArtifactBaseline } from "./core/artifact-baseline";
 import { parseStoredReshapedTypes } from "./core/type-reshapes";
@@ -1190,6 +1194,72 @@ function parseReopenedTaskIds(
   return ids.ok ? parseOk(ids.value) : parseErr(reopenedTaskIdsRefusalMessage(ids.error, label));
 }
 
+/** One Finding a reopening audit names, under `label`: exactly its Task and its id. */
+function parseReopenedFindingEntry(raw: unknown, label: string): ParseResult<ReopenedFinding> {
+  if (!isRecord(raw)) return parseErr(`${label} must be an object`);
+  const fieldsError = exactFieldsError(raw, ["taskId", "findingId"], [], label);
+  if (fieldsError !== null) return parseErr(fieldsError);
+  const taskId = parseTaskIdAt(raw.taskId, `${label}.taskId`);
+  if (!taskId.ok) return taskId;
+  const findingId = parseFindingId(raw.findingId);
+  return findingId === null
+    ? parseErr(`${label}.findingId must be a task-local Finding id, got ${JSON.stringify(raw.findingId)}`)
+    : parseOk(Object.freeze({ taskId: taskId.value, findingId }));
+}
+
+/**
+ * The Findings one reopening audit says it was for (ADR-0176), or undefined
+ * when it names none: a non-empty list of distinct Findings, each of a Task
+ * the operator named, so of a reopened Task that was not swept back. Whether
+ * a Finding is still on its Task is not checked: it may since be resolved.
+ */
+function parseReopenedFindings(raw: unknown, label: string, ids: ReopenedTaskIds): ParseResult<NonEmpty<ReopenedFinding> | undefined> {
+  if (raw === undefined) return parseOk(undefined);
+  const path = `${label}.findings`;
+  const parsed = parseOptionalLog(raw, path, parseReopenedFindingEntry);
+  if (!parsed.ok) return parsed;
+  const findings = nonEmpty(parsed.value ?? []);
+  if (findings === null) return parseErr(`${path} must be a non-empty array when present`);
+  const foreign = findings.find(({ taskId }) => !ids.reopenedTaskIds.includes(taskId));
+  if (foreign !== undefined) return parseErr(`${path}: ${foreign.taskId} is not among ${label}.reopenedTaskIds`);
+  const swept = findings.find(({ taskId }) => ids.sweptDistillTaskIds?.includes(taskId));
+  if (swept !== undefined) return parseErr(`${path}: ${swept.taskId} was swept back, not named by the operator`);
+  const repeated = repeatedIdentity(findings.map(reopenedFindingName), `${path} names a Finding more than once`);
+  return repeated === null ? parseOk(findings) : parseErr(repeated);
+}
+
+/**
+ * What one reopening audit says it was for (ADR-0176): its named Findings and,
+ * only beside them, `dispositionsSeen`, how many advisory dispositions stood
+ * when they were named. Absent, no record stood. That the TaskGraph holds that
+ * many records is proven once both logs are parsed (`dispositionsSeenError`).
+ */
+function parseReopeningGrounds(
+  record: Readonly<Record<string, unknown>>,
+  label: string,
+  ids: ReopenedTaskIds,
+): ParseResult<Pick<TaskReopeningAudit, "findings" | "dispositionsSeen">> {
+  const findings = parseReopenedFindings(record.findings, label, ids);
+  if (!findings.ok) return findings;
+  const named = present("findings", findings.value);
+  if (record.dispositionsSeen === undefined) return parseOk(named);
+  if (findings.value === undefined) return parseErr(`${label}.dispositionsSeen is recorded only beside findings`);
+  const dispositionsSeen = parseDispositionCount(record.dispositionsSeen);
+  return dispositionsSeen === null
+    ? parseErr(`${label}.dispositionsSeen must be a positive integer when present`)
+    : parseOk({ ...named, dispositionsSeen });
+}
+
+/** Why an audit saw more advisory dispositions than the append-only `advisory_dispositions` holds, or null. */
+function dispositionsSeenError(audits: readonly TaskReopeningAudit[], recorded: number): string | null {
+  for (const [index, { dispositionsSeen }] of audits.entries()) {
+    if (dispositionsSeen !== undefined && dispositionsSeen > recorded) {
+      return `task_reopening_history[${index}].dispositionsSeen is ${dispositionsSeen}, but advisory_dispositions holds ${recorded} records`;
+    }
+  }
+  return null;
+}
+
 /** Parse one immutable audit of implemented active-Wave Tasks reopened for
  *  re-implementation. Every reopened id must name a Task of the audited Wave. */
 function parseTaskReopeningAudit(
@@ -1199,7 +1269,7 @@ function parseTaskReopeningAudit(
 ): ParseResult<TaskReopeningAudit> {
   if (!isRecord(raw)) return parseErr(`${label} must be an object`);
   const record = raw as Record<string, unknown>;
-  const fieldsError = exactFieldsError(record, TASK_REOPENING_AUDIT_FIELDS, [SWEPT_DISTILL_TASK_IDS_FIELD, "needs"], label);
+  const fieldsError = exactFieldsError(record, TASK_REOPENING_AUDIT_FIELDS, [SWEPT_DISTILL_TASK_IDS_FIELD, "needs", "findings", "dispositionsSeen"], label);
   if (fieldsError !== null) return parseErr(fieldsError);
   if (record.schemaVersion !== 1 || record.kind !== "implemented-tasks-reopened") {
     return parseErr(`${label} has invalid schema or kind`);
@@ -1226,6 +1296,8 @@ function parseTaskReopeningAudit(
   if (needs !== undefined && needs !== "tests" && needs !== "comments" && needs !== "refactor") {
     return parseErr(`${label}.needs must be "tests", "comments" or "refactor" when present`);
   }
+  const grounds = parseReopeningGrounds(record, label, reopenedIds.value);
+  if (!grounds.ok) return grounds;
   return parseOk(Object.freeze({
     schemaVersion: 1,
     kind: "implemented-tasks-reopened",
@@ -1234,6 +1306,7 @@ function parseTaskReopeningAudit(
     reason: reason.value,
     abandonedRunId: abandonedRunId === null ? null : abandonedRunId.value,
     ...(needs === undefined ? {} : { needs }),
+    ...grounds.value,
   }));
 }
 
@@ -4015,7 +4088,11 @@ function parseTaskGraphLinkedHistory(
   return scopeLink === null ? parseOk({ ...audits.value, ...retirements.value }) : parseErr(scopeLink);
 }
 
-/** The reopening, plan-edit, Forward Fix, retro, advisory and Phase Artifact relocation logs, each against the roster it names. */
+/**
+ * The reopening, plan-edit, Forward Fix, retro, advisory and Phase Artifact
+ * relocation logs, each against the roster it names, and the reopenings
+ * against the advisory dispositions they saw (`dispositionsSeenError`).
+ */
 function parseTaskGraphAuditLogs(obj: Record<string, unknown>, tasks: readonly ParsedTask[]): ParseResult<Pick<TaskGraph,
   | "wave_reopening_history" | "task_reopening_history" | "reopening_rescope_history" | "wave_plan_edits" | "forward_fix_history"
   | "forward_fix_withdrawals" | "retro_records" | "advisory_dispositions" | "phase_artifact_relocations"
@@ -4037,6 +4114,8 @@ function parseTaskGraphAuditLogs(obj: Record<string, unknown>, tasks: readonly P
   if (!retroRecords.ok) return retroRecords;
   const advisoryDispositions = parseAdvisoryDispositions(obj.advisory_dispositions);
   if (!advisoryDispositions.ok) return parseErr(advisoryDispositions.error);
+  const unseen = dispositionsSeenError(taskReopeningHistory.value ?? [], advisoryDispositions.value?.length ?? 0);
+  if (unseen !== null) return parseErr(unseen);
   const relocations = parseOptionalLog(obj.phase_artifact_relocations, "phase_artifact_relocations",
     (entry, label) => parsePhaseArtifactRelocation(entry, label));
   if (!relocations.ok) return relocations;

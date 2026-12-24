@@ -12,7 +12,14 @@
  */
 
 import { match } from "ts-pattern";
-import { governingDisposition, inboundDeferrals, standingDispositions, taskAdvisories, type OwnAdvisory } from "./advisory-disposition";
+import {
+  governingDisposition,
+  inboundDeferrals,
+  standingDispositions,
+  taskAdvisories,
+  type DecisionRecords,
+  type OwnAdvisory,
+} from "./advisory-disposition";
 import { AFTER_RUN_TARGET } from "./advisory-disposition-wire";
 import type { AdvisoryDisposition } from "./advisory-disposition-shape";
 import { advisoryPlace, routedDeferralLine } from "./advisory-lines";
@@ -50,14 +57,15 @@ const ownClaim = (advisory: OwnAdvisory): string =>
 /**
  * The section text for `task`, or null when no decision concerns it: its own
  * advisories with a standing deferral or dismissal, then the advisories an
- * earlier Wave deferred to it.
+ * earlier Wave deferred to it. An advisory a reopening was for is issued as a
+ * prior Finding instead (ADR-0176), so it is not listed as decided.
  */
 export function renderDecidedAdvisories(
-  graph: Pick<TaskGraph, "tasks" | "advisory_dispositions">,
+  graph: Pick<TaskGraph, "tasks"> & DecisionRecords,
   task: Task,
 ): string | null {
-  const view = { tasks: graph.tasks, advisory_dispositions: packetDispositions(graph, task) };
-  const standing = standingDispositions(view.advisory_dispositions);
+  const view = { tasks: graph.tasks, advisory_dispositions: packetDispositions(graph, task), task_reopening_history: graph.task_reopening_history };
+  const standing = standingDispositions(view);
   const decided = taskAdvisories([task]).flatMap((advisory) => {
     const record = governingDisposition(view, advisory, standing);
     return record === undefined || record.decision === "fixed"

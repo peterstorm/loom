@@ -188,9 +188,9 @@ function progressOf(graph: TaskGraph, wave: number): WaveProgress {
 const rosterEdits = (graph: TaskGraph): readonly (TaskAddedEdit | TaskWithdrawnEdit)[] =>
   (graph.wave_plan_edits ?? []).flatMap((edit) => (edit.kind === "task-added" || edit.kind === "task-withdrawn" ? [edit] : []));
 
-/** The standing advisory decisions recorded in `wave`, by kind: the latest per advisory counts once. */
+/** The standing advisory decisions recorded in `wave`, by kind: the latest per advisory counts once, and one a reopening ended not at all. */
 function dispositionTally(graph: TaskGraph, wave: number): Readonly<Record<AdvisoryDecision, number>> {
-  const standing = [...standingDispositions(graph.advisory_dispositions).values()].filter((disposition) => disposition.wave === wave);
+  const standing = [...standingDispositions(graph).latest.values()].filter((disposition) => disposition.wave === wave);
   const of = (decision: AdvisoryDecision): number => count(standing, (disposition) => disposition.decision === decision);
   return freeze({ fixed: of("fixed"), deferred: of("deferred"), dismissed: of("dismissed") });
 }

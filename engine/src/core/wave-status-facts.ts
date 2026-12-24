@@ -21,7 +21,7 @@ import type {
 import { newTestsSatisfied, testEvidenceSatisfied, type GateDecision } from "./wave-gate-checks";
 import { canonicalRecord, type NonEmpty, nonEmpty, nonEmptyOf } from "./orchestration-contract";
 import { registeredWaveGateRun, storedPriorUnassessedRestart } from "./prior-assessment-ledger";
-import { advisoryDecisionTasks, waveAdvisories } from "./advisory-disposition";
+import { advisoryDecisionTasks, waveAdvisories, type DecisionRecords } from "./advisory-disposition";
 
 export const statusReason = (kind: StatusReason["kind"], message: string, taskId: string | null = null): StatusReason =>
   canonicalRecord({ kind, message, taskId });
@@ -198,7 +198,7 @@ export function readinessReasons(
  * pauses on exactly the advisories its decision request issues.
  */
 export function deriveWaveFindingCounts(
-  graph: Pick<TaskGraph, "tasks" | "advisory_dispositions" | "spec_check">,
+  graph: Pick<TaskGraph, "tasks" | "spec_check"> & DecisionRecords,
   wave: number,
 ): FindingCounts {
   const counts = deriveFindingCounts(advisoryDecisionTasks(graph, wave));

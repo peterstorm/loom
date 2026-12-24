@@ -30,6 +30,7 @@ import {
   type RuleDocument,
 } from "../core/implementation-brief";
 import { taskAdvisoryObligations } from "../core/advisory-disposition";
+import { reopenedFindings } from "../core/reopening-findings";
 import type { RestoreSourceRead } from "../core/i6-restore-scope";
 import { runGit } from "../utils/git-execution-policy";
 import { captureDeclaredArtifactBaselineAtRevision } from "../utils/declared-artifact-snapshot";
@@ -145,7 +146,7 @@ export function renderTaskImplementationBrief(
       return {
         ok: false,
         error: `Task ${taskId} is implemented; it is owed no implementation dispatch until it is reopened ` +
-          `(abandon the Wave Gate run, then helper orchestration reopen-task --wave ${task.wave} --task ${taskId} --reason "<why>")`,
+          `(abandon the Wave Gate run, then helper orchestration reopen-task --wave ${task.wave} --task ${taskId} --reason "<why>", with --finding for each open Finding it is for, or --no-finding ${taskId})`,
       };
     }
     if (task.status === "completed") {
@@ -199,6 +200,7 @@ export function renderTaskImplementationBrief(
       commands: loomCommands(packageRoot),
       operatorNotes: request.operatorNotes,
       advisories: taskAdvisoryObligations(graph, task),
+      reopenedFindings: reopenedFindings(graph, task),
       frozenSignatures: frozenSignatures.value,
     });
     return rendered.ok ? rendered : { ok: false, error: rendered.error.message };

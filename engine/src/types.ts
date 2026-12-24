@@ -244,7 +244,9 @@ export { FINDING_SEVERITIES, NOT_ASSESSED_REASON, PRIOR_FINDING_VERDICTS } from 
 import type {
   AcceptedReviewAuthority,
   CurrentAcceptedReviewAuthority,
+  DispositionCount,
   Finding,
+  FindingId,
   RefutedFinding,
   ResolvedFinding,
   ReviewRun,
@@ -834,6 +836,9 @@ export type WaveReopeningAudit = Readonly<{
   completionReceipt: ProtectedWaveStateCommitted;
 }> & ReopenedTaskIds;
 
+/** One Finding a reopening is for (ADR-0176): a Task it returned, and the Finding's id on that Task. */
+export type ReopenedFinding = Readonly<{ taskId: TaskId; findingId: FindingId }>;
+
 /** Immutable audit of implemented Tasks of the active Wave that the operator
  * reopened for re-implementation (`helper orchestration reopen-task`), so a
  * Wave Gate Finding on them can be fixed after the run is abandoned. Unlike
@@ -861,6 +866,16 @@ export type TaskReopeningAudit = Readonly<{
    *  re-implementation, so an audit of a reopening that named no `--needs` is
    *  byte-identical to before. */
   needs?: RecordedReopenNeeds;
+  /** The Findings the operator named as what the reopening is for (ADR-0176),
+   *  in TaskGraph then Finding order; absent when none was named and on every
+   *  earlier audit. Each is of a Task the operator named, never a swept one,
+   *  and may since have been resolved. */
+  findings?: OrchestrationNonEmpty<ReopenedFinding>;
+  /** How many `advisory_dispositions` records stood when `findings` were
+   *  named: a deferral or dismissal of a named Finding among those is what the
+   *  reopening overrode, a later one is a new decision. Only beside
+   *  `findings`; absent when there was no record. */
+  dispositionsSeen?: DispositionCount;
 }> & ReopenedTaskIds;
 
 /** Immutable audit of one Task, reopened and still pending its retry as a
@@ -1684,7 +1699,8 @@ export interface TaskGraph {
   /** The operator's decision on each advisory a Wave Gate raised
    *  (`orchestration disposition`, ADR-0090), append-only: the latest record
    *  per advisory stands. A deferred or dismissed advisory is not reissued to
-   *  reviewers while its anchored bytes hold (`issuedPriorFindings`).
+   *  reviewers while its anchored bytes hold; a reopening for it ends the
+   *  decision (`standingDispositions`, ADR-0176).
    *  Re-population drops them with the Tasks they named. */
   readonly advisory_dispositions?: readonly AdvisoryDisposition[];
   /** Accepted quiescent-Wave result bound to the exact active registration. */

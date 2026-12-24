@@ -21,6 +21,7 @@ import {
   sweptDistillTaskIdsOf,
   type TaskReopening,
 } from "../../core/task-reopening";
+import { reopenedFindingName } from "../../core/reopening-findings";
 import { reopeningNeedsOf, type ReopenNeeds } from "../../core/reopen-scope";
 import { StateManager } from "../../state-manager";
 import type { HookResult } from "../../types";
@@ -37,9 +38,11 @@ function outcomeMessage(outcome: TaskReopening): string {
     ? ""
     : ` The engine reopened ${sweptIds.join(", ")} with them: it is the Wave's distill pass ` +
       "and is dispatched again once the other Tasks settle.";
+  const named = (outcome.audit.findings ?? []).map(reopenedFindingName);
+  const briefed = named.length === 0 ? " (with --note for what to change)" : ` (its brief carries each Finding you named: ${named.join(", ")})`;
   const scope = NEEDS_TEXT[reopeningNeedsOf(outcome.audit)];
   return `Wave ${wave}: ${tasks} reopened${scope}.${swept} Run helper orchestration brief --task <id> ` +
-    "(with --note for the Finding to fix) to dispatch each, then start a fresh Wave Gate once they settle.\n";
+    `to dispatch each${briefed}, then start a fresh Wave Gate once they settle.\n`;
 }
 
 const NEEDS_TEXT: Readonly<Record<ReopenNeeds, string>> = Object.freeze({

@@ -11,6 +11,7 @@ import { CONTRACT_SURFACE_SECTION, isContractSurfaceRole, renderContractSurfaceS
 import { contractRevision, frozenPaths } from "../../../fixtures/contract-status-fixtures";
 import { ownerObligation } from "../../../fixtures/owner-obligation";
 import type { FrozenPathDigest } from "../../../../src/core/acceptance-contract";
+import { DECIDED_ADVISORIES_SECTION } from "../../../../src/core/decided-advisories-section";
 import { sha256Hex } from "../../../../src/core/digest";
 import { parseArtifactDigest, type AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
 import { EMISSION_DESCRIPTOR_MARKER, parseEmissionDescriptor } from "../../../../src/core/issued-emission-capability";
@@ -1284,7 +1285,8 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
   }
 
   /** The advisory round behind #213: every roster accepted, T1 and T6 each left one advisory, then abandoned. */
-  async function abandonedAdvisoryRound(era: "pre-i6" | "i6" = "pre-i6") {
+  async function abandonedAdvisoryRound(era: "pre-i6" | "i6" = "pre-i6",
+    t6Decision: Readonly<{ decision: "fixed" | "dismissed"; reason: string }> = { decision: "fixed", reason: "reopening T6 to fix it" }) {
     const p = sixTaskProject(era);
     const { handle, action } = await start(p, "run.first");
     const [specCheck, ...reviewers] = action.requests!;
@@ -1299,29 +1301,42 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     expect(awaiting.kind, JSON.stringify(awaiting)).toBe("await-user");
     expect(graph(p).tasks.map(({ accepted_review_authority }) => accepted_review_authority?.run_id)).toEqual(SIX.map(() => "run.first"));
     // The operator decides both advisories at the pause, after the acceptances (ADR-0090):
-    // T1's is deferred over its unchanged bytes, T6's is to be fixed.
+    // T1's is deferred over its unchanged bytes, T6's is to be fixed unless the test says otherwise.
     const [t1, , , , , t6] = graph(p).tasks;
     await runCli(p, ["disposition"], JSON.stringify({ dispositions: [
       { finding: `T1:${t1!.findings![0]!.id}`, decision: "deferred", reason: "belongs to a later Wave", target: "after-run" },
-      { finding: `T6:${t6!.findings![0]!.id}`, decision: "fixed", reason: "reopening T6 to fix it" },
+      { finding: `T6:${t6!.findings![0]!.id}`, ...t6Decision },
     ] }));
     const abandoned = await cliResult(p, ["abandon", "--runs-root", p.runsRoot, "--run", "run.first", "--reason", "fix T6's advisory"]);
     expect(abandoned.status, abandoned.stderr).toBe(0);
     return p;
   }
 
+  /** The reopening of `id` for every Finding open on it, each named as `reopen-task` requires (ADR-0176). */
+  const reopeningForOpenFindings = (p: ReturnType<typeof project>, id: string) => {
+    const open = graph(p).tasks.find((task) => task.id === id)?.findings ?? [];
+    return value(parseTaskReopeningArgs(["--wave", "1", "--task", id, "--reason", "fix the advisory",
+      ...open.flatMap((finding) => ["--finding", `${id}:${finding.id}`])]));
+  };
+
   /** `reopen-task <id>`, then the Task re-implemented over `content`, as its brief would. */
   async function reopenAndReimplement(p: ReturnType<typeof project>, id: string, content: string) {
-    const request = value(parseTaskReopeningArgs(["--wave", "1", "--task", id, "--reason", "fix the advisory"]));
+    const request = reopeningForOpenFindings(p, id);
     await new StateManager(p.statePath).update((locked) => {
       const reopened = reopenImplementedTasks(locked, request);
       if (!reopened.ok || reopened.value.kind !== "reopened") throw new Error(JSON.stringify(reopened));
       return reopened.value.graph;
     });
+    await reimplement(p, id, content);
+  }
+
+  /** The reopened Task `id` settled again over `content`, keeping its trace, its Findings and its Review Basis. */
+  async function reimplement(p: ReturnType<typeof project>, id: string, content: string) {
     writeFileSync(join(p.root, fileOfTask(id)), content);
     await new StateManager(p.statePath).update((locked) => ({ ...locked, tasks: locked.tasks.map((task) => {
       if (task.id !== id) return task;
-      const reimplemented = implementedTask(id, [fileOfTask(id)], fileOfTask(id), { spec_anchors: [], spec_contributions: ["FR-001"] });
+      const reimplemented = implementedTask(id, [fileOfTask(id)], fileOfTask(id),
+        { spec_anchors: task.spec_anchors, spec_contributions: task.spec_contributions });
       return { ...reimplemented, review_generation: task.review_generation, findings: task.findings,
         critical_findings: task.critical_findings, advisory_findings: task.advisory_findings,
         ...(task.review_basis === undefined ? {} : { review_basis: task.review_basis }) };
@@ -1462,6 +1477,36 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
       narrowed_from: BASE_WAVE_REVIEW_AGENTS });
   }, 180_000);
 
+  it("ADR-0176: a dismissed advisory its Task is reopened for is issued to the next reviewers and not listed as decided; one a reopening is not for stays decided", async () => {
+    const p = await abandonedAdvisoryRound("pre-i6", { decision: "dismissed", reason: "not worth a change" });
+    const advisoryIdOf = (index: number) => graph(p).tasks[index]!.findings![0]!.id;
+    const deferred = advisoryIdOf(0);
+    const dismissed = advisoryIdOf(5);
+    const reopened = await cliResult(p, ["reopen-task", "--wave", "1", "--task", "T1", "--task", "T6",
+      "--no-finding", "T1", "--finding", `T6:${dismissed}`, "--reason", "fix T6's advisory after all"], "", "claude-code");
+    expect(reopened.status, reopened.stderr).toBe(0);
+    // Both edits leave the advised line and its context as they were decided over, so each
+    // decision's anchor still holds: only the reopening can bring an advisory back.
+    await reimplement(p, "T1", "export const added = 2;\nexport const t1 = 1;\n");
+    await reimplement(p, "T6", "export const added = 2;\nexport const t6 = 1;\n");
+
+    const { handle, action } = await start(p, "run.second");
+    const reviewed = action.requests!.slice(1).map(({ authority }) => {
+      const packet = value(handle.readContext(authority.contextDigest));
+      const context = readWaveReviewContext([packet], packet.digest);
+      if (context.kind !== "loaded" || context.value.task === null) throw new Error("expected issued Task context");
+      return { taskId: context.value.subject.taskId, role: authority.role,
+        priors: context.value.task.priorFindings.map(({ id }) => id), decided: sectionTextOf(packet, DECIDED_ADVISORIES_SECTION) };
+    });
+    const [t1, , , , , t6] = graph(p).tasks;
+    expect(t6!.review_run?.prior_finding_ids).toEqual([dismissed]);
+    expect(reviewed.filter(({ taskId }) => taskId === "T6")).toEqual(BASE_WAVE_REVIEW_AGENTS.map((role) =>
+      ({ taskId: "T6", role, priors: [dismissed], decided: null })));
+    expect(t1!.review_run?.prior_finding_ids).toEqual([]);
+    expect(reviewed.filter(({ taskId }) => taskId === "T1")).toEqual(BASE_WAVE_REVIEW_AGENTS.map((role) =>
+      ({ taskId: "T1", role, priors: [], decided: expect.stringContaining(`- T1:${deferred} [deferred past this run]`) })));
+  }, 180_000);
+
   it("ADR-0149: a comment fix is reopened for comments only from the real Review Basis, and a stuck full reopening is re-scoped to it", async () => {
     const p = await abandonedAdvisoryRound("i6");
     const t5Path = join(p.root, fileOfTask("T5"));
@@ -1487,7 +1532,7 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     expect(t5.proof?.obligations.map(({ kind }) => kind)).toEqual(["task-completed", "regression-test-pass", "implementation-changes-comment-only"]);
 
     // T6 was reopened by default; its comment fix is in the worktree. A code edit first is refused by name.
-    const request = value(parseTaskReopeningArgs(["--wave", "1", "--task", "T6", "--reason", "fix the advisory"]));
+    const request = reopeningForOpenFindings(p, "T6");
     await new StateManager(p.statePath).update((locked) => {
       const outcome = reopenImplementedTasks(locked, request);
       if (!outcome.ok || outcome.value.kind !== "reopened") throw new Error(JSON.stringify(outcome));

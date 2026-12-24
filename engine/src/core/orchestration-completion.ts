@@ -10,7 +10,7 @@
  * exact bytes and removes the live graph under the TaskGraph lock.
  */
 
-import { standingDispositions } from "./advisory-disposition";
+import { standingDispositions, type DecisionRecords } from "./advisory-disposition";
 import { AFTER_RUN_TARGET } from "./advisory-disposition-wire";
 import type { AdvisoryDisposition } from "./advisory-disposition-shape";
 import { advisoryPlace } from "./advisory-lines";
@@ -129,8 +129,8 @@ function leftoverClaim(graph: Pick<TaskGraph, "tasks">, record: AdvisoryDisposit
  * spec-check HIGH always is. A deferral to a Task was carried by that Task's
  * brief, reviewers and Wave decision, so it is not left over.
  */
-export function leftoverDeferrals(graph: Pick<TaskGraph, "tasks" | "advisory_dispositions">): readonly LeftoverDeferral[] {
-  return Object.freeze([...standingDispositions(graph.advisory_dispositions).entries()].flatMap(([identity, record]) => {
+export function leftoverDeferrals(graph: Pick<TaskGraph, "tasks"> & DecisionRecords): readonly LeftoverDeferral[] {
+  return Object.freeze([...standingDispositions(graph).latest.entries()].flatMap(([identity, record]) => {
     if (record.decision !== "deferred") return [];
     if (record.schemaVersion === 2 && record.target.kind !== AFTER_RUN_TARGET) return [];
     const target = record.schemaVersion === 1 ? record.target ?? "no target named" : AFTER_RUN_TARGET;
@@ -164,7 +164,7 @@ export function renderLeftoverDeferrals(issue: number | undefined, deferrals: re
  * What retiring `graph` publishes at `nowMs`: its archive, and, when any
  * deferral outlives the run, `deferred_advisories-<issue>-<stamp>.md` beside it.
  */
-export function completionArchive(graph: Pick<TaskGraph, "github_issue" | "tasks" | "advisory_dispositions">, nowMs: number): CompletionArchive {
+export function completionArchive(graph: Pick<TaskGraph, "github_issue" | "tasks"> & DecisionRecords, nowMs: number): CompletionArchive {
   const archiveLeaf = completedGraphArchiveLeaf(graph, nowMs);
   const leftover = leftoverDeferrals(graph);
   const companions = leftover.length === 0 ? [] : [Object.freeze({

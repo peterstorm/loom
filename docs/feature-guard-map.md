@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 203 docs incl. **174 ADRs** (index test-enforced) | — |
+| `docs/` | 204 docs incl. **175 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -664,6 +664,12 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   **Residual:** a change made and undone while the runner runs is invisible to
   before/after snapshots. The Bash guard (§4.4) and the sole-invocation minting rule
   narrow it.
+- **Reopening for named Findings (ADR-0176, loom#331).** `reopen-task --finding <task-id>:<finding-id>` must
+  name an open Finding of a Task it reopens, and a named Task with open Findings that gets neither a
+  `--finding` nor `--no-finding` is refused (`findings-unnamed`), so none is passed over in silence. The audit
+  records them, the brief carries each as its reviewer reported it, and a deferral or dismissal recorded before the
+  reopening stops standing (`standingDispositions`, by the audit's `dispositionsSeen`): the advisory is issued to the
+  next review and holds approval until it is resolved or decided again.
 - **Reopen scope (ADR-0093, #234, loom#213 Cause 3; ADR-0149).** `reopen-task --needs
   implementation|tests|comments` (default `implementation`) records what the Finding needs before the
   re-dispatch. Under `tests`, each named Task carries a protected `reopen_scope`
@@ -780,7 +786,7 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   and one prior selector (`waveReviewPriorFindings` → `issuedPriorFindings`) is the only site that
   turns records into a review's prior Findings: a `deferred`/`dismissed` advisory is omitted from a
   fresh review's priors exactly while its anchor equals the anchor of the bytes now reviewed, so an
-  edited file puts the advisory back in front of reviewers. Approval is refused, naming each advisory,
+  edited file puts the advisory back in front of reviewers, and so does a reopening that names it (ADR-0176). Approval is refused, naming each advisory,
   while any advisory the pending decision request issues has no closing decision (see the ADR-0131 bullet below).
 - **Typed advisory decisions (ADR-0131, #330 A1/A6/A7/D7, #249, #319).** Version 2 of the record
   types every reference: `advisory` is a Task Finding or a spec-check HIGH claim, a deferral's `target`
@@ -1304,7 +1310,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (174 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (175 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1615,6 +1621,8 @@ decompose-admission.ts — the pure decision of decompose admission over the she
 decompose-capture.ts — the decompose stop's decision, the capture record, its digest and plan binding (ADR-0129) ·
 decompose-payload.ts — the agent-authored JSON populate-task-graph reads: exact Task fields, every one answered ·
 declared-deletions.ts — a Task's Declared Deletions: the decompose and stored parses of `deleted_files`, the files a Task keeps, and the two branded readings a classification takes (declared as gone, observed absent) (loom#340, ADR-0134) ·
+reopening-findings.ts — the Findings a reopening is for: the operator's answer per Task, its refusals, and which named Findings still stand (loom#331, ADR-0176) ·
+reopening-findings-section.ts — the brief's section showing each named Finding as its reviewer reported it (loom#331, ADR-0176) ·
 file-list-subset.ts — the one rule for a Task field that names some of its `file_list` (`deleted_files`, `may_change_files`), at decompose and on load (ADR-0174) ·
 may-change-files.ts — a Task's May-Change Files: the two parses of `may_change_files`, and why a list cannot stand (loom#366, ADR-0174) ·
 test-collection.ts — whether the affected runner collects each declared test file: the reading of its runs over unloadable files, and the refusal or notice the roster makes of it (loom#367, ADR-0175) ·

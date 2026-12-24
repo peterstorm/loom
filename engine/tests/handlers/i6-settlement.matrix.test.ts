@@ -691,7 +691,7 @@ function briefInput(graph: TaskGraph, task: Task, overrides: Partial<Implementat
     // The start commit holds the Task's proof baseline: every own file the baseline records present restores from it.
     restoreSource: proofBaselineSource(task),
     commands: loomCommandsAt("/loom"),
-    operatorNotes: [], advisories: NO_TASK_ADVISORIES,
+    operatorNotes: [], advisories: NO_TASK_ADVISORIES, reopenedFindings: [],
     frozenSignatures: unobservedSkeletons(graph),
     ...overrides,
   };
