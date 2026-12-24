@@ -159,6 +159,25 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/agy-worker-brief-repair.xml"
       }
+    },
+    {
+      "id": "project:broken-answer-quoted-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/rejected-attempt-findings.test.ts",
+        "tests/orchestration/unanswered-findings.test.ts",
+        "--outputFile=../.loom/completion-reports/broken-answer-quoted-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/broken-answer-quoted-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {
