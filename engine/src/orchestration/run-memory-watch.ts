@@ -33,21 +33,22 @@ function nullOnceEnded(cause: unknown): null {
   throw cause;
 }
 
-const linuxMemory: MemoryPort = {
-  machine: async () => parseMeminfo(await readFile("/proc/meminfo", "utf8")),
+/** What Linux tells in the process file system mounted at `proc`. */
+export const linuxMemory = (proc: string): MemoryPort => ({
+  machine: async () => parseMeminfo(await readFile(`${proc}/meminfo`, "utf8")),
   processes: async () => {
-    const pids = (await readdir("/proc")).filter((name) => /^\d+$/u.test(name));
-    const read = await Promise.all(pids.map((pid) => readFile(`/proc/${pid}/status`, "utf8").then(parseProcessStatus, nullOnceEnded)));
+    const pids = (await readdir(proc)).filter((name) => /^\d+$/u.test(name));
+    const read = await Promise.all(pids.map((pid) => readFile(`${proc}/${pid}/status`, "utf8").then(parseProcessStatus, nullOnceEnded)));
     return read.filter((process) => process !== null);
   },
-};
+});
 
 const listedMemory: MemoryPort = {
   machine: async () => ({ total: totalmem(), available: null }),
   processes: async () => parseProcessList((await promisify(execFile)("ps", ["-A", "-o", "pgid=,rss="], { maxBuffer: 16 * 1024 * 1024 })).stdout),
 };
 
-export const SYSTEM_MEMORY: MemoryPort = process.platform === "linux" ? linuxMemory : listedMemory;
+export const SYSTEM_MEMORY: MemoryPort = process.platform === "linux" ? linuxMemory("/proc") : listedMemory;
 
 /** What the command led by `leader` holds when it is to be stopped for it, and null otherwise. */
 async function exhaustedBy(leader: number, memory: MemoryPort): Promise<number | null> {

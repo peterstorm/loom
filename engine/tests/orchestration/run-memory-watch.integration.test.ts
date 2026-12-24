@@ -4,12 +4,12 @@
  * test has to fill the machine it runs on.
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { heldByGroup, type MachineMemory } from "../../src/core/run-memory";
 import { runProjectCommandAt, type CommandExecutionResult, type CompletionCheckRunnerOptions } from "../../src/orchestration/completion-check-runner";
-import { SYSTEM_MEMORY, watchRunMemory, type MemoryPort } from "../../src/orchestration/run-memory-watch";
+import { linuxMemory, SYSTEM_MEMORY, watchRunMemory, type MemoryPort } from "../../src/orchestration/run-memory-watch";
 import { matrixTestRunOf } from "../../src/orchestration/mutation-run-steps";
 import { parseAuthorizedWaveCompletionCheck } from "../../src/core/completion-suite";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
@@ -161,6 +161,15 @@ describe("the watch", () => {
     }, (cause) => notes.push(cause));
     expect(await watch.exhausted).toBe(60);
     expect(notes).toEqual([denied]);
+  });
+
+  it("leaves out a process that ended after it was listed, and does not pass over any other failure to read one", async () => {
+    const proc = fixtureRoot();
+    for (const pid of ["7", "8"]) mkdirSync(join(proc, pid));
+    writeFileSync(join(proc, "7", "status"), "NSpgid:\t7\nRssAnon:\t60 kB\nVmSwap:\t0 kB\n");
+    expect(await linuxMemory(proc).processes()).toEqual([{ group: 7, held: 60 * 1024 }]);
+    mkdirSync(join(proc, "8", "status"));
+    await expect(linuxMemory(proc).processes()).rejects.toThrow("EISDIR");
   });
 
   it("reads this machine: its memory, and what this process's group holds", async () => {
