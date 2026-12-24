@@ -104,4 +104,10 @@ describe("a stored Proof cannot excuse a file the Task owes a change to", () => 
     expect(parseProofObligation({ ...obligation, mayStayUnchanged: false })).toMatchObject({ ok: false });
     expect(parseProofObligation({ kind: "declared-artifact-attested", artifact: "src/a.ts", mayStayUnchanged: true })).toMatchObject({ ok: false });
   });
+
+  it.each(["declared-artifact-changed", "declared-artifact-attested"])("reads %s only with the file it is about", (kind) => {
+    expect(parseProofObligation({ kind, artifact: "src/a.ts" })).toEqual({ ok: true, value: { kind, artifact: "src/a.ts" } });
+    expect(parseProofObligation({ kind, artifact: "" }, "obligations[0]"))
+      .toEqual({ ok: false, errors: [expect.stringContaining("obligations[0].artifact")] });
+  });
 });
