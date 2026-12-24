@@ -204,7 +204,27 @@ describe("runFileMutantsQuickFirst", () => {
     expect(await quickFirst([quick], wide)).toEqual({ ok: false, error: {
       reason: expect.stringContaining("a mutant run of src/ledger.ts could not be observed"),
       judged: [{ mutant: first, outcome: "survived" }, { mutant: last, outcome: "killed" }],
+      // The wide run judged the first one, so the quick runs' word on it is no longer the last.
+      letLive: others.filter((mutant) => mutant !== last),
     } });
+  });
+
+  it.each<[string, MatrixTestRun]>([["gives no report", NO_REPORT], ["runs nothing", reported([])]])(
+    "never names a mutant as let live on the word of a quick run that %s, and still counts one another breaks on as invalid", async (_label, answer) => {
+      const unsure = () => scripted(() => answer);
+      const [breaks, unseen] = [() => scripted(() => BROKEN), scripted(() => TIMED_OUT)];
+      expect(await quickFirst([killsNone(), unsure(), killsNone()], unseen)).toMatchObject({ ok: false, error: { judged: [], letLive: [] } });
+      expect(await quickFirst([breaks(), unsure()], unseen)).toMatchObject({ ok: true, value: FILE.mutants.map(() => ({ outcome: "invalid" })) });
+    });
+
+  it("names a mutant as let live only when every quick run was asked about it", async () => {
+    const unseen = () => scripted(() => TIMED_OUT);
+    expect(await quickFirst([killsNone(), killsNone()], unseen())).toMatchObject({ ok: false, error: { judged: [], letLive: FILE.mutants } });
+    expect(await quickFirst([], unseen())).toMatchObject({ ok: false, error: { letLive: [] } });
+    // Two runs ask about the first mutant; then the time left holds only one more.
+    const [slow, second] = [scripted(() => GREEN, 500), killsNone()];
+    expect(await quickFirst([slow, second], unseen(), slow.budget(1_500, 1_000))).toMatchObject({ ok: false, error: { letLive: [first] } });
+    expect([slow.variants.length, second.variants.length]).toEqual([2, 1]);
   });
 
   it("keeps the mutants judged before the deadline", async () => {
@@ -212,6 +232,7 @@ describe("runFileMutantsQuickFirst", () => {
     expect(await runFileMutants(port.run, FILE, SOURCE, NO_CONTRACTS, port.budget(4_000, 1_000))).toEqual({ ok: false, error: {
       reason: expect.stringContaining("cannot hold another run"),
       judged: FILE.mutants.slice(0, 3).map((mutant) => ({ mutant, outcome: "killed" })),
+      letLive: [],
     } });
   });
 });
@@ -583,23 +604,47 @@ describe("helper mutation-check over a real repository", () => {
       .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^the check failed while it ran: the clock broke; judged [1-9]\d* of \d+ mutant\(s\); survived: src\/ledger\.mjs:2:3 guard-removal/) });
   });
 
-  it("keeps a file's mutants when its worktree cannot be removed", async () => {
-    const at = taskMutationRepo({ tests: "weak" });
+  /** Make `at`'s runner, when `when` holds, leave its worktree unremovable (a file in a directory nobody may write to) and do `then`. Returns what removes it. */
+  function sealWorktrees(at: TaskMutationRepo, { when, then }: Readonly<{ when: string; then: string }> = { when: "true", then: "" }): () => void {
     const left = join(tempDir(), "left");
     const runner = readFileSync(join(at.root, LEDGER.runner), "utf8");
-    // Each run leaves a file in a directory nobody may write to, and says where.
-    at.write(LEDGER.runner, `import { chmodSync } from "node:fs";\n${runner.replace("process.exit(", `mkdirSync("sealed", { recursive: true });
-if (!existsSync("sealed/file")) writeFileSync("sealed/file", "");
-chmodSync("sealed", 0o500);
-writeFileSync(${JSON.stringify(left)}, resolve("sealed"));
+    at.write(LEDGER.runner, `import { appendFileSync, chmodSync, rmSync } from "node:fs";\n${runner.replace("process.exit(", `if (${when}) {
+  mkdirSync("sealed", { recursive: true });
+  if (!existsSync("sealed/file")) writeFileSync("sealed/file", "");
+  chmodSync("sealed", 0o500);
+  appendFileSync(${JSON.stringify(left)}, resolve("sealed") + "\\n");
+  ${then}
+}
 process.exit(`)}`);
+    return () => {
+      if (!existsSync(left)) return;
+      for (const sealed of new Set(readFileSync(left, "utf8").trim().split("\n"))) {
+        chmodSync(sealed, 0o700);
+        rmSync(dirname(sealed), { recursive: true, force: true });
+      }
+    };
+  }
+
+  it("keeps a file's mutants when its worktree cannot be removed", async () => {
+    const at = taskMutationRepo({ tests: "weak" });
+    const unseal = sealWorktrees(at);
     try {
       expect(await mutateChange(at))
         .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^worktree-failed: .*; judged 3 of 3 mutant\(s\); survived: src\/ledger\.mjs:2:3 guard-removal/s) });
     } finally {
-      const sealed = readFileSync(left, "utf8");
-      chmodSync(sealed, 0o700);
-      rmSync(dirname(sealed), { recursive: true, force: true });
+      unseal();
+    }
+  });
+
+  it("names the mutants its changed tests let live when the affected run cannot be observed, even if the worktree is left behind", async () => {
+    const at = taskMutationRepo({ tests: "weak" });
+    // The quick run names the test alone; the affected run names the mutated file too, and there the runner leaves no report.
+    const unseal = sealWorktrees(at, { when: "process.argv.length > 3", then: "rmSync(REPORT);" });
+    try {
+      const result = await mutateChange(at, { order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 } });
+      expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^worktree-failed: .*; judged [12] of 3 mutant\(s\); let live by the changed tests asked first, [^:]*: src\/ledger\.mjs:2:3 guard-removal/s) });
+    } finally {
+      unseal();
     }
   });
 

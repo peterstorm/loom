@@ -35,7 +35,7 @@
 import { match } from "ts-pattern";
 import type { AcceptanceExpectation } from "./acceptance-contract/gate";
 import { judgeAffectedRun, renderBlockingAffectedFinding } from "./affected-stop-check";
-import type { AffectedRunVerdict } from "./affected-stop-check-types";
+import type { AffectedRunVerdict, BlockingAffectedFinding } from "./affected-stop-check-types";
 import { declaredDeletions, retainedFiles } from "./declared-deletions";
 import { taskRolePolicy } from "./distill-task";
 import { DECISION_RECORD_AGENT } from "./model-profiles";
@@ -278,6 +278,15 @@ function judgedRun(run: MatrixTestRun, expectation: AcceptanceExpectation): Judg
   return verdict.kind === "unobservable" ? unobservable(verdict.reason) : Object.freeze({ kind: "judged", verdict });
 }
 
+/**
+ * What failed in a run whose stop would block, or null when nothing did: the
+ * Wave Gate also refuses an acceptance testcase that passed or was skipped, for
+ * its name or because it must be RED, but that is no failure of this run, and
+ * no mutant was killed by it.
+ */
+const failuresIn = ({ testcases }: Extract<ReadVerdict, { kind: "failing" }>): NonEmpty<BlockingAffectedFinding> | null =>
+  nonEmpty(testcases.filter(({ kind, outcome }) => kind === "failing" || outcome === "failed"));
+
 const GREEN: TaskBaseline = Object.freeze({ kind: "green" });
 const UNTESTED: TaskBaseline = Object.freeze({ kind: "untested" });
 
@@ -292,8 +301,10 @@ export function classifyTaskBaseline(run: MatrixTestRun, expectation: Acceptance
       return verdict.observed === "zero-tests" ? UNTESTED : GREEN;
     case "excused":
       return GREEN;
-    case "failing":
-      return Object.freeze({ kind: "red", failures: mapNonEmpty(verdict.testcases, (finding) => renderBlockingAffectedFinding(finding)) });
+    case "failing": {
+      const failures = failuresIn(verdict);
+      return failures === null ? GREEN : Object.freeze({ kind: "red", failures: mapNonEmpty(failures, (finding) => renderBlockingAffectedFinding(finding)) });
+    }
     default: {
       const unreachable: never = verdict;
       return unreachable;
@@ -321,8 +332,11 @@ export function classifyTaskMutantRun(run: MatrixTestRun, expectation: Acceptanc
       return verdict.observed === "zero-tests" ? RAN_NO_TEST : SURVIVED;
     case "excused":
       return SURVIVED;
-    case "failing":
-      return verdict.testcases.every(({ outcome }) => outcome !== "failed") ? COLLECTION_BROKE : KILLED;
+    case "failing": {
+      const failures = failuresIn(verdict);
+      if (failures === null) return SURVIVED;
+      return failures.every(({ outcome }) => outcome !== "failed") ? COLLECTION_BROKE : KILLED;
+    }
     default: {
       const unreachable: never = verdict;
       return unreachable;
@@ -363,8 +377,12 @@ export type TaskSurvivor = Readonly<{
 /** What one mutant of a run came to, once its file's baseline was green or untested. */
 export type TaskMutantRun = Readonly<{ mutant: TaskMutant; outcome: "killed" | "invalid" | "survived" | "untested" }>;
 
-/** A run that ended before it judged every mutant: why, and the mutants it had judged by then. */
-export type StoppedMutation = Readonly<{ reason: string; judged: readonly TaskMutantRun[] }>;
+/**
+ * A run that ended before it judged every mutant: why, and the mutants it had
+ * judged by then. `letLive` holds the others that passed every changed test
+ * asked first. A changed test that was left out may still kill one.
+ */
+export type StoppedMutation = Readonly<{ reason: string; judged: readonly TaskMutantRun[]; letLive: readonly TaskMutant[] }>;
 
 declare const TASK_MUTATION_RESULT: unique symbol;
 
@@ -418,14 +436,22 @@ const JUDGED_AS: Readonly<Record<TaskMutantRun["outcome"], string>> = Object.fre
   invalid: "no evidence",
 });
 
-/** A stopped run's result. It decides nothing, but its reason names every mutant already judged, so stopping hides none. */
-export function taskMutationStopped({ reason, judged }: StoppedMutation, selected: number): TaskMutationResult {
-  const groups = Object.entries(JUDGED_AS).flatMap(([outcome, label]) => {
-    const places = judged.filter((run) => run.outcome === outcome)
-      .map(({ mutant }) => `${mutant.path}:${mutant.line}:${mutant.column} ${mutant.operator}`);
-    return places.length === 0 ? [] : [`${label}: ${places.join(", ")}`];
-  });
-  return taskMutationUnavailable([`${reason}; judged ${judged.length} of ${selected} mutant(s)`, ...groups].join("; "));
+/** `label` and where each of `mutants` is, or nothing when there are none. */
+const placesUnder = (label: string, mutants: readonly TaskMutant[]): readonly string[] =>
+  mutants.length === 0 ? [] : [`${label}: ${mutants.map(({ path, line, column, operator }) => `${path}:${line}:${column} ${operator}`).join(", ")}`];
+
+/**
+ * A stopped run's result. It decides nothing, but its reason names every mutant
+ * already judged, so stopping hides none, and first those the changed tests let
+ * live: they are among the mutants the wider run was needed for.
+ */
+export function taskMutationStopped({ reason, judged, letLive }: StoppedMutation, selected: number): TaskMutationResult {
+  return taskMutationUnavailable([
+    `${reason}; judged ${judged.length} of ${selected} mutant(s)`,
+    ...placesUnder("let live by the changed tests asked first, so left to the wider run", letLive),
+    ...Object.entries(JUDGED_AS).flatMap(([outcome, label]) =>
+      placesUnder(label, judged.filter((run) => run.outcome === outcome).map(({ mutant }) => mutant))),
+  ].join("; "));
 }
 
 const isCount = (raw: unknown): raw is number => typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0;

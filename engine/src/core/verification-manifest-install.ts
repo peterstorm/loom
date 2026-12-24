@@ -20,7 +20,7 @@
 
 import type { DomainResult } from "./orchestration-contract";
 import { COMPLETION_REPORT_ROOT } from "./engine-owned-paths";
-import { parseVerificationManifest } from "./verification-manifest";
+import { parseVerificationManifest, type FrozenVerificationManifest } from "./verification-manifest";
 
 /** Upper bound on a manifest source; anything larger is refused unparsed. */
 export const MAX_MANIFEST_SOURCE_BYTES = 1_048_576;
@@ -107,6 +107,11 @@ export function planManifestInstall(
   };
 }
 
+type DeclaredReport = Readonly<{ kind: "not-required" } | { kind: "required-file"; path: string }>;
+
+const requiredPaths = (reports: readonly DeclaredReport[]): readonly string[] =>
+  Object.freeze(reports.flatMap((report) => report.kind === "required-file" ? [report.path] : []).sort());
+
 /**
  * Every report path the manifest's commands write: each project check's and
  * each runner's `required-file` report. The engine writes these paths while
@@ -121,13 +126,19 @@ export function manifestReportPaths(manifest: CanonicalManifest): readonly strin
   // constructor invariant, unreachable through canonicalizeManifestSource.
   if (!parsed.ok) throw new Error(`CanonicalManifest no longer parses: ${parsed.error.errors.join("; ")}`);
   const value = parsed.value;
-  const reports = [
+  return requiredPaths([
     ...value.checks.map((check) => check.report),
     ...(value.acceptanceRunner === undefined ? [] : [value.acceptanceRunner.report]),
     ...(value.affectedRunner === undefined ? [] : [value.affectedRunner.report]),
-  ];
-  return Object.freeze(reports.flatMap((report) => report.kind === "required-file" ? [report.path] : []).sort());
+  ]);
 }
+
+/** The same paths of a manifest that is already frozen. */
+export const frozenReportPaths = (manifest: FrozenVerificationManifest): readonly string[] => requiredPaths([
+  ...manifest.projectChecks.map((check) => check.reportPolicy),
+  ...(manifest.acceptanceRunner === undefined ? [] : [manifest.acceptanceRunner.report]),
+  ...(manifest.affectedRunner === undefined ? [] : [manifest.affectedRunner.report]),
+]);
 
 /**
  * The refusal for report paths the project does not Git-ignore, or null when

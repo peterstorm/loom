@@ -38,7 +38,7 @@
  */
 
 import type { OwedStopCheck } from "./acceptance-contract";
-import type { AcceptanceExpectation } from "./acceptance-contract/gate";
+import type { AcceptanceExpectation, NotRedAcceptanceTestcase } from "./acceptance-contract/gate";
 import type { AuthorizedWaveCompletionCheck } from "./completion-suite";
 import type { DomainResult, NonEmpty } from "./orchestration-contract";
 import type { ReviewPath } from "./review-packet";
@@ -263,11 +263,14 @@ export type PlanStopChecksFn = (graph: TaskGraph, taskId: string, changed: Chang
  *    class-level error has no test name: it is the `ClassLevelError` the
  *    report wrote, its class shown by that same file identity.
  *  - `unanchored`: refused by the anchor rule (`anchor-rule.ts`) whatever its
- *    outcome; `anchors` are its file's declared anchors. */
+ *    outcome; `anchors` are its file's declared anchors.
+ *  - `not-red`: an acceptance testcase that did not fail in the Wave that must
+ *    see its contract RED. */
 export type BlockingAffectedFinding =
   | Readonly<{ kind: "failing"; file: string; name: string; outcome: "failed" | "collection-error" }>
   | (ClassLevelError & Readonly<{ kind: "failing"; outcome: "class-level-error" }>)
-  | Readonly<{ kind: "unanchored"; file: string; name: string; outcome: ReportTestcaseOutcome; anchors: NonEmpty<string> }>;
+  | Readonly<{ kind: "unanchored"; file: string; name: string; outcome: ReportTestcaseOutcome; anchors: NonEmpty<string> }>
+  | Readonly<{ kind: "not-red"; file: string; name: string; outcome: NotRedAcceptanceTestcase["outcome"] }>;
 
 /** One failing testcase of a frozen acceptance file that the Task's Wave
  *  expects RED, by the Wave Gate's rule (`isExpectedRedAcceptanceFailure`):
@@ -279,7 +282,8 @@ export type ExcusedAcceptanceTestcase = Readonly<{ file: string; name: string }>
  *  A run whose every failure is expected RED is `excused`, and the stop notes
  *  them; a `failing` run blocks for its other failures and still names the
  *  excused ones (CT-2 amendment A1). An unanchored testcase is never excused
- *  (`anchor-rule.ts`). */
+ *  (`anchor-rule.ts`), and one that is not RED when it must be fails the run
+ *  though it passed. */
 export type AffectedRunVerdict =
   | Readonly<{ kind: "passed"; observed: "some-tests" | "zero-tests" }>
   | Readonly<{ kind: "excused"; excused: NonEmpty<ExcusedAcceptanceTestcase> }>
@@ -474,7 +478,9 @@ export const ACCEPTANCE_BLOCK_HEADING = "## Acceptance stop check";
  *  exactly when that check contributes failures. Each failing affected test
  *  under it reads `- '<name>' (<file>) — failed`, `— failed to collect` or,
  *  for an unanchored acceptance testcase, `— names none of its file's
- *  declared anchors (…)` with the form its name must take;
+ *  declared anchors (…)` with the form its name must take, or, for one that
+ *  is not RED when it must be, `— passed, but must fail in this Wave` or
+ *  `— was skipped, but …`;
  *  the run's expected-RED acceptance failures follow under
  *  `AFFECTED_EXCUSED_HEADING`, each reading `- '<name>' (<file>)`. */
 export const AFFECTED_BLOCK_HEADING = "## Affected-test stop check";
