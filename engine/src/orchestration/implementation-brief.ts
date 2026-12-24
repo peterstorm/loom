@@ -200,7 +200,7 @@ export function renderTaskImplementationBrief(
       commands: loomCommands(packageRoot),
       operatorNotes: request.operatorNotes,
       advisories: taskAdvisoryObligations(graph, task),
-      reopenedFindings: reopenedFindings(task, graph.task_reopening_history),
+      reopenedFindings: reopenedFindings(graph, task),
       frozenSignatures: frozenSignatures.value,
     });
     return rendered.ok ? rendered : { ok: false, error: rendered.error.message };

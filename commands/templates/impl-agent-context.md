@@ -77,7 +77,7 @@ When it carries a `LOOM_DISTILL_PASS: 1` appendix, this Task is its Wave's disti
 
 {reopened_findings}
 
-Each Finding listed here is one the operator reopened this Task for (ADR-0176), shown as the reviewer reported it. Fix each one within this Task's file list. Your Wave's reviewers must each say whether it is resolved. If you judge one wrong, or it cannot be fixed within your files, change nothing for it and say so in your report.
+Each Finding listed here is one the operator reopened this Task for (ADR-0176), shown as the reviewer reported it. The evidence is the reviewer's own account: check it before you rely on it. Fix each one within this Task's file list. Your Wave's reviewers must each say whether it is resolved. If you judge one wrong, or it cannot be fixed within your files, change nothing for it and say so in your report.
 
 ## Operator Note
 

@@ -16,6 +16,7 @@ import { deriveTaskImplementationDispatch } from "../../src/core/task-implementa
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import type { Task, TaskGraph } from "../../src/types";
+import { disposition } from "../fixtures/advisory-disposition";
 import { findingId } from "../fixtures/finding-id";
 import { labelledValue, value } from "../fixtures/parse-result";
 import {
@@ -136,7 +137,7 @@ describe("parseTaskReopeningArgs", () => {
   it("accepts one wave, repeated distinct tasks and a trimmed reason, in any order", () => {
     expect(parseTaskReopeningArgs(["--reason", "  fix it ", "--task", "T2", "--wave", "3", "--task", "T1"])).toEqual({
       ok: true,
-      value: { wave: 3, taskIds: ["T2", "T1"], reason: "fix it", grounds: [], needs: "implementation" },
+      value: { wave: 3, taskIds: ["T2", "T1"], reason: "fix it", grounds: new Map(), needs: "implementation" },
     });
   });
 
@@ -322,11 +323,27 @@ describe("reopenImplementedTasks names the Findings it is for (ADR-0176)", () =>
     expect(reopened(paused(), request({ taskIds: ["T2"] })).audit).not.toHaveProperty("findings");
   });
 
-  it("replays a repeat that names the same Findings, and refuses one that names others", () => {
+  it("replays a repeat that names the same Findings, and refuses one that names others, saying which stand", () => {
     const graph = committed(paused(), NAMED);
     expect(reopened(graph, NAMED)).toEqual({ kind: "already-reopened", audit: graph.task_reopening_history?.[0] });
-    expect(refusal(graph, REQUEST).kind).toBe("not-implemented");
-    expect(refusal(committed(paused()), NAMED).kind).toBe("not-implemented");
+    expect(refusal(graph, REQUEST)).toMatchObject({
+      kind: "findings-conflict",
+      message: expect.stringContaining("T1 already await the reopening for T1:comment-analyzer-1, and this request is for no named Finding"),
+    });
+    expect(refusal(committed(paused()), NAMED)).toMatchObject({
+      kind: "findings-conflict",
+      message: expect.stringContaining("for no named Finding, and this request is for T1:comment-analyzer-1"),
+    });
+    expect(refusal(graph, request({ reason: "another", grounds: ["--finding", "T1:comment-analyzer-1"] })).kind).toBe("not-implemented");
+  });
+
+  it("records how many advisory decisions stood, only when some did and a Finding was named", () => {
+    const records = [disposition(), disposition()];
+    const graph = committed(paused({ advisory_dispositions: records }), NAMED);
+    expect(graph.task_reopening_history).toMatchObject([{ findings: FINDINGS, dispositionsSeen: 2 }]);
+    expect(value(parseTaskGraph(JSON.parse(JSON.stringify(graph)))).task_reopening_history).toEqual(graph.task_reopening_history);
+    expect(committed(paused(), NAMED).task_reopening_history?.[0]).not.toHaveProperty("dispositionsSeen");
+    expect(committed(paused({ advisory_dispositions: records })).task_reopening_history?.[0]).not.toHaveProperty("dispositionsSeen");
   });
 });
 
@@ -377,12 +394,18 @@ describe("task_reopening_history on the State File boundary", () => {
     reason: "fix the advisory",
     abandonedRunId: "run.wave-1-abandoned",
   };
-  const withHistory = (history: unknown) =>
-    parseTaskGraph({ ...JSON.parse(JSON.stringify(paused({ active_wave_gate: undefined }))), task_reopening_history: history });
+  const named = { ...audit, findings: [{ taskId: "T1", findingId: "code-reviewer-1" }] };
+  /** `history` on a graph that holds one advisory disposition. */
+  const withHistory = (history: unknown) => parseTaskGraph(JSON.parse(JSON.stringify({
+    ...paused({ active_wave_gate: undefined, advisory_dispositions: [disposition()] }),
+    task_reopening_history: history,
+  })));
 
   it("parses exact audits", () => {
-    const parsed = withHistory([audit, { ...audit, abandonedRunId: null }]);
+    const history = [audit, { ...audit, abandonedRunId: null }, { ...named, abandonedRunId: null }, { ...named, abandonedRunId: null, dispositionsSeen: 1 }];
+    const parsed = withHistory(history);
     expect(parsed.ok, parsed.ok ? "" : parsed.error).toBe(true);
+    if (parsed.ok) expect(parsed.value.task_reopening_history).toEqual(history);
   });
 
   it.each([
@@ -403,6 +426,11 @@ describe("task_reopening_history on the State File boundary", () => {
     ["a malformed Finding id", [{ ...audit, findings: [{ taskId: "T1", findingId: "code reviewer" }] }], "must be a task-local Finding id"],
     ["a Finding named twice", [{ ...audit, findings: [{ taskId: "T1", findingId: "code-reviewer-1" }, { taskId: "T1", findingId: "code-reviewer-1" }] }], "names a Finding more than once"],
     ["a Finding of a Task not reopened", [{ ...audit, findings: [{ taskId: "T2", findingId: "code-reviewer-1" }] }], "T2 is not among"],
+    ["a disposition count without Findings", [{ ...audit, dispositionsSeen: 1 }], "task_reopening_history[0].dispositionsSeen is recorded only beside findings"],
+    ["a disposition count of zero", [{ ...named, dispositionsSeen: 0 }], "task_reopening_history[0].dispositionsSeen must be a positive integer when present"],
+    ["a fractional disposition count", [{ ...named, dispositionsSeen: 1.5 }], "dispositionsSeen must be a positive integer when present"],
+    ["a disposition count that is no number", [{ ...named, dispositionsSeen: "1" }], "dispositionsSeen must be a positive integer when present"],
+    ["a disposition count above the records held", [audit, { ...named, abandonedRunId: null, dispositionsSeen: 2 }], "task_reopening_history[1].dispositionsSeen is 2, but advisory_dispositions holds 1 records"],
     ["one run in two audits", [audit, audit], "one abandoned Wave Gate run in two audits"],
   ])("refuses %s", (_name, history, problem) => {
     const parsed = withHistory(history);

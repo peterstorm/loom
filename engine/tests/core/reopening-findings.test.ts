@@ -11,12 +11,14 @@ import {
   reopenedFindingName,
   reopenedFindings,
   sameReopenedFindings,
-  type FindingGround,
+  type FindingGrounds,
 } from "../../src/core/reopening-findings";
 import type { Finding, TaskReopeningAudit } from "../../src/types";
 import type { NonEmpty } from "../../src/core/orchestration-contract";
 import { parseTaskId, type TaskId } from "../../src/core/task-id";
 import { reopenedTaskIds } from "../../src/core/task-revalidation";
+import type { AdvisoryDisposition } from "../../src/core/advisory-disposition-shape";
+import { disposition, fixed } from "../fixtures/advisory-disposition";
 import { findingFixture } from "../fixtures/finding";
 import { findingId } from "../fixtures/finding-id";
 import { value } from "../fixtures/parse-result";
@@ -27,7 +29,7 @@ const T2 = taskId("T2");
 const FIRST = findingFixture("code-reviewer-1", "critical");
 const SECOND = findingFixture("code-reviewer-2", "advisory");
 const task = (id: string, findings?: readonly Finding[]) => ({ id, findings });
-const grounds = (findings: readonly string[], none: readonly string[] = []): readonly FindingGround[] =>
+const grounds = (findings: readonly string[], none: readonly string[] = []): FindingGrounds =>
   value(parseFindingGrounds([T1, T2], findings, none));
 
 describe("naming a Finding of a Task", () => {
@@ -43,12 +45,11 @@ describe("naming a Finding of a Task", () => {
   });
 });
 
-describe("parseFindingGrounds: each Task is answered one way", () => {
+describe("parseFindingGrounds: at most one answer per Task", () => {
   it("keeps every named Finding and every Task it is for none of", () => {
-    expect(grounds(["T1:code-reviewer-1", "T1:code-reviewer-2"], ["T2"])).toEqual([
-      { kind: "finding", taskId: "T1", findingId: "code-reviewer-1" },
-      { kind: "finding", taskId: "T1", findingId: "code-reviewer-2" },
-      { kind: "no-finding", taskId: "T2" },
+    expect([...grounds(["T1:code-reviewer-1", "T1:code-reviewer-2"], ["T2"])]).toEqual([
+      ["T1", { kind: "findings", findings: [{ taskId: "T1", findingId: "code-reviewer-1" }, { taskId: "T1", findingId: "code-reviewer-2" }] }],
+      ["T2", { kind: "no-finding" }],
     ]);
   });
 
@@ -78,7 +79,7 @@ describe("judgeFindingGrounds: no open Finding is passed over in silence", () =>
   });
 
   it("asks nothing of a Task with no open Finding, and takes an answer that it is for none", () => {
-    expect(judgeFindingGrounds([task("T1"), task("T2", [])], [])).toEqual({ ok: true, value: [] });
+    expect(judgeFindingGrounds([task("T1"), task("T2", [])], grounds([]))).toEqual({ ok: true, value: [] });
     expect(judgeFindingGrounds([task("T1", [FIRST]), task("T2")], grounds([], ["T1", "T2"]))).toEqual({ ok: true, value: [] });
   });
 
@@ -115,22 +116,36 @@ describe("sameReopenedFindings", () => {
   });
 });
 
-describe("reopenedFindings: what the last reopening of a Task was for", () => {
-  const audit = (reopened: NonEmpty<TaskId>, findings?: TaskReopeningAudit["findings"]): TaskReopeningAudit => ({
-    schemaVersion: 1, kind: "implemented-tasks-reopened", wave: 1, ...value(reopenedTaskIds(reopened, [])), reason: "r", abandonedRunId: null,
+describe("reopenedFindings: what the operator last reopened a Task for", () => {
+  const audit = (reopened: NonEmpty<TaskId>, findings?: TaskReopeningAudit["findings"], swept: readonly TaskId[] = []): TaskReopeningAudit => ({
+    schemaVersion: 1, kind: "implemented-tasks-reopened", wave: 1, ...value(reopenedTaskIds(reopened, swept)), reason: "r", abandonedRunId: null,
     ...(findings === undefined ? {} : { findings }),
   });
   const named = audit([T1, T2], [{ taskId: T1, findingId: SECOND.id }, { taskId: T2, findingId: FIRST.id }]);
+  const after = (...task_reopening_history: readonly TaskReopeningAudit[]) => ({ task_reopening_history });
 
   it("is the Task's own named Findings that are still open", () => {
-    expect(reopenedFindings(task("T1", [FIRST, SECOND]), [named])).toEqual([SECOND]);
-    expect(reopenedFindings(task("T1", [FIRST]), [named])).toEqual([]);
-    expect(reopenedFindings(task("T1"), [named])).toEqual([]);
-    expect(reopenedFindings(task("T1", [FIRST]), undefined)).toEqual([]);
+    expect(reopenedFindings(after(named), task("T1", [FIRST, SECOND]))).toEqual([SECOND]);
+    expect(reopenedFindings(after(named), task("T1", [FIRST]))).toEqual([]);
+    expect(reopenedFindings(after(named), task("T1"))).toEqual([]);
+    expect(reopenedFindings({}, task("T1", [FIRST]))).toEqual([]);
   });
 
   it("outlives a reopening of another Task, and ends with one of this Task that names none", () => {
-    expect(reopenedFindings(task("T1", [FIRST, SECOND]), [named, audit([T2])])).toEqual([SECOND]);
-    expect(reopenedFindings(task("T1", [FIRST, SECOND]), [named, audit([T1])])).toEqual([]);
+    expect(reopenedFindings(after(named, audit([T2])), task("T1", [FIRST, SECOND]))).toEqual([SECOND]);
+    expect(reopenedFindings(after(named, audit([T1])), task("T1", [FIRST, SECOND]))).toEqual([]);
+  });
+
+  it("outlives a reopening that only swept the Task back, which nobody reopened it for", () => {
+    const sibling = audit([T1, T2], [{ taskId: T2, findingId: FIRST.id }], [T1]);
+    expect(reopenedFindings(after(named, sibling), task("T1", [FIRST, SECOND]))).toEqual([SECOND]);
+  });
+
+  it("leaves out a Finding deferred or dismissed since, but not one recorded fixed", () => {
+    const advisory = { kind: "finding", taskId: "T1", findingId: SECOND.id } as const;
+    const decided = (record: AdvisoryDisposition) => reopenedFindings({ ...after(named), advisory_dispositions: [record] }, task("T1", [FIRST, SECOND]));
+    expect(decided(disposition({ advisory, decision: "dismissed", target: null }))).toEqual([]);
+    expect(decided(disposition({ advisory }))).toEqual([]);
+    expect(decided(fixed(advisory))).toEqual([SECOND]);
   });
 });

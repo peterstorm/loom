@@ -8,8 +8,8 @@ const FIRST = findingFixture("code-reviewer-1", "critical");
 const SECOND = findingFixture("code-reviewer-2", "advisory");
 
 describe("renderReopenedFindings: the Finding as its reviewer reported it", () => {
-  const consequence = { affected: "callers", preconditions: "p", impact: "a wrong total", evidenceLimits: "l" };
-  const shared = { violatedContract: { reference: "FR-001", statement: "totals add up" }, consequence, truthConfidence: 90, severityRationale: "s" };
+  const consequence = { affected: "callers", preconditions: "a full cart", impact: "a wrong total", evidenceLimits: "read only" };
+  const shared = { violatedContract: { reference: "FR-001", statement: "totals add up" }, consequence, truthConfidence: 90, severityRationale: "money is lost" };
 
   it("says when there is none, and shows a Finding with no more than a claim on one line", () => {
     expect(renderReopenedFindings("T1", [])).toBe(NO_REOPENED_FINDINGS);
@@ -42,8 +42,13 @@ describe("renderReopenedFindings: the Finding as its reviewer reported it", () =
       "  Evidence at: src/t1.ts:4",
       "  Must hold (FR-001): totals add up",
       "  Impact on callers: a wrong total",
+      "  Impact requires: a full cart",
+      "  Evidence limits: read only",
+      "  Reviewer's confidence that it is true: 90%",
+      "  Severity because: money is lost",
       "- T1:code-reviewer-2 (advisory), no file named: no test",
       "  Reason: it can regress",
+      "  Executed: no, so what was observed is a prediction",
       "  Setup: a cart",
       "  Input: [5]",
       "  Observed: 0",
@@ -51,7 +56,19 @@ describe("renderReopenedFindings: the Finding as its reviewer reported it", () =
       "  Evidence at: src/t1.ts:4",
       "  Must hold (FR-001): totals add up",
       "  Impact on callers: a wrong total",
+      "  Impact requires: a full cart",
+      "  Evidence limits: read only",
+      "  Reviewer's confidence that it is true: 90%",
+      "  Severity because: money is lost",
     ]);
+  });
+
+  it("says when the reviewer reports having run the reproduction", () => {
+    const evidence = { kind: "reproduction", execution: "reviewer-reported", setup: "a cart", input: "[5]", observed: "0", expected: "5", reference: "r" } as const;
+    const critical: Finding = {
+      protocolVersion: 2, id: FIRST.id, agent: "code-reviewer", severity: "critical", file: null, line: null, claim: "c", basis: { ...shared, evidence },
+    };
+    expect(renderReopenedFindings("T1", [critical])).toContain("  Executed: yes, as the reviewer reports\n  Setup: a cart");
   });
 
   it("shows an advisory whose reviewer gave no basis with its reason alone", () => {

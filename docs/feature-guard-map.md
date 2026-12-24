@@ -667,8 +667,9 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
 - **Reopening for named Findings (ADR-0176, loom#331).** `reopen-task --finding <task-id>:<finding-id>` must
   name an open Finding of a Task it reopens, and a named Task with open Findings that gets neither a
   `--finding` nor `--no-finding` is refused (`findings-unnamed`), so none is passed over in silence. The audit
-  records them, the brief carries each as its reviewer reported it, and the Task's next review is issued each,
-  a dismissed advisory included.
+  records them, the brief carries each as its reviewer reported it, and a deferral or dismissal recorded before the
+  reopening stops standing (`standingDispositions`, by the audit's `dispositionsSeen`): the advisory is issued to the
+  next review and holds approval until it is resolved or decided again.
 - **Reopen scope (ADR-0093, #234, loom#213 Cause 3; ADR-0149).** `reopen-task --needs
   implementation|tests|comments` (default `implementation`) records what the Finding needs before the
   re-dispatch. Under `tests`, each named Task carries a protected `reopen_scope`

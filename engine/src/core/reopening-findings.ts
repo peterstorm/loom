@@ -7,25 +7,26 @@
  *   for, or that it is for none of them (`judgeFindingGrounds`).
  * - The Task's brief carries each named Finding as its reviewer reported it
  *   (`core/reopening-findings-section`).
- * - Its next review is issued each named Finding, a decided advisory
- *   included, so every reviewer owes a verdict on it (`reopenedFindings`,
- *   read by `issuedPriorFindings`).
+ * - It ends a deferral or dismissal of a named Finding recorded before it
+ *   (`standingDispositions`), so the Task's next review is issued each one and
+ *   every reviewer owes a verdict on it.
  *
  * Pure.
  */
 
+import { effectiveDisposition, standingDispositions, type DecisionRecords } from "./advisory-disposition";
 import { parseFindingId } from "./findings";
-import type { DomainResult } from "./orchestration-contract/identity";
+import type { DomainResult, NonEmpty } from "./orchestration-contract/identity";
 import { parseTaskId, type TaskId } from "./task-id";
-import type { Finding, ReopenedFinding, Task, TaskReopeningAudit } from "../types";
+import type { Finding, ReopenedFinding, Task } from "../types";
 
-// Declared beside the audit that records it, so the schema root imports nothing from here.
-export type { ReopenedFinding } from "../types";
-
-/** What the operator answered for one reopened Task: one Finding it is for, or that it is for no open one. */
+/** What the operator answered for one reopened Task: the Findings it is for, or that it is for no open one. */
 export type FindingGround =
-  | (Readonly<{ kind: "finding" }> & ReopenedFinding)
-  | Readonly<{ kind: "no-finding"; taskId: TaskId }>;
+  | Readonly<{ kind: "findings"; findings: NonEmpty<ReopenedFinding> }>
+  | Readonly<{ kind: "no-finding" }>;
+
+/** The operator's answers, one per Task id; a Task without one was not answered. */
+export type FindingGrounds = ReadonlyMap<string, FindingGround>;
 
 /** A Finding as commands, audits and briefs name it. */
 export const reopenedFindingName = ({ taskId, findingId }: Readonly<{ taskId: string; findingId: string }>): string => `${taskId}:${findingId}`;
@@ -38,34 +39,41 @@ export function parseReopenedFinding(raw: string): ReopenedFinding | null {
   return taskId.ok && findingId !== null ? Object.freeze({ taskId: taskId.value, findingId }) : null;
 }
 
-/** The operator's `--finding` and `--no-finding` values over the reopened `taskIds`, each Task answered one way, or what is wrong with them. */
+/**
+ * The operator's `--finding` and `--no-finding` values over the reopened
+ * `taskIds`, at most one answer per Task, or what is wrong with them. Whether
+ * a Task still owes an answer is `judgeFindingGrounds`' to say.
+ */
 export function parseFindingGrounds(
   taskIds: readonly TaskId[],
   findings: readonly string[],
   noFindings: readonly string[],
-): DomainResult<readonly FindingGround[], string> {
+): DomainResult<FindingGrounds, string> {
   const fail = (error: string) => Object.freeze({ ok: false as const, error });
-  const grounds: FindingGround[] = [];
+  const named = new Map<TaskId, NonEmpty<ReopenedFinding>>();
   for (const raw of findings) {
-    const named = parseReopenedFinding(raw);
-    if (named === null) return fail(`--finding must be <task-id>:<finding-id>, not '${raw}'`);
-    if (!taskIds.includes(named.taskId)) return fail(`--finding ${raw} is of a Task no --task names`);
+    const finding = parseReopenedFinding(raw);
+    if (finding === null) return fail(`--finding must be <task-id>:<finding-id>, not '${raw}'`);
+    if (!taskIds.includes(finding.taskId)) return fail(`--finding ${raw} is of a Task no --task names`);
     if (findings.indexOf(raw) !== findings.lastIndexOf(raw)) return fail(`--finding ${raw} is given twice`);
-    grounds.push(Object.freeze({ kind: "finding", ...named }));
+    const earlier = named.get(finding.taskId);
+    named.set(finding.taskId, earlier === undefined ? [finding] : [...earlier, finding]);
   }
+  const grounds = new Map<string, FindingGround>([...named].map(([taskId, of]) => [taskId, Object.freeze({ kind: "findings", findings: Object.freeze(of) })]));
   for (const raw of noFindings) {
     const taskId = taskIds.find((id) => id === raw);
     if (taskId === undefined) return fail(`--no-finding ${raw} is not a Task a --task names`);
     if (noFindings.indexOf(raw) !== noFindings.lastIndexOf(raw)) return fail(`--no-finding ${raw} is given twice`);
-    if (grounds.some((ground) => ground.taskId === taskId)) return fail(`${raw} is given both --finding and --no-finding`);
-    grounds.push(Object.freeze({ kind: "no-finding", taskId }));
+    if (grounds.has(taskId)) return fail(`${raw} is given both --finding and --no-finding`);
+    grounds.set(taskId, Object.freeze({ kind: "no-finding" }));
   }
-  return Object.freeze({ ok: true, value: Object.freeze(grounds) });
+  return Object.freeze({ ok: true, value: grounds });
 }
 
-/** The Findings `grounds` names, in the order given. */
-export const namedFindings = (grounds: readonly FindingGround[]): readonly ReopenedFinding[] =>
-  grounds.flatMap((ground) => (ground.kind === "finding" ? [Object.freeze({ taskId: ground.taskId, findingId: ground.findingId })] : []));
+const findingsOf = (ground: FindingGround | undefined): readonly ReopenedFinding[] => (ground?.kind === "findings" ? ground.findings : []);
+
+/** Every Finding `grounds` names. */
+export const namedFindings = (grounds: FindingGrounds): readonly ReopenedFinding[] => [...grounds.values()].flatMap(findingsOf);
 
 export type FindingGroundRefusal = Readonly<{ kind: "finding-not-open" | "findings-unnamed"; message: string }>;
 
@@ -80,19 +88,19 @@ const openNames = (task: Pick<Task, "id" | "findings">): string =>
  */
 export function judgeFindingGrounds(
   tasks: readonly Pick<Task, "id" | "findings">[],
-  grounds: readonly FindingGround[],
+  grounds: FindingGrounds,
 ): DomainResult<readonly ReopenedFinding[], FindingGroundRefusal> {
   const refuse = (kind: FindingGroundRefusal["kind"], message: string) => Object.freeze({ ok: false as const, error: Object.freeze({ kind, message }) });
   const named: ReopenedFinding[] = [];
   for (const task of tasks) {
     const open = task.findings ?? [];
-    const findings = namedFindings(grounds).filter(({ taskId }) => taskId === task.id);
+    const findings = findingsOf(grounds.get(task.id));
     const closed = findings.find(({ findingId }) => !open.some(({ id }) => id === findingId));
     if (closed !== undefined) {
       return refuse("finding-not-open", `${reopenedFindingName(closed)} is not an open Finding of ${task.id}; ` +
         (open.length === 0 ? "it has none" : `its open Findings are ${openNames(task)}`));
     }
-    if (open.length > 0 && !grounds.some(({ taskId }) => taskId === task.id)) {
+    if (open.length > 0 && !grounds.has(task.id)) {
       return refuse("findings-unnamed", `${task.id} has open Findings (${openNames(task)}): name each one this reopening is for with ` +
         `--finding <task-id>:<finding-id>, or say it is for none of them with --no-finding ${task.id}`);
     }
@@ -108,15 +116,17 @@ export function sameReopenedFindings(left: readonly ReopenedFinding[], right: re
 }
 
 /**
- * The Findings the last reopening of `task` was for that are still open on it.
- * A reopening that returned the Task and named none of its Findings ends what
- * an earlier one named.
+ * The Findings the operator last reopened `task` for that still ask for a fix:
+ * open on it, and not deferred or dismissed since. A reopening that named the
+ * Task but none of its Findings ends what an earlier one named; one that only
+ * swept it back, as a Distill Task (ADR-0068), does not.
  */
-export function reopenedFindings(
-  task: Pick<Task, "id" | "findings">,
-  reopenings: readonly TaskReopeningAudit[] | undefined,
-): readonly Finding[] {
-  const last = (reopenings ?? []).findLast(({ reopenedTaskIds }) => reopenedTaskIds.some((id) => id === task.id));
+export function reopenedFindings(graph: DecisionRecords, task: Pick<Task, "id" | "findings">): readonly Finding[] {
+  const last = (graph.task_reopening_history ?? []).findLast(({ reopenedTaskIds, sweptDistillTaskIds }) =>
+    reopenedTaskIds.some((id) => id === task.id) && sweptDistillTaskIds?.some((id) => id === task.id) !== true);
   const named = (last?.findings ?? []).filter(({ taskId }) => taskId === task.id);
-  return Object.freeze((task.findings ?? []).filter(({ id }) => named.some(({ findingId }) => findingId === id)));
+  const standing = standingDispositions(graph);
+  const asksForFix = (finding: Finding): boolean => (effectiveDisposition(task, finding, standing)?.decision ?? "fixed") === "fixed";
+  return Object.freeze((task.findings ?? []).filter((finding) =>
+    named.some(({ findingId }) => findingId === finding.id) && asksForFix(finding)));
 }

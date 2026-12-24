@@ -361,6 +361,7 @@ function usage(): HookResult {
       "  disposition < {\"dispositions\":[{\"finding\":\"<task>:<finding-id>\",\"decision\":\"fixed|deferred|dismissed\",\"reason\":\"<why>\",\"target\":\"<Wave or Task>\"}]}",
       "          (records the decision on advisories of the active Wave on the TaskGraph, at the Wave Gate's advisory pause or after",
       "          abandoning it; a deferred or dismissed advisory is not reissued to reviewers while its bytes hold; target is for deferred only;",
+      "          a reopen-task --finding for it ends that decision, so it is issued again and must be decided again if it stays open;",
       "          refused while a subagent is active; the latest decision per advisory stands; idempotent)",
       ...OPERATOR_OPERATIONS_USAGE,
     ].join("\n"),

@@ -7,11 +7,12 @@
  *   re-assessing the advisory until its owner resolves it.
  * - `deferred` to a pending Task of a later Wave or past the run, and
  *   `dismissed`, each with a reason: a Finding is not reissued to reviewers
- *   while the region it was decided over holds, unless the Task was last
- *   reopened for it (`issuedPriorFindings`).
+ *   while the region it was decided over holds (`issuedPriorFindings`).
  *
  * The list is append-only; the latest record for an advisory is its standing
- * decision. The record's constructor, parser and identities are in
+ * decision, until a reopening names the advisory as what it is for (ADR-0176):
+ * that ends a deferral or dismissal recorded before it
+ * (`standingDispositions`, which every reader of a decision asks). The record's constructor, parser and identities are in
  * `advisory-disposition-wire.ts`, the region a decision covers in
  * `advisory-anchor.ts`. This module derives what the records mean:
  * `waveAdvisories` is the one derivation of the advisories a Wave Gate decides
@@ -32,7 +33,6 @@ import type {
 } from "./advisory-disposition-shape";
 import { advisoryIdentity, dispositionIdentity, findingRef } from "./advisory-disposition-wire";
 import { parseFindingId } from "./findings";
-import { reopenedFindings } from "./reopening-findings";
 import type { ReviewedArtifact } from "./reviewed-workspace";
 import { parseTaskId, type TaskId } from "./task-id";
 import type { Finding, Task, TaskGraph } from "../types";
@@ -41,13 +41,38 @@ const freeze = Object.freeze;
 
 // --- Standing decisions ----------------------------------------------------
 
-/** The standing (latest) disposition of each advisory, by identity. */
+/** The two records a standing decision is read from: what was decided, and what was reopened since. */
+export type DecisionRecords = Pick<TaskGraph, "advisory_dispositions" | "task_reopening_history">;
+
+export type StandingDispositions = Readonly<{
+  /** The latest disposition of each advisory that still stands, by identity. */
+  latest: ReadonlyMap<string, AdvisoryDisposition>;
+  /** The Findings a reopening named (ADR-0176), by identity: each takes only a decision of its own, never another Finding's. */
+  reopenedFor: ReadonlySet<string>;
+}>;
+
+/**
+ * The standing disposition of each advisory: its latest record, unless that is
+ * a deferral or dismissal recorded before a reopening named the advisory as
+ * what it is for (ADR-0176). The reopening ended that decision: the advisory
+ * is undecided until its owner resolves it or the operator decides it again.
+ * `counts` leaves records out of the reading.
+ */
 export function standingDispositions(
-  dispositions: readonly AdvisoryDisposition[] | undefined,
-): ReadonlyMap<string, AdvisoryDisposition> {
-  const standing = new Map<string, AdvisoryDisposition>();
-  for (const disposition of dispositions ?? []) standing.set(dispositionIdentity(disposition), disposition);
-  return standing;
+  graph: DecisionRecords,
+  counts: (record: AdvisoryDisposition) => boolean = () => true,
+): StandingDispositions {
+  const namedAfter = new Map((graph.task_reopening_history ?? []).flatMap(({ findings, dispositionsSeen }) =>
+    (findings ?? []).map(({ taskId, findingId }) => [advisoryIdentity(findingRef(taskId, findingId)), dispositionsSeen ?? 0] as const)));
+  const latest = new Map<string, AdvisoryDisposition>();
+  for (const [position, record] of (graph.advisory_dispositions ?? []).entries()) {
+    if (!counts(record)) continue;
+    const identity = dispositionIdentity(record);
+    const ended = record.decision !== "fixed" && position < (namedAfter.get(identity) ?? 0);
+    if (ended) latest.delete(identity);
+    else latest.set(identity, record);
+  }
+  return freeze({ latest, reopenedFor: new Set(namedAfter.keys()) });
 }
 
 const normalizedClaim = (claim: string): string => claim.trim().replace(/\s+/gu, " ");
@@ -56,20 +81,22 @@ const normalizedClaim = (claim: string): string => claim.trim().replace(/\s+/gu,
  * The decision that governs `finding`, an advisory of `task` (ADR-0131): its
  * own standing record, else the standing deferral or dismissal of another
  * advisory of the same Task with the same file and claim, which a re-raised
- * Finding takes. Undefined when neither exists.
+ * Finding takes. Undefined when neither exists, and when the only one is
+ * another's while a reopening named `finding` itself (ADR-0176).
  */
 export function effectiveDisposition(
   task: Pick<Task, "id" | "findings">,
   finding: Finding,
-  standing: ReadonlyMap<string, AdvisoryDisposition>,
+  standing: StandingDispositions,
 ): AdvisoryDisposition | undefined {
-  const own = standing.get(`${task.id}:${finding.id}`);
-  if (own !== undefined) return own;
+  const identity = `${task.id}:${finding.id}`;
+  const own = standing.latest.get(identity);
+  if (own !== undefined || standing.reopenedFor.has(identity)) return own;
   const claim = normalizedClaim(finding.claim);
   for (const other of task.findings ?? []) {
     if (other.id === finding.id || other.severity !== "advisory" || other.file !== finding.file) continue;
     if (normalizedClaim(other.claim) !== claim) continue;
-    const decided = standing.get(`${task.id}:${other.id}`);
+    const decided = standing.latest.get(`${task.id}:${other.id}`);
     if (decided !== undefined && decided.decision !== "fixed") return decided;
   }
   return undefined;
@@ -190,17 +217,17 @@ function inboundDeferral(graph: Pick<TaskGraph, "tasks">, deferral: RoutingDefer
 
 /**
  * The deferrals routed to the Tasks of Wave `wave` (ADR-0131): each advisory
- * whose latest record from an earlier Wave defers it to one of those Tasks, in
+ * whose standing record from an earlier Wave defers it to one of those Tasks, in
  * Task order, then record order. Records of an earlier Wave cannot change once
  * this Wave is active, so the set is fixed while its gate is live, and a
  * re-decision recorded in this Wave keeps the advisory in it. An advisory
  * whose source Finding is no longer active is not routed.
  */
 export function inboundDeferrals(
-  graph: Pick<TaskGraph, "tasks" | "advisory_dispositions">,
+  graph: Pick<TaskGraph, "tasks"> & DecisionRecords,
   wave: number,
 ): readonly InboundDeferral[] {
-  const earlier = standingDispositions((graph.advisory_dispositions ?? []).filter((record) => record.wave < wave));
+  const earlier = standingDispositions(graph, (record) => record.wave < wave).latest;
   const waveTaskIds: readonly string[] = advisoryDecisionTasks(graph, wave).map(({ id }) => id);
   const routed: InboundDeferral[] = [];
   for (const record of earlier.values()) {
@@ -220,7 +247,7 @@ export function inboundDeferrals(
  * and the Wave's advisory count all read this one derivation.
  */
 export function waveAdvisories(
-  graph: Pick<TaskGraph, "tasks" | "advisory_dispositions" | "spec_check">,
+  graph: Pick<TaskGraph, "tasks" | "spec_check"> & DecisionRecords,
   wave: number,
 ): readonly WaveAdvisory[] {
   const own = taskAdvisories(advisoryDecisionTasks(graph, wave));
@@ -243,7 +270,8 @@ export function waveAdvisories(
 /**
  * Why an advisory still holds a Wave Gate's approval (ADR-0131):
  *
- * - `undecided`: no standing decision governs it;
+ * - `undecided`: no standing decision governs it, a reopening for it having
+ *   ended any earlier one (ADR-0176);
  * - `fixed-unresolved`: it is recorded `fixed` and still active, so no
  *   reviewer (or later spec-check) has judged it resolved;
  * - `legacy-deferral`: a version 1 deferral whose target is free text;
@@ -257,14 +285,14 @@ export type OpenAdvisory = Readonly<{ advisory: WaveAdvisory; reason: OpenAdviso
 export function governingDisposition(
   graph: Pick<TaskGraph, "tasks">,
   advisory: WaveAdvisory,
-  standing: ReadonlyMap<string, AdvisoryDisposition>,
+  standing: StandingDispositions,
 ): AdvisoryDisposition | undefined {
   return match(advisory)
     .with({ subject: { kind: "finding" } }, ({ identity, ref, subject }) => {
       const task = graph.tasks.find(({ id }) => id === ref.taskId);
-      return task === undefined ? standing.get(identity) : effectiveDisposition(task, subject.finding, standing);
+      return task === undefined ? standing.latest.get(identity) : effectiveDisposition(task, subject.finding, standing);
     })
-    .otherwise(({ identity }) => standing.get(identity));
+    .otherwise(({ identity }) => standing.latest.get(identity));
 }
 
 /** Why `advisory` still holds Wave `wave`'s approval, or null when a standing decision closes it. */
@@ -272,7 +300,7 @@ export function openReason(
   graph: Pick<TaskGraph, "tasks">,
   wave: number,
   advisory: WaveAdvisory,
-  standing: ReadonlyMap<string, AdvisoryDisposition>,
+  standing: StandingDispositions,
 ): OpenAdvisoryReason | null {
   const decided = governingDisposition(graph, advisory, standing);
   if (advisory.subject.kind === "inbound") {
@@ -285,10 +313,10 @@ export function openReason(
 
 /** The advisories of Wave `wave` (`waveAdvisories`) that no standing decision closes, in its order. */
 export function openAdvisories(
-  graph: Pick<TaskGraph, "tasks" | "advisory_dispositions" | "spec_check">,
+  graph: Pick<TaskGraph, "tasks" | "spec_check"> & DecisionRecords,
   wave: number,
 ): readonly OpenAdvisory[] {
-  const standing = standingDispositions(graph.advisory_dispositions);
+  const standing = standingDispositions(graph);
   return freeze(waveAdvisories(graph, wave).flatMap((advisory) => {
     const reason = openReason(graph, wave, advisory, standing);
     return reason === null ? [] : [freeze({ advisory, reason })];
@@ -301,31 +329,28 @@ export function openAdvisories(
  * The prior Findings a fresh review of `task` is issued over `artifacts`, its
  * reviewed bytes: every active Finding but an advisory whose governing
  * decision (`effectiveDisposition`) is a deferral or dismissal whose anchor
- * still holds over those bytes. An advisory the Task's last reopening named
- * (`reopenedFindings`, ADR-0176) is issued whatever was decided about it, so
- * every reviewer owes a verdict on it. The rule behind
- * `waveReviewPriorFindings`, which every issuing site reads. A Finding left
- * out stays active on the Task, because a run resolves only the priors it
- * issued.
+ * still holds over those bytes. A reopening for an advisory ended such a
+ * decision (`standingDispositions`, ADR-0176), so every reviewer owes a
+ * verdict on it. The rule behind `waveReviewPriorFindings`, which every
+ * issuing site reads. A Finding left out stays active on the Task, because a
+ * run resolves only the priors it issued.
  */
 export function issuedPriorFindings(
+  graph: DecisionRecords,
   task: Pick<Task, "id" | "findings">,
-  dispositions: readonly AdvisoryDisposition[] | undefined,
-  reopenings: TaskGraph["task_reopening_history"],
   artifacts: readonly ReviewedArtifact[],
 ): readonly Finding[] {
-  const standing = standingDispositions(dispositions);
-  const reopenedFor = reopenedFindings(task, reopenings);
+  const standing = standingDispositions(graph);
   return freeze((task.findings ?? []).filter((finding) => {
-    if (finding.severity !== "advisory" || reopenedFor.includes(finding)) return true;
+    if (finding.severity !== "advisory") return true;
     const decided = effectiveDisposition(task, finding, standing);
     return decided === undefined || !decisionAnchorHolds(decided, finding.file, artifacts);
   }));
 }
 
 /** The identities whose standing record defers them to Task `taskId`, in record order. */
-export function deferralsTargeting(graph: Pick<TaskGraph, "advisory_dispositions">, taskId: string): readonly string[] {
-  return freeze([...standingDispositions(graph.advisory_dispositions).entries()].flatMap(([identity, record]) =>
+export function deferralsTargeting(graph: DecisionRecords, taskId: string): readonly string[] {
+  return freeze([...standingDispositions(graph).latest.entries()].flatMap(([identity, record]) =>
     record.schemaVersion === 2 && record.decision === "deferred" && record.target.kind === "task" && record.target.taskId === taskId
       ? [identity] : []));
 }
@@ -351,10 +376,10 @@ export type TaskAdvisoryObligations = Readonly<{
  * its own active advisories whose standing decision is `fixed`.
  */
 export function taskAdvisoryObligations(
-  graph: Pick<TaskGraph, "tasks" | "advisory_dispositions">,
+  graph: Pick<TaskGraph, "tasks"> & DecisionRecords,
   task: Task,
 ): TaskAdvisoryObligations {
-  const standing = standingDispositions(graph.advisory_dispositions);
+  const standing = standingDispositions(graph).latest;
   const fixed = taskAdvisories([task]).flatMap(({ identity, subject }): readonly FixedAdvisory[] => {
     const decided = standing.get(identity);
     if (decided?.decision !== "fixed") return [];

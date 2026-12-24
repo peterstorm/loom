@@ -172,7 +172,8 @@ function unroutableDecision(advisory: WaveAdvisory, entry: DispositionEntry): Do
  * (`unroutableDecision`); for an invalid decision; or when an anchoring Task's
  * reviewed workspace was not observed over its current review scope. Allowed
  * while the Wave Gate is paused on its advisories and after it is abandoned.
- * Idempotent: a repeated request appends nothing.
+ * Idempotent: a repeated request appends nothing. A decision a reopening
+ * ended no longer stands (ADR-0176), so the same words record it anew.
  */
 export function recordAdvisoryDispositions(
   graph: TaskGraph,
@@ -184,7 +185,7 @@ export function recordAdvisoryDispositions(
     return refuse("not-executing", `advisory dispositions are recorded in the execute phase; the phase is ${graph.current_phase}`);
   }
   const advisories = waveAdvisories(graph, wave);
-  const standing = standingDispositions(graph.advisory_dispositions);
+  const standing = standingDispositions(graph).latest;
   const recorded: AdvisoryDisposition[] = [];
   const unchanged: string[] = [];
   for (const entry of entries) {

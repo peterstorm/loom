@@ -172,9 +172,10 @@ A deferred or dismissed advisory is not reissued to later reviewers while the
 region it was decided over holds: its line and two lines either side, found
 anywhere in its file (its whole file when it names no line in it, the Task's
 reviewed files when it names no reviewed file). An edit elsewhere in the file
-keeps it decided. An advisory its Task was last reopened for with `--finding`
-is reissued all the same (ADR-0176). A new advisory of the same Task with the same file and claim
-takes the same decision. Every reviewer of the Task reads its decided
+keeps it decided. Reopening its Task for it with `--finding` ends the decision
+(ADR-0176): it is reissued, and if it stays open it must be decided again. A
+new advisory of the same Task with the same file and claim takes the same
+decision. Every reviewer of the Task reads its decided
 advisories, with their reasons, in the packet's `decided-advisories` section,
 and is told not to raise one again without naming what changed. A fixed
 advisory is always reissued until its reviewer resolves it.
@@ -252,8 +253,10 @@ included, is refused unless the command names at least one of them with
 `--finding` or says with `--no-finding <task-id>` that the reopening is for
 none; the refusal lists the open ids. Name every Finding the fix must close,
 because only the named ones reach the agent. The fresh Wave Gate issues each
-named one to the Task's reviewers, a deferred or dismissed advisory included,
-and each reviewer owes a verdict on it.
+named one to the Task's reviewers, and each reviewer owes a verdict on it.
+Naming a deferred or dismissed advisory ends that decision. Repeating the
+command with other Findings while the Tasks still await their attempt is
+refused (`findings-conflict`).
 
 **Name what the Finding needs** (ADR-0093). The default, `--needs
 implementation`, is a full re-implementation: the Task owes its whole Proof
