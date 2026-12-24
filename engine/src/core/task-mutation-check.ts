@@ -279,12 +279,13 @@ function judgedRun(run: MatrixTestRun, expectation: AcceptanceExpectation): Judg
 }
 
 /**
- * What failed in a run whose stop would block, or null when nothing did: an
- * acceptance testcase that passes where the Wave Gate wants it RED blocks the
- * stop, but it is no failure of this run, and no mutant was killed by it.
+ * What failed in a run whose stop would block, or null when nothing did: the
+ * Wave Gate also refuses an acceptance testcase that passed or was skipped, for
+ * its name or because it must be RED, but that is no failure of this run, and
+ * no mutant was killed by it.
  */
 const failuresIn = ({ testcases }: Extract<ReadVerdict, { kind: "failing" }>): NonEmpty<BlockingAffectedFinding> | null =>
-  nonEmpty(testcases.filter(({ kind }) => kind !== "not-red"));
+  nonEmpty(testcases.filter(({ kind, outcome }) => kind === "failing" || outcome === "failed"));
 
 const GREEN: TaskBaseline = Object.freeze({ kind: "green" });
 const UNTESTED: TaskBaseline = Object.freeze({ kind: "untested" });

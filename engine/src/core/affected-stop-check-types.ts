@@ -479,7 +479,8 @@ export const ACCEPTANCE_BLOCK_HEADING = "## Acceptance stop check";
  *  under it reads `- '<name>' (<file>) — failed`, `— failed to collect` or,
  *  for an unanchored acceptance testcase, `— names none of its file's
  *  declared anchors (…)` with the form its name must take, or, for one that
- *  is not RED when it must be, `— passed, but must fail in this Wave`;
+ *  is not RED when it must be, `— passed, but must fail in this Wave` or
+ *  `— was skipped, but …`;
  *  the run's expected-RED acceptance failures follow under
  *  `AFFECTED_EXCUSED_HEADING`, each reading `- '<name>' (<file>)`. */
 export const AFFECTED_BLOCK_HEADING = "## Affected-test stop check";

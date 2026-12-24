@@ -731,6 +731,7 @@ describe("renderAffectedBlock", () => {
     expect(message).toContain(`- '${AS_001}' (${SURFACE.acceptance}) — passed, but must fail in this Wave`);
     expect(message).toContain(`- '${AS_002}' (${SURFACE.acceptance}) — was skipped, but must fail in this Wave`);
     expect(message).toContain("to a test file that is no acceptance file of the contract");
+    expect(message).toContain("If your Task does not write that acceptance file, leave it alone");
     expect(renderAffectedBlock(failing, [], { declared: [], repositoryRoot: null }, "", 1)).not.toContain("refuses to freeze an acceptance file");
   });
 

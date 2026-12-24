@@ -293,7 +293,7 @@ export const renderExcusedAcceptanceTestcase = ({ file, name }: ExcusedAcceptanc
  * One blocking affected finding as every diagnostic names it, its file shown
  * as `shown`: `'<name>' (<file>) — failed`, `… — failed to collect`,
  * `… — names none of its file's declared anchors (…)` (`unanchoredReason`),
- * `… — passed, but must fail in this Wave`, or, for a class-level error, which has no name, the one sentence every reader names it
+ * `… — passed, but must fail in this Wave` (or `— was skipped, but …`), or, for a class-level error, which has no name, the one sentence every reader names it
  * by (`describeClassLevelError`): `<class> failed outside any one test (a
  * class-level error): <exception>`.
  */
@@ -323,7 +323,8 @@ const UNANCHORED_GUIDANCE =
 const NOT_RED_GUIDANCE =
   "Your Wave Gate refuses to freeze an acceptance file while a testcase in it does not fail: until a later Task implements the contract, every one must fail. " +
   "Move a testcase that checks the test's own helpers, or anything else that already works, to a test file that is no acceptance file of the contract. " +
-  "Otherwise make it decide the behaviour that is still missing.";
+  "Otherwise make it decide the behaviour that is still missing. " +
+  "If your Task does not write that acceptance file, leave it alone, say so and stop.";
 
 /** The affected check's part of a block message: what is failing, what fails
  *  without blocking, and what the agent may do about it. */
