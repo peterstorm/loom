@@ -37,6 +37,7 @@ model-driven retros over thin evidence, each interrupting the run.
   suggestion never blocks.
 - The status document carries a `retro` report beside the skeleton report: every started Wave's digest, and
   suggestions for the active Wave and the Wave that completed last; older Waves are the end-of-run retro's.
+  A recorded retro of the Wave, or of the whole run, ends its suggestion (loom#369).
   `/wave-gate` relays the completed Wave's digest with its receipt. The canonical facts and next action are
   unchanged, except that after the final Wave status names `retro-required` until the run's retro is recorded.
 - `helper retro-facts [--wave <N>]` prints the facts for the live graph, or for an archived one with

@@ -70,7 +70,8 @@ export function retroRecordEntry(input: RetroRecordInput): DomainResult<RetroRec
 export const runRetroRecorded = (records: readonly RetroRecord[] | undefined): boolean =>
   (records ?? []).some(({ scope }) => scope.kind === "run");
 
-/** Whether the records cover `wave`: its own retro, or a run-scope one, written or skipped. */
+/** Whether the records cover `wave`: its own retro, or a run-scope one, written or skipped. A run-scope record
+ *  is the operator's decision about the whole run, so it covers the Waves still to come as well. */
 export const waveRetroRecorded = (records: readonly RetroRecord[] | undefined, wave: number): boolean =>
   runRetroRecorded(records) || (records ?? []).some(({ scope }) => scope.kind === "wave" && scope.wave === wave);
 

@@ -27,7 +27,7 @@ import { sha256Hex } from "../../src/core/digest";
 import { renderRetroStatus, renderWaveDigest, retroStatusReport } from "../../src/core/retro-status";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import { retroRecordEntry } from "../../src/core/retro-record";
-import type { RetroRecord, Task, TaskGraph } from "../../src/types";
+import type { RetroRecord, RetroScope, Task, TaskGraph } from "../../src/types";
 import { implementationEscalatedTaskFields } from "../fixtures/implementation-escalation";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
@@ -56,8 +56,10 @@ function graph(overrides: Readonly<Record<string, unknown>> = {}, tasks?: readon
   });
 }
 
-const waveRetro = (wave: number): RetroRecord =>
-  value(retroRecordEntry({ kind: "retro-recorded", scope: { kind: "wave", wave }, path: `.claude/retros/wave-${wave}.md`, digest: "a".repeat(64) }));
+const writtenRetro = (scope: RetroScope): RetroRecord =>
+  value(retroRecordEntry({ kind: "retro-recorded", scope, path: ".claude/retros/retro.md", digest: "a".repeat(64) }));
+
+const waveRetro = (wave: number): RetroRecord => writtenRetro({ kind: "wave", wave });
 
 /** A digest with every count zero, for the trigger tables. */
 const quiet = (wave: number, progress: WaveFriction["progress"] = "active"): WaveFriction => ({
@@ -274,7 +276,7 @@ describe("the status retro report", () => {
 
   it.each([
     ["the Wave's own retro", waveRetro(2)],
-    ["a written retro of the whole run", value(retroRecordEntry({ kind: "retro-recorded", scope: { kind: "run" }, path: ".claude/retros/run.md", digest: "b".repeat(64) }))],
+    ["a written retro of the whole run", writtenRetro({ kind: "run" })],
     ["a skipped retro of the whole run", value(retroRecordEntry({ kind: "retro-skipped", reason: "The run was a trial" }))],
   ])("stops suggesting a retro once %s is recorded, and keeps the digest (loom#369)", (_label, record) => {
     const lines = renderRetroStatus(retroStatusReport({ ok: true, value: graph({ retro_records: [record] }) }));
