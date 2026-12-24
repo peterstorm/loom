@@ -138,6 +138,21 @@ describe("a witness", () => {
 });
 
 describe("a look at a group", () => {
+  it("reads Linux's own files on Linux, which give the start in clock ticks, and asks `ps` elsewhere", async () => {
+    const own = (await SYSTEM_GROUPS()).find(({ pid }) => pid === process.pid);
+    expect(own?.started).toMatch(process.platform === "linux" ? /^\d+$/u : /:/u);
+  });
+
+  it("leaves no timer behind once the listing answered", async () => {
+    vi.useFakeTimers();
+    try {
+      expect(await lookAtGroup(7, async () => [])).toEqual({ kind: "seen", members: [] });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each<[string, GroupMembersPort]>([["the system's own way", SYSTEM_GROUPS], ["ps", listedGroups]])("finds this process by %s, the same each time", async (_way, port) => {
     const own = (await port()).find(({ pid }) => pid === process.pid);
     if (own === undefined) throw new Error("this process is not listed");
