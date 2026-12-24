@@ -6,6 +6,7 @@
  * shares the main tree has nothing to install.
  */
 import { observeSharedRepositoryRoot } from "../attempt-workspace";
+import { observeResolvedTaskGraphProjectBoundary } from "../config";
 import type { AttemptGraph } from "../core/attempt-name";
 import { attemptsInUse } from "../core/attempt-predecessors";
 import { attemptTreeOf } from "../core/attempt-worktree";
@@ -42,6 +43,8 @@ export function installAttemptOf(stateFilePath: string, graph: TaskGraph, taskId
  */
 export function sweepFinishedAttempts(stateFilePath: string, graph: AttemptGraph, tasks: TaskGraph["tasks"]): readonly string[] {
   const main = observeSharedRepositoryRoot(stateFilePath);
+  if (main.ok) return sweepAttempts(main.root, graph, attemptsInUse(tasks));
   // Outside a Git repository no attempt ever had a worktree.
-  return main.ok ? sweepAttempts(main.root, graph, attemptsInUse(tasks)) : [];
+  const boundary = observeResolvedTaskGraphProjectBoundary(stateFilePath);
+  return boundary.ok && boundary.value.kind !== "git-repository" ? [] : [main.reason];
 }

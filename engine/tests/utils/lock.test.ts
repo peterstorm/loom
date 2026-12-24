@@ -417,3 +417,19 @@ describe("generation-addressed stale-lock retirement", () => {
     }
   });
 });
+
+describe("withLockSync with a wait of its own", () => {
+  it("gives up when that wait is over, not when the ordinary one is", () => {
+    const dir = makeTmpDir();
+    const lock = join(dir, "held");
+    try {
+      withLockSync(lock, () => {
+        const started = performance.now();
+        expect(() => withLockSync(lock, () => "entered", FAST)).toThrow(LockContentionError);
+        expect(performance.now() - started).toBeLessThan(5_000);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -6,7 +6,13 @@
 import { describe, expect, it } from "vitest";
 import { NEW_TEST_EVIDENCE_NOT_WRITTEN, type TaskGraph, type WaveSpecCheckDocumentsAuthority } from "../../src/types";
 import { buildTaskLocalByteObservation, NO_ENGINE_SKELETONS, settleObservedImplementation } from "../../src/core/implementation-application";
-import { NO_CONTRACT_TASK_OBSERVATION, TRUSTED_LEDGER_ONLY_POLICY } from "../../src/core/proof-obligations";
+import { NO_CONTRACT_TASK_OBSERVATION, PI_STRUCTURED_EVIDENCE_POLICY, TRUSTED_LEDGER_ONLY_POLICY } from "../../src/core/proof-obligations";
+import { parseReportSummary } from "../../src/core/structured-test-report";
+import { testEvidenceOf } from "../../src/core/test-evidence";
+import { WHOLE_RUN_SCOPE } from "../../src/core/regression-attribution";
+import { AGENT_COMMAND_EVIDENCE } from "../../src/core/test-evidence-policy";
+import { AGENT_COMMAND_ORIGIN, type Evidence, type TestRunOrigin } from "../../src/machine/types";
+import { engineRunOrigin, engineRunPolicy } from "../fixtures/engine-run-policy";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 import { specCheckFooter } from "../fixtures/spec-check-footer";
 import { parseTaskGraph } from "../../src/state-manager";
@@ -24,6 +30,7 @@ import { currentPiSpecCheckAuthority, type PiReviewAttemptAuthority } from "../.
 import {
   clearCurrentReservedAuthority,
   observeImplementationTranscript,
+  piTestEvidence,
   outcome,
   processingFailure,
   reduceLockedPiPhaseResult,
@@ -264,19 +271,18 @@ describe("observeImplementationTranscript", () => {
     const observed = observeImplementationTranscript(bashCall("ls", "file.ts\n"), "T1", "/repo");
     expect(observed).toMatchObject({
       kind: "accepted",
-      test: { kind: "missing" },
-      log: [
-        "loom(pi): T1 produced no structured test evidence (no Bash call was classified as a test run) — " +
+      test: {
+        kind: "missing",
+        why: "loom(pi): T1 produced no structured test evidence (no Bash call was classified as a test run) — " +
           "no test result recorded (test-result-missing); the wave gate will reject it",
-      ],
+      },
+      log: [],
     });
   });
 
   it("names the classified commands and verdict when a test run minted no structured evidence", () => {
     const observed = observeImplementationTranscript(bashCall("bun test &", BUN_PASS), "T1", "/repo");
-    expect(observed).toMatchObject({ kind: "accepted", test: { kind: "missing" } });
-    if (observed.kind !== "accepted") return;
-    expect(observed.log).toEqual([expect.stringContaining("classified=[bun test &]")]);
+    expect(observed).toMatchObject({ kind: "accepted", test: { kind: "missing", why: expect.stringContaining("classified=[bun test &]") } });
   });
 
   it("folds write targets from the same projection: every write, edit and multi-edit call, whatever its result", () => {
@@ -308,6 +314,44 @@ describe("observeImplementationTranscript", () => {
           "must name one non-empty path, file_path, or filePath target) — not attributed to files_modified",
       ],
     });
+  });
+});
+
+describe("piTestEvidence", () => {
+  const DIGEST = "d".repeat(64);
+  const testRun = (exit: number, origin: TestRunOrigin): Evidence =>
+    ({ kind: "TestRun", origin, command: "run", exit, report: parseReportSummary(1, exit, "junit-xml", undefined) });
+  const engineRun = (exit: number, root = "/work"): Evidence => testRun(exit, engineRunOrigin(root, DIGEST));
+  const ownRun = testRun(0, AGENT_COMMAND_ORIGIN);
+  const engineRuns = engineRunPolicy("/work", DIGEST);
+  const transcriptPass = { kind: "structured", evidence: testEvidenceOf(true, "1 pass") } as const;
+  const judged = (events: readonly Evidence[], transcript: Parameters<typeof piTestEvidence>[0] = { kind: "missing", why: "no run" }) =>
+    piTestEvidence(transcript, { kind: "read", events }, engineRuns, WHOLE_RUN_SCOPE);
+
+  it("judges a graph that counts engine runs from the child's ledger, whatever its transcript shows", () => {
+    for (const transcript of [transcriptPass, { kind: "missing", why: "no run" }] as const) {
+      expect(judged([engineRun(0)], transcript)).toMatchObject({ test: { result: { verdict: "trusted-pass" } }, proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY, log: [] });
+      expect(judged([engineRun(1)], transcript).test?.result.verdict).toBe("trusted-fail");
+    }
+  });
+
+  it("admits neither the agent's own command nor a run made in another tree there", () => {
+    for (const run of [ownRun, engineRun(0, "/main")]) {
+      expect(judged([run], transcriptPass).test?.result).toMatchObject({ verdict: "untrusted", passed: false, provenance: "unverified" });
+    }
+  });
+
+  it("trusts nothing when that ledger could not be read, and says so", () => {
+    expect(piTestEvidence(transcriptPass, { kind: "unreadable", reason: "gone" }, engineRuns, WHOLE_RUN_SCOPE).test?.result)
+      .toMatchObject({ verdict: "untrusted", passed: false, label: expect.stringContaining("snapshot-read-failed") });
+  });
+
+  it("judges any other graph from the transcript, and logs why it proves nothing", () => {
+    const ledger = { kind: "read", events: [engineRun(1)] } as const;
+    expect(piTestEvidence(transcriptPass, ledger, AGENT_COMMAND_EVIDENCE, WHOLE_RUN_SCOPE)).toMatchObject({
+      test: { result: { verdict: "untrusted", passed: true, provenance: "pi-structured" } }, proofEvaluationPolicy: PI_STRUCTURED_EVIDENCE_POLICY, log: [],
+    });
+    expect(piTestEvidence({ kind: "missing", why: "no run" }, ledger, AGENT_COMMAND_EVIDENCE, WHOLE_RUN_SCOPE)).toMatchObject({ test: null, log: ["no run"] });
   });
 });
 

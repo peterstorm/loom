@@ -1073,7 +1073,8 @@ function deletedTestFilesLines(deleted: readonly string[]): readonly string[] {
 /** What an agent in a worktree of its own (ADR-0167) must know of it. */
 const OWN_WORKTREE =
   "**Your own worktree (BINDING).** This project gives each attempt at a Task a Git worktree of its own, and you start at its root. " +
-  "The paths above are relative to it, and a write outside it is refused. Changes it already holds that you did not make are the main " +
+  "The paths above are relative to it. An edit outside it is refused, and a shell command must not write to the main tree either: " +
+  "Loom would not count such a change as yours. Changes it already holds that you did not make are the main " +
   "tree's uncommitted work, copied in so that you build on it, and on a retry also the previous attempt's version of your files. They need no " +
   "commit, no revert and no report. Do not commit. Loom copies the files above, and only those, to the main tree when your Task settles as implemented.";
 

@@ -43,6 +43,7 @@ import { piSpawnRosterId } from "../../../pi/tool-input";
 import { LOOM_AGY_WORKER_TOOL } from "../../../pi/agy-worker-tool";
 import type { PiEmissionLaunchBridge } from "../../../pi/emission-launch-bridge";
 import { sessionIdOf } from "../fixtures/machine-identities";
+import { graphFixture } from "../fixtures/task-lifecycle";
 
 const ENV_KEYS = ["LOOM_SUBAGENT_DIR", "LOOM_ORCHESTRATION_RUNS_ROOT", "LOOM_ORCHESTRATION_RUN_DIR"] as const;
 let root: string;
@@ -158,7 +159,7 @@ const reserve = (input: unknown, admission: Admission, ports: PiSpawnLifecyclePo
 };
 
 const graphPath = () => join(root, "graph.json");
-const writeGraph = () => writeFileSync(graphPath(), "{}\n", "utf8");
+const writeGraph = () => writeFileSync(graphPath(), JSON.stringify(graphFixture([])), "utf8");
 const lifecycleRefusal = (cause: string) => ({
   block: true,
   reason: `Cannot record Loom subagent lifecycle evidence; refusing spawn: ${cause}`,

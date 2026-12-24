@@ -330,7 +330,7 @@ export function watchRedThenGreenCall(tool: HarnessTool, source: RedThenGreenSou
 /** What resolving a Claude Code caller's attempt reads: its sidecar, and the lazy binding that publishes one. */
 export type ClaudeAttemptPorts = Readonly<{
   observeSidecar: (sessionId: SessionId, agentId: AgentId) => ImplementationAuthorityObservation;
-  /** Bind a rostered implementation Agent as `block-direct-edits` does; null when the roster lists it in no implementation role. */
+  /** Bind a rostered implementation Agent, whether or not its worktree is ready; null when the roster lists it in no implementation role. */
   ensureBinding: (sessionId: SessionId, agentId: AgentId) => ImplementationBinding | null;
 }>;
 

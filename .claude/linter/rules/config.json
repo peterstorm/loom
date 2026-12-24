@@ -415,7 +415,7 @@
     },
     {
       "module": "engine/src/orchestration/",
-      "description": "The orchestration shell: drives the pure core and owns filesystem, protected-state and Git effects. Imports inward — the core, utils, the type barrel, config, the state manager, the Attempt Code Root type with the minter for an isolated one, and the pure machine evidence — plus node builtins, zod and ts-pattern; never the hook handlers, the linter or the parsers.",
+      "description": "The orchestration shell: drives the pure core and owns filesystem, protected-state and Git effects. Imports inward — the core, utils, the type barrel, config, the state manager, the Attempt Code Root type with the minter for an isolated one, the pure machine evidence, and the host-process observation (which process made a worktree, and whether it still runs) — plus node builtins, zod and ts-pattern; never the hook handlers, the linter or the parsers.",
       "allow": [
         "./",
         "engine/src/orchestration/",
@@ -425,6 +425,7 @@
         "engine/src/config",
         "engine/src/state-manager",
         "engine/src/machine/evidence",
+        "engine/src/machine/host-process",
         "engine/src/attempt-workspace",
         "engine/src/attempt-record",
         "node:",

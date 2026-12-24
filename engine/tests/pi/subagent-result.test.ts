@@ -17,7 +17,7 @@ import type { TaskGraph } from "../../src/types";
 import type { TaskGraphProjectBoundary } from "../../src/config";
 import { parseTaskGraph, type ParsedTaskGraph } from "../../src/state-manager";
 import { derivePendingTaskProof, evaluateTaskProof } from "../../src/core/proof-obligations";
-import { taskFixture, observedEvidence } from "../fixtures/task-lifecycle";
+import { graphFixture, taskFixture, observedEvidence } from "../fixtures/task-lifecycle";
 import { createImplementationAttemptAuthority } from "../../src/core/implementation-completion";
 import { taskVerificationPolicy } from "../../src/core/verification-policy";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
@@ -2059,6 +2059,7 @@ describe("applyImplementationPiResult", () => {
     expect(applied.processingErrors).toEqual([]);
     const detail = "modified-file evidence for T1: Pi transcript files_modified[0] must identify a file inside the repository: ../outside.ts";
     expect(applied.log).toContain(`loom(pi): T1 settlement: retry-required: agent-fault (unsafe-write-path: ${detail})`);
+    expect(applied.log.join("\n")).toContain("produced no structured test evidence");
     expect(applied.log).toContain(
       "loom(pi): the agent's own fault consumed semantic attempt 1 of T1; its retry's appendix names the fault",
     );
@@ -2075,6 +2076,22 @@ describe("applyImplementationPiResult", () => {
         failureKinds: [`agent-fault:unsafe-write-path: ${detail}`],
       }],
     });
+  });
+
+  it("ignores a result whose Task the graph no longer holds, and changes nothing", async () => {
+    const modern = modernize(implementationGraph(documentationOnly), resolveBaseDirectory(process.cwd()), "pi-task-gone");
+    const store = fakeStore(graphFixture([taskFixture({ id: "T2", description: "another", agent: "code-implementer-agent", wave: 1, depends_on: [] })]));
+    const before = store.current();
+
+    const applied = await applyImplementationPiResult({
+      store,
+      repository: repositoryAt(process.cwd()),
+      agentType: "code-implementer-agent",
+      result: result({ agent: "code-implementer-agent", task: "Task ID: T1" }),
+      reservedSlot: modern.reservedSlot,
+    });
+    expect(applied.log.join("\n")).toContain("T1 result ignored (stale)");
+    expect(store.current()).toEqual(before);
   });
 
   it("escalates at the Environment Block Cap through the Pi settlement path, naming the fix and the remediate command (ADR-0130)", async () => {

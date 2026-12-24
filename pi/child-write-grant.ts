@@ -29,8 +29,9 @@ import {
 import type { AgentId } from "../engine/src/machine/evidence";
 import type { PiEvidenceLedgerAddress } from "../engine/src/machine/harness-tool-call-types";
 import { consumePiWriteGrant, isPhaseGrantTaskId } from "./write-grant";
-import type { CallerWriteMode } from "../engine/src/core/block-direct-edits";
+import type { AttemptWriteTree, CallerWriteMode } from "../engine/src/core/block-direct-edits";
 import { callerWriteModeOf } from "../engine/src/handlers/attestation-mode";
+import { observeAttemptWriteTree } from "../engine/src/orchestration/attempt-code-root";
 import { StateManager } from "../engine/src/state-manager";
 import type { ResolvedBaseDirectory } from "../engine/src/utils/no-follow-fs";
 import { cleanupFailureSuffix, runPiCleanupActions } from "./cleanup-actions";
@@ -251,6 +252,16 @@ export function retainedChildWriteGrant(
     return { ...binding, kind: "pointer-cleanup-pending", agentId: null, pointerBinding };
   }
   return null;
+}
+
+/** The worktree of the Task a child's active grant was bound to (ADR-0167); `undefined` when the Task shares the main tree or the grant names none. */
+export function grantAttemptTree(grant: ActiveChildWriteGrant | undefined): AttemptWriteTree | undefined {
+  const task = grant?.kind === "active" ? grant.implementationTask : undefined;
+  if (task === undefined) return undefined;
+  const graph = StateManager.fromPath(task.taskGraphPath);
+  return graph === null
+    ? { kind: "unresolved", reason: `the TaskGraph ${task.taskGraphPath} is gone` }
+    : observeAttemptWriteTree(graph, task.taskId);
 }
 
 /**
