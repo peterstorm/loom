@@ -59,6 +59,5 @@ export function settledTypesSections(schemaVersion: 1 | 2, contracts: readonly A
   if (text === null) return [];
   return match(encodeByteSection(SETTLED_TYPES_SECTION, text))
     .with({ ok: true }, ({ value }) => Object.freeze([value]))
-    .with({ ok: false }, ({ error }) => { throw new Error(error.message); })
-    .exhaustive();
+    .otherwise((refused) => { throw new Error(`the ${SETTLED_TYPES_SECTION} section did not encode: ${JSON.stringify(refused)}`); });
 }
