@@ -34,9 +34,9 @@ import {
   parseCanonicalRepositoryRoot,
   type CanonicalRepositoryRoot,
 } from "../utils/workspace-digest";
-import { groupContinuity, type GroupContinuity, type GroupLook } from "../core/process-group-members";
+import type { GroupContinuity } from "../core/process-group-members";
 import { gigabytes } from "../core/run-memory";
-import { lookAtGroup, type GroupMembersPort } from "./process-group-look";
+import { witnessGroup, type GroupMembersPort, type GroupWitness } from "./process-group-look";
 import { preferAsOutOfMemoryVictim, watchRunMemory, type MemoryPort } from "./run-memory-watch";
 import { ensureDirectoryNoFollow, readRunBytesNoFollow, removeRunRegularFileNoFollow } from "../utils/no-follow-fs";
 
@@ -509,9 +509,8 @@ function probeProcessGroup(processGroupId: number): ProcessGroupProbe {
  *  group is legitimately ours. This invariant holds only while the spawned
  *  leader is un-reaped (the containment arm driven by
  *  `terminateProcessGroup`); once Node has reaped the leader, a positive-PID
- *  probe success names a recycled pid and the reaped-context rule of
- *  `observeClosedProcessGroup` applies instead — no negative-PGID signal is
- *  authorized. */
+ *  probe success names a recycled pid and authorizes nothing: signalling then
+ *  depends on the proof in `GroupAuthority`. */
 function probeLeaderAlive(processGroupId: number): LeaderProbe {
   try {
     process.kill(processGroupId, 0);
@@ -656,7 +655,7 @@ export type GroupAuthority =
 
 /** The EPERM arm's post-SIGTERM decision, pure so the polarity table is
  *  directly testable. After the leader is reaped only a proven group is
- *  signalled, whatever the leader probe answers. While it is not, the
+ *  signalled, whatever the leader probe answers. While the leader is un-reaped the
  *  code-reviewer-1 escalation holds: an EPERM group whose leader probe answers
  *  present is still legitimately ours and escalates, while leader-gone
  *  (and leader-error, recorded) refuse as the ambiguous states they are. */
@@ -756,17 +755,20 @@ async function settleClosedProcessGroup(
     : Object.freeze({ kind: "settled-after-survivors" as const });
 }
 
+/**
+ * How a group is stopped. At once, `SIGKILL` follows `SIGTERM` before the
+ * leader can be reaped, so nothing has to prove the group. A grace gives the
+ * leader time to end, so it comes with a witness.
+ */
+type GroupStop =
+  | Readonly<{ kind: "at-once" }>
+  | Readonly<{ kind: "graceful"; graceMs: number; witness: GroupWitness }>;
+
 async function terminateProcessGroup(
   processGroupId: number,
-  graceMs: number,
+  stop: GroupStop,
   hardKillWaitMs: number,
   reapingPhase: () => LeaderReapingPhase,
-  /** Who was in the group while its leader was un-reaped. */
-  seenBefore: GroupLook,
-  look: GroupMembersPort | undefined,
-  groupProbe: GroupProbe = probeProcessGroup,
-  leaderProbe: LeaderLivenessProbe = probeLeaderAlive,
-  now: WallClock = Date.now,
 ): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; message: string }>> {
   const errors: string[] = [];
   // Phase gate before the first signal (type-design-analyzer-1): once the
@@ -784,16 +786,16 @@ async function terminateProcessGroup(
   const termError = signalProcessGroup(processGroupId, "SIGTERM");
   if (termError !== null) errors.push(termError);
 
-  const afterTerm = await waitForProcessGroupGone(processGroupId, graceMs, groupProbe, now);
+  const afterTerm = await waitForProcessGroupGone(processGroupId, stop.kind === "at-once" ? 0 : stop.graceMs);
   if (afterTerm.kind === "error") errors.push(afterTerm.message);
 
   // Post-SIGTERM escalation, decided by the phase-explicit decision functions
   // above. The escalation itself is unchanged: signal, then wait for a
-  // provable ESRCH through the same injected ports as the pre-kill wait.
+  // provable ESRCH as the pre-kill wait does.
   const escalateToSigkill = async (): Promise<void> => {
     const killError = signalProcessGroup(processGroupId, "SIGKILL");
     if (killError !== null) errors.push(killError);
-    const afterKill = await waitForProcessGroupGone(processGroupId, hardKillWaitMs, groupProbe, now);
+    const afterKill = await waitForProcessGroupGone(processGroupId, hardKillWaitMs);
     if (afterKill.kind === "error") errors.push(afterKill.message);
     if (afterKill.kind === "eperm") {
       errors.push(`process-group ${processGroupId} dissolution could not be confirmed after SIGKILL (EPERM)`);
@@ -801,12 +803,15 @@ async function terminateProcessGroup(
       errors.push(`process-group ${processGroupId} still exists after SIGKILL containment`);
     }
   };
-  // The look is the last thing awaited before the signal, so the group it
-  // proves is the group signalled.
+  // Nothing else is awaited between the witness's look and the signal: the last
+  // process it saw could still end in between, but hardly has the time, and the
+  // group's number would then have to be given out again at once.
+  const continuity = async (): Promise<GroupContinuity> =>
+    stop.kind === "graceful" ? stop.witness.continuity() : Object.freeze({ kind: "unproven", reason: "it was stopped at once, without a look at who was in it" });
   const authority = async (): Promise<GroupAuthority> => {
     const phase = reapingPhase();
     if (phase.kind === "leader-unreaped") return phase;
-    return Object.freeze({ kind: "leader-reaped", group: groupContinuity(seenBefore, await lookAtGroup(processGroupId, look)) });
+    return Object.freeze({ kind: "leader-reaped", group: await continuity() });
   };
   // EPERM after SIGTERM cannot prove dissolution ON ITS OWN (uid-changed
   // survivors vs a recycled foreign id), so the arm correlates the leader
@@ -818,7 +823,7 @@ async function terminateProcessGroup(
   // not proven ours is refused WITHOUT any further signal, as is the ambiguous
   // leader-gone/leader-error state.
   if (afterTerm.kind === "eperm") {
-    const leader = leaderProbe(processGroupId);
+    const leader = probeLeaderAlive(processGroupId);
     if (leader.kind === "error") errors.push(leader.message);
     const decision = decideEpermEscalation(await authority(), leader);
     switch (decision.kind) {
@@ -1048,8 +1053,9 @@ async function runProjectCommand(
   const parent = parentObservation(child);
   // type-design-analyzer-1: the knowable reaping-phase bit. Node reaps the
   // spawned child at `exit`, which precedes `close` whenever a descendant
-  // holds stdio; once observed, the numeric group id is no longer
-  // identity-bound and no further negative-PGID signal is authorized.
+  // holds stdio; once observed, the leader no longer binds the numeric group
+  // id: no first signal is sent, and SIGKILL after an earlier SIGTERM needs the
+  // proof in `GroupAuthority`.
   let leaderExitObserved = false;
   child.once("exit", () => {
     leaderExitObserved = true;
@@ -1127,13 +1133,14 @@ async function runProjectCommand(
     });
   }
 
-  // A command that is taking the machine's memory gets no time to take more:
-  // neither a grace nor the look that is needed only after one, since a leader
-  // is not reaped between two signals sent at once.
-  const stopGraceMs = trigger.kind === "memory-exhausted" ? 0 : graceMs;
-  const seenBefore: GroupLook = stopGraceMs === 0
-    ? Object.freeze({ kind: "not-seen", reason: "it was stopped at once, without a look at who was in it" })
-    : await lookAtGroup(processGroupId, options.groupMembers);
+  // A command that is taking the machine's memory gets no time to take more.
+  const stop: GroupStop = trigger.kind === "memory-exhausted"
+    ? Object.freeze({ kind: "at-once" })
+    : Object.freeze({
+        kind: "graceful",
+        graceMs,
+        witness: await witnessGroup(processGroupId, () => reapingPhase().kind === "leader-unreaped", options.groupMembers),
+      });
 
   // type-design-analyzer-1: a timeout/cancellation trigger after the spawned
   // leader's `exit` was observed runs in the leader-reaped phase — Node reaped
@@ -1141,8 +1148,9 @@ async function runProjectCommand(
   // so the numeric group id is no longer identity-bound and this module
   // signals nothing further. The state is exactly the closed-parent
   // classification: observe, wait for a provable ESRCH, and report
-  // fail-closed. SIGTERM/SIGKILL escalation stays authorized only in the
-  // leader-unreaped phase handled below.
+  // fail-closed. The first signal is sent only in the leader-unreaped phase
+  // handled below; if the leader ends after it, SIGKILL follows only for a
+  // group proven ours (see `GroupAuthority`).
   if (reapingPhase().kind === "leader-reaped") {
     const subject = `${trigger.kind} completion check ended`;
     const settledGroup = await settleClosedProcessGroup(
@@ -1193,7 +1201,7 @@ async function runProjectCommand(
     );
   }
 
-  const containment = await terminateProcessGroup(processGroupId, stopGraceMs, killedWaitMs, reapingPhase, seenBefore, options.groupMembers);
+  const containment = await terminateProcessGroup(processGroupId, stop, killedWaitMs, reapingPhase);
   if (!containment.ok) {
     return failed({
       kind: "termination-unconfirmed",

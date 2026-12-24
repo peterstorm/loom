@@ -71,7 +71,7 @@ Both runners get the same form checks as a project check:
 
 ### Stopping a command
 
-At its time limit a command's whole process group gets `SIGTERM`, a short grace, then `SIGKILL`. The command itself often ends on the first while a process it started does not (a test runner's workers, Maven's forked JVM). The group's number alone could then name another program's group, so the engine lists the group before the first signal and sends the second only when a process it saw then is still in it, with the same id and start time. Otherwise the check says that it could not confirm the end, and why.
+At its time limit a command's whole process group gets `SIGTERM`, a short grace, then `SIGKILL`. The command itself often ends on the first while a process it started does not (a test runner's workers, Maven's forked JVM). The group's number alone could then name another program's group, so the engine lists the group before the first signal. If the command itself has ended by the end of the grace, the second signal is sent only when a process seen then is still in the group, with the same id and start time; otherwise the check says that it could not confirm the end, and why. While the command itself is still running, the second signal is sent regardless.
 
 ### Memory
 

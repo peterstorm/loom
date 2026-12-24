@@ -1786,7 +1786,7 @@ mutation-run-steps, owner-mutation-workspace, task-mutation-{record,runner},
 skeleton-{materialization,observation,refresh,revision,writer},
 frozen-{path,surface}-observation, artifact-probe, spec-index-observation,
 context/stored-context-packets, standalone-{panel-context,read-coverage-evidence},
-completion-check-runner, run-memory-watch (what a command holds, looked at while it runs), process-group-look (who is in a command's group), git-remediation, claude-run-authority,
+completion-check-runner, run-memory-watch (what a command holds, looked at while it runs), process-group-look (who is in a command's group), process-listing (every process, from /proc or ps), git-remediation, claude-run-authority,
 claude-transcript-file, distill-snapshot (git adapter), scope-tree-store (paths as a Git tree), main-tree-copy (a worktree holding what the main tree holds), attempt-base (what an attempt started from), attempt-installer (an attempt into the main tree), attempt-worktree (prepare and sweep), implementation-brief (shell),
 repository-leaf, session-run-bindings, wave-spec-check-documents,
 contract-{conformance-observation,stub-materialization}, remediation-candidate.
@@ -1806,7 +1806,7 @@ workspace-digest, agent-definition, agent-transcript-path, child-launch-route,
 claude-config-dir, emission-environment, find-file, frontmatter, hook-diagnostic,
 loom-package-root, model-routing-context, persisted-output, pi-auth-store,
 read-settled-jsonl, read-transcript-with-retry, render-pi-agent, route-endpoint,
-secret-json-file, served-model-probe, strip-namespace, describe-cause, ended-process, extract-task-id,
+secret-json-file, served-model-probe, strip-namespace, describe-cause, extract-task-id,
 file-absence, runtime-baseline-restore, repository-files (the repository listing and the fail-closed text read the two admission scans share),
 pinning-test-scan (the repository's tests that reference each declared file), removal-scan (the repository files a declared Removal can break: its families' sources, or every text file once a file is deleted, never a binary file, an engine-owned path or an Orchestration Record), declared-deletion-observation (which Declared Deletions are gone, by `lstat` under the absence rule, and a Task's files as settlement and the I6 feedback both judge them, ADR-0134).
 

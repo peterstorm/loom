@@ -168,9 +168,9 @@ describe("the post-SIGTERM escalation decisions (phase-explicit, plain fakes)", 
   };
 
   it("refuses every further signal once the leader is reaped and the group is not proven ours, whatever the probes answer", () => {
-    // Once the spawned leader's exit is observed the numeric id is no longer
-    // identity-bound: leader-present names a recycled pid exactly as the
-    // closed classifier reads it, so both decision arms refuse.
+    // Once the spawned leader's exit is observed the leader no longer binds the
+    // numeric id: leader-present names a recycled pid exactly as the closed
+    // classifier reads it. With no process proving the group, both arms refuse.
     const refused = { kind: "refuse-recycled-id", reason: "nobody is left" };
     expect(onceReaped({ kind: "unproven", reason: "nobody is left" })).toEqual([refused, refused, refused, refused]);
   });

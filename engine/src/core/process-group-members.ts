@@ -8,7 +8,7 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 
-/** One process of a group. With the time it started, its id names no other process. */
+/** One process of a group. The time it started tells it from a later process given the same id, as finely as the system gives that time: in clock ticks on Linux, in seconds from `ps`. */
 export type GroupMember = Readonly<{ pid: number; started: string }>;
 
 /** What a look at the processes of a group told. */
