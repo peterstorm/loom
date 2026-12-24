@@ -15,6 +15,7 @@ import {
   type TaskRescopeRefusal,
   type TaskRescopeRequest,
 } from "../../src/core/task-rescope";
+import { mayStayUnchanged } from "../../src/core/may-change-files";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import type { DeclaredArtifactBaseline } from "../../src/core/artifact-baseline";
@@ -623,15 +624,16 @@ describe("rescopeTask: --delete-file declares a Declared Deletion (loom#340, ADR
   });
 });
 
+/** A re-scope of T2 with `flags`, as the operator types it. */
+const marking = (...flags: readonly string[]): TaskRescopeRequest => {
+  const parsed = parseTaskRescopeArgs(["--task", "T2", ...flags, "--reason", "it was right already"]);
+  if (!parsed.ok) throw new Error(parsed.error);
+  return parsed.value;
+};
+const MARK_TEST = marking("--may-change-file", "src/t2.test.ts");
+
 describe("rescopeTask: --may-change-file marks a May-Change File (loom#366, ADR-0174)", () => {
-  const marking = (...flags: readonly string[]): TaskRescopeRequest => {
-    const parsed = parseTaskRescopeArgs(["--task", "T2", ...flags, "--reason", "it was right already"]);
-    if (!parsed.ok) throw new Error(parsed.error);
-    return parsed.value;
-  };
-  const marks = (state: TaskGraph) => byId(state, "T2").proof.obligations.flatMap((obligation) =>
-    obligation.kind === "declared-artifact-changed" && obligation.mayStayUnchanged === true ? [obligation.artifact] : []);
-  const MARK_TEST = marking("--may-change-file", "src/t2.test.ts");
+  const marks = (state: TaskGraph) => mayStayUnchanged(byId(state, "T2").proof.obligations);
   const marked = committed(graph(), MARK_TEST);
 
   it("records the mark on the Task, its Proof and the audit, and changes no file", () => {
@@ -701,11 +703,7 @@ describe("the State File load admits may_change_files only as population writes 
   });
 
   it("refuses a Proof whose mark the Task does not declare", () => {
-    const { proof } = byId(committed(graph(), (() => {
-      const parsed = parseTaskRescopeArgs(["--task", "T2", "--may-change-file", "src/t2.test.ts", "--reason", "r"]);
-      if (!parsed.ok) throw new Error(parsed.error);
-      return parsed.value;
-    })()), "T2");
+    const { proof } = byId(committed(graph(), MARK_TEST), "T2");
     expect(loaded({ proof })).toMatchObject({ ok: false, error: expect.stringContaining("proof obligations do not exactly match") });
     expect(loaded({ proof, may_change_files: ["src/t2.test.ts"] }).ok).toBe(true);
   });

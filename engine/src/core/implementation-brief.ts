@@ -56,7 +56,7 @@ import { proofBaselineOf } from "./attempt-bytes";
 import { RESTORE_SOURCE_NOT_NEEDED, restoreInstructions, type RestoreSource, type RestoreSourceRead } from "./i6-restore-scope";
 import { classifyDeclaredTaskFiles } from "./test-file-classification";
 import { declaredDeletions } from "./declared-deletions";
-import { mayChangeFiles } from "./may-change-files";
+import { mayStayUnchanged } from "./may-change-files";
 import { isolatesAttempts, type FrozenVerificationManifest } from "./verification-manifest";
 import type { EngineRunTestEvidence } from "./test-evidence-authority";
 import { samePlanPath } from "./plan-path-match";
@@ -1082,10 +1082,10 @@ const OWN_WORKTREE =
   "tree's uncommitted work, copied in so that you build on it, and on a retry also the previous attempt's version of your files. They need no " +
   "commit, no revert and no report. Do not commit. Loom copies the files above, and only those, to the main tree when your Task settles as implemented.";
 
-/** One declared path as the brief lists it: a Declared Deletion (ADR-0134) or a May-Change File (ADR-0174) says so. */
+/** One declared path as the brief lists it: a Declared Deletion (ADR-0134) or a file this attempt's Proof excuses for staying unchanged (ADR-0174) says so. */
 function declaredFileLine(task: Task, path: string): string {
   if (declaredDeletions(task).includes(path)) return `${path} — delete this file (Declared Deletion: the Task removes it from the repository)`;
-  return mayChangeFiles(task).includes(path)
+  return mayStayUnchanged(task.proof.obligations).includes(path)
     ? `${path} — may stay unchanged (May-Change File: edit it only if the work needs it; never make a change just to have one)`
     : path;
 }

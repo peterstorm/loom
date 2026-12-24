@@ -71,8 +71,8 @@ export function parseFileListSubset(
 /** Parse the stored field: absent is none; present, a non-empty list of distinct paths of `fileList`, in its order. */
 export function parseStoredFileListSubset(
   raw: unknown,
-  fileList: readonly string[],
   label: string,
+  fileList: readonly string[],
   field: string,
 ): StoredFileListSubsetParse {
   if (raw === undefined) return { ok: true, value: undefined };

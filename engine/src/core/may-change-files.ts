@@ -2,12 +2,10 @@
  * May-Change Files (loom#366, ADR-0174): the `file_list` paths a Task may
  * write but owes no change to.
  *
- * `file_list` says where a Task may write. Its Proof read every path of it as
- * one that must change, so a file listed in case it needed an edit (a sibling
- * test, a lockfile, a file already correct) failed the attempt when it rightly
- * did not. The declaration tells the two apart. The Proof still judges a
- * May-Change File against the Acceptance Contracts; only "unchanged" stops
- * being a failure.
+ * A Task may list a file in case it needs an edit: a sibling test, a
+ * lockfile, a file that may be right already. Every other declared file owes a
+ * change; a May-Change File does not. The Proof still judges it against the
+ * Acceptance Contracts; only "unchanged" is no failure.
  *
  * At least one declared file must owe a change: a Task none of whose files
  * must change could settle having done nothing.
@@ -22,6 +20,7 @@ import {
   type StoredFileListSubsetParse,
 } from "./file-list-subset";
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
+import type { ProofObligation } from "./proof-obligations";
 
 const FIELD = "may_change_files";
 
@@ -51,7 +50,7 @@ export function parseMayChangeFiles(raw: unknown, label: string, declared: Decla
 
 /** Parse a stored Task's `may_change_files`: absent is none; present, exactly as `mayChangeFilesField` writes it. */
 export function parseStoredMayChangeFiles(raw: unknown, label: string, declared: DeclaredFiles): StoredFileListSubsetParse {
-  const paths = parseStoredFileListSubset(raw, declared.fileList, label, FIELD);
+  const paths = parseStoredFileListSubset(raw, label, declared.fileList, FIELD);
   if (!paths.ok || paths.value === undefined) return paths;
   const problem = mayChangeProblem(declared, paths.value);
   return problem === null ? paths : { ok: false, error: `${label}: ${FIELD} ${problem}` };
@@ -60,6 +59,16 @@ export function parseStoredMayChangeFiles(raw: unknown, label: string, declared:
 /** A Task's May-Change Files; none when it carries no `may_change_files`. */
 export const mayChangeFiles = (task: Readonly<{ may_change_files?: readonly string[] }>): readonly string[] =>
   task.may_change_files ?? [];
+
+/**
+ * The files a Proof excuses for staying as they were: the Task's May-Change
+ * Files where a full implementation is judged, none where another scope is (a
+ * reopening, a Test-File Task, an attestation). What an attempt is told comes
+ * from here, so it never says more than its Proof allows.
+ */
+export const mayStayUnchanged = (obligations: readonly ProofObligation[]): readonly string[] =>
+  obligations.flatMap((obligation) =>
+    obligation.kind === "declared-artifact-changed" && obligation.mayStayUnchanged === true ? [obligation.artifact] : []);
 
 /** The `may_change_files` field a Task record carries: the paths when there are any, nothing otherwise. */
 export const mayChangeFilesField = (mayChange: readonly string[]): Readonly<{ may_change_files?: NonEmpty<string> }> => {

@@ -5,8 +5,9 @@
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { mayChangeFiles, mayChangeFilesField, mayChangeProblem, parseStoredMayChangeFiles } from "../../src/core/may-change-files";
+import { mayChangeFiles, mayChangeFilesField, mayChangeProblem, mayStayUnchanged, parseStoredMayChangeFiles } from "../../src/core/may-change-files";
 import { derivePendingTaskProof, evaluateTaskProof, parseProofObligation, parseTaskProof } from "../../src/core/proof-obligations";
+import type { ConformanceViolation } from "../../src/core/skeleton/types";
 import { taskArtifactScope } from "../../src/core/task-artifact-expectation";
 import { trustedPassEvidence } from "../fixtures/task-lifecycle";
 
@@ -61,6 +62,25 @@ describe("the Proof of a Task with May-Change Files", () => {
       { kind: "declared-artifact-changed", artifact: "src/b.ts", basis: { kind: "may-stay-unchanged" } },
     ]);
     expect(evidenceOf(["src/a.ts", "src/b.ts"])[1]).toEqual({ kind: "declared-artifact-changed", artifact: "src/b.ts" });
+  });
+
+  it("still fails a marked file that breaks its Acceptance Contract, unchanged or not", () => {
+    const violation: ConformanceViolation = { subject: "run", reason: "still-unimplemented", remedy: null };
+    for (const changed of [["src/a.ts"], ["src/a.ts", "src/b.ts"]]) {
+      const proof = evaluateTaskProof(proofInput(["src/a.ts", "src/b.ts"], ["src/b.ts"]), {
+        ...trustedPassEvidence(changed, { newTestsWritten: false }),
+        contractTask: { conformance: { kind: "judged", violations: new Map([["src/b.ts", [violation]]]) }, heldForFreeze: [] },
+      });
+      expect(proof.state === "failed" ? proof.failures : []).toEqual([
+        { kind: "declared-artifact-contract-violated", artifact: "src/b.ts", violations: [violation] },
+      ]);
+    }
+  });
+
+  it("names the files it excuses, and none for a Proof of another scope", () => {
+    expect(mayStayUnchanged(derivePendingTaskProof(proofInput(["src/a.ts", "src/b.ts"], ["src/b.ts"])).obligations)).toEqual(["src/b.ts"]);
+    const attested = derivePendingTaskProof({ verificationPolicy: POLICY, declaredArtifacts: ["src/a.ts"], declaredArtifactExpectation: "attested" });
+    expect(mayStayUnchanged(attested.obligations)).toEqual([]);
   });
 
   it("derives the same obligations as before for a Task that marks none", () => {

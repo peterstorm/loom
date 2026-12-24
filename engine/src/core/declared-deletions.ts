@@ -84,7 +84,7 @@ export const parseDeletedFiles = (raw: unknown, label: string, fileList: readonl
  * `deletedFilesField` writes it.
  */
 export const parseStoredDeletedFiles = (raw: unknown, fileList: readonly string[], label: string): StoredFileListSubsetParse =>
-  parseStoredFileListSubset(raw, fileList, label, FIELD);
+  parseStoredFileListSubset(raw, label, fileList, FIELD);
 
 /** A Task's Declared Deletions; none when it carries no `deleted_files`. */
 export const declaredDeletions = (task: Readonly<{ deleted_files?: readonly string[] }>): readonly string[] =>

@@ -7,11 +7,15 @@
 import { describe, expect, it } from "vitest";
 import { armImplementationAttestation } from "../../src/core/implementation-lifecycle";
 import { observedByteScope, settleImplementationAttempt } from "../../src/core/implementation-completion";
+import { derivePendingTaskProof } from "../../src/core/proof-obligations";
 import { settlementRemedy } from "../../src/core/settlement-remedy";
+import { taskArtifactScope } from "../../src/core/task-artifact-expectation";
 import { parseAuthoredTaskRoster, populateTaskGraph, type AuthoredTask } from "../../src/core/task-graph-population";
 import { parseExportBindings } from "../../src/core/skeleton/bindings";
+import { mayStayUnchanged } from "../../src/core/may-change-files";
 import { parseTaskRescopeArgs, rescopeTask } from "../../src/core/task-rescope";
 import { newWaveGate } from "../../src/core/wave-gate-model";
+import { taskVerificationPolicy } from "../../src/core/verification-policy";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import type { Task, TaskGraph } from "../../src/types";
 import { renderI6Brief } from "../fixtures/i6-brief";
@@ -50,8 +54,7 @@ const byId = (graph: TaskGraph, id: string): Task => {
   if (found === undefined) throw new Error(`no ${id}`);
   return found;
 };
-const marked = (task: Task) => task.proof.obligations.flatMap((obligation) =>
-  obligation.kind === "declared-artifact-changed" && obligation.mayStayUnchanged === true ? [obligation.artifact] : []);
+const marked = (task: Task) => mayStayUnchanged(task.proof.obligations);
 
 describe("population", () => {
   it("stores the declaration and marks it in the Proof, and the graph loads back", () => {
@@ -76,6 +79,16 @@ describe("the brief", () => {
       "- bun.lock — may stay unchanged (May-Change File: edit it only if the work needs it; never make a change just to have one)",
       "- src/old.ts — delete this file (Declared Deletion: the Task removes it from the repository)",
     ].join("\n"));
+  });
+
+  it("does not say so where the Proof asks for a change: a Test-File Task owes one of its test files", () => {
+    const declared = i6PlanTask("T1", 1, ["src/a.test.ts", "src/b.test.ts"], { may_change_files: ["src/b.test.ts"] });
+    const proof = derivePendingTaskProof({
+      verificationPolicy: taskVerificationPolicy(declared), declaredArtifacts: declared.file_list ?? [], redThenGreen: "owed-if-new-tests",
+      ...taskArtifactScope(declared, ["src/a.test.ts", "src/b.test.ts"]),
+    });
+    expect(renderI6Brief(declared)).toContain("- src/b.test.ts — may stay unchanged");
+    expect(renderI6Brief({ ...declared, status: "pending", proof })).not.toContain("may stay unchanged");
   });
 });
 

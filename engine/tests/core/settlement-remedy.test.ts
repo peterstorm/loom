@@ -10,7 +10,12 @@ import {
   settleImplementationAttempt,
   type ImplementationAttemptSettlementReceipt,
 } from "../../src/core/implementation-completion";
-import { derivePendingTaskProof, type TaskProof } from "../../src/core/proof-obligations";
+import {
+  derivePendingTaskProof,
+  NO_CONTRACT_TASK_OBSERVATION,
+  type ContractTaskObservation,
+  type TaskProof,
+} from "../../src/core/proof-obligations";
 import {
   reportSettlement as reportApplied,
   settlementRemedy as remedyApplied,
@@ -90,10 +95,12 @@ describe("settlementRemedy", () => {
       verificationPolicy: { regression: { kind: "required" }, newTests: { kind: "waived", reason: "existing-tests-sufficient" } },
       declaredArtifacts: files, declaredArtifactExpectation: "changed", mayChange,
     });
-    const judged = (proof: TaskProof, changed: readonly string[], attempt: 1 | 2 = 1, taskCompleted = true) => {
+    const judged = (
+      proof: TaskProof, changed: readonly string[], attempt: 1 | 2 = 1, taskCompleted = true, contractTask: ContractTaskObservation = NO_CONTRACT_TASK_OBSERVATION,
+    ) => {
       const history = attempt === 1 ? [] : [settle([], 1, 1, completed(false, 1)).receipt];
       return settle(history, attempt, attempt, {
-        ...completed(taskCompleted, attempt), evidence: { ...trustedPassEvidence(changed, { newTestsWritten: false }), taskCompleted },
+        ...completed(taskCompleted, attempt), evidence: { ...trustedPassEvidence(changed, { newTestsWritten: false }), taskCompleted, contractTask },
       }, proof);
     };
     const MARK = "It failed only for leaving src/b.ts, it's.lock unchanged. If that was right, mark what may stay unchanged: " +
@@ -126,6 +133,19 @@ describe("settlementRemedy", () => {
       const transition = judged(proof, changed, 1, taskCompleted);
       expect(transition).toMatchObject({ kind: "retry-required", basis: "judged" });
       expect(settlementRemedy("T1", transition)).toBeNull();
+    });
+
+    it("counts a file that is excused as unchanged for no work: a held frozen path, or a lockfile whose manifest may change", () => {
+      const held = judged(owing(["src/frozen.ts", "src/b.ts"]), [], 1, true, {
+        conformance: { kind: "not-owed" }, heldForFreeze: [{ artifact: "src/frozen.ts", contract: "CT-1" }],
+      });
+      const coupled = judged(owing(["package.json", "bun.lock", "src/b.ts"], ["package.json"]), ["package.json"]);
+      for (const transition of [held, coupled]) {
+        expect(transition).toMatchObject({
+          kind: "retry-required", failures: [{ failure: { kind: "declared-artifact-not-changed", artifact: "src/b.ts" } }],
+        });
+        expect(settlementRemedy("T1", transition)).toBeNull();
+      }
     });
   });
 

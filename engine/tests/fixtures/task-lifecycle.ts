@@ -37,7 +37,7 @@ import {
 } from "../../src/types";
 import { isDistillTask } from "../../src/core/distill-task";
 import { DISTILL_AGENT } from "../../src/core/model-profiles";
-import { taskArtifactExpectation } from "../../src/core/task-artifact-expectation";
+import { taskArtifactExpectation, taskArtifactScope } from "../../src/core/task-artifact-expectation";
 import { DISTILL_VERIFICATION_POLICY, serializeVerificationPolicy, taskVerificationPolicy } from "../../src/core/verification-policy";
 import { parseWaveGateAbandonment, type WaveGateAbandonment } from "../../src/core/wave-gate-registration";
 import { parseManifestedTaskGraph, type ManifestedTaskGraph } from "../../src/core/manifested-task-graph";
@@ -381,8 +381,9 @@ export function distillTaskFixture({ id, wave, scope, ...overrides }: DistillTas
 
 /**
  * A pending Task under an I6-era manifest (loom#198): `taskFixture`'s Task
- * with the Proof population derives for it there, so a graph frozen with a
- * test-file classification loads it.
+ * with the Proof population derives for it there, its May-Change Files marked,
+ * so a graph frozen with a test-file classification loads it. A Test-File
+ * Task or a scoped reopening derives another Proof: its suite states it.
  */
 export function i6PendingTaskFixture(input: TaskFixtureInput): Task {
   const base = taskFixture({ ...input, status: "pending" });
@@ -392,7 +393,7 @@ export function i6PendingTaskFixture(input: TaskFixtureInput): Task {
     proof: derivePendingTaskProof({
       verificationPolicy: taskVerificationPolicy(base),
       declaredArtifacts: base.file_list ?? [],
-      declaredArtifactExpectation: taskArtifactExpectation(base),
+      ...taskArtifactScope({ ...base, reopen_scope: undefined }, null),
       redThenGreen: "owed-if-new-tests",
     }),
   };
