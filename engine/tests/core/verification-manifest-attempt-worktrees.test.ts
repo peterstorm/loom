@@ -81,7 +81,12 @@ describe("attemptWorktrees through the manifest's forms", () => {
     expect(reread(dropped)).toEqual([DIGEST_MISMATCH]);
     expect(reread({ ...storedForm({}), attemptWorktrees: OFF })).toEqual([DIGEST_MISMATCH]);
     expect(reread({ ...stored, attemptWorktrees: "on" })).toEqual([expect.stringContaining("frozenVerificationManifest.attemptWorktrees")]);
-    expect(reread({ ...JSON.parse(JSON.stringify(defaultVerificationManifest())), attemptWorktrees: OFF })).toEqual([DIGEST_MISMATCH]);
+    expect(reread({ ...JSON.parse(JSON.stringify(defaultVerificationManifest())), attemptWorktrees: OWN_WORKTREES })).toEqual([DIGEST_MISMATCH]);
+  });
+
+  it.each([OFF, { use: "on", ignoredFiles: ["gen"] }])("refuses %j under the engine default, where nobody could have declared it", (attemptWorktrees) => {
+    expect(reread({ ...JSON.parse(JSON.stringify(defaultVerificationManifest())), attemptWorktrees }))
+      .toEqual(["frozenVerificationManifest engine-default source cannot carry a declared attemptWorktrees setting"]);
   });
 
   it("population's default is stored and read back beside everything else the manifest says, under either source", () => {
@@ -138,24 +143,25 @@ describe("renderWorktreesDefault", () => {
   const paths = (...names: string[]) => names as ReviewPath[];
 
   it("says why attempts share the main tree", () => {
-    expect(renderWorktreesDefault({ use: "off", reason: "no commit" }, [])).toBe("Task attempts share the main tree: no commit.");
+    expect(renderWorktreesDefault({ use: "off", reason: "no commit" })).toBe("Task attempts share the main tree: no commit.");
   });
 
   it("names the ignored files a worktree lacks, and none that it gets or may never have", () => {
-    const said = renderWorktreesDefault({ use: "on" }, paths(".env", "node_modules", ".claude", "dist"));
+    const said = renderWorktreesDefault({ use: "on", ignored: paths(".env", "node_modules", ".claude", "dist") });
     expect(said).toContain("does not hold what Git ignores, here: .env, dist. ");
     expect(said).toContain('"attemptWorktrees": {"use": "on", "ignoredFiles": ["…"]}');
-    expect(renderWorktreesDefault({ use: "on" }, paths("node_modules"))).toBe("Each Task attempt works in a Git worktree of its own (ADR-0167).");
+    expect(renderWorktreesDefault({ use: "on", ignored: paths("node_modules") })).toBe("Each Task attempt works in a Git worktree of its own (ADR-0167).");
   });
 
   it("says so when what Git ignores is not known", () => {
-    expect(renderWorktreesDefault({ use: "on" }, null)).toContain("which Loom could not list here");
+    const said = renderWorktreesDefault({ use: "on", ignored: null });
+    expect(said).toContain("which Loom could not list here. If a Task needs");
   });
 
   it("counts what is too many to name, and names twelve without counting", () => {
-    const said = renderWorktreesDefault({ use: "on" }, paths(...Array.from({ length: 15 }, (_, index) => `d${index}`)));
+    const said = renderWorktreesDefault({ use: "on", ignored: paths(...Array.from({ length: 15 }, (_, index) => `d${index}`)) });
     expect(said).toContain("d11, 3 more. ");
     expect(said).not.toContain("d12");
-    expect(renderWorktreesDefault({ use: "on" }, paths(...Array.from({ length: 12 }, (_, index) => `d${index}`)))).toContain("d10, d11. ");
+    expect(renderWorktreesDefault({ use: "on", ignored: paths(...Array.from({ length: 12 }, (_, index) => `d${index}`)) })).toContain("d10, d11. ");
   });
 });

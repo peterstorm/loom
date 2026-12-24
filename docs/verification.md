@@ -67,9 +67,10 @@ Population decides once where a TaskGraph's attempts work and freezes the answer
 - the project is not in a Git repository, or the repository has no commit;
 - the repository has submodules: Git leaves their directories empty in a new worktree;
 - the Git directory lies elsewhere and does not name its tree (`git init --separate-git-dir`), where Claude Code isolates no agent;
-- the TaskGraph lies where an agent in a worktree would not find it (a relative `LOOM_STATE_PATH`, or a State File outside the project's harness directory).
+- the TaskGraph lies where an agent in a worktree would not find it: `LOOM_STATE_PATH` is relative, or it is not set and the State File lies outside the project's harness directory;
+- Git fails to answer one of these questions.
 
-A worktree holds the main tree's uncommitted work and its `node_modules`, but nothing else that Git ignores. Population names those files and directories. Declare `{"use": "on", "ignoredFiles": ["…"]}` when a Task needs one that its build does not make, or `{"use": "off", "ignoredFiles": []}` to keep the shared tree. A declared `"on"` is not checked against the list above. A TaskGraph populated before this default existed keeps the shared tree.
+A worktree holds the main tree's uncommitted work and its `node_modules`, but nothing else that Git ignores. Population names those files and directories. Declare `{"use": "on", "ignoredFiles": ["…"]}` when a Task needs one that its build does not make, or `{"use": "off", "ignoredFiles": []}` to keep the shared tree. Population does not check a declared `"on"` against the list above; a spawn is still refused when an agent in a worktree would not find the TaskGraph. A TaskGraph populated before this default existed keeps the shared tree.
 
 ### Runner form
 

@@ -12,7 +12,8 @@ import { projectRootOfCanonicalStatePath } from "../core/engine-owned-paths";
 import { parseReviewPath, type ReviewPath } from "../core/review-packet";
 import { STATE_PATH_VARIABLE } from "../core/state-file-location";
 import { describeCause } from "../utils/describe-cause";
-import { GIT_PROBE_OUTPUT_LIMIT, runGit } from "../utils/git-execution-policy";
+import { GIT_PROBE_OUTPUT_LIMIT, spawnGit } from "../utils/git-execution-policy";
+import { describeGitOutcome, gitCleanNegative, gitExitedWith, gitStdoutText, type GitSpawnOutcome } from "../utils/git-spawn-outcome";
 
 const off = (reason: string): WorktreesDefault => Object.freeze({ use: "off", reason });
 
@@ -25,26 +26,57 @@ export function governsAgentWorktrees(statePath: string, root: string): boolean 
   return override ? isAbsolute(override) : projectRootOfCanonicalStatePath(resolve(statePath)) === root;
 }
 
-/** What Git prints in `root`, or null when it fails. */
-const answers = (root: string, args: readonly string[]): string | null => {
-  try {
-    return runGit(args, { output: "text", cwd: root, maxBuffer: GIT_PROBE_OUTPUT_LIMIT * 64 });
-  } catch {
-    return null;
-  }
-};
+const ask = (root: string, args: readonly string[]) => spawnGit(args, { cwd: root, maxBuffer: GIT_PROBE_OUTPUT_LIMIT * 64 });
 
-/** A main tree whose Git directory lies elsewhere and does not name it back: Claude Code isolates no agent there. */
-const gitDirectoryLosesItsTree = (root: string): boolean =>
+const unanswered = (args: readonly string[], outcome: GitSpawnOutcome): Error => new Error(`git ${args.join(" ")} ${describeGitOutcome(outcome)}`);
+
+/** What Git prints in `root`. Throws, with Git's own diagnosis, when it does not answer. */
+function answer(root: string, args: readonly string[]): string {
+  const outcome = ask(root, args);
+  if (!gitExitedWith(outcome, [0])) throw unanswered(args, outcome);
+  return gitStdoutText(outcome);
+}
+
+/** Whether Git has what `args` asks for, where a silent exit 1 is its "no". Throws like `answer` on any other failure. */
+function has(root: string, args: readonly string[]): boolean {
+  const outcome = ask(root, args);
+  if (gitCleanNegative(outcome)) return false;
+  if (!gitExitedWith(outcome, [0])) throw unanswered(args, outcome);
+  return true;
+}
+
+const withoutCommit = (root: string): string | null =>
+  has(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) ? null : "the repository has no commit to start a worktree from";
+
+/** Git leaves a submodule's directory empty in a new worktree. */
+const withSubmodules = (root: string): string | null =>
+  /^160000 /mu.test(answer(root, ["ls-files", "--stage"])) ? "a new worktree does not hold the files of the repository's submodules" : null;
+
+/** Claude Code isolates no agent in a main tree whose Git directory lies elsewhere and does not name it back. */
+const withLostGitDirectory = (root: string): string | null =>
   !lstatSync(join(root, ".git")).isDirectory()
-  && answers(root, ["rev-parse", "--git-dir"]) === answers(root, ["rev-parse", "--git-common-dir"])
-  && answers(root, ["config", "--get", "core.worktree"]) === null;
+  && answer(root, ["rev-parse", "--git-dir"]) === answer(root, ["rev-parse", "--git-common-dir"])
+  && !has(root, ["config", "--get", "core.worktree"])
+    ? "the repository's Git directory lies elsewhere and does not name this tree"
+    : null;
 
-/** Why a worktree would lack files this project tracks, or null: Git leaves a submodule's directory empty in one. */
-function incompleteWorktree(root: string): string | null {
-  const tracked = answers(root, ["ls-files", "--stage"]);
-  if (tracked === null) return "Git cannot list the files it tracks";
-  return /^160000 /mu.test(tracked) ? "a new worktree does not hold the files of the repository's submodules" : null;
+/** Why the attempts of the repository at `root` cannot be isolated, or null when they can. */
+function obstacle(root: string): string | null {
+  try {
+    return withoutCommit(root) ?? withSubmodules(root) ?? withLostGitDirectory(root);
+  } catch (cause) {
+    return `Loom could not tell whether attempts can be isolated: ${describeCause(cause)}`;
+  }
+}
+
+/** What Git ignores in the main tree, a wholly ignored directory as one path, or null when Git cannot say. */
+function ignoredPaths(root: string): readonly ReviewPath[] | null {
+  const listed = ask(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]);
+  if (!gitExitedWith(listed, [0])) return null;
+  return gitStdoutText(listed).split("\0").flatMap((path) => {
+    const parsed = parseReviewPath(path.replace(/\/$/, ""));
+    return parsed.ok ? [parsed.value] : [];
+  });
 }
 
 /** What the project of the TaskGraph at `statePath` gets when it declares nothing. */
@@ -52,22 +84,6 @@ export function observeWorktreesDefault(statePath: string): WorktreesDefault {
   const main = observeSharedRepositoryRoot(statePath);
   if (!main.ok) return off(main.reason);
   if (!governsAgentWorktrees(statePath, main.root)) return off("an agent in a worktree would not find this TaskGraph");
-  if (answers(main.root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) === null) return off("the repository has no commit to start a worktree from");
-  const incomplete = incompleteWorktree(main.root);
-  if (incomplete !== null) return off(incomplete);
-  try {
-    return gitDirectoryLosesItsTree(main.root)
-      ? off("the repository's Git directory lies elsewhere and does not name this tree")
-      : Object.freeze({ use: "on" });
-  } catch (cause) {
-    return off(`the repository's Git directory cannot be looked at: ${describeCause(cause)}`);
-  }
+  const reason = obstacle(main.root);
+  return reason === null ? Object.freeze({ use: "on", ignored: ignoredPaths(main.root) }) : off(reason);
 }
-
-/** What Git ignores in the main tree, a wholly ignored directory as one path, or null when Git cannot say. */
-export const ignoredPaths = (root: string): readonly ReviewPath[] | null =>
-  answers(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"])
-    ?.split("\0").flatMap((path) => {
-      const parsed = parseReviewPath(path.replace(/\/$/, ""));
-      return parsed.ok ? [parsed.value] : [];
-    }) ?? null;

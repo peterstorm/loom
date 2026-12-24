@@ -14,11 +14,8 @@ import {
   VERIFICATION_MANIFEST_SOURCE_PATH,
   defaultVerificationManifest,
   freezeVerificationManifest,
-  isolatingAttemptsByDefault,
   type I6EraVerificationManifest,
 } from "../../core/verification-manifest";
-import type { WorktreesDefault } from "../../core/attempt-worktrees-setting";
-import { observeWorktreesDefault } from "../../orchestration/attempt-worktrees-default";
 import { frozenReportPaths } from "../../core/verification-manifest-install";
 import { reportPathsRefusal } from "../../orchestration/manifest-report-paths";
 import { readRunBytesNoFollow, resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "../../utils/no-follow-fs";
@@ -172,8 +169,6 @@ export type PopulationAuthority = Readonly<{
   /** The project root the manifest was read from and the pinning scan reads. */
   projectRoot: string;
   manifest: I6EraVerificationManifest;
-  /** What the project got because it declares nothing about it; null when it does. */
-  worktreesDefault: WorktreesDefault | null;
 }>;
 
 export type PopulationAuthorityObservation =
@@ -191,15 +186,7 @@ export function observePopulationAuthority(statePath: string): PopulationAuthori
   const refusal = repositoryRoot.kind === "repository"
     ? reportPathsRefusal(repositoryRoot.root, frozenReportPaths(manifest.value))
     : null;
-  if (refusal !== null) return { ok: false, error: `Verification manifest authority unavailable: ${refusal}` };
-  const worktreesDefault = manifest.value.attemptWorktrees === undefined ? observeWorktreesDefault(statePath) : null;
-  return {
-    ok: true,
-    value: Object.freeze({
-      repositoryRoot,
-      projectRoot: projectRoot.value,
-      manifest: worktreesDefault?.use === "on" ? isolatingAttemptsByDefault(manifest.value) : manifest.value,
-      worktreesDefault,
-    }),
-  };
+  return refusal === null
+    ? { ok: true, value: Object.freeze({ repositoryRoot, projectRoot: projectRoot.value, manifest: manifest.value }) }
+    : { ok: false, error: `Verification manifest authority unavailable: ${refusal}` };
 }

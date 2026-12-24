@@ -18,15 +18,17 @@ import { runningEngineIdentity, StateManager } from "../../state-manager";
 import { productionModelBindingDeps, type ParsedPlan, type PlanBindingDeps } from "./validate-model-bindings";
 import { admitDecomposition, observeRecordedPlan, renderAdmissionFailure } from "./decompose-admission";
 import { renderWorktreesDefault } from "../../core/attempt-worktrees-setting";
-import { ignoredPaths } from "../../orchestration/attempt-worktrees-default";
+import { observeWorktreesDefault } from "../../orchestration/attempt-worktrees-default";
 import { observePopulationAuthority, type CanonicalGitRootObservation, type PopulationAuthority } from "./population-authority";
 import { populationPlanDesignRequirement } from "../../core/plan-design-review";
 import { argumentValue, hasFlag } from "./cli-args";
 import {
   VERIFICATION_MANIFEST_SOURCE_PATH,
   deriveProjectVerificationCoverage,
+  isolatingAttemptsByDefault,
   renderProjectVerificationCoverage,
   type FrozenVerificationManifest,
+  type I6EraVerificationManifest,
 } from "../../core/verification-manifest";
 import { observeSpecIndex } from "../../orchestration/spec-index-observation";
 import { specIndexUnavailableMessage } from "../../core/requirement-coverage";
@@ -200,14 +202,15 @@ async function populateFromDecompose(
     bindingDeps,
   });
   if (admission.kind !== "admitted") return { kind: "error", message: renderAdmissionFailure(admission) };
-  const prepared = preparePopulation(authority.value, existing.value, admission.decompose, admission.plan, parsedArgs.value);
+  const { manifest, notice } = settleAttemptWorktrees(authority.value.manifest, statePath);
+  const prepared = preparePopulation({ ...authority.value, manifest }, existing.value, admission.decompose, admission.plan, parsedArgs.value);
   if (!prepared.ok) return prepared.result;
   const applied = await applyPopulation(
     store, existing.value, prepared.value.command, admission.plan, reply.digest, prepared.value.runnerHint,
   );
   if (!applied.ok) return applied.result;
   announcePinnedEngine(applied.value.state, materialize);
-  return populatedResult(applied.value, prepared.value.manifest, worktreesNotice(authority.value));
+  return populatedResult(applied.value, prepared.value.manifest, notice);
 }
 
 /**
@@ -404,9 +407,18 @@ async function applyPopulation(
   return applied.ok ? { ok: true, value: applied.value } : refusal(applied.message);
 }
 
-/** What a project that declares no `attemptWorktrees` is told about it, or null when it declares it. */
-const worktreesNotice = ({ worktreesDefault, projectRoot }: PopulationAuthority): string | null =>
-  worktreesDefault === null ? null : renderWorktreesDefault(worktreesDefault, worktreesDefault.use === "on" ? ignoredPaths(projectRoot) : []);
+/**
+ * The manifest to freeze, with where attempts work settled for good (ADR-0167),
+ * and what to tell an operator who did not declare it, null when they did.
+ */
+function settleAttemptWorktrees(
+  manifest: I6EraVerificationManifest,
+  statePath: string,
+): Readonly<{ manifest: I6EraVerificationManifest; notice: string | null }> {
+  if (manifest.attemptWorktrees !== undefined) return { manifest, notice: null };
+  const decided = observeWorktreesDefault(statePath);
+  return { manifest: decided.use === "on" ? isolatingAttemptsByDefault(manifest) : manifest, notice: renderWorktreesDefault(decided) };
+}
 
 /** What population reports: the summary and notices on stderr, the frozen verification coverage to the session. */
 function populatedResult(populated: PopulatedGraph, manifest: FrozenVerificationManifest, worktrees: string | null): HookResult {

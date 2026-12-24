@@ -480,6 +480,19 @@ describe("populate-task-graph — protected verification manifest authority", ()
     expect(said.includes("here: .env")).toBe(use === "on");
   });
 
+  it("tells a project whose attempts cannot be isolated why, and freezes no setting", async () => {
+    const dir = tempDir();
+    execFileSync("git", ["init", "--quiet"], { cwd: dir });
+    const plan = modelFreePlan(dir);
+    const statePath = writeState(dir, plan, []);
+    process.chdir(dir);
+
+    expect(await populate(decomposeJson(plan), [])).toMatchObject({
+      kind: "passthrough", systemMessage: expect.stringContaining("Task attempts share the main tree: the repository has no commit to start a worktree from."),
+    });
+    expect((JSON.parse(stateBytes(statePath)) as TaskGraph).verification_manifest).toEqual(defaultVerificationManifest());
+  });
+
   it("prefers the Git root and preserves custom-layout compatibility inside a repository", async () => {
     const dir = tempDir();
     execFileSync("git", ["init", "--quiet"], { cwd: dir });
