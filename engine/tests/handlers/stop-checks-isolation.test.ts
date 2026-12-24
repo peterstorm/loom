@@ -47,7 +47,7 @@ import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../.
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { stateFileJson, task, writeStateFile } from "../fixtures/contract-status-fixtures";
 import { inMemoryBlockCounters } from "../fixtures/stop-check-block-counters";
-import { AFFECTED_REPORT, AFFECTED_RUNNER, CLEAN_EXIT, endingFor, observedRun, parsedRun, SPELL_WRITES_AS_GIVEN } from "../fixtures/stop-check-runners";
+import { AFFECTED_REPORT, AFFECTED_RUNNER, endingFor, FAILED_EXIT, observedRun, parsedRun, SPELL_WRITES_AS_GIVEN } from "../fixtures/stop-check-runners";
 import { talliedResult } from "../fixtures/task-mutation";
 
 const SESSION = "stop-checks-isolation-session";
@@ -159,7 +159,7 @@ function ports(at: Project, outcome: Outcome): StopCheckShellPorts {
   const runnerResult = (command: StopCheckCommand, timedOut: boolean, signal: string | null, bytes: Uint8Array | null): CompletionCheckRunnerResult => {
     if (bytes !== null) reports.set(join(at.root, AFFECTED_REPORT), bytes);
     return observedRun(command, bytes, {
-      ending: outcome.run === "failed-exit" ? { ...CLEAN_EXIT, exitCode: 1 } : endingFor(bytes, timedOut, signal),
+      ending: outcome.run === "failed-exit" ? FAILED_EXIT : endingFor(bytes, timedOut, signal),
       stdoutTail: "affected runner stdout naming ledger > balances",
     });
   };

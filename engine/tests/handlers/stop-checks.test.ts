@@ -67,6 +67,7 @@ import {
   affectedArgv,
   argvOf,
   checkNameOf,
+  CLEAN_EXIT,
   endingFor,
   KEEPS_OPEN_NOWHERE,
   observedRun,
@@ -193,13 +194,14 @@ function fakePorts(root: ReturnType<typeof repositoryRoot>, options: FakeOptions
     ...(options.blocks === undefined ? {} : { presets: options.blocks }),
     clearFails: options.clearFails === true ? ["acceptance"] : [],
   });
-  const runnerResult = (command: StopCheckCommand, timedOut: boolean, signal: string | null, bytes: Uint8Array | null, digestOf?: Uint8Array, exitCode?: number) => {
+  type Ended = Readonly<{ timedOut?: boolean; signal?: string; digestOf?: Uint8Array; exitCode?: number }>;
+  const runnerResult = (command: StopCheckCommand, bytes: Uint8Array | null, { timedOut, signal, digestOf, exitCode }: Ended = {}) => {
     const check = checkNameOf(command);
     const path = join(root, check === "acceptance" ? ACCEPTANCE_REPORT : AFFECTED_REPORT);
     if (bytes === null) reports.delete(path);
     else reports.set(path, bytes);
     return observedRun(command, bytes, {
-      ending: { ...endingFor(bytes, timedOut, signal), ...(exitCode === undefined ? {} : { exitCode }) },
+      ending: exitCode === undefined ? endingFor(bytes, timedOut, signal) : { ...CLEAN_EXIT, exitCode },
       stdoutTail: `${check} runner stdout`,
       ...(digestOf === undefined ? {} : { digestOf }),
     });
@@ -219,19 +221,19 @@ function fakePorts(root: ReturnType<typeof repositoryRoot>, options: FakeOptions
       clock.ms += elapsedMs(run, command.timeoutMs);
       switch (run.kind) {
         case "report":
-          return runnerResult(command, false, null, junit(run.cases), undefined, run.exitCode);
+          return runnerResult(command, junit(run.cases), run.exitCode === undefined ? {} : { exitCode: run.exitCode });
         case "mocha-report":
-          return runnerResult(command, false, null, mochaJunit(root, run.cases));
+          return runnerResult(command, mochaJunit(root, run.cases));
         case "timed-out":
-          return runnerResult(command, true, "SIGKILL", junit([failing("src/partial.test.ts", "partial")]));
+          return runnerResult(command, junit([failing("src/partial.test.ts", "partial")]), { timedOut: true, signal: "SIGKILL" });
         case "killed":
-          return runnerResult(command, false, "SIGTERM", junit([failing("src/partial.test.ts", "partial")]));
+          return runnerResult(command, junit([failing("src/partial.test.ts", "partial")]), { signal: "SIGTERM" });
         case "no-report":
-          return runnerResult(command, false, null, null);
+          return runnerResult(command, null);
         case "report-rewritten":
-          return runnerResult(command, false, null, junit([passing("src/ledger.test.ts", LEDGER_TEST)]), junit([failing("src/ledger.test.ts", LEDGER_TEST)]));
+          return runnerResult(command, junit([passing("src/ledger.test.ts", LEDGER_TEST)]), { digestOf: junit([failing("src/ledger.test.ts", LEDGER_TEST)]) });
         case "not-junit":
-          return runnerResult(command, false, null, new TextEncoder().encode("not xml at all"));
+          return runnerResult(command, new TextEncoder().encode("not xml at all"));
         case "start-failed":
           return parsedRun({ checkId: command.checkId, scope: "wave", outcome: { kind: "spawn-failed", message: `spawn ${command.executable} ENOENT` } });
         case "did-not-complete":

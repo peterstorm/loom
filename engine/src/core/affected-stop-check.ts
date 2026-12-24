@@ -4,6 +4,7 @@
  *   verdict. Each testcase is classified by the Wave Gate's own
  *   `classifyReportTestcase`, so the stop excuses and refuses exactly what
  *   the gate would.
+ * - `judgeFinishedRun` reads that verdict beside the runner's exit code.
  * - `stopCheckBlockDecision` is the whole block-counter transition rule for
  *   every check in `STOP_CHECK_NAMES`, applying `blockAdmission`, the per-check cap gate.
  * - `renderAffectedBlock` and `renderStopChecksBlock` build the one combined
@@ -71,6 +72,20 @@ export const judgeAffectedRun: JudgeAffectedRunFn = (projection, expectation): A
   const allExcused = nonEmpty(excused);
   return allExcused === null ? freeze({ kind: "passed", observed: "some-tests" }) : freeze({ kind: "excused", excused: allExcused });
 };
+
+/** The verdict on a run that ended by itself: its report's, or a failed exit that names no failing test to explain it. */
+export type FinishedRunVerdict = AffectedRunVerdict | Readonly<{ kind: "failed-exit"; exitCode: number | null }>;
+
+/**
+ * Judge a run by its report and its exit code. A pass is no answer when the
+ * runner exited as failed: it may have crashed, or lost a test before reporting
+ * it. A failure in the report explains the exit, an excused one included, so
+ * what else such a run lost goes unseen (ADR-0028).
+ */
+export function judgeFinishedRun(exitCode: number | null, ...report: Parameters<JudgeAffectedRunFn>): FinishedRunVerdict {
+  const verdict = judgeAffectedRun(...report);
+  return verdict.kind === "passed" && exitCode !== 0 ? freeze({ kind: "failed-exit", exitCode }) : verdict;
+}
 
 /** The finding one classified testcase blocks the stop for, if any. */
 function blockingFinding(judged: ReportTestcaseClass): readonly BlockingAffectedFinding[] {

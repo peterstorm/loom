@@ -256,7 +256,7 @@ Whenever any implementation agent stops, claimant or not, the engine runs the te
   - the runner cannot start or does not complete;
   - the runner times out or is killed;
   - the runner leaves no readable report;
-  - the runner exits as failed though its report names no failing test: it crashed, or lost a test before reporting it;
+  - the runner exits as failed though its report names no failing test (it crashed, lost a test before reporting it, or failed a check of its own, such as a coverage threshold); the note gives the exit code;
   - another stop holds the runner lock;
   - the repository root is unavailable;
   - the block counter is unreadable;

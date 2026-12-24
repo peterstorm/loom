@@ -103,10 +103,12 @@ export type RunEnding = Readonly<{ exitCode: number | null; timedOut: boolean; s
 
 export const CLEAN_EXIT: RunEnding = Object.freeze({ exitCode: 0, timedOut: false, signal: null });
 
-/** How a runner that left `report` ends: killed, or with the code its report explains, 1 once a test in it failed. */
+export const FAILED_EXIT: RunEnding = Object.freeze({ ...CLEAN_EXIT, exitCode: 1 });
+
+/** How a fake runner that left `report` ends: killed on a timeout or a signal, else failed when there is no report or it holds a `<failure>` (an `<error>` is not looked for). */
 export function endingFor(report: Uint8Array | null, timedOut = false, signal: string | null = null): RunEnding {
   if (timedOut || signal !== null) return { exitCode: null, timedOut, signal };
-  return report === null || new TextDecoder().decode(report).includes("<failure") ? { ...CLEAN_EXIT, exitCode: 1 } : CLEAN_EXIT;
+  return report === null || new TextDecoder().decode(report).includes("<failure") ? FAILED_EXIT : CLEAN_EXIT;
 }
 
 export type ObservedRunOptions = Readonly<{
