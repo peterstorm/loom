@@ -84,7 +84,8 @@ settles as implemented.**
   directory is on another filesystem can a crash leave a file of its own, `.loom-staged-leaf`, beside the one it was
   writing. In a declared directory that file reads as a conflict until it is deleted. A conflict is an environment fault naming the paths.
 - **Undeclared changes.** They stay in the worktree. A changed file Git does not ignore, outside the declaration, still
-  fails the attempt's byte scope. Subtracting siblings' files from that check is no longer needed. Harness extensions can
+  fails the attempt's byte scope. Subtracting siblings' files from that check is no longer needed. The State File is no attempt's change, whichever tree holds it: it is
+  not copied into a worktree, and its place in the main tree is left out of the check. Harness extensions can
   write folders of their own into a worktree (one wrote a memory folder in the Pi probe); a project ignores those, as it must
   today.
 - **Dependents.** A dependent's worktree is prepared after its blocker's files are installed, so it sees them.
@@ -100,19 +101,46 @@ settles as implemented.**
   or a submodule, so nothing changes for a project that does not isolate its attempts. A stop check that finds no place free is skipped with a note, as when a sibling holds the lock today, and
   `run-tests` waits for one.
 - **Containment.** Edit and Write calls outside the worktree are refused on both harnesses. Where bubblewrap (Linux) or
-  Seatbelt (macOS) works, Bash runs with the main checkout and the shared `node_modules` read-only. Elsewhere
-  isolation still applies, and the run reports that containment is off.
+  Seatbelt (macOS) works, Bash runs with the main checkout, its `node_modules` included, and the shared Git directory
+  read-only. Elsewhere isolation still applies, and each spawn reports that containment is off.
+  - *The shell confines itself; the command is not rewritten.* The first design let a hook put the sandbox before the
+    command. On Claude Code 2.1.354 the user's permission rules are then matched against the rewritten text: a denied
+    `mkdir` ran, and an allowed one had to be approved. The hooks after the call saw the wrapper too, on both harnesses.
+    Instead, every shell first reads `hooks/scripts/confine-bash.sh`: Claude Code sources the session's environment file
+    before each command, a subagent's included, and bash reads `BASH_ENV`, which Loom sets in a Pi subagent's process. In
+    a prepared worktree the shell then starts itself again in the sandbox, with the command it was given. Rules, guards,
+    evidence and transcript all see the command as it was written. Both were probed with real agents. Claude Code names the
+    session's environment file only to a start hook, so that hook records it, and each spawn looks whether the line is still
+    there: a session whose shells skip the script reports containment as off, however well the sandbox works.
+  - *What stays writable.* The worktree, and Git's `worktrees` directory, because `helper run-tests`, `mutation-check` and
+    `owner-check` make worktrees of their own there. Of the attempt's own entry in it, what says whose worktree it is, and
+    the limits themselves, cannot be changed, and no writable directory can be moved away and replaced. A main tree that is
+    itself a linked worktree has its entry there too, and that is read-only as a whole. No helper an agent runs writes the State File. Outside the
+    repository nothing changes: the subagent directory holds the locks and records those helpers write, so its evidence
+    is still protected by the text guards alone, and so is another attempt's entry in `worktrees`.
+  - *Not `git add` or `git commit`.* Objects and refs are read-only. An attempt's brief allows neither.
+  - *Tool caches.* A cache directory inside `node_modules` (`.vite-temp`, `.cache`) is not linked: every tree makes its
+    own. Vitest could not load its configuration through a link into a read-only tree. A package manager's record there,
+    such as `.modules.yaml`, is linked.
+  - *A sandbox that works, but not for one worktree,* fails that worktree's preparation. One that disappears later, or a
+    file of limits that does not start it, stops the agent's commands. None falls back to an unconfined shell.
+  - *Unconfined only when the operator was told.* The spawn and the preparation each look for a sandbox, and the second look
+    may fail where the first did not. An attempt whose spawn reported nothing is then not prepared, and its agent's next
+    call tries again. In Claude Code the spawn leaves its report in the session's files for the hook that prepares.
+  - *Not tried:* a session whose Bash Claude Code itself already sandboxes. A sandbox may not start inside another one.
 - **Clean-up.** A worktree is removed at the first dispatch after its settlement, or when the graph closes; not at the
   settlement itself, because the agent's other stop hooks may still run in it. One that failed, conflicted or lost its agent is kept
   for the retry, and swept when its Task settles or the graph closes. A file of Loom's in the directory Git keeps for the
   worktree names its attempt and the graph that owns it, and so does the Git ref that keeps the attempt's base. Git's lock
   carries the same name while the agent works, but Claude Code unlocks a worktree when its agent ends (probed on 2.1.354),
-  so whose worktree it is is never read from it. A claim that was cut short leaves the attempt recorded without its lock, and is carried out again. One exception: until an attempt claims a worktree Loom made for Pi, the lock names the process that
-  made it, and a sweep clears it once that process has exited. The sweep finds what a crash left without any other record, drops the `worktree-agent-…` branch
+  so whose worktree it is is never read from it. One exception: until an attempt claims a worktree Loom made for Pi, the lock names the process that
+  made it, and a sweep clears it once that process has exited. A claim that was cut short leaves the attempt recorded without its lock, and is
+  carried out again, provided the worktree is still clean. The sweep finds what a crash left without any other record, drops the `worktree-agent-…` branch
   Claude Code leaves behind (one that holds a commit the main tree lacks is kept and reported), and one graph never clears another's attempts in the same repository.
 - **Out of Git's sight.** Git lists an agent's worktree as an untracked directory of the main tree unless the project
   ignores it, and then no baseline of the main tree can be taken. Loom writes a `.gitignore` holding `*` beside the
-  worktrees when there is none.
+  worktrees when there is none. Claude Code makes a worktree a moment before Loom can do that, and the next agent may be
+  spawned in between, so the baselines leave an agent's worktree out whatever Git says of it.
 
 ### Order of work
 Each step is its own pull request.
@@ -148,4 +176,6 @@ The typecheck half of loom#321 follows step 6.
   steps, and the State File lock holds back only Loom.
 - Claude Code's hook order and directory naming are observed, not documented. A smoke test pins them, and a workspace that
   was not prepared refuses writes instead of falling back to the shared tree.
-- Without a sandbox, a Bash command can still write to the main checkout.
+- Without a sandbox, a Bash command can still write to the main checkout. That holds too where Pi finds no bash and uses
+  `sh`, which reads no `BASH_ENV`.
+- A person who runs a command from inside a kept worktree, in a harness session, is confined there as its agent was.

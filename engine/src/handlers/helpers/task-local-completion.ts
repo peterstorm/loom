@@ -7,7 +7,7 @@
  */
 
 import { lstatSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { Task } from "../../types";
 import {
   buildTaskLocalByteObservation,
@@ -27,6 +27,7 @@ import { isEngineOwnedRuntimePath } from "../../core/engine-runtime-paths";
 import type { DomainResult } from "../../core/orchestration-contract";
 import type { SkeletonRecord } from "../../core/skeleton/types";
 import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
+import { siblingTreeOfGraph } from "../../orchestration/attempt-code-root";
 import { readRepositoryLeafNoFollow, type RepositoryLeaf } from "../../orchestration/repository-leaf";
 import { captureDeclaredArtifactBaseline } from "../../utils/declared-artifact-snapshot";
 import { changedRepositoryArtifactsSince } from "../../utils/repository-change-baseline";
@@ -133,17 +134,25 @@ function authorityHead(
 }
 
 /** Project the exact authoritative State File into repository-relative path
- *  authority. A State File outside this repository cannot appear in its Git
- *  change observation and therefore needs no exclusion. */
+ *  authority. An attempt's worktree is judged against a baseline of the main
+ *  tree, which may list the State File there, so one outside the judged tree is
+ *  named by its place in its own. One in no tree of the same repository cannot
+ *  appear in a Git change observation and needs no exclusion. */
 export function authoritativeStateRepositoryPath(
   repositoryRoot: ResolvedBaseDirectory,
   authoritativeStatePath: string,
 ): string | null {
   const absoluteStatePath = resolve(authoritativeStatePath);
-  const fromRoot = relative(repositoryRoot, absoluteStatePath);
-  if (fromRoot === "" || fromRoot === ".." || fromRoot.startsWith("../") ||
-      fromRoot.startsWith("..\\") || isAbsolute(fromRoot)) return null;
-  return canonicalRepositoryPaths(repositoryRoot, [absoluteStatePath], "authoritative State File")[0] ?? null;
+  const holding = holdsPath(repositoryRoot, absoluteStatePath) ? repositoryRoot : siblingTreeOfGraph(repositoryRoot, absoluteStatePath);
+  return holding === null ? null
+    : canonicalRepositoryPaths(holding, [absoluteStatePath], "authoritative State File")[0] ?? null;
+}
+
+function holdsPath(root: ResolvedBaseDirectory, absolutePath: string): boolean {
+  const fromRoot = relative(root, absolutePath);
+  const [first] = fromRoot.split(sep);
+  // An absolute answer names another Windows drive.
+  return first !== "" && first !== ".." && !isAbsolute(fromRoot);
 }
 
 /**

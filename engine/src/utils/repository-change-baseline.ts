@@ -13,6 +13,7 @@ import {
   type DeclaredArtifactBaseline,
 } from "../core/artifact-baseline";
 import { sha256Bytes } from "../core/digest";
+import { isInAgentWorktree } from "../core/engine-owned-paths";
 import { changedPaths } from "./git";
 import type { ResolvedBaseDirectory } from "./no-follow-fs";
 import { canonicalRepositoryPaths, inspectRepositoryPath } from "./repository-path";
@@ -21,6 +22,8 @@ type RepositoryChangeBaseline = ArtifactBaseline<"repository-change">;
 
 /** Git-visible tracked and untracked paths whose worktree/index state differs
  * from HEAD. Ignored files are deliberately outside Loom's review/lint scope.
+ * An agent's worktree is left out whatever Git says of it: Claude Code makes one
+ * a moment before Loom has Git ignore it, and a sibling may be spawned then.
  * Each source runs on the route `changedPathListing` (utils/git.ts) classifies
  * it for, so no clean filter executes while the paths are named. Git answers
  * relative to the root it ran in, so the one repository-path entry point
@@ -30,7 +33,7 @@ export function repositoryChangedPaths(root: ResolvedBaseDirectory): readonly st
     ...changedPaths(root, "worktree"),
     ...changedPaths(root, "index"),
     ...changedPaths(root, "untracked"),
-  ];
+  ].filter((path) => !isInAgentWorktree(path));
   return Object.freeze([...canonicalRepositoryPaths(root, changed, "repository change baseline")].sort());
 }
 

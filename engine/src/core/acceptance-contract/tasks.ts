@@ -20,6 +20,18 @@ export function frozenPaths(contract: Pick<AcceptanceContract, "types" | "accept
     : Object.freeze([acceptance[0], ...acceptance.slice(1)]);
 }
 
+/**
+ * The contract's types file once an Acceptance Freeze covers it: `frozen`, or
+ * `revised` until the next gate re-records its roster. Null while the contract
+ * Task may still change it, and for a contract that shares no types file.
+ */
+export function settledTypesPath({ types, freeze: stamp }: Pick<AcceptanceContract, "types" | "freeze">): string | null {
+  return match(stamp)
+    .with({ state: "awaiting-red" }, () => null)
+    .with({ state: "frozen" }, { state: "revised" }, () => types.kind === "file" ? types.path : null)
+    .exhaustive();
+}
+
 /** One frozen path of a contract, named with the contract that freezes it. */
 export type WriterFrozenPath = Readonly<{ path: string; contract: string }>;
 

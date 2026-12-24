@@ -6,8 +6,8 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { CANONICAL_TASK_GRAPH_PATHS, COMPLETION_REPORT_ROOT, engineOwnedPathClass } from "../core/engine-owned-paths";
-import { isEngineOwnedRuntimePath } from "../core/engine-runtime-paths";
+import { COMPLETION_REPORT_ROOT, engineOwnedPathClass } from "../core/engine-owned-paths";
+import { isCanonicalStatePath } from "../core/engine-runtime-paths";
 import { compareStrings } from "../core/ordering";
 import { parseArtifactDigest, type ArtifactDigest } from "../core/orchestration-contract";
 import type { RunRoot } from "../core/report-run-root";
@@ -154,7 +154,7 @@ function excluded(path: string, completionReports: ReadonlySet<string>): boolean
   return owned === "git-metadata" || owned === "run-directory" ||
     // The State File and the lock and staging leaves its write boundary keeps
     // beside it: an observation made under that lock must equal one outside it.
-    CANONICAL_TASK_GRAPH_PATHS.some((statePath) => isEngineOwnedRuntimePath(path, statePath)) ||
+    isCanonicalStatePath(path) ||
     completionReports.has(path);
 }
 

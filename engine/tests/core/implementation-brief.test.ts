@@ -52,6 +52,7 @@ import { stubbedContracts } from "../../src/orchestration/contract-stub-material
 import { unobservedSkeletons } from "../fixtures/frozen-signatures";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { admittedNote } from "../fixtures/operator-note";
+import { renderSettledTypesNotice } from "../../src/core/settled-types-notice";
 import { ANCHOR_MENTION_SOURCE, ANCHOR_RULE_BRIEF, type AcceptanceContract } from "../../src/core/acceptance-contract";
 import { invariantId, planOwnership } from "../fixtures/owner-obligation";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
@@ -611,6 +612,21 @@ describe("renderImplementationBrief", () => {
       expect(section).toContain("- `brief > AS-001: admitted` (`engine/tests/acceptance/brief.acceptance.test.ts`)");
       expect(section).not.toContain("brief > FR-001: renders");
       expect(section).toContain("only an operator Contract Revision changes a frozen file");
+    });
+
+    it("says under the plan context which types files replaced the plan's sketch, to a Task outside the contract too (ADR-0169)", () => {
+      const planContext = (value: Task, contracts: readonly AcceptanceContract[]): string => {
+        const rendered = renderImplementationBrief(input(value, { contracts }));
+        if (!rendered.ok) throw new Error(rendered.error.message);
+        return rendered.value.prompt.split("## Context from Plan\n\n")[1]?.split("\n\n## Invariant Ownership")[0] ?? "";
+      };
+      const outsider = task({ spec_anchors: [], spec_contributions: [] });
+      const notice = renderSettledTypesNotice([FROZEN_CONTRACT]);
+      expect(notice).toContain("`engine/src/core/brief-contract.ts`");
+      expect(planContext(outsider, [FROZEN_CONTRACT])).toBe(`AD-1: render from protected authority.\n\n${notice}`);
+      expect(planContext(outsider, [CONTRACT])).toBe("AD-1: render from protected authority.");
+      expect(planContext(task({ plan_context: " " }), [FROZEN_CONTRACT]))
+        .toBe(`None recorded for this Task; read the full plan.\n\n${notice}`);
     });
 
     // T3 writes CT-1 in Wave 1 and T6 completes AS-001 in Wave 3, so a Wave 2 Task runs inside the red window.

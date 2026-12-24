@@ -25,7 +25,7 @@ export const KNOWN_HANDLERS: Readonly<Record<string, ReadonlySet<string>>> = {
   ]),
   "post-tool-use": new Set(["lint-file", "type-diagnostics", "record-evidence", "record-orchestration-spawn", "surface-stop-check-notes"]),
   "subagent-start": new Set(["mark-subagent-active"]),
-  "session-start": new Set(["cleanup-stale-subagents", "resume-after-clear", "lint-coverage"]),
+  "session-start": new Set(["cleanup-stale-subagents", "resume-after-clear", "lint-coverage", "confine-bash"]),
   "helper": new Set([
     "populate-task-graph", "write-verification-manifest", "upgrade-spec-trace", "amend-spec-trace", "amend-spec", "revise-contract", "contract-status", "stop-check-plan", "red-then-green-status", "validate-task-graph", "repair-task-graph",
     "store-review-findings", "store-spec-check", "mark-tests-passed",

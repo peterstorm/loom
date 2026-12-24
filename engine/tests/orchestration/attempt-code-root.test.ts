@@ -52,7 +52,7 @@ function worktree(one: ArmedClaudeImplementation, name = "agent-1"): string {
 function prepare(one: ArmedClaudeImplementation): string {
   const path = worktree(one);
   const result = prepareAttempt({
-    mainTree: mainTreeOf(one), worktree: path, declared: [ARMED_ARTIFACT], ignoredFiles: [], attempt: nameOf(one), retries: null,
+    mainTree: mainTreeOf(one), stateFile: one.statePath, worktree: path, declared: [ARMED_ARTIFACT], ignoredFiles: [], unconfinedReported: true, attempt: nameOf(one), retries: null,
   });
   if (!result.ok) throw new Error(describePreparationFailure(result.error));
   return path;

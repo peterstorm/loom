@@ -77,6 +77,7 @@ bun engine/src/cli.ts <hook-type> <handler> [arguments]
 | `type-diagnostics.sh` | PostToolUse: Edit, Write, MultiEdit | Runs the project's incremental type check after a TypeScript edit and reports what no longer typechecks. Advisory; never blocks |
 | `record-orchestration-spawn.sh` | PostToolUse: Task/Agent | Binds an engine-issued request id to the harness's child agent id |
 | `surface-stop-check-notes.sh` | PostToolUse: Task/Agent | Hands the orchestrating session the stop-check notes its agents left |
+| `confine-bash-session.sh` | SessionStart | Has every Bash command of the session read `confine-bash.sh` first, which starts the shell again inside a sandbox when it runs in an attempt's prepared worktree (ADR-0167): the main tree and the shared Git directory are read-only there. Does nothing anywhere else. It records the session's environment file as `<session-id>.bash-environment`, by which each spawn sees whether its agent's shells will read the script, and tells the operator when it cannot set them up |
 | `cleanup-stale-subagents.sh` | SessionStart | Sweeps stale subagent tracking and binding files |
 | `resume-after-clear.sh` | SessionStart: clear | Restores the `/loom` execution context after `/clear` |
 | `lint-coverage.sh` | SessionStart: startup, clear | Tells the model and the user when the session's project has no lint setup or a rule family neither configured nor declined ([ADR-0075](adr/ADR-0075-every-rule-family-is-on-or-declined.md)). Silent for a repository on the user's ignore list; never blocks |
