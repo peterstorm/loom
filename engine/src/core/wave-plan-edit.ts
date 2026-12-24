@@ -70,14 +70,34 @@ export type TaskRescopedEditInput = Readonly<{
   deleted: readonly string[];
   /** Files newly waived for every type the Task reshapes (ADR-0168); none is added by the same edit. */
   waived: readonly string[];
+  /** Paths newly declared May-Change Files (ADR-0174); an added path may be one, a removed or deleted path may not. */
+  mayChange: readonly string[];
   reason: string;
 }>;
+
+/** Why the path lists of one re-scope contradict each other, or null when they do not. */
+function contradictoryPaths(
+  { added, removed, deleted, waived, mayChange }: Readonly<Record<"added" | "removed" | "deleted" | "waived" | "mayChange", readonly string[]>>,
+): string | null {
+  const inBoth = (left: readonly string[], right: readonly string[]) => left.find((path) => right.includes(path));
+  const owedChange = inBoth(mayChange, [...removed, ...deleted]);
+  if (owedChange !== undefined) return `marks ${owedChange} as one that may stay unchanged and removes it or declares its deletion`;
+  const addedWaiver = inBoth(waived, added);
+  if (addedWaiver !== undefined) return `both adds and waives ${addedWaiver}`;
+  const deletedWaiver = inBoth(waived, deleted);
+  if (deletedWaiver !== undefined) return `both waives ${deletedWaiver} and declares its deletion`;
+  const both = inBoth(added, removed);
+  if (both !== undefined) return `both adds and removes ${both}`;
+  const removedDeletion = inBoth(deleted, removed);
+  return removedDeletion === undefined ? null : `both removes ${removedDeletion} and declares its deletion`;
+}
 
 /**
  * A `task-rescoped` edit, or why it is not one: a Wave of at least 1,
  * distinct review paths with at least one change, none both added and removed
  * and none both removed and declared deleted, no waived path that is added or
- * declared deleted (the Task then lists it), a baseline revision that is an
+ * declared deleted (the Task then lists it), no may-change path that is
+ * removed or declared deleted, a baseline revision that is an
  * exact Git commit id when something was added to a baselined Task and null
  * otherwise, sealed paths that are distinct added paths, and a reason
  * `parsePlanEditReason` admits. Whether the Task exists in that Wave, whether
@@ -96,17 +116,15 @@ export function taskRescopedEdit(input: TaskRescopedEditInput): DomainResult<Tas
   if (!deleted.ok) return deleted;
   const waived = distinctPaths(input.waived, "waived");
   if (!waived.ok) return waived;
-  if (added.value.length + removed.value.length + deleted.value.length + waived.value.length === 0) {
-    return fail("adds, removes, deletes and waives nothing");
+  const mayChange = distinctPaths(input.mayChange, "mayChange");
+  if (!mayChange.ok) return mayChange;
+  if ([added, removed, deleted, waived, mayChange].every(({ value }) => value.length === 0)) {
+    return fail("adds, removes, deletes, waives and marks nothing");
   }
-  const addedWaiver = waived.value.find((path) => added.value.includes(path));
-  if (addedWaiver !== undefined) return fail(`both adds and waives ${addedWaiver}`);
-  const deletedWaiver = waived.value.find((path) => deleted.value.includes(path));
-  if (deletedWaiver !== undefined) return fail(`both waives ${deletedWaiver} and declares its deletion`);
-  const both = added.value.find((path) => removed.value.includes(path));
-  if (both !== undefined) return fail(`both adds and removes ${both}`);
-  const removedDeletion = deleted.value.find((path) => removed.value.includes(path));
-  if (removedDeletion !== undefined) return fail(`both removes ${removedDeletion} and declares its deletion`);
+  const contradiction = contradictoryPaths({
+    added: added.value, removed: removed.value, deleted: deleted.value, waived: waived.value, mayChange: mayChange.value,
+  });
+  if (contradiction !== null) return fail(contradiction);
   const revision = input.baselineRevision;
   if (revision !== null && !isExactGitSha(revision)) return fail("baselineRevision must be an exact Git commit id or null");
   if (revision !== null && added.value.length === 0) return fail("baselineRevision must be null when nothing was added");
@@ -117,6 +135,7 @@ export function taskRescopedEdit(input: TaskRescopedEditInput): DomainResult<Tas
   const sealedPaths = nonEmpty(sealed.value);
   const deletedPaths = nonEmpty(deleted.value);
   const waivedPaths = nonEmpty(waived.value);
+  const mayChangePaths = nonEmpty(mayChange.value);
   const reason = parsePlanEditReason(input.reason);
   if (!reason.ok) return fail(`reason ${reason.error}`);
   return freeze({
@@ -130,6 +149,7 @@ export function taskRescopedEdit(input: TaskRescopedEditInput): DomainResult<Tas
       removed: removed.value,
       ...(deletedPaths === null ? {} : { deleted: deletedPaths }),
       ...(waivedPaths === null ? {} : { waived: waivedPaths }),
+      ...(mayChangePaths === null ? {} : { mayChange: mayChangePaths }),
       baselineRevision: revision,
       ...(sealedPaths === null ? {} : { sealed: sealedPaths }),
       reason: reason.value,

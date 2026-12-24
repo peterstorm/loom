@@ -213,7 +213,7 @@ async function settleFailedExactImplementation(
     return processingFailure(message);
   }
   if (settlement.kind === "ignored") return outcome([`loom(pi): ${args.failure}; exact result ignored (${settlement.reason})`]);
-  const remedy = settlementRemedy(authority.taskId, settlement.transition);
+  const remedy = settlementRemedy(authority.taskId, settlement);
   return outcome([
     `loom(pi): ${args.failure} — ${settlement.transition.kind} receipt stored for ${authority.taskId}`,
     ...(remedy === null ? [] : [`loom(pi): ${remedy}`]),

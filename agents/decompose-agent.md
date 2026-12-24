@@ -19,6 +19,7 @@ You turn a feature's spec and plan into a parallel task graph. Your prompt carri
 2. **Read the plan**: architectural decisions, implementation phases, file structure, and any executable-model sections (`## Lifecycles`, `## Pipeline`, `## Invariants`, `## Contracts`).
 3. **If the plan declares a `## Pipeline`**, read the AuthoredDag JSON file it names.
 4. **Find the pinning tests**: for every existing non-test file a Task will declare, Grep the test files that reference it (rule 14), and schedule one of them with the file or in an earlier Wave.
+   Name every declared file the Task may rightly leave unchanged in its `may_change_files` (rule 18).
 5. **Find the callers of what a Task removes**: for every symbol a Task deletes or renames, Grep the repository for it as a whole word in the defining file's language family (rule 15), and put each file that spells it in that Task's `file_list` or a Task it depends on; declare the removal in `removed_symbols`.
    For a removed string-literal member that is not an identifier, Grep its quoted spellings and declare it as `{literal, path, waivers}` (rule 15).
    For every file a Task deletes from the repository, list it in the Task's `file_list` and name it in `deleted_files` (rule 17); a Task replacing a test file lists both, the old one deleted. Grep every file that imports it or names its path (code, docs, configs), and put each in that Task's `file_list` or a Task it depends on, or delete it too in a Task of the same Wave or an earlier one: a deletion has no waiver.

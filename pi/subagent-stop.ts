@@ -483,7 +483,7 @@ async function settleReservedImplementationCrash(
       );
       return [];
     }
-    process.stderr.write(`loom(pi): ${item.taskId} settlement: ${reportSettlement(item.taskId, applied.transition)}\n`);
+    process.stderr.write(`loom(pi): ${item.taskId} settlement: ${reportSettlement(item.taskId, applied)}\n`);
     return [];
   } catch (error) {
     return [
@@ -590,7 +590,7 @@ async function finalizeReservedImplementations(
           continue;
         }
         state = applied.state;
-        if (applied.kind === "applied") logs.push(`${item.taskId} settlement: ${reportSettlement(item.taskId, applied.transition)}`);
+        if (applied.kind === "applied") logs.push(`${item.taskId} settlement: ${reportSettlement(item.taskId, applied)}`);
         if (applied.kind === "ignored" && applied.reason === "stale") {
           logs.push(`late result for ${item.taskId} does not match its current attempt authority — replacement preserved`);
         }

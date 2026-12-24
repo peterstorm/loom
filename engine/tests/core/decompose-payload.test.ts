@@ -48,6 +48,7 @@ const decomposeTask: fc.Arbitrary<DecomposeTask> = fc.record({
   removed_symbols: fc.constant([]),
   reshaped_types: fc.constant([]),
   deleted_files: fc.constant([]),
+  may_change_files: fc.constant([]),
 });
 
 const decomposeInput: fc.Arbitrary<DecomposeInput> = fc.record(
@@ -180,7 +181,7 @@ describe("parseDecomposeInput — a Task is admitted only with every field answe
   });
 
   it("admits an explicit empty answer for every list field and an empty plan_context", () => {
-    const empties = { depends_on: [], judged_paths: [], file_list: [], plan_obligations: [], pinning_waivers: [], removed_symbols: [], reshaped_types: [], deleted_files: [], spec_anchors: [], spec_contributions: [], plan_context: "" };
+    const empties = { depends_on: [], judged_paths: [], file_list: [], plan_obligations: [], pinning_waivers: [], removed_symbols: [], reshaped_types: [], deleted_files: [], may_change_files: [], spec_anchors: [], spec_contributions: [], plan_context: "" };
     fc.assert(fc.property(decomposeInput, (input) => {
       expect(decode(withFirstTask(input, empties)).ok).toBe(true);
     }));
@@ -229,6 +230,9 @@ describe("parseDecomposeInput — a Task is admitted only with every field answe
       ["deleted_files", "src/a.ts"],
       ["deleted_files", null],
       ["deleted_files", [7]],
+      ["may_change_files", "src/a.ts"],
+      ["may_change_files", null],
+      ["may_change_files", [7]],
     );
     fc.assert(fc.property(decomposeInput, wrongField, (input, [field, value]) => {
       expect(decode(withFirstTask(input, { [field]: value })).ok).toBe(false);
@@ -374,6 +378,50 @@ describe("parseDecomposeInput — Declared Deletions are declared files, in file
       const { deleted_files: _omitted, ...rest } = input.tasks[0];
       expect(errorsOf(decode(wireOf({ ...input, tasks: [rest, ...input.tasks.slice(1)] })))).toContain(
         `Task ${input.tasks[0].id}: missing required 'deleted_files' (use [] when the Task deletes no file)`,
+      );
+    }));
+  });
+});
+
+describe("parseDecomposeInput — May-Change Files are declared files that owe no change (loom#366, ADR-0174)", () => {
+  const twoOrMore = fc.uniqueArray(fc.oneof(sourcePath, testPath, docPath), { minLength: 2, maxLength: 5 });
+  /** A file list and some, never all, of its paths, shuffled. */
+  const listAndMarked = twoOrMore.chain((files) => fc.tuple(fc.constant(files), fc.shuffledSubarray(files, { maxLength: files.length - 1 })));
+
+  it("admits some of file_list in any order, and reads it back in file_list order", () => {
+    fc.assert(fc.property(decomposeInput, listAndMarked, (input, [files, marked]) => {
+      const decoded = decode(withFirstTask(input, { file_list: files, may_change_files: marked }));
+      expect(decoded.ok && decoded.value.tasks[0].may_change_files).toEqual(files.filter((path) => marked.includes(path)));
+    }));
+  });
+
+  it("refuses every file of file_list: the Task could settle having done nothing", () => {
+    fc.assert(fc.property(decomposeInput, twoOrMore, (input, files) => {
+      expect(errorsOf(decode(withFirstTask(input, { file_list: files, may_change_files: files })))).toEqual([
+        `Task ${input.tasks[0].id}: may_change_files names every file of file_list; at least one must owe a change, or the Task could settle having done nothing`,
+      ]);
+    }));
+  });
+
+  it("refuses a Declared Deletion: a deletion is a change the Task owes", () => {
+    fc.assert(fc.property(decomposeInput, twoOrMore, (input, files) => {
+      const [gone] = files;
+      expect(errorsOf(decode(withFirstTask(input, { file_list: files, deleted_files: [gone], may_change_files: [gone] })))).toEqual([
+        `Task ${input.tasks[0].id}: may_change_files names '${gone}', which deleted_files names too; a deletion is a change the Task owes`,
+      ]);
+    }));
+  });
+
+  it("refuses a path outside file_list, and never reads an omission as none", () => {
+    fc.assert(fc.property(decomposeInput, twoOrMore, sourcePath, (input, files, stray) => {
+      fc.pre(!files.includes(stray));
+      expect(errorsOf(decode(withFirstTask(input, { file_list: files, may_change_files: [stray] })))).toEqual([
+        `Task ${input.tasks[0].id}: may_change_files[0] '${stray}' is not in this Task's file_list; ` +
+          "a Task may change only a file it declares, so add it to file_list too",
+      ]);
+      const { may_change_files: _omitted, ...rest } = input.tasks[0];
+      expect(errorsOf(decode(wireOf({ ...input, tasks: [rest, ...input.tasks.slice(1)] })))).toContain(
+        `Task ${input.tasks[0].id}: missing required 'may_change_files' (use [] when every declared file must change)`,
       );
     }));
   });
