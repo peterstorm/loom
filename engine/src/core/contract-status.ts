@@ -15,11 +15,11 @@ import { match } from "ts-pattern";
 import type { TaskGraph } from "../types";
 import {
   acceptanceTrend,
-  acceptanceWindow,
   coveredAnchors,
   dueWaves,
   renderAcceptanceStanding,
-  renderAcceptanceWindow,
+  renderUnjudgedWaves,
+  unjudgedWaves,
   type AcceptanceContract,
   type ContractTaskView,
   type GateAcceptanceFacts,
@@ -68,7 +68,7 @@ export const contractStatusView: ContractStatusViewFn = (graph) => {
     covered: coveredStatus(contract, graph.tasks),
     revisions: contract.revisions.length,
     seamDeferral: contract.runtimeSeamDeferral ?? null,
-    window: acceptanceWindow(contract, graph.tasks),
+    unjudged: unjudgedWaves(contract, graph.tasks),
     trend: acceptanceTrend(contract, gates),
   })));
 };
@@ -104,11 +104,7 @@ const seamDeferralLines = ({ seamDeferral }: ContractStatusView): readonly strin
     `${path}: ${seams.join(", ")} — owed by ${owners.map(({ task, wave, module }) => `${task} (Wave ${wave}, ${module})`).join(", ")}`),
 ];
 
-/** The Waves in which the contract is built without a gate judging it, when there are any. */
-const windowLines = ({ window }: ContractStatusView): readonly string[] => {
-  const line = window === null ? null : renderAcceptanceWindow(window);
-  return line === null ? [] : [line];
-};
+const unjudgedLines = ({ unjudged }: ContractStatusView): readonly string[] => unjudged === null ? [] : [renderUnjudgedWaves(unjudged)];
 
 function contractLines(view: ContractStatusView): readonly string[] {
   return [
@@ -116,15 +112,15 @@ function contractLines(view: ContractStatusView): readonly string[] {
     ...freezeLines(view),
     ...seamDeferralLines(view),
     ...view.covered.map(coveredLine),
-    ...windowLines(view),
+    ...unjudgedLines(view),
     ...view.trend.map(renderAcceptanceStanding),
     ...(view.revisions > 0 ? [`revisions: ${view.revisions}`] : []),
   ];
 }
 
-/** Per contract with a gap between the two, when it is first built and first judged: what population tells the operator. */
-export const unjudgedWindowNotice = (graph: TaskGraph): readonly string[] =>
-  Object.freeze(contractStatusView(graph).flatMap((view) => windowLines(view).map((line) => `${view.id}: ${line}`)));
+/** One line for each contract that is built in Waves no gate judges, naming them: what population tells the operator. */
+export const unjudgedWavesNotice = (graph: TaskGraph): readonly string[] =>
+  Object.freeze(contractStatusView(graph).flatMap((view) => unjudgedLines(view).map((line) => `${view.id}: ${line}`)));
 
 /** Per contract, how its acceptance tests stood at Wave `wave`'s gate: what that gate's completion tells the operator. */
 export const waveAcceptanceNotice = (graph: TaskGraph, wave: number): readonly string[] =>

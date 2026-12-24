@@ -6,7 +6,7 @@
  * orchestration it is ordinary code.
  */
 
-import type { AcceptanceStanding, AcceptanceTestcase, AcceptanceWindow, FrozenPathDigest, RuntimeSeamDeferral } from "./acceptance-contract";
+import type { AcceptanceStanding, AcceptanceTestcase, FrozenPathDigest, RuntimeSeamDeferral, UnjudgedWaves } from "./acceptance-contract";
 import type { NonEmpty } from "./orchestration-contract";
 import type { TaskGraph } from "../types";
 
@@ -46,10 +46,9 @@ export type ContractStatusView = Readonly<{
   /** The runtime-seam check the contract still owes at its first GREEN
    *  judgement (ADR-0140), or null when it owes none. */
   seamDeferral: RuntimeSeamDeferral | null;
-  /** When Tasks first build toward the contract and when a gate first requires
-   *  a test of it to pass, or null while nobody claims what it covers. */
-  window: AcceptanceWindow | null;
-  /** How many of its acceptance tests passed at each completed gate that ran them. */
+  /** The Waves that build toward the contract before any gate requires a test of it, or null when there are none. */
+  unjudged: UnjudgedWaves | null;
+  /** How its acceptance tests stood at each completed gate that ran them. */
   trend: readonly AcceptanceStanding[];
 }>;
 

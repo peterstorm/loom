@@ -7,96 +7,104 @@
  * is read from there and nothing new is recorded. It never blocks. Pure.
  */
 
+import { match } from "ts-pattern";
 import type { NonEmpty } from "../orchestration-contract";
-import type { AcceptanceReportFacts } from "./gate";
+import { collectedIn, isObservedPassing, sameTestcase, type AcceptanceReportFacts, type TestcaseRef } from "./gate";
 import { freeze, nonEmpty } from "./kernel";
 import type { AcceptanceContract, ContractTaskView } from "./model";
-import { coveredAnchors, dueWaves } from "./tasks";
+import { claims, coveredAnchors, dueWaves } from "./tasks";
 
 /** What one completed Wave Gate observed of the acceptance files. */
 export type GateAcceptanceFacts = Readonly<{ wave: number; facts: readonly AcceptanceReportFacts[] }>;
 
-/** Acceptance tests that passed at the last gate that ran them and no longer do. */
-export type AcceptanceRegression = Readonly<{ passedAt: number; testcases: NonEmpty<Readonly<{ file: string; name: string }>> }>;
-
-/** One contract's acceptance tests at one completed gate. */
-export type AcceptanceStanding = Readonly<{
-  wave: number;
-  passing: number;
-  total: number;
-  regression: AcceptanceRegression | null;
+/** One acceptance test at one gate. `regressed`: it does not pass, and did at the last gate before this one that ran the contract's tests. */
+export type AcceptanceTestStanding = TestcaseRef & Readonly<{
+  state: Readonly<{ kind: "passing" }> | Readonly<{ kind: "failing" }> | Readonly<{ kind: "regressed"; passedAt: number }>;
 }>;
 
-type ObservedTest = Readonly<{ file: string; name: string; passed: boolean }>;
+/** One contract's acceptance tests at one completed gate that ran any of them. */
+export type AcceptanceStanding = Readonly<{ wave: number; tests: NonEmpty<AcceptanceTestStanding> }>;
 
-const testKey = ({ file, name }: Readonly<{ file: string; name: string }>): string => JSON.stringify([file, name]);
-
-/** Each collected test of the contract's files, once: passed when any check's report shows it passing, as the gate judges it. */
-function observedTests({ acceptance }: Pick<AcceptanceContract, "acceptance">, facts: readonly AcceptanceReportFacts[]): ReadonlyMap<string, ObservedTest> {
-  const paths = new Set(acceptance.map(({ path }) => path));
-  const tests = facts
-    .flatMap((fact) => fact.kind === "projected" ? fact.testcases : [])
-    .filter(({ file, collectionError }) => paths.has(file) && !collectionError);
-  const passed = new Set(tests.filter(({ outcome }) => outcome === "passed").map(testKey));
-  return new Map(tests.map((test) => [testKey(test), { file: test.file, name: test.name, passed: passed.has(testKey(test)) }]));
-}
-
-function regressionSince(previous: Readonly<{ wave: number; tests: ReadonlyMap<string, ObservedTest> }> | undefined, now: ReadonlyMap<string, ObservedTest>): AcceptanceRegression | null {
-  if (previous === undefined) return null;
-  const testcases = nonEmpty([...now]
-    .filter(([key, { passed }]) => !passed && previous.tests.get(key)?.passed === true)
-    .map(([, { file, name }]) => freeze({ file, name })));
-  return testcases === null ? null : freeze({ passedAt: previous.wave, testcases });
+/** Each collected test of the contract's files, once, with its state against the standing before it. */
+function standingAt(
+  { acceptance }: Pick<AcceptanceContract, "acceptance">,
+  { wave, facts }: GateAcceptanceFacts,
+  previous: AcceptanceStanding | undefined,
+): AcceptanceStanding | null {
+  const observed = facts.flatMap((fact) => fact.kind === "projected" ? fact.testcases : []);
+  const collected = acceptance.flatMap((file) => collectedIn(file, observed));
+  const passedBefore = (test: TestcaseRef): boolean =>
+    previous?.tests.some((earlier) => sameTestcase(earlier, test) && earlier.state.kind === "passing") ?? false;
+  const stateOf = (test: TestcaseRef): AcceptanceTestStanding["state"] => {
+    if (isObservedPassing(observed, test)) return { kind: "passing" };
+    return previous !== undefined && passedBefore(test) ? { kind: "regressed", passedAt: previous.wave } : { kind: "failing" };
+  };
+  const tests = nonEmpty(collected
+    .filter((test, index) => collected.findIndex((other) => sameTestcase(other, test)) === index)
+    .map(({ file, name }) => freeze({ file, name, state: freeze(stateOf({ file, name })) })));
+  return tests === null ? null : freeze({ wave, tests });
 }
 
 /**
  * The contract's standing at every gate that ran any of its tests, in the
- * order of `gates`. Each is compared with the one before it; a test only one
- * of the two ran (a Contract Revision renamed it) is no regression.
+ * order of `gates`, each compared with the one before it. Tests are matched by
+ * file and name: one a Contract Revision renamed is new, and one it made
+ * stricter under the same name reads as regressed.
  */
 export function acceptanceTrend(
   contract: Pick<AcceptanceContract, "acceptance">,
   gates: readonly GateAcceptanceFacts[],
 ): readonly AcceptanceStanding[] {
-  const observed = gates
-    .map(({ wave, facts }) => ({ wave, tests: observedTests(contract, facts) }))
-    .filter(({ tests }) => tests.size > 0);
-  return Object.freeze(observed.map(({ wave, tests }, index) => freeze({
-    wave,
-    passing: [...tests.values()].filter(({ passed }) => passed).length,
-    total: tests.size,
-    regression: regressionSince(observed[index - 1], tests),
-  })));
+  return Object.freeze(gates.reduce<readonly AcceptanceStanding[]>((standings, gate) => {
+    const standing = standingAt(contract, gate, standings.at(-1));
+    return standing === null ? standings : [...standings, standing];
+  }, []));
 }
 
 /** The operator line of one standing. */
-export function renderAcceptanceStanding({ wave, passing, total, regression }: AcceptanceStanding): string {
-  const standing = `${passing} of ${total} acceptance tests pass at Wave ${wave}`;
-  return regression === null
-    ? standing
-    : `${standing}; passed at Wave ${regression.passedAt} and no longer do: ` +
-      regression.testcases.map(({ file, name }) => `${file} › ${name}`).join("; ");
+export function renderAcceptanceStanding({ wave, tests }: AcceptanceStanding): string {
+  const passing = tests.filter(({ state }) => state.kind === "passing").length;
+  const regressed = tests.flatMap(({ file, name, state }) => match(state)
+    .with({ kind: "regressed" }, ({ passedAt }) => [`${file} › ${name} (passed at Wave ${passedAt})`])
+    .with({ kind: "passing" }, { kind: "failing" }, () => [])
+    .exhaustive());
+  const standing = `${passing} of ${tests.length} acceptance tests pass at Wave ${wave}`;
+  return regressed.length === 0 ? standing : `${standing}; no longer passing: ${regressed.join("; ")}`;
 }
 
 /** A Task as the window reads it: its claims, and the Requirements it only contributes to. */
 export type AcceptanceWindowTask = ContractTaskView & Readonly<{ spec_contributions?: readonly string[] }>;
 
-/** The Wave whose Tasks first build toward a contract, and the first Wave whose gate requires any of its tests to pass. */
-export type AcceptanceWindow = Readonly<{ builtFrom: number; judgedFrom: number }>;
+/** Waves that build toward a contract without any gate requiring a test of it: from `builtFrom`, up to but not including `judgedFrom`. */
+export type UnjudgedWaves = Readonly<{ builtFrom: number; judgedFrom: number }>;
 
-/** The contract's window, or null while nobody claims a Requirement it covers. */
-export function acceptanceWindow(contract: AcceptanceContract, tasks: readonly AcceptanceWindowTask[]): AcceptanceWindow | null {
-  const due = Object.values(dueWaves(contract, tasks));
-  if (due.length === 0) return null;
-  const covered = new Set(coveredAnchors(contract));
-  const building = tasks.filter(({ id, spec_anchors, spec_contributions }) =>
-    id !== contract.contractTask && [...spec_anchors ?? [], ...spec_contributions ?? []].some((anchor) => covered.has(anchor)));
-  return freeze({ builtFrom: Math.min(...building.map(({ wave }) => wave)), judgedFrom: Math.min(...due) });
+/**
+ * The first Wave whose gate can require a test of the contract, or null when
+ * none can. A gate requires a test once every Requirement it names is due, so
+ * a frozen roster decides it exactly. Before the freeze no test is known, and
+ * the earliest due Requirement is the earliest Wave it can be.
+ */
+function firstJudgedWave(contract: AcceptanceContract, tasks: readonly ContractTaskView[]): number | null {
+  const due = dueWaves(contract, tasks);
+  const required = contract.freeze.state === "frozen"
+    ? contract.freeze.roster.map(({ anchors }) => Math.max(...anchors.map((anchor) => due[anchor] ?? Number.POSITIVE_INFINITY)))
+    : Object.values(due);
+  const first = Math.min(...required);
+  return Number.isFinite(first) ? first : null;
 }
 
-/** The operator line of a window that leaves Waves unjudged, or null when the first building Wave is judged. */
-export function renderAcceptanceWindow({ builtFrom, judgedFrom }: AcceptanceWindow): string | null {
-  return judgedFrom === builtFrom
-    ? null
-    : `built from Wave ${builtFrom}, but no gate requires an acceptance test to pass before Wave ${judgedFrom}`;
+/** The Waves that build toward the contract before any gate judges it, or null when there are none. */
+export function unjudgedWaves(contract: AcceptanceContract, tasks: readonly AcceptanceWindowTask[]): UnjudgedWaves | null {
+  const judgedFrom = firstJudgedWave(contract, tasks);
+  if (judgedFrom === null) return null;
+  const covered = coveredAnchors(contract);
+  const builtFrom = Math.min(...tasks
+    .filter(({ id, spec_anchors, spec_contributions }) =>
+      claims(contract, { id, spec_anchors: [...spec_anchors ?? [], ...spec_contributions ?? []] }, covered))
+    .map(({ wave }) => wave));
+  return builtFrom < judgedFrom ? freeze({ builtFrom, judgedFrom }) : null;
 }
+
+/** The operator line of a contract's unjudged Waves. */
+export const renderUnjudgedWaves = ({ builtFrom, judgedFrom }: UnjudgedWaves): string =>
+  `built from Wave ${builtFrom}, but no gate requires an acceptance test to pass before Wave ${judgedFrom}`;

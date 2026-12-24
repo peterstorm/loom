@@ -4,16 +4,16 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   acceptanceTrend,
-  acceptanceWindow,
   renderAcceptanceStanding,
-  renderAcceptanceWindow,
+  renderUnjudgedWaves,
+  unjudgedWaves,
   unprojectableFacts,
   type AcceptanceReportFacts,
   type GateAcceptanceFacts,
 } from "../../src/core/acceptance-contract";
 import type { ReportTestcaseOutcome } from "../../src/core/structured-test-report";
 import { digest, projectedFacts } from "../fixtures/acceptance-fixtures";
-import { contract, surface, task } from "../fixtures/contract-status-fixtures";
+import { contract, frozenPaths, surface, task } from "../fixtures/contract-status-fixtures";
 
 const INGRESS = surface("ingress");
 const FILE = INGRESS.acceptance;
@@ -24,90 +24,116 @@ const report = (outcomes: Readonly<Record<string, ReportTestcaseOutcome>>, file 
 const gate = (wave: number, ...facts: readonly AcceptanceReportFacts[]): GateAcceptanceFacts => ({ wave, facts });
 const trend = (...gates: readonly GateAcceptanceFacts[]) => acceptanceTrend(INGRESS_CONTRACT, gates);
 
+const PASSING = { kind: "passing" } as const;
+const FAILING = { kind: "failing" } as const;
+const regressed = (passedAt: number) => ({ kind: "regressed", passedAt }) as const;
+const tested = (name: string, state: ReturnType<typeof regressed> | typeof PASSING | typeof FAILING, file = FILE) => ({ file, name, state });
+
 describe("a contract's acceptance trend", () => {
-  it("counts the tests that pass at each gate, and names each one that passed at the gate before and no longer does", () => {
+  it("gives each test's state at each gate, and names one that passed at the gate before and no longer does", () => {
     expect(trend(
       gate(1, report({ a: "failed", b: "failed" })),
       gate(2, report({ a: "passed", b: "passed" })),
       gate(3, report({ a: "failed", b: "passed" })),
       gate(4, report({ a: "failed", b: "skipped" })),
     )).toEqual([
-      { wave: 1, passing: 0, total: 2, regression: null },
-      { wave: 2, passing: 2, total: 2, regression: null },
-      { wave: 3, passing: 1, total: 2, regression: { passedAt: 2, testcases: [{ file: FILE, name: "a" }] } },
-      { wave: 4, passing: 0, total: 2, regression: { passedAt: 3, testcases: [{ file: FILE, name: "b" }] } },
+      { wave: 1, tests: [tested("a", FAILING), tested("b", FAILING)] },
+      { wave: 2, tests: [tested("a", PASSING), tested("b", PASSING)] },
+      { wave: 3, tests: [tested("a", regressed(2)), tested("b", PASSING)] },
+      { wave: 4, tests: [tested("a", FAILING), tested("b", regressed(3))] },
     ]);
   });
 
   it("compares with the last gate that ran the contract's tests, not with one that ran none of them", () => {
-    const standings = trend(
+    expect(trend(
       gate(2, report({ a: "passed" })),
       gate(3, report({ a: "failed" }, "tests/other.acceptance.test.ts"), unprojectableFacts("project:unit", digest("b"), "not JUnit")),
       gate(4, report({ a: "failed" })),
-    );
-    expect(standings.map(({ wave }) => wave)).toEqual([2, 4]);
-    expect(standings[1]!.regression).toEqual({ passedAt: 2, testcases: [{ file: FILE, name: "a" }] });
+    )).toEqual([{ wave: 2, tests: [tested("a", PASSING)] }, { wave: 4, tests: [tested("a", regressed(2))] }]);
+  });
+
+  it("tells apart tests of one name in two acceptance files", () => {
+    const SECOND = "tests/second.acceptance.test.ts";
+    const two = contract({ id: "CT-1", surface: INGRESS, anchors: ["AS-001"], freeze: { state: "awaiting-red" },
+      acceptance: [{ path: FILE, anchors: ["AS-001"] }, { path: SECOND, anchors: ["AS-002"] }] });
+    expect(acceptanceTrend(two, [
+      gate(1, report({ a: "passed" }), report({ a: "passed" }, SECOND)),
+      gate(2, report({ a: "passed" }), report({ a: "failed" }, SECOND)),
+    ])[1]).toEqual({ wave: 2, tests: [tested("a", PASSING), tested("a", regressed(1), SECOND)] });
   });
 
   it("counts a test two checks report once, passing when either shows it passing", () => {
-    expect(trend(gate(2, report({ a: "failed" }), report({ a: "passed" })))).toEqual([{ wave: 2, passing: 1, total: 1, regression: null }]);
-    expect(trend(gate(2, report({ a: "passed" }), report({ a: "failed" })))).toEqual([{ wave: 2, passing: 1, total: 1, regression: null }]);
+    for (const reports of [[report({ a: "failed" }), report({ a: "passed" })], [report({ a: "passed" }), report({ a: "failed" })]]) {
+      expect(trend(gate(2, ...reports))).toEqual([{ wave: 2, tests: [tested("a", PASSING)] }]);
+    }
   });
 
-  it("counts no collection error as a test, and no test that a Contract Revision added or renamed as a regression", () => {
+  it("counts no collection error as a test, and a renamed test as new", () => {
     const broken: AcceptanceReportFacts = {
       kind: "projected", checkId: "project:acceptance", reportDigest: digest("a"), otherFailures: 0,
       testcases: [{ file: FILE, name: FILE, outcome: "failed", failureType: null, collectionError: true }],
     };
     expect(trend(gate(1, broken))).toEqual([]);
-    expect(trend(gate(1, report({ old: "passed" })), gate(2, report({ renamed: "failed" })))[1]!.regression).toBeNull();
+    expect(trend(gate(1, report({ old: "passed" })), gate(2, report({ renamed: "failed" })))[1]).toEqual({ wave: 2, tests: [tested("renamed", FAILING)] });
   });
 
-  it("holds for any history: a regression is a failing test that passed one standing earlier, and nothing else is", () => {
+  it("holds for any history: a test is regressed exactly when it does not pass and did one standing earlier", () => {
     const outcomes = fc.dictionary(fc.constantFrom("a", "b", "c", "d"), fc.constantFrom<ReportTestcaseOutcome>("passed", "failed", "skipped"), { minKeys: 1 });
     fc.assert(fc.property(fc.array(outcomes, { maxLength: 6 }), (waves) => {
       const standings = trend(...waves.map((wave, index) => gate(index + 1, report(wave))));
-      expect(standings).toHaveLength(waves.length);
-      standings.forEach(({ passing, total, regression }, index) => {
-        expect(passing).toBeLessThanOrEqual(total);
-        const named = new Set((regression?.testcases ?? []).map(({ name }) => name));
-        expect(named.size).toBeLessThanOrEqual(total - passing);
-        for (const [name, outcome] of Object.entries(waves[index]!)) {
-          expect(named.has(name)).toBe(outcome !== "passed" && waves[index - 1]?.[name] === "passed");
-        }
-      });
+      expect(standings.map(({ tests }) => tests.map(({ name }) => name))).toEqual(waves.map((wave) => Object.keys(wave)));
+      standings.forEach(({ tests }, index) => tests.forEach(({ name, state }) => {
+        expect(state.kind === "passing").toBe(waves[index]![name] === "passed");
+        expect(state.kind === "regressed").toBe(waves[index]![name] !== "passed" && waves[index - 1]?.[name] === "passed");
+      }));
     }));
   });
 });
 
-describe("a contract's window", () => {
+describe("the Waves that build a contract before any gate judges it", () => {
   const T1 = task("T1", 1, [INGRESS.types, FILE], []);
   const contributing = (id: string, wave: number, anchors: readonly string[]) =>
     ({ ...task(id, wave, [`src/${id}.ts`]), spec_contributions: [...anchors] });
+  const wired = task("T9", 7, ["src/main.ts"], ["AS-001"]);
 
-  it("runs from the first Wave that claims or contributes to what it covers to the first Wave whose gate judges a test", () => {
-    const wired = task("T9", 7, ["src/main.ts"], ["AS-001"]);
+  it("run from the first Wave that claims or contributes to what it covers to the first due Wave", () => {
     const later = task("T10", 8, ["src/late.ts"], ["AS-002"]);
-    expect(acceptanceWindow(INGRESS_CONTRACT, [T1, contributing("T2", 2, ["AS-001"]), wired, later])).toEqual({ builtFrom: 2, judgedFrom: 7 });
-    expect(acceptanceWindow(INGRESS_CONTRACT, [T1, contributing("T2", 2, ["FR-009"]), wired])).toEqual({ builtFrom: 7, judgedFrom: 7 });
+    expect(unjudgedWaves(INGRESS_CONTRACT, [T1, contributing("T2", 2, ["AS-001"]), wired, later])).toEqual({ builtFrom: 2, judgedFrom: 7 });
   });
 
-  it("never counts the contract Task as building toward it, and is null while nobody claims what it covers", () => {
+  it("are none when its first building Wave is judged, and none while nobody claims what it covers", () => {
+    expect(unjudgedWaves(INGRESS_CONTRACT, [T1, contributing("T2", 2, ["FR-009"]), wired])).toBeNull();
+    expect(unjudgedWaves(INGRESS_CONTRACT, [T1, contributing("T2", 2, ["AS-001"])])).toBeNull();
+  });
+
+  it("never start at the contract Task, which writes the tests", () => {
     const writer = { ...T1, spec_contributions: ["AS-001", "AS-002"] };
-    expect(acceptanceWindow(INGRESS_CONTRACT, [writer, task("T2", 3, ["src/a.ts"], ["AS-001"])])).toEqual({ builtFrom: 3, judgedFrom: 3 });
-    expect(acceptanceWindow(INGRESS_CONTRACT, [writer, contributing("T2", 2, ["AS-001"])])).toBeNull();
+    expect(unjudgedWaves(INGRESS_CONTRACT, [writer, wired])).toBeNull();
+  });
+
+  it("once frozen, end where every Requirement some test names is due, not where one of them is", () => {
+    type Named = readonly [string, ...string[]];
+    const entry = (anchors: Named) => ({ file: FILE, name: anchors.join(": "), anchors });
+    const frozen = (first: Named, ...rest: readonly Named[]) => contract({
+      id: "CT-1", surface: INGRESS, anchors: ["AS-001", "AS-002"],
+      freeze: { state: "frozen", wave: 1, paths: frozenPaths(INGRESS, "a"), roster: [entry(first), ...rest.map(entry)] },
+    });
+    const tasks = [T1, task("T2", 2, ["src/a.ts"], ["AS-001"]), task("T3", 5, ["src/b.ts"], ["AS-002"])];
+    expect(unjudgedWaves(frozen(["AS-001", "AS-002"]), tasks)).toEqual({ builtFrom: 2, judgedFrom: 5 });
+    expect(unjudgedWaves(frozen(["AS-001", "AS-002"], ["AS-001"]), tasks)).toBeNull();
+    // A test naming a Requirement nobody claims is never required.
+    expect(unjudgedWaves(frozen(["AS-001", "AS-002"]), tasks.slice(0, 2))).toBeNull();
   });
 });
 
 describe("the operator lines", () => {
   it("say how many pass, and since when the others stopped", () => {
-    expect(renderAcceptanceStanding({ wave: 4, passing: 5, total: 7, regression: null })).toBe("5 of 7 acceptance tests pass at Wave 4");
-    expect(renderAcceptanceStanding({ wave: 4, passing: 5, total: 7, regression: { passedAt: 3, testcases: [{ file: FILE, name: "a" }, { file: FILE, name: "b" }] } }))
-      .toBe(`5 of 7 acceptance tests pass at Wave 4; passed at Wave 3 and no longer do: ${FILE} › a; ${FILE} › b`);
+    expect(renderAcceptanceStanding({ wave: 4, tests: [tested("a", PASSING), tested("b", FAILING)] })).toBe("1 of 2 acceptance tests pass at Wave 4");
+    expect(renderAcceptanceStanding({ wave: 4, tests: [tested("a", regressed(3)), tested("b", PASSING), tested("c", regressed(3))] }))
+      .toBe(`1 of 3 acceptance tests pass at Wave 4; no longer passing: ${FILE} › a (passed at Wave 3); ${FILE} › c (passed at Wave 3)`);
   });
 
-  it("say where a contract is built unjudged, and nothing when its first building Wave is judged", () => {
-    expect(renderAcceptanceWindow({ builtFrom: 2, judgedFrom: 7 })).toBe("built from Wave 2, but no gate requires an acceptance test to pass before Wave 7");
-    expect(renderAcceptanceWindow({ builtFrom: 2, judgedFrom: 2 })).toBeNull();
+  it("name the Waves nothing judges", () => {
+    expect(renderUnjudgedWaves({ builtFrom: 2, judgedFrom: 7 })).toBe("built from Wave 2, but no gate requires an acceptance test to pass before Wave 7");
   });
 });

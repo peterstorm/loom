@@ -128,12 +128,12 @@ export {
 } from "./stop-check";
 export {
   acceptanceTrend,
-  acceptanceWindow,
   renderAcceptanceStanding,
-  renderAcceptanceWindow,
+  renderUnjudgedWaves,
+  unjudgedWaves,
   type AcceptanceStanding,
-  type AcceptanceWindow,
   type GateAcceptanceFacts,
+  type UnjudgedWaves,
 } from "./trend";
 export {
   pendingFreezeAdvisories,

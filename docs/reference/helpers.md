@@ -64,7 +64,7 @@ It takes no arguments. For each Acceptance Contract, in TaskGraph order, it prin
 - when the contract owes a deferred runtime-seam check ([ADR-0140](../adr/ADR-0140-a-runtime-seam-a-later-wave-writes-is-checked-at-the-first-green-judgement.md)), `runtime seams deferred at Wave N; checked at the first GREEN judgement` followed by each deferred acceptance file as `<file>: <seams> — owed by Tn (Wave N, <support module>), …`;
 - each covered Requirement as `AS-00n due Wave N` (the latest Wave of a Task that claims it) or `AS-00n unclaimed`;
 - when Tasks build toward the contract in Waves no gate judges, `built from Wave N, but no gate requires an acceptance test to pass before Wave M` (population says the same line);
-- one line per completed Wave Gate that ran its acceptance tests, `k of n acceptance tests pass at Wave N`, followed by `; passed at Wave M and no longer do: <file> › <name>; …` when a test turned red again. The gate's `done` action says its own Wave's line in `acceptanceStanding`. A red test whose Requirements are not due does not block;
+- one line per completed Wave Gate that ran its acceptance tests, `k of n acceptance tests pass at Wave N`, followed by `; no longer passing: <file> › <name> (passed at Wave M); …` when a test turned red again. Tests are matched by file and name, so one a Contract Revision made stricter is named too. The gate's `done` action says its own Wave's line in `acceptanceStanding`. A red test whose Requirements are not due does not block;
 - `revisions: k` when the contract has any Contract Revision.
 
 A TaskGraph without contracts prints the single line `no Acceptance Contracts`. It exits 0, or 1 on the [shared refusals](#shared-behaviour).

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import * as acceptanceContract from "../../src/core/acceptance-contract";
 import { dueWaves as ownedDueWaves } from "../../src/core/acceptance-contract/tasks";
 import type { AcceptanceContract, AcceptanceTestcase, FrozenPathDigest } from "../../src/core/acceptance-contract";
-import { contractStatusView, renderContractStatus, unjudgedWindowNotice, waveAcceptanceNotice } from "../../src/core/contract-status";
+import { contractStatusView, renderContractStatus, unjudgedWavesNotice, waveAcceptanceNotice } from "../../src/core/contract-status";
 import { NO_ACCEPTANCE_CONTRACTS } from "../../src/core/contract-status-types";
 import {
   isPureModule,
@@ -238,7 +238,7 @@ describe("renderContractStatus", () => {
       wave_gate_history: [archived(1, "failed"), archived(2, "passed"), completedWaveGateFixture({ runId: "run.wave-3", wave: 3 }), archived(4, "failed")],
     };
     const WINDOW = "built from Wave 2, but no gate requires an acceptance test to pass before Wave 4";
-    const REGRESSED = `0 of 1 acceptance tests pass at Wave 4; passed at Wave 2 and no longer do: ${ACCEPTANCE} › AS-001: wins`;
+    const REGRESSED = `0 of 1 acceptance tests pass at Wave 4; no longer passing: ${ACCEPTANCE} › AS-001: wins (passed at Wave 2)`;
 
     it("the contract shows its unjudged Waves, then how its tests stood at each gate that ran them", () => {
       expect(renderContractStatus(run)).toEqual([
@@ -259,8 +259,8 @@ describe("renderContractStatus", () => {
     });
 
     it("population is told each contract's unjudged Waves, and nothing for one judged where it is first built", () => {
-      expect(unjudgedWindowNotice(built)).toEqual([`CT-1: ${WINDOW}`]);
-      expect(unjudgedWindowNotice(graph([task("T1", 1), task("T3", 2, ["AS-001"])], built.acceptance_contracts))).toEqual([]);
+      expect(unjudgedWavesNotice(built)).toEqual([`CT-1: ${WINDOW}`]);
+      expect(unjudgedWavesNotice(graph([task("T1", 1), task("T3", 2, ["AS-001"])], built.acceptance_contracts))).toEqual([]);
     });
   });
 
