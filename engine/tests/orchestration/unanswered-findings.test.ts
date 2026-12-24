@@ -65,6 +65,12 @@ describe("unansweredAttempts", () => {
     ]);
   });
 
+  it("sends the reader to the transcript only for what could not be told apart", () => {
+    const rendered = (answer: string) => renderUnansweredReport(unansweredReport(run([{ request: request(1), answer }, { request: request(2), answer: CLEAN }]))!).split("\n").slice(1);
+    expect(rendered(REPORTED)).toEqual(["- [critical] src/a.ts:4 — lost critical (code-reviewer, transcripts/slot-1/attempt-1.raw)"]);
+    expect(rendered("no JSON at all")).toEqual(["- code-reviewer: read transcripts/slot-1/attempt-1.raw; it reports what could not be told apart"]);
+  });
+
   it.each(["readIssuedRequests", "readCapturedAttempts"] as const)("says so when %s fails", (read) => {
     expect(unansweredAttempts({ ...run([]), [read]: () => ({ ok: false, error: UNREADABLE }) })).toEqual({ ok: false, error: UNREADABLE });
   });
