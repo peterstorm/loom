@@ -5,6 +5,7 @@ import {
   isRemovalSource,
   parseRemovedSymbols,
   readScopeCovers,
+  readScopeWith,
   referenceFamilyOf,
   removalProblems,
   removalReadScope,
@@ -403,6 +404,12 @@ describe("removalReadScope", () => {
     expect(removalReadScope([task("T1", [])])).toEqual({ kind: "families", families: new Set() });
     expect(removalReadScope([task("T1", [], [removal("a", "src/a.ts")]), task("T2", [], fileRemovals(["README.md"]))]))
       .toEqual({ kind: "every-text-file" });
+  });
+
+  it("widens by the families of further paths, and has nothing to add to every text file", () => {
+    const ecmascript = { kind: "families", families: new Set(["ecmascript"] as const) } as const;
+    expect(readScopeWith(ecmascript, ["src/B.java", "src/b.ts"])).toEqual({ kind: "families", families: new Set(["ecmascript", "jvm"]) });
+    expect(readScopeWith({ kind: "every-text-file" }, ["src/B.java"])).toEqual({ kind: "every-text-file" });
   });
 
   it("covers a read with a narrower one, never the other way", () => {

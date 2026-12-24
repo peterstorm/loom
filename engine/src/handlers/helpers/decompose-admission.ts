@@ -170,7 +170,7 @@ export function admitDecomposition(reply: DecomposeReply, authority: AdmissionAu
   );
   if (!scan.ok) return { kind: "unavailable", cause: `pinning-test scan failed: ${scan.error}` };
   const sources = readRemovalSources(authority.projectRoot, removalScanScope(decompose));
-  if (!sources.ok) return { kind: "unavailable", cause: `removal scan failed: ${sources.error}` };
+  if (!sources.ok) return { kind: "unavailable", cause: `reading the files a declared removal or reshape can break failed: ${sources.error}` };
   const verdict = decideDecomposition(decompose, {
     bindingErrors: bindings.ok ? [] : bindings.errors,
     issued: { decisions: plan.decisions, pipeline: plan.models.pipeline === null ? null : { nodes: plan.models.pipeline.declaredNodes } },
