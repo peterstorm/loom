@@ -51,6 +51,13 @@ function stopped(result: CommandExecutionResult) {
   return result.error;
 }
 
+describe("a run that gave no report", () => {
+  it("counts as out of memory only when that is why the engine stopped it", () => {
+    const failed: CommandExecutionResult = { ok: false, error: { kind: "invalid-runner-authority", message: "refused" } };
+    expect(matrixTestRunOf(failed, 1, fixtureRoot())).toEqual({ kind: "spawn-failed", message: "invalid-runner-authority: refused" });
+  });
+});
+
 describe("a command that takes the machine's memory", () => {
   it("is ended at once, though it ignores SIGTERM and its time is not up, and says what it held", async () => {
     const root = fixtureRoot();

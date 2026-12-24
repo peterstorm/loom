@@ -57,8 +57,8 @@ export function parseProcessStatus(text: string): ProcessMemory | null {
 
 /** What `ps -A -o pgid=,rss=` prints; a line of another shape is left out. */
 export const parseProcessList = (text: string): readonly ProcessMemory[] => text.split("\n").flatMap((line) => {
-  const [, group, resident] = /^\s*(\d+)\s+(\d+)\s*$/u.exec(line) ?? [];
-  return group === undefined || resident === undefined ? [] : [Object.freeze({ group: Number(group), held: Number(resident) * 1024 })];
+  const match = /^\s*(\d+)\s+(\d+)\s*$/u.exec(line);
+  return match === null ? [] : [Object.freeze({ group: Number(match[1]), held: Number(match[2]) * 1024 })];
 });
 
 /** `bytes` as an operator reads it. */
