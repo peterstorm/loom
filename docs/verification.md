@@ -69,6 +69,10 @@ Both runners get the same form checks as a project check:
 - `report` is a `required-file` beneath `.loom/completion-reports/`; the affected runner's is a JUnit report. Its path must differ from every Wave check's, and the two runners' paths must differ from each other.
 - `timeoutMs` is at most 240000 for each runner, inside the SubagentStop hook's 300 s timeout. A change set touching a hub module can select thousands of related tests (Loom's own `handler-routes.ts` took 138 s). Because the affected runner launches only when the time left holds its whole timeout, its `timeoutMs` plus the acceptance run's actual duration must fit in 270 s. Loom's own manifest declares 200000, which leaves 70 s for the acceptance run.
 
+### Stopping a command
+
+At its time limit a command's whole process group gets `SIGTERM`, a short grace, then `SIGKILL`. The command itself often ends on the first while a process it started does not (a test runner's workers, Maven's forked JVM). The group's number alone could then name another program's group, so the engine lists the group before the first signal and sends the second only when a process it saw then is still in it, with the same id and start time. Otherwise the check says that it could not confirm the end, and why.
+
 ### Memory
 
 A mutant, or a mistake in a test, can turn a loop into one that allocates for ever. When memory runs out the kernel ends whatever it picks, often another program of yours. So while a command of the manifest runs, the engine looks four times a second:

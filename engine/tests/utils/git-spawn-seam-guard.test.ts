@@ -29,6 +29,7 @@ const SPAWN_AUTHORITY_ALLOWLIST: Readonly<Record<string, string>> = Object.freez
   "engine/src/orchestration/bash-confinement.ts":
     "tries the machine's sandbox (bubblewrap or Seatbelt) on an empty command, to learn whether it works",
   "pi/child-shell.ts": "asks the shell Pi would give a child whether it reads BASH_ENV, with an empty command",
+  "engine/src/orchestration/process-group-look.ts": "lists the processes of a command's group with `ps` where there is no /proc",
   "engine/src/orchestration/run-memory-watch.ts":
     "asks `ps` (fixed arguments, no shell) what each process group holds, on a system without /proc",
   "pi/interactive-subagent.ts": "spawns the Pi RPC subagent child process",

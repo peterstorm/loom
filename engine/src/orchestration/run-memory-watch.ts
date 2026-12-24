@@ -18,6 +18,7 @@ import {
   type ProcessMemory,
 } from "../core/run-memory";
 import { describeCause } from "../utils/describe-cause";
+import { nullOnceEnded } from "../utils/ended-process";
 
 /** What one look at the system tells. */
 export type MemoryPort = Readonly<{
@@ -26,12 +27,6 @@ export type MemoryPort = Readonly<{
 }>;
 
 const LOOK_EVERY_MS = 250;
-
-/** A process may end between the listing and its reading; any other failure leaves the sum unknown. */
-function nullOnceEnded(cause: unknown): null {
-  if (cause instanceof Error && "code" in cause && (cause.code === "ENOENT" || cause.code === "ESRCH")) return null;
-  throw cause;
-}
 
 /** What Linux tells in the process file system mounted at `proc`. */
 export const linuxMemory = (proc: string): MemoryPort => ({

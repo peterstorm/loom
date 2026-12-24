@@ -17,6 +17,7 @@ import {
   waitForProcessGroupGone,
   type ClosedProcessGroupObservation,
   type EpermEscalationDecision,
+  type GroupAuthority,
   type GroupProbe,
   type LeaderLivenessProbe,
   type LeaderProbe,
@@ -157,22 +158,26 @@ describe("the post-SIGTERM escalation decisions (phase-explicit, plain fakes)", 
   const goneLeaderProbe: LeaderProbe = { kind: "gone" };
   const errorLeaderProbe: LeaderProbe = { kind: "error", message: "leader probe failed" };
 
-  it("refuses every further signal in the leader-reaped phase, whatever the probes answer", () => {
+  /** Both arms' answers after the leader is reaped, whatever its probe says. */
+  const onceReaped = (group: Extract<GroupAuthority, { kind: "leader-reaped" }>["group"]): readonly (EpermEscalationDecision | SurvivingEscalationDecision)[] => {
+    const authority: GroupAuthority = { kind: "leader-reaped", group };
+    return [
+      ...[presentLeaderProbe, goneLeaderProbe, errorLeaderProbe].map((leader) => decideEpermEscalation(authority, leader)),
+      decideSurvivingEscalation(authority),
+    ];
+  };
+
+  it("refuses every further signal once the leader is reaped and the group is not proven ours, whatever the probes answer", () => {
     // Once the spawned leader's exit is observed the numeric id is no longer
     // identity-bound: leader-present names a recycled pid exactly as the
     // closed classifier reads it, so both decision arms refuse.
-    const decisions: EpermEscalationDecision[] = [
-      decideEpermEscalation({ kind: "leader-reaped" }, presentLeaderProbe),
-      decideEpermEscalation({ kind: "leader-reaped" }, goneLeaderProbe),
-      decideEpermEscalation({ kind: "leader-reaped" }, errorLeaderProbe),
-    ];
-    expect(decisions).toEqual([
-      { kind: "refuse-recycled-id" },
-      { kind: "refuse-recycled-id" },
-      { kind: "refuse-recycled-id" },
-    ]);
-    const surviving: SurvivingEscalationDecision = decideSurvivingEscalation({ kind: "leader-reaped" });
-    expect(surviving).toEqual({ kind: "refuse-recycled-id" });
+    const refused = { kind: "refuse-recycled-id", reason: "nobody is left" };
+    expect(onceReaped({ kind: "unproven", reason: "nobody is left" })).toEqual([refused, refused, refused, refused]);
+  });
+
+  it("escalates once the leader is reaped when a process seen before proves the group ours", () => {
+    const escalate = { kind: "escalate" };
+    expect(onceReaped({ kind: "same-group" })).toEqual([escalate, escalate, escalate, escalate]);
   });
 
   it("escalates the EPERM group exactly when the un-reaped leader probe proves the id ours", () => {

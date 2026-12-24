@@ -34,7 +34,9 @@ import {
   parseCanonicalRepositoryRoot,
   type CanonicalRepositoryRoot,
 } from "../utils/workspace-digest";
+import { groupContinuity, type GroupContinuity, type GroupLook } from "../core/process-group-members";
 import { gigabytes } from "../core/run-memory";
+import { lookAtGroup, type GroupMembersPort } from "./process-group-look";
 import { preferAsOutOfMemoryVictim, watchRunMemory, type MemoryPort } from "./run-memory-watch";
 import { ensureDirectoryNoFollow, readRunBytesNoFollow, removeRunRegularFileNoFollow } from "../utils/no-follow-fs";
 
@@ -133,6 +135,8 @@ export type CompletionCheckRunnerOptions = Readonly<{
   reportResetGit?: GitSpawn;
   /** How the runner sees memory: the system's own when absent, a fake in tests. */
   memory?: MemoryPort;
+  /** How the runner sees the processes of a group: the system's own when absent, a fake in tests. */
+  groupMembers?: GroupMembersPort;
 }>;
 
 const DEFAULT_TERMINATION_GRACE_MS = 250;
@@ -537,10 +541,8 @@ export type { ClosedProcessGroupObservation };
  *  foreign id that recycled the numeric group. Claiming either would misreport
  *  surviving descendants as contained. The caller waits for a provable ESRCH
  *  and refuses at its deadline instead; escalation to SIGKILL happens only
- *  where the escalation is identity-bound-authorized — while the spawned
- *  leader is un-reaped (see `decideEpermEscalation` and
- *  `decideSurvivingEscalation`) — never on an id that may no longer name this
- *  check's group.
+ *  where the group is proven to be this check's (see `GroupAuthority`), never
+ *  on an id that may no longer name it.
  *
  *  The probe and clock are defaulted ports (see `GroupProbe`/`WallClock`):
  *  production callers omit them; tests pass plain fakes. */
@@ -643,47 +645,43 @@ type LeaderReapingPhase =
   | Readonly<{ kind: "leader-reaped" }>;
 export type { LeaderReapingPhase };
 
-/** The EPERM arm's post-SIGTERM decision, phase-explicit and pure so the
- *  polarity table is directly testable. In the leader-reaped phase the numeric
- *  id is no longer identity-bound and the decision refuses further signalling
- *  whatever the leader probe answers. In the leader-unreaped phase the
+/** Whose group the numeric id names after SIGTERM. An un-reaped leader binds the
+ *  id to this check. A reaped one does not, but a process that was in the group
+ *  before the first signal and still is does the same (`groupContinuity`): a
+ *  test runner often ends at once on SIGTERM while the workers it forked do not
+ *  (loom#279). */
+export type GroupAuthority =
+  | Extract<LeaderReapingPhase, { readonly kind: "leader-unreaped" }>
+  | Readonly<{ kind: "leader-reaped"; group: GroupContinuity }>;
+
+/** The EPERM arm's post-SIGTERM decision, pure so the polarity table is
+ *  directly testable. After the leader is reaped only a proven group is
+ *  signalled, whatever the leader probe answers. While it is not, the
  *  code-reviewer-1 escalation holds: an EPERM group whose leader probe answers
  *  present is still legitimately ours and escalates, while leader-gone
  *  (and leader-error, recorded) refuse as the ambiguous states they are. */
 type EpermEscalationDecision =
-  | Readonly<{ kind: "escalate" }>
-  | Readonly<{ kind: "refuse-recycled-id" }>
+  | SurvivingEscalationDecision
   | Readonly<{ kind: "refuse-ambiguous-leader" }>;
 export type { EpermEscalationDecision };
 
-function decideEpermEscalation(phase: LeaderReapingPhase, leader: LeaderProbe): EpermEscalationDecision {
-  switch (phase.kind) {
-    case "leader-reaped":
-      return Object.freeze({ kind: "refuse-recycled-id" });
-    case "leader-unreaped":
-      switch (leader.kind) {
-        case "present":
-          return Object.freeze({ kind: "escalate" });
-        case "gone":
-        case "error":
-          return Object.freeze({ kind: "refuse-ambiguous-leader" });
-      }
-  }
+function decideEpermEscalation(authority: GroupAuthority, leader: LeaderProbe): EpermEscalationDecision {
+  if (authority.kind === "leader-reaped") return decideSurvivingEscalation(authority);
+  return Object.freeze({ kind: leader.kind === "present" ? "escalate" : "refuse-ambiguous-leader" });
 }
 export { decideEpermEscalation };
 
-/** The plainly-surviving arm's post-SIGTERM decision: escalate only while the
- *  spawned leader is un-reaped (the id is still identity-bound); in the
- *  leader-reaped phase the same present group may name recycled authority and
- *  the decision refuses the SIGKILL the pre-phase code sent unconditionally. */
+/** The plainly-surviving arm's post-SIGTERM decision: escalate while the id is
+ *  bound to this check, and refuse, saying why, where it may name recycled
+ *  authority. */
 type SurvivingEscalationDecision =
   | Readonly<{ kind: "escalate" }>
-  | Readonly<{ kind: "refuse-recycled-id" }>;
+  | Readonly<{ kind: "refuse-recycled-id"; reason: string }>;
 export type { SurvivingEscalationDecision };
 
-function decideSurvivingEscalation(phase: LeaderReapingPhase): SurvivingEscalationDecision {
-  return phase.kind === "leader-reaped"
-    ? Object.freeze({ kind: "refuse-recycled-id" })
+function decideSurvivingEscalation(authority: GroupAuthority): SurvivingEscalationDecision {
+  return authority.kind === "leader-reaped" && authority.group.kind === "unproven"
+    ? Object.freeze({ kind: "refuse-recycled-id", reason: authority.group.reason })
     : Object.freeze({ kind: "escalate" });
 }
 export { decideSurvivingEscalation };
@@ -763,6 +761,9 @@ async function terminateProcessGroup(
   graceMs: number,
   hardKillWaitMs: number,
   reapingPhase: () => LeaderReapingPhase,
+  /** Who was in the group while its leader was un-reaped. */
+  seenBefore: GroupLook,
+  look: GroupMembersPort | undefined,
   groupProbe: GroupProbe = probeProcessGroup,
   leaderProbe: LeaderLivenessProbe = probeLeaderAlive,
   now: WallClock = Date.now,
@@ -800,19 +801,26 @@ async function terminateProcessGroup(
       errors.push(`process-group ${processGroupId} still exists after SIGKILL containment`);
     }
   };
+  // The look is the last thing awaited before the signal, so the group it
+  // proves is the group signalled.
+  const authority = async (): Promise<GroupAuthority> => {
+    const phase = reapingPhase();
+    if (phase.kind === "leader-unreaped") return phase;
+    return Object.freeze({ kind: "leader-reaped", group: groupContinuity(seenBefore, await lookAtGroup(processGroupId, look)) });
+  };
   // EPERM after SIGTERM cannot prove dissolution ON ITS OWN (uid-changed
   // survivors vs a recycled foreign id), so the arm correlates the leader
-  // probe AND the reaping phase: in the leader-unreaped phase the module's own
-  // leader invariant — while the leader exists, including as an unreaped
-  // zombie, the group is legitimately ours — binds the numeric id whenever the
-  // leader is still alive, so a leader-alive group escalates to SIGKILL
-  // exactly like a plainly surviving one; the leader-reaped phase — where the
-  // id may already name recycled authority — refuses WITHOUT any further
-  // signal, as does the ambiguous leader-gone/leader-error state.
+  // probe AND whose group the id names: while the leader is un-reaped the
+  // module's own leader invariant — while the leader exists, including as an
+  // unreaped zombie, the group is legitimately ours — binds the numeric id
+  // whenever the leader is still alive, so a leader-alive group escalates to
+  // SIGKILL exactly like a plainly surviving one. After it is reaped, a group
+  // not proven ours is refused WITHOUT any further signal, as is the ambiguous
+  // leader-gone/leader-error state.
   if (afterTerm.kind === "eperm") {
     const leader = leaderProbe(processGroupId);
     if (leader.kind === "error") errors.push(leader.message);
-    const decision = decideEpermEscalation(reapingPhase(), leader);
+    const decision = decideEpermEscalation(await authority(), leader);
     switch (decision.kind) {
       case "escalate":
         await escalateToSigkill();
@@ -820,7 +828,7 @@ async function terminateProcessGroup(
       case "refuse-recycled-id":
         errors.push(
           `process-group ${processGroupId} dissolution could not be confirmed after SIGTERM (EPERM); ` +
-          "the spawned leader already exited, so the numeric group id may name recycled authority and signalling is refused",
+          `the spawned leader already exited, so the numeric group id may name recycled authority and signalling is refused: ${decision.reason}`,
         );
         break;
       case "refuse-ambiguous-leader":
@@ -831,7 +839,7 @@ async function terminateProcessGroup(
         break;
     }
   } else if (afterTerm.kind !== "gone") {
-    const decision = decideSurvivingEscalation(reapingPhase());
+    const decision = decideSurvivingEscalation(await authority());
     switch (decision.kind) {
       case "escalate":
         await escalateToSigkill();
@@ -839,7 +847,7 @@ async function terminateProcessGroup(
       case "refuse-recycled-id":
         errors.push(
           `process-group ${processGroupId} still exists after SIGTERM; the spawned leader already exited, ` +
-          "so the numeric group id may name recycled authority and SIGKILL escalation is refused",
+          `so the numeric group id may name recycled authority and SIGKILL escalation is refused: ${decision.reason}`,
         );
         break;
     }
@@ -1119,6 +1127,14 @@ async function runProjectCommand(
     });
   }
 
+  // A command that is taking the machine's memory gets no time to take more:
+  // neither a grace nor the look that is needed only after one, since a leader
+  // is not reaped between two signals sent at once.
+  const stopGraceMs = trigger.kind === "memory-exhausted" ? 0 : graceMs;
+  const seenBefore: GroupLook = stopGraceMs === 0
+    ? Object.freeze({ kind: "not-seen", reason: "it was stopped at once, without a look at who was in it" })
+    : await lookAtGroup(processGroupId, options.groupMembers);
+
   // type-design-analyzer-1: a timeout/cancellation trigger after the spawned
   // leader's `exit` was observed runs in the leader-reaped phase — Node reaped
   // the child (before `close`, which descendants holding stdio can withhold),
@@ -1177,9 +1193,7 @@ async function runProjectCommand(
     );
   }
 
-  // A command that is taking the machine's memory gets no time to take more.
-  const stopGraceMs = trigger.kind === "memory-exhausted" ? 0 : graceMs;
-  const containment = await terminateProcessGroup(processGroupId, stopGraceMs, killedWaitMs, reapingPhase);
+  const containment = await terminateProcessGroup(processGroupId, stopGraceMs, killedWaitMs, reapingPhase, seenBefore, options.groupMembers);
   if (!containment.ok) {
     return failed({
       kind: "termination-unconfirmed",
