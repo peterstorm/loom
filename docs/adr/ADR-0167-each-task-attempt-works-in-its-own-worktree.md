@@ -84,7 +84,8 @@ settles as implemented.**
   directory is on another filesystem can a crash leave a file of its own, `.loom-staged-leaf`, beside the one it was
   writing. In a declared directory that file reads as a conflict until it is deleted. A conflict is an environment fault naming the paths.
 - **Undeclared changes.** They stay in the worktree. A changed file Git does not ignore, outside the declaration, still
-  fails the attempt's byte scope. Subtracting siblings' files from that check is no longer needed. Harness extensions can
+  fails the attempt's byte scope. Subtracting siblings' files from that check is no longer needed. The State File is no attempt's change, whichever tree holds it: it is
+  not copied into a worktree, and its place in the main tree is left out of the check. Harness extensions can
   write folders of their own into a worktree (one wrote a memory folder in the Pi probe); a project ignores those, as it must
   today.
 - **Dependents.** A dependent's worktree is prepared after its blocker's files are installed, so it sees them.
