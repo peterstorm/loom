@@ -1,7 +1,7 @@
 /**
  * JUnit wrapper for the Branch Review and Fix Review suites (ADR-0166), for
  * critical-repair enrollment: the pure judgment, and the branch driven through
- * the orchestration helper. The report path arrives as argv[2].
+ * the orchestration helper with the ledger records that leaves. The report path arrives as argv[2].
  */
 import { writeVitestJunitReport } from "./fixtures/junit-report";
 
@@ -16,6 +16,7 @@ process.exit(writeVitestJunitReport({
     "tests/core/branch-review.test.ts",
     "tests/core/fix-review.test.ts",
     "tests/handlers/helpers/branch-review.integration.test.ts",
+    "tests/handlers/helpers/programs/branch-review-record.integration.test.ts",
   ],
   suiteName: "branch-review",
   report,

@@ -6,7 +6,7 @@ import { canonicalRecord, canonicalStructuralEquals, success, failure, type Doma
 import { parseReviewPath } from "./review-packet";
 import { parseFindingId } from "./findings";
 import { sha256Hex } from "./digest";
-import { FIX_ROUND_LIMIT, convergenceReportOf } from "./fix-round-convergence";
+import { FIX_ROUND_LIMIT, convergenceReportOf, type AttributionCounts, type ReportFacts } from "./fix-round-convergence";
 import { checkFixRoundRecord, checkRecordedConvergence, type FixRoundDispositionError } from "./fix-round-disposition";
 import { parseGitSha } from "./git-sha";
 
@@ -117,25 +117,44 @@ const commit = z.string().transform((value, context) => {
   context.addIssue({ code: "custom", input: value, message: "not a commit name" });
   return z.NEVER;
 });
-/** A stored round's own review facts. Its other fields are derived, so they are kept only for the rebuild to compare. */
-const roundFacts = { runId: identity, headRevision: commit, survivingCriticals: count };
+const roundIdentity = { runId: identity, headRevision: commit };
+/** Loose, so a field the rebuild does not give is kept and refused by the comparison. */
+const attributionCounts = z.looseObject({ selfInflicted: count, earlier: count, untraceable: count });
+const criticalCounts = attributionCounts.extend({ inherited: count });
+const countsOf = ({ selfInflicted, earlier, untraceable }: AttributionCounts): AttributionCounts => ({ selfInflicted, earlier, untraceable });
+const firstRoundFacts = z.looseObject({ ...roundIdentity, survivingCriticals: count, advisories: count });
+/** The rounds of one report, the later ones read by `later`. */
+const roundsOf = <T extends z.ZodType>(later: T) => z.tuple([firstRoundFacts], later)
+  .refine(rounds => rounds.length <= FIX_ROUND_LIMIT, `a convergence report holds at most ${FIX_ROUND_LIMIT} rounds`);
+/** A stored report's rounds, each by its own facts. Its other fields are derived, so they are kept only for the rebuild to compare. Only version 2 traced a round's criticals and told a Fix Review apart. */
+const storedReport = z.discriminatedUnion("schemaVersion", [
+  z.looseObject({ schemaVersion: z.literal(1), rounds: roundsOf(z.looseObject({ ...roundIdentity, survivingCriticals: count,
+    attribution: attributionCounts })) }),
+  z.looseObject({ schemaVersion: z.literal(2), rounds: roundsOf(z.looseObject({ ...roundIdentity, kind: z.enum(["later", "fix-review"]),
+    criticalAttribution: criticalCounts, attribution: attributionCounts })) }),
+]);
+/** The facts a stored report's rounds state, without the fields derived from them. */
+function reportFactsOf(stored: z.infer<typeof storedReport>): ReportFacts {
+  if (stored.schemaVersion === 1) {
+    const [first, ...later] = stored.rounds;
+    return { schemaVersion: 1, first, later: later.map(({ runId, headRevision, survivingCriticals, attribution }) =>
+      ({ runId, headRevision, survivingCriticals, attribution: countsOf(attribution) })) };
+  }
+  const [first, ...later] = stored.rounds;
+  return { schemaVersion: 2, first, later: later.map(({ runId, headRevision, kind, criticalAttribution, attribution }) =>
+    ({ runId, headRevision, scope: kind === "fix-review" ? "fix" : "branch", attribution: countsOf(attribution),
+      criticalAttribution: { ...countsOf(criticalAttribution), inherited: criticalAttribution.inherited } })) };
+}
 /**
  * A stored convergence report, read back. Only each round's own facts are
- * read (its run, head, surviving criticals, and its advisory count or
- * attribution counts); the report is rebuilt from them, and refused unless
- * the stored one is exactly that rebuild. So a stored verdict, default,
+ * read (its run, head, surviving criticals or their attribution counts, and
+ * its advisory count or attribution counts); the report is rebuilt from them
+ * by the rules of its own schema version, and refused unless the stored one is
+ * exactly that rebuild. So a stored verdict, default,
  * trend, share or summary can only be the one its rounds give.
  */
-export const fixRoundConvergenceReportSchema = z.looseObject({
-  rounds: z.tuple([z.looseObject({ ...roundFacts, advisories: count })],
-    z.looseObject({ ...roundFacts, attribution: z.looseObject({ selfInflicted: count, earlier: count, untraceable: count }) }))
-    .refine(rounds => rounds.length <= FIX_ROUND_LIMIT, `a convergence report holds at most ${FIX_ROUND_LIMIT} rounds`),
-}).transform((stored, context) => {
-  const [first, ...later] = stored.rounds;
-  const rebuilt = convergenceReportOf(
-    { runId: first.runId, headRevision: first.headRevision, survivingCriticals: first.survivingCriticals, advisories: first.advisories },
-    later.map(({ runId, headRevision, survivingCriticals, attribution: { selfInflicted, earlier, untraceable } }) =>
-      ({ runId, headRevision, survivingCriticals, attribution: { selfInflicted, earlier, untraceable } })));
+export const fixRoundConvergenceReportSchema = storedReport.transform((stored, context) => {
+  const rebuilt = convergenceReportOf(reportFactsOf(stored));
   if (canonicalStructuralEquals(rebuilt, stored)) return rebuilt;
   context.addIssue({ code: "custom", input: stored, message: "the report differs from the one its rounds give" });
   return z.NEVER;

@@ -1,19 +1,21 @@
 /** The ledger records a completed program leaves (loom#425): what a review read, and the Fix Round a disposition closed. */
 import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { latestEarlierFixRound, type BranchRecord, type BranchReviewRecord, type FixRoundRecord } from '../../../core/branch-review';
+import { latestEarlierFixRound, type BranchRecord, type BranchReviewRecord, type FixRoundRecord, type Recorded } from '../../../core/branch-review';
 import type { AnsweredCritical } from '../../../core/fix-review';
 import { parseGitSha } from '../../../core/git-sha';
+import { canonicalStructuralEquals } from '../../../core/orchestration-contract/identity';
 import { projectStandaloneLineageSource } from '../../../core/standalone-review';
 import type { DeclaredStandaloneDispositionStart } from '../../../core/standalone-disposition-machine';
 import { PLAN_DESIGN_REVIEW_KIND } from '../../../core/standalone-review-kinds';
 import { repositoryLedger } from '../../../orchestration/branch-review-ledger';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { describeCause } from '../../../utils/describe-cause';
+import { observeExactHead } from '../../../utils/git';
 import { spawnGit, type GitSpawn } from '../../../utils/git-execution-policy';
 import { observeGitRepositoryRootFrom } from '../../../config';
 import { branchPoint, commitsSince } from './changed-paths';
-import { holdsReviewedHead } from './fix-round-evidence';
+import { headNotHeld, observeReviewedHead, type RoundGit } from './fix-round-evidence';
 import { failed, type FacadeAction, type ProgramParse } from './program-result';
 import { parseRegisteredFacadeProgram, type RegisteredFacadeProgram, type RegisteredStandaloneProgram } from './registration';
 import { readAuthenticatedStandaloneRun, type AuthenticatedStandaloneRun } from './standalone-source';
@@ -57,11 +59,27 @@ export async function readReview(runDirectory: string): Promise<ProgramParse<Rea
 }
 
 /**
+ * Whether the repository `review` read still holds the reviewed head, or a
+ * refusal when `port.root` is not known to be that repository. A repository
+ * without the head is still the reviewed one when its ledger has the review: a
+ * review is first recorded only while its head is held, and Git may prune an
+ * amended head later. Only a proven absence says so, never a Git fault.
+ */
+export function reviewedHeadAt(port: RoundGit, review: BranchReviewRecord, records: readonly Recorded[]): ProgramParse<'held' | 'pruned'> {
+  const round = { runId: review.publication.runId, headRevision: review.headRevision };
+  const head = observeReviewedHead(port, round);
+  if (!head.ok) return head;
+  if (head.value === 'held') return { ok: true, value: 'held' };
+  const isRecorded = records.some(({ record }) =>
+    record.kind === 'branch-review' && canonicalStructuralEquals(record.publication, review.publication));
+  return isRecorded ? { ok: true, value: 'pruned' } : headNotHeld(port, round);
+}
+
+/**
  * Keep the ledger record of a program this drive completed. A completed review
  * or disposition stands without its record, so a record that cannot be kept is
  * returned as the reason, never as a failed drive: resuming the Run keeps it
- * again. A repository that does not hold the reviewed head is another one, and
- * keeps nothing. A plan design review reads a plan, not a branch, and leaves none.
+ * again. Another repository than the one reviewed keeps nothing. A plan design review reads a plan, not a branch, and leaves none.
  */
 export async function keepCompletion(handle: RunDirHandle, action: FacadeAction, cwd: string): Promise<string | null> {
   if (action.kind !== 'done') return null;
@@ -71,40 +89,45 @@ export async function keepCompletion(handle: RunDirHandle, action: FacadeAction,
     const parsed = parseRegisteredFacadeProgram(registered.value);
     if (parsed.kind === 'invalid') return parsed.message;
     if (parsed.kind === 'unclaimed') return null;
-    const record = await completionRecord(handle, parsed.program, action);
-    if (record === null) return null;
-    if (!record.ok) return record.message;
+    const completed = await completionRecord(handle, parsed.program, action);
+    if (completed === null) return null;
+    if (!completed.ok) return completed.message;
     const ledger = repositoryLedger(cwd);
     if (!ledger.ok) return ledger.error;
-    const { publication: { runId }, headRevision } = record.value;
-    const held = holdsReviewedHead({ git: spawnGit, root: cwd }, { runId, headRevision });
-    if (!held.ok) return held.message;
-    const kept = ledger.value.keep(record.value);
+    const records = ledger.value.read();
+    if (!records.ok) return records.error;
+    const reviewedHead = reviewedHeadAt({ git: spawnGit, root: cwd }, completed.value.review, records.value);
+    if (!reviewedHead.ok) return reviewedHead.message;
+    const kept = ledger.value.keep(completed.value.record);
     return kept.ok ? null : kept.error;
   } catch (cause) {
     return describeCause(cause);
   }
 }
 
+/** The record to keep, and the review it is of or closes a round over. */
+type Completion = Readonly<{ record: BranchRecord; review: BranchReviewRecord }>;
+
 async function completionRecord(handle: RunDirHandle, program: RegisteredFacadeProgram, action: Extract<FacadeAction, { kind: 'done' }>,
-): Promise<ProgramParse<BranchRecord> | null> {
+): Promise<ProgramParse<Completion> | null> {
   if (program.kind === 'standalone-review' && program.input.kind !== PLAN_DESIGN_REVIEW_KIND) {
     const read = await readReview(handle.runDirectory);
-    return read.ok ? { ok: true, value: read.value.record } : read;
+    return read.ok ? { ok: true, value: { record: read.value.record, review: read.value.record } } : read;
   }
   if (program.kind !== 'standalone-disposition' || !('kind' in action.outcome) || action.outcome.kind !== 'standalone-disposition-published') return null;
   const source = await readReview(program.input.source.locator);
   if (!source.ok) return source;
-  const { reviewKind, headRevision } = source.value.record;
-  return reviewKind === PLAN_DESIGN_REVIEW_KIND ? null : { ok: true, value: Object.freeze({
-    schemaVersion: 1, kind: 'fix-round', publication: action.outcome.publication, headRevision }) };
+  const review = source.value.record;
+  return review.reviewKind === PLAN_DESIGN_REVIEW_KIND ? null : { ok: true, value: { review, record: Object.freeze({
+    schemaVersion: 1, kind: 'fix-round', publication: action.outcome.publication, headRevision: review.headRevision }) } };
 }
 
 /**
  * Why a disposition may not call its Fix Round the first (loom#425), or null
  * when it may: an earlier round's disposition is on record for a commit of
  * this branch before the reviewed head, and its Run Directory still exists to
- * be named. A repository that does not hold the reviewed head cannot say.
+ * be named. Once Git pruned an amended reviewed head, the branch checked out
+ * now is asked instead. Another repository than the one reviewed cannot say.
  */
 export async function earlierRoundRefusal(declared: DeclaredStandaloneDispositionStart, cwd: string): Promise<string | null> {
   if (declared.record.round.kind !== 'first' || declared.record.revision.kind !== 'initial') return null;
@@ -119,16 +142,22 @@ export async function earlierRoundRefusal(declared: DeclaredStandaloneDispositio
   const source = await readReview(declared.source.locator);
   // The publication itself refuses a source it cannot read, in its own words.
   if (!source.ok || source.value.record.reviewKind === PLAN_DESIGN_REVIEW_KIND) return null;
-  const { publication: { runId }, headRevision } = source.value.record;
-  const held = holdsReviewedHead({ git: spawnGit, root: cwd }, { runId, headRevision });
-  if (!held.ok) return held.message;
+  const review = source.value.record;
+  const reviewedHead = reviewedHeadAt({ git: spawnGit, root: cwd }, review, records.value);
+  if (!reviewedHead.ok) return reviewedHead.message;
   const rounds = records.value.map(({ record }) => record).filter((record): record is FixRoundRecord => record.kind === 'fix-round' && existsSync(record.publication.locator));
   if (rounds.length === 0) return null;
   const spawn: GitSpawn = (args, options) => spawnGit(args, { cwd, ...options });
   try {
-    const commits = commitsSince(branchPoint(headRevision, spawn), headRevision, spawn);
-    const earlier = latestEarlierFixRound(rounds, headRevision, commits);
-    return earlier === null ? null
+    const { headRevision } = review;
+    const isPruned = reviewedHead.value === 'pruned';
+    const tip = isPruned ? observeExactHead(cwd) : { ok: true as const, headSha: headRevision };
+    if (!tip.ok) return tip.error;
+    const earlier = latestEarlierFixRound(rounds, headRevision, commitsSince(branchPoint(tip.headSha, spawn), tip.headSha, spawn));
+    if (earlier === null) return null;
+    // A later round's lines are read at its head, so without that commit it cannot be declared either.
+    return isPruned ? `this is not the branch's first Fix Round: ${earlier.publication.runId} already closed one. The commit this round reviewed, `
+        + `${headRevision}, is no longer in the repository, so its Findings cannot be traced: review the branch again and disposition that review.`
       : `this is not the branch's first Fix Round: ${earlier.publication.runId} already closed one over a review of ${earlier.headRevision}. `
         + `Declare round {"kind":"later","previous":${JSON.stringify(earlier.publication)}}, or that disposition's latest revision.`;
   } catch (cause) {

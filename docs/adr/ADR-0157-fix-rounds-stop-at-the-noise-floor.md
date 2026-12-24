@@ -5,7 +5,9 @@ Accepted (2026-12-21). Part one of loom#412. Part two, the round chain recorded 
 deferral enforced by the engine, is [ADR-0160](ADR-0160-the-disposition-records-its-fix-round.md). Amended by
 [ADR-0161](ADR-0161-the-convergence-report-carries-its-weak-evidence.md): a converging round whose untraceable advisories
 outnumber its traceable ones continues with the reason `converging-mostly-unmeasured`, and `--repo` names the
-repository the rounds are read in.
+repository the rounds are read in. Amended by [ADR-0173](ADR-0173-a-later-fix-round-keeps-its-change-small.md):
+advisories default to `deferred` in every later round, also while a critical survives; surviving criticals are traced too;
+and a Fix Review is its own kind of round.
 
 ## Context
 Running `/review-and-fix` again on one branch does not converge. On one Spring Boot PR, three rounds with the same

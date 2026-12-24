@@ -106,6 +106,7 @@ describe.sequential("Fix Round convergence over real reviews and real Git", { ti
     expect(report.rounds).toEqual([
       { kind: "first", round: 1, runId: "review-1", headRevision: feature, survivingCriticals: 0, advisories: 2 },
       { kind: "later", round: 2, runId: "review-2", headRevision: fix, survivingCriticals: 0, advisories: 4, trend: "rising",
+        criticalAttribution: { selfInflicted: 0, earlier: 0, untraceable: 0, inherited: 0 },
         attribution: { selfInflicted: 2, earlier: 1, untraceable: 1 }, selfInflictedShare: { selfInflicted: 2, traceable: 3, percent: 67 } },
     ]);
     expect(report.recommendation).toEqual({ kind: "stop-noise-floor", reasons: ["advisories-not-falling", "mostly-self-inflicted"] });
@@ -274,10 +275,11 @@ describe.sequential("Fix Round convergence across a successor review", { timeout
       expect(report.rounds).toEqual([
         expect.objectContaining({ kind: "first", runId: f.source.runId, survivingCriticals: 2, advisories: 1 }),
         expect.objectContaining({ kind: "later", runId: f.successor.runId, survivingCriticals: 1, advisories: 0, trend: "falling",
+          criticalAttribution: { selfInflicted: 0, earlier: 0, untraceable: 0, inherited: 1 },
           attribution: { selfInflicted: 0, earlier: 0, untraceable: 0 }, selfInflictedShare: null }),
       ]);
       expect(report.recommendation).toEqual({ kind: "continue", reason: "surviving-criticals" });
-      expect(report.advisoryDefault).toBe("triage-on-merit");
+      expect(report.advisoryDefault).toBe("deferred");
     });
   });
 });

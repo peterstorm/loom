@@ -3,7 +3,8 @@
 ## Status
 Accepted (2026-12-21). Part two of loom#412; builds on [ADR-0157](ADR-0157-fix-rounds-stop-at-the-noise-floor.md).
 Amended by [ADR-0161](ADR-0161-the-convergence-report-carries-its-weak-evidence.md): the disposition start reads the
-rounds in the repository `--repo` names, by default the one it runs from.
+rounds in the repository `--repo` names, by default the one it runs from. Amended by
+[ADR-0173](ADR-0173-a-later-fix-round-keeps-its-change-small.md): new reports are schema 2, and a schema 1 report is rebuilt by its own rules.
 
 ## Context
 ADR-0157 has the engine compute whether a branch's Fix Rounds still converge, and makes advisories default to

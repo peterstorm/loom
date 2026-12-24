@@ -54,4 +54,5 @@ repair. Whether a second round was needed, and whether a round was the first, re
   that changes one never reads as reviewed.
 - The skill asks the question; CI and merging do not. The records are files their author could forge. This stops a
   review from being forgotten, not an agent set on evading it.
-- Which criticals the previous fixes caused, and deferring advisories in later rounds, are the second part of loom#425.
+- Which criticals the previous fixes caused, and deferring advisories in later rounds, are the second part of loom#425:
+  [ADR-0173](ADR-0173-a-later-fix-round-keeps-its-change-small.md).
