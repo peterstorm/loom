@@ -1203,8 +1203,8 @@ export type StatusReasonKind =
   /** Some of the awaited advisories touch files this Wave Gate's Acceptance
    *  Freeze stamps on completion: approving freezes them as they are. */
   | "acceptance-freeze-pending"
-  /** A contract Task has written its contract and no contract review has read
-   *  it (ADR-0170): informational, never blocking. */
+  /** A contract Task has written its contract, and no contract review has read
+   *  it or status cannot tell (ADR-0170): informational, never blocking. */
   | "contract-review-owed"
   | "review-spawn-required"
   | "blocked-diagnostic"

@@ -1,30 +1,36 @@
 /** A contract review end to end (ADR-0170): owed once the contract Task settles, started over exactly its files, and settled by its record. */
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { taskGraphPath } from "../../../../src/config";
 import { CONTRACT_REVIEW_LENS_SECTION, CONTRACT_REVIEWERS, renderContractReviewLens } from "../../../../src/core/contract-review";
 import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
-import { observeOwedContractReviews } from "../../../../src/handlers/helpers/programs";
+import { currentOrchestrationStatus, orchestrationHandler, type Emission } from "../../../../src/handlers/helpers/orchestration";
+import { observeOwedContractReviews, prepareContractReviewStart, startPreparedContractReview } from "../../../../src/handlers/helpers/programs";
 import { keepCompletion } from "../../../../src/handlers/helpers/programs/branch-review-record";
 import { parseRegistration, parseStandaloneStartInput } from "../../../../src/handlers/helpers/programs/registration";
-import { resumeStandaloneFacade, startStandaloneFacade } from "../../../../src/handlers/helpers/programs/standalone";
+import { resumeStandaloneFacade } from "../../../../src/handlers/helpers/programs/standalone";
 import { createRunDirectory } from "../../../../src/orchestration/run-directory-handle";
 import { StateManager } from "../../../../src/state-manager";
+import type { LoomStatus } from "../../../../src/types";
+import { spawnGit, type GitSpawn } from "../../../../src/utils/git-execution-policy";
 import { contract, stateFileJson, surface } from "../../../fixtures/contract-status-fixtures";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
-import { git } from "../../../fixtures/git-repository";
+import { committedRepository, git, gitResult, write } from "../../../fixtures/git-repository";
 import { value } from "../../../fixtures/parse-result";
 import { disposeFixturePiSessions, withFixturePiSession as inDirectory } from "../../../fixtures/pi-session";
 import { captureReviewedTranscript } from "../../../fixtures/read-coverage";
 import { taskFixture } from "../../../fixtures/task-lifecycle";
 
 const INGRESS = surface("ingress");
-const FILES = [INGRESS.types, INGRESS.acceptance];
+const FILES = [INGRESS.types, INGRESS.acceptance] as const;
 const CT1 = contract({ id: "CT-1", surface: INGRESS, anchors: ["AS-001"], freeze: { state: "awaiting-red" } });
 
-const headOf = (root: string): string => execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+const START = { kind: "contract", files: FILES, dryRun: false } as const;
+
+const headOf = (root: string): string => gitResult(root, ["rev-parse", "HEAD"]).stdout.trim();
+const commitWork = (root: string): void =>
+  git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "later work"]);
 
 const roots: string[] = [];
 const ledgerBefore = process.env.LOOM_BRANCH_REVIEW_DIR;
@@ -35,20 +41,22 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-const writeState = (root: string, startSha: string) =>
-  inDirectory(root, async () => {
-    const path = resolve(root, taskGraphPath());
-    mkdirSync(dirname(path), { recursive: true });
-    const writer = taskFixture({
-      id: "T1", description: "T1", agent: "code-implementer-agent", wave: 1, depends_on: [], file_list: FILES,
-      spec_anchors: [], spec_contributions: ["AS-001"], new_tests_required: false, status: "implemented", start_sha: startSha,
-    });
-    const claimant = taskFixture({
-      id: "T2", description: "T2", agent: "code-implementer-agent", wave: 2, depends_on: ["T1"], file_list: ["src/ingress.ts"],
-      spec_anchors: ["AS-001"], spec_contributions: [], new_tests_required: false,
-    });
-    writeFileSync(path, stateFileJson([writer, claimant], [CT1]));
+const statePathOf = (root: string) => inDirectory(root, async () => resolve(root, taskGraphPath()));
+
+/** The State File of a contract Task populated at `startSha`, which has written CT-1's files unless `status` says otherwise. */
+async function writeState(root: string, startSha: string | undefined, status: "pending" | "implemented" = "implemented"): Promise<void> {
+  const path = await statePathOf(root);
+  mkdirSync(dirname(path), { recursive: true });
+  const writer = taskFixture({
+    id: "T1", description: "T1", agent: "code-implementer-agent", wave: 1, depends_on: [], file_list: [...FILES],
+    spec_anchors: [], spec_contributions: ["AS-001"], new_tests_required: false, status, ...(startSha === undefined ? {} : { start_sha: startSha }),
   });
+  const claimant = taskFixture({
+    id: "T2", description: "T2", agent: "code-implementer-agent", wave: 2, depends_on: ["T1"], file_list: ["src/ingress.ts"],
+    spec_anchors: ["AS-001"], spec_contributions: [], new_tests_required: false,
+  });
+  writeFileSync(path, stateFileJson([writer, claimant], [CT1]));
+}
 
 /** A repository whose contract Task has written CT-1's files, uncommitted, as a Wave leaves them. */
 async function project(): Promise<string> {
@@ -56,26 +64,36 @@ async function project(): Promise<string> {
   roots.push(root);
   process.env.LOOM_BRANCH_REVIEW_DIR = join(root, "ledger");
   mkdirSync(join(root, "runs"), { recursive: true });
-  writeFileSync(join(root, "README.md"), "# Fixture\n");
-  for (const args of [["init", "-q"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"],
-    ["add", "README.md"], ["commit", "-qm", "baseline"]]) git(root, args);
-  for (const file of FILES) {
-    mkdirSync(dirname(join(root, file)), { recursive: true });
-    writeFileSync(join(root, file), `export const written = "${file}";\n`);
-  }
+  committedRepository(root, { "README.md": "# Fixture\n" });
+  for (const file of FILES) write(root, file, `export const written = "${file}";\n`);
   await writeState(root, headOf(root));
   return root;
 }
 
-const owed = (root: string) =>
-  inDirectory(root, async () => observeOwedContractReviews(StateManager.fromPath(taskGraphPath())!.load(), root));
+const owed = (root: string, spawn?: GitSpawn) =>
+  inDirectory(root, async () => {
+    const state = StateManager.fromPath(taskGraphPath());
+    if (state === null) throw new Error("fixture State File");
+    return observeOwedContractReviews(state.load(), resolve(root, taskGraphPath()), spawn);
+  });
+
+/** The reasons `orchestration status --json` gives for a contract review. */
+const statusReasons = (root: string) =>
+  inDirectory(root, async () => {
+    const status = JSON.parse(await currentOrchestrationStatus(["--json"], resolve(root, taskGraphPath()))) as LoomStatus;
+    return status.next.reasons.filter(({ kind }) => kind === "contract-review-owed");
+  });
+
+/** Git, except that a run of `subcommand` ends as `ending`. */
+const gitWhere = (subcommand: string, ending: ReturnType<GitSpawn>): GitSpawn =>
+  (args, run) => (args[0] === subcommand ? ending : spawnGit(args, run));
 
 type Requests = readonly Readonly<{ authority: AgentRequestAuthority }>[];
 
 /** Drive a contract review with no findings to its record. */
 async function reviewContract(root: string, run: string) {
   const handle = value(createRunDirectory(join(root, "runs"), run));
-  const started = await inDirectory(root, () => startStandaloneFacade(handle, { kind: "contract", files: FILES, dryRun: false }));
+  const started = await inDirectory(root, async () => startPreparedContractReview(handle, value(prepareContractReviewStart(START))));
   if (!started.ok) throw new Error(started.message);
   const requests = (started.action as { requests: Requests }).requests;
   for (const { authority } of requests) {
@@ -107,34 +125,94 @@ describe("a contract review", () => {
     expect(await owed(root)).toEqual([]);
   });
 
+  it("is what status asks for with the exact start input, until it is on record", async () => {
+    const root = await project();
+    expect(await statusReasons(root)).toMatchObject([{ taskId: "T1", message: expect.stringContaining(`input ${JSON.stringify(START)}`) }]);
+    await reviewContract(root, "contract-1");
+    expect(await statusReasons(root)).toEqual([]);
+  });
+
   it("does not count a review from before this orchestration was populated", async () => {
     const root = await project();
     await reviewContract(root, "contract-1");
-    git(root, ["commit", "-q", "--allow-empty", "-m", "later work"]);
+    commitWork(root);
     await writeState(root, headOf(root));
     expect(await owed(root)).toMatchObject([{ standing: { kind: "unreviewed" } }]);
+  });
+
+  it("counts a review at a later commit, and any review when the Task recorded no commit", async () => {
+    const root = await project();
+    commitWork(root);
+    await reviewContract(root, "contract-1");
+    expect(await owed(root)).toEqual([]);
+    await writeState(root, undefined);
+    expect(await owed(root)).toEqual([]);
+  });
+
+  it("is owed again once Git no longer holds the commit the review read", async () => {
+    const root = await project();
+    const populated = headOf(root);
+    commitWork(root);
+    await reviewContract(root, "contract-1");
+    git(root, ["reset", "-q", "--soft", populated]);
+    expect(await owed(root)).toEqual([]);
+    git(root, ["reflog", "expire", "--expire=now", "--all"]);
+    git(root, ["update-ref", "-d", "ORIG_HEAD"]);
+    git(root, ["prune", "--expire=now"]);
+    expect(await owed(root)).toMatchObject([{ standing: { kind: "unreviewed" } }]);
+  });
+
+  it("says it cannot tell when Git cannot place the review or the population commit is no commit name", async () => {
+    const root = await project();
+    await reviewContract(root, "contract-1");
+    const [stdout, stderr] = [Buffer.alloc(0), Buffer.alloc(0)];
+    expect(await owed(root, gitWhere("merge-base", { kind: "timed-out", timeoutMs: 5, signal: null, stdout, stderr })))
+      .toMatchObject([{ standing: { kind: "unknown", reason: expect.stringContaining("merge-base --is-ancestor") } }]);
+    expect(await owed(root, gitWhere("rev-parse", { kind: "spawn-failed", code: "ENOENT", message: "no git here" })))
+      .toMatchObject([{ standing: { kind: "unknown", reason: expect.stringContaining("no git here") } }]);
+    await writeState(root, "main");
+    expect(await owed(root)).toMatchObject([{ standing: { kind: "unknown", reason: "the contract Task's start_sha is not a commit name: \"main\"" } }]);
+  });
+
+  it("asks nothing of Git or the ledger while no contract is written", async () => {
+    const root = await project();
+    await writeState(root, headOf(root), "pending");
+    expect(await owed(root, () => { throw new Error("asked Git"); })).toEqual([]);
   });
 
   it("says it cannot tell when the ledger cannot be read", async () => {
     const root = await project();
     await reviewContract(root, "contract-1");
-    const record = execFileSync("git", ["ls-files", "--others", "ledger"], { cwd: root, encoding: "utf8" }).trim();
+    const record = gitResult(root, ["ls-files", "--others", "ledger"]).stdout.trim();
     writeFileSync(join(root, record), readFileSync(join(root, record), "utf8").slice(1));
     expect(await owed(root)).toMatchObject([{ standing: { kind: "unknown", reason: expect.stringContaining("is not JSON") } }]);
   });
 
-  it("starts over nothing but a declared contract's files, and only with a TaskGraph", async () => {
+  it("starts over nothing but a written contract's files, and refuses before it claims a Run Directory", async () => {
     const root = await project();
-    const start = (run: string, files: readonly string[]) =>
-      inDirectory(root, () => startStandaloneFacade(value(createRunDirectory(join(root, "runs"), run)), { kind: "contract", files, dryRun: false }));
-    expect(await start("partial", [INGRESS.types])).toMatchObject({ ok: false, message: expect.stringContaining("exactly one Acceptance Contract's (CT-1: ") });
-    rmSync(await inDirectory(root, async () => resolve(root, taskGraphPath())));
-    expect(await start("no-graph", FILES)).toMatchObject({ ok: false, message: expect.stringContaining("reads its contract from the TaskGraph") });
+    const unread = new Proxy({}, { get: (_, key) => { throw new Error(`a refused start read its emission's ${String(key)}`); } }) as Emission;
+    const handler = orchestrationHandler(() => unread);
+    const refusal = async (files: readonly string[]) => {
+      const refused = await inDirectory(root, () =>
+        handler(JSON.stringify({ ...START, files }), ["start", "standalone-review", "--runs-root", join(root, "runs"), "--run", "refused"]));
+      expect(existsSync(join(root, "runs", "refused"))).toBe(false);
+      return refused;
+    };
+    expect(await refusal([INGRESS.types])).toMatchObject({ kind: "error", message: expect.stringContaining("exactly one Acceptance Contract's (CT-1: ") });
+    await writeState(root, headOf(root), "pending");
+    expect(await refusal(FILES)).toMatchObject({ kind: "error", message: expect.stringContaining("T1 has not written CT-1") });
+    writeFileSync(await statePathOf(root), "{");
+    expect(await refusal(FILES)).toMatchObject({ kind: "error" });
+    rmSync(await statePathOf(root));
+    expect(await refusal(FILES)).toMatchObject({ kind: "error", message: expect.stringContaining("reads its contract from the TaskGraph") });
   });
 
   it("never takes its files from the change", () => {
-    expect(parseStandaloneStartInput({ kind: "contract", files: null, dryRun: false }))
-      .toEqual({ ok: false, message: "standalone-review kind contract requires files to name exactly one Acceptance Contract's files" });
-    expect(parseStandaloneStartInput({ kind: "contract", files: FILES, dryRun: false })).toMatchObject({ ok: true });
+    for (const input of [{ ...START, files: null }, { ...START, files: [] }, { ...START, files: [""] }, { ...START, files: "src/a.ts" },
+      { ...START, dryRun: "no" }, { kind: "contract", files: FILES }, { ...START, extra: 1 }]) {
+      expect(parseStandaloneStartInput(input)).toEqual({ ok: false,
+        message: "a contract review's input is exactly kind \"contract\", files naming one Acceptance Contract's files, and dryRun" });
+    }
+    expect(parseStandaloneStartInput(START)).toEqual({ ok: true, value: START });
   });
 });

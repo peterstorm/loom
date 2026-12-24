@@ -1,8 +1,10 @@
 /** The contract review (ADR-0170): which contracts are owed one, which one a start names, and what its reviewers are asked. */
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { BranchReviewRecord, Recorded } from "../../src/core/branch-review";
 import {
-  contractReviewHeads, contractUnderReview, renderContractReviewLens, renderContractReviewRefusal, renderOwedContractReview, writtenContracts,
+  contractReviewHeads, contractUnderReview, owedContractReview, renderContractReviewLens, renderContractReviewRefusal, renderOwedContractReview, writtenContracts,
+  type ReviewPlacement, type WrittenContract,
 } from "../../src/core/contract-review";
 import { CONTRACT_SURFACE_RULE } from "../../src/core/contract-surface-section";
 import { sha256Hex } from "../../src/core/digest";
@@ -29,14 +31,21 @@ const writer = (start?: string) => taskFixture({
   spec_anchors: [], spec_contributions: [], new_tests_required: false, status: "implemented", ...(start === undefined ? {} : { start_sha: start }),
 });
 const written = writer(POPULATED);
-const graph = (writer: Task, contracts = [CT1]) =>
-  ({ ...graphFixture([writer, task("T2", 1, ["src/other.ts"])]), acceptance_contracts: contracts });
-const OWED = { id: "CT-1", contractTask: "T1", populatedAt: POPULATED, files: FILES };
+const graph = (contractTask: Task, contracts = [CT1]) =>
+  ({ ...graphFixture([contractTask, task("T2", 1, ["src/other.ts"])]), acceptance_contracts: contracts });
+const OWED: WrittenContract = { id: "CT-1", contractTask: "T1", population: { kind: "recorded", commit: POPULATED }, files: FILES };
 
 describe("writtenContracts", () => {
   it("names a contract its Task has written in the current Wave", () => {
     expect(writtenContracts(graph(written))).toEqual([OWED]);
-    expect(writtenContracts(graph(writer()))).toEqual([{ ...OWED, populatedAt: null }]);
+  });
+
+  it.each([
+    [undefined, { kind: "not-recorded" }],
+    ["", { kind: "not-recorded" }],
+    ["main", { kind: "malformed", recorded: "main" }],
+  ] as const)("reads a start_sha of %j as %j", (start, population) => {
+    expect(writtenContracts(graph(writer(start)))).toEqual([{ ...OWED, population }]);
   });
 
   it("names none before the Task settles, once the contract is frozen, or in another Wave", () => {
@@ -68,6 +77,31 @@ describe("contractReviewHeads", () => {
   });
 });
 
+describe("owedContractReview", () => {
+  const SINCE: ReviewPlacement = { kind: "since-population" };
+  const NOT_SINCE: ReviewPlacement = { kind: "not-since-population" };
+  const unknown = (reason: string): ReviewPlacement => ({ kind: "unknown", reason });
+
+  it("owes nothing once one review of this orchestration is on record, whatever the others are", () => {
+    const placement = fc.oneof(fc.constantFrom(SINCE, NOT_SINCE), fc.string().map(unknown));
+    fc.assert(fc.property(fc.array(placement), fc.array(placement), (before, after) => {
+      expect(owedContractReview(OWED, { ok: true, value: [...before, SINCE, ...after] })).toBeNull();
+    }));
+  });
+
+  it("owes one when no review is on record, or only older ones", () => {
+    for (const value of [[], [NOT_SINCE, NOT_SINCE]]) {
+      expect(owedContractReview(OWED, { ok: true, value })).toEqual({ contract: OWED, standing: { kind: "unreviewed" } });
+    }
+  });
+
+  it("cannot tell when the records cannot be read, or a review cannot be placed", () => {
+    expect(owedContractReview(OWED, { ok: false, error: "ledger is not JSON" })).toEqual({ contract: OWED, standing: { kind: "unknown", reason: "ledger is not JSON" } });
+    expect(owedContractReview(OWED, { ok: true, value: [NOT_SINCE, unknown("git timed out")] }))
+      .toEqual({ contract: OWED, standing: { kind: "unknown", reason: "git timed out" } });
+  });
+});
+
 describe("the owed review in status", () => {
   const unreviewed = { contract: OWED, standing: { kind: "unreviewed" } } as const;
   const DEPS = {
@@ -93,22 +127,31 @@ describe("the owed review in status", () => {
 });
 
 describe("contractUnderReview", () => {
-  it("takes exactly one unfrozen contract's files, in any order", () => {
-    expect(contractUnderReview([CT1], [...FILES].reverse())).toEqual({ ok: true, value: CT1 });
+  const refusal = (from: Parameters<typeof contractUnderReview>[0], files: readonly string[] = FILES): string | null => {
+    const refused = contractUnderReview(from, files);
+    return refused.ok ? null : renderContractReviewRefusal(refused.error);
+  };
+
+  it("takes exactly one written contract's files, in any order", () => {
+    expect(contractUnderReview(graph(written), [...FILES].reverse())).toEqual({ ok: true, value: CT1 });
   });
 
   it.each([[[INGRESS.types]], [[...FILES, "src/extra.ts"]], [[]]])("refuses %j, naming the declared contracts", (files) => {
-    const refused = contractUnderReview([CT1], files);
-    expect(refused.ok ? null : renderContractReviewRefusal(refused.error))
+    expect(refusal(graph(written), files))
       .toBe(`a contract review's files are exactly one Acceptance Contract's (CT-1: ["${INGRESS.types}","${INGRESS.acceptance}"])`);
   });
 
   it("refuses a frozen contract, and says when the TaskGraph has none", () => {
-    const frozen = contractUnderReview([FROZEN], FILES);
-    expect(frozen.ok ? null : renderContractReviewRefusal(frozen.error))
+    expect(refusal(graph(written, [FROZEN])))
       .toBe("CT-1 is already frozen, and a contract review comes before the freeze; only a Contract Revision changes it now");
-    const none = contractUnderReview([], FILES);
-    expect(none.ok ? null : renderContractReviewRefusal(none.error)).toContain("(the TaskGraph has none)");
+    expect(refusal({ ...graph(written), acceptance_contracts: undefined })).toContain("(the TaskGraph has none)");
+  });
+
+  it("refuses a contract its Task has not written in the current Wave, as status owes no review of it", () => {
+    for (const from of [graph(task("T1", 1, FILES)), { ...graph(written), current_wave: 2 }]) {
+      expect(refusal(from)).toBe("T1 has not written CT-1 in the current Wave, so a review would read files that are still to change; start it once T1 is implemented");
+      expect(writtenContracts(from)).toEqual([]);
+    }
   });
 });
 

@@ -146,6 +146,7 @@ import type {
   TaskGraph,
   WaveCompletionResultObservation,
 } from "../../types";
+import { CONTRACT_REVIEW_KIND } from "../../core/standalone-review-kinds";
 import { deriveWaveReadiness } from "../../core/wave-gate-machine";
 import type { GateDeps } from "../../core/wave-gate-checks";
 import type { GraphAgentsObservation } from "../../core/reservation-liveness";
@@ -207,7 +208,9 @@ import {
   earlierRoundRefusal,
   keepCompletion,
   observeOwedContractReviews,
+  prepareContractReviewStart,
   prepareFixReviewStart,
+  startPreparedContractReview,
   startPreparedFixReview,
   startStandaloneFacade,
   prepareStandaloneSuccessorFacadeStart,
@@ -709,7 +712,7 @@ async function deriveCurrentOrchestrationStatus(
     currentWaveCompletionResult: completionResult,
     implementationReservations: implementationReservationObservation(parsedGraph, statePath),
     skeletons: skeletonStatusObservation(parsedGraph, statePath),
-    contractReviews: parsedGraph.ok ? observeOwedContractReviews(parsedGraph.value, observeTaskGraphProjectBoundary(statePath).root) : [],
+    contractReviews: parsedGraph.ok ? observeOwedContractReviews(parsedGraph.value, statePath) : [],
     spawnWidth: spawnWidthOf(emissionParentOf(process.env)),
   });
   const base = binding.observation;
@@ -1472,7 +1475,12 @@ async function startStandaloneReview(stdin: string, args: readonly string[], emi
     if (!prepared.ok) return { kind: "error", message: prepared.message };
     return driveCreatedRun(args, emission, (handle) => startPreparedFixReview(handle, prepared.value));
   }
-  if (!("schemaVersion" in startInput)) return driveCreatedRun(args, emission, (handle) => startStandaloneFacade(handle, startInput));
+  if (!("schemaVersion" in startInput)) {
+    if (startInput.kind !== CONTRACT_REVIEW_KIND) return driveCreatedRun(args, emission, (handle) => startStandaloneFacade(handle, startInput));
+    const prepared = prepareContractReviewStart(startInput);
+    if (!prepared.ok) return { kind: "error", message: prepared.message };
+    return driveCreatedRun(args, emission, (handle) => startPreparedContractReview(handle, prepared.value));
+  }
   const location = startRunLocation(args, "successor start requires --runs-root and --run");
   if (!location.ok) return location.result;
   const prepared = await prepareStandaloneSuccessorFacadeStart(location.runsRoot, location.run, startInput);

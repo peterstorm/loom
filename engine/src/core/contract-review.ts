@@ -8,10 +8,11 @@
  * Wave Gate reads what is changed afterwards. It blocks nothing.
  *
  * Pure: which contracts are owed a review, which one a start names, and what
- * its reviewers are asked. The shell reads the State File, the ledger and Git.
+ * its reviewers are asked. The shell reads the State File and the ledger, and
+ * asks Git where each recorded review stands.
  */
 import { match } from "ts-pattern";
-import type { TaskGraph } from "../types";
+import type { Task, TaskGraph } from "../types";
 import { frozenPaths, type AcceptanceContract } from "./acceptance-contract";
 import { isBranchReview, type Recorded } from "./branch-review";
 import { CONTRACT_SURFACE_RULE } from "./contract-surface-section";
@@ -20,7 +21,7 @@ import { failure, nonEmptyOf, success, type DomainResult, type NonEmpty } from "
 import { samePlanPath } from "./plan-path-match";
 import { CONTRACT_REVIEW_KIND, type StandaloneReviewerRole } from "./standalone-review-kinds";
 
-/** The two lenses the freeze makes late: the declared types, and what the acceptance tests let through. */
+/** One reviewer for each thing the freeze fixes: the declared types, and what the acceptance tests let through. A finding on either is cheap only before it. */
 export const CONTRACT_REVIEWERS: NonEmpty<StandaloneReviewerRole> =
   nonEmptyOf<StandaloneReviewerRole>("type-design-analyzer", "pr-test-analyzer");
 
@@ -31,22 +32,38 @@ export const CONTRACT_REVIEW_LENS_SECTION = "contract-review-lens";
 // Which contracts are owed a review
 // ---------------------------------------------------------------------------
 
+/** The commit the contract Task was populated at: a review of this orchestration read that commit or a later one. */
+export type PopulationCommit =
+  | Readonly<{ kind: "recorded"; commit: GitSha }>
+  /** The Task recorded none, so no review can be told to be older: every recorded one counts. */
+  | Readonly<{ kind: "not-recorded" }>
+  | Readonly<{ kind: "malformed"; recorded: string }>;
+
 /** A contract whose files its contract Task has written and no Wave Gate has frozen. */
 export type WrittenContract = Readonly<{
   id: string;
   contractTask: string;
-  /** The commit the contract Task was populated at, or null when it recorded none: a review of this orchestration read that commit or a later one. */
-  populatedAt: GitSha | null;
+  population: PopulationCommit;
   files: NonEmpty<string>;
 }>;
 
-export function writtenContracts(
-  { tasks, acceptance_contracts, current_wave }: Pick<TaskGraph, "tasks" | "acceptance_contracts" | "current_wave">,
-): readonly WrittenContract[] {
-  return Object.freeze((acceptance_contracts ?? []).flatMap((contract): readonly WrittenContract[] => {
-    const writer = tasks.find(({ id }) => id === contract.contractTask);
-    return contract.freeze.state !== "awaiting-red" || writer?.status !== "implemented" || writer.wave !== current_wave ? []
-      : [Object.freeze({ id: contract.id, contractTask: writer.id, populatedAt: parseGitSha(writer.start_sha), files: frozenPaths(contract) })];
+type ContractGraph = Pick<TaskGraph, "tasks" | "acceptance_contracts" | "current_wave">;
+
+/** The contract Task that has written `contract` in the current Wave, if it has. */
+const writerOf = (contract: AcceptanceContract, { tasks, current_wave }: ContractGraph): Task | undefined =>
+  tasks.find(({ id, status, wave }) => id === contract.contractTask && status === "implemented" && wave === current_wave);
+
+function populationOf(recorded: string | undefined): PopulationCommit {
+  if (recorded === undefined || recorded === "") return { kind: "not-recorded" };
+  const commit = parseGitSha(recorded);
+  return commit === null ? { kind: "malformed", recorded } : { kind: "recorded", commit };
+}
+
+export function writtenContracts(graph: ContractGraph): readonly WrittenContract[] {
+  return Object.freeze((graph.acceptance_contracts ?? []).flatMap((contract): readonly WrittenContract[] => {
+    const writer = writerOf(contract, graph);
+    return contract.freeze.state !== "awaiting-red" || writer === undefined ? []
+      : [Object.freeze({ id: contract.id, contractTask: writer.id, population: populationOf(writer.start_sha), files: frozenPaths(contract) })];
   }));
 }
 
@@ -59,11 +76,27 @@ export const contractReviewHeads = (records: readonly Recorded[], files: readonl
     .filter(({ record }) => record.reviewKind === CONTRACT_REVIEW_KIND && namesAll(record.reviewed.map(({ path }) => path), files))
     .map(({ record }) => record.headRevision);
 
+type Unknown = Readonly<{ kind: "unknown"; reason: string }>;
+
+/** Whether a recorded review read the contract Task's population commit or a later one, as Git answers it. */
+export type ReviewPlacement = Readonly<{ kind: "since-population" }> | Readonly<{ kind: "not-since-population" }> | Unknown;
+
 /** A written contract with no contract review of this orchestration on record, or none that can be told. */
 export type OwedContractReview = Readonly<{
   contract: WrittenContract;
-  standing: Readonly<{ kind: "unreviewed" }> | Readonly<{ kind: "unknown"; reason: string }>;
+  standing: Readonly<{ kind: "unreviewed" }> | Unknown;
 }>;
+
+/**
+ * What `contract` is still owed, given where each recorded review of its files
+ * stands, or why the records cannot be read; null once a review of this
+ * orchestration is on record. An answer that is missing is never read as "no".
+ */
+export function owedContractReview(contract: WrittenContract, placements: DomainResult<readonly ReviewPlacement[], string>): OwedContractReview | null {
+  if (!placements.ok) return { contract, standing: { kind: "unknown", reason: placements.error } };
+  if (placements.value.some(({ kind }) => kind === "since-population")) return null;
+  return { contract, standing: placements.value.find((placement) => placement.kind === "unknown") ?? { kind: "unreviewed" } };
+}
 
 /** The operator line of one owed review, with the exact start input. */
 export function renderOwedContractReview({ contract: { id, contractTask, files }, standing }: OwedContractReview): string {
@@ -81,18 +114,20 @@ export function renderOwedContractReview({ contract: { id, contractTask, files }
 
 export type ContractReviewRefusal =
   | Readonly<{ kind: "not-a-contract"; declared: readonly Readonly<{ id: string; files: NonEmpty<string> }>[] }>
-  | Readonly<{ kind: "already-frozen"; id: string }>;
+  | Readonly<{ kind: "already-frozen"; id: string }>
+  | Readonly<{ kind: "not-yet-written"; id: string; contractTask: string }>;
 
-/** The one contract whose files are exactly `files`, before its freeze. */
-export function contractUnderReview(
-  contracts: readonly AcceptanceContract[],
-  files: readonly string[],
-): DomainResult<AcceptanceContract, ContractReviewRefusal> {
+/** The one contract whose files are exactly `files`, once its contract Task has written it and before its freeze. */
+export function contractUnderReview(graph: ContractGraph, files: readonly string[]): DomainResult<AcceptanceContract, ContractReviewRefusal> {
+  const contracts = graph.acceptance_contracts ?? [];
   const named = contracts.find((contract) => namesAll(files, frozenPaths(contract)) && namesAll(frozenPaths(contract), files));
   if (named === undefined) {
     return failure({ kind: "not-a-contract", declared: contracts.map((contract) => ({ id: contract.id, files: frozenPaths(contract) })) });
   }
-  return named.freeze.state === "awaiting-red" ? success(named) : failure({ kind: "already-frozen", id: named.id });
+  if (named.freeze.state !== "awaiting-red") return failure({ kind: "already-frozen", id: named.id });
+  return writerOf(named, graph) === undefined
+    ? failure({ kind: "not-yet-written", id: named.id, contractTask: named.contractTask })
+    : success(named);
 }
 
 export function renderContractReviewRefusal(refusal: ContractReviewRefusal): string {
@@ -103,6 +138,8 @@ export function renderContractReviewRefusal(refusal: ContractReviewRefusal): str
     })
     .with({ kind: "already-frozen" }, ({ id }) =>
       `${id} is already frozen, and a contract review comes before the freeze; only a Contract Revision changes it now`)
+    .with({ kind: "not-yet-written" }, ({ id, contractTask }) =>
+      `${contractTask} has not written ${id} in the current Wave, so a review would read files that are still to change; start it once ${contractTask} is implemented`)
     .exhaustive();
 }
 

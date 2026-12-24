@@ -21,8 +21,9 @@ reopened Task and a fresh gate with the whole suite and roster. Before it, it co
 
 ## Decision
 - **A Standalone Review of kind `contract`.** Its roster is fixed: `type-design-analyzer` and `pr-test-analyzer`. They
-  read the files whole. `files` must be exactly one Acceptance Contract's files, before its freeze; anything else is
-  refused with the declared contracts named.
+  read the files whole. `files` must be exactly one Acceptance Contract's files, once its contract Task is `implemented` in
+  the current Wave and before the freeze. A start is refused before it claims a Run Directory: other files with the
+  declared contracts named, a contract that is not written yet or already frozen by its own name.
 - **The engine tells the reviewers what they read.** The lens carries the contract's statement, which file decides which
   Requirement, the type questions a Wave review asks of a contract surface
   ([ADR-0069](ADR-0069-the-contract-task-wave-review-judges-the-contract-surface.md)), and four questions about the tests: what
@@ -42,7 +43,8 @@ reopened Task and a fresh gate with the whole suite and roster. Before it, it co
 ## Consequences
 - A contract Wave costs two more reviewers per contract, and a Refutation Panel when they report a critical.
 - An orchestrator can ignore the reason. The Wave Gate then finds what it finds today.
-- A review whose head was amended away, or that an orchestration at the same commit left behind, is placed by that commit
-  alone: the first is owed again, the second counts.
-- An unreadable ledger is reported as such in the reason, never as a review that happened.
+- A review is placed by the commit it read alone. One that an orchestration populated at the same commit left behind counts.
+  One whose commit was amended away counts for as long as Git holds that commit, and is owed again once it does not.
+- An unreadable ledger, a population commit that is no commit name, or a Git run that fails is reported as such in the
+  reason, never as a review that happened or one that did not.
 - A contract without a types file still gets both reviewers.
