@@ -164,6 +164,12 @@ keeps an independent block counter per check. Every decision it acts on is a pur
   Wave Gate to judge. A crash before or during the runs becomes a `crashed and did not decide` note that
   includes any lock notes. The faults covered are lock contention, runner start failure, timeout, an
   unreadable report, an exhausted budget, a reached cap, an unreadable counter and a failed clear.
+
+  *(Amended 2026-12-24, loom#420.)* A runner that exits as failed while its report names no failing test is a
+  fault too (`failed-exit`, naming the exit code), as it is undecided for the Change Gate: it crashed, or lost a
+  test before reporting it. Before this the check read the report alone and passed. A run whose failures block or
+  are excused explains its own exit and keeps its verdict. The acceptance check is unchanged: it asks only about
+  the testcases it names, and another test of the same file may fail the run.
 - **Tests.** `engine/tests/core/affected-stop-check.test.ts` covers every counter transition:
   - counts 0 to 1 to 2 to 3, then fail-open at the cap;
   - fail-open on an unreadable count;

@@ -47,7 +47,7 @@ import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../.
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { stateFileJson, task, writeStateFile } from "../fixtures/contract-status-fixtures";
 import { inMemoryBlockCounters } from "../fixtures/stop-check-block-counters";
-import { AFFECTED_REPORT, AFFECTED_RUNNER, observedRun, parsedRun, SPELL_WRITES_AS_GIVEN } from "../fixtures/stop-check-runners";
+import { AFFECTED_REPORT, AFFECTED_RUNNER, CLEAN_EXIT, endingFor, observedRun, parsedRun, SPELL_WRITES_AS_GIVEN } from "../fixtures/stop-check-runners";
 import { talliedResult } from "../fixtures/task-mutation";
 
 const SESSION = "stop-checks-isolation-session";
@@ -139,7 +139,7 @@ async function recordMutationRun(at: Project, result: TaskMutationResult): Promi
 
 /** What the injected affected runner does, plus the per-stop state that decides whether it launches. */
 type Outcome = Readonly<{
-  run: "passes" | "fails" | "zero-tests" | "timed-out" | "killed" | "no-report" | "start-failed" | "did-not-complete";
+  run: "passes" | "fails" | "zero-tests" | "timed-out" | "killed" | "no-report" | "failed-exit" | "start-failed" | "did-not-complete";
   affectedBlocks?: StopCheckBlockCount;
   lockHeld?: boolean;
   /** How long before this stop the hook started. */
@@ -159,7 +159,7 @@ function ports(at: Project, outcome: Outcome): StopCheckShellPorts {
   const runnerResult = (command: StopCheckCommand, timedOut: boolean, signal: string | null, bytes: Uint8Array | null): CompletionCheckRunnerResult => {
     if (bytes !== null) reports.set(join(at.root, AFFECTED_REPORT), bytes);
     return observedRun(command, bytes, {
-      ending: { exitCode: 1, timedOut, signal },
+      ending: outcome.run === "failed-exit" ? { ...CLEAN_EXIT, exitCode: 1 } : endingFor(bytes, timedOut, signal),
       stdoutTail: "affected runner stdout naming ledger > balances",
     });
   };
@@ -169,7 +169,9 @@ function ports(at: Project, outcome: Outcome): StopCheckShellPorts {
     acquireRunner: () => outcome.lockHeld === true ? { kind: "held", reason: "another stop holds the lock" } : { kind: "acquired", release: () => null },
     runCheck: async (command) => {
       switch (outcome.run) {
-        case "passes": return runnerResult(command, false, null, junit("passed"));
+        case "passes":
+        case "failed-exit":
+          return runnerResult(command, false, null, junit("passed"));
         case "fails": return runnerResult(command, false, null, junit("failed"));
         case "zero-tests": return runnerResult(command, false, null, junit("none"));
         case "timed-out": return runnerResult(command, true, "SIGKILL", junit("failed"));
@@ -251,6 +253,7 @@ describe("INV-3: settlement is byte-identical under every affected-check outcome
     ["the runner timing out", { run: "timed-out" }, "timed-out", ["affected undecided"]],
     ["the runner being killed", { run: "killed" }, "killed", ["affected undecided"]],
     ["no readable report", { run: "no-report" }, "no-readable-report", ["affected undecided"]],
+    ["a failed exit no reported test explains", { run: "failed-exit" }, "failed-exit", ["affected undecided"]],
     ["a runner that cannot start", { run: "start-failed" }, "start-failed", ["affected undecided"]],
     ["a runner that does not complete", { run: "did-not-complete" }, "did-not-complete", ["affected undecided"]],
     ["an exhausted hook budget", { run: "fails", hookAgeMs: STOP_HOOK_BUDGET_MS }, "budget-exhausted", ["affected undecided"]],

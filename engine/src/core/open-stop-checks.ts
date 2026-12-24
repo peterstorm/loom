@@ -55,6 +55,7 @@ export const AFFECTED_NOTE_LEAVES_OPEN: Readonly<Record<AffectedStopCheckNoteKin
   "timed-out": true,
   "killed": true,
   "no-readable-report": true,
+  "failed-exit": true,
   "start-failed": true,
   "did-not-complete": true,
   "budget-exhausted": true,

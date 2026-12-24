@@ -8,6 +8,7 @@
  * - `parsedRun` and `observedRun`, completion runner results admitted by the
  *   production parser, so a fake can never hand the shell a result production
  *   would refuse, and no fake needs a cast;
+ * - `endingFor`, the exit a runner that left a given report has;
  * - `recordingStopCheckPorts`, the in-memory `StopCheckShellPorts` that runs
  *   every check to a produced report and records what it launched;
  * - `stopsOf` and `outcomeText`: one agent's stops through `runStopChecks`,
@@ -101,6 +102,12 @@ export function parsedRun(checkResult: unknown, stdoutTail = ""): CompletionChec
 export type RunEnding = Readonly<{ exitCode: number | null; timedOut: boolean; signal: string | null }>;
 
 export const CLEAN_EXIT: RunEnding = Object.freeze({ exitCode: 0, timedOut: false, signal: null });
+
+/** How a runner that left `report` ends: killed, or with the code its report explains, 1 once a test in it failed. */
+export function endingFor(report: Uint8Array | null, timedOut = false, signal: string | null = null): RunEnding {
+  if (timedOut || signal !== null) return { exitCode: null, timedOut, signal };
+  return report === null || new TextDecoder().decode(report).includes("<failure") ? { ...CLEAN_EXIT, exitCode: 1 } : CLEAN_EXIT;
+}
 
 export type ObservedRunOptions = Readonly<{
   /** Defaults to a clean exit. */

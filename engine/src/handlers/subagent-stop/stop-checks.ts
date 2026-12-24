@@ -458,6 +458,8 @@ async function runAffected(
   const verdict = judgeAffectedRun(parseJunitTestcasesUnder(read.bytes, root), expectation);
   switch (verdict.kind) {
     case "passed":
+      // Nothing in the report explains a failed exit: the runner crashed, or lost a test before reporting it.
+      if (outcome.exitCode !== 0) return note("failed-exit", `exit code ${String(outcome.exitCode)}`);
       return Object.freeze({ kind: "passed", note: verdict.observed === "zero-tests" ? affectedNoteText(taskId, "zero-tests") : null });
     case "excused":
       return Object.freeze({

@@ -412,6 +412,7 @@ export type AffectedStopCheckNoteKind =
   | "timed-out"
   | "killed"
   | "no-readable-report"
+  | "failed-exit"
   | "start-failed"
   | "did-not-complete"
   | "budget-exhausted"
@@ -457,6 +458,7 @@ export const AFFECTED_NOTE_TEXT: Readonly<Record<AffectedStopCheckNoteKind, stri
   "timed-out": "the affected runner timed out",
   "killed": "the affected runner was killed",
   "no-readable-report": "the affected runner left no readable report",
+  "failed-exit": "the affected runner exited as failed, though its report names no failing test",
   "start-failed": "the affected runner could not start",
   "did-not-complete": "the affected runner did not complete",
   "budget-exhausted": "the stop hook budget was exhausted before the affected runner could run in full",
