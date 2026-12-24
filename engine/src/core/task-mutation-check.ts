@@ -42,6 +42,7 @@ import { DECISION_RECORD_AGENT } from "./model-profiles";
 import { failure, isNonEmpty, mapNonEmpty, nonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 import { ownerLanguageOf } from "./owner-verification/language";
 import { TASK_MUTATION_OPERATORS, type TaskMutant } from "./owner-verification/mutation-plan";
+import { describeStoppedRun, isStoppedRun } from "./owner-verification/outcome";
 import type { TaskMutationOperator } from "./owner-verification/types";
 import { contractTaskIdsOf } from "./owner-verification/obligations";
 import type { MatrixTestReport, MatrixTestRun } from "./owner-verification/types";
@@ -257,21 +258,21 @@ function reportOf(run: Extract<MatrixTestRun, { kind: "exited" }>): DomainResult
 type ReadVerdict = Exclude<AffectedRunVerdict, { kind: "unobservable" }>;
 
 /**
- * What every classifier reads first: the run timed out, could not be
+ * What every classifier reads first: the run was stopped at a limit, could not be
  * observed (no start, no readable report, a report the judge cannot read), or
  * its report's verdict. The report is judged by the affected stop check's own
  * judge, so a failure the Wave Gate excuses as expected RED is no failure
- * here either. A timeout is left to the caller: a baseline and a mutant read
- * it oppositely.
+ * here either. A stop is left to the caller: a baseline and a mutant read it
+ * oppositely.
  */
 type JudgedRun =
-  | Readonly<{ kind: "timed-out"; elapsedMs: number }>
+  | Readonly<{ kind: "stopped"; why: string }>
   | Readonly<{ kind: "unobservable"; reason: string }>
   | Readonly<{ kind: "judged"; verdict: ReadVerdict }>;
 
 function judgedRun(run: MatrixTestRun, expectation: AcceptanceExpectation): JudgedRun {
   if (run.kind === "spawn-failed") return unobservable(`the runner could not start: ${run.message}`);
-  if (run.kind === "timed-out") return run;
+  if (isStoppedRun(run)) return Object.freeze({ kind: "stopped", why: describeStoppedRun(run) });
   const report = reportOf(run);
   if (!report.ok) return unobservable(report.error);
   const verdict = judgeAffectedRun(parseJunitTestcasesUnder(report.value.bytes, report.value.runRoot), expectation);
@@ -290,10 +291,10 @@ const failuresIn = ({ testcases }: Extract<ReadVerdict, { kind: "failing" }>): N
 const GREEN: TaskBaseline = Object.freeze({ kind: "green" });
 const UNTESTED: TaskBaseline = Object.freeze({ kind: "untested" });
 
-/** The baseline of one file. A timeout leaves it unobservable: nothing it ran can be trusted. */
+/** The baseline of one file. A stop leaves it unobservable: nothing it ran can be trusted. */
 export function classifyTaskBaseline(run: MatrixTestRun, expectation: AcceptanceExpectation): TaskBaseline {
   const judged = judgedRun(run, expectation);
-  if (judged.kind === "timed-out") return unobservable(`the unmutated run exceeded its time limit after ${judged.elapsedMs} ms`);
+  if (judged.kind === "stopped") return unobservable(`the unmutated run ${judged.why}`);
   if (judged.kind === "unobservable") return judged;
   const { verdict } = judged;
   switch (verdict.kind) {
@@ -318,13 +319,13 @@ const COLLECTION_BROKE: TaskMutantOutcome = Object.freeze({ kind: "invalid", why
 const RAN_NO_TEST: TaskMutantOutcome = Object.freeze({ kind: "invalid", why: "ran-no-test" });
 
 /**
- * One mutant's run, after a green baseline. A timeout is a kill: the mutant
+ * One mutant's run, after a green baseline. A stop is a kill: the mutant
  * changed what the tests do. A run whose every failure is a collection error
  * (a class-level error among them), or that ran no testcase, is `invalid`.
  */
 export function classifyTaskMutantRun(run: MatrixTestRun, expectation: AcceptanceExpectation): TaskMutantOutcome {
   const judged = judgedRun(run, expectation);
-  if (judged.kind === "timed-out") return KILLED;
+  if (judged.kind === "stopped") return KILLED;
   if (judged.kind === "unobservable") return judged;
   const { verdict } = judged;
   switch (verdict.kind) {
