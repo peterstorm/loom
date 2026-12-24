@@ -21,7 +21,7 @@ export function retroStatusReport(
 ): RetroStatusReport {
   if (!parsed.ok) return Object.freeze({ kind: "not-observed", reason: `the TaskGraph did not parse: ${parsed.error.slice(0, 300)}` });
   const facts = retroFacts(parsed.value);
-  return Object.freeze({ kind: "observed", facts, suggestions: freshRetroSuggestions(facts) });
+  return Object.freeze({ kind: "observed", facts, suggestions: freshRetroSuggestions(facts, parsed.value.retro_records) });
 }
 
 /** `2 reservation reclaims (agent-aborted 1, unclaimed 1)`, or null when the Wave had none. */
