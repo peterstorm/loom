@@ -41,9 +41,10 @@ function start(one: ArmedClaudeImplementation, name: string, authority: Implemen
   return path;
 }
 
-async function working(use: "on" | "off" = "on"): Promise<ArmedClaudeImplementation> {
+async function working(use: "on" | "off" = "on", options: Readonly<{ gitignore?: string }> = {}): Promise<ArmedClaudeImplementation> {
   const one = await armedClaudeImplementation({
     label: "settlement",
+    ...options,
     verificationPolicy: REGRESSION_ONLY,
     siblings: [armedTask(["src/two.ts"], REGRESSION_ONLY, "T2")],
     seed: (graph) => ({ ...graph, verification_manifest: frozenDocument({ attemptWorktrees: { use, ignoredFiles: [] } }) }),
@@ -83,6 +84,16 @@ describe("settling an attempt that worked in its own worktree", () => {
     expect(await settle(one)).toMatchObject({ kind: "implemented" });
     expect(inMain(one, ARMED_ARTIFACT)).toBe("done\n");
     expect(statusOf(one)).toBe("implemented");
+  });
+
+  it("never charges the attempt for the State File in a project that does not ignore it", async () => {
+    const one = await working("on", { gitignore: "" });
+    const state = ".claude/state/active_task_graph.json";
+    expect(gitResult(one.root, ["status", "--porcelain", "--untracked-files=all"]).stdout).toContain(state);
+    const path = start(one, "agent-1");
+    expect(existsSync(join(path, state))).toBe(false);
+    write(path, ARMED_ARTIFACT, "done\n");
+    expect(await settle(one)).toMatchObject({ kind: "implemented" });
   });
 
   it("installs again what a crash after the installation left unsettled, and changes nothing", async () => {
