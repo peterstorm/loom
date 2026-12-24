@@ -7,7 +7,8 @@
  *   `git status --porcelain=v2 -z --untracked-files=all` names is copied (or
  *   deleted) exactly. Other worktrees of the repository that lie inside the
  *   main tree, which Git lists as untracked directories, are not its content
- *   and are left out.
+ *   and are left out. So is the State File with its lock: a copy would be a
+ *   second graph, out of date at once.
  * - Dependencies: the `node_modules` of the repository root, of the runner
  *   cwd, and of each directory Git lists an ignored entry under (a workspace
  *   package's own, issue #265; `sharedNodeModulesDirectories`). One inside a
@@ -40,6 +41,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import type { RepositoryRelativePath } from "../core/completion-suite";
+import { isCanonicalStatePath } from "../core/engine-runtime-paths";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 import { sharedNodeModulesDirectories } from "../core/owner-verification/node-modules-directories";
 import { statusPaths } from "../core/owner-verification/status-paths";
@@ -108,7 +110,7 @@ function overlay(source: CanonicalRepositoryRoot, target: string): Step<void> {
   // A worktree that contains the source, as the main checkout does one below it, leaves nothing out.
   const nested = worktrees.value.map(({ path }) => path).filter((path) => path !== source && within(source, path));
   try {
-    for (const path of paths.value) {
+    for (const path of paths.value.filter((changed) => !isCanonicalStatePath(changed))) {
       if (!nested.some((other) => within(other, join(source, path)))) copyPath(source, target, path);
     }
     return success(undefined);

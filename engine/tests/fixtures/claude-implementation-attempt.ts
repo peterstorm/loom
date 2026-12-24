@@ -58,6 +58,8 @@ export type ArmedClaudeImplementationOptions = Readonly<{
   verificationPolicy: VerificationPolicy;
   /** T1's declared files; the default is the committed artifact. */
   fileList?: readonly string[];
+  /** What the repository's `.gitignore` holds; the default ignores `.claude/`. */
+  gitignore?: string;
   /** Further pending Tasks of Wave 1 that stay unregistered. */
   siblings?: readonly Task[];
   /** Rewrites the populated graph before registration (spec-check, gates, ...). */
@@ -74,13 +76,13 @@ function git(cwd: string, ...args: string[]): void {
   execFileSync("git", args, { cwd, stdio: "ignore" });
 }
 
-/** Makes `root` a Git repository whose one commit holds the artifact and ignores `.claude/`. */
-function commitArtifactRepository(root: string): void {
+/** Makes `root` a Git repository whose one commit holds the artifact and `gitignore`. */
+function commitArtifactRepository(root: string, gitignore = ".claude/\n"): void {
   git(root, "init", "-q");
   git(root, "config", "user.name", "Loom Test");
   git(root, "config", "user.email", "loom@example.test");
   mkdirSync(join(root, "src"));
-  writeFileSync(join(root, ".gitignore"), ".claude/\n");
+  writeFileSync(join(root, ".gitignore"), gitignore);
   writeFileSync(join(root, ARMED_ARTIFACT), "export const value = 1;\n");
   git(root, "add", ".gitignore", ARMED_ARTIFACT);
   git(root, "commit", "-qm", "baseline");
@@ -197,7 +199,7 @@ export async function armedClaudeImplementation(
     rmSync(root, { recursive: true, force: true });
   };
   try {
-    commitArtifactRepository(root);
+    commitArtifactRepository(root, options.gitignore);
     const authority = await registerArmedT1(root, statePath, options);
     mkdirSync(SUBAGENT_DIR, { recursive: true, mode: 0o700 });
     writeFileSync(pointer, statePath);
