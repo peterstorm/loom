@@ -226,6 +226,7 @@ import {
 import { advisoryDecisionApproved, waveAdvisoryApprovalRefusal, waveGateDecisionMismatch } from "../../core/wave-gate-membership";
 import { advisoryDispositionOperation } from "./advisory-disposition";
 import { parseUserDecision } from "../../core/user-decision";
+import { summaryWithUnanswered, withUnansweredFindings } from "../../orchestration/unanswered-findings";
 import { parseBoundedReviewerJson } from '../../core/reviewer-protocol';
 import { parseOrchestrationOperation, type OrchestrationOperation } from "./orchestration-operations";
 import { remediateOperation } from "./remediate-implementation-escalation";
@@ -1098,7 +1099,7 @@ async function inspectOperation(args: readonly string[]): Promise<HookResult> {
   // Presentation is derived only after published-result replay, never from raw
   // checkpoint partitions or model-authored counts. No summary artifact exists.
   process.stdout.write(`${rendered}${!asJson && observation.reviewSummary !== null
-    ? `\n\n${observation.reviewSummary}` : ""}\n`);
+    ? `\n\n${summaryWithUnanswered(bound.value.handle, observation.reviewSummary)}` : ""}\n`);
   return { kind: "allow" };
 }
 
@@ -1376,7 +1377,7 @@ export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, 
   }
   return printed(
     emission.output,
-    reportUnverifiedRoutes(withSpawnChunks(withReviewRequestMarkers(action, parent, emission), parent), verdict.unverified),
+    reportUnverifiedRoutes(withSpawnChunks(withReviewRequestMarkers(withUnansweredFindings(handle, action), parent, emission), parent), verdict.unverified),
   );
 }
 
