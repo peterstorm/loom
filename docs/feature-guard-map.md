@@ -1287,7 +1287,7 @@ roster-provability checks.
 
 - **About 1040 executed test files** (326k lines of TS under `engine/tests/`,
   fixtures and helpers included) — most under `engine/tests/`
-  (by directory, about: core 430, handlers 220, pi 65, linter 45, orchestration 50,
+  (by directory, about: core 430, handlers 220, pi 65, linter 45, orchestration 55,
   utils 40, machine 35, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1662,6 +1662,7 @@ plan-path-match.ts/plan-paths.ts — plan-declared path roles and matching ·
 predecessor-archive/-output.ts — retained predecessor records ·
 proof-boundary-observation.ts — compact record of TaskGraph proof state ·
 proof-obligations.ts — what a Task must discharge to become implemented ·
+process-group-members.ts — whether a process group is still a command's own once its leader has ended (loom#279) ·
 project-command-environment.ts — the environment one project command runs under, as the harness set it ·
 provider-key.ts — which key Pi would send to a custom provider ·
 read-only-git.ts — which git invocations write nothing outside .git ·
@@ -1786,7 +1787,7 @@ mutation-run-steps, owner-mutation-workspace, task-mutation-{record,runner},
 skeleton-{materialization,observation,refresh,revision,writer},
 frozen-{path,surface}-observation, artifact-probe, spec-index-observation,
 context/stored-context-packets, standalone-{panel-context,read-coverage-evidence},
-completion-check-runner, run-memory-watch (what a command holds, looked at while it runs), git-remediation, claude-run-authority,
+completion-check-runner, run-memory-watch (what a command holds, looked at while it runs), process-group-look (who is in a command's group), process-listing (every process, from /proc or ps), git-remediation, claude-run-authority,
 claude-transcript-file, distill-snapshot (git adapter), scope-tree-store (paths as a Git tree), main-tree-copy (a worktree holding what the main tree holds), attempt-base (what an attempt started from), attempt-installer (an attempt into the main tree), attempt-worktree (prepare and sweep), implementation-brief (shell),
 repository-leaf, session-run-bindings, wave-spec-check-documents,
 contract-{conformance-observation,stub-materialization}, remediation-candidate.
