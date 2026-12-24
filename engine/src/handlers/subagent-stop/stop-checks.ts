@@ -1,7 +1,8 @@
 /**
  * The one stop shell for the stop checks (G4, AD-10): the acceptance check
  * (I-slice 1, a claimant's owed acceptance testcases), the affected-test
- * check (I7, the tests the attempt's changed files affect) and the Task
+ * check (I7, the tests the attempt's changed files affect and the test files
+ * its Task declares) and the Task
  * mutation check (ADR-0071) and the Task owner check (ADR-0092), which run no
  * runner here: each reads the record its helper (`helper mutation-check`,
  * `helper owner-check`) left, and `taskMutationStopVerdict` or
@@ -44,7 +45,6 @@ import {
   AFFECTED_UNREACHED_SUPPORT_PREFIX,
   AFFECTED_STOP_CHECK_MAX_BLOCKS,
   affectedRunnerFiles,
-  NO_DECLARED_FILE_EXISTS,
   SETTLEMENT_RESERVE_MS,
   STOP_CHECK_NAMES,
   STOP_HOOK_BUDGET_MS,
@@ -92,11 +92,13 @@ import {
 } from "../../core/task-owner-check";
 import { TASK_RECORD_CHECK_OFF, type TaskRecordStopVerdict, type TaskRecordUnavailable } from "../../core/task-record";
 import { changedFilesAtStop, NO_CHANGED_FILES } from "../../core/changed-files";
+import { NO_ATTEMPT_TREE, type AttemptTree } from "../../core/attempt-tree";
 import { NO_TEST_SUPPORT_REACH } from "../../core/test-support-reach";
 import { sha256Bytes } from "../../core/digest";
 import type { LedgerObservation } from "../../core/red-then-green-types";
 import { parseJunitTestcasesUnder } from "../../core/report-run-root";
 import { renderChangedFileLintBlock, type ChangedFileLint } from "../../core/changed-file-lint";
+import type { FrozenVerificationManifest } from "../../core/verification-manifest";
 import type { Task, TaskGraph } from "../../types";
 import type { CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
 import type { AttemptRepositoryRoot } from "../../attempt-workspace";
@@ -501,11 +503,18 @@ function settle({ taskId, agentKey }: Stopper, results: Results, issued: Issued,
   });
 }
 
-/**
- * The stop's plan over what the shell observed: the changed files, the reach
- * of each changed Test Support File (ADR-0111) and which declared files
- * exist. Without a root there are none of them.
- */
+/** What the planner asks of the attempt's tree at `root`, as every stop shell and the plan view answer it. */
+export const attemptTreeAt = <Root extends string>(
+  root: Root,
+  manifest: FrozenVerificationManifest | undefined,
+  changed: ChangedFiles,
+  ports: Pick<StopChecksPorts<Root, unknown>, "pathExists" | "testSupportReach">,
+): AttemptTree => Object.freeze({
+  reach: ports.testSupportReach?.(root, manifest, changed) ?? NO_TEST_SUPPORT_REACH,
+  exists: (path) => ports.pathExists(root, path),
+});
+
+/** The stop's plan over what the shell observed: the changed files and the attempt's tree. Without a root there is neither. */
 function observedPlan(
   input: StopChecksInput,
   graph: TaskGraph,
@@ -514,12 +523,8 @@ function observedPlan(
 ): Readonly<{ observation: AffectedObservation; plan: StopChecksPlan }> {
   const observation = resolvedRoot.ok ? input.changedFiles(resolvedRoot.root) : Object.freeze({ kind: "no-root" as const, reason: resolvedRoot.reason });
   const changed = observation.kind === "observed" ? observation.changed : NO_CHANGED_FILES;
-  if (!resolvedRoot.ok) {
-    return Object.freeze({ observation, plan: planStopChecks(graph, input.taskId, changed, NO_TEST_SUPPORT_REACH, NO_DECLARED_FILE_EXISTS) });
-  }
-  const { root } = resolvedRoot;
-  const support = ports.testSupportReach?.(root, graph.verification_manifest, changed) ?? NO_TEST_SUPPORT_REACH;
-  return Object.freeze({ observation, plan: planStopChecks(graph, input.taskId, changed, support, (path) => ports.pathExists(root, path)) });
+  const tree = resolvedRoot.ok ? attemptTreeAt(resolvedRoot.root, graph.verification_manifest, changed, ports) : NO_ATTEMPT_TREE;
+  return Object.freeze({ observation, plan: planStopChecks(graph, input.taskId, changed, tree) });
 }
 
 /** The arms that run no runner. They are settled before the lock is taken. */

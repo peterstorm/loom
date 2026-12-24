@@ -93,7 +93,7 @@ affected tests:
   test support files:
     <file> — <what runs>   one line per changed Test Support File, in first-write order
   declared tests:
-    <file>              one line per other test file the Task declares and the tree holds, in declared order
+    <file>              one line per other declared test file that exists beneath the cwd, in declared order
   cwd: <affected runner cwd>
   argv: [...]           {files} expanded, each file relative to the cwd
   report: <report path>

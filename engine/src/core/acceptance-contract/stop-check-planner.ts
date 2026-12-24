@@ -1,6 +1,7 @@
 /**
- * The one stop-check planner (INV-1, AD-9): everything the TaskGraph and the
- * Task's changed files decide about both checks at one Task's stop.
+ * The one stop-check planner (INV-1, AD-9): everything the TaskGraph, the
+ * Task's changed files and its attempt's tree decide about both checks at one
+ * Task's stop.
  * - The acceptance check: the runner from the frozen verification manifest,
  *   what is owed from `stopCheckExpectation`, and the command from
  *   `acceptanceRunnerCheck`.
@@ -21,7 +22,8 @@
  * barrel through other core modules, and a re-export would close an import
  * cycle.
  *
- * Pure and total: no I/O, no clock, no throw.
+ * Total, with no I/O, clock or throw of its own: it reads the attempt's tree
+ * only through the `AttemptTree` it is given.
  */
 
 import {
@@ -32,13 +34,14 @@ import {
   type AffectedOffReason,
   type AffectedPlan,
   type AffectedSelection,
+  type AffectedSelections,
   type ChangedFilePath,
   type ChangedFiles,
   type ChangedSelection,
-  type DeclaredFileExists,
   type PlanStopChecksFn,
   type StopChecksPlan,
 } from "../affected-stop-check-types";
+import type { AttemptTree } from "../attempt-tree";
 import { concatNonEmpty, type NonEmpty } from "../orchestration-contract";
 import { frozenRedThenGreenEra } from "../proof-obligations";
 import { parseReviewPath } from "../review-path";
@@ -77,7 +80,7 @@ function declaredTests(
   manifest: FrozenVerificationManifest,
   task: Task,
   cwd: string,
-  exists: DeclaredFileExists,
+  exists: AttemptTree["exists"],
 ): readonly ChangedFilePath[] {
   const era = frozenRedThenGreenEra(manifest);
   if (era.kind === "not-owed") return [];
@@ -106,14 +109,14 @@ function nothingToRun(inCwd: NonEmpty<ChangedFilePath>, selections: readonly Aff
 
 /** The off-reason precedence is the order the steps run in: no runner, then
  *  no changed files beneath the runner cwd, then nothing to run for the Test
- *  Support Files, then the command refused. The declared tests never turn the
- *  check on by themselves: an attempt that changed nothing has nothing to test. */
+ *  Support Files, then the command refused. The declared tests run
+ *  only beside changed files that already give the runner something; they never
+ *  turn the check on. */
 function affectedPlan(
   manifest: FrozenVerificationManifest | undefined,
   task: Task,
   changed: ChangedFiles,
-  reach: TestSupportReach,
-  exists: DeclaredFileExists,
+  { reach, exists }: AttemptTree,
 ): AffectedPlan {
   const off = (reason: AffectedOffReason): AffectedPlan => freeze({ kind: "off", reason: freeze(reason) });
   const runner = manifest?.affectedRunner;
@@ -125,20 +128,21 @@ function affectedPlan(
   const forChanged = nonEmpty(affectedRunnerFiles(runner.cwd, ofChanged));
   if (forChanged === null) return off(nothingToRun(inCwd, ofChanged));
   const tests = declaredTests(manifest, task, runner.cwd, exists).filter((path) => !forChanged.includes(path));
-  const selections = concatNonEmpty<AffectedSelection>([], ofChanged, tests.map((path) => freeze({ kind: "declared-test", path })));
+  const [first, ...others] = ofChanged;
+  const selections: AffectedSelections = [first, ...others, ...tests.map((path) => freeze({ kind: "declared-test" as const, path }))];
   const command = affectedRunnerCheck(runner, concatNonEmpty([], forChanged, tests));
   if (!command.ok) return off({ kind: "command-refused", errors: command.error.errors });
   return freeze({ kind: "on", selections: freeze(selections), command: command.value, reportPath: runner.report.path });
 }
 
-/** Both checks' plans for `taskId`'s stop, over the changed files the shell derived, their Test Support reach and the declared files that exist. */
-export const planStopChecks: PlanStopChecksFn = (graph, taskId, changed, support, exists): StopChecksPlan => {
+/** Both checks' plans for `taskId`'s stop, over the changed files and the attempt's tree the shell observed. */
+export const planStopChecks: PlanStopChecksFn = (graph, taskId, changed, tree): StopChecksPlan => {
   const task = graph.tasks.find(({ id }) => id === taskId);
   if (task === undefined) return freeze({ kind: "unknown-task" });
   return freeze({
     kind: "known",
     wave: task.wave,
     acceptance: acceptancePlan(graph, task),
-    affected: affectedPlan(graph.verification_manifest, task, changed, support, exists),
+    affected: affectedPlan(graph.verification_manifest, task, changed, tree),
   });
 };

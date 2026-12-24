@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import stopCheckPlan, { createStopCheckPlanHandler } from "../../../src/handlers/helpers/stop-check-plan";
 import { renderStopChecksPlan } from "../../../src/core/acceptance-contract/stop-check-plan";
-import { NO_DECLARED_FILE_EXISTS } from "../../../src/core/affected-stop-check-types";
+import { NO_ATTEMPT_TREE } from "../../../src/core/attempt-tree";
 import { NO_CHANGED_FILES } from "../../../src/core/changed-files";
 import { UNKNOWN_TASK_PREFIX, type RenderStopCheckPlanFn } from "../../../src/core/stop-check-plan-types";
 import { KNOWN_HANDLERS, PI_RUNTIME_HANDSHAKE_ROUTES, piRuntimeHandshakeRequired } from "../../../src/handler-routes";
@@ -12,7 +12,6 @@ import type { HookResult, TaskGraph } from "../../../src/types";
 import { gitProject, statePathIn, task, writeStateFile } from "../../fixtures/contract-status-fixtures";
 import { WHITELISTED_HELPERS } from "../../../src/core/guard-state-file";
 import { frozenContract, frozenRunnerManifest, runStopCheckPlanCli, stopCheckGraph } from "../../fixtures/stop-check-plan-fixtures";
-import { NO_TEST_SUPPORT_REACH } from "../../../src/core/test-support-reach";
 import { createImplementationAttemptAuthority } from "../../../src/core/implementation-completion";
 import { publishImplementationAttemptSidecar } from "../../../src/implementation-attempt-sidecar";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
@@ -242,7 +241,7 @@ describe("stop-check-plan through the real CLI", () => {
     const manager = StateManager.fromPath(statePath);
     if (manager === null) throw new Error("fixture State File was not written");
     // No live attempt: the helper renders both checks over no changed files (FR-028).
-    const expected = renderStopChecksPlan(manager.load(), "T2", NO_CHANGED_FILES, NO_TEST_SUPPORT_REACH, NO_DECLARED_FILE_EXISTS);
+    const expected = renderStopChecksPlan(manager.load(), "T2", NO_CHANGED_FILES, NO_ATTEMPT_TREE);
     if (expected.kind !== "rendered") throw new Error("fixture Task T2 is unknown to the renderer");
 
     const result = runStopCheckPlanCli(statePath, "T2");
@@ -256,7 +255,7 @@ describe("stop-check-plan through the real CLI", () => {
     const statePath = writeStateFile(project(), onGraphJson());
     const manager = StateManager.fromPath(statePath);
     if (manager === null) throw new Error("fixture State File was not written");
-    const expected = renderStopChecksPlan(manager.load(), "T2", NO_CHANGED_FILES, NO_TEST_SUPPORT_REACH, NO_DECLARED_FILE_EXISTS);
+    const expected = renderStopChecksPlan(manager.load(), "T2", NO_CHANGED_FILES, NO_ATTEMPT_TREE);
     if (expected.kind !== "rendered") throw new Error("fixture Task T2 is unknown to the renderer");
     const deletedProject = project();
     const authority = createImplementationAttemptAuthority({
