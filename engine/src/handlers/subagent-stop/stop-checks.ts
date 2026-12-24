@@ -67,6 +67,7 @@ import {
   blockAdmission,
   judgeFinishedRun,
   mapSomeChecks,
+  outputEnds,
   renderAffectedBlock,
   renderExcusedAcceptanceTestcase,
   renderStopChecksBlock,
@@ -466,8 +467,10 @@ async function runAffected(
       });
     case "unobservable":
       return note("no-readable-report", verdict.reason);
-    case "failed-exit":
-      return note("failed-exit", `exit code ${String(verdict.exitCode)}`);
+    case "failed-exit": {
+      const { stdoutTail: stdout, stderrTail: stderr } = run.value.diagnostics;
+      return note("failed-exit", [`exit code ${String(verdict.exitCode)}`, ...outputEnds({ stdout, stderr })].join("; "));
+    }
     case "failing": {
       const output = runnerOutput(run);
       const attribution = Object.freeze({ declared: [...declared, ...affectedRunnerFiles(plan.command.cwd, plan.selections)], repositoryRoot: root });
