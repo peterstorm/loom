@@ -70,7 +70,7 @@ import { renderSkeletonOutcome } from "./skeleton/outcomes";
 import { conformanceScope } from "./skeleton/scope";
 import { renderStaleSkeleton, staleSkeletons, taskSkeletonOutcomes, type UnresolvedSkeletonBinding } from "./skeleton/status";
 import type { ExportBinding, FrozenAdt, FrozenSurface, PathObservation } from "./skeleton/types";
-import { renderReopenedFindings } from "./reopening-findings";
+import { renderReopenedFindings } from "./reopening-findings-section";
 import type { Finding, PlanInvariant, Task, TaskGraph, WaveImplementationDispatch } from "../types";
 import { extractTaskId } from "../utils/extract-task-id";
 

@@ -17,7 +17,6 @@ import type { ImplementationAttemptContext } from "./core/implementation-retry";
 import type { StoredVerificationPolicy } from "./core/verification-policy";
 import type { DeclaredArtifactBaseline } from "./core/artifact-baseline";
 import type { RecordedReopenNeeds, ReopenScope, RescopedReopenNeeds } from "./core/reopen-scope";
-import type { ReopenedFinding } from "./core/reopening-findings";
 import type { IssuedReviewPacketRegistration } from "./core/review-packet";
 import type {
   AcceptedWaveCompletionReceipt,
@@ -246,6 +245,7 @@ import type {
   AcceptedReviewAuthority,
   CurrentAcceptedReviewAuthority,
   Finding,
+  FindingId,
   RefutedFinding,
   ResolvedFinding,
   ReviewRun,
@@ -834,6 +834,9 @@ export type WaveReopeningAudit = Readonly<{
   authorityDigest: ArtifactDigest;
   completionReceipt: ProtectedWaveStateCommitted;
 }> & ReopenedTaskIds;
+
+/** One Finding a reopening is for (ADR-0176): a Task it returned, and the Finding's id on that Task. */
+export type ReopenedFinding = Readonly<{ taskId: TaskId; findingId: FindingId }>;
 
 /** Immutable audit of implemented Tasks of the active Wave that the operator
  * reopened for re-implementation (`helper orchestration reopen-task`), so a

@@ -1620,7 +1620,8 @@ decompose-admission.ts — the pure decision of decompose admission over the she
 decompose-capture.ts — the decompose stop's decision, the capture record, its digest and plan binding (ADR-0129) ·
 decompose-payload.ts — the agent-authored JSON populate-task-graph reads: exact Task fields, every one answered ·
 declared-deletions.ts — a Task's Declared Deletions: the decompose and stored parses of `deleted_files`, the files a Task keeps, and the two branded readings a classification takes (declared as gone, observed absent) (loom#340, ADR-0134) ·
-reopening-findings.ts — the Findings a reopening is for: the operator's answer per Task, its refusals, which named Findings still stand, and how a brief shows them (loom#331, ADR-0176) ·
+reopening-findings.ts — the Findings a reopening is for: the operator's answer per Task, its refusals, and which named Findings still stand (loom#331, ADR-0176) ·
+reopening-findings-section.ts — the brief's section showing each named Finding as its reviewer reported it (loom#331, ADR-0176) ·
 file-list-subset.ts — the one rule for a Task field that names some of its `file_list` (`deleted_files`, `may_change_files`), at decompose and on load (ADR-0174) ·
 may-change-files.ts — a Task's May-Change Files: the two parses of `may_change_files`, and why a list cannot stand (loom#366, ADR-0174) ·
 test-collection.ts — whether the affected runner collects each declared test file: the reading of its runs over unloadable files, and the refusal or notice the roster makes of it (loom#367, ADR-0175) ·

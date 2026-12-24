@@ -56,7 +56,7 @@ import { renderSettledTypesNotice } from "../../src/core/settled-types-notice";
 import { ANCHOR_MENTION_SOURCE, ANCHOR_RULE_BRIEF, type AcceptanceContract } from "../../src/core/acceptance-contract";
 import { invariantId, planOwnership } from "../fixtures/owner-obligation";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
-import { NO_REOPENED_FINDINGS } from "../../src/core/reopening-findings";
+import { NO_REOPENED_FINDINGS } from "../../src/core/reopening-findings-section";
 import { findingFixture } from "../fixtures/finding";
 import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
 import { frozenDocument } from "../fixtures/manifest-documents";

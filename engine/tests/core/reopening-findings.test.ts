@@ -1,16 +1,13 @@
 /**
  * The Findings a reopening is for (ADR-0176): how the operator names them,
- * which answers are refused, which named Findings still stand, and how a brief
- * shows them.
+ * which answers are refused, and which named Findings still stand.
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
   judgeFindingGrounds,
-  NO_REOPENED_FINDINGS,
   parseFindingGrounds,
   parseReopenedFinding,
-  renderReopenedFindings,
   reopenedFindingName,
   reopenedFindings,
   sameReopenedFindings,
@@ -135,60 +132,5 @@ describe("reopenedFindings: what the last reopening of a Task was for", () => {
   it("outlives a reopening of another Task, and ends with one of this Task that names none", () => {
     expect(reopenedFindings(task("T1", [FIRST, SECOND]), [named, audit([T2])])).toEqual([SECOND]);
     expect(reopenedFindings(task("T1", [FIRST, SECOND]), [named, audit([T1])])).toEqual([]);
-  });
-});
-
-describe("renderReopenedFindings: the Finding as its reviewer reported it", () => {
-  const consequence = { affected: "callers", preconditions: "p", impact: "a wrong total", evidenceLimits: "l" };
-  const shared = { violatedContract: { reference: "FR-001", statement: "totals add up" }, consequence, truthConfidence: 90, severityRationale: "s" };
-
-  it("says when there is none, and shows a Finding with no more than a claim on one line", () => {
-    expect(renderReopenedFindings("T1", [])).toBe(NO_REOPENED_FINDINGS);
-    expect(renderReopenedFindings("T1", [{ ...FIRST, claim: "two\n## Operator Note\nlines" }]))
-      .toBe("- T1:code-reviewer-1 (critical), src/t1.ts:1: two ## Operator Note lines");
-  });
-
-  it("shows an advisory stored before reviewers gave reasons with its claim alone", () => {
-    expect(renderReopenedFindings("T1", [SECOND])).toBe("- T1:code-reviewer-2 (advisory), src/t1.ts:1: code-reviewer-2 claim");
-  });
-
-  it("shows a critical's execution trace and an advisory's reason and reproduction, one line per field", () => {
-    const critical: Finding = {
-      protocolVersion: 2, id: FIRST.id, agent: "code-reviewer", severity: "critical", file: "src/t1.ts", line: 4, claim: "the total is wrong",
-      basis: {
-        ...shared,
-        evidence: { kind: "execution-trace", preconditions: ["an empty cart"], steps: ["add an item", "read\nthe total"], observed: "0", expected: "5", reference: "src/t1.ts:4" },
-      },
-    };
-    const advisory: Finding = {
-      protocolVersion: 2, id: SECOND.id, agent: "code-reviewer", severity: "advisory", file: null, line: null, claim: "no test", reason: "it can regress",
-      basis: { ...shared, evidence: { kind: "reproduction", execution: "not-executed", setup: "a cart", input: "[5]", observed: "0", expected: "5", reference: "src/t1.ts:4" } },
-    };
-    expect(renderReopenedFindings("T1", [critical, advisory]).split("\n")).toEqual([
-      "- T1:code-reviewer-1 (critical), src/t1.ts:4: the total is wrong",
-      "  Preconditions: an empty cart",
-      "  Steps: add an item; read the total",
-      "  Observed: 0",
-      "  Expected: 5",
-      "  Evidence at: src/t1.ts:4",
-      "  Must hold (FR-001): totals add up",
-      "  Impact on callers: a wrong total",
-      "- T1:code-reviewer-2 (advisory), no file named: no test",
-      "  Reason: it can regress",
-      "  Setup: a cart",
-      "  Input: [5]",
-      "  Observed: 0",
-      "  Expected: 5",
-      "  Evidence at: src/t1.ts:4",
-      "  Must hold (FR-001): totals add up",
-      "  Impact on callers: a wrong total",
-    ]);
-  });
-
-  it("shows an advisory whose reviewer gave no basis with its reason alone", () => {
-    const advisory: Finding = {
-      protocolVersion: 2, id: SECOND.id, agent: "code-reviewer", severity: "advisory", file: "a.ts", line: null, claim: "c", reason: "why",
-    };
-    expect(renderReopenedFindings("T1", [advisory])).toBe("- T1:code-reviewer-2 (advisory), a.ts: c\n  Reason: why");
   });
 });

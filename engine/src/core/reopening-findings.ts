@@ -6,7 +6,7 @@
  * - `reopen-task` says for each Task with open Findings which of them it is
  *   for, or that it is for none of them (`judgeFindingGrounds`).
  * - The Task's brief carries each named Finding as its reviewer reported it
- *   (`renderReopenedFindings`).
+ *   (`core/reopening-findings-section`).
  * - Its next review is issued each named Finding, a decided advisory
  *   included, so every reviewer owes a verdict on it (`reopenedFindings`,
  *   read by `issuedPriorFindings`).
@@ -14,17 +14,13 @@
  * Pure.
  */
 
-import { match } from "ts-pattern";
-import { advisoryPlace } from "./advisory-lines";
 import { parseFindingId } from "./findings";
-import type { Finding, FindingId } from "./findings-shape";
 import type { DomainResult } from "./orchestration-contract/identity";
-import type { FindingBasis, ReviewerEvidence } from "./reviewer-contract";
 import { parseTaskId, type TaskId } from "./task-id";
-import type { Task, TaskReopeningAudit } from "../types";
+import type { Finding, ReopenedFinding, Task, TaskReopeningAudit } from "../types";
 
-/** One Finding a reopening is for: a Task it returned, and the Finding's id on that Task. */
-export type ReopenedFinding = Readonly<{ taskId: TaskId; findingId: FindingId }>;
+// Declared beside the audit that records it, so the schema root imports nothing from here.
+export type { ReopenedFinding } from "../types";
 
 /** What the operator answered for one reopened Task: one Finding it is for, or that it is for no open one. */
 export type FindingGround =
@@ -123,41 +119,4 @@ export function reopenedFindings(
   const last = (reopenings ?? []).findLast(({ reopenedTaskIds }) => reopenedTaskIds.some((id) => id === task.id));
   const named = (last?.findings ?? []).filter(({ taskId }) => taskId === task.id);
   return Object.freeze((task.findings ?? []).filter(({ id }) => named.some(({ findingId }) => findingId === id)));
-}
-
-const evidenceLines = (evidence: ReviewerEvidence): readonly string[] =>
-  match(evidence)
-    .with({ kind: "reproduction" }, ({ setup, input }) => [`Setup: ${setup}`, `Input: ${input}`])
-    .with({ kind: "execution-trace" }, ({ preconditions, steps }) => [`Preconditions: ${preconditions.join("; ")}`, `Steps: ${steps.join("; ")}`])
-    .exhaustive();
-
-const basisLines = ({ evidence, violatedContract, consequence }: FindingBasis): readonly string[] => [
-  ...evidenceLines(evidence),
-  `Observed: ${evidence.observed}`,
-  `Expected: ${evidence.expected}`,
-  `Evidence at: ${evidence.reference}`,
-  `Must hold (${violatedContract.reference}): ${violatedContract.statement}`,
-  `Impact on ${consequence.affected}: ${consequence.impact}`,
-];
-
-/** What the reviewer wrote beyond the claim; a Finding stored before reviewer protocol 2 has nothing more. */
-function detailLines(finding: Finding): readonly string[] {
-  if (finding.protocolVersion !== 2) return [];
-  return [
-    ...(finding.severity === "advisory" ? [`Reason: ${finding.reason}`] : []),
-    ...(finding.basis === undefined ? [] : basisLines(finding.basis)),
-  ];
-}
-
-/** Literal for a brief whose Task was reopened for no named Finding, or never. */
-export const NO_REOPENED_FINDINGS = "None — this dispatch is for no named Finding.";
-
-/** The brief's section on the Findings its dispatch is for, each as the reviewer reported it, one line per field. */
-export function renderReopenedFindings(taskId: string, findings: readonly Finding[]): string {
-  if (findings.length === 0) return NO_REOPENED_FINDINGS;
-  const oneLine = (text: string): string => text.replace(/\s+/gu, " ").trim();
-  return findings.flatMap((finding) => [
-    `- ${reopenedFindingName({ taskId, findingId: finding.id })} (${finding.severity}), ${advisoryPlace(finding.file, finding.line)}: ${oneLine(finding.claim)}`,
-    ...detailLines(finding).map((line) => `  ${oneLine(line)}`),
-  ]).join("\n");
 }
