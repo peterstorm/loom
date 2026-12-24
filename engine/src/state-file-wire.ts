@@ -134,6 +134,7 @@ import {
 import { scopeGrantsOf, unpairedScopeGrant } from "./core/reopen-scope-standing";
 import { classifyTaskFiles } from "./core/test-file-classification";
 import { parseDeclaredArtifactBaseline, type DeclaredArtifactBaseline } from "./core/artifact-baseline";
+import { parseStoredReshapedTypes } from "./core/type-reshapes";
 import { declaredAsGone, declaredDeletions, parseStoredDeletedFiles } from "./core/declared-deletions";
 import {
   parseSettledFloor,
@@ -1359,7 +1360,7 @@ function parsePlanEditHeader(
 /** An optional path list of a plan edit: absent is none; present, a non-empty array of paths. */
 function optionalPathList(
   record: Record<string, unknown>,
-  field: "sealed" | "deleted",
+  field: "sealed" | "deleted" | "waived",
   label: string,
   whenNone: string,
 ): ParseResult<readonly string[]> {
@@ -1381,7 +1382,7 @@ function parseTaskRescopedEdit(
   label: string,
   roster: PlanEditRoster,
 ): ParseResult<WavePlanEdit> {
-  const header = parsePlanEditHeader(record, TASK_RESCOPED_EDIT_FIELDS, ["sealed", "deleted"], label, roster);
+  const header = parsePlanEditHeader(record, TASK_RESCOPED_EDIT_FIELDS, ["sealed", "deleted", "waived"], label, roster);
   if (!header.ok) return header;
   const { wave, taskId } = header.value;
   if (!isStringArray(record.added) || !isStringArray(record.removed)) return parseErr(`${label}.added and .removed must be arrays of paths`);
@@ -1391,11 +1392,13 @@ function parseTaskRescopedEdit(
   if (!sealed.ok) return sealed;
   const deleted = optionalPathList(record, "deleted", label, "no deletion was declared");
   if (!deleted.ok) return deleted;
+  const waived = optionalPathList(record, "waived", label, "no file was waived");
+  if (!waived.ok) return waived;
   const reason = parsePlanEditReason(record.reason);
   if (!reason.ok) return parseErr(`${label}.reason ${reason.error}`);
   const edit = taskRescopedEdit({
     wave, taskId, added: record.added, removed: record.removed, baselineRevision: revision,
-    sealed: sealed.value, deleted: deleted.value, reason: reason.value,
+    sealed: sealed.value, deleted: deleted.value, waived: waived.value, reason: reason.value,
   });
   return edit.ok ? parseOk(edit.value) : parseErr(`${label} ${edit.error}`);
 }
@@ -2022,9 +2025,10 @@ function loadedTask(
  * key outside it is refused, since the loaded Task is built from parsed
  * values only and an unlisted field would vanish on the next write.
  */
-const STORED_TASK_FIELDS: ReadonlySet<string> = new Set(Object.keys({
+const STORED_TASK_FIELDS: Readonly<Partial<Record<string, true>>> = Object.freeze({
   id: true, description: true, agent: true, wave: true, depends_on: true, spec_anchors: true,
   spec_contributions: true, spec_anchor_hashes: true, verification_policy: true, new_tests_required: true,
+  reshaped_types: true,
   plan_context: true, file_list: true, deleted_files: true, test_result: true, test_evidence: true, new_test_observation: true,
   files_modified: true, review_status: true, review_generation: true, review_run: true,
   accepted_review_authority: true, review_basis: true, review_error: true, review_evidence_failures: true,
@@ -2037,11 +2041,11 @@ const STORED_TASK_FIELDS: ReadonlySet<string> = new Set(Object.keys({
   implementation_retry_predecessor_receipt_id: true, implementation_attestation: true, reopen_scope: true,
   reopen_baseline: true, implementation_attempt_history: true, skeleton_outcomes: true, status: true, proof: true,
   revalidation_required: true,
-} as const satisfies { readonly [Field in keyof Task]-?: true }));
+} as const satisfies { readonly [Field in keyof Task]-?: true });
 
 /** The first stored key no Task field names, as its refusal, or null. */
 function unknownTaskFieldError(t: Readonly<Record<string, unknown>>, label: string): string | null {
-  const unknown = Object.keys(t).find((key) => !STORED_TASK_FIELDS.has(key));
+  const unknown = Object.keys(t).find((key) => STORED_TASK_FIELDS[key] !== true);
   return unknown === undefined
     ? null
     : `${label}: unknown Task field ${JSON.stringify(unknown)}; the State File stores only the fields this engine writes`;
@@ -2097,8 +2101,8 @@ function parseStoredString(raw: unknown, field: string, label: string): ParseRes
     : parseErr(`${label}: ${field} must be a string when present, got ${JSON.stringify(raw)}`);
 }
 
-/** A stored Task's names, Wave, dependencies and files, its Declared Deletions among them. */
-type StoredTaskShape = Pick<Task, "description" | "agent" | "wave" | "depends_on" | "file_list" | "deleted_files" | "files_modified">;
+/** A stored Task's names, Wave, dependencies and files, with its Declared Deletions and Type Reshapes. */
+type StoredTaskShape = Pick<Task, "description" | "agent" | "wave" | "depends_on" | "file_list" | "deleted_files" | "reshaped_types" | "files_modified">;
 
 /** Structural fields: a drifted or hand-edited graph fails here, not inside typed gate logic. */
 function parseStoredTaskShape(t: Readonly<Record<string, unknown>>, label: string): ParseResult<StoredTaskShape> {
@@ -2118,6 +2122,8 @@ function parseStoredTaskShape(t: Readonly<Record<string, unknown>>, label: strin
   if (!fileList.ok) return fileList;
   const deletedFiles = parseStoredDeletedFiles(t.deleted_files, fileList.value ?? [], label);
   if (!deletedFiles.ok) return parseErr(deletedFiles.error);
+  const reshapes = parseStoredReshapedTypes(t.reshaped_types, fileList.value ?? [], label);
+  if (!reshapes.ok) return parseErr(reshapes.error);
   if (filesModified !== undefined && !isStringArray(filesModified)) {
     return parseErr(`${label}: files_modified must be an array of strings when present`);
   }
@@ -2128,6 +2134,7 @@ function parseStoredTaskShape(t: Readonly<Record<string, unknown>>, label: strin
     depends_on: dependsOn,
     ...present("file_list", fileList.value),
     ...present("deleted_files", deletedFiles.value),
+    ...present("reshaped_types", reshapes.value),
     ...present("files_modified", filesModified),
   });
 }

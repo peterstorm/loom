@@ -399,7 +399,7 @@ describe("helper run-tests: the baseline arm (ADR-0118)", () => {
   });
 
   it.each<[string, MatrixTestRun, string]>([
-    ["timed out", { kind: "timed-out", elapsedMs: 30_000 }, "it timed out after 30000 ms"],
+    ["timed out", { kind: "timed-out", elapsedMs: 30_000 }, "it exceeded its time limit after 30000 ms"],
     ["was killed", { kind: "exited", exitCode: null, signal: "SIGTERM", report: { kind: "missing" } }, "it was killed by SIGTERM"],
     ["left no report", { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } }, "it wrote no report"],
   ])("names on stderr a baseline arm that %s, recording it run-failed", async (_label, run, cause) => {

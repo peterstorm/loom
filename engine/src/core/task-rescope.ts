@@ -25,6 +25,12 @@
  * test file is no longer one its runs must pass once settlement sees it gone.
  * A removed path's declaration goes with it.
  *
+ * `--waive-file` waives a file for every type the Task reshapes (ADR-0168):
+ * the answer to a start refused over a file the change cannot break
+ * (`reshape-start.ts`). A Task that no longer lists a type's defining file no
+ * longer reshapes that type, and one that takes a waived file no longer waives
+ * it (`rescopedReshapes`).
+ *
  * Pure: the shell observes the added files' baselines (`rescopeBaselineDuty`
  * says which, at which revision) and commits the result.
  */
@@ -52,13 +58,14 @@ import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectatio
 import { parseTaskId, type TaskId } from "./task-id";
 import { reopenableWave, waveReopeningRefusalMessage } from "./task-revalidation";
 import { renderTaskScopeProblem, taskTestFileProblem } from "./task-scope-rules";
+import { rescopedReshapes, reshapedTypes, reshapedTypesField, waives, type TypeReshape } from "./type-reshapes";
 import { taskVerificationPolicy } from "./verification-policy";
 import { parsePlanEditReason, taskRescopedEdit } from "./wave-plan-edit";
 import type { Task, TaskGraph, TaskRescopedEdit } from "../types";
 
 export const TASK_RESCOPE_USAGE =
   "Usage: helper orchestration rescope-task --task <id> [--add-file <path>]... [--add-sealed-file <path>]... " +
-  "[--remove-file <path>]... [--delete-file <path>]... --reason <text>";
+  "[--remove-file <path>]... [--delete-file <path>]... [--waive-file <path>]... --reason <text>";
 
 /** One path to add, and whether it was named with `--add-sealed-file` (it must then be one a completed Wave sealed). */
 export type RescopeAddition = Readonly<{ path: string; sealed: boolean }>;
@@ -70,6 +77,8 @@ export type TaskRescopeRequest = Readonly<{
   remove: readonly string[];
   /** Paths to declare as Declared Deletions (ADR-0134); each must be in the resulting file list. */
   delete: readonly string[];
+  /** Files to waive for every type the Task reshapes (ADR-0168); none may be in the resulting file list. */
+  waive: readonly string[];
   reason: string;
 }>;
 
@@ -97,6 +106,8 @@ export type TaskRescopeRefusal = Readonly<{
     | "path-not-removable"
     /** A `--delete-file` path the resulting file list does not hold (ADR-0134). */
     | "path-not-deletable"
+    /** A `--waive-file` path of a Task that reshapes no type, or one the resulting file list holds (ADR-0168). */
+    | "path-not-waivable"
     | "empty-file-list"
     | "unprovable-scope"
     | "contract-writer"
@@ -114,7 +125,13 @@ export type RescopeBaselineDuty = Readonly<{ revision: string; paths: readonly s
 type PendingTask = Extract<Task, Readonly<{ status: "pending" }>>;
 
 export type TaskRescope =
-  | Readonly<{ kind: "rescoped"; graph: TaskGraph; audit: TaskRescopedEdit }>
+  | Readonly<{
+    kind: "rescoped";
+    graph: TaskGraph;
+    audit: TaskRescopedEdit;
+    /** The declarations that left with their defining files: no later start judges those types for this Task. */
+    droppedReshapes: readonly TypeReshape[];
+  }>
   | Readonly<{ kind: "unchanged"; taskId: TaskId }>;
 
 const freeze = Object.freeze;
@@ -123,15 +140,30 @@ const refuse = (kind: TaskRescopeRefusal["kind"], message: string): DomainResult
 
 /** Every flag `rescope-task` takes. */
 const RESCOPE_TASK_FLAGS: ReadonlySet<string> = new Set([
-  "--task", "--reason", "--add-file", "--add-sealed-file", "--remove-file", "--delete-file",
+  "--task", "--reason", "--add-file", "--add-sealed-file", "--remove-file", "--delete-file", "--waive-file",
 ]);
+
+/** Why the paths a request names contradict each other, or name none; null when they do not. */
+function pathListProblem({ add, remove, deletions, waive }: Readonly<Record<"add" | "remove" | "deletions" | "waive", readonly string[]>>): string | null {
+  const named = [...add, ...remove];
+  if (named.length + deletions.length + waive.length === 0) {
+    return "name at least one --add-file, --add-sealed-file, --remove-file, --delete-file or --waive-file";
+  }
+  const repeated = [named, deletions, waive].flatMap((paths) => paths.filter((path, index) => paths.indexOf(path) !== index))[0];
+  if (repeated !== undefined) return `${repeated} is named twice`;
+  const removedDeletion = deletions.find((path) => remove.includes(path));
+  if (removedDeletion !== undefined) return `${removedDeletion} is both removed and declared deleted`;
+  const addedWaiver = waive.find((path) => add.includes(path));
+  return addedWaiver === undefined ? null : `${addedWaiver} is both added and waived`;
+}
 
 /**
  * Exactly one `--task`, one non-blank `--reason`, and any number of distinct
- * repository-relative `--add-file`, `--add-sealed-file`, `--remove-file` and
- * `--delete-file` paths, at least one in all. No path is named twice among the
- * additions and removals, none twice among the deletions, and none is both
- * removed and declared deleted; a path may be added and declared deleted.
+ * repository-relative `--add-file`, `--add-sealed-file`, `--remove-file`,
+ * `--delete-file` and `--waive-file` paths, at least one in all. No path is
+ * named twice among the additions and removals, none twice among the deletions
+ * or the waivers, none is both removed and declared deleted, and none both
+ * added and waived; a path may be added and declared deleted.
  */
 export function parseTaskRescopeArgs(args: readonly string[]): DomainResult<TaskRescopeRequest, string> {
   const fail = (problem: string) => freeze({ ok: false as const, error: `${problem}. ${TASK_RESCOPE_USAGE}` });
@@ -140,6 +172,7 @@ export function parseTaskRescopeArgs(args: readonly string[]): DomainResult<Task
   const add: RescopeAddition[] = [];
   const remove: string[] = [];
   const deletions: string[] = [];
+  const waive: string[] = [];
   for (let index = 0; index < args.length; index += 2) {
     const flag = args[index];
     const value = args[index + 1];
@@ -158,31 +191,25 @@ export function parseTaskRescopeArgs(args: readonly string[]): DomainResult<Task
       if (!path.ok) return fail(path.errors.join("; "));
       remove.push(path.value);
     } else {
-      // An added or deleted path names a file: never a glob or directory (ADR-0142).
+      // An added, deleted or waived path names a file: never a glob or directory (ADR-0142).
       const path = parseFileListEntry(value, flag);
       if (!path.ok) return fail(flagEntryRefusal(flag, value, path.error));
       if (flag === "--delete-file") deletions.push(path.value);
+      else if (flag === "--waive-file") waive.push(path.value);
       else add.push(freeze({ path: path.value, sealed: flag === "--add-sealed-file" }));
     }
   }
   if (task === undefined) return fail("--task must name the Task to re-scope");
   const taskId = parseTaskId(task, "--task");
   if (!taskId.ok) return fail(taskId.error.errors.join("; "));
-  const named = [...add.map(({ path }) => path), ...remove];
-  if (named.length + deletions.length === 0) {
-    return fail("name at least one --add-file, --add-sealed-file, --remove-file or --delete-file");
-  }
-  const repeated = named.find((path, index) => named.indexOf(path) !== index) ??
-    deletions.find((path, index) => deletions.indexOf(path) !== index);
-  if (repeated !== undefined) return fail(`${repeated} is named twice`);
-  const removedDeletion = deletions.find((path) => remove.includes(path));
-  if (removedDeletion !== undefined) return fail(`${removedDeletion} is both removed and declared deleted`);
+  const conflict = pathListProblem({ add: add.map(({ path }) => path), remove, deletions, waive });
+  if (conflict !== null) return fail(conflict);
   if (reason === undefined) return fail("--reason must say why the plan changes");
   const parsedReason = parsePlanEditReason(reason);
   if (!parsedReason.ok) return fail(`--reason ${parsedReason.error}`);
   return freeze({
     ok: true as const,
-    value: freeze({ taskId: taskId.value, add: freeze(add), remove: freeze(remove), delete: freeze(deletions), reason: parsedReason.value }),
+    value: freeze({ taskId: taskId.value, add: freeze(add), remove: freeze(remove), delete: freeze(deletions), waive: freeze(waive), reason: parsedReason.value }),
   });
 }
 
@@ -231,15 +258,42 @@ function unknownRemovals(graph: TaskGraph, task: Task, request: TaskRescopeReque
 /** The flags an operation names plain and sealed paths with, for its refusal sentences. */
 export type PathFlags = Readonly<{ plain: string; sealed: string }>;
 
-const RESCOPE_FLAGS: PathFlags = Object.freeze({ plain: "--add-file", sealed: "--add-sealed-file" });
+/** The flags `rescope-task` names them with. */
+export const RESCOPE_FLAGS: PathFlags = Object.freeze({ plain: "--add-file", sealed: "--add-sealed-file" });
+
+/** How a path may join a Task's scope: freely, as code that `sealedBy` sealed in a completed Wave, or not at all. */
+export type PathAdmission =
+  | Readonly<{ kind: "plain" }>
+  | Readonly<{ kind: "sealed"; sealedBy: Task }>
+  | Readonly<{ kind: "barred"; why: string }>;
 
 /**
- * Why `path` cannot join the scope of the Task `owner` (one Task of `graph`,
- * or one about to join it) in `graph`, or null. One owner per path within a
- * Wave; no protected verification path; no Acceptance Contract path frozen
- * for another Task. A path a completed Wave sealed joins only when
- * `namedSealed`, and a path named sealed must be one (ADR-0081). Shared by
- * `rescope-task` and `add-task` (ADR-0086).
+ * How `path` may join the scope of the Task `owner` (one Task of `graph`, or
+ * one about to join it) in `graph`. One owner per path within a Wave; no
+ * protected verification path; no Acceptance Contract path frozen for another
+ * Task: no flag lifts those, so they are judged before the seal is.
+ */
+export function pathAdmission(graph: TaskGraph, owner: Readonly<{ id: string; wave: number }>, path: string): PathAdmission {
+  const barred = (why: string): PathAdmission => ({ kind: "barred", why });
+  if (isProtectedVerificationPath(path)) return barred(`${path} is a protected verification path; no Task lists it`);
+  const completedWaves = new Set((graph.wave_gate_history ?? []).map(({ wave }) => wave));
+  let sealedBy: Task | undefined;
+  for (const other of graph.tasks) {
+    if (other.id === owner.id || !(other.file_list ?? []).includes(path)) continue;
+    if (other.wave === owner.wave) return barred(`${path} is already ${other.id}'s, in the same Wave`);
+    if (completedWaves.has(other.wave)) sealedBy ??= other;
+  }
+  const frozen = (graph.acceptance_contracts ?? []).find((contract) =>
+    contract.contractTask !== owner.id && frozenPaths(contract).includes(path));
+  if (frozen !== undefined) return barred(`${path} is frozen by ${frozen.id}; only its contract Task ${frozen.contractTask} lists it`);
+  return sealedBy === undefined ? { kind: "plain" } : { kind: "sealed", sealedBy };
+}
+
+/**
+ * Why `path` cannot join the scope of `owner` as it was named, or null: a
+ * path a completed Wave sealed joins only when `namedSealed`, and a path named
+ * sealed must be one (ADR-0081). Shared by `rescope-task` and `add-task`
+ * (ADR-0086).
  */
 export function pathAdmissionRefusal(
   graph: TaskGraph,
@@ -248,21 +302,12 @@ export function pathAdmissionRefusal(
   namedSealed: boolean,
   flags: PathFlags,
 ): string | null {
-  if (isProtectedVerificationPath(path)) return `${path} is a protected verification path; no Task lists it`;
-  const completedWaves = new Set((graph.wave_gate_history ?? []).map(({ wave }) => wave));
-  let sealedBy: Task | undefined;
-  for (const other of graph.tasks) {
-    if (other.id === owner.id || !(other.file_list ?? []).includes(path)) continue;
-    if (other.wave === owner.wave) return `${path} is already ${other.id}'s, in the same Wave`;
-    if (completedWaves.has(other.wave)) sealedBy ??= other;
-  }
-  if (sealedBy !== undefined && !namedSealed) {
-    return `${path} belongs to ${sealedBy.id} of completed Wave ${sealedBy.wave}; name it with ${flags.sealed} to take sealed code into ${owner.id}`;
-  }
-  if (sealedBy === undefined && namedSealed) return `${path} is not sealed by a completed Wave; name it with ${flags.plain}`;
-  const frozen = (graph.acceptance_contracts ?? []).find((contract) =>
-    contract.contractTask !== owner.id && frozenPaths(contract).includes(path));
-  return frozen === undefined ? null : `${path} is frozen by ${frozen.id}; only its contract Task ${frozen.contractTask} lists it`;
+  return match(pathAdmission(graph, owner, path))
+    .with({ kind: "barred" }, ({ why }) => why)
+    .with({ kind: "plain" }, () => (namedSealed ? `${path} is not sealed by a completed Wave; name it with ${flags.plain}` : null))
+    .with({ kind: "sealed" }, ({ sealedBy }) => (namedSealed ? null
+      : `${path} belongs to ${sealedBy.id} of completed Wave ${sealedBy.wave}; name it with ${flags.sealed} to take sealed code into ${owner.id}`))
+    .exhaustive();
 }
 
 /** Why a listed `path` cannot leave its Task's file list in `graph`, or null. */
@@ -297,7 +342,7 @@ function baselineRefusal(task: PendingTask, added: readonly string[], observed: 
 }
 
 /**
- * The Task with its new file list and Declared Deletions: a Proof re-derived
+ * The Task with its new file list, Declared Deletions and Type Reshapes: a Proof re-derived
  * for it, the population baseline extended by `observed` (absent when the
  * Task had none), the attempt baseline cleared, and recorded skeleton
  * outcomes of removed paths dropped. A tests-only (ADR-0093) or refactor
@@ -307,11 +352,11 @@ function baselineRefusal(task: PendingTask, added: readonly string[], observed: 
 function rescopedTask(
   graph: TaskGraph,
   task: PendingTask,
-  files: Readonly<{ fileList: readonly string[]; deleted: readonly string[] }>,
+  files: Readonly<{ fileList: readonly string[]; deleted: readonly string[]; reshapes: readonly TypeReshape[] }>,
   observed: ObservedBaselines | null,
   reopenScope: RescopedReopenScope | undefined,
 ): Task {
-  const { fileList, deleted } = files;
+  const { fileList, deleted, reshapes } = files;
   const scope = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
   const baselineOf = new Map([...(task.artifact_baseline ?? []), ...(observed?.entries ?? [])].map((entry) => [entry.artifact, entry] as const));
   const artifactBaseline = task.artifact_baseline === undefined
@@ -321,12 +366,14 @@ function rescopedTask(
       return entry === undefined ? [] : [entry];
     }));
   const {
-    attempt_artifact_baseline: _staleAttemptBaseline, reopen_scope: _staleScope, deleted_files: _staleDeletions, ...rest
+    attempt_artifact_baseline: _staleAttemptBaseline, reopen_scope: _staleScope, deleted_files: _staleDeletions,
+    reshaped_types: _staleReshapes, ...rest
   } = task;
   return freeze({
     ...rest,
     file_list: freeze(fileList),
     ...deletedFilesField(deleted),
+    ...reshapedTypesField(reshapes),
     ...(artifactBaseline === undefined ? {} : { artifact_baseline: artifactBaseline }),
     ...(task.skeleton_outcomes === undefined
       ? {}
@@ -390,8 +437,8 @@ function rescopedReopenScope(
  * them at the revision `rescopeBaselineDuty` named; they must be read at the
  * Task's `start_sha` and cover every added path when the Task carries a
  * population baseline. Idempotent: a request whose additions are all present,
- * whose removals are all absent and whose deletions are all declared changes
- * nothing.
+ * whose removals are all absent, whose deletions are all declared and whose
+ * waivers are all recorded changes nothing.
  */
 export function rescopeTask(
   graph: TaskGraph,
@@ -410,7 +457,9 @@ export function rescopeTask(
   const removed = current.filter((path) => request.remove.includes(path));
   const alreadyDeleted = declaredDeletions(task);
   const declaring = request.delete.filter((path) => !alreadyDeleted.includes(path));
-  if (added.length === 0 && removed.length === 0 && declaring.length === 0) {
+  const declaredReshapes = reshapedTypes(task);
+  const waiving = request.waive.filter((path) => declaredReshapes.length === 0 || declaredReshapes.some((reshape) => !waives(reshape, path)));
+  if (added.length + removed.length + declaring.length + waiving.length === 0) {
     return freeze({ ok: true as const, value: freeze({ kind: "unchanged" as const, taskId: request.taskId }) });
   }
   if (task.status !== "pending") return refuse("not-pending", `${task.id} is ${task.status}; only a pending Task is re-scoped (reopen it first)`);
@@ -446,9 +495,17 @@ export function rescopeTask(
     return refuse("path-not-deletable", `${undeclarable.join(", ")} ${undeclarable.length === 1 ? "is" : "are"} not in ${task.id}'s file_list; ` +
       "a Task deletes only a file it declares, so add it with --add-file in the same re-scope");
   }
+  const reshapes = rescopedReshapes(declaredReshapes, fileList, { paths: waiving, reason: request.reason });
+  if (waiving.length > 0 && reshapes.length === 0) {
+    return refuse("path-not-waivable", `${task.id} reshapes no type, so it has no waiver to record`);
+  }
+  const held = waiving.filter((path) => fileList.includes(path));
+  if (held.length > 0) {
+    return refuse("path-not-waivable", `${held.join(", ")} ${held.length === 1 ? "is" : "are"} in ${task.id}'s file_list already; only a file it does not hold is waived`);
+  }
   // A removed path leaves the file list, and its declaration with it.
   const deleted = fileList.filter((path) => alreadyDeleted.includes(path) || declaring.includes(path));
-  const files = freeze({ fileList, deleted });
+  const files = freeze({ fileList, deleted, reshapes });
   const scopeProblem = taskTestFileProblem(
     { ...declaredTaskFiles({ ...task, file_list: fileList, deleted_files: deleted }), policy: taskVerificationPolicy(task) },
     { manifest: graph.verification_manifest, contracts: graph.acceptance_contracts ?? [] },
@@ -477,7 +534,7 @@ export function rescopeTask(
   const audit = taskRescopedEdit({
     wave: task.wave, taskId: task.id, added, removed, baselineRevision: baselineRevisionFor(task, added),
     sealed: additions.flatMap(({ path, sealed }) => (sealed ? [path] : [])),
-    deleted: deleted.filter((path) => declaring.includes(path)), reason: request.reason,
+    deleted: deleted.filter((path) => declaring.includes(path)), waived: waiving, reason: request.reason,
   });
   // Every input was proven above (parsed paths, a change, the reason); a refusal here is a broken invariant.
   if (!audit.ok) throw new Error(`rescope-task built an invalid audit: ${audit.error}`);
@@ -487,6 +544,7 @@ export function rescopeTask(
       kind: "rescoped" as const,
       graph: freeze({ ...graph, tasks: freeze(tasks), wave_plan_edits: freeze([...(graph.wave_plan_edits ?? []), audit.value]) }),
       audit: audit.value,
+      droppedReshapes: freeze(declaredReshapes.filter(({ path }) => !fileList.includes(path))),
     }),
   });
 }

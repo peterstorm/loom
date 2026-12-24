@@ -243,7 +243,6 @@ describe("cross-file: the full tier reads an unedited doc against the edited cod
     "full",
     join(REPO_ROOT, "lint-rules"),
     join(root, ".claude/linter/rules"),
-    60_000,
   ).get(join(root, "docs/stop-check.md"));
 
   it("passes while the export exists, and fails once it is deleted — with the doc untouched", () => {
