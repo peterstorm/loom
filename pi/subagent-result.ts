@@ -90,7 +90,6 @@ import {
   type ImplementationTranscriptObservation,
   type LockedPiSettlement,
   type LockedReviewEvidenceApplication,
-  type ParentPromptText,
   type PiResultOutcome,
   type PiSpecCheckObservation,
 } from "./subagent-settlement";
@@ -232,6 +231,24 @@ async function applyFailedImplementationResult(args: FailedImplementationArgs): 
   return settleFailedExactImplementation(args, authority);
 }
 
+/**
+ * The Task a review result may be stored against: the one its spawn reserved,
+ * when the returned prompt names the same one. The prompt never binds a result
+ * by itself (loom#335): it is text, so a result without a reservation belongs
+ * to no Task.
+ */
+function reservedReviewTask(
+  slot: ReservedSlot | undefined,
+  result: PiSubagentResult,
+): Readonly<{ ok: true; taskId: string }> | Readonly<{ ok: false; problem: string }> {
+  const reserved = slot?.taskId ?? null;
+  if (reserved === null) return { ok: false, problem: "reviewer has no reserved Task authority" };
+  const returned = extractTaskId(result.task);
+  return returned === reserved
+    ? { ok: true, taskId: reserved }
+    : { ok: false, problem: `returned Task ${returned ?? "missing"} does not match reserved Task ${reserved}` };
+}
+
 async function applyFailedReviewResult(args: Readonly<{
   store: TaskGraphStore;
   agentType: string;
@@ -239,21 +256,12 @@ async function applyFailedReviewResult(args: Readonly<{
   slot: ReservedSlot | undefined;
   failure: string;
 }>): Promise<PiResultOutcome> {
-  const returnedTaskId = extractTaskId(args.result.task);
-  const reservedTaskId = args.slot?.taskId ?? null;
-  if (reservedTaskId === null) {
-    const message = `loom(pi): ${args.failure}; failed reviewer has no reserved Task authority — review evidence NOT stored`;
-    return processingFailure(message);
-  }
-  if (returnedTaskId !== reservedTaskId) {
-    const message = `loom(pi): ${args.failure}; returned Task ${returnedTaskId ?? "missing"} does not match ` +
-      `reserved Task ${reservedTaskId} — review evidence NOT stored`;
-    return processingFailure(message);
-  }
+  const bound = reservedReviewTask(args.slot, args.result);
+  if (!bound.ok) return processingFailure(`loom(pi): ${args.failure}; ${bound.problem} — review evidence NOT stored`);
   const application = await args.store.updateAndReturn<LockedReviewEvidenceApplication>((state) =>
     reduceLockedReviewEvidence(state, {
       agentType: args.agentType,
-      taskId: reservedTaskId,
+      taskId: bound.taskId,
       reviewAuthority: reviewAuthorityOf(args.slot),
       resolutionFor: () => ({
         kind: "evidence-failed" as const,
@@ -261,7 +269,7 @@ async function applyFailedReviewResult(args: Readonly<{
         message: args.failure,
       }),
     }));
-  return renderFailedReviewEvidence(args.failure, reservedTaskId, application);
+  return renderFailedReviewEvidence(args.failure, bound.taskId, application);
 }
 
 type FailedPiResultArgs = Readonly<{
@@ -612,38 +620,6 @@ export async function applyImplementationPiResult(args: ImplementationPiResultAr
 // Review agents
 // ---------------------------------------------------------------------------
 
-type ReviewTaskBinding =
-  | Readonly<{ kind: "blocked"; outcome: PiResultOutcome }>
-  | Readonly<{ kind: "bound"; taskId: string }>;
-
-function resolveReviewTaskBinding(args: Readonly<{
-  store: TaskGraphStore;
-  agentType: string;
-  result: PiSubagentResult;
-  slot: ReservedSlot | undefined;
-  parentPrompt: ParentPromptText;
-}>): ReviewTaskBinding {
-  const returnedTaskId = extractTaskId(args.result.task);
-  const reservedTaskId = args.slot?.taskId ?? null;
-  if (reservedTaskId !== null && returnedTaskId !== reservedTaskId) {
-    const message = `WARNING: ${args.agentType} review result Task identity ${returnedTaskId ?? "missing"} ` +
-      `does not match reserved Task ${reservedTaskId} — findings NOT stored`;
-    return { kind: "blocked", outcome: processingFailure(message) };
-  }
-  const taskId = reservedTaskId ?? returnedTaskId ?? extractTaskId(args.parentPrompt);
-  if (!taskId) {
-    const message = `WARNING: ${args.agentType} review completed without an extractable task ID — findings NOT stored`;
-    return { kind: "blocked", outcome: processingFailure(message) };
-  }
-
-  const reviewTask = args.store.load().tasks.find((task) => task.id === taskId);
-  if (!reviewTask) {
-    const message = `WARNING: ${args.agentType} review names task ${taskId}, which is not in the task graph — findings NOT stored`;
-    return { kind: "blocked", outcome: processingFailure(message) };
-  }
-  return { kind: "bound", taskId };
-}
-
 /** Apply parsed or malformed reviewer evidence under the one locked review protocol. */
 async function applyLockedReviewEvidence(args: Readonly<{
   store: TaskGraphStore;
@@ -658,7 +634,7 @@ async function applyLockedReviewEvidence(args: Readonly<{
 }
 
 /**
- * Store one reviewer's findings against the task it names.
+ * Store one reviewer's findings against the Task its spawn reserved.
  *
  * Transcript text is derived from in-memory result messages outside the lock;
  * packet generation and scope authority are resolved against the current task
@@ -670,18 +646,16 @@ export async function applyReviewPiResult(args: Readonly<{
   agentType: string;
   result: PiSubagentResult;
   reservedSlot: ReservedSlot | undefined;
-  parentPrompt: ParentPromptText;
 }>): Promise<PiResultOutcome> {
-  const slot = args.reservedSlot;
-  const binding = resolveReviewTaskBinding({ ...args, slot });
-  if (binding.kind === "blocked") return binding.outcome;
+  const bound = reservedReviewTask(args.reservedSlot, args.result);
+  if (!bound.ok) return processingFailure(`WARNING: ${args.agentType} ${bound.problem} — findings NOT stored`);
 
   const parsedMessages = parsePiMessages(args.result.messages);
   const locked = {
     store: args.store,
     agentType: args.agentType,
-    taskId: binding.taskId,
-    reviewAuthority: reviewAuthorityOf(slot),
+    taskId: bound.taskId,
+    reviewAuthority: reviewAuthorityOf(args.reservedSlot),
   };
   if (!parsedMessages.ok) {
     const resolution: ReviewResolution = {

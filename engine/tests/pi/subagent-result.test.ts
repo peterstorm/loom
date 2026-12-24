@@ -287,7 +287,6 @@ describe("parsed results through the appliers", () => {
         agentType: parsed.result.agent,
         result: parsed.result,
         reservedSlot: slot({ agentType: "code-reviewer", taskId: "T1" }),
-        parentPrompt: "",
       });
       expect(store.current().tasks[0]!.review_status).toBe("evidence_capture_failed");
     }
@@ -627,7 +626,7 @@ describe("applyFailedPiResult", () => {
     });
 
     expect(applied.processingErrors).toEqual([
-      expect.stringContaining("review task T1 disappeared under the state lock"),
+      expect.stringContaining("review task T1 is not in the task graph"),
     ]);
     expect(applied.log.join("\n")).toContain("review evidence NOT stored");
   });
@@ -727,7 +726,6 @@ describe("applyFailedPiResult", () => {
           attempted: 1,
         },
       }),
-      parentPrompt: "",
     });
 
     expect(applied.processingErrors).toEqual([
@@ -767,7 +765,6 @@ describe("applyFailedPiResult", () => {
           packetId: "c".repeat(64), slotId: "review-slot:old-malformed", attempted: 1,
         },
       }),
-      parentPrompt: "",
     });
 
     expect(applied.processingErrors).toEqual([
@@ -1075,7 +1072,6 @@ describe("applyReviewPiResult", () => {
       agentType: "code-reviewer",
       result: result({ messages: assistantText(machineSummary) }),
       reservedSlot: slot({ agentType: "code-reviewer", taskId: "T1" }),
-      parentPrompt: "",
     });
 
     expect(store.current().tasks[0]).toMatchObject({
@@ -1103,7 +1099,6 @@ describe("applyReviewPiResult", () => {
       agentType: "code-reviewer",
       result: result({ messages: assistantText(machineSummary) }),
       reservedSlot: slot({ agentType: "code-reviewer", taskId: "T1" }),
-      parentPrompt: "",
     });
 
     expect(updateAndReturnCalls).toBe(1);
@@ -1126,14 +1121,12 @@ describe("applyReviewPiResult", () => {
       agentType: "code-reviewer",
       result: result({ task: "Task: T2", messages: assistantText(machineSummary) }),
       reservedSlot: slot({ agentType: "code-reviewer", taskId: "T1" }),
-      parentPrompt: "",
     });
     const second = await applyReviewPiResult({
       store,
       agentType: "code-reviewer",
       result: result({ task: "Task: T1", messages: assistantText(machineSummary) }),
       reservedSlot: slot({ agentType: "code-reviewer", taskId: "T2" }),
-      parentPrompt: "",
     });
 
     expect(first.processingErrors[0]).toContain("does not match reserved Task T1");
@@ -1141,21 +1134,33 @@ describe("applyReviewPiResult", () => {
     expect(store.current().tasks.map((task) => task.review_status)).toEqual(["pending", "pending"]);
   });
 
-  it("refuses a task id the graph does not hold instead of reporting a silent store", async () => {
+  it.each([
+    ["names a Task of the graph", "Task: T1"],
+    ["names no Task", "review the implementation"],
+  ])("binds no unreserved review to a Task, also when its prompt %s (loom#335)", async (_label, task) => {
+    const store = fakeStore(graph());
+    const applied = await applyReviewPiResult({
+      store,
+      agentType: "code-reviewer",
+      result: result({ task, messages: assistantText(machineSummary) }),
+      reservedSlot: undefined,
+    });
+
+    expect(applied.processingErrors).toEqual([expect.stringContaining("reviewer has no reserved Task authority — findings NOT stored")]);
+    expect(store.current()).toEqual(parsedGraph(graph()));
+  });
+
+  it("stores nothing for a reserved Task the graph does not hold", async () => {
     const store = fakeStore(graph());
     const applied = await applyReviewPiResult({
       store,
       agentType: "code-reviewer",
       result: result({ task: "Task: T77", messages: assistantText(machineSummary) }),
-      reservedSlot: undefined,
-      parentPrompt: "",
+      reservedSlot: slot({ agentType: "code-reviewer", taskId: "T77" }),
     });
 
-    expect(applied.log.join("\n")).toContain("is not in the task graph");
-    expect(applied.processingErrors).toEqual([
-      expect.stringContaining("is not in the task graph"),
-    ]);
-    expect(store.current().tasks[0]!.review_status).toBe("pending");
+    expect(applied.processingErrors).toEqual([expect.stringContaining("review task T77 is not in the task graph — findings NOT stored")]);
+    expect(store.current()).toEqual(parsedGraph(graph()));
   });
 
   it("reports a task disappearing during locked evidence application as a processing error", async () => {
@@ -1172,29 +1177,12 @@ describe("applyReviewPiResult", () => {
       agentType: "code-reviewer",
       result: result({ messages: assistantText(machineSummary) }),
       reservedSlot: slot({ agentType: "code-reviewer", taskId: "T1" }),
-      parentPrompt: "",
     });
 
-    expect(applied.log).toEqual([expect.stringContaining("disappeared before evidence application")]);
+    expect(applied.log).toEqual([expect.stringContaining("is not in the task graph")]);
     expect(applied.processingErrors).toEqual([
-      expect.stringContaining("disappeared before evidence application"),
+      expect.stringContaining("is not in the task graph"),
     ]);
-  });
-
-  it("reports a successful review with no Task binding as a processing error", async () => {
-    const store = fakeStore(graph());
-    const applied = await applyReviewPiResult({
-      store,
-      agentType: "code-reviewer",
-      result: result({ task: "review the implementation", messages: assistantText(machineSummary) }),
-      reservedSlot: undefined,
-      parentPrompt: "",
-    });
-
-    expect(applied.processingErrors).toEqual([
-      expect.stringContaining("without an extractable task ID"),
-    ]);
-    expect(store.current().tasks[0]!.review_status).toBe("pending");
   });
 
   it("reports a Task disappearing through the shared locked evidence application", async () => {
@@ -1211,11 +1199,10 @@ describe("applyReviewPiResult", () => {
       agentType: "code-reviewer",
       result: result({ messages: [{ role: 42 }] }),
       reservedSlot: slot({ agentType: "code-reviewer", taskId: "T1" }),
-      parentPrompt: "",
     });
 
     expect(applied.processingErrors).toEqual([
-      expect.stringContaining("disappeared before evidence application"),
+      expect.stringContaining("is not in the task graph"),
     ]);
   });
 
@@ -1235,7 +1222,6 @@ describe("applyReviewPiResult", () => {
       agentType: "code-reviewer",
       result: result({ messages: [{ role: 42 }] }),
       reservedSlot: slot({ agentType: "code-reviewer", taskId: "T1" }),
-      parentPrompt: "",
     });
 
     expect(applied.processingErrors).toEqual([
@@ -1266,7 +1252,6 @@ describe("applyReviewPiResult", () => {
       agentType: "code-reviewer",
       result: result({ messages: [{ role: 42 }] }),
       reservedSlot: slot({ agentType: "code-reviewer", taskId: "T1" }),
-      parentPrompt: "",
     });
 
     expect(applied.processingErrors).toEqual([
@@ -1282,7 +1267,6 @@ describe("applyReviewPiResult", () => {
       agentType: "code-reviewer",
       result: result({ messages: [{ role: 42 }] }),
       reservedSlot: slot({ agentType: "code-reviewer", taskId: "T1" }),
-      parentPrompt: "",
     });
 
     expect(store.current().tasks[0]!.review_status).toBe("evidence_capture_failed");

@@ -686,9 +686,9 @@ describe("update-task-status honors the pre-unbind evidence snapshot", () => {
 });
 
 describe("an untrusted helper-reported pass never launders the ledger's trusted-fail", () => {
-  it("the stop persists the epoch's trusted-fail over a pass store-test-evidence wrote first", async () => {
-    // The classic laundering move: store-test-evidence stdin wrote an
-    // untrusted pass BEFORE SubagentStop fired.
+  it("the stop persists the epoch's trusted-fail over a pass a helper of an earlier engine stored", async () => {
+    // The classic laundering move: an untrusted pass, written from stdin,
+    // stood in the State File BEFORE SubagentStop fired.
     const attempt = await armed("launder", {
       seed: (graph) => ({
         ...graph,
