@@ -107,17 +107,19 @@ const BROKEN = reported([{ file: TEST_FILE, name: TEST_FILE, outcome: "failed" }
 const TIMED_OUT: MatrixTestRun = { kind: "timed-out", elapsedMs: 1_000 };
 const NO_REPORT: MatrixTestRun = { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } };
 
-/** A runner port that answers each launch from `answer` and records the variant it was given; each launch takes `msPerRun`. */
+/** A runner port that answers each launch from `answer` and records the variant and the limit it was given; each launch takes `msPerRun`. */
 function scripted(answer: (variant: OwnerVariant, launch: number) => MatrixTestRun, msPerRun = 0) {
   const variants: OwnerVariant[] = [];
+  const limits: number[] = [];
   const clock = { ms: 0 };
-  const run = async (variant: OwnerVariant): Promise<MatrixTestRun> => {
+  const run = async (variant: OwnerVariant, limitMs: number): Promise<MatrixTestRun> => {
     variants.push(variant);
+    limits.push(limitMs);
     clock.ms += msPerRun;
     return answer(variant, variants.length - 1);
   };
-  const budget = (deadlineMs: number, runTimeoutMs: number): TaskMutationBudget => ({ deadlineMs, now: () => clock.ms, runTimeoutMs });
-  return { run, variants, budget };
+  const budget = (deadlineMs: number, longestRunMs: number): TaskMutationBudget => ({ deadlineMs, now: () => clock.ms, longestRunMs });
+  return { run, variants, limits, budget };
 }
 
 const AMPLE = (port: ReturnType<typeof scripted>): TaskMutationBudget => port.budget(TASK_RECORD_CHECK_DEADLINE_MS, 1_000);
@@ -129,7 +131,7 @@ describe("runFileMutantsQuickFirst", () => {
   const killsNone = () => scripted(() => GREEN);
   type Port = ReturnType<typeof scripted>;
   const quickFirst = (quick: readonly Port[], affected: Port, budget = AMPLE(affected)) =>
-    runFileMutantsQuickFirst({ quick: quick.map(({ run }) => run), affected: affected.run }, FILE, SOURCE, NO_CONTRACTS, budget);
+    runFileMutantsQuickFirst({ quick: quick.map(({ run }) => ({ run, limitMs: budget.longestRunMs })), affected: affected.run }, FILE, SOURCE, NO_CONTRACTS, budget);
   const ALL_KILLED = { ok: true, value: FILE.mutants.map((mutant) => ({ mutant, outcome: "killed" })) };
 
   it("asks the wide run only about the mutants every quick run lets live", async () => {
@@ -237,13 +239,58 @@ describe("runFileMutantsQuickFirst", () => {
   });
 });
 
+describe("the limits runs get (ADR-0172)", () => {
+  const kills = (msPerRun: number) => scripted((variant) => variant.kind === "baseline" ? GREEN : KILLED, msPerRun);
+  const judge = (port: ReturnType<typeof scripted>, budget: TaskMutationBudget) => runFileMutants(port.run, FILE, SOURCE, NO_CONTRACTS, budget);
+  const eachMutant = (limitMs: number): readonly number[] => FILE.mutants.map(() => limitMs);
+
+  it("gives the unmutated run the runner's own limit, and each mutant three times what that run took", async () => {
+    const port = kills(15_000);
+    expect((await judge(port, port.budget(10_000_000, 240_000))).ok).toBe(true);
+    expect(port.limits).toEqual([240_000, ...eachMutant(45_000)]);
+  });
+
+  it("cuts the unmutated run, and no mutant's, to what the deadline leaves", async () => {
+    const port = kills(20_000);
+    const ran = await judge(port, port.budget(100_000, 240_000));
+    // 20 s of 100 s went to the unmutated run; a mutant needs 60 s, so two fit and the third does not.
+    expect(port.limits).toEqual([100_000, 60_000, 60_000]);
+    expect(ran).toMatchObject({ ok: false, error: { reason: "its deadline cannot hold another run (40000 ms left, it needs 60000 ms)" } });
+  });
+
+  it("starts no unmutated run with less than the shortest limit left, and says how much is left", async () => {
+    const [late, just] = [kills(1), kills(1)];
+    expect(await judge(late, late.budget(29_999, 240_000)))
+      .toEqual({ ok: false, error: { reason: "its deadline cannot hold another run (29999 ms left, it needs 30000 ms)", judged: [], letLive: [] } });
+    await judge(just, just.budget(30_000, 240_000));
+    expect([late.limits, just.limits]).toEqual([[], [30_000]]);
+  });
+
+  it("asks a quick test under that test's own limit", async () => {
+    const [quick, wide] = [kills(1), kills(1)];
+    await runFileMutantsQuickFirst({ quick: [{ run: quick.run, limitMs: 31_000 }], affected: wide.run }, FILE, SOURCE, NO_CONTRACTS, wide.budget(10_000_000, 240_000));
+    expect(quick.limits).toEqual(eachMutant(31_000));
+    const tight = kills(1);
+    await runFileMutantsQuickFirst({ quick: [{ run: tight.run, limitMs: 31_000 }], affected: tight.run }, FILE, SOURCE, NO_CONTRACTS, tight.budget(30_999, 240_000));
+    expect(tight.limits[0]).toBe(30_999);
+  });
+
+  it("hands an admitted quick test what it took alone", async () => {
+    let clock = 0;
+    const admitted = await admitQuickTests(
+      [{ path: "a", use: (unmutatedMs: number) => unmutatedMs, runAlone: async () => { clock += 700; return GREEN; } }],
+      NO_CONTRACTS, { limitMs: 1_000, togetherMs: 1_500, untilMs: 60_000, now: () => clock });
+    expect(admitted).toEqual({ admitted: [700], leftOut: [] });
+  });
+});
+
 describe("admitQuickTests", () => {
   /** Candidates that each take `ms` of one shared clock and leave `run`. */
   const admit = async (tests: readonly Readonly<{ path: string; ms: number; run?: MatrixTestRun }>[], limitMs = 1_000, untilMs = 60_000) => {
     let clock = 0;
     const tried: string[] = [];
     const result = await admitQuickTests(tests.map(({ path, ms, run = GREEN }) => ({
-      path, use: path, runAlone: async () => { tried.push(path); clock += ms; return run; },
+      path, use: () => path, runAlone: async () => { tried.push(path); clock += ms; return run; },
     })), NO_CONTRACTS, { limitMs, togetherMs: 1_500, untilMs, now: () => clock });
     return { ...result, tried };
   };
@@ -419,7 +466,7 @@ function mutateChange(at: TaskMutationRepo, overrides: Partial<ChangedLineMutati
   if (duty.kind !== "owed" || duty.startSha === null) throw new Error("the fixture Task owes the check");
   return runChangedLineMutation({
     root: at.root, subject: "the change", base: duty.startSha, runner: duty.runner, mutable: duty.mutable, tests: duty.tests,
-    expectation: NO_CONTRACTS, order: { kind: "affected-only" }, mutantCap: MUTANT_CAP_PER_TASK, runLimitMs: 30_000, budgetMs: 300_000, now: Date.now,
+    expectation: NO_CONTRACTS, order: { kind: "affected-only" }, mutantCap: MUTANT_CAP_PER_TASK, longestRunMs: 30_000, budgetMs: 300_000, now: Date.now,
     ...overrides,
   });
 }
@@ -527,23 +574,21 @@ describe("helper mutation-check over a real repository", () => {
     expect(result.kind === "error" ? result.message : "").toMatch(/the record could not be written .*the result was:\nTask mutation check for T1: clean/s);
   });
 
-  it("holds every run to the limit its caller sets, not to the Task check's own", async () => {
-    const result = await mutateChange(taskMutationRepo({ tests: "weak" }), {
-      order: { kind: "quick-tests-first", quickLimitMs: 1_000, togetherMs: 60_000 }, runLimitMs: 200_000, budgetMs: 100_000, now: () => 0,
+  it("judges a change whose budget is shorter than the runner's own limit, as long as it holds a measured one (ADR-0172)", async () => {
+    const within = (budgetMs: number) => mutateChange(taskMutationRepo({ tests: "weak" }), {
+      order: { kind: "quick-tests-first", quickLimitMs: 1_000, togetherMs: 60_000 }, longestRunMs: 200_000, budgetMs, now: () => 0,
     });
-    expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/one run may take 200000 ms\); judged 0 of \d+ mutant\(s\)$/) });
+    expect((await within(100_000)).kind).toBe("survivors");
+    expect(await within(29_999)).toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/it needs 30000 ms\); judged 0 of \d+ mutant\(s\)$/) });
   });
 
   it("is unavailable, naming the files, when the runner cannot be authorized to run over them", async () => {
-    expect(await mutateChange(taskMutationRepo({ tests: "weak" }), { runLimitMs: 0 }))
+    expect(await mutateChange(taskMutationRepo({ tests: "weak" }), { longestRunMs: 0 }))
       .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^the affectedRunner cannot run over src\/ledger\.mjs, src\/ledger\.test\.mjs: .+; judged 0 of \d+ mutant/) });
   });
 
-  it.each([
-    ["the quick limit", { quickLimitMs: 0, runLimitMs: 30_000 }],
-    ["the run limit", { quickLimitMs: 20_000, runLimitMs: 0 }],
-  ])("is unavailable, naming the test, when a quick test's command cannot be authorized within %s", async (_label, { quickLimitMs, runLimitMs }) => {
-    expect(await mutateChange(taskMutationRepo({ tests: "weak" }), { order: { kind: "quick-tests-first", quickLimitMs, togetherMs: 60_000 }, runLimitMs }))
+  it("is unavailable, naming the test, when a quick test's command cannot be authorized", async () => {
+    expect(await mutateChange(taskMutationRepo({ tests: "weak" }), { order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 }, longestRunMs: 0 }))
       .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^the affectedRunner cannot run over src\/ledger\.test\.mjs: /) });
   });
 
@@ -597,8 +642,8 @@ describe("helper mutation-check over a real repository", () => {
     at.write("src/audit.mjs", GUARDED_IMPL);
     const alone = await mutateChange(at);
     let readings = 0;
-    // One reading at the start, one per baseline, one per mutant: the next belongs to the second file.
-    const finishedAt = 2 + taskMutationMutants(alone);
+    // One reading at the start, three for the baseline, one per mutant: the next belongs to the second file.
+    const finishedAt = 4 + taskMutationMutants(alone);
     const now = () => { readings += 1; if (readings > finishedAt) throw new Error("the clock broke"); return 0; };
     expect(await mutateChange(at, { mutable: [LEDGER.impl, "src/audit.mjs"], now, mutantCap: MUTANT_CAP_PER_CHANGE }))
       .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^the check failed while it ran: the clock broke; judged [1-9]\d* of \d+ mutant\(s\); survived: src\/ledger\.mjs:2:3 guard-removal/) });

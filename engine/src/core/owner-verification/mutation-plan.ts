@@ -88,11 +88,26 @@ export const MUTANT_CAP_PER_TASK: MutantCap = mintCap(8);
 /** The Change Gate's cap, over a whole change: usually wider than a Task, and its quick tests settle most mutants in seconds (ADR-0165). */
 export const MUTANT_CAP_PER_CHANGE: MutantCap = mintCap(16);
 
-/** The engine's per-mutant time limit, before the runner's own timeout clamps it. */
-export const MUTANT_TIMEOUT_MS = 60_000;
+/** The shortest limit a mutant's run gets, however fast its tests are: a busy machine must not turn a slow run into a kill. */
+export const MIN_MUTANT_LIMIT_MS = 30_000;
 
-/** The per-mutant time limit actually applied: the engine's, clamped to at most the frozen runner's timeout. */
-export const mutantTimeoutMs = (runnerTimeoutMs: number): number => Math.min(MUTANT_TIMEOUT_MS, runnerTimeoutMs);
+/** How many times as long as its unmutated tests a mutant's run may take. */
+const MUTANT_LIMIT_FACTOR = 3;
+
+/**
+ * How long one mutant's run may take, from what the same tests took unmutated
+ * (ADR-0172). A mutant stopped at its limit counts as killed, so the limit is
+ * measured and generous, and only the longest run the runner may have cuts it.
+ */
+export const mutantLimitMs = (unmutatedMs: number, longestRunMs: number): number =>
+  Math.min(longestRunMs, Math.max(MIN_MUTANT_LIMIT_MS, Math.ceil(unmutatedMs * MUTANT_LIMIT_FACTOR)));
+
+/**
+ * The least time left before a check's deadline that an unmutated run is
+ * started with. The deadline may cut that run short: stopped, it decides
+ * nothing, so no kill is claimed for it.
+ */
+export const leastUnmutatedMs = (longestRunMs: number): number => Math.min(longestRunMs, MIN_MUTANT_LIMIT_MS);
 
 export const parseMutantCap: ParseMutantCapFn = (raw) =>
   Number.isInteger(raw) && raw > 0 ? success(mintCap(raw)) : failure({ kind: "not-positive-integer", raw });

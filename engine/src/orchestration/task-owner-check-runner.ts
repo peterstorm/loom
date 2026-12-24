@@ -7,9 +7,9 @@
  * mutation plan over the owner's Wave base, in one isolated worktree, through
  * the frozen `affectedRunner` over the matrix test.
  *
- * What differs from the gate is only the deadline: a matrix-test run launches
+ * What differs from the gate is only the deadline: a mutant's run launches
  * only while the time left before `TASK_RECORD_CHECK_DEADLINE_MS` holds its
- * whole time limit. A run it cannot hold is not launched, and reads as the
+ * whole time limit, and the unmutated run gets what is left. A run it cannot hold is not launched, and reads as the
  * gate's own `spawn-failed` outcome naming the deadline, so its obligation's
  * mutation half is an infrastructure verdict while its coverage is still
  * judged. The real workspace is only ever read.
@@ -19,6 +19,8 @@
  */
 
 import { mapNonEmpty } from "../core/orchestration-contract/identity";
+import { shortenedTo } from "../core/completion-suite";
+import { leastUnmutatedMs } from "../core/owner-verification/mutation-plan";
 import { obligationRunOf } from "../core/owner-verification/owed-verification";
 import type { MatrixTestRun } from "../core/owner-verification/types";
 import {
@@ -49,14 +51,17 @@ export function deadlineRefusal(deadlineMs: number, now: number, timeoutMs: numb
   return left >= timeoutMs
     ? null
     : `not launched: the Task owner check's ${TASK_RECORD_CHECK_DEADLINE_MS / 1000} s deadline cannot hold another run ` +
-      `(${Math.max(left, 0)} ms left, one run may take ${timeoutMs} ms)`;
+      `(${Math.max(left, 0)} ms left, it needs ${timeoutMs} ms)`;
 }
 
-/** `execute` behind the deadline: a run the time left cannot hold is never launched. */
+/** `execute` behind the deadline: a run the time left cannot hold is never launched, and only the unmutated one is cut to fit it. */
 export function withinDeadline(execute: ExecuteMatrixTest, deadlineMs: number, now: () => number): ExecuteMatrixTest {
   return async (workspace, command, owner): Promise<MatrixTestRun> => {
-    const refused = deadlineRefusal(deadlineMs, now(), command.timeoutMs);
-    return refused === null ? execute(workspace, command, owner) : { kind: "spawn-failed", message: refused };
+    const at = now();
+    const unmutated = owner.kind === "baseline";
+    const refused = deadlineRefusal(deadlineMs, at, unmutated ? leastUnmutatedMs(command.timeoutMs) : command.timeoutMs);
+    if (refused !== null) return { kind: "spawn-failed", message: refused };
+    return execute(workspace, unmutated ? shortenedTo(command, deadlineMs - at) : command, owner);
   };
 }
 
@@ -76,7 +81,7 @@ export async function runTaskOwnerCheck(input: TaskOwnerCheckRunInput, execute: 
   try {
     const { duty } = input;
     const deadlineMs = input.now() + TASK_RECORD_CHECK_DEADLINE_MS;
-    const scope = { root: input.root, graph: input.graph, wave: duty.wave, execute: withinDeadline(execute, deadlineMs, input.now) };
+    const scope = { root: input.root, graph: input.graph, wave: duty.wave, execute: withinDeadline(execute, deadlineMs, input.now), now: input.now };
     const ran = await verifyObligations(scope, dutyRuns(duty));
     return taskOwnerCheckResult(ran.verdicts);
   } catch (cause) {

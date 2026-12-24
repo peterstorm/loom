@@ -36,6 +36,7 @@ import {
   runPlan,
   type OwnerVerificationInput,
   type RunMatrixTest,
+  type RunTiming,
 } from "../../src/orchestration/owner-verification-runner";
 import { RUN_ROOT } from "../fixtures/mocha-report";
 import { ownerObligation } from "../fixtures/owner-obligation";
@@ -129,7 +130,7 @@ describe("runOwnerVerification", () => {
     }
     expect(new Set(launches.slice(1).map((launch) => launch.owner)).size).toBe(5);
     expect(launches.slice(1).every((launch) => launch.owner !== repo.ownerDigest)).toBe(true);
-    // One baseline plus five mutants, each bounded by the clamped per-mutant limit.
+    // One baseline plus five mutants, each bounded by the longest one run may take.
     expect(observation).toMatchObject({ kind: "verified", boundMs: 6 * 30_000 });
   }, TIMEOUT_MS);
 
@@ -494,6 +495,8 @@ describe("runPlan", () => {
     return planned.value;
   };
 
+  const TIMING: RunTiming = { longestRunMs: 240_000, now: () => 0 };
+
   /** A fake port over `script`, one run per call, recording each call's owner variant. */
   function scripted(script: readonly MatrixTestRun[]): Readonly<{ run: RunMatrixTest; asked: readonly OwnerVariant[] }> {
     const asked: OwnerVariant[] = [];
@@ -512,7 +515,7 @@ describe("runPlan", () => {
     const mutations = plan();
     expect(mutations.mutants.length).toBeGreaterThan(1);
     const port = scripted([green, ...mutations.mutants.map(() => red)]);
-    const evidence = await runPlan(port.run, MATRIX, OWNER_TEXT, mutations);
+    const evidence = await runPlan(port.run, MATRIX, OWNER_TEXT, mutations, TIMING);
     expect(port.asked).toEqual([
       { kind: "baseline" },
       ...mutations.mutants.map((mutant) => ({ kind: "mutant", text: applyMutant(OWNER_TEXT, mutant) })),
@@ -524,7 +527,7 @@ describe("runPlan", () => {
 
   it("with no plan (the owner is unchanged in the Wave) runs the baseline alone", async () => {
     const port = scripted([green]);
-    expect(await runPlan(port.run, MATRIX, OWNER_TEXT, null)).toEqual({ kind: "owner-unchanged", baseline: { kind: "green" } });
+    expect(await runPlan(port.run, MATRIX, OWNER_TEXT, null, TIMING)).toEqual({ kind: "owner-unchanged", baseline: { kind: "green" } });
     expect(port.asked).toEqual([{ kind: "baseline" }]);
   });
 
@@ -534,7 +537,7 @@ describe("runPlan", () => {
     ["unstartable", unstartable, "infrastructure"],
   ] as const)("a %s baseline runs no mutant", async (_case, baseline, kind) => {
     const port = scripted([baseline]);
-    const evidence = await runPlan(port.run, MATRIX, OWNER_TEXT, plan());
+    const evidence = await runPlan(port.run, MATRIX, OWNER_TEXT, plan(), TIMING);
     expect(evidence).toMatchObject({ kind: "owner-changed", baseline: { kind }, results: [] });
     expect(port.asked).toEqual([{ kind: "baseline" }]);
   });
@@ -542,15 +545,28 @@ describe("runPlan", () => {
   it("a timed-out mutant is a kill, never infrastructure", async () => {
     const mutations = plan();
     const port = scripted([green, ...mutations.mutants.map(() => timedOut)]);
-    const evidence = await runPlan(port.run, MATRIX, OWNER_TEXT, mutations);
+    const evidence = await runPlan(port.run, MATRIX, OWNER_TEXT, mutations, TIMING);
     if (evidence.kind !== "owner-changed") throw new Error(JSON.stringify(evidence));
     expect(evidence.results.map(({ outcome }) => outcome.kind)).toEqual(mutations.mutants.map(() => "timed-out"));
+  });
+
+  it("lets the baseline take the runner's whole limit, and each mutant three times what the baseline took (ADR-0172)", async () => {
+    const mutations = plan();
+    const limits: number[] = [];
+    let clock = 5;
+    const run: RunMatrixTest = async (owner, limitMs) => {
+      limits.push(limitMs);
+      clock += 20_000;
+      return owner.kind === "baseline" ? green : red;
+    };
+    await runPlan(run, MATRIX, OWNER_TEXT, mutations, { longestRunMs: 240_000, now: () => clock });
+    expect(limits).toEqual([240_000, ...mutations.mutants.map(() => 60_000)]);
   });
 
   it("the first infrastructure failure among the mutants ends the run", async () => {
     const mutations = plan();
     const port = scripted([green, red, unstartable, red]);
-    const evidence = await runPlan(port.run, MATRIX, OWNER_TEXT, mutations);
+    const evidence = await runPlan(port.run, MATRIX, OWNER_TEXT, mutations, TIMING);
     expect(evidence).toMatchObject({ kind: "infrastructure", failure: { kind: "spawn-failed" } });
     expect(port.asked).toHaveLength(3);
   });

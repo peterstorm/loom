@@ -3,6 +3,8 @@
 ## Status
 Accepted (2026-11-12). Implemented in PR #160. Implements Q4 of the deterministic-implementation plan's Q-track.
 
+Amended by [ADR-0172](ADR-0172-a-mutants-time-limit-is-measured-from-its-unmutated-tests.md) (2026-12-24): a mutant's limit is measured from the unmutated run, not a constant 60 s, and the unmutated run may use whatever time the deadline leaves.
+
 ## Context
 A test that passes without asserting what the Task changed is the test-quality finding reviewers raise most:
 a guard added with no test that makes it fire, a boundary tested on one side. Loom already finds some of

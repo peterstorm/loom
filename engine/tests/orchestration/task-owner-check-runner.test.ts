@@ -38,8 +38,11 @@ import { taskOwnerCheckDuty, taskOwnerCheckUnavailable, type OwedTaskOwnerCheck,
 import { createOwnerCheckHandler, type OwnerCheckPorts } from "../../src/handlers/helpers/owner-check";
 import { runOwnerVerification } from "../../src/orchestration/owner-verification-runner";
 import { observeTaskOwnerCheck, readTaskOwnerCheckRecord } from "../../src/orchestration/task-owner-check-record";
-import { deadlineRefusal, runTaskOwnerCheck } from "../../src/orchestration/task-owner-check-runner";
+import { matrixTestCommand } from "../../src/orchestration/mutation-run-steps";
+import type { MutationWorkspace } from "../../src/orchestration/owner-mutation-workspace";
+import { deadlineRefusal, runTaskOwnerCheck, withinDeadline } from "../../src/orchestration/task-owner-check-runner";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { mutationManifest } from "../fixtures/task-mutation";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import {
   buildOwnerVerificationRepo as build,
@@ -71,6 +74,12 @@ function dutyOf(repo: OwnerVerificationRepo, graph: TaskGraph = repo.manager.loa
   if (duty.kind !== "owed") throw new Error(`fixture: T1 owes no owner check (${duty.reason})`);
   return duty;
 }
+
+const dutyRunner = () => {
+  const { affectedRunner } = mutationManifest();
+  if (affectedRunner === undefined) throw new Error("fixture: the manifest freezes a runner");
+  return affectedRunner;
+};
 
 async function taskCheck(
   repo: OwnerVerificationRepo,
@@ -159,8 +168,25 @@ describe("runTaskOwnerCheck — the gate's per-obligation run, at a Task's stop"
 
   it("deadlineRefusal admits a run exactly while the time left holds its whole limit", () => {
     expect(deadlineRefusal(1_000, 0, 1_000)).toBeNull();
-    expect(deadlineRefusal(1_000, 1, 1_000)).toContain("(999 ms left, one run may take 1000 ms)");
+    expect(deadlineRefusal(1_000, 1, 1_000)).toContain("(999 ms left, it needs 1000 ms)");
     expect(deadlineRefusal(1_000, 5_000, 10)).toContain("(0 ms left");
+  });
+
+  it("cuts the unmutated run to what the deadline leaves, and never a mutant's (ADR-0172)", async () => {
+    const command = matrixTestCommand(dutyRunner(), ["tests/a.matrix.test.ts"]);
+    if (!command.ok) throw new Error(command.error);
+    const longestRunMs = command.value.timeoutMs;
+    const launched: number[] = [];
+    const workspace: MutationWorkspace = { root: canonicalRoot(process.cwd()), runWithOwner: () => { throw new Error("the fake runs nothing"); } };
+    const at = (leftMs: number) => withinDeadline(async (_workspace, { timeoutMs }) => { launched.push(timeoutMs); return { kind: "timed-out", elapsedMs: timeoutMs }; }, leftMs, () => 0);
+    const mutant = { kind: "mutant", text: "" } as const;
+    const refused = { kind: "spawn-failed", message: expect.stringContaining("not launched") };
+
+    await at(longestRunMs - 1)(workspace, command.value, { kind: "baseline" });
+    expect(await at(longestRunMs - 1)(workspace, command.value, mutant)).toEqual(refused);
+    await at(longestRunMs)(workspace, command.value, mutant);
+    expect(await at(29_999)(workspace, command.value, { kind: "baseline" })).toEqual(refused);
+    expect(launched).toEqual([longestRunMs - 1, longestRunMs]);
   });
 });
 

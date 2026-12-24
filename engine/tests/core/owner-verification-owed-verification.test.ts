@@ -14,7 +14,6 @@ import {
   verificationRuns,
   type OwedVerification,
 } from "../../src/core/owner-verification/owed-verification";
-import { MUTANT_TIMEOUT_MS } from "../../src/core/owner-verification/mutation-plan";
 import type { OwnerInfrastructureFailure, OwnerObligation } from "../../src/core/owner-verification/types";
 import type { OwnerCheckAuthority } from "../../src/core/owner-check-authority";
 import { invariantId, ownerObligation } from "../fixtures/owner-obligation";
@@ -122,7 +121,7 @@ describe("verificationRuns — each owed obligation's run, decided once", () => 
       { kind: "exempt", obligation: FEES },
     ]);
     expect(planned.value.verifying).toEqual([ADMISSION]);
-    expect(planned.value.perRunMs).toBe(Math.min(MUTANT_TIMEOUT_MS, RUNNER.timeoutMs));
+    expect(planned.value.perRunMs).toBe(RUNNER.timeoutMs);
   });
 
   it("a Wave owing mutation without a frozen runner is runner-missing, naming every obligation that owes it", () => {

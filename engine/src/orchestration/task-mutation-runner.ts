@@ -17,8 +17,9 @@
  *    the steps Owner Verification takes too (`mutation-run-steps.ts`).
  * 3. `taskMutationResultOf` tallies the runs.
  *
- * A run launches only while the time left before the deadline holds its whole
- * timeout; otherwise, and on every fault, the result is `unavailable`, which
+ * Each run of a mutant is limited by what the same tests took unmutated
+ * (ADR-0172), and launches only while the time left before the deadline holds
+ * its whole limit; the unmutated run gets what is left. Otherwise, and on every fault, the result is `unavailable`, which
  * never blocks a stop. `runTaskMutationCheck` never throws.
  *
  * Steps 1 to 3 know no Task: `runChangedLineMutation` takes the base, the
@@ -28,8 +29,9 @@
 
 import { match } from "ts-pattern";
 import { graphAcceptanceExpectation, type AcceptanceExpectation } from "../core/acceptance-contract";
+import { shortenedTo } from "../core/completion-suite";
 import { failure, nonEmpty, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
-import { applyMutant, mutationPlanRefusalText, MUTANT_CAP_PER_TASK, mutantTimeoutMs, taskMutants, type TaskMutant, type TaskMutants } from "../core/owner-verification/mutation-plan";
+import { applyMutant, mutationPlanRefusalText, leastUnmutatedMs, MUTANT_CAP_PER_TASK, mutantLimitMs, taskMutants, type TaskMutant, type TaskMutants } from "../core/owner-verification/mutation-plan";
 import type { MatrixTestRun, MutantCap } from "../core/owner-verification/types";
 import { parseReviewPath } from "../core/review-packet";
 import {
@@ -56,11 +58,14 @@ import { ownerAtBase, readRepositoryText, resolveWaveBase, runnerCommandWithin, 
 import { withMutationWorkspace, type MutationWorkspace, type OwnerVariant } from "./owner-mutation-workspace";
 import { TASK_RECORD_CHECK_DEADLINE_MS } from "../core/task-record";
 
-/** One runner execution over a file, with that file's bytes as `variant` says: the port `runFileMutants` sequences. */
-export type RunTaskFile = (variant: OwnerVariant) => Promise<MatrixTestRun>;
+/** One runner execution over a file, with that file's bytes as `variant` says, for `limitMs` at most: the port `runFileMutants` sequences. */
+export type RunTaskFile = (variant: OwnerVariant, limitMs: number) => Promise<MatrixTestRun>;
 
-/** What bounds a run: the instant it must end by, the clock, and the longest one execution may take. */
-export type TaskMutationBudget = Readonly<{ deadlineMs: number; now: () => number; runTimeoutMs: number }>;
+/** A quick test's run over a mutant, and its limit, from how long it took unmutated. */
+export type QuickRun = Readonly<{ run: RunTaskFile; limitMs: number }>;
+
+/** What bounds the runs: the instant they must end by, the clock, and the longest one execution may take. */
+export type TaskMutationBudget = Readonly<{ deadlineMs: number; now: () => number; longestRunMs: number }>;
 
 /** A file's mutants, all judged, or where judging them stopped. */
 type FileRuns = DomainResult<readonly TaskMutantRun[], StoppedMutation>;
@@ -69,14 +74,11 @@ const stopped = (reason: string, judged: readonly TaskMutantRun[] = [], letLive:
 
 const BASELINE: OwnerVariant = Object.freeze({ kind: "baseline" });
 
-/** Why no further execution may launch, or null while the budget holds a whole one. */
-function exhausted({ deadlineMs, now, runTimeoutMs }: TaskMutationBudget): string | null {
+/** Why no execution that needs `neededMs` may launch, or null while the budget holds it. */
+function exhausted({ deadlineMs, now }: TaskMutationBudget, neededMs: number): string | null {
   const left = deadlineMs - now();
-  return left >= runTimeoutMs
-    ? null
-    : `its deadline cannot hold another run (${Math.max(left, 0)} ms left, one run may take ${runTimeoutMs} ms)`;
+  return left >= neededMs ? null : `its deadline cannot hold another run (${Math.max(left, 0)} ms left, it needs ${neededMs} ms)`;
 }
-
 /**
  * The sequencing policy for one file: the unmutated run first, then each
  * mutant in plan order. A red or unobservable baseline, an unobservable
@@ -91,9 +93,12 @@ export async function runFileMutants(
   expectation: AcceptanceExpectation,
   budget: TaskMutationBudget,
 ): Promise<FileRuns> {
-  const late = exhausted(budget);
-  if (late !== null) return stopped(late);
-  const baseline = classifyTaskBaseline(await run(BASELINE), expectation);
+  const { deadlineMs, now, longestRunMs } = budget;
+  const unstarted = exhausted(budget, leastUnmutatedMs(longestRunMs));
+  if (unstarted !== null) return stopped(unstarted);
+  const started = now();
+  const baseline = classifyTaskBaseline(await run(BASELINE, Math.min(longestRunMs, deadlineMs - started)), expectation);
+  const limitMs = mutantLimitMs(now() - started, longestRunMs);
   const undecided = match(baseline)
     .returnType<FileRuns | null>()
     .with({ kind: "red" }, ({ failures }) =>
@@ -105,9 +110,9 @@ export async function runFileMutants(
   if (undecided !== null) return undecided;
   const runs: TaskMutantRun[] = [];
   for (const mutant of mutants) {
-    const lateMutant = exhausted(budget);
-    if (lateMutant !== null) return stopped(lateMutant, runs);
-    const outcome = classifyTaskMutantRun(await run({ kind: "mutant", text: applyMutant(text, mutant) }), expectation);
+    const late = exhausted(budget, limitMs);
+    if (late !== null) return stopped(late, runs);
+    const outcome = classifyTaskMutantRun(await run({ kind: "mutant", text: applyMutant(text, mutant) }, limitMs), expectation);
     if (outcome.kind === "unobservable") return stopped(`a mutant run of ${path} could not be observed: ${outcome.reason}`, runs);
     runs.push({ mutant, outcome: outcome.kind });
   }
@@ -116,7 +121,7 @@ export async function runFileMutants(
 
 /** What the quick runs say of one mutant together. `let-live` (it passed each of them) and `unanswered` (one was not asked, or gave no verdict) leave it to the whole affected run. */
 type QuickAnswer =
-  | Readonly<{ kind: "killed"; killer: RunTaskFile }>
+  | Readonly<{ kind: "killed"; killer: QuickRun }>
   | Readonly<{ kind: "invalid" }>
   | Readonly<{ kind: "let-live" }>
   | Readonly<{ kind: "unanswered" }>;
@@ -132,19 +137,19 @@ type QuickAnswer =
  * Any other mutant goes to that run, whose word is final.
  */
 export async function runFileMutantsQuickFirst(
-  { quick, affected }: Readonly<{ quick: readonly RunTaskFile[]; affected: RunTaskFile }>,
+  { quick, affected }: Readonly<{ quick: readonly QuickRun[]; affected: RunTaskFile }>,
   file: FileMutants,
   text: string,
   expectation: AcceptanceExpectation,
   budget: TaskMutationBudget,
 ): Promise<FileRuns> {
-  const quickly = async (mutant: TaskMutant, runs: readonly RunTaskFile[]): Promise<QuickAnswer> => {
+  const quickly = async (mutant: TaskMutant, runs: readonly QuickRun[]): Promise<QuickAnswer> => {
     const variant: OwnerVariant = { kind: "mutant", text: applyMutant(text, mutant) };
     let answer: QuickAnswer = { kind: runs.length === 0 ? "unanswered" : "let-live" };
-    for (const run of runs) {
-      if (exhausted(budget) !== null) return { kind: "unanswered" };
-      const outcome = classifyTaskMutantRun(await run(variant), expectation);
-      if (outcome.kind === "killed") return { kind: "killed", killer: run };
+    for (const quickRun of runs) {
+      if (exhausted(budget, quickRun.limitMs) !== null) return { kind: "unanswered" };
+      const outcome = classifyTaskMutantRun(await quickRun.run(variant, quickRun.limitMs), expectation);
+      if (outcome.kind === "killed") return { kind: "killed", killer: quickRun };
       if (outcome.kind === "invalid" && outcome.why === "collection-broke") answer = { kind: "invalid" };
       else if (outcome.kind !== "survived" && answer.kind !== "invalid") answer = { kind: "unanswered" };
     }
@@ -176,8 +181,8 @@ export async function runFileMutantsQuickFirst(
   return stopped(reason, inPlanOrder(judged), letLive.filter((mutant) => judged.every((run) => run.mutant !== mutant)));
 }
 
-/** One changed test file, run alone and unmutated, and what stands for it once it is admitted. */
-export type QuickCandidate<T> = Readonly<{ path: string; runAlone: () => Promise<MatrixTestRun>; use: T }>;
+/** One changed test file, run alone and unmutated, and what stands for it once it is admitted, given how long that took. */
+export type QuickCandidate<T> = Readonly<{ path: string; runAlone: () => Promise<MatrixTestRun>; use: (unmutatedMs: number) => T }>;
 
 /** The tests to ask first, fastest first, and each other one with the reason it is not among them. */
 export type QuickTests<T> = Readonly<{ admitted: readonly T[]; leftOut: readonly string[] }>;
@@ -193,7 +198,7 @@ export async function admitQuickTests<T>(
   expectation: AcceptanceExpectation,
   { limitMs, togetherMs, untilMs, now }: Readonly<{ limitMs: number; togetherMs: number; untilMs: number; now: () => number }>,
 ): Promise<QuickTests<T>> {
-  const passed: { path: string; use: T; elapsedMs: number }[] = [];
+  const passed: { path: string; use: QuickCandidate<T>["use"]; elapsedMs: number }[] = [];
   const leftOut: string[] = [];
   for (const { path, runAlone, use } of candidates) {
     const started = now();
@@ -213,7 +218,7 @@ export async function admitQuickTests<T>(
   let totalMs = 0;
   for (const { path, use, elapsedMs } of passed.toSorted((left, right) => left.elapsedMs - right.elapsedMs)) {
     totalMs += elapsedMs;
-    if (totalMs <= togetherMs) admitted.push(use);
+    if (totalMs <= togetherMs) admitted.push(use(elapsedMs));
     else leftOut.push(`${path} (faster ones fill the ${togetherMs} ms)`);
   }
   return { admitted, leftOut };
@@ -242,8 +247,8 @@ export type ChangedLineMutation = Readonly<{
   order: MutationOrder;
   /** How many mutants are run at most, over all the files together. */
   mutantCap: MutantCap;
-  /** How long one run may take. */
-  runLimitMs: number;
+  /** The longest one run may take: the unmutated one, and a mutant's whatever that one measured. */
+  longestRunMs: number;
   /** How long all the runs together may take. */
   budgetMs: number;
   now: () => number;
@@ -308,8 +313,8 @@ function commandOver(runner: AffectedRunner, files: NonEmpty<string>, limitMs: n
 /** Trying changed tests alone may take this share of the budget, so most of it is left for the mutants. */
 const QUICK_TRIAL_SHARE = 1 / 6;
 
-/** One admitted test file and the command that runs it over a mutant. */
-type QuickTest = Readonly<{ path: string; command: MatrixTestCommand }>;
+/** One admitted test file, the command that runs it over a mutant and how long that may take. */
+type QuickTest = Readonly<{ path: string; command: MatrixTestCommand; limitMs: number }>;
 
 const NO_QUICK_TESTS: QuickTests<QuickTest> = Object.freeze({ admitted: [], leftOut: [] });
 
@@ -330,20 +335,22 @@ function mostWrittenFirst({ root, tests }: ChangedLineMutation, base: string): D
 
 /** The quick tests of the change, each as the command that runs it over a mutant. */
 async function quickTests(input: ChangedLineMutation, base: string, anyFile: string): Promise<DomainResult<QuickTests<QuickTest>, string>> {
-  const { order, runner, tests, expectation, runLimitMs, budgetMs, now } = input;
+  const { order, runner, tests, expectation, longestRunMs, budgetMs, now } = input;
   if (order.kind === "affected-only" || tests.length === 0) return success(NO_QUICK_TESTS);
   const ordered = mostWrittenFirst(input, base);
   if (!ordered.ok) return ordered;
-  const commands: { path: string; alone: MatrixTestCommand; use: QuickTest }[] = [];
+  const commands: { path: string; command: MatrixTestCommand }[] = [];
   for (const path of ordered.value) {
-    const alone = commandOver(runner, [path], order.quickLimitMs);
-    if (!alone.ok) return alone;
-    const use = commandOver(runner, [path], runLimitMs);
-    if (!use.ok) return use;
-    commands.push({ path, alone: alone.value, use: { path, command: use.value } });
+    const command = commandOver(runner, [path], longestRunMs);
+    if (!command.ok) return command;
+    commands.push({ path, command: command.value });
   }
   return inWorkspace(input, anyFile, (workspace) => admitQuickTests(
-    commands.map(({ path, alone, use }) => ({ path, use, runAlone: () => runOnce(workspace, alone, BASELINE) })),
+    commands.map(({ path, command }) => ({
+      path,
+      use: (unmutatedMs): QuickTest => ({ path, command, limitMs: mutantLimitMs(unmutatedMs, longestRunMs) }),
+      runAlone: () => runOnce(workspace, shortenedTo(command, order.quickLimitMs), BASELINE),
+    })),
     expectation,
     { limitMs: order.quickLimitMs, togetherMs: order.togetherMs, untilMs: now() + budgetMs * QUICK_TRIAL_SHARE, now },
   ));
@@ -360,14 +367,15 @@ async function runFile(
   const { runner, tests, expectation } = input;
   // A related-tests runner resolves the mutated file; one that runs exactly the files it is given runs the change's tests.
   const targets = mutationRunFiles(file.path, tests);
-  const command = commandOver(runner, targets, input.runLimitMs);
+  const command = commandOver(runner, targets, input.longestRunMs);
   if (!command.ok) return stopped(command.error);
-  const budget: TaskMutationBudget = { deadlineMs, now: input.now, runTimeoutMs: command.value.timeoutMs };
+  const budget: TaskMutationBudget = { deadlineMs, now: input.now, longestRunMs: command.value.timeoutMs };
   // Kept outside the worktree's own result: a worktree that cannot be removed takes no verdict with it.
   const finished: FileRuns[] = [];
   const ran = await inWorkspace(input, file.path, async (workspace) => {
-    const over = (formed: MatrixTestCommand): RunTaskFile => (variant) => runOnce(workspace, formed, variant);
-    const runs = await runFileMutantsQuickFirst({ quick: namesakesFirst(file.path, quick).map(({ command: test }) => over(test)), affected: over(command.value) }, file, text, expectation, budget);
+    const over = (formed: MatrixTestCommand): RunTaskFile => (variant, limitMs) => runOnce(workspace, shortenedTo(formed, limitMs), variant);
+    const quickRuns = namesakesFirst(file.path, quick).map(({ command: test, limitMs }) => ({ run: over(test), limitMs }));
+    const runs = await runFileMutantsQuickFirst({ quick: quickRuns, affected: over(command.value) }, file, text, expectation, budget);
     finished.push(runs);
     return runs;
   });
@@ -437,7 +445,7 @@ export async function runTaskMutationCheck({ root, graph, duty, now }: TaskMutat
   if (startSha === null) return taskMutationUnavailable(`Task ${taskId} records no start_sha, so the lines it changed cannot be told`);
   return faultAsUnavailable(() => decide({
     root, subject: `Task ${taskId}`, base: startSha, runner, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave), order: { kind: "affected-only" }, mutantCap: MUTANT_CAP_PER_TASK,
-    runLimitMs: mutantTimeoutMs(runner.timeoutMs), budgetMs: TASK_RECORD_CHECK_DEADLINE_MS, now,
+    longestRunMs: runner.timeoutMs, budgetMs: TASK_RECORD_CHECK_DEADLINE_MS, now,
   }));
 }
 

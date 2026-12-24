@@ -12,7 +12,7 @@
  *   `ownerAtBase` reads a module's text there (null for a module that did not
  *   exist, so every line counts as changed).
  * - Running: `matrixTestCommand` forms the frozen `affectedRunner`'s command
- *   over one file with its time limit clamped by `mutantTimeoutMs`, and
+ *   over one file, allowed to run for as long as the runner itself, and
  *   `runOnce` executes it once in an isolated worktree, as `matrixTestRunOf`
  *   reads the execution. No command text ever comes from a plan.
  *
@@ -26,7 +26,6 @@ import { parseAuthorizedWaveCompletionCheck, type AuthorizedWaveCompletionCheck 
 import { failure, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
 import { MODULE_ABSENT } from "../core/owner-verification/coverage";
 import { ownerAtBaseEntry } from "../core/owner-verification/ls-tree";
-import { mutantTimeoutMs } from "../core/owner-verification/mutation-plan";
 import type {
   MatrixTestRun,
   ModuleRead,
@@ -138,12 +137,13 @@ export type MatrixTestCommand = Extract<AuthorizedWaveCompletionCheck, { readonl
 /**
  * The frozen runner's command over `files` (the Wave Gate's matrix test, or a
  * Task's own test files, or the one implementation file a related-tests
- * runner resolves), formed by `affectedRunnerCheck` and re-authorized with its
- * time limit clamped by `mutantTimeoutMs`: no command text ever comes from
- * the plan.
+ * runner resolves), formed by `affectedRunnerCheck` and re-authorized: no
+ * command text ever comes from the plan. Each run then shortens its time limit
+ * (`shortenedTo`): a mutant's to `mutantLimitMs`, the unmutated one's to
+ * what a deadline leaves it.
  */
 export const matrixTestCommand = (runner: AffectedRunner, files: NonEmpty<string>): DomainResult<MatrixTestCommand, string> =>
-  runnerCommandWithin(runner, files, mutantTimeoutMs(runner.timeoutMs));
+  runnerCommandWithin(runner, files, runner.timeoutMs);
 
 /** The frozen runner's command over `files`, re-authorized to run for at most `timeoutMs`. */
 export function runnerCommandWithin(runner: AffectedRunner, files: NonEmpty<string>, timeoutMs: number): DomainResult<MatrixTestCommand, string> {

@@ -765,6 +765,10 @@ function parseAuthorizedCheck(raw: unknown, path: string): Parsed<AuthorizedWave
     : failure([`${path}.kind must be engine-full-tier-lint, engine-owner-verification or project-command`]);
 }
 
+/** `command` allowed to run for `limitMs` at most: never longer than it was authorized for, nor shorter than any command may be. */
+export const shortenedTo = <Command extends Readonly<{ timeoutMs: CompletionTimeoutMs }>>(command: Command, limitMs: number): Command =>
+  Object.freeze({ ...command, timeoutMs: Math.min(command.timeoutMs, Math.max(MIN_COMPLETION_CHECK_TIMEOUT_MS, Math.floor(limitMs))) as CompletionTimeoutMs });
+
 export function parseAuthorizedWaveCompletionCheck(
   raw: unknown,
   path = "check",

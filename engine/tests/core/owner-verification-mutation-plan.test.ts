@@ -3,11 +3,12 @@ import fc from "fast-check";
 import {
   MUTANT_CAP_PER_INVARIANT,
   MUTANT_CAP_PER_TASK,
-  MUTANT_TIMEOUT_MS,
+  MIN_MUTANT_LIMIT_MS,
   TASK_MUTATION_OPERATORS,
   WAVE_GATE_OPERATORS,
   applyMutant,
-  mutantTimeoutMs,
+  leastUnmutatedMs,
+  mutantLimitMs,
   mutationPlan,
   mutationPlanOf,
   mutationPlanRefusalText,
@@ -41,13 +42,30 @@ describe("engine constants", () => {
   it("FR-012: the per-Invariant cap is 24 and the per-mutant limit 60 s", () => {
     expect(MUTANT_CAP_PER_INVARIANT).toBe(24);
     expect(parseMutantCap(24)).toEqual({ ok: true, value: MUTANT_CAP_PER_INVARIANT });
-    expect(MUTANT_TIMEOUT_MS).toBe(60_000);
+    expect(MIN_MUTANT_LIMIT_MS).toBe(30_000);
   });
 
-  it("FR-012: the per-mutant limit is clamped to at most the runner's own timeout", () => {
-    expect(mutantTimeoutMs(300_000)).toBe(60_000);
-    expect(mutantTimeoutMs(60_000)).toBe(60_000);
-    expect(mutantTimeoutMs(5_000)).toBe(5_000);
+  it.each([
+    ["three times the unmutated run", 20_000, 240_000, 60_000],
+    ["never under the shortest limit, however fast the tests", 800, 240_000, 30_000],
+    ["never over the runner's own", 100_000, 240_000, 240_000],
+    ["the runner's own when that is under the shortest limit", 800, 5_000, 5_000],
+    ["a whole number of milliseconds", 10_000.4, 240_000, 30_002],
+  ])("FR-012: a mutant's limit is measured: %s", (_label, unmutatedMs, longestRunMs, limitMs) => {
+    expect(mutantLimitMs(unmutatedMs, longestRunMs)).toBe(limitMs);
+  });
+
+  it("property: a mutant always gets at least as long as its unmutated tests took, and never longer than the runner may", () => {
+    const longest = fc.integer({ min: 1, max: 600_000 });
+    fc.assert(fc.property(longest, fc.double({ min: 0, max: 1, noNaN: true }), (longestRunMs, share) => {
+      const unmutatedMs = longestRunMs * share;
+      expect(mutantLimitMs(unmutatedMs, longestRunMs)).toBeGreaterThanOrEqual(Math.floor(unmutatedMs));
+      expect(mutantLimitMs(unmutatedMs, longestRunMs)).toBeLessThanOrEqual(longestRunMs);
+    }));
+  });
+
+  it("starts an unmutated run with the shortest limit left, or with the runner's own when that is less", () => {
+    expect([leastUnmutatedMs(240_000), leastUnmutatedMs(5_000)]).toEqual([30_000, 5_000]);
   });
 });
 
