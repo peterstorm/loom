@@ -520,14 +520,10 @@ interface ViolationRecord {
   fixHint: string;
 }
 
-/** A batch audit, not a latency-bound hook: each file gets a generous budget,
- *  so a loaded host cannot turn a clean file into a lint error. */
-const BATCH_TIMEOUT_MS = 10_000;
-
 const allViolations: ViolationRecord[] = [];
 let errorCount = 0;
 
-for (const [file, result] of lintFiles(files, opts.tier, DEFAULT_RULES_DIR, EXISTING_RULES_DIR, BATCH_TIMEOUT_MS)) {
+for (const [file, result] of lintFiles(files, opts.tier, DEFAULT_RULES_DIR, EXISTING_RULES_DIR)) {
   if (result.kind === "violations" && result.violations.length > 0) {
     for (const v of result.violations) {
       allViolations.push({
