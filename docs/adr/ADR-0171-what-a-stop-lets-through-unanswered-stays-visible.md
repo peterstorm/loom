@@ -23,7 +23,7 @@ runs the Task mutation check, and only a Wave check the project declares runs th
      every reader of a Task would have to know that the field proves nothing.
 2. **Refuse to settle a Task with an undecided check.**
    - Cons: an infrastructure fault would strand finished work. Failing open is ADR-0028's decision, and it stands.
-3. **A runtime record per attempt, read by status only (chosen).**
+3. **A runtime record per attempt, for status and the two record checks' helpers (chosen).**
    - Pros: settlement, Proof, receipts and the Wave Gate cannot see it. An attempt has one authority digest, so a
      later attempt or graph never shows an older one's.
    - Cons: it is lost with the runtime directory. Status then shows nothing open for that attempt.
@@ -33,12 +33,16 @@ runs the Task mutation check, and only a Wave check the project declares runs th
 `helper orchestration status` lists them until they are answered or the Wave Gate completes the Task.**
 
 - **What is open.** A check that did not decide (`undecided`, with its reason) or that failed (`failed`). A record
-  check that never ran, or whose files changed after it ran, is undecided. A check with nothing to answer is not open.
-  A stop whose checks crashed as a whole is listed once, as `all`.
+  check that never ran, or whose files changed after it ran, is undecided. A check with nothing to answer is not open,
+  and neither is an owner check whose findings another Task answers.
+  A stop whose checks crashed as a whole is listed once, as `all`, and then alone. A runner that crashes leaves
+  open only itself and what had not run yet.
 - **Lint is never listed.** The settlement right after the stop lints the same files and refuses what it cannot
   judge ([ADR-0164](ADR-0164-a-task-settles-only-when-its-changed-files-pass-lint.md)).
 - **Each stop replaces the set,** a blocked one included, because an agent that already handed back settles all the
   same. A stop that leaves nothing open removes the file.
+- **The attempt is the stopping agent's own,** as it was issued, not the Task's current one. A superseded agent that
+  stops late leaves its successor's record alone. A stop whose harness cannot name its attempt keeps nothing.
 - **Where.** `<runtime directory>/open-stop-checks/<attempt authority digest>.json`, in a store the idle sweep
   leaves alone: a swept record would read as "nothing open".
 - **Answering later.** `helper mutation-check` and `helper owner-check` update their own entry when the last stop

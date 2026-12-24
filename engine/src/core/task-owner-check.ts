@@ -54,6 +54,7 @@ import { invariantRoles } from "./plan-paths";
 import { isRecord } from "./plain-record";
 import {
   exactKeys,
+  findingStopVerdict,
   parseTaskRecord,
   recordedTask,
   taskRecordAnswerLines,
@@ -63,6 +64,7 @@ import {
   type ObservedTaskFile,
   type TaskRecord,
   type TaskRecordDigest,
+  type TaskRecordFinding,
   type TaskRecordObservation,
   type TaskRecordStanding,
   type TaskRecordStopVerdict,
@@ -332,22 +334,27 @@ export const parseTaskOwnerCheckRecord = (raw: unknown): DomainResult<RecordedTa
  * or a survivor of an obligation whose matrix test the Task lists. `noted`:
  * every other finding, rendered as one line each (the same findings when the
  * Task does not list the matrix test, a red baseline, an infrastructure
- * verdict), which never holds a stop.
+ * verdict), which never holds a stop. `decided` is false when one of them is
+ * a red baseline or an infrastructure verdict: that part judged nothing.
  */
-export type TaskOwnerFindings = Readonly<{ blocking: readonly OwnerVerificationFailure[]; noted: readonly string[] }>;
+export type TaskOwnerFindings = Readonly<{ blocking: readonly OwnerVerificationFailure[]; noted: readonly string[]; decided: boolean }>;
 
 export function sortTaskOwnerFindings(judged: readonly JudgedObligation[]): TaskOwnerFindings {
   const blocking: OwnerVerificationFailure[] = [];
   const noted: string[] = [];
+  let decided = true;
   for (const { owed, verdict } of judged) {
     for (const found of invariantVerdictFailures(verdict)) {
       const answerable = found.kind === "missing-siblings" || found.kind === "survivor";
       if (answerable && owed.answers) blocking.push(found);
       else if (answerable) noted.push(`${renderOwnerVerificationFailure(found)} (only ${verdict.matrixTest} answers this, and this Task does not list it)`);
-      else noted.push(renderOwnerVerificationFailure(found));
+      else {
+        noted.push(renderOwnerVerificationFailure(found));
+        decided = false;
+      }
     }
   }
-  return Object.freeze({ blocking: Object.freeze(blocking), noted: Object.freeze(noted) });
+  return Object.freeze({ blocking: Object.freeze(blocking), noted: Object.freeze(noted), decided });
 }
 
 // ---------------------------------------------------------------------------
@@ -369,26 +376,30 @@ export type TaskOwnerCheckBlockCause =
 /**
  * The arm's verdict at one stop. It blocks for a check that never ran, ran
  * over other bytes, or left a finding the Task answers; a current record with
- * no finding passes; a record whose findings the Task does not answer, an
- * unavailable run, a record of another duty and every fault is a note, and
- * the stop proceeds.
+ * no finding passes. Findings the Task does not answer are reported. A run
+ * that judged nothing, an unavailable run, a record of another duty and every
+ * fault is a note. The stop proceeds for all of these.
  */
 export type TaskOwnerCheckStopVerdict = TaskRecordStopVerdict<TaskOwnerCheckBlockCause>;
 
-const proceeds = (taskId: string, why: string): TaskOwnerCheckStopVerdict =>
-  Object.freeze({ kind: "note", reason: why, note: `Task owner check for ${taskId} did not hold the stop (${why}); the stop proceeds and the Wave Gate judges` });
+/** What one run's result says to the Task that owes `duty`. */
+export function taskOwnerCheckFinding(duty: OwedTaskOwnerCheck, result: TaskOwnerCheckResult): TaskRecordFinding<TaskOwnerCheckBlockCause> {
+  const judgement = judgeTaskOwnerCheck(duty, result);
+  if (judgement.kind === "unavailable") return Object.freeze({ kind: "undecided", reason: `its last run was unavailable: ${judgement.reason}` });
+  const { blocking, noted, decided } = sortTaskOwnerFindings(judgement.judged);
+  if (isNonEmpty(blocking)) return Object.freeze({ kind: "failing", cause: Object.freeze({ kind: "findings", findings: blocking, noted }) });
+  if (noted.length === 0) return Object.freeze({ kind: "passed" });
+  return Object.freeze({ kind: decided ? "reported" : "undecided", reason: noted.join("; ") });
+}
 
 export function taskOwnerCheckStopVerdict(taskId: string, observation: TaskOwnerCheckObservation): TaskOwnerCheckStopVerdict {
+  const noteOf = (why: string): string => `Task owner check for ${taskId} did not hold the stop (${why}); the stop proceeds and the Wave Gate judges`;
   if (observation.kind === "off") return Object.freeze({ kind: "idle" });
-  if (observation.kind === "unavailable") return proceeds(taskId, observation.reason);
+  if (observation.kind === "unavailable") return Object.freeze({ kind: "note", reason: observation.reason, note: noteOf(observation.reason) });
   const { duty, standing, command } = observation;
-  if (standing.kind !== "current") return Object.freeze({ kind: "failing", cause: standing, command });
-  const judgement = judgeTaskOwnerCheck(duty, standing.result);
-  if (judgement.kind === "unavailable") return proceeds(taskId, `its last run was unavailable: ${judgement.reason}`);
-  const { blocking, noted } = sortTaskOwnerFindings(judgement.judged);
-  if (isNonEmpty(blocking)) return Object.freeze({ kind: "failing", cause: Object.freeze({ kind: "findings", findings: blocking, noted }), command });
-  if (noted.length > 0) return proceeds(taskId, noted.join("; "));
-  return Object.freeze({ kind: "passed" });
+  return standing.kind === "current"
+    ? findingStopVerdict(taskOwnerCheckFinding(duty, standing.result), command, noteOf)
+    : Object.freeze({ kind: "failing", cause: standing, command });
 }
 
 // ---------------------------------------------------------------------------

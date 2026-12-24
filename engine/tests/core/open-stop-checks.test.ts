@@ -1,19 +1,20 @@
 /**
  * The Open Stop Checks core (ADR-0171): the record's round trip and refusals,
- * how a record check's verdict leaves it open, which Tasks still show theirs,
- * and the status report with its lines.
+ * which results leave a check open, which Tasks still show theirs, and the
+ * status report with its lines.
  */
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
-  OPEN_STOP_CHECK_NAMES,
+  AFFECTED_NOTE_LEAVES_OPEN,
+  findingStanding,
   latestAttemptOf,
   openStopChecksJson,
   openStopChecksNotObserved,
   openStopChecksReport,
+  OPENABLE_CHECKS,
   parseOpenStopChecks,
-  recordStanding,
   renderOpenStopChecks,
   restated,
   STILL_FAILED,
@@ -21,22 +22,30 @@ import {
   undecided,
   type OpenStanding,
   type OpenStopCheck,
+  type OpenStopCheckName,
 } from "../../src/core/open-stop-checks";
 import { failure, success } from "../../src/core/orchestration-contract/identity";
+import type { OwnerVerificationFailure } from "../../src/core/owner-verification/types";
+import type { TaskSurvivor } from "../../src/core/task-mutation-check";
 import type { Task, TaskGraph } from "../../src/types";
 import { attemptDigest } from "../fixtures/attempt-code-root";
 import { heldReservation } from "../fixtures/graph-agents";
 import { semanticAttemptReceipt } from "../fixtures/implementation-settlement";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
+import { invariantId } from "../fixtures/owner-obligation";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 import { task } from "../fixtures/contract-status-fixtures";
 
 const ATTEMPT = attemptDigest("a");
+const SURVIVOR: TaskSurvivor = {
+  path: "src/a.ts", line: 2, column: 3, operator: "guard-removal", original: "if (x) return;", replacement: ";", coverage: "tested",
+};
+const MISSING_SIBLING: OwnerVerificationFailure = { kind: "missing-siblings", invariant: invariantId("INV-1"), matrixTest: "tests/rules.matrix.test.ts", paths: ["src/b.ts"] };
 const COMMANDS = loomCommandsAt("/opt/loom");
 const standingArb: fc.Arbitrary<OpenStanding> = fc.oneof(fc.constant(STILL_FAILED), fc.string().map(undecided));
-const openArb: fc.Arbitrary<readonly OpenStopCheck[]> = fc.uniqueArray(
-  fc.record({ check: fc.constantFrom(...OPEN_STOP_CHECK_NAMES), standing: standingArb }),
-  { selector: ({ check }) => check },
+const openArb: fc.Arbitrary<readonly OpenStopCheck[]> = fc.oneof(
+  fc.uniqueArray(fc.record({ check: fc.constantFrom(...OPENABLE_CHECKS), standing: standingArb }), { selector: ({ check }) => check }),
+  standingArb.map((standing): readonly OpenStopCheck[] => [{ check: "all", standing }]),
 );
 
 describe("the record", () => {
@@ -49,6 +58,7 @@ describe("the record", () => {
   });
 
   const RECORD = { schemaVersion: 1, kind: "loom-open-stop-checks", attempt: ATTEMPT, open: [] };
+  const FAILED = (check: OpenStopCheckName) => ({ check, standing: { kind: "failed" } });
   const entry = (check: unknown, standing: unknown) => ({ ...RECORD, open: [{ check, standing }] });
   it.each<[string, unknown, string]>([
     ["no object", [], "the record must be an object"],
@@ -63,22 +73,34 @@ describe("the record", () => {
     ["an unknown standing", entry("affected", { kind: "passed" }), 'open[0].standing.kind must be "undecided" or "failed"'],
     ["a failed standing with a reason", entry("affected", { kind: "failed", reason: "x" }), "open[0].standing"],
     ["an undecided standing with none", entry("affected", { kind: "undecided" }), "open[0].standing"],
+    ["an undecided standing with an extra key", entry("affected", { kind: "undecided", reason: "x", at: 1 }), "open[0].standing has unknown key(s) at"],
     ["a reason that is no text", entry("affected", { kind: "undecided", reason: 1 }), "open[0].standing.reason must be a string"],
+    ["one check twice", { ...RECORD, open: [FAILED("affected"), FAILED("owner"), FAILED("affected")] }, "the record names affected twice"],
+    ["a stop that crashed as a whole beside a single check", { ...RECORD, open: [FAILED("affected"), FAILED("all")] }, "the record names all beside single checks"],
   ])("refuses %s", (_label, raw, message) => {
     expect(parseOpenStopChecks(raw, ATTEMPT)).toEqual({ ok: false, error: expect.stringContaining(message) });
   });
 });
 
-describe("how a record check's verdict leaves it", () => {
-  const failing = (kind: string) => ({ kind: "failing" as const, cause: { kind }, command: "run it" });
-  it.each<[string, Parameters<typeof recordStanding>[0], OpenStanding | null]>([
-    ["nothing owed", { kind: "idle" }, null],
+describe("which results leave a check open", () => {
+  it.each<[string, Parameters<typeof findingStanding>[0], OpenStanding | null]>([
     ["a pass", { kind: "passed" }, null],
-    ["a note", { kind: "note", reason: "the baseline is red", note: "a whole sentence" }, undecided("the baseline is red")],
-    ["a check that never ran", failing("not-run"), undecided("it never ran")],
-    ["a check over other bytes", failing("stale"), undecided("files it covers changed after it ran")],
-    ["survivors", failing("survivors"), STILL_FAILED],
-  ])("%s", (_label, verdict, standing) => expect(recordStanding(verdict)).toEqual(standing));
+    ["findings another Task answers", { kind: "reported", reason: "only the matrix test answers this" }, null],
+    ["a run that did not decide", { kind: "undecided", reason: "the baseline is red" }, undecided("the baseline is red")],
+    ["a check that never ran", { kind: "failing", cause: { kind: "not-run" } }, undecided("it never ran")],
+    ["a check over other bytes", { kind: "failing", cause: { kind: "stale" } }, undecided("files it covers changed after it ran")],
+    ["survivors", { kind: "failing", cause: { kind: "survivors", survivors: [SURVIVOR] } }, STILL_FAILED],
+    ["owner findings", { kind: "failing", cause: { kind: "findings", findings: [MISSING_SIBLING], noted: [] } }, STILL_FAILED],
+  ])("%s", (_label, finding, standing) => expect(findingStanding(finding)).toEqual(standing));
+
+  it("an affected-check note is open for every cause that kept the tests from an answer, and for no other", () => {
+    expect(AFFECTED_NOTE_LEAVES_OPEN).toEqual({
+      "no-changed-files": false, "zero-tests": false, "acceptance-red-excused": false, "only-unreached-test-support": false,
+      "test-support-tests-outside-cwd": true, "timed-out": true, "killed": true, "no-readable-report": true, "start-failed": true,
+      "did-not-complete": true, "budget-exhausted": true, "cap-reached": true, "counter-unreadable": true, "command-refused": true,
+      "lock-held": true, "repository-unavailable": true, "crashed": true,
+    });
+  });
 
   const OPEN: readonly OpenStopCheck[] = [{ check: "mutation", standing: undecided("it never ran") }, { check: "affected", standing: STILL_FAILED }];
   it("a later run closes or restates its own entry only, and opens none", () => {
@@ -115,18 +137,19 @@ describe("the Tasks whose open checks still matter", () => {
 describe("the status report", () => {
   it("names each open check with what still answers it, and each record it could not read", () => {
     const report = openStopChecksReport([
-      { taskId: "T1", open: success(OPEN_STOP_CHECK_NAMES.map((check) => ({ check, standing: check === "affected" ? STILL_FAILED : undecided("why") }))) },
+      { taskId: "T1", open: success(OPENABLE_CHECKS.map((check) => ({ check, standing: check === "affected" ? STILL_FAILED : undecided("why") }))) },
       { taskId: "T2", open: success([]) },
       { taskId: "T3", open: failure("EACCES") },
+      { taskId: "T4", open: success([{ check: "all", standing: undecided("why") }]) },
     ], COMMANDS);
-    expect(report).toMatchObject({ kind: "observed", tasks: [{ taskId: "T1" }], unreadable: [{ taskId: "T3", reason: "EACCES" }] });
+    expect(report).toMatchObject({ kind: "observed", tasks: [{ taskId: "T1" }, { taskId: "T4" }], unreadable: [{ taskId: "T3", reason: "EACCES" }] });
     expect(renderOpenStopChecks(report)).toEqual([
       "- openStopChecks (never blocking):",
       "  - T1 acceptance tests: undecided, why — the Wave Gate runs these tests",
       "  - T1 affected tests: failed — only the Wave's own checks can still run these tests",
       `  - T1 Task mutation check: undecided, why — nothing later decides it; run ${COMMANDS.mutationCheck("T1")}`,
       `  - T1 Task owner check: undecided, why — the Wave Gate verifies it; to know now, run ${COMMANDS.ownerCheck("T1")}`,
-      "  - T1 stop checks: undecided, why — the Wave Gate still judges the Task",
+      "  - T4 stop checks: undecided, why — the Wave Gate still judges the Task",
       "  - T3: its record cannot be read (EACCES)",
     ]);
   });

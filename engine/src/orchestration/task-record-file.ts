@@ -62,12 +62,15 @@ export function taskRecordPath(kind: TaskRecordKind, root: CanonicalRepositoryRo
 }
 
 /** The record at `path`, `not-run` when there is no file, or why it cannot be read as one; `parse` is the check's own record parser. */
-export function readTaskRecord<Result>(
+export const readTaskRecord = <Result>(
   path: string,
   parse: (raw: unknown) => DomainResult<RecordedTask<Result>, string>,
-): DomainResult<TaskRecord<Result>, string> {
+): DomainResult<TaskRecord<Result>, string> => readJsonRecord<TaskRecord<Result>>(path, TASK_RECORD_NOT_RUN, parse);
+
+/** The JSON record at `path` as `parse` reads it, `absent` when there is no file, or why it cannot be read, naming the file. */
+export function readJsonRecord<Kept>(path: string, absent: Kept, parse: (raw: unknown) => DomainResult<Kept, string>): DomainResult<Kept, string> {
   const read = readFileOrAbsence(path);
-  if (read.kind === "absent") return success(TASK_RECORD_NOT_RUN);
+  if (read.kind === "absent") return success(absent);
   if (read.kind === "refused") return failure(`${path}: ${describeCause(read.cause)}`);
   let raw: unknown;
   try {

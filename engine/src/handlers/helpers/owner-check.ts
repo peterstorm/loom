@@ -27,7 +27,7 @@ import {
   renderTaskOwnerCheckReport,
   TASK_OWNER_CHECK_OFF_TEXT,
   taskOwnerCheckDuty,
-  taskOwnerCheckStopVerdict,
+  taskOwnerCheckFinding,
   taskOwnerCheckUnavailable,
   type OwedTaskOwnerCheck,
   type TaskOwnerCheckResult,
@@ -131,8 +131,7 @@ export function createOwnerCheckHandler(ports: OwnerCheckPorts = PRODUCTION_PORT
     const outcome = await runAndRecord(graph, duty, root.root, ports);
     if (!outcome.ok) return { kind: "error", message: outcome.message };
     ports.write(`${report(duty, outcome.value)}\n`);
-    const verdict = taskOwnerCheckStopVerdict(taskId, { kind: "observed", duty, standing: { kind: "current", result: outcome.value }, command: "" });
-    const unkept = restateOpenStopCheck(graph, taskId, "owner", verdict);
+    const unkept = restateOpenStopCheck(graph, taskId, "owner", taskOwnerCheckFinding(duty, outcome.value));
     if (unkept !== null) ports.write(unkept);
     return { kind: "passthrough" };
   };

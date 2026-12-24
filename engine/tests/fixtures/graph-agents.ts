@@ -13,7 +13,7 @@ import { createImplementationAttemptAuthority, type ImplementationAttemptAuthori
 import type { DeclaredArtifactBaseline } from "../../src/core/artifact-baseline";
 import { parseAgentId, parseAgentType, parseSessionId, type AgentId, type AgentType, type SessionId } from "../../src/machine/evidence";
 import type { StateManager } from "../../src/state-manager";
-import type { Task } from "../../src/types";
+import type { Task, TaskGraph } from "../../src/types";
 import { labelledValue } from "./parse-result";
 
 const parsedOrThrow = <T>(label: string, parsed: T | null): T => {
@@ -107,6 +107,13 @@ export function heldReservation(taskId: string, reservedAt: string, options: Hel
   };
 }
 
+/** `graph` with `taskId` executing under the reservation `held`. */
+export const holding = (graph: TaskGraph, taskId: string, held: HeldReservationFields): TaskGraph => ({
+  ...graph,
+  executing_tasks: [taskId],
+  tasks: graph.tasks.map((task) => task.id === taskId ? { ...task, ...held } : task),
+});
+
 /** Put an attempt of `taskId` in flight in `manager`'s TaskGraph, reserved when none of its files existed. Its authority digest. */
 export async function startAttempt(manager: StateManager, taskId: string): Promise<ImplementationAuthorityDigest> {
   const task = manager.load().tasks.find(({ id }) => id === taskId);
@@ -115,11 +122,7 @@ export async function startAttempt(manager: StateManager, taskId: string): Promi
   const options = { wave: task.wave, dirtySetBaseline: [], taskScopeBaseline: scope.map((artifact) => ({ artifact, snapshot: { kind: "missing" as const } })) };
   const at = new Date().toISOString();
   const held = heldReservation(taskId, at, options);
-  await manager.update((graph) => ({
-    ...graph,
-    executing_tasks: [taskId],
-    tasks: graph.tasks.map((entry) => entry.id === taskId ? { ...entry, ...held } : entry),
-  }));
+  await manager.update((graph) => holding(graph, taskId, held));
   return heldAuthority(taskId, at, options).authorityDigest;
 }
 

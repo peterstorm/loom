@@ -286,6 +286,7 @@ async function liveStop(graph: TaskGraph, taskId: string): Promise<LiveStop> {
     loadGraph: () => graph,
     stateFilePath: "/repo/.claude/state/active_task_graph.json",
     taskId,
+    attempt: null,
     agentKey: "s.a",
     changedFiles: () => ({ kind: "observed", changed: NO_CHANGED_FILES }),
     taskMutation: () => TASK_RECORD_CHECK_OFF,

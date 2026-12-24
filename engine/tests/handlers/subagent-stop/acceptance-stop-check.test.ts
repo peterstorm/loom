@@ -192,6 +192,7 @@ const input = (taskId: string, overrides: Partial<TaskGraph> = {}) =>
     loadGraph: () => graph(overrides),
     stateFilePath: "/repo/.claude/state/active_task_graph.json",
     taskId,
+    attempt: null,
     agentKey: "session.agent",
     changedFiles: () => ({ kind: "observed" as const, changed: NO_CHANGED_FILES }),
     taskMutation: () => TASK_RECORD_CHECK_OFF,

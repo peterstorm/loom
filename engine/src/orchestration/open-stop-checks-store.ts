@@ -13,19 +13,20 @@ import { join } from "node:path";
 import { PERSISTENT_SUBAGENT_STORES } from "../config";
 import type { ImplementationAuthorityDigest } from "../core/implementation-completion";
 import {
+  findingStanding,
   latestAttemptOf,
   openStopChecksJson,
   parseOpenStopChecks,
-  recordStanding,
   restated,
+  type OpenStanding,
   type OpenStopCheck,
+  type RecordBlockCause,
 } from "../core/open-stop-checks";
-import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
-import type { TaskRecordStopVerdict } from "../core/task-record";
+import type { DomainResult } from "../core/orchestration-contract/identity";
+import type { TaskRecordFinding } from "../core/task-record";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
-import { readFileOrAbsence } from "../utils/file-absence";
-import { writeTaskRecordFile } from "./task-record-file";
+import { readJsonRecord, writeTaskRecordFile } from "./task-record-file";
 
 const STORE = PERSISTENT_SUBAGENT_STORES.openStopChecks;
 
@@ -34,18 +35,7 @@ export const openStopChecksPath = (attempt: ImplementationAuthorityDigest): stri
 
 /** What the last stop of `attempt` left open, or why its record cannot be read. No record is nothing open. */
 export function readOpenStopChecks(attempt: ImplementationAuthorityDigest): DomainResult<readonly OpenStopCheck[], string> {
-  const path = openStopChecksPath(attempt);
-  const read = readFileOrAbsence(path);
-  if (read.kind === "absent") return success([]);
-  if (read.kind === "refused") return failure(`${path}: ${describeCause(read.cause)}`);
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder().decode(read.bytes));
-  } catch (cause) {
-    return failure(`${path} is not JSON: ${describeCause(cause)}`);
-  }
-  const parsed = parseOpenStopChecks(raw, attempt);
-  return parsed.ok ? parsed : failure(`${path}: ${parsed.error}`);
+  return readJsonRecord(openStopChecksPath(attempt), [], (raw) => parseOpenStopChecks(raw, attempt));
 }
 
 /** Keep exactly `open` for `attempt`, replacing what an earlier stop left. Why it could not be kept, or null. */
@@ -64,22 +54,22 @@ export function keepOpenStopChecks(attempt: ImplementationAuthorityDigest, open:
 }
 
 /**
- * The Task ran `check` again after its stop, and a stop would now read
- * `verdict`: its open entry stands as that says, or is closed. Nothing changes
- * when the last stop did not leave it open. The line to print when the record
+ * The Task ran `check` again and it came to `finding`: the open entry of its
+ * latest attempt stands as that says, or is closed. Nothing changes when that
+ * attempt's last stop did not leave it open. The line to print when the record
  * could not be brought up to date, or null.
  */
-export function restateOpenStopCheck<Cause extends Readonly<{ kind: string }>>(
+export function restateOpenStopCheck(
   graph: TaskGraph,
   taskId: string,
   check: "mutation" | "owner",
-  verdict: TaskRecordStopVerdict<Cause>,
+  finding: TaskRecordFinding<RecordBlockCause>,
 ): string | null {
-  const fault = restate(graph, taskId, check, recordStanding(verdict));
+  const fault = restate(graph, taskId, check, findingStanding(finding));
   return fault === null ? null : `Status may still show the earlier result: ${fault}\n`;
 }
 
-function restate(graph: TaskGraph, taskId: string, check: "mutation" | "owner", standing: ReturnType<typeof recordStanding>): string | null {
+function restate(graph: TaskGraph, taskId: string, check: "mutation" | "owner", standing: OpenStanding | null): string | null {
   const task = graph.tasks.find(({ id }) => id === taskId);
   const attempt = task === undefined ? null : latestAttemptOf(task);
   if (attempt === null) return null;

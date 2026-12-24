@@ -1,8 +1,8 @@
 /**
  * The Open Stop Checks of an attempt (ADR-0171): the stop checks its last stop
- * let through without an answer. A check is open when it did not decide, or
- * when it failed and the stop went ahead all the same (its block cap, an agent
- * that had already ended, Pi).
+ * found without an answer. A check is open when it did not decide or when it
+ * failed, whether that stop went ahead or was held: an agent that is held
+ * replaces them at its next stop, and one that had already ended has none.
  *
  * The stop leaves them in a runtime record named by the attempt's authority
  * digest, and `helper orchestration status` reads them back. A new attempt, or
@@ -18,18 +18,24 @@
 
 import { match } from "ts-pattern";
 import type { Task, TaskGraph } from "../types";
-import type { AffectedStopCheckNoteKind, StopCheckName } from "./affected-stop-check-types";
+import { STOP_CHECK_NAMES, type AffectedStopCheckNoteKind, type StopCheckName } from "./affected-stop-check-types";
 import type { ImplementationAuthorityDigest } from "./implementation-completion";
 import type { LoomCommands } from "./loom-cli-command";
 import { failure, isNonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 import { isRecord } from "./plain-record";
-import { exactKeys, type TaskRecordStopVerdict } from "./task-record";
+import type { TaskMutationBlockCause } from "./task-mutation-check";
+import type { TaskOwnerCheckBlockCause } from "./task-owner-check";
+import { exactKeys, type TaskRecordFinding } from "./task-record";
 
-/** What an Open Stop Check is about. `all` is a stop whose checks crashed as a whole. */
-export const OPEN_STOP_CHECK_NAMES = Object.freeze(["acceptance", "affected", "mutation", "owner", "all"] as const satisfies readonly (StopCheckName | "all")[]);
-export type OpenStopCheckName = (typeof OPEN_STOP_CHECK_NAMES)[number];
+/** The stop checks a stop can leave open: every one but lint. */
+export type OpenableCheck = Exclude<StopCheckName, "lint">;
+export const OPENABLE_CHECKS: readonly OpenableCheck[] = Object.freeze(STOP_CHECK_NAMES.filter((name): name is OpenableCheck => name !== "lint"));
 
-/** How a check stands that a stop let through. */
+/** What an Open Stop Check is about. `all` is a stop whose checks crashed as a whole, and then the only entry. */
+export type OpenStopCheckName = OpenableCheck | "all";
+const NAMES: readonly OpenStopCheckName[] = Object.freeze([...OPENABLE_CHECKS, "all"]);
+
+/** How an open check stands. */
 export type OpenStanding =
   | Readonly<{ kind: "undecided"; reason: string }>
   | Readonly<{ kind: "failed" }>;
@@ -60,18 +66,23 @@ export const AFFECTED_NOTE_LEAVES_OPEN: Readonly<Record<AffectedStopCheckNoteKin
   "crashed": true,
 });
 
-/** How a record check that failed stands: a check that never ran, or ran over other bytes, decided nothing. */
-export const recordCauseStanding = ({ kind }: Readonly<{ kind: string }>): OpenStanding =>
-  match(kind)
-    .with("not-run", () => undecided("it never ran"))
-    .with("stale", () => undecided("files it covers changed after it ran"))
-    .otherwise(() => STILL_FAILED);
+/** Every reason a record check blocks a stop for. */
+export type RecordBlockCause = TaskMutationBlockCause | TaskOwnerCheckBlockCause;
 
-/** How a record check's verdict leaves it, or null when it is answered. */
-export const recordStanding = <Cause extends Readonly<{ kind: string }>>(verdict: TaskRecordStopVerdict<Cause>): OpenStanding | null =>
-  match<TaskRecordStopVerdict<Cause>, OpenStanding | null>(verdict)
-    .with({ kind: "idle" }, { kind: "passed" }, () => null)
-    .with({ kind: "note" }, ({ reason }) => undecided(reason))
+/** How a record check that blocks stands: a check that never ran, or ran over other bytes, decided nothing. */
+export const recordCauseStanding = (cause: RecordBlockCause): OpenStanding =>
+  match(cause)
+    .with({ kind: "not-run" }, () => undecided("it never ran"))
+    .with({ kind: "stale" }, () => undecided("files it covers changed after it ran"))
+    .with({ kind: "survivors" }, { kind: "findings" }, () => STILL_FAILED)
+    .exhaustive();
+
+/** How a record check stands once a run found `finding`, or null when it is answered. */
+export const findingStanding = (finding: TaskRecordFinding<RecordBlockCause>): OpenStanding | null =>
+  match(finding)
+    .returnType<OpenStanding | null>()
+    .with({ kind: "passed" }, { kind: "reported" }, () => null)
+    .with({ kind: "undecided" }, ({ reason }) => undecided(reason))
     .with({ kind: "failing" }, ({ cause }) => recordCauseStanding(cause))
     .exhaustive();
 
@@ -107,8 +118,8 @@ function parseEntry(raw: unknown, path: string): DomainResult<OpenStopCheck, str
   if (!isRecord(raw)) return failure(`${path} must be an object`);
   const shape = exactKeys(raw, ["check", "standing"], path);
   if (shape !== null) return failure(shape);
-  const check = OPEN_STOP_CHECK_NAMES.find((name) => name === raw.check);
-  if (check === undefined) return failure(`${path}.check must be one of ${OPEN_STOP_CHECK_NAMES.join(", ")}`);
+  const check = NAMES.find((name) => name === raw.check);
+  if (check === undefined) return failure(`${path}.check must be one of ${NAMES.join(", ")}`);
   const standing = parseStanding(raw.standing, `${path}.standing`);
   return standing.ok ? success(Object.freeze({ check, standing: standing.value })) : standing;
 }
@@ -125,14 +136,17 @@ export function parseOpenStopChecks(raw: unknown, attempt: ImplementationAuthori
   for (const [index, entry] of (raw.open as readonly unknown[]).entries()) {
     const parsed = parseEntry(entry, `open[${index}]`);
     if (!parsed.ok) return parsed;
+    const { check } = parsed.value;
+    if (open.some((earlier) => earlier.check === check)) return failure(`the record names ${check} twice`);
     open.push(parsed.value);
   }
+  if (open.length > 1 && open.some(({ check }) => check === "all")) return failure("the record names all beside single checks");
   return success(Object.freeze(open));
 }
 
 // --- What status shows ---
 
-/** The Task's attempt whose stop spoke last: the one in flight, else the last one settled. */
+/** The Task's latest attempt: the one in flight, even before its first stop, else the last one settled. */
 export const latestAttemptOf = (task: Task): ImplementationAuthorityDigest | null =>
   task.active_implementation_attempt?.authorityDigest ?? task.implementation_attempt_history?.at(-1)?.authorityDigest ?? null;
 

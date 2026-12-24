@@ -158,6 +158,7 @@ function stopper(space: Space, options: StopOptions = {}) {
     loadGraph: () => graph(options.role, options.mutationCheck),
     stateFilePath: join(space.root, ".loom", "active_task_graph.json"),
     taskId: "T2",
+    attempt: null,
     agentKey: AGENT,
     changedFiles: () => ({ kind: "observed", changed: { kind: "none" } }),
     taskMutation: options.mutationCheck === "on" ? observeTaskMutation(COMMANDS, () => space.records) : () => TASK_RECORD_CHECK_OFF,
@@ -317,7 +318,7 @@ describe("the Task owner check on Pi", () => {
     for (let stop = 0; stop < TASK_OWNER_STOP_CHECK_MAX_BLOCKS + 2; stop++) {
       const note = await reportImplementationStopChecks(
         { load: () => graph(), getPath: () => join(space.root, ".pi", "state", "active_task_graph.json") },
-        "T2",
+        { taskId: "T2", attempt: null },
         { kind: "read", events: [] },
         { ...REPORT_ONLY_STOP_CHECK_PORTS, attemptRoot: () => ({ ok: true as const, root: attemptRootAt(space.root) }) },
         (line) => lines.push(line),

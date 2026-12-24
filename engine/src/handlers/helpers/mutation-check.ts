@@ -30,7 +30,7 @@ import {
   renderTaskMutationReport,
   TASK_MUTATION_OFF_TEXT,
   taskMutationDuty,
-  taskMutationStopVerdict,
+  taskMutationFinding,
   taskMutationUnavailable,
   type OwedTaskMutation,
   type TaskMutationResult,
@@ -127,8 +127,7 @@ export function createMutationCheckHandler(ports: MutationCheckPorts = PRODUCTIO
     const outcome = await runAndRecord(graph, duty, root.root, ports);
     if (!outcome.ok) return { kind: "error", message: outcome.message };
     ports.write(`${renderTaskMutationReport(taskId, outcome.result)}\n`);
-    const verdict = taskMutationStopVerdict(taskId, { kind: "observed", standing: { kind: "current", result: outcome.result }, command: "" });
-    const unkept = restateOpenStopCheck(graph, taskId, "mutation", verdict);
+    const unkept = restateOpenStopCheck(graph, taskId, "mutation", taskMutationFinding(outcome.result));
     if (unkept !== null) ports.write(unkept);
     return { kind: "passthrough" };
   };

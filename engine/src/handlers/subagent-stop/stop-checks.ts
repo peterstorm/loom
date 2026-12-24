@@ -31,7 +31,8 @@
  * and the stop proceeds for the Wave Gate to judge. The outcome carries only
  * text (INV-3): nothing here reaches settlement, proof, receipts or Wave Gate
  * evidence. What the stop did not answer is also left as the attempt's Open
- * Stop Checks (ADR-0171), which only status reads.
+ * Stop Checks (ADR-0171), which status reports and the two record checks'
+ * helpers bring up to date.
  */
 
 import { join } from "node:path";
@@ -93,13 +94,15 @@ import {
 } from "../../core/task-owner-check";
 import {
   AFFECTED_NOTE_LEAVES_OPEN,
-  OPEN_STOP_CHECK_NAMES,
+  OPENABLE_CHECKS,
   recordCauseStanding,
   STILL_FAILED,
   undecided,
   type OpenStanding,
   type OpenStopCheck,
+  type RecordBlockCause,
 } from "../../core/open-stop-checks";
+import type { ImplementationAuthorityDigest } from "../../core/implementation-completion";
 import { TASK_RECORD_CHECK_OFF, type TaskRecordStopVerdict, type TaskRecordUnavailable } from "../../core/task-record";
 import { changedFilesAtStop, NO_CHANGED_FILES } from "../../core/changed-files";
 import { NO_ATTEMPT_TREE, type AttemptTree } from "../../core/attempt-tree";
@@ -138,6 +141,12 @@ export type StopChecksInput = Readonly<{
   loadGraph: () => TaskGraph;
   stateFilePath: string;
   taskId: string;
+  /**
+   * The attempt the stopping agent was issued, which is not always the Task's
+   * current one, or null when the harness cannot name it. What the stop leaves
+   * open is kept for this attempt alone, so a late stop never touches a newer one's.
+   */
+  attempt: ImplementationAuthorityDigest | null;
   /** Session and agent id, unique per spawned agent. */
   agentKey: string;
   /** The attempt's changed files beneath the resolved repository root. */
@@ -335,7 +344,7 @@ function recordObservation<Owed, Observation>(
 }
 
 /** A record-reading arm's verdict as the stop's result; it runs no runner. */
-const recordArmResult = <Cause extends Readonly<{ kind: string }>>(
+const recordArmResult = <Cause extends RecordBlockCause>(
   verdict: TaskRecordStopVerdict<Cause>,
   render: (cause: Cause, command: string, blocksRemaining: number) => string,
 ): CheckResult =>
@@ -343,6 +352,7 @@ const recordArmResult = <Cause extends Readonly<{ kind: string }>>(
     .returnType<CheckResult>()
     .with({ kind: "idle" }, () => IDLE)
     .with({ kind: "passed" }, () => Object.freeze({ kind: "passed", note: null }))
+    .with({ kind: "reported" }, ({ note }) => Object.freeze({ kind: "note", note }))
     .with({ kind: "note" }, ({ reason, note }) => Object.freeze({ kind: "undecided", reason, note }))
     .with({ kind: "failing" }, ({ cause, command }) =>
       Object.freeze({ kind: "failing", part: (remaining: number) => render(cause, command, remaining), standing: recordCauseStanding(cause) }))
@@ -507,8 +517,8 @@ const standingOf = (result: CheckResult): OpenStanding | null =>
 
 /** The Open Stop Checks the results leave. */
 const openOf = (results: Results): readonly OpenStopCheck[] =>
-  OPEN_STOP_CHECK_NAMES.flatMap((check) => {
-    const standing = check === "all" ? null : standingOf(results[check]);
+  OPENABLE_CHECKS.flatMap((check) => {
+    const standing = standingOf(results[check]);
     return standing === null ? [] : [Object.freeze({ check, standing })];
   });
 
@@ -587,8 +597,9 @@ const unlockedResults = (
   lint: lintResult(input, graph, resolvedRoot, observation),
 });
 
-async function decide(input: StopChecksInput, graph: TaskGraph, ports: StopCheckShellPorts): Promise<Decided> {
+async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promise<Decided> {
   const { taskId } = input;
+  const graph = input.loadGraph();
   const resolvedRoot = ports.attemptRoot(input.stateFilePath, taskId);
   const { observation, plan } = observedPlan(input, graph, resolvedRoot, ports);
   if (plan.kind === "unknown-task") return Object.freeze({ outcome: Object.freeze({ kind: "skip" }), open: [] });
@@ -625,24 +636,36 @@ async function decide(input: StopChecksInput, graph: TaskGraph, ports: StopCheck
   const ran = await runAdmitted(input, { acceptance, affected }, Object.freeze({ graph, wave: plan.wave }), root, ports);
   // Released on every path, and its fault named on every path: a crash under the lock still reports it.
   const releaseFault = lock.release();
-  const lockNotes = releaseFault === null ? [] : [`stop checks for ${taskId}: ${releaseFault}`];
+  const notes = [
+    ...(ran.crash === null ? [] : [crashNote(taskId, ran.crash)]),
+    ...(releaseFault === null ? [] : [`stop checks for ${taskId}: ${releaseFault}`]),
+  ];
   try {
-    if (ran.ok) return settle(input, { ...ran.results, ...unlocked }, issued, ports, lockNotes);
-    // The checks that need no lock already decided; a runner's crash does not discard them.
-    const stopped = { acceptance: stoppedBy(ran.cause, acceptance), affected: stoppedBy(ran.cause, affected) };
-    return settle(input, { ...stopped, ...unlocked }, issued, ports, [crashNote(taskId, ran.cause), ...lockNotes]);
+    return settle(input, { ...ran.results, ...unlocked }, issued, ports, notes);
   } catch (cause) {
-    return crashed(taskId, cause, lockNotes);
+    return crashed(taskId, cause, notes);
   }
 }
 
-/** The runner checks' results under the held lock, or the fault that stopped them: a throw never skips the release. */
-type Ran = Readonly<{ ok: true; results: Pick<Results, "acceptance" | "affected"> }> | Readonly<{ ok: false; cause: unknown }>;
+/** The runner checks' results under the held lock, and the fault that stopped a runner, if one did: a throw never skips the release. */
+type Ran = Readonly<{ results: Pick<Results, "acceptance" | "affected">; crash: string | null }>;
+type RanArm = Readonly<{ result: CheckResult; crash: string | null }>;
 
 /** The TaskGraph a known Task's stop was planned from, and that Task's Wave. */
 type PlannedTask = Readonly<{ graph: TaskGraph; wave: number }>;
 
-/** Run each admitted check in order, acceptance then affected; an arm that is not runnable is already its result. */
+/** Run one arm; an arm that is not runnable is already its result. */
+async function ranArm<Plan>(arm: Arm<Plan>, run: (plan: Plan) => Promise<CheckResult>): Promise<RanArm> {
+  if (!isRunnable(arm)) return { result: arm, crash: null };
+  try {
+    return { result: await run(arm.plan), crash: null };
+  } catch (cause) {
+    const crash = describeCause(cause);
+    return { result: stoppedBy(crash, arm), crash };
+  }
+}
+
+/** Run each admitted check in order, acceptance then affected. A crash runs nothing after it, and keeps what was decided before it. */
 async function runAdmitted(
   input: StopChecksInput,
   arms: Readonly<{ acceptance: Arm<OnAcceptance>; affected: Arm<OnAffected> }>,
@@ -650,27 +673,24 @@ async function runAdmitted(
   root: AttemptRepositoryRoot,
   ports: StopCheckShellPorts,
 ): Promise<Ran> {
-  const { acceptance, affected } = arms;
-  try {
-    const acceptanceResult = isRunnable(acceptance) ? await runAcceptance(input.taskId, acceptance.plan, root, ports) : acceptance;
-    const affectedResult = isRunnable(affected) ? await runAffectedWithinBudget(input, affected.plan, planned, root, ports) : affected;
-    return Object.freeze({ ok: true, results: Object.freeze({ acceptance: acceptanceResult, affected: affectedResult }) });
-  } catch (cause) {
-    return Object.freeze({ ok: false, cause });
-  }
+  const acceptance = await ranArm(arms.acceptance, (plan) => runAcceptance(input.taskId, plan, root, ports));
+  const affected = acceptance.crash === null
+    ? await ranArm(arms.affected, (plan) => runAffectedWithinBudget(input, plan, planned, root, ports))
+    : { result: stoppedBy(acceptance.crash, arms.affected), crash: acceptance.crash };
+  return Object.freeze({ results: Object.freeze({ acceptance: acceptance.result, affected: affected.result }), crash: affected.crash });
 }
 
-const crashNote = (taskId: string, cause: unknown): string => `stop checks for ${taskId} crashed and did not decide: ${describeCause(cause)}`;
+const crashNote = (taskId: string, crash: string): string => `stop checks for ${taskId} crashed and did not decide: ${crash}`;
 
 /** A stop whose checks crashed as a whole: it proceeds, and none of them is answered. */
 const crashed = (taskId: string, cause: unknown, notes: readonly string[]): Decided => Object.freeze({
-  outcome: Object.freeze({ kind: "note", message: [crashNote(taskId, cause), ...notes].join("\n") }),
+  outcome: Object.freeze({ kind: "note", message: [crashNote(taskId, describeCause(cause)), ...notes].join("\n") }),
   open: [Object.freeze({ check: "all", standing: undecided(`they crashed: ${describeCause(cause)}`) })],
 });
 
-/** An arm once a crash under the lock stopped the runner checks: a runnable one was not answered, and the crash note says so for both. */
-const stoppedBy = <Plan>(cause: unknown, arm: Arm<Plan>): CheckResult =>
-  isRunnable(arm) ? Object.freeze({ kind: "undecided", reason: `the check crashed: ${describeCause(cause)}`, note: null }) : arm;
+/** An arm once a crash under the lock stopped the runner checks: a runnable one was not answered, and the one crash note says so. */
+const stoppedBy = <Plan>(crash: string, arm: Arm<Plan>): CheckResult =>
+  isRunnable(arm) ? Object.freeze({ kind: "undecided", reason: `the check crashed: ${crash}`, note: null }) : arm;
 
 /** A non-runnable arm is already its result; a runnable one that never ran contributes nothing. */
 const resultOf = <Plan>(arm: Arm<Plan>): CheckResult => isRunnable(arm) ? IDLE : arm;
@@ -695,25 +715,6 @@ async function runAffectedWithinBudget(
   return runAffected(input.taskId, plan, context, root, ports);
 }
 
-/** Decide the stop over the graph as it is now, and keep what it leaves open under the attempt it judged. */
-async function decideAndKeep(input: StopChecksInput, ports: StopCheckShellPorts): Promise<Readonly<{ outcome: StopChecksOutcome; keepFault: string | null }>> {
-  let graph: TaskGraph;
-  try {
-    graph = input.loadGraph();
-  } catch (error) {
-    // Without the graph no attempt is known to keep anything for; the settlement cannot load it either.
-    return { outcome: crashed(input.taskId, error, []).outcome, keepFault: null };
-  }
-  let decided: Decided;
-  try {
-    decided = await decide(input, graph, ports);
-  } catch (error) {
-    decided = crashed(input.taskId, error, []);
-  }
-  const attempt = graph.tasks.find(({ id }) => id === input.taskId)?.active_implementation_attempt;
-  return { outcome: decided.outcome, keepFault: attempt === undefined ? null : ports.keepOpen(attempt.authorityDigest, decided.open) };
-}
-
 /**
  * Decide the stop. Total: every fault becomes a note, and a stop that
  * proceeds clears every one of the agent's block counters. A blocked stop
@@ -721,7 +722,8 @@ async function decideAndKeep(input: StopChecksInput, ports: StopCheckShellPorts)
  * the same, and one that works on replaces them at its next stop.
  */
 export async function runStopChecks(input: StopChecksInput, ports: StopCheckShellPorts): Promise<StopChecksOutcome> {
-  const { outcome, keepFault } = await decideAndKeep(input, ports);
+  const { outcome, open } = await decide(input, ports).catch((cause: unknown) => crashed(input.taskId, cause, []));
+  const keepFault = input.attempt === null ? null : ports.keepOpen(input.attempt, open);
   const unkept = keepFault === null ? [] : [`what stays open could not be kept for status: ${keepFault}`];
   if (outcome.kind === "block") return unkept.length === 0 ? outcome : { kind: "block", message: [outcome.message, "", ...unkept].join("\n") };
   const faults: string[] = [];

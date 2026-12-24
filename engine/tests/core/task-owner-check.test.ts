@@ -311,13 +311,14 @@ describe("sortTaskOwnerFindings — who answers each finding", () => {
   it("a Task not listing the matrix test only reports them, naming the file that answers", () => {
     const sorted = sortTaskOwnerFindings(judgedOf(reporting, SURVIVORS));
     expect(sorted.blocking).toEqual([]);
+    expect(sorted.decided).toBe(true);
     expect(sorted.noted).toEqual([expect.stringContaining(`only ${MATRIX} answers this, and this Task does not list it`)]);
   });
 
   it("a red baseline and an infrastructure verdict are noted for any Task", () => {
     for (const duty of [answering, reporting]) {
-      expect(sortTaskOwnerFindings(judgedOf(duty, RED))).toEqual({ blocking: [], noted: [expect.stringContaining("is red against the unmutated workspace")] });
-      expect(sortTaskOwnerFindings(judgedOf(duty, REFUSED))).toEqual({ blocking: [], noted: [expect.stringContaining("infrastructure failure (spawn-failed)")] });
+      expect(sortTaskOwnerFindings(judgedOf(duty, RED))).toEqual({ blocking: [], noted: [expect.stringContaining("is red against the unmutated workspace")], decided: false });
+      expect(sortTaskOwnerFindings(judgedOf(duty, REFUSED))).toEqual({ blocking: [], noted: [expect.stringContaining("infrastructure failure (spawn-failed)")], decided: false });
     }
   });
 
@@ -367,10 +368,16 @@ describe("taskOwnerCheckStopVerdict — what one stop does", () => {
     if (decided.kind === "note") expect(decided.note).toMatch(/the stop proceeds and the Wave Gate judges$/);
   });
 
-  it("notes a survivor the Task does not answer", () => {
+  it("reports a survivor another Task answers, and does not call that undecided", () => {
     const reporting = owed(FAMILY, "T3");
-    expect(taskOwnerCheckStopVerdict("T3", { kind: "observed", duty: reporting, standing: { kind: "current", result: SURVIVORS }, command: COMMAND }))
-      .toEqual({ kind: "note", reason: expect.stringContaining("this Task does not list it"), note: expect.stringContaining("this Task does not list it") });
+    const stopWith = (result: TaskOwnerCheckResult) =>
+      taskOwnerCheckStopVerdict("T3", { kind: "observed", duty: reporting, standing: { kind: "current", result }, command: COMMAND });
+    expect(stopWith(SURVIVORS)).toEqual({
+      kind: "reported",
+      note: expect.stringMatching(/^Task owner check for T3 did not hold the stop \(.*this Task does not list it.*; the stop proceeds and the Wave Gate judges$/s),
+    });
+    // Beside a red baseline, part of the check judged nothing.
+    expect(stopWith(MIXED)).toMatchObject({ kind: "note", reason: expect.stringContaining("this Task does not list it") });
   });
 
   it("notes a current record that judged an Invariant the duty does not owe", () => {

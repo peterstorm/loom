@@ -39,7 +39,7 @@ import { registerTaskExecutionBatch } from "../../src/handlers/task-execution";
 import { publishImplementationAttemptSidecar } from "../../src/implementation-attempt-sidecar";
 import { appendEvidence, epochOf, markAgentActive, parseAgentId, parseAgentType, parseSessionId, type Evidence } from "../../src/machine";
 import type { CompletionCheckRunnerResult } from "../../src/orchestration/completion-check-runner";
-import { AFFECTED_NOTE_LEAVES_OPEN, latestAttemptOf } from "../../src/core/open-stop-checks";
+import { latestAttemptOf } from "../../src/core/open-stop-checks";
 import { readOpenStopChecks } from "../../src/orchestration/open-stop-checks-store";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import type { HookResult, TaskGraph } from "../../src/types";
@@ -243,19 +243,19 @@ function parsedGraph(raw: string): TaskGraph {
 const BASELINE: Outcome = { run: "passes" };
 
 describe("INV-3: settlement is byte-identical under every affected-check outcome", () => {
-  it.each<[string, Outcome, AffectedStopCheckNoteKind | null]>([
-    ["all affected tests pass", { run: "passes" }, null],
-    ["zero affected tests are found", { run: "zero-tests" }, "zero-tests"],
-    ["failing tests at the block cap", { run: "fails", affectedBlocks: { kind: "count", blocks: 3 } }, "cap-reached"],
-    ["an unreadable block counter", { run: "fails", affectedBlocks: { kind: "unreadable", reason: "counter is not JSON" } }, "counter-unreadable"],
-    ["the runner timing out", { run: "timed-out" }, "timed-out"],
-    ["the runner being killed", { run: "killed" }, "killed"],
-    ["no readable report", { run: "no-report" }, "no-readable-report"],
-    ["a runner that cannot start", { run: "start-failed" }, "start-failed"],
-    ["a runner that does not complete", { run: "did-not-complete" }, "did-not-complete"],
-    ["an exhausted hook budget", { run: "fails", hookAgeMs: STOP_HOOK_BUDGET_MS }, "budget-exhausted"],
-    ["a runner lock another stop holds", { run: "fails", lockHeld: true }, "lock-held"],
-  ])("AS-027: FR-026: with %s, the stop proceeds and the settled TaskGraph equals the all-pass settlement", async (_label, outcome, note) => {
+  it.each<[string, Outcome, AffectedStopCheckNoteKind | null, readonly string[]]>([
+    ["all affected tests pass", { run: "passes" }, null, []],
+    ["zero affected tests are found", { run: "zero-tests" }, "zero-tests", []],
+    ["failing tests at the block cap", { run: "fails", affectedBlocks: { kind: "count", blocks: 3 } }, "cap-reached", ["affected undecided"]],
+    ["an unreadable block counter", { run: "fails", affectedBlocks: { kind: "unreadable", reason: "counter is not JSON" } }, "counter-unreadable", ["affected undecided"]],
+    ["the runner timing out", { run: "timed-out" }, "timed-out", ["affected undecided"]],
+    ["the runner being killed", { run: "killed" }, "killed", ["affected undecided"]],
+    ["no readable report", { run: "no-report" }, "no-readable-report", ["affected undecided"]],
+    ["a runner that cannot start", { run: "start-failed" }, "start-failed", ["affected undecided"]],
+    ["a runner that does not complete", { run: "did-not-complete" }, "did-not-complete", ["affected undecided"]],
+    ["an exhausted hook budget", { run: "fails", hookAgeMs: STOP_HOOK_BUDGET_MS }, "budget-exhausted", ["affected undecided"]],
+    ["a runner lock another stop holds", { run: "fails", lockHeld: true }, "lock-held", ["affected undecided"]],
+  ])("AS-027: FR-026: with %s, the stop proceeds and the settled TaskGraph equals the all-pass settlement", async (_label, outcome, note, open) => {
     const baseline = await settle(BASELINE);
     const observed = await settle(outcome);
 
@@ -263,7 +263,7 @@ describe("INV-3: settlement is byte-identical under every affected-check outcome
     if (note !== null && observed.result.kind === "passthrough") expect(observed.result.systemMessage).toContain(AFFECTED_NOTE_TEXT[note]);
     expect(observed.settled).toBe(baseline.settled);
     expect(baseline.open).toEqual([]);
-    expect(observed.open).toEqual(note === null || !AFFECTED_NOTE_LEAVES_OPEN[note] ? [] : ["affected undecided"]);
+    expect(observed.open).toEqual(open);
     // The frozen manifest names the affected runner by design; nothing else may.
     const { verification_manifest: _frozen, ...settled } = JSON.parse(observed.settled) as Record<string, unknown>;
     expect(JSON.stringify(settled)).not.toMatch(/affected|related|ledger > balances/);
