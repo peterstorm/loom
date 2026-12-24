@@ -117,7 +117,6 @@ const commit = z.string().transform((value, context) => {
   context.addIssue({ code: "custom", input: value, message: "not a commit name" });
   return z.NEVER;
 });
-/** A stored round's own review facts. Its other fields are derived, so they are kept only for the rebuild to compare. */
 const roundIdentity = { runId: identity, headRevision: commit };
 /** Loose, so a field the rebuild does not give is kept and refused by the comparison. */
 const attributionCounts = z.looseObject({ selfInflicted: count, earlier: count, untraceable: count });
@@ -127,7 +126,7 @@ const firstRoundFacts = z.looseObject({ ...roundIdentity, survivingCriticals: co
 /** The rounds of one report, the later ones read by `later`. */
 const roundsOf = <T extends z.ZodType>(later: T) => z.tuple([firstRoundFacts], later)
   .refine(rounds => rounds.length <= FIX_ROUND_LIMIT, `a convergence report holds at most ${FIX_ROUND_LIMIT} rounds`);
-/** Each schema version's later-round facts: only version 2 traced a round's criticals and told a Fix Review apart. */
+/** A stored report's rounds, each by its own facts. Its other fields are derived, so they are kept only for the rebuild to compare. Only version 2 traced a round's criticals and told a Fix Review apart. */
 const storedReport = z.discriminatedUnion("schemaVersion", [
   z.looseObject({ schemaVersion: z.literal(1), rounds: roundsOf(z.looseObject({ ...roundIdentity, survivingCriticals: count,
     attribution: attributionCounts })) }),

@@ -17,7 +17,7 @@ import { dirname } from "node:path";
 import { canonicalStructuralEquals, type NonEmpty } from "../../../core/orchestration-contract";
 import { mapNonEmpty } from "../../../core/orchestration-contract/identity";
 import {
-  FIX_ROUND_LIMIT, assessConvergence, attributeRound, firstRoundOf, parseBlamePorcelain, parseCommitListing, reviewedRoundOf,
+  FIX_ROUND_LIMIT, assessConvergence, attributeRound, firstRoundOf, measuredFrom, parseBlamePorcelain, parseCommitListing, reviewedRoundOf,
   type AsReviewedFile, type ConvergenceReport, type HeadBytes, type HeadReader, type LaterFixRound, type ReviewedRound, type RoundIdentity, type UnreadableRound,
 } from "../../../core/fix-round-convergence";
 import type { GitSha } from "../../../core/git-sha";
@@ -82,19 +82,20 @@ function describeUnreadable(unreadable: UnreadableRound): string {
 export type RoundGit = Readonly<{ git: GitSpawn; root: string }>;
 
 /**
- * Whether the repository at `port.root` holds the round's reviewed head. Every
- * later answer is read in that repository, so a round whose head it lacks was
- * reviewed elsewhere: run from the repository the rounds reviewed.
+ * Whether the repository at `port.root` holds the round's reviewed head, or
+ * why Git could not say. One without it is another repository, or it has
+ * pruned an amended commit: only the ledger can tell those apart
+ * (`reviewedHeadAt`).
  */
-export function holdsReviewedHead(port: RoundGit, round: RoundIdentity): ProgramParse<true> {
-  const outcome = port.git(["cat-file", "-e", round.headRevision], { cwd: port.root, maxBuffer: LISTING_OUTPUT_LIMIT });
-  if (gitExitedWith(outcome, [0])) return { ok: true, value: true };
-  if (gitCleanNegative(outcome)) {
-    return refused(`Fix Round ${round.runId} reviewed ${round.headRevision}, which the repository at ${port.root} does not hold: `
-      + "run from the repository the rounds reviewed");
-  }
-  return refused(`git cat-file -e ${round.headRevision} ${describeGitOutcome(outcome)}`);
+export function observeReviewedHead(port: RoundGit, { headRevision }: RoundIdentity): ProgramParse<"held" | "absent"> {
+  const outcome = port.git(["cat-file", "-e", headRevision], { cwd: port.root, maxBuffer: LISTING_OUTPUT_LIMIT });
+  if (gitExitedWith(outcome, [0])) return { ok: true, value: "held" };
+  return gitCleanNegative(outcome) ? { ok: true, value: "absent" } : refused(`git cat-file -e ${headRevision} ${describeGitOutcome(outcome)}`);
 }
+
+/** The refusal of a round whose reviewed head the repository does not hold: every answer about it is read there. */
+export const headNotHeld = <T>({ root }: RoundGit, { runId, headRevision }: RoundIdentity): ProgramParse<T> =>
+  refused(`Fix Round ${runId} reviewed ${headRevision}, which the repository at ${root} does not hold: run from the repository the rounds reviewed`);
 
 /** Whether `head` is `previous` or comes after it, or why Git could not say. */
 export function descends(port: RoundGit, previous: GitSha, head: GitSha): ProgramParse<boolean> {
@@ -153,7 +154,8 @@ const headReader = (port: RoundGit, head: GitSha): HeadReader<GitRefusal> => Obj
   blame: file => blameLines(port, head, file),
 });
 
-function laterRound(port: RoundGit, previous: ReviewedRound, round: ReviewedRound): ProgramParse<LaterFixRound> {
+/** `round`, attributed after the rounds before it, `previous` the latest of them. */
+function laterRound(port: RoundGit, earlier: NonEmpty<ReviewedRound>, previous: ReviewedRound, round: ReviewedRound): ProgramParse<LaterFixRound> {
   const { runId, headRevision } = round;
   const ordered = descends(port, previous.headRevision, headRevision);
   if (!ordered.ok) return ordered;
@@ -161,7 +163,7 @@ function laterRound(port: RoundGit, previous: ReviewedRound, round: ReviewedRoun
     return refused(`Fix Round ${runId} reviewed ${headRevision}, which does not descend from ${previous.headRevision}, `
       + `the head Fix Round ${previous.runId} reviewed: name the rounds of one branch, oldest first`);
   }
-  const writtenSincePrevious = firstParentCommitsBetween(port, previous.headRevision, headRevision);
+  const writtenSincePrevious = firstParentCommitsBetween(port, measuredFrom(earlier, round).headRevision, headRevision);
   if (!writtenSincePrevious.ok) return writtenSincePrevious;
   const attributed = attributeRound(round, writtenSincePrevious.value, headReader(port, headRevision));
   if (attributed.ok) return { ok: true, value: attributed.value };
@@ -200,13 +202,14 @@ async function convergenceOf(locations: NonEmpty<RoundLocation>, port: RoundGit)
   // A first round alone asks Git nothing; once Git attributes, it must be the rounds' own repository.
   if (rest.length > 0) {
     for (const round of rounds) {
-      const held = holdsReviewedHead(port, round);
-      if (!held.ok) return held;
+      const head = observeReviewedHead(port, round);
+      if (!head.ok) return head;
+      if (head.value === "absent") return headNotHeld(port, round);
     }
   }
   const later: LaterFixRound[] = [];
   for (const [index, round] of rest.entries()) {
-    const attributed = laterRound(port, rounds[index], round);
+    const attributed = laterRound(port, [first, ...rest.slice(0, index)], rounds[index], round);
     if (!attributed.ok) return attributed;
     later.push(attributed.value);
   }

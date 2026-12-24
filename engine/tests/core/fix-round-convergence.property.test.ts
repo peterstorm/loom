@@ -208,7 +208,7 @@ const fixRounds: fc.Arbitrary<FixRounds> = fc.record({
   later: later.map((round, index) => ({ ...identity(index + 2), ...round })),
 }));
 
-/** The same rounds as a schema 1 report counted them: no Fix Review, and its criticals only counted. */
+/** The same rounds as a schema 1 report counted them: a Fix Review like every later round, and criticals only as a number. */
 const v1Report = fixRounds.map(({ first, later }) => convergenceReportOf({ schemaVersion: 1, first, later: later.map((round) => {
   const count = (kind: FindingAttribution["kind"]) => round.advisories.filter(each => each.kind === kind).length;
   return { runId: round.runId, headRevision: round.headRevision, survivingCriticals: round.criticals.length + round.inheritedCriticals,

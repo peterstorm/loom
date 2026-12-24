@@ -17,12 +17,14 @@ import { orchestrationHandler, type Emission } from "../../../src/handlers/helpe
 import { resolveEmissionEnvironment } from "../../../src/utils/emission-environment";
 import { keepCompletion } from "../../../src/handlers/helpers/programs";
 import type { FacadeAction } from "../../../src/handlers/helpers/programs/program-result";
+import { readReview, reviewedHeadAt } from "../../../src/handlers/helpers/programs/branch-review-record";
 import { readFixRoundConvergence } from "../../../src/handlers/helpers/programs/fix-round-evidence";
 import { parseRegistration } from "../../../src/handlers/helpers/programs/registration";
 import { readStandaloneDispositionSource } from "../../../src/handlers/helpers/programs/standalone-disposition";
 import { openRunDirectory, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
 import { sha256Bytes } from "../../../src/core/digest";
 import { spawnGit } from "../../../src/utils/git-execution-policy";
+import type { GitSpawnOutcome } from "../../../src/utils/git-spawn-outcome";
 import { STANDALONE_FROZEN_DIFF_SECTION } from "../../../src/core/standalone-read-coverage";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { committedRepository, git, gitResult, ignoredRunsRoot, write } from "../../fixtures/git-repository";
@@ -528,6 +530,38 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     const policy = await disposeFrom(root, at(root, "policy-1"), first.publication, { kind: "first" });
     expect(policy.action?.kind, JSON.stringify(policy)).toBe("done");
     expect(policy.said).not.toContain("branch-review-not-recorded");
+    const [repository] = readdirSync(process.env.LOOM_BRANCH_REVIEW_DIR ?? "");
+    expect(readdirSync(join(process.env.LOOM_BRANCH_REVIEW_DIR ?? "", repository ?? "")).filter((name) => name.startsWith("fix-round."))).toHaveLength(1);
+  });
+
+  it("takes a reviewed head for pruned only when Git proves it absent and the ledger has the review", async () => {
+    const root = branch();
+    const first = await review(root, "round-1", FULL);
+    const { record } = value(await inDirectory(root, () => readReview(join(root, "runs", "round-1"))));
+    const recorded = [{ sequence: 1, record }];
+    const answering = (outcome: GitSpawnOutcome) => ({ git: () => outcome, root });
+    const exited = (status: number) => ({ kind: "exited" as const, status, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+    expect(record.publication).toEqual(first.publication);
+    expect(reviewedHeadAt(answering(exited(0)), record, [])).toEqual({ ok: true, value: "held" });
+    expect(reviewedHeadAt(answering(exited(1)), record, recorded)).toEqual({ ok: true, value: "pruned" });
+    expect(reviewedHeadAt(answering(exited(1)), record, [])).toMatchObject({ ok: false, message: expect.stringContaining("does not hold") });
+    const failed = spawnGit(["cat-file", "--no-such-option"], { cwd: root, maxBuffer: 1024 * 1024 });
+    expect(reviewedHeadAt(answering(failed), record, recorded)).toMatchObject({ ok: false, message: expect.stringContaining("git cat-file -e") });
+  });
+
+  it("measures a full round after a Fix Review from the last full round, and counts no refuted critical", async () => {
+    const root = branch();
+    const first = await review(root, "round-1", FULL, [{ severity: "advisory", file: "src/pay.ts", line: 1, claim: "Name the constant" }]);
+    write(root, "src/pay.ts", "export const pay = () => 3;\n");
+    commit(root, "fix");
+    await review(root, "fix-1", fixReview(first.publication), [{ severity: "critical", file: "src/pay.ts", line: 1, claim: "Pays three" }], "refuted");
+    // Nothing was committed since the Fix Review, yet the line is still the fix's.
+    await review(root, "round-2", FULL, [{ severity: "advisory", file: "src/pay.ts", line: 1, claim: "Name it now" }]);
+    const report = value(await inDirectory(root, () =>
+      readFixRoundConvergence(join(root, "runs"), ["round-1", "fix-1", "round-2"], { git: spawnGit, root })));
+    expect(report.rounds[1]).toMatchObject({ kind: "fix-review", survivingCriticals: 0,
+      criticalAttribution: { selfInflicted: 0, earlier: 0, untraceable: 0, inherited: 0 } });
+    expect(report.rounds[2]).toMatchObject({ kind: "later", trend: "flat", attribution: { selfInflicted: 1, earlier: 0, untraceable: 0 } });
   });
 
   it("asks for a new review when an earlier round is on the branch and the head this one read was pruned", async () => {

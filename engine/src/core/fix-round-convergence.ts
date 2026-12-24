@@ -13,7 +13,7 @@
  *
  * Pure: the shell reads the review Runs and asks Git. A later round's head is
  * read through the `HeadReader` the shell supplies; which files to read, when
- * to blame one and whom each advisory is attributed to are decided here.
+ * to blame one and whom each Finding is attributed to are decided here.
  */
 import { parseGitSha, type GitSha } from "./git-sha";
 import { failure, nonEmptyOf, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
@@ -187,6 +187,18 @@ export function reviewedRoundOf(recorded: RecordedRound): DomainResult<ReviewedR
   }));
 }
 
+/**
+ * The round whose head `round` is measured from: the lines written after it
+ * are the fixes `round`'s roster reads for the first time. A Fix Review reads
+ * the change since the round right before it. Any other round reads the whole
+ * branch, so its fixes began at the latest round before it that was no Fix
+ * Review, or at the oldest round when every one was.
+ */
+export function measuredFrom([oldest, ...rest]: NonEmpty<ReviewedRound>, round: ReviewedRound): ReviewedRound {
+  if (round.scope === "fix") return rest.at(-1) ?? oldest;
+  return [oldest, ...rest].reverse().find(({ scope }) => scope !== "fix") ?? oldest;
+}
+
 /** A branch's oldest round, which has nothing earlier to attribute its Findings to. */
 export const firstRoundOf = ({ runId, headRevision, criticals, inheritedCriticals, advisories }: ReviewedRound): FirstFixRound =>
   Object.freeze({ runId, headRevision, survivingCriticals: criticals.length + inheritedCriticals, advisories: advisories.length });
@@ -202,8 +214,8 @@ export type UntraceableCause = "no-location" | "uncommitted-at-review" | "absent
 
 /**
  * Who last wrote a Finding's line. `self-inflicted` means a first-parent
- * commit after the previous round's reviewed head, which is the previous
- * round's fixes, together with any merge made to land them.
+ * commit after the head the round is measured from (`measuredFrom`), which is
+ * the fixes since that round, together with any merge made to land them.
  */
 export type FindingAttribution =
   | Readonly<{ kind: "self-inflicted"; commit: GitSha }>
@@ -268,8 +280,8 @@ function fileBlame<E>(file: ReviewPath, round: ReviewedRound, blames: Map<Review
 
 /**
  * Attribute every critical and advisory a later round's own roster emitted.
- * `writtenSincePrevious` holds the first-parent commits between the previous
- * round's reviewed head and this one's. Each file a Finding locates is read
+ * `writtenSincePrevious` holds the first-parent commits between the head the
+ * round is measured from and its own. Each file a Finding locates is read
  * from the head once, in the order the criticals and then the advisories first
  * name it. A file the review recorded no bytes for
  * refuses the round, and so does the first read `head` refuses.
@@ -328,7 +340,7 @@ export type TracedRoundReport = LaterRoundReport & Readonly<{ criticalAttributio
 export type FixReviewReport = RoundReview & Readonly<{
   kind: "fix-review"; round: number; criticalAttribution: CriticalAttribution; advisories: number; attribution: AttributionCounts;
 }>;
-export type FixRoundReport = FirstRoundReport | LaterRoundReport | TracedRoundReport | FixReviewReport;
+export type FixRoundReport = FirstRoundReport | UntracedRoundReport | TracedRoundReport | FixReviewReport;
 
 /** `no-advisories`: the round found nothing at all, so no other reason is weighed. */
 export type NoiseFloorReason = "no-advisories" | "advisories-not-falling" | "mostly-self-inflicted";
@@ -376,9 +388,16 @@ export type ConvergenceVerdict =
 
 declare const CONVERGENCE_REPORT: unique symbol;
 
-/** The rounds a report covers, oldest first. Schema 1 is read back from published dispositions, never newly written. */
+/** A later round of a schema 1 report, which did not trace its criticals. */
+type UntracedRoundReport = LaterRoundReport & Readonly<{ criticalAttribution?: never }>;
+
+/**
+ * The rounds a report covers, oldest first. No review is newly reported in
+ * schema 1: it is read back from published dispositions, and a correction of
+ * one keeps its report.
+ */
 type ReportRounds =
-  | Readonly<{ schemaVersion: 1; rounds: readonly [FirstRoundReport, ...LaterRoundReport[]] }>
+  | Readonly<{ schemaVersion: 1; rounds: readonly [FirstRoundReport, ...UntracedRoundReport[]] }>
   | Readonly<{ schemaVersion: 2; rounds: readonly [FirstRoundReport, ...(TracedRoundReport | FixReviewReport)[]] }>;
 
 export type ConvergenceReport = Readonly<{
@@ -423,7 +442,7 @@ const tracedRoundOf = ({ runId, headRevision, scope, criticals, inheritedCritica
   criticalAttribution: Object.freeze({ ...countAttributions(criticals), inherited: inheritedCriticals }),
 });
 
-function laterReport(round: CountedRound, number: number, previousAdvisories: number): LaterRoundReport {
+function laterReport(round: CountedRound, number: number, previousAdvisories: number): UntracedRoundReport {
   const { attribution } = round;
   const advisories = sumOf(attribution);
   const traceable = attribution.selfInflicted + attribution.earlier;
@@ -443,18 +462,14 @@ function tracedReport(round: TracedRound, number: number, previousAdvisories: nu
     : Object.freeze({ ...laterReport({ ...review, attribution }, number, previousAdvisories), criticalAttribution });
 }
 
-/** Each counted round's report, numbered from 2, its trend taken against the latest round before it that was no Fix Review. */
-function laterReports<R, P extends FixRoundReport>(first: FirstRoundReport, counted: readonly R[],
-  report: (round: R, number: number, previousAdvisories: number) => P): readonly P[] {
-  const reports: P[] = [];
-  let previousAdvisories = first.advisories;
-  for (const [index, round] of counted.entries()) {
-    const next = report(round, index + 2, previousAdvisories);
-    reports.push(next);
-    if (next.kind !== "fix-review") previousAdvisories = next.advisories;
-  }
-  return reports;
-}
+/** The count a round's advisory trend is taken against: that of the latest round before it that was no Fix Review. */
+const advisoriesBefore = (first: FirstRoundReport, later: readonly FixRoundReport[]): number =>
+  ([...later].reverse().find(({ kind }) => kind !== "fix-review") ?? first).advisories;
+
+/** Each counted round's report, numbered from 2. */
+const laterReports = <R, P extends FixRoundReport>(first: FirstRoundReport, counted: readonly R[],
+  report: (round: R, number: number, previousAdvisories: number) => P): readonly P[] =>
+  counted.reduce<readonly P[]>((reports, round, index) => [...reports, report(round, index + 2, advisoriesBefore(first, reports))], []);
 
 function deferringReason({ selfInflictedShare: share, attribution }: LaterRoundReport): DeferringReason {
   if (share === null) return "falling-untraced";
@@ -486,17 +501,18 @@ function judge(latest: FixRoundReport): ConvergenceVerdict {
 }
 
 /** The verdict as schema 1 gave it: on merit while a critical survived, and no word for a round that found nothing. */
-function judgeV1(latest: FirstRoundReport | LaterRoundReport): ConvergenceVerdict {
+function judgeV1(latest: FirstRoundReport | UntracedRoundReport): ConvergenceVerdict {
   if (latest.survivingCriticals > 0) return onMerit("surviving-criticals");
   return latest.kind === "first" ? onMerit("first-round") : judgeAdvisories(latest);
 }
 
 const counted = (count: number, singular: string, plural: string): string => `${count} ${count === 1 ? singular : plural}`;
 
-/** Who wrote a later round's surviving criticals, the empty counts left out; nothing when none survives or none was traced. */
+/** Who wrote a later round's surviving criticals, the empty counts left out; nothing when none survives, or the report does not trace them (a first round, or schema 1). */
 function describeCriticalAttribution(report: FixRoundReport): string {
-  if (!("criticalAttribution" in report) || report.survivingCriticals === 0) return "";
-  const { selfInflicted, earlier, untraceable, inherited } = report.criticalAttribution;
+  const attribution = report.kind === "first" ? undefined : report.criticalAttribution;
+  if (attribution === undefined || report.survivingCriticals === 0) return "";
+  const { selfInflicted, earlier, untraceable, inherited } = attribution;
   const parts = [[selfInflicted, "self-inflicted"], [earlier, "earlier"], [untraceable, "untraceable"], [inherited, "inherited"]] as const;
   return ` (${parts.filter(([count]) => count > 0).map(([count, name]) => `${count} ${name}`).join(", ")})`;
 }
@@ -522,16 +538,9 @@ function describeShare(report: LaterRoundReport): string {
 }
 
 /** One line per round, oldest first; a later round's trend names the count it was taken against. */
-function describeRounds(rounds: readonly FixRoundReport[]): readonly string[] {
-  const lines: string[] = [];
-  let previousAdvisories = 0;
-  for (const report of rounds) {
-    lines.push(report.kind === "later"
-      ? `${describeRoundCounts(report)} (${report.trend} from ${previousAdvisories}), ${describeShare(report)}` : describeRoundCounts(report));
-    if (report.kind !== "fix-review") previousAdvisories = report.advisories;
-  }
-  return lines;
-}
+const describeRounds = ([first, ...later]: ReportRounds["rounds"]): readonly string[] =>
+  [describeRoundCounts(first), ...later.map((report, index) => report.kind === "fix-review" ? describeRoundCounts(report)
+    : `${describeRoundCounts(report)} (${report.trend} from ${advisoriesBefore(first, later.slice(0, index))}), ${describeShare(report)}`)];
 
 /**
  * Why to continue, in the summary's words. A total record over the reasons, so a
@@ -548,15 +557,9 @@ const CONTINUE_REASONS: Readonly<Record<ContinueReason, string>> = {
 };
 
 function describeRecommendation(recommendation: ConvergenceRecommendation): string {
-  switch (recommendation.kind) {
-    case "continue": return `continue: ${CONTINUE_REASONS[recommendation.reason]}`;
-    case "stop-noise-floor": return `stop: noise floor (${recommendation.reasons.join(", ")})`;
-    case "stop-fix-reviewed": return "stop: the last fix was reviewed and no critical survives";
-    default: {
-      const unreachable: never = recommendation;
-      return unreachable;
-    }
-  }
+  if (recommendation.kind === "continue") return `continue: ${CONTINUE_REASONS[recommendation.reason]}`;
+  return recommendation.kind === "stop-noise-floor" ? `stop: noise floor (${recommendation.reasons.join(", ")})`
+    : "stop: the last fix was reviewed and no critical survives";
 }
 
 /** The convergence report of a branch's Fix Rounds, judged on the latest round. */

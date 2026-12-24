@@ -15,7 +15,7 @@ import { observeExactHead } from '../../../utils/git';
 import { spawnGit, type GitSpawn } from '../../../utils/git-execution-policy';
 import { observeGitRepositoryRootFrom } from '../../../config';
 import { branchPoint, commitsSince } from './changed-paths';
-import { holdsReviewedHead } from './fix-round-evidence';
+import { headNotHeld, observeReviewedHead, type RoundGit } from './fix-round-evidence';
 import { failed, type FacadeAction, type ProgramParse } from './program-result';
 import { parseRegisteredFacadeProgram, type RegisteredFacadeProgram, type RegisteredStandaloneProgram } from './registration';
 import { readAuthenticatedStandaloneRun, type AuthenticatedStandaloneRun } from './standalone-source';
@@ -59,17 +59,20 @@ export async function readReview(runDirectory: string): Promise<ProgramParse<Rea
 }
 
 /**
- * Whether the repository at `cwd`, the one `review` read, still holds the
- * reviewed head, or a refusal when it is not known to be that repository. One
- * without the head is, when its ledger has the review: a review is first
- * recorded only while its head is held, and Git later prunes an amended head.
+ * Whether the repository `review` read still holds the reviewed head, or a
+ * refusal when `port.root` is not known to be that repository. A repository
+ * without the head is still the reviewed one when its ledger has the review: a
+ * review is first recorded only while its head is held, and Git may prune an
+ * amended head later. Only a proven absence says so, never a Git fault.
  */
-function reviewedHeadAt(cwd: string, review: BranchReviewRecord, records: readonly Recorded[]): ProgramParse<'held' | 'pruned'> {
-  const held = holdsReviewedHead({ git: spawnGit, root: cwd }, { runId: review.publication.runId, headRevision: review.headRevision });
-  if (held.ok) return { ok: true, value: 'held' };
+export function reviewedHeadAt(port: RoundGit, review: BranchReviewRecord, records: readonly Recorded[]): ProgramParse<'held' | 'pruned'> {
+  const round = { runId: review.publication.runId, headRevision: review.headRevision };
+  const head = observeReviewedHead(port, round);
+  if (!head.ok) return head;
+  if (head.value === 'held') return { ok: true, value: 'held' };
   const isRecorded = records.some(({ record }) =>
     record.kind === 'branch-review' && canonicalStructuralEquals(record.publication, review.publication));
-  return isRecorded ? { ok: true, value: 'pruned' } : held;
+  return isRecorded ? { ok: true, value: 'pruned' } : headNotHeld(port, round);
 }
 
 /**
@@ -93,7 +96,7 @@ export async function keepCompletion(handle: RunDirHandle, action: FacadeAction,
     if (!ledger.ok) return ledger.error;
     const records = ledger.value.read();
     if (!records.ok) return records.error;
-    const reviewedHead = reviewedHeadAt(cwd, completed.value.review, records.value);
+    const reviewedHead = reviewedHeadAt({ git: spawnGit, root: cwd }, completed.value.review, records.value);
     if (!reviewedHead.ok) return reviewedHead.message;
     const kept = ledger.value.keep(completed.value.record);
     return kept.ok ? null : kept.error;
@@ -140,7 +143,7 @@ export async function earlierRoundRefusal(declared: DeclaredStandaloneDispositio
   // The publication itself refuses a source it cannot read, in its own words.
   if (!source.ok || source.value.record.reviewKind === PLAN_DESIGN_REVIEW_KIND) return null;
   const review = source.value.record;
-  const reviewedHead = reviewedHeadAt(cwd, review, records.value);
+  const reviewedHead = reviewedHeadAt({ git: spawnGit, root: cwd }, review, records.value);
   if (!reviewedHead.ok) return reviewedHead.message;
   const rounds = records.value.map(({ record }) => record).filter((record): record is FixRoundRecord => record.kind === 'fix-round' && existsSync(record.publication.locator));
   if (rounds.length === 0) return null;

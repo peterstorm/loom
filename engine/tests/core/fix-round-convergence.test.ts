@@ -9,12 +9,13 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
-  findingLocation, assessConvergence, attributeRound, compareWithHead, convergenceReportOf, firstRoundOf, parseBlamePorcelain, parseCommitListing, reviewedRoundOf,
+  findingLocation, assessConvergence, attributeRound, compareWithHead, convergenceReportOf, firstRoundOf, measuredFrom, parseBlamePorcelain, parseCommitListing, reviewedRoundOf,
   type FindingAttribution, type FindingLocation, type ConvergenceReport, type FixRounds, type HeadBytes, type HeadReader, type LaterFixRound,
   type ReviewedBytes, type ReviewedRound,
 } from "../../src/core/fix-round-convergence";
 import { parseGitSha, type GitSha } from "../../src/core/git-sha";
 import { parseReviewPath, type ReviewPath } from "../../src/core/review-path";
+import { fixRoundConvergenceReportSchema } from "../../src/core/standalone-lineage-contract";
 
 const commit = (digit: string): GitSha => {
   const sha = parseGitSha(digit.repeat(40));
@@ -222,6 +223,43 @@ describe("a schema 1 report, read back from a disposition published before criti
     expect(convergenceReportOf({ schemaVersion: 1, first, later: [] })).toMatchObject({ recommendation: { reason: "first-round" }, advisoryDefault: "triage-on-merit" });
     expect(convergenceReportOf({ schemaVersion: 1, first: { ...first, survivingCriticals: 1 }, later: [] }))
       .toMatchObject({ recommendation: { reason: "surviving-criticals" }, advisoryDefault: "triage-on-merit" });
+  });
+});
+
+describe("the reports the schema 1 engine wrote", () => {
+  // Written by the engine at 72064d04, the last one of schema 1: never regenerate them.
+  const written: unknown = JSON.parse(readFileSync(new URL("../fixtures/convergence-reports-schema-1.json", import.meta.url), "utf-8"));
+  const reports = Object.entries(written as Record<string, unknown>);
+
+  it.each(reports)("still read back exactly as written: %s", (_name, report) => {
+    expect(fixRoundConvergenceReportSchema.parse(report)).toEqual(report);
+  });
+
+  it("cover every recommendation schema 1 could give", () => {
+    const given = reports.map(([, report]) => fixRoundConvergenceReportSchema.parse(report).recommendation)
+      .flatMap((each) => each.kind === "continue" ? [each.reason] : each.kind === "stop-noise-floor" ? each.reasons : []);
+    expect([...new Set(given)].sort()).toEqual(["advisories-not-falling", "converging", "converging-mostly-unmeasured", "falling-untraced",
+      "first-round", "mostly-self-inflicted", "surviving-criticals"]);
+  });
+});
+
+describe("measuredFrom", () => {
+  const round = (runId: string, scope: "branch" | "fix"): ReviewedRound =>
+    ({ runId, headRevision: LATER_HEAD, scope, reviewed: new Map(), criticals: [], inheritedCriticals: 0, advisories: [] });
+  const [full1, fix1, fix2, full2] = [round("full-1", "branch"), round("fix-1", "fix"), round("fix-2", "fix"), round("full-2", "branch")];
+
+  it("measures a full round from the latest full one before it, past any Fix Review", () => {
+    expect(measuredFrom([full1, fix1, fix2], full2).runId).toBe("full-1");
+    expect(measuredFrom([full1, fix1, full2, fix2], round("full-3", "branch")).runId).toBe("full-2");
+  });
+
+  it("measures a Fix Review from the round right before it", () => {
+    expect(measuredFrom([full1, fix1], fix2).runId).toBe("fix-1");
+    expect(measuredFrom([full1], fix1).runId).toBe("full-1");
+  });
+
+  it("measures from the oldest round when only Fix Reviews came before", () => {
+    expect(measuredFrom([fix1, fix2], full2).runId).toBe("fix-1");
   });
 });
 

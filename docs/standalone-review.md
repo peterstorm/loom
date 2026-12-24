@@ -156,7 +156,8 @@ then this source), and `report`, the `inspect --convergence` report over them, c
 with Git in the repository `--repo <repository>` names on `start standalone-disposition`,
 by default the directory the command runs from. The closed round is looked up and recorded
 there too. That must be the repository the rounds reviewed: a round whose reviewed head it does not hold is refused, and the refusal names
-the repository. When that report's `advisoryDefault` is
+the repository. The exception is a first round over a review the ledger already has, whose
+amended head Git pruned ([The first round](#the-fix-review)). When that report's `advisoryDefault` is
 `deferred` (every later round), an `accepted` entry with a
 `null` instruction is refused, and the refusal names it. The round and the instruction
 are declared: the engine records them and checks them against each other, but cannot
@@ -219,12 +220,14 @@ it is left out ([ADR-0161](adr/ADR-0161-the-convergence-report-carries-its-weak-
 
 The read-only report (`kind: "fix-round-convergence"`) gives one row per round:
 its reviewed head, its active critical count and the advisories its own roster
-emitted. A later round also gets its trend against the round before (`falling`,
-`flat` or `rising`) and the attribution of each advisory. The engine blames an
+emitted. A later round also gets the attribution of each advisory and, unless it is
+a Fix Review, its trend (`falling`, `flat` or `rising`) against the latest earlier
+round that was not one. The engine blames an
 advisory's line at the round's head only when the review read the head's bytes:
 the sha256 the review recorded for the file equals that of the head's blob. A
-line last written by a first-parent commit after the previous round's head is
-**self-inflicted**; any other blamed line is **earlier**. An advisory with no
+line last written by a first-parent commit after the head the round is measured
+from is **self-inflicted**. A Fix Review is measured from the round before it, any
+other round from the latest earlier one that was no Fix Review. Any other blamed line is **earlier**. An advisory with no
 line or no canonical repository path, on a file whose reviewed bytes the head
 does not hold (an edit staged, unstaged or untracked at review), on a file
 absent at the head, or past the file's end, is **untraceable**. `selfInflictedShare` is self-inflicted over
@@ -232,8 +235,7 @@ traceable, `null` when nothing was traceable. `criticalAttribution` counts the
 surviving criticals the same way, with `inherited` for those a successor carries
 on from an earlier review ([ADR-0173](adr/ADR-0173-a-later-fix-round-keeps-its-change-small.md)).
 A Fix Review is a round of kind `fix-review`. It asks for criticals alone, so it
-has no trend, and the next round is compared with the latest one before it that
-was no Fix Review. The summary names a round's
+has no trend. The summary names a round's
 untraceable advisories, and calls its share `mostly unmeasured` when they
 outnumber the traceable ones.
 
@@ -335,11 +337,11 @@ input, ready to paste:
   takes the same `--repo`.
   A record that cannot be read makes the answer undecided (exit 1).
 - **The first round.** A disposition that declares `round: {"kind":"first"}` is
-  refused when this branch already closed a round before the reviewed head. When
-  that head was amended and Git pruned it, the branch checked out now is asked, and
-  the refusal asks for a new review. The
+  refused when this branch already closed a round before the reviewed head. The
   refusal names that round's publication. A round whose Run Directory is gone
-  cannot be named, so it does not count.
+  cannot be named, so it does not count. When the reviewed head was amended and Git
+  pruned it, the branch checked out now is asked instead; if that has an earlier
+  round, the refusal names its run and asks for a new review.
 
 What it does not see: a Wave Gate's review, so a branch built by `/loom` reads as
 unreviewed. A review whose head is the branch point read uncommitted work, perhaps

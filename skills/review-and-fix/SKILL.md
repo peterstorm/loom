@@ -134,9 +134,9 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
 ```
 
 Name Fix Reviews among the rounds too. Relay its `summary`. Its `advisoryDefault`
-sets this round's advisory policy (Phase 2). When a round's
-`criticalAttribution.selfInflicted` is not zero, say that the last fix wrote those
-lines, and look at that fix before repairing it again. When `recommendation.kind`
+sets this round's advisory policy (Phase 2). When the
+`criticalAttribution.selfInflicted` of this round, the last row, is not zero, say
+that the fixes wrote those lines, and look at them before repairing again. When `recommendation.kind`
 is `stop-noise-floor`, say so with its numbers and do not start another round
 unless the user asks for one. `stop-fix-reviewed` means the last fix was read and
 no critical survives
