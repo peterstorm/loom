@@ -16,6 +16,8 @@
 
 import { nonEmpty, type NonEmpty } from "./orchestration-contract";
 import { gateRunCount, type RetroFacts, type WaveFriction } from "./retro-facts";
+import { waveRetroRecorded } from "./retro-record";
+import type { RetroRecord } from "../types";
 
 /** Why a retro is worth running now. */
 export type RetroTrigger =
@@ -61,13 +63,19 @@ export function retroSuggestions(facts: RetroFacts): readonly RetroSuggestion[] 
 
 /**
  * The suggestions still fresh: for the active Wave and the Wave that
- * completed last. Older Waves' friction is the end-of-run retro's to read;
- * `helper retro-facts` reports every Wave's suggestion for that retro.
+ * completed last, unless `records` already holds a retro that covers it
+ * (loom#369). Older Waves' friction, and what a Wave gathers after its own
+ * retro, is the end-of-run retro's to read; `helper retro-facts` reports
+ * every Wave's suggestion for that retro.
  */
-export function freshRetroSuggestions(facts: RetroFacts): readonly RetroSuggestion[] {
+export function freshRetroSuggestions(
+  facts: RetroFacts,
+  records: readonly RetroRecord[] | undefined,
+): readonly RetroSuggestion[] {
   const lastCompleted = facts.waves.filter(({ progress }) => progress === "completed").at(-1)?.wave;
   const active = facts.waves.find(({ progress }) => progress === "active")?.wave;
-  return freeze(retroSuggestions(facts).filter(({ wave }) => wave === lastCompleted || wave === active));
+  return freeze(retroSuggestions(facts).filter(({ wave }) =>
+    (wave === lastCompleted || wave === active) && !waveRetroRecorded(records, wave)));
 }
 
 /** The operator's sentence for one trigger. */

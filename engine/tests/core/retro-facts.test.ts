@@ -26,7 +26,8 @@ import { canonicalJson } from "../../src/core/review-packet";
 import { sha256Hex } from "../../src/core/digest";
 import { renderRetroStatus, renderWaveDigest, retroStatusReport } from "../../src/core/retro-status";
 import { newWaveGate } from "../../src/core/wave-gate-model";
-import type { Task, TaskGraph } from "../../src/types";
+import { retroRecordEntry } from "../../src/core/retro-record";
+import type { RetroRecord, Task, TaskGraph } from "../../src/types";
 import { implementationEscalatedTaskFields } from "../fixtures/implementation-escalation";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
@@ -54,6 +55,9 @@ function graph(overrides: Readonly<Record<string, unknown>> = {}, tasks?: readon
     ...overrides,
   });
 }
+
+const waveRetro = (wave: number): RetroRecord =>
+  value(retroRecordEntry({ kind: "retro-recorded", scope: { kind: "wave", wave }, path: `.claude/retros/wave-${wave}.md`, digest: "a".repeat(64) }));
 
 /** A digest with every count zero, for the trigger tables. */
 const quiet = (wave: number, progress: WaveFriction["progress"] = "active"): WaveFriction => ({
@@ -244,7 +248,9 @@ describe("waveRetroTriggers", () => {
     });
     const facts = { waves: [escalated(1, "completed"), escalated(2, "completed"), escalated(3, "active")], engineRevisionAdoptions: 0 };
     expect(retroSuggestions(facts).map(({ wave }) => wave)).toEqual([1, 2, 3]);
-    expect(freshRetroSuggestions(facts).map(({ wave }) => wave)).toEqual([2, 3]);
+    expect(freshRetroSuggestions(facts, undefined).map(({ wave }) => wave)).toEqual([2, 3]);
+    expect(freshRetroSuggestions(facts, [waveRetro(1)]).map(({ wave }) => wave)).toEqual([2, 3]);
+    expect(freshRetroSuggestions(facts, [waveRetro(1), waveRetro(2)]).map(({ wave }) => wave)).toEqual([3]);
   });
 
   it("counts every Wave Gate run a digest saw", () => {
@@ -264,6 +270,16 @@ describe("the status retro report", () => {
       expect.stringMatching(/^ {2}- Wave 2 \(active\): 1 retry, 1 escalation/),
       "  - suggested: /retro --wave 2 (escalation of T1)",
     ]);
+  });
+
+  it.each([
+    ["the Wave's own retro", waveRetro(2)],
+    ["a written retro of the whole run", value(retroRecordEntry({ kind: "retro-recorded", scope: { kind: "run" }, path: ".claude/retros/run.md", digest: "b".repeat(64) }))],
+    ["a skipped retro of the whole run", value(retroRecordEntry({ kind: "retro-skipped", reason: "The run was a trial" }))],
+  ])("stops suggesting a retro once %s is recorded, and keeps the digest (loom#369)", (_label, record) => {
+    const lines = renderRetroStatus(retroStatusReport({ ok: true, value: graph({ retro_records: [record] }) }));
+    expect(lines).toHaveLength(3);
+    expect(lines.join("\n")).not.toContain("suggested");
   });
 
   it("says it observed nothing when the TaskGraph does not parse", () => {
