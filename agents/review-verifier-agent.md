@@ -40,6 +40,9 @@ which is precisely the failure mode a panel exists to avoid.
      judge, each with its id, claim and location, and its basis when it has
      one.
 
+   A `settled-types` section, when the packet has one, names types files that
+   replaced the plan's text. Judge a claim about those types by the file.
+
    The issued roster fixes the finding set: you can neither invent a finding
    nor skip one. Never discover findings by scanning a directory.
 2. **Find your lens.** Your task and packet name your lens. Its definition is

@@ -11,6 +11,7 @@ import {
   BASE_WAVE_REVIEW_AGENTS,
   DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS,
 } from "../../src/core/agent-catalog-projections";
+import type { AcceptanceContract } from "../../src/core/acceptance-contract";
 import { advisoryDisposition } from "../../src/core/advisory-disposition-wire";
 import { dispositionAnchor } from "../../src/core/advisory-anchor";
 import { attributeFindings, reviewRunError } from "../../src/core/findings";
@@ -45,7 +46,7 @@ import {
 } from "../../src/core/wave-review-carry";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import type { RetiredWaveReviewRun, Task, TaskCommonMetadata, TaskGraph } from "../../src/types";
-import { contract } from "../fixtures/contract-status-fixtures";
+import { contract, contractRevision, frozenPaths, surface } from "../fixtures/contract-status-fixtures";
 import { findingFixture } from "../fixtures/finding";
 import { ownerObligation } from "../fixtures/owner-obligation";
 import { activeWaveGateFixture, graphFixture, satisfiedProof, taskFixture } from "../fixtures/task-lifecycle";
@@ -462,6 +463,26 @@ describe("an advisory disposition recorded after an acceptance never breaks its 
     const graph = withTask({ ...advised(), advisory_dispositions: [disposition("dismissed", true)] }, "T1",
       (task) => ({ ...task, findings: [...(task.findings ?? []), added] }));
     expect(succeed(graph).notCarried).toEqual([{ taskId: "T1", reason: { kind: "drift", fields: ["subject"] } }]);
+  });
+});
+
+describe("an acceptance is sealed with the settled-types notice its packets carried (ADR-0169)", () => {
+  const PRICING = surface("pricing");
+  const pricing = (freeze: AcceptanceContract["freeze"], revisions: AcceptanceContract["revisions"] = []): AcceptanceContract =>
+    contract({ id: "CT-1", contractTask: "T0", surface: PRICING, anchors: ["AS-001"], freeze, revisions });
+  const REVISED: AcceptanceContract["freeze"] = { state: "revised", paths: frozenPaths(PRICING, "a") };
+  const underContract = (sealed: AcceptanceContract, now: AcceptanceContract) =>
+    succeed({ ...retiredWave({ graph: { acceptance_contracts: [sealed] } }), acceptance_contracts: [now] });
+
+  it("a revised types file is drift for every Task, since any of them may use the types", () => {
+    const { notCarried } = underContract(pricing(REVISED), pricing(REVISED, [contractRevision(PRICING, 1)]));
+    expect(notCarried.map(({ taskId }) => taskId)).toEqual(["T1", "T2", "T3", "T4", "T5", "T6"]);
+    expect(notCarried[0]).toEqual({ taskId: "T1", reason: { kind: "drift", fields: ["subject"] } });
+  });
+
+  it("a revision of the acceptance tests alone is not, and neither is a contract still being written", () => {
+    expect(underContract(pricing(REVISED), pricing(REVISED, [contractRevision(PRICING, 1, PRICING.acceptance)])).notCarried).toEqual([]);
+    expect(succeed({ ...retiredWave(), acceptance_contracts: [pricing({ state: "awaiting-red" })] }).notCarried).toEqual([]);
   });
 });
 

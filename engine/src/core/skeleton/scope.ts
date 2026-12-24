@@ -23,7 +23,7 @@
  *   Files that existed at Wave start are checked like any other (FR-018).
  */
 
-import { contractRole, frozenPaths, type AcceptanceContract } from "../acceptance-contract";
+import { contractRole, frozenPaths, settledTypesPath, type AcceptanceContract } from "../acceptance-contract";
 import { isNonEmpty, type NonEmpty } from "../orchestration-contract";
 import { normalizePlanPath, samePlanPath } from "../plan-path-match";
 import { taskVerificationPolicy, type RegressionWaiverReason } from "../verification-policy";
@@ -70,8 +70,10 @@ function exemption(task: Task): ConformanceNotOwedReason | null {
 type FrozenTypesContract = Readonly<{ contract: AcceptanceContract; typesPath: string }>;
 
 const frozenTypesContracts = (contracts: readonly AcceptanceContract[]): readonly FrozenTypesContract[] =>
-  contracts.flatMap((contract) =>
-    contract.types.kind === "file" && contract.freeze.state !== "awaiting-red" ? [{ contract, typesPath: contract.types.path }] : []);
+  contracts.flatMap((contract) => {
+    const typesPath = settledTypesPath(contract);
+    return typesPath === null ? [] : [{ contract, typesPath }];
+  });
 
 export function conformanceScope(graph: TaskGraph, task: Task): ConformanceScope {
   const stamp = graph.export_bindings;

@@ -28,6 +28,13 @@ export const frozenPaths = ({ types, acceptance }: ContractSurface, fill: string
   { path: acceptance, sha256: digest(fill) },
 ];
 
+/** Contract Revision `revision` of `files`: it replaced the bytes of `changed`, and kept the other frozen file as `frozenPaths(files, "a")` has it. */
+export function contractRevision(files: ContractSurface, revision: number, changed: string = files.types): AcceptanceContract["revisions"][number] {
+  const paths = frozenPaths(files, "a");
+  const before = (frozen: FrozenPathDigest): FrozenPathDigest => (frozen.path === changed ? { ...frozen, sha256: digest("b") } : frozen);
+  return { revision, reason: "the sketch missed a case", previous: [before(paths[0]), before(paths[1])], paths, revalidatedTaskIds: [] };
+}
+
 export const task = (id: string, wave: number, files: readonly string[], anchors: readonly string[] = []): Task =>
   taskFixture({
     id,

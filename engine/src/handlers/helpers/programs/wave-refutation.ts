@@ -7,8 +7,9 @@
 import type { FindingOutcome } from '../../../core/review-panel';
 import { completePersistentRefutationPanel, panelRequestIdentity, rejectRefutationVerdict, startPersistentRefutationPanel, submitRefutationVerdict } from '../../../core/persistent-panel';
 import { buildContextPacket, encodeByteSection } from '../../../core/context-packets';
+import { settledTypesSections } from '../../../core/settled-types-notice';
+import type { AcceptanceContract } from '../../../core/acceptance-contract';
 import { captureKey } from '../../../core/harness-capture';
-import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { deriveWaveReadiness } from '../../../core/wave-gate-machine';
 import { deriveWaveRefutationPlan } from '../../../core/wave-gate-preparation';
 import { applyFindingOutcomes } from '../../../core/findings';
@@ -32,13 +33,16 @@ type WaveReadiness = Extract<ReturnType<typeof deriveWaveReadiness>, { ok: true 
  * under `catalog` (today's in production) only when none does
  * (`prepareRefutationVerifiers`), so
  * resuming a panel issued under an older catalog compares recorded history
- * with itself.
+ * with itself. A verifier judges the reviewers' claims, so its packet carries
+ * the settled-types notice theirs did (ADR-0169).
  */
 function waveRefutationPreparation(
-  handle: RunDirHandle,
+  { handle, registration }: WaveResumeContext,
   readiness: WaveReadiness,
   catalog: PiCatalog,
+  contracts: readonly AcceptanceContract[],
 ) {
+  const settledTypes = settledTypesSections(registration.schemaVersion, contracts);
   const plan = deriveWaveRefutationPlan(readiness);
   if (!plan.ok) throw new Error(plan.error.message);
   const verifiers = prepareRefutationVerifiers({ handle, label: "wave-refutation", checkpointed: null }, {
@@ -53,7 +57,7 @@ function waveRefutationPreparation(
       return section.ok
         ? buildContextPacket({ requestId, role: "review-verifier-agent", requiredSkill: "none",
             outputContract: `Adjudicate every Wave Finding through lens '${lens}' and emit exact refutation verdict JSON.`,
-            fixedContext: [section.value], variableContext: [] })
+            fixedContext: [section.value, ...settledTypes], variableContext: [] })
         : section;
     },
   });
@@ -64,17 +68,19 @@ function waveRefutationPreparation(
  * Resume phase: adjudicate the current Wave's active critical Findings.
  * Proceeds unchanged when there are none, or when every adjudicated critical
  * was upheld; re-derives once a refutation retired at least one Finding.
+ * `contracts` are the Acceptance Contracts of the graph `current` was derived from.
  */
 export async function driveWaveRefutation(
   context: WaveResumeContext,
   current: WaveReadiness,
   catalog: PiCatalog,
+  contracts: readonly AcceptanceContract[],
 ): Promise<WavePhase> {
   const { handle, manager, registration, wave } = context;
   if (!(current.facts.findingCounts.kind === "known" && current.facts.findingCounts.value.activeCritical > 0)) {
     return proceed();
   }
-  const preparation = waveRefutationPreparation(handle, current, catalog);
+  const preparation = waveRefutationPreparation(context, current, catalog, contracts);
   const resolver = publicationResolver(handle);
   const recovered = durableRefutationRequests(handle, preparation.inputs, resolver, "wave-refutation");
   if (recovered.kind === "corrupt") return settled(waveBlocked(handle, recovered.message));
