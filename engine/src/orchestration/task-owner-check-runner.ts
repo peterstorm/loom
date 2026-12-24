@@ -9,10 +9,11 @@
  *
  * What differs from the gate is only the deadline: a mutant's run launches
  * only while the time left before `TASK_RECORD_CHECK_DEADLINE_MS` holds its
- * whole time limit, and the unmutated run gets what is left. A run it cannot hold is not launched, and reads as the
- * gate's own `spawn-failed` outcome naming the deadline, so its obligation's
- * mutation half is an infrastructure verdict while its coverage is still
- * judged. The real workspace is only ever read.
+ * whole time limit, and the unmutated run gets what is left. A run it cannot
+ * hold is not launched, and reads as the gate's own `spawn-failed` outcome
+ * naming the deadline, so its obligation's mutation half is an infrastructure
+ * verdict while its coverage is still judged. The real workspace is only ever
+ * read.
  *
  * `runTaskOwnerCheck` never throws: whatever a step throws is the
  * `unavailable` result naming it.
