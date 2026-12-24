@@ -203,6 +203,7 @@ describe("behaviour-preserved over a red baseline (ADR-0177)", () => {
     ["a missing rerun that names a file twice", { kind: "baseline-not-rerun", files: ["a.test.ts", "a.test.ts"] }],
     ["an unknown gap", { kind: "baseline-green" }],
     ["a gap that is no object", "baseline-red"],
+    ["no gap at all", null],
   ])("refuses a stored failure and an observation carrying %s", (_label, gap) => {
     const obligations = [{ kind: "task-completed" }, { kind: "behaviour-preserved" }];
     const failure = { kind: "distill-baseline-unproven", gap };
@@ -212,6 +213,11 @@ describe("behaviour-preserved over a red baseline (ADR-0177)", () => {
     ];
     expect(parseTaskProof({ state: "failed", obligations, results, failures: [failure] })).toMatchObject({ ok: false });
     expect(parseObservedProofEvidence({ ...OBSERVED, distillBaseline: { kind: "unproven", gap } })).toMatchObject({ ok: false });
+  });
+
+  it("names what is wrong with a red gap, and nothing that is right", () => {
+    const parsed = parseObservedProofEvidence({ ...OBSERVED, distillBaseline: { kind: "unproven", gap: { ...RED, files: [] } } });
+    expect(parsed).toMatchObject({ ok: false, errors: [expect.stringContaining("distillBaseline.gap.files")] });
   });
 
   it("refuses the failure on any other obligation", () => {
@@ -229,6 +235,7 @@ describe("behaviour-preserved over a red baseline (ADR-0177)", () => {
 
   it.each<[string, unknown]>([
     ["that is no object", "not-red"],
+    ["that is null", null],
     ["of no kind", {}],
     ["of an unknown kind", { kind: "green" }],
     ["that is not red and names no run", { kind: "not-red" }],
