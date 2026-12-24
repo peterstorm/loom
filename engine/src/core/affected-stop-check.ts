@@ -20,6 +20,7 @@
  * clock, no throw.
  */
 
+import { match } from "ts-pattern";
 import {
   ACCEPTANCE_BLOCK_HEADING,
   AFFECTED_BLOCK_HEADING,
@@ -346,20 +347,12 @@ export const renderExcusedAcceptanceTestcase = ({ file, name }: ExcusedAcceptanc
  * class-level error): <exception>`.
  */
 export function renderBlockingAffectedFinding(finding: BlockingAffectedFinding, shown: string = finding.file): string {
-  switch (finding.kind) {
-    case "unanchored":
-      return `'${finding.name}' (${shown}) — ${unanchoredReason(finding.anchors)}`;
-    case "not-red":
-      return `'${finding.name}' (${shown}) — ${finding.outcome === "passed" ? "passed" : "was skipped"}, but must fail in this Wave`;
-    case "unexplained-red":
-      return `'${finding.name}' (${shown}) — failed, but not by an assertion or a stub's marker: ${finding.exception}`;
-    case "failing":
-      return renderFailingFinding(finding, shown);
-    default: {
-      const unreachable: never = finding;
-      return unreachable;
-    }
-  }
+  return match(finding)
+    .with({ kind: "unanchored" }, ({ name, anchors }) => `'${name}' (${shown}) — ${unanchoredReason(anchors)}`)
+    .with({ kind: "not-red" }, ({ name, outcome }) => `'${name}' (${shown}) — ${outcome === "passed" ? "passed" : "was skipped"}, but must fail in this Wave`)
+    .with({ kind: "unexplained-red" }, ({ name, exception }) => `'${name}' (${shown}) — failed, but not by an assertion or a stub's marker: ${exception}`)
+    .with({ kind: "failing" }, (failing) => renderFailingFinding(failing, shown))
+    .exhaustive();
 }
 
 function renderFailingFinding(finding: Extract<BlockingAffectedFinding, { kind: "failing" }>, shown: string): string {
