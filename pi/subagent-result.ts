@@ -647,8 +647,7 @@ export async function applyReviewPiResult(args: Readonly<{
   result: PiSubagentResult;
   reservedSlot: ReservedSlot | undefined;
 }>): Promise<PiResultOutcome> {
-  const slot = args.reservedSlot;
-  const bound = reservedReviewTask(slot, args.result);
+  const bound = reservedReviewTask(args.reservedSlot, args.result);
   if (!bound.ok) return processingFailure(`WARNING: ${args.agentType} ${bound.problem} — findings NOT stored`);
 
   const parsedMessages = parsePiMessages(args.result.messages);
@@ -656,7 +655,7 @@ export async function applyReviewPiResult(args: Readonly<{
     store: args.store,
     agentType: args.agentType,
     taskId: bound.taskId,
-    reviewAuthority: reviewAuthorityOf(slot),
+    reviewAuthority: reviewAuthorityOf(args.reservedSlot),
   };
   if (!parsedMessages.ok) {
     const resolution: ReviewResolution = {

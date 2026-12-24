@@ -144,12 +144,11 @@ export type SpecCheckRequestAuthority = Pick<
 /**
  * One owner of the question "is this the current spec-check capability?"
  *
- * The same invariant was decided independently by the Wave Gate façade, the
- * Claude SubagentStop hook, the Pi shell, and the manual `store-spec-check`
- * helper, and the copies demanded different conjuncts — which is how a
- * stdin-only helper call could flip a Wave's spec gate from
- * `EVIDENCE_CAPTURE_FAILED` to `PASSED`. `null` means the evidence may be
- * written; a string names the exact mismatch.
+ * It decides for captured evidence: the Wave Gate façade and the Claude
+ * SubagentStop hook ask it, so they cannot demand different conjuncts. `null`
+ * means the evidence may be written; a string names the exact mismatch. The
+ * manual `store-spec-check` helper holds no such capability, and
+ * `decideSpecCheckManualOverride` decides for it.
  */
 export function specCheckAuthorityProblem(
   state: TaskGraph,
@@ -193,6 +192,8 @@ export type SpecCheckManualOverride =
   | Readonly<{ kind: "allowed"; wave: number; reason: string }>
   /** A registered Wave Gate owns this Wave; only its capture route may write. */
   | Readonly<{ kind: "refused-active" }>
+  /** The footer holds a marker more than once, so which one the operator means is unknown. */
+  | Readonly<{ kind: "repeated-markers"; markers: readonly string[] }>
   /** The footer names no Wave. */
   | Readonly<{ kind: "requires-wave" }>
   /** The footer names a Wave the run does not stand at; null when it stands at none. */
@@ -215,11 +216,12 @@ export type SpecCheckManualOverride =
  */
 export function decideSpecCheckManualOverride(
   state: Pick<TaskGraph, "wave_review_epoch" | "active_wave_gate" | "current_wave">,
-  { wave, overrideReason }: Pick<ParsedSpecCheckOutput, "wave" | "overrideReason">,
+  { wave, overrideReason, duplicateMarkers }: Pick<ParsedSpecCheckOutput, "wave" | "overrideReason" | "duplicateMarkers">,
 ): SpecCheckManualOverride {
   if (state.wave_review_epoch !== undefined || state.active_wave_gate !== undefined) {
     return Object.freeze({ kind: "refused-active" });
   }
+  if (duplicateMarkers.length > 0) return Object.freeze({ kind: "repeated-markers", markers: duplicateMarkers });
   if (wave === null) return Object.freeze({ kind: "requires-wave" });
   if (wave !== state.current_wave) return Object.freeze({ kind: "other-wave", wave, current: state.current_wave ?? null });
   return overrideReason === null

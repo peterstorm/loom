@@ -512,6 +512,25 @@ function writeWaveSpawnGraph(): void {
   });
 }
 
+/**
+ * Spawn one legacy review of T1 per agent and return the batch's results: a
+ * review is stored only against the Task its spawn reserved (loom#335).
+ */
+async function settleReservedReviews(
+  pi: FakePi,
+  context: Record<string, unknown>,
+  agents: readonly string[],
+  results: readonly unknown[],
+): Promise<unknown[]> {
+  const toolCallId = "call-reserved-reviews";
+  expect(await pi.emit("tool_call", {
+    toolName: "subagent",
+    toolCallId,
+    input: { agentScope: "user", tasks: agents.map((agent) => ({ agent, task: "Task ID: T1\nReview it." })) },
+  }, context)).toEqual([undefined]);
+  return pi.emit("tool_result", { toolName: "subagent", toolCallId, content: [], details: { results } }, context);
+}
+
 /** The request's own output slot: the path its capture lands at. */
 function transcriptPathOf(request: AgentRequestAuthority): string {
   if (request.outputSlot.kind !== "fixed-artifact-slot") {
@@ -1538,7 +1557,8 @@ describe("Pi extension review tool_result integration", () => {
       reason: expect.stringContaining("agentScope='user'"),
     }));
 
-    await pi.emit("tool_result", reviewResult("Task: T1", "Pi event shape drops findings"), context);
+    writeWaveSpawnGraph();
+    await settleReservedReviews(pi, context, ["code-reviewer"], reviewResult("Task: T1", "Pi event shape drops findings").details.results);
 
     const captured = JSON.parse(readFileSync(statePath, "utf-8"));
     expect(captured.tasks[0]).toMatchObject({
@@ -1568,6 +1588,7 @@ describe("Pi extension review tool_result integration", () => {
     const context = {
       sessionManager: { getSessionId: () => "019fca39-f989-7510-8e62-50dadbcad40a" },
     };
+    writeWaveSpawnGraph();
     const { StateManager } = await import("../src/state-manager");
     const originalUpdateAndReturn = StateManager.prototype.updateAndReturn;
     const updateAndReturn = vi.spyOn(StateManager.prototype, "updateAndReturn").mockImplementation(async function (
@@ -1580,7 +1601,7 @@ describe("Pi extension review tool_result integration", () => {
       return originalUpdateAndReturn.call(this, updater);
     });
     try {
-      await pi.emit("tool_result", reviewResult("Task: T1", "stale Pi review"), context);
+      await settleReservedReviews(pi, context, ["code-reviewer"], reviewResult("Task: T1", "stale Pi review").details.results);
       const stored = JSON.parse(readFileSync(statePath, "utf-8")).tasks[0];
       expect(stored.review_generation).toBe(1);
       expect(stored.review_status).toBe("pending");
@@ -1599,7 +1620,8 @@ describe("Pi extension review tool_result integration", () => {
     const message = result.details.results[0]!.messages[0]!.content[0]!;
     message.text = message.text.replace('"file":"pi/extension.ts"', '"file":"README.md"');
 
-    await pi.emit("tool_result", result, context);
+    writeWaveSpawnGraph();
+    await settleReservedReviews(pi, context, ["code-reviewer"], result.details.results);
 
     const taskState = JSON.parse(readFileSync(statePath, "utf-8")).tasks[0];
     expect(taskState.review_status).toBe("evidence_capture_failed");
@@ -5113,24 +5135,21 @@ describe("Pi extension review tool_result integration", () => {
     }));
   });
 
-  it("ignores an unreserved failed reviewer while continuing with a healthy sibling", async () => {
+  it("stores nothing from an unreserved batch, failed or healthy, and says so (loom#335)", async () => {
     const pi = await extension();
     const context = { sessionManager: { getSessionId: () => "019fca39-f989-7510-8e62-50dadbcad40a" } };
     const failed = reviewResult("Task: T1", "failed result must not gate", { exitCode: 1 }).details.results[0];
-    const healthy = reviewResult("Task: T1", "healthy sibling stored").details.results[0];
+    const healthy = reviewResult("Task: T1", "names T1, reserved by nobody").details.results[0];
     healthy.agent = "silent-failure-hunter";
-    await pi.emit("tool_result", {
+    const before = readFileSync(statePath, "utf-8");
+    const responses = await pi.emit("tool_result", {
       toolName: "subagent",
       content: [],
       details: { results: [failed, healthy] },
     }, context);
 
-    const taskState = JSON.parse(readFileSync(statePath, "utf-8")).tasks[0];
-    expect(taskState.critical_findings).toEqual(["healthy sibling stored"]);
-    expect(taskState.critical_findings).not.toContain("failed result must not gate");
-    expect(taskState.review_status).toBe("blocked");
-    expect(taskState.review_evidence_failures).toBeUndefined();
-    expect(taskState.review_error).toBeUndefined();
+    expect(JSON.stringify(responses)).toContain("silent-failure-hunter reviewer has no reserved Task authority");
+    expect(readFileSync(statePath, "utf-8")).toBe(before);
   });
 
   /**
@@ -5195,11 +5214,8 @@ describe("Pi extension review tool_result integration", () => {
     const healthy = reviewResult("Task: T1", "healthy after malformed").details.results[0];
     healthy.agent = "silent-failure-hunter";
 
-    await pi.emit("tool_result", {
-      toolName: "subagent",
-      content: [],
-      details: { results: [malformed, healthy] },
-    }, context);
+    writeWaveSpawnGraph();
+    await settleReservedReviews(pi, context, ["code-reviewer", "silent-failure-hunter"], [malformed, healthy]);
 
     const task = JSON.parse(readFileSync(statePath, "utf-8")).tasks[0];
     expect(task.critical_findings).toEqual(["healthy after malformed"]);
@@ -6337,16 +6353,11 @@ describe("Pi extension review tool_result integration", () => {
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       const second = reviewResult("Task: T1", "second result still stored").details.results[0];
-      const responses = await pi.emit("tool_result", {
-        toolName: "subagent",
-        content: [],
-        details: {
-          results: [
-            { agent: null, task: "bad first result", exitCode: 0, messages: [] },
-            second,
-          ],
-        },
-      }, context);
+      writeWaveSpawnGraph();
+      const responses = await settleReservedReviews(pi, context, ["silent-failure-hunter", "code-reviewer"], [
+        { agent: null, task: "bad first result", exitCode: 0, messages: [] },
+        second,
+      ]);
 
       expect(stderr.mock.calls.map(([text]) => String(text)).join(""))
         .toContain("result 1 has an unrecognized shape (agent is object, expected string)");
@@ -6480,12 +6491,10 @@ describe("Pi extension review tool_result integration", () => {
       .mockRejectedValueOnce(new Error("injected first-result failure"));
     try {
       const first = reviewResult("Task: T1", "first result discarded").details.results[0];
+      first.agent = "silent-failure-hunter";
       const second = reviewResult("Task: T1", "second result still stored").details.results[0];
-      const responses = await pi.emit("tool_result", {
-        toolName: "subagent",
-        content: [],
-        details: { results: [first, second] },
-      }, context);
+      writeWaveSpawnGraph();
+      const responses = await settleReservedReviews(pi, context, ["silent-failure-hunter", "code-reviewer"], [first, second]);
 
       expect(stderr.mock.calls.map(([text]) => String(text)).join(""))
         .toContain("subagent-stop processing failed");

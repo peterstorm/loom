@@ -14,6 +14,7 @@ import { runStoreSpecCheck } from "../../src/handlers/helpers/store-spec-check";
 import type { ParsedTaskGraph } from "../../src/state-manager";
 import {
   decideSpecCheckManualOverride,
+  parseSpecCheckOutput,
   specCheckAuthorityProblem,
   type SpecCheckRequestAuthority,
 } from "../../src/core/spec-check";
@@ -115,32 +116,46 @@ describe("specCheckAuthorityProblem", () => {
 
 describe("decideSpecCheckManualOverride", () => {
   const REASON = "FRs 12-14 land in wave 3";
+  const footer = (wave: number | null, override: string | null) =>
+    parseSpecCheckOutput(specCheckFooter({ wave, ...(override === null ? {} : { override }) }));
+
+  it.each([
+    ["an active Wave Gate", { active_wave_gate: activeWave.active_wave_gate }],
+    ["a Wave review epoch", { wave_review_epoch: activeWave.wave_review_epoch }],
+  ])("refuses a manual write over %s alone", (_label, registered) => {
+    expect(decideSpecCheckManualOverride(graph(registered), footer(1, REASON))).toEqual({ kind: "refused-active" });
+  });
+
+  it("names a repeated marker instead of calling it missing", () => {
+    const twice = parseSpecCheckOutput(specCheckFooter({ override: `${REASON}\nSPEC_CHECK_OVERRIDE: another reason` }));
+    expect(decideSpecCheckManualOverride(modernGraph, twice)).toEqual({ kind: "repeated-markers", markers: ["SPEC_CHECK_OVERRIDE"] });
+  });
 
   it("holds a graph with no Wave authority history to the same markers", () => {
-    expect(decideSpecCheckManualOverride(legacyGraph, { wave: 1, overrideReason: null })).toEqual({ kind: "requires-reason" });
-    expect(decideSpecCheckManualOverride(legacyGraph, { wave: 1, overrideReason: REASON })).toEqual({ kind: "allowed", wave: 1, reason: REASON });
+    expect(decideSpecCheckManualOverride(legacyGraph, footer(1, null))).toEqual({ kind: "requires-reason" });
+    expect(decideSpecCheckManualOverride(legacyGraph, footer(1, REASON))).toEqual({ kind: "allowed", wave: 1, reason: REASON });
   });
 
   it("never assumes the Wave an override is for (loom#335)", () => {
-    expect(decideSpecCheckManualOverride(modernGraph, { wave: null, overrideReason: REASON })).toEqual({ kind: "requires-wave" });
-    expect(decideSpecCheckManualOverride(modernGraph, { wave: 2, overrideReason: REASON })).toEqual({ kind: "other-wave", wave: 2, current: 1 });
-    expect(decideSpecCheckManualOverride({}, { wave: 1, overrideReason: REASON })).toEqual({ kind: "other-wave", wave: 1, current: null });
+    expect(decideSpecCheckManualOverride(modernGraph, footer(null, REASON))).toEqual({ kind: "requires-wave" });
+    expect(decideSpecCheckManualOverride(modernGraph, footer(2, REASON))).toEqual({ kind: "other-wave", wave: 2, current: 1 });
+    expect(decideSpecCheckManualOverride({}, footer(1, REASON))).toEqual({ kind: "other-wave", wave: 1, current: null });
   });
 
   it("refuses every manual write while a registered Wave Gate owns the Wave", () => {
-    const decision = decideSpecCheckManualOverride(activeWave, { wave: 1, overrideReason: "operator says so" });
+    const decision = decideSpecCheckManualOverride(activeWave, footer(1, "operator says so"));
     expect(decision.kind).toBe("refused-active");
     // Even the exact captured authority does not make the manual route legal:
     // it carries no capture correlation of its own.
-    expect(decideSpecCheckManualOverride(activeWave, { wave: 1, overrideReason: null }).kind).toBe("refused-active");
+    expect(decideSpecCheckManualOverride(activeWave, footer(1, null)).kind).toBe("refused-active");
   });
 
   it("requires a reason before overriding on a modern graph with no active run", () => {
-    expect(decideSpecCheckManualOverride(modernGraph, { wave: 1, overrideReason: null }).kind).toBe("requires-reason");
+    expect(decideSpecCheckManualOverride(modernGraph, footer(1, null)).kind).toBe("requires-reason");
   });
 
   it("accepts a modern override only when it names its reason", () => {
-    expect(decideSpecCheckManualOverride(modernGraph, { wave: 1, overrideReason: REASON })).toEqual({ kind: "allowed", wave: 1, reason: REASON });
+    expect(decideSpecCheckManualOverride(modernGraph, footer(1, REASON))).toEqual({ kind: "allowed", wave: 1, reason: REASON });
   });
 
   it("refuses authority acquired before the locked manual write decision", async () => {

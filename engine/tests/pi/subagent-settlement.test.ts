@@ -413,7 +413,7 @@ describe("reduceLockedReviewEvidence and its renderers", () => {
 
   it.each<readonly [string, LockedReviewEvidenceApplication, ReturnType<typeof outcome>]>([
     ["missing", { kind: "missing" },
-      processingFailure(`WARNING: ${AGENT} review task T1 disappeared before evidence application — findings NOT stored`)],
+      processingFailure(`WARNING: ${AGENT} review task T1 is not in the task graph — findings NOT stored`)],
     ["authority-rejected", { kind: "authority-rejected", problem: "has no authority" },
       processingFailure(`WARNING: ${AGENT} review task T1 has no authority — findings NOT stored`)],
     ["applied", applied, outcome(["Task T1 review: blocked (1 critical)"])],
@@ -429,7 +429,7 @@ describe("reduceLockedReviewEvidence and its renderers", () => {
         "under the state lock — review evidence NOT stored",
     )],
     ["a vanished Task", { kind: "missing" }, processingFailure(
-      `loom(pi): ${FAILURE}; review task T1 disappeared under the state lock — review evidence NOT stored`,
+      `loom(pi): ${FAILURE}; review task T1 is not in the task graph — review evidence NOT stored`,
     )],
     ["a rejected authority", { kind: "authority-rejected", problem: "has no authority" }, processingFailure(
       `loom(pi): ${FAILURE}; review task T1 has no authority under the state lock — review evidence NOT stored`,

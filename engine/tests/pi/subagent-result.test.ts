@@ -626,7 +626,7 @@ describe("applyFailedPiResult", () => {
     });
 
     expect(applied.processingErrors).toEqual([
-      expect.stringContaining("review task T1 disappeared under the state lock"),
+      expect.stringContaining("review task T1 is not in the task graph"),
     ]);
     expect(applied.log.join("\n")).toContain("review evidence NOT stored");
   });
@@ -1150,6 +1150,19 @@ describe("applyReviewPiResult", () => {
     expect(store.current()).toEqual(parsedGraph(graph()));
   });
 
+  it("stores nothing for a reserved Task the graph does not hold", async () => {
+    const store = fakeStore(graph());
+    const applied = await applyReviewPiResult({
+      store,
+      agentType: "code-reviewer",
+      result: result({ task: "Task: T77", messages: assistantText(machineSummary) }),
+      reservedSlot: slot({ agentType: "code-reviewer", taskId: "T77" }),
+    });
+
+    expect(applied.processingErrors).toEqual([expect.stringContaining("review task T77 is not in the task graph — findings NOT stored")]);
+    expect(store.current()).toEqual(parsedGraph(graph()));
+  });
+
   it("reports a task disappearing during locked evidence application as a processing error", async () => {
     const initial = parsedGraph(graph());
     const withoutTask = parsedGraph({ ...initial, tasks: [] });
@@ -1166,9 +1179,9 @@ describe("applyReviewPiResult", () => {
       reservedSlot: slot({ agentType: "code-reviewer", taskId: "T1" }),
     });
 
-    expect(applied.log).toEqual([expect.stringContaining("disappeared before evidence application")]);
+    expect(applied.log).toEqual([expect.stringContaining("is not in the task graph")]);
     expect(applied.processingErrors).toEqual([
-      expect.stringContaining("disappeared before evidence application"),
+      expect.stringContaining("is not in the task graph"),
     ]);
   });
 
@@ -1189,7 +1202,7 @@ describe("applyReviewPiResult", () => {
     });
 
     expect(applied.processingErrors).toEqual([
-      expect.stringContaining("disappeared before evidence application"),
+      expect.stringContaining("is not in the task graph"),
     ]);
   });
 

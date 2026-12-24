@@ -560,7 +560,7 @@ export function renderReviewEvidence(
   switch (application.kind) {
     case "missing":
       return processingFailure(
-        `WARNING: ${agentType} review task ${taskId} disappeared before evidence application — findings NOT stored`,
+        `WARNING: ${agentType} review task ${taskId} is not in the task graph — findings NOT stored`,
       );
     case "authority-rejected":
       return processingFailure(`WARNING: ${agentType} review task ${taskId} ${application.problem} — findings NOT stored`);
@@ -588,7 +588,7 @@ export function renderFailedReviewEvidence(
           );
     case "missing":
       return processingFailure(
-        `loom(pi): ${failure}; review task ${taskId} disappeared under the state lock — review evidence NOT stored`,
+        `loom(pi): ${failure}; review task ${taskId} is not in the task graph — review evidence NOT stored`,
       );
     case "authority-rejected":
       return processingFailure(

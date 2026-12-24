@@ -40,6 +40,7 @@ const overrideError = (override: Exclude<SpecCheckManualOverride, { kind: "allow
     .with({ kind: "refused-active" }, () =>
       "a registered Wave Gate owns this Wave, so only its captured spec-check evidence may write — persist the " +
       "corrected findings and resume that Run Directory with `helper orchestration resume`, or start a fresh /wave-gate run")
+    .with({ kind: "repeated-markers" }, ({ markers }) => `the footer holds ${markers.join(", ")} more than once`)
     .with({ kind: "requires-wave" }, () =>
       "name the Wave this evidence is for with one 'SPEC_CHECK_WAVE: <n>' line; none is assumed")
     .with({ kind: "other-wave" }, ({ wave, current }) =>
@@ -83,12 +84,6 @@ export async function runStoreSpecCheck(
       runAt,
       authority: manualOverrideFloor(reason),
     });
-    if (settlement.kind === "manual-evidence-refused") {
-      return {
-        state,
-        value: Object.freeze({ kind: "invalid-evidence", message: settlement.specCheck.error }),
-      };
-    }
     if (settlement.specCheck.verdict === "EVIDENCE_CAPTURE_FAILED") {
       return {
         state,
