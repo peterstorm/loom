@@ -16,6 +16,8 @@ import {
   freezeVerificationManifest,
   type I6EraVerificationManifest,
 } from "../../core/verification-manifest";
+import { frozenReportPaths } from "../../core/verification-manifest-install";
+import { reportPathsRefusal } from "../../orchestration/manifest-report-paths";
 import { readRunBytesNoFollow, resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { runGit } from "../../utils/git-execution-policy";
 
@@ -179,7 +181,12 @@ export function observePopulationAuthority(statePath: string): PopulationAuthori
   const projectRoot = resolveManifestProjectRoot(statePath, repositoryRoot);
   if (!projectRoot.ok) return { ok: false, error: `Verification manifest authority unavailable: ${projectRoot.error}` };
   const manifest = prepareVerificationManifest(projectRoot.value);
-  return manifest.ok
+  if (!manifest.ok) return { ok: false, error: `Verification manifest authority unavailable: ${manifest.error}` };
+  // Outside a repository no Git change is observed, so a report cannot be read as one.
+  const refusal = repositoryRoot.kind === "repository"
+    ? reportPathsRefusal(repositoryRoot.root, frozenReportPaths(manifest.value))
+    : null;
+  return refusal === null
     ? { ok: true, value: Object.freeze({ repositoryRoot, projectRoot: projectRoot.value, manifest: manifest.value }) }
-    : { ok: false, error: `Verification manifest authority unavailable: ${manifest.error}` };
+    : { ok: false, error: `Verification manifest authority unavailable: ${refusal}` };
 }

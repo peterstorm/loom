@@ -278,6 +278,26 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
     });
   });
 
+  it("loom#250: in the contract Wave, blocks every anchored acceptance testcase that passes or is skipped, and only there", () => {
+    const helper = "payload > AS-001: the detector finds its own positive control";
+    const report = junit([
+      acceptanceCase(AS_001, "failed"),
+      acceptanceCase(helper, "passed"),
+      acceptanceCase(AS_002, "skipped"),
+      { file: "src/ledger.test.ts", name: "ledger > balances", outcome: "passed" },
+    ]);
+    expect(judgeAffectedRun(report, red(1))).toEqual({
+      kind: "failing",
+      testcases: [
+        { kind: "not-red", file: SURFACE.acceptance, name: helper, outcome: "passed" },
+        { kind: "not-red", file: SURFACE.acceptance, name: AS_002, outcome: "skipped" },
+      ],
+      excused: [{ file: SURFACE.acceptance, name: AS_001 }],
+    });
+    // After the contract Wave a pending testcase may pass early.
+    expect(judgeAffectedRun(junit([acceptanceCase(AS_002, "passed")]), green(2))).toEqual({ kind: "passed", observed: "some-tests" });
+  });
+
   it("loom#320: the first gate after a Contract Revision records the roster again, so the stop blocks an unanchored testcase there; a frozen roster does not", () => {
     const REVISED = contract({ ...CONTRACT, freeze: { state: "revised", paths: frozenPaths(SURFACE, "b") } });
     const renamed = "payload > renamed after the revision";
@@ -345,7 +365,7 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
     });
   });
 
-  it("property: a failure is excused exactly when the Wave Gate would excuse a check failing it alone, a testcase the gate refuses as unanchored blocks once as that, and nothing is dropped", () => {
+  it("property: a failure is excused exactly when the Wave Gate would excuse a check failing it alone, a testcase the gate refuses as unanchored blocks once as that, one it refuses as not RED blocks as that unless it is unanchored, and nothing is dropped", () => {
     const anyCase = fc.record({
       file: fc.constantFrom(SURFACE.acceptance, "src/ledger.test.ts"),
       name: fc.constantFrom(AS_001, AS_002, "payload > unanchored", SURFACE.acceptance, "src/ledger.test.ts"),
@@ -369,7 +389,11 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
         const unanchored = blocking.filter((finding): finding is Extract<BlockingAffectedFinding, { kind: "unanchored" }> => finding.kind === "unanchored");
         expect(unanchored.map(({ name, outcome }) => ({ name, outcome })))
           .toEqual(cases.filter(gateRefusesUnanchored).map(({ name, outcome }) => ({ name, outcome })));
-        expect(blocking.length - unanchored.length + excused.length).toBe(anchoredFailed.length);
+        const notRed = blocking.filter(({ kind }) => kind === "not-red");
+        const gateRefusesNotRed = (testcase: Case): boolean =>
+          gateJudges(testcase).failures.some(({ kind }) => kind === "acceptance-not-red") && !gateRefusesUnanchored(testcase);
+        expect(notRed.map(({ outcome }) => outcome)).toEqual(cases.filter(gateRefusesNotRed).map(({ outcome }) => outcome));
+        expect(blocking.length - unanchored.length - notRed.length + excused.length).toBe(anchoredFailed.length);
         expect(excused.map(({ name }) => name)).toEqual(anchoredFailed.filter(gateExcuses).map(({ name }) => name));
       },
     ));
@@ -696,6 +720,19 @@ describe("renderAffectedBlock", () => {
       "the name must hold one of them immediately followed by a colon, '<ANCHOR>: …' (e.g. 'AS-001: …')");
     expect(message).toContain("Your Wave Gate refuses an acceptance testcase that names none of its file's declared anchors, whether it passes or fails");
     expect(renderAffectedBlock(failing, [], { declared: [], repositoryRoot: null }, "", 1)).not.toContain("Your Wave Gate refuses");
+  });
+
+  it("loom#250: names an acceptance testcase that is not RED by what it did, and says where a check that already works belongs", () => {
+    const message = renderAffectedBlock([
+      { kind: "not-red", file: SURFACE.acceptance, name: AS_001, outcome: "passed" },
+      { kind: "not-red", file: SURFACE.acceptance, name: AS_002, outcome: "skipped" },
+    ], [], { declared: [], repositoryRoot: null }, "", 1);
+
+    expect(message).toContain(`- '${AS_001}' (${SURFACE.acceptance}) — passed, but must fail in this Wave`);
+    expect(message).toContain(`- '${AS_002}' (${SURFACE.acceptance}) — was skipped, but must fail in this Wave`);
+    expect(message).toContain("to a test file that is no acceptance file of the contract");
+    expect(message).toContain("If your Task does not write that acceptance file, leave it alone");
+    expect(renderAffectedBlock(failing, [], { declared: [], repositoryRoot: null }, "", 1)).not.toContain("refuses to freeze an acceptance file");
   });
 
   it("appends the runner output tail when there is one", () => {

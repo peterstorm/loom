@@ -246,6 +246,14 @@ const collectedIn = (file: ContractAcceptanceFile, observed: readonly ObservedAc
  */
 export type UnanchoredAcceptanceTestcase = Readonly<{ contract: string; file: string; name: string; anchors: NonEmpty<string> }>;
 
+/** One collected testcase that did not fail in the Wave that must see its contract RED. */
+export type NotRedAcceptanceTestcase = Readonly<{ contract: string; file: string; name: string; outcome: Exclude<ReportTestcaseOutcome, "failed"> }>;
+
+/** `testcase` when its contract must be RED and it did not fail, else null: what the gate refuses as `acceptance-not-red`. */
+function notRedTestcase(expected: ContractGateExpectation, { file, name, outcome, collectionError }: ObservedAcceptanceTestcase): NotRedAcceptanceTestcase | null {
+  return expected.phase === "red" && !collectionError && outcome !== "failed" ? freeze({ contract: expected.contract, file, name, outcome }) : null;
+}
+
 const isDue = (expected: ContractGateExpectation, anchors: readonly string[], wave: number): boolean =>
   anchors.every((anchor) => (expected.dueWave[anchor] ?? Number.POSITIVE_INFINITY) <= wave);
 
@@ -286,7 +294,7 @@ function contractFailures(
   const refs = (testcases: readonly TestcaseRef[]): NonEmpty<TestcaseRef> | null =>
     nonEmpty(testcases.map(({ file, name }) => freeze({ file, name })));
   if (expected.phase === "red") {
-    const notRed = refs(observed.filter((testcase) => !testcase.collectionError && testcase.outcome !== "failed"));
+    const notRed = refs(observed.flatMap((testcase) => notRedTestcase(expected, testcase) ?? []));
     if (notRed !== null) failures.push(freeze({ kind: "acceptance-not-red", contract, testcases: notRed }));
     return failures;
   }
@@ -326,6 +334,7 @@ export { isFailedReportTestcase, type FailedReportTestcase };
 /** What the gate's rules make of one observed acceptance testcase. */
 type ObservedTestcaseClass =
   | Readonly<{ kind: "unanchored"; unanchored: UnanchoredAcceptanceTestcase }>
+  | Readonly<{ kind: "not-red"; notRed: NotRedAcceptanceTestcase }>
   | Readonly<{ kind: "expected-red" | "blocking" | "clear" }>;
 
 const EXPECTED_RED: ObservedTestcaseClass = freeze({ kind: "expected-red" });
@@ -338,7 +347,8 @@ const CLEAR: ObservedTestcaseClass = freeze({ kind: "clear" });
  * nothing (`isUnanchored`) is `unanchored`, whatever its outcome: it outranks
  * expected RED, and a collection error is never unanchored. Otherwise a
  * failure is `expected-red` or `blocking` by the one expected-RED rule, and
- * anything that did not fail is `clear`.
+ * anything that did not fail is `not-red` in its contract's RED Wave and
+ * `clear` everywhere else.
  */
 function classifyObservedTestcase(expectation: AcceptanceExpectation, testcase: ObservedAcceptanceTestcase): ObservedTestcaseClass {
   const expected = expectation.contracts.find(({ files }) => files.some(({ path }) => path === testcase.file));
@@ -350,6 +360,8 @@ function classifyObservedTestcase(expectation: AcceptanceExpectation, testcase: 
       unanchored: freeze({ contract: expected.contract, file: file.path, name: testcase.name, anchors: file.anchors }),
     });
   }
+  const notRed = expected === undefined ? null : notRedTestcase(expected, testcase);
+  if (notRed !== null) return freeze({ kind: "not-red", notRed });
   if (testcase.outcome !== "failed") return CLEAR;
   return isExpectedRedAcceptanceFailure(expectation, testcase) ? EXPECTED_RED : BLOCKING;
 }
@@ -359,13 +371,15 @@ function classifyObservedTestcase(expectation: AcceptanceExpectation, testcase: 
  * identity: the declared acceptance path when the testcase is attributed to
  * one, otherwise the reported file identity.
  * - `unanchored`: refused by the anchor rule whatever its observed `outcome`.
+ * - `not-red`: refused because it did not fail in its contract's RED Wave.
  * - `expected-red`: a failure the gate excuses.
  * - `blocking`: any other failure, carried as the report wrote it.
- * - `clear`: nothing to refuse or excuse (it passed, was skipped, or is a
- *   zero-test entry).
+ * - `clear`: nothing to refuse or excuse (it passed or was skipped where it
+ *   may, or is a zero-test entry).
  */
 export type ReportTestcaseClass =
   | (Readonly<{ kind: "unanchored"; outcome: ReportTestcaseOutcome }> & UnanchoredAcceptanceTestcase)
+  | (Readonly<{ kind: "not-red" }> & NotRedAcceptanceTestcase)
   | Readonly<{ kind: "expected-red"; file: string; name: string }>
   | Readonly<{ kind: "blocking"; file: string; failed: FailedReportTestcase }>
   | Readonly<{ kind: "clear" }>;
@@ -377,12 +391,13 @@ const CLEAR_TESTCASE: ReportTestcaseClass = freeze({ kind: "clear" });
  * own observation step (`observeTestcase`, the step its facts are made by) and
  * then its one per-testcase rule (`classifyObservedTestcase`, which
  * `judgeAcceptance` applies too). I7 judges every testcase here, so it cannot
- * drift from the gate's unanchored refusals or its `excused`.
+ * drift from the gate's unanchored and not-RED refusals or its `excused`.
  */
 export function classifyReportTestcase(expectation: AcceptanceExpectation, testcase: ReportTestcase): ReportTestcaseClass {
   const observed = observeTestcase(owedAcceptancePaths(expectation), testcase);
   const judged = observed === null ? null : classifyObservedTestcase(expectation, observed);
   if (judged?.kind === "unanchored") return freeze({ kind: "unanchored", outcome: testcase.outcome, ...judged.unanchored });
+  if (judged?.kind === "not-red") return freeze({ kind: "not-red", ...judged.notRed });
   if (!isFailedReportTestcase(testcase)) return CLEAR_TESTCASE;
   // A failure is observed as one (`classifyObservedTestcase` is never `clear`
   // for it), and one no owed acceptance file holds always blocks.

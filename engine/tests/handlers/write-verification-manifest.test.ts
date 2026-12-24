@@ -252,6 +252,19 @@ describe("write-verification-manifest", () => {
       expect(() => readFileSync(manifestPath(root))).toThrow();
     });
 
+    it("refuses when Git answers but could not read a rule file", async () => {
+      const root = gitProject(null);
+      writeFileSync(join(root, "rules"), "");
+      // Git does not follow a linked .gitignore: it says so on stderr, and still exits 0.
+      symlinkSync("rules", join(root, ".gitignore"));
+      writeFileSync(join(root, ".git", "info", "exclude"), ".loom/completion-reports/\n");
+
+      const result = await writeVerificationManifest(reportingSource, []);
+
+      expect(result).toMatchObject({ kind: "error", message: expect.stringMatching(/cannot tell whether report path.*\.gitignore/s) });
+      expect(() => readFileSync(manifestPath(root))).toThrow();
+    });
+
     it("refuses when it cannot tell, outside a Git repository", async () => {
       const { root } = project();
 
