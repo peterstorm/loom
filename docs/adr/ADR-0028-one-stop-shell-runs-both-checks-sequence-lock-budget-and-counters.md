@@ -133,7 +133,8 @@ keeps an independent block counter per check. Every decision it acts on is a pur
 - **Verdicts and messages.** The verdicts come from the pure judges `judgeStopCheck` (acceptance) and
   `judgeAffectedRun` (affected, CT-2 types):
   - failing testcases are named with their file, collection errors included;
-  - zero testcases is `passed` with a note (AS-023).
+  - zero testcases is `passed` with a note (AS-023), for the affected check only when its runner exits 0
+    (loom#420, below).
 
   `renderStopChecksBlock` renders one combined block message with a heading per check (AS-028).
 
@@ -164,6 +165,15 @@ keeps an independent block counter per check. Every decision it acts on is a pur
   Wave Gate to judge. A crash before or during the runs becomes a `crashed and did not decide` note that
   includes any lock notes. The faults covered are lock contention, runner start failure, timeout, an
   unreadable report, an exhausted budget, a reached cap, an unreadable counter and a failed clear.
+
+  *(Amended 2026-12-24, loom#420.)* A runner that exits as failed while its report names no failing test is a
+  fault too: `judgeFinishedRun` reads the exit code beside the report and answers `failed-exit`, as the Change
+  Gate leaves it undecided. The runner crashed, lost a test before reporting it, or failed a check of its own,
+  such as a coverage threshold. Before this the check read the report alone and passed. A failure in the report
+  explains the exit, an excused one included, so a contract Wave's run that also lost a test still reads as
+  excused: no exit code tells the two apart for every runner. The acceptance check is unchanged: it asks only
+  about the testcases it names, and another test of the same file may fail the run. The Task mutation check
+  still reads the report alone (ADR-0071).
 - **Tests.** `engine/tests/core/affected-stop-check.test.ts` covers every counter transition:
   - counts 0 to 1 to 2 to 3, then fail-open at the cap;
   - fail-open on an unreadable count;

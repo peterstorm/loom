@@ -96,7 +96,7 @@ describe("which results leave a check open", () => {
   it("an affected-check note is open for every cause that kept the tests from an answer, and for no other", () => {
     expect(AFFECTED_NOTE_LEAVES_OPEN).toEqual({
       "no-changed-files": false, "zero-tests": false, "acceptance-red-excused": false, "only-unreached-test-support": false,
-      "test-support-tests-outside-cwd": true, "timed-out": true, "killed": true, "no-readable-report": true, "start-failed": true,
+      "test-support-tests-outside-cwd": true, "timed-out": true, "killed": true, "no-readable-report": true, "failed-exit": true, "start-failed": true,
       "did-not-complete": true, "budget-exhausted": true, "cap-reached": true, "counter-unreadable": true, "command-refused": true,
       "lock-held": true, "repository-unavailable": true, "crashed": true,
     });

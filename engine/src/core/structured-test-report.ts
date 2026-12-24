@@ -875,14 +875,14 @@ export const isCollectionErrorTestcase = (testcase: ReportTestcase): boolean =>
     .with("test", "zero-test", () => false)
     .exhaustive();
 
-/** The longest exception text a class-level error's description carries. */
+/** The longest exception text a diagnostic carries. */
 const MAX_EXCEPTION_TEXT = 300;
 
 /**
  * The exception a failure reports: its type and the first line of its
  * message, bounded so a stack trace cannot flood a diagnostic.
  */
-export function classLevelException(failure: ReportedFailure): string {
+export function reportedException(failure: ReportedFailure): string {
   const message = failure.message?.split(/\r?\n/u)[0]?.trim() ?? "";
   const exception = [failure.type ?? "", message].filter((part) => part !== "").join(": ");
   if (exception === "") return "the report names no exception";
@@ -893,7 +893,7 @@ export function classLevelException(failure: ReportedFailure): string {
 export type ClassLevelError = Readonly<{ file: string; exception: string }>;
 
 export const classLevelErrorOf = (testcase: ClassLevelErrorTestcase): ClassLevelError =>
-  Object.freeze({ file: testcase.file, exception: classLevelException(testcase.failure) });
+  Object.freeze({ file: testcase.file, exception: reportedException(testcase.failure) });
 
 /**
  * The one sentence naming a class-level error, wherever it is shown:

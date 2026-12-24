@@ -61,6 +61,7 @@ import {
   affectedArgv,
   argvOf,
   checkNameOf,
+  endingFor,
   KEEPS_OPEN_NOWHERE,
   observedRun,
   parsedRun,
@@ -265,7 +266,7 @@ function fakePorts(at: Project, options: FakeOptions = {}) {
         if (bytes !== null) reports.set(join(at.root, reportPath), bytes);
         else reports.delete(join(at.root, reportPath));
         return observedRun(command, bytes, {
-          ending: { exitCode: timedOut || signal !== null ? null : 1, timedOut, signal },
+          ending: endingFor(bytes, timedOut, signal),
           stdoutTail: `${check} runner stdout`,
         });
       };

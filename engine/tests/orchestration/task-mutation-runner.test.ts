@@ -524,7 +524,7 @@ describe("helper mutation-check over a real repository", () => {
     const at = taskMutationRepo({ tests: "red" });
     const { result, printed, records } = await helper(at);
     expect(result).toEqual({ kind: "passthrough" });
-    expect(printed).toContain(`Task mutation check for T1: unavailable — the unmutated tests of ${LEDGER.impl} fail ('debits' (${LEDGER.test}) — failed)`);
+    expect(printed).toContain(`Task mutation check for T1: unavailable — the unmutated tests of ${LEDGER.impl} fail ('debits' (${LEDGER.test}) — failed: the report names no exception)`);
     expect(printed).toContain("It did not decide and will not block your stop.");
     expect(printed).not.toContain("survived");
     expect(standingOf(at, records)).toMatchObject({ kind: "current", result: { kind: "unavailable" } });
