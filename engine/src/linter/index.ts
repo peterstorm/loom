@@ -38,8 +38,16 @@ export {
 } from "./lint-coverage";
 export type { CoverageCommands, CoverageReminder, FamilyCoverage, LintCoverage, ProjectCoverage } from "./lint-coverage";
 
-/** Default timeout budget for a single file (ms) */
-const DEFAULT_TIMEOUT_MS = 50;
+/** What the edit hook spends on one file (ms): an edit waits for it. */
+const HOOK_TIMEOUT_MS = 50;
+
+/**
+ * What a batch spends on one file (ms). A batch's answer decides something: a
+ * Task's settlement, a Wave Gate, a Change Gate, the project lint. So the
+ * budget only stops a rule that runs away; a loaded host must not turn a clean
+ * file into a lint error, as the hook's budget did (ADR-0002).
+ */
+const BATCH_TIMEOUT_MS = 10_000;
 
 /**
  * Detects if a buffer contains null bytes (binary content).
@@ -74,9 +82,7 @@ function pathInProjectFrame(resolvedPath: string, projectRoot: string | null): s
  * The per-file pipeline both entry points run: resolve → one buffered read →
  * binary skip → decode → deadline → execute → fail-closed error.
  *
- * One copy, because two had already drifted: `lintFiles` hardcoded the hook's
- * 50ms budget where `lintFile` honoured its caller's, so the same file could
- * time out through one entry point and pass through the other.
+ * One copy, so the entry points differ only in the budget they pass.
  *
  * `projectRoot` is the root the project rules directory belongs to
  * (`projectRootOf`), the same one the loader builds the programmatic rules
@@ -127,9 +133,8 @@ function lintLoadedFile(
  * @param defaultRulesDir - Directory containing shipped default rules
  * @param projectRulesDir - Directory containing project-local rule overrides (or null)
  * @param timeoutMs - Wall-clock budget for this file. Defaults to the hook
- *   budget (`DEFAULT_TIMEOUT_MS`); callers that are not a latency-bound hook —
- *   a batch audit, or a test feeding a deliberately huge file — pass their own.
- *   Without it, "does this rule find the violation" and "did the machine finish
+ *   budget (`HOOK_TIMEOUT_MS`); a test feeding a deliberately huge file passes
+ *   its own. Without it, "does this rule find the violation" and "did the machine finish
  *   in 50ms" were the same assertion, so a slow or loaded host turned a
  *   correctness test into a flaky one.
  * @returns LintResult: pass | violations | error
@@ -139,7 +144,7 @@ export function lintFile(
   tier: Tier,
   defaultRulesDir: string,
   projectRulesDir: string | null,
-  timeoutMs: number = DEFAULT_TIMEOUT_MS
+  timeoutMs: number = HOOK_TIMEOUT_MS
 ): LintResult {
   let rules: readonly Rule[];
   try {
@@ -153,13 +158,13 @@ export function lintFile(
 
 /**
  * Lints multiple files with a single rule-load pass.
- * Optimized for the wave-gate path where many files are checked at once.
+ * Optimized for the wave-gate path where many files are checked at once. Each
+ * file gets the batch budget (`BATCH_TIMEOUT_MS`), which no caller can lower.
  *
  * @param filePaths - Absolute file paths to lint
  * @param tier - Execution tier
  * @param defaultRulesDir - Default rules directory
  * @param projectRulesDir - Project rules directory (or null)
- * @param timeoutMs - Per-file wall-clock budget; defaults to the immediate-tier hook budget
  * @returns Map of file path → LintResult
  */
 export function lintFiles(
@@ -167,7 +172,6 @@ export function lintFiles(
   tier: Tier,
   defaultRulesDir: string,
   projectRulesDir: string | null,
-  timeoutMs: number = DEFAULT_TIMEOUT_MS
 ): ReadonlyMap<string, LintResult> {
   const results = new Map<string, LintResult>();
 
@@ -186,7 +190,7 @@ export function lintFiles(
 
   const projectRoot = projectRootOf(projectRulesDir);
   for (const filePath of filePaths) {
-    results.set(filePath, lintLoadedFile(rules, filePath, timeoutMs, projectRoot));
+    results.set(filePath, lintLoadedFile(rules, filePath, BATCH_TIMEOUT_MS, projectRoot));
   }
 
   return results;
