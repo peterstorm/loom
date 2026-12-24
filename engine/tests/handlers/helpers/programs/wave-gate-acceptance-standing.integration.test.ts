@@ -12,6 +12,8 @@ describe("a completed Wave Gate", () => {
     const p = project([], X_CONTRACT_FILES);
     await contractWave(p);
     const { handle, action } = await start(p);
+    // Only a reviewer that was issued a Task has a Task payload.
+    expect(() => payload(handle, action.requests![0]!.authority)).toThrow("expected issued Task context");
     await capture(handle, action.requests![0]!.authority, specCheckFooter());
     for (const { authority } of action.requests!.slice(1)) await capture(handle, authority, payload(handle, authority));
     const done = await resume(p, handle);

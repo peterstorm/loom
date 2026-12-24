@@ -34,7 +34,7 @@ const roots: string[] = [];
 /** Remove every project `project` made and the Pi sessions that drove them. */
 export function disposeWaveProjects(): void {
   disposeFixturePiSessions();
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true });
 }
 
 // Deterministic commit SHAs: frozen-source sections embed workspaceHead, and
@@ -174,7 +174,6 @@ export async function cliResult(p: ReturnType<typeof project>, args: readonly st
 export async function runCli(p: ReturnType<typeof project>, args: readonly string[], stdin = "", parent: FacadeParent = "pi"): Promise<Action> {
   const result = await cliResult(p, args, stdin, parent);
   expect(result.status, result.stderr).toBe(0);
-  if (result.status !== 0) throw new Error(result.stderr);
   return parent === "pi" ? piDispatchedCliOutput(freshPiSession(p.root), args, result.stdout) as Promise<Action> : parsePrintedAction(JSON.parse(result.stdout));
 }
 export async function start(p: ReturnType<typeof project>, runId = "run.current", parent: FacadeParent = "pi") {
