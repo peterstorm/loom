@@ -59,8 +59,8 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 24 files |
-| `engine/` | The engine: 784 src files / ~208.7k lines TS; `engine/tests/` holds 1200 TS files / ~324.8k lines (fixtures and helpers included), of which 1035 test files are executed (1010 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
-| `pi/` | Pi adapter: 49 modules / 16.9k lines | — |
+| `engine/` | The engine: 785 src files / ~208.8k lines TS; `engine/tests/` holds 1201 TS files / ~325.4k lines (fixtures and helpers included), of which 1036 test files are executed (1011 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `pi/` | Pi adapter: 49 modules / 17.1k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
@@ -1274,8 +1274,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1035 executed test files / ~324.8k lines** — 1010 under `engine/tests/` (1200 TS files there
-  including fixtures and helpers; core 427 test files, handlers 222, pi 65,
+- **1036 executed test files / ~325.4k lines** — 1011 under `engine/tests/` (1201 TS files there
+  including fixtures and helpers; core 427 test files, handlers 222, pi 66,
   linter 47, orchestration 51, utils 39, machine 34, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1322,7 +1322,7 @@ matches neither a bare `npm run` head nor a test pattern. Under Claude Code its 
 therefore untrusted (`untrusted-regression-pass`); under Pi it proves no test result at
 all (`test-result-missing` — the Pi path has no regex fallback). Safe-side by design
 (unclassified ⇒ untrusted or absent), and engine-run graphs sidestep it entirely
-(§4.6); the agent-command path
+on both harnesses: their settlement reads only the ledger's engine-run facts (§4.6); the agent-command path
 still cannot mint trusted evidence from that spelling.
 
 ### 8.2 The evidence ledger sees only what command text names
@@ -1806,7 +1806,7 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, 776 ln); agy worker machinery (agy-worker-tool,
+extension.ts (registration shell, 781 ln); agy worker machinery (agy-worker-tool,
 agy-worker-boundary, agy-worker-brief, agy-worker-receipt, agy-worker, agy-workspace — optional
 headless Antigravity backend with isolated worktree/read-only launch and
 fail-closed hook receipt); spawn machinery (spawn-{claims,

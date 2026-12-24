@@ -11,6 +11,7 @@ import {
   beginLockWait,
   describeLockContention,
   LOCK_WAIT_POLICY,
+  PREPARATION_LOCK_WAIT,
   lockPollDelay,
   lockWaitPolicy,
   parseLockWaitPolicy,
@@ -190,5 +191,16 @@ describe("describeLockContention", () => {
   it("says a ceiling was reached while the lock kept moving", () => {
     expect(describeLockContention({ kind: "ceiling", holder: null, waitedMs: 30_000 }))
       .toBe("it kept changing hands but stayed contended for the whole 30.0s wait ceiling (last no readable holder)");
+  });
+});
+
+describe("the wait for another hook to prepare an attempt's worktree", () => {
+  it("outlasts a holder that would exhaust the ordinary stall, and ends inside a hook's 60 seconds", () => {
+    const after = (policy: LockWaitPolicy, waitedMs: number) => {
+      const first = stepLockWait(policy, beginLockWait(0), "101:1:a", 0, 0);
+      if (first.kind !== "retry") throw new Error("expected a retry");
+      return stepLockWait(policy, first.wait, "101:1:a", waitedMs, 0).kind;
+    };
+    expect([after(LOCK_WAIT_POLICY, 20_000), after(PREPARATION_LOCK_WAIT, 20_000), after(PREPARATION_LOCK_WAIT, 55_000)]).toEqual(["give-up", "retry", "give-up"]);
   });
 });

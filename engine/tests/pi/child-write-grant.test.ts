@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { canonicalTempDir, fakeResolvedBase } from "../fixtures/canonical-temp-dir";
 import {
   activatePiChildWriteGrant,
+  grantAttemptTree,
   grantCallerWriteMode,
   childBindingClaims,
   createPiChildWriteGrants,
@@ -229,6 +230,12 @@ describe("grantCallerWriteMode (ADR-0085)", () => {
     const implementation: ActiveChildWriteGrant = { ...active, implementationTask: { taskId: "T3", taskGraphPath: "/graph.json" } };
     expect(grantCallerWriteMode(implementation, modeOf)).toEqual({ taskId: "T3", mode: { kind: "attesting" } });
     expect(asked).toEqual(["T3:write grant T3"]);
+  });
+
+  it("names no tree a child may write in once the TaskGraph of its Task is gone", () => {
+    const taskGraphPath = "/no/such/active_task_graph.json";
+    expect(grantAttemptTree({ ...active, implementationTask: { taskId: "T3", taskGraphPath } }))
+      .toEqual({ kind: "unresolved", reason: `the TaskGraph ${taskGraphPath} is gone` });
   });
 
   it("answers undefined for a phase grant, a cleanup-pending entry or no grant", () => {

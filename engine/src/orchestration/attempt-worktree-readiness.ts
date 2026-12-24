@@ -10,16 +10,19 @@
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { observeSharedRepositoryRoot } from "../attempt-workspace";
 import { subagentDir } from "../config";
 import { unfinishedAttempts } from "../core/attempt-predecessors";
 import { attemptTreeOf } from "../core/attempt-worktree";
-import { attemptWorktreesSetting } from "../core/verification-manifest";
+import { PREPARATION_LOCK_WAIT } from "../core/lock-wait";
+import { attemptWorktreesSetting, isolatesAttempts } from "../core/verification-manifest";
 import type { ImplementationAttemptAuthority, ImplementationAuthorityDigest } from "../core/implementation-completion";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 import type { StateManager } from "../state-manager";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
 import { withLockSync } from "../utils/lock";
+import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
 import { isolatedAttempt, type IsolatedAttempt } from "./attempt-code-root";
 import { describePreparationFailure, firstPrepared, prepareAttempt, preparedCodeRoot, type Prepared } from "./attempt-worktree";
 
@@ -48,6 +51,17 @@ function prepare({ mainTree, attempt }: IsolatedAttempt, directory: string, grap
     : retries;
 }
 
+/**
+ * The main tree of a project whose attempts work in worktrees of their own,
+ * or null when they share it. A harness that makes no worktrees itself asks
+ * before it starts an agent.
+ */
+export function isolatingMainTree(graph: StateManager): DomainResult<CanonicalRepositoryRoot | null, string> {
+  if (!isolatesAttempts(graph.load().verification_manifest)) return success(null);
+  const main = observeSharedRepositoryRoot(graph.getPath());
+  return main.ok ? success(main.root) : failure(main.reason);
+}
+
 const lockOf = (authorityDigest: ImplementationAuthorityDigest): string => {
   mkdirSync(subagentDir(), { recursive: true, mode: 0o700 });
   return join(subagentDir(), `attempt-worktree.${authorityDigest.slice(0, 16)}`);
@@ -67,7 +81,11 @@ export function readyAttemptWorktree({ graph: manager, authority, directory }: A
     const isolated = isolatedAttempt(manager.getPath(), tree.authorityDigest);
     if (!isolated.ok) return isolated;
     if (preparedCodeRoot(isolated.value.mainTree, isolated.value.attempt).ok) return success(null);
-    const prepared = withLockSync(lockOf(tree.authorityDigest), () => prepare(isolated.value, directory, graph, authority.taskId));
+    const prepared = withLockSync(
+      lockOf(tree.authorityDigest),
+      () => prepare(isolated.value, directory, graph, authority.taskId),
+      PREPARATION_LOCK_WAIT,
+    );
     return prepared.ok ? success(null) : failure(describePreparationFailure(prepared.error));
   } catch (cause) {
     return failure(describeCause(cause));

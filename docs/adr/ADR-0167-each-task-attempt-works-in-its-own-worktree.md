@@ -47,7 +47,9 @@ settles as implemented.**
   settlement take the code root from that record, never from the State File's path.
 - **Preparation.** The harness creates the worktree: Claude Code through the rewritten Agent call, Pi through Loom before
   the spawn. Claude Code's hooks for the agent run inside it before Loom has claimed it, so until then the State File of
-  the project whose `.claude/worktrees/agent-*` it is governs it. Loom then sets it to the main tree's HEAD plus its uncommitted files, by the overlay ADR-0038 already uses,
+  the project whose `.claude/worktrees/agent-*` it is governs it. Loom makes Pi's at `.pi/worktrees/agent-*`, the same
+  layout, before the agent's write grant is bound to the directory it starts in; the worktree is the agent's directory
+  even when the spawn declared a subdirectory. Loom then sets it to the main tree's HEAD plus its uncommitted files, by the overlay ADR-0038 already uses,
   and records the resulting tree as the attempt's base. Until that record exists, every tool call of the agent that could
   write is refused, and so is every read of a file: the last commit is not what the main tree holds. Whichever of these
   calls comes first starts the preparation. A failed preparation is an environment fault and spends no attempt. An attempt has one worktree: while
@@ -58,10 +60,9 @@ settles as implemented.**
 - **Finding the graph.** A file of Loom's, in the directory Git keeps for the worktree, names the attempt and a digest of
   its graph's State File path. A hook inside the worktree looks for the State File with that digest in every tree of the
   repository. Git does not say where a main tree is whose Git directory lies elsewhere (a submodule, or a separate Git
-  directory), so there the project that holds `.claude/worktrees/agent-*` is asked too. The path itself is not recorded,
+  directory), so there the project that holds `.claude/worktrees/agent-*` or `.pi/worktrees/agent-*` is asked too. The path itself is not recorded,
   because an agent could then point its hooks at a graph of its own. Claude Code 2.1.354 isolates agents in a submodule, but
-  refuses to where a separate Git directory does not name the tree it belongs to, before any agent starts. Pi's worktrees (step 4) need a layout that answers the
-  same question.
+  refuses to where a separate Git directory does not name the tree it belongs to, before any agent starts.
 - **Dependencies.** `node_modules` is linked package by package, as in ADR-0038, not copied: each copy of this repository's
   would cost about half a gigabyte. The directory itself is real, because the usual ignore rule for it does not match a
   link, and Git would then report the link as the attempt's work. A package of the repository itself is linked to the worktree's own source, so a Task never tests a
@@ -90,7 +91,8 @@ settles as implemented.**
 - **Retries.** A retry gets a new worktree holding the failed attempt's declared files, as it would find them today. The
   base stays that of the first attempt. Claude Code deletes the worktree of an agent that changed nothing, so an
   attempt whose worktree is gone left nothing to carry over: the retry continues the newest earlier one that is still
-  there, or starts from the main tree.
+  there, or starts from the main tree. One that is still there but left every declared file as it started is treated the
+  same: its older base would only turn a later edit in the main tree into a conflict.
 - **Distill.** The Distill Task runs alone after its siblings and uses the same path. Its restore becomes "install
   nothing".
 - **Load.** The runner lock is per tree, so isolated Tasks would run their suites all at once. An agent's worktree therefore
@@ -105,8 +107,12 @@ settles as implemented.**
   for the retry, and swept when its Task settles or the graph closes. A file of Loom's in the directory Git keeps for the
   worktree names its attempt and the graph that owns it, and so does the Git ref that keeps the attempt's base. Git's lock
   carries the same name while the agent works, but Claude Code unlocks a worktree when its agent ends (probed on 2.1.354),
-  so nothing reads it. The sweep finds what a crash left without any other record, drops the `worktree-agent-…` branch
-  Claude Code leaves behind, and one graph never clears another's attempts in the same repository.
+  so whose worktree it is is never read from it. A claim that was cut short leaves the attempt recorded without its lock, and is carried out again. One exception: until an attempt claims a worktree Loom made for Pi, the lock names the process that
+  made it, and a sweep clears it once that process has exited. The sweep finds what a crash left without any other record, drops the `worktree-agent-…` branch
+  Claude Code leaves behind (one that holds a commit the main tree lacks is kept and reported), and one graph never clears another's attempts in the same repository.
+- **Out of Git's sight.** Git lists an agent's worktree as an untracked directory of the main tree unless the project
+  ignores it, and then no baseline of the main tree can be taken. Loom writes a `.gitignore` holding `*` beside the
+  worktrees when there is none.
 
 ### Order of work
 Each step is its own pull request.
@@ -117,8 +123,7 @@ Each step is its own pull request.
 3. Claude Code uses it, behind a project setting that is off by default. One real Wave is run on it. The observers of the
    code root learn which attempt they are asked about, the ports that take it are renamed after it, and the Verification
    Manifest gets its list of ignored files.
-4. Pi uses it, behind the same setting. One real Wave is run on it. Until then a Pi batch is refused while the setting is
-   on: its agents would write to the main tree and settle against worktrees nobody made.
+4. Pi uses it, behind the same setting. One real Wave is run on it.
 5. Containment for Bash, after listing every path the engine's own helpers write during an attempt.
 6. On by default, once a real Wave has passed on both harnesses. Then remove what only the shared tree needed: sibling subtraction, the Run Scope over all live attempts,
    and the shell-text write predictions containment replaces. Guards that protect the State File stay.

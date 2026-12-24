@@ -382,8 +382,8 @@ export async function withLock<T>(lockFile: string, fn: () => T | Promise<T>): P
 }
 
 /** Synchronous counterpart for synchronous filesystem adapters. */
-export function withLockSync<T>(lockFile: string, fn: () => T): T {
-  acquireLockSync(lockFile);
+export function withLockSync<T>(lockFile: string, fn: () => T, policy: LockWaitPolicy = LOCK_WAIT_POLICY): T {
+  acquireLockSync(lockFile, policy);
   try {
     return fn();
   } finally {

@@ -114,6 +114,7 @@ import { dispatchPiSubagentStop } from "./subagent-stop";
 import {
   activatePiChildWriteGrant,
   createPiChildWriteGrants,
+  grantAttemptTree,
   grantCallerWriteMode,
   rejectedChildWriteGrantBlock,
 } from "./child-write-grant";
@@ -130,7 +131,7 @@ import {
 import { piBashCommand, writePiSpawnTask } from "./tool-input";
 import { piWriteTargetPaths } from "../engine/src/core/harness-tool-call";
 import { piAttestedBashDecision, piBashAuthorityDecision } from "./subagent-authority-gate";
-import { currentPiProcessMarker, markPiParentEnvironment, unmarkedSubagentLaunchNotice } from "./subagent-process";
+import { currentPiProcessMarker, markPiParentEnvironment, piProcessRole, unmarkedSubagentLaunchNotice } from "./subagent-process";
 import {
   registerPiEmissionLaunchBridge,
   type PiCheckoutObserver,
@@ -425,6 +426,7 @@ export default function (
           {
             locateEdit: () => piEditSite(safeSessionId, event.input, ctx.cwd),
             grantScope: () => grantWriteScope(granted?.scopeDirs, granted?.grantCwd, ctx.cwd),
+            attemptTree: () => grantAttemptTree(granted),
             // An implementation grant names its Task; an attesting Task's attempt changes nothing (ADR-0085).
             callerWriteMode: () => grantCallerWriteMode(granted),
           },
@@ -664,9 +666,12 @@ export default function (
 
   // ─── Resume Context (before_agent_start) ──────────────────────────────
   // If there's an active task graph in execute phase, inject context
-  // so the LLM knows where we are (equivalent of resume-after-clear).
+  // so the LLM knows where we are (equivalent of resume-after-clear, which
+  // Claude Code runs for the main session only). It tells its reader to
+  // dispatch the Wave, so a child never gets it: a child does its own task.
 
   pi.on("before_agent_start", async (_event, ctx) => {
+    if (piProcessRole(currentPiProcessMarker(), process.pid).kind === "subagent") return;
     const failResumeContext = (reason: string) => {
       const message = `Loom resume context unavailable: ${reason}`;
       process.stderr.write(`loom(pi): ${message}\n`);

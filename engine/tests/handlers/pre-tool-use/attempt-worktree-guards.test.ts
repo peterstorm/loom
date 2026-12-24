@@ -3,7 +3,7 @@
  * through the real handlers: the spawn is rewritten to start in one, the
  * agent's first write waits for it to be prepared, and its edits stay in it.
  */
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SUBAGENT_DIR } from "../../../src/config";
@@ -124,6 +124,15 @@ describe("the first write of an agent in its own worktree", () => {
   });
 });
 
+describe("the order guard beside a worktree that is not ready", () => {
+  it("stands down on the reason, and judges nothing", async () => {
+    const one = await running("on");
+    await fsSessionRegistry.bind(one.sessionId, IMPLEMENTER_TYPE, one.agentId);
+    expect(await guardRedThenGreen(call(one, one.root, "Write", { file_path: join(one.root, ARMED_ARTIFACT), content: "x" }), []))
+      .toMatchObject({ kind: "passthrough", systemMessage: expect.stringContaining("the worktree of its attempt is not ready") });
+  });
+});
+
 describe("a read by an agent in its own worktree", () => {
   const read = (one: ArmedClaudeImplementation, cwd: string, agent_id: string | undefined = one.agentId) =>
     readyWorktree(JSON.stringify({ ...JSON.parse(call(one, cwd, "Read", { file_path: join(cwd, ARMED_ARTIFACT) })) as object, agent_id }), []);
@@ -145,6 +154,20 @@ describe("a read by an agent in its own worktree", () => {
     const one = await running("on");
     rmSync(one.statePath);
     expect(await read(one, worktree(one.root))).toEqual({ kind: "block", message: expect.stringContaining("Reads stay blocked") });
+  });
+
+  it("is refused while the session's agents cannot be read, and the main session's is not", async () => {
+    const one = await running("on");
+    const roster = join(SUBAGENT_DIR, `${one.sessionId}.active`);
+    rmSync(roster);
+    mkdirSync(roster);
+    writeFileSync(join(roster, "entry"), "");
+    try {
+      expect(await read(one, one.root)).toEqual({ kind: "block", message: expect.stringContaining(`cannot check ${roster}`) });
+      expect(await readyWorktree(JSON.stringify({ session_id: one.sessionId, tool_name: "Read", tool_input: {}, cwd: one.root }), [])).toEqual({ kind: "allow" });
+    } finally {
+      rmSync(roster, { recursive: true });
+    }
   });
 
   it("passes for every other caller, and prepares nothing", async () => {
@@ -212,6 +235,17 @@ describe("shouldBlockDirectEdit with an attempt's worktree", () => {
 
   it("admits the worktree's own files, a .gitignore among them", () => {
     expect(decide(targets("/repo/.claude/worktrees/a/src/x.ts", "/repo/.claude/worktrees/a/.gitignore"))).toEqual({ kind: "allow" });
+  });
+
+  it("holds a scoped grant to its directories inside the worktree too", () => {
+    const scoped = (path: string) => shouldBlockDirectEdit(
+      "Write", sessionIdOf("confined"), () => true, () => [{ agentId: agentIdOf("pi-grant-abcdef0123456789"), agentType: null }],
+      {
+        locateEdit: () => ({ repository: { kind: "resolved", roots: ["/repo"], protectedRoots: ["/loom"] }, targets: targets(path) }),
+        attemptTree: () => TREE, grantScope: () => ({ kind: "resolved", dirs: [`${TREE.worktree}/src`] }),
+      },
+    );
+    expect([scoped(`${TREE.worktree}/src/x.ts`).kind, scoped(`${TREE.worktree}/docs/x.md`).kind, scoped("/repo/src/x.ts").kind]).toEqual(["allow", "block", "block"]);
   });
 
   it("refuses when the worktree or a target cannot be told", () => {
