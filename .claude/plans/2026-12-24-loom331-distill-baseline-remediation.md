@@ -14,6 +14,14 @@
   settlement case, a retry that runs only another file, settled as implemented there.
 - Sibling: a baseline run that fails and reports no file was dropped silently; it now refuses the baseline too.
 
+## Second round
+
+- Review run: `.claude/reviews/review-and-fix-runs/rf-331-c5-fix`, over the repair. One surviving critical, no advisory.
+- `group.empty-list-counts`: `code-reviewer-1`. A report that lists no file counted as one that reported its files, so a
+  failed run whose filter matched nothing cleared a crashed baseline and met the rerun a retry owes. The epoch reading
+  now treats it as a run that reported nothing, for all three judges over it.
+- Selected check: `project:distill-baseline-repair`. Historical RED: the new cases over such a run fail without the fix.
+
 ## Advisories
 
 Accepted and repaired here, but one. Deferred: `silent-failure-hunter-3`. An environment block records no baseline

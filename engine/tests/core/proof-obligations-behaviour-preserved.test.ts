@@ -215,6 +215,11 @@ describe("behaviour-preserved over a red baseline (ADR-0177)", () => {
     expect(parseObservedProofEvidence({ ...OBSERVED, distillBaseline: { kind: "unproven", gap } })).toMatchObject({ ok: false });
   });
 
+  it("refuses an observation whose only fault is a plain field", () => {
+    expect(parseObservedProofEvidence(OBSERVED)).toMatchObject({ ok: true });
+    expect(parseObservedProofEvidence({ ...OBSERVED, newTestEvidence: 3 })).toEqual({ ok: false, errors: ["newTestEvidence must be a string when present"] });
+  });
+
   it("names what is wrong with a red gap, and nothing that is right", () => {
     const parsed = parseObservedProofEvidence({ ...OBSERVED, distillBaseline: { kind: "unproven", gap: { ...RED, files: [] } } });
     expect(parsed).toMatchObject({ ok: false, errors: [expect.stringContaining("distillBaseline.gap.files")] });

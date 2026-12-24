@@ -303,6 +303,8 @@ describe("readImplementationEpoch: a run that shows no file never qualifies, and
   it.each<[Step, readonly { index: number; exit: number }[]]>([
     ["legacy-red", [{ index: 0, exit: 1 }]],
     ["legacy-green", []],
+    ["fileless-red", [{ index: 0, exit: 1 }]],
+    ["fileless-green", []],
     ["untrusted-red", []],
   ])("%s is an untrusted run, a failure only when it is known to have failed", (step, failures) => {
     const epoch = read([step]);

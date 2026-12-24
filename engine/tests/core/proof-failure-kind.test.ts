@@ -6,7 +6,7 @@
 import { lintFindingOf } from "../../src/core/changed-file-lint";
 import { describe, expect, it } from "vitest";
 import { proofFailureKind } from "../../src/core/implementation-completion";
-import { contractViolatedFailureKind, type ProofFailure } from "../../src/core/proof-obligations";
+import { contractViolatedFailureKind, parseProofFailure, type ProofFailure } from "../../src/core/proof-obligations";
 
 type Case = Readonly<{ failure: ProofFailure; label: string }>;
 
@@ -80,6 +80,16 @@ const CASES: { readonly [Kind in ProofFailure["kind"]]: Case } = {
 describe("proofFailureKind", () => {
   it.each(Object.entries(CASES))("mints the receipt label for %s", (_kind, { failure, label }) => {
     expect(proofFailureKind(failure)).toBe(label);
+  });
+
+  it.each(Object.entries(CASES))("reads a stored %s back", (_kind, { failure }) => {
+    expect(parseProofFailure(JSON.parse(JSON.stringify(failure)))).toEqual({ ok: true, value: failure });
+  });
+
+  it("reads a test-files-pass failure back with the exit of the run it names, and refuses exit 0", () => {
+    const failure = (exit: number) => ({ kind: "test-files-pass-unproven", gap: { kind: "runner-exit-nonzero", run: { index: 3, command: "run" }, exit } });
+    expect(parseProofFailure(failure(2))).toEqual({ ok: true, value: failure(2) });
+    expect(parseProofFailure(failure(0))).toMatchObject({ ok: false });
   });
 
   it("names an I6 failure by its unmet step", () => {
