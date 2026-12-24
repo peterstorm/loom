@@ -21,7 +21,7 @@ export type RemovalRead =
   | Readonly<{ ok: true; value: RemovalSources }>
   | Readonly<{ ok: false; error: string }>;
 
-const SOURCE_FILE: ScanSubject = Object.freeze({ noun: "file", unknown: "whether it references a removal is unknown" });
+const SOURCE_FILE: ScanSubject = Object.freeze({ noun: "file", unknown: "whether a declared removal or reshape breaks it is unknown" });
 
 /** The read of a scope that names nothing: no file. */
 export const nothingRead = (scope: RemovalReadScope): RemovalRead => ({ ok: true, value: Object.freeze({ scope, texts: new Map() }) });

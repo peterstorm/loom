@@ -1,9 +1,9 @@
 /**
  * Decompose admission's decision: given a parsed decomposition and what the
  * shell observed of the run (the plan's binding verdict and obligations, the
- * repository's pinning tests, the files a declared Removal can break), every
- * defect that keeps it from being installed, or none (ADR-0129, loom#328,
- * loom#300, loom#346, loom#365).
+ * repository's pinning tests, the files a declared Removal or Type Reshape can
+ * break), every defect that keeps it from being installed, or none (ADR-0129,
+ * loom#328, loom#300, loom#346, loom#365, loom#375).
  *
  * The shell (`handlers/helpers/decompose-admission.ts`) parses the reply once,
  * observes the plan and the repository for the Tasks that parsed, and hands
@@ -24,6 +24,7 @@ import {
 } from "./pinning-tests";
 import {
   fileRemovals,
+  readScopeWith,
   removalProblems,
   removalReadScope,
   renderRemovalProblem,
@@ -31,6 +32,7 @@ import {
   type RemovalSources,
   type RemovalTaskView,
 } from "./removals";
+import { renderReshapeProblem, reshapeProblems, type ReshapeTaskView } from "./type-reshapes";
 
 /** What the shell observed for one parsed decomposition. */
 export type AdmissionEvidence = Readonly<{
@@ -65,15 +67,19 @@ const removalView = (task: DecomposeTask): RemovalTaskView => ({
   removals: [...task.removed_symbols, ...fileRemovals(task.deleted_files)],
 });
 
-/** The repository files the shell reads for the roster's Removals. */
+/** A Task's Type Reshapes, with what may answer them. */
+const reshapeView = (task: DecomposeTask): ReshapeTaskView =>
+  ({ id: task.id, wave: task.wave, fileList: task.file_list, deletedFiles: task.deleted_files, reshapes: task.reshaped_types });
+
+/** The repository files the shell reads for the roster's Removals and Type Reshapes. */
 export const removalScanScope = (decompose: DecomposeInput): RemovalReadScope =>
-  removalReadScope(decompose.tasks.map(removalView));
+  readScopeWith(removalReadScope(decompose.tasks.map(removalView)), decompose.tasks.flatMap((task) => task.reshaped_types.map(({ path }) => path)));
 
 /**
  * Every defect of a parsed decomposition against its evidence: the binding
  * errors, then the unanswered, doubled or unissued plan obligations, then the
- * pinning problems, then the Removal problems. Each check reads one
- * source, so no defect is named twice.
+ * pinning problems, then the Removal problems, then the Type Reshape problems.
+ * Each check reads its own declarations, so no defect is named twice.
  */
 export function decideDecomposition(decompose: DecomposeInput, evidence: AdmissionEvidence): DecompositionVerdict {
   const defects = nonEmpty([
@@ -84,6 +90,7 @@ export function decideDecomposition(decompose: DecomposeInput, evidence: Admissi
     ).map(renderPlanObligationProblem),
     ...pinningTestProblems(decompose.tasks.map(pinningView), evidence.pinning).map(renderPinningProblem),
     ...removalProblems(decompose.tasks.map(removalView), evidence.removalSources).map(renderRemovalProblem),
+    ...reshapeProblems(decompose.tasks.map(reshapeView), evidence.removalSources).map(renderReshapeProblem),
   ]);
   return defects === null ? { ok: true } : { ok: false, defects };
 }
