@@ -54,9 +54,14 @@ export type RegisteredStandaloneProgram = RegisteredStandaloneSuccessorProgram |
   authority: unknown;
 }>);
 
+/** The kinds whose start input has a shape, and a parser, of its own. */
+const OWN_INPUT_KINDS = [FIX_REVIEW_KIND, CONTRACT_REVIEW_KIND] as const;
+type OwnInputKind = (typeof OWN_INPUT_KINDS)[number];
+const hasOwnInput = (kind: StandaloneReviewKind): kind is OwnInputKind => OWN_INPUT_KINDS.some((own) => own === kind);
+
 /** A review of what the branch changed, or of named files. */
 export type BranchReviewStartInput = Readonly<{
-  kind: Exclude<StandaloneReviewKind, typeof FIX_REVIEW_KIND | typeof CONTRACT_REVIEW_KIND>; files: readonly string[] | null; dryRun: boolean;
+  kind: Exclude<StandaloneReviewKind, OwnInputKind>; files: readonly string[] | null; dryRun: boolean;
 }>;
 
 /** A review of one Acceptance Contract before its freeze (ADR-0170). `files` are that contract's, never what the branch changed. */
@@ -141,7 +146,7 @@ export function parseStandaloneStartInput(raw: unknown): ProgramParse<Registered
     return { ok: false, message: "standalone-review input must contain exactly kind, files, and dryRun" };
   }
   const kind = parseStandaloneReviewKind(raw.kind);
-  if (kind === null || kind === FIX_REVIEW_KIND || kind === CONTRACT_REVIEW_KIND) return { ok: false, message: "standalone-review kind is invalid" };
+  if (kind === null || hasOwnInput(kind)) return { ok: false, message: "standalone-review kind is invalid" };
   if (raw.files !== null && (!Array.isArray(raw.files) || raw.files.length === 0 ||
       raw.files.some((path) => typeof path !== "string" || path.length === 0))) {
     return { ok: false, message: "standalone-review files must be null or a non-empty string array" };

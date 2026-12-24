@@ -10,9 +10,12 @@ import { observeOwedContractReviews, prepareContractReviewStart, startPreparedCo
 import { keepCompletion } from "../../../../src/handlers/helpers/programs/branch-review-record";
 import { parseRegistration, parseStandaloneStartInput } from "../../../../src/handlers/helpers/programs/registration";
 import { resumeStandaloneFacade } from "../../../../src/handlers/helpers/programs/standalone";
+import { standalonePackets } from "../../../../src/handlers/helpers/programs/standalone-requests";
+import { classifyScope } from "../../../../src/core/scope-classification";
 import { createRunDirectory } from "../../../../src/orchestration/run-directory-handle";
 import { StateManager } from "../../../../src/state-manager";
 import type { LoomStatus } from "../../../../src/types";
+import { resolveEmissionEnvironment } from "../../../../src/utils/emission-environment";
 import { spawnGit, type GitSpawn } from "../../../../src/utils/git-execution-policy";
 import { contract, stateFileJson, surface } from "../../../fixtures/contract-status-fixtures";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
@@ -205,6 +208,43 @@ describe("a contract review", () => {
     expect(await refusal(FILES)).toMatchObject({ kind: "error" });
     rmSync(await statePathOf(root));
     expect(await refusal(FILES)).toMatchObject({ kind: "error", message: expect.stringContaining("reads its contract from the TaskGraph") });
+  });
+
+  it("is started by the command status prints, and leaves every other kind its own start", async () => {
+    const root = await project();
+    const unused = (): never => { throw new Error("an unannounced parent probes no route"); };
+    const rolesOf = async (run: string, input: unknown) => {
+      const printed: string[] = [];
+      const emission: Emission = {
+        environment: resolveEmissionEnvironment({ env: {}, bindingDir: join(root, "runs") }),
+        routeGateFacts: unused, probe: unused, reviewRequestExpanders: new Set(),
+        output: { stdout: (text) => { printed.push(text); }, stderr: () => {} },
+      };
+      await inDirectory(root, () =>
+        orchestrationHandler(() => emission)(JSON.stringify(input), ["start", "standalone-review", "--runs-root", join(root, "runs"), "--run", run]));
+      return (JSON.parse(printed.join("")) as { requests: Requests }).requests.map(({ authority }) => authority.role);
+    };
+    expect(await rolesOf("contract-1", START)).toEqual([...CONTRACT_REVIEWERS]);
+    expect(await rolesOf("code-1", { ...START, kind: "code", files: ["README.md"] })).toContain("code-reviewer");
+  });
+
+  it("never goes out without the contract its reviewers judge", async () => {
+    const root = await project();
+    await inDirectory(root, async () => {
+      expect(() => standalonePackets("contract-1", classifyScope("contract", FILES, new Set(), 0), FILES, headOf(root)))
+        .toThrow("a review of this kind needs the lens its start prepares");
+    });
+  });
+
+  it("leaves the inputs of the other kinds to their own parsers", () => {
+    expect(parseStandaloneStartInput({ kind: "fix", files: null, dryRun: false }))
+      .toMatchObject({ ok: false, message: expect.stringContaining("a Fix Review's input is exactly kind \"fix\"") });
+    expect(parseStandaloneStartInput({ kind: "deep", files: null, dryRun: false })).toEqual({ ok: false, message: "standalone-review kind is invalid" });
+    for (const files of [null, ["plan.md", "other.md"]]) {
+      expect(parseStandaloneStartInput({ kind: "plan-design", files, dryRun: false })).toMatchObject({ ok: false, message: expect.stringContaining("requires files to name exactly") });
+    }
+    expect(parseStandaloneStartInput({ kind: "plan-design", files: ["plan.md"], dryRun: false })).toMatchObject({ ok: true });
+    expect(parseStandaloneStartInput({ kind: "code", files: null, dryRun: false })).toEqual({ ok: true, value: { kind: "code", files: null, dryRun: false } });
   });
 
   it("never takes its files from the change", () => {
