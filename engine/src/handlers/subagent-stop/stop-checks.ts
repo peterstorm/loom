@@ -123,6 +123,9 @@ import { ACCEPTANCE_STOP_CHECK_MAX_BLOCKS, NO_BLOCKS_ISSUED, type StopCheckShell
 /** The longest runner output tail a blocked agent is shown, per check. */
 const OUTPUT_TAIL_CHARS = 4_000;
 
+/** The longest last line of runner output a note carries. */
+const OUTPUT_END_CHARS = 200;
+
 const CAPS: StopCheckBlockCaps = Object.freeze({
   acceptance: ACCEPTANCE_STOP_CHECK_MAX_BLOCKS,
   affected: AFFECTED_STOP_CHECK_MAX_BLOCKS,
@@ -260,6 +263,12 @@ const IDLE: CheckResult = Object.freeze({ kind: "idle" });
 const tail = (text: string): string => text.length <= OUTPUT_TAIL_CHARS ? text : `…${text.slice(-OUTPUT_TAIL_CHARS)}`;
 const runnerOutput = (run: Extract<CompletionCheckRunnerResult, { ok: true }>): string =>
   tail([run.value.diagnostics.stdoutTail, run.value.diagnostics.stderrTail].filter((part) => part.trim() !== "").join("\n"));
+
+/** The last line the runner printed, for a note: a crash or a lost test is explained there and not in the report. */
+function outputEnd(run: Extract<CompletionCheckRunnerResult, { ok: true }>): string {
+  const last = runnerOutput(run).trimEnd().split("\n").at(-1)?.trim() ?? "";
+  return last === "" ? "" : `; its output ends: ${last.slice(0, OUTPUT_END_CHARS)}`;
+}
 
 const acceptanceNote = (taskId: string, why: string): CheckResult => Object.freeze({
   kind: "undecided",
@@ -467,7 +476,7 @@ async function runAffected(
     case "unobservable":
       return note("no-readable-report", verdict.reason);
     case "failed-exit":
-      return note("failed-exit", `exit code ${String(verdict.exitCode)}`);
+      return note("failed-exit", `exit code ${String(verdict.exitCode)}${outputEnd(run)}`);
     case "failing": {
       const output = runnerOutput(run);
       const attribution = Object.freeze({ declared: [...declared, ...affectedRunnerFiles(plan.command.cwd, plan.selections)], repositoryRoot: root });

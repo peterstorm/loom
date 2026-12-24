@@ -42,11 +42,11 @@ import {
   type StopCheckName,
 } from "./affected-stop-check-types";
 import { ANCHOR_FORM, unanchoredReason } from "./acceptance-contract/anchor-rule";
-import { classifyReportTestcase, type ReportTestcaseClass } from "./acceptance-contract/gate";
+import { classifyReportTestcase, type AcceptanceExpectation, type ReportTestcaseClass } from "./acceptance-contract/gate";
 import { freeze, nonEmpty } from "./acceptance-contract/kernel";
 import type { NonEmpty } from "./orchestration-contract";
 import { attributeReportedFile } from "./report-file-attribution";
-import { classLevelErrorOf, describeClassLevelError, reportedException, type FailedReportTestcase } from "./structured-test-report";
+import { classLevelErrorOf, describeClassLevelError, reportedException, type FailedReportTestcase, type JunitTestcasesResult } from "./structured-test-report";
 import { blocksRemainingLine } from "./task-record";
 
 // --- Judging an affected run ---
@@ -82,8 +82,8 @@ export type FinishedRunVerdict = AffectedRunVerdict | Readonly<{ kind: "failed-e
  * it. A failure in the report explains the exit, an excused one included, so
  * what else such a run lost goes unseen (ADR-0028).
  */
-export function judgeFinishedRun(exitCode: number | null, ...report: Parameters<JudgeAffectedRunFn>): FinishedRunVerdict {
-  const verdict = judgeAffectedRun(...report);
+export function judgeFinishedRun(exitCode: number | null, projection: JunitTestcasesResult, expectation: AcceptanceExpectation): FinishedRunVerdict {
+  const verdict = judgeAffectedRun(projection, expectation);
   return verdict.kind === "passed" && exitCode !== 0 ? freeze({ kind: "failed-exit", exitCode }) : verdict;
 }
 
