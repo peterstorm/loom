@@ -119,19 +119,42 @@ const sameClaim = (one: RejectedAttemptFinding, other: RejectedAttemptFinding): 
 const samePlace = (one: RejectedAttemptFinding, other: RejectedAttemptFinding): boolean =>
   one.location?.file === other.location?.file && one.location?.line === other.location?.line;
 
+/** Whether an admitted finding in other words answers for `refused`: on the same line of the same file, and only a critical for what is not known to be an advisory. A remark does not say what became of a blocker. */
+const answersInOtherWords = (refused: RejectedAttemptFinding) => (admitted: RejectedAttemptFinding): boolean =>
+  typeof refused.location?.line === "number" && samePlace(admitted, refused) &&
+  (refused.severity === "advisory" || admitted.severity === "critical");
+
+const NO_LINE = Number.MAX_SAFE_INTEGER;
+const OTHER_FILE = Number.MAX_VALUE;
+
+/** The lines between two places. One without a line is farther than any line of its file, and another file is farther still. */
+function distance(one: RejectedAttemptFinding, other: RejectedAttemptFinding): number {
+  if (one.location?.file !== other.location?.file) return OTHER_FILE;
+  const [here, there] = [one.location?.line ?? null, other.location?.line ?? null];
+  return here === null || there === null ? NO_LINE : Math.abs(here - there);
+}
+
+const nearestTo = (moved: RejectedAttemptFinding, open: readonly RejectedAttemptFinding[]): RejectedAttemptFinding | undefined =>
+  open.filter((finding) => sameClaim(finding, moved)).sort((one, other) => distance(one, moved) - distance(other, moved)).at(0);
+
 /**
- * Whether an admitted finding answers for `refused`, one of those `reported`.
- * One with the same claim does, wherever it now points, unless that is where
- * another reported finding has the claim: it then answers for that one. One in
- * other words does on the same line of the same file. Only a critical there
- * answers for what is not known to be an advisory: a remark does not say what
- * became of a blocker.
+ * The `reported` findings no admitted one answers for. One that repeats a claim
+ * at its place answers for that finding. One that moved a claim answers for one
+ * finding with it, the nearest, so a claim made at two places needs two
+ * answers. One whose claim nobody reported may answer in other words; a
+ * repeated claim says nothing of its neighbour on the same line.
  */
-const answersFor = (refused: RejectedAttemptFinding, reported: readonly RejectedAttemptFinding[]) => (admitted: RejectedAttemptFinding): boolean =>
-  sameClaim(admitted, refused)
-    ? samePlace(admitted, refused) || !reported.some((other) => sameClaim(other, refused) && samePlace(other, admitted))
-    : typeof refused.location?.line === "number" && samePlace(admitted, refused) &&
-      (refused.severity === "advisory" || admitted.severity === "critical");
+function unanswered(reported: readonly RejectedAttemptFinding[], admitted: readonly RejectedAttemptFinding[]): readonly RejectedAttemptFinding[] {
+  const repeats = (answer: RejectedAttemptFinding, finding: RejectedAttemptFinding): boolean => sameClaim(answer, finding) && samePlace(answer, finding);
+  const moved = admitted.filter((answer) => !reported.some((finding) => repeats(answer, finding)));
+  const reworded = admitted.filter((answer) => !reported.some((finding) => sameClaim(answer, finding)));
+  return moved
+    .reduce<readonly RejectedAttemptFinding[]>((open, answer) => {
+      const nearest = nearestTo(answer, open);
+      return open.filter((finding) => finding !== nearest);
+    }, reported.filter((finding) => !admitted.some((answer) => repeats(answer, finding))))
+    .filter((finding) => !reworded.some(answersInOtherWords(finding)));
+}
 
 /** What is still open of a refused attempt. `unreadable` counts the entries only its transcript can tell, or the least there are of them where the answer had no findings list. */
 export type UnansweredFindings =
@@ -154,7 +177,7 @@ export function unansweredFindings(refused: Uint8Array, admitted: Uint8Array): U
   const answer = readRejectedAttemptFindings(admitted);
   if (answer.kind === "guessed") return null;
   const { kind, readable, unreadable } = readRejectedAttemptFindings(refused);
-  const findings = nonEmpty(readable.filter((finding) => !answer.readable.some(answersFor(finding, readable))));
+  const findings = nonEmpty(unanswered(readable, answer.readable));
   if (findings !== null) return Object.freeze({ kind: "findings", findings, unreadable });
   const unread = unreadable > 0 || (kind === "guessed" && readable.length === 0);
   return unread ? Object.freeze({ kind: "unread", unreadable }) : null;

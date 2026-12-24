@@ -5,7 +5,7 @@
  * ref of the attempt's base, so a sweep finds both after a crash. While its
  * agent works, Git's lock keeps the worktree from being pruned. Pure.
  */
-import type { TaskGraph } from "../types";
+import type { Task, TaskGraph } from "../types";
 import { attemptLabel, attemptNamedAfter, spelledAttempt, type AttemptGraph, type AttemptName } from "./attempt-name";
 import type { ImplementationAuthorityDigest } from "./implementation-completion";
 import { parseHostIdentity, renderHostIdentity, type HostIdentity } from "./roster-liveness";
@@ -18,12 +18,30 @@ const sameAttempt = (left: AttemptName, right: AttemptName): boolean => spelledA
 /** The tree a Task's code is in: the main tree, or the worktree of its live attempt. */
 export type AttemptTree = Readonly<{ kind: "main" }> | Readonly<{ kind: "worktree"; authorityDigest: ImplementationAuthorityDigest }>;
 
-/** Before and after an attempt a Task's code is what the main tree holds: a settled attempt's files are installed there. */
+/** Before and after an attempt a Task's code is what the main tree holds. A settled attempt's files are installed there only when it was implemented ({@link latestAttemptOf}). */
 export function attemptTreeOf(graph: Pick<TaskGraph, "tasks" | "verification_manifest">, taskId: string): AttemptTree {
   const attempt = graph.tasks.find(({ id }) => id === taskId)?.active_implementation_attempt;
   return attempt === undefined || !isolatesAttempts(graph.verification_manifest)
     ? { kind: "main" }
     : { kind: "worktree", authorityDigest: attempt.authorityDigest };
+}
+
+/** A Task's latest attempt, and whether {@link attemptTreeOf} names a tree that holds its code. */
+export type LatestAttempt = Readonly<{ attempt: ImplementationAuthorityDigest; reachable: boolean }>;
+
+/**
+ * The attempt in flight, even before its first stop, else the last one settled;
+ * null when the Task was never attempted. A shared tree holds every attempt's
+ * code. An isolated one's reaches the main tree only once it was implemented: a
+ * worktree kept for the retry may still hold any other's, but nothing that asks
+ * by Task reads it.
+ */
+export function latestAttemptOf(graph: Pick<TaskGraph, "verification_manifest">, task: Task): LatestAttempt | null {
+  const live = task.active_implementation_attempt;
+  if (live !== undefined) return { attempt: live.authorityDigest, reachable: true };
+  const settled = task.implementation_attempt_history?.at(-1);
+  return settled === undefined ? null
+    : { attempt: settled.authorityDigest, reachable: !isolatesAttempts(graph.verification_manifest) || settled.transition === "implemented" };
 }
 
 const BASE_REFS = "refs/loom/attempt/";

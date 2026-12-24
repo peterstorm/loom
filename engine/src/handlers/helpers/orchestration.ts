@@ -692,7 +692,7 @@ function skeletonStatusObservation(
 /** What the stops of the current Wave's attempts left open (ADR-0171). */
 function openStopChecksObservation(parsedGraph: ReturnType<typeof parseStatusGraph>): OpenStopChecksReport {
   if (!parsedGraph.ok) return openStopChecksNotObserved(`protected graph unavailable: ${parsedGraph.error}`);
-  const observed = tasksWithOpenChecks(parsedGraph.value).map(({ taskId, attempt }) => ({ taskId, open: readOpenStopChecks(attempt) }));
+  const observed = tasksWithOpenChecks(parsedGraph.value).map(({ taskId, attempt, reachable }) => ({ taskId, reachable, open: readOpenStopChecks(attempt) }));
   return openStopChecksReport(observed, LOOM_COMMANDS);
 }
 

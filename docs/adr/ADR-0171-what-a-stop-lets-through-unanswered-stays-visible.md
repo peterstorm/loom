@@ -46,7 +46,9 @@ runs the Task mutation check, and only a Wave check the project declares runs th
 - **Where.** `<runtime directory>/open-stop-checks/<attempt authority digest>.json`, in a store the idle sweep
   leaves alone: a swept record would read as "nothing open".
 - **Answering later.** `helper mutation-check` and `helper owner-check` update their own entry when the last stop
-  left it open. They never add one.
+  left it open. They never add one. When attempts are isolated and the last one ended without being installed, the
+  helpers read the main tree, which does not hold its files: they leave the entry and say so, and status names no
+  command for it.
 - **What status shows.** Attempted Tasks of the current execute Wave that its Wave Gate has not completed, each check
   with its standing and what can still answer it. A record that cannot be read is named, never read as empty.
   Status names them and blocks nothing: `next` is the same with and without them.

@@ -4,7 +4,8 @@
  * bash, else `sh`, and only bash started under its own name reads `BASH_ENV`.
  */
 import { spawnSync } from "node:child_process";
-import { getShellConfig, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, getShellConfig, hasTrustRequiringProjectResources, ProjectTrustStore, SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { NonEmpty } from "../engine/src/core/orchestration-contract/identity";
 import { describeCause } from "../engine/src/utils/describe-cause";
 
 const PROBE_TIMEOUT_MS = 10_000;
@@ -24,10 +25,18 @@ export function bashEnvFault({ shell, args }: Readonly<{ shell: string; args: re
     : `Pi's shell ${shell} failed on an empty command: ${probe.stderr.trim() || `it exited with ${probe.status ?? probe.signal}`}`;
 }
 
-/** The same for the shell of a child that Pi starts in `directory`, whose project settings it reads there. */
+/** Whether a child in `directory` reads the project's own settings. A stored decision is taken as the child's, though a flag or an extension there could override it. Without one it may go either way. */
+function projectSettingsRead(directory: string): NonEmpty<boolean> {
+  const trusted = hasTrustRequiringProjectResources(directory) ? new ProjectTrustStore(getAgentDir()).get(directory) : true;
+  return trusted === null ? [true, false] : [trusted];
+}
+
+/** The same for the shell of a child that Pi starts in `directory`: the first fault of a shell it may use there. */
 export function childShellFault(directory: string): string | null {
   try {
-    return bashEnvFault(getShellConfig(SettingsManager.create(directory).getShellPath()));
+    const shells = projectSettingsRead(directory).map((projectTrusted) =>
+      getShellConfig(SettingsManager.create(directory, getAgentDir(), { projectTrusted }).getShellPath()));
+    return shells.map(bashEnvFault).find((fault) => fault !== null) ?? null;
   } catch (cause) {
     return `Pi's shell cannot be told: ${describeCause(cause)}`;
   }

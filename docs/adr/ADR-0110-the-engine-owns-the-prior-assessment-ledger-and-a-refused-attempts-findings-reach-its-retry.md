@@ -145,7 +145,8 @@ most of them to that bound.
     critical whose claim lacked its quote.
   - A finished run's `done` action reports, as `unansweredFindings`, what a refused attempt reported and its own
     admitted retry does not account for: neither the same claim nor the same line of the same file, where only a
-    critical accounts for a finding that is not known to be an advisory. A claim made at two places needs two answers.
+    critical accounts for a finding that is not known to be an advisory. A claim made at two places needs two answers:
+    one that moved answers for the nearest place only, and a repeated claim is no answer to another on its line.
     An answer in which nothing could be read is open as a whole, and a run that cannot be read says so. An answer
     that was guessed at and whose every guessed finding is accounted for is not open: that would mark every retry of
     a broken answer, and the note already quoted the answer to the retry. An archived v1 run reports nothing.

@@ -136,7 +136,7 @@ describe("contractUnderReview", () => {
     expect(contractUnderReview(graph(written), [...FILES].reverse())).toEqual({ ok: true, value: CT1 });
   });
 
-  it.each([[[INGRESS.types]], [[...FILES, "src/extra.ts"]], [[]]])("refuses %j, naming the declared contracts", (files) => {
+  it.each([[[INGRESS.types]], [[...FILES, "src/extra.ts"]], [[...FILES, INGRESS.types]], [[]]])("refuses %j, naming the declared contracts", (files) => {
     expect(refusal(graph(written), files))
       .toBe(`a contract review's files are exactly one Acceptance Contract's (CT-1: ["${INGRESS.types}","${INGRESS.acceptance}"])`);
   });

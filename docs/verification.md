@@ -352,7 +352,7 @@ A stop can proceed although a check did not decide, or although one failed: at i
 
 - **Standing.** `undecided` with its reason, or `failed`. A check that had nothing to answer is not listed, nor an owner check whose findings another Task answers, nor lint: the settlement lints the same files. `stop checks` stands for all of them when the stop crashed as a whole.
 - **Kept per attempt.** Each stop replaces what the attempt's last one left, on Claude Code and on Pi. A new attempt starts with none, and a superseded agent that stops late changes only its own. The record is `<LOOM_SUBAGENT_DIR>/open-stop-checks/<attempt digest>.json`.
-- **Answering one.** `helper mutation-check` or `helper owner-check` run after the stop updates its own line. No later run updates the other lines.
+- **Answering one.** `helper mutation-check` or `helper owner-check` run after the stop updates its own line, unless attempts are isolated and that attempt was never installed: the helper reads the main tree, which does not hold its files, and the Task's next attempt is checked anew. No later run updates the other lines.
 - **Never blocking, and not completion evidence.** Status names them and its next action does not change. Settlement, Proof, receipts and the Wave Gate never read them.
 - **`not observed`** means status could not load the TaskGraph. A record that cannot be read is named with its reason.
 

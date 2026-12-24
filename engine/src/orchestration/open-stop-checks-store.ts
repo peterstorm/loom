@@ -12,9 +12,9 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { PERSISTENT_SUBAGENT_STORES } from "../config";
 import type { ImplementationAuthorityDigest } from "../core/implementation-completion";
+import { latestAttemptOf } from "../core/attempt-worktree";
 import {
   findingStanding,
-  latestAttemptOf,
   openStopChecksJson,
   parseOpenStopChecks,
   restated,
@@ -56,7 +56,8 @@ export function keepOpenStopChecks(attempt: ImplementationAuthorityDigest, open:
 /**
  * The Task ran `check` again and it came to `finding`: the open entry of its
  * latest attempt stands as that says, or is closed. Nothing changes when that
- * attempt's last stop did not leave it open. The line to print when the record
+ * attempt's last stop did not leave it open, or when the run read a tree that
+ * attempt's code never reached. The line to print when the record
  * could not be brought up to date, or null.
  */
 export function restateOpenStopCheck(
@@ -71,9 +72,13 @@ export function restateOpenStopCheck(
 
 function restate(graph: TaskGraph, taskId: string, check: "mutation" | "owner", standing: OpenStanding | null): string | null {
   const task = graph.tasks.find(({ id }) => id === taskId);
-  const attempt = task === undefined ? null : latestAttemptOf(task);
-  if (attempt === null) return null;
+  const latest = task === undefined ? null : latestAttemptOf(graph, task);
+  if (latest === null) return null;
+  const { attempt, reachable } = latest;
   const open = readOpenStopChecks(attempt);
   if (!open.ok) return open.error;
-  return open.value.some((entry) => entry.check === check) ? keepOpenStopChecks(attempt, restated(open.value, check, standing)) : null;
+  if (!open.value.some((entry) => entry.check === check)) return null;
+  return reachable
+    ? keepOpenStopChecks(attempt, restated(open.value, check, standing))
+    : `this run read the main tree, and the files of ${taskId}'s last attempt were never installed there`;
 }

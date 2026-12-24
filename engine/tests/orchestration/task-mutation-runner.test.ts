@@ -276,13 +276,13 @@ describe("the limits runs get (ADR-0172)", () => {
     expect([late.limits, just.limits]).toEqual([[], [30_000]]);
   });
 
-  it("asks a quick test under that test's own limit", async () => {
+  it("asks a quick test under that test's own limit, once a first run without it has built the worktree", async () => {
     const [quick, wide] = [kills(1), kills(1)];
     await runFileMutantsQuickFirst({ quick: [{ run: quick.run, limitMs: 31_000 }], affected: wide.run }, FILE, SOURCE, NO_CONTRACTS, wide.budget(10_000_000, 240_000));
-    expect(quick.limits).toEqual(eachMutant(31_000));
+    expect(quick.limits).toEqual([240_000, ...eachMutant(31_000).slice(1)]);
     const tight = kills(1);
-    await runFileMutantsQuickFirst({ quick: [{ run: tight.run, limitMs: 31_000 }], affected: tight.run }, FILE, SOURCE, NO_CONTRACTS, tight.budget(30_999, 240_000));
-    expect(tight.limits[0]).toBe(30_999);
+    await runFileMutantsQuickFirst({ quick: [{ run: tight.run, limitMs: 31_000 }], affected: tight.run }, FILE, SOURCE, NO_CONTRACTS, tight.budget(239_999, 240_000));
+    expect(tight.limits[0]).toBe(239_999);
   });
 
   it("hands an admitted quick test what it took alone", async () => {
@@ -597,14 +597,14 @@ describe("helper mutation-check over a real repository", () => {
       .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^the affectedRunner cannot run over src\/ledger\.mjs, src\/ledger\.test\.mjs: .+; judged 0 of \d+ mutant/) });
   });
 
-  it("gives every launched command its limit: the trial, each mutant's measured one, and the runner's own for the unmutated run (ADR-0172)", async () => {
+  it("gives every launched command its limit: the trial, each mutant's measured one, and the runner's own for the worktree's first run and the unmutated one (ADR-0172)", async () => {
     const launched: (readonly [string, number])[] = [];
     const result = await mutateChange(taskMutationRepo({ tests: "weak" }), {
       order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 }, longestRunMs: 240_000, now: () => 0,
     }, (workspace, command, variant) => { launched.push([variant.kind, command.timeoutMs]); return runOnce(workspace, command, variant); });
     expect(result.kind).toBe("survivors");
     const quick = taskMutationMutants(result);
-    expect(launched.slice(0, 1 + quick)).toEqual([["baseline", 20_000], ...Array.from({ length: quick }, () => ["mutant", 30_000])]);
+    expect(launched.slice(0, 1 + quick)).toEqual([["baseline", 20_000], ["mutant", 240_000], ...Array.from({ length: quick - 1 }, () => ["mutant", 30_000])]);
     // The weak test lets the guard's removal live, so the wide run is asked too.
     const [unmutated, ...mutants] = launched.slice(1 + quick);
     expect(unmutated).toEqual(["baseline", 240_000]);

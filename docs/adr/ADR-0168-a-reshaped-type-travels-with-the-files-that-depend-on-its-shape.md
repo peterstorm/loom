@@ -57,8 +57,8 @@ ADR-0133 and ADR-0143 cover the other half: a name or file that goes. Nothing as
   nobody.
 - **Only the first attempt is judged.** Once an agent has run for the Task, or a scoped Reopening returned it, the
   repository may hold the change itself and files written for the new shape. A later attempt is not judged even when the
-  earlier one left nothing behind. A reservation no agent ran under (its spawn withdrawn, never claimed
-  or never started) is no attempt.
+  earlier one left nothing behind, nor is one that starts by reclaiming the reservation of an agent that ran and was
+  lost. A reservation no agent ran under (its spawn withdrawn, never claimed or never started) is no attempt.
 - **The refusal carries its remedy**: one `rescope-task` command that takes every file the Task may take, sealed ones
   with `--add-sealed-file`, and why it cannot take each of the others. `rescope-task --waive-file <path>` waives a file
   for every type the Task reshapes, and the audit records it. Taking a type's defining file off a Task drops its entry,

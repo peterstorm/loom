@@ -16,9 +16,10 @@
  * Pure and total: no I/O, no clock, no throw.
  */
 
-import { match } from "ts-pattern";
-import type { Task, TaskGraph } from "../types";
+import { match, P } from "ts-pattern";
+import type { TaskGraph } from "../types";
 import { STOP_CHECK_NAMES, type AffectedStopCheckNoteKind, type StopCheckName } from "./affected-stop-check-types";
+import { latestAttemptOf, type LatestAttempt } from "./attempt-worktree";
 import type { ImplementationAuthorityDigest } from "./implementation-completion";
 import type { LoomCommands } from "./loom-cli-command";
 import { failure, isNonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
@@ -147,24 +148,20 @@ export function parseOpenStopChecks(raw: unknown, attempt: ImplementationAuthori
 
 // --- What status shows ---
 
-/** The Task's latest attempt: the one in flight, even before its first stop, else the last one settled. */
-export const latestAttemptOf = (task: Task): ImplementationAuthorityDigest | null =>
-  task.active_implementation_attempt?.authorityDigest ?? task.implementation_attempt_history?.at(-1)?.authorityDigest ?? null;
-
 /** One Task of the current Wave and its latest attempt. */
-export type AttemptedTask = Readonly<{ taskId: string; attempt: ImplementationAuthorityDigest }>;
+export type AttemptedTask = LatestAttempt & Readonly<{ taskId: string }>;
 
 /** The Tasks whose open checks still matter: attempted, in the current execute Wave, and not completed by its Wave Gate. */
 export function tasksWithOpenChecks(graph: TaskGraph): readonly AttemptedTask[] {
   if (graph.current_phase !== "execute") return [];
   return graph.tasks.flatMap((task) => {
-    const attempt = task.wave === graph.current_wave && task.status !== "completed" ? latestAttemptOf(task) : null;
-    return attempt === null ? [] : [Object.freeze({ taskId: task.id, attempt })];
+    const latest = task.wave === graph.current_wave && task.status !== "completed" ? latestAttemptOf(graph, task) : null;
+    return latest === null ? [] : [Object.freeze({ taskId: task.id, ...latest })];
   });
 }
 
-/** What was read for one Task. */
-export type ObservedOpenChecks = Readonly<{ taskId: string; open: DomainResult<readonly OpenStopCheck[], string> }>;
+/** What was read for one Task, and whether a check run now would read its latest attempt's code. */
+export type ObservedOpenChecks = Readonly<{ taskId: string; reachable: boolean; open: DomainResult<readonly OpenStopCheck[], string> }>;
 
 /** One open check as status reports it, with who answers it or what does. */
 export type ReportedOpenCheck = OpenStopCheck & Readonly<{ answer: string }>;
@@ -180,13 +177,14 @@ export type OpenStopChecksReport =
 
 export const openStopChecksNotObserved = (reason: string): OpenStopChecksReport => Object.freeze({ kind: "not-observed", reason });
 
-const answerOf = (taskId: string, check: OpenStopCheckName, commands: Pick<LoomCommands, "mutationCheck" | "ownerCheck">): string =>
-  match(check)
-    .with("acceptance", () => "the Wave Gate runs these tests")
-    .with("affected", () => "only the Wave's own checks can still run these tests")
-    .with("mutation", () => `nothing later decides it; run ${commands.mutationCheck(taskId)}`)
-    .with("owner", () => `the Wave Gate verifies it; to know now, run ${commands.ownerCheck(taskId)}`)
-    .with("all", () => "the Wave Gate still judges the Task")
+const answerOf = ({ taskId, reachable }: ObservedOpenChecks, check: OpenStopCheckName, commands: Pick<LoomCommands, "mutationCheck" | "ownerCheck">): string =>
+  match({ check, reachable })
+    .with({ check: "acceptance" }, () => "the Wave Gate runs these tests")
+    .with({ check: "affected" }, () => "only the Wave's own checks can still run these tests")
+    .with({ check: P.union("mutation", "owner"), reachable: false }, () => "that attempt's files were never installed; the Task's next attempt is checked anew")
+    .with({ check: "mutation" }, () => `nothing later decides it; run ${commands.mutationCheck(taskId)}`)
+    .with({ check: "owner" }, () => `the Wave Gate verifies it; to know now, run ${commands.ownerCheck(taskId)}`)
+    .with({ check: "all" }, () => "the Wave Gate still judges the Task")
     .exhaustive();
 
 export function openStopChecksReport(
@@ -195,8 +193,9 @@ export function openStopChecksReport(
 ): OpenStopChecksReport {
   return Object.freeze({
     kind: "observed",
-    tasks: Object.freeze(observed.flatMap(({ taskId, open }) => {
-      const reported = open.ok ? open.value.map((entry) => Object.freeze({ ...entry, answer: answerOf(taskId, entry.check, commands) })) : [];
+    tasks: Object.freeze(observed.flatMap((task) => {
+      const { taskId, open } = task;
+      const reported = open.ok ? open.value.map((entry) => Object.freeze({ ...entry, answer: answerOf(task, entry.check, commands) })) : [];
       return isNonEmpty(reported) ? [Object.freeze({ taskId, open: reported })] : [];
     })),
     unreadable: Object.freeze(observed.flatMap(({ taskId, open }) => open.ok ? [] : [Object.freeze({ taskId, reason: open.error })])),

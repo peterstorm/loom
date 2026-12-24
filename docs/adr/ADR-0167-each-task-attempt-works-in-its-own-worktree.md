@@ -128,7 +128,8 @@ settles as implemented.**
     may fail where the first did not. An attempt whose spawn reported nothing is then not prepared, and its agent's next
     call tries again. In Claude Code the spawn leaves its report, by attempt, in the session's files for the hook that
     prepares. A session whose shells skip the script is reported in the same way, and so is a Pi whose shell does not read
-    `BASH_ENV`: its settings may name another shell, and without bash it falls back to `sh`.
+    `BASH_ENV`: its settings may name another shell, and without bash it falls back to `sh`. A Pi child may ignore the
+    settings of a project nobody decided to trust, so the shell with and without them is asked there.
   - *Only commands.* A shell started without one, as for a script file, is not confined and says nothing. A harness starts
     such shells itself, for a tool's wrapper script, and refusing them would break the tool.
   - *Not tried:* a session whose Bash Claude Code itself already sandboxes. A sandbox may not start inside another one.

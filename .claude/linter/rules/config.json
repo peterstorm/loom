@@ -1498,7 +1498,6 @@
     "engine/src/core/phase-artifact-paths.ts::.claude/specs/2026-08-16-thing",
     "engine/src/core/phase-artifact-paths.ts::notspec.md",
     "engine/src/core/pi-agent-directory.ts::.pi/agent",
-    "engine/src/core/pi-agent-directory.ts::getAgentDir",
     "engine/src/core/report-file-attribution.ts::com.acme.FooTest",
     "engine/src/core/report-file-attribution.ts::com.acme.FooTest$Nested",
     "engine/src/core/route-reachability.ts::provider/model",
