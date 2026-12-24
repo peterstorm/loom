@@ -58,14 +58,14 @@ Two persistence domains carry all authority:
 | `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, 13 vendored security lenses, per-command runbooks | 39 files |
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
-| `hooks/` | hooks.json (Claude Code bindings) + 23 shell shims and the sourced `confine-bash.sh` | 26 files |
-| `engine/` | The engine: 789 src files / ~209.3k lines TS; `engine/tests/` holds 1205 TS files / ~326.2k lines (fixtures and helpers included), of which 1038 test files are executed (1013 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
+| `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 26 files |
+| `engine/` | The engine: 790 src files / ~209.5k lines TS; `engine/tests/` holds 1206 TS files / ~326.5k lines (fixtures and helpers included), of which 1039 test files are executed (1014 under `engine/tests/`, 25 under `calibration/` and `probes/`) | — |
 | `pi/` | Pi adapter: 51 modules / 17.2k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 195 docs incl. **166 ADRs** (index test-enforced) | — |
+| `docs/` | 196 docs incl. **167 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1114,8 +1114,10 @@ typed waiver (`pinning-tests.ts` over the shell's `pinning-test-scan`). Every Ta
 `deleted_files`, the declared paths it removes from the repository (`declared-deletions.ts`, ADR-0134). Every
 Removal (a symbol or string literal in `removed_symbols`, or a Declared Deletion) holds every file that references
 it, in its own `file_list`, a pending dependency's (one that already ran answers nothing, ADR-0145), or declared deleted by a Task of its Wave or an earlier one; a named removal may waive a reference with a reason,
-a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). `rescope-task` and `withdraw-task`
-apply the same rule to the graph they would write, refusing only what the edit introduces
+a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). Every type a Task reshapes (`reshaped_types`: a new case, constructor component or required member) holds
+the files that depend on its shape in the Task's own `file_list`, declared deleted by a Task of its Wave or an earlier one, or in a typed waiver; a dependency answers nothing
+(`type-reshapes.ts` over the same scan, ADR-0168). `rescope-task` and `withdraw-task`
+apply the Removal rule to the graph they would write, refusing only what the edit introduces
 (`plan-edit-removals.ts`). A refused reply blocks a
 live Claude agent with every defect (dispatch returns the block before cleanup); a settled refusal,
 bound to the digest of the plan it judged, must reach the re-spawn verbatim while that plan stands.
@@ -1281,8 +1283,8 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **1038 executed test files / ~326.2k lines** — 1013 under `engine/tests/` (1205 TS files there
-  including fixtures and helpers; core 427 test files, handlers 222, pi 67,
+- **1039 executed test files / ~326.5k lines** — 1014 under `engine/tests/` (1206 TS files there
+  including fixtures and helpers; core 428 test files, handlers 222, pi 67,
   linter 47, orchestration 52, utils 39, machine 34, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1291,7 +1293,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (166 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (167 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1701,6 +1703,7 @@ task-* (artifact-expectation/attribution/dependencies/graph-population/id/implem
 test-evidence.ts/test-file-classification.ts — evidence precedence; the one test-file classifier: test, Test Support File or implementation (INV-2, ADR-0152) ·
 test-support-reach.ts — Test Support Files and the tests that reach them (#264, ADR-0111) ·
 tool-vocabulary.ts — tool and test-runner vocabulary (TEST_COMMAND_PATTERNS, FILE_MODIFYING_TOOLS, SUBAGENT_SPAWN_TOOLS) ·
+type-reshapes.ts — a type that gains a case, a constructor component or a required member travels with the files that depend on its shape (loom#375, ADR-0168) ·
 type-diagnostics.ts — compiler-in-the-loop advisory diagnostics ·
 unified-diff.ts — deterministic line-based diff ·
 user-decision.ts — the decision input `decide` reads ·

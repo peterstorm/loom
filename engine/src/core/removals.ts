@@ -95,11 +95,14 @@ const LITERAL_KEYS = ["literal", "path", "waivers"] as const;
 const WAIVER_KEYS = ["path", "reason"] as const;
 const ENTRY_SHAPES = "{symbol, path, waivers} or {literal, path, waivers}";
 
-/** One removal's waivers, each `{path, reason}`, none for the defining file itself, no path twice. */
-function parseWaivers(
+/** Whether `value` is one ASCII identifier, the shape a declared name must have. */
+export const isIdentifier = (value: unknown): value is string => typeof value === "string" && IDENTIFIER.test(value);
+
+/** One declaration's waivers, each `{path, reason}`, none for the defining file itself (`role` says what that file is), no path twice. */
+export function parseWaivers(
   raw: unknown,
   at: string,
-  defining: Readonly<{ path: string; noun: string }>,
+  defining: Readonly<{ path: string; role: string }>,
 ): Readonly<{ waivers: readonly ReferenceWaiver[]; errors: readonly string[] }> {
   if (!Array.isArray(raw)) {
     return { waivers: [], errors: [`${at}.waivers must be an array of {path, reason} (use [] when no reference is waived)`] };
@@ -127,7 +130,7 @@ function parseWaivers(
       continue;
     }
     if (path.value === defining.path) {
-      errors.push(`${where}.path '${path.value}' is the file the ${defining.noun} leaves; it is in the Task's own file_list, so remove the waiver`);
+      errors.push(`${where}.path '${path.value}' is ${defining.role}; it is in the Task's own file_list, so remove the waiver`);
       continue;
     }
     if (waivers.some((waiver) => waiver.path === path.value)) {
@@ -146,12 +149,12 @@ type NameParse =
 
 function parseName(entry: Readonly<Record<string, unknown>>, at: string): NameParse {
   if (!("literal" in entry)) {
-    return typeof entry.symbol === "string" && IDENTIFIER.test(entry.symbol)
+    return isIdentifier(entry.symbol)
       ? { ok: true, name: { kind: "symbol", symbol: entry.symbol } }
       : { ok: false, errors: [`${at}.symbol must be one identifier (the name callers spell; for a rename, the old name), got ${JSON.stringify(entry.symbol)}`] };
   }
   const literal = entry.literal;
-  if (typeof literal === "string" && IDENTIFIER.test(literal)) {
+  if (isIdentifier(literal)) {
     return {
       ok: false,
       errors: [`${at}.literal '${literal}' is an identifier, which a use may spell unquoted; declare it as {"symbol": "${literal}", ...}, which finds its quoted spellings too`],
@@ -208,7 +211,7 @@ export function parseRemovedSymbols(raw: unknown, label: string, fileList: reado
     const name = parseName(entry, at);
     const noun = keys[0];
     const path = parseReviewPath(entry.path, `${at}.path`);
-    const waivers = parseWaivers(entry.waivers, at, { path: path.ok ? path.value : "", noun });
+    const waivers = parseWaivers(entry.waivers, at, { path: path.ok ? path.value : "", role: `the file the ${noun} leaves` });
     const entryErrors = [
       ...(name.ok ? [] : name.errors),
       ...(path.ok ? [] : nonEmpty(path.errors) ?? [`${at}.path is not a repository path`]),
@@ -320,6 +323,11 @@ export function removalReadScope(roster: readonly Pick<RemovalTaskView, "removal
   return Object.freeze({ kind: "families", families: new Set(removals.map(({ path }) => referenceFamilyOf(path))) });
 }
 
+/** `scope` with the families of `paths` read too: what the types a roster reshapes add to its Removals' read. */
+export const readScopeWith = (scope: RemovalReadScope, paths: readonly string[]): RemovalReadScope =>
+  scope.kind === "every-text-file" ? scope
+    : Object.freeze({ kind: "families", families: new Set([...scope.families, ...paths.map(referenceFamilyOf)]) });
+
 /** Whether a read of `scope` reads nothing: no family named and no file removed. */
 export const readsNothing = (scope: RemovalReadScope): boolean => scope.kind === "families" && scope.families.size === 0;
 
@@ -372,14 +380,18 @@ function dependencyClosure(byId: ReadonlyMap<string, RemovalTaskView>, holder: R
  */
 type ScannedSources = Readonly<{ texts: ReadonlyMap<string, string>; scanned: readonly ScannedFile[] }>;
 
+/** The other files of `definingPath`'s Reference Family whose text `refers` to what it defines, sorted. */
+export const familyReferences = (texts: ReadonlyMap<string, string>, definingPath: string, refers: (text: string) => boolean): readonly string[] =>
+  [...texts]
+    .filter(([path, text]) => path !== definingPath && referenceFamilyOf(path) === referenceFamilyOf(definingPath) && refers(text))
+    .map(([path]) => path)
+    .sort();
+
 /** The other repository files that reference `removal`, sorted. */
 function referencesOf(removal: Removal, sources: ScannedSources): readonly string[] {
-  const referencing = removal.kind === "file"
-    ? sources.scanned.filter((file) => referencesFile(file, removal.path)).map(({ path }) => path)
-    : [...sources.texts].filter(([path, text]) =>
-      path !== removal.path && referenceFamilyOf(path) === referenceFamilyOf(removal.path) && spellsName(text, removal))
-      .map(([path]) => path);
-  return [...referencing].sort();
+  return removal.kind === "file"
+    ? sources.scanned.filter((file) => referencesFile(file, removal.path)).map(({ path }) => path).sort()
+    : familyReferences(sources.texts, removal.path, (text) => spellsName(text, removal));
 }
 
 /** A named removal's declaration problems: its defining file must exist and spell the name. */
@@ -401,30 +413,39 @@ function declarationProblems(taskId: string, removal: NamedRemoval, texts: Reado
  */
 export type JudgedRemoval = Readonly<{ taskId: string; wave: number; removal: Removal; scope: ReadonlySet<string> }>;
 
-/** The references of `judged` neither in scope nor answered otherwise, as one problem, or none. */
-function unreachedProblem(
-  { taskId, wave, removal, scope }: JudgedRemoval,
+/** The files gone for a Task of `wave`: a later Wave's deletion leaves a file broken through every Wave between. */
+export const deletedByWave = (deletions: ReadonlyArray<Readonly<{ path: string; wave: number }>>, wave: number): readonly string[] =>
+  deletions.filter((deletion) => deletion.wave <= wave).map(({ path }) => path);
+
+/** A waiver that answers nothing: its file is no reference, or is in scope already. */
+export type WaiverDefect = Readonly<{ kind: "waiver-not-referencing" | "waiver-moot"; waived: string }>;
+
+/** What is wrong with `references` against a scope and its waivers: those neither holds, and every waiver that answers nothing, in waiver order. */
+export function judgeReferences(
   references: readonly string[],
-  waived: ReadonlySet<string>,
-): readonly RemovalProblem[] {
-  const unreached = nonEmpty(references.filter((reference) => !scope.has(reference) && !waived.has(reference)));
-  return unreached === null ? [] : [{ kind: "references-out-of-scope", taskId, wave, removal, references: unreached }];
+  scope: ReadonlySet<string>,
+  waivers: readonly ReferenceWaiver[],
+): Readonly<{ unreached: NonEmpty<string> | null; defects: readonly WaiverDefect[] }> {
+  const waived = new Set(waivers.map(({ path }) => path));
+  return {
+    unreached: nonEmpty(references.filter((reference) => !scope.has(reference) && !waived.has(reference))),
+    defects: [...waived].flatMap((path): readonly WaiverDefect[] => {
+      if (!references.includes(path)) return [{ kind: "waiver-not-referencing", waived: path }];
+      return scope.has(path) ? [{ kind: "waiver-moot", waived: path }] : [];
+    }),
+  };
 }
 
 /** One removal's problems against the holder's scope: its declaration, its unreached references, its waivers. */
 function problemsOf(judged: JudgedRemoval, sources: ScannedSources): readonly RemovalProblem[] {
-  const { taskId, removal, scope } = judged;
-  if (removal.kind === "file") return unreachedProblem(judged, referencesOf(removal, sources), new Set());
+  const { taskId, wave, removal, scope } = judged;
+  const outOfScope = (unreached: NonEmpty<string> | null): readonly RemovalProblem[] =>
+    (unreached === null ? [] : [{ kind: "references-out-of-scope", taskId, wave, removal, references: unreached }]);
+  if (removal.kind === "file") return outOfScope(judgeReferences(referencesOf(removal, sources), scope, []).unreached);
   const declaration = declarationProblems(taskId, removal, sources.texts);
   if (declaration.length > 0) return declaration;
-  const references = referencesOf(removal, sources);
-  return [
-    ...unreachedProblem(judged, references, new Set(removal.waivers.map(({ path }) => path))),
-    ...removal.waivers.flatMap(({ path: waivedPath }): RemovalProblem[] => {
-      if (!references.includes(waivedPath)) return [{ kind: "waiver-not-referencing", taskId, removal, waived: waivedPath }];
-      return scope.has(waivedPath) ? [{ kind: "waiver-moot", taskId, removal, waived: waivedPath }] : [];
-    }),
-  ];
+  const { unreached, defects } = judgeReferences(referencesOf(removal, sources), scope, removal.waivers);
+  return [...outOfScope(unreached), ...defects.map(({ kind, waived }) => ({ kind, taskId, removal, waived }))];
 }
 
 /** Every removal of a roster with its scope, in roster order, then removal order. */
@@ -437,7 +458,7 @@ export function judgedRemovals(roster: readonly RemovalTaskView[]): readonly Jud
     const answering = dependencyClosure(byId, holder).filter(({ progress }) => progress === "pending");
     const scope: ReadonlySet<string> = new Set([
       ...[holder, ...answering].flatMap(({ fileList }) => fileList),
-      ...deletions.filter(({ wave }) => wave <= holder.wave).map(({ path }) => path),
+      ...deletedByWave(deletions, holder.wave),
     ]);
     return holder.removals.map((removal) => Object.freeze({ taskId: holder.id, wave: holder.wave, removal, scope }));
   }));

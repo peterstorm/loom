@@ -4,6 +4,9 @@
 Accepted (2026-12-06). Applies ADR-0128's rule to decomposition; closes loom#328 and loom#300. Amended by
 [ADR-0133](ADR-0133-a-task-that-removes-a-symbol-holds-its-callers.md): a fourteenth Task field, `removed_symbols`.
 
+Amended by [ADR-0168](ADR-0168-a-reshaped-type-travels-with-the-files-that-depend-on-its-shape.md) (2026-12-24): a
+sixteenth Task field, `reshaped_types`.
+
 ## Context
 The decompose agent's task graph is the engine's most consequential LLM answer: every later Task, Wave and gate
 is derived from it. Admission had filled in for the agent wherever it fell short (loom#328):
