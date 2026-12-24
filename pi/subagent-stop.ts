@@ -54,7 +54,7 @@ import {
   terminalCaptureRefusal,
 } from "../engine/src/orchestration/harness-capture-runtime";
 import type { SessionRunBinding } from "../engine/src/orchestration/session-run-bindings";
-import { parseIsoInstant } from "../engine/src/core/implementation-completion";
+import { parseIsoInstant, type ImplementationAuthorityDigest } from "../engine/src/core/implementation-completion";
 import {
   REPORT_ONLY_STOP_CHECK_PORTS,
   type StopCheckShellPorts,
@@ -85,10 +85,12 @@ import {
   type PiSubagentResultEntry,
 } from "./subagent-result-batch";
 import {
+  implementationAuthorityOf,
   piReviewAuthorityProblem,
   piSpecCheckAuthorityProblem,
   reviewAuthorityOf,
   specCheckAuthorityOf,
+  type ReservedSlot,
 } from "./reserved-slot";
 import {
   piImplementationLedger,
@@ -194,6 +196,15 @@ const reservedImplementationTaskIds = (reservation: PiSpawnReservation | undefin
   (reservation?.items ?? []).flatMap((item) =>
     item.kind === "implementation" && item.taskId !== null ? [item.taskId] : []);
 
+/** The Task an ended child worked on, and the attempt it was issued: null when its reservation holds no exact authority. */
+export type EndedImplementation = Readonly<{ taskId: string; attempt: ImplementationAuthorityDigest | null }>;
+
+/** What a result's reserved slot says it worked on, or null when it names no Task. */
+export const endedImplementationOf = (slot: ReservedSlot | undefined): EndedImplementation | null =>
+  slot === undefined || slot.taskId === null
+    ? null
+    : Object.freeze({ taskId: slot.taskId, attempt: implementationAuthorityOf(slot)?.authorityDigest ?? null });
+
 /**
  * The stop checks, report-only: Pi settles after the subagent has ended, so
  * a failing owed acceptance testcase or affected test, a Task mutation check
@@ -208,7 +219,7 @@ const reservedImplementationTaskIds = (reservation: PiSpawnReservation | undefin
  */
 export async function reportImplementationStopChecks(
   manager: Readonly<{ load: () => TaskGraph; getPath: () => string }>,
-  taskId: string | null,
+  ended: EndedImplementation | null,
   ledger: LedgerObservation,
   ports: StopCheckShellPorts = REPORT_ONLY_STOP_CHECK_PORTS,
   notifyOperator: (line: string) => void = piStderrNote,
@@ -216,11 +227,13 @@ export async function reportImplementationStopChecks(
   taskOwnerCheck: StopChecksInput["taskOwnerCheck"] = observeTaskOwnerCheck(LOOM_COMMANDS),
   lint: StopChecksInput["lint"] = observeChangedFileLint,
 ): Promise<StopCheckNote | null> {
-  if (taskId === null) return null;
+  if (ended === null) return null;
+  const { taskId, attempt } = ended;
   const outcome = await runStopChecks({
     loadGraph: () => manager.load(),
     stateFilePath: manager.getPath(),
     taskId,
+    attempt,
     agentKey: `pi.${taskId}`,
     changedFiles: epochChangedFiles(ledger, ports),
     taskMutation,
@@ -1060,7 +1073,7 @@ async function processPiResult(
       const stubNote = await reportContractStubs(mgr, taskId, batch.notifyOperator);
       if (stubNote !== null) stopCheckNotes.push(stubNote);
       const note = await reportImplementationStopChecks(
-        mgr, taskId, ledger, REPORT_ONLY_STOP_CHECK_PORTS, batch.notifyOperator,
+        mgr, endedImplementationOf(reservedItem), ledger, REPORT_ONLY_STOP_CHECK_PORTS, batch.notifyOperator,
       );
       if (note !== null) stopCheckNotes.push(note);
       return emit(await applyImplementationPiResult({

@@ -63,8 +63,9 @@ Declaring an owner makes it an obligation the Wave Gate checks.
   workspace package Git lists ignored entries in shared by symlink, replacing any the
   checkout carries) through the frozen
   manifest's `affectedRunner`, with the matrix test as its only file and a
-  time limit of 60 s clamped to the runner's own timeout. The matrix test
-  must first pass unmutated: a red baseline blocks and runs no mutant. The
+  time limit of three times what the unmutated run took, at least 30 s and at
+  most the runner's own timeout. The matrix test must first pass unmutated,
+  within the runner's own timeout: a red baseline blocks and runs no mutant. The
   runner's JUnit report decides each mutant: a failing testcase kills it, a
   timeout or [taking the machine's memory](verification.md#memory) kills it, only collection errors make it invalid, a passing report
   means it survived. Any survivor blocks. A missing, unreadable or empty

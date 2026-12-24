@@ -33,7 +33,7 @@ import { contract, frozenPaths, surface, task } from "../../fixtures/contract-st
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { committedRepository, git } from "../../fixtures/git-repository";
 import { inMemoryBlockCounters } from "../../fixtures/stop-check-block-counters";
-import { observedRun, parsedRun, SPELL_WRITES_AS_GIVEN } from "../../fixtures/stop-check-runners";
+import { KEEPS_OPEN_NOWHERE, observedRun, parsedRun, SPELL_WRITES_AS_GIVEN } from "../../fixtures/stop-check-runners";
 import { TASK_RECORD_CHECK_OFF } from "../../../src/core/task-record";
 
 const SURFACE = surface("payload");
@@ -180,6 +180,7 @@ function ports(reportBytes: Uint8Array | null, overrides: Partial<StopCheckShell
     blocks: counters,
     pathExists: () => true,
     spellWrite: SPELL_WRITES_AS_GIVEN,
+    keepOpen: KEEPS_OPEN_NOWHERE,
     now: () => Date.now(),
     ...overrides,
   };
@@ -191,6 +192,7 @@ const input = (taskId: string, overrides: Partial<TaskGraph> = {}) =>
     loadGraph: () => graph(overrides),
     stateFilePath: "/repo/.claude/state/active_task_graph.json",
     taskId,
+    attempt: null,
     agentKey: "session.agent",
     changedFiles: () => ({ kind: "observed" as const, changed: NO_CHANGED_FILES }),
     taskMutation: () => TASK_RECORD_CHECK_OFF,

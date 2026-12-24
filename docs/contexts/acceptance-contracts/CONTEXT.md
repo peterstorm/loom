@@ -50,6 +50,10 @@ _Avoid_: Seam waiver, seam exemption (nothing is waived: the check is moved, not
 What the contract Wave's accepted gate stamps on an **Acceptance Contract**: the digest of every frozen path and the roster of testcases it observed failing. A contract is awaiting red, then frozen, then revised after a **Contract Revision** until a gate re-records the roster. Every later gate re-hashes the frozen paths and blocks on drift. The stamp lands with the Wave's completion, after the advisory decision, so an abandoned run freezes nothing.
 _Avoid_: Snapshot, lock, baseline
 
+**Contract Review**:
+A Standalone Review of kind `contract` that reads one **Acceptance Contract**'s files after its **Contract Task** wrote them and before the **Acceptance Freeze**: two reviewers, for type design and for what the tests let through. One is owed per contract and orchestration; status names it, and it blocks nothing (ADR-0170).
+_Avoid_: Pre-gate, contract gate, stop review
+
 **Red Window**:
 The Waves from a contract Wave through the last Wave completing one of its covered Requirements. A testcase is pending until the Wave completing all its Requirements and due after. A pending failure is excused only at the Wave Gate, so Tasks in the window carry the engine-only regression waiver `acceptance-red-window` and the gate's suite is their regression authority.
 _Avoid_: Grace period, expected-failure list
@@ -62,12 +66,16 @@ _Avoid_: Stop gate, pre-gate (it gates nothing the Wave Gate owns)
 The operator-only way to change an **Acceptance Contract**'s frozen bytes: it re-stamps them, clears the roster for the next gate to re-record, appends an audited revision, and returns the current Wave's implemented claimants to revalidation. Refused while a Wave Gate is live, before the freeze, while any claimant sits in a completed Wave, and while the revised acceptance tests, read with their **Acceptance Support Modules**, do not reference every declared runtime seam. A contract that carries a **Runtime Seam Deferral** may defer again, to a pending Task of a Wave after the current one.
 _Avoid_: Unfreeze, test fix, override
 
+**Acceptance Trend**:
+How many of an **Acceptance Contract**'s tests passed at each completed Wave Gate, and which passed at one and no longer did at the next. It is read from the receipts those gates archived, includes tests that are not due, and never blocks.
+_Avoid_: Test history, progress, burndown
+
 **Settled Types Notice**:
 What an implementation brief and every packet of a schema-2 Wave review, its **Refutation Panel**'s included, say once an **Acceptance Freeze** covers a types file: that file, not the plan's sketch or plan text copied from it, is right about the types it declares. It names the last **Contract Revision** that changed the file. A contract awaiting red, or without a types file, is not in it.
 _Avoid_: Plan sync, plan update, contract diff
 
 **Contract Status**:
-The read-only view of every **Acceptance Contract** in a TaskGraph: its **Contract Task**, its **Acceptance Freeze** state, any **Runtime Seam Deferral** it owes, and the Wave by which each covered Requirement is due.
+The read-only view of every **Acceptance Contract** in a TaskGraph: its **Contract Task**, its **Acceptance Freeze** state, any **Runtime Seam Deferral** it owes, the Wave by which each covered Requirement is due, the Waves in which it is built but not yet judged, and its **Acceptance Trend**.
 _Avoid_: Contract report, freeze dump, contract list
 
 ## Relationships

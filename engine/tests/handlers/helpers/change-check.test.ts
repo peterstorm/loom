@@ -149,7 +149,7 @@ describe("helper change-check", () => {
       writeFileSync(log, "");
       const limits: unknown[] = [];
       const repo = repository({ ...LEDGER, "runner.mjs": logged }, { "ledger.mjs": FIXED, "ledger.test.mjs": test });
-      await repo.check([], { mutate: (input) => { limits.push([input.runLimitMs, input.mutantCap]); return runChangedLineMutation(input); } });
+      await repo.check([], { mutate: (input) => { limits.push([input.longestRunMs, input.mutantCap]); return runChangedLineMutation(input); } });
       expect(limits).toEqual([[5 * 60_000, MUTANT_CAP_PER_CHANGE]]);
       return readFileSync(log, "utf-8").trim().split("\n");
     };

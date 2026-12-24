@@ -242,6 +242,10 @@ _Avoid_: first edit, first Edit call (a write is not only a tool call), implemen
 The engine's implementation checks over any diff, with no **TaskGraph**: lint, typecheck, affected tests, mutation and, for a declared fix, proof that a changed test fails without it. Each step passed, failed, was not owed or was undecided, and undecided is never a pass. It leaves a receipt bound to the base and the exact bytes judged (ADR-0162). A remediation installs only bytes that have one (ADR-0163), and CI runs the gate on every pull request (ADR-0165).
 _Avoid_: pre-commit check, PR gate, diff check, quality gate; it is not the **Wave Gate**, which completes a Wave
 
+**Open Stop Checks**:
+The stop checks an attempt's last stop let through without an answer: each one undecided, with its reason, or failed. Kept beside the attempt, not in the TaskGraph, and shown by status until they are answered or the **Wave Gate** completes the Task. They block nothing and are never completion evidence (ADR-0171).
+_Avoid_: skipped checks, pending checks, failed-open list; not **Proof Obligations**, which settlement judges
+
 **Distill Task**:
 The one engine-added **Task** a **Wave** may carry: a fresh Agent applies the `distill` Skill to the files the Wave's other Tasks implemented, after they settle and before the **Wave Gate**. It has no Requirement trace, is exempt from Wave review, and may legitimately change nothing.
 _Avoid_: Distill phase, simplification Task, cleanup Task, refactor Task, distill step (it is a Task with its own attempt, not a step of another Task)

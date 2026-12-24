@@ -81,6 +81,10 @@ Both runners get the same form checks as a project check:
 - `report` is a `required-file` beneath `.loom/completion-reports/`; the affected runner's is a JUnit report. Its path must differ from every Wave check's, and the two runners' paths must differ from each other.
 - `timeoutMs` is at most 240000 for each runner, inside the SubagentStop hook's 300 s timeout. A change set touching a hub module can select thousands of related tests (Loom's own `handler-routes.ts` took 138 s). Because the affected runner launches only when the time left holds its whole timeout, its `timeoutMs` plus the acceptance run's actual duration must fit in 270 s. Loom's own manifest declares 200000, which leaves 70 s for the acceptance run.
 
+### Stopping a command
+
+At its time limit a command's whole process group gets `SIGTERM`, a short grace, then `SIGKILL`. The command itself often ends on the first while a process it started does not (a test runner's workers, Maven's forked JVM). The group's number alone could then name another program's group, so the engine lists the group before the first signal. If the command itself has ended by the end of the grace, the second signal is sent only when a process seen then is still in the group, with the same id and start time; otherwise the check says that it could not confirm the end, and why. While the command itself is still running, the second signal is sent regardless.
+
 ### Memory
 
 A mutant, or a mistake in a test, can turn a loop into one that allocates for ever. When memory runs out the kernel ends whatever it picks, often another program of yours. So while a command of the manifest runs, the engine looks four times a second:
@@ -306,7 +310,7 @@ The brief asks for one Bash call with a 600000 ms timeout, after the Task's test
   - "Changed lines" are every line that differs from `start_sha`, so they include lines an earlier attempt or another Task changed in the same file since.
   - Files the Task changed but did not declare are neither mutated nor digested.
   - The 8 mutants are a sample. A clean run does not show that every changed line is tested.
-  - Each mutant's run is limited to the `affectedRunner`'s `timeoutMs`, capped at 60 s as at the Wave Gate.
+  - The unmutated run may take the `affectedRunner`'s whole `timeoutMs`, or what the deadline leaves. Each mutant may take three times what that run took, at least 30 s and at most `timeoutMs`, as at the Wave Gate ([ADR-0172](adr/ADR-0172-a-mutants-time-limit-is-measured-from-its-unmutated-tests.md)).
 
 ### Task owner check
 
@@ -338,7 +342,7 @@ A Task cannot settle on a file that fails lint ([ADR-0164](adr/ADR-0164-a-task-s
 
 ### Stop-check notes reach the orchestrator
 
-A stop check that fails open, or reports only, leaves a note naming the cause. That note is the only trace of a check that did not decide, so it goes to the orchestrating session as well as the operator.
+A stop check that fails open, or reports only, leaves a note naming the cause. The note is shown once, to the orchestrating session as well as the operator. What the stop let through unanswered also stays in status, as [Open Stop Checks](#open-stop-checks).
 
 - **Claude Code.** A SubagentStop `systemMessage` reaches the operator's terminal but never the orchestrating model. So the dispatcher also writes the note to `<LOOM_SUBAGENT_DIR>/<session>.<agent>.stop-check-note.json` before settlement, so a settlement failure cannot lose it, and names it in any settlement or cleanup error. The `surface-stop-check-notes` PostToolUse hook on the orchestrator's `Task`/`Agent` calls takes every note of its session, deletes each one, and adds them to the model's context as `additionalContext`, under the heading "Loom stop checks did not decide, or reported only, for these Tasks". It also shows them to the operator.
   - A foreground spawn's note is waiting when its call returns.
@@ -346,6 +350,22 @@ A stop check that fails open, or reports only, leaves a note naming the cause. T
   - A claimed sidecar is renamed before it is read, so concurrent hooks never deliver a note twice. An unreadable sidecar is named once and removed. An undelivered note is swept with the other runtime files after the stale-subagent TTL.
   - The shim skips the bun spawn when no note sidecar exists at all.
 - **Pi.** The parent settles after the child has ended. Each report line goes to the operator through the extension's operator sink: to the UI when there is one, otherwise to stderr as a `[loom]` line. The lines are also appended under the same heading to the subagent tool result the parent model reads. When settlement raises processing errors, the notes follow the error text that replaces the result.
+
+### Open Stop Checks
+
+A stop can proceed although a check did not decide, or although one failed: at its block cap, after a hand-back, and always on Pi. Those are the attempt's Open Stop Checks, and `helper orchestration status` lists them for the current Wave until they are answered or the Wave Gate completes the Task ([ADR-0171](adr/ADR-0171-what-a-stop-lets-through-unanswered-stays-visible.md)):
+
+```text
+- openStopChecks (never blocking):
+  - T5 Task mutation check: undecided, it never ran — nothing later decides it; run bun …/engine/src/cli.ts helper mutation-check --task 'T5'
+  - T6 affected tests: undecided, the affected runner timed out — only the Wave's own checks can still run these tests
+```
+
+- **Standing.** `undecided` with its reason, or `failed`. A check that had nothing to answer is not listed, nor an owner check whose findings another Task answers, nor lint: the settlement lints the same files. `stop checks` stands for all of them when the stop crashed as a whole.
+- **Kept per attempt.** Each stop replaces what the attempt's last one left, on Claude Code and on Pi. A new attempt starts with none, and a superseded agent that stops late changes only its own. The record is `<LOOM_SUBAGENT_DIR>/open-stop-checks/<attempt digest>.json`.
+- **Answering one.** `helper mutation-check` or `helper owner-check` run after the stop updates its own line. No later run updates the other lines.
+- **Never blocking, and not completion evidence.** Status names them and its next action does not change. Settlement, Proof, receipts and the Wave Gate never read them.
+- **`not observed`** means status could not load the TaskGraph. A record that cannot be read is named with its reason.
 
 ### Pi evidence ledger recorder
 
@@ -429,11 +449,11 @@ A plan's owned invariants (`**Owner module:**` a path) are Wave Gate obligations
    - the owner is parsed with the script kind its extension names (`.tsx`/`.jsx` with JSX), or as Java text through the one Java grammar seam, the same rule the coverage reader uses; an owner with syntax errors blocks as `owner-unparseable` instead of being mutated from a recovered tree;
    - six fixed operators (condition negation, comparison flip, logical swap, boolean-literal flip, return-value replacement, expression-statement removal) generate a deterministic set of at most 24 mutants, evenly spaced over the candidates; the rest are reported as unmutated. A Java owner offers the same six with Java's own spellings: the flipped operators are Java's, a `return` replacement follows the declared type (`!(e)`, `0` or `null`, and nothing for `void`), a declaration is never removed as a statement, and every site javac is known to reject is withheld: a condition that declares a pattern variable offers no negation (and no guard removal or `&&`/`||` swap), because each would put the variable out of scope; a plain assignment in a constructor or initializer, or to a local declared without an initializer, is never removed, because it may be a final field's or the local's one definite assignment; and nothing inside a `try` block whose handlers catch, or on a loop condition that is the constant `true`, is mutated. A Java package or import name keeps every segment, contextual keywords such as `record` or `module` included;
    - one detached git worktree per invariant holds HEAD plus every changed, untracked and deleted path of the real workspace, with `node_modules` shared by one symlink per package: the root's, the runner cwd's and that of each directory Git lists an ignored entry under, such as a workspace package (one inside a wholly ignored parent directory is not shared); it is removed afterwards whatever happened;
-   - the matrix test runs first unmutated (the baseline), then once per mutant, through the frozen `affectedRunner` with the matrix test as its only file and a per-run limit of 60 s, clamped to the runner's own `timeoutMs`;
+   - the matrix test runs first unmutated (the baseline), then once per mutant, through the frozen `affectedRunner` with the matrix test as its only file; the baseline is limited by the runner's own `timeoutMs`, and each mutant by three times what the baseline took, at least 30 s and at most `timeoutMs`;
    - the runner's JUnit report decides: a failing testcase kills, a run stopped at its time limit or for [taking the machine's memory](#memory) kills (both are counted as `timed out`), collection or import errors only make the mutant invalid, an all-passing report with exit 0 means it survived. A run whose every generated mutant is invalid carries no mutation evidence and blocks as `no-valid-mutants`.
 5. **Isolation proof.** The real workspace's digest is taken before and after; any difference blocks (`real-workspace-changed`).
 
-The reported time bound is Σ over owed, non-exempt invariants of (1 baseline + selected mutants) × the per-run limit.
+The reported time bound is Σ over owed, non-exempt invariants of (1 baseline + selected mutants) × the runner's `timeoutMs`, the longest any run may take; a mutant's measured limit is usually far shorter.
 
 **Prerequisite.** Mutation runs through the operator's frozen `affectedRunner` (see [the verification manifest](#the-verification-manifest)); its report must be JUnit. Population refuses a plan with a non-exempt owned invariant and no `affectedRunner` (`owner-verification-runner-missing`). An exempt invariant needs no runner. Population refuses a plan whose matrix test first lands after the first Wave that owes its family (the gate would have no matrix test to run there). Population also refuses an owned invariant whose path plays two roles (the owner listed as a sibling, the matrix test as the owner or a sibling, a sibling listed twice) or an invariant owned twice (`invalid-owner-obligations`); the State File parser refuses such a stamp too.
 

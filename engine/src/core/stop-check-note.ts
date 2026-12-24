@@ -2,9 +2,10 @@
  * A stop-check note the orchestrating session must see (#121).
  *
  * The acceptance and affected stop checks fail open, and on Pi they only
- * report. Either way the note that names the cause (a timeout, a held lock,
- * an exhausted budget, or Pi's report-only failure) is the only trace of a
- * check that did not decide. A SubagentStop `systemMessage` reaches the
+ * report. Either way the note names the cause (a timeout, a held lock, an
+ * exhausted budget, or Pi's report-only failure). It is shown once; what stays
+ * unanswered is kept as the attempt's Open Stop Checks, for status (ADR-0171).
+ * A SubagentStop `systemMessage` reaches the
  * operator's terminal but never the orchestrating model. So each note travels
  * as this value: Claude Code keeps it in a per-agent sidecar until the
  * orchestrator's next Task/Agent result, and Pi appends it to the subagent

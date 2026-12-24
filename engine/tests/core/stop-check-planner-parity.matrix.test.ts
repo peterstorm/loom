@@ -183,6 +183,7 @@ describe("INV-1: the live stop shells and the plan view act on the one plan", ()
       loadGraph: () => g,
       stateFilePath: join(root, ".loom/active_task_graph.json"),
       taskId,
+      attempt: null,
       agentKey: "session.agent",
       changedFiles: () => ({ kind: "observed", changed }),
       taskMutation: () => TASK_RECORD_CHECK_OFF,
@@ -193,7 +194,7 @@ describe("INV-1: the live stop shells and the plan view act on the one plan", ()
 
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const pi = recordingPorts(root, true);
-    await reportImplementationStopChecks({ load: () => g, getPath: () => join(root, ".pi/active_task_graph.json") }, taskId, { kind: "read", events }, pi.ports);
+    await reportImplementationStopChecks({ load: () => g, getPath: () => join(root, ".pi/active_task_graph.json") }, { taskId, attempt: null }, { kind: "read", events }, pi.ports);
 
     expect(claude.launched()).toEqual(planned);
     expect(pi.launched()).toEqual(planned);
@@ -264,6 +265,7 @@ describe("INV-1 over Test Support Files (loom#264, ADR-0111): every entry point 
       loadGraph: () => g,
       stateFilePath: join(root, ".loom/active_task_graph.json"),
       taskId: "T3",
+      attempt: null,
       agentKey: "session.agent",
       changedFiles: () => ({ kind: "observed", changed }),
       taskMutation: () => TASK_RECORD_CHECK_OFF,
@@ -273,7 +275,7 @@ describe("INV-1 over Test Support Files (loom#264, ADR-0111): every entry point 
     }, claude.ports);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const pi = recordingPorts(root, true, observeJavaTestSupportReach);
-    await reportImplementationStopChecks({ load: () => g, getPath: () => join(root, ".pi/active_task_graph.json") }, "T3", { kind: "read", events }, pi.ports);
+    await reportImplementationStopChecks({ load: () => g, getPath: () => join(root, ".pi/active_task_graph.json") }, { taskId: "T3", attempt: null }, { kind: "read", events }, pi.ports);
 
     expect(claude.launched()).toEqual(planned);
     expect(pi.launched()).toEqual(planned);
@@ -310,6 +312,7 @@ describe("INV-1 over Test Support Files (loom#264, ADR-0111): every entry point 
       loadGraph: () => g,
       stateFilePath: join(root, ".loom/active_task_graph.json"),
       taskId: "T3",
+      attempt: null,
       agentKey: "session.agent",
       changedFiles: () => ({ kind: "observed", changed }),
       taskMutation: () => TASK_RECORD_CHECK_OFF,

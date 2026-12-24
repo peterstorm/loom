@@ -1,7 +1,8 @@
 /**
  * Contract Status (CT-1): what each Acceptance Contract has frozen, which
- * Requirement it covers is due in which Wave, and whether a Contract Revision
- * happened — projected from a parsed TaskGraph, then rendered as lines.
+ * Requirement it covers is due in which Wave, whether a Contract Revision
+ * happened, and how its acceptance tests stood at each completed Wave Gate —
+ * projected from a parsed TaskGraph, then rendered as lines.
  *
  * Two pure steps (AD-1): `contractStatusView` derives the view ADT from the
  * frozen surface in `contract-status-types.ts`; `renderContractStatus`
@@ -11,7 +12,18 @@
  */
 
 import { match } from "ts-pattern";
-import { coveredAnchors, dueWaves, type AcceptanceContract, type ContractTaskView } from "./acceptance-contract";
+import type { TaskGraph } from "../types";
+import {
+  acceptanceTrend,
+  coveredAnchors,
+  dueWaves,
+  renderAcceptanceStanding,
+  renderUnjudgedWaves,
+  unjudgedWaves,
+  type AcceptanceContract,
+  type ContractTaskView,
+  type GateAcceptanceFacts,
+} from "./acceptance-contract";
 import {
   NO_ACCEPTANCE_CONTRACTS,
   type AnchorDue,
@@ -42,8 +54,13 @@ function coveredStatus(contract: AcceptanceContract, tasks: readonly ContractTas
   })));
 }
 
-export const contractStatusView: ContractStatusViewFn = (graph) =>
-  Object.freeze((graph.acceptance_contracts ?? []).map((contract): ContractStatusView => Object.freeze({
+/** What each completed Wave Gate archived of the acceptance files, in completion order. */
+const archivedAcceptance = ({ wave_gate_history: history }: TaskGraph): readonly GateAcceptanceFacts[] =>
+  (history ?? []).flatMap(({ wave, completionSuite: { acceptance } }) => acceptance === undefined ? [] : [{ wave, facts: acceptance.facts }]);
+
+export const contractStatusView: ContractStatusViewFn = (graph) => {
+  const gates = archivedAcceptance(graph);
+  return Object.freeze((graph.acceptance_contracts ?? []).map((contract): ContractStatusView => Object.freeze({
     id: contract.id,
     title: contract.title,
     contractTask: contract.contractTask,
@@ -51,7 +68,10 @@ export const contractStatusView: ContractStatusViewFn = (graph) =>
     covered: coveredStatus(contract, graph.tasks),
     revisions: contract.revisions.length,
     seamDeferral: contract.runtimeSeamDeferral ?? null,
+    unjudged: unjudgedWaves(contract, graph.tasks),
+    trend: acceptanceTrend(contract, gates),
   })));
+};
 
 const revisionCount = (count: number): string => `${count} ${count === 1 ? "revision" : "revisions"}`;
 
@@ -84,15 +104,29 @@ const seamDeferralLines = ({ seamDeferral }: ContractStatusView): readonly strin
     `${path}: ${seams.join(", ")} — owed by ${owners.map(({ task, wave, module }) => `${task} (Wave ${wave}, ${module})`).join(", ")}`),
 ];
 
+const unjudgedLines = ({ unjudged }: ContractStatusView): readonly string[] => unjudged === null ? [] : [renderUnjudgedWaves(unjudged)];
+
 function contractLines(view: ContractStatusView): readonly string[] {
   return [
     `${view.id}  ${view.title}  (contract Task ${view.contractTask})`,
     ...freezeLines(view),
     ...seamDeferralLines(view),
     ...view.covered.map(coveredLine),
+    ...unjudgedLines(view),
+    ...view.trend.map(renderAcceptanceStanding),
     ...(view.revisions > 0 ? [`revisions: ${view.revisions}`] : []),
   ];
 }
+
+/** One line for each contract that is built in Waves no gate judges, naming them: what population tells the operator. */
+export const unjudgedWavesNotice = (graph: TaskGraph): readonly string[] =>
+  Object.freeze(contractStatusView(graph).flatMap((view) => unjudgedLines(view).map((line) => `${view.id}: ${line}`)));
+
+/** Per contract, how its acceptance tests stood at Wave `wave`'s gate: what that gate's completion tells the operator. */
+export const waveAcceptanceNotice = (graph: TaskGraph, wave: number): readonly string[] =>
+  Object.freeze(contractStatusView(graph).flatMap(({ id, trend }) => trend
+    .filter((standing) => standing.wave === wave)
+    .map((standing) => `${id}: ${renderAcceptanceStanding(standing)}`)));
 
 export const renderContractStatus: RenderContractStatusFn = (graph) => {
   const views = contractStatusView(graph);

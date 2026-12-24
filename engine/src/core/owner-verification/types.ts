@@ -291,9 +291,13 @@ export type MatrixTestReport =
   | Readonly<{ kind: "unreadable"; reason: string }>
   | Readonly<{ kind: "produced"; bytes: Uint8Array; runRoot: RunRoot }>;
 
-/** A run the engine stopped at a limit: its time, or the machine's memory. */
+/**
+ * A run the engine stopped at a limit: its time, or the machine's memory.
+ * `cutByDeadline` marks a time limit that was only what a check's deadline had
+ * left (ADR-0172), so a longer runner timeout would not have helped.
+ */
 export type StoppedRun =
-  | Readonly<{ kind: "timed-out"; elapsedMs: number }>
+  | Readonly<{ kind: "timed-out"; elapsedMs: number; cutByDeadline?: true }>
   | Readonly<{ kind: "out-of-memory"; heldBytes: number }>;
 
 /**

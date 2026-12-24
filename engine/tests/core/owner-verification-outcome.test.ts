@@ -39,6 +39,8 @@ const infrastructure = (kind: string) => ({ kind: "infrastructure", failure: { k
 describe("describeStoppedRun", () => {
   it("says which limit ended the run", () => {
     expect(describeStoppedRun({ kind: "timed-out", elapsedMs: 61_000 })).toBe("exceeded its time limit after 61000 ms");
+    expect(describeStoppedRun({ kind: "timed-out", elapsedMs: 61_000, cutByDeadline: true }))
+      .toBe("exceeded its time limit after 61000 ms: the check's own deadline left it no more, so a longer runner timeout would not help");
     expect(describeStoppedRun({ kind: "out-of-memory", heldBytes: 23 * 1024 ** 3 })).toBe("was stopped, holding 23.0 GB while the machine ran out of memory");
   });
 });

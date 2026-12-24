@@ -16,7 +16,7 @@
  * operator types it, over the skeleton fixture repository.
  */
 
-import { renameSync, symlinkSync } from "node:fs";
+import { renameSync, rmSync, symlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AcceptanceContract } from "../../src/core/acceptance-contract";
@@ -51,7 +51,11 @@ import {
   TS_TYPES_TEXT,
 } from "../fixtures/skeleton-repo";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
-import { graphObservedAt } from "../fixtures/graph-agents";
+import { graphObservedAt, startAttempt } from "../fixtures/graph-agents";
+import { loomCommandsAt } from "../fixtures/loom-package-root";
+import { openStopChecksReport, renderOpenStopChecks, undecided } from "../../src/core/open-stop-checks";
+import { keepOpenStopChecks, openStopChecksPath } from "../../src/orchestration/open-stop-checks-store";
+import { StateManager } from "../../src/state-manager";
 import { type GraphAgentsObservation } from "../../src/core/reservation-liveness";
 
 afterEach(cleanupSkeletonRepos);
@@ -385,6 +389,26 @@ describe("the status document's skeleton report", () => {
   });
 });
 
+describe("the status document's Open Stop Checks (ADR-0171)", () => {
+  const COMMANDS = loomCommandsAt("/opt/loom");
+  const open = openStopChecksReport([{ taskId: "T2", open: { ok: true, value: [{ check: "mutation", standing: undecided("it never ran") }] } }], COMMANDS);
+
+  it("carries the report in --json and renders it for a reader, and blocks nothing", () => {
+    const graph = { ok: true as const, value: GRAPH };
+    const without = deriveLoomStatusFromParsedGraph(graph, STATUS_DEPS);
+    const document = deriveLoomStatusFromParsedGraph(graph, { ...STATUS_DEPS, openStopChecks: open });
+    expect(document.openStopChecks).toEqual(open);
+    expect(document.next).toEqual(without.next);
+    expect(renderLoomStatusJson(document)).toContain('"openStopChecks"');
+    expect(renderLoomStatusHuman(document)).toContain(renderOpenStopChecks(open).join("\n"));
+  });
+
+  it("says that they were not observed when status was derived without them", () => {
+    const document = deriveLoomStatusFromParsedGraph({ ok: true, value: GRAPH }, STATUS_DEPS);
+    expect(document.openStopChecks).toEqual({ kind: "not-observed", reason: "status was derived without reading them" });
+  });
+});
+
 // ---------------------------------------------------------------------------
 // helper orchestration status, spawned as an operator types it
 // ---------------------------------------------------------------------------
@@ -392,6 +416,18 @@ describe("the status document's skeleton report", () => {
 type ReportedJson = Readonly<{ kind: string; wave?: number; tasks?: readonly Readonly<{ taskId: string }>[] }>;
 
 describe("helper orchestration status --json", () => {
+  it("ADR-0171: shows what the last stop of an attempt in flight left open", async () => {
+    const repo = skeletonRepo();
+    const attempt = await startAttempt(new StateManager(repo.statePath), "T4");
+    try {
+      expect(keepOpenStopChecks(attempt, [{ check: "affected", standing: undecided("the affected runner timed out") }])).toBeNull();
+      const run = orchestrationStatus(repo, false);
+      expect(run.stdout, run.stderr).toContain("- openStopChecks (never blocking):\n  - T4 affected tests: undecided, the affected runner timed out — ");
+    } finally {
+      rmSync(openStopChecksPath(attempt), { force: true });
+    }
+  });
+
   it("FR-040: reports the current Wave's skeletons and still owes the spawn when every binding resolves", () => {
     const repo = skeletonRepo();
     const document = statusDocument(repo) as Readonly<{ skeletons: ReportedJson; next: { reasons: readonly { kind: string }[] } }>;

@@ -42,6 +42,9 @@ export const AFFECTED_REPORT = ".loom/completion-reports/affected.junit.xml";
  *  FileWrite path is already in the root's spelling, so it is returned as given. */
 export const SPELL_WRITES_AS_GIVEN: StopCheckShellPorts["spellWrite"] = (_root, path) => success(path);
 
+/** A port for suites that do not look at what a stop leaves open. */
+export const KEEPS_OPEN_NOWHERE: StopCheckShellPorts["keepOpen"] = () => null;
+
 /** `vitest run` over the owed acceptance files, from the repository root. */
 export const ACCEPTANCE_RUNNER = Object.freeze({
   executable: "vitest",
@@ -167,6 +170,7 @@ export function recordingStopCheckPorts(options: RecordingStopCheckPortsOptions)
     blocks: options.blocks ?? UNKEPT_BLOCK_COUNTERS,
     pathExists: options.pathExists ?? (() => true),
     spellWrite: SPELL_WRITES_AS_GIVEN,
+    keepOpen: KEEPS_OPEN_NOWHERE,
     ...(options.testSupportReach === undefined ? {} : { testSupportReach: options.testSupportReach }),
     now: () => clock.ms,
   };

@@ -35,6 +35,7 @@ import { specIndexUnavailableMessage } from "../../core/requirement-coverage";
 import { captureDeclaredArtifactBaselineAtRevision } from "../../utils/declared-artifact-snapshot";
 import { observeExactHead } from "../../utils/git";
 import { renderProofBoundaryNotice } from "../../core/proof-boundary-observation";
+import { unjudgedWavesNotice } from "../../core/contract-status";
 import { acceptanceObservationProblem } from "../../core/acceptance-contract";
 import { distillPlanNote, isDistillTask } from "../../core/distill-task";
 import type { DecomposeInput } from "../../core/decompose-payload";
@@ -434,6 +435,8 @@ function populatedResult(populated: PopulatedGraph, manifest: FrozenVerification
   if (worktrees !== null) process.stderr.write(`${worktrees}\n`);
   const evidenceNotice = testEvidenceModeNotice(populated.state.test_evidence, manifest);
   process.stderr.write(`${evidenceNotice}\n`);
+  const unjudgedNotice = unjudgedWavesNotice(populated.state).map((line) => `${line}.`);
+  for (const line of unjudgedNotice) process.stderr.write(`${line}\n`);
 
   return {
     kind: "passthrough",
@@ -443,7 +446,7 @@ function populatedResult(populated: PopulatedGraph, manifest: FrozenVerification
       (boundaryNotice === null ? "" : ` ${boundaryNotice}`) +
       (distillNote === null ? "" : ` ${distillNote}`) +
       (worktrees === null ? "" : ` ${worktrees}`) +
-      ` ${evidenceNotice}`,
+      ` ${[evidenceNotice, ...unjudgedNotice].join(" ")}`,
   };
 }
 

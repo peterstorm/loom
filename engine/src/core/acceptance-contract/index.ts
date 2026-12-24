@@ -128,6 +128,15 @@ export {
   type OwedStopCheck,
 } from "./stop-check";
 export {
+  acceptanceTrend,
+  renderAcceptanceStanding,
+  renderUnjudgedWaves,
+  unjudgedWaves,
+  type AcceptanceStanding,
+  type GateAcceptanceFacts,
+  type UnjudgedWaves,
+} from "./trend";
+export {
   pendingFreezeAdvisories,
   renderPendingFreezeAdvisories,
 } from "./freeze-notice";

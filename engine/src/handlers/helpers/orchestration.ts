@@ -130,6 +130,9 @@ import {
 } from "../../core/implementation-brief";
 import { renderTaskImplementationBrief } from "../../orchestration/implementation-brief";
 import { observeSkeletons } from "../../orchestration/skeleton-observation";
+import { readOpenStopChecks } from "../../orchestration/open-stop-checks-store";
+import { openStopChecksNotObserved, openStopChecksReport, tasksWithOpenChecks, type OpenStopChecksReport } from "../../core/open-stop-checks";
+import { LOOM_COMMANDS } from "../../utils/loom-package-root";
 import {
   skeletonReportScope,
   skeletonStatusReport,
@@ -146,6 +149,7 @@ import type {
   TaskGraph,
   WaveCompletionResultObservation,
 } from "../../types";
+import { CONTRACT_REVIEW_KIND } from "../../core/standalone-review-kinds";
 import { deriveWaveReadiness } from "../../core/wave-gate-machine";
 import type { GateDeps } from "../../core/wave-gate-checks";
 import type { GraphAgentsObservation } from "../../core/reservation-liveness";
@@ -206,7 +210,10 @@ import {
   startRemediationFacade,
   earlierRoundRefusal,
   keepCompletion,
+  observeOwedContractReviews,
+  prepareContractReviewStart,
   prepareFixReviewStart,
+  startPreparedContractReview,
   startPreparedFixReview,
   startStandaloneFacade,
   prepareStandaloneSuccessorFacadeStart,
@@ -682,6 +689,13 @@ function skeletonStatusObservation(
     : skeletonsUnobserved(observed.error);
 }
 
+/** What the stops of the current Wave's attempts left open (ADR-0171). */
+function openStopChecksObservation(parsedGraph: ReturnType<typeof parseStatusGraph>): OpenStopChecksReport {
+  if (!parsedGraph.ok) return openStopChecksNotObserved(`protected graph unavailable: ${parsedGraph.error}`);
+  const observed = tasksWithOpenChecks(parsedGraph.value).map(({ taskId, attempt }) => ({ taskId, open: readOpenStopChecks(attempt) }));
+  return openStopChecksReport(observed, LOOM_COMMANDS);
+}
+
 export async function currentOrchestrationStatus(
   args: readonly string[] = [],
   statePath: string = TASK_GRAPH_PATH,
@@ -708,7 +722,9 @@ async function deriveCurrentOrchestrationStatus(
     currentWaveCompletionResult: completionResult,
     implementationReservations: implementationReservationObservation(parsedGraph, statePath),
     skeletons: skeletonStatusObservation(parsedGraph, statePath),
+    contractReviews: parsedGraph.ok ? observeOwedContractReviews(parsedGraph.value, statePath) : [],
     spawnWidth: spawnWidthOf(emissionParentOf(process.env)),
+    openStopChecks: openStopChecksObservation(parsedGraph),
   });
   const base = binding.observation;
   const observation: ActiveRunDirectoryObservation = binding.kind === "bound"
@@ -1470,7 +1486,12 @@ async function startStandaloneReview(stdin: string, args: readonly string[], emi
     if (!prepared.ok) return { kind: "error", message: prepared.message };
     return driveCreatedRun(args, emission, (handle) => startPreparedFixReview(handle, prepared.value));
   }
-  if (!("schemaVersion" in startInput)) return driveCreatedRun(args, emission, (handle) => startStandaloneFacade(handle, startInput));
+  if (!("schemaVersion" in startInput)) {
+    if (startInput.kind !== CONTRACT_REVIEW_KIND) return driveCreatedRun(args, emission, (handle) => startStandaloneFacade(handle, startInput));
+    const prepared = prepareContractReviewStart(startInput);
+    if (!prepared.ok) return { kind: "error", message: prepared.message };
+    return driveCreatedRun(args, emission, (handle) => startPreparedContractReview(handle, prepared.value));
+  }
   const location = startRunLocation(args, "successor start requires --runs-root and --run");
   if (!location.ok) return location.result;
   const prepared = await prepareStandaloneSuccessorFacadeStart(location.runsRoot, location.run, startInput);

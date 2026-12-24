@@ -18,7 +18,6 @@
  */
 
 import { attemptRootAt } from "../fixtures/attempt-code-root";
-import type { AttemptRepositoryRoot } from "../../src/attempt-workspace";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -34,7 +33,6 @@ import {
   type AffectedStopCheckNoteKind,
   type StopCheckBlockCount,
   type StopCheckName,
-  type StopChecksPorts,
 } from "../../src/core/affected-stop-check-types";
 import type { ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
 import { freezeVerificationManifest, type FrozenVerificationManifest } from "../../src/core/verification-manifest";
@@ -50,7 +48,6 @@ import {
   parseSessionId,
   type Evidence,
 } from "../../src/machine";
-import type { CompletionCheckRunnerResult } from "../../src/orchestration/completion-check-runner";
 import type { HookHandler, HookResult } from "../../src/types";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { filesOnDisk, leaveAttemptFiles } from "../fixtures/attempt-files";
@@ -64,13 +61,14 @@ import {
   affectedArgv,
   argvOf,
   checkNameOf,
+  KEEPS_OPEN_NOWHERE,
   observedRun,
   parsedRun,
 } from "../fixtures/stop-check-runners";
-import { PRODUCTION_STOP_CHECK_PORTS } from "../../src/handlers/subagent-stop/acceptance-stop-check";
+import { PRODUCTION_STOP_CHECK_PORTS, type StopCheckShellPorts } from "../../src/handlers/subagent-stop/acceptance-stop-check";
 import { contract, frozenPaths, stateFileJson, surface, task, writeStateFile } from "../fixtures/contract-status-fixtures";
 
-type Ports = StopChecksPorts<AttemptRepositoryRoot, CompletionCheckRunnerResult>;
+type Ports = StopCheckShellPorts;
 
 const SESSION = "affected-stop-check-session";
 const AGENT_TYPE = "code-implementer-agent";
@@ -319,6 +317,7 @@ function fakePorts(at: Project, options: FakeOptions = {}) {
     blocks: blocks.counters,
     pathExists: (root, path) => existsSync(join(root, path)),
     spellWrite: PRODUCTION_STOP_CHECK_PORTS.spellWrite,
+    keepOpen: KEEPS_OPEN_NOWHERE,
     now: () => clock.ms,
   };
   return { ports, launches, reads, locks, counters: blocks.counts, clock, startedAtMs };

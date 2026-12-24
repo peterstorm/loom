@@ -45,6 +45,7 @@ Both renderers project one `LoomStatus` value. Status reports:
 - active/advisory/resolved/refuted Finding counts;
 - whether a Refutation Panel is needed;
 - Wave Gate completion eligibility;
+- [Open Stop Checks](verification.md#open-stop-checks): what the current Wave's stops let through without an answer (never blocking);
 - exactly one next action and all reasons.
 
 Unreadable or malformed authority is represented as `unavailable` and leads to `blocked`; status never fabricates empty/ready values. Status probes the conventional Wave Gate runs root by default; pass `--runs-root` when the active run was started under a different root. A missing active directory is reported as orphaned, never as a healthy suspended run.

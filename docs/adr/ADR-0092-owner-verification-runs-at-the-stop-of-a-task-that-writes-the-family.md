@@ -3,6 +3,8 @@
 ## Status
 Accepted (2026-11-18). Issue #213, Cause 2.
 
+Amended by [ADR-0172](ADR-0172-a-mutants-time-limit-is-measured-from-its-unmutated-tests.md) (2026-12-24): a mutant's limit is measured from the unmutated run, not a constant 60 s, and the unmutated run may use whatever time the deadline leaves.
+
 ## Context
 Owner Verification (ADR-0032, ADR-0035, ADR-0036) ran only in the Wave Gate's completion suite. In the
 Wave behind #213 it found, one gate run at a time, a matrix test that did not import the real clients, a

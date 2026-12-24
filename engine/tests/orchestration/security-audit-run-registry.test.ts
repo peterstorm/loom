@@ -279,8 +279,8 @@ describe("the registry is protected", () => {
 
   it("the SessionStart sweep never removes any persistent store, however old — by construction", () => {
     const stores = Object.values(PERSISTENT_SUBAGENT_STORES);
-    // Not vacuous: the registry and the capture attestation store beside it (ADR-0067, amended).
-    expect(stores.map((store) => store.entry).sort()).toEqual(["security-audit-runs", "security-capture-attestations"]);
+    // Not vacuous: the registry, the capture attestation store beside it (ADR-0067, amended) and the Open Stop Checks (ADR-0171).
+    expect(stores.map((store) => store.entry).sort()).toEqual(["open-stop-checks", "security-audit-runs", "security-capture-attestations"]);
     // The exemption set is exactly the declared stores, nothing hand-listed beside them.
     expect([...PERSISTENT_SUBAGENT_DIR_ENTRIES].sort()).toEqual(stores.map((store) => store.entry).sort());
     const mtimes = new Map<string, number>([...stores.map((store) => [store.entry, 0] as const), ["some-stray-file", 0]]);

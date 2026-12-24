@@ -7,6 +7,8 @@ plan `.claude/plans/2026-10-21-g5b-owner-enforcement.md`, AD-6; interview Q3b).
 
 Amended by [ADR-0139](ADR-0139-a-changed-owner-with-no-mutation-site-is-unproven-not-verified.md) (2026-12-09): a changed owner whose plan has no mutant records `unproven` (non-blocking), never `verified`. Where this record says such a line "yields zero mutants and passes", read ADR-0139.
 
+Amended by [ADR-0172](ADR-0172-a-mutants-time-limit-is-measured-from-its-unmutated-tests.md) (2026-12-24): the constant limit and its clamp are gone. The baseline may take as long as the runner's own `timeoutMs`, and each mutant's limit is measured from it. Read every 60 s below that way; the reported bound counts each run at the runner's own limit.
+
 ## Context
 G5a gave each owned Invariant one owner module and one matrix test. Sibling coverage (ADR-0035) proves
 that the matrix test imports the owner and every sibling entry point. It does not prove that the matrix test

@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 197 docs incl. **168 ADRs** (index test-enforced) | — |
+| `docs/` | 200 docs incl. **171 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -546,6 +546,9 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   a target (ADR-0111). The
   Acceptance Stop Check enforces what a claimant owes when its agent tries to stop
   with contract obligations open (skeleton conformance included).
+- **Open Stop Checks (ADR-0171)**: what a stop let through without an answer (undecided,
+  or failed at its cap) stays listed in `helper orchestration status` for the Wave, on
+  Claude Code and Pi. It blocks nothing and is not completion evidence.
 - **Lint settles a Task (ADR-0164)**: the Wave Gate's full-tier lint also runs over a
   Task's changed files at its stop (blocks) and at its settlement (refuses), so the
   agent that wrote a violation fixes it, not a remediation after the Wave.
@@ -1296,7 +1299,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (168 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (171 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1644,6 +1647,7 @@ machine-integrity.ts/machine-pins.ts — ADR-0076 digest pins (generated) ·
 model-calibration.ts — pure deterministic calibration scoring ·
 model-profiles.ts/model-routing.ts — loom-owned model policy and Pi routing ·
 orchestration-completion.ts — finish conditions for a finished TaskGraph ·
+open-stop-checks.ts — what an attempt's last stop let through unanswered: the record, its parser, the status report (ADR-0171) ·
 ordering.ts — deterministic ordering primitives ·
 owner-check-authority.ts — the owner check's authority, named by suite + gate ·
 panel-* (authority/contract/kernel/program/verdict-source) — the panel machinery ·
@@ -1655,12 +1659,14 @@ pi-agent-directory/-config-value/-spawn-input/-write-grant-plan.ts — Pi-side r
 pinning-tests.ts — a declared file travels with the test that pins it, or a typed waiver (loom#300) ·
 plain-record.ts — the shared exact-parse kernel for untrusted JSON ·
 plan-design-review.ts — ADR-0070 record + gate decision ·
+contract-review.ts — which contracts are owed a review before the freeze, and what its reviewers are asked (loom#250, ADR-0170) ·
 plan-edit-removals.ts — a plan edit keeps every Removal's references in scope, refusing only what it introduces; a dependency that ran answers nothing (loom#365, loom#373, ADR-0143, ADR-0145) ·
 plan-obligations.ts — every plan AD-N and pipeline node has its Task (ADR-0129) ·
 plan-path-match.ts/plan-paths.ts — plan-declared path roles and matching ·
 predecessor-archive/-output.ts — retained predecessor records ·
 proof-boundary-observation.ts — compact record of TaskGraph proof state ·
 proof-obligations.ts — what a Task must discharge to become implemented ·
+process-group-members.ts — whether a process group is still a command's own once its leader has ended (loom#279) ·
 project-command-environment.ts — the environment one project command runs under, as the harness set it ·
 provider-key.ts — which key Pi would send to a custom provider ·
 read-only-git.ts — which git invocations write nothing outside .git ·
@@ -1723,7 +1729,7 @@ wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
 shell-* (13 modules) — the shared bash grammar (see §4.4) ·
 owner-verification/* (21 modules) — obligations, coverage, import graph, per-language readers (Java syntax and reach), mutation plan, outcome, verdict, integrity ·
-acceptance-contract/* (13 modules) — model, tasks, binding, anchor rule, gate, freeze, wire, stop checks ·
+acceptance-contract/* (16 modules) — model, tasks, binding, anchor rule, gate, freeze, wire, stop checks, the acceptance trend ·
 orchestration-contract/* (12 modules) — the shared kernel: identity, rosters, artifacts, effects, publication, actions
 
 **Added between a28b6d6a and deb8c369** (read from their own source headers, not the
@@ -1785,7 +1791,7 @@ mutation-run-steps, owner-mutation-workspace, task-mutation-{record,runner},
 skeleton-{materialization,observation,refresh,revision,writer},
 frozen-{path,surface}-observation, artifact-probe, spec-index-observation,
 context/stored-context-packets, standalone-{panel-context,read-coverage-evidence},
-completion-check-runner, run-memory-watch (what a command holds, looked at while it runs), git-remediation, claude-run-authority,
+completion-check-runner, run-memory-watch (what a command holds, looked at while it runs), process-group-look (who is in a command's group), process-listing (every process, from /proc or ps), git-remediation, claude-run-authority,
 claude-transcript-file, distill-snapshot (git adapter), scope-tree-store (paths as a Git tree), main-tree-copy (a worktree holding what the main tree holds), attempt-base (what an attempt started from), attempt-installer (an attempt into the main tree), attempt-worktree (prepare and sweep), implementation-brief (shell),
 repository-leaf, session-run-bindings, wave-spec-check-documents,
 contract-{conformance-observation,stub-materialization}, remediation-candidate.

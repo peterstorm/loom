@@ -1371,6 +1371,26 @@ describe("populate-task-graph — Acceptance Contracts", () => {
     }
   });
 
+  it("says when a contract is built for Waves before any gate judges it (loom#278)", async () => {
+    const dir = tempDir();
+    const plan = contractPlan(dir);
+    writeState(dir, plan, [], { current_phase: "decompose" });
+    writeManifest(dir, reportingManifest());
+    const judgedLate = JSON.parse(contractDecompose(plan)) as { tasks: Record<string, unknown>[] };
+    const early = judgedLate.tasks.find(({ id }) => id === "T2")!;
+    judgedLate.tasks.push(
+      { ...early, id: "T8", wave: 2, spec_anchors: [], spec_contributions: ["AS-001"], file_list: ["src/payload-part.ts"] },
+    );
+    Object.assign(early, { wave: 3, depends_on: ["T1", "T8"] });
+
+    const result = await populate(JSON.stringify(judgedLate), []);
+
+    expect(result).toMatchObject({
+      kind: "passthrough",
+      systemMessage: expect.stringContaining("CT-1: built from Wave 2, but no gate requires an acceptance test to pass before Wave 3."),
+    });
+  });
+
   /** The contract plan with a File Structure whose `**Export bindings:**`
    *  list carries `lines`: the bytes the handler reads once, checks, and stamps from. */
   function boundPlan(dir: string, ...lines: readonly string[]): string {

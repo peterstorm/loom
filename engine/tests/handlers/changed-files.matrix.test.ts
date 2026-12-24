@@ -190,7 +190,7 @@ describe("INV-7: every stop shell hands the affected runner the owner's changed 
     if (manager === null) throw new Error("fixture TaskGraph must load");
     await reportImplementationStopChecks(
       manager,
-      "T3",
+      { taskId: "T3", attempt: null },
       piChildEvidence(parentSession, PI_GRANT_TOKEN, type, fsSessionRegistry),
       pi.ports,
     );

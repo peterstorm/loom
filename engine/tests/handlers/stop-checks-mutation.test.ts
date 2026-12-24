@@ -131,6 +131,7 @@ function stopper(space: ReturnType<typeof workspace>, options: StopOptions = {})
     loadGraph: () => graph(options.manifest),
     stateFilePath: join(space.root, ".loom", "active_task_graph.json"),
     taskId: "T2",
+    attempt: null,
     agentKey: AGENT,
     changedFiles: (root) => ({
       kind: "observed",
@@ -321,7 +322,7 @@ describe("the Task mutation check on Pi", () => {
   const report = (space: ReturnType<typeof workspace>, notifyOperator: (line: string) => void = () => undefined) =>
     reportImplementationStopChecks(
       { load: () => graph(), getPath: () => join(space.root, ".pi", "state", "active_task_graph.json") },
-      "T2",
+      { taskId: "T2", attempt: null },
       { kind: "read", events: [] },
       { ...REPORT_ONLY_STOP_CHECK_PORTS, attemptRoot: () => ({ ok: true as const, root: attemptRootAt(space.root) }) },
       notifyOperator,

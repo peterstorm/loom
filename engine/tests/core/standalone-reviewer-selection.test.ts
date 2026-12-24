@@ -2,7 +2,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { PLAN_DESIGN_REVIEWERS } from "../../src/core/plan-design-review";
 import {
-  STANDALONE_REVIEWER_ROLES, selectStandaloneReviewers, standaloneReviewProfile,
+  selectStandaloneReviewers, standaloneReviewProfile,
   type StandaloneReviewKind, type StandaloneReviewMetadata,
 } from "../../src/core/standalone-review-scope";
 
@@ -127,7 +127,7 @@ describe("standaloneReviewProfile: the one home of per-kind policy", () => {
       expect(profile.scope).toEqual({ kind: "any" });
       expect(profile.readObligation).toBe("baseline-diff");
       expect(profile.successor).toEqual({ kind: "allowed" });
-      for (const role of STANDALONE_REVIEWER_ROLES) expect(profile.lens(role)).toBeNull();
+      expect(profile.lens).toEqual({ kind: "none" });
     }
   });
 
@@ -137,6 +137,15 @@ describe("standaloneReviewProfile: the one home of per-kind policy", () => {
     expect(profile.scope).toEqual({ kind: "exactly-one-file", names: "the plan" });
     expect(profile.readObligation).toBe("whole-document");
     expect(profile.successor).toMatchObject({ kind: "refused", reason: expect.stringContaining("no successor") });
+  });
+
+  it("fixes the contract review's roster, whole-document read, prepared lens and no successor (ADR-0170)", () => {
+    expect(standaloneReviewProfile(["contract"])).toMatchObject({
+      roster: { kind: "fixed", reviewers: ["type-design-analyzer", "pr-test-analyzer"] },
+      readObligation: "whole-document",
+      lens: { kind: "prepared-at-start" },
+      successor: { kind: "refused", reason: expect.stringContaining("the Wave Gate reviews what is changed after it") },
+    });
   });
 
   it("resolves a kind set to the profiled kind it contains, as reviewer selection does", () => {
