@@ -189,4 +189,5 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0173](ADR-0173-a-later-fix-round-keeps-its-change-small.md) | A later Fix Round keeps its change small | Accepted (2026-12-24) | second part of loom#425; amends ADR-0157, ADR-0160, ADR-0161 |
 | [ADR-0174](ADR-0174-a-declared-file-may-stay-unchanged.md) | A declared file may stay unchanged | Accepted (2026-12-24) | closes loom#366; amends ADR-0104, ADR-0129, ADR-0137 |
 | [ADR-0175](ADR-0175-a-declared-test-file-must-be-one-the-runner-collects.md) | A declared test file must be one the runner collects | Accepted (2026-12-24) | closes loom#367; amends ADR-0129 |
+| [ADR-0176](ADR-0176-a-reopening-names-its-findings-by-id.md) | A reopening names its Findings by id | Accepted (2026-12-24) | first part of loom#331; amends ADR-0045, ADR-0090 |
 | [ADR-0177](ADR-0177-a-distill-pass-fails-over-a-red-baseline.md) | A distill pass fails over a red baseline | Accepted (2026-12-24) | part of loom#331 (C5); amends ADR-0068 |

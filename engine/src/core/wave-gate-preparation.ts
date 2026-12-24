@@ -47,7 +47,7 @@ import {
   type WaveReadinessSnapshot,
 } from "./wave-gate-machine";
 import { waveReviewView } from "./wave-review-authority";
-import { waveAdvisories, type WaveAdvisory } from "./advisory-disposition";
+import { waveAdvisories, type DecisionRecords, type WaveAdvisory } from "./advisory-disposition";
 
 export type WavePreparationError = Readonly<{
   kind: "wave-preparation-rejected";
@@ -170,7 +170,7 @@ function advisoryArtifactBody(advisory: WaveAdvisory): unknown {
 }
 
 /** What a Wave's advisory decision request is derived from (ADR-0131). */
-export type AdvisoryDecisionGraph = Pick<TaskGraph, "tasks" | "advisory_dispositions" | "spec_check">;
+export type AdvisoryDecisionGraph = Pick<TaskGraph, "tasks" | "spec_check"> & DecisionRecords;
 
 /** One pure source for advisory bytes, references, and request identity. */
 export function deriveWaveAdvisoryDecisionRequest(

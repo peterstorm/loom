@@ -7,13 +7,15 @@
  */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createReopenTaskOperation } from "../../../src/handlers/helpers/reopen-task";
 import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestration-operations";
 import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../../src/handler-routes";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
+import type { Finding } from "../../../src/types";
+import { findingFixture } from "../../fixtures/finding";
 import { satisfiedProof } from "../../fixtures/task-lifecycle";
 
 const cleanup: string[] = [];
@@ -24,8 +26,8 @@ afterEach(() => {
   for (const path of cleanup.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-/** Wave 1 current with implemented T1 and T2 and no Wave Gate registered. */
-function installState(): string {
+/** Wave 1 current with implemented T1 (carrying `findings`) and T2 and no Wave Gate registered. */
+function installState(findings: readonly Finding[] = []): string {
   previousStatePath = process.env.LOOM_STATE_PATH;
   const root = canonicalTempDir("loom-reopen-task-");
   cleanup.push(root);
@@ -42,7 +44,10 @@ function installState(): string {
     executing_tasks: [],
     wave_gates: { "1": { impl_complete: true, tests_passed: null, reviews_complete: false, blocked: false } },
     tasks: [
-      { id: "T1", description: "d", agent: "code-implementer-agent", wave: 1, status: "implemented", proof: satisfiedProof([]), depends_on: [] },
+      {
+        id: "T1", description: "d", agent: "code-implementer-agent", wave: 1, status: "implemented", proof: satisfiedProof([]), depends_on: [],
+        ...(findings.length === 0 ? {} : { findings, critical_findings: [], advisory_findings: findings.map(({ claim }) => claim) }),
+      },
       { id: "T2", description: "d", agent: "code-implementer-agent", wave: 1, status: "implemented", proof: satisfiedProof([]), depends_on: [] },
     ],
   }));
@@ -74,6 +79,22 @@ describe("reopen-task shell", () => {
       schemaVersion: 1, kind: "implemented-tasks-reopened", wave: 1, reopenedTaskIds: ["T1"],
       reason: "fix the advisory", abandonedRunId: null,
     }]);
+  });
+
+  it("refuses a Task whose open Findings are not answered, and tells the operator the brief carries a named one (ADR-0176)", async () => {
+    const statePath = installState([findingFixture("code-reviewer-1", "advisory")]);
+    const before = readFileSync(statePath, "utf8");
+    expect(await createReopenTaskOperation(quiescentActivity)([...ARGS]))
+      .toMatchObject({ kind: "error", message: expect.stringContaining("--finding <task-id>:<finding-id>") });
+    expect(readFileSync(statePath, "utf8")).toBe(before);
+
+    const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(await createReopenTaskOperation(quiescentActivity)([...ARGS, "--finding", "T1:code-reviewer-1"])).toEqual({ kind: "allow" });
+      expect(out.mock.calls.join("")).toContain("its brief carries each Finding you named: T1:code-reviewer-1");
+    } finally {
+      out.mockRestore();
+    }
   });
 
   it("refuses malformed arguments before reading any graph", async () => {

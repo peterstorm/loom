@@ -1155,7 +1155,15 @@ describe("orchestration CLI", () => {
     expect(refusedBrief.status).not.toBe(0);
     expect(refusedBrief.stderr).toContain("canonical status owes no implementation dispatch");
 
-    const reopen = ["reopen-task", "--wave", "1", "--task", "T1", "--reason", "comment-analyzer-1: fix the comment"];
+    // T1 has an open Finding, so a reopening that says nothing about it is refused by name (ADR-0176).
+    const unnamedReopen = ["reopen-task", "--wave", "1", "--task", "T1", "--reason", "comment-analyzer-1: fix the comment"];
+    const beforeReopen = readFileSync(statePath, "utf8");
+    const unnamed = await runCli(unnamedReopen, "", root);
+    expect(unnamed.status).not.toBe(0);
+    expect(unnamed.stderr).toContain("T1 has open Findings (T1:comment-analyzer-1)");
+    expect(readFileSync(statePath, "utf8")).toBe(beforeReopen);
+
+    const reopen = [...unnamedReopen, "--finding", "T1:comment-analyzer-1"];
     const reopened = await runCli(reopen, "", root);
     expect(reopened.status, reopened.stderr).toBe(0);
     expect(reopened.stdout).toContain("\"kind\": \"implemented-tasks-reopened\"");
@@ -1169,6 +1177,8 @@ describe("orchestration CLI", () => {
     }).briefs;
     expect(rendered.map(({ taskId, dispatch }) => [taskId, dispatch.kind])).toEqual([["T1", "initial-implementation"]]);
     expect(rendered[0]!.prompt).toContain("fix comment-analyzer-1");
+    const findingsSection = rendered[0]!.prompt.split("\n## Findings This Dispatch Is For\n")[1]?.split("\n## ")[0];
+    expect(findingsSection).toContain("- T1:comment-analyzer-1 (advisory), src/t1.ts:3: the comment contradicts the code");
 
     const graph = JSON.parse(readFileSync(statePath, "utf8")) as {
       tasks: readonly { id: string; status: string; findings?: readonly unknown[] }[];
@@ -1178,7 +1188,9 @@ describe("orchestration CLI", () => {
     expect(graph.tasks.map(({ id, status }) => [id, status])).toEqual([["T1", "pending"], ["T2", "implemented"]]);
     expect(graph.tasks[0]!.findings).toEqual([advisory]);
     expect(graph.active_wave_gate).toBeUndefined();
-    expect(graph.task_reopening_history).toEqual([expect.objectContaining({ reopenedTaskIds: ["T1"], abandonedRunId: "run.abandoned" })]);
+    expect(graph.task_reopening_history).toEqual([expect.objectContaining({
+      reopenedTaskIds: ["T1"], abandonedRunId: "run.abandoned", findings: [{ taskId: "T1", findingId: "comment-analyzer-1" }],
+    })]);
 
     const committedBytes = readFileSync(statePath, "utf8");
     const replay = await runCli(reopen, "", root);
@@ -1186,9 +1198,19 @@ describe("orchestration CLI", () => {
     expect(replay.stdout).toContain("already reopened; nothing changed");
     expect(readFileSync(statePath, "utf8")).toBe(committedBytes);
 
-    const notImplemented = await runCli(["reopen-task", "--wave", "1", "--task", "T1", "--reason", "another"], "", root);
+    // The same Findings under another reason are no replay: the pending Task itself refuses it.
+    const notImplemented = await runCli(
+      ["reopen-task", "--wave", "1", "--task", "T1", "--reason", "another", "--finding", "T1:comment-analyzer-1"], "", root);
     expect(notImplemented.status).not.toBe(0);
     expect(notImplemented.stderr).toContain("T1 is pending");
+    expect(readFileSync(statePath, "utf8")).toBe(committedBytes);
+
+    // Other Findings than the pending reopening named conflict with it.
+    const otherFindings = await runCli([...unnamedReopen, "--no-finding", "T1"], "", root);
+    expect(otherFindings.status).not.toBe(0);
+    expect(otherFindings.stderr).toContain(
+      "T1 already await the reopening for T1:comment-analyzer-1, and this request is for no named Finding",
+    );
     expect(readFileSync(statePath, "utf8")).toBe(committedBytes);
   });
 

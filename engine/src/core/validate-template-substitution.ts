@@ -55,6 +55,7 @@ export const LOOM_TEMPLATE_VARIABLES: ReadonlySet<string> = new Set([
   "plan_file_path",
   "predecessor_outputs",
   "prior_context",
+  "reopened_findings",
   "required_skill",
   "rules_content",
   "scenario_test_names",

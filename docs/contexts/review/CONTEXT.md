@@ -81,7 +81,7 @@ The immutable identity of one originally attributed Finding: its originating Sta
 _Avoid_: Similar claim, deduplicated Finding, global ordinal
 
 **Advisory Disposition**:
-The operator's typed decision on one advisory a Wave Gate issues (a Task's advisory Finding, a deferral routed to the Wave, or a HIGH line of its spec-check), recorded on the TaskGraph: `fixed`, `deferred` to a pending Task of a later Wave or `after-run`, or `dismissed`, each with a reason. Only `deferred` and `dismissed` close an advisory for approval; `fixed` is intent, and the advisory stays open until a reviewer resolves it. The latest record per advisory stands (ADR-0090, ADR-0131).
+The operator's typed decision on one advisory a Wave Gate issues (a Task's advisory Finding, a deferral routed to the Wave, or a HIGH line of its spec-check), recorded on the TaskGraph: `fixed`, `deferred` to a pending Task of a later Wave or `after-run`, or `dismissed`, each with a reason. Only `deferred` and `dismissed` close an advisory for approval; `fixed` is intent, and the advisory stays open until a reviewer resolves it. The latest record per advisory stands (ADR-0090, ADR-0131), until a reopening for that advisory ends its deferral or dismissal (ADR-0176).
 _Avoid_: Triage note, resolved advisory, free-text target
 
 **Inbound Deferral**:

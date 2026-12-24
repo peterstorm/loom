@@ -35,7 +35,7 @@ export function renderI6Brief(task: Task, overrides: Partial<ImplementationBrief
     template, task, dispatch: derivation.dispatch, verificationManifest: i6RunnerManifest(),
     planFile: null, spec: { kind: "unavailable", reason: { kind: "no-spec-file" } }, rules, roster: [task],
     ownership: planOwnership(), contracts: [], repositoryRoot: "/repo", restoreSource: UNREAD_RESTORE_SOURCE, commands: loomCommandsAt("/loom"),
-    operatorNotes: [], advisories: NO_TASK_ADVISORIES, frozenSignatures: unobservedSkeletons(graphFixture([task])),
+    operatorNotes: [], advisories: NO_TASK_ADVISORIES, reopenedFindings: [], frozenSignatures: unobservedSkeletons(graphFixture([task])),
     ...overrides,
   });
   if (!rendered.ok) throw new Error(rendered.error.message);

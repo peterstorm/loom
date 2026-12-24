@@ -32,14 +32,21 @@
  * tests before its first implementation write, a changed implementation file
  * and passing tests, and no I6 order (`core/refactor-reopening`).
  *
+ * A reopening also names the Findings it is for (ADR-0176): each named Task
+ * with open Findings is answered with `--finding` or `--no-finding`, and the
+ * audit records the named ones and how many advisory decisions stood then, so
+ * a decision the reopening overrides is told from a later one
+ * (`core/reopening-findings`, `core/advisory-disposition`).
+ *
  * Pure: the shell supplies the locked graph and proves quiescence.
  */
 
 import { match } from "ts-pattern";
 import { isFlagToken } from "./cli-flag-token";
 import { declaredAsGone } from "./declared-deletions";
+import { dispositionCountOf } from "./disposition-count";
 import { isDistillTask } from "./distill-task";
-import type { DomainResult, NonEmpty } from "./orchestration-contract";
+import { nonEmpty, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import {
   commentsOnlyTargetScope,
   NO_COMMENT_SCOPE_OBSERVATIONS,
@@ -48,6 +55,15 @@ import {
 } from "./comments-only-reopening";
 import { redThenGreenScope, writtenContract } from "./proof-obligations";
 import { refactorTargetScope, type RefactorRefusalKind } from "./refactor-reopening";
+import {
+  judgeFindingGrounds,
+  namedFindings,
+  parseFindingGrounds,
+  reopenedFindingName,
+  sameReopenedFindings,
+  type FindingGroundRefusal,
+  type FindingGrounds,
+} from "./reopening-findings";
 import { classifyTestsOnlyScope, REOPEN_NEEDS, reopeningNeedsOf, type ReopenNeeds, type ReopenScope } from "./reopen-scope";
 import { parseTaskId, type TaskId } from "./task-id";
 import { deriveTaskImplementationDispatch } from "./task-implementation-dispatch";
@@ -60,7 +76,7 @@ import {
   type ReopenScopes,
   type WaveReopeningRefusal,
 } from "./task-revalidation";
-import type { Task, TaskGraph, TaskReopeningAudit } from "../types";
+import type { ReopenedFinding, Task, TaskGraph, TaskReopeningAudit } from "../types";
 
 /** The longest reason a reopening records; it is an audit line, not a document. */
 export const MAX_TASK_REOPENING_REASON_LENGTH = 512;
@@ -70,6 +86,8 @@ export type TaskReopeningRequest = Readonly<{
   /** Distinct Task ids, in the order the operator named them. */
   taskIds: NonEmpty<TaskId>;
   reason: string;
+  /** What the operator answered about the named Tasks' open Findings (ADR-0176). */
+  grounds: FindingGrounds;
 }> & ReopeningNeedsRequest;
 
 /**
@@ -95,6 +113,10 @@ export type TaskReopeningRefusalKind =
   | "lineage-not-dispatchable"
   /** The same Tasks still await the last reopening, which named other `--needs`. */
   | "needs-conflict"
+  /** The same Tasks still await the last reopening, which named other Findings (ADR-0176). */
+  | "findings-conflict"
+  /** A `--finding` that is not open on its Task, or open Findings the request does not answer (ADR-0176). */
+  | FindingGroundRefusal["kind"]
   /** A `--needs tests` target that a tests-only Proof cannot judge (ADR-0093). */
   | "tests-only-distill-task"
   | "tests-only-contract-task"
@@ -118,17 +140,19 @@ export type TaskReopening =
   | Readonly<{ kind: "already-reopened"; audit: TaskReopeningAudit }>;
 
 export const TASK_REOPENING_USAGE =
-  'Usage: helper orchestration reopen-task --wave <N> --task <task-id> [--task <task-id>]... --reason "<the Finding to fix>" [--needs implementation|tests|comments|refactor] [--runs-root <dir> (with --needs comments)]';
+  'Usage: helper orchestration reopen-task --wave <N> --task <task-id> [--task <task-id>]... [--finding <task-id>:<finding-id>]... [--no-finding <task-id>]... --reason "<the Finding to fix>" [--needs implementation|tests|comments|refactor] [--runs-root <dir> (with --needs comments)]';
 
 const freeze = <const T extends object>(value: T): Readonly<T> => Object.freeze(value);
 const refuse = (kind: TaskReopeningRefusalKind, message: string): DomainResult<never, TaskReopeningRefusal> =>
   freeze({ ok: false as const, error: freeze({ kind, message }) });
 const WAVE_NUMBER = /^[1-9][0-9]*$/;
 
-const REOPENING_FLAGS = ["--wave", "--task", "--reason", "--needs", "--runs-root"] as const;
-type ReopeningFlag = (typeof REOPENING_FLAGS)[number];
-const isReopeningFlag = (flag: string | undefined): flag is ReopeningFlag =>
-  REOPENING_FLAGS.some((known) => known === flag);
+const SINGLE_FLAGS = ["--wave", "--reason", "--needs", "--runs-root"] as const;
+const REPEATED_FLAGS = ["--task", "--finding", "--no-finding"] as const;
+type SingleFlag = (typeof SINGLE_FLAGS)[number];
+type RepeatedFlag = (typeof REPEATED_FLAGS)[number];
+const FLAGS = [...SINGLE_FLAGS, ...REPEATED_FLAGS] as const;
+const isRepeated = (flag: SingleFlag | RepeatedFlag): flag is RepeatedFlag => REPEATED_FLAGS.some((known) => known === flag);
 const parseNeeds = (raw: string): ReopenNeeds | undefined => REOPEN_NEEDS.find((needs) => needs === raw);
 
 /**
@@ -148,28 +172,28 @@ export function needsRequest(needs: ReopenNeeds, runsRoot: string | undefined): 
 }
 
 /**
- * Exactly one `--wave <N>`, one or more distinct `--task <id>`, one non-blank
- * `--reason` of at most `MAX_TASK_REOPENING_REASON_LENGTH` characters, at most
- * one `--needs implementation|tests|comments|refactor` (absent is `implementation`),
- * and, exactly when it is `comments`, one `--runs-root` naming the Wave Gate
- * runs root the Review Basis is read from, in any order. A value that is
- * itself a flag is refused.
+ * Exactly one `--wave <N>`, one or more distinct `--task <id>`, any distinct
+ * `--finding <task-id>:<finding-id>` and `--no-finding <task-id>` of those
+ * Tasks (`parseFindingGrounds`), one non-blank `--reason` of at most
+ * `MAX_TASK_REOPENING_REASON_LENGTH` characters, at most one
+ * `--needs implementation|tests|comments|refactor` (absent is
+ * `implementation`), and, exactly when it is `comments`, one `--runs-root`
+ * naming the Wave Gate runs root the Review Basis is read from, in any order.
+ * A value that is itself a flag is refused.
  */
 export function parseTaskReopeningArgs(args: readonly string[]): DomainResult<TaskReopeningRequest, string> {
   const fail = (problem: string) => freeze({ ok: false as const, error: `${problem}. ${TASK_REOPENING_USAGE}` });
-  const single = new Map<Exclude<ReopeningFlag, "--task">, string>();
-  const tasks: string[] = [];
+  const single = new Map<SingleFlag, string>();
+  const repeatable: Readonly<Record<RepeatedFlag, string[]>> = { "--task": [], "--finding": [], "--no-finding": [] };
   for (let index = 0; index < args.length; index += 2) {
-    const flag = args[index];
+    const raw = args[index];
     const value = args[index + 1];
-    if (!isReopeningFlag(flag)) return fail(`unknown argument '${flag}'`);
+    const flag = FLAGS.find((known) => known === raw);
+    if (flag === undefined) return fail(`unknown argument '${raw}'`);
     if (value === undefined || isFlagToken(value)) return fail(`${flag} needs a value`);
-    if (flag === "--task") {
-      tasks.push(value);
-      continue;
-    }
-    if (single.has(flag)) return fail(`${flag} is given twice`);
-    single.set(flag, value);
+    if (isRepeated(flag)) repeatable[flag].push(value);
+    else if (single.has(flag)) return fail(`${flag} is given twice`);
+    else single.set(flag, value);
   }
   const wave = single.get("--wave");
   const reason = single.get("--reason")?.trim();
@@ -181,7 +205,7 @@ export function parseTaskReopeningArgs(args: readonly string[]): DomainResult<Ta
   if (wave === undefined || !WAVE_NUMBER.test(wave) || !Number.isSafeInteger(Number(wave))) {
     return fail("--wave must name the active Wave as a positive integer");
   }
-  const parsed = tasks.map((raw) => parseTaskId(raw, "--task"));
+  const parsed = repeatable["--task"].map((raw) => parseTaskId(raw, "--task"));
   const invalid = parsed.flatMap((result) => result.ok ? [] : result.error.errors);
   if (invalid.length > 0) return fail(invalid.join("; "));
   const [first, ...rest] = parsed.flatMap((result) => result.ok ? [result.value] : []);
@@ -189,11 +213,13 @@ export function parseTaskReopeningArgs(args: readonly string[]): DomainResult<Ta
   const taskIds: NonEmpty<TaskId> = Object.freeze([first, ...rest] as const);
   const repeated = taskIds.find((id, index) => taskIds.indexOf(id) !== index);
   if (repeated !== undefined) return fail(`--task ${repeated} is given twice`);
+  const grounds = parseFindingGrounds(taskIds, repeatable["--finding"], repeatable["--no-finding"]);
+  if (!grounds.ok) return fail(grounds.error);
   if (reason === undefined || reason.length === 0) return fail("--reason must say why the Task must be re-implemented");
   if (reason.length > MAX_TASK_REOPENING_REASON_LENGTH) {
     return fail(`--reason is longer than ${MAX_TASK_REOPENING_REASON_LENGTH} characters`);
   }
-  return freeze({ ok: true as const, value: freeze({ wave: Number(wave), taskIds, reason, ...scoped.value }) });
+  return freeze({ ok: true as const, value: freeze({ wave: Number(wave), taskIds, reason, grounds: grounds.value, ...scoped.value }) });
 }
 
 /** The Distill Tasks an audit says the engine swept back; none when it records none. */
@@ -228,11 +254,14 @@ function repeatedAudit(graph: TaskGraph, request: TaskReopeningRequest): TaskReo
     : undefined;
 }
 
+const findingNames = (findings: readonly ReopenedFinding[] = []): string =>
+  findings.length === 0 ? "no named Finding" : findings.map(reopenedFindingName).join(", ");
+
 /**
- * A repeat answered before any precondition: the same reason and `--needs`
- * replay it (null: nothing to refuse), while other `--needs` conflict with
- * it. A repeat with another reason falls through to the ordinary refusals,
- * as before `--needs` existed.
+ * A repeat answered before any precondition: the same reason, `--needs` and
+ * named Findings replay it, while other `--needs` or other Findings conflict
+ * with it. A repeat with another reason alone falls through to the ordinary
+ * refusals (null: nothing to say here), as before `--needs` existed.
  */
 function repeatOutcome(
   graph: TaskGraph,
@@ -244,6 +273,12 @@ function repeatOutcome(
   if (recorded !== request.needs) {
     return refuse("needs-conflict", `${repeated.reopenedTaskIds.join(", ")} already await the reopening that named ` +
       `--needs ${recorded}; a reopening names one scope, so let that attempt settle (or escalate) before reopening for ${request.needs}`);
+  }
+  const requested = namedFindings(request.grounds);
+  if (!sameReopenedFindings(repeated.findings ?? [], requested)) {
+    return refuse("findings-conflict", `${repeated.reopenedTaskIds.join(", ")} already await the reopening for ` +
+      `${findingNames(repeated.findings)}, and this request is for ${findingNames(requested)}; the Findings of a pending reopening do not ` +
+      "change, so let that attempt settle (or escalate) before reopening again");
   }
   return repeated.reason === request.reason
     ? freeze({ ok: true as const, value: freeze({ kind: "already-reopened" as const, audit: repeated }) })
@@ -401,12 +436,14 @@ function reopenScopes(
  * Reopen implemented Tasks of the active Wave for re-implementation, or
  * refuse with the exact precondition that failed: the shared Wave-reopening
  * precondition (`reopenableWave`), then this operation's own Wave and target
- * checks, then, under a scoped `--needs`, whether each named Task's Proof can
- * be scoped so. `observed` is what the shell read of
- * each target's Review Basis and worktree, for `--needs comments` only. Replaying a committed reopening whose Tasks still await
- * re-implementation changes nothing, and is answered first: a re-dispatched
- * reopened Task holds a reservation the precondition would refuse. A repeat
- * naming other `--needs` is refused just as early.
+ * checks, then whether its named Tasks' open Findings are answered (ADR-0176),
+ * then, under a scoped `--needs`, whether each named Task's Proof can be
+ * scoped so. `observed` is what the shell read of each target's Review Basis
+ * and worktree, for `--needs comments` only. Replaying a committed reopening
+ * whose Tasks still await re-implementation changes nothing, and is answered
+ * first: a re-dispatched reopened Task holds a reservation the precondition
+ * would refuse. A repeat naming other `--needs` or other Findings is refused
+ * just as early.
  *
  * Under a scoped `--needs` the transition returns each named Task under its
  * scope, with the pending Proof that scope derives, in one rewrite (ADR-0093,
@@ -423,6 +460,8 @@ export function reopenImplementedTasks(
   if (!reopenable.ok) return waveReopeningRefusal(reopenable.error);
   const refusal = waveRefusal(reopenable.value, request) ?? targetRefusal(graph, request);
   if (refusal !== null) return refusal;
+  const findings = judgeFindingGrounds(graph.tasks.filter(({ id }) => request.taskIds.some((named) => named === id)), request.grounds);
+  if (!findings.ok) return findings;
   const scopes = reopenScopes(graph, request, observed);
   if (!scopes.ok) return scopes;
 
@@ -434,6 +473,8 @@ export function reopenImplementedTasks(
   // these words; the branch is the narrowing the type needs, not a second rule.
   const reopenedIds = reopenedTaskIdsOf(reopened.returned);
   if (reopenedIds === null) return refuse("unknown-task", `${request.taskIds[0]} is not a Task of this TaskGraph`);
+  const named = nonEmpty(findings.value);
+  const dispositionsSeen = dispositionCountOf(graph.advisory_dispositions);
   const audit: TaskReopeningAudit = freeze({
     schemaVersion: 1,
     kind: "implemented-tasks-reopened",
@@ -442,6 +483,7 @@ export function reopenImplementedTasks(
     reason: request.reason,
     abandonedRunId: reopenable.value.abandonedRunId,
     ...(request.needs === "implementation" ? {} : { needs: request.needs }),
+    ...(named === null ? {} : { findings: named, ...(dispositionsSeen === null ? {} : { dispositionsSeen }) }),
   });
   return freeze({
     ok: true as const,
