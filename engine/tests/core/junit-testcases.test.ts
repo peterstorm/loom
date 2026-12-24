@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   classLevelErrorOf,
   classifyTestcase,
+  reportedFailure,
   describeClassLevelError,
   isCollectionErrorTestcase,
   readTestReport,
@@ -32,7 +33,7 @@ describe("reportTestcases — the per-testcase projection of a JUnit report", ()
           classname: "tests/acceptance/broken.acceptance.test.ts",
           name: "tests/acceptance/broken.acceptance.test.ts",
           outcome: "failed",
-          failure: { type: "Error", message: "Cannot find module '../../missing' imported from 'tests/acceptance/broken.acceptance.test.ts'" },
+          failure: { type: "Error", message: "Cannot find module '../../missing' imported from 'tests/acceptance/broken.acceptance.test.ts'", sign: "other" },
         },
         {
           kind: "test",
@@ -40,7 +41,7 @@ describe("reportTestcases — the per-testcase projection of a JUnit report", ()
           classname: "tests/acceptance/red.acceptance.test.ts",
           name: "contract > AS-001: subtracts",
           outcome: "failed",
-          failure: { type: "AssertionError", message: "expected +0 to be 2 // Object.is equality" },
+          failure: { type: "AssertionError", message: "expected +0 to be 2 // Object.is equality", sign: "assertion" },
         },
         {
           kind: "test",
@@ -48,7 +49,7 @@ describe("reportTestcases — the per-testcase projection of a JUnit report", ()
           classname: "tests/acceptance/red.acceptance.test.ts",
           name: "contract > AS-002: throws stub",
           outcome: "failed",
-          failure: { type: "Error", message: "unimplemented" },
+          failure: { type: "Error", message: "unimplemented", sign: "other" },
         },
       ],
     });
@@ -74,7 +75,7 @@ describe("reportTestcases — the per-testcase projection of a JUnit report", ()
           classname: "com.acme.OrderAcceptanceTest",
           name: "AS-001 submits",
           outcome: "failed",
-          failure: { type: "org.opentest4j.AssertionFailedError", message: "expected 2" },
+          failure: { type: "org.opentest4j.AssertionFailedError", message: "expected 2", sign: "assertion" },
         },
         {
           kind: "test",
@@ -82,7 +83,7 @@ describe("reportTestcases — the per-testcase projection of a JUnit report", ()
           classname: "com.acme.OrderAcceptanceTest",
           name: "AS-002 refuses",
           outcome: "failed",
-          failure: { type: "java.lang.UnsupportedOperationException", message: null },
+          failure: { type: "java.lang.UnsupportedOperationException", message: null, sign: "other" },
         },
         { kind: "test", file: "com.acme.OrderAcceptanceTest$Nested", classname: "com.acme.OrderAcceptanceTest$Nested", name: "AS-003 replays", outcome: "passed" },
       ],
@@ -102,7 +103,7 @@ describe("reportTestcases — the per-testcase projection of a JUnit report", ()
           classname: "outer",
           name: "fails",
           outcome: "failed",
-          failure: { type: "AssertionError", message: "expect(received).toBe(expected)\n\nExpected: 2\nReceived: 1\n" },
+          failure: { type: "AssertionError", message: "expect(received).toBe(expected)\n\nExpected: 2\nReceived: 1\n", sign: "assertion" },
         },
         { kind: "test", file: "src/c.test.ts", classname: "", name: "top level", outcome: "passed" },
       ],
@@ -157,6 +158,7 @@ describe("reportTestcases — the per-testcase projection of a JUnit report", ()
       failure: {
         type: "org.testcontainers.containers.ContainerLaunchException",
         message: "Container startup failed for image gvenzl/oracle-free:23-slim-faststart",
+        sign: "other",
       },
     });
     expect(isCollectionErrorTestcase(classLevel)).toBe(true);
@@ -177,7 +179,7 @@ describe("reportTestcases — the per-testcase projection of a JUnit report", ()
 
   it("names a class-level error's class with whatever of the exception the report wrote", () => {
     const at = (type: string | null, message: string | null): string => {
-      const testcase = classifyTestcase({ file: "com.acme.SetupIT", classname: "com.acme.SetupIT", name: "", skipped: false, failure: { type, message } });
+      const testcase = classifyTestcase({ file: "com.acme.SetupIT", classname: "com.acme.SetupIT", name: "", skipped: false, failure: reportedFailure({ type, message, text: "" }) });
       if (testcase.kind !== "class-level-error") throw new Error("fixture is not a class-level error");
       return describeClassLevelError(classLevelErrorOf(testcase));
     };
@@ -198,7 +200,7 @@ describe("reportTestcases — the per-testcase projection of a JUnit report", ()
 
 describe("classifyTestcase — the one classification of a testcase entry", () => {
   const failures: fc.Arbitrary<ReportedFailure | null> = fc.option(
-    fc.record({ type: fc.option(fc.string(), { nil: null }), message: fc.option(fc.string(), { nil: null }) }),
+    fc.record({ type: fc.option(fc.string(), { nil: null }), message: fc.option(fc.string(), { nil: null }), text: fc.string() }).map(reportedFailure),
     { nil: null },
   );
   const names = (classname: string): fc.Arbitrary<string | undefined> =>
@@ -234,7 +236,7 @@ describe("classifyTestcase — the one classification of a testcase entry", () =
   });
 
   it("Vitest's synthetic case for a file that never loaded is a collection error, not a class-level error", () => {
-    const failure = { type: "Error", message: null };
+    const failure = reportedFailure({ type: "Error", message: null, text: "" });
     expect(classifyTestcase({ file: "tests/a.test.ts", classname: "tests/a.test.ts", name: "tests/a.test.ts", skipped: false, failure }).kind)
       .toBe("collection-error");
   });

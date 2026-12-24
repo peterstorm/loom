@@ -9,6 +9,7 @@
  * writes, and that every infrastructure fault fails open with a named note.
  */
 
+import { binding } from "../fixtures/skeleton-builders";
 import { attemptDigest, attemptRootAt } from "../fixtures/attempt-code-root";
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -138,13 +139,14 @@ function repositoryRoot() {
 
 // --- Fake runner, clock, lock and counters ---
 
-type Testcase = Readonly<{ file: string; name: string; outcome: "passed" | "failed" }>;
+type Testcase = Readonly<{ file: string; name: string; outcome: "passed" | "failed"; thrown?: string }>;
 const failing = (file: string, name: string): Testcase => ({ file, name, outcome: "failed" });
 const passing = (file: string, name: string): Testcase => ({ file, name, outcome: "passed" });
 
 const junit = (cases: readonly Testcase[]): Uint8Array => new TextEncoder().encode(
   `<?xml version="1.0"?><testsuites><testsuite name="suite" tests="${cases.length}">` +
-  cases.map(({ file, name, outcome }) => `<testcase classname="${file}" name="${name}">${outcome === "failed" ? "<failure/>" : ""}</testcase>`).join("") +
+  cases.map(({ file, name, outcome, thrown }) => `<testcase classname="${file}" name="${name}">${
+    outcome === "passed" ? "" : thrown === undefined ? "<failure/>" : `<failure type="${thrown}"/>`}</testcase>`).join("") +
   "</testsuite></testsuites>");
 
 /** Mocha's xunit shape: each testcase's `file` absolute beneath the root the runner ran in. */
@@ -667,6 +669,24 @@ describe("runStopChecks: failing open", () => {
     const reason = `${AFFECTED_NOTE_TEXT["failed-exit"]} (exit code ${exitCode}; stdout ends: affected runner stdout)`;
     expect(outcome).toEqual({ kind: "note", message: `affected stop check for T3: ${reason}; the stop proceeds` });
     expect(kept).toEqual([[{ check: "affected", standing: undecided(reason) }]]);
+  });
+
+  it("loom#250: a contract the engine stubbed has each RED ask why it failed; one with a file somebody else wrote does not", async () => {
+    const root = repositoryRoot();
+    const digest = "a".repeat(64);
+    const stubbedGraph = (frozen: FrozenVerificationManifest): TaskGraph => ({
+      ...wave1Graph(frozen),
+      export_bindings: [binding("src/payload.ts", "CT-1", ["pay", "PayFn"])],
+      skeletons: [{ path: "src/payload.ts", contract: "CT-1", language: "typescript", origin: "contract-stub", engineSha256: digest, typesSha256: digest, stale: null }],
+    });
+    const stopOver = (graphOf: typeof wave1Graph) => runStopChecks(
+      input(manifest({ affected: true }), "T4", observed(changed(root, "src/ledger.ts")), undefined, graphOf),
+      fakePorts(root, { affected: { kind: "report", cases: [{ ...failing(SURFACE.acceptance, OWED), thrown: "TypeError" }] } }).ports,
+    );
+    const stubbed = await stopOver(stubbedGraph);
+    expect(stubbed.kind).toBe("block");
+    expect(textOf(stubbed)).toContain("failed, but not by an assertion or a stub's marker: TypeError");
+    expect(textOf(await stopOver((frozen) => ({ ...stubbedGraph(frozen), skeletons: [] })))).toContain(AFFECTED_NOTE_TEXT["acceptance-red-excused"]);
   });
 
   it("loom#420: a failed exit its report explains keeps its verdict: a failing test blocks, and an expected-RED one is excused", async () => {

@@ -180,6 +180,25 @@
       }
     },
     {
+      "id": "project:failure-sign-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/failure-sign.test.ts",
+        "tests/core/affected-stop-check.test.ts",
+        "--outputFile=../.loom/completion-reports/failure-sign-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/failure-sign-repair.xml"
+      }
+    },
+    {
       "id": "project:revision-authority-repair",
       "scope": "wave",
       "executable": "npm",

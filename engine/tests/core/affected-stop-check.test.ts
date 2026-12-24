@@ -40,9 +40,11 @@ import {
 } from "../../src/core/affected-stop-check-types";
 import {
   blockAdmission,
-  judgeAffectedRun,
+  judgeAffectedRun as judgeAsking,
   mapSomeChecks,
+  NO_RED_ASKED,
   renderAffectedBlock,
+  renderExcusedAcceptanceTestcase,
   renderStopChecksBlock,
   someChecks,
   stopCheckBlockDecision,
@@ -65,16 +67,16 @@ import { readTestReport, reportTestcases, type JunitTestcasesResult } from "../.
 import { digest } from "../fixtures/acceptance-fixtures";
 import { contract, frozenPaths, surface, task } from "../fixtures/contract-status-fixtures";
 
-type Case = Readonly<{ file: string; name: string; outcome: "passed" | "failed" | "skipped" }>;
+type Case = Readonly<{ file: string; name: string; outcome: "passed" | "failed" | "skipped"; failure?: string }>;
 
 /** What every failing case of `junit` reports. */
 const EXCEPTION = "AssertionError: expected 1 to be 2";
 
 const junit = (cases: readonly Case[]): JunitTestcasesResult => reportTestcases(readTestReport(new TextEncoder().encode(
   `<?xml version="1.0"?><testsuites tests="${cases.length}"><testsuite name="suite" tests="${cases.length}">` +
-  cases.map(({ file, name, outcome }) =>
+  cases.map(({ file, name, outcome, failure }) =>
     `<testcase classname="${file}" name="${name}">` +
-    (outcome === "failed" ? `<failure type="AssertionError" message="expected 1 to be 2"/>` : "") +
+    (outcome === "failed" ? failure ?? `<failure type="AssertionError" message="expected 1 to be 2"/>` : "") +
     (outcome === "skipped" ? "<skipped/>" : "") +
     "</testcase>").join("") +
   "</testsuite></testsuites>")));
@@ -121,6 +123,9 @@ const LINT_CAP = LINT_STOP_CHECK_MAX_BLOCKS;
 const CAPS: StopCheckBlockCaps = { acceptance: CAP, affected: CAP, mutation: MUTATION_CAP, owner: OWNER_CAP, lint: LINT_CAP };
 const count = (blocks: number): StopCheckBlockCount => ({ kind: "count", blocks });
 const unreadable = (reason: string): StopCheckBlockCount => ({ kind: "unreadable", reason });
+
+/** The judge as every test but loom#250's calls it: no RED is asked why it failed. */
+const judgeAffectedRun = (report: JunitTestcasesResult, expectation: AcceptanceExpectation) => judgeAsking(report, expectation, NO_RED_ASKED);
 
 describe("judgeAffectedRun", () => {
   it("is unobservable when the report could not be parsed, naming why", () => {
@@ -206,7 +211,7 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
       { file: "src/ledger.test.ts", name: "ledger > balances", outcome: "passed" },
     ]), red(1))).toEqual({
       kind: "excused",
-      excused: [{ file: SURFACE.acceptance, name: AS_001 }, { file: SURFACE.acceptance, name: AS_002 }],
+      excused: [{ file: SURFACE.acceptance, name: AS_001, causeUnstated: false }, { file: SURFACE.acceptance, name: AS_002, causeUnstated: false }],
     });
   });
 
@@ -217,7 +222,7 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
     expect(verdict).toEqual({
       kind: "failing",
       testcases: [{ kind: "failing", file: SURFACE.acceptance, name: AS_001, exception: EXCEPTION, outcome: "failed" }],
-      excused: [{ file: SURFACE.acceptance, name: AS_002 }],
+      excused: [{ file: SURFACE.acceptance, name: AS_002, causeUnstated: false }],
     });
     expect(judgeAffectedRun(junit([acceptanceCase(AS_002, "failed")]), green(2)).kind).toBe("excused");
     expect(judgeAffectedRun(junit([acceptanceCase(AS_002, "failed")]), green(3)).kind).toBe("failing");
@@ -228,7 +233,7 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
     expect(judgeAffectedRun(junit([cwdRelative(AS_001), cwdRelative(AS_002)]), green(2))).toEqual({
       kind: "failing",
       testcases: [{ kind: "failing", file: SURFACE.acceptance, name: AS_001, exception: EXCEPTION, outcome: "failed" }],
-      excused: [{ file: SURFACE.acceptance, name: AS_002 }],
+      excused: [{ file: SURFACE.acceptance, name: AS_002, causeUnstated: false }],
     });
   });
 
@@ -247,7 +252,7 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
     ]), red(1))).toEqual({
       kind: "failing",
       testcases: [{ kind: "failing", file: "src/ledger.test.ts", name: "ledger > balances", exception: EXCEPTION, outcome: "failed" }],
-      excused: [{ file: SURFACE.acceptance, name: AS_001 }],
+      excused: [{ file: SURFACE.acceptance, name: AS_001, causeUnstated: false }],
     });
   });
 
@@ -277,7 +282,49 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
       kind: "failing",
       testcases: ([[wrongForm, "failed"], [otherId, "passed"], [undeclared, "skipped"]] as const).map(([name, outcome]) =>
         ({ kind: "unanchored", file: SURFACE.acceptance, name, outcome, anchors: ["AS-001", "AS-002"] })),
-      excused: [{ file: SURFACE.acceptance, name: AS_001 }],
+      excused: [{ file: SURFACE.acceptance, name: AS_001, causeUnstated: false }],
+    });
+  });
+
+  describe("loom#250: over the engine's own stubs, a RED of the contract Wave shows why it failed", () => {
+    const stubbed = new Set(["CT-1"]);
+    const failedWith = (failure: string): Case => ({ ...acceptanceCase(AS_002, "failed"), failure });
+    const nullHelper = junit([acceptanceCase(AS_001, "failed"), failedWith('<failure type="TypeError" message="x is undefined"/>')]);
+
+    it("blocks one that shows neither an assertion nor a stub's marker, naming what it threw", () => {
+      expect(judgeAsking(nullHelper, red(1), stubbed)).toEqual({
+        kind: "failing",
+        testcases: [{ kind: "unexplained-red", file: SURFACE.acceptance, name: AS_002, outcome: "failed", exception: "TypeError: x is undefined" }],
+        excused: [{ file: SURFACE.acceptance, name: AS_001, causeUnstated: false }],
+      });
+    });
+
+    it.each([
+      ["a stub's marker", '<failure type="Error" message="unimplemented: pay"/>'],
+      ["Mocha's assertion, which only the text names", "<failure>1 == 2\nAssertionError [ERR_ASSERTION]: 1 == 2</failure>"],
+    ])("excuses %s", (_what, failure) => {
+      expect(judgeAsking(junit([failedWith(failure)]), red(1), stubbed)).toEqual({
+        kind: "excused", excused: [{ file: SURFACE.acceptance, name: AS_002, causeUnstated: false }],
+      });
+    });
+
+    it("names Mocha's error by its text's first line, since it writes no type and no message", () => {
+      expect(judgeAsking(junit([failedWith("<failure>x is undefined\nTypeError: x is undefined</failure>")]), red(1), stubbed))
+        .toMatchObject({ kind: "failing", testcases: [{ kind: "unexplained-red", exception: "x is undefined" }] });
+    });
+
+    it("excuses one whose report does not say why, marked as not checked only where it was asked", () => {
+      const silent = junit([failedWith("<failure/>")]);
+      const excused = (contracts: ReadonlySet<string>) => judgeAsking(silent, red(1), contracts);
+      expect(excused(stubbed)).toEqual({ kind: "excused", excused: [{ file: SURFACE.acceptance, name: AS_002, causeUnstated: true }] });
+      expect(excused(NO_RED_ASKED)).toEqual({ kind: "excused", excused: [{ file: SURFACE.acceptance, name: AS_002, causeUnstated: false }] });
+      expect(renderExcusedAcceptanceTestcase({ file: "a.test.ts", name: "one", causeUnstated: true })).toBe("'one' (a.test.ts) — not checked: the report does not say why it failed");
+    });
+
+    it("asks nothing of another contract's stubs, of a caller that names none, or after the contract Wave", () => {
+      expect(judgeAsking(nullHelper, red(1), new Set(["CT-2"])).kind).toBe("excused");
+      expect(judgeAsking(nullHelper, red(1), NO_RED_ASKED).kind).toBe("excused");
+      expect(judgeAsking(junit([failedWith('<failure type="TypeError" message="x is undefined"/>')]), green(2), stubbed).kind).toBe("excused");
     });
   });
 
@@ -295,7 +342,7 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
         { kind: "not-red", file: SURFACE.acceptance, name: helper, outcome: "passed" },
         { kind: "not-red", file: SURFACE.acceptance, name: AS_002, outcome: "skipped" },
       ],
-      excused: [{ file: SURFACE.acceptance, name: AS_001 }],
+      excused: [{ file: SURFACE.acceptance, name: AS_001, causeUnstated: false }],
     });
     // After the contract Wave a pending testcase may pass early.
     expect(judgeAffectedRun(junit([acceptanceCase(AS_002, "passed")]), green(2))).toEqual({ kind: "passed", observed: "some-tests" });
@@ -349,7 +396,7 @@ describe("judgeAffectedRun: expected-RED acceptance failures (the Wave Gate's ru
     ]);
     expect(verdict).toMatchObject({
       kind: "failing",
-      excused: [{ file: first.acceptance, name: "first > AS-003: decided" }, { file: second.acceptance, name: "second > AS-010: decided" }],
+      excused: [{ file: first.acceptance, name: "first > AS-003: decided", causeUnstated: false }, { file: second.acceptance, name: "second > AS-010: decided", causeUnstated: false }],
     });
     expect(verdict.kind === "failing" && verdict.testcases).toContainEqual(
       { kind: "failing", file: "src/ledger.test.ts", name: "ledger > names no anchor", exception: EXCEPTION, outcome: "failed" });
@@ -702,7 +749,7 @@ describe("renderAffectedBlock", () => {
   });
 
   it("lists expected-RED acceptance failures as not blocking, after the failures that block", () => {
-    const message = renderAffectedBlock(failing, [{ file: SURFACE.acceptance, name: AS_002 }], { declared: [], repositoryRoot: null }, "", 1);
+    const message = renderAffectedBlock(failing, [{ file: SURFACE.acceptance, name: AS_002, causeUnstated: false }], { declared: [], repositoryRoot: null }, "", 1);
 
     expect(message.indexOf(AFFECTED_EXCUSED_HEADING)).toBeGreaterThan(message.indexOf("ledger > balances"));
     expect(message).toContain(`${AFFECTED_EXCUSED_HEADING}\n- '${AS_002}' (${SURFACE.acceptance})`);
@@ -736,6 +783,16 @@ describe("renderAffectedBlock", () => {
     expect(message).toContain("to a test file that is no acceptance file of the contract");
     expect(message).toContain("If your Task does not write that acceptance file, leave it alone");
     expect(renderAffectedBlock(failing, [], { declared: [], repositoryRoot: null }, "", 1)).not.toContain("refuses to freeze an acceptance file");
+  });
+
+  it("loom#250: says what an unexplained RED threw, and that the test is what to put right", () => {
+    const message = renderAffectedBlock([
+      { kind: "unexplained-red", file: SURFACE.acceptance, name: AS_002, outcome: "failed", exception: "TypeError: x is undefined" },
+    ], [], { declared: [], repositoryRoot: null }, "", 1);
+
+    expect(message).toContain(`- '${AS_002}' (${SURFACE.acceptance}) — failed, but not by an assertion or a stub's marker: TypeError: x is undefined`);
+    expect(message).toContain("Put the test right");
+    expect(renderAffectedBlock(failing, [], { declared: [], repositoryRoot: null }, "", 1)).not.toContain("Put the test right");
   });
 
   it("appends the runner output tail when there is one", () => {

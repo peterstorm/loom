@@ -2,7 +2,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { emptyAcceptanceExpectation } from "../../src/core/acceptance-contract";
-import { judgeAffectedRun, judgeFinishedRun, OUTPUT_END_CHARS, outputEnds } from "../../src/core/affected-stop-check";
+import { judgeAffectedRun, judgeFinishedRun, NO_RED_ASKED, OUTPUT_END_CHARS, outputEnds } from "../../src/core/affected-stop-check";
 import { parseJunitTestcasesUnder, parseRunRoot } from "../../src/core/report-run-root";
 
 const EXPECTATION = emptyAcceptanceExpectation(1);
@@ -22,15 +22,15 @@ describe("judgeFinishedRun", () => {
     const outcomes = fc.array(fc.constantFrom("passed" as const, "failed" as const), { maxLength: 4 });
     fc.assert(fc.property(outcomes, failedExit, (cases, exitCode) => {
       const report = reportOf(cases);
-      const read = judgeAffectedRun(report, EXPECTATION);
-      expect(judgeFinishedRun(0, report, EXPECTATION)).toEqual(read);
-      expect(judgeFinishedRun(exitCode, report, EXPECTATION)).toEqual(cases.includes("failed") ? read : { kind: "failed-exit", exitCode });
+      const read = judgeAffectedRun(report, EXPECTATION, NO_RED_ASKED);
+      expect(judgeFinishedRun(0, report, EXPECTATION, NO_RED_ASKED)).toEqual(read);
+      expect(judgeFinishedRun(exitCode, report, EXPECTATION, NO_RED_ASKED)).toEqual(cases.includes("failed") ? read : { kind: "failed-exit", exitCode });
     }));
   });
 
   it("keeps an unreadable report unobservable, whatever the exit code", () => {
     const unreadable = parsed("not xml");
-    for (const exitCode of [0, 1]) expect(judgeFinishedRun(exitCode, unreadable, EXPECTATION).kind).toBe("unobservable");
+    for (const exitCode of [0, 1]) expect(judgeFinishedRun(exitCode, unreadable, EXPECTATION, NO_RED_ASKED).kind).toBe("unobservable");
   });
 });
 
