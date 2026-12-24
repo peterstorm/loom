@@ -206,6 +206,7 @@ import {
   startRemediationFacade,
   earlierRoundRefusal,
   keepCompletion,
+  observeOwedContractReviews,
   prepareFixReviewStart,
   startPreparedFixReview,
   startStandaloneFacade,
@@ -708,6 +709,7 @@ async function deriveCurrentOrchestrationStatus(
     currentWaveCompletionResult: completionResult,
     implementationReservations: implementationReservationObservation(parsedGraph, statePath),
     skeletons: skeletonStatusObservation(parsedGraph, statePath),
+    contractReviews: parsedGraph.ok ? observeOwedContractReviews(parsedGraph.value, observeTaskGraphProjectBoundary(statePath).root) : [],
     spawnWidth: spawnWidthOf(emissionParentOf(process.env)),
   });
   const base = binding.observation;

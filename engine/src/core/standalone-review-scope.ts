@@ -11,9 +11,11 @@ import { compareStrings } from "./ordering";
 import { fail, isRecord, ok, type ParseResult } from "./panel-kernel";
 import { parseReviewPath, type ReviewPath } from "./review-packet";
 import { nonEmptyOf } from "./orchestration-contract";
+import { CONTRACT_REVIEWERS } from "./contract-review";
 import { FIX_REVIEWERS } from "./fix-review";
 import { PLAN_DESIGN_REVIEWERS, planDesignLens } from "./plan-design-review";
 import {
+  CONTRACT_REVIEW_KIND,
   FIX_REVIEW_KIND,
   PLAN_DESIGN_REVIEW_KIND,
   parseStandaloneReviewKind,
@@ -41,8 +43,8 @@ export {
 export type StandaloneReviewProfile = Readonly<{
   /** The roster the kind fixes, or `scope-selected` when the scope facts select it. */
   roster: Readonly<{ kind: "fixed"; reviewers: NonEmpty<StandaloneReviewerRole> }> | Readonly<{ kind: "scope-selected" }>;
-  /** What an explicit `files` scope must name: any scope, or exactly one file (named for the operator). */
-  scope: Readonly<{ kind: "any" }> | Readonly<{ kind: "exactly-one-file"; names: string }>;
+  /** What `files` must name (for the operator, in `names`): any scope, exactly one file, or files that are never left to the change. */
+  scope: Readonly<{ kind: "any" }> | Readonly<{ kind: "exactly-one-file" | "named-files"; names: string }>;
   /** What the read obligation is taken against: the baseline revision, or the whole document. */
   readObligation: "baseline-diff" | "whole-document";
   /** The extra packet section a role's lens adds, or null. */
@@ -90,6 +92,19 @@ const FIX_REVIEW_PROFILE: StandaloneReviewProfile = Object.freeze({
   successor: Object.freeze({ kind: "refused", reason: "a Fix Review has no successor; review the next fixes with another Fix Review" }),
 });
 
+/**
+ * The contract review (ADR-0170). It reads one contract's files whole, before
+ * the code they describe exists. What is changed after it is read by the Wave
+ * Gate, so it has no successor.
+ */
+const CONTRACT_REVIEW_PROFILE: StandaloneReviewProfile = Object.freeze({
+  roster: Object.freeze({ kind: "fixed", reviewers: CONTRACT_REVIEWERS }),
+  scope: Object.freeze({ kind: "named-files", names: "one Acceptance Contract's files" }),
+  readObligation: "whole-document",
+  lens: () => null,
+  successor: Object.freeze({ kind: "refused", reason: "a contract review has no successor; the Wave Gate reviews what is changed after it" }),
+});
+
 const STANDALONE_REVIEW_PROFILES = Object.freeze({
   code: SCOPE_SELECTED_PROFILE,
   errors: SCOPE_SELECTED_PROFILE,
@@ -101,6 +116,7 @@ const STANDALONE_REVIEW_PROFILES = Object.freeze({
   all: SCOPE_SELECTED_PROFILE,
   [PLAN_DESIGN_REVIEW_KIND]: PLAN_DESIGN_PROFILE,
   [FIX_REVIEW_KIND]: FIX_REVIEW_PROFILE,
+  [CONTRACT_REVIEW_KIND]: CONTRACT_REVIEW_PROFILE,
 } satisfies Readonly<Record<StandaloneReviewKind, StandaloneReviewProfile>>);
 
 /**

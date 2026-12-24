@@ -139,6 +139,17 @@ describe("standaloneReviewProfile: the one home of per-kind policy", () => {
     expect(profile.successor).toMatchObject({ kind: "refused", reason: expect.stringContaining("no successor") });
   });
 
+  it("fixes the contract review's roster, named files, whole-document read and no successor (ADR-0170)", () => {
+    const profile = standaloneReviewProfile(["contract"]);
+    expect(profile).toMatchObject({
+      roster: { kind: "fixed", reviewers: ["type-design-analyzer", "pr-test-analyzer"] },
+      scope: { kind: "named-files", names: "one Acceptance Contract's files" },
+      readObligation: "whole-document",
+      successor: { kind: "refused", reason: expect.stringContaining("the Wave Gate reviews what is changed after it") },
+    });
+    for (const role of STANDALONE_REVIEWER_ROLES) expect(profile.lens(role)).toBeNull();
+  });
+
   it("resolves a kind set to the profiled kind it contains, as reviewer selection does", () => {
     fc.assert(fc.property(fc.subarray([...SCOPE_SELECTED_KINDS]), fc.boolean(), (kinds, planDesign) => {
       const requested: StandaloneReviewKind[] = planDesign ? [...kinds, "plan-design"] : [...kinds];

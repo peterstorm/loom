@@ -71,6 +71,7 @@ export {
 } from './standalone';
 // loom#425: the Fix Review's preflight, and the ledger record each completed review and disposition leaves.
 export { prepareFixReviewStart } from './fix-review-start';
+export { observeOwedContractReviews } from './contract-review';
 export { earlierRoundRefusal, keepCompletion } from './branch-review-record';
 export { judgeBranchAt } from './branch-review-judgment';
 // ADR-0070: a completed plan-design review read as the evidence its acceptance is judged on.

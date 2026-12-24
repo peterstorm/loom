@@ -122,9 +122,9 @@ export function parseStandaloneStartInput(raw: unknown): ProgramParse<Registered
       raw.files.some((path) => typeof path !== "string" || path.length === 0))) {
     return { ok: false, message: "standalone-review files must be null or a non-empty string array" };
   }
-  // A kind that reviews one named document never takes the changed-path union.
+  // A kind that reviews named documents never takes the changed-path union.
   const { scope } = standaloneReviewProfile([kind]);
-  if (scope.kind === "exactly-one-file" && (raw.files === null || raw.files.length !== 1)) {
+  if (scope.kind !== "any" && (raw.files === null || (scope.kind === "exactly-one-file" && raw.files.length !== 1))) {
     return { ok: false, message: `standalone-review kind ${kind} requires files to name exactly ${scope.names}` };
   }
   if (typeof raw.dryRun !== "boolean") return { ok: false, message: "standalone-review dryRun must be boolean" };
