@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PI_SUBAGENT_ENV } from "../../../pi/subagent-process";
 import { piGrantedAgentId } from "../../../pi/write-grant";
+import { isRecord } from "../../src/core/plain-record";
 import { parseReportSummary } from "../../src/core/structured-test-report";
 import type { VerificationPolicy } from "../../src/core/verification-policy";
 import { epochOf, fsSessionRegistry, parseAgentType, parseSessionId } from "../../src/machine";
@@ -88,8 +89,10 @@ const session = (id: string, cwd: string = root) => ({ cwd, sessionManager: { ge
 const PARENT = "019fca39-f989-7510-8e62-50dadbcae001";
 const CHILD = "019fca39-f989-7510-8e62-50dadbcae002";
 
-const dispatch = (pi: FakePi, toolCallId: string, tasks: Item[]) =>
-  pi.emit("tool_call", { toolName: "subagent", toolCallId, input: { tasks, agentScope: "user" } }, session(PARENT));
+/** What each handler answers a spawn with. A refusal is given as its reason, because a failed comparison of the whole answer prints "…(1)" for it (loom#484). */
+const answers = (given: readonly unknown[]) => given.map((answer) => isRecord(answer) && answer["block"] === true ? `refused: ${String(answer["reason"])}` : answer);
+const dispatch = async (pi: FakePi, toolCallId: string, tasks: Item[]) =>
+  answers(await pi.emit("tool_call", { toolName: "subagent", toolCallId, input: { tasks, agentScope: "user" } }, session(PARENT)));
 const finish = (pi: FakePi, toolCallId: string, tasks: readonly Item[], exitCode = 0) => pi.emit("tool_result", {
   toolName: "subagent", toolCallId, content: [],
   details: { results: tasks.map(({ agent, task }) => ({ agent, task, exitCode, messages: [{ role: "assistant", content: [{ type: "text", text: "Task completed" }] }] })) },
@@ -214,7 +217,7 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     plan("on", { T1: ["src/one.ts"], T2: ["gen"] });
     write(root, "gen/made.txt", "ignored as a whole\n");
     const tasks: Item[] = [{ ...item("T1"), cwd: "." }, item("T2")];
-    expect(await dispatch(piProcess(), "call-1", tasks)).toEqual([{ block: true, reason: expect.stringContaining("the worktree of Task T2 is not ready: Git ignores the declared directory gen") }]);
+    expect(await dispatch(piProcess(), "call-1", tasks)).toEqual([expect.stringContaining("the worktree of Task T2 is not ready: Git ignores the declared directory gen")]);
     expect(worktrees()).toEqual([]);
     expect(existsSync(join(root, ".pi", "worktrees"))).toBe(true);
     expect(tasks.map((entry) => [entry.cwd, "cwd" in entry])).toEqual([[".", true], [undefined, false]]);
@@ -228,7 +231,7 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     const tasks: Item[] = [{ ...item("T1"), cwd: "." }, item("T2")];
     const second = { command: ["-C", root, ...NO_HOOKS, "worktree", "add"], script: `[ -e ${seen} ] && exit 1\n: > ${seen}` };
     await withGitShim(join(temp, `bin-${count}`), second, async () =>
-      expect(await dispatch(piProcess(), "call-1", tasks)).toEqual([{ block: true, reason: expect.stringContaining("git worktree") }]));
+      expect(await dispatch(piProcess(), "call-1", tasks)).toEqual([expect.stringContaining("git worktree")]));
     expect(existsSync(seen)).toBe(true);
     expect(worktrees()).toEqual([]);
     expect(tasks.map((entry) => [entry.cwd, "cwd" in entry])).toEqual([[".", true], [undefined, false]]);
@@ -243,7 +246,7 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     const switched = { command: ["-C", root, ...NO_HOOKS, "worktree", "add"], script: `cp -f ${sharing} ${statePath()}` };
     const tasks = [item("T1")];
     await withGitShim(join(temp, `bin-${count}`), switched, async () =>
-      expect(await dispatch(piProcess(), "call-1", tasks)).toEqual([{ block: true, reason: expect.stringContaining("no longer gives attempts worktrees") }]));
+      expect(await dispatch(piProcess(), "call-1", tasks)).toEqual([expect.stringContaining("no longer gives attempts worktrees")]));
     expect([worktrees(), "cwd" in tasks[0]!, savedTask("T1")?.["active_implementation_attempt"]]).toEqual([[], false, undefined]);
   });
 
@@ -275,7 +278,7 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     const input = { ...item("T1"), cwd: "src", agentScope: "user" };
     const subagent = (event: "tool_call" | "tool_result", more: object) =>
       pi.emit(event, { toolName: "subagent", toolCallId: "call-1", input, ...more }, session(PARENT));
-    expect(await subagent("tool_call", {})).toEqual([undefined]);
+    expect(answers(await subagent("tool_call", {}))).toEqual([undefined]);
     expect(worktrees()).toEqual([input.cwd]);
     write(input.cwd, "src/one.ts", "one, done\n");
     await subagent("tool_result", { content: [], details: { results: [{ agent: input.agent, task: input.task, exitCode: 0, messages: [{ role: "assistant", content: [{ type: "text", text: "Task completed" }] }] }] } });
