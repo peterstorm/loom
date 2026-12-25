@@ -10,21 +10,22 @@
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { observeSharedRepositoryRoot } from "../attempt-workspace";
+import { observeSharedRepositoryRoot, type IsolatedCodeRoot } from "../attempt-workspace";
 import { subagentDir } from "../config";
-import { unfinishedAttempts } from "../core/attempt-predecessors";
+import { attemptsToContinue, unfinishedAttempts } from "../core/attempt-predecessors";
+import type { AttemptGraph, AttemptName } from "../core/attempt-name";
 import { attemptTreeOf } from "../core/attempt-worktree";
 import { PREPARATION_LOCK_WAIT } from "../core/lock-wait";
 import { attemptWorktreesSetting, isolatesAttempts } from "../core/verification-manifest";
 import type { ImplementationAttemptAuthority, ImplementationAuthorityDigest } from "../core/implementation-completion";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 import type { StateManager } from "../state-manager";
-import type { TaskGraph } from "../types";
+import type { Task, TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
 import { withLockSync } from "../utils/lock";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
-import { isolatedAttempt, type IsolatedAttempt } from "./attempt-code-root";
-import { describePreparationFailure, firstPrepared, prepareAttempt, preparedCodeRoot, type AttemptPreparation, type Prepared } from "./attempt-worktree";
+import { attemptGraphOf, isolatedAttempt, type IsolatedAttempt } from "./attempt-code-root";
+import { describePreparationFailure, prepareAttempt, preparedCodeRoot, treeToContinue, type AttemptPreparation, type Prepared } from "./attempt-worktree";
 
 export type AttemptAsking = Readonly<{
   graph: StateManager;
@@ -34,24 +35,22 @@ export type AttemptAsking = Readonly<{
   unconfinedReported: AttemptPreparation["unconfinedReported"];
 }>;
 
+const namedIn = (graph: AttemptGraph, attempts: readonly ImplementationAuthorityDigest[]): readonly AttemptName[] =>
+  attempts.map((authorityDigest) => ({ graph, authorityDigest }));
+
 /** Prepare the worktree that holds `directory` for the attempt. */
 function prepare({ mainTree, attempt }: IsolatedAttempt, { graph: manager, authority: { taskId }, directory, unconfinedReported }: AttemptAsking, graph: TaskGraph): Prepared<unknown> {
   const task = graph.tasks.find(({ id }) => id === taskId);
-  const earlier = unfinishedAttempts(task?.implementation_attempt_history ?? [])
-    .map((authorityDigest) => ({ graph: attempt.graph, authorityDigest }));
-  const retries = firstPrepared(mainTree, earlier);
-  return retries.ok
-    ? prepareAttempt({
-        mainTree,
-        stateFile: manager.getPath(),
-        worktree: directory,
-        declared: task?.file_list ?? [],
-        ignoredFiles: attemptWorktreesSetting(graph.verification_manifest).ignoredFiles,
-        attempt,
-        retries: retries.value?.authorityDigest ?? null,
-        unconfinedReported,
-      })
-    : retries;
+  return prepareAttempt({
+    mainTree,
+    stateFile: manager.getPath(),
+    worktree: directory,
+    declared: task?.file_list ?? [],
+    ignoredFiles: attemptWorktreesSetting(graph.verification_manifest).ignoredFiles,
+    attempt,
+    unfinished: namedIn(attempt.graph, unfinishedAttempts(task?.implementation_attempt_history ?? [])),
+    unconfinedReported,
+  });
 }
 
 /**
@@ -63,6 +62,22 @@ export function isolatingMainTree(graph: StateManager): DomainResult<CanonicalRe
   if (!isolatesAttempts(graph.load().verification_manifest)) return success(null);
   const main = observeSharedRepositoryRoot(graph.getPath());
   return main.ok ? success(main.root) : failure(main.reason);
+}
+
+/**
+ * The worktree the declared files of the Task's next attempt will come from, or
+ * null for the main tree. Registration asks before the attempt exists, so its
+ * baseline is of the bytes its agent will find.
+ */
+export function treeOfNextAttempt(stateFilePath: string, task: Task): DomainResult<IsolatedCodeRoot | null, string> {
+  try {
+    const main = observeSharedRepositoryRoot(stateFilePath);
+    if (!main.ok) return failure(main.reason);
+    const continued = treeToContinue(main.root, task.file_list ?? [], namedIn(attemptGraphOf(stateFilePath), attemptsToContinue(task)));
+    return continued.ok ? continued : failure(`the unfinished attempt it continues cannot be read: ${describePreparationFailure(continued.error)}`);
+  } catch (cause) {
+    return failure(describeCause(cause));
+  }
 }
 
 const lockOf = (authorityDigest: ImplementationAuthorityDigest): string => {

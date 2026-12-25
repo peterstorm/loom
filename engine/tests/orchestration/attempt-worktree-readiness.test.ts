@@ -14,7 +14,7 @@ import { attemptBaseRef } from "../../src/core/attempt-worktree";
 import { parseIsoInstant, type ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
 import { CanonicalTaskGraphPath } from "../../src/core/implementation-sidecar-scope";
 import { observeAttemptCodeRoot } from "../../src/orchestration/attempt-code-root";
-import { readyAttemptWorktree } from "../../src/orchestration/attempt-worktree-readiness";
+import { readyAttemptWorktree, treeOfNextAttempt } from "../../src/orchestration/attempt-worktree-readiness";
 import { StateManager } from "../../src/state-manager";
 import { ARMED_ARTIFACT, armedClaudeImplementation, rearmClaudeImplementation, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../fixtures/claude-implementation-attempt";
 import { withEnvOverlaySync } from "../fixtures/env-overlay";
@@ -211,6 +211,19 @@ describe("the worktree of a retry", () => {
     const ref = attemptBaseRef({ graph: attemptGraphAt(CanonicalTaskGraphPath(one.statePath)), authorityDigest: one.authority.authorityDigest });
     git(one.root, ["update-ref", ref, "HEAD:.gitignore"]);
     expect(ready(one, worktree(one.root, "agent-2"), retry)).toEqual({ ok: false, error: expect.stringMatching(/^git /) });
+  });
+});
+
+describe("the tree a Task's next attempt finds its files in", () => {
+  it("is a reason, never a throw and never the main tree, when the graph is gone or no longer in a repository", async () => {
+    const one = await arm("on");
+    const [task] = managerOf(one).load().tasks;
+    if (task === undefined) throw new Error("no Task");
+    expect(treeOfNextAttempt(one.statePath, task)).toEqual(OK);
+    rmSync(one.statePath);
+    expect(treeOfNextAttempt(one.statePath, task)).toEqual({ ok: false, error: expect.stringContaining("ENOENT") });
+    rmSync(join(one.root, ".git"), { recursive: true });
+    expect(treeOfNextAttempt(one.statePath, task)).toEqual({ ok: false, error: expect.stringContaining("the protected TaskGraph's repository root is unavailable") });
   });
 });
 

@@ -42,6 +42,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 // Engine core — harness-agnostic, no Claude Code dependency (these do fs I/O)
 import {
+  SESSION_ROSTER,
   shouldBlockDirectEdit,
   unresolvedTargets,
   type EditSite,
@@ -408,11 +409,12 @@ export default function (
           sessionId,
           () => graphIsActive,
           activeRosterProbe,
-          // No ArtifactWriteRequest: Pi cannot name the calling agent here.
-          // Phase/panel writers are admitted as scoped write-grant holders and
-          // confined by core to their grant's scope dirs. No binding probe:
-          // Pi binds implementation authority at spawn.
+          // Pi cannot name the calling agent here, and need not: a child is its
+          // session's only one. Phase/panel writers are admitted as scoped
+          // write-grant holders and confined by core to their grant's scope
+          // dirs; implementation authority is bound at spawn.
           {
+            caller: SESSION_ROSTER,
             locateEdit: () => piEditSite(safeSessionId, event.input, ctx.cwd),
             grantScope: () => grantWriteScope(granted?.scopeDirs, granted?.grantCwd, ctx.cwd),
             attemptTree: () => grantAttemptTree(granted),

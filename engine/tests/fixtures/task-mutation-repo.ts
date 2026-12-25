@@ -21,12 +21,13 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isRecord } from "../../src/core/plain-record";
-import type { FrozenVerificationManifest, TaskMutationCheckSetting } from "../../src/core/verification-manifest";
+import type { AffectedRunner, FrozenVerificationManifest, TaskMutationCheckSetting } from "../../src/core/verification-manifest";
 import { StateManager } from "../../src/state-manager";
 import type { TaskGraph } from "../../src/types";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { canonicalTempDir } from "./canonical-temp-dir";
 import { stateFileJson, task, writeStateFile } from "./contract-status-fixtures";
+import { present } from "./parse-result";
 import { taskFixture } from "./task-lifecycle";
 import { mutationManifest, type AffectedRunnerDeclaration } from "./task-mutation";
 
@@ -142,6 +143,12 @@ const LEDGER_RUNNER: AffectedRunnerDeclaration = {
   executable: "node", args: [LEDGER.runner, "{files}"], cwd: ".", timeoutMs: 30_000,
   report: { kind: "required-file", path: LEDGER.report },
 };
+
+/** A runner over the fixture's test files as a frozen manifest holds it: the fixture's own, with what `changed` replaces. */
+export function ledgerRunner(changed: Partial<AffectedRunnerDeclaration> = {}): AffectedRunner {
+  const { affectedRunner } = mutationManifest({ affectedRunner: { ...LEDGER_RUNNER, ...changed } });
+  return present("the fixture manifest's affected runner", affectedRunner);
+}
 
 const manifestOf = (setting: TaskMutationCheckSetting | undefined): FrozenVerificationManifest =>
   mutationManifest({ affectedRunner: LEDGER_RUNNER, testFileSuffixes: [".test.mjs"], ...(setting === undefined ? {} : { taskMutationCheck: setting }) });

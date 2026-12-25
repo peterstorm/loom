@@ -2,12 +2,12 @@
  * Block Edit/Write/MultiEdit from the MAIN agent during loom orchestration.
  * IMPLEMENTATION subagent Edit/Write is allowed — detected via the configured
  * subagent directory (`LOOM_SUBAGENT_DIR`, default `/tmp/claude-subagents`).
- * Being on the active roster is NOT itself a write grant: `shouldBlockDirectEdit`
- * admits only implementation-role agents, holders of a minted write grant, and
- * — for the calling subagent only — phase agents and panel writers writing
- * inside their role's artifact roots (`artifactWriteRoots`: spec and plan dirs,
- * plus the lint-rule dirs for architecture). Review
- * agents, judges, verifiers and decompose stay read-only even while active.
+ * Being on the active roster is NOT itself a write grant, and another Agent's
+ * row grants nothing: `shouldBlockDirectEdit` judges the CALLING subagent by its
+ * own row — an implementation role by its binding, a phase agent or panel
+ * writer inside its role's artifact roots (`artifactWriteRoots`: spec and plan
+ * dirs, plus the lint-rule dirs for architecture). The main agent, review
+ * agents, judges, verifiers and decompose stay read-only whoever is running.
  *
  * Claude Code wrapper — delegates the DECISION to core/ and owns the I/O the
  * decision needs: the roster read, the calling implementation Agent's exact
@@ -34,7 +34,6 @@ import {
   type AttemptWriteTree,
   type EditSite,
   type EditTargets,
-  type ImplementationBindingProbe,
   type OrchestratedRepository,
 } from "../../core/block-direct-edits";
 import { nonEmpty } from "../../core/acceptance-contract/kernel";
@@ -53,10 +52,7 @@ import {
 } from "../../machine/evidence";
 import { describeCause } from "../../utils/describe-cause";
 import { failClosedGuard } from "./pre-tool-use-input";
-import {
-  ensureReadyImplementationBinding,
-  observeImplementationBinding,
-} from "../implementation-binding";
+import { ensureReadyImplementationBinding } from "../implementation-binding";
 
 /** The session's `.active` roster: its entries, null when the session has none, or why it could not be read. */
 type ActiveRosterObservation =
@@ -327,15 +323,14 @@ const claudeEditSite = (input: PreToolUseInput, sessionId: SessionId | null) => 
 };
 
 /**
- * The artifact-writer request for core, or `undefined` when the project root
- * itself cannot be canonicalized (the request then never admits anything).
- * That failure is announced: a writer blocked for an unresolvable root would
- * otherwise see only the generic direct-edit message.
+ * Who is writing what, for core. The caller is named on every call. A project
+ * root that cannot be canonicalized is `null`, which admits no artifact write,
+ * and is announced with its path, which the refusal does not carry.
  */
 export function artifactWriteRequest(
   input: PreToolUseInput,
   projectDir: string | undefined = process.env["CLAUDE_PROJECT_DIR"],
-): ArtifactWriteRequest | undefined {
+): ArtifactWriteRequest {
   const cwd = input.cwd ?? process.cwd();
   const rawRoot = resolve(projectDir ?? cwd);
   const projectRoot = canonicalWritePath(rawRoot);
@@ -343,7 +338,6 @@ export function artifactWriteRequest(
     process.stderr.write(
       `block-direct-edits: cannot canonicalize project root ${rawRoot} — no artifact-writer admission for this call\n`,
     );
-    return undefined;
   }
   const filePath = claudeFilePath(input);
   const targetPath = filePath === null ? null : canonicalWritePath(resolve(cwd, filePath));
@@ -368,17 +362,6 @@ function callerBinding(
   return callerId === null
     ? null
     : { callerId, binding: ensureReadyImplementationBinding({ sessionId, agentId: callerId, roster, directory: input.cwd ?? process.cwd() }) };
-}
-
-/**
- * Adapter for core's `ImplementationBindingProbe`: the caller answers its
- * attempted binding, every other rostered implementation Agent its observed
- * (never published) state.
- */
-function callerBindingProbe(sessionId: SessionId, caller: CallerBinding | null): ImplementationBindingProbe {
-  return (agentId) => caller !== null && agentId === caller.callerId && caller.binding !== null
-    ? caller.binding
-    : observeImplementationBinding(sessionId, agentId);
 }
 
 /**
@@ -450,8 +433,7 @@ const handler: HookHandler = failClosedGuard("block-direct-edits", (parsed) => {
     graphActiveProbe,
     () => roster,
     {
-      artifactWrite: artifactWriteRequest(parsed),
-      implementationBinding: sessionId === null ? undefined : callerBindingProbe(sessionId, caller),
+      caller: { kind: "named", request: artifactWriteRequest(parsed), binding: caller?.binding ?? null },
       locateEdit: claudeEditSite(parsed, sessionId),
       callerWriteMode: claudeCallerWriteMode(sessionId, caller),
       attemptTree: claudeAttemptTree(sessionId, caller),
