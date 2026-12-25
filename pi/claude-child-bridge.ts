@@ -10,7 +10,7 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { EMPTY_CHILD_RECORD, isUnjudged, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord } from "../engine/src/core/claude-child-record";
+import { EMPTY_CHILD_RECORD, isUnjudged, toldEnd, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord } from "../engine/src/core/claude-child-record";
 import {
   claudeChildCall,
   claudeChildResult,
@@ -61,6 +61,14 @@ async function bodyOf(request: IncomingMessage): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
+type EndEvent = "PostToolUse" | "PostToolUseFailure";
+
+/** What the hook was told the call came to. */
+function toldIn(event: EndEvent, payload: unknown): string {
+  const { error, tool_response: response } = isRecord(payload) ? payload : {};
+  return event === "PostToolUseFailure" ? toldEnd(true, error) : toldEnd(false, response);
+}
+
 type Judging = Readonly<{ record: () => ChildRecord; answer: (payload: unknown) => Promise<ClaudeHookAnswer> }>;
 
 /** Answers each hook from `judge`, one at a time, and keeps the record of the calls, which are to run in `root`. */
@@ -82,14 +90,14 @@ function judging(judge: ChildJudge, root: string): Judging {
     return refusal === null ? SILENT_HOOK : refusingHook(refusal);
   };
 
-  const after = async (event: "PostToolUse" | "PostToolUseFailure", payload: unknown): Promise<ClaudeHookAnswer> => {
+  const after = async (event: EndEvent, payload: unknown): Promise<ClaudeHookAnswer> => {
     const result = claudeChildResult(payload, restoreSpilledOutput);
     if (!result.ok) return fault(result.error);
     // Asked before the extension hears of it: a result nobody was waiting for must leave no evidence.
     const unexpected = unexpectedResult(record, result.value);
     if (unexpected !== null) return fault(unexpected);
     const judged = await judge.after(result.value);
-    record = withResult(record, judged, event === "PostToolUseFailure");
+    record = withResult(record, judged, toldIn(event, payload));
     return claudeResultAnswer(event, result.value, judged);
   };
 

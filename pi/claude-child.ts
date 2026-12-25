@@ -38,6 +38,10 @@ export async function runClaudeChild(request: ClaudeChildRequest): Promise<Claud
   }
 }
 
+const unreported = ({ spawnError }: CliProcessEnd): ClaudeChildReport => Object.freeze(spawnError === null
+  ? { kind: "fault", reason: "the process that judges claude ended without a report" }
+  : { kind: "unable", reason: `bun, which judges claude, could not be started: ${spawnError}` });
+
 async function runHost({ limits, signal, onStep, ...job }: ClaudeChildRequest, directory: string): Promise<ClaudeChildEnd> {
   let run = NO_CLAUDE_RUN;
   let report: ClaudeChildReport | null = null;
@@ -59,5 +63,5 @@ async function runHost({ limits, signal, onStep, ...job }: ClaudeChildRequest, d
       return run.began ? "answering" : "nothing";
     },
   });
-  return Object.freeze({ run, end, report: report ?? Object.freeze({ kind: "fault", reason: "the process that judges claude ended without a report" }) });
+  return Object.freeze({ run, end, report: report ?? unreported(end) });
 }

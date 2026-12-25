@@ -17,7 +17,8 @@ const TOOL_NOTE = "Your tools are Read, Grep and Glob, and nothing else: where t
   "use those instead. You cannot write files, run commands, use the network or start subagents.";
 
 const CHILD_TOOL_NOTE = "Your tools are Read, Grep, Glob, Edit, Write and Bash, and nothing else: where these instructions name read, grep, find, ls, edit, write " +
-  "or bash, use those. Each command starts at the root of this worktree and runs in the foreground. You cannot start subagents.";
+  "or bash, use those. Each command starts at the root of this worktree and runs in the foreground. " +
+  "Read opens files of this worktree and of the project it belongs to; print any other with a command. You cannot start subagents.";
 
 const STOPPED: Readonly<Record<CliStop, Extract<CliWorkerEnd, { kind: "failed" }>>> = Object.freeze({
   aborted: Object.freeze({ kind: "failed", outcome: "aborted", error: "claude was aborted" }),
@@ -46,7 +47,7 @@ export function claudeEnd({ run, end }: ClaudeWorkerResult): CliWorkerEnd {
 export function claudeChildEnd({ run, end, report }: ClaudeChildEnd): CliWorkerEnd {
   const said = claudeEnd({ run, end });
   // The process that judges the run can end it before `claude` says anything, and then knows why.
-  if (report.kind === "fault" && end.stopped === null && run.end?.failed !== true) return Object.freeze({ kind: "failed", outcome: "failed", error: report.reason });
+  if (report.kind !== "messages" && end.stopped === null && run.end?.failed !== true) return Object.freeze({ kind: "failed", outcome: "failed", error: report.reason });
   if (said.kind !== "answered") return said;
   return report.kind === "messages"
     ? Object.freeze({ kind: "worked", answer: said.answer, messages: report.messages })
@@ -78,7 +79,11 @@ const reported = ({ run, end }: ClaudeWorkerResult, model: string): Pick<CliWork
   ...backendAfter({ run, end }, parseClaudeShare(process.env[CLAUDE_SHARE_VARIABLE]), Date.now()),
 });
 
-/** The write grant is spent when the run starts, so whatever goes wrong then, this task goes to no other backend. */
+/**
+ * The write grant is spent when the run starts, so whatever goes wrong then, this
+ * task goes to no other backend. Its retry is a new task: a `claude` that never got
+ * to work counts as out for a while, or every retry would come here again.
+ */
 async function runImplementer({ model, effort, systemPrompt, task, cwd, limits, signal, onStep }: CliTaskRun): Promise<CliWorkerResult> {
   const ended = await runClaudeChild({
     task, model, effort, limits, onStep,
@@ -86,7 +91,12 @@ async function runImplementer({ model, effort, systemPrompt, task, cwd, limits, 
     cwd: realpathSync.native(cwd),
     ...(signal === undefined ? {} : { signal }),
   });
-  return cliWorkerResult({ ...reported(ended, model), end: claudeChildEnd(ended), backendFailed: false });
+  const { outage, ...said } = reported(ended, model);
+  const isUnable = ended.report.kind === "unable" && ended.end.stopped === null;
+  return cliWorkerResult({
+    ...said, end: claudeChildEnd(ended), backendFailed: false,
+    outage: outage ?? (isUnable ? heldOutage("could not start", Date.now()) : null),
+  });
 }
 
 export async function runClaudeTask(taskRun: CliTaskRun): Promise<CliWorkerResult> {

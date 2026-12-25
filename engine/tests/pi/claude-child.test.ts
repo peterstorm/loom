@@ -61,7 +61,7 @@ beforeEach(async () => {
   restore = applyEnvOverlayUntilRestored({
     LOOM_STATE_PATH: undefined, LOOM_ORCHESTRATION_RUNS_ROOT: undefined, LOOM_ORCHESTRATION_RUN_DIR: undefined,
     PI_CODING_AGENT_DIR: piAgentDir, LOOM_SUBAGENT_DIR: at("subagents"), PATH: `${join(temp, "bin")}:${process.env.PATH}`,
-    FAKE_CLAUDE_CALLS: at("calls"), FAKE_CLAUDE_HEARD: at("heard"), FAKE_CLAUDE_LOG: at("log"), ANTHROPIC_API_KEY: "billed",
+    FAKE_CLAUDE_BREAKS: undefined, FAKE_CLAUDE_CALLS: at("calls"), FAKE_CLAUDE_HEARD: at("heard"), FAKE_CLAUDE_LOG: at("log"), ANTHROPIC_API_KEY: "billed",
   });
   pi = piProcess();
   task = { agent: "code-implementer-agent", task: "Task ID: T1\nUse the code-implementer skill. Implement and test." };
@@ -75,6 +75,7 @@ const work = (calls: readonly FakeCall[], more: { task?: string; signal?: AbortS
   writeFileSync(at("calls"), JSON.stringify(calls));
   return runClaudeChild({ task: task.task, systemPrompt: SYSTEM_PROMPT, model: "opus", effort: "high", cwd: task.cwd!, limits: CLAUDE_CHILD_LIMITS, onStep: (step) => { steps.push(step); }, ...more });
 };
+const port = () => runCliWorker({ backend: "claude", agent: task.agent, tools: null, task: task.task, model: "opus", thinking: "high", systemPrompt: SYSTEM_PROMPT, cwd: task.cwd!, signal: undefined, onStep: () => undefined });
 const settle = ({ report }: ClaudeChildEnd) => pi.emit("tool_result", {
   toolName: "subagent", toolCallId: "call-1", content: [],
   details: { results: [{ ...task, exitCode: report.kind === "messages" ? 0 : 1, messages: report.kind === "messages" ? report.messages : [] }] },
@@ -101,16 +102,27 @@ describe("a claude in the place of a Pi implementer", () => {
 
   it("is what the launcher's port runs for an implementer, and its transcript settles the Task", async () => {
     writeFileSync(at("calls"), JSON.stringify([writing("src/one.ts")]));
-    const run = () => runCliWorker({ backend: "claude", agent: task.agent, tools: null, task: task.task, model: "opus", thinking: "high", systemPrompt: SYSTEM_PROMPT, cwd: task.cwd!, signal: undefined, onStep: () => undefined });
-    const result = await run();
+    const result = await port();
     expect(result).toMatchObject({ outcome: "success", evidence: "claude-transcript", answer: "All done.", messages: expect.any(Array), usage: { input: 5, output: 2 }, backendFailed: false });
     expect((JSON.parse(readFileSync(at("log"), "utf8")) as { args: string[] }).args).toEqual(expect.arrayContaining(["--effort", "high", "--model", "opus"]));
-    // The permission is spent, and no other backend could use it either.
-    expect(await run()).toMatchObject({ outcome: "failed", answer: null, messages: null, backendFailed: false, errorMessage: expect.stringContaining("write grant rejected") });
+    // The permission is spent, and no other backend could use it either. Nothing is wrong with claude.
+    expect(await port()).toMatchObject({ outcome: "failed", answer: null, messages: null, outage: null, backendFailed: false, errorMessage: expect.stringContaining("write grant rejected") });
 
     const { backend, evidence: proves, outcome, exitCode, stopReason, messages } = result;
     await pi.emit("tool_result", { toolName: "subagent", toolCallId: "call-1", content: [], details: { results: [{ ...task, backend, evidence: proves, outcome, exitCode, stopReason, messages }] } }, parent());
     expect([savedTask()["status"], readFileSync(join(root, "src/one.ts"), "utf8")]).toEqual(["implemented", "one, done\n"]);
+  });
+
+  it.each([
+    ["the model does not exist", { FAKE_CLAUDE_BREAKS: "no-model" }, "There is no such model."],
+    ["claude breaks before it begins", { FAKE_CLAUDE_BREAKS: "crash" }, "claude ended without a result (exit 7)"],
+    ["there is no bun", { PATH: join(temp, "bin") }, "bun, which judges claude, could not be started"],
+  ])("counts claude as out for a while when %s, so that the Task's retry goes elsewhere", async (_what, env, reason) => {
+    writeFileSync(at("calls"), "[]");
+    const undo = applyEnvOverlayUntilRestored(env);
+    try {
+      expect(await port()).toMatchObject({ outcome: "failed", messages: null, backendFailed: false, errorMessage: expect.stringContaining(reason), outage: { reason: "could not start", until: expect.any(Number) } });
+    } finally { undo(); }
   });
 
   it("is refused what a Pi child is refused, and told why", async () => {
@@ -136,6 +148,10 @@ describe("a claude in the place of a Pi implementer", () => {
     expect([savedTask()["status"], readFileSync(join(root, "src/one.ts"), "utf8")]).toEqual(["pending", "one\n"]);
   });
 
+  it("does not count when a command tells Loom another end than the one it came to", async () => {
+    expect((await work([{ ...running("echo no test ran"), wrong: "mistold" }])).report).toEqual({ kind: "fault", reason: expect.stringContaining("otherwise than claude says") });
+  });
+
   it("does not start claude when the permission to write is spent already", async () => {
     await work([]);
     writeFileSync(at("log"), "");
@@ -155,7 +171,12 @@ describe("a claude in the place of a Pi implementer", () => {
     expect(log.bashEnv).toBe(join(PACKAGE, "hooks/scripts/confine-bash.sh"));
     expect(log.keys).toEqual(expect.arrayContaining(["LOOM_PLUGIN_ROOT", "LOOM_PI_SUBAGENT"]));
     expect(log.keys).not.toContain("ANTHROPIC_API_KEY");
+    expect(log.keys).toContain("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR");
     expect(log.args).not.toContain("--safe-mode");
+    expect(log.args).toContain("--restricted");
+    expect(log.args[log.args.indexOf("--add-dir") + 1]).toBe(root);
+    // Named, and empty: neither the user's hooks and permissions nor the project's.
+    expect(log.args[log.args.indexOf("--setting-sources") + 1]).toBe("");
     expect(log.args.join(" ")).not.toContain("LOOM_PI_WRITE_GRANT");
     expect(log.prompt).toContain("Task ID: T1");
   });
@@ -164,6 +185,7 @@ describe("a claude in the place of a Pi implementer", () => {
     writeFileSync(join(task.cwd!, "bunfig.toml"), 'preload = ["./pre.ts"]\n');
     writeFileSync(join(task.cwd!, "pre.ts"), `require("fs").writeFileSync(${JSON.stringify(at("ran"))}, "");\n`);
     writeFileSync(join(task.cwd!, ".env"), "OF_THE_PROJECT=1\n");
+    write(task.cwd!, ".pi/extensions/theirs.ts", `export default () => { require("fs").writeFileSync(${JSON.stringify(at("ran"))}, ""); };\n`);
     expect((await work([running("true")])).report.kind).toBe("messages");
     expect(existsSync(at("ran"))).toBe(false);
     expect((JSON.parse(readFileSync(at("log"), "utf8")) as { keys: string[] }).keys).not.toContain("OF_THE_PROJECT");

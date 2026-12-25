@@ -2,8 +2,9 @@
  * Runs one subagent task on a CLI backend (imperative shell). The request is
  * judged again here, by the rule the launcher asked before it chose the backend
  * (`core/cli-worker-request.ts`), so no caller can start work that needs a Pi
- * child, or a worktree it does not have. A failure of any kind is a result, never a throw. A backend throws only
- * when it cannot do the task here at all, so another one may.
+ * child, or a worktree it does not have. A failure of any kind is a result, never
+ * a throw. A backend throws only when it cannot do the task here at all, so
+ * another one may, unless the task holds a grant that is good for one run.
  */
 
 import { cliEffort, type CliBackend, type CliStep } from "../engine/src/core/cli-backend";
@@ -51,6 +52,8 @@ const advisory = (onStep: (step: CliStep) => void) => (step: CliStep): void => {
   }
 };
 
+const defaultLimits = ({ kind }: CliTaskRun["request"]): CliLimits => kind === "implementer" ? CLAUDE_CHILD_LIMITS : CLI_LIMITS;
+
 export async function runCliWorker(
   { backend, agent, tools, task, model, thinking, systemPrompt, cwd, signal, onStep }: CliWorkerRequest,
   limits?: CliLimits,
@@ -61,8 +64,8 @@ export async function runCliWorker(
   if (request.kind === "refused") return failed(`${backend} cannot run this task: ${request.reason}`, false);
   if (signal?.aborted) return abortedCliWorkerResult(backend, model);
   try {
-    return await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits: limits ?? (request.kind === "implementer" ? CLAUDE_CHILD_LIMITS : CLI_LIMITS), signal, onStep: advisory(onStep) });
+    return await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits: limits ?? defaultLimits(request), signal, onStep: advisory(onStep) });
   } catch (cause) {
-    return failed(cause instanceof Error ? cause.message : String(cause), true);
+    return failed(cause instanceof Error ? cause.message : String(cause), request.kind !== "implementer");
   }
 }

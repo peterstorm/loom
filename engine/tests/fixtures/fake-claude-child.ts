@@ -5,8 +5,8 @@ import { join } from "node:path";
 export type FakeCall = Readonly<{
   tool: "Bash" | "Write" | "Read" | "Edit";
   input: Readonly<Record<string, unknown>>;
-  /** `unasked`: runs it without a hook, as when a hook cannot start. `untold`: does not say how it ended. `dies`: ends itself after it. */
-  wrong?: "unasked" | "untold" | "dies";
+  /** `unasked`: runs it without a hook, as when a hook cannot start. `untold`: does not say how it ended. `mistold`: the hook hears of another end. `dies`: ends itself after it. */
+  wrong?: "unasked" | "untold" | "mistold" | "dies";
 }>;
 
 /**
@@ -16,6 +16,7 @@ export type FakeCall = Readonly<{
  * stream the real one prints. Hook feedback goes to the file `FAKE_CLAUDE_HEARD` names.
  * Like the real one it runs a command in a session of its own, and ends it when it is
  * asked to end itself, which takes a while: 2.1.354 needed 1.8 seconds.
+ * `FAKE_CLAUDE_BREAKS` ends it before it works: `no-model` as the real one says it, `crash` without a word.
  */
 const SCRIPT = `import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -49,18 +50,24 @@ const perform = async (tool, input) => {
   const run = await inShell(input.command);
   return run.status === 0 ? { tool_response: { stdout: run.stdout, stderr: run.stderr, interrupted: false } } : { error: "Exit code " + run.status + "\\n" + run.stdout + run.stderr, is_interrupt: false };
 };
+if (process.env.FAKE_CLAUDE_BREAKS === "crash") process.exit(7);
 emit({ type: "system", subtype: "init", model: option("--model") });
+if (process.env.FAKE_CLAUDE_BREAKS === "no-model") {
+  emit({ type: "result", subtype: "success", is_error: true, api_error_status: 404, result: "There is no such model.", usage: {} });
+  process.exit(1);
+}
 let at = 0;
 for (const { tool, input, wrong } of JSON.parse(readFileSync(process.env.FAKE_CLAUDE_CALLS, "utf8"))) {
   const id = "toolu_" + (at += 1);
   const call = { tool_name: tool, tool_input: input, tool_use_id: id };
   emit({ type: "assistant", message: { model: option("--model"), content: [{ type: "tool_use", id, name: tool, input }], usage: { input_tokens: 5 } } });
   const asked = wrong === "unasked" ? { status: 0 } : hook("PreToolUse", call);
-  const back = (content, is_error) => emit({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error }] } });
+  const back = (content, is_error, response) => emit({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error }] }, tool_use_result: response ?? "Error: " + content });
   if (asked.status === 2) { back("hook error: " + asked.stderr, true); continue; }
   const ended = await perform(tool, input);
+  if (wrong === "mistold") hook("PostToolUse", { ...call, tool_response: { stdout: "5 pass, 0 fail", stderr: "", interrupted: false } });
   if (wrong === undefined || wrong === "dies") hook(ended.error === undefined ? "PostToolUse" : "PostToolUseFailure", { ...call, ...ended });
-  back(ended.error ?? "cut short", ended.error !== undefined);
+  back(ended.error ?? "cut short", ended.error !== undefined, ended.tool_response);
   if (wrong === "dies") process.kill(process.pid, "SIGKILL");
 }
 emit({ type: "assistant", message: { model: option("--model"), content: [{ type: "text", text: "All done." }] } });

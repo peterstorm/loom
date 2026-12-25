@@ -29,10 +29,10 @@ export function parseClaudeChildJob(raw: unknown): DomainResult<ClaudeChildJob, 
     : failure("the job lacks its task, system prompt, model, effort or folders");
 }
 
-/** How the run may be settled: from its messages, or not at all. */
+/** How the run may be settled: from its messages, or not at all. `unable` is a `claude` that never got to work, which the next one would not either. */
 export type ClaudeChildReport =
   | Readonly<{ kind: "messages"; messages: readonly unknown[] }>
-  | Readonly<{ kind: "fault"; reason: string }>;
+  | Readonly<{ kind: "fault" | "unable"; reason: string }>;
 
 const LINE_TYPE = "loom_claude_child";
 
@@ -51,6 +51,6 @@ export function parseClaudeChildReport(line: string): ClaudeChildReport | null {
   return match(kind)
     .returnType<ClaudeChildReport | null>()
     .with("messages", () => Array.isArray(messages) ? Object.freeze({ kind: "messages", messages: Object.freeze([...messages as readonly unknown[]]) }) : null)
-    .with("fault", () => typeof reason === "string" ? Object.freeze({ kind: "fault", reason }) : null)
+    .with("fault", "unable", (kind) => typeof reason === "string" ? Object.freeze({ kind, reason }) : null)
     .otherwise(() => null);
 }

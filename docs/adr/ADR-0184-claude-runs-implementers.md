@@ -18,6 +18,10 @@ Claude Code 2.1.354 was probed headless in a throwaway repository, with the setu
 - `--restricted` refused a write outside the working directory.
 - `--safe-mode`, which the read-only worker uses, turns off hooks given by `--settings` too.
 - The result of a command with much output is cut short, in the stream and in the hook, which names the file that holds it.
+- The stream carries each tool's own result beside the text the model reads (`tool_use_result`), and it equalled what the
+  hook was told in each of 34 calls: all six tools, failures, spilled and odd output, calls side by side, and results a
+  hook objected to or added to.
+- A command that ran past its time limit was ended and reported as failed. It was not moved to the background.
 
 ## Options Considered
 1. **Loom's own Pi extension judges `claude`'s calls (chosen).** A process beside `claude` loads the extension as a Pi
@@ -35,10 +39,15 @@ Claude Code 2.1.354 was probed headless in a throwaway repository, with the setu
 same extension a Pi child loads, and the parent settles the run as it settles a Pi child's.**
 
 - **Fail closed.** A hook that cannot reach the process, or gets no clear answer, refuses the call.
-- **Two witnesses must agree.** The messages handed to settlement take each result from the hook, not from the stream. A
-  call that ran without being judged makes the run a fault, whether it succeeded or failed. So does a report that cannot be
-  true: a call the stream does not show, a second end of one call, a success the stream shows as failed. A command of the
-  child can reach the process and could report a test run that never was, also about itself while it runs.
+- **Two witnesses must agree.** The messages handed to settlement take each result from the hook, which can restore a long
+  output, and only when the stream says word for word the same. A call that ran without being judged makes the run a fault,
+  whether it succeeded or failed. So does a call the stream does not show, a second end of one call, and an end the stream
+  tells otherwise. A command of the child can reach the process and could report a test run that never was, also about
+  itself while it runs, and keep the true report away.
+- **This is no wall against a hostile program.** The confined shell runs as the same user (`core/bash-confinement.ts`), so a
+  program that sets out to could write into `claude`'s own output, or into the file a long output was moved to.
+- **It reads its project and writes only its worktree.** `--add-dir` names the project, so a plan that is not committed can be
+  read as a Pi child reads it. `claude` would let its tools write there too; the extension refuses that.
 - **Nothing starts in the worktree but `claude`.** The process and the hook run on bun, which runs what a configuration file
   in its folder names. The child writes there, and could so answer for the hook.
 - **Every command starts at the root of the worktree,** as a Pi child's does. `claude` would carry a `cd` over to the next
@@ -53,8 +62,9 @@ same extension a Pi child loads, and the parent settles the run as it settles a 
 - **The transcript has a name of its own,** `claude-transcript`. A result that carries only `claude-result` is an answer, and
   settles no implementer.
 - **An unknown exit is a failure.** Pi reads a result without an error as exit 0.
-- **No second backend once a tool has run.** The grant is spent and the worktree may hold half a change. The attempt then
-  settles as an environment fault, and its retry chooses a route anew.
+- **No second backend for one attempt.** The grant is spent when the run starts. A run that fails settles as an environment
+  fault, and its retry chooses a route anew. A `claude` that never got to work, because the model does not exist or the
+  program breaks at once, counts as out for five minutes: the retries would otherwise all come back to it.
 
 ## Consequences
 - A project that does not isolate its attempts keeps its implementers on Pi models.

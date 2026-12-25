@@ -23,7 +23,7 @@ describe("the report", () => {
   it("is one line, and the same when it is read back", () => {
     const report: fc.Arbitrary<ClaudeChildReport> = fc.oneof(
       fc.record({ kind: fc.constant("messages" as const), messages: fc.array(fc.dictionary(fc.string(), fc.string()).map((said) => ({ ...said }))) }),
-      fc.record({ kind: fc.constant("fault" as const), reason: fc.string({ unit: "binary" }) }),
+      fc.record({ kind: fc.constantFrom("fault" as const, "unable" as const), reason: fc.string({ unit: "binary" }) }),
     );
     fc.assert(fc.property(report, (given) => {
       const line = claudeChildReportLine(given);

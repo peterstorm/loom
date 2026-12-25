@@ -74,9 +74,11 @@ export const claudeWorkerArgs = ({ schema, readable, ...run }: ClaudeArguments):
 /**
  * The arguments of a run that writes. `--safe-mode` would turn off our own hooks
  * too, so the setup of the user and the project is left out by naming no source of it.
+ * `project` is there to be read, as a Pi child can: `claude` would let its tools write there too, and Loom's guard refuses that.
  */
-export const claudeChildArgs = ({ settingsFile, ...run }: ClaudeRunArguments & Readonly<{ settingsFile: string }>): readonly string[] => Object.freeze([
+export const claudeChildArgs = ({ settingsFile, project, ...run }: ClaudeRunArguments & Readonly<{ settingsFile: string; project: string }>): readonly string[] => Object.freeze([
   ...commonArgs(run),
+  "--add-dir", project,
   "--setting-sources", "",
   "--settings", settingsFile,
   "--tools", CLAUDE_CHILD_TOOLS.join(","),

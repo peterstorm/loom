@@ -337,6 +337,8 @@ describe("the port", () => {
     const implementer = { agent: "code-implementer-agent", tools: null, task: "x" };
     expect(port.refusal(implementer)).toContain("needs a Pi child");
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
+    env.setEnv("PATH", "/nowhere");
+    expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("needs bun");
     expect(["agy", "claude", "openai-codex"].map(port.signedIn)).toEqual([false, false, false]);
     env.setEnv("FAKE_CLAUDE_MODE", "text");
     expect((await port.run(request({ backend: "claude" }))).answer).toBe("CLAUDE_OK");

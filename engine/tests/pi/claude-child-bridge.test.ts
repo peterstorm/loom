@@ -4,6 +4,7 @@ import { existsSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { claudeHookSettings, openClaudeChildBridge, type ChildJudge, type ClaudeChildBridge } from "../../../pi/claude-child-bridge";
+import { childMessages, parseClaudeTurn } from "../../src/core/claude-child-record";
 import type { PiChildResult } from "../../src/core/claude-child-tools";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
@@ -87,6 +88,19 @@ describe("the bridge", () => {
     expect(bridge?.record().fault).toBeNull();
     expect((await say({ ...pre("a"), hook_event_name: "PostToolUseFailure", error: "Exit code 1\n5 fail", is_interrupt: false })).code).toBe(2);
     expect(bridge?.record().fault).toContain("ended already");
+  });
+
+  it("holds what it was told against the stream, so that a command cannot swap its result by keeping the true one away", async () => {
+    const turn = (type: string, part: object, more: object = {}) => parseClaudeTurn(JSON.stringify({ type, message: { content: [part] }, ...more }))!;
+    const turns = (stdout: string) => [
+      turn("assistant", { type: "tool_use", id: "a", name: "Bash", input: { command: "npm test" } }),
+      turn("user", { type: "tool_result", tool_use_id: "a", content: stdout }, { tool_use_result: post("a", stdout).tool_response }),
+    ];
+    const say = await open(ALLOW);
+    await say(pre("a"));
+    await say(post("a", "5 pass, 0 fail"));
+    expect(childMessages(turns("5 pass, 0 fail"), bridge!.record()).ok).toBe(true);
+    expect(childMessages(turns("no test ran"), bridge!.record())).toMatchObject({ ok: false, error: expect.stringContaining("otherwise than claude says") });
   });
 
   it("runs nothing of the folder claude works in: bun would load what a bunfig.toml there names", async () => {

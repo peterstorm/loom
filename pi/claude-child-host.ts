@@ -9,7 +9,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { childMessages, parseClaudeTurn, type ClaudeTurn } from "../engine/src/core/claude-child-record";
 import { claudeChildReportLine, parseClaudeChildJob, type ClaudeChildJob, type ClaudeChildReport } from "../engine/src/core/claude-child-report";
-import { parseClaudeLine } from "../engine/src/core/claude-worker-stream";
+import { claudeCouldNotRun, NO_CLAUDE_RUN, parseClaudeLine, withClaudeLine } from "../engine/src/core/claude-worker-stream";
+import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
 import { cliProgram, programPath } from "../engine/src/utils/cli-login";
 import { describeCause } from "../engine/src/utils/describe-cause";
 import { openClaudeChildBridge } from "./claude-child-bridge";
@@ -32,6 +33,8 @@ const childShell = (env: ReturnType<typeof planEnvironment>): ReturnType<typeof 
 async function runJob({ task, systemPrompt, model, effort, cwd, directory }: ClaudeChildJob): Promise<ClaudeChildReport> {
   process.chdir(cwd);
   const root = process.cwd();
+  const project = projectOfAgentWorktree(root);
+  if (project === null) return { kind: "fault", reason: `claude writes only in an attempt's own worktree, and ${root} is none` };
   const prompt = `Task: ${task}`;
   const session = await openClaudeChildSession({ cwd: root, prompt, systemPrompt });
   try {
@@ -41,10 +44,10 @@ async function runJob({ task, systemPrompt, model, effort, cwd, directory }: Cla
       writeFileSync(systemPromptFile, systemPrompt, { mode: 0o600 });
       writeFileSync(settingsFile, JSON.stringify(bridge.settings), { mode: 0o600 });
       const turns: ClaudeTurn[] = [];
-      let hasResult = false;
+      let run = NO_CLAUDE_RUN;
       const end = await runCliProcess({
         command: cliProgram("claude", process.env),
-        args: claudeChildArgs({ model, effort, systemPromptFile, settingsFile }),
+        args: claudeChildArgs({ model, effort, systemPromptFile, settingsFile, project }),
         cwd: root,
         env: childShell(planEnvironment(process.env)),
         input: [prompt, ...session.notes].join("\n\n"),
@@ -54,13 +57,16 @@ async function runJob({ task, systemPrompt, model, effort, cwd, directory }: Cla
           process.stdout.write(`${line}\n`);
           const turn = parseClaudeTurn(line);
           if (turn !== null) turns.push(turn);
-          hasResult ||= parseClaudeLine(line)?.kind === "end";
-          return hasResult ? "finished" : "answering";
+          const said = parseClaudeLine(line);
+          if (said !== null) run = withClaudeLine(run, said);
+          return run.end === null ? "answering" : "finished";
         },
       });
       process.stderr.write(end.stderr);
-      if (end.spawnError !== null) return { kind: "fault", reason: `claude could not be started: ${end.spawnError}` };
-      if (!hasResult) return { kind: "fault", reason: `claude ended without a result (exit ${end.exitCode ?? end.exitSignal})` };
+      if (end.spawnError !== null) return { kind: "unable", reason: `claude could not be started: ${end.spawnError}` };
+      const broken = run.end?.text ?? `claude ended without a result (exit ${end.exitCode ?? end.exitSignal})`;
+      if (claudeCouldNotRun(run)) return { kind: "unable", reason: broken };
+      if (run.end === null) return { kind: "fault", reason: broken };
       const messages = childMessages(turns, bridge.record());
       return messages.ok ? { kind: "messages", messages: messages.value } : { kind: "fault", reason: messages.error };
     } finally {
@@ -74,7 +80,8 @@ async function runJob({ task, systemPrompt, model, effort, cwd, directory }: Cla
 /**
  * The parent asks the whole group to end. `claude` needs up to two seconds to end
  * the command it runs, which is in no group of ours, and then the grant's claims
- * are released. A `claude` that does not end is not left running.
+ * are released. A `claude` that does not end is not left running, also when the
+ * parent is gone by then.
  */
 process.on("SIGTERM", () => { setTimeout(() => process.kill(-process.pid, "SIGKILL"), END_MS).unref(); });
 
