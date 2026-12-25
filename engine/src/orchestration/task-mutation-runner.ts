@@ -51,7 +51,7 @@ import {
   type TaskMutationResult,
 } from "../core/task-mutation-check";
 import { changedHeadLines } from "../core/unified-diff";
-import type { AffectedRunner } from "../core/verification-manifest";
+import type { AcceptanceRunner, AffectedRunner } from "../core/verification-manifest";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
@@ -273,10 +273,11 @@ export async function admitQuickTests<T>(
  * Which tests meet a mutant first. `quick-tests-first` asks the changed test
  * files that pass alone within `quickLimitMs` and fit in `togetherMs`
  * (`admitQuickTests`) before the whole affected run, which holds the others.
+ * `runner` runs each of them, so it must be able to run one file by itself.
  */
 export type MutationOrder =
   | Readonly<{ kind: "affected-only" }>
-  | Readonly<{ kind: "quick-tests-first"; quickLimitMs: number; togetherMs: number }>;
+  | Readonly<{ kind: "quick-tests-first"; runner: AcceptanceRunner; quickLimitMs: number; togetherMs: number }>;
 
 /** The changed lines to mutate, and what runs their tests. No Task is named: `subject` is only how a fault names the change. */
 export type ChangedLineMutation = Readonly<{
@@ -341,21 +342,22 @@ function planChangedLines({ root, subject, base: sha, mutable, mutantCap }: Chan
 
 /** Run `steps` in an isolated worktree whose one rewritable file is `path`. */
 async function inWorkspace<T>(
-  { root, runner }: ChangedLineMutation,
+  { root, runner, order }: ChangedLineMutation,
   path: string,
   steps: (workspace: MutationWorkspace) => Promise<T>,
 ): Promise<DomainResult<T, string>> {
   const ownerPath = parseReviewPath(path, "implementation file");
   if (!ownerPath.ok) return failure(ownerPath.errors.join("; "));
+  const quickReports = order.kind === "affected-only" ? [] : [order.runner.report.path];
   const ran = await withMutationWorkspace(
-    { repositoryRoot: root, ownerPath: ownerPath.value, reportPath: runner.report.path, runnerCwd: runner.cwd }, steps);
+    { repositoryRoot: root, ownerPath: ownerPath.value, reportPaths: [runner.report.path, ...quickReports], runnerCwd: runner.cwd }, steps);
   return ran.ok ? ran : failure(`${ran.error.kind}: ${ran.error.detail}`);
 }
 
 /** The runner's command over `files`, or why none can be authorized, naming the files. */
 function commandOver(runner: AffectedRunner, files: NonEmpty<string>, limitMs: number): DomainResult<MatrixTestCommand, string> {
   const command = runnerCommandWithin(runner, files, limitMs);
-  return command.ok ? command : failure(`the affectedRunner cannot run over ${files.join(", ")}: ${command.error}`);
+  return command.ok ? command : failure(`the runner cannot run over ${files.join(", ")}: ${command.error}`);
 }
 
 /** Trying changed tests alone may take this share of the budget, so most of it is left for the mutants. */
@@ -383,15 +385,15 @@ function mostWrittenFirst({ root, tests }: ChangedLineMutation, base: string): D
 
 /** The quick tests of the change, each as the command that runs it over a mutant. */
 async function quickTests(input: MutationRun, base: string, anyFile: string): Promise<DomainResult<QuickTests<QuickTest>, string>> {
-  const { order, runner, tests, expectation, longestRunMs, budgetMs, now, execute } = input;
+  const { order, tests, expectation, longestRunMs, budgetMs, now, execute } = input;
   if (order.kind === "affected-only" || tests.length === 0) return success(NO_QUICK_TESTS);
   const ordered = mostWrittenFirst(input, base);
   if (!ordered.ok) return ordered;
   const commands: { path: string; alone: MatrixTestCommand; command: MatrixTestCommand }[] = [];
   for (const path of ordered.value) {
-    const alone = commandOver(runner, [path], order.quickLimitMs);
+    const alone = commandOver(order.runner, [path], order.quickLimitMs);
     if (!alone.ok) return alone;
-    const command = commandOver(runner, [path], longestRunMs);
+    const command = commandOver(order.runner, [path], longestRunMs);
     if (!command.ok) return command;
     commands.push({ path, alone: alone.value, command: command.value });
   }

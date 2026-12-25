@@ -31,6 +31,7 @@ import {
 import type { MatrixTestRun } from "../../src/core/owner-verification/types";
 import { taskMutationResultOf, taskMutationUnavailable } from "../../src/core/task-mutation-check";
 import { RUN_ROOT } from "../fixtures/mocha-report";
+import { ACCEPTANCE_REPORT, ACCEPTANCE_RUNNER, AFFECTED_REPORT } from "../fixtures/stop-check-runners";
 import { junitReport, mutationManifest, talliedResult, type JunitCase } from "../fixtures/task-mutation";
 
 const present = (...paths: readonly string[]): readonly ChangedPath[] => paths.map((path) => ({ path, standing: "file" }));
@@ -141,6 +142,16 @@ describe("the plans", () => {
 
   it.each([[PASSED], [NOT_OWED]])("mutates changed source when the affected tests did not object (%o)", (affected) => {
     expect(mutationPlanFor(scope, affected)).toMatchObject({ kind: "run", mutable: ["engine/src/a.ts"], tests: ["engine/src/a.test.ts"] });
+  });
+
+  it.each([
+    ["the acceptance runner, which runs exactly that file", "engine", ACCEPTANCE_REPORT],
+    ["the affected runner when the acceptance runner launches elsewhere", ".", AFFECTED_REPORT],
+    ["the affected runner when no acceptance runner is declared", null, AFFECTED_REPORT],
+  ])("tries one test file with %s", (_which, cwd, path) => {
+    const declared = mutationManifest({ cwd: "engine", ...(cwd === null ? {} : { acceptanceRunner: { ...ACCEPTANCE_RUNNER, cwd } }) });
+    const plan = mutationPlanFor(changeScopeOf(present("engine/src/a.ts"), [], declared), PASSED);
+    expect(plan).toMatchObject({ kind: "run", runner: { report: { path: AFFECTED_REPORT } }, fileRunner: { cwd: "engine", report: { path } } });
   });
 
   it("owes no mutation without changed source, or when the operator switched it off", () => {
