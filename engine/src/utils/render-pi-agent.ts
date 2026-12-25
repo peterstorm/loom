@@ -4,7 +4,7 @@ import { parseDeclaredSkills } from "../core/agent-skills";
 import { observePathPresence } from "./path-presence";
 import { renderPiAgentResource, type PreloadedSkill } from "../core/harness-resources";
 import { lowerModelProfile, resolveAgentProfile } from "../core/model-profiles";
-import { resolveAgentLaunchBinding, type EffectivePiBinding, type PiRoutingContext } from "../core/model-routing";
+import { resolveAgentDefinitionBinding, type EffectivePiBinding, type PiRoutingContext } from "../core/model-routing";
 
 function skillPath(packageRoot: string, skill: string): string | null {
   const candidates = [
@@ -143,21 +143,22 @@ export function validatePiAgentDefinitionFile(
 
 /**
  * The routed render for an agent, or null when the policy does not authorize
- * inheriting the parent model (no config, no parent, non-local parent, or a
- * `declared` rule). Rendering failures, and a served target whose model is
- * unknown, remain distinct from "not authorized" so the spawn boundary can
- * report the concrete recovery cause.
+ * inheriting the parent model (no config, no parent, non-local parent, a
+ * `declared` rule, or a `firstAvailable` list, whose route no file holds).
+ * Rendering failures, and a served target whose model is unknown, remain
+ * distinct from "not authorized" so the spawn boundary can report the concrete
+ * recovery cause.
  */
 function routedPiAgentDefinitionIfAuthorized(
   agent: string,
   packageRoot: string,
   routing: PiRoutingContext,
 ): Readonly<{ ok: true; value: string | null }> | Readonly<{ ok: false; error: string }> {
-  const launch = resolveAgentLaunchBinding(agent, routing);
-  if (!launch.ok) {
-    return { ok: false, error: `cannot resolve routed agent '${agent}': ${launch.error.message}` };
+  const definition = resolveAgentDefinitionBinding(agent, routing);
+  if (!definition.ok) {
+    return { ok: false, error: `cannot resolve routed agent '${agent}': ${definition.error.message}` };
   }
-  const { declared, effective } = launch.value;
+  const { declared, effective } = definition.value;
   if (effective.provider === declared.provider && effective.model === declared.model) {
     return { ok: true, value: null };
   }

@@ -34,8 +34,10 @@ gate passes.
   the record of what each step catches stays true.
 - **Quick tests meet a mutant first.** The gate tries each changed test file alone, for at most a sixth of the
   budget: briefly in the first half of that time, then for up to a minute if it was not reached or was still running
-  (amended 2026-12-25: a few slow tests used up the time of the fast ones). It asks those that pass within a minute, as many as fit in the time one whole affected run may take, starting
-  with the one that killed the last mutant. A mutant they all let live meets the whole affected run, whose word is
+  (amended 2026-12-25: a few slow tests used up the time of the fast ones). The `acceptanceRunner` runs them when it has
+  the `affectedRunner`'s `cwd` (amended 2026-12-25: here `vitest related` needs 13 seconds to start a test that runs
+  for two, so no trial finished within its first ten seconds). The gate asks those that pass within a minute, as many as fit in the time one
+  whole affected run may take, starting with the one that killed the last mutant. A mutant they all let live meets the whole affected run, whose word is
   final. This replaces the single run over every changed test in ADR-0163.
 - **At most 16 mutants per change**, where a Task has 8.
 - **A mutation step that stops early names every mutant it had judged**, killed or not, and how many it had selected. An

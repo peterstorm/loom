@@ -180,6 +180,22 @@ describe("planSpawnRoutes", () => {
     expect(plan.ok && rendered.ok && plan.value.launch).toEqual(rendered.ok ? [rendered.value.effective] : null);
   });
 
+  it("probes the scoped target of the one Agent a rule names, and the parent's route for its batch sibling", () => {
+    const config = routingConfig(
+      [
+        { id: "verifiers-use-muse", when: { parentClass: "local", workload: "subagent", agent: "review-verifier-agent" }, use: { kind: "named", target: "muse" } },
+        { id: "local-inherits", when: { parentClass: "local" }, use: { kind: "parent" } },
+      ],
+      { muse: { model: "desktop-muse/qwen3.8-27b", thinkingLevel: "medium" } },
+    );
+    const plan = planSpawnRoutes(
+      [{ ...request(LOCAL, "refutation"), role: "review-verifier-agent" }, request(LOCAL)],
+      { parentRef: LOCAL_PARENT, config, served: {} },
+    );
+    expect(plan.ok && plan.value.launch.map(({ provider, model }) => `${provider}/${model}`))
+      .toEqual(["desktop-muse/qwen3.8-27b", `${LOCAL_PARENT.provider}/${LOCAL_PARENT.model}`]);
+  });
+
   it("launches on the parent's own route when the rule inherits the parent", () => {
     const config = routingConfig([{ id: "local-inherits", when: { parentClass: "local" }, use: { kind: "parent" } }]);
     const parentRef = { provider: LOCAL.provider, model: "qwen3.8-27b" };
@@ -245,7 +261,7 @@ describe("decideSpawnGate: each failure's remedy", () => {
   const REMEDY = Object.freeze({
     resume: "bring the route up, then resume the run",
     verify: `make the route list its models at GET /models without credentials, or unset ${ROUTE_GATE_VARIABLE} to admit unverified routes, then resume the run`,
-    configure: "declare the provider's baseUrl in Pi's models.json or route the child elsewhere in model-routing.json, then resume the run",
+    configure: "declare the provider's baseUrl in Pi's models.json, sign in to it with /login in Pi, or route the child elsewhere in model-routing.json, then resume the run",
     restart: "a retired route is never launched again, so this run can never resume; start a fresh run",
   });
   type Remedy = keyof typeof REMEDY;
@@ -302,16 +318,26 @@ describe("decideSpawnGate: unverified routes and the gate mode", () => {
       .toContain("route desktop-muse/m is unverified at http://muse/v1/models (LOOM_ROUTE_GATE=strict): GET /models answered HTTP 200 without an OpenAI-style model list");
   });
 
+  it("admits and reports a signed-in route by default, and refuses it under strict", () => {
+    const signedIn = decideRouteReachability({ provider: "openai-codex", model: "gpt" }, { kind: "signed-in" });
+    expect(decideSpawnGate([signedIn], "admit-unverified"))
+      .toEqual({ kind: "admitted", unverified: [{ route: "openai-codex/gpt", cause: "signed-in" }] });
+    expect(refusal([signedIn], "strict"))
+      .toContain("route openai-codex/gpt is unverified (LOOM_ROUTE_GATE=strict): Pi is signed in to provider 'openai-codex', which has no model list to check");
+  });
+
   const decisions = fc.array(fc.oneof(
     fc.constantFrom(...PROBES).map((probe): SpawnRouteDecision => decideProbedRoute(LOCAL, ENDPOINT, probe)),
     fc.constant<SpawnRouteDecision>(RETIRED),
-    fc.constant<SpawnRouteDecision>(decideRouteReachability(LOCAL, { kind: "unconfigured" })),
+    fc.constantFrom<SpawnRouteDecision>(...(["unconfigured", "signed-in"] as const).map((kind) => decideRouteReachability(LOCAL, { kind }))),
   ), { maxLength: 6 });
-  const isUnverified = (decision: SpawnRouteDecision): boolean => decision.kind === "reachable" && decision.served.kind === "unlisted";
+  const isUnverified = (decision: SpawnRouteDecision): boolean =>
+    decision.kind === "signed-in" || (decision.kind === "reachable" && decision.served.kind === "unlisted");
 
   it("admits exactly the batches whose every route is reachable — and, under strict, also listed (property)", () => {
     fc.assert(fc.property(decisions, fc.constantFrom<RouteGateMode>("admit-unverified", "strict"), (batch, mode) => {
-      const runnable = batch.every((decision) => decision.kind === "reachable" && (mode === "admit-unverified" || !isUnverified(decision)));
+      const runnable = batch.every((decision) =>
+        (decision.kind === "reachable" || decision.kind === "signed-in") && (mode === "admit-unverified" || !isUnverified(decision)));
       expect(decideSpawnGate(batch, mode).kind).toBe(runnable ? "admitted" : "refused");
     }));
   });
