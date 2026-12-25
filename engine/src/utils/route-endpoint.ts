@@ -13,14 +13,15 @@
 
 import { join } from "node:path";
 import { z } from "zod";
+import { readStoredCredential } from "./pi-auth-store";
 import { readSecretJsonFile } from "./secret-json-file";
+import { parseConfigValueReference, templateVariables } from "../core/pi-config-value";
 import type { ModelRef } from "../core/model-routing";
 import {
   decideRouteReachability,
   distinctRoutes,
   modelsUrl,
   type RouteEndpoint,
-  type RouteObservation,
   type RouteProbe,
   type RouteReachability,
 } from "../core/route-reachability";
@@ -57,7 +58,7 @@ export type ModelsProviderLookup =
  */
 export function readModelsProvider(agentDir: string, provider: string): ModelsProviderLookup {
   const path = join(agentDir, "models.json");
-  const file = readSecretJsonFile(path);
+  const file = readSecretJsonFile(path, "allowed");
   if (file.kind === "absent") return { ok: true, provider: null };
   if (file.kind === "error") return { ok: false, error: file.error };
   const parsed = modelsConfigSchema.safeParse(file.value);
@@ -83,6 +84,29 @@ export function readRouteEndpoint(agentDir: string, provider: string): EndpointL
   if (!lookup.ok) return lookup;
   const baseUrl = lookup.provider?.baseUrl ?? null;
   return { ok: true, endpoint: baseUrl === null ? null : Object.freeze({ provider, baseUrl }) };
+}
+
+/** Whether a `models.json` key is saved with it: literal, or the output of its command, but not an environment variable's value. */
+function isSavedKey(apiKey: string): boolean {
+  const reference = parseConfigValueReference(apiKey);
+  return reference.kind === "command" || templateVariables(reference.parts).length === 0;
+}
+
+export type SavedLoginLookup = Readonly<{ ok: true; saved: boolean }> | Readonly<{ ok: false; error: string }>;
+
+/**
+ * Whether Pi holds a saved login for `provider`: a credential `auth.json` stores
+ * or a key `models.json` declares. Neither is resolved or sent. A key read from
+ * the environment is not a saved login, here or in the subagent launcher.
+ */
+export function readSavedLogin(agentDir: string, provider: string): SavedLoginLookup {
+  const stored = readStoredCredential(agentDir, provider);
+  if (!stored.ok) return stored;
+  if (stored.credential !== null) return { ok: true, saved: true };
+  const declared = readModelsProvider(agentDir, provider);
+  if (!declared.ok) return declared;
+  const apiKey = declared.provider?.apiKey ?? null;
+  return { ok: true, saved: apiKey !== null && isSavedKey(apiKey) };
 }
 
 /** One route probe: the port the gate depends on, so tests substitute a fake. */
@@ -147,10 +171,13 @@ export async function observeRouteReachability(
   for (const binding of distinctRoutes(bindings)) {
     const lookup = readRouteEndpoint(agentDir, binding.provider);
     if (!lookup.ok) return lookup;
-    const observation: RouteObservation = lookup.endpoint === null
-      ? { kind: "unconfigured" }
-      : { kind: "probed", endpoint: lookup.endpoint, probe: await probe(lookup.endpoint) };
-    decisions.push(decideRouteReachability(binding, observation));
+    if (lookup.endpoint === null) {
+      const login = readSavedLogin(agentDir, binding.provider);
+      if (!login.ok) return login;
+      decisions.push(decideRouteReachability(binding, { kind: login.saved ? "signed-in" : "unconfigured" }));
+      continue;
+    }
+    decisions.push(decideRouteReachability(binding, { kind: "probed", endpoint: lookup.endpoint, probe: await probe(lookup.endpoint) }));
   }
   return { ok: true, decisions: Object.freeze(decisions) };
 }

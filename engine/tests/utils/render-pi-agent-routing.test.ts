@@ -14,6 +14,8 @@ import {
   classifyModelRef,
   parseModelRef,
   parseModelRoutingConfig,
+  resolveAgentDefinitionBinding,
+  resolveAgentLaunchBinding,
   resolveEffectivePiBinding,
   type ModelRef,
   type ModelRoutingConfig,
@@ -134,6 +136,37 @@ describe("routing-aware Pi agent rendering", () => {
       ok: false,
       error: expect.stringContaining("differs from active package"),
     });
+  });
+
+  it("keeps the declared model in a definition a firstAvailable list routes, whichever backend is up", () => {
+    const agent = "code-reviewer";
+    const parsed = parseModelRoutingConfig({
+      schemaVersion: 1,
+      defaultClass: "cloud",
+      modelClasses: { local: ["desktop-vllm/*"] },
+      targets: { local: { served: "desktop-vllm" }, list: { firstAvailable: ["local", "parent"] } },
+      rules: [{ id: "cloud", when: { parentClass: "cloud" }, use: { kind: "named", target: "list" } }],
+    });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    const parentRef: ModelRef = { provider: "anthropic", model: "claude" };
+    const none = { config: parsed.value, parentRef, served: {} };
+    const parentUp = { ...none, backends: { logins: { anthropic: true }, outages: {}, session: { first: null, off: [] } } };
+    const declared = declaredBinding(agent);
+    const declaredFile = tempAgentFile(expectedPiAgentDefinition(agent, ROOT));
+    const routedFile = tempAgentFile(renderPiAgentDefinitionWithBinding(source(agent), agent, ROOT, { ...parentRef, thinking: declared.thinking }));
+    for (const context of [none, parentUp]) {
+      expect(resolveAgentDefinitionBinding(agent, context)).toMatchObject({ ok: true, value: { effective: { provider: declared.provider, model: declared.model } } });
+      expect(validatePiAgentDefinitionFile(declaredFile, agent, ROOT, context)).toEqual({ ok: true });
+      expect(validatePiAgentDefinitionFile(routedFile, agent, ROOT, context)).toMatchObject({ ok: false });
+    }
+    expect(resolveAgentLaunchBinding(agent, parentUp)).toMatchObject({ ok: true, value: { effective: parentRef } });
+
+    // A served target alone has one answer, so the definition holds it.
+    const [rule] = parsed.value.rules;
+    if (rule === undefined) throw new Error("no rule");
+    const single = { ...none, config: { ...parsed.value, rules: [{ ...rule, use: { kind: "named" as const, target: "local" } }] },
+      served: { "desktop-vllm": { kind: "served" as const, ref: { provider: "desktop-vllm", model: "glm" } } } };
+    expect(resolveAgentDefinitionBinding(agent, single)).toMatchObject({ ok: true, value: { effective: { model: "glm" } } });
   });
 
   it("rejects tampered routed bytes even under an authorized context", () => {

@@ -2,12 +2,13 @@
  * Route reachability — the fail-closed gate before a Pi parent spawns
  * children on a route (functional core: no I/O).
  *
- * Pi runs local models only (ADR-0023), and a local server can be down.
- * Spawning a batch onto a route that does not answer leaves every child to
- * hang or fail one by one, so the shell observes each route the batch will
- * actually launch on once, and this module decides. There is no fallback
- * route: an unreachable, unconfigured or retired route refuses the spawn,
- * naming the route and what the operator can do about it.
+ * A local server can be down. Spawning a batch onto a route that does not
+ * answer leaves every child to hang or fail one by one, so the shell observes
+ * each route the batch will actually launch on once, and this module decides.
+ * The gate itself never picks another route: which backend a batch runs on is
+ * decided before it, by the operator's routing config (ADR-0180), and an
+ * unreachable, unconfigured or retired route refuses the spawn, naming the
+ * route and what the operator can do about it.
  *
  * This module is also the one owner of what a `GET {baseUrl}/models` answer
  * means. The calibration preflight maps {@link decideProbedRoute}'s closed
@@ -33,12 +34,16 @@ export type RouteProbe =
   | Readonly<{ kind: "refused"; reason: string }>;
 
 /**
- * What the shell observed for one route: Pi's `models.json` declares no
- * endpoint for the provider (nothing to probe — Pi cannot run it either), or
- * the declared endpoint and what probing it answered.
+ * What the shell observed for one route:
+ * - `unconfigured` — Pi's `models.json` declares no endpoint for the provider
+ *   and Pi holds no login for it, so Pi cannot run it either;
+ * - `signed-in` — no endpoint is declared, but Pi holds a saved login: one of
+ *   Pi's built-in providers, which has no listing to probe;
+ * - `probed` — the declared endpoint and what probing it answered.
  */
 export type RouteObservation =
   | Readonly<{ kind: "unconfigured" }>
+  | Readonly<{ kind: "signed-in" }>
   | Readonly<{ kind: "probed"; endpoint: RouteEndpoint; probe: RouteProbe }>;
 
 /**
@@ -70,6 +75,7 @@ export type ProbedRouteReachability =
 /** The decision for one observed route. */
 export type RouteReachability =
   | ProbedRouteReachability
+  | Readonly<{ kind: "signed-in"; route: string; provider: string }>
   | Readonly<{ kind: "unconfigured"; route: string; provider: string }>;
 
 /**
@@ -92,8 +98,13 @@ export type RetiredRoute = Readonly<{
 /** Every outcome the Pi spawn gate refuses or admits on. */
 export type SpawnRouteDecision = RouteReachability | RetiredRoute;
 
-/** A reachable route whose served model the server's list did not confirm. */
-export type UnverifiedRoute = Readonly<{ route: string; url: string; cause: UnlistedCause; status: number }>;
+/**
+ * An admitted route whose model nothing confirmed: the server's list did not
+ * name it, or the provider is one Pi is signed in to and lists nothing.
+ */
+export type UnverifiedRoute =
+  | Readonly<{ route: string; url: string; cause: UnlistedCause; status: number }>
+  | Readonly<{ route: string; cause: "signed-in" }>;
 
 /** `provider/model`, the name Pi and the operator use for a route. */
 export function routeName(binding: ModelRef): string {
@@ -174,11 +185,12 @@ export function decideProbedRoute(binding: ModelRef, endpoint: RouteEndpoint, pr
     .exhaustive();
 }
 
-/** Decide one observed route: unconfigured when Pi declares no endpoint, else {@link decideProbedRoute}. */
+/** Decide one observed route: with no endpoint, by whether Pi is signed in; else {@link decideProbedRoute}. */
 export function decideRouteReachability(binding: ModelRef, observation: RouteObservation): RouteReachability {
   return match(observation)
     .returnType<RouteReachability>()
-    .with({ kind: "unconfigured" }, () => Object.freeze({ kind: "unconfigured", route: routeName(binding), provider: binding.provider }))
+    .with({ kind: "unconfigured" }, { kind: "signed-in" }, ({ kind }) =>
+      Object.freeze({ kind, route: routeName(binding), provider: binding.provider }))
     .with({ kind: "probed" }, ({ endpoint, probe }) => decideProbedRoute(binding, endpoint, probe))
     .exhaustive();
 }
@@ -194,8 +206,8 @@ export function unreachableReason(cause: UnreachableCause): string {
 }
 
 /**
- * How the gate treats a reachable route whose served model went unconfirmed
- * (401/403, or a 2xx without a readable model list):
+ * How the gate treats a route whose model went unconfirmed (401/403, a 2xx
+ * without a readable model list, or a signed-in provider with no listing):
  * - `admit-unverified` (the default, ADR-0023) admits it, and the shell
  *   reports it on stderr as a `loom-route-unverified` event and in the
  *   emitted action's `unverifiedRoutes` ({@link reportUnverifiedRoutes});
@@ -261,7 +273,7 @@ type Remedy = (typeof REMEDY_ORDER)[number];
 const REMEDIES: Readonly<Record<Remedy, string>> = Object.freeze({
   resume: "bring the route up, then resume the run",
   verify: `make the route list its models at GET /models without credentials, or unset ${ROUTE_GATE_VARIABLE} to admit unverified routes, then resume the run`,
-  configure: "declare the provider's baseUrl in Pi's models.json or route the child elsewhere in model-routing.json, then resume the run",
+  configure: "declare the provider's baseUrl in Pi's models.json, sign in to it with /login in Pi, or route the child elsewhere in model-routing.json, then resume the run",
   restart: "a retired route is never launched again, so this run can never resume; start a fresh run",
 });
 
@@ -284,10 +296,12 @@ function retiredRouteText({ profile, recorded, current }: RetiredRoute): string 
  */
 export function decideSpawnGate(decisions: readonly SpawnRouteDecision[], mode: RouteGateMode): SpawnGateVerdict {
   type Refusal = Readonly<{ remedy: Remedy; text: string }>;
-  const unverified = decisions.flatMap((decision): UnverifiedRoute[] =>
-    decision.kind === "reachable" && decision.served.kind === "unlisted"
+  const unverified = decisions.flatMap((decision): UnverifiedRoute[] => {
+    if (decision.kind === "signed-in") return [Object.freeze({ route: decision.route, cause: "signed-in" })];
+    return decision.kind === "reachable" && decision.served.kind === "unlisted"
       ? [Object.freeze({ route: decision.route, url: decision.url, cause: decision.served.cause, status: decision.served.status })]
-      : []);
+      : [];
+  });
   const refusals = decisions.flatMap((decision) => match(decision)
     .returnType<readonly Refusal[]>()
     .with({ kind: "reachable", served: { kind: "unlisted" } }, ({ route, url, served: { cause, status } }) => mode === "strict"
@@ -297,8 +311,11 @@ export function decideSpawnGate(decisions: readonly SpawnRouteDecision[], mode: 
     .with({ kind: "unreachable" }, ({ route, url, cause }) => [
       { remedy: "resume", text: `route ${route} is unreachable at ${url}: ${unreachableReason(cause)}` },
     ])
+    .with({ kind: "signed-in" }, ({ route, provider }) => mode === "strict"
+      ? [{ remedy: "verify", text: `route ${route} is unverified (${ROUTE_GATE_VARIABLE}=strict): Pi is signed in to provider '${provider}', which has no model list to check` }]
+      : [])
     .with({ kind: "unconfigured" }, ({ route, provider }) => [
-      { remedy: "configure", text: `route ${route} is unconfigured: Pi's models.json declares no baseUrl for provider '${provider}'` },
+      { remedy: "configure", text: `route ${route} is unconfigured: Pi's models.json declares no baseUrl for provider '${provider}', and Pi has no saved login for it` },
     ])
     .with({ kind: "retired" }, (retired) => [{ remedy: "restart", text: retiredRouteText(retired) }])
     .exhaustive());

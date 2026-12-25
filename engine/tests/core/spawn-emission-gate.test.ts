@@ -103,6 +103,22 @@ describe("gateEmission: unreadable inputs refuse before any route is observed", 
       .toEqual({ kind: "refuse", message: "cannot check Pi route reachability: bad routing" });
   });
 
+  it("refuses a batch no backend of its firstAvailable list can take, naming each backend's reason", () => {
+    const config = parseModelRoutingConfig({
+      schemaVersion: 1, defaultClass: "cloud", modelClasses: { local: ["desktop-vllm/*"] },
+      targets: { default: { firstAvailable: ["parent"] } },
+      rules: [{ id: "cloud", when: { parentClass: "cloud" }, use: { kind: "named", target: "default" } }],
+    });
+    if (!config.ok) throw new Error(config.error.message);
+    const parentRef = { provider: "openai-codex", model: "gpt" };
+    const step = readingFacts(gateEmission(batch(stored())));
+    expect(verdictOf(step.gate(facts({ routing: { ok: true, value: { parentRef, config: config.value, served: {} } } })))).toEqual({
+      kind: "refuse",
+      message: "refusing to spawn: routing rule cloud selects target \"default\", and none of its backends is available: " +
+        "parent: Pi has no saved login for provider 'openai-codex'. Nothing was spawned.",
+    });
+  });
+
   it("refuses when models.json could not be read for the observation", () => {
     expect(observing(gated(batch(stored()))).decide({ ok: false, error: "invalid models.json" }))
       .toEqual({ kind: "refuse", message: "cannot check Pi route reachability: invalid models.json" });

@@ -7,7 +7,7 @@ import {
   resolveAgentLaunchBinding,
   resolveEffectivePiBinding,
   resolveEffectivePiBindingFromParent,
-  servedProvidersFor,
+  providersToObserve,
   unmatchablePatternReason,
   type EffectivePiBinding,
   type ModelRef,
@@ -444,15 +444,31 @@ describe("served routing targets", () => {
 
   describe("which providers a parent needs probed", () => {
     it("names the served providers of every rule that can match the parent", () => {
-      expect(servedProvidersFor(servedConfig, codexRef)).toEqual(["desktop-vllm"]);
-      expect(servedProvidersFor(servedConfig, qwenRef)).toEqual(["desktop-vllm"]);
+      expect(providersToObserve(servedConfig, codexRef)).toEqual({ served: ["desktop-vllm"], logins: [] });
+      expect(providersToObserve(servedConfig, qwenRef)).toEqual({ served: ["desktop-vllm"], logins: [] });
     });
 
     it("names none when no reachable rule selects a served target, or there is no parent or config", () => {
-      expect(servedProvidersFor(servedConfig, llamaParent)).toEqual([]);
-      expect(servedProvidersFor(servedConfig, null)).toEqual([]);
-      expect(servedProvidersFor(null, codexRef)).toEqual([]);
-      expect(servedProvidersFor(localConfig, qwenRef)).toEqual([]);
+      const none = { served: [], logins: [] };
+      expect(providersToObserve(servedConfig, llamaParent)).toEqual(none);
+      expect(providersToObserve(servedConfig, null)).toEqual(none);
+      expect(providersToObserve(null, codexRef)).toEqual(none);
+      expect(providersToObserve(localConfig, qwenRef)).toEqual(none);
+    });
+
+    it("splits a firstAvailable list into the providers to list and the logins to check", () => {
+      const config = parse({
+        ...servedConfigRaw,
+        targets: {
+          local: { served: "desktop-vllm" },
+          gemini: { model: "agy/gemini-helium", thinkingLevel: "high" },
+          pinned: { model: "desktop-vllm/pinned", thinkingLevel: "high" },
+          list: { firstAvailable: ["local", "parent", "gemini", "pinned"] },
+        },
+        rules: [{ id: "cloud", when: { parentClass: "cloud" }, use: { kind: "named", target: "list" } }],
+      });
+      expect(providersToObserve(config, codexRef)).toEqual({ served: ["desktop-vllm"], logins: ["agy", "openai-codex"] });
+      expect(providersToObserve(config, qwenRef)).toEqual({ served: [], logins: [] });
     });
   });
 
