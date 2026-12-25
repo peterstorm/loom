@@ -289,22 +289,25 @@ describe("a Mocha report, whose file attribute is absolute beneath the run root"
 });
 
 describe("namesakesFirst", () => {
-  const paths = (mutated: string, tests: readonly string[]): readonly string[] => namesakesFirst(mutated, tests.map((path) => ({ path }))).map(({ path }) => path);
+  const paths = (mutated: readonly string[], tests: readonly string[]): readonly string[] => namesakesFirst(mutated, tests.map((path) => ({ path }))).map(({ path }) => path);
 
-  it.each<[string, string, readonly string[], readonly string[]]>([
-    ["the file's own test and its variants, in the given order", "src/core/ledger.ts", ["t/a.test.ts", "t/ledger-debits.test.ts", "t/b.test.ts", "t/ledger.test.ts"],
+  it.each<[string, readonly string[], readonly string[], readonly string[]]>([
+    ["the tests of every mutated file, in the given order and not the files' own", ["src/ledger.ts", "src/audit.ts"], ["t/a.test.ts", "t/audit.test.ts", "t/b.test.ts", "t/ledger.test.ts"],
+      ["t/audit.test.ts", "t/ledger.test.ts", "t/a.test.ts", "t/b.test.ts"]],
+    ["nothing when no file is mutated", [], ["t/b.test.ts", "t/a.test.ts"], ["t/b.test.ts", "t/a.test.ts"]],
+    ["the file's own test and its variants, in the given order", ["src/core/ledger.ts"], ["t/a.test.ts", "t/ledger-debits.test.ts", "t/b.test.ts", "t/ledger.test.ts"],
       ["t/ledger-debits.test.ts", "t/ledger.test.ts", "t/a.test.ts", "t/b.test.ts"]],
-    ["a test named in another convention", "src/main/java/Ledger.java", ["A.java", "src/test/java/LedgerTest.java"], ["src/test/java/LedgerTest.java", "A.java"]],
-    ["nothing for a directory of that name", "src/ledger.ts", ["t/a.test.ts", "ledger/b.test.ts"], ["t/a.test.ts", "ledger/b.test.ts"]],
+    ["a test named in another convention", ["src/main/java/Ledger.java"], ["A.java", "src/test/java/LedgerTest.java"], ["src/test/java/LedgerTest.java", "A.java"]],
+    ["nothing for a directory of that name", ["src/ledger.ts"], ["t/a.test.ts", "ledger/b.test.ts"], ["t/a.test.ts", "ledger/b.test.ts"]],
   ])("puts first %s", (_label, mutated, tests, expected) => {
     expect(paths(mutated, tests)).toEqual(expected);
   });
 
   it("property: only the order changes, and asking twice changes nothing more", () => {
     fc.assert(fc.property(fc.constantFrom("a", "b", "ab"), fc.array(fc.constantFrom("t/a.test.ts", "t/b.test.ts", "t/ab.test.ts", "t/c.test.ts")), (stem, tests) => {
-      const ordered = paths(`src/${stem}.ts`, tests);
+      const ordered = paths([`src/${stem}.ts`], tests);
       expect([...ordered].sort()).toEqual([...tests].sort());
-      expect(paths(`src/${stem}.ts`, ordered)).toEqual(ordered);
+      expect(paths([`src/${stem}.ts`], ordered)).toEqual(ordered);
     }));
   });
 });

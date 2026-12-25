@@ -332,25 +332,28 @@ type QuickTest = Readonly<{ path: string; command: MatrixTestCommand; limitMs: n
 const NO_QUICK_TESTS: QuickTests<QuickTest> = Object.freeze({ admitted: [], leftOut: [] });
 
 /**
- * The changed tests, the one with the most changed lines first. Their trials
- * may run out of time, and a test that only follows a renamed identifier seldom
- * kills a mutant. A test file at a new path counts whole, a moved one too.
+ * The changed tests in the order they are tried, since the trials may run out
+ * of time: those named after a file that holds a mutant, then the others, and
+ * in both the one with the most changed lines first. A test that only follows
+ * a renamed identifier seldom kills a mutant, unless the file is its own. A
+ * test file at a new path counts whole, a moved one too.
  */
-function mostWrittenFirst({ root, tests }: ChangedLineMutation, base: string): DomainResult<readonly string[], string> {
+function likeliestKillersFirst({ root, tests }: ChangedLineMutation, base: string, mutated: readonly string[]): DomainResult<readonly string[], string> {
   const written: { path: string; lines: number }[] = [];
   for (const path of tests) {
     const changed = changedTextOf(root, base, path);
     if (!changed.ok) return changed;
     written.push({ path, lines: changed.value?.changedLines.size ?? 0 });
   }
-  return success(written.toSorted((left, right) => right.lines - left.lines).map(({ path }) => path));
+  return success(namesakesFirst(mutated, written.toSorted((left, right) => right.lines - left.lines)).map(({ path }) => path));
 }
 
 /** The quick tests of the change, each as the command that runs it over a mutant. */
-async function quickTests(input: MutationRun, base: string, anyFile: string): Promise<DomainResult<QuickTests<QuickTest>, string>> {
+async function quickTests(input: MutationRun, base: string, mutated: readonly string[]): Promise<DomainResult<QuickTests<QuickTest>, string>> {
   const { order, runner, tests, expectation, longestRunMs, budgetMs, now, execute } = input;
-  if (order.kind === "affected-only" || tests.length === 0) return success(NO_QUICK_TESTS);
-  const ordered = mostWrittenFirst(input, base);
+  const [anyFile] = mutated;
+  if (order.kind === "affected-only" || tests.length === 0 || anyFile === undefined) return success(NO_QUICK_TESTS);
+  const ordered = likeliestKillersFirst(input, base, mutated);
   if (!ordered.ok) return ordered;
   const commands: { path: string; alone: MatrixTestCommand; command: MatrixTestCommand }[] = [];
   for (const path of ordered.value) {
@@ -389,7 +392,7 @@ async function runFile(
   const finished: FileRuns[] = [];
   const ran = await inWorkspace(input, file.path, async (workspace) => {
     const over = (formed: MatrixTestCommand): RunTaskFile => (variant, limitMs) => input.execute(workspace, shortenedTo(formed, limitMs), variant);
-    const quickRuns = namesakesFirst(file.path, quick).map(({ command: test, limitMs }) => ({ run: over(test), limitMs }));
+    const quickRuns = namesakesFirst([file.path], quick).map(({ command: test, limitMs }) => ({ run: over(test), limitMs }));
     const runs = await runFileMutantsQuickFirst({ quick: quickRuns, affected: over(command.value) }, file, text, expectation, budget);
     finished.push(runs);
     return runs;
@@ -433,8 +436,7 @@ async function decide(input: MutationRun): Promise<TaskMutationResult> {
   if (!planned.ok) return taskMutationUnavailable(planned.error);
   const { base, selected, texts } = planned.value;
   const files = mutantsByFile(selected.mutants);
-  const [firstFile] = files;
-  const quick = firstFile === undefined ? success(NO_QUICK_TESTS) : await quickTests(input, base, firstFile.path);
+  const quick = await quickTests(input, base, files.map(({ path }) => path));
   if (!quick.ok) return taskMutationUnavailable(quick.error);
   const { admitted, leftOut } = quick.value;
   const under = (tests: readonly QuickTest[]): Promise<FileRuns> => runFiles(input, files, texts, tests, deadlineMs);

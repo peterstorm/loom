@@ -642,19 +642,39 @@ describe("helper mutation-check over a real repository", () => {
     expect(late).toMatchObject({ kind: "unavailable", reason: expect.stringContaining("changed tests not asked first: src/alone.test.mjs (fails alone)") });
   });
 
-  it("tries the test with the most changed lines first, not the longest one, and says which ones it had no time for", async () => {
-    const at = taskMutationRepo({ tests: "strong" });
-    const longTest = (name: string) => `export const cases = [{ name: "${name}", run: () => {} }];\n${"// a line the change leaves alone\n".repeat(200)}`;
-    at.write("src/a.test.mjs", longTest("before"));
-    gitResult(at.root, ["add", "src/a.test.mjs"]);
-    gitResult(at.root, ["commit", "-qm", "a long test"]);
-    const base = gitResult(at.root, ["rev-parse", "HEAD"]).stdout.trim();
-    at.write("src/a.test.mjs", longTest("after"));
-    let readings = 0;
-    // The start, the trials' deadline and the first trial read the clock four times; then no trial fits.
-    const now = () => { readings += 1; return readings <= 4 ? 0 : 300_000; };
-    expect(await mutateChange(at, { base, tests: ["src/a.test.mjs", "src/gone.test.mjs", LEDGER.test], order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 }, now }))
-      .toMatchObject({ kind: "unavailable", reason: expect.stringContaining("changed tests not asked first: src/a.test.mjs (no time to try it alone), src/gone.test.mjs (no time to try it alone)") });
+  describe("when there is time to try one changed test only", () => {
+    const testOf = (name: string, lines: number) => `export const cases = [{ name: "${name}", run: () => {} }];\n${"// a line\n".repeat(lines)}`;
+    /** The changed tests that were left out, in the order they would have been tried. */
+    const leftOut = async (at: TaskMutationRepo, base: string, tests: readonly string[]) => {
+      let readings = 0;
+      // The start, the trials' deadline and the first trial read the clock four times; then no trial fits.
+      const now = () => { readings += 1; return readings <= 4 ? 0 : 300_000; };
+      const result = await mutateChange(at, { base, tests, order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 }, now });
+      if (result.kind !== "unavailable") throw new Error(`the trials' time ran out, yet the result is ${result.kind}`);
+      return [...result.reason.matchAll(/(\S+) \(no time to try it alone\)/g)].map(([, path]) => path);
+    };
+    /** A repository whose `a.test.mjs` is long and changed by one line. */
+    const withLongTest = () => {
+      const at = taskMutationRepo({ tests: "strong" });
+      at.write("src/a.test.mjs", testOf("before", 200));
+      gitResult(at.root, ["add", "src/a.test.mjs"]);
+      gitResult(at.root, ["commit", "-qm", "a long test"]);
+      const base = gitResult(at.root, ["rev-parse", "HEAD"]).stdout.trim();
+      at.write("src/a.test.mjs", testOf("after", 200));
+      return { at, base };
+    };
+
+    it("tries the one with the most changed lines, not the longest one", async () => {
+      const { at, base } = withLongTest();
+      at.write("src/b.test.mjs", testOf("new", 20));
+      expect(await leftOut(at, base, ["src/a.test.mjs", "src/gone.test.mjs", "src/b.test.mjs"])).toEqual(["src/a.test.mjs", "src/gone.test.mjs"]);
+    });
+
+    it("tries the one named after a mutated file, though the change wrote more of another", async () => {
+      const { at, base } = withLongTest();
+      at.write("src/b.test.mjs", testOf("new", 500));
+      expect(await leftOut(at, base, ["src/a.test.mjs", "src/b.test.mjs", LEDGER.test])).toEqual(["src/b.test.mjs", "src/a.test.mjs"]);
+    });
   });
 
   it.each([LEDGER.impl, LEDGER.test])("is unavailable, naming the file, when the changed %s cannot be read", async (path) => {
