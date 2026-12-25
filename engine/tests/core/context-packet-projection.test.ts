@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import { sha256Bytes } from "../../src/core/digest";
 import { buildContextPacket, buildReviewerContextPacket, buildStandaloneReviewerContextPacketV3, contextPacketDigest, encodeByteSection } from "../../src/core/context-packets";
 import { parseContextProjectionArguments, parseContextSectionArguments, projectContextPacket } from "../../src/core/context-packet-projection";
+import { frozenSourceFile } from "../../src/core/frozen-source-file";
+import { renderStandaloneFrozenSource, renderSuccessorFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
 import { parseArtifactDigest, parseRequestId } from "../../src/core/orchestration-contract";
 import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import { waveFrozenSource, WAVE_FROZEN_SOURCE_SECTION } from "../../src/core/wave-frozen-source";
@@ -18,15 +20,18 @@ import { value } from "../fixtures/parse-result";
 const script = fileURLToPath(new URL("../../../scripts/read-context-packet.ts", import.meta.url));
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+/** Bytes that are not UTF-8, and the base64 text no reader output may show. */
+const BINARY = Buffer.from([0xff, 0xfe, 0xfd, ...Buffer.from("SHOULD NOT RENDER")]);
+const BINARY_TEXT = BINARY.toString("base64");
 function fixture(version: 1 | 2 | 3 = 2) {
   const root = canonicalTempDir("loom-reader-");
   roots.push(root);
   const text = "export const literal = 'do not execute $(touch /tmp/not-authority)';\n".repeat(1500);
-  const section = value(encodeByteSection("standalone-frozen-source", JSON.stringify({ schemaVersion: 1, headRevision: "fixture", files: [
-    version === 3 ? { path: "src/a.ts", kind: "binary", contentBase64: Buffer.from(text).toString("base64") }
-      : { path: "src/a.ts", kind: "text", content: text },
-    { path: "image.bin", kind: "binary", contentBase64: "BINARY_SECRET_SHOULD_NOT_RENDER" },
-  ] })));
+  const files = [["src/a.ts", Buffer.from(text)], ["image.bin", BINARY]] as const;
+  const section = value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, version === 3
+    ? renderSuccessorFrozenSource("fixture", files.map(([path, bytes]) => ({ path, kind: "binary", digest: sha256Bytes(bytes),
+      byteLength: bytes.byteLength, contentBase64: bytes.toString("base64"), mode: "100644" })))
+    : renderStandaloneFrozenSource("fixture", files.map(([path, bytes]) => frozenSourceFile(path, bytes)))));
   const input = { requestId: value(parseRequestId("request:reader-fixture")), role: "code-reviewer", requiredSkill: "none", fixedContext: [section], variableContext: [] };
   const packet = match(version)
     .with(1, () => value(buildContextPacket({ ...input, outputContract: "Historical contract" })))
@@ -56,11 +61,12 @@ describe("read-only packet command", () => {
     const index = run(f.args);
     expect(index.status, index.stderr).toBe(0);
     expect(JSON.parse(index.stdout)).toMatchObject({ schemaVersion: version, requestId: f.packet.requestId });
-    expect(index.stdout).not.toContain("BINARY_SECRET");
+    expect(index.stdout).not.toContain(BINARY_TEXT);
     const section = run([...f.args, "--section", "standalone-frozen-source"]);
     expect(section.status, section.stderr).toBe(0);
     expect(JSON.parse(section.stdout).text).toContain("src/a.ts");
-    expect(section.stdout).not.toContain("BINARY_SECRET");
+    expect(JSON.parse(section.stdout).text).toContain("image.bin");
+    expect(section.stdout).not.toContain(BINARY_TEXT);
     expect(section.stdout).not.toContain("export const");
     const page = run([...f.args, "--file", "src/a.ts", "--offset", "4096", "--limit", "2048"]);
     expect(page.status, page.stderr).toBe(0);

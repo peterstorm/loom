@@ -10,15 +10,19 @@
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { issuedCitableSource } from "../../src/core/citable-source";
-import { buildReviewerContextPacket, encodeByteSection, type ByteSection, type ReviewerContextPacketV2 } from "../../src/core/context-packets";
+import { CITABLE_REQUIREMENTS_SECTION, issuedCitableSource } from "../../src/core/citable-source";
+import {
+  buildReviewerContextPacket, encodeByteSection, parseContextPacket, type ByteSection, type ContextPacket, type ReviewerContextPacketV2,
+} from "../../src/core/context-packets";
 import { sha256Hex } from "../../src/core/digest";
 import type { Finding } from "../../src/core/findings";
-import { resolveIssuedTaskReviewFindings } from "../../src/core/review-output";
+import { frozenSourceFile } from "../../src/core/frozen-source-file";
+import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
+import { issuedPriorFindings, parseReviewerEvidence, resolveIssuedTaskReviewFindings } from "../../src/core/review-output";
 import {
   CITATION_FORMS, REVIEWER_IMPACT_RUBRIC_V1, REVIEWER_PAYLOAD_LIMITS, REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_WIRE_CONTRACT_EXAMPLE_V6,
   WAVE_REVIEWER_PROTOCOL_V4, WAVE_REVIEWER_PROTOCOL_V5, evidenceVersionOf, parseReviewerProtocolDescriptorFor, parseWaveReviewerProtocolDescriptor,
-  priorFindingVerdictV6Schema, reviewerDraftV6Schema, reviewerPayloadSchemaV6For, standaloneRequestProtocol,
+  priorFindingVerdictV6Schema, reviewerDraftV6Schema, reviewerPayloadSchemaV6For, standaloneRequestProtocol, waveRequestProtocol,
 } from "../../src/core/reviewer-contract";
 import { parseSpec } from "../../src/core/parse-spec";
 import { issuedWaveReview, joinWavePacket, priorsOf, wavePacket, wavePacketInput, type IssuedSource } from "../fixtures/issued-wave-review";
@@ -118,6 +122,50 @@ describe("a v6 packet", () => {
     expect(joinWavePacket(rosterless, [], 1, REVIEWER_PROTOCOL_V6)).toMatchObject({ ok: false, error: { path: "/subject" } });
     expect(joinWavePacket(wavePacket([], REVIEWER_PROTOCOL_V6, 1), [], 1, REVIEWER_PROTOCOL_V6).ok).toBe(true);
   });
+
+  const stored = (packet: ContextPacket) => JSON.parse(JSON.stringify(packet)) as Record<string, unknown>;
+  const roster = priorsOf(2).map(({ id }) => id);
+
+  it("names its review and round-trips, whether that review is a Wave's or standalone", () => {
+    const wave = wavePacket(priorsOf(2), REVIEWER_PROTOCOL_V6, 1);
+    const standalone = value(buildReviewerContextPacket(wavePacketInput([], 1), standaloneRequestProtocol(REVIEWER_PROTOCOL_V6)));
+    expect(wave).toMatchObject({ review: { kind: "wave-review", priorRoster: roster } });
+    expect(standalone).toMatchObject({ review: { kind: "standalone-review" } });
+    for (const packet of [wave, standalone]) {
+      expect(packet).not.toHaveProperty("priorRoster");
+      expect(value(parseContextPacket(stored(packet)))).toEqual(packet);
+    }
+  });
+
+  it.each<[string, unknown]>([
+    ["no review", undefined],
+    ["a review that is text", "wave-review"],
+    ["a review of another kind", { kind: "plan-review", priorRoster: roster }],
+    ["a Wave review without its roster", { kind: "wave-review" }],
+    ["a Wave review with a repeated ID", { kind: "wave-review", priorRoster: [roster[0], roster[0]] }],
+    ["a standalone review with a roster", { kind: "standalone-review", priorRoster: roster }],
+    ["a review with a field it does not have", { kind: "wave-review", priorRoster: roster, note: "x" }],
+  ])("is refused with %s", (_name, review) => {
+    const raw = stored(wavePacket(priorsOf(2), REVIEWER_PROTOCOL_V6, 1));
+    if (review === undefined) delete raw.review; else raw.review = review;
+    expect(parseContextPacket(raw)).toMatchObject({ ok: false, error: { field: "review" } });
+  });
+
+  it("is refused when its review is not the one its schema section was built for", () => {
+    const raw = stored(wavePacket(priorsOf(2), REVIEWER_PROTOCOL_V6, 1));
+    for (const review of [{ kind: "standalone-review" }, { kind: "wave-review", priorRoster: roster.slice(0, 1) }]) {
+      expect(parseContextPacket({ ...raw, review }).ok, review.kind).toBe(false);
+    }
+  });
+
+  it("alone names its review and never carries the v5 roster field", () => {
+    for (const descriptor of [REVIEWER_PROTOCOL_V2, WAVE_REVIEWER_PROTOCOL_V4, WAVE_REVIEWER_PROTOCOL_V5]) {
+      const raw = { ...stored(wavePacket(priorsOf(2), descriptor, 1)), review: { kind: "wave-review", priorRoster: roster } };
+      expect(parseContextPacket(raw), String(descriptor.version)).toMatchObject({ ok: false, error: { field: "review" } });
+    }
+    const both = { ...stored(wavePacket(priorsOf(2), REVIEWER_PROTOCOL_V6, 1)), priorRoster: roster };
+    expect(parseContextPacket(both)).toMatchObject({ ok: false, error: { field: "priorRoster" } });
+  });
 });
 
 describe("admission of a v6 payload", () => {
@@ -172,6 +220,24 @@ describe("admission of a v6 payload", () => {
       message: expect.stringContaining(`prior Finding ${first} fixedAt[0] cites src/invented.ts:1: src/invented.ts is outside the frozen review scope`) });
   });
 
+  it("names an omitted prior and a wrong citation in one attempt-1 refusal, so the retry can correct both", () => {
+    const wrong = answer({ [first]: fixed({ kind: "line", file: "src/invented.ts", line: 1 }) });
+    const resolution = resolve(priors, 1, wrong);
+    expect(resolution).toMatchObject({ kind: "evidence-failed" });
+    if (resolution.kind !== "evidence-failed") return;
+    expect(resolution.message).toContain(`prior Finding ${first} fixedAt[0] cites src/invented.ts:1`);
+    expect(resolution.message).toContain(second);
+  });
+
+  it("answers that its authority is unavailable, never that it holds, when the packet carries no frozen source to check against", () => {
+    const { fixedContext: [authority], ...input } = wavePacketInput(priors, 1, SOURCE);
+    const packet = value(buildReviewerContextPacket({ ...input, fixedContext: [authority!] }, waveRequestProtocol(REVIEWER_PROTOCOL_V6, [first, second])));
+    const issued = value(joinWavePacket(packet, priors, 1, REVIEWER_PROTOCOL_V6, SOURCE));
+    expect(parseReviewerEvidence(issued, answer({ [first]: fixed(LINE), [second]: present(LINE) }))).toMatchObject({ ok: false, error: {
+      code: "authority-unavailable", path: "/packet",
+      message: "the reviewer packet carries no readable frozen source to check citations against: it carries none" } });
+  });
+
   it("refuses the same verdict in the v5 spelling", () => {
     expect(resolve(priors, 1, json({ schemaVersion: 5, kind: "wave-review", findings: [],
       prior_findings: { [first]: { verdict: "still_present", reason: "src/a.ts:2" }, [second]: { verdict: "still_present", reason: "src/a.ts:2" } } })).kind).toBe("evidence-failed");
@@ -179,13 +245,30 @@ describe("admission of a v6 payload", () => {
 
   it("property: no payload is ever admitted with a citation outside the issued scope or past its file's end", () => {
     const lines: Readonly<Record<string, number>> = { "docs/rules.md": 3, "src/a.ts": 3 };
-    const place = fc.record({ kind: fc.constant("line" as const), line: fc.integer({ min: 1, max: 6 }),
+    const good = fc.record({ kind: fc.constant("line" as const), line: fc.integer({ min: 1, max: 3 }), file: fc.constantFrom("docs/rules.md", "src/a.ts") });
+    const any = fc.record({ kind: fc.constant("line" as const), line: fc.integer({ min: 1, max: 6 }),
       file: fc.constantFrom("docs/rules.md", "src/a.ts", "src/gone.ts", "src/new.ts", "lib/moved.ts", "src/a.tsx") });
-    fc.assert(fc.property(place, place, place, place, fc.constantFrom(1 as const, 2 as const), (fix, dissent, evidence, contract, attempt) => {
-      const holds = [fix, dissent, evidence, contract].every(({ file, line }) => line <= (lines[file] ?? 0));
+    // Three places hold and the fourth is arbitrary, so each position is often the only one that does not.
+    const places = fc.tuple(good, good, good, good, any, fc.nat({ max: 3 }))
+      .map(([a, b, c, d, odd, at]) => [a, b, c, d].map((place, index) => index === at ? odd : place));
+    fc.assert(fc.property(places, fc.constantFrom(1 as const, 2 as const), ([fix, dissent, evidence, contract], attempt) => {
+      const holds = [fix, dissent, evidence, contract].every((place) => place !== undefined && place.line <= (lines[place.file] ?? 0));
       const resolution = resolve(priors, attempt, answer({ [first]: fixed(fix), [second]: present(dissent) }, [critical(evidence, contract)]));
       expect(resolution.kind).toBe(holds ? "bound-findings" : "evidence-failed");
-    }), { numRuns: 80 });
+    }), { numRuns: 120 });
+  });
+
+  it("keeps the count and the first defects of a refusal too long to print, beside the scope defects", () => {
+    const wrong = Array.from({ length: REVIEWER_PAYLOAD_LIMITS.traceEntries }, (_, index) => ({ kind: "line", file: `src/${"n".repeat(200)}${index}.ts`, line: 1 }));
+    const misplaced = { ...critical({ kind: "line", file: "src/a.ts", line: 9 }), file: "lib/b.ts" };
+    const resolution = resolve(priors, 1, answer({ [first]: fixed(...wrong), [second]: present(...wrong) }, [misplaced]));
+    if (resolution.kind !== "evidence-failed") throw new Error(JSON.stringify(resolution));
+    const count = 2 * wrong.length + 1;
+    expect(resolution.message).toContain("findings[0].file is outside the frozen review scope: lib/b.ts");
+    expect(resolution.message).toContain(`${count} citation(s) do not hold`);
+    const named = resolution.message.match(/ cites /g)?.length ?? 0;
+    expect(named).toBeGreaterThan(0);
+    expect(resolution.message).toContain(`${count - named} more`);
   });
 });
 
@@ -197,30 +280,46 @@ describe("the citable source of a packet", () => {
     return packet;
   };
   const section = (label: string, raw: unknown) => value(encodeByteSection(label, JSON.stringify(raw)));
-  const NO_SOURCE = "the reviewer packet carries no readable frozen source to check citations against";
+  const NO_SOURCE = "the reviewer packet carries no readable frozen source to check citations against: ";
+  const FILES = [frozenSourceFile("a.ts", Buffer.from("x")), frozenSourceFile("b.png", Uint8Array.from([0xff, 0x0a])), frozenSourceFile("c.ts", null)];
+  const scope = FILES.map(({ path }) => path);
+  const standalone = { kind: "standalone-review", scope } as const;
+  const frozen = value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, renderStandaloneFrozenSource("a".repeat(40), FILES)));
 
-  it("reads every file form and the issued IDs", () => {
-    const source = value(issuedCitableSource(frozenIn([
-      section("standalone-frozen-source", { files: [{ path: "a.ts", kind: "text", content: "x" }, { path: "b.png", kind: "binary", contentBase64: "/wo=" }, { path: "c.ts", kind: "absent" }] }),
-      section("citable-requirements", { schemaVersion: 1, ids: ["FR-001"] }),
-    ]), ["a.ts", "b.png", "c.ts"]));
-    expect([...source.files]).toEqual([
-      ["a.ts", { kind: "text", content: "x" }], ["b.png", { kind: "binary", bytes: Uint8Array.from([0xff, 0x0a]) }], ["c.ts", { kind: "absent" }]]);
+  it("reads a standalone review's files, its scope and any issued IDs, and names no prior Finding", () => {
+    const source = value(issuedCitableSource(frozenIn([frozen, section(CITABLE_REQUIREMENTS_SECTION, { schemaVersion: 1, ids: ["FR-001"] })]), standalone));
+    expect([...source.files]).toEqual(FILES.map((file) => [file.path, file]));
     expect(source.requirements).toEqual({ kind: "issued", ids: new Set(["FR-001"]) });
-    expect(source.scope).toEqual(["a.ts", "b.png", "c.ts"]);
+    expect(source.scope).toEqual(scope);
+    expect(source.priorFiles.size).toBe(0);
+  });
+
+  it("reads a Wave review's files, and each issued prior Finding's file, null when it names none", () => {
+    const priors = [...priorsOf(1, "lib/moved.ts"), { ...priorsOf(2)[1]!, file: null }];
+    const packet = wavePacket(priors, REVIEWER_PROTOCOL_V6, 1, SOURCE);
+    if (packet.schemaVersion !== 2) throw new Error("expected a schema-2 reviewer packet");
+    const source = value(issuedCitableSource(packet, { kind: "wave-review", scope: Object.keys(SOURCE.files), priorFindings: issuedPriorFindings(priors) }));
+    expect([...source.files.values()]).toEqual(Object.entries(SOURCE.files).map(([path, content]) =>
+      frozenSourceFile(path, content === null ? null : Buffer.from(content))));
+    expect([...source.priorFiles]).toEqual([[priors[0]!.id, "lib/moved.ts"], [priors[1]!.id, null]]);
   });
 
   it.each<[string, readonly ByteSection[], string]>([
-    ["no frozen source", [], NO_SOURCE],
-    ["a frozen source without files", [section("wave-frozen-source", { schemaVersion: 1 })], NO_SOURCE],
-    ["one file it cannot read", [section("wave-frozen-source", { files: [{ path: "a.ts", kind: "text", content: "x" }, { path: "b.ts", kind: "text" }] })], NO_SOURCE],
-    ["requirement IDs that are not text", [section("wave-frozen-source", { files: [] }), section("citable-requirements", { schemaVersion: 1, ids: ["FR-001", 7] })],
+    ["no frozen source", [], `${NO_SOURCE}it carries none`],
+    ["the other review's frozen source", [section("wave-frozen-source", {})], `${NO_SOURCE}it carries none`],
+    ["a frozen source without files", [section(STANDALONE_FROZEN_SOURCE_SECTION, { schemaVersion: 1, headRevision: "a" })],
+      `${NO_SOURCE}standalone-frozen-source has an invalid schema`],
+    ["one file it cannot read", [section(STANDALONE_FROZEN_SOURCE_SECTION, { schemaVersion: 1, headRevision: "a", files: [FILES[0], { path: "b.ts", kind: "text" }] })],
+      `${NO_SOURCE}standalone-frozen-source file 1 is malformed`],
+    ["bytes that are not the ones its digest names", [section(STANDALONE_FROZEN_SOURCE_SECTION, { schemaVersion: 1, headRevision: "a", files: [{ ...FILES[0], content: "y" }] })],
+      `${NO_SOURCE}standalone-frozen-source file 0 content differs from its digest or length`],
+    ["requirement IDs that are not text", [frozen, section(CITABLE_REQUIREMENTS_SECTION, { schemaVersion: 1, ids: ["FR-001", 7] })],
       "the reviewer packet's citable-requirements section cannot be read"],
-    ["requirements of another version", [section("wave-frozen-source", { files: [] }), section("citable-requirements", { schemaVersion: 2, ids: [] })],
+    ["requirements of another version", [frozen, section(CITABLE_REQUIREMENTS_SECTION, { schemaVersion: 2, ids: [] })],
       "the reviewer packet's citable-requirements section cannot be read"],
-    ["a section that is not JSON", [value(encodeByteSection("wave-frozen-source", "not JSON"))],
+    ["a section that is not JSON", [value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, "not JSON"))],
       "the reviewer packet's citable sections cannot be read (SyntaxError)"],
   ])("is refused for %s, never read as less than was issued", (_name, sections, error) => {
-    expect(issuedCitableSource(frozenIn(sections), ["a.ts"])).toEqual({ ok: false, error });
+    expect(issuedCitableSource(frozenIn(sections), standalone)).toEqual({ ok: false, error });
   });
 });

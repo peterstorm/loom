@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   prepareStandaloneLineageSource,
   aggregateStandaloneReview,
+  parseStandaloneAggregate,
   proveStandaloneRosterCompletion,
   reduceStandaloneReviewMachine,
   startStandaloneReviewMachine,
@@ -10,7 +11,8 @@ import { findingOf } from "../../src/core/standalone-finding-origin";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { buildReviewerContextPacket, encodeByteSection } from "../../src/core/context-packets";
-import { STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/citable-source";
+import { frozenSourceFile } from "../../src/core/frozen-source-file";
+import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
 import { REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_PAYLOAD_EXAMPLE_V2, standaloneRequestProtocol, type ReviewerDraftV2 } from "../../src/core/reviewer-contract";
 import { acceptedAgentResult, createPublicationAuthorityResolver, parseArtifactRef, parseEffectId, parseIssuedSpawnRequest, parseOrchestrationRunId, parseRequestId, prepareInitialBatchPublicationIntent } from "../../src/core/orchestration-contract";
 import { capturedReviewerResultFromBytes } from "../../src/core/standalone-reviewer-capture";
@@ -28,15 +30,15 @@ const hash = (raw: Uint8Array) => createHash("sha256").update(raw).digest("hex")
 
 /** Every descriptor a schema-2 standalone run can have been registered under, and how each writes a finding (ADR-0180). */
 const PROTOCOLS = [
-  { descriptor: REVIEWER_PROTOCOL_V2, schemaVersion: 2, written: (draft: ReviewerDraftV2) => draft },
-  { descriptor: REVIEWER_PROTOCOL_V6, schemaVersion: 6, written: citedDraft },
+  { descriptor: REVIEWER_PROTOCOL_V2, written: (draft: ReviewerDraftV2) => draft },
+  { descriptor: REVIEWER_PROTOCOL_V6, written: citedDraft },
 ] as const;
 type Protocol = (typeof PROTOCOLS)[number];
 
 const frozenSource = (scope: readonly string[]) => value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION,
-  JSON.stringify({ files: scope.map((path) => ({ path, kind: "text", content: "one line\n" })) })));
+  renderStandaloneFrozenSource("a".repeat(40), scope.map((path) => frozenSourceFile(path, Buffer.from("one line\n"))))));
 
-function fixture({ descriptor, schemaVersion }: Protocol, name = "run.current-publication") {
+function fixture({ descriptor }: Protocol, name = "run.current-publication") {
   const runId = value(parseOrchestrationRunId(name));
   const scope = ["src/a.ts"];
   const packets = ([1, 2] as const).map((attempt) => value(buildReviewerContextPacket({
@@ -67,7 +69,7 @@ function fixture({ descriptor, schemaVersion }: Protocol, name = "run.current-pu
     const captured = value(capturedReviewerResultFromBytes(artifact, raw));
     return proveStandaloneRosterCompletion(authority, publications, [value(acceptedAgentResult(issued, captured))], protocols);
   };
-  const report = (findings: readonly unknown[]) => complete(bytes({ schemaVersion, kind: "standalone-review", findings }));
+  const report = (findings: readonly unknown[]) => complete(bytes({ schemaVersion: descriptor.version, kind: "standalone-review", findings }));
   return { authority, registration, publications, protocols, complete, report, issued };
 }
 
@@ -84,8 +86,9 @@ function completed(f: ReturnType<typeof fixture>, findings: readonly unknown[] =
   return { done, ready, completion, aggregate: aggregate.aggregate, awaiting };
 }
 
-describe.each(PROTOCOLS)("current standalone publication authority under reviewer protocol v$schemaVersion", (protocol) => {
-  const { descriptor, schemaVersion, written } = protocol;
+describe.each(PROTOCOLS)("current standalone publication authority under reviewer protocol v$descriptor.version", (protocol) => {
+  const { descriptor, written } = protocol;
+  const schemaVersion = descriptor.version;
 
   it("publishes schema 2 for an empty report and retains the complete registered roster on replay", () => {
     const f = fixture(protocol);
@@ -116,6 +119,10 @@ describe.each(PROTOCOLS)("current standalone publication authority under reviewe
       expect(serializeAdjudicatedStandaloneReview(replay.result)).toBe(serializeAdjudicatedStandaloneReview(c.done.result));
       expect(renderStandaloneReviewSummary(replay.result)).toContain(`Emitted/admitted: 0 critical; ${count} advisory.`);
       expect(renderStandaloneReviewSummary(replay.result)).not.toContain("<claim>");
+      // Each Finding's reason and basis, the evidence reference included, follow the table.
+      const details = renderStandaloneReviewSummary(replay.result).split("\n").filter((line) => line.includes(" detail: "));
+      expect(details).toHaveLength(count);
+      for (const detail of details) expect(detail).toContain(`"reference":${JSON.stringify(draft.basis?.evidence.reference)}`);
       expect(Object.isFrozen(replay.result.advisories[0]?.basis?.evidence)).toBe(true);
       const lineage = value(prepareStandaloneLineageSource(replay.result, "/owned/current-publication"));
       expect(lineage.inventory.map(findingOf)).toEqual(replay.result.advisories);
@@ -172,6 +179,17 @@ describe.each(PROTOCOLS)("current standalone publication authority under reviewe
         raw.predecessor.schema_version = 1;
         expect(parseStandaloneReviewMachineState(raw, f.publications, f.protocols, registered).ok).toBe(false);
       }
+    }
+  });
+
+  it("refuses a stored aggregate whose Findings are another version's than its descriptor", () => {
+    const basis = REVIEWER_PAYLOAD_EXAMPLE_V2.findings[0]!.basis;
+    const draft = written({ severity: "advisory", file: null, line: null, claim: "nonblocking", reason: "clearer", ...(basis === undefined ? {} : { basis }) });
+    const raw = JSON.parse(serializeStandaloneAggregate(completed(fixture(protocol), [draft]).aggregate));
+    expect(parseStandaloneAggregate(raw).ok).toBe(true);
+    for (const other of PROTOCOLS.filter((entry) => entry !== protocol)) {
+      const refused = parseStandaloneAggregate({ ...raw, reviewer_protocol: other.descriptor });
+      expect(refused).toEqual({ ok: false, errors: ["aggregate Finding protocol differs from aggregate authority"] });
     }
   });
 

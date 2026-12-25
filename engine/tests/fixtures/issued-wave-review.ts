@@ -9,7 +9,7 @@ import { buildReviewerContextPacket, encodeByteSection, type ContextPacket } fro
 import { attributeFindings, type Finding } from "../../src/core/findings";
 import { parseOrchestrationRunId, parseRequestId, type SpawnRequest } from "../../src/core/orchestration-contract";
 import {
-  parseIssuedReviewerProtocol, type IssuedWaveReviewerProtocol, type ReviewerSubjectBinding,
+  issuedPriorFindings, parseIssuedReviewerProtocol, type IssuedWaveReviewerProtocol, type ReviewerSubjectBinding,
 } from "../../src/core/review-output";
 import { waveRequestProtocol, type ReviewerProtocolDescriptor } from "../../src/core/reviewer-contract";
 import { waveFrozenSource, WAVE_FROZEN_SOURCE_SECTION } from "../../src/core/wave-frozen-source";
@@ -17,7 +17,7 @@ import { value } from "./parse-result";
 import { observedWorkspace } from "./reviewed-workspace";
 import { publishReviewerRequest } from "./reviewer-publication";
 
-export const ISSUED_RUN_ID = value(parseOrchestrationRunId("run.wave-reviewer-protocol"));
+const ISSUED_RUN_ID = value(parseOrchestrationRunId("run.wave-reviewer-protocol"));
 export const ISSUED_PACKET_ID = "a".repeat(64);
 export const ISSUED_GENERATION = 2;
 export const ISSUED_ROLE = "code-reviewer";
@@ -28,7 +28,7 @@ export type IssuedSource = Readonly<{
   files: Readonly<Record<string, string | null>>;
   requirements?: Parameters<typeof renderCitableRequirements>[0];
 }>;
-export const DEFAULT_ISSUED_SOURCE: IssuedSource = { files: { "src/a.ts": "one\ntwo\nthree\n" } };
+const DEFAULT_ISSUED_SOURCE: IssuedSource = { files: { "src/a.ts": "one\ntwo\nthree\n" } };
 
 const scopeOf = ({ files }: IssuedSource): readonly string[] => Object.keys(files).sort();
 
@@ -67,12 +67,12 @@ export function wavePacket(
     wavePacketInput(priors, attempt, source), waveRequestProtocol(descriptor, priors.map(({ id }) => id))));
 }
 
-export const publishWaveRequest = (packet: ContextPacket, attempt: 1 | 2): SpawnRequest =>
+const publishWaveRequest = (packet: ContextPacket, attempt: 1 | 2): SpawnRequest =>
   publishReviewerRequest(packet, { runId: ISSUED_RUN_ID, program: "wave-gate", attempt });
 
-export const waveSubject = (priors: readonly Finding[], source: IssuedSource = DEFAULT_ISSUED_SOURCE): ReviewerSubjectBinding => ({
+const waveSubject = (priors: readonly Finding[], source: IssuedSource): ReviewerSubjectBinding => ({
   kind: "wave-review", runId: ISSUED_RUN_ID, scope: scopeOf(source), taskId: "T1", packetId: ISSUED_PACKET_ID,
-  generation: ISSUED_GENERATION, priorFindingIds: priors.map(({ id }) => id),
+  generation: ISSUED_GENERATION, priorFindings: issuedPriorFindings(priors),
 });
 
 /** The join of `packet` to a subject over `priors`: refused when the two disagree. */

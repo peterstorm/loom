@@ -1,32 +1,48 @@
 /** The engine's check of a v6 reviewer's typed citations against what the request was issued (ADR-0180). */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { escapedByteLength } from "../../src/core/json-escaped-bytes";
 import {
-  citationDefects, invalidCitations, type CitableFile, type CitableSource,
+  citationDefects, citationPointer, DEFECT_LIST_BYTES, invalidCitations, type CitableFile, type CitableSource,
 } from "../../src/core/review-citation";
-import type { ContractCitation, ReviewCitation, ReviewerDraftV6, PriorFindingVerdictV6 } from "../../src/core/reviewer-contract";
+import {
+  priorFindingVerdictV6Schema,
+  type CitationDefect, type ContractCitation, type EvidenceCitation, type ReviewCitation, type ReviewerDraftV6, type PriorFindingVerdictV6,
+} from "../../src/core/reviewer-contract";
 
 const text = (content: string): CitableFile => ({ kind: "text", content });
+const binary = (...bytes: readonly number[]): CitableFile => ({ kind: "binary", contentBase64: Buffer.from(bytes).toString("base64") });
+const RULES = [
+  "# Rules", "", "## Parse, don't validate ##", "", "Body.", "",
+  "```sh", "# install", "~~~", "# still in the first fence", "```", "",
+  "   ~~~~ text", "# tilde", "```", "~~~", "~~~~x", "# not closed yet", "  ~~~~~  ", "",
+  "``` not a fence: `inline`", "## After the fences", "",
+  "    # indented code", "```", "# never closed", "",
+].join("\n");
 const source = (over: Partial<CitableSource> = {}): CitableSource => ({
-  scope: ["docs/rules.md", "gone.ts", "logo.png", "src"],
+  scope: ["docs/bin.md", "docs/rules.md", "gone.ts", "install.sh", "logo.png", "src"],
   files: new Map<string, CitableFile>([
-    ["docs/rules.md", text("# Rules\n\n## Parse, don't validate ##\n\nBody.\n")],
+    ["docs/bin.md", binary(0xff, 0x0a)],
+    ["docs/rules.md", text(RULES)],
     ["gone.ts", { kind: "absent" }],
-    ["logo.png", { kind: "binary", bytes: Uint8Array.from([0xff, 0x0a, 0x00]) }],
+    ["install.sh", text("# install\nrun\n")],
+    ["logo.png", binary(0xff, 0x0a, 0x00)],
     ["src/a.ts", text("one\ntwo\nthree\n")],
+    ["src/crlf.ts", text("one\r\ntwo\r\nthree")],
     ["src/empty.ts", text("")],
     ["src/open.ts", text("one\ntwo")],
   ]),
   requirements: { kind: "issued", ids: new Set(["FR-001", "AS-002"]) },
+  priorFiles: new Map(),
   ...over,
 });
 
 const consequence = { affected: "Users.", preconditions: "Any.", impact: "Harm.", evidenceLimits: "Static." };
-const critical = (reference: ReviewCitation, contract: ContractCitation = { kind: "unanchored", source: "Task" }): ReviewerDraftV6 => ({
+type CriticalDraft = Extract<ReviewerDraftV6, { severity: "critical" }>;
+const critical = (reference: EvidenceCitation, contract: ContractCitation = { kind: "unanchored", source: "Task" }): CriticalDraft => ({
   severity: "critical", file: "src/a.ts", line: 1, claim: "It breaks.",
   basis: {
-    evidence: { kind: "execution-trace", preconditions: ["p"], steps: ["s"], observed: "o", expected: "e",
-      reference: reference as Extract<ReviewerDraftV6, { severity: "critical" }>["basis"]["evidence"]["reference"] },
+    evidence: { kind: "execution-trace", preconditions: ["p"], steps: ["s"], observed: "o", expected: "e", reference },
     violatedContract: { reference: contract, statement: "It must not." },
     consequence, truthConfidence: 90, severityRationale: "Blocks.",
   },
@@ -37,10 +53,10 @@ const present = (...counterEvidence: Extract<PriorFindingVerdictV6, { verdict: "
   ({ verdict: "still_present", reason: "Still there.", counterEvidence });
 
 const problemsOf = (verdict: PriorFindingVerdictV6, file: string | null = "src/a.ts", over: Partial<CitableSource> = {}): readonly string[] =>
-  citationDefects({ findings: [], prior_findings: { "code-reviewer-1": verdict } }, source(over), new Map([["code-reviewer-1", file]]))
+  citationDefects({ findings: [], prior_findings: { "code-reviewer-1": verdict } }, source({ priorFiles: new Map([["code-reviewer-1", file]]), ...over }))
     .map(({ problem }) => problem);
 const contractProblems = (contract: ContractCitation, over: Partial<CitableSource> = {}): readonly string[] =>
-  citationDefects({ findings: [critical({ kind: "line", file: "src/a.ts", line: 1 }, contract)] }, source(over), new Map()).map(({ problem }) => problem);
+  citationDefects({ findings: [critical({ kind: "line", file: "src/a.ts", line: 1 }, contract)] }, source(over)).map(({ problem }) => problem);
 
 describe("a verdict's citations", () => {
   it.each<[string, PriorFindingVerdictV6]>([
@@ -52,6 +68,7 @@ describe("a verdict's citations", () => {
     ["a missing file, as the defect", present({ kind: "absent-file", file: "gone.ts" })],
     ["code the file no longer holds", resolved({ kind: "removed-code", file: "src/a.ts", text: "four" })],
     ["code of a file that is gone", resolved({ kind: "removed-code", file: "gone.ts", text: "four" })],
+    ["whole lines the file never held in that order", resolved({ kind: "removed-code", file: "src/a.ts", text: "two\none\n" })],
     ["several places at once", resolved({ kind: "line", file: "src/a.ts", line: 1 }, { kind: "absent-file", file: "gone.ts" })],
   ])("admits %s", (_name, verdict) => {
     expect(problemsOf(verdict)).toEqual([]);
@@ -80,12 +97,22 @@ describe("a verdict's citations", () => {
       "lib/b.ts is outside the frozen review scope"],
     ["removed code the file still holds", resolved({ kind: "removed-code", file: "src/a.ts", text: "two" }),
       "src/a.ts still contains that code"],
+    ["removed code a CRLF file still holds, copied with LF", resolved({ kind: "removed-code", file: "src/crlf.ts", text: "one\ntwo" }),
+      "src/crlf.ts still contains that code"],
+    ["removed code an LF file still holds, copied with CRLF", resolved({ kind: "removed-code", file: "src/a.ts", text: "one\r\ntwo\r\n" }),
+      "src/a.ts still contains that code"],
+    ["a removed last line, when the file only lacks its final newline", resolved({ kind: "removed-code", file: "src/open.ts", text: "two\n" }),
+      "src/open.ts still contains that code"],
     ["removed code of a binary file", resolved({ kind: "removed-code", file: "logo.png", text: "two" }),
       "logo.png is a binary file, so its text cannot be compared; cite a line of it"],
     ["removed code outside the scope", resolved({ kind: "removed-code", file: "lib/b.ts", text: "two" }),
       "lib/b.ts is outside the frozen review scope"],
   ])("refuses %s", (_name, verdict, problem) => {
     expect(problemsOf(verdict)).toEqual([problem]);
+  });
+
+  it.each([" ", "\n\t\n", "\r\n"])("cannot cite %j as removed code: the schema takes no blank text", (blank) => {
+    expect(priorFindingVerdictV6Schema.safeParse(resolved({ kind: "removed-code", file: "src/a.ts", text: blank })).success).toBe(false);
   });
 
   it("admits the prior Finding's own file as gone when its scoped directory no longer lists it, and no other such file", () => {
@@ -118,6 +145,7 @@ describe("a verdict's citations", () => {
 describe("a finding's references", () => {
   it.each<[string, ContractCitation]>([
     ["a heading of a document in the scope", { kind: "document", file: "docs/rules.md", section: "Parse, don't validate" }],
+    ["a heading below closed fences", { kind: "document", file: "docs/rules.md", section: "After the fences" }],
     ["a document outside the scope", { kind: "document", file: "rules/architecture.md", section: "Immutability" }],
     ["a listed requirement", { kind: "requirement", id: "AS-002" }],
     ["a contract in a file outside the scope", { kind: "outside-scope", file: "lib/b.ts", line: 9 }],
@@ -135,8 +163,12 @@ describe("a finding's references", () => {
       'docs/rules.md has no heading "Body."'],
     ["a scoped document that does not exist", { kind: "document", file: "gone.ts", section: "Rules" },
       'gone.ts does not exist in the frozen snapshot; cite it as "absent-file"'],
-    ["a binary document", { kind: "document", file: "logo.png", section: "Rules" },
-      "logo.png is a binary file, so its text cannot be compared; cite a line of it"],
+    ...["install", "still in the first fence", "tilde", "not closed yet", "indented code", "never closed"].map((section): [string, ContractCitation, string] =>
+      [`the fenced or indented line "# ${section}"`, { kind: "document", file: "docs/rules.md", section }, `docs/rules.md has no heading "${section}"`]),
+    ["a comment of a script", { kind: "document", file: "install.sh", section: "install" },
+      "install.sh is not a Markdown file, so it has no headings to check; cite a line of it"],
+    ["a binary Markdown document", { kind: "document", file: "docs/bin.md", section: "Rules" },
+      "docs/bin.md is a binary file, so its text cannot be compared; cite a line of it"],
     ["a requirement the Spec Index does not list", { kind: "requirement", id: "FR-009" },
       "FR-009 is not an ID of the specification this review was issued"],
     ["a scoped file cited as outside the scope", { kind: "outside-scope", file: "src/a.ts", line: 1 },
@@ -148,13 +180,17 @@ describe("a finding's references", () => {
   });
 
   it("checks an advisory's basis when it has one, and needs none", () => {
-    const { basis } = critical({ kind: "line", file: "src/a.ts", line: 99 }) as Extract<ReviewerDraftV6, { severity: "critical" }>;
+    const { basis } = critical({ kind: "line", file: "src/a.ts", line: 99 });
     const advisory: ReviewerDraftV6 = { severity: "advisory", file: null, line: null, claim: "Tidy.", reason: "Clearer." };
-    expect(citationDefects({ findings: [advisory] }, source(), new Map())).toEqual([]);
-    expect(citationDefects({ findings: [advisory, { ...advisory, basis }] }, source(), new Map())).toMatchObject([
-      { path: "/findings/1/basis/evidence/reference", subject: { kind: "new-finding", index: 1 } }]);
+    expect(citationDefects({ findings: [advisory] }, source())).toEqual([]);
+    expect(citationDefects({ findings: [advisory, { ...advisory, basis }] }, source())).toMatchObject([
+      { place: { kind: "new-finding", finding: 1, field: "evidence.reference" } }]);
   });
 });
+
+const defectAt = (finding: number, file: string, problem = "p"): CitationDefect =>
+  ({ place: { kind: "new-finding", finding, field: "evidence.reference" }, citation: { kind: "absent-file", file }, problem });
+const LEAD = (count: number) => `${count} citation(s) do not hold against what this review was issued. Correct each one; never invent a place. `;
 
 describe("the refusal", () => {
   const defects = citationDefects({
@@ -163,14 +199,21 @@ describe("the refusal", () => {
       "a/b-1": present({ kind: "line", file: "src/a.ts", line: 1 }, { kind: "line", file: "src/x.ts", line: 2 }),
       "b-1": resolved({ kind: "removed-code", file: "src/a.ts", text: "one" }),
     },
-  }, source(), new Map());
+  }, source());
 
-  it("carries every defect, priors first, each with its place, its claim and the citation", () => {
-    expect(defects.map(({ path, subject, citation }) => ({ path, subject, citation }))).toEqual([
-      { path: "/prior_findings/a~1b-1/counterEvidence/1", subject: { kind: "prior-finding", findingId: "a/b-1" }, citation: { kind: "line", file: "src/x.ts", line: 2 } },
-      { path: "/prior_findings/b-1/fixedAt/0", subject: { kind: "prior-finding", findingId: "b-1" }, citation: { kind: "removed-code", file: "src/a.ts", text: "one" } },
-      { path: "/findings/0/basis/evidence/reference", subject: { kind: "new-finding", index: 0 }, citation: { kind: "line", file: "src/a.ts", line: 40 } },
-      { path: "/findings/0/basis/violatedContract/reference", subject: { kind: "new-finding", index: 0 }, citation: { kind: "requirement", id: "FR-009" } },
+  it("carries every defect, priors first, each with its place as data and the citation", () => {
+    expect(defects.map(({ place, citation }) => ({ place, citation }))).toEqual([
+      { place: { kind: "prior-finding", findingId: "a/b-1", field: "counterEvidence", index: 1 }, citation: { kind: "line", file: "src/x.ts", line: 2 } },
+      { place: { kind: "prior-finding", findingId: "b-1", field: "fixedAt", index: 0 }, citation: { kind: "removed-code", file: "src/a.ts", text: "one" } },
+      { place: { kind: "new-finding", finding: 0, field: "evidence.reference" }, citation: { kind: "line", file: "src/a.ts", line: 40 } },
+      { place: { kind: "new-finding", finding: 0, field: "violatedContract.reference" }, citation: { kind: "requirement", id: "FR-009" } },
+    ]);
+  });
+
+  it("renders a place as the JSON pointer of the citation in the payload", () => {
+    expect(defects.map(({ place }) => citationPointer(place))).toEqual([
+      "/prior_findings/a~1b-1/counterEvidence/1", "/prior_findings/b-1/fixedAt/0",
+      "/findings/0/basis/evidence/reference", "/findings/0/basis/violatedContract/reference",
     ]);
   });
 
@@ -189,7 +232,7 @@ describe("the refusal", () => {
   it("counts what its bound leaves out, and never more than the bound", () => {
     const file = `src/${"x".repeat(200)}.ts`;
     const many = citationDefects({ findings: [], prior_findings: Object.fromEntries(Array.from({ length: 40 }, (_, index) =>
-      [`r-${index}`, present({ kind: "line", file, line: 1 })])) }, source(), new Map());
+      [`r-${index}`, present({ kind: "line", file, line: 1 })])) }, source());
     const [head, ...tail] = many;
     const { message, defects: carried } = invalidCitations([head!, ...tail]);
     expect(carried).toHaveLength(40);
@@ -197,9 +240,53 @@ describe("the refusal", () => {
     expect(new TextEncoder().encode(message).length).toBeLessThan(2_400);
   });
 
+  /** Three defects whose list, with `beside` in front of it, takes exactly `bytes`. */
+  const listOf = (bytes: number, beside: string | null): [CitationDefect, CitationDefect, CitationDefect] => {
+    const filled = (fill: number): [CitationDefect, CitationDefect, CitationDefect] =>
+      [defectAt(0, "a.ts"), defectAt(1, "b.ts"), defectAt(2, "c.ts", "p".repeat(fill))];
+    const used = escapedByteLength(invalidCitations(filled(1), beside).message) - escapedByteLength(LEAD(3));
+    return filled(1 + bytes - used);
+  };
+  it.each<[string, string | null]>([["alone", null], ["beside another defect", "findings[0].file is outside the frozen review scope: lib/b.ts"]])(
+    "%s, lists every defect at exactly the budget, and counts the one a further byte pushes out", (_name, beside) => {
+      const exact = invalidCitations(listOf(DEFECT_LIST_BYTES, beside), beside).message;
+      expect(escapedByteLength(exact)).toBe(DEFECT_LIST_BYTES + escapedByteLength(LEAD(3)));
+      expect(exact).toContain("findings[2] evidence.reference");
+      expect(exact).not.toContain("more)");
+      const over = invalidCitations(listOf(DEFECT_LIST_BYTES + 1, beside), beside).message;
+      expect(over).toContain("findings[1] evidence.reference");
+      expect(over).not.toContain("findings[2]");
+      expect(over).toMatch(/ \(and 1 more\)$/);
+      for (const message of [exact, over]) expect(message.startsWith(`${beside === null ? "" : `${beside}; `}${LEAD(3)}`)).toBe(true);
+    });
+
+  it("leaves room for the count itself: a defect that fits only without it is counted, not listed", () => {
+    const { message } = invalidCitations([...listOf(DEFECT_LIST_BYTES, null), defectAt(3, "d.ts")]);
+    expect(message).toContain("findings[1] evidence.reference");
+    expect(message).not.toContain("findings[2]");
+    expect(message).toMatch(/ \(and 2 more\)$/);
+    expect(escapedByteLength(message)).toBeLessThanOrEqual(DEFECT_LIST_BYTES + escapedByteLength(LEAD(4)));
+  });
+
+  it.each([0, 3])("names a first defect too long for the budget, marks the cut and counts the %i others", (others) => {
+    const file = `src/${"x".repeat(1_500)}.ts`;
+    const defects = citationDefects({ findings: Array.from({ length: others + 1 }, () => critical({ kind: "line", file, line: 1 })) }, source());
+    const [head, ...tail] = defects;
+    const { message } = invalidCitations([head!, ...tail]);
+    expect(message).toContain(`findings[0] evidence.reference cites src/xxx`);
+    expect(message).toMatch(others === 0 ? /x…$/ : /x… \(and 3 more\)$/);
+    expect(escapedByteLength(message)).toBeLessThan(2_400);
+  });
+
+  it("marks the cut of another defect too long to stand beside the citations, and still names one", () => {
+    const { message } = invalidCitations([defectAt(0, "a.ts"), defectAt(1, "b.ts")], `lib/${"y".repeat(3_000)}`);
+    expect(message).toMatch(/^lib\/y+…; 2 citation\(s\)/);
+    expect(message).toContain("findings[1] evidence.reference cites absent file b.ts: p");
+    expect(escapedByteLength(message)).toBeLessThan(2_400);
+  });
+
   it("names every reference form it can carry", () => {
-    const said = (citation: ReviewCitation): string => invalidCitations([{
-      path: "/x", subject: { kind: "new-finding", index: 0 }, citation, problem: "p" }]).message;
+    const said = (citation: ReviewCitation): string => invalidCitations([{ ...defectAt(0, "a.ts"), citation }]).message;
     expect(said({ kind: "absent-file", file: "a.ts" })).toContain("cites absent file a.ts: p");
     expect(said({ kind: "outside-scope", file: "a.ts", line: 3 })).toContain("cites a.ts:3 outside the scope: p");
     expect(said({ kind: "outside-scope", file: "a.ts", line: null })).toContain("cites a.ts outside the scope: p");
@@ -210,7 +297,7 @@ describe("the refusal", () => {
 
 describe("laws", () => {
   const paths = fc.constantFrom("docs/rules.md", "gone.ts", "src/a.ts", "src/empty.ts", "src/open.ts", "src/new.ts", "lib/b.ts", "srcs/a.ts");
-  const lines = new Map([["docs/rules.md", 5], ["src/a.ts", 3], ["src/empty.ts", 1], ["src/open.ts", 2], ["logo.png", 2]]);
+  const lines = new Map([["docs/rules.md", 26], ["src/a.ts", 3], ["src/empty.ts", 1], ["src/open.ts", 2]]);
 
   it("no line is ever admitted outside the issued scope or past its file's end", () => {
     fc.assert(fc.property(paths, fc.integer({ min: 1, max: 9 }), (file, line) => {
@@ -226,11 +313,22 @@ describe("laws", () => {
     }));
   });
 
+  it("code still in a file is never admitted as removed, whatever line endings either side has", () => {
+    const row = fc.constantFrom("a", "b", "c", " x");
+    const ending = fc.constantFrom("\n", "\r\n");
+    fc.assert(fc.property(fc.array(row, { maxLength: 3 }), fc.array(row, { minLength: 1, maxLength: 3 }), fc.array(row, { maxLength: 3 }), ending, ending,
+      (before, code, after, inFile, inCitation) => {
+        const files = new Map([["src/t.ts", text([...before, ...code, ...after].join(inFile))]]);
+        const cited = resolved({ kind: "removed-code", file: "src/t.ts", text: code.join(inCitation) });
+        expect(problemsOf(cited, null, { files })).toEqual(["src/t.ts still contains that code"]);
+      }));
+  });
+
   it("a file's line count is the lines its text splits into, for any text", () => {
     fc.assert(fc.property(fc.array(fc.constantFrom("a", "", "\r", "é"), { minLength: 1, maxLength: 8 }), fc.boolean(), (rows, closed) => {
       const content = rows.join("\n") + (closed ? "\n" : "");
       const count = Math.max(1, content.endsWith("\n") ? content.split("\n").length - 1 : content.split("\n").length);
-      const files = new Map<string, CitableFile>([["src/t.ts", text(content)], ["src/b.ts", { kind: "binary", bytes: new TextEncoder().encode(content) }]]);
+      const files = new Map<string, CitableFile>([["src/t.ts", text(content)], ["src/b.ts", binary(...new TextEncoder().encode(content))]]);
       for (const file of ["src/t.ts", "src/b.ts"]) {
         expect(problemsOf(present({ kind: "line", file, line: count }), null, { files })).toEqual([]);
         expect(problemsOf(present({ kind: "line", file, line: count + 1 }), null, { files })).toHaveLength(1);

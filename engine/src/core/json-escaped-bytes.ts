@@ -33,3 +33,8 @@ export function escapedPrefix(text: string, budget: number): string {
   }
   return kept;
 }
+
+/** `text` cut to `budget` escaped bytes, ending in an ellipsis when it was cut, so a reader can see that it was. */
+export function escapedWithin(text: string, budget: number): string {
+  return escapedByteLength(text) <= budget ? text : `${escapedPrefix(text, budget - escapedByteLength("…"))}…`;
+}

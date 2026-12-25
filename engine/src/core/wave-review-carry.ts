@@ -586,21 +586,22 @@ export function rebindCarriedReviewRun(
   }
   const [first, ...rest] = slots;
   if (first === undefined) return refuse("has an empty roster");
+  // Kept from the carried run: its descriptor (equal to the binding's, as
+  // `carriableSlots` proved) with the evidence stored under it, the prior ids
+  // and the dispositions its packets showed.
+  const { narrowing: _carried, ...kept } = run;
   return { ok: true, value: Object.freeze({
+    ...kept,
     generation: binding.generation,
     packet_id: binding.packetId,
     head_sha: binding.headSha,
     expected_agents: binding.roster,
-    prior_finding_ids: run.prior_finding_ids,
-    reviewer_protocol: binding.protocol,
-    evidence: run.evidence,
     slot_authority: Object.freeze([first, ...rest] as const),
     workspace_scope: binding.bytes.scope,
     workspace_head_sha: binding.bytes.headSha,
     wave_gate_run_id: binding.runId,
     wave_gate_authority_digest: binding.authorityDigest,
     ...(run.subject_digest === undefined ? {} : { subject_digest: binding.subject }),
-    ...(run.dispositions_seen === undefined ? {} : { dispositions_seen: run.dispositions_seen }),
     ...(binding.narrowing === undefined ? {} : { narrowing: binding.narrowing }),
   }) };
 }

@@ -28,7 +28,8 @@ import { PLAN_DESIGN_LENS_SECTION } from '../../../core/plan-design-review';
 import { type FrozenStandaloneReviewAuthority } from '../../../core/standalone-review-model';
 import { safeIoCause } from '../../../core/safe-io-cause';
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ByteSection, type ContextPacket } from '../../../core/context-packets';
-import { STANDALONE_FROZEN_SOURCE_SECTION } from '../../../core/citable-source';
+import { exactUtf8, frozenSourceFile, type FrozenSourceFile } from '../../../core/frozen-source-file';
+import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from '../../../core/standalone-frozen-source';
 import { REVIEWER_PROTOCOL_V6, standaloneRequestProtocol } from '../../../core/reviewer-contract';
 import type { StandaloneDoneState } from '../../../core/standalone-review';
 import { readRunBytesNoFollow } from '../../../utils/no-follow-fs';
@@ -56,39 +57,14 @@ export function standaloneRequestId(runId: string, role: string, attempt: 1 | 2)
   return `request:${createHash("sha256").update(`${runId}\u0000${role}\u0000${attempt}`).digest("hex")}`;
 }
 
-/** One scoped file as frozen at start: the exact worktree bytes both the
+/** The scope as frozen at start: the exact worktree bytes both the
  *  frozen-source section and the frozen diff derive from. */
-export type FrozenScopeFile =
-  | Readonly<{ path: string; kind: "text"; digest: string; byteLength: number; content: string }>
-  | Readonly<{ path: string; kind: "binary"; digest: string; byteLength: number; contentBase64: string }>
-  | Readonly<{ path: string; kind: "absent"; digest: null; byteLength: 0 }>;
-
-export function frozenScopeFiles(scope: readonly string[]): readonly FrozenScopeFile[] {
-  return Object.freeze(scope.map((path): FrozenScopeFile => {
+export function frozenScopeFiles(scope: readonly string[]): readonly FrozenSourceFile[] {
+  return Object.freeze(scope.map((path) => {
     try {
-      const bytes = readRunBytesNoFollow(path);
-      const digest = createHash("sha256").update(bytes).digest("hex");
-      try {
-        return Object.freeze({
-          path,
-          kind: "text" as const,
-          digest,
-          byteLength: bytes.length,
-          content: new TextDecoder("utf8", { fatal: true }).decode(bytes),
-        });
-      } catch {
-        return Object.freeze({
-          path,
-          kind: "binary" as const,
-          digest,
-          byteLength: bytes.length,
-          contentBase64: Buffer.from(bytes).toString("base64"),
-        });
-      }
+      return frozenSourceFile(path, readRunBytesNoFollow(path));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return Object.freeze({ path, kind: "absent" as const, digest: null, byteLength: 0 });
-      }
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return frozenSourceFile(path, null);
       throw error;
     }
   }));
@@ -98,15 +74,16 @@ export function frozenScopeSection(scope: readonly string[], headRevision: strin
   return frozenSourceSection(frozenScopeFiles(scope), headRevision);
 }
 
-function frozenSourceSection(files: readonly FrozenScopeFile[], headRevision: string) {
-  const section = encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION,JSON.stringify({ schemaVersion: 1, headRevision, files }));
+function frozenSourceSection(files: readonly FrozenSourceFile[], headRevision: string) {
+  const section = encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, renderStandaloneFrozenSource(headRevision, files));
   if (!section.ok) throw new Error(section.error.message);
   return section.value;
 }
 
+/** A base blob, decoded as the frozen files are, so a byte order mark on both sides is no change. */
 const decodedSide = (bytes: Uint8Array): FrozenDiffSide => {
-  try { return { kind: "text", text: new TextDecoder("utf8", { fatal: true }).decode(bytes) }; }
-  catch { return { kind: "binary" }; }
+  const text = exactUtf8(bytes);
+  return text === null ? { kind: "binary" } : { kind: "text", text };
 };
 
 /**
@@ -137,7 +114,7 @@ export function standaloneReadCoverageStart(kind: StandaloneReviewKind, baseline
  * against the base `start` names. The head side is the exact frozen bytes,
  * never a second worktree read.
  */
-export function frozenScopeDiff(files: readonly FrozenScopeFile[], start: StandaloneReadCoverageStart, headRevision: string): FrozenDiff {
+export function frozenScopeDiff(files: readonly FrozenSourceFile[], start: StandaloneReadCoverageStart, headRevision: string): FrozenDiff {
   return freezeDiff({
     baseRevision: start.obligation === "whole-document" ? WHOLE_DOCUMENT_BASE : start.baselineRevision,
     headRevision,
@@ -350,7 +327,7 @@ export async function recoverOrPublishStandaloneRetry(
     if (!attemptOne.ok) return { ok: false, message: attemptOne.error.message };
     const frozenSource = attemptOne.value.fixedContext.find((section) => section.label === STANDALONE_FROZEN_SOURCE_SECTION);
     if (frozenSource === undefined) {
-      return { ok: false, message: "attempt-1 context packet lacks the standalone-frozen-source section" };
+      return { ok: false, message: `attempt-1 context packet lacks the ${STANDALONE_FROZEN_SOURCE_SECTION} section` };
     }
     const authoritySection = encodeByteSection("standalone-review-authority", JSON.stringify({
       runId: handle.runId,

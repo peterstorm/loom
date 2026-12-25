@@ -3,7 +3,7 @@ import fc from "fast-check";
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ContextPacket } from "../../src/core/context-packets";
 import { REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2 } from "../../src/core/reviewer-contract";
 import { parseOrchestrationRunId, parseRequestId, type SpawnRequest } from "../../src/core/orchestration-contract";
-import { reconcileFindings, makeParsedFindings, type CurrentParsedFindings, resolveReviewFindings, parseIssuedReviewerProtocol, parseReviewerEvidence, resolveIssuedTaskReviewFindings, applyReviewResolution, type IssuedReviewerProtocol, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from "../../src/core/review-output";
+import { reconcileFindings, makeParsedFindings, type CurrentParsedFindings, resolveReviewFindings, issuedPriorFindings, parseIssuedReviewerProtocol, parseReviewerEvidence, priorFindingIds, resolveIssuedTaskReviewFindings, applyReviewResolution, type IssuedReviewerProtocol, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from "../../src/core/review-output";
 import { makeDraftFinding, mergeFindings, attributeFindings, parseStoredFindings, reviewFindingCounts, recoverViewOnlyClaims } from "../../src/core/findings";
 import { taskFixture } from "../fixtures/task-lifecycle";
 import { findingId } from "../fixtures/finding-id";
@@ -24,7 +24,7 @@ function publish(packet: ContextPacket, kind: ReviewerSubjectBinding["kind"], at
 function fixture(version: 1 | 2 = 2, kind: ReviewerSubjectBinding["kind"] = "standalone-review", attempt: 1 | 2 = 1, priorFindings = prior) {
   const subject: ReviewerSubjectBinding = kind === "standalone-review"
     ? { kind, runId, scope: ["src/a.ts", "src/b.ts"] }
-    : { kind, runId, scope: ["src/a.ts", "src/b.ts"], taskId: "T1", packetId: "a".repeat(64), generation: 3, priorFindingIds: priorFindings.map(({ id }) => id) };
+    : { kind, runId, scope: ["src/a.ts", "src/b.ts"], taskId: "T1", packetId: "a".repeat(64), generation: 3, priorFindings: issuedPriorFindings(priorFindings) };
   const section = kind === "standalone-review"
     ? { runId, scope: subject.scope, role: "code-reviewer", attempt }
     : { runId, wave: 1, authorityDigest: "b".repeat(64), batchEpoch: "c".repeat(64), subject: { role: "code-reviewer", taskId: "T1" },
@@ -47,7 +47,7 @@ function fixture(version: 1 | 2 = 2, kind: ReviewerSubjectBinding["kind"] = "sta
 function payload(subject: ReviewerSubjectBinding, findings: readonly unknown[] = []) {
   return subject.kind === "standalone-review" ? { schemaVersion: 2, kind: subject.kind, findings }
     : { schemaVersion: 2, kind: subject.kind, packetId: subject.packetId, generation: subject.generation,
-        prior_findings: subject.priorFindingIds.map((finding_id) => ({ finding_id, verdict: "still_present", reason: "  remains\n present " })), findings };
+        prior_findings: priorFindingIds(subject).map((finding_id) => ({ finding_id, verdict: "still_present", reason: "  remains\n present " })), findings };
 }
 
 for (const kind of ["standalone-review", "wave-review"] as const) describe(`${kind} issuance`, () => {
@@ -66,7 +66,7 @@ for (const kind of ["standalone-review", "wave-review"] as const) describe(`${ki
   it("preserves historical synthetic shortfalls and normalized marker/block multisets under real issuance", () => {
     const f = fixture(1, kind);
     let output = "CRITICAL_COUNT: 3\nADVISORY_COUNT: 0\nCRITICAL: same   claim\nCRITICAL: same   claim";
-    if (f.subject.kind === "wave-review") output += `\nREVIEW_PACKET_ID: ${f.subject.packetId}\nREVIEW_GENERATION: ${f.subject.generation}\n\u0060\u0060\u0060review_lifecycle\n${JSON.stringify({ prior_findings: f.subject.priorFindingIds.map((finding_id) => ({ finding_id, verdict: "still_present", reason: "old" })) })}\n\u0060\u0060\u0060`;
+    if (f.subject.kind === "wave-review") output += `\nREVIEW_PACKET_ID: ${f.subject.packetId}\nREVIEW_GENERATION: ${f.subject.generation}\n\u0060\u0060\u0060review_lifecycle\n${JSON.stringify({ prior_findings: priorFindingIds(f.subject).map((finding_id) => ({ finding_id, verdict: "still_present", reason: "old" })) })}\n\u0060\u0060\u0060`;
     const legacy = resolveReviewFindings(output, "code-reviewer");
     if (legacy.kind !== "findings") throw new Error("legacy fixture failed");
     const admitted = value(parseReviewerEvidence(f.authority, new TextEncoder().encode(output)));
@@ -209,13 +209,13 @@ describe("Wave current binding and lifecycle", () => {
     const f = fixture(2, "wave-review", 1, priors);
     if (f.subject.kind !== "wave-review") throw new Error("Wave expected");
     // The issued subject's order is authority: a reordered roster is a different subject.
-    expect(parseIssuedReviewerProtocol({ ...f, subject: { ...f.subject, priorFindingIds: [...f.subject.priorFindingIds].reverse() } }).ok).toBe(false);
+    expect(parseIssuedReviewerProtocol({ ...f, subject: { ...f.subject, priorFindings: [...f.subject.priorFindings].reverse() } }).ok).toBe(false);
     const raw = payload(f.subject);
     if (!("prior_findings" in raw)) throw new Error("Wave expected");
     // A payload's order is not: the engine rebuilds the ledger in issued order.
     const reordered = parseReviewerEvidence(f.authority, bytes({ ...raw, prior_findings: [...raw.prior_findings!].reverse() }));
     if (!reordered.ok || reordered.value.kind !== "wave-review") throw new Error("reordered assessments must bind");
-    expect(reordered.value.bound.priorAssessments.map(({ finding_id }) => finding_id)).toEqual(f.subject.priorFindingIds);
+    expect(reordered.value.bound.priorAssessments.map(({ finding_id }) => finding_id)).toEqual(priorFindingIds(f.subject));
   });
 
   it.each(["count", "ID length", "NUL", "surrogate", "minimum payload bytes"])("refuses an unrepresentable current prior roster: %s", (bound) => {
@@ -244,7 +244,7 @@ describe("Wave current binding and lifecycle", () => {
     if (f.subject.kind !== "wave-review") throw new Error("Wave expected");
     const raw = payload(f.subject);
     const missing = parseReviewerEvidence(f.authority, bytes({ ...raw, prior_findings: [] }));
-    expect(missing).toMatchObject({ ok: false, error: { code: "omitted-prior-findings", path: "/prior_findings", omitted: f.subject.priorFindingIds } });
+    expect(missing).toMatchObject({ ok: false, error: { code: "omitted-prior-findings", path: "/prior_findings", omitted: priorFindingIds(f.subject) } });
   });
   it("keeps identical new drafts beside a still-present prior with exact request/context authority", () => {
     const f = fixture(2, "wave-review");

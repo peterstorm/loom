@@ -34,8 +34,8 @@ const inventedCitation = { ...criticalExample, file: "src/a.ts", line: 1, basis:
   evidence: { ...criticalExample.basis?.evidence, reference: { kind: "line", file: "src/a.ts", line: 99 } } } };
 /** Each way a reviewer can end without an admitted payload: the final messages it leaves, and the retry's diagnosis of them. */
 const FAILURES: readonly Readonly<{ failure: string; payloads: readonly string[]; diagnosis: string }>[] = [
-  { failure: "missing", payloads: [], diagnosis: "" },
-  { failure: "ambiguous", payloads: [empty, empty], diagnosis: "" },
+  { failure: "missing", payloads: [], diagnosis: "result carried no final text payload" },
+  { failure: "ambiguous", payloads: [empty, empty], diagnosis: "exactly one is required" },
   { failure: "duplicate-json", payloads: ['{"schemaVersion":6,"kind":"standalone-review","findings":[],"findings":[]}'], diagnosis: "Duplicate decoded object member name." },
   { failure: "missing-basis", diagnosis: "basis",
     payloads: [standalonePayload([{ severity: "critical", file: "src/a.ts", line: 1, claim: "Scripted invalid critical floor fixture" }])] },

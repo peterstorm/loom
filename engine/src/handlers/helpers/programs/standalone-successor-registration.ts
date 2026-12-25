@@ -7,6 +7,7 @@ import { STANDALONE_LINEAGE_LIMITS, STANDALONE_REVIEWER_PROTOCOL_V3, parseStanda
   standalonePublicationReferenceSchema, type StandalonePublicationReference } from "../../../core/standalone-lineage-contract";
 import type { StandaloneDispositionPublicationReference } from "../../../core/standalone-review-model";
 import { encodeByteSection, boundedByteIterable, type ByteSection } from "../../../core/context-packets";
+import { STANDALONE_FROZEN_SOURCE_SECTION } from "../../../core/standalone-frozen-source";
 import type { ProgramParse } from "./program-result";
 
 // The bounded thrown-cause capture lives in the orchestration-contract kernel
@@ -93,7 +94,7 @@ export function parseStandaloneSuccessorRegistration(raw: unknown): ProgramParse
   const input = parseStandaloneSuccessorStartInput(raw.input);
   if (!descriptor.ok) return bad(descriptor.error.message);
   if (!input.ok) return input;
-  if (!exact(raw.currentSource, ["label", "bytes", "digest", "byteLength"]) || raw.currentSource.label !== "standalone-frozen-source") {
+  if (!exact(raw.currentSource, ["label", "bytes", "digest", "byteLength"]) || raw.currentSource.label !== STANDALONE_FROZEN_SOURCE_SECTION) {
     return bad("invalid bounded frozen successor source section");
   }
   const currentBytes = boundedSectionBytes(raw.currentSource.bytes, 4_194_304);
@@ -101,7 +102,7 @@ export function parseStandaloneSuccessorRegistration(raw: unknown): ProgramParse
   try {
     const decoded = parseBoundedReviewerJson(currentBytes, STANDALONE_LINEAGE_LIMITS.retainedBytes);
     if (!decoded.ok) return bad(decoded.error.message);
-    const frozenSource = exactDecodedSection(raw.currentSource, currentBytes, "standalone-frozen-source", "frozen successor source section");
+    const frozenSource = exactDecodedSection(raw.currentSource, currentBytes, STANDALONE_FROZEN_SOURCE_SECTION, "frozen successor source section");
     if (!frozenSource.ok) return frozenSource;
     if (!Array.isArray(raw.previousContexts) || raw.previousContexts.length > STANDALONE_REVIEWER_ROLES.length * 2 + 1) return bad("bounded predecessor contexts are required");
     const previousContexts: ByteSection[] = [];

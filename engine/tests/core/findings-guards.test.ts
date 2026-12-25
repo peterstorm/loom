@@ -17,6 +17,7 @@ import { REVIEWER_PAYLOAD_EXAMPLE_V2, reviewerDraftV2Schema } from "../../src/co
 import { attributeFindings, parseStoredFindings, parseStoredRefutations, parseStoredResolutions, currentFindingAuthorityError, salvageMalformedFindings, recoverViewOnlyClaims, claimsOfSeverity, applyFindingOutcomes } from "../../src/core/findings";
 import { fixFull } from "../../src/handlers/helpers/validate-task-graph";
 import { updateTaskFindings } from "../../src/handlers/helpers/store-review-findings";
+import { citedDraft } from "../fixtures/cited-review";
 import { findingId } from "../fixtures/finding-id";
 import { satisfiedProof } from "../fixtures/task-lifecycle";
 
@@ -84,6 +85,14 @@ describe("current Finding stored authority", () => {
   it("consumes current exact occurrences before normalized legacy multiset recovery", () => {
     const findings = attributeFindings([currentDraft(" a  b "), { severity: "critical", file: null, line: null, claim: "a b" }], "reviewer");
     expect(recoverViewOnlyClaims(findings, [], { critical: [" a  b ", "a b", "a   b"], advisory: [] }).map(({ claim }) => claim)).toEqual(["a b"]);
+  });
+
+  it("consumes a v6 Finding's exact multi-line claim, so a repair mints no second Finding for it (ADR-0180)", () => {
+    const { protocolVersion: _uncited, ...draft } = currentDraft();
+    const findings = attributeFindings([{ protocolVersion: 6, ...citedDraft(draft) }], "code-reviewer");
+    const views = { critical: claimsOfSeverity(findings, "critical"), advisory: [] };
+    expect(views.critical).toEqual(["  preserved\n  claim "]);
+    expect(recoverViewOnlyClaims(findings, [], views)).toEqual([]);
   });
 });
 

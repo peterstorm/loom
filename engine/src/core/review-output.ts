@@ -75,11 +75,11 @@ import {
 } from "./reviewer-protocol";
 import { refusalDiagnostic, type RefusedAttemptSource } from "./rejected-attempt-findings";
 import {
-  parseReviewerProtocolDescriptorFor, priorRosterOmission, REVIEWER_PAYLOAD_LIMITS,
+  parseReviewerProtocolDescriptorFor, priorRosterOmission, REVIEWER_PAYLOAD_LIMITS, STANDALONE_REVIEW_ROSTER, waveReviewRoster,
   type EvidenceVersion, type ReviewerDraftV2, type ReviewerPayloadV6, type ReviewerProtocolDefectCode,
-  type ReviewerProtocolDescriptor, type ReviewerProtocolFailure,
+  type ReviewerProtocolDescriptor, type ReviewerProtocolFailure, type ReviewRosterV6,
 } from "./reviewer-contract";
-import { issuedCitableSource } from "./citable-source";
+import { issuedCitableSource, type IssuedPriorFinding } from "./citable-source";
 import { citationDefects, invalidCitations } from "./review-citation";
 import {
   acceptedAgentResult, boundedThrownCause, canonicalStructuralEquals, nonEmpty,
@@ -105,7 +105,14 @@ import {
 export type ReviewerSubjectBinding =
   | Readonly<{ kind: "standalone-review"; runId: OrchestrationRunId; scope: readonly string[] }>
   | Readonly<{ kind: "wave-review"; runId: OrchestrationRunId; taskId: string; packetId: string;
-      generation: number; priorFindingIds: readonly string[]; scope: readonly string[] }>;
+      generation: number; priorFindings: readonly IssuedPriorFinding[]; scope: readonly string[] }>;
+type WaveReviewerSubject = Extract<ReviewerSubjectBinding, { kind: "wave-review" }>;
+
+/** The prior Findings a request issues, as its subject carries them. Both sides of the issuance join build them here. */
+export const issuedPriorFindings = (findings: readonly IssuedPriorFinding[]): readonly IssuedPriorFinding[] =>
+  Object.freeze(findings.map(({ id, file }) => Object.freeze({ id, file })));
+/** The issued prior Finding IDs of a Wave subject, in packet order. */
+export const priorFindingIds = ({ priorFindings }: WaveReviewerSubject): readonly string[] => priorFindings.map(({ id }) => id);
 
 export type ReviewerProtocolRegistration =
   | Readonly<{ schemaVersion: 1; runId: OrchestrationRunId; program: "standalone-review" | "wave-gate"; reviewerProtocol?: never }>
@@ -178,25 +185,24 @@ function packetReviewerSubject(packet: ContextPacket, request: AgentRequestAutho
   const { task, taskRun } = context.value;
   return Object.freeze({
     kind: "wave-review", runId: request.runId, taskId: task.id, packetId: taskRun.packetId,
-    generation: taskRun.generation, priorFindingIds: Object.freeze(task.priorFindings.map(({ id }) => id)),
+    generation: taskRun.generation, priorFindings: issuedPriorFindings(task.priorFindings),
     scope: Object.freeze([...new Set([...task.declaredFiles, ...task.modifiedFiles])].sort()),
   });
 }
 
-function currentPriorRosterIsRepresentable(
-  subject: Extract<ReviewerSubjectBinding, { kind: "wave-review" }>, descriptor: ReviewerProtocolDescriptor,
-): boolean {
+function currentPriorRosterIsRepresentable(subject: WaveReviewerSubject, descriptor: ReviewerProtocolDescriptor): boolean {
   const encoder = new TextEncoder();
-  if (subject.priorFindingIds.length > REVIEWER_PAYLOAD_LIMITS.priorFindings || subject.priorFindingIds.some((id) =>
+  const ids = priorFindingIds(subject);
+  if (ids.length > REVIEWER_PAYLOAD_LIMITS.priorFindings || ids.some((id) =>
     id.includes("\0") || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(id) ||
     encoder.encode(id).length > REVIEWER_PAYLOAD_LIMITS.reference)) return false;
   // A byte-size lower bound, not an assessment or an admitted evidence value.
   // From v4 the envelope carries no packet identity, so it is sized without it.
   const verdict = { verdict: "still_present", reason: "x" };
-  const prior_findings = subject.priorFindingIds.map((finding_id) => ({ finding_id, ...verdict }));
+  const prior_findings = ids.map((finding_id) => ({ finding_id, ...verdict }));
   // A key a JSON object cannot hold as plain data is no key of a keyed roster.
-  const keyed = (schemaVersion: 5 | 6, entry: object) => subject.priorFindingIds.includes("__proto__") ? null : JSON.stringify({
-    schemaVersion, kind: "wave-review", prior_findings: Object.fromEntries(subject.priorFindingIds.map((id) => [id, entry])), findings: [] });
+  const keyed = (schemaVersion: 5 | 6, entry: object) => ids.includes("__proto__") ? null : JSON.stringify({
+    schemaVersion, kind: "wave-review", prior_findings: Object.fromEntries(ids.map((id) => [id, entry])), findings: [] });
   const minimum = match(descriptor.version)
     .with(2, () => JSON.stringify({ schemaVersion: 2, kind: "wave-review", packetId: subject.packetId, generation: subject.generation, prior_findings, findings: [] }))
     .with(4, () => JSON.stringify({ schemaVersion: 4, kind: "wave-review", prior_findings, findings: [] }))
@@ -210,16 +216,18 @@ function currentPriorRosterIsRepresentable(
  * Whether a current packet was issued over its subject's roster (ADR-0128).
  * The packet parse proved a keyed packet's schema section is exactly the
  * schema over the roster the packet carries, so binding that roster to the
- * subject's binds the schema. v2 and v4 packets carry none. A v6 packet
- * carries one exactly when it is a Wave review's (ADR-0180): without one its
- * schema is the standalone arm.
+ * subject's binds the schema. v2 and v4 packets carry none. A v6 packet names
+ * the review its schema is an arm for (ADR-0180), which must be the subject's.
  */
 function packetBindsRoster(packet: ReviewerContextPacketV2, subject: ReviewerSubjectBinding): boolean {
-  if (subject.kind === "standalone-review") return packet.priorRoster === undefined;
-  return packet.priorRoster === undefined
-    ? packet.reviewerProtocol.version !== 6
-    : canonicalStructuralEquals(packet.priorRoster, subject.priorFindingIds);
+  if (packet.review !== undefined) return canonicalStructuralEquals(packet.review, subjectReviewRoster(subject));
+  return packet.priorRoster === undefined ||
+    (subject.kind === "wave-review" && canonicalStructuralEquals(packet.priorRoster, priorFindingIds(subject)));
 }
+
+/** The review a v6 request for `subject` belongs to. */
+const subjectReviewRoster = (subject: ReviewerSubjectBinding): ReviewRosterV6 =>
+  subject.kind === "wave-review" ? waveReviewRoster(priorFindingIds(subject)) : STANDALONE_REVIEW_ROSTER;
 
 /** Joins a real publication-issued request to independently parsed registration and exact packet bytes. */
 export function parseIssuedReviewerProtocol(input: Readonly<{
@@ -256,7 +264,7 @@ export function parseIssuedReviewerProtocol(input: Readonly<{
           const parsedPath = parseReviewPath(path, "review scope");
           return !parsedPath.ok || parsedPath.value !== path;
         }) || (packet.schemaVersion === 2 && !packetBindsRoster(packet, subject)) ||
-        (subject.kind === "wave-review" && (new Set(subject.priorFindingIds).size !== subject.priorFindingIds.length ||
+        (subject.kind === "wave-review" && (new Set(priorFindingIds(subject)).size !== subject.priorFindings.length ||
           (packet.schemaVersion === 2 && !currentPriorRosterIsRepresentable(subject, packet.reviewerProtocol))))) {
       return protocolFailure("authority-mismatch", "/subject", "published subject must match full scope and ordered prior roster");
     }
@@ -299,7 +307,7 @@ type UncitedPayload = CurrentPayload<UncitedParsedFindings, JudgedPriorFindingAs
 type CitedPayload = CurrentPayload<CitedParsedFindings, CitedPriorFindingAssessment>;
 
 /** A decoded payload's findings, with the views and counts every consumer reads derived from them. */
-function currentFindings<V extends EvidenceVersion, D extends CurrentDraftFinding>(protocolVersion: V, drafts: readonly D[]): CurrentFindingsOf<V, D> {
+function currentFindings<V extends EvidenceVersion>(protocolVersion: V, drafts: readonly DraftOf<V>[]): CurrentFindingsOf<V> {
   const counts = reviewFindingCounts(drafts);
   return Object.freeze({
     protocolVersion, drafts: Object.freeze(drafts), critical: Object.freeze(claimsOfSeverity(drafts, "critical")),
@@ -342,25 +350,14 @@ function decodePayloadV2(rawBytes: Uint8Array): DomainResult<UncitedPayload, Rev
 
 type CurrentIssuedProtocol = Extract<IssuedReviewerProtocol, { protocolVersion: 2 }>;
 
-/** The file each prior Finding a v6 request issued names: what an `outside-scope` verdict citation may name. */
-function issuedPriorFiles({ packet }: CurrentIssuedProtocol): ReadonlyMap<string, string | null> {
-  const context = readWaveReviewContext([packet], packet.digest);
-  return new Map(context.kind === "loaded" ? (context.value.task?.priorFindings ?? []).map(({ id, file }) => [id, file]) : []);
-}
-
 /** Why `payload`'s citations do not hold against what `authority` issued, or null when every one does (ADR-0180). */
-function citationRefusal(authority: CurrentIssuedProtocol, payload: ReviewerPayloadV6): DomainResult<never, ReviewerProtocolFailure> | null {
-  const { packet, subject } = authority;
-  const source = issuedCitableSource(packet, subject.scope);
+function citationRefusal({ packet, subject }: CurrentIssuedProtocol, payload: ReviewerPayloadV6): DomainResult<never, ReviewerProtocolFailure> | null {
+  const source = issuedCitableSource(packet, subject);
   if (!source.ok) return protocolFailure("authority-unavailable", "/packet", source.error);
-  const defects = nonEmpty(citationDefects(payload, source.value, issuedPriorFiles(authority)));
-  if (defects === null) return null;
-  const refusal = invalidCitations(defects);
+  const defects = nonEmpty(citationDefects(payload, source.value));
   // A retry is the last attempt, so a finding placed outside the scope is named beside the citations, not after them.
-  const outside = outOfScopeFinding(payload.findings, subject.scope);
-  return outside === null
-    ? Object.freeze({ ok: false, error: refusal })
-    : protocolFailure("out-of-scope", outside.path, `${outside.message}; ${refusal.message}`);
+  return defects === null ? null
+    : Object.freeze({ ok: false, error: invalidCitations(defects, outOfScopeFinding(payload.findings, subject.scope)?.message) });
 }
 
 /**
@@ -369,9 +366,7 @@ function citationRefusal(authority: CurrentIssuedProtocol, payload: ReviewerPayl
  * checked too, so attempt 1's refusal can name both.
  */
 function decodeCitedPayload(authority: CurrentIssuedProtocol, rawBytes: Uint8Array): DomainResult<CitedPayload, ReviewerProtocolFailure> {
-  const { subject } = authority;
-  const exact = parseReviewerPayloadV6(rawBytes, subject.kind === "wave-review"
-    ? { kind: subject.kind, priorRoster: subject.priorFindingIds } : { kind: subject.kind });
+  const exact = parseReviewerPayloadV6(rawBytes, subjectReviewRoster(authority.subject));
   const parsed = !exact.ok && exact.error.code === "omitted-prior-findings" ? parseReviewerPayloadV6Template(rawBytes) : exact;
   if (!parsed.ok) return parsed;
   const refused = citationRefusal(authority, parsed.value);
@@ -394,7 +389,7 @@ function parseCurrentReviewerEvidence(
     .with(2, () => uncited(decodePayloadV2(rawBytes)))
     .with(4, () => uncited(decodeWavePayloadV4(rawBytes)))
     // v5 is Wave-only (`parseReviewerProtocolDescriptorFor`): a standalone subject issues no roster.
-    .with(5, () => uncited(decodeWavePayloadV5(rawBytes, subject.kind === "wave-review" ? subject.priorFindingIds : [])))
+    .with(5, () => uncited(decodeWavePayloadV5(rawBytes, subject.kind === "wave-review" ? priorFindingIds(subject) : [])))
     .with(6, () => {
       const cited = decodeCitedPayload(authority, rawBytes);
       return cited.ok ? admitPayload(subject, cited.value) : cited;
@@ -438,13 +433,14 @@ function admitPayload<F extends CurrentParsedFindings, A extends PriorFindingAss
     // ledger binds only a roster that answers every issued ID once, in any
     // order. An omission is refused here on every attempt; admission names the
     // omitted IDs and what the attempt's omission costs.
-    const ledger = bindPriorAssessmentLedger(subject.priorFindingIds, payload.prior_findings);
+    const issued = priorFindingIds(subject);
+    const ledger = bindPriorAssessmentLedger(issued, payload.prior_findings);
     if (!ledger.ok) {
       const defect = ledger.error;
       return defect.kind === "omitted"
         ? Object.freeze({ ok: false, error: priorRosterOmission(defect.omitted) })
         : protocolFailure("invalid-prior-assessments", `/prior_findings/${defect.index}/finding_id`,
-          priorLedgerDefectMessage(defect, subject.priorFindingIds));
+          priorLedgerDefectMessage(defect, issued));
     }
     return Object.freeze({ ok: true, value: Object.freeze({ kind: "wave-review", protocolVersion, findings,
       bound: Object.freeze({ packetId: subject.packetId, generation: subject.generation, priorAssessments: ledger.value }),
@@ -463,7 +459,7 @@ export function parseReviewerEvidence(authority: IssuedReviewerProtocol, rawByte
       const resolution = subject.kind === "standalone-review"
         ? resolveReviewFindings(transcript, authority.request.role)
         : resolveBoundReviewFindings(transcript, authority.request.role, {
-            packet_id: subject.packetId, generation: subject.generation, prior_finding_ids: subject.priorFindingIds,
+            packet_id: subject.packetId, generation: subject.generation, prior_finding_ids: priorFindingIds(subject),
           });
       const scoped = constrainReviewResolutionToScope(resolution, subject.scope);
       if (scoped.kind !== "findings" && scoped.kind !== "bound-findings") {
@@ -496,7 +492,7 @@ function refusedPayloadOmission(
   if (refusal.code === "omitted-prior-findings") return refusal.omitted;
   if (authority.protocolVersion === 1) return null;
   const decoded = parseBoundedReviewerJson(rawBytes, REVIEWER_PAYLOAD_LIMITS.bytes);
-  const omitted = decoded.ok ? omittedIssuedPriorIds(authority.subject.priorFindingIds, decoded.value) : null;
+  const omitted = decoded.ok ? omittedIssuedPriorIds(priorFindingIds(authority.subject), decoded.value) : null;
   return omitted === null ? null : nonEmpty(omitted);
 }
 
@@ -623,9 +619,11 @@ export interface LegacyParsedFindings {
   readonly blockStatus: FindingsBlockStatus;
 }
 
-type CurrentFindingsOf<V extends EvidenceVersion, D extends CurrentDraftFinding> = Readonly<{
+/** The drafts evidence of version `V` holds. */
+type DraftOf<V extends EvidenceVersion> = Extract<CurrentDraftFinding, { protocolVersion: V }>;
+type CurrentFindingsOf<V extends EvidenceVersion> = Readonly<{
   protocolVersion: V;
-  drafts: readonly D[];
+  drafts: readonly DraftOf<V>[];
   critical: readonly string[];
   advisory: readonly string[];
   criticalCount: number;
@@ -633,9 +631,9 @@ type CurrentFindingsOf<V extends EvidenceVersion, D extends CurrentDraftFinding>
   blockStatus: Readonly<{ kind: "json" }>;
 }>;
 /** Findings of a v2, v4 or v5 payload: free-text references. */
-export type UncitedParsedFindings = CurrentFindingsOf<2, UncitedDraftFinding>;
+export type UncitedParsedFindings = CurrentFindingsOf<2>;
 /** Findings of a v6 payload, whose citations admission has checked (ADR-0180). */
-export type CitedParsedFindings = CurrentFindingsOf<6, CitedDraftFinding>;
+export type CitedParsedFindings = CurrentFindingsOf<6>;
 export type CurrentParsedFindings = UncitedParsedFindings | CitedParsedFindings;
 export type ParsedFindings = LegacyParsedFindings | CurrentParsedFindings;
 
@@ -1321,15 +1319,15 @@ export function applyReviewResolution(
     .exhaustive();
 }
 
-/** The Review Run evidence a bound resolution stages, of the version its findings are, or null when current findings carry no issued slot. */
+/** The Review Run evidence a bound resolution stages, of the version its findings are. */
 function resolvedRunEvidence(
   r: Extract<ReviewResolution, { kind: "bound-findings" }>, slotAuthority: ReviewRunSlotAuthority | undefined,
-): ReviewRunEvidence | null {
+): ReviewRunEvidence {
   return match(r)
-    .with({ findings: { protocolVersion: 2 } }, ({ agent, findings, bound, issuedSlot }): ReviewRunEvidence | null => issuedSlot === undefined ? null : {
-      protocolVersion: 2, agent, prior_assessments: bound.priorAssessments, new_findings: findings.drafts, ...issuedSlot })
-    .with({ findings: { protocolVersion: 6 } }, ({ agent, findings, bound, issuedSlot }): ReviewRunEvidence | null => issuedSlot === undefined ? null : {
-      protocolVersion: 6, agent, prior_assessments: bound.priorAssessments, new_findings: findings.drafts, ...issuedSlot })
+    .with({ findings: { protocolVersion: 2 } }, ({ agent, findings, bound, issuedSlot }): ReviewRunEvidence => ({
+      protocolVersion: 2, agent, prior_assessments: bound.priorAssessments, new_findings: findings.drafts, ...issuedSlot }))
+    .with({ findings: { protocolVersion: 6 } }, ({ agent, findings, bound, issuedSlot }): ReviewRunEvidence => ({
+      protocolVersion: 6, agent, prior_assessments: bound.priorAssessments, new_findings: findings.drafts, ...issuedSlot }))
     .otherwise(({ agent, findings, bound }): ReviewRunEvidence => {
       const historical = { agent, prior_assessments: bound.priorAssessments, new_findings: findings.drafts };
       return slotAuthority === undefined
@@ -1346,13 +1344,11 @@ function applyBoundFindings(
   // A refusal names the admitted findings it discards, as a payload refusal does (ADR-0110).
   const refused = (message: string): Task => markReviewEvidenceFailed(task, r.agent,
     refusalDiagnostic(r.findings.protocolVersion === undefined ? 1 : 2, message, { kind: "admitted-drafts", drafts: r.findings.drafts }));
-  const evidence = resolvedRunEvidence(r, slotAuthority);
-  if (evidence === null) return refused("current findings require issued request/context authority");
   const transition = recordReviewRunEvidence(
     task,
     r.bound.packetId,
     r.bound.generation,
-    evidence,
+    resolvedRunEvidence(r, slotAuthority),
   );
   if (transition.ok) return transition.task;
 

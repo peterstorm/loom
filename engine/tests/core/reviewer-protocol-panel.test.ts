@@ -14,6 +14,7 @@ import {
 } from "../../src/core/standalone-refutation-panel";
 import { canonicalDigest } from "../../src/core/digest";
 import { type StandaloneReviewAggregate } from "../../src/core/standalone-review-model";
+import { citedDraft } from "../fixtures/cited-review";
 import { findingId } from "../fixtures/finding-id";
 import { value } from "../fixtures/parse-result";
 
@@ -140,20 +141,32 @@ describe("current brief and independently frozen parent authority refuse downgra
     }
   });
 
+  const lenses = ["reproduction", "intent", "blast-radius"];
+  /** One refutation of three: the Finding survives under the majority (2) and under a raised bar (3) alike. */
+  const survivingOutcome = (critical: Finding, claim: string, threshold: number) => ({ lenses, threshold, surviving: 1, refuted: 0, outcomes: [{
+    finding_id: `${STANDALONE_REVIEW_SUBJECT}:${critical.id}`, task_id: STANDALONE_REVIEW_SUBJECT,
+    claim, survives: true, refuted_by: ["reproduction"], reasoning: ["cannot trigger"],
+    upheld_by: ["intent", "blast-radius"], uncertain_from: [],
+  }] });
+
   it("refuses panel outcomes held to any bar but the roster's strict majority", () => {
-    const criticals = [current()];
-    const panelFindings = canonicalStandalonePanelFindings(criticals);
-    const lenses = ["reproduction", "intent", "blast-radius"];
-    // One refutation of three survives under the majority (2) and under a raised
-    // bar (3) alike, so only the stated threshold differs between the two.
-    const outcomes = (threshold: number) => ({ lenses, threshold, surviving: 1, refuted: 0, outcomes: [{
-      finding_id: `${STANDALONE_REVIEW_SUBJECT}:${criticals[0]!.id}`, task_id: STANDALONE_REVIEW_SUBJECT,
-      claim: panelFindings[0]!.claim, survives: true, refuted_by: ["reproduction"], reasoning: ["cannot trigger"],
-      upheld_by: ["intent", "blast-radius"], uncertain_from: [],
-    }] });
-    expect(value(parseStandalonePanelOutcomes(outcomes(2), criticals, panelFindings, lenses)).threshold).toBe(2);
-    const raised = parseStandalonePanelOutcomes(outcomes(3), criticals, panelFindings, lenses);
+    const critical = current();
+    const panelFindings = canonicalStandalonePanelFindings([critical]);
+    const parsed = (threshold: number) =>
+      parseStandalonePanelOutcomes(survivingOutcome(critical, panelFindings[0]!.claim, threshold), [critical], panelFindings, lenses);
+    expect(value(parsed(2)).threshold).toBe(2);
+    const raised = parsed(3);
     expect(raised.ok).toBe(false);
     expect(!raised.ok && raised.errors.join("\n")).toContain("outcomes.threshold must be the strict majority 2 of its 3 lenses");
+  });
+
+  it("holds a v6 claim to its exact bytes, padding included, in the panel's outcomes (ADR-0180)", () => {
+    const [critical] = attributeFindings([{ protocolVersion: 6, ...citedDraft({ ...example, claim: hostile }) }], "code-reviewer");
+    if (critical === undefined) throw new Error("critical fixture required");
+    const panelFindings = canonicalStandalonePanelFindings([critical]);
+    const parsed = (claim: string) => parseStandalonePanelOutcomes(survivingOutcome(critical, claim, 2), [critical], panelFindings, lenses);
+    expect(value(parsed(hostile)).outcomes.map(({ claim }) => claim)).toEqual([hostile]);
+    const trimmed = parsed(hostile.trim());
+    expect(!trimmed.ok && trimmed.errors.join("\n")).toContain("claim does not match canonical panel finding");
   });
 });

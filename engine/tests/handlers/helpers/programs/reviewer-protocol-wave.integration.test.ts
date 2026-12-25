@@ -431,7 +431,7 @@ describe("registered Wave reviewer protocol", () => {
 
     // The decoder itself: the copied identity is refused and the diagnostic names the whole v6 envelope.
     const issuedFirst = issuedWaveProtocol(handle, registration(handle), first!.authority);
-    const copied = parseReviewerEvidence(issuedFirst, Buffer.from(waveReviewerPayloadWithIdentity(6,identity, body)));
+    const copied = parseReviewerEvidence(issuedFirst, Buffer.from(waveReviewerPayloadWithIdentity({ version: 6, place: IN_SCOPE, body }, identity)));
     expect(copied.ok).toBe(false);
     if (copied.ok) throw new Error("unreachable");
     expect(copied.error.message).toContain(WAVE_V6_ENVELOPE_HINT);
@@ -441,7 +441,7 @@ describe("registered Wave reviewer protocol", () => {
     expect(admitted.value.bound).toMatchObject(identity);
 
     // Through the façade: attempt 1 is refused and the retry carries the envelope diagnostic.
-    const retried = await submit(p, handle, first!.authority, waveReviewerPayloadWithIdentity(6,identity, body));
+    const retried = await submit(p, handle, first!.authority, waveReviewerPayloadWithIdentity({ version: 6, place: IN_SCOPE, body }, identity));
     expect(retried.kind, JSON.stringify(retried)).toBe("spawn-batch");
     expect(retried.requests).toHaveLength(1);
     const retry = retried.requests![0]!;
@@ -488,7 +488,7 @@ describe("registered Wave reviewer protocol", () => {
       const run = task.review_run;
       if (run?.reviewer_protocol === undefined) throw new Error("fixture must have a genuine installed current run");
       const [first, ...rest] = run.slot_authority;
-      return { ...task, review_run: { ...run, reviewer_protocol: REVIEWER_PROTOCOL_V2,
+      return { ...task, review_run: { ...run, reviewer_protocol: REVIEWER_PROTOCOL_V2, evidence: [],
         slot_authority: [{ ...first, attempted: 2 as const }, ...rest.map((slot) => ({ ...slot, attempted: 2 as const }))] } };
     }) });
     const state = exhaustedV2(graph(p));
@@ -753,8 +753,9 @@ describe("registered Wave reviewer protocol", () => {
     const settled = graph(p).tasks[0]!;
     expect(settled.findings).toEqual([]);
     expect(settled.resolved_findings?.map(({ finding }) => finding.id)).toEqual([cited, omitted]);
-    for (const resolution of settled.resolved_findings ?? []) {
-      expect(JSON.stringify(resolution)).toContain(JSON.stringify({ fixedAt: [IN_SCOPE] }).slice(1, -1));
+    for (const { resolution } of settled.resolved_findings ?? []) {
+      expect(resolution).toMatchObject({ ledger: "cited",
+        assessments: BASE_WAVE_REVIEW_AGENTS.map((agent) => ({ agent, verdict: "resolved_by_remediation", fixedAt: [IN_SCOPE] })) });
     }
   }, 60_000);
 

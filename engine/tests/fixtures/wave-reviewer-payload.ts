@@ -76,28 +76,24 @@ function waveEnvelope(version: WaveEnvelopeVersion, identity: WavePacketIdentity
     prior_findings: PRIOR_ROSTER_ENCODERS[version](body.prior_findings), findings: body.findings });
 }
 
+/** `body` as a v6 reviewer writes it: citations for its free-text references, and `place` asked for only by a verdict. */
+const citedBody = (body: WaveReviewerPayloadBody, place: () => EvidenceCitation): WaveReviewerPayloadBody => ({
+  prior_findings: body.prior_findings.map((entry) => citedVerdict(entry, place())), findings: citedFindings(body.findings),
+});
+
+/** `input`'s body as its version writes it. */
+const writtenBody = (input: WaveReviewerPayloadInput): WaveReviewerPayloadBody =>
+  input.version === 6 ? citedBody(input.body, () => input.place) : input.body;
+
 /** The exact Wave payload `input.version` admits. */
-export function waveReviewerPayload(input: WaveReviewerPayloadInput): string {
-  switch (input.version) {
-    case 6:
-      return waveEnvelope(6, null, {
-        prior_findings: input.body.prior_findings.map((entry) => citedVerdict(entry, input.place)), findings: citedFindings(input.body.findings),
-      });
-    case 5:
-    case 4:
-      return waveEnvelope(input.version, null, input.body);
-    case 2:
-      return waveEnvelope(2, input.identity, input.body);
-    default:
-      return assertNever(input);
-  }
-}
+export const waveReviewerPayload = (input: WaveReviewerPayloadInput): string =>
+  waveEnvelope(input.version, input.version === 2 ? input.identity : null, writtenBody(input));
 
 /**
  * The exact Wave payload an issued descriptor admits, for a caller that holds
  * the issued packet's facts: its `identity` is read only when the descriptor is
- * v2, the one envelope that echoes it, and its verdict `place` only when it is
- * v6, the one whose verdicts cite.
+ * v2, the one envelope that echoes it, and its `place` only when it is v6 and
+ * `body` holds a verdict to cite it.
  */
 export function issuedDescriptorWavePayload(
   descriptor: ReviewerProtocolDescriptor,
@@ -106,7 +102,7 @@ export function issuedDescriptorWavePayload(
 ): string {
   switch (descriptor.version) {
     case 6:
-      return waveReviewerPayload({ version: 6, place: issued.place(), body });
+      return waveEnvelope(6, null, citedBody(body, issued.place));
     case 5:
       return waveReviewerPayload({ version: 5, body });
     case 4:
@@ -121,11 +117,11 @@ export function issuedDescriptorWavePayload(
 /**
  * A later envelope that still copies the issued packet identity: the shape
  * those Wave Gates refuse (ADR-0084, ADR-0128), and the one a v2 reviewer
- * would emit with the later `schemaVersion`.
+ * would emit with the later `schemaVersion`. The copied identity is its only defect.
  */
-export function waveReviewerPayloadWithIdentity(version: 4 | 5 | 6,identity: WavePacketIdentity, body: WaveReviewerPayloadBody): string {
-  return waveEnvelope(version, identity, body);
-}
+export const waveReviewerPayloadWithIdentity = (
+  input: Exclude<WaveReviewerPayloadInput, { version: 2 }>, identity: WavePacketIdentity,
+): string => waveEnvelope(input.version, identity, writtenBody(input));
 
 /** The issued Review Packet identity of a Task review packet. */
 export function issuedWavePacketIdentity(packet: ContextPacket): WavePacketIdentity {

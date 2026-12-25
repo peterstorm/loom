@@ -7,7 +7,7 @@ import {
   WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, waveReviewerPayloadV4Schema,
   WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5, waveReviewerPayloadV5Schema, waveReviewerPayloadV5TemplateSchema, priorRosterOmission,
   WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V6, reviewerPayloadV6Schema, reviewerPayloadV6TemplateSchema,
-  type ReviewerPayloadV2, type ReviewerPayloadV6, type ReviewerProtocolDefectCode, type ReviewerProtocolFailure, type ReviewRosterV6,
+  type CitingField, type ReviewerPayloadV2, type ReviewerPayloadV6, type ReviewerProtocolDefectCode, type ReviewerProtocolFailure, type ReviewRosterV6,
   type WaveReviewerPayloadV4, type WaveReviewerPayloadV5,
 } from "./reviewer-contract";
 import {
@@ -59,8 +59,8 @@ export const WAVE_V4_ENVELOPE_HINT =
 
 /**
  * What a top-level refusal of a keyed Wave payload adds (v5, ADR-0128; v6,
- * ADR-0180): the keyed roster is the one shape change from v4, so the hint
- * names it beside the envelope.
+ * ADR-0180): v5 and v6 share the keyed roster, which v4 lacks, so the hint
+ * names it beside the envelope. `citationHint` adds v6's citation forms.
  */
 const keyedWaveEnvelopeHint = (version: 5 | 6): string =>
   `A Wave payload is one object with exactly "schemaVersion": ${version}, "kind": "wave-review", "prior_findings" and "findings"; ` +
@@ -80,9 +80,8 @@ const ENVELOPE_HINTS = Object.freeze({
 type IssuedContract = keyof typeof ENVELOPE_HINTS;
 const CITING_CONTRACTS: ReadonlySet<IssuedContract> = new Set<IssuedContract>(["standalone v6", "Wave v6", "v6"]);
 
-/** The v6 payload fields that hold citations. */
-type CitingField = keyof typeof CITATION_FORMS;
-const CITING_FIELDS: readonly CitingField[] = ["fixedAt", "counterEvidence", "evidence.reference", "violatedContract.reference"];
+/** The v6 payload fields that hold citations: exactly the ones {@link CITATION_FORMS} has forms for. */
+const CITING_FIELDS = Object.keys(CITATION_FORMS) as readonly CitingField[];
 
 /** Every form `field` admits, as one example each: the one wording the wire contract, the task and a refusal share (ADR-0180). */
 export const citationFormsText = (field: CitingField): string =>
@@ -487,9 +486,10 @@ export function parseReviewerPayloadV6Template(rawBytes: Uint8Array): DomainResu
  * (`REVIEWER_OUTPUT_CONTRACT` — extraction-only requests and the tool
  * fallback); beneath it sits the frozen emission-wording template over its
  * placeholder (FR-020/AS-012; AD-7), which itself states the one-call rule and
- * the final-message fallback, so no second wording restates them. The example
- * is the standalone arm at a real file and line; the Wave arm is named, not
- * shown, because a Wave reviewer that copies a standalone example is refused.
+ * the final-message fallback, so no second wording restates them. The leading
+ * example is the standalone arm at a real file and line. A Wave reviewer that
+ * copies it is refused, so the text beneath says so, and each Wave version has
+ * its own section and example, conditional on the task's schemaVersion.
  *
  * The schema is shown minified: every reviewer spawn pays for this fragment,
  * and the issued Context Packet already carries the digest-bound bytes. Only
@@ -529,15 +529,21 @@ export const WAVE_PRIOR_OMISSION_RULE =
  * engine does with a citation (ADR-0180).
  */
 export const CITATION_RULE =
-  "The engine checks every citation against what this request issued: a cited line must exist in a file of the frozen scope, and every other form is refused when it is not true of that scope. " +
-  "A citation that does not hold refuses the whole payload, and the retry names it. Never invent a place.";
+  "The engine checks a citation into the frozen scope against the frozen bytes, and a requirement ID against the issued list, if any. " +
+  "Anything else is checked by form only, so read it yourself; a verdict's `outside-scope` may name only the prior Finding's own file. " +
+  "A citation that fails refuses the whole payload, and the retry names it. Never invent a place.";
 
-/** The typed citations of a v6 payload: which field takes which forms, read off the schema itself. */
+/** The typed citations of a v6 payload: which field takes which forms, read off the schema itself, and what is checked of each form. */
 const CITATION_WIRE_SECTION = [
   "## Citations (schemaVersion 6)",
   CITATION_RULE,
   [
-    `- \`fixedAt\`, required with \`resolved_by_remediation\`: ${citationFormsText("fixedAt")}. A fix that deleted code has no line: cite \`removed-code\` or \`absent-file\`.`,
+    "- Verified: `line`, `absent-file`, `removed-code` (line endings ignored), a scoped `document` (a Markdown heading outside code blocks), " +
+      "and `requirement` when the packet has a `citable-requirements` section.",
+    "- By form only: `outside-scope` (never a scoped file), any other `document`, `unanchored`, and `requirement` without that section.",
+  ].join("\n"),
+  [
+    `- \`fixedAt\`, required with \`resolved_by_remediation\`: ${citationFormsText("fixedAt")}. For deleted code, cite \`removed-code\` or \`absent-file\`.`,
     `- \`counterEvidence\`, required with \`still_present\`: ${citationFormsText("counterEvidence")}.`,
     `- \`basis.evidence.reference\`: ${citationFormsText("evidence.reference")}.`,
     `- \`basis.violatedContract.reference\`: ${citationFormsText("violatedContract.reference")}.`,

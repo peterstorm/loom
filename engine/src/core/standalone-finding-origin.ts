@@ -65,6 +65,7 @@ function historyProblem(row: StandaloneLineageRow): boolean {
 export function findingOf({ finding }: StandaloneLineageRow): Finding {
   if (!("draft" in finding)) return finding;
   const { id, agent } = finding;
+  // Both arms are the same text on purpose: the split narrows `protocolVersion` together with its own draft type.
   return finding.protocolVersion === 6
     ? canonicalRecord({ ...finding.draft, protocolVersion: finding.protocolVersion, id, agent })
     : canonicalRecord({ ...finding.draft, protocolVersion: finding.protocolVersion, id, agent });

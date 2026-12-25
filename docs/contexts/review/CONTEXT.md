@@ -11,11 +11,11 @@ The nominal authority joining independent registration, published request and Co
 _Avoid_: Payload version authority, decoder fallback, current prompt
 
 **Finding Basis**:
-A reviewer's structured evidence or execution trace, violated contract, consequence and evidence limits, truth confidence, and severity rationale accompanying one claim. Required for a v2 critical; optional but complete for an advisory, which requires a concise reason. These six critical fields (claim plus five basis fields) are semantic assertions, not engine-proven truth, impact, reachability, execution, or test adequacy.
+A reviewer's structured evidence or execution trace, violated contract, consequence and evidence limits, truth confidence, and severity rationale accompanying one claim. Required for a critical since protocol v2; optional but complete for an advisory, which requires a concise reason. Under v6 its evidence and contract references are **Citations**; under earlier versions they are free text. These six critical fields (claim plus five basis fields) are semantic assertions, not engine-proven truth, impact, reachability, execution, or test adequacy.
 _Avoid_: Proof of defect, impact score, execution receipt
 
 **Citation**:
-A typed value in which a v6 reviewer names a place or a rule: a line, an absent file, removed code, a file outside the scope, a document's section, a specification ID, or an unanchored source. The engine checks it against what the request was issued, and one that does not hold refuses the whole payload (ADR-0180). It proves that the place exists, never that the place shows what the reviewer says.
+A typed value in which a v6 reviewer names a place or a rule: a line, an absent file, removed code, a file outside the scope, a document's section, a specification ID, or an unanchored source. The engine checks it against what the request was issued, and one that does not hold refuses the whole payload (ADR-0180). For a file in the frozen scope, or an ID when the request was issued a list, an admitted one proves that the place or the ID exists (or that the file or the code is gone), never that it shows what the reviewer says. A file or document outside the scope, an ID without an issued list and an unanchored source are checked by form only.
 _Avoid_: Reference (the field that holds one), proof, weighted evidence
 
 **Reviewer Protocol Failure**:

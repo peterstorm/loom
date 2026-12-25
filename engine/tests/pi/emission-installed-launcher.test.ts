@@ -23,7 +23,8 @@ import { renderPiAgentDefinition } from "../../src/utils/render-pi-agent";
 import { emissionToolPrimaryInstruction, projectEmissionTaskText } from "../../src/core/issued-emission-capability";
 import { issueEmissionBinding } from "../../src/core/emission-tool";
 import { REVIEWER_PROTOCOL_V6, standaloneRequestProtocol } from "../../src/core/reviewer-contract";
-import { STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/citable-source";
+import { frozenSourceFile } from "../../src/core/frozen-source-file";
+import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
 import { parseRequestId, success } from "../../src/core/orchestration-contract/identity";
 import loomPiExtension from "../../../pi/extension";
 import {
@@ -90,7 +91,7 @@ const publishedParentSpawnFixture = async (label: string): Promise<PublishedPare
   if (!created.ok) throw new Error(created.error.message);
   const handle = created.value;
   const frozenSource = value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION,
-    JSON.stringify({ files: [{ path: sourcePath, kind: "text", content: "export const fixture = true;\n" }] })));
+    renderStandaloneFrozenSource("a".repeat(40), [frozenSourceFile(sourcePath, Buffer.from("export const fixture = true;\n"))])));
   const packets = ([1, 2] as const).map((attempt) => {
     const requestId = value(parseRequestId(standaloneRequestId(handle.runId, "code-reviewer", attempt)));
     const section = value(encodeByteSection(

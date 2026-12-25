@@ -47,22 +47,22 @@ export type PriorRosterOmission = Readonly<{
 }>;
 
 /**
- * One citation of a v6 payload the engine's own bytes refute (ADR-0180): where
- * it stands in the payload, whose claim it backs, the citation itself and what
- * is wrong with it.
+ * Where a citation stands in a v6 payload: the claim it backs, the field that
+ * holds it and, for a verdict's list, its index. The JSON pointer and the words
+ * of a refusal are both rendered from this, in review-citation.ts.
  */
-export type CitationDefect = Readonly<{
-  path: string;
-  subject: Readonly<{ kind: "prior-finding"; findingId: string }> | Readonly<{ kind: "new-finding"; index: number }>;
-  citation: ReviewCitation;
-  problem: string;
-}>;
+export type CitationPlace =
+  | Readonly<{ kind: "prior-finding"; findingId: string; field: VerdictCitingField; index: number }>
+  | Readonly<{ kind: "new-finding"; finding: number; field: FindingCitingField }>;
+
+/** One citation of a v6 payload the engine's own bytes refute (ADR-0180): where it stands, the citation itself and what is wrong with it. */
+export type CitationDefect = Readonly<{ place: CitationPlace; citation: ReviewCitation; problem: string }>;
 
 /**
- * The refusal of a payload whose citations do not hold. It carries every
- * defect, in payload order, so the retry can correct all of them at once;
- * `message` is their rendering, never the source. Built only by
- * `invalidCitations` in review-citation.ts.
+ * The refusal of a payload whose citations do not hold. `defects` holds every
+ * one, in payload order. `message` lists those that fit its byte budget and
+ * counts the rest, so a retry of a payload with very many may not be told each.
+ * Built only by `invalidCitations` in review-citation.ts.
  */
 export type InvalidCitations = Readonly<{
   kind: "reviewer-protocol-failed";
@@ -295,6 +295,10 @@ export const CITATION_FORMS = Object.freeze({
   "evidence.reference": examplesAdmittedBy(evidenceCitationSchema),
   "violatedContract.reference": examplesAdmittedBy(contractCitationSchema),
 });
+/** The v6 payload fields that hold citations: a verdict's lists, then a finding's two references. */
+export type CitingField = keyof typeof CITATION_FORMS;
+export type VerdictCitingField = "fixedAt" | "counterEvidence";
+export type FindingCitingField = Exclude<CitingField, VerdictCitingField>;
 
 const evidenceV6Schema = evidenceOver(evidenceCitationSchema);
 export type ReviewerEvidenceV6 = z.infer<typeof evidenceV6Schema>;
@@ -470,7 +474,8 @@ export type StandaloneReviewerProtocolDescriptor = ReviewerProtocolDescriptorV2 
  * with: 2 for the free-text references of v2, v4 and v5, 6 for typed citations.
  */
 export type EvidenceVersion = 2 | 6;
-export const evidenceVersionOf = ({ version }: ReviewerProtocolDescriptor): EvidenceVersion => version === 6 ? 6 : 2;
+const EVIDENCE_VERSIONS = Object.freeze({ 2: 2, 4: 2, 5: 2, 6: 6 } as const) satisfies Readonly<Record<ReviewerProtocolDescriptor["version"], EvidenceVersion>>;
+export const evidenceVersionOf = ({ version }: ReviewerProtocolDescriptor): EvidenceVersion => EVIDENCE_VERSIONS[version];
 
 export const REVIEWER_PROTOCOL_V2: ReviewerProtocolDescriptorV2 = canonicalRecord({
   protocol: "loom-reviewer", version: 2, rubricVersion: 1,
@@ -494,28 +499,29 @@ export const REVIEWER_PROTOCOL_V6: ReviewerProtocolDescriptorV6 = canonicalRecor
 });
 
 /**
- * A keyed Wave request's protocol: its descriptor and the issued prior Finding
- * IDs its request schema is built over (v5, ADR-0128; v6, ADR-0180). The
- * roster is a required part of such a request, so no packet of one can be
- * built or read without the roster it binds; v2 and v4 issue one schema to
- * every request and take none.
+ * A keyed request's protocol: its descriptor and the issued prior Finding IDs
+ * its request schema is built over (v5, ADR-0128; v6, ADR-0180). The roster is
+ * a required part of a keyed Wave request, so no packet of one can be built or
+ * read without the roster it binds; v2 and v4 issue one schema to every request
+ * and take none. A v6 request says which review it belongs to, so a standalone
+ * one, which issues no prior Findings, is never a Wave one that lost its roster.
  */
 export type WaveRequestProtocolV5 = Readonly<{
   version: 5;
   descriptor: WaveReviewerProtocolDescriptorV5;
   priorRoster: readonly string[];
 }>;
-export type WaveRequestProtocolV6 = Readonly<{
-  version: 6;
-  descriptor: ReviewerProtocolDescriptorV6;
-  priorRoster: readonly string[];
-}>;
-/** An independent standalone v6 request: it issues no prior Findings, so it carries no roster. */
-export type StandaloneRequestProtocolV6 = Readonly<{ version: 6; descriptor: ReviewerProtocolDescriptorV6; priorRoster?: never }>;
+export type RequestProtocolV6 = Readonly<{ version: 6; descriptor: ReviewerProtocolDescriptorV6; review: ReviewRosterV6 }>;
 
-/** What one reviewer request is issued under: a roster-free descriptor, or a v5 or v6 request over its roster. */
+/** What one reviewer request is issued under: a roster-free descriptor, a v5 request over its roster, or a v6 request of its review. */
 export type ReviewerRequestProtocol =
-  ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4 | WaveRequestProtocolV5 | WaveRequestProtocolV6 | StandaloneRequestProtocolV6;
+  ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4 | WaveRequestProtocolV5 | RequestProtocolV6;
+
+/** The review a v6 request over `priorRoster` belongs to. */
+export const waveReviewRoster = (priorRoster: readonly string[]): ReviewRosterV6 =>
+  Object.freeze({ kind: "wave-review", priorRoster: Object.freeze([...priorRoster]) });
+/** The review an independent standalone v6 request belongs to. */
+export const STANDALONE_REVIEW_ROSTER: ReviewRosterV6 = Object.freeze({ kind: STANDALONE_REVIEW_SUBJECT });
 
 /**
  * The one mapping from a Wave registration's descriptor and a request's issued
@@ -528,19 +534,19 @@ export function waveRequestProtocol(descriptor: ReviewerProtocolDescriptor, prio
     case 2:
     case 4: return descriptor;
     case 5: return Object.freeze({ version: 5, descriptor, priorRoster: Object.freeze([...priorRoster]) });
-    case 6: return Object.freeze({ version: 6, descriptor, priorRoster: Object.freeze([...priorRoster]) });
+    case 6: return requestProtocolV6(descriptor, waveReviewRoster(priorRoster));
     default: return unsupportedVersion(descriptor);
   }
 }
 
 /** The protocol an independent standalone review's request is issued under. */
 export function standaloneRequestProtocol(descriptor: StandaloneReviewerProtocolDescriptor): ReviewerRequestProtocol {
-  return descriptor.version === 6 ? Object.freeze({ version: 6, descriptor }) : descriptor;
+  return descriptor.version === 6 ? requestProtocolV6(descriptor, STANDALONE_REVIEW_ROSTER) : descriptor;
 }
 
-/** The review a v6 request belongs to, read off whether it was issued over a roster. */
-const reviewRosterV6 = (protocol: WaveRequestProtocolV6 | StandaloneRequestProtocolV6): ReviewRosterV6 =>
-  protocol.priorRoster === undefined ? { kind: STANDALONE_REVIEW_SUBJECT } : { kind: "wave-review", priorRoster: protocol.priorRoster };
+/** The protocol a v6 request of `review` is issued under. */
+export const requestProtocolV6 = (descriptor: ReviewerProtocolDescriptorV6, review: ReviewRosterV6): RequestProtocolV6 =>
+  Object.freeze({ version: 6, descriptor, review });
 
 /**
  * A stored keyed packet's `priorRoster` field, or null when it is not one: an
@@ -556,6 +562,19 @@ export function parseWavePriorRoster(raw: unknown): readonly string[] | null {
 }
 
 /**
+ * A stored v6 packet's `review` field, or null when it is not one: a standalone
+ * review without a roster, or a Wave review with a well-formed one.
+ */
+export function parseReviewRosterV6(raw: unknown): ReviewRosterV6 | null {
+  const record = readExactDataRecord(raw, ["kind", "priorRoster"], "review of a v6 request");
+  if (!record.ok) return null;
+  const { kind, priorRoster } = record.value;
+  if (kind === STANDALONE_REVIEW_SUBJECT) return Object.hasOwn(record.value, "priorRoster") ? null : STANDALONE_REVIEW_ROSTER;
+  const roster = kind === "wave-review" ? parseWavePriorRoster(priorRoster) : null;
+  return roster === null ? null : waveReviewRoster(roster);
+}
+
+/**
  * The fixed packet sections a request protocol issues: its schema and the
  * shared rubric. v2 and v4 issue the same bytes to every request; v5 and a v6
  * Wave request issue the schema over the request's own roster (ADR-0128), and a
@@ -568,7 +587,7 @@ export function reviewerFixedSections(protocol: ReviewerRequestProtocol): typeof
     case 2: return REVIEWER_FIXED_SECTIONS;
     case 4: return WAVE_REVIEWER_FIXED_SECTIONS_V4;
     case 5: return requestFixedSections(waveReviewerPayloadSchemaV5For(protocol.priorRoster));
-    case 6: return requestFixedSections(reviewerPayloadSchemaV6For(reviewRosterV6(protocol)));
+    case 6: return requestFixedSections(reviewerPayloadSchemaV6For(protocol.review));
     default: return unsupportedVersion(protocol);
   }
 }

@@ -5,36 +5,35 @@
  *
  * The citations hold under every scope that does not contain
  * `fixture/evidence.md`, so a suite can report the same finding whatever it
- * issued. A value that is not a complete free-text finding or verdict passes
- * through unchanged: a suite that submits a malformed one means to.
+ * issued. Only a free-text reference is converted: whatever else is wrong
+ * with a finding a suite malformed on purpose stays its one defect.
  */
 import type { ContextPacket } from "../../src/core/context-packets";
-import type { EvidenceCitation, ReviewerDraftV2, ReviewerDraftV6 } from "../../src/core/reviewer-contract";
-import { reviewerDraftV2Schema, reviewerDraftV6Schema } from "../../src/core/reviewer-contract";
+import type { EvidenceCitation, ReviewCitation, ReviewerDraftV2, ReviewerDraftV6 } from "../../src/core/reviewer-contract";
+import { reviewerDraftV6Schema } from "../../src/core/reviewer-contract";
 import { issuedCitableSource } from "../../src/core/citable-source";
+import { isRecord } from "../../src/core/plain-record";
 import { readWaveReviewContext } from "../../src/core/wave-review-authority";
 import { value } from "./parse-result";
 
 /** Evidence that holds under any scope without this file. */
-export const FIXTURE_EVIDENCE: EvidenceCitation = Object.freeze({ kind: "outside-scope", file: "fixture/evidence.md", line: null });
+const FIXTURE_EVIDENCE: EvidenceCitation = Object.freeze({ kind: "outside-scope", file: "fixture/evidence.md", line: null });
 
-/** `draft` with its two free-text references as citations: the contract keeps its text as an `unanchored` source. */
-export function citedDraft(draft: ReviewerDraftV2): ReviewerDraftV6 {
-  const { basis } = draft;
-  return reviewerDraftV6Schema.parse(basis === undefined ? draft : {
-    ...draft,
-    basis: {
-      ...basis,
-      evidence: { ...basis.evidence, reference: FIXTURE_EVIDENCE },
-      violatedContract: { ...basis.violatedContract, reference: { kind: "unanchored", source: basis.violatedContract.reference } },
-    },
-  });
+const withCitedReference = (part: unknown, cite: (text: string) => ReviewCitation): unknown =>
+  isRecord(part) && typeof part.reference === "string" ? { ...part, reference: cite(part.reference) } : part;
+
+/** `raw` with each free-text reference of its basis as a citation: the contract keeps its text as an `unanchored` source. */
+function citedFinding(raw: unknown): unknown {
+  if (!isRecord(raw) || !isRecord(raw.basis)) return raw;
+  const { evidence, violatedContract, ...rest } = raw.basis;
+  return { ...raw, basis: { ...rest,
+    ...(evidence === undefined ? {} : { evidence: withCitedReference(evidence, () => FIXTURE_EVIDENCE) }),
+    ...(violatedContract === undefined ? {} : { violatedContract: withCitedReference(violatedContract, (source) => ({ kind: "unanchored", source })) }),
+  } };
 }
 
-const citedFinding = (raw: unknown): unknown => {
-  const draft = reviewerDraftV2Schema.safeParse(raw);
-  return draft.success ? citedDraft(draft.data) : raw;
-};
+/** `draft` as a v6 reviewer writes it. */
+export const citedDraft = (draft: ReviewerDraftV2): ReviewerDraftV6 => reviewerDraftV6Schema.parse(citedFinding(draft));
 
 export const citedFindings = (findings: readonly unknown[]): readonly unknown[] => findings.map(citedFinding);
 
@@ -57,7 +56,7 @@ export function issuedVerdictPlace(packet: ContextPacket): EvidenceCitation {
   const context = readWaveReviewContext([packet], packet.digest);
   if (packet.schemaVersion !== 2 || context.kind !== "loaded" || context.value.task === null) throw new Error("expected an issued Wave Task packet");
   const { declaredFiles, modifiedFiles } = context.value.task;
-  const [first] = value(issuedCitableSource(packet, [...declaredFiles, ...modifiedFiles])).files;
+  const [first] = value(issuedCitableSource(packet, { kind: "wave-review", scope: [...declaredFiles, ...modifiedFiles], priorFindings: [] })).files;
   if (first === undefined) throw new Error("the issued Wave packet froze no file to cite");
   const [file, frozen] = first;
   return frozen.kind === "absent" ? { kind: "absent-file", file } : { kind: "line", file, line: 1 };

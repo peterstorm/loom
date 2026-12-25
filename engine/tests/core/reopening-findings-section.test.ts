@@ -1,6 +1,7 @@
 /** How a brief shows the Findings its dispatch is for (ADR-0176). */
 import { describe, expect, it } from "vitest";
 import { NO_REOPENED_FINDINGS, renderReopenedFindings } from "../../src/core/reopening-findings-section";
+import type { ContractCitation } from "../../src/core/reviewer-contract";
 import type { Finding } from "../../src/types";
 import { findingFixture } from "../fixtures/finding";
 
@@ -60,6 +61,22 @@ describe("renderReopenedFindings: the Finding as its reviewer reported it", () =
       "  Evidence limits: read only",
       "  Reviewer's confidence that it is true: 90%",
       "  Severity because: money is lost",
+    ]);
+  });
+
+  it("shows where a v6 Finding points as text: its evidence, and the requirement or document it breaks (ADR-0180)", () => {
+    const cited = (id: Finding["id"], reference: ContractCitation): Finding => ({
+      protocolVersion: 6, id, agent: "code-reviewer", severity: "critical", file: "src/t1.ts", line: 4, claim: "the total is wrong",
+      basis: { ...shared, violatedContract: { reference, statement: "totals add up" }, evidence: { kind: "execution-trace",
+        preconditions: ["an empty cart"], steps: ["read the total"], observed: "0", expected: "5", reference: { kind: "line", file: "src/t1.ts", line: 4 } } },
+    });
+    const lines = renderReopenedFindings("T1", [
+      cited(FIRST.id, { kind: "requirement", id: "FR-001" }),
+      cited(SECOND.id, { kind: "document", file: "docs/totals.md", section: "Rounding" }),
+    ]).split("\n");
+    expect(lines.filter((line) => /^ {2}(?:Evidence at|Must hold)/u.test(line))).toEqual([
+      "  Evidence at: src/t1.ts:4", "  Must hold (requirement FR-001): totals add up",
+      "  Evidence at: src/t1.ts:4", '  Must hold (docs/totals.md section "Rounding"): totals add up',
     ]);
   });
 

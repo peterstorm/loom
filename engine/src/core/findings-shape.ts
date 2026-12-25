@@ -308,10 +308,14 @@ export type LegacyReviewRun = Readonly<ReviewRunBase & ReviewRunWorkspaceAuthori
   evidence: readonly LegacyReviewRunEvidence[];
   slot_authority?: readonly [LegacyReviewRunSlotAuthority, ...LegacyReviewRunSlotAuthority[]];
 }>;
-export type CurrentReviewRun = Readonly<ReviewRunBase & Extract<ReviewRunWorkspaceAuthority, { workspace_scope: readonly string[] }> & {
-  reviewer_protocol: ReviewerProtocolDescriptor;
-  /** Every entry's `protocolVersion` is the one `reviewer_protocol` stores under (`evidenceVersionOf`); `reviewRunError` proves it. */
-  evidence: readonly CurrentReviewRunEvidence[];
+/**
+ * A current run issued under descriptor `D`, with the one kind of evidence
+ * that descriptor stores (`evidenceVersionOf`), so a run cannot mix versions.
+ */
+type CurrentReviewRunOf<D extends ReviewerProtocolDescriptor, E extends CurrentReviewRunEvidence> =
+  Readonly<ReviewRunBase & Extract<ReviewRunWorkspaceAuthority, { workspace_scope: readonly string[] }> & {
+  reviewer_protocol: D;
+  evidence: readonly E[];
   slot_authority: readonly [CurrentReviewRunSlotAuthority, ...CurrentReviewRunSlotAuthority[]];
   /**
    * The Subject Digest of what this run's packets present (ADR-0091): every
@@ -332,6 +336,11 @@ export type CurrentReviewRun = Readonly<ReviewRunBase & Extract<ReviewRunWorkspa
    */
   narrowing?: ReviewNarrowing;
 }>;
+/** A run issued under v2, v4 or v5. */
+export type UncitedReviewRun = CurrentReviewRunOf<Exclude<ReviewerProtocolDescriptor, { version: 6 }>, UncitedReviewRunEvidence>;
+/** A run issued under v6 (ADR-0180). */
+export type CitedReviewRun = CurrentReviewRunOf<Extract<ReviewerProtocolDescriptor, { version: 6 }>, CitedReviewRunEvidence>;
+export type CurrentReviewRun = UncitedReviewRun | CitedReviewRun;
 export type ReviewRun = LegacyReviewRun | CurrentReviewRun;
 
 type AcceptedReviewAuthorityBase = Readonly<{

@@ -15,7 +15,7 @@ import { parseReviewerPayloadV2, parseWaveReviewerPayloadV4 } from "../../src/co
 import { sha256Hex } from "../../src/core/digest";
 import { parseOrchestrationRunId, parseRequestId, type SpawnRequest } from "../../src/core/orchestration-contract";
 import {
-  parseIssuedReviewerProtocol, parseReviewerEvidence, type ReviewerProtocolRegistration, type ReviewerSubjectBinding,
+  issuedPriorFindings, parseIssuedReviewerProtocol, parseReviewerEvidence, priorFindingIds, type ReviewerProtocolRegistration, type ReviewerSubjectBinding,
 } from "../../src/core/review-output";
 import { attributeFindings } from "../../src/core/findings";
 import { value } from "../fixtures/parse-result";
@@ -46,17 +46,18 @@ function waveInput() {
 
 const subject: Extract<ReviewerSubjectBinding, { kind: "wave-review" }> = {
   kind: "wave-review", runId, scope: ["src/a.ts", "src/b.ts"], taskId: "T1", packetId, generation,
-  priorFindingIds: priors.map(({ id }) => id),
+  priorFindings: issuedPriorFindings(priors),
 };
+const priorIds = priorFindingIds(subject);
 
 function waveAuthority(descriptor: ReviewerProtocolDescriptor) {
-  const packet = value<ContextPacket>(buildReviewerContextPacket(waveInput(), waveRequestProtocol(descriptor, subject.priorFindingIds)));
+  const packet = value<ContextPacket>(buildReviewerContextPacket(waveInput(), waveRequestProtocol(descriptor, priorIds)));
   const request = publish(packet, "wave-gate");
   const registration: ReviewerProtocolRegistration = { schemaVersion: 2, runId, program: "wave-gate", reviewerProtocol: descriptor };
   return value(parseIssuedReviewerProtocol({ request, packet, registration, subject }));
 }
 
-const assessed = subject.priorFindingIds.map((finding_id) => ({ finding_id, verdict: "still_present", reason: "remains" }));
+const assessed = priorIds.map((finding_id) => ({ finding_id, verdict: "still_present", reason: "remains" }));
 const v4Payload = (overrides: Record<string, unknown> = {}) =>
   ({ schemaVersion: 4, kind: "wave-review", prior_findings: assessed, findings: [critical], ...overrides });
 
@@ -67,7 +68,7 @@ describe("Wave reviewer protocol v4", () => {
     if (!evidence.ok || evidence.value.kind !== "wave-review" || evidence.value.protocolVersion !== 2) throw new Error("current Wave evidence expected");
     expect(evidence.value.bound.packetId).toBe(packetId);
     expect(evidence.value.bound.generation).toBe(generation);
-    expect(evidence.value.bound.priorAssessments.map(({ finding_id }) => finding_id)).toEqual(subject.priorFindingIds);
+    expect(evidence.value.bound.priorAssessments.map(({ finding_id }) => finding_id)).toEqual(priorIds);
     expect(evidence.value.findings.criticalCount).toBe(1);
   });
 
@@ -89,7 +90,7 @@ describe("Wave reviewer protocol v4", () => {
   // attempt's findings to its retry (ADR-0110).
   it("refuses an empty prior echo: the engine never records a verdict the reviewer did not give", () => {
     const evidence = parseReviewerEvidence(waveAuthority(WAVE_REVIEWER_PROTOCOL_V4), bytes(v4Payload({ prior_findings: [] })));
-    expect(evidence).toMatchObject({ ok: false, error: { code: "omitted-prior-findings", path: "/prior_findings", omitted: subject.priorFindingIds } });
+    expect(evidence).toMatchObject({ ok: false, error: { code: "omitted-prior-findings", path: "/prior_findings", omitted: priorIds } });
   });
 
   it("refuses a partial roster, and admits a complete one in any order, in issued order", () => {
@@ -130,7 +131,7 @@ describe("Wave reviewer protocol v4", () => {
   it("refuses the omission the same way under a v2-registered Wave run", () => {
     const evidence = parseReviewerEvidence(waveAuthority(REVIEWER_PROTOCOL_V2),
       bytes({ schemaVersion: 2, kind: "wave-review", packetId, generation, prior_findings: [], findings: [critical] }));
-    expect(evidence).toMatchObject({ ok: false, error: { code: "omitted-prior-findings", path: "/prior_findings", omitted: subject.priorFindingIds } });
+    expect(evidence).toMatchObject({ ok: false, error: { code: "omitted-prior-findings", path: "/prior_findings", omitted: priorIds } });
   });
 
   it("names the out-of-scope finding file", () => {

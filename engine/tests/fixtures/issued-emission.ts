@@ -7,6 +7,7 @@
  * here, never several suite-local copies drifting apart.
  */
 import {
+  EMISSION_TOOL_SPECS,
   issueEmissionBinding,
   type IssuedEmissionBinding,
   type IssuedEmissionBindingOf,
@@ -48,10 +49,10 @@ export const REVIEWER_V6 = mintEmissionBinding({ requestId: "request:emission-v6
 export const JUDGE_V1 = mintEmissionBinding({ requestId: "request:emission-judge", kind: "judge-verdict", version: "v1" });
 export const REFUTATION_V1 = mintEmissionBinding({ requestId: "request:emission-refutation", kind: "refutation-verdict", version: "v1" });
 
-/** Every frozen registry cell, as one minted binding each. */
-export const REGISTRY_CELLS: readonly IssuedEmissionBinding[] = [
-  REVIEWER_V2, REVIEWER_V3, REVIEWER_V4, REVIEWER_V5, REVIEWER_V6, JUDGE_V1, REFUTATION_V1,
-];
+/** Every frozen registry cell, as one minted binding each, read off the registry so a new cell reaches every suite. */
+export const REGISTRY_CELLS: readonly IssuedEmissionBinding[] = (Object.keys(EMISSION_TOOL_SPECS) as PayloadProducerKindName[]).flatMap((kind) =>
+  Object.keys(EMISSION_TOOL_SPECS[kind].schemaVersions).map((version) =>
+    mintEmissionBinding({ requestId: `request:emission-cell-${kind}-${version}`, kind, version })));
 
 export const emissionRouteFor = (
   binding: IssuedEmissionBinding,

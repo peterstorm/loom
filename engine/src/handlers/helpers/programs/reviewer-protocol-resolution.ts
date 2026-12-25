@@ -11,7 +11,7 @@ import { canonicalStructuralEquals, sameAgentRequestAuthority, type AgentRequest
 import { safeIoCause } from '../../../core/safe-io-cause';
 import type { ContextPacket } from '../../../core/context-packets';
 import type { ReviewerProtocolFailure } from '../../../core/reviewer-contract';
-import { parseIssuedReviewerProtocol, type ReviewerProtocolAuthorityResolver, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from '../../../core/review-output';
+import { issuedPriorFindings, parseIssuedReviewerProtocol, type ReviewerProtocolAuthorityResolver, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from '../../../core/review-output';
 import { readWaveReviewContext } from '../../../core/wave-review-authority';
 import type { RegisteredWaveGateProgram } from '../../../core/wave-gate-program';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
@@ -51,7 +51,7 @@ function registeredReviewerSubject(
   }
   return { ok: true, value: Object.freeze({ kind: "wave-review", runId: handle.runId, taskId: task.id,
     packetId: context.value.packetId, generation: taskRun.generation,
-    priorFindingIds: Object.freeze(task.priorFindings.map(({ id }) => id)),
+    priorFindings: issuedPriorFindings(task.priorFindings),
     scope: Object.freeze([...new Set([...task.declaredFiles, ...task.modifiedFiles])].sort()),
   }) };
 }

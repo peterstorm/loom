@@ -8,7 +8,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { BASE_WAVE_REVIEW_AGENTS, parseNarrowedWaveReviewRoster } from "../../src/core/agent-catalog-projections";
-import type { CurrentReviewRun, CurrentReviewRunEvidence, CurrentReviewRunSlotAuthority, Finding } from "../../src/core/findings-shape";
+import type { CurrentReviewRun, Finding } from "../../src/core/findings-shape";
 import { captureKey } from "../../src/core/harness-capture";
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
 import { REVIEWER_PROTOCOL_V6 } from "../../src/core/reviewer-contract";
@@ -19,6 +19,7 @@ import { installWaveReviewRunsTransition } from "../../src/core/wave-review-issu
 import { observeWaveSpecCheckDocuments } from "../../src/orchestration/wave-spec-check-documents";
 import type { Task, TaskGraph } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { exhaustedAtLastSlot } from "../fixtures/exhausted-review-run";
 import { findingId } from "../fixtures/finding-id";
 import { value } from "../fixtures/parse-result";
 import { observedWorkspace } from "../fixtures/reviewed-workspace";
@@ -109,16 +110,8 @@ describe("an exhausted restart of a narrowed Wave keeps each Task's narrowed ros
       registration, batch, workspaces: [workspace(graph.tasks[0]!)], specCheckObservation: documents(),
     });
     if (!installed.ok) throw new Error(installed.error.message);
-    const run = installed.value.tasks[0]!.review_run;
-    if (run?.reviewer_protocol === undefined) throw new Error("T1 must hold a current Review Run");
-    const last = run.slot_authority[run.slot_authority.length - 1]!;
-    const exhaust = (slot: CurrentReviewRunSlotAuthority) => (slot.agent === last.agent ? { ...slot, attempted: 2 as const } : slot);
-    const evidence: readonly CurrentReviewRunEvidence[] = run.slot_authority.filter(({ agent }) => agent !== last.agent)
-      .map((slot) => ({ protocolVersion: 6, agent: slot.agent, slot_id: slot.slot_id, attempted: slot.attempted,
-        request_id: slot.request_id, context_digest: slot.context_digest, prior_assessments: [], new_findings: [] }));
-    const [first, ...rest] = run.slot_authority;
-    const exhausted: CurrentReviewRun = { ...run, evidence, slot_authority: [exhaust(first), ...rest.map(exhaust)] };
-    return { graph: { ...installed.value, tasks: [{ ...installed.value.tasks[0]!, review_run: exhausted }] }, run: exhausted, last };
+    const { run, last } = exhaustedAtLastSlot(installed.value.tasks[0]!.review_run);
+    return { graph: { ...installed.value, tasks: [{ ...installed.value.tasks[0]!, review_run: run }] }, run, last };
   }
 
   it("inherits the narrowed reviews, and the replacement's Review Run keeps the narrowed roster and records the narrowing", () => {

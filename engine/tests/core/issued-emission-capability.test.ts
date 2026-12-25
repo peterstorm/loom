@@ -111,9 +111,6 @@ const issuedPiRoute = (provider: string, model: string) => Object.freeze({
  *  the requalification guard (pinned to the retained evidence) must move. */
 const qualifiedRoute = issuedPiRoute(DESKTOP_VLLM_ROUTE.provider, DESKTOP_VLLM_ROUTE.model);
 
-/** The archived schema-1 reviewer claim for the v2 fixture's request, built
- *  through the production claim constructor — one archived claim every
- *  archived-route test shares. */
 /** The current registered reviewer programs, each carrying its (registration
  *  schema, descriptor version) pair as ONE literal value, so only a pair the
  *  engine's union admits (schema 2 ↔ v2|v4|v5|v6, schema 3 ↔ v3) compiles. */
@@ -125,7 +122,10 @@ const CURRENT_REVIEWER_PROGRAMS = [
   { program: { schemaVersion: 3, reviewerProtocol: { version: 3, schemaDigest: REVIEWER_V3.schemaDigest } }, binding: REVIEWER_V3 },
 ] as const;
 
-const ARCHIVED_V1_CLAIM: IssuedProducerClaim = issuedReviewerPayloadClaim(
+/** The archived schema-1 reviewer claim for the v2 fixture's request, built
+ *  through the production claim constructor — one archived claim every
+ *  archived-route test shares. */
+const ARCHIVED_V1_CLAIM:IssuedProducerClaim = issuedReviewerPayloadClaim(
   { schemaVersion: 1 },
   { requestId: REVIEWER_V2.requestId, contextDigest: CONTEXT_DIGEST },
 );
@@ -616,7 +616,7 @@ describe("expected spawn emission capability", () => {
 
 describe("request emission routes", () => {
 
-  it("closes issued claim typing and renders genuine v1/v2/v3/v4 protocol paths", () => {
+  it("closes issued claim typing and renders every genuine protocol path (v1 to v6)", () => {
     type ClaimAuthority = Readonly<{
       requestId: RequestId;
       contextDigest: ContextDigest;
@@ -894,7 +894,7 @@ describe("request emission routes", () => {
     expect(projectEmissionTaskText(route, base)).toEqual({ descriptor: "", instruction: base, decision: route });
   });
 
-  it("projects explicit v2/v3/v4 capability simulations through the issued core route without a production render override", () => {
+  it("projects every current reviewer version's capability simulation (v2 to v6) through the issued core route without a production render override", () => {
     const cases = CURRENT_REVIEWER_PROGRAMS.map((current) => ({ ...current, instruction: `review ${current.binding.version} payload` }));
 
     for (const testCase of cases) {

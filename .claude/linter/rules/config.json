@@ -1736,7 +1736,6 @@
     "engine/src/handlers/helpers/programs/remediation.ts::checkObservations",
     "engine/src/handlers/helpers/programs/remediation.ts::driveRemediationFacade",
     "engine/src/handlers/helpers/programs/request-publication.ts::publishInitialBatch",
-    "engine/src/handlers/helpers/programs/standalone-evidence.ts::parseReviewedSource",
     "engine/src/handlers/helpers/programs/standalone-evidence.ts::replayStandaloneResultFromEvidence",
     "engine/src/handlers/helpers/programs/standalone-requests.ts::recoverOrPublishStandaloneRetry",
     "engine/src/handlers/helpers/programs/standalone-source.ts::prepareSuccessorSourceWithin",

@@ -8,6 +8,7 @@ import { parseBoundedReviewerJson } from "../../../core/reviewer-protocol";
 import { canonicalStructuralEquals, parseRequestId, parseOrchestrationRunId, AGENT_REQUIRED_SKILLS } from "../../../core/orchestration-contract";
 import { STANDALONE_LINEAGE_LIMITS, standaloneSuccessorSelectionSchema, type StandaloneSnapshot } from "../../../core/standalone-lineage-contract";
 import type { PreparedStandaloneSuccessor } from "../../../core/standalone-review-model";
+import { renderSuccessorFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION, type SuccessorFrozenFile } from "../../../core/standalone-frozen-source";
 import { buildStandaloneSuccessorReviewerContext } from "../../../core/standalone-successor-reviewer";
 import type { ProgramParse } from "./program-result";
 import type { RunDirHandle } from "../../../orchestration/run-directory-handle";
@@ -60,7 +61,7 @@ function confirmAnchoredAbsence(path: string, operations: SourceObservationOpera
   throw sourceChanged(path);
 }
 function observeSourceFile(path: string, remaining: number, operations: SourceObservationOperations,
-  initialStats: Map<string, Stats | null>): FrozenSourceEntry {
+  initialStats: Map<string, Stats | null>): SuccessorFrozenFile {
   let before: Stats;
   try {
     before = operations.lstat(path);
@@ -101,10 +102,6 @@ function confirmSourceStats(scope: readonly string[], initialStats: Map<string, 
   }
 }
 
-type FrozenSourceEntry = Readonly<{ path: string; kind: "absent"; digest: null; byteLength: 0 }> | Readonly<{
-  path: string; kind: "binary"; digest: string; byteLength: number; contentBase64: string; mode: "100644" | "100755";
-}>;
-
 export function observeStableStandaloneSuccessorSource<T>(scope: readonly string[], observeAuthority: () => Readonly<{
   headRevision: string;
   value: T;
@@ -134,11 +131,7 @@ export function observeStableStandaloneSuccessorSource<T>(scope: readonly string
       ? canonicalStructuralEquals(observed, observeAuthority())
       : canonicalStructuralEquals(observed.stability.witness, observed.stability.observe());
     if (!stable) throw authorityChanged();
-    const section = encodeByteSection("standalone-frozen-source", JSON.stringify({
-      schemaVersion: 2,
-      headRevision: observed.headRevision,
-      files,
-    }));
+    const section = encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, renderSuccessorFrozenSource(observed.headRevision, files));
     return section.ok
       ? { ok: true, value: Object.freeze({ source: section.value, observation: observed.value }) }
       : fail(section.error.message);
@@ -154,8 +147,9 @@ export function observeStandaloneSuccessorSource(scope: readonly string[], readH
   return observed.ok ? { ok: true, value: observed.value.source } : observed;
 }
 
+/** The snapshot a successor's frozen source proves. Its own read, not `parseStandaloneFrozenSource`: it refuses a file over the byte budget before decoding it. */
 export function successorSourceSnapshot(section: ByteSection, scope: readonly string[]): ProgramParse<StandaloneSnapshot> {
-  if (section.label !== "standalone-frozen-source" || section.byteLength !== section.bytes.byteLength || hash(Uint8Array.from(section.bytes)) !== section.digest) {
+  if (section.label !== STANDALONE_FROZEN_SOURCE_SECTION || section.byteLength !== section.bytes.byteLength || hash(Uint8Array.from(section.bytes)) !== section.digest) {
     return fail("frozen successor source section identity differs from its exact bytes");
   }
   const decoded = parseBoundedReviewerJson(Uint8Array.from(section.bytes), SUCCESSOR_CONTEXT_PAYLOAD_BYTES);

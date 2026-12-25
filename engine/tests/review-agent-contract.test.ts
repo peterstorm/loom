@@ -6,7 +6,8 @@ import { REVIEW_SUB_AGENTS, BASE_WAVE_REVIEW_AGENTS, isReviewAgent } from "../sr
 import { resolveReviewFindings, resolveTaskReviewFindings } from "../src/core/review-output";
 import type { ReviewRun } from "../src/types";
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ContextPacket } from "../src/core/context-packets";
-import { STANDALONE_FROZEN_SOURCE_SECTION } from "../src/core/citable-source";
+import { frozenSourceFile } from "../src/core/frozen-source-file";
+import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../src/core/standalone-frozen-source";
 import {
   REVIEWER_PAYLOAD_SCHEMA_V6, REVIEWER_PROTOCOL_V6, REVIEWER_WIRE_CONTRACT_EXAMPLE_V6, reviewerPayloadSchemaV6For, standaloneRequestProtocol,
 } from "../src/core/reviewer-contract";
@@ -184,7 +185,7 @@ describe("every archived v1 REVIEW_SUB_AGENT retains the Machine Summary contrac
 
 /** `scope` as its packet freezes it: each file has `lines` lines. */
 const frozenSource = (scope: readonly string[], lines: number) => value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION,
-  JSON.stringify({ files: scope.map((path) => ({ path, kind: "text", content: "a line\n".repeat(lines) })) })));
+  renderStandaloneFrozenSource("a".repeat(40), scope.map((path) => frozenSourceFile(path, Buffer.from("a line\n".repeat(lines)))))));
 
 /** Independent in-memory publication bytes, parsed by the real issuance boundary. */
 function issuedContract(role: string, version: 1 | 6, scope: readonly string[] = ["src/x.ts"], lines = 100) {

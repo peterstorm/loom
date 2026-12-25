@@ -2,12 +2,12 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { z } from "zod/v4";
 import {
-  STANDALONE_V3_ENVELOPE_HINT, findingsEntryDraft, parseReviewerPayloadV2, parseReviewerPayloadV6, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4, parseWaveReviewerPayloadV5,
+  CITATION_RULE, STANDALONE_V3_ENVELOPE_HINT, findingsEntryDraft, parseReviewerPayloadV2, parseReviewerPayloadV6, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4, parseWaveReviewerPayloadV5,
   renderReviewerPayloadDiagnostic, renderReviewerWireContract, withoutNullAdvisoryBases,
 } from "../../src/core/reviewer-protocol";
 import { REVIEWER_WIRE_CONTRACT_EXAMPLE_V3, STANDALONE_SUCCESSOR_ROSTER_RULE } from "../../src/core/standalone-lineage-contract";
 import {
-  REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PAYLOAD_LIMITS,
+  CITATION_FORMS, REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PAYLOAD_LIMITS,
   REVIEWER_PAYLOAD_SCHEMA_V2, REVIEWER_IMPACT_RUBRIC_V1, REVIEWER_WIRE_CONTRACT_EXAMPLE_V2, reviewerPayloadV2Schema,
   REVIEWER_PAYLOAD_SCHEMA_V6, REVIEWER_WIRE_CONTRACT_EXAMPLE_V6,
   WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V6,
@@ -371,7 +371,7 @@ describe("authoritative generated wire contract", () => {
     // #185), and the v5 and v4 Wave sections only how they differ from v6 and
     // their examples (ADR-0128, ADR-0084; both stay while a Wave Gate
     // registered under them can still issue). Measured at 16153 bytes before
-    // v6 and at 23163 with it (ADR-0180): 3887 of those are the compact v6
+    // v6 and at 23550 with it (ADR-0180): 3887 of those are the compact v6
     // schema's typed citations and its two arms, over the v2 schema's one.
     expect(bytes(rendered).length).toBeLessThanOrEqual(23 * 1024);
     expect(rendered).toContain(STANDALONE_SUCCESSOR_ROSTER_RULE);
@@ -405,6 +405,19 @@ describe("authoritative generated wire contract", () => {
       expect(finding.file).not.toBeNull();
       expect(finding.line).not.toBeNull();
     }
+  });
+  it("says of every citation form whether it is verified or checked by form only, and what a verdict may cite outside the scope (ADR-0180)", () => {
+    const line = (lead: string): string => renderReviewerWireContract().split("\n").find((candidate) => candidate.startsWith(lead)) ?? "";
+    const named = (text: string): ReadonlySet<string> => new Set([...text.matchAll(/`([a-z-]+)`/g)].map(([, name]) => name!));
+    const verified = named(line("- Verified: "));
+    const formOnly = named(line("- By form only: "));
+    const kinds = new Set(Object.values(CITATION_FORMS).flatMap((forms) => forms.map(({ kind }) => kind)));
+    for (const kind of kinds) expect(verified.has(kind) || formOnly.has(kind), kind).toBe(true);
+    // A document outside the scope and a requirement without an issued list are the two forms checked either way.
+    expect([...kinds].filter((kind) => verified.has(kind) && formOnly.has(kind)).sort()).toEqual(["document", "requirement"]);
+    expect(formOnly).toContain("outside-scope");
+    expect(formOnly).toContain("unanchored");
+    expect(CITATION_RULE).toContain("a verdict's `outside-scope` may name only the prior Finding's own file");
   });
   it("generates strict objects and explains byte/cross-field/issuance constraints", () => {
     const schema = JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V2);

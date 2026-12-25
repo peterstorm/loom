@@ -181,20 +181,20 @@ describe("a v6 run's cited ledger through staging, finalization and reload (ADR-
 
   type StoredRun = { reviewer_protocol: unknown; evidence: [{ protocolVersion: number;
     prior_assessments: [Record<string, unknown>]; new_findings: [Record<string, unknown>] }] };
-  it.each<[string, (stored: Readonly<{ run: StoredRun }>) => void]>([
-    ["a verdict that lost its citations", ({ run }) => { delete run.evidence[0].prior_assessments[0].fixedAt; }],
-    ["an empty citation list", ({ run }) => { run.evidence[0].prior_assessments[0].fixedAt = []; }],
-    ["a not_assessed vote", ({ run }) => { run.evidence[0].prior_assessments[0] = { ...storedNotAssessed("code-reviewer-1") }; }],
-    ["a finding stored as uncited", ({ run }) => { run.evidence[0].new_findings[0].protocolVersion = 2; }],
-    ["evidence stored as uncited", ({ run }) => { run.evidence[0].protocolVersion = 2; }],
-    ["a run said to be a v5 one", ({ run }) => { run.reviewer_protocol = WAVE_REVIEWER_PROTOCOL_V5; }],
+  it.each<[string, (run: StoredRun) => void]>([
+    ["a verdict that lost its citations", (run) => { delete run.evidence[0].prior_assessments[0].fixedAt; }],
+    ["an empty citation list", (run) => { run.evidence[0].prior_assessments[0].fixedAt = []; }],
+    ["a not_assessed vote", (run) => { run.evidence[0].prior_assessments[0] = { ...storedNotAssessed("code-reviewer-1") }; }],
+    ["a finding stored as uncited", (run) => { run.evidence[0].new_findings[0].protocolVersion = 2; }],
+    ["evidence stored as uncited", (run) => { run.evidence[0].protocolVersion = 2; }],
+    ["a run said to be a v5 one", (run) => { run.reviewer_protocol = WAVE_REVIEWER_PROTOCOL_V5; }],
   ])("refuses at load a staged v6 run with %s", (_name, corrupt) => {
     const task = citedLifecycleTask();
     const staged = recordReviewRunEvidence(task, PACKET, 3, citedEvidence(task, AGENTS[0], "resolved_by_remediation"));
     if (!staged.ok) throw new Error(staged.error);
     const raw = JSON.parse(JSON.stringify(graph(staged.task)));
     expect(parseTaskGraph(structuredClone(raw)).ok).toBe(true);
-    corrupt({ run: raw.tasks[0].review_run });
+    corrupt(raw.tasks[0].review_run);
     expect(parseTaskGraph(raw).ok).toBe(false);
   });
 

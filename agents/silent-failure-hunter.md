@@ -73,7 +73,7 @@ A payload that fails the issued schema is refused and costs your one retry. Chec
 - `execution-trace` evidence has `kind`, `preconditions`, `steps`, `observed`, `expected` and `reference`. `reproduction` evidence has `kind`, `execution` (`"not-executed"` or `"reviewer-reported"`), `setup`, `input`, `observed`, `expected` and `reference`. Only `reproduction` takes an `execution` key, and no object takes a key the schema does not list.
 - A critical carries the whole `basis`: `evidence`, `violatedContract`, `consequence`, `truthConfidence` (0–100) and `severityRationale`. An advisory carries `reason`; its `basis` is complete or absent, never null or partial.
 - Each finding makes one assertion and names its file and line. `file: null` requires `line: null`; use it only when the assertion has no single location in the frozen scope.
-- With `"schemaVersion": 6`, every `reference` and every entry of `fixedAt` and `counterEvidence` is a citation object, never a string. Open the frozen file and read the line number from it: the engine refuses a line, a heading or an ID that is not there, and the whole payload with it.
+- With `"schemaVersion": 6`, every `reference` and every entry of `fixedAt` and `counterEvidence` is a citation object, never a string. Open the frozen file and read the line number from it: the engine refuses a line or a heading a frozen-scope file does not have, and a requirement ID that is not in the issued list, and the whole payload with it. It does not verify a place outside the scope, so open that file yourself.
 - No findings is `"findings": []`. Everything you have to say goes in the payload's fields: no summary, score or report beside it.
 <!-- reviewer-preflight:end -->
 
@@ -158,9 +158,12 @@ A Wave request is refused this shape: its payload is `"kind": "wave-review"` wit
 
 ## Citations (schemaVersion 6)
 
-The engine checks every citation against what this request issued: a cited line must exist in a file of the frozen scope, and every other form is refused when it is not true of that scope. A citation that does not hold refuses the whole payload, and the retry names it. Never invent a place.
+The engine checks a citation into the frozen scope against the frozen bytes, and a requirement ID against the issued list, if any. Anything else is checked by form only, so read it yourself; a verdict's `outside-scope` may name only the prior Finding's own file. A citation that fails refuses the whole payload, and the retry names it. Never invent a place.
 
-- `fixedAt`, required with `resolved_by_remediation`: a non-empty list of {"kind":"line","file":"src/a.ts","line":42} or {"kind":"absent-file","file":"src/deleted.ts"} or {"kind":"removed-code","file":"src/a.ts","text":"the exact deleted code"} or {"kind":"outside-scope","file":"src/caller.ts","line":7}. A fix that deleted code has no line: cite `removed-code` or `absent-file`.
+- Verified: `line`, `absent-file`, `removed-code` (line endings ignored), a scoped `document` (a Markdown heading outside code blocks), and `requirement` when the packet has a `citable-requirements` section.
+- By form only: `outside-scope` (never a scoped file), any other `document`, `unanchored`, and `requirement` without that section.
+
+- `fixedAt`, required with `resolved_by_remediation`: a non-empty list of {"kind":"line","file":"src/a.ts","line":42} or {"kind":"absent-file","file":"src/deleted.ts"} or {"kind":"removed-code","file":"src/a.ts","text":"the exact deleted code"} or {"kind":"outside-scope","file":"src/caller.ts","line":7}. For deleted code, cite `removed-code` or `absent-file`.
 - `counterEvidence`, required with `still_present`: a non-empty list of {"kind":"line","file":"src/a.ts","line":42} or {"kind":"absent-file","file":"src/deleted.ts"} or {"kind":"outside-scope","file":"src/caller.ts","line":7}.
 - `basis.evidence.reference`: one of {"kind":"line","file":"src/a.ts","line":42} or {"kind":"absent-file","file":"src/deleted.ts"} or {"kind":"outside-scope","file":"src/caller.ts","line":7}.
 - `basis.violatedContract.reference`: one of {"kind":"line","file":"src/a.ts","line":42} or {"kind":"document","file":"rules/architecture.md","section":"Heading text"} or {"kind":"requirement","id":"FR-001"} or {"kind":"outside-scope","file":"src/caller.ts","line":7} or {"kind":"unanchored","source":"ECMAScript Array.prototype.sort"}.

@@ -3,12 +3,8 @@
  * this volume never loads a predecessor or drives program publication.
  */
 import { createHash } from 'node:crypto';
-import { isExactGitSha } from '../../../core/git-sha';
-import {
-  parseStandaloneReviewedSource,
-  type StandaloneReviewedSource,
-  type StandaloneReviewedSourceFile,
-} from '../../../core/review-authority-receipt';
+import { parseStandaloneReviewedSource, type StandaloneReviewedSource } from '../../../core/review-authority-receipt';
+import { parseStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from '../../../core/standalone-frozen-source';
 import type { FrozenStandaloneReviewAuthority, PreparedStandaloneSuccessor } from '../../../core/standalone-review-model';
 import { admitStandaloneSuccessorReviewer } from '../../../core/standalone-successor-reviewer';
 import { standaloneCurrentPanelCriticals } from '../../../core/standalone-refutation-panel';
@@ -171,69 +167,27 @@ function parseScopePacketAuthority(bytes: Iterable<number>):
   }
 }
 
-function parseReviewedSource(bytes: Iterable<number>, scope: readonly string[], sourceVersion: 1 | 2 = 1):
+/** The attestation of the frozen source in `bytes`: of the version its program writes, and over exactly the registered scope, in its order. */
+function parseReviewedSource(bytes: Iterable<number>, scope: readonly string[], sourceVersion: 1 | 2):
   | Readonly<{ ok: true; value: StandaloneReviewedSource }>
   | Readonly<{ ok: false; message: string }> {
-  const malformed = (message: string) => Object.freeze({ ok: false as const, message });
+  const malformed = (message: string) => Object.freeze({ ok: false as const, message: `${STANDALONE_FROZEN_SOURCE_SECTION} context section ${message}` });
   try {
-    const raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes))) as unknown;
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-      return malformed("standalone-frozen-source context section must be an object");
-    }
-    const record = raw as Record<string, unknown>;
-    if (!exactObject(record, ["files", "headRevision", "schemaVersion"]) ||
-        record.schemaVersion !== sourceVersion || !isExactGitSha(record.headRevision) ||
-        !Array.isArray(record.files) || record.files.length !== scope.length) {
-      return malformed("standalone-frozen-source context section is malformed");
-    }
-    const files: StandaloneReviewedSourceFile[] = [];
-    for (const [index, rawFile] of record.files.entries()) {
-      if (typeof rawFile !== "object" || rawFile === null || Array.isArray(rawFile)) {
-        return malformed(`standalone-frozen-source file ${index} must be an object`);
-      }
-      const file = rawFile as Record<string, unknown>;
-      if (file.path !== scope[index] || typeof file.kind !== "string") {
-        return malformed(`standalone-frozen-source file ${index} does not match the registered scope`);
-      }
-      if (file.kind === "absent") {
-        if (!exactObject(file, ["byteLength", "digest", "kind", "path"]) ||
-            file.digest !== null || file.byteLength !== 0) {
-          return malformed(`standalone-frozen-source absent file ${index} is malformed`);
-        }
-        files.push(Object.freeze({ path: file.path as string, kind: "absent", digest: null, byteLength: 0 }));
-        continue;
-      }
-      let contentKey: "content" | "contentBase64" | null = null;
-      if (file.kind === "text") contentKey = "content";
-      else if (file.kind === "binary") contentKey = "contentBase64";
-      if (contentKey === null || typeof file.digest !== "string" || !/^[0-9a-f]{64}$/.test(file.digest) ||
-          !Number.isSafeInteger(file.byteLength) || (file.byteLength as number) < 0 || typeof file[contentKey] !== "string" ||
-          !exactObject(file, ["byteLength", contentKey, "digest", "kind", "path", ...(sourceVersion === 2 ? ["mode"] : [])]) ||
-          (sourceVersion === 2 && file.mode !== "100644" && file.mode !== "100755")) {
-        return malformed(`standalone-frozen-source file ${index} is malformed`);
-      }
-      const content = file[contentKey] as string;
-      const sourceBytes = file.kind === "text" ? Buffer.from(content, "utf8") : Buffer.from(content, "base64");
-      if ((file.kind === "binary" && sourceBytes.toString("base64") !== content) ||
-          sourceBytes.byteLength !== file.byteLength ||
-          createHash("sha256").update(sourceBytes).digest("hex") !== file.digest) {
-        return malformed(`standalone-frozen-source file ${index} content does not match its digest and length`);
-      }
-      files.push(Object.freeze({
-        path: file.path as string,
-        kind: "file",
-        digest: file.digest,
-        byteLength: file.byteLength as number,
-      }));
-    }
+    const raw: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes)));
+    const source = parseStandaloneFrozenSource(raw);
+    if (!source.ok) return malformed(`is malformed: ${source.error}`);
+    const { schemaVersion, headRevision, files } = source.value;
+    if (schemaVersion !== sourceVersion) return malformed(`has schema version ${schemaVersion}, not ${sourceVersion}`);
+    if (!canonicalStructuralEquals(files.map(({ path }) => path), scope)) return malformed("does not match the registered scope");
     // The attestation is minted through the receipt codec the bridge consumer
     // parses with, so the producer can only build what the consumer accepts.
-    const attested = parseStandaloneReviewedSource({ schemaVersion: 1, headRevision: record.headRevision, files });
+    const attested = parseStandaloneReviewedSource({ schemaVersion: 1, headRevision, files: files.map(({ path, kind, digest, byteLength }) =>
+      ({ path, kind: kind === "absent" ? "absent" : "file", digest, byteLength })) });
     return attested === null
-      ? malformed("standalone-frozen-source context section does not form a reviewed-source attestation")
+      ? malformed("does not form a reviewed-source attestation")
       : Object.freeze({ ok: true as const, value: attested });
   } catch (error) {
-    return malformed(`standalone-frozen-source context section is invalid: ${error instanceof Error ? error.message : String(error)}`);
+    return malformed(`is invalid: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -288,11 +242,11 @@ export function readStandaloneReviewedSource(
     const packet = registration.schemaVersion === 3 ? handle.readStandaloneSuccessorContext(request.contextDigest, maximumBytes)
       : handle.readContext(request.contextDigest);
     if (!packet.ok) return Object.freeze({ ok: false, message: packet.error.message });
-    const sections = [...packet.value.fixedContext, ...packet.value.variableContext].filter(({ label }) => label === "standalone-frozen-source");
+    const sections = [...packet.value.fixedContext, ...packet.value.variableContext].filter(({ label }) => label === STANDALONE_FROZEN_SOURCE_SECTION);
     if (sections.length !== 1) {
       return Object.freeze({
         ok: false,
-        message: `context ${request.contextDigest} must contain exactly one standalone-frozen-source section`,
+        message: `context ${request.contextDigest} must contain exactly one ${STANDALONE_FROZEN_SOURCE_SECTION} section`,
       });
     }
     if (sectionDigest !== null && sections[0].digest !== sectionDigest) {

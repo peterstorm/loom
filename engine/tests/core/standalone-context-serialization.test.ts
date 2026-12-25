@@ -3,6 +3,7 @@ import fc from "fast-check";
 import { buildStandaloneReviewerContextPacketV3, encodeByteSection, serializeStandaloneReviewerContextPacketV3 } from "../../src/core/context-packets";
 import { parseRequestId } from "../../src/core/orchestration-contract";
 import { admitStandaloneSuccessorPacketSize, standaloneSuccessorPackets } from "../../src/handlers/helpers/programs/standalone-successor-source";
+import { renderSuccessorFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
 import { prepareStandaloneLineageSource, prepareStandaloneSuccessor } from "../../src/core/standalone-review";
 import { standaloneFixture } from "../fixtures/standalone-remediation-authority";
 import { wrapStandalonePanelLine } from "../../src/orchestration/standalone-panel-context";
@@ -53,11 +54,8 @@ describe("immutable successor section serialization", () => {
       snapshot: prior.scope.map(path => ({ kind: "absent", path })),
       reviewers: prior.reviewers,
     })), { kind: "historical-decision-unavailable" }));
-    const current = value(encodeByteSection("standalone-frozen-source", JSON.stringify({
-      schemaVersion: 2,
-      headRevision: "a".repeat(40),
-      files: prepared.snapshot.map(({ path }) => ({ path, kind: "absent", digest: null, byteLength: 0 })),
-    })));
+    const current = value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, renderSuccessorFrozenSource("a".repeat(40),
+      prepared.snapshot.map(({ path }) => ({ path, kind: "absent", digest: null, byteLength: 0 })))));
     const amplified = Array.from({ length: 24 }, (_, index) =>
       value(encodeByteSection(`amplified-${index}`, "😀".repeat(43_510))));
 

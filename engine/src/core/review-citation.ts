@@ -1,30 +1,33 @@
 /**
  * Whether a v6 reviewer's citations hold (ADR-0180): each one checked against
  * what the request it answers was issued, which is the frozen scope, the bytes
- * frozen of it and the IDs of the Spec Index. The grammar of a citation is the
- * reviewer wire contract's; this module owns what makes one true.
+ * frozen of it, the IDs of the Spec Index and the file each issued prior
+ * Finding names. The grammar of a citation is the reviewer wire contract's;
+ * this module owns what makes one true.
  *
- * Two forms name what the engine holds no bytes of, and are admitted on their
- * form alone: `document` outside the scope, and `outside-scope`. A finding's
- * reference may take either, because a contract or a caller can live anywhere
- * in the repository. A verdict decides whether a Finding retires, so its
- * `outside-scope` citation may name only the file the prior Finding itself
- * names, which a Task's changed file list can have left behind. `unanchored`
- * is the one untyped form.
+ * Four forms name what the engine has nothing to compare with, and are
+ * admitted on their form alone: `outside-scope`, `document` outside the scope,
+ * `requirement` when the request was issued no list of IDs, and `unanchored`,
+ * the one untyped form. A finding's reference may take them, because a
+ * contract or a caller can live anywhere in the repository. A verdict decides
+ * whether a Finding retires, so its `outside-scope` citation may name only the
+ * file the prior Finding itself names, which a Task's changed file list can
+ * have left behind.
  *
  * Pure module: the caller hands it the bytes. A plain switch, not ts-pattern,
  * so the audited reviewer closure can hold it.
  */
-import { escapedByteLength, escapedPrefix, oneLine } from "./json-escaped-bytes";
+import type { FrozenSourceFile } from "./frozen-source-file";
+import { escapedByteLength, escapedWithin, oneLine } from "./json-escaped-bytes";
 import { canonicalRecord, type NonEmpty } from "./orchestration-contract/identity";
 import { scopeCovers } from "./path-coverage";
-import type { CitationDefect, InvalidCitations, PriorFindingVerdictV6, ReviewCitation, ReviewerDraftV6 } from "./reviewer-contract";
+import type {
+  CitationDefect, CitationPlace, InvalidCitations, PriorFindingVerdictV6, ReviewCitation, ReviewerDraftV6,
+} from "./reviewer-contract";
 
-/** One file of the frozen scope, as its packet froze it. */
-export type CitableFile =
-  | Readonly<{ kind: "absent" }>
-  | Readonly<{ kind: "text"; content: string }>
-  | Readonly<{ kind: "binary"; bytes: Uint8Array }>;
+type ContentOf<F> = F extends FrozenSourceFile ? Omit<F, "path" | "digest" | "byteLength"> : never;
+/** What a packet froze of one file of the scope. */
+export type CitableFile = ContentOf<FrozenSourceFile>;
 
 /** The specification IDs a request was issued, or that it was issued no list of them. */
 export type CitableRequirements = Readonly<{ kind: "issued"; ids: ReadonlySet<string> }> | Readonly<{ kind: "not-issued" }>;
@@ -35,6 +38,8 @@ export type CitableSource = Readonly<{
   /** Every file the scope holds, by path: a scoped directory is present as its files. */
   files: ReadonlyMap<string, CitableFile>;
   requirements: CitableRequirements;
+  /** The file each issued prior Finding names, null when it names none. Holds every issued ID; empty when none was issued. */
+  priorFiles: ReadonlyMap<string, string | null>;
 }>;
 
 /** The parts of a v6 payload that carry citations. */
@@ -46,13 +51,12 @@ type CitingPayload = Readonly<{
 /** Whether a citation may name every file outside the scope, or only the one its prior Finding names. */
 type OutsideScope = Readonly<{ kind: "any-file" }> | Readonly<{ kind: "finding-file"; file: string | null }>;
 
-const NEWLINE = 0x0a;
-
 /** Lines as an editor numbers them: a final newline ends the last line and starts none, and an empty file has line 1. */
 function lineCount(file: Exclude<CitableFile, { kind: "absent" }>): number {
-  const newlines = file.kind === "text" ? file.content.split("\n").length - 1 : file.bytes.filter((byte) => byte === NEWLINE).length;
-  const closed = file.kind === "text" ? file.content.endsWith("\n") : file.bytes.at(-1) === NEWLINE;
-  return closed ? newlines : newlines + 1;
+  // One character per byte, so a binary file's newlines are counted as a text file's are.
+  const content = file.kind === "text" ? file.content : Buffer.from(file.contentBase64, "base64").toString("latin1");
+  const newlines = content.split("\n").length - 1;
+  return content.endsWith("\n") ? newlines : newlines + 1;
 }
 
 type Scoped<F> = Readonly<{ ok: true; file: F }> | Readonly<{ ok: false; problem: string }>;
@@ -89,12 +93,20 @@ function absentFileProblem(path: string, source: CitableSource): string | null {
   return frozen.file.kind === "absent" ? null : `${path} exists in the frozen snapshot`;
 }
 
+/** `text` with every line ending as one newline. */
+const unixLines = (text: string): string => text.replace(/\r\n?/g, "\n");
+
+/**
+ * Compared without regard to line endings, which a reviewer's tools may have
+ * changed, and with a newline at both ends of the file, so code copied with
+ * the newline around it is found on the first and the last line too.
+ */
 function removedCodeProblem(path: string, code: string, source: CitableSource): string | null {
   const frozen = frozenFile(path, source);
   if (!frozen.ok) return frozen.problem;
   if (frozen.file.kind === "absent") return null;
   if (frozen.file.kind === "binary") return binaryText(path);
-  return frozen.file.content.includes(code) ? `${path} still contains that code` : null;
+  return `\n${unixLines(frozen.file.content)}\n`.includes(unixLines(code)) ? `${path} still contains that code` : null;
 }
 
 function outsideScopeProblem(path: string, source: CitableSource, outside: OutsideScope): string | null {
@@ -106,15 +118,35 @@ function outsideScopeProblem(path: string, source: CitableSource, outside: Outsi
     : `${path} is neither in the frozen review scope nor the file this prior Finding names (${outside.file ?? "it names none"})`;
 }
 
-/** The text of every ATX heading of a Markdown document, without its marks. */
-const headings = (content: string): readonly string[] =>
-  [...content.matchAll(/^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*\r?$/gmu)].map(([, heading]) => heading);
+const MARKDOWN_PATH = /\.(?:md|mdx|markdown)$/i;
+/** A line that opens or closes a fenced code block, and what follows its marks. An opening backtick line holds no other backtick. */
+const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$/;
+const HEADING = /^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+
+/** The text of every ATX heading of a Markdown document, without its marks. A line of a fenced code block is no heading. */
+function headings(content: string): readonly string[] {
+  const found: string[] = [];
+  let fence: string | null = null;
+  for (const line of unixLines(content).split("\n")) {
+    const [, marks, rest] = FENCE.exec(line) ?? [null, null, ""];
+    if (fence === null) {
+      const heading = HEADING.exec(line);
+      if (heading !== null) found.push(heading[1]);
+      fence = marks;
+    } else if (marks?.startsWith(fence) && rest.trim() === "") {
+      // Closed by the same mark, at least as many of it, and nothing after.
+      fence = null;
+    }
+  }
+  return found;
+}
 
 function documentProblem(path: string, section: string, source: CitableSource): string | null {
   // A rule document outside the scope: the engine holds no bytes of it, so only its form was checked.
   if (!scopeCovers(source.scope, path)) return null;
   const existing = existingFile(path, source);
   if (!existing.ok) return existing.problem;
+  if (!MARKDOWN_PATH.test(path)) return `${path} is not a Markdown file, so it has no headings to check; cite a line of it`;
   if (existing.file.kind === "binary") return binaryText(path);
   return headings(existing.file.content).includes(section.trim()) ? null : `${path} has no heading ${quoted(section)}`;
 }
@@ -136,8 +168,6 @@ function citationProblem(citation: ReviewCitation, source: CitableSource, outsid
   }
 }
 
-const pointerSegment = (key: string): string => key.replace(/~/g, "~0").replace(/\//g, "~1");
-
 /** One citation of a payload with everything a check of it needs. */
 type PlacedCitation = Omit<CitationDefect, "problem"> & Readonly<{ outside: OutsideScope }>;
 
@@ -145,17 +175,16 @@ function verdictCitations(findingId: string, verdict: PriorFindingVerdictV6, fil
   const [field, citations] = verdict.verdict === "resolved_by_remediation"
     ? ["fixedAt", verdict.fixedAt] as const : ["counterEvidence", verdict.counterEvidence] as const;
   return citations.map((citation, index) => ({
-    path: `/prior_findings/${pointerSegment(findingId)}/${field}/${index}`,
-    subject: { kind: "prior-finding", findingId }, citation, outside: { kind: "finding-file", file },
+    place: { kind: "prior-finding", findingId, field, index }, citation, outside: { kind: "finding-file", file },
   }));
 }
 
-function draftCitations({ basis }: ReviewerDraftV6, index: number): readonly PlacedCitation[] {
+function draftCitations({ basis }: ReviewerDraftV6, finding: number): readonly PlacedCitation[] {
   if (basis === undefined) return [];
-  const placed = { subject: { kind: "new-finding", index }, outside: { kind: "any-file" } } as const;
+  const outside = { kind: "any-file" } as const;
   return [
-    { ...placed, path: `/findings/${index}/basis/evidence/reference`, citation: basis.evidence.reference },
-    { ...placed, path: `/findings/${index}/basis/violatedContract/reference`, citation: basis.violatedContract.reference },
+    { place: { kind: "new-finding", finding, field: "evidence.reference" }, citation: basis.evidence.reference, outside },
+    { place: { kind: "new-finding", finding, field: "violatedContract.reference" }, citation: basis.violatedContract.reference, outside },
   ];
 }
 
@@ -172,13 +201,12 @@ function sourceFor(outside: OutsideScope, source: CitableSource): CitableSource 
 
 /**
  * Every citation of `payload` that does not hold, its verdicts' first, each in
- * payload order. `priorFiles` is the file each issued prior Finding names.
+ * payload order. The payload answers issued prior Findings only, which its
+ * parse has proved.
  */
-export function citationDefects(
-  payload: CitingPayload, source: CitableSource, priorFiles: ReadonlyMap<string, string | null>,
-): readonly CitationDefect[] {
+export function citationDefects(payload: CitingPayload, source: CitableSource): readonly CitationDefect[] {
   const placed = [
-    ...Object.entries(payload.prior_findings ?? {}).flatMap(([id, verdict]) => verdictCitations(id, verdict, priorFiles.get(id) ?? null)),
+    ...Object.entries(payload.prior_findings ?? {}).flatMap(([id, verdict]) => verdictCitations(id, verdict, source.priorFiles.get(id) ?? null)),
     ...payload.findings.flatMap(draftCitations),
   ];
   return placed.flatMap(({ outside, ...at }) => {
@@ -212,38 +240,56 @@ export function citationText(citation: ReviewCitation): string {
   }
 }
 
-/** Where a defect stands, in the reviewer's own words: the finding, then the field. */
-function placeText({ path, subject }: CitationDefect): string {
-  if (subject.kind === "new-finding") return `findings[${subject.index}] ${path.split("/").slice(-2).join(".")}`;
-  const [field, index] = path.split("/").slice(-2);
-  return `prior Finding ${subject.findingId} ${field}[${index}]`;
+const pointerSegment = (key: string): string => key.replace(/~/g, "~0").replace(/\//g, "~1");
+
+/** The JSON pointer of the citation at `place` in the payload that holds it. */
+export const citationPointer = (place: CitationPlace): string => place.kind === "prior-finding"
+  ? `/prior_findings/${pointerSegment(place.findingId)}/${place.field}/${place.index}`
+  : `/findings/${place.finding}/basis/${place.field.replace(".", "/")}`;
+
+/** `place` in the reviewer's own words: the finding, then the field. */
+const placeText = (place: CitationPlace): string => place.kind === "prior-finding"
+  ? `prior Finding ${place.findingId} ${place.field}[${place.index}]`
+  : `findings[${place.finding}] ${place.field}`;
+
+/**
+ * How many escaped bytes the listed defects may take, with whatever is named
+ * beside them. The lead sentence comes on top. What is left out is counted, so
+ * this is the only bound that ever cuts the list: the whole message stays well
+ * under the diagnostic's own (`REFUSAL_DIAGNOSTIC_BYTES`).
+ */
+export const DEFECT_LIST_BYTES = 2_048;
+/** The most of {@link DEFECT_LIST_BYTES} a defect that is no citation's may take. */
+const BESIDE_BYTES = DEFECT_LIST_BYTES / 2;
+
+/** One defect as one line: a cited path can hold any character a file name can. */
+const defectLine = ({ place, citation, problem: wrong }: CitationDefect): string =>
+  oneLine(`${placeText(place)} cites ${citationText(citation)}: ${wrong}`);
+
+/** The defects, in order, while they and the count of the others fit `budget`. The first is always listed, visibly cut when it alone is too long. */
+function defectList([first, ...others]: NonEmpty<CitationDefect>, budget: number): string {
+  const more = (unlisted: number): string => unlisted === 0 ? "" : ` (and ${unlisted} more)`;
+  let list = escapedWithin(defectLine(first), budget - escapedByteLength(more(others.length)));
+  for (const [index, defect] of others.entries()) {
+    const longer = `${list}; ${defectLine(defect)}`;
+    const unlisted = others.length - index - 1;
+    if (escapedByteLength(longer) + escapedByteLength(more(unlisted)) > budget) return `${list}${more(unlisted + 1)}`;
+    list = longer;
+  }
+  return list;
 }
 
 /**
- * How many escaped bytes the listed defects may take. With the lead sentence
- * and a payload diagnostic around it the refusal stays under the diagnostic's
- * own budget (`REFUSAL_DIAGNOSTIC_BYTES`), so no bound ever cuts its guidance.
+ * The one constructor of {@link InvalidCitations}. `beside` is another defect
+ * of the same payload, named first, because a retry is the last attempt and
+ * has to correct both.
  */
-const DEFECT_LIST_BYTES = 2_048;
-
-/** One defect as one line: a cited path can hold any character a file name can. */
-const defectLine = (defect: CitationDefect): string => oneLine(`${placeText(defect)} cites ${citationText(defect.citation)}: ${defect.problem}`);
-
-/** The defects, in order, while they fit {@link DEFECT_LIST_BYTES}; the rest counted. The first is always listed, cut to fit. */
-function defectList(defects: NonEmpty<CitationDefect>): string {
-  const lines = defects.map(defectLine);
-  const fits = lines.filter((_line, index) => escapedByteLength(lines.slice(0, index + 1).join("; ")) <= DEFECT_LIST_BYTES);
-  const listed = fits.length === 0 ? [escapedPrefix(lines[0], DEFECT_LIST_BYTES)] : fits;
-  const unlisted = lines.length - listed.length;
-  return `${listed.join("; ")}${unlisted === 0 ? "" : ` (and ${unlisted} more)`}`;
-}
-
-/** The one constructor of {@link InvalidCitations}: the refusal that names every defect. */
-export function invalidCitations(defects: NonEmpty<CitationDefect>): InvalidCitations {
+export function invalidCitations(defects: NonEmpty<CitationDefect>, beside: string | null = null): InvalidCitations {
+  const lead = beside === null ? "" : `${escapedWithin(oneLine(beside), BESIDE_BYTES)}; `;
   return canonicalRecord({
-    kind: "reviewer-protocol-failed", code: "invalid-citation", path: defects[0].path,
-    message: `${defects.length} citation(s) do not hold against what this review was issued. ` +
-      `Correct each one; never invent a place. ${defectList(defects)}`,
+    kind: "reviewer-protocol-failed", code: "invalid-citation", path: citationPointer(defects[0].place),
+    message: `${lead}${defects.length} citation(s) do not hold against what this review was issued. ` +
+      `Correct each one; never invent a place. ${defectList(defects, DEFECT_LIST_BYTES - escapedByteLength(lead))}`,
     defects,
   });
 }

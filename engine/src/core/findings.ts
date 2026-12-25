@@ -81,6 +81,8 @@ import {
 import { FINDING_SEVERITIES } from "./findings-shape";
 import type {
   CitedDraftFinding,
+  CitedReviewRun,
+  CurrentReviewRun,
   CurrentReviewRunEvidence,
   JudgedPriorFindingAssessment,
   LegacyDraftFinding,
@@ -996,6 +998,9 @@ function priorSelectionError(priorIds: readonly string[], active: readonly Findi
   return next === priorIds.length ? null : "must select active findings in their active order";
 }
 
+/** Whether a current run stores cited evidence. A descriptor nested in the run does not narrow the run by itself. */
+const isCitedRun = (run: CurrentReviewRun): run is CitedReviewRun => evidenceVersionOf(run.reviewer_protocol) === 6;
+
 /** How a run's stored ledgers are read, from the version its evidence is stored under. */
 function storedLedgerProtocol(version: EvidenceVersion | undefined): StoredLedgerProtocol {
   if (version === undefined) return "historical";
@@ -1800,11 +1805,11 @@ function retiringLedger(run: ReviewRun, findingId: string): ResolutionLedger | n
     const judged = rosterVotes(run.expected_agents, run.evidence, findingId);
     return judged === null ? null : { assessments: judged };
   }
-  if (evidenceVersionOf(run.reviewer_protocol) === 6) {
-    const cited = rosterVotes(run.expected_agents, run.evidence.flatMap((entry) => entry.protocolVersion === 6 ? [entry] : []), findingId);
+  if (isCitedRun(run)) {
+    const cited = rosterVotes(run.expected_agents, run.evidence, findingId);
     return cited === null ? null : { ledger: "cited", assessments: cited };
   }
-  const completed = rosterVotes(run.expected_agents, run.evidence.flatMap((entry) => entry.protocolVersion === 2 ? [entry] : []), findingId);
+  const completed = rosterVotes(run.expected_agents, run.evidence, findingId);
   return completed === null ? null : { ledger: "engine-completed", assessments: completed };
 }
 
@@ -1901,6 +1906,15 @@ function clearReviewEvidenceFailure(task: Task, agent: string): ReviewEvidenceCl
   };
 }
 
+/** `run` with one more reviewer's evidence, or null when it is not evidence of the version the run stores. */
+function withCurrentEvidence(run: CurrentReviewRun, raw: ReviewRunEvidence): CurrentReviewRun | null {
+  const evidence = parseCurrentRunEvidence(raw, evidenceVersionOf(run.reviewer_protocol), run.packet_id, run.generation);
+  if (isCitedRun(run)) {
+    return evidence?.protocolVersion === 6 ? Object.freeze({ ...run, evidence: Object.freeze([...run.evidence, evidence]) }) : null;
+  }
+  return evidence?.protocolVersion === 2 ? Object.freeze({ ...run, evidence: Object.freeze([...run.evidence, evidence]) }) : null;
+}
+
 /** Stage one reviewer atomically; activate changes only after the full roster lands. */
 export function recordReviewRunEvidence(
   task: Task,
@@ -1955,14 +1969,14 @@ export function recordReviewRunEvidence(
   }
   let nextRun: ReviewRun;
   if (run.reviewer_protocol !== undefined) {
-    const parsedEvidence = parseCurrentRunEvidence(evidence, evidenceVersionOf(run.reviewer_protocol), run.packet_id, run.generation);
-    if (parsedEvidence === null) return { ok: false, error: "current review requires current evidence" };
+    const staged = withCurrentEvidence(run, evidence);
+    if (staged === null) return { ok: false, error: "current review requires current evidence" };
     const currentSlot = run.slot_authority.find((candidate) => candidate.agent === evidence.agent);
     if (currentSlot === undefined || evidence.request_id !== currentSlot.request_id ||
         evidence.context_digest !== currentSlot.context_digest) {
       return { ok: false, error: "current evidence does not match issued request/context" };
     }
-    nextRun = Object.freeze({ ...run, evidence: Object.freeze([...run.evidence, parsedEvidence]) });
+    nextRun = staged;
   } else {
     if (evidence.protocolVersion !== undefined) return { ok: false, error: "legacy review cannot accept current evidence" };
     nextRun = { ...run, evidence: [...run.evidence, evidence] };

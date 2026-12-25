@@ -10,11 +10,13 @@ import { advisoryDisposition } from "../../src/core/advisory-disposition-wire";
 import { dispositionAnchor } from "../../src/core/advisory-anchor";
 import { preserveAcceptedReviewRunFindings, reviewRunError } from "../../src/core/findings";
 import type {
+  CitedDraftFinding,
+  CitedReviewRun,
   CurrentAcceptedReviewAuthority,
   CurrentReviewRun,
-  CurrentReviewRunEvidence,
   IssuedReviewRunSlotAuthority,
-  CitedDraftFinding,
+  UncitedDraftFinding,
+  UncitedReviewRun,
 } from "../../src/core/findings-shape";
 import { captureKey } from "../../src/core/harness-capture";
 import { parseArtifactDigest, parseOrchestrationRunId, type AgentRequestAuthority } from "../../src/core/orchestration-contract";
@@ -63,36 +65,38 @@ function issuedSlot(agent: string, seed: number, attempted: 1 | 2 = 1): IssuedRe
     request_id: `wave-request:${hex(seed, 32)}:${attempted}`, context_digest: hex(seed, 64) };
 }
 
-const CURRENT_CRITICAL: CitedDraftFinding = {
-  ...citedDraft({ ...REVIEWER_PAYLOAD_EXAMPLE_V2.findings.find(({ severity }) => severity === "critical")!, file: "src/t2.ts", line: 1 }),
-  protocolVersion: 6,
-};
+const CRITICAL_DRAFT = { ...REVIEWER_PAYLOAD_EXAMPLE_V2.findings.find(({ severity }) => severity === "critical")!, file: "src/t2.ts", line: 1 };
+const UNCITED_CRITICAL: UncitedDraftFinding = { ...CRITICAL_DRAFT, protocolVersion: 2 };
+const CURRENT_CRITICAL: CitedDraftFinding = { ...citedDraft(CRITICAL_DRAFT), protocolVersion: 6 };
 
-function evidenceFor(slot: IssuedReviewRunSlotAuthority, findings: readonly CitedDraftFinding[] = []): CurrentReviewRunEvidence {
-  return { protocolVersion: 6, agent: slot.agent, slot_id: slot.slot_id, attempted: slot.attempted,
-    request_id: slot.request_id, context_digest: slot.context_digest, prior_assessments: [], new_findings: findings };
-}
+const slotsOf = (accepted: readonly string[]): readonly IssuedReviewRunSlotAuthority[] =>
+  ROSTER.map((agent, index) => issuedSlot(agent, index + 1, accepted.includes(agent) ? 1 : 2));
+
+/** What each accepted slot of `slots` answered: the first of the roster reported `critical`, the rest nothing. */
+const answersOf = <F>(accepted: readonly string[], critical: F) => slotsOf(accepted).filter(({ agent }) => accepted.includes(agent))
+  .map((slot) => ({ agent: slot.agent, slot_id: slot.slot_id, attempted: slot.attempted, request_id: slot.request_id,
+    context_digest: slot.context_digest, prior_assessments: [], new_findings: slot.agent === ROSTER[0] ? [critical] : [] }));
 
 /** Run A's Review Run over T2: every roster slot but `exhausted` accepted. */
-function predecessorRun(
-  accepted: readonly string[],
-  overrides: Partial<CurrentReviewRun> = {},
-  bytes: ReviewedWorkspaceObservation = observe("T2", ["src/t2.ts"]),
-): CurrentReviewRun {
-  const slots = ROSTER.map((agent, index) => issuedSlot(agent, index + 1, accepted.includes(agent) ? 1 : 2));
-  const [first, ...rest] = slots;
+function predecessorRun(accepted: readonly string[], priorFindingIds: readonly string[] = []): CitedReviewRun {
+  const bytes = observe("T2", ["src/t2.ts"]);
+  const [first, ...rest] = slotsOf(accepted);
   return {
     generation: 0, packet_id: PACKET_A, head_sha: EPOCH_A,
-    expected_agents: ROSTER, prior_finding_ids: [],
+    expected_agents: ROSTER, prior_finding_ids: priorFindingIds,
     reviewer_protocol: REVIEWER_PROTOCOL_V6,
-    evidence: slots.filter(({ agent }) => accepted.includes(agent))
-      .map((slot) => evidenceFor(slot, slot.agent === ROSTER[0] ? [CURRENT_CRITICAL] : [])),
+    evidence: answersOf(accepted, CURRENT_CRITICAL).map((answer) => ({ ...answer, protocolVersion: 6 })),
     slot_authority: [first!, ...rest],
     workspace_scope: bytes.scope, workspace_head_sha: bytes.headSha,
     wave_gate_run_id: "run.previous", wave_gate_authority_digest: DIGEST_A,
-    ...overrides,
   };
 }
+
+/** The same run as v2 issued it, with v2 answers. */
+const v2PredecessorRun = (accepted: readonly string[]): UncitedReviewRun => ({
+  ...predecessorRun(accepted), reviewer_protocol: REVIEWER_PROTOCOL_V2,
+  evidence: answersOf(accepted, UNCITED_CRITICAL).map((answer) => ({ ...answer, protocolVersion: 2 })),
+});
 
 const implemented = (id: string, extra: Partial<TaskCommonMetadata> = {}): Task =>
   taskFixture({ id, description: `${id} work`, agent: "code-implementer-agent", wave: 1, depends_on: [],
@@ -176,12 +180,12 @@ describe("Wave Gate restart records the carry plan along the restart lineage", (
   });
 
   it("a v2-registered predecessor never carries into the v4 replacement (ADR-0084): today's full reset", () => {
-    const run = predecessorRun(accepted, { reviewer_protocol: REVIEWER_PROTOCOL_V2 });
+    const run = v2PredecessorRun(accepted);
     const prepared = restart(exhaustedWave({ run, t1: { accepted_review_authority: acceptanceT1({ reviewer_protocol: REVIEWER_PROTOCOL_V2 }) } }),
     observation(), previousRegistration(REVIEWER_PROTOCOL_V2));
     expect(prepared.registration.restart).toEqual({ previousRunId: "run.previous", exhaustedSlots: [`T2/${EXHAUSTED}`] });
     expect(prepared.graph.tasks[1]!.review_run).toBeUndefined();
-    expect(prepared.graph.tasks[1]!.findings).toMatchObject([{ ...CURRENT_CRITICAL, review_packet_id: PACKET_A }]);
+    expect(prepared.graph.tasks[1]!.findings).toMatchObject([{ ...UNCITED_CRITICAL, review_packet_id: PACKET_A }]);
   });
 
   it("a fully accepted Task whose derived roster differs from the roster its run issued is reissued", () => {
@@ -220,7 +224,7 @@ describe("carry admissibility: any drift means the Task is issued in full", () =
           carry: observation({ workspaces: [observe("T1", ["src/t1.ts"]), observe("T2", ["src/t2.ts", "src/t2b.ts"])] }) };
       }
       case "protocol":
-        return { state: exhaustedWave({ run: predecessorRun(accepted, { reviewer_protocol: REVIEWER_PROTOCOL_V2 }) }), carry: observation() };
+        return { state: exhaustedWave({ run: v2PredecessorRun(accepted) }), carry: observation() };
       case "acceptance-generation":
         return { state: exhaustedWave({ t1: { review_generation: 1 } }), carry: observation() };
       case "acceptance-head":
@@ -305,7 +309,7 @@ describe("a restart names each reviewed Task it did not carry, and why", () => {
   });
 
   it("names a predecessor under another protocol and an acceptance off the lineage", () => {
-    const run = predecessorRun(accepted, { reviewer_protocol: REVIEWER_PROTOCOL_V2 });
+    const run = v2PredecessorRun(accepted);
     expect(restart(exhaustedWave({ run }), observation(), previousRegistration(REVIEWER_PROTOCOL_V2)).notCarried).toEqual([
       { taskId: "T1", reason: { kind: "predecessor-protocol" } }, { taskId: "T2", reason: { kind: "predecessor-protocol" } },
     ]);
@@ -319,7 +323,7 @@ describe("a restart names each reviewed Task it did not carry, and why", () => {
     const dismissed = value(advisoryDisposition({ wave: 1, advisory: { kind: "finding", taskId: "T2", findingId: advice.id }, decision: "dismissed",
       reason: "false positive", target: null, anchor: dispositionAnchor(advice, observe("T2", ["src/t2.ts"]).artifacts) }));
     const withAdvice = (priorIds: readonly string[], dispositions?: TaskGraph["advisory_dispositions"]): TaskGraph => {
-      const state = exhaustedWave({ run: predecessorRun(accepted, { prior_finding_ids: priorIds }) });
+      const state = exhaustedWave({ run: predecessorRun(accepted, priorIds) });
       const [first, t2] = state.tasks;
       return { ...state, tasks: [first!, { ...t2!, findings: [advice], advisory_findings: [advice.claim] }],
         ...(dispositions === undefined ? {} : { advisory_dispositions: dispositions }) };

@@ -13,9 +13,9 @@ Fresh standalone reviews, fresh Wave Gate reviews, and the restart and orphan-re
 - `line` names a file of the frozen scope and a line that exists in it.
 - `absent-file` and `removed-code` state a fix made by deletion, where there is no line to name.
 - `outside-scope` names a file the scope does not hold. The engine has no bytes of it, so only its form is checked. A verdict may use it only for the file the prior Finding itself names.
-- `document`, `requirement` and `unanchored` name the violated contract: a Markdown heading, a specification ID, or a rule that has neither.
+- `document`, `requirement` and `unanchored` name the violated contract: a Markdown heading, a specification ID, or a rule that has neither. The heading is checked in a file of the frozen scope, and the ID against the list a Wave review is issued. A document outside the scope, an ID in a review without a list (every standalone review) and an `unanchored` source are checked by form only.
 
-One citation that does not hold refuses the whole payload with the code `invalid-citation`. The refusal names every wrong one, for example `prior Finding <id> fixedAt[0] cites src/x.ts:40: src/x.ts has 1 line(s) in the frozen snapshot, so it has no line 40`, and the retry shows it to the reviewer. A second failure exhausts the slot; no citation is ever admitted with less weight.
+One citation that does not hold refuses the whole payload with the code `invalid-citation`. The refusal counts the wrong ones and names as many as fit 2,048 bytes, for example `prior Finding <id> fixedAt[0] cites src/x.ts:40: src/x.ts has 1 line(s) in the frozen snapshot, so it has no line 40`, and the retry shows it to the reviewer. A second failure exhausts the slot; no citation is ever admitted with less weight.
 
 **What a finding carries.**
 
@@ -42,7 +42,7 @@ A verifier's task carries `LOOM_CONTEXT_PATH`, and for a schema-3 successor pane
 
 See [ADR-0022](adr/ADR-0022-engine-observed-standalone-read-coverage.md). Every
 fresh standalone review registers `readCoverage: loom-standalone-read-coverage v1`
-beside the unchanged v2 payload descriptor. A reviewer's result is admitted only
+beside the payload descriptor, v6 for a fresh review. A reviewer's result is admitted only
 after the engine itself observed that the reviewer was shown every unit of the
 scope's frozen diff. Issued v2 registrations without the policy, successor v3 and
 Wave Gate keep their exact admission.
