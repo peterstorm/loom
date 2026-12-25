@@ -139,6 +139,11 @@ describe("a task on claude", () => {
     expect(steps.map(({ name }) => name)).toEqual(["read", "read"]);
   });
 
+  it("sends an implementer whose run cannot even be set up to no other backend: its write grant is good for one", async () => {
+    const cwd = join(env.tempDir(), ".pi/worktrees/agent-gone");
+    expect(await claude("success", { agent: "code-implementer-agent", cwd })).toMatchObject({ outcome: "failed", errorMessage: expect.stringContaining("ENOENT"), outage: null, backendFailed: false });
+  });
+
   it("reports a missing login as the backend's outage", async () => {
     expect(await claude("no-login")).toMatchObject({ outcome: "failed", errorMessage: "Not logged in · Please run /login", outage: { reason: "login refused" }, backendFailed: true });
   });

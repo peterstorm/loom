@@ -47,7 +47,8 @@ same extension a Pi child loads, and the parent settles the run as it settles a 
 - **This is no wall against a hostile program.** The confined shell runs as the same user (`core/bash-confinement.ts`), so a
   program that sets out to could write into `claude`'s own output, or into the file a long output was moved to.
 - **It reads its project and writes only its worktree.** `--add-dir` names the project, so a plan that is not committed can be
-  read as a Pi child reads it. `claude` would let its tools write there too; the extension refuses that.
+  read as a Pi child reads it. `claude` would let its tools write there too; the extension refuses
+  that as it refuses a Pi child, whose one exception is a note in the project's retrospective folder.
 - **Nothing starts in the worktree but `claude`.** The process and the hook run on bun, which runs what a configuration file
   in its folder names. The child writes there, and could so answer for the hook.
 - **Every command starts at the root of the worktree,** as a Pi child's does. `claude` would carry a `cd` over to the next
@@ -64,7 +65,8 @@ same extension a Pi child loads, and the parent settles the run as it settles a 
 - **An unknown exit is a failure.** Pi reads a result without an error as exit 0.
 - **No second backend for one attempt.** The grant is spent when the run starts. A run that fails settles as an environment
   fault, and its retry chooses a route anew. A `claude` that never got to work, because the model does not exist or the
-  program breaks at once, counts as out for five minutes: the retries would otherwise all come back to it.
+  program breaks at once, counts as out for five minutes: the retries would otherwise all come back to it. Outages are kept per
+  program, so for that time subagents that only read lose it too, also where their target names another model.
 
 ## Consequences
 - A project that does not isolate its attempts keeps its implementers on Pi models.

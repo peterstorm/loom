@@ -17,6 +17,7 @@ export type FakeCall = Readonly<{
  * Like the real one it runs a command in a session of its own, and ends it when it is
  * asked to end itself, which takes a while: 2.1.354 needed 1.8 seconds.
  * `FAKE_CLAUDE_BREAKS` ends it before it works: `no-model` as the real one says it, `crash` without a word.
+ * `mute` keeps it from ever beginning.
  */
 const SCRIPT = `import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -51,6 +52,7 @@ const perform = async (tool, input) => {
   return run.status === 0 ? { tool_response: { stdout: run.stdout, stderr: run.stderr, interrupted: false } } : { error: "Exit code " + run.status + "\\n" + run.stdout + run.stderr, is_interrupt: false };
 };
 if (process.env.FAKE_CLAUDE_BREAKS === "crash") process.exit(7);
+if (process.env.FAKE_CLAUDE_BREAKS === "mute") await new Promise((next) => setTimeout(next, 60_000));
 emit({ type: "system", subtype: "init", model: option("--model") });
 if (process.env.FAKE_CLAUDE_BREAKS === "no-model") {
   emit({ type: "result", subtype: "success", is_error: true, api_error_status: 404, result: "There is no such model.", usage: {} });

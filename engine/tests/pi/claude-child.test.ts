@@ -75,7 +75,7 @@ const work = (calls: readonly FakeCall[], more: { task?: string; signal?: AbortS
   writeFileSync(at("calls"), JSON.stringify(calls));
   return runClaudeChild({ task: task.task, systemPrompt: SYSTEM_PROMPT, model: "opus", effort: "high", cwd: task.cwd!, limits: CLAUDE_CHILD_LIMITS, onStep: (step) => { steps.push(step); }, ...more });
 };
-const port = () => runCliWorker({ backend: "claude", agent: task.agent, tools: null, task: task.task, model: "opus", thinking: "high", systemPrompt: SYSTEM_PROMPT, cwd: task.cwd!, signal: undefined, onStep: () => undefined });
+const port = (signal?: AbortSignal) => runCliWorker({ backend: "claude", agent: task.agent, tools: null, task: task.task, model: "opus", thinking: "high", systemPrompt: SYSTEM_PROMPT, cwd: task.cwd!, signal, onStep: () => undefined });
 const settle = ({ report }: ClaudeChildEnd) => pi.emit("tool_result", {
   toolName: "subagent", toolCallId: "call-1", content: [],
   details: { results: [{ ...task, exitCode: report.kind === "messages" ? 0 : 1, messages: report.kind === "messages" ? report.messages : [] }] },
@@ -122,6 +122,18 @@ describe("a claude in the place of a Pi implementer", () => {
     const undo = applyEnvOverlayUntilRestored(env);
     try {
       expect(await port()).toMatchObject({ outcome: "failed", messages: null, backendFailed: false, errorMessage: expect.stringContaining(reason), outage: { reason: "could not start", until: expect.any(Number) } });
+    } finally { undo(); }
+  });
+
+  it("does not count claude as out when the parent aborts before it began", async () => {
+    writeFileSync(at("calls"), "[]");
+    const undo = applyEnvOverlayUntilRestored({ FAKE_CLAUDE_BREAKS: "mute" });
+    try {
+      const stop = new AbortController();
+      const ended = port(stop.signal);
+      while (!existsSync(at("log"))) await new Promise((next) => setTimeout(next, 25));
+      stop.abort();
+      expect(await ended).toMatchObject({ outcome: "aborted", outage: null, backendFailed: false });
     } finally { undo(); }
   });
 
