@@ -1,7 +1,7 @@
 /** Which attempts still matter (ADR-0167): the unfinished ones a Task's next attempt continues, and with each live one, those whose worktree is kept. */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { attemptsInUse, unfinishedAttempts } from "../../src/core/attempt-predecessors";
+import { attemptsInUse, attemptsToContinue, unfinishedAttempts } from "../../src/core/attempt-predecessors";
 import type { ImplementationAttemptSettlementReceipt } from "../../src/core/implementation-completion";
 import type { Task } from "../../src/types";
 import { attemptDigest } from "../fixtures/attempt-code-root";
@@ -17,13 +17,21 @@ const receipt = (transition: Transition, digit: string): ImplementationAttemptSe
 const receipts = (transitions: readonly Transition[]) =>
   fc.array(fc.tuple(fc.constantFrom(...transitions), fc.constantFrom(..."0123456789abcdef")).map(([transition, digit]) => receipt(transition, digit)), { maxLength: 6 });
 
-describe("attemptsInUse", () => {
-  /** The two facts the decision reads of a Task. */
-  const task = (live: string | null, history?: readonly ImplementationAttemptSettlementReceipt[]): Task => ({
-    ...(live === null ? {} : { active_implementation_attempt: { authorityDigest: attemptDigest(live) } }),
-    ...(history === undefined ? {} : { implementation_attempt_history: history }),
-  }) as Task;
+/** The two facts the decisions read of a Task. */
+const task = (live: string | null, history?: readonly ImplementationAttemptSettlementReceipt[]): Task => ({
+  ...(live === null ? {} : { active_implementation_attempt: { authorityDigest: attemptDigest(live) } }),
+  ...(history === undefined ? {} : { implementation_attempt_history: history }),
+}) as Task;
 
+describe("attemptsToContinue", () => {
+  it("names the live attempt before the unfinished ones, the newest first, and nothing for a Task never attempted", () => {
+    expect(attemptsToContinue(task("c", [receipt("retry-required", "a"), receipt("infrastructure-blocked", "b")]))).toEqual(["c", "b", "a"].map(attemptDigest));
+    expect(attemptsToContinue(task(null, [receipt("retry-required", "a")]))).toEqual([attemptDigest("a")]);
+    expect(attemptsToContinue(task(null))).toEqual([]);
+  });
+});
+
+describe("attemptsInUse", () => {
   it("keeps each live attempt and those a retry would continue, of every Task, and none a Task has finished", () => {
     expect(attemptsInUse([
       task("a", [receipt("retry-required", "b")]),

@@ -180,6 +180,22 @@ describe("planSpawnRoutes", () => {
     expect(plan.ok && rendered.ok && plan.value.launch).toEqual(rendered.ok ? [rendered.value.effective] : null);
   });
 
+  it("probes the scoped target of the one Agent a rule names, and the parent's route for its batch sibling", () => {
+    const config = routingConfig(
+      [
+        { id: "verifiers-use-muse", when: { parentClass: "local", workload: "subagent", agent: "review-verifier-agent" }, use: { kind: "named", target: "muse" } },
+        { id: "local-inherits", when: { parentClass: "local" }, use: { kind: "parent" } },
+      ],
+      { muse: { model: "desktop-muse/qwen3.8-27b", thinkingLevel: "medium" } },
+    );
+    const plan = planSpawnRoutes(
+      [{ ...request(LOCAL, "refutation"), role: "review-verifier-agent" }, request(LOCAL)],
+      { parentRef: LOCAL_PARENT, config, served: {} },
+    );
+    expect(plan.ok && plan.value.launch.map(({ provider, model }) => `${provider}/${model}`))
+      .toEqual(["desktop-muse/qwen3.8-27b", `${LOCAL_PARENT.provider}/${LOCAL_PARENT.model}`]);
+  });
+
   it("launches on the parent's own route when the rule inherits the parent", () => {
     const config = routingConfig([{ id: "local-inherits", when: { parentClass: "local" }, use: { kind: "parent" } }]);
     const parentRef = { provider: LOCAL.provider, model: "qwen3.8-27b" };
