@@ -51,6 +51,17 @@ describe("what a run reports", () => {
   });
 });
 
+describe("the name of an error", () => {
+  it.each([
+    ["the program's own word", { api_error: "no_credential", api_error_type: "authentication_error" }, "no_credential"],
+    ["the API's type", { api_error_type: "not_found_error" }, "not_found_error"],
+    ["how the run ended", { subtype: "error_max_turns" }, "error_max_turns"],
+    ["nothing, where the run only calls itself a success", {}, null],
+  ])("is %s", (_name, fields, expected) => {
+    expect(runOf(failed(fields)).end?.errorName).toBe(expected);
+  });
+});
+
 describe("one line", () => {
   it("counts thinking as an answer begun, and says nothing for lines it does not read", () => {
     expect(parseClaudeLine('{"type":"system","subtype":"thinking_tokens"}')).toEqual({ kind: "assistant", steps: [], contextTokens: null });

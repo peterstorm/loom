@@ -52,7 +52,7 @@ function repositoryAround(cwd: string): readonly string[] {
 
 export async function runClaudeTask({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: CliTaskRun): Promise<CliWorkerResult> {
   const realCwd = realpathSync.native(cwd);
-  const briefFolder = request.kind === "issued" ? mkdtempSync(join(tmpdir(), "loom-claude-brief-")) : null;
+  const briefFolder = request.kind === "issued" ? realpathSync.native(mkdtempSync(join(tmpdir(), "loom-claude-brief-"))) : null;
   try {
     const brief = request.kind === "issued" && briefFolder !== null
       ? cliWorkerBriefText(deliverCliWorkerBrief(briefFolder, task, request.identity))

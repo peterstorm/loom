@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,7 +20,8 @@ export function createAgyTestEnv(): AgyTestEnv {
   };
 
   const tempDir = (): string => {
-    const dir = mkdtempSync(join(tmpdir(), "loom-agy-test-"));
+    // The temp folder of macOS is reached through a link, and a worker is always given real paths.
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "loom-agy-test-")));
     temporaries.push(dir);
     return dir;
   };
