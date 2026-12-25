@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  captureContinuedArtifactBaseline,
   captureDeclaredArtifactBaseline,
   captureDeclaredArtifactBaselineAtRevision,
   changedDeclaredArtifactsSince,
@@ -59,6 +60,20 @@ describe("changedDeclaredArtifactsSinceRevision", () => {
     const { root } = repository();
     expect(() => changedDeclaredArtifactsSinceRevision(root, "0".repeat(40), ["unchanged.txt"]))
       .toThrow();
+  });
+});
+
+describe("captureContinuedArtifactBaseline", () => {
+  it("reads what the declared paths cover in the other tree, and every other artifact in this one", () => {
+    const [main, other] = [repository(), repository()];
+    for (const [{ root }, text] of [[main, "main\n"], [other, "other\n"]] as const) {
+      writeFileSync(join(root, "unchanged.txt"), text);
+      writeFileSync(join(root, "assets", "icon.bin"), text);
+    }
+    const artifacts = ["unchanged.txt", "assets", "assets/icon.bin"];
+    const [here, there] = [captureDeclaredArtifactBaseline(main.root, artifacts), captureDeclaredArtifactBaseline(other.root, artifacts)];
+    expect(captureContinuedArtifactBaseline(main.root, { root: other.root, declared: ["assets"] }, artifacts)).toEqual([here[0], there[1], there[2]]);
+    expect(here[2]).not.toEqual(there[2]);
   });
 });
 

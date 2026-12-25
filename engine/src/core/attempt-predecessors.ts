@@ -15,7 +15,16 @@ export function unfinishedAttempts(history: readonly ImplementationAttemptSettle
   return history.slice(start).map(({ authorityDigest }) => authorityDigest).reverse();
 }
 
+/** What a Task's attempts are read from. */
+type AttemptedTask = Pick<Task, "active_implementation_attempt" | "implementation_attempt_history">;
+
+/**
+ * The attempts the Task's next one would continue, the newest first. A live one
+ * is the newest: another is registered only by reclaiming it, which ends it unfinished.
+ */
+export const attemptsToContinue = ({ active_implementation_attempt: live, implementation_attempt_history: history = [] }: AttemptedTask): readonly ImplementationAuthorityDigest[] =>
+  [...(live === undefined ? [] : [live.authorityDigest]), ...unfinishedAttempts(history)];
+
 /** The attempts whose worktree is still needed: each live one, and the ones a retry would continue. */
-export const attemptsInUse = (tasks: readonly Task[]): ReadonlySet<ImplementationAuthorityDigest> =>
-  new Set(tasks.flatMap(({ active_implementation_attempt: live, implementation_attempt_history: history = [] }) =>
-    [...(live === undefined ? [] : [live.authorityDigest]), ...unfinishedAttempts(history)]));
+export const attemptsInUse = (tasks: readonly AttemptedTask[]): ReadonlySet<ImplementationAuthorityDigest> =>
+  new Set(tasks.flatMap(attemptsToContinue));
