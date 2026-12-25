@@ -11,8 +11,9 @@ Fresh standalone reviews, fresh Wave Gate reviews, and the restart and orphan-re
 **What a citation is.** Under v6 `evidence.reference`, `violatedContract.reference`, `fixedAt` and `counterEvidence` hold typed citations, and the engine checks each one against what the review was issued ([ADR-0180](adr/ADR-0180-a-reviewers-citation-is-typed-and-checked-at-admission.md) has the table):
 
 - `line` names a file of the frozen scope and a line that exists in it.
-- `absent-file` and `removed-code` state a fix made by deletion, where there is no line to name.
-- `outside-scope` names a file the scope does not hold. The engine has no bytes of it, so only its form is checked. A verdict may use it only for the file the prior Finding itself names.
+- `absent-file` names a file of the scope that the frozen snapshot found missing. A verdict or a finding's evidence may use it.
+- `removed-code`, only in `fixedAt`, quotes code the fix deleted. It is refused while the file still contains that text. That shows the text is not there now, not that it ever was.
+- `outside-scope` names a file the scope does not hold. The engine has no bytes of it, so only its form is checked. A verdict may use it only for the file the prior Finding itself names, and only when the frozen source has no entry for that file.
 - `document`, `requirement` and `unanchored` name the violated contract: a Markdown heading, a specification ID, or a rule that has neither. The heading is checked in a file of the frozen scope, and the ID against the list a Wave review is issued. A document outside the scope, an ID in a review without a list (every standalone review) and an `unanchored` source are checked by form only.
 
 One citation that does not hold refuses the whole payload with the code `invalid-citation`. The refusal counts the wrong ones and names as many as fit 2,048 bytes, for example `prior Finding <id> fixedAt[0] cites src/x.ts:40: src/x.ts has 1 line(s) in the frozen snapshot, so it has no line 40`, and the retry shows it to the reviewer. A second failure exhausts the slot; no citation is ever admitted with less weight.
@@ -38,7 +39,7 @@ One citation that does not hold refuses the whole payload with the code `invalid
 
 A verifier's task carries `LOOM_CONTEXT_PATH`, and for a schema-3 successor panel `LOOM_CONTEXT_VIEW_PATH`. The packet's `outputContract` names the lens; its one authority section (`refutation-authority` for a standalone review, `wave-refutation-authority` for a Wave Gate) carries the lens name and the findings. A Wave Gate's packet also carries `settled-types` when types files have replaced the plan's text ([ADR-0169](adr/ADR-0169-a-settled-types-file-replaces-the-plans-sketch-of-it.md)). The lens definition is not in the packet: the verifier agent carries every lens's section, stamped from `references/review-lenses.md` by `scripts/stamp-wire-contract.ts`, and applies the one it was issued. Nothing substitutes lens text into a task.
 
-### Read coverage (Reviewer Protocol v4)
+### Read coverage
 
 See [ADR-0022](adr/ADR-0022-engine-observed-standalone-read-coverage.md). Every
 fresh standalone review registers `readCoverage: loom-standalone-read-coverage v1`
@@ -88,7 +89,7 @@ All seven reviewer tasks carry a concrete `LOOM_CONTEXT_READ_COMMAND`: a shell-q
 
 - **Paging.** The command first returns a bounded section index. Append `--section LABEL` to browse decoded sections or `--file EXACT_SOURCE_PATH` for frozen source text, then `--offset N --limit 4096` to continue. Text offsets count UTF-16 units; index offsets count section entries, at most 32 per page.
 - **What a section shows.** Section browsing omits source contents and binary/base64 fields, and keeps binary/absent path, digest and length metadata.
-- **Wave packets.** Fresh Wave v2 Task-reviewer packets carry one `wave-frozen-source` section built from the same dirty/untracked/absent artifact snapshot as `workspaceHeadSha`. Each Task packet contains only that Task's declared/modified review scope. Spec-check packets receive no source, and already-issued Wave packets stay byte-immutable.
+- **Wave packets.** Fresh Wave Task-reviewer packets carry one `wave-frozen-source` section built from the same dirty/untracked/absent artifact snapshot as `workspaceHeadSha`. Each Task packet contains only that Task's declared/modified review scope. Spec-check packets receive no source, and already-issued Wave packets stay byte-immutable.
 - **Binary files.** Wave and standalone v1/v2 binary-file selection, and any invalid UTF-8, fail. Standalone v3 frozen source uses a binary representation for byte fidelity, and an explicit `--file` selection returns it when fatal UTF-8 decoding succeeds.
 - **Bounds.** The 128 MiB input limit is a legacy v1/v2-selection ceiling; successor Context Packets are bounded smaller by the protocol. The 48 KiB output limit is a helper resource bound, not a change to protocol admission.
 - **Safety.** The reader uses no-follow regular-file reads, fatal UTF-8, the packet parser and expected-identity checks. Missing tools or paths, unsafe filesystem entries, invalid digests or identity, and invalid page bounds fail visibly. References remain data: no execution, network, frozen-file writes, Run/state/index mutation or authority minting. Supplied expected IDs are not independent publication proof; that proof belongs to engine delivery.

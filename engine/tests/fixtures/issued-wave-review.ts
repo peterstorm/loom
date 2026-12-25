@@ -9,7 +9,7 @@ import { buildReviewerContextPacket, encodeByteSection, type ContextPacket } fro
 import { attributeFindings, type Finding } from "../../src/core/findings";
 import { parseOrchestrationRunId, parseRequestId, type SpawnRequest } from "../../src/core/orchestration-contract";
 import {
-  issuedPriorFindings, parseIssuedReviewerProtocol, type IssuedWaveReviewerProtocol, type ReviewerSubjectBinding,
+  parseIssuedReviewerProtocol, subjectPriorFindings, type IssuedWaveReviewerProtocol, type ReviewerSubjectBinding,
 } from "../../src/core/review-output";
 import { waveRequestProtocol, type ReviewerProtocolDescriptor } from "../../src/core/reviewer-contract";
 import { waveFrozenSource, WAVE_FROZEN_SOURCE_SECTION } from "../../src/core/wave-frozen-source";
@@ -72,7 +72,7 @@ const publishWaveRequest = (packet: ContextPacket, attempt: 1 | 2): SpawnRequest
 
 const waveSubject = (priors: readonly Finding[], source: IssuedSource): ReviewerSubjectBinding => ({
   kind: "wave-review", runId: ISSUED_RUN_ID, scope: scopeOf(source), taskId: "T1", packetId: ISSUED_PACKET_ID,
-  generation: ISSUED_GENERATION, priorFindings: issuedPriorFindings(priors),
+  generation: ISSUED_GENERATION, priorFindings: subjectPriorFindings(priors),
 });
 
 /** The join of `packet` to a subject over `priors`: refused when the two disagree. */

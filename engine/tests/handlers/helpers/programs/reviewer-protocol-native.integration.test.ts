@@ -39,7 +39,7 @@ const FAILURES: readonly Readonly<{ failure: string; payloads: readonly string[]
   { failure: "duplicate-json", payloads: ['{"schemaVersion":6,"kind":"standalone-review","findings":[],"findings":[]}'], diagnosis: "Duplicate decoded object member name." },
   { failure: "missing-basis", diagnosis: "basis",
     payloads: [standalonePayload([{ severity: "critical", file: "src/a.ts", line: 1, claim: "Scripted invalid critical floor fixture" }])] },
-  { failure: "foreign-path", diagnosis: "foreign.ts",
+  { failure: "foreign-path", diagnosis: "findings[0].file is outside the frozen review scope: foreign.ts",
     payloads: [standalonePayload([{ severity: "advisory", file: "foreign.ts", line: 1, claim: "Scripted foreign location", reason: "Negative admission fixture" }])] },
   { failure: "invented-citation", payloads: [standalonePayload([inventedCitation])],
     diagnosis: "findings[0] evidence.reference cites src/a.ts:99: src/a.ts has 1 line(s) in the frozen snapshot, so it has no line 99" },

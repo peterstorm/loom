@@ -721,6 +721,10 @@ describe("registered Wave reviewer protocol", () => {
     const settled = graph(p).tasks[0]!;
     expect(settled.findings).toEqual([]);
     expect(settled.resolved_findings?.map(({ finding }) => finding)).toEqual(priors);
+    for (const { resolution } of settled.resolved_findings ?? []) {
+      expect(resolution.ledger).toBe("engine-completed");
+      for (const assessment of resolution.assessments) expect(assessment).not.toHaveProperty("fixedAt");
+    }
     expect(settled.accepted_review_authority?.reviewer_protocol).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
   }, 60_000);
 

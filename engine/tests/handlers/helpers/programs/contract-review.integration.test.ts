@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { taskGraphPath } from "../../../../src/config";
 import { CONTRACT_REVIEW_LENS_SECTION, CONTRACT_REVIEWERS, renderContractReviewLens } from "../../../../src/core/contract-review";
 import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
+import { REVIEWER_PROTOCOL_V6 } from "../../../../src/core/reviewer-contract";
 import { currentOrchestrationStatus, orchestrationHandler, type Emission } from "../../../../src/handlers/helpers/orchestration";
 import { observeOwedContractReviews, prepareContractReviewStart, startPreparedContractReview } from "../../../../src/handlers/helpers/programs";
 import { keepCompletion } from "../../../../src/handlers/helpers/programs/branch-review-record";
@@ -231,7 +232,7 @@ describe("a contract review", () => {
   it("never goes out without the contract its reviewers judge", async () => {
     const root = await project();
     await inDirectory(root, async () => {
-      expect(() => standalonePackets("contract-1", classifyScope("contract", FILES, new Set(), 0), FILES, headOf(root)))
+      expect(() => standalonePackets("contract-1", classifyScope("contract", FILES, new Set(), 0), FILES, headOf(root), REVIEWER_PROTOCOL_V6))
         .toThrow("a review of this kind needs the lens its start prepares");
     });
   });

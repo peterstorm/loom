@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ByteSection, type ContextPacket } from "../../../../src/core/context-packets";
 import { frozenSourceFile } from "../../../../src/core/frozen-source-file";
-import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../../../src/core/standalone-frozen-source";
+import { renderStandaloneFrozenSource, renderSuccessorFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../../../src/core/standalone-frozen-source";
 import { freezeDiff, STANDALONE_FROZEN_DIFF_SECTION, STANDALONE_READ_COVERAGE_V1 } from "../../../../src/core/standalone-read-coverage";
 import type { FrozenStandaloneReviewAuthority } from "../../../../src/core/standalone-review-model";
 import { captureKey } from "../../../../src/core/harness-capture";
@@ -39,6 +39,7 @@ import { withEnvOverlay } from "../../../fixtures/env-overlay";
 import { facadeParentEnvironment, type FacadeParent } from "../../../fixtures/facade-parent";
 import { LOCAL_PI_BINDING } from "../../../fixtures/local-pi-binding";
 import { REVIEWER_EXTRACTION_RETRY_INSTRUCTION, reviewerRetryInstruction } from "../../../../src/core/reviewer-retry";
+import { reviewerPayloadKindLine, STANDALONE_V6_PAYLOAD_LINES } from "../../../../src/core/spawn-task-text";
 import { expectParentIndependentIssuance, normalizeRunRoot, withoutEmissionRouteDelta } from "../../../fixtures/emission-route-delta";
 import { value } from "../../../fixtures/parse-result";
 import { claudeChildRequests, runAt } from "../../../fixtures/claude-child-task";
@@ -172,9 +173,9 @@ async function legacyPrefix(p: Project): Promise<{ handle: RunDirHandle; initial
 }
 
 /** A run as the engine registered it while fresh reviews issued v2 with read coverage (ADR-0022), before ADR-0180. */
-async function v2RegisteredPrefix(p: Project): Promise<{ handle: RunDirHandle; initial: Action }> {
+async function v2RegisteredPrefix(p: Project, section: ByteSection = frozenScope(p).section): Promise<{ handle: RunDirHandle; initial: Action }> {
   const handle = value(createRunDirectory(p.runsRoot, "run.v2-registered"));
-  const { files, head, section } = frozenScope(p);
+  const { files, head } = frozenScope(p);
   const diff = freezeDiff({ baseRevision: head, headRevision: head, files: files.map((file) => {
     if (file.kind !== "text") throw new Error("the fixture project freezes text files only");
     return { path: file.path, base: { kind: "text", text: git(p.root, ["show", `HEAD:${file.path}`]) + "\n" }, head: { kind: "text", text: file.content } };
@@ -391,7 +392,8 @@ describe("standalone registered protocol delivery and publication", () => {
       expect(task).toContain("LOOM_READ_COVERAGE: every-frozen-diff-unit");
       for (const path of p.scope) expect(task).toContain(`- ${path}: `);
       expect(parseEmissionDescriptor(task)).toMatchObject({ kind: "issued", contextDigest: authority.contextDigest, binding: { version: "v2" } });
-      expect(value(handle.readContext(authority.contextDigest)).outputContract).not.toContain("counterEvidence");
+      expect(task).toContain(reviewerPayloadKindLine(true));
+      expect(task).not.toContain(STANDALONE_V6_PAYLOAD_LINES);
     };
     reissued.requests!.forEach(expectV2Delivery);
 
@@ -412,6 +414,39 @@ describe("standalone registered protocol delivery and publication", () => {
     expect(result.reviewer_evidence).toHaveLength(7);
     expect(JSON.stringify(result)).toContain('"protocolVersion":2');
     expect(JSON.stringify(result)).not.toContain('"protocolVersion":6');
+  }, 60_000);
+
+  it("freezes a file that starts with a byte order mark as itself: its unchanged first line is no change, and its source attests", async () => {
+    const p = project();
+    const path = "src/bom.ts";
+    writeFileSync(join(p.root, path), "\uFEFFexport const first = 1;\nexport const second = 1;\n");
+    git(p.root, ["add", path]);
+    git(p.root, ["commit", "-qm", "a file with a byte order mark"]);
+    writeFileSync(join(p.root, path), "\uFEFFexport const first = 1;\nexport const second = 2;\n");
+    const initial = await runCli(p.root, ["start", "standalone-review", "--runs-root", p.runsRoot, "--run", "run.bom"], JSON.stringify({ kind: "comments", files: [path], dryRun: false }));
+    const handle = value(openRunDirectory(p.runsRoot, "run.bom"));
+    const packet = value(handle.readContext(initial.requests![0]!.authority.contextDigest));
+    const diff = JSON.parse(Buffer.from(packet.fixedContext.find(({ label }) => label === STANDALONE_FROZEN_DIFF_SECTION)!.bytes).toString()) as
+      { files: readonly { path: string; kind: string; text: string }[] };
+    expect(diff.files).toMatchObject([{ path, kind: "text-diff" }]);
+    const changed = diff.files[0]!.text.split("\n").filter((line) => /^[-+](?![-+])/.test(line));
+    expect(changed).toEqual(["-export const second = 1;", "+export const second = 2;"]);
+    expect(diff.files[0]!.text).toContain("\n \uFEFFexport const first = 1;\n");
+    const bytes = readFileSync(join(p.root, path));
+    expect(readStandaloneReviewedSource(handle, registered(handle)))
+      .toMatchObject({ ok: true, value: { files: [{ path, kind: "file", digest: hash(bytes), byteLength: bytes.byteLength }] } });
+  }, 60_000);
+
+  it.each<[string, (files: ReturnType<typeof frozenScope>["files"], head: string) => string, string]>([
+    ["a successor review's frozen source", (_files, head) => renderSuccessorFrozenSource(head, []), "has schema version 2, not 1"],
+    ["a frozen source that leaves out a scoped file", (files, head) => renderStandaloneFrozenSource(head, files.slice(1)), "does not match the registered scope"],
+    ["a frozen source in another order", (files, head) => renderStandaloneFrozenSource(head, [...files].reverse()), "does not match the registered scope"],
+  ])("attests no reviewed source over %s", async (_name, render, problem) => {
+    const p = project();
+    const { files, head } = frozenScope(p);
+    const { handle } = await v2RegisteredPrefix(p, value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, render(files, head))));
+    expect(readStandaloneReviewedSource(handle, registered(handle)))
+      .toEqual({ ok: false, message: `standalone-frozen-source context section ${problem}` });
   }, 60_000);
 
   it.each(["missing", "ambiguous"] as const)("terminal-blocks %s final payloads at attempt two through the real common capture runtime and facade", async (mode) => {

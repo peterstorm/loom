@@ -15,7 +15,7 @@ A reviewer's structured evidence or execution trace, violated contract, conseque
 _Avoid_: Proof of defect, impact score, execution receipt
 
 **Citation**:
-A typed value in which a v6 reviewer names a place or a rule: a line, an absent file, removed code, a file outside the scope, a document's section, a specification ID, or an unanchored source. The engine checks it against what the request was issued, and one that does not hold refuses the whole payload (ADR-0180). For a file in the frozen scope, or an ID when the request was issued a list, an admitted one proves that the place or the ID exists (or that the file or the code is gone), never that it shows what the reviewer says. A file or document outside the scope, an ID without an issued list and an unanchored source are checked by form only.
+A typed value in which a v6 reviewer names a place or a rule: a line, an absent file, removed code, a file outside the scope, a document's section, a specification ID, or an unanchored source. The engine checks it against what the request was issued, and one that does not hold refuses the whole payload (ADR-0180). For a file in the frozen scope, or an ID when the request was issued a list, an admitted one proves that the place or the ID exists (or that the file is absent, or that the quoted text is not in the file now, which does not show it was ever there), never that it shows what the reviewer says. A file or document outside the scope, an ID without an issued list and an unanchored source are checked by form only.
 _Avoid_: Reference (the field that holds one), proof, weighted evidence
 
 **Reviewer Protocol Failure**:

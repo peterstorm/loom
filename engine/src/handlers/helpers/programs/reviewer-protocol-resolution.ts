@@ -11,8 +11,8 @@ import { canonicalStructuralEquals, sameAgentRequestAuthority, type AgentRequest
 import { safeIoCause } from '../../../core/safe-io-cause';
 import type { ContextPacket } from '../../../core/context-packets';
 import type { ReviewerProtocolFailure } from '../../../core/reviewer-contract';
-import { issuedPriorFindings, parseIssuedReviewerProtocol, type ReviewerProtocolAuthorityResolver, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from '../../../core/review-output';
-import { readWaveReviewContext } from '../../../core/wave-review-authority';
+import { parseIssuedReviewerProtocol, subjectPriorFindings, type ReviewerProtocolAuthorityResolver, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from '../../../core/review-output';
+import { issuedTaskReviewScope, readWaveReviewContext } from '../../../core/wave-review-authority';
 import type { RegisteredWaveGateProgram } from '../../../core/wave-gate-program';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import type { RegisteredStandaloneSuccessorProgram } from './standalone-successor-registration';
@@ -51,8 +51,7 @@ function registeredReviewerSubject(
   }
   return { ok: true, value: Object.freeze({ kind: "wave-review", runId: handle.runId, taskId: task.id,
     packetId: context.value.packetId, generation: taskRun.generation,
-    priorFindings: issuedPriorFindings(task.priorFindings),
-    scope: Object.freeze([...new Set([...task.declaredFiles, ...task.modifiedFiles])].sort()),
+    priorFindings: subjectPriorFindings(task.priorFindings), scope: issuedTaskReviewScope(task),
   }) };
 }
 

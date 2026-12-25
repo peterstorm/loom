@@ -79,7 +79,7 @@ printed and never retyped. Send one entry of its `spawnChunks` per message
 Claude Code and Pi capture each reviewer's final
 bytes themselves. On another harness, hand them to the engine with
 `helper orchestration submit`
-([standalone review: read coverage](../../docs/standalone-review.md#read-coverage-reviewer-protocol-v4)).
+([standalone review: read coverage](../../docs/standalone-review.md#read-coverage)).
 Then resume until `done`:
 
 ```bash

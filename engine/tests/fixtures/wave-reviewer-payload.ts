@@ -81,9 +81,19 @@ const citedBody = (body: WaveReviewerPayloadBody, place: () => EvidenceCitation)
   prior_findings: body.prior_findings.map((entry) => citedVerdict(entry, place())), findings: citedFindings(body.findings),
 });
 
-/** `input`'s body as its version writes it. */
-const writtenBody = (input: WaveReviewerPayloadInput): WaveReviewerPayloadBody =>
-  input.version === 6 ? citedBody(input.body, () => input.place) : input.body;
+/** `input`'s body as its version writes it: a new version says here whether its references are citations. */
+function writtenBody(input: WaveReviewerPayloadInput): WaveReviewerPayloadBody {
+  switch (input.version) {
+    case 6:
+      return citedBody(input.body, () => input.place);
+    case 5:
+    case 4:
+    case 2:
+      return input.body;
+    default:
+      return assertNever(input);
+  }
+}
 
 /** The exact Wave payload `input.version` admits. */
 export const waveReviewerPayload = (input: WaveReviewerPayloadInput): string =>

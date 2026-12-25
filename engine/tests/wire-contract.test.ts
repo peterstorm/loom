@@ -24,9 +24,9 @@ import {
   REVIEWER_OUTPUT_CONTRACT, REVIEWER_PAYLOAD_SCHEMA_V6, REVIEWER_IMPACT_RUBRIC_V1,
   reviewerEmissionToolContract, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4,
 } from "../src/core/reviewer-contract";
-import { EMISSION_TOOL_SPECS, issueEmissionBinding } from "../src/core/emission-tool";
+import { EMISSION_TOOL_SPECS } from "../src/core/emission-tool";
 import { STANDALONE_ASSESSMENT_ROSTER_SECTION, STANDALONE_SUCCESSOR_ROSTER_RULE } from "../src/core/standalone-lineage-contract";
-import { parseRequestId } from "../src/core/orchestration-contract/identity";
+import { REGISTRY_CELLS } from "./fixtures/issued-emission";
 import { compactSchemaOf, describeCompactSchemaError } from "./support/compact-schema";
 import { describeMarkdownError, fencesOf, markdown } from "../src/linter/markdown";
 import { orFail } from "./support/or-fail";
@@ -37,16 +37,6 @@ const fragment = readFragment("wire-contract.md");
 const readCoverageFragment = readFragment("read-coverage.md");
 const reviewers = agentsOfKind("reviewer");
 const reviewerFile = (agent: string): string => readFileSync(join(REPO_ROOT, "agents", `${agent}.md`), "utf-8");
-
-const REQUEST = parseRequestId("request:wire-contract");
-if (!REQUEST.ok) throw new Error(`fixture request id refused: ${REQUEST.error.message}`);
-/** Every supported registry cell, minted by the actual issuance machinery. */
-const REGISTRY_CELLS = (Object.keys(EMISSION_TOOL_SPECS) as Array<keyof typeof EMISSION_TOOL_SPECS>).flatMap((kind) =>
-  Object.keys(EMISSION_TOOL_SPECS[kind].schemaVersions).map((version) => {
-    const minted = issueEmissionBinding({ requestId: REQUEST.value, kind, version });
-    if (!minted.ok) throw new Error(`fixture binding refused: ${minted.error.code} — ${minted.error.message}`);
-    return minted.value;
-  }));
 
 /**
  * The Wire Contract has ONE source: references/reviewer-wire/wire-contract.md. Each
@@ -362,7 +352,8 @@ describe("the fragment's tool-primary emission wording (FR-020/AS-012)", () => {
     expect(orFail(fencesOf(source, "json"), describeMarkdownError)).toHaveLength(6);
     // Shown compact, so the bytes differ from the packet section; the value may not.
     expect(orFail(compactSchemaOf(source), describeCompactSchemaError).value).toEqual(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V6));
-    expect(fragment).toContain("section in compact form; the packet copy governs.\n\n```json\n");
+    expect(fragment).toContain("## reviewer-payload-schema\n\nThe schemaVersion 6 `reviewer-payload-schema` section in compact form; " +
+      "the packet copy governs, and an older request's packet carries an older schema.\n\n```json\n");
     expect(fragment.endsWith(REVIEWER_IMPACT_RUBRIC_V1)).toBe(true);
   });
 

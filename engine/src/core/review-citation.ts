@@ -14,6 +14,11 @@
  * file the prior Finding itself names, which a Task's changed file list can
  * have left behind.
  *
+ * Absence is a fact the snapshot observed, never a missing entry. A scoped
+ * directory is frozen as the files Git sees in it, so a path under it without
+ * an entry can be deleted, ignored by Git or invented. Nothing verified may
+ * name one, and a verdict on a Finding that names it says so as `outside-scope`.
+ *
  * Pure module: the caller hands it the bytes. A plain switch, not ts-pattern,
  * so the audited reviewer closure can hold it.
  */
@@ -21,8 +26,10 @@ import type { FrozenSourceFile } from "./frozen-source-file";
 import { escapedByteLength, escapedWithin, oneLine } from "./json-escaped-bytes";
 import { canonicalRecord, type NonEmpty } from "./orchestration-contract/identity";
 import { scopeCovers } from "./path-coverage";
-import type {
-  CitationDefect, CitationPlace, InvalidCitations, PriorFindingVerdictV6, ReviewCitation, ReviewerDraftV6,
+import {
+  CITATION_FORMS,
+  type CitationDefect, type CitationPlace, type CitingField, type InvalidCitations, type PriorFindingVerdictV6, type ReviewCitation,
+  type ReviewerDraftV6,
 } from "./reviewer-contract";
 
 type ContentOf<F> = F extends FrozenSourceFile ? Omit<F, "path" | "digest" | "byteLength"> : never;
@@ -35,7 +42,7 @@ export type CitableRequirements = Readonly<{ kind: "issued"; ids: ReadonlySet<st
 /** What one request issued that a citation can be checked against. */
 export type CitableSource = Readonly<{
   scope: readonly string[];
-  /** Every file the scope holds, by path: a scoped directory is present as its files. */
+  /** Every file the snapshot observed, by path, present or absent. A scoped directory is here as the files Git sees in it. */
   files: ReadonlyMap<string, CitableFile>;
   requirements: CitableRequirements;
   /** The file each issued prior Finding names, null when it names none. Holds every issued ID; empty when none was issued. */
@@ -51,6 +58,17 @@ type CitingPayload = Readonly<{
 /** Whether a citation may name every file outside the scope, or only the one its prior Finding names. */
 type OutsideScope = Readonly<{ kind: "any-file" }> | Readonly<{ kind: "finding-file"; file: string | null }>;
 
+/** What one citation is checked against: what the request issued, and what the citing field admits. */
+type Check = Readonly<{ source: CitableSource; field: CitingField; outside: OutsideScope }>;
+
+/** The advice to cite `kind` instead, or nothing when the citing field does not take that form. */
+const instead = ({ field }: Check, kind: ReviewCitation["kind"]): string =>
+  CITATION_FORMS[field].some((form) => form.kind === kind) ? `; cite it as "${kind}"` : "";
+
+/** Whether `path` is in the scope, yet the snapshot observed nothing of it, and it is the file the judged Finding names. */
+const unobservedFindingFile = (path: string, { source, outside }: Check): boolean =>
+  outside.kind === "finding-file" && outside.file === path && !source.files.has(path);
+
 /** Lines as an editor numbers them: a final newline ends the last line and starts none, and an empty file has line 1. */
 function lineCount(file: Exclude<CitableFile, { kind: "absent" }>): number {
   // One character per byte, so a binary file's newlines are counted as a text file's are.
@@ -62,33 +80,36 @@ function lineCount(file: Exclude<CitableFile, { kind: "absent" }>): number {
 type Scoped<F> = Readonly<{ ok: true; file: F }> | Readonly<{ ok: false; problem: string }>;
 const problem = (text: string): Readonly<{ ok: false; problem: string }> => ({ ok: false, problem: text });
 
-/** The frozen file at `path`, absent or not, or why the request issued none. */
-function frozenFile(path: string, source: CitableSource): Scoped<CitableFile> {
-  if (!scopeCovers(source.scope, path)) return problem(`${path} is outside the frozen review scope`);
-  const file = source.files.get(path);
-  return file === undefined ? problem(`the frozen snapshot holds no file ${path}`) : { ok: true, file };
+/** The frozen file at `path`, observed absent or not, or why the request issued none. */
+function frozenFile(path: string, check: Check): Scoped<CitableFile> {
+  const { scope, files } = check.source;
+  if (!scopeCovers(scope, path)) return problem(`${path} is outside the frozen review scope`);
+  const file = files.get(path);
+  if (file !== undefined) return { ok: true, file };
+  return problem(`the frozen snapshot holds no file ${path}${unobservedFindingFile(path, check) ? instead(check, "outside-scope") : ""}`);
 }
 
 /** The frozen file at `path` that exists. */
-function existingFile(path: string, source: CitableSource): Scoped<Exclude<CitableFile, { kind: "absent" }>> {
-  const frozen = frozenFile(path, source);
+function existingFile(path: string, check: Check): Scoped<Exclude<CitableFile, { kind: "absent" }>> {
+  const frozen = frozenFile(path, check);
   if (!frozen.ok) return frozen;
   return frozen.file.kind === "absent"
-    ? problem(`${path} does not exist in the frozen snapshot; cite it as "absent-file"`)
+    ? problem(`${path} does not exist in the frozen snapshot${instead(check, "absent-file")}`)
     : { ok: true, file: frozen.file };
 }
 
-const binaryText = (path: string): string => `${path} is a binary file, so its text cannot be compared; cite a line of it`;
+const binaryText = (path: string, check: Check): string =>
+  `${path} is a binary file, so its text cannot be compared${instead(check, "line")}`;
 
-function lineProblem(path: string, line: number, source: CitableSource): string | null {
-  const existing = existingFile(path, source);
+function lineProblem(path: string, line: number, check: Check): string | null {
+  const existing = existingFile(path, check);
   if (!existing.ok) return existing.problem;
   const count = lineCount(existing.file);
   return line <= count ? null : `${path} has ${count} line(s) in the frozen snapshot, so it has no line ${line}`;
 }
 
-function absentFileProblem(path: string, source: CitableSource): string | null {
-  const frozen = frozenFile(path, source);
+function absentFileProblem(path: string, check: Check): string | null {
+  const frozen = frozenFile(path, check);
   if (!frozen.ok) return frozen.problem;
   return frozen.file.kind === "absent" ? null : `${path} exists in the frozen snapshot`;
 }
@@ -101,17 +122,21 @@ const unixLines = (text: string): string => text.replace(/\r\n?/g, "\n");
  * changed, and with a newline at both ends of the file, so code copied with
  * the newline around it is found on the first and the last line too.
  */
-function removedCodeProblem(path: string, code: string, source: CitableSource): string | null {
-  const frozen = frozenFile(path, source);
+function removedCodeProblem(path: string, code: string, check: Check): string | null {
+  const frozen = frozenFile(path, check);
   if (!frozen.ok) return frozen.problem;
   if (frozen.file.kind === "absent") return null;
-  if (frozen.file.kind === "binary") return binaryText(path);
+  if (frozen.file.kind === "binary") return binaryText(path, check);
   return `\n${unixLines(frozen.file.content)}\n`.includes(unixLines(code)) ? `${path} still contains that code` : null;
 }
 
-function outsideScopeProblem(path: string, source: CitableSource, outside: OutsideScope): string | null {
+function outsideScopeProblem(path: string, check: Check): string | null {
+  const { source, outside } = check;
   if (scopeCovers(source.scope, path)) {
-    return `${path} is in the frozen review scope; cite it by its line, or as absent when it does not exist`;
+    if (unobservedFindingFile(path, check)) return null;
+    const file = source.files.get(path);
+    const advice = file === undefined ? "" : instead(check, file.kind === "absent" ? "absent-file" : "line");
+    return `${path} is in the frozen review scope${advice}`;
   }
   return outside.kind === "any-file" || outside.file === path
     ? null
@@ -123,11 +148,15 @@ const MARKDOWN_PATH = /\.(?:md|mdx|markdown)$/i;
 const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$/;
 const HEADING = /^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
 
-/** The text of every ATX heading of a Markdown document, without its marks. A line of a fenced code block is no heading. */
+/**
+ * The text of every ATX heading of a Markdown document, without its marks. A
+ * line of a fenced code block is no heading, and a byte order mark that starts
+ * the document is no part of its first line.
+ */
 function headings(content: string): readonly string[] {
   const found: string[] = [];
   let fence: string | null = null;
-  for (const line of unixLines(content).split("\n")) {
+  for (const line of unixLines(content.replace(/^\uFEFF/, "")).split("\n")) {
     const [, marks, rest] = FENCE.exec(line) ?? [null, null, ""];
     if (fence === null) {
       const heading = HEADING.exec(line);
@@ -141,25 +170,29 @@ function headings(content: string): readonly string[] {
   return found;
 }
 
-function documentProblem(path: string, section: string, source: CitableSource): string | null {
+function documentProblem(path: string, section: string, check: Check): string | null {
   // A rule document outside the scope: the engine holds no bytes of it, so only its form was checked.
-  if (!scopeCovers(source.scope, path)) return null;
-  const existing = existingFile(path, source);
+  if (!scopeCovers(check.source.scope, path)) return null;
+  const existing = existingFile(path, check);
   if (!existing.ok) return existing.problem;
-  if (!MARKDOWN_PATH.test(path)) return `${path} is not a Markdown file, so it has no headings to check; cite a line of it`;
-  if (existing.file.kind === "binary") return binaryText(path);
+  if (!MARKDOWN_PATH.test(path)) return `${path} is not a Markdown file, so it has no headings to check${instead(check, "line")}`;
+  if (existing.file.kind === "binary") return binaryText(path, check);
   return headings(existing.file.content).includes(section.trim()) ? null : `${path} has no heading ${quoted(section)}`;
 }
 
-function citationProblem(citation: ReviewCitation, source: CitableSource, outside: OutsideScope): string | null {
+function requirementProblem(id: string, { source: { requirements } }: Check): string | null {
+  return requirements.kind === "not-issued" || requirements.ids.has(id)
+    ? null : `${id} is not an ID of the specification this review was issued`;
+}
+
+function citationProblem(citation: ReviewCitation, check: Check): string | null {
   switch (citation.kind) {
-    case "line": return lineProblem(citation.file, citation.line, source);
-    case "absent-file": return absentFileProblem(citation.file, source);
-    case "removed-code": return removedCodeProblem(citation.file, citation.text, source);
-    case "outside-scope": return outsideScopeProblem(citation.file, source, outside);
-    case "document": return documentProblem(citation.file, citation.section, source);
-    case "requirement": return source.requirements.kind === "not-issued" || source.requirements.ids.has(citation.id)
-      ? null : `${citation.id} is not an ID of the specification this review was issued`;
+    case "line": return lineProblem(citation.file, citation.line, check);
+    case "absent-file": return absentFileProblem(citation.file, check);
+    case "removed-code": return removedCodeProblem(citation.file, citation.text, check);
+    case "outside-scope": return outsideScopeProblem(citation.file, check);
+    case "document": return documentProblem(citation.file, citation.section, check);
+    case "requirement": return requirementProblem(citation.id, check);
     case "unanchored": return null;
     default: {
       const unknown: never = citation;
@@ -189,17 +222,6 @@ function draftCitations({ basis }: ReviewerDraftV6, finding: number): readonly P
 }
 
 /**
- * `source` as one prior Finding's verdict cites it. A scoped directory is
- * frozen as the files it holds, so one deleted from it has no entry: the file
- * this Finding names is then known to be absent. Any other path without an
- * entry stays unknown, because nothing issued ever named it.
- */
-function sourceFor(outside: OutsideScope, source: CitableSource): CitableSource {
-  if (outside.kind === "any-file" || outside.file === null || source.files.has(outside.file)) return source;
-  return { ...source, files: new Map(source.files).set(outside.file, { kind: "absent" }) };
-}
-
-/**
  * Every citation of `payload` that does not hold, its verdicts' first, each in
  * payload order. The payload answers issued prior Findings only, which its
  * parse has proved.
@@ -210,7 +232,7 @@ export function citationDefects(payload: CitingPayload, source: CitableSource): 
     ...payload.findings.flatMap(draftCitations),
   ];
   return placed.flatMap(({ outside, ...at }) => {
-    const wrong = citationProblem(at.citation, sourceFor(outside, source), outside);
+    const wrong = citationProblem(at.citation, { source, field: at.place.field, outside });
     return wrong === null ? [] : [canonicalRecord({ ...at, problem: wrong })];
   });
 }

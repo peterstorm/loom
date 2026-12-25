@@ -13,7 +13,7 @@ import type { EvidenceCitation, ReviewCitation, ReviewerDraftV2, ReviewerDraftV6
 import { reviewerDraftV6Schema } from "../../src/core/reviewer-contract";
 import { issuedCitableSource } from "../../src/core/citable-source";
 import { isRecord } from "../../src/core/plain-record";
-import { readWaveReviewContext } from "../../src/core/wave-review-authority";
+import { issuedTaskReviewScope, readWaveReviewContext } from "../../src/core/wave-review-authority";
 import { value } from "./parse-result";
 
 /** Evidence that holds under any scope without this file. */
@@ -55,8 +55,8 @@ export function citedVerdict(entry: unknown, place: EvidenceCitation): unknown {
 export function issuedVerdictPlace(packet: ContextPacket): EvidenceCitation {
   const context = readWaveReviewContext([packet], packet.digest);
   if (packet.schemaVersion !== 2 || context.kind !== "loaded" || context.value.task === null) throw new Error("expected an issued Wave Task packet");
-  const { declaredFiles, modifiedFiles } = context.value.task;
-  const [first] = value(issuedCitableSource(packet, { kind: "wave-review", scope: [...declaredFiles, ...modifiedFiles], priorFindings: [] })).files;
+  const scope = issuedTaskReviewScope(context.value.task);
+  const [first] = value(issuedCitableSource(packet, { kind: "wave-review", scope, priorFindings: [] })).files;
   if (first === undefined) throw new Error("the issued Wave packet froze no file to cite");
   const [file, frozen] = first;
   return frozen.kind === "absent" ? { kind: "absent-file", file } : { kind: "line", file, line: 1 };

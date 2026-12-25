@@ -220,7 +220,8 @@ async function startFreshReview(
     // each reviewer must be engine-observed reading the scope's whole frozen
     // diff. A scope too large for one reviewer to read is refused here, before
     // anything is registered or issued.
-    const packetSet = standalonePackets(handle.runId, reviewMetadata, scope, changed.authority.head_revision,
+    const reviewerProtocol = REVIEWER_PROTOCOL_V6;
+    const packetSet = standalonePackets(handle.runId, reviewMetadata, scope, changed.authority.head_revision, reviewerProtocol,
       standaloneReadCoverageStart(input.kind, reviewBaseline(changed), untouchedBy(changed, scope)), lens);
     const budget = packetSet.frozenDiff === null ? "read-coverage frozen diff was not built" : readCoverageBudgetProblem(packetSet.frozenDiff);
     if (budget !== null) return failed(budget);
@@ -235,7 +236,7 @@ async function startFreshReview(
     if (!prepared.ok) return failed(prepared.error.errors.join("; "));
     const registration: RegisteredStandaloneProgram = Object.freeze({
       schemaVersion: 2,
-      reviewerProtocol: REVIEWER_PROTOCOL_V6,
+      reviewerProtocol,
       readCoverage: STANDALONE_READ_COVERAGE_V1,
       kind: "standalone-review",
       input,

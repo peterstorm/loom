@@ -245,23 +245,24 @@ const absentFileCitationSchema = z.strictObject({ kind: z.literal("absent-file")
 const removedCodeCitationSchema = z.strictObject({ kind: z.literal("removed-code"), file: citedFile, text: concise }).readonly()
   .describe("Code the fix deleted from a file of the frozen scope, copied exactly as it was. Refused when the file still contains it.");
 const outsideScopeCitationSchema = z.strictObject({ kind: z.literal("outside-scope"), file: citedFile, line: citedLine.nullable() }).readonly()
-  .describe("A place in a file outside the frozen scope; null line only when no line applies. Refused when the file is in the scope. " +
-    "In fixedAt and counterEvidence the only such file admitted is the one the prior Finding itself names.");
+  .describe("A place in a file outside the frozen scope, never a scoped file; null line only when no line applies. " +
+    "In fixedAt and counterEvidence: only the prior Finding's own file, when the frozen source has no entry for it.");
 const documentCitationSchema = z.strictObject({ kind: z.literal("document"), file: citedFile, section: reference }).readonly()
-  .describe("A section of a rule or other document, by its heading text without the leading # marks. When the document is in the frozen scope, the heading must exist.");
+  .describe("A section of a rule or other document, by its heading text without the leading # marks. When the document is in the frozen scope, it must have that ATX (#) heading.");
 const requirementCitationSchema = z.strictObject({ kind: z.literal("requirement"), id: z.string().regex(/^(?:FR|AS|OOS)-\d{3}$/) }).readonly()
   .describe("A specification entry by its ID, such as FR-001, AS-001 or OOS-001. When the packet has a citable-requirements section, the ID must be listed there.");
 const unanchoredCitationSchema = z.strictObject({ kind: z.literal("unanchored"), source: reference }).readonly()
   .describe("Only for a contract with no address in a repository: language, library or protocol semantics, or the issued Task description. Name it.");
 
+/** A non-empty list, its lower bound also in the schema's bytes, where a tuple alone states no `minItems`. */
 const citationList = <C extends z.ZodType>(citation: C) =>
-  z.tuple([citation]).rest(citation).check(z.maxLength(REVIEWER_PAYLOAD_LIMITS.traceEntries)).readonly();
+  z.tuple([citation]).rest(citation).check(z.minLength(1), z.maxLength(REVIEWER_PAYLOAD_LIMITS.traceEntries)).readonly();
 const fixCitationSchema = z.discriminatedUnion("kind", [
   lineCitationSchema, removedCodeCitationSchema, absentFileCitationSchema, outsideScopeCitationSchema,
 ]);
 const evidenceCitationSchema = z.discriminatedUnion("kind", [lineCitationSchema, absentFileCitationSchema, outsideScopeCitationSchema]);
-const fixedAtSchema = citationList(fixCitationSchema).describe("Where the fix is: at least one citation.");
-const counterEvidenceSchema = citationList(evidenceCitationSchema).describe("Where the defect still shows: at least one citation.");
+const fixedAtSchema = citationList(fixCitationSchema).describe("Where the fix is.");
+const counterEvidenceSchema = citationList(evidenceCitationSchema).describe("Where the defect still shows.");
 const contractCitationSchema = z.discriminatedUnion("kind", [
   lineCitationSchema, documentCitationSchema, requirementCitationSchema, outsideScopeCitationSchema, unanchoredCitationSchema,
 ]);

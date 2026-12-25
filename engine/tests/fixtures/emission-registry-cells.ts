@@ -1,8 +1,11 @@
 /**
- * The frozen emission registry's cells as fixtures — the ONE registry-cell
- * concept every emission suite (the Pi runtime, review route, provisioning,
- * transcript-frame, readiness, startup and launch-bridge suites, and the
- * emission-child harness) shares, so a registry change is edited here only.
+ * The frozen emission registry's cells as TYPED fixtures, shared by the Pi
+ * emission suites (the runtime, review route, provisioning, transcript-frame,
+ * readiness, startup and launch-bridge suites, and the emission-child harness).
+ * They are listed by hand, because each cell's exact type is what these suites
+ * use; `emission-tool-provisioning.test.ts` fails when the list and the
+ * registry differ. `issued-emission.ts` reads the same cells off the registry
+ * as minted bindings, for a suite that needs only those.
  *
  * A cell is a (kind, version) pair the frozen registry actually carries, with
  * its tool spec and its own version-keyed schema record. `RegistryCell` is a
@@ -74,7 +77,7 @@ export const REVIEWER_V6_CELL = registryCell("reviewer-payload", "v6");
 export const JUDGE_V1_CELL = registryCell("judge-verdict", "v1");
 export const REFUTATION_V1_CELL = registryCell("refutation-verdict", "v1");
 
-/** Every frozen registry cell, once. */
+/** Every frozen registry cell, once, typed. */
 export const REGISTRY_CELLS: readonly RegistryCell[] = Object.freeze([
   REVIEWER_V2_CELL, REVIEWER_V3_CELL, REVIEWER_V4_CELL, REVIEWER_V5_CELL, REVIEWER_V6_CELL, JUDGE_V1_CELL, REFUTATION_V1_CELL,
 ]);

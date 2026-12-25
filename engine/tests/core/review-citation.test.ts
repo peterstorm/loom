@@ -6,9 +6,11 @@ import {
   citationDefects, citationPointer, DEFECT_LIST_BYTES, invalidCitations, type CitableFile, type CitableSource,
 } from "../../src/core/review-citation";
 import {
-  priorFindingVerdictV6Schema,
+  CITATION_FORMS, priorFindingVerdictV6Schema, reviewerPayloadV6Schema, type CitingField,
   type CitationDefect, type ContractCitation, type EvidenceCitation, type ReviewCitation, type ReviewerDraftV6, type PriorFindingVerdictV6,
 } from "../../src/core/reviewer-contract";
+import { CITING_FIELDS } from "../../src/core/reviewer-protocol";
+import { assertNever } from "../fixtures/assert-never";
 
 const text = (content: string): CitableFile => ({ kind: "text", content });
 const binary = (...bytes: readonly number[]): CitableFile => ({ kind: "binary", contentBase64: Buffer.from(bytes).toString("base64") });
@@ -20,9 +22,11 @@ const RULES = [
   "    # indented code", "```", "# never closed", "",
 ].join("\n");
 const source = (over: Partial<CitableSource> = {}): CitableSource => ({
-  scope: ["docs/bin.md", "docs/rules.md", "gone.ts", "install.sh", "logo.png", "src"],
+  scope: ["docs/bin.md", "docs/bom.md", "docs/crlf.md", "docs/rules.md", "gone.ts", "install.sh", "logo.png", "src"],
   files: new Map<string, CitableFile>([
     ["docs/bin.md", binary(0xff, 0x0a)],
+    ["docs/bom.md", text("\uFEFF# Rules\n\n\uFEFF# Not a heading\n")],
+    ["docs/crlf.md", text("# Rules\r\n\r\n## Immutability\r\n```sh\r\n# install\r\n```\r\n## Last")],
     ["docs/rules.md", text(RULES)],
     ["gone.ts", { kind: "absent" }],
     ["install.sh", text("# install\nrun\n")],
@@ -104,7 +108,9 @@ describe("a verdict's citations", () => {
     ["a removed last line, when the file only lacks its final newline", resolved({ kind: "removed-code", file: "src/open.ts", text: "two\n" }),
       "src/open.ts still contains that code"],
     ["removed code of a binary file", resolved({ kind: "removed-code", file: "logo.png", text: "two" }),
-      "logo.png is a binary file, so its text cannot be compared; cite a line of it"],
+      'logo.png is a binary file, so its text cannot be compared; cite it as "line"'],
+    ["removed code with the newline before it, still on the first line", resolved({ kind: "removed-code", file: "src/open.ts", text: "\none" }),
+      "src/open.ts still contains that code"],
     ["removed code outside the scope", resolved({ kind: "removed-code", file: "lib/b.ts", text: "two" }),
       "lib/b.ts is outside the frozen review scope"],
   ])("refuses %s", (_name, verdict, problem) => {
@@ -115,18 +121,34 @@ describe("a verdict's citations", () => {
     expect(priorFindingVerdictV6Schema.safeParse(resolved({ kind: "removed-code", file: "src/a.ts", text: blank })).success).toBe(false);
   });
 
-  it("admits the prior Finding's own file as gone when its scoped directory no longer lists it, and no other such file", () => {
-    // `src` is in the scope as a directory: the snapshot lists each file it holds, so a deleted one has no entry.
-    const deleted = resolved({ kind: "absent-file", file: "src/deleted.ts" });
-    const removed = resolved({ kind: "removed-code", file: "src/deleted.ts", text: "four" });
-    expect(problemsOf(deleted, "src/deleted.ts")).toEqual([]);
-    expect(problemsOf(removed, "src/deleted.ts")).toEqual([]);
-    expect(problemsOf(present({ kind: "line", file: "src/deleted.ts", line: 1 }), "src/deleted.ts")).toEqual([
-      'src/deleted.ts does not exist in the frozen snapshot; cite it as "absent-file"']);
-    for (const verdict of [deleted, removed]) {
-      expect(problemsOf(verdict, "src/a.ts")).toEqual(["the frozen snapshot holds no file src/deleted.ts"]);
-      expect(problemsOf(verdict, null)).toEqual(["the frozen snapshot holds no file src/deleted.ts"]);
-    }
+  describe("of a file its scoped directory does not list", () => {
+    // `src` is in the scope as a directory, frozen as the files Git sees in it. One it does not list can be
+    // deleted, ignored by Git or invented: the snapshot observed none of these, so it says nothing of the file.
+    const own = "src/unlisted.ts";
+    const UNKNOWN = `the frozen snapshot holds no file ${own}`;
+    const outside = (file: string) => ({ kind: "outside-scope", file, line: null }) as const;
+
+    it.each<[string, PriorFindingVerdictV6]>([
+      ["absent", resolved({ kind: "absent-file", file: own })],
+      ["without the removed code", resolved({ kind: "removed-code", file: own, text: "four" })],
+      ["still showing the defect at a line", present({ kind: "line", file: own, line: 1 })],
+      ["absent, as the defect", present({ kind: "absent-file", file: own })],
+    ])("never takes it as %s, and offers the one unverified form to the prior Finding that names it", (_name, verdict) => {
+      expect(problemsOf(verdict, own)).toEqual([`${UNKNOWN}; cite it as "outside-scope"`]);
+      for (const other of ["src/a.ts", null]) expect(problemsOf(verdict, other)).toEqual([UNKNOWN]);
+    });
+
+    it("admits it, unverified, as outside what was frozen, only for the prior Finding that names it", () => {
+      for (const verdict of [resolved(outside(own)), present(outside(own))]) {
+        expect(problemsOf(verdict, own)).toEqual([]);
+        for (const other of ["src/a.ts", null]) expect(problemsOf(verdict, other)).toEqual([`${own} is in the frozen review scope`]);
+      }
+      expect(contractProblems(outside(own))).toEqual([`${own} is in the frozen review scope`]);
+    });
+
+    it("does not take a scoped directory itself, which a prior Finding can name, as absent", () => {
+      expect(problemsOf(resolved({ kind: "absent-file", file: "src" }), "src")).toEqual(['the frozen snapshot holds no file src; cite it as "outside-scope"']);
+    });
   });
 
   it("admits a place outside the scope only in the file the prior Finding itself names", () => {
@@ -138,7 +160,9 @@ describe("a verdict's citations", () => {
     expect(problemsOf(outside, null)).toEqual([
       "lib/b.ts is neither in the frozen review scope nor the file this prior Finding names (it names none)"]);
     expect(problemsOf(present({ kind: "outside-scope", file: "src/a.ts", line: 1 }), "src/a.ts")).toEqual([
-      "src/a.ts is in the frozen review scope; cite it by its line, or as absent when it does not exist"]);
+      'src/a.ts is in the frozen review scope; cite it as "line"']);
+    expect(problemsOf(present({ kind: "outside-scope", file: "gone.ts", line: null }), "gone.ts")).toEqual([
+      'gone.ts is in the frozen review scope; cite it as "absent-file"']);
   });
 });
 
@@ -146,6 +170,9 @@ describe("a finding's references", () => {
   it.each<[string, ContractCitation]>([
     ["a heading of a document in the scope", { kind: "document", file: "docs/rules.md", section: "Parse, don't validate" }],
     ["a heading below closed fences", { kind: "document", file: "docs/rules.md", section: "After the fences" }],
+    ["the first heading of a document that starts with a byte order mark", { kind: "document", file: "docs/bom.md", section: "Rules" }],
+    ["a heading of a CRLF document", { kind: "document", file: "docs/crlf.md", section: "Immutability" }],
+    ["the last heading of a CRLF document, below its closed fence", { kind: "document", file: "docs/crlf.md", section: "Last" }],
     ["a document outside the scope", { kind: "document", file: "rules/architecture.md", section: "Immutability" }],
     ["a listed requirement", { kind: "requirement", id: "AS-002" }],
     ["a contract in a file outside the scope", { kind: "outside-scope", file: "lib/b.ts", line: 9 }],
@@ -161,18 +188,23 @@ describe("a finding's references", () => {
   it.each<[string, ContractCitation, string]>([
     ["a heading the document does not have", { kind: "document", file: "docs/rules.md", section: "Body." },
       'docs/rules.md has no heading "Body."'],
-    ["a scoped document that does not exist", { kind: "document", file: "gone.ts", section: "Rules" },
-      'gone.ts does not exist in the frozen snapshot; cite it as "absent-file"'],
+    // This field admits neither "absent-file" nor "removed-code", so its refusals never offer them.
+    ["a scoped document that does not exist", { kind: "document", file: "gone.ts", section: "Rules" }, "gone.ts does not exist in the frozen snapshot"],
+    ["a line of a scoped file that does not exist", { kind: "line", file: "gone.ts", line: 1 }, "gone.ts does not exist in the frozen snapshot"],
+    ["an absent scoped file cited as outside the scope", { kind: "outside-scope", file: "gone.ts", line: null }, "gone.ts is in the frozen review scope"],
+    ["a fenced line of a CRLF document", { kind: "document", file: "docs/crlf.md", section: "install" }, 'docs/crlf.md has no heading "install"'],
+    ["a byte order mark that does not start the document", { kind: "document", file: "docs/bom.md", section: "Not a heading" },
+      'docs/bom.md has no heading "Not a heading"'],
     ...["install", "still in the first fence", "tilde", "not closed yet", "indented code", "never closed"].map((section): [string, ContractCitation, string] =>
       [`the fenced or indented line "# ${section}"`, { kind: "document", file: "docs/rules.md", section }, `docs/rules.md has no heading "${section}"`]),
     ["a comment of a script", { kind: "document", file: "install.sh", section: "install" },
-      "install.sh is not a Markdown file, so it has no headings to check; cite a line of it"],
+      'install.sh is not a Markdown file, so it has no headings to check; cite it as "line"'],
     ["a binary Markdown document", { kind: "document", file: "docs/bin.md", section: "Rules" },
-      "docs/bin.md is a binary file, so its text cannot be compared; cite a line of it"],
+      'docs/bin.md is a binary file, so its text cannot be compared; cite it as "line"'],
     ["a requirement the Spec Index does not list", { kind: "requirement", id: "FR-009" },
       "FR-009 is not an ID of the specification this review was issued"],
     ["a scoped file cited as outside the scope", { kind: "outside-scope", file: "src/a.ts", line: 1 },
-      "src/a.ts is in the frozen review scope; cite it by its line, or as absent when it does not exist"],
+      'src/a.ts is in the frozen review scope; cite it as "line"'],
     ["a line past the end", { kind: "line", file: "src/a.ts", line: 9 },
       "src/a.ts has 3 line(s) in the frozen snapshot, so it has no line 9"],
   ])("refuses %s", (_name, contract, problem) => {
@@ -306,11 +338,50 @@ describe("laws", () => {
     }));
   });
 
-  it("a verdict never cites a file that is neither issued nor the prior Finding's own", () => {
+  it("a verdict cites as outside the scope only the prior Finding's own file, and only when the snapshot observed nothing of it", () => {
     fc.assert(fc.property(paths, fc.option(paths, { nil: null }), fc.option(fc.integer({ min: 1, max: 9 }), { nil: null }), (file, own, line) => {
       const admitted = problemsOf(resolved({ kind: "outside-scope", file, line }), own).length === 0;
-      expect(admitted).toBe(file === own && (file === "lib/b.ts" || file === "srcs/a.ts"));
+      expect(admitted).toBe(file === own && ["lib/b.ts", "srcs/a.ts", "src/new.ts"].includes(file));
     }));
+  });
+
+  it("a refusal advises only forms its field admits, and following one is admitted", () => {
+    const file = fc.constantFrom("docs/bin.md", "docs/rules.md", "gone.ts", "install.sh", "logo.png", "src/a.ts", "src/new.ts", "lib/b.ts");
+    const cited = (kind: ReviewCitation["kind"], path: string): ReviewCitation => {
+      switch (kind) {
+        case "line": return { kind, file: path, line: 1 };
+        case "absent-file": return { kind, file: path };
+        case "removed-code": return { kind, file: path, text: "one" };
+        case "outside-scope": return { kind, file: path, line: null };
+        case "document": return { kind, file: path, section: "Nowhere" };
+        case "requirement": return { kind, id: "FR-009" };
+        case "unanchored": return { kind, source: "HTTP" };
+        default: return assertNever(kind);
+      }
+    };
+    const holds = { kind: "line", file: "src/a.ts", line: 1 } as const;
+    const { basis, ...draft } = critical(holds);
+    const finding = (changed: object): object => ({ prior_findings: { p: present(holds) }, findings: [{ ...draft, basis: { ...basis, ...changed } }] });
+    const placed: Record<CitingField, (citation: ReviewCitation) => object> = {
+      fixedAt: (citation) => ({ prior_findings: { p: { ...resolved(holds), fixedAt: [citation] } }, findings: [] }),
+      counterEvidence: (citation) => ({ prior_findings: { p: { ...present(holds), counterEvidence: [citation] } }, findings: [] }),
+      "evidence.reference": (reference) => finding({ evidence: { ...basis.evidence, reference } }),
+      "violatedContract.reference": (reference) => finding({ violatedContract: { ...basis.violatedContract, reference } }),
+    };
+    const payloadSchema = reviewerPayloadV6Schema({ kind: "wave-review", priorRoster: ["p"] });
+    /** The problem of `citation` in `field`, or null when it holds; the parse throws on a form the field does not take. */
+    const problemIn = (field: CitingField, citation: ReviewCitation, own: string): string | null => {
+      const payload = payloadSchema.parse({ schemaVersion: 6, kind: "wave-review", ...placed[field](citation) });
+      return citationDefects(payload, source({ priorFiles: new Map([["p", own]]) }))[0]?.problem ?? null;
+    };
+    const uses = fc.constantFrom(...CITING_FIELDS.flatMap((field) => CITATION_FORMS[field].map(({ kind }) => ({ field, kind }))));
+    fc.assert(fc.property(uses, file, file, ({ field, kind }, path, own) => {
+      const advised = /; cite it as "([a-z-]+)"$/.exec(problemIn(field, cited(kind, path), own) ?? "")?.[1];
+      const form = CITATION_FORMS[field].find((candidate) => candidate.kind === advised);
+      if (advised === undefined) return;
+      expect(form, `${field} advised ${advised}`).toBeDefined();
+      expect(problemIn(field, cited(form!.kind, path), own)).toBeNull();
+    }), { numRuns: 500 });
   });
 
   it("code still in a file is never admitted as removed, whatever line endings either side has", () => {

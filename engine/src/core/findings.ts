@@ -998,8 +998,8 @@ function priorSelectionError(priorIds: readonly string[], active: readonly Findi
   return next === priorIds.length ? null : "must select active findings in their active order";
 }
 
-/** Whether a current run stores cited evidence. A descriptor nested in the run does not narrow the run by itself. */
-const isCitedRun = (run: CurrentReviewRun): run is CitedReviewRun => evidenceVersionOf(run.reviewer_protocol) === 6;
+/** Whether a current run stores cited evidence. A descriptor nested in the run does not narrow the run by itself, so this states the v6 a {@link CitedReviewRun} is typed by. */
+const isCitedRun = (run: CurrentReviewRun): run is CitedReviewRun => run.reviewer_protocol.version === 6;
 
 /** How a run's stored ledgers are read, from the version its evidence is stored under. */
 function storedLedgerProtocol(version: EvidenceVersion | undefined): StoredLedgerProtocol {

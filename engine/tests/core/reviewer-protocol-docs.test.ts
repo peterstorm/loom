@@ -15,6 +15,7 @@ import { sha256Hex } from "../../src/core/digest";
 import {
   parseContextDigest, parseRequestId,
 } from "../../src/core/orchestration-contract/identity";
+import { REGISTRY_CELLS } from "../fixtures/issued-emission";
 import { compactSchemaOf, describeCompactSchemaError } from "../support/compact-schema";
 import { markdown } from "../../src/linter/markdown";
 import { orFail } from "../support/or-fail";
@@ -58,10 +59,6 @@ const mustMint = (issued: {
   if (!minted.ok) throw new Error(`fixture binding refused: ${minted.error.code} — ${minted.error.message}`);
   return minted.value;
 };
-
-/** Every supported registry cell, as one binding round-trip case. */
-const REGISTRY_CELLS: readonly IssuedEmissionBinding[] = (Object.keys(EMISSION_TOOL_SPECS) as Array<keyof typeof EMISSION_TOOL_SPECS>)
-  .flatMap((kind) => Object.keys(EMISSION_TOOL_SPECS[kind].schemaVersions).map((version) => mustMint({ kind, version })));
 
 describe("newly issued emission-enabled wire instructions (FR-020/AS-012)", () => {
   it("names the exact tool as the primary final action, forbids same-spawn re-emission, and names extraction as the fallback — every supported kind/version", () => {
@@ -195,8 +192,8 @@ describe("archived issued contracts are not rewritten (FR-020/AS-012)", () => {
     expect(fragment.endsWith(REVIEWER_IMPACT_RUBRIC_V1)).toBe(true);
     // One schema section: the output contract names it, its heading opens it,
     // its one sentence says it is the packet's section in compact form, and
-    // the Wave line names the packet's section once more as the authority on
-    // which Wave envelope applies; the v6 section names it once more as the
+    // the line under the example names the packet's section once more as what
+    // tells a request's schemaVersion; the v6 section names it once more as the
     // schema that requires every issued prior key (ADR-0128).
     expect([...fragment.matchAll(/## reviewer-payload-schema\n/g)]).toHaveLength(1);
     expect([...fragment.matchAll(/reviewer-payload-schema/g)]).toHaveLength(5);

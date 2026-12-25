@@ -132,6 +132,11 @@ export function taskReviewScope(task: Pick<Task, "file_list" | "files_modified">
   return [...new Set([...(task.file_list ?? []), ...(task.files_modified ?? [])])].sort();
 }
 
+/** {@link taskReviewScope} of the Task as its issued Context Packet states it: what an issued Wave subject is scoped to. */
+export const issuedTaskReviewScope = ({ declaredFiles, modifiedFiles }: Readonly<{
+  declaredFiles: readonly string[]; modifiedFiles: readonly string[];
+}>): readonly string[] => Object.freeze(taskReviewScope({ file_list: [...declaredFiles], files_modified: [...modifiedFiles] }));
+
 /**
  * The test-file suffixes a Wave review classes reviewed files by: the graph's
  * frozen Test-File Classification, or the engine default for a graph frozen

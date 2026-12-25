@@ -17,8 +17,8 @@ import {
 import { sha256Hex } from "../../src/core/digest";
 import type { Finding } from "../../src/core/findings";
 import { frozenSourceFile } from "../../src/core/frozen-source-file";
-import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
-import { issuedPriorFindings, parseReviewerEvidence, resolveIssuedTaskReviewFindings } from "../../src/core/review-output";
+import { renderStandaloneFrozenSource, renderSuccessorFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
+import { subjectPriorFindings, parseReviewerEvidence, resolveIssuedTaskReviewFindings } from "../../src/core/review-output";
 import {
   CITATION_FORMS, REVIEWER_IMPACT_RUBRIC_V1, REVIEWER_PAYLOAD_LIMITS, REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_WIRE_CONTRACT_EXAMPLE_V6,
   WAVE_REVIEWER_PROTOCOL_V4, WAVE_REVIEWER_PROTOCOL_V5, evidenceVersionOf, parseReviewerProtocolDescriptorFor, parseWaveReviewerProtocolDescriptor,
@@ -67,7 +67,7 @@ describe("the v6 contract", () => {
   it("is one frozen descriptor both review programs admit, and the only one stored as cited", () => {
     // A changed digest is a changed protocol: a running review would refuse its own packets. Version it instead.
     expect(REVIEWER_PROTOCOL_V6).toEqual({ protocol: "loom-reviewer", version: 6, rubricVersion: 1,
-      schemaDigest: "67e9b698cf9dbf37c4c3364d6cd349efdc7ecb24ed50b41181f2eb1730006019",
+      schemaDigest: "10f8937b30ec10a7d1a3a37d53068a63e30e4aa334a678f23328029592aebe64",
       rubricDigest: "4f36c09cc1e7c27e2d8ff36c86ad22c7723c1a4715bd9c198bbed40e2c2f3a6b" });
     const stored: unknown = JSON.parse(JSON.stringify(REVIEWER_PROTOCOL_V6));
     expect(value(parseWaveReviewerProtocolDescriptor(stored))).toEqual(REVIEWER_PROTOCOL_V6);
@@ -95,6 +95,14 @@ describe("the v6 contract", () => {
     ["the engine's own not_assessed", { verdict: "not_assessed", reason: "skipped", fixedAt: [LINE] }],
   ])("does not parse %s", (_name, verdict) => {
     expect(priorFindingVerdictV6Schema.safeParse(verdict).success).toBe(false);
+  });
+
+  it("states in the issued schema, not only in its prose, that a verdict cites at least once and at most the bound", () => {
+    const issued = JSON.parse(reviewerPayloadSchemaV6For({ kind: "wave-review", priorRoster: ["p-1"] })) as { $defs: Record<string, unknown> };
+    const lists = Object.values(issued.$defs).filter((definition) => JSON.stringify(definition).startsWith('{"type":"array","prefixItems"'));
+    // The two verdict fields, and no other list the v6 schema shares across uses.
+    expect(lists).toHaveLength(2);
+    for (const list of lists) expect(list).toMatchObject({ minItems: 1, maxItems: REVIEWER_PAYLOAD_LIMITS.traceEntries });
   });
 
   it("parses each verdict with every form its field takes, and each reference likewise", () => {
@@ -281,6 +289,7 @@ describe("the citable source of a packet", () => {
   };
   const section = (label: string, raw: unknown) => value(encodeByteSection(label, JSON.stringify(raw)));
   const NO_SOURCE = "the reviewer packet carries no readable frozen source to check citations against: ";
+  const NO_IDS = "the reviewer packet carries no readable requirement IDs to check citations against: ";
   const FILES = [frozenSourceFile("a.ts", Buffer.from("x")), frozenSourceFile("b.png", Uint8Array.from([0xff, 0x0a])), frozenSourceFile("c.ts", null)];
   const scope = FILES.map(({ path }) => path);
   const standalone = { kind: "standalone-review", scope } as const;
@@ -298,7 +307,7 @@ describe("the citable source of a packet", () => {
     const priors = [...priorsOf(1, "lib/moved.ts"), { ...priorsOf(2)[1]!, file: null }];
     const packet = wavePacket(priors, REVIEWER_PROTOCOL_V6, 1, SOURCE);
     if (packet.schemaVersion !== 2) throw new Error("expected a schema-2 reviewer packet");
-    const source = value(issuedCitableSource(packet, { kind: "wave-review", scope: Object.keys(SOURCE.files), priorFindings: issuedPriorFindings(priors) }));
+    const source = value(issuedCitableSource(packet, { kind: "wave-review", scope: Object.keys(SOURCE.files), priorFindings: subjectPriorFindings(priors) }));
     expect([...source.files.values()]).toEqual(Object.entries(SOURCE.files).map(([path, content]) =>
       frozenSourceFile(path, content === null ? null : Buffer.from(content))));
     expect([...source.priorFiles]).toEqual([[priors[0]!.id, "lib/moved.ts"], [priors[1]!.id, null]]);
@@ -314,11 +323,15 @@ describe("the citable source of a packet", () => {
     ["bytes that are not the ones its digest names", [section(STANDALONE_FROZEN_SOURCE_SECTION, { schemaVersion: 1, headRevision: "a", files: [{ ...FILES[0], content: "y" }] })],
       `${NO_SOURCE}standalone-frozen-source file 0 content differs from its digest or length`],
     ["requirement IDs that are not text", [frozen, section(CITABLE_REQUIREMENTS_SECTION, { schemaVersion: 1, ids: ["FR-001", 7] })],
-      "the reviewer packet's citable-requirements section cannot be read"],
+      `${NO_IDS}citable-requirements is not a version 1 list of IDs`],
     ["requirements of another version", [frozen, section(CITABLE_REQUIREMENTS_SECTION, { schemaVersion: 2, ids: [] })],
-      "the reviewer packet's citable-requirements section cannot be read"],
-    ["a section that is not JSON", [value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, "not JSON"))],
-      "the reviewer packet's citable sections cannot be read (SyntaxError)"],
+      `${NO_IDS}citable-requirements is not a version 1 list of IDs`],
+    ["a successor review's frozen source", [value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, renderSuccessorFrozenSource("a".repeat(40), [])))],
+      `${NO_SOURCE}standalone-frozen-source has schema version 2, not 1`],
+    ["a frozen source that is not JSON", [value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, "not JSON"))],
+      `${NO_SOURCE}standalone-frozen-source is not UTF-8 JSON (SyntaxError)`],
+    ["requirements that are not JSON", [frozen, value(encodeByteSection(CITABLE_REQUIREMENTS_SECTION, "not JSON"))],
+      `${NO_IDS}citable-requirements is not UTF-8 JSON (SyntaxError)`],
   ])("is refused for %s, never read as less than was issued", (_name, sections, error) => {
     expect(issuedCitableSource(frozenIn(sections), standalone)).toEqual({ ok: false, error });
   });

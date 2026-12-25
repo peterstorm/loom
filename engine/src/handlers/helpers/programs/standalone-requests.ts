@@ -30,7 +30,7 @@ import { safeIoCause } from '../../../core/safe-io-cause';
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ByteSection, type ContextPacket } from '../../../core/context-packets';
 import { exactUtf8, frozenSourceFile, type FrozenSourceFile } from '../../../core/frozen-source-file';
 import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from '../../../core/standalone-frozen-source';
-import { REVIEWER_PROTOCOL_V6, standaloneRequestProtocol } from '../../../core/reviewer-contract';
+import { standaloneRequestProtocol, type StandaloneReviewerProtocolDescriptor } from '../../../core/reviewer-contract';
 import type { StandaloneDoneState } from '../../../core/standalone-review';
 import { readRunBytesNoFollow } from '../../../utils/no-follow-fs';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
@@ -159,6 +159,8 @@ export function standalonePackets(
   reviewMetadata: StandaloneReviewMetadata,
   scope: readonly string[],
   headRevision: string,
+  /** The descriptor the review is registered under: its packets are issued under that one. */
+  reviewerProtocol: StandaloneReviewerProtocolDescriptor,
   readCoverage?: StandaloneReadCoverageStart,
   /** The lens the start prepared, for a kind whose profile asks for one. */
   preparedLens?: ReviewLens,
@@ -197,7 +199,7 @@ export function standalonePackets(
           ...lensSections(profile.lens, role, preparedLens),
         ]),
         variableContext: Object.freeze([]),
-      }, standaloneRequestProtocol(REVIEWER_PROTOCOL_V6));
+      }, standaloneRequestProtocol(reviewerProtocol));
       if (!packet.ok) throw new Error(packet.error.message);
       packets.push(packet.value);
       return packet.value.digest;

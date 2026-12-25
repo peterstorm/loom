@@ -49,7 +49,11 @@ export const REVIEWER_V6 = mintEmissionBinding({ requestId: "request:emission-v6
 export const JUDGE_V1 = mintEmissionBinding({ requestId: "request:emission-judge", kind: "judge-verdict", version: "v1" });
 export const REFUTATION_V1 = mintEmissionBinding({ requestId: "request:emission-refutation", kind: "refutation-verdict", version: "v1" });
 
-/** Every frozen registry cell, as one minted binding each, read off the registry so a new cell reaches every suite. */
+/**
+ * Every frozen registry cell, as one minted binding each, read off the registry
+ * so a new cell reaches every suite that imports it. A suite that needs a
+ * cell's typed spec and schema uses `emission-registry-cells.ts`.
+ */
 export const REGISTRY_CELLS: readonly IssuedEmissionBinding[] = (Object.keys(EMISSION_TOOL_SPECS) as PayloadProducerKindName[]).flatMap((kind) =>
   Object.keys(EMISSION_TOOL_SPECS[kind].schemaVersions).map((version) =>
     mintEmissionBinding({ requestId: `request:emission-cell-${kind}-${version}`, kind, version })));

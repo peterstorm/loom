@@ -771,9 +771,10 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   and a critical's references are typed citations, checked against the bytes and the
   specification IDs its request was issued. A place outside the scope, an `unanchored`
   source and a requirement ID without an issued list are checked by form only, and a
-  verdict's place outside the scope may name only the prior Finding's own file. One that
-  does not hold refuses the payload, naming the Finding and the citation. *Why:* a dissent whose prose missed a pattern was
-  dropped in silence, an invented path counted, and a critical retired on prose alone.
+  verdict's place outside the scope may name only the prior Finding's own file, when the
+  frozen source has no entry for it. A file is absent only when the snapshot recorded that.
+  A citation that does not hold refuses the payload, naming the Finding and the citation.
+  *Why:* a dissent whose prose missed a pattern was dropped in silence, an invented path counted, and a critical retired on prose alone.
 - **Rejected-Attempt Findings** (ADR-0110, #247, #276 item 4): a current refusal
   names every finding the refused attempt reported, in the one diagnostic both the
   attempt-2 retry and `review_error` read. *Why:* a refused payload is never partially

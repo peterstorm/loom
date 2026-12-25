@@ -15,7 +15,7 @@ import { parseReviewerPayloadV2, parseWaveReviewerPayloadV4 } from "../../src/co
 import { sha256Hex } from "../../src/core/digest";
 import { parseOrchestrationRunId, parseRequestId, type SpawnRequest } from "../../src/core/orchestration-contract";
 import {
-  issuedPriorFindings, parseIssuedReviewerProtocol, parseReviewerEvidence, priorFindingIds, type ReviewerProtocolRegistration, type ReviewerSubjectBinding,
+  subjectPriorFindings, parseIssuedReviewerProtocol, parseReviewerEvidence, priorFindingIds, type ReviewerProtocolRegistration, type ReviewerSubjectBinding,
 } from "../../src/core/review-output";
 import { attributeFindings } from "../../src/core/findings";
 import { value } from "../fixtures/parse-result";
@@ -46,7 +46,7 @@ function waveInput() {
 
 const subject: Extract<ReviewerSubjectBinding, { kind: "wave-review" }> = {
   kind: "wave-review", runId, scope: ["src/a.ts", "src/b.ts"], taskId: "T1", packetId, generation,
-  priorFindings: issuedPriorFindings(priors),
+  priorFindings: subjectPriorFindings(priors),
 };
 const priorIds = priorFindingIds(subject);
 

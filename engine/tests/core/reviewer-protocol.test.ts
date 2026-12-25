@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { z } from "zod/v4";
 import {
-  CITATION_RULE, STANDALONE_V3_ENVELOPE_HINT, findingsEntryDraft, parseReviewerPayloadV2, parseReviewerPayloadV6, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4, parseWaveReviewerPayloadV5,
+  CITING_FIELDS, STANDALONE_V3_ENVELOPE_HINT, citationFormsText, findingsEntryDraft, parseReviewerPayloadV2, parseReviewerPayloadV6, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4, parseWaveReviewerPayloadV5,
   renderReviewerPayloadDiagnostic, renderReviewerWireContract, withoutNullAdvisoryBases,
 } from "../../src/core/reviewer-protocol";
 import { REVIEWER_WIRE_CONTRACT_EXAMPLE_V3, STANDALONE_SUCCESSOR_ROSTER_RULE } from "../../src/core/standalone-lineage-contract";
@@ -371,7 +371,7 @@ describe("authoritative generated wire contract", () => {
     // #185), and the v5 and v4 Wave sections only how they differ from v6 and
     // their examples (ADR-0128, ADR-0084; both stay while a Wave Gate
     // registered under them can still issue). Measured at 16153 bytes before
-    // v6 and at 23550 with it (ADR-0180): 3887 of those are the compact v6
+    // v6 and at 23547 with it (ADR-0180): 3869 of those are the compact v6
     // schema's typed citations and its two arms, over the v2 schema's one.
     expect(bytes(rendered).length).toBeLessThanOrEqual(23 * 1024);
     expect(rendered).toContain(STANDALONE_SUCCESSOR_ROSTER_RULE);
@@ -406,7 +406,7 @@ describe("authoritative generated wire contract", () => {
       expect(finding.line).not.toBeNull();
     }
   });
-  it("says of every citation form whether it is verified or checked by form only, and what a verdict may cite outside the scope (ADR-0180)", () => {
+  it("says of every citation form whether it is verified or checked by form only (ADR-0180)", () => {
     const line = (lead: string): string => renderReviewerWireContract().split("\n").find((candidate) => candidate.startsWith(lead)) ?? "";
     const named = (text: string): ReadonlySet<string> => new Set([...text.matchAll(/`([a-z-]+)`/g)].map(([, name]) => name!));
     const verified = named(line("- Verified: "));
@@ -417,7 +417,20 @@ describe("authoritative generated wire contract", () => {
     expect([...kinds].filter((kind) => verified.has(kind) && formOnly.has(kind)).sort()).toEqual(["document", "requirement"]);
     expect(formOnly).toContain("outside-scope");
     expect(formOnly).toContain("unanchored");
-    expect(CITATION_RULE).toContain("a verdict's `outside-scope` may name only the prior Finding's own file");
+  });
+  it("states a verdict's limit on outside-scope beside that form, in both verdict fields and in no other (ADR-0180)", () => {
+    const limited = '{"kind":"outside-scope","file":"src/caller.ts","line":7} (only the prior Finding\'s own file, when the frozen source has no entry for it)';
+    expect(CITING_FIELDS.filter((field) => citationFormsText(field).includes(limited))).toEqual(["fixedAt", "counterEvidence"]);
+    for (const field of ["fixedAt", "counterEvidence"] as const) expect(renderReviewerWireContract()).toContain(citationFormsText(field));
+  });
+  it("says what each check does not show, and how a request's version is read", () => {
+    const rendered = renderReviewerWireContract();
+    // Absence of the text shows neither that it was ever there nor that this fix removed it.
+    expect(rendered).toContain("`removed-code` (only that the file no longer has the text, line endings ignored: copy it from the old source yourself)");
+    expect(rendered).toContain("(an ATX `#` heading outside code blocks)");
+    expect(rendered).toContain("The schemaVersion 6 `reviewer-payload-schema` section");
+    expect(rendered).toContain("an older request's packet carries an older schema");
+    expect(rendered).toContain("A request has the `schemaVersion` its packet's `reviewer-payload-schema` names.");
   });
   it("generates strict objects and explains byte/cross-field/issuance constraints", () => {
     const schema = JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V2);

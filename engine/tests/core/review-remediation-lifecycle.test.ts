@@ -8,7 +8,7 @@ import {
 } from "../../src/core/reviewer-contract";
 import { attributeFindings, claimsOfSeverity, preserveAcceptedReviewRunFindings } from "../../src/core/findings";
 import { storedNotAssessed } from "../fixtures/stored-not-assessed";
-import type { CitedReviewRunEvidence, CurrentReviewRun, UncitedReviewRunEvidence } from "../../src/core/findings-shape";
+import type { CitedReviewRun, CitedReviewRunEvidence, CurrentReviewRun, UncitedReviewRunEvidence } from "../../src/core/findings-shape";
 
 function currentLifecycleTask(generation: number, owner = "old-reviewer"): Task {
   const findings = attributeFindings([{ protocolVersion: 2, ...reviewerDraftV2Schema.parse({ ...REVIEWER_PAYLOAD_EXAMPLE_V2.findings[0], file: "src/x.ts", claim: "  original\n assertion " }) }], owner);
@@ -131,7 +131,10 @@ describe("a not_assessed ledger entry through staging, finalization and reload (
 /** The current lifecycle Task issued under v6, its evidence cited (ADR-0180). */
 function citedLifecycleTask(): Task {
   const task = currentLifecycleTask(3, AGENTS[0]);
-  return { ...task, review_run: { ...task.review_run!, reviewer_protocol: REVIEWER_PROTOCOL_V6 } as CurrentReviewRun };
+  const issued = task.review_run;
+  if (issued?.reviewer_protocol === undefined) throw new Error("current fixture required");
+  const run: CitedReviewRun = { ...issued, reviewer_protocol: REVIEWER_PROTOCOL_V6, evidence: [] };
+  return { ...task, review_run: run };
 }
 
 const PLACE = { kind: "line", file: "src/x.ts", line: 4 } as const;
@@ -198,12 +201,16 @@ describe("a v6 run's cited ledger through staging, finalization and reload (ADR-
     expect(parseTaskGraph(raw).ok).toBe(false);
   });
 
-  it("refuses at load a cited resolution whose vote lost its citation, or whose stamp says it never had one", () => {
+  type StoredResolution = { ledger: string; assessments: [Record<string, unknown>, Record<string, unknown>] };
+  it.each<[string, (resolution: StoredResolution) => void]>([
+    ["whose first vote lost its citation", ({ assessments }) => { delete assessments[0].fixedAt; }],
+    ["whose last vote lost its citation", ({ assessments }) => { delete assessments[1].fixedAt; }],
+    ["with a not_assessed vote", ({ assessments }) => { assessments[1] = { ...storedNotAssessed("code-reviewer-1"), agent: AGENTS[1] }; }],
+    ["whose stamp says it never had a citation", (resolution) => { resolution.ledger = "engine-completed"; }],
+  ])("refuses at load a cited resolution %s", (_name, corrupt) => {
     const raw = JSON.parse(JSON.stringify(graph(settle("resolved_by_remediation"))));
-    const without = structuredClone(raw);
-    delete without.tasks[0].resolved_findings[0].resolution.assessments[1].fixedAt;
-    expect(parseTaskGraph(without).ok).toBe(false);
-    raw.tasks[0].resolved_findings[0].resolution.ledger = "engine-completed";
+    expect(parseTaskGraph(structuredClone(raw)).ok).toBe(true);
+    corrupt(raw.tasks[0].resolved_findings[0].resolution);
     expect(parseTaskGraph(raw).ok).toBe(false);
   });
 });

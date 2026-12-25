@@ -20,7 +20,7 @@ import type {
 } from "../../src/core/findings-shape";
 import { captureKey } from "../../src/core/harness-capture";
 import { parseArtifactDigest, parseOrchestrationRunId, type AgentRequestAuthority } from "../../src/core/orchestration-contract";
-import { REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6 } from "../../src/core/reviewer-contract";
+import { REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, WAVE_REVIEWER_PROTOCOL_V5 } from "../../src/core/reviewer-contract";
 import { reviewedWorkspaceObservation, type ReviewedWorkspaceObservation } from "../../src/core/reviewed-workspace";
 import { prepareExhaustedWaveGateRestart, sameRestartRegistration, type RestartCarryObservation } from "../../src/core/wave-gate-replacement";
 import type { RegisteredWaveGateProgram, WaveReviewCarryAudit } from "../../src/core/wave-gate-program";
@@ -92,9 +92,9 @@ function predecessorRun(accepted: readonly string[], priorFindingIds: readonly s
   };
 }
 
-/** The same run as v2 issued it, with v2 answers. */
-const v2PredecessorRun = (accepted: readonly string[]): UncitedReviewRun => ({
-  ...predecessorRun(accepted), reviewer_protocol: REVIEWER_PROTOCOL_V2,
+/** The same run as a version before v6 issued it, with uncited answers. */
+const uncitedPredecessorRun = (accepted: readonly string[], reviewerProtocol: UncitedReviewRun["reviewer_protocol"] = REVIEWER_PROTOCOL_V2): UncitedReviewRun => ({
+  ...predecessorRun(accepted), reviewer_protocol: reviewerProtocol,
   evidence: answersOf(accepted, UNCITED_CRITICAL).map((answer) => ({ ...answer, protocolVersion: 2 })),
 });
 
@@ -179,10 +179,14 @@ describe("Wave Gate restart records the carry plan along the restart lineage", (
     expect(sameRestartRegistration(left, fullReset)).toBe(false);
   });
 
-  it("a v2-registered predecessor never carries into the v4 replacement (ADR-0084): today's full reset", () => {
-    const run = v2PredecessorRun(accepted);
-    const prepared = restart(exhaustedWave({ run, t1: { accepted_review_authority: acceptanceT1({ reviewer_protocol: REVIEWER_PROTOCOL_V2 }) } }),
-    observation(), previousRegistration(REVIEWER_PROTOCOL_V2));
+  it.each([
+    ["v2", REVIEWER_PROTOCOL_V2],
+    ["v5", WAVE_REVIEWER_PROTOCOL_V5],
+  ] as const)("a %s-registered predecessor never carries into the v6 replacement (ADR-0084): today's full reset", (_version, protocol) => {
+    const run = uncitedPredecessorRun(accepted, protocol);
+    const prepared = restart(exhaustedWave({ run, t1: { accepted_review_authority: acceptanceT1({ reviewer_protocol: protocol }) } }),
+      observation(), previousRegistration(protocol));
+    expect(prepared.registration.reviewerProtocol).toEqual(REVIEWER_PROTOCOL_V6);
     expect(prepared.registration.restart).toEqual({ previousRunId: "run.previous", exhaustedSlots: [`T2/${EXHAUSTED}`] });
     expect(prepared.graph.tasks[1]!.review_run).toBeUndefined();
     expect(prepared.graph.tasks[1]!.findings).toMatchObject([{ ...UNCITED_CRITICAL, review_packet_id: PACKET_A }]);
@@ -224,7 +228,7 @@ describe("carry admissibility: any drift means the Task is issued in full", () =
           carry: observation({ workspaces: [observe("T1", ["src/t1.ts"]), observe("T2", ["src/t2.ts", "src/t2b.ts"])] }) };
       }
       case "protocol":
-        return { state: exhaustedWave({ run: v2PredecessorRun(accepted) }), carry: observation() };
+        return { state: exhaustedWave({ run: uncitedPredecessorRun(accepted) }), carry: observation() };
       case "acceptance-generation":
         return { state: exhaustedWave({ t1: { review_generation: 1 } }), carry: observation() };
       case "acceptance-head":
@@ -309,7 +313,7 @@ describe("a restart names each reviewed Task it did not carry, and why", () => {
   });
 
   it("names a predecessor under another protocol and an acceptance off the lineage", () => {
-    const run = v2PredecessorRun(accepted);
+    const run = uncitedPredecessorRun(accepted);
     expect(restart(exhaustedWave({ run }), observation(), previousRegistration(REVIEWER_PROTOCOL_V2)).notCarried).toEqual([
       { taskId: "T1", reason: { kind: "predecessor-protocol" } }, { taskId: "T2", reason: { kind: "predecessor-protocol" } },
     ]);

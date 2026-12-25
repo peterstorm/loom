@@ -81,12 +81,18 @@ type IssuedContract = keyof typeof ENVELOPE_HINTS;
 const CITING_CONTRACTS: ReadonlySet<IssuedContract> = new Set<IssuedContract>(["standalone v6", "Wave v6", "v6"]);
 
 /** The v6 payload fields that hold citations: exactly the ones {@link CITATION_FORMS} has forms for. */
-const CITING_FIELDS = Object.keys(CITATION_FORMS) as readonly CitingField[];
+export const CITING_FIELDS = Object.keys(CITATION_FORMS) as readonly CitingField[];
+
+/** What a verdict's `outside-scope` may name, said beside the form: `citationDefects` in review-citation.ts holds it to this. */
+const VERDICT_OUTSIDE_SCOPE_LIMIT = " (only the prior Finding's own file, when the frozen source has no entry for it)";
 
 /** Every form `field` admits, as one example each: the one wording the wire contract, the task and a refusal share (ADR-0180). */
-export const citationFormsText = (field: CitingField): string =>
-  `${field === "fixedAt" || field === "counterEvidence" ? "a non-empty list of" : "one of"} ` +
-  CITATION_FORMS[field].map((form) => JSON.stringify(form)).join(" or ");
+export function citationFormsText(field: CitingField): string {
+  const inVerdict = field === "fixedAt" || field === "counterEvidence";
+  const forms = CITATION_FORMS[field].map((form) =>
+    `${JSON.stringify(form)}${inVerdict && form.kind === "outside-scope" ? VERDICT_OUTSIDE_SCOPE_LIMIT : ""}`);
+  return `${inVerdict ? "a non-empty list of" : "one of"} ${forms.join(" or ")}`;
+}
 
 /** What a v6 refusal inside a citing field adds: the forms that field admits. */
 function citationHint(contract: IssuedContract, at: string): string {
@@ -502,9 +508,9 @@ export function renderReviewerWireContract(): string {
     REVIEWER_OUTPUT_CONTRACT,
     `If your task names an emission tool, this wording applies instead, with that tool's name in place of ${REVIEWER_EMISSION_TOOL_CONTRACT_PLACEHOLDER}:`,
     `\`\`\`\n${REVIEWER_EMISSION_TOOL_CONTRACT_TEMPLATE}\n\`\`\``,
-    `## reviewer-payload-schema\n\nThe issued Context Packet's \`reviewer-payload-schema\` section in compact form; the packet copy governs.\n\n\`\`\`json\n${compactSchema}\n\`\`\``,
+    `## reviewer-payload-schema\n\nThe schemaVersion 6 \`reviewer-payload-schema\` section in compact form; the packet copy governs, and an older request's packet carries an older schema.\n\n\`\`\`json\n${compactSchema}\n\`\`\``,
     `## Example (standalone-review only)\n\n\`\`\`json\n${JSON.stringify(REVIEWER_WIRE_CONTRACT_EXAMPLE_V6, null, 2)}\n\`\`\``,
-    "A Wave request is refused this shape: its payload is `\"kind\": \"wave-review\"` with `prior_findings`. The packet's `reviewer-payload-schema` governs which Wave envelope applies, and your task states whether `packetId` and `generation` are required.",
+    "A Wave request is refused this shape: its payload is `\"kind\": \"wave-review\"` with `prior_findings`, and your task states whether `packetId` and `generation` are required. A request has the `schemaVersion` its packet's `reviewer-payload-schema` names.",
     CITATION_WIRE_SECTION,
     WAVE_V6_WIRE_SECTION,
     V2_WIRE_SECTION,
@@ -516,8 +522,8 @@ export function renderReviewerWireContract(): string {
 }
 
 /**
- * The one statement, in every Wave arm of the wire contract and both Wave task
- * lines, of what an omitted issued prior costs (ADR-0128): never a default.
+ * The one statement, in the v6 Wave arm of the wire contract, whose rules the
+ * v5 and v4 arms keep, and in both Wave task lines, of what an omitted issued prior costs (ADR-0128): never a default.
  */
 export const WAVE_PRIOR_OMISSION_RULE =
   "A payload that leaves an issued prior Finding ID out is refused on every attempt: the first is retried naming the IDs, " +
@@ -530,7 +536,7 @@ export const WAVE_PRIOR_OMISSION_RULE =
  */
 export const CITATION_RULE =
   "The engine checks a citation into the frozen scope against the frozen bytes, and a requirement ID against the issued list, if any. " +
-  "Anything else is checked by form only, so read it yourself; a verdict's `outside-scope` may name only the prior Finding's own file. " +
+  "Anything else is checked by form only, so read it yourself. " +
   "A citation that fails refuses the whole payload, and the retry names it. Never invent a place.";
 
 /** The typed citations of a v6 payload: which field takes which forms, read off the schema itself, and what is checked of each form. */
@@ -538,12 +544,12 @@ const CITATION_WIRE_SECTION = [
   "## Citations (schemaVersion 6)",
   CITATION_RULE,
   [
-    "- Verified: `line`, `absent-file`, `removed-code` (line endings ignored), a scoped `document` (a Markdown heading outside code blocks), " +
-      "and `requirement` when the packet has a `citable-requirements` section.",
-    "- By form only: `outside-scope` (never a scoped file), any other `document`, `unanchored`, and `requirement` without that section.",
+    "- Verified: `line`, `absent-file`, `removed-code` (only that the file no longer has the text, line endings ignored: copy it from the old source yourself), " +
+      "a scoped `document` (an ATX `#` heading outside code blocks), and `requirement` when the packet has a `citable-requirements` section.",
+    "- By form only: `outside-scope` (never a file the frozen source has), any other `document`, `unanchored`, and `requirement` without that section.",
   ].join("\n"),
   [
-    `- \`fixedAt\`, required with \`resolved_by_remediation\`: ${citationFormsText("fixedAt")}. For deleted code, cite \`removed-code\` or \`absent-file\`.`,
+    `- \`fixedAt\`, required with \`resolved_by_remediation\`: ${citationFormsText("fixedAt")}.`,
     `- \`counterEvidence\`, required with \`still_present\`: ${citationFormsText("counterEvidence")}.`,
     `- \`basis.evidence.reference\`: ${citationFormsText("evidence.reference")}.`,
     `- \`basis.violatedContract.reference\`: ${citationFormsText("violatedContract.reference")}.`,
@@ -557,7 +563,7 @@ const CITATION_WIRE_SECTION = [
  */
 const V2_WIRE_SECTION = [
   "## Earlier versions (schemaVersion 2, 3, 4 and 5)",
-  "A v2 `findings` entry is the entry above, except that `basis.evidence.reference` and `basis.violatedContract.reference` are each one plain string, never an object. " +
+  "A v2 `findings` entry is the entry above, except that `basis.evidence.reference` and `basis.violatedContract.reference` are plain strings. " +
     "A schemaVersion 2 standalone payload is otherwise the example above.",
 ].join("\n\n");
 
@@ -568,7 +574,7 @@ const V2_WIRE_SECTION = [
  */
 const WAVE_V6_WIRE_SECTION = [
   "## Wave review v6 (wave-review, schemaVersion 6)",
-  "Only when your task says the Wave payload is schemaVersion 6. Copy nothing from the packet's identity: the engine binds the Review Packet ID and Review Generation from your issued request, and a payload that carries `packetId` or `generation` is refused.",
+  "Only when your task says the Wave payload is schemaVersion 6. The engine binds the Review Packet ID and Review Generation from your issued request: a payload that carries `packetId` or `generation` is refused.",
   [
     '- `"schemaVersion": 6` and `"kind": "wave-review"`.',
     '- `prior_findings` is an object: one key per issued prior Finding ID, each `{"verdict": "resolved_by_remediation", "reason": "…", "fixedAt": […]}` or `{"verdict": "still_present", "reason": "…", "counterEvidence": […]}`. Your task gives the skeleton with every issued ID already present, and the packet\'s `reviewer-payload-schema` requires exactly those keys; an empty roster takes `{}`. A key that was not issued, or a key written twice, is refused.',
@@ -581,7 +587,7 @@ const WAVE_V6_WIRE_SECTION = [
 /** An older Wave arm, for a run registered before v6 that is still live: what it differs in from v6, and its example. */
 const olderWaveWireSection = (version: 4 | 5, priorFindings: string, example: unknown): string => [
   `## Wave review v${version} (wave-review, schemaVersion ${version})`,
-  `Only when your task says the Wave payload is schemaVersion ${version}. The v6 rules hold, so a payload that carries \`packetId\` or \`generation\` is refused and no issued prior Finding ID may be left out, except that:`,
+  `Only when your task says the Wave payload is schemaVersion ${version}. The v6 rules hold, so a payload that carries \`packetId\` or \`generation\` is refused, except that:`,
   [
     `- the envelope is \`"schemaVersion": ${version}\` and \`"kind": "wave-review"\`.`,
     `- ${priorFindings}`,

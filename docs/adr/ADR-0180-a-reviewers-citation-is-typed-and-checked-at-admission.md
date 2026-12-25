@@ -35,7 +35,8 @@ naming the finding and the citation, and never counts with less weight.**
   Every new Wave Gate, every restart and every fresh standalone review registers it. Versions 1 to 5 keep their bytes and
   digests, and a run registered under one finishes under it.
 - **A verdict is a discriminated union.** `resolved_by_remediation` requires a non-empty `fixedAt`, and
-  `still_present` a non-empty `counterEvidence`. Both keep `reason`.
+  `still_present` a non-empty `counterEvidence`. Both keep `reason`. The issued schema says `minItems: 1`, so an empty
+  list is refused by a harness that checks the schema too.
 - **The forms.** Each is one arm, with its own check in `citationDefects` (`core/review-citation.ts`):
 
   | Form | Where | Admitted when |
@@ -43,22 +44,27 @@ naming the finding and the citation, and never counts with less weight.**
   | `line {file, line}` | everywhere | the file is in the scope, exists in the frozen bytes, and has that line |
   | `absent-file {file}` | verdicts, evidence | the file is in the scope and the frozen bytes say it does not exist |
   | `removed-code {file, text}` | `fixedAt` | the file is in the scope and no longer contains the text |
-  | `outside-scope {file, line}` | everywhere | the file is not in the scope; in a verdict it must also be the prior Finding's own file |
+  | `outside-scope {file, line}` | everywhere | in a finding: the file is not in the scope; in a verdict: it is the prior Finding's own file, and the frozen source has no entry for it |
   | `document {file, section}` | the violated contract | in the scope: the file is Markdown and has the heading; outside it: the path is canonical |
   | `requirement {id}` | the violated contract | the ID is one the request was issued, or no list was issued |
   | `unanchored {source}` | the violated contract | always |
 
 - **Text is compared as a reader sees it.** A heading is an ATX heading of a Markdown file, and a `#` line inside a
-  fenced code block is none. `removed-code` compares the file and the cited text with every line ending as one
+  fenced code block is none. A byte order mark is no part of the first line. `removed-code` compares the file and the cited text with every line ending as one
   newline, so code copied from a CRLF file is still found in it. The text may not be only whitespace.
 - **A fix by deletion has its own forms.** No line exists to cite, so `absent-file` states a deleted file and
-  `removed-code` deleted code. Neither asks for an invented line. A directory in the scope is frozen as the files it
-  holds, so a file deleted from it has no entry: the file the prior Finding names then counts as absent, and any other
-  path without an entry is refused as unknown.
+  `removed-code` deleted code. Neither asks for an invented line.
+- **Absence is observed, never inferred.** `absent-file` holds only when the snapshot looked for the file and recorded
+  that it does not exist. A directory in the scope is frozen as the files Git sees in it, so a path under it without an
+  entry can be deleted, ignored by Git or invented, and every form that is verified refuses it. A verdict on a Finding
+  that names such a path cites it as `outside-scope`, whose place the engine does not claim to have verified.
 - **Outside the scope.** A finding's reference may name any file, because a contract or a caller can live anywhere
   in the repository. A verdict may not: it decides whether a Finding retires. The one exception is the file the prior
   Finding itself names. A Task's scope is its declared and changed files, and both can change between two reviews,
-  so an issued prior can name a file the scope no longer holds.
+  so an issued prior can name a file the scope no longer holds. The request's schema and the reviewer's instructions
+  state this limit beside the two verdict fields.
+- **A refusal advises only what the field admits.** `removed-code` is a form of `fixedAt` alone and a violated contract
+  takes no `absent-file`, so the text never sends the one retry to a form that would be refused again.
 - **The one untyped form is `unanchored`.** A finding can violate a language, library or protocol rule, or the issued
   Task description, and none of these has a file or an ID.
 - **The IDs are issued.** A v6 Wave packet carries a `citable-requirements` section, the Spec Index's own IDs, and

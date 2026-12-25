@@ -85,7 +85,7 @@ import {
   acceptedAgentResult, boundedThrownCause, canonicalStructuralEquals, nonEmpty,
   type AgentRequestAuthority, type DomainResult, type NonEmpty, type OrchestrationRunId, type SpawnRequest,
 } from "./orchestration-contract";
-import { readWaveReviewContext } from "./wave-review-authority";
+import { issuedTaskReviewScope, readWaveReviewContext } from "./wave-review-authority";
 import { readExactDataRecord } from "./orchestration-contract/bytes";
 import { isStandaloneReviewAgent } from "./agent-catalog-projections";
 import { scopeCovers } from "./path-coverage";
@@ -108,8 +108,8 @@ export type ReviewerSubjectBinding =
       generation: number; priorFindings: readonly IssuedPriorFinding[]; scope: readonly string[] }>;
 type WaveReviewerSubject = Extract<ReviewerSubjectBinding, { kind: "wave-review" }>;
 
-/** The prior Findings a request issues, as its subject carries them. Both sides of the issuance join build them here. */
-export const issuedPriorFindings = (findings: readonly IssuedPriorFinding[]): readonly IssuedPriorFinding[] =>
+/** A request's issued prior Findings, as its subject carries them: the ID and the file. Both sides of the issuance join build them here. */
+export const subjectPriorFindings = (findings: readonly IssuedPriorFinding[]): readonly IssuedPriorFinding[] =>
   Object.freeze(findings.map(({ id, file }) => Object.freeze({ id, file })));
 /** The issued prior Finding IDs of a Wave subject, in packet order. */
 export const priorFindingIds = ({ priorFindings }: WaveReviewerSubject): readonly string[] => priorFindings.map(({ id }) => id);
@@ -185,8 +185,7 @@ function packetReviewerSubject(packet: ContextPacket, request: AgentRequestAutho
   const { task, taskRun } = context.value;
   return Object.freeze({
     kind: "wave-review", runId: request.runId, taskId: task.id, packetId: taskRun.packetId,
-    generation: taskRun.generation, priorFindings: issuedPriorFindings(task.priorFindings),
-    scope: Object.freeze([...new Set([...task.declaredFiles, ...task.modifiedFiles])].sort()),
+    generation: taskRun.generation, priorFindings: subjectPriorFindings(task.priorFindings), scope: issuedTaskReviewScope(task),
   });
 }
 

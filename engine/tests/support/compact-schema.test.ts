@@ -11,7 +11,7 @@ import { refusal, value } from "../fixtures/parse-result";
 import { compactSchemaOf, describeCompactSchemaError, type CompactSchema } from "./compact-schema";
 import { markdown } from "../../src/linter/markdown";
 
-const LEAD = "The issued Context Packet's `reviewer-payload-schema` section in compact form; the packet copy governs.";
+const LEAD = "The schemaVersion 6 `reviewer-payload-schema` section in compact form; the packet copy governs.";
 const EXAMPLE = ["## Example (standalone-review only)", "", "```json", "{", '  "kind": "standalone-review"', "}", "```"];
 const fragment = (...section: readonly string[]) =>
   markdown("fragment.md", ["Emit exactly one JSON object.", "", "## reviewer-payload-schema", "", ...section, "", ...EXAMPLE].join("\n"));

@@ -3,7 +3,7 @@ import fc from "fast-check";
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ContextPacket } from "../../src/core/context-packets";
 import { REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2 } from "../../src/core/reviewer-contract";
 import { parseOrchestrationRunId, parseRequestId, type SpawnRequest } from "../../src/core/orchestration-contract";
-import { reconcileFindings, makeParsedFindings, type CurrentParsedFindings, resolveReviewFindings, issuedPriorFindings, parseIssuedReviewerProtocol, parseReviewerEvidence, priorFindingIds, resolveIssuedTaskReviewFindings, applyReviewResolution, type IssuedReviewerProtocol, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from "../../src/core/review-output";
+import { reconcileFindings, makeParsedFindings, type CurrentParsedFindings, resolveReviewFindings, subjectPriorFindings, parseIssuedReviewerProtocol, parseReviewerEvidence, priorFindingIds, resolveIssuedTaskReviewFindings, applyReviewResolution, type IssuedReviewerProtocol, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from "../../src/core/review-output";
 import { makeDraftFinding, mergeFindings, attributeFindings, parseStoredFindings, reviewFindingCounts, recoverViewOnlyClaims } from "../../src/core/findings";
 import { taskFixture } from "../fixtures/task-lifecycle";
 import { findingId } from "../fixtures/finding-id";
@@ -24,7 +24,7 @@ function publish(packet: ContextPacket, kind: ReviewerSubjectBinding["kind"], at
 function fixture(version: 1 | 2 = 2, kind: ReviewerSubjectBinding["kind"] = "standalone-review", attempt: 1 | 2 = 1, priorFindings = prior) {
   const subject: ReviewerSubjectBinding = kind === "standalone-review"
     ? { kind, runId, scope: ["src/a.ts", "src/b.ts"] }
-    : { kind, runId, scope: ["src/a.ts", "src/b.ts"], taskId: "T1", packetId: "a".repeat(64), generation: 3, priorFindings: issuedPriorFindings(priorFindings) };
+    : { kind, runId, scope: ["src/a.ts", "src/b.ts"], taskId: "T1", packetId: "a".repeat(64), generation: 3, priorFindings: subjectPriorFindings(priorFindings) };
   const section = kind === "standalone-review"
     ? { runId, scope: subject.scope, role: "code-reviewer", attempt }
     : { runId, wave: 1, authorityDigest: "b".repeat(64), batchEpoch: "c".repeat(64), subject: { role: "code-reviewer", taskId: "T1" },
