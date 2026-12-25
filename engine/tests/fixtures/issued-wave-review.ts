@@ -13,7 +13,7 @@ import {
 } from "../../src/core/review-output";
 import { waveRequestProtocol, type ReviewerProtocolDescriptor } from "../../src/core/reviewer-contract";
 import { waveFrozenSource, WAVE_FROZEN_SOURCE_SECTION } from "../../src/core/wave-frozen-source";
-import { value } from "./parse-result";
+import { narrowed, value } from "./parse-result";
 import { observedWorkspace } from "./reviewed-workspace";
 import { publishReviewerRequest } from "./reviewer-publication";
 
@@ -90,7 +90,6 @@ export const issuedJoin = (
 export function issuedWaveReview(
   priors: readonly Finding[], attempt: 1 | 2, descriptor: ReviewerProtocolDescriptor, source: IssuedSource = DEFAULT_ISSUED_SOURCE,
 ): IssuedWaveReviewerProtocol {
-  const protocol = value(issuedJoin(priors, attempt, descriptor, source));
-  if (protocol.subject.kind !== "wave-review") throw new Error("Wave authority expected");
-  return protocol as IssuedWaveReviewerProtocol;
+  return narrowed("Wave authority", value(issuedJoin(priors, attempt, descriptor, source)),
+    (protocol): protocol is IssuedWaveReviewerProtocol => protocol.subject.kind === "wave-review");
 }

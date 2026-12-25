@@ -14,7 +14,7 @@ import { reviewerDraftV6Schema } from "../../src/core/reviewer-contract";
 import { issuedCitableSource } from "../../src/core/citable-source";
 import { isRecord } from "../../src/core/plain-record";
 import { issuedTaskReviewScope, readWaveReviewContext } from "../../src/core/wave-review-authority";
-import { value } from "./parse-result";
+import { present, value } from "./parse-result";
 
 /** Evidence that holds under any scope without this file. */
 const FIXTURE_EVIDENCE: EvidenceCitation = Object.freeze({ kind: "outside-scope", file: "fixture/evidence.md", line: null });
@@ -57,7 +57,6 @@ export function issuedVerdictPlace(packet: ContextPacket): EvidenceCitation {
   if (packet.schemaVersion !== 2 || context.kind !== "loaded" || context.value.task === null) throw new Error("expected an issued Wave Task packet");
   const scope = issuedTaskReviewScope(context.value.task);
   const [first] = value(issuedCitableSource(packet, { kind: "wave-review", scope, priorFindings: [] })).files;
-  if (first === undefined) throw new Error("the issued Wave packet froze no file to cite");
-  const [file, frozen] = first;
+  const [file, frozen] = present("a frozen file of the issued Wave packet to cite", first);
   return frozen.kind === "absent" ? { kind: "absent-file", file } : { kind: "line", file, line: 1 };
 }

@@ -13,7 +13,7 @@ import { prepareFreshStandaloneReview } from "../../src/core/standalone-review-p
 import type { FrozenStandaloneReviewAuthority } from "../../src/core/standalone-review-model";
 import { parsedAuthority } from "../../src/handlers/helpers/programs/registration";
 import { standaloneRequestId } from "../../src/handlers/helpers/programs/standalone-requests";
-import { value } from "./parse-result";
+import { narrowed, value } from "./parse-result";
 import { standaloneFixtureRegistration } from "./standalone-reviewer-protocol";
 
 export const STANDALONE_REVIEW_PATH = "src/a.ts";
@@ -39,7 +39,7 @@ export function issuedStandaloneReview(descriptor: StandaloneDescriptor, name: s
       comments_changed: false, additions: 1, file_count: 1, new_structure: false, languages: ["TypeScript"] },
     scopeSafety: [{ path: STANDALONE_REVIEW_PATH, status: "safe" }], reviewerContexts: [{ attempts: [packets[0].digest, packets[1].digest] }],
   }));
-  if (prepared.authority.schemaVersion !== 2) throw new Error("a fresh review is prepared under schema 2");
-  const registration = standaloneFixtureRegistration({ ...prepared.authority, reviewerProtocol: descriptor });
+  const fresh = narrowed("a fresh review's schema 2", prepared.authority, (authority) => authority.schemaVersion === 2);
+  const registration = standaloneFixtureRegistration({ ...fresh, reviewerProtocol: descriptor });
   return { runId, packets, registration, authority: value(parsedAuthority(registration)) };
 }
