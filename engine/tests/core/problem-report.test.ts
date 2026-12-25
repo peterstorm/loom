@@ -3,6 +3,7 @@
  * `helper report-problem` prints, and the ledger fact the recorder mints from
  * it, which the ledger-line parser re-proves.
  */
+import { execFileSync } from "node:child_process";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
@@ -158,6 +159,9 @@ describe("the recorder mints a ProblemReport from the helper's receipt", () => {
       ["a command substitution", `${bare} --note $(rm -rf src)`],
       ["a backtick in double quotes", `${bare} --note "\`rm -rf src\`"`],
       ["a process substitution", `${bare} --note <(rm -rf src)`],
+      ["a substitution split by a continued line", `${bare} --note $\\\n(rm -rf src)`],
+      ["the same in double quotes", `${bare} --note "$\\\n(rm -rf src)"`],
+      ["an ANSI-C string split by a continued line", `${bare} --note $\\\n'\\'' ; rm -rf src #'`],
       ["a group", `(${bare})`],
       ["a trailing ampersand", `${bare} &`],
       ["a trailing semicolon", `${bare};`],
@@ -184,6 +188,16 @@ describe("the recorder mints a ProblemReport from the helper's receipt", () => {
         expect(isBare(`${bare}${added}${tail}`, isEngineCli)).toBe(false);
       }));
     });
+  });
+
+  it("accepts no line in which real bash runs a second command", () => {
+    const piece = fc.constantFrom("$", "\\", "\\\n", "'", '"', "`", " ", "#", "x", "{", "}", "(second)", ";second #", "\nsecond\n");
+    const line = fc.tuple(fc.constantFrom("", '"', "'"), fc.array(piece, { minLength: 1, maxLength: 8 }))
+      .map(([quote, pieces]) => `bun ${CLI} helper report-problem ${quote}${pieces.join("")}${quote}`);
+    const accepted = fc.sample(line, 20_000).filter((command) => isProblemReportCommand(command, isEngineCli));
+    expect(accepted.length).toBeGreaterThan(1_000);
+    const script = 'bun() { :; }; second() { echo "RAN: $line" >&3; }; for line; do eval "$line"; done 3>&1 >/dev/null 2>&1';
+    expect(execFileSync("bash", ["-c", script, "bash", ...accepted], { encoding: "utf8" })).toBe("");
   });
 
   it("recognizes the command whatever its quoted statement holds", () => {

@@ -237,7 +237,7 @@ type ReceiptHelper = "run-tests" | "report-problem";
  * and a plain variable read. It is a grammar of its own, not a reading of the
  * shell lexer's cut, so a construct that lexer does not know cannot hide a
  * second command here: a separator, a redirect, a group, a substitution, an
- * unquoted newline before the end, a comment, `$'…'` or `$"…"` outside single
+ * unquoted newline before the end, a continued line, a comment, `$'…'` or `$"…"` outside single
  * quotes, an expansion that nests quotes (`${X:-…}`) and an unclosed quote are
  * all outside it.
  *
@@ -246,9 +246,9 @@ type ReceiptHelper = "run-tests" | "report-problem";
 const ONE_SIMPLE_COMMAND = new RegExp(`^(?:${[
   /[^'"\\$`;&|<>()#\n]/,
   /(?<!\s)#/, // inside a word: a comment starts only where a word would
-  /\\[\s\S]/,
+  /\\[^\n]/, // a continued line joins what stands around it: `$\⏎(` is a substitution
   /'[^']*'/,
-  /"(?:[^"\\$`]|\\[\s\S]|\$\{\w+\}|\$(?!['"({[]))*"/,
+  /"(?:[^"\\$`]|\\[^\n]|\$\{\w+\}|\$(?!['"({[]))*"/,
   /\$\{\w+\}|\$(?!['"({[])/,
 ].map(({ source }) => source).join("|")})*(?:\\n\\s*)?$`);
 

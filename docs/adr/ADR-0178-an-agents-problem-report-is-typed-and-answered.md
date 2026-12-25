@@ -42,7 +42,8 @@ orchestrator happened to read it and act.
   an engine test run has. The helper cannot see how it was called, so its output says that the report is recorded when
   the call is the whole Bash command, and claims no more.
 - **The bare form.** One simple command, every character of which `isSoleReceiptInvocation` accounts for with a grammar
-  of its own. A separator, a redirect, a group, a substitution, an unquoted newline before the end, a comment, `$'…'`
+  of its own. A separator, a redirect, a group, a substitution, an unquoted newline before the end, a continued line (bash
+  joins `$\⏎(` into a substitution), a comment, `$'…'`
   or `$"…"` outside single quotes, or an unclosed quote makes it another form. The shell lexer's cut is not asked first:
   a construct it does not know could hide a second command from it. The rule holds for `helper run-tests` too.
 - **Who may run it.** Any subagent the authority pass judges; an implementation subagent whose attempt is not yet bound
