@@ -191,3 +191,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0175](ADR-0175-a-declared-test-file-must-be-one-the-runner-collects.md) | A declared test file must be one the runner collects | Accepted (2026-12-24) | closes loom#367; amends ADR-0129 |
 | [ADR-0176](ADR-0176-a-reopening-names-its-findings-by-id.md) | A reopening names its Findings by id | Accepted (2026-12-24) | first part of loom#331; amends ADR-0045, ADR-0090 |
 | [ADR-0177](ADR-0177-a-distill-pass-fails-over-a-red-baseline.md) | A distill pass fails over a red baseline | Accepted (2026-12-24) | part of loom#331 (C5); amends ADR-0068 |
+| [ADR-0180](ADR-0180-a-routing-target-may-list-backends-to-try-in-order.md) | A routing target may list backends to try in order | Accepted (2026-12-25) | amends ADR-0023 |

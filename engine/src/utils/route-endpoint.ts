@@ -13,6 +13,7 @@
 
 import { join } from "node:path";
 import { z } from "zod";
+import { readStoredCredential } from "./pi-auth-store";
 import { readSecretJsonFile } from "./secret-json-file";
 import type { ModelRef } from "../core/model-routing";
 import {
@@ -85,6 +86,16 @@ export function readRouteEndpoint(agentDir: string, provider: string): EndpointL
   return { ok: true, endpoint: baseUrl === null ? null : Object.freeze({ provider, baseUrl }) };
 }
 
+/** What a route with no endpoint is: one Pi is signed in to, or one it cannot run. An unreadable `auth.json` is an error. */
+function observeUnlistedProvider(
+  agentDir: string,
+  provider: string,
+): Readonly<{ ok: true; observation: RouteObservation }> | Readonly<{ ok: false; error: string }> {
+  const stored = readStoredCredential(agentDir, provider);
+  if (!stored.ok) return stored;
+  return { ok: true, observation: { kind: stored.credential === null ? "unconfigured" : "signed-in" } };
+}
+
 /** One route probe: the port the gate depends on, so tests substitute a fake. */
 export type RouteProbePort = (endpoint: RouteEndpoint) => Promise<RouteProbe>;
 
@@ -147,10 +158,13 @@ export async function observeRouteReachability(
   for (const binding of distinctRoutes(bindings)) {
     const lookup = readRouteEndpoint(agentDir, binding.provider);
     if (!lookup.ok) return lookup;
-    const observation: RouteObservation = lookup.endpoint === null
-      ? { kind: "unconfigured" }
-      : { kind: "probed", endpoint: lookup.endpoint, probe: await probe(lookup.endpoint) };
-    decisions.push(decideRouteReachability(binding, observation));
+    if (lookup.endpoint === null) {
+      const unlisted = observeUnlistedProvider(agentDir, binding.provider);
+      if (!unlisted.ok) return unlisted;
+      decisions.push(decideRouteReachability(binding, unlisted.observation));
+      continue;
+    }
+    decisions.push(decideRouteReachability(binding, { kind: "probed", endpoint: lookup.endpoint, probe: await probe(lookup.endpoint) }));
   }
   return { ok: true, decisions: Object.freeze(decisions) };
 }

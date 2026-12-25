@@ -166,6 +166,22 @@ describe("observeRouteReachability", () => {
       .toMatchObject({ ok: true, decisions: [{ kind: "unconfigured" }] });
   });
 
+  it("admits a provider Pi is signed in to without probing, and reports an auth.json it cannot parse", async () => {
+    const probe: RouteProbePort = async () => { throw new Error("must not probe"); };
+    const dir = agentDir({ providers: {} });
+    const codex = { provider: "openai-codex", model: "gpt" };
+    writeFileSync(join(dir, "auth.json"), json({ "openai-codex": { type: "oauth", access: "a", refresh: "r", expires: 1 } }));
+    expect(await observeRouteReachability([codex, LOCAL], dir, probe)).toEqual({
+      ok: true,
+      decisions: [
+        { kind: "signed-in", route: "openai-codex/gpt", provider: "openai-codex" },
+        { kind: "unconfigured", route: `${LOCAL.provider}/${LOCAL.model}`, provider: LOCAL.provider },
+      ],
+    });
+    writeFileSync(join(dir, "auth.json"), "{");
+    expect(await observeRouteReachability([codex], dir, probe)).toMatchObject({ ok: false });
+  });
+
   it("reports a malformed models.json", async () => {
     const probe: RouteProbePort = async () => { throw new Error("must not probe"); };
     expect(await observeRouteReachability([LOCAL], agentDir("[]"), probe)).toMatchObject({ ok: false });
