@@ -9,7 +9,8 @@
  * Command classification parses, it does not substring-match: the command
  * is split into simple-command segments (QUOTE-AWARE — a separator inside
  * `"…"`, `'…'`, or backticks does not split, so a runner name embedded in a
- * quoted argument can never become a segment head), comments stripped, env
+ * quoted argument can never become a segment head), here-documents and the
+ * comments the walk is certain of removed first (`splitHeredocs`), env
  * prefixes removed, and a runner pattern must match at the HEAD of a
  * segment followed by a token boundary. That kills the prose spoofs
  * (`echo '...' # npm test --json`, `git grep "npm test"`) AND the quoted
@@ -23,12 +24,16 @@ import { parseSandboxReceipt } from "../core/security-sandbox";
 import type { BashToolOutcome, HarnessTool, HarnessToolCall } from "./harness-tool-call-types";
 import {
   hasUnbalancedQuotes,
+  splitCommandSegments,
   splitCommandSegmentsWithOps,
-  stripComment,
   stripEnvPrefix,
+  type CommandSegment,
   type SegmentOp,
 } from "../core/shell-command";
+import { executedShellTexts, splitHeredocs } from "../core/shell-heredoc";
+import { readShellText } from "../core/shell-line-lexer";
 import { scanSubstitutions } from "../core/shell-substitution";
+import { OPAQUE_PART } from "../core/shell-word-parts";
 import { headBase, resolvedInterpreter, shellWords, unquote } from "../core/shell-command-head";
 import { inlinePrograms, SH_FAMILY_HEADS } from "../core/shell-inline-program";
 import { extractShellWriteTargets } from "../core/shell-write-targets";
@@ -95,22 +100,49 @@ function isMavenHead(lowerSegment: string): boolean {
   return head === "mvn" || head === "mvnw" || head === "./mvnw";
 }
 
-/**
- * A classified test invocation with the position facts exit attribution
- * needs: whether the matched segment is the only command on the line,
- * whether it is the LAST command, and the operator that preceded it.
- */
+/** One command of a line: never blank, unless all it does is read a here-document. */
+export type LineCommand = Readonly<{
+  /** The command as written, but for its here-documents and comments. */
+  text: string;
+  opBefore: SegmentOp | null;
+  /** What `text` no longer shows: whether a here-document feeds the command, in
+   *  place of the pipe or the terminal it would read. Any other redirect of its
+   *  input (`<<<`, `<`) still stands in `text`. */
+  stdin: "inherited" | "here-document";
+}>;
+
+/** Does the stretch between two operators do anything? A blank one does when a here-document feeds it. */
+export const isCommand = ({ text, stdin }: LineCommand): boolean => text !== "" || stdin === "here-document";
+
+/** A classified test invocation: the line's commands around the test, so that
+ *  the positions exit attribution needs (`isSole`, `isLast`) are read off them. */
 export interface ClassifiedTestCommand {
-  /** The head-matched simple-command segment (comment/env stripped). */
-  readonly segment: string;
-  readonly isSole: boolean;
-  readonly isLast: boolean;
-  readonly opBefore: SegmentOp | null;
-  /** The operator immediately FOLLOWING the matched segment (null when none). */
+  readonly before: readonly LineCommand[];
+  /** The test, its text the head-matched simple command (env prefix stripped). */
+  readonly test: LineCommand;
+  readonly after: readonly LineCommand[];
+  /** The operator immediately FOLLOWING the test (null when none). It may stand
+   *  with no command after it: `npm test &`. */
   readonly opAfter: SegmentOp | null;
   /** Whether the complete pipe chain containing the test is terminated by `&`.
    *  Unlike opAfter, this catches `npm test | tee report.json &`. */
   readonly isBackgrounded: boolean;
+}
+
+/** Is the test the last command of its line? */
+export const isLast = ({ after }: ClassifiedTestCommand): boolean => after.length === 0;
+
+/** Is the test the only command of its line? */
+export const isSole = (classified: ClassifiedTestCommand): boolean => classified.before.length === 0 && isLast(classified);
+
+/** `text` when it is a test invocation, without its environment prefix, else null
+ *  (assignments alone leave no text, and no runner heads that). */
+function testInvocation(text: string): string | null {
+  const segment = stripEnvPrefix(text);
+  if (hasUnbalancedQuotes(segment)) return null; // fail closed: never classify
+  const lower = segment.toLowerCase();
+  if (!headMatchesRunner(lower)) return null;
+  return isMavenHead(lower) && !hasMavenTestGoal(lower) ? null : segment;
 }
 
 /**
@@ -121,36 +153,38 @@ export interface ClassifiedTestCommand {
  * command — the shell's exit would be the assignment's, not the test's.
  */
 export function classifyTestCommandDetailed(command: string): ClassifiedTestCommand | null {
-  const raw = splitCommandSegmentsWithOps(command);
+  // Here-documents, and comments the walk is certain of, go first: neither is a
+  // command of the line, and a quote in one would hide the commands after it. A
+  // comment it is not certain of keeps its words, so it may read as a command.
+  const { stripped, feeds, unparseable } = splitHeredocs(command);
+  if (unparseable) return null;
+  const raw = splitCommandSegmentsWithOps(stripped);
   // The splitter does not know substitutions: a separator inside `$(…)` or
   // `<(…)` splits the line into "segments" bash never runs at top level, so
   // `echo $(true; npm test >/dev/null) '5 passed'` looked like a test that
-  // owned `echo`'s exit and output. When emptying every substitution body
-  // changes the segmentation (or a substitution never closes), no segment's
-  // position can be trusted, and nothing classifies.
-  const blanked = scanSubstitutions(command, () => []);
-  if (blanked.unclosed || splitCommandSegmentsWithOps(blanked.rebuilt).length !== raw.length) return null;
-  const segments = raw
-    .map((s, rawIndex) => ({ text: stripComment(s.text).trim(), opBefore: s.opBefore, rawIndex }))
-    .filter((s) => s.text !== "");
+  // owned `echo`'s exit and output. When replacing every substitution by an
+  // opaque word (`OPAQUE_PART`) changes the segmentation (or a substitution
+  // never closes), no segment's position can be trusted, and nothing classifies.
+  const opaque = scanSubstitutions(stripped, () => [OPAQUE_PART]);
+  if (opaque.unclosed || splitCommandSegmentsWithOps(opaque.rebuilt).length !== raw.length) return null;
+  const commandAt = ({ text, start, opBefore }: CommandSegment): LineCommand => ({
+    text: text.trim(),
+    opBefore,
+    stdin: feeds.some((at) => at >= start && at <= start + text.length) ? "here-document" : "inherited",
+  });
+  const commandsOf = (segments: readonly CommandSegment[]): readonly LineCommand[] =>
+    segments.map(commandAt).filter(isCommand);
 
-  for (let i = 0; i < segments.length; i++) {
-    const segment = stripEnvPrefix(segments[i].text);
-    if (segment === "") continue; // env-assignment-only: a command, never a test run
-    if (hasUnbalancedQuotes(segment)) continue; // fail closed: never classify
-    const lower = segment.toLowerCase();
-    if (!headMatchesRunner(lower)) continue;
-    if (isMavenHead(lower) && !hasMavenTestGoal(lower)) continue;
-    const rawIndex = segments[i].rawIndex;
-    let afterPipeChain = rawIndex + 1;
-    while (raw[afterPipeChain]?.opBefore === "|") afterPipeChain++;
+  for (const [index, candidate] of raw.entries()) {
+    const segment = testInvocation(candidate.text.trim());
+    if (segment === null) continue;
+    const following = raw.slice(index + 1);
     return {
-      segment,
-      isSole: segments.length === 1,
-      isLast: i === segments.length - 1,
-      opBefore: segments[i].opBefore,
-      opAfter: raw[rawIndex + 1]?.opBefore ?? null,
-      isBackgrounded: raw[afterPipeChain]?.opBefore === "&",
+      before: commandsOf(raw.slice(0, index)),
+      test: { ...commandAt(candidate), text: segment },
+      after: commandsOf(following),
+      opAfter: following[0]?.opBefore ?? null,
+      isBackgrounded: following.find(({ opBefore }) => opBefore !== "|")?.opBefore === "&",
     };
   }
   return null;
@@ -161,7 +195,7 @@ export function classifyTestCommandDetailed(command: string): ClassifiedTestComm
  * position, or null when the command is not a test invocation.
  */
 export function classifyTestCommand(command: string): string | null {
-  return classifyTestCommandDetailed(command)?.segment ?? null;
+  return classifyTestCommandDetailed(command)?.test.text ?? null;
 }
 
 /**
@@ -188,10 +222,11 @@ export function classifyTestCommand(command: string): string | null {
 export function attributeExit(exit: number | null, classified: ClassifiedTestCommand): number | null {
   if (exit === null) return null;
   if (classified.isBackgrounded) return null;
-  if (classified.isSole) return exit;
-  if (!classified.isLast) return null;
-  if (exit === 0) return classified.opBefore === "||" ? null : exit;
-  return classified.opBefore === ";" || classified.opBefore === "&" ? exit : null;
+  if (isSole(classified)) return exit;
+  if (!isLast(classified)) return null;
+  const { opBefore } = classified.test;
+  if (exit === 0) return opBefore === "||" ? null : exit;
+  return opBefore === ";" || opBefore === "&" ? exit : null;
 }
 
 /**
@@ -230,16 +265,18 @@ export const NO_ENGINE_CLI: IsEngineCli = () => false;
 /**
  * Whether `command` is exactly one bare `bun <engine cli> helper run-tests …`
  * invocation: one segment, no environment prefix (which could point the
- * helper at another TaskGraph), no substitution, no redirect, balanced quotes.
+ * helper at another TaskGraph), no substitution, no redirect or here-document, balanced quotes.
  * Anything composed around it could print its own last line.
  */
 function isSoleEngineRunInvocation(command: string, isEngineCli: IsEngineCli, shellWrites: readonly string[]): boolean {
   if (shellWrites.length > 0) return false;
-  const blanked = scanSubstitutions(command, () => []);
-  if (blanked.unclosed || blanked.rebuilt !== command) return false;
-  const segments = splitCommandSegmentsWithOps(command)
-    .map(({ text }) => stripComment(text).trim())
-    .filter((text) => text !== "");
+  const { text, heredocLines, unclosed } = readShellText(command);
+  if (unclosed || heredocLines.length > 0) return false;
+  const scan = scanSubstitutions(text, () => []);
+  if (scan.unclosed || scan.bodies.length > 0) return false;
+  const segments = splitCommandSegments(text)
+    .map((segment) => segment.trim())
+    .filter((segment) => segment !== "");
   if (segments.length !== 1) return false;
   const [segment] = segments;
   if (hasUnbalancedQuotes(segment) || stripEnvPrefix(segment) !== segment) return false;
@@ -411,8 +448,8 @@ function scriptNonce(args: readonly string[]): string | null {
 /** The nonce of every bound sandbox-script invocation a command line makes,
  *  one per segment that runs the script with exactly one well-formed nonce. */
 function sandboxNonces(command: string): readonly string[] {
-  return splitCommandSegmentsWithOps(command).flatMap(({ text }): readonly string[] => {
-    const args = sandboxScriptArgs(shellWords(stripEnvPrefix(stripComment(text).trim())));
+  return executedShellTexts(command).flatMap(splitCommandSegments).flatMap((text): readonly string[] => {
+    const args = sandboxScriptArgs(shellWords(stripEnvPrefix(text.trim())));
     const nonce = args === null ? null : scriptNonce(args);
     return nonce === null ? [] : [nonce];
   });
@@ -467,7 +504,7 @@ function bashEvidence(
     // …; true` exits 0 without vitest running, and must not classify as a
     // passing run.
     const exit = attributeExit(run.exit, classified);
-    const report = findReportForSegment(classified.segment, { output: run.stdout, exit }, shellWrites);
+    const report = findReportForSegment(classified.test.text, { output: run.stdout, exit }, shellWrites);
     //
     // A BACKGROUNDED test segment (`mvn test &`) drops its report too, not
     // just its exit. `judgeTestRun` treats an unknown exit beside a green

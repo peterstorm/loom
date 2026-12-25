@@ -57,6 +57,7 @@ import {
   withoutReservedWords,
   type CutCommand,
 } from "./shell-command-head";
+import { readShellText } from "./shell-line-lexer";
 import { hasRuntimePart, staticSpelling } from "./shell-match-views";
 import { holdsAnyTag } from "./shell-word-parts";
 
@@ -297,7 +298,9 @@ function builtinMove({ head, args: written }: MoveCommand, prefixed: boolean): W
  * name built at runtime may be a move; anything else that moves is unplaced.
  */
 function evalMove(words: readonly string[], depth: number): WrittenMove {
-  const program = words.map(unquote).join(" ");
+  const { text: program, unclosed } = readShellText(words.map(unquote).join(" "));
+  // Text that does not parse may still run a line that moves.
+  if (unclosed) return shell("indirect", null, false);
   const segments = pipeChains(program).flat();
   const runtimeHead = segments.some((segment) => {
     const analyzed = analyzeCommandHead(segment, "as-bash-splits");

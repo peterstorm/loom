@@ -31,12 +31,13 @@ import { isReadOnlyAwkInvocation } from "./read-only-awk";
 import { FILTER_INERT_ENVIRONMENT, isReadOnlyFilterInvocation } from "./read-only-filters";
 import { GH_INERT_ENVIRONMENT, isReadOnlyGhInvocation } from "./read-only-gh";
 import { isReadOnlyGitInvocation } from "./read-only-git";
+import { assignmentPrefix, pastAssignment } from "./shell-assignment";
+import { readShellText, startsArithmeticCommand, type ReadText } from "./shell-line-lexer";
 import { CONTINUE, halt, scanUnquoted, skip } from "./shell-quoting";
 import { collapseVariants, hasRuntimePart, literalSpelling, staticSpelling } from "./shell-match-views";
 import type { SubstitutionViews } from "./shell-substitution";
 import {
   splitCommandSegmentsWithOps,
-  stripComment,
   stripEnvPrefix,
   type SegmentOp,
 } from "./shell-command";
@@ -141,10 +142,6 @@ function withoutRedirects(words: readonly string[]): readonly string[] {
   return kept;
 }
 
-/** The names a run of `NAME=value` words assigns. */
-const assignmentNames = (words: readonly string[]): readonly string[] =>
-  words.map((word) => word.slice(0, word.indexOf("=")));
-
 /**
  * Is the segment a `git`, `gh`, `sort`, `uniq`, `find` or `awk` invocation
  * that writes no local file and runs no program? Every word after the
@@ -161,14 +158,11 @@ export function isReadOnlySubcommandInvocation(
   segment: string,
   spell: WordSpelling = staticSpelling,
 ): boolean {
-  const line = stripComment(segment).trim();
-  const raw = shellWords(line);
-  const prefixLength = raw.length - shellWords(stripEnvPrefix(line)).length;
-  const words = raw.slice(prefixLength);
+  const { assignments, rest } = assignmentPrefix(segment.trim());
+  const words = shellWords(rest);
   if (words.length === 0) return false;
-  const prefixNames = assignmentNames(raw.slice(0, prefixLength));
   return READ_ONLY_CLASSIFIERS.some(({ environment, reads }) =>
-    prefixNames.every((name) => environment.has(name)) && reads(words, spell));
+    assignments.every(({ name }) => environment.has(name)) && reads(words, spell));
 }
 
 /** Names the shell itself reads: assigning one changes where `~`, `cd`, a
@@ -230,11 +224,11 @@ const RUNTIME_NAMED_BINDING =
  * On such a line no guard trusts a head by its name: `cat(){ rm "$1"; }; cat
  * <state>` is not a read. The one rule both Bash guards apply.
  */
-export function commandNamesRebound(line: string): boolean {
+export function commandNamesRebound(line: ReadText): boolean {
   return reboundAt(line, 0);
 }
 
-function reboundAt(line: string, depth: number): boolean {
+function reboundAt(line: ReadText, depth: number): boolean {
   if (depth > MAX_EVAL_DEPTH) return true;
   const views = collapseVariants(line);
   if (views === null) return true;
@@ -252,7 +246,10 @@ function segmentRebinds(segment: string, depth: number): boolean {
   if (REBINDING_HEADS.has(head)) return true;
   if (head !== "eval") return false;
   const program = args.join(" ");
-  return hasRuntimePart(program) || reboundAt(program, depth + 1);
+  if (hasRuntimePart(program)) return true;
+  // The text `eval` runs is a command text of its own; one that does not parse may run anything.
+  const { text, unclosed } = readShellText(program);
+  return unclosed || reboundAt(text, depth + 1);
 }
 
 /** A name word directly followed by `(` `)` (`cat()`, `cat ( )`), or the
@@ -273,7 +270,7 @@ const CLOSING_RESERVED = /^(?:done|fi|\})(?=\s|$|[<>])\s*/;
  * holding one is refused by `commandNamesRebound`.
  */
 export function withoutReservedWords(segment: string): string {
-  let rest = stripComment(segment).trim();
+  let rest = segment.trim();
   for (;;) {
     const next = rest.replace(LEADING_RESERVED, "").replace(CLOSING_RESERVED, "");
     if (next === rest) return rest;
@@ -298,16 +295,15 @@ export function loopHeader(words: readonly string[]): LoopHeader | null {
 
 /**
  * The variable names a segment binds when binding is all it does, else null:
- * only `NAME=value` words (`F=a G="b c"`), `for NAME [in WORDS]`, or
+ * only assignments (`F=a G="b c" H+=d`), `for NAME [in WORDS]`, or
  * `read [-r] [-s] NAME…`. Such a segment writes no file; what it binds may
  * reach a write elsewhere on its line, which a guard judges there.
  */
 export function bindingNames(segment: string): readonly string[] | null {
-  const line = stripComment(segment).trim();
+  const line = segment.trim();
   if (line === "") return null;
-  if (stripEnvPrefix(line).trim() === "") {
-    return shellWords(line).map((word) => word.slice(0, word.indexOf("=")));
-  }
+  const { assignments, rest } = assignmentPrefix(line);
+  if (rest.trim() === "") return assignments.map(({ name }) => name);
   const words = shellWords(line);
   const loop = loopHeader(words);
   if (loop !== null) return [loop.name];
@@ -362,13 +358,12 @@ export const viewedPipeChains = (views: SubstitutionViews): readonly (readonly V
  *  segments into one chain (data flows through it), every other separator
  *  starts a new chain. Empty segments drop out; a trailing `&` still marks the
  *  segment before it. */
-export function placedPipeChains(command: string): readonly (readonly PlacedSegment[])[] {
+export function placedPipeChains(command: ReadText): readonly (readonly PlacedSegment[])[] {
   const segments = splitCommandSegmentsWithOps(command);
   const chains: PlacedSegment[][] = [];
   segments.forEach(({ text, start, opBefore }, index) => {
-    const uncommented = stripComment(text);
-    const leading = uncommented.length - uncommented.trimStart().length;
-    const placed = { text: uncommented.trim(), start: start + leading, opBefore, opAfter: segments[index + 1]?.opBefore ?? null };
+    const leading = text.length - text.trimStart().length;
+    const placed = { text: text.trim(), start: start + leading, opBefore, opAfter: segments[index + 1]?.opBefore ?? null };
     if (opBefore === "|" && chains.length > 0) chains[chains.length - 1].push(placed);
     else chains.push([placed]);
   });
@@ -376,7 +371,7 @@ export function placedPipeChains(command: string): readonly (readonly PlacedSegm
 }
 
 /** Segment texts grouped into pipe-chains (`placedPipeChains` without the separators). */
-export function pipeChains(command: string): string[][] {
+export function pipeChains(command: ReadText): string[][] {
   return placedPipeChains(command).map((chain) => chain.map(({ text }) => text));
 }
 
@@ -574,8 +569,13 @@ export function resolvedCommand<Cut extends WordCut>(command: CutCommand<Cut>): 
   return resolved === null ? null : { cut: command.cut, ...resolved };
 }
 
-/** A `NAME=value` word: an assignment — before the head, a prefix of the command. */
-export const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
+/** Is `words[at]` a `case` PATTERN: a word immediately followed by a standalone
+ *  `)` with a real word after it? A `)` followed only by redirects is a subshell
+ *  close (`( x ) << 'EOF'`), not a pattern terminator. */
+function isCasePattern(words: readonly string[], at: number): boolean {
+  const after = words[at + 2];
+  return words[at + 1] === ")" && after !== undefined && after !== ")" && !PURE_REDIRECT.test(after) && !isFusedRedirect(after);
+}
 
 /** Leading words that are compound syntax, never a command head. */
 const HEAD_KEYWORDS = new Set([
@@ -729,8 +729,10 @@ const analyzedCommand = <Cut extends WordCut>(
 ): AnalyzedCommand<Cut> => ({ cut, head: commandName(head), args: ARGUMENT_CUTS[cut](text, tokens, at), prefixed });
 
 /** The head token (and remaining argument words, in the cut the caller
- *  names) of a simple-command slice, after comments, env assignments, compound keywords, `case`
- *  words/patterns, and `name()` function-definition prefixes are stripped.
+ *  names) of a simple-command slice, after env assignments, compound keywords,
+ *  `case` words/patterns, and `name()` function-definition prefixes are
+ *  stripped. It knows no comment: the slice must be cut from read text
+ *  (`ReadText`).
  *  Redirect operators (and their targets/delimiters) are removed from the
  *  args so `<< 'EOF'` never reads as a script-file argument; fused
  *  redirects (`3>file`, `2>&1`, `<<'EOF'`) are dropped whole. A redirect
@@ -746,13 +748,14 @@ const analyzedCommand = <Cut extends WordCut>(
  *  prefix of the command, never its head; `prefixed` says the command has
  *  one. Null when nothing but syntax remains. */
 export function analyzeCommandHead<Cut extends WordCut>(segment: string, cut: Cut): AnalyzedCommand<Cut> | null {
-  const comment = stripComment(segment).trim();
-  const stripped = stripEnvPrefix(comment);
+  const written = segment.trim();
+  const stripped = stripEnvPrefix(written);
   if (stripped === "") return null;
-  let prefixed = stripped !== comment;
+  let prefixed = stripped !== written;
   // `(( … ))` is arithmetic/`((`-test syntax, never a command; its internals
   // must not read as a head (`(( bash )) << 'EOF'` stdin is unused).
-  if (stripped.replace(/^!\s*/, "").startsWith("((")) return null;
+  // Two subshells spell `((` too (`((cmd); cmd)`), and their commands run.
+  if (startsArithmeticCommand(stripped.replace(/^!\s*/, ""))) return null;
   const tokens = commandTokens(stripped);
   const words = tokens.map((token) => token.word);
   let i = 0;
@@ -773,16 +776,10 @@ export function analyzeCommandHead<Cut extends WordCut>(segment: string, cut: Cu
       i++;
       continue;
     }
-    // `case` PATTERN: a word immediately followed by a standalone `)` with
-    // a real word after it. A `)` followed only by redirects is a subshell
-    // close (`( x ) << 'EOF'`), not a pattern terminator.
-    if (words[i + 1] === ")" && i + 2 < words.length && words[i + 2] !== ")" &&
-        !PURE_REDIRECT.test(words[i + 2]) && !isFusedRedirect(words[i + 2])) {
-      i += 2;
-      continue;
-    }
+    if (isCasePattern(words, i)) { i += 2; continue; }
     if (HEAD_KEYWORDS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*\(\)$/.test(w)) { i++; continue; }
-    if (ASSIGNMENT_WORD.test(raw)) { prefixed = true; i++; continue; }
+    const pastPrefix = pastAssignment(words, i);
+    if (pastPrefix !== null) { prefixed = true; i = pastPrefix; continue; }
     // A fused redirect on the head word: `bash<<'EOF'` → head `bash`, the
     // remainder is redirect syntax and is discarded. A leading pure-`N>` word
     // (`2>/dev/null`, `>log`, `&>x`) is also redirect syntax — skip it.

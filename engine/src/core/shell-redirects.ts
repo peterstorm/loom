@@ -193,8 +193,7 @@ export function outputRedirectTargets(segment: string): readonly string[] | null
  * `/dev/null`, a device stream the caller drops (`isDeviceStreamPath`).
  *
  * The lexer ends a target word where `redirectsOf` cuts it; the normalizer
- * can read the same word further (a `${x:-a b}` span) or shorter (an ANSI-C
- * `$'a\'b'` the lexer reads as a quote left open). Where the two readings
+ * can read the same word further (a `${x:-a b}` span). Where the two readings
  * end apart, the redirects after the normalizer's end are read too, so the
  * targets are a superset of either reading's: every target the guard names
  * is minted, and so is every target bash would write per the normalizer.

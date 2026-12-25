@@ -46,7 +46,9 @@ describe("shellWords", () => {
  * The hand-rolled tokenizer commandWords replaced, kept verbatim as the
  * differential oracle: commandWords moved onto the shared quote scan, and its
  * behaviour (backticks as quotes, escape pairs kept inside a word, unquoted
- * `( ) { }` standalone) must not move with it.
+ * `( ) { }` standalone) must not move with it. It knows neither `$'…'` nor a
+ * substitution inside double quotes, which the shared scan reads as bash does,
+ * so it is an oracle only where `spellsNeither`.
  */
 function referenceCommandWords(text: string): string[] {
   const words: string[] = [];
@@ -77,6 +79,10 @@ function referenceCommandWords(text: string): string[] {
   return words;
 }
 
+/** Can no `$'…'` and no substitution inside double quotes stand in `text`? */
+const spellsNeither = (text: string): boolean =>
+  !text.includes("$'") && !(text.includes('"') && /`|\$[({[]/.test(text));
+
 describe("commandWords", () => {
   it.each([
     ["compound syntax splits even when fused", "(bash -c x){ sh;}", ["(", "bash", "-c", "x", ")", "{", "sh;", "}"]],
@@ -85,6 +91,8 @@ describe("commandWords", () => {
     ["an escaped bracket stays in the word", "echo \\(a\\)", ["echo", "\\(a\\)"]],
     ["a trailing backslash is kept", "echo a\\", ["echo", "a\\"]],
     ["an unterminated quote runs to the end", `echo "a (b c`, ["echo", `"a (b c`]],
+    ["an ANSI-C region ends past its escaped quote", "echo $'a\\' (b' c", ["echo", "$'a\\' (b'", "c"]],
+    ["a double quote holds a substitution's own quotes", `echo "$(f "a b")" c`, ["echo", `"$(f "a b")"`, "c"]],
     ["a parameter span is NOT special", "echo ${A}", ["echo", "$", "{", "A", "}"]],
   ])("%s", (_name, text, words) => {
     expect(commandWords(text)).toEqual(words);
@@ -93,13 +101,13 @@ describe("commandWords", () => {
   it("agrees with the hand-rolled reference tokenizer on arbitrary shell-ish text", () => {
     const alphabet = ["a", "b", " ", "\t", "\n", "(", ")", "{", "}", "\\", '"', "'", "`", "$", ";", "<", ">", "&", "|"];
     const shellish = fc.array(fc.constantFrom(...alphabet), { maxLength: 40 }).map((chars) => chars.join(""));
-    fc.assert(fc.property(shellish, (text) => {
+    fc.assert(fc.property(shellish.filter(spellsNeither), (text) => {
       expect(commandWords(text)).toEqual(referenceCommandWords(text));
     }), { numRuns: 5000 });
   });
 
   it("agrees with the reference on arbitrary unicode text", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 60 }), (text) => {
+    fc.assert(fc.property(fc.string({ maxLength: 60 }).filter(spellsNeither), (text) => {
       expect(commandWords(text)).toEqual(referenceCommandWords(text));
     }), { numRuns: 2000 });
   });

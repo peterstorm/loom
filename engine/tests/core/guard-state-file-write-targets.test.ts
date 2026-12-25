@@ -11,8 +11,11 @@
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { inertHelperPatterns } from "../../src/core/guard-state-file";
+import { inertHelperPatterns as inertRead } from "../../src/core/guard-state-file";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
+import { read } from "../fixtures/read-text";
+
+const inertHelperPatterns = (line: string): string => inertRead(read(line));
 
 const MARKER = "/tmp/claude-subagents/agent-1.active";
 

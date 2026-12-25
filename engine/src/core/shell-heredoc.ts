@@ -5,13 +5,12 @@
  * whether an executed body is shell text or another interpreter's code
  * (`HeredocBody`).
  *
- *  - openerLineGroups — heredoc opener-line group cut at depth 0 on
- *    `; && || &` with compound tracking ({ }, ( ), if/fi, while…done,
- *    case…esac, [[ ]]); pipe members stay in ONE group.
- *  - scanPastHeredocSpans / parseHeredocDelimiter / scanHeredocBodySubstitutions
- *    — the heredoc pre-pass; bodies are data unless the owning group EXECUTES
- *    stdin (commandsExecuteStdin, which recurses into inline `-c` programs
- *    because they inherit the command's stdin).
+ *  - splitHeredocs / scanHeredocBodySubstitutions — the heredoc pre-pass, over
+ *    the comments, here-documents and pipe-chain groups core/shell-line-lexer
+ *    located; bodies are data unless the owning group EXECUTES stdin
+ *    (commandsExecuteStdin, which recurses into inline `-c` programs because
+ *    they inherit the command's stdin).
+ *  - nestedShellTexts / executedShellTexts — the shell texts inside a text.
  *  - unquoted-heredoc bodies are scanned quote-INSENSITIVELY (only `\` escapes),
  *    because quote chars are literal data there.
  *
@@ -20,11 +19,13 @@
  */
 
 import { match } from "ts-pattern";
-import { findClosingBacktick, findClosingParen } from "./shell-substitution";
-import { OPERATOR_WALK_START, readShellOperator, splitCommandSegmentsWithOps, type ShellOperator } from "./shell-command";
+import { decodeAnsiC, findAnsiCClose } from "./shell-ansi-c";
+import { readShellText, readSlice, readWithout, type Heredoc, type HeredocLine, type ReadText } from "./shell-line-lexer";
+import { scanSubstitutions, substitutionsPastQuotes } from "./shell-substitution";
+import { splitCommandSegments } from "./shell-command";
 import { analyzeCommandHead, headBase, resolvedCommand, resolvedInterpreter, unquote } from "./shell-command-head";
 import { inlinePrograms, readInlinePrograms, SH_FAMILY_HEADS } from "./shell-inline-program";
-import { OPAQUE_PART, renderWordParts } from "./shell-word-parts";
+import { OPAQUE_PART, renderWordParts, wordParts } from "./shell-word-parts";
 
 /** A substitution's output as the code an interpreter receives shows it: the
  *  opaque tag, any text. */
@@ -33,27 +34,6 @@ const OPAQUE_OUTPUT = renderWordParts([OPAQUE_PART]);
 /** Substitution nesting deeper than this on a guarded line is nobody's
  *  legitimate command — fail closed rather than recurse further. */
 export const MAX_SUBSTITUTION_DEPTH = 5;
-
-/**
- * One here-document construct found in a command: the `<<`/`<<-` operator
- * through the end of its delimiter word (the body lives on later lines).
- */
-interface HeredocOpener {
-  /** Position of the first `<` of the `<<` operator. */
-  readonly start: number;
-  /** Position just past the delimiter word. */
-  readonly end: number;
-  /** The delimiter word, quote-stripped (`'EOF'`, `"EOF"`, `\EOF` → `EOF`). */
-  readonly delimiter: string;
-  /** True when any character of the delimiter word was quoted: the body is
-   *  opaque literal data — no substitutions, no quoting, no chains. */
-  readonly quoted: boolean;
-  /** `<<-`: leading tabs are stripped from body and terminator lines. */
-  readonly minus: boolean;
-  /** Who reads the body (`heredocFeed`): a shell or another interpreter runs
-   *  it as a program — even under a QUOTED delimiter — or it is data. */
-  readonly feed: HeredocFeed;
-}
 
 /** A run that hands its stdin to another interpreter as its program. */
 type CodeRun = Readonly<{ kind: "code"; interpreter: string }>;
@@ -274,9 +254,16 @@ export const readsProgramFromStdin = (head: string, args: readonly string[]): bo
  *  it as ITS OWN program source (`bash -c 'sh'`, `bash -c 'python3'`) or
  *  read+exec it (`bash -c 'eval "$(cat)"'`) — commandsExecuteStdin recurses
  *  into the inline program text for those cases, so `bash -c 'echo hi'`
- *  stays data while `bash -c 'sh'` is a script. */
+ *  stays data while `bash -c 'sh'` is a script. An ANSI-C quoted program
+ *  (`bash -c $'sh'`) is a literal one. */
 const inlineProgramIsVariable = (head: string, args: readonly string[]): boolean =>
-  inlinePrograms(head, args).some((program) => program.text.startsWith("$"));
+  inlinePrograms(head, args).some(({ text }) => programText(text).startsWith("$"));
+
+/** An inline program's text, decoded when the whole of it is `$'…'` or `$"…"`. */
+function programText(text: string): string {
+  if (text.startsWith("$'") && findAnsiCClose(text, 2) === text.length - 1) return decodeAnsiC(text.slice(2, -1));
+  return text.startsWith('$"') ? unquote(text.slice(1)) : text;
+}
 
 /** Command heads that pull stdin into a variable (the body lines become
  *  data a LATER command can execute). */
@@ -296,188 +283,16 @@ const SUBSTITUTION_READER_HEADS = new Set([
  *  commandsExecuteStdin. */
 const EXECUTOR_HEADS = new Set(["eval", "source", "."]);
 
-/** Index of the `}` closing a `${` opened before `start`; -1 when unclosed.
- *  Skips quoted spans, `$(…)`/backticks, `$((…))` arithmetic, and nested
- *  `${…}`. */
-function findClosingBrace(text: string, start: number): number {
-  let depth = 1;
-  let quote: '"' | "'" | null = null;
-  for (let i = start; i < text.length; i++) {
-    const c = text[i];
-    if (quote !== null) {
-      if (quote !== "'" && c === "\\") { i++; continue; }
-      if (c === quote) quote = null;
-      continue;
-    }
-    if (c === "\\") { i++; continue; }
-    if (c === '"' || c === "'") { quote = c; continue; }
-    if (c === "$" && text[i + 1] === "(") {
-      const close = findClosingParen(text, i + 2);
-      if (close === -1) return -1;
-      i = close;
-      continue;
-    }
-    if (c === "`") {
-      const close = findClosingBacktick(text, i + 1);
-      if (close === -1) return -1;
-      i = close;
-      continue;
-    }
-    if (c === "$" && text[i + 1] === "{") { depth++; i++; continue; }
-    if (c === "}") {
-      depth--;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
-}
-
-/** One pipe-chain of an opener line: text between depth-0 separators
- *  (`;` `&&` `||` `&` newline). `|` links members WITHIN one group — the
- *  shell evaluates the group as one trust unit. */
-interface OpenerGroup { readonly start: number; readonly end: number; }
-
-/** Quote/substitution/compound-aware walk of an opener line, yielding the
- *  pipe-chain groups that own heredoc positions. Compound internals
- *  (`{ …; }`, `( …; )`, `if …; then …; fi`, `while …; do …; done`,
- *  `case …;; esac`) never cut a group: their `;`/`&&` bind inside the
- *  compound, so a heredoc inside one can still feed a LATER pipeline member
- *  (`{ cat << 'EOF'; } | bash` executes the body). Unparseable spans
- *  (unclosed `$(…)`, backticks, `${…}`) fail closed: the opener line is
- *  judged as one group (conservative — script bodies block on guarded
- *  mentions, data bodies are still judged by the normal machinery). */
-function openerLineGroups(line: string): readonly OpenerGroup[] {
-  const groups: OpenerGroup[] = [];
-  let groupStart = 0;
-  const compound: string[] = [];
-  let quote: '"' | "'" | null = null;
-  let walk = OPERATOR_WALK_START;
-  let i = 0;
-  const n = line.length;
-  while (i < n) {
-    const c = line[i];
-    if (quote === "'") { if (c === "'") quote = null; i++; continue; }
-    if (quote === '"') {
-      if (c === "\\") { i += 2; continue; }
-      if (c === '"') quote = null;
-      i++;
-      continue;
-    }
-    if (c === "\\") { i += 2; continue; }
-    if (c === "'" || c === '"') { quote = c; i++; continue; }
-    const pastSpan = pastSubstitutionSpan(line, i);
-    if (pastSpan === -1) return [{ start: groupStart, end: n }]; // fail closed: one group
-    if (pastSpan !== null) { i = pastSpan; continue; }
-    const pastCompound = pastCompoundSyntax(line, i, compound);
-    if (pastCompound !== null) { i = pastCompound; continue; }
-    const read = readShellOperator(line, i, walk);
-    walk = read.walk;
-    const { operator } = read;
-    if (operator !== null) {
-      if (cutsGroup(operator) && compound.length === 0) {
-        groups.push({ start: groupStart, end: i });
-        groupStart = i + operator.width;
-      }
-      i += operator.width;
-      continue;
-    }
-    i++;
-  }
-  groups.push({ start: groupStart, end: n });
-  return groups;
-}
-
-/** Past a `${…}`, `$(…)`, `<(…)`/`>(…)` or backtick span opening at `i`: the
- *  index just after its close, -1 when it never closes, or null when no such
- *  span opens at `i`. */
-function pastSubstitutionSpan(line: string, i: number): number | null {
-  const c = line[i];
-  const next = line[i + 1];
-  let close: number;
-  if (c === "$" && next === "{") close = findClosingBrace(line, i + 2);
-  else if ((c === "$" || c === "<" || c === ">") && next === "(") close = findClosingParen(line, i + 2);
-  else if (c === "`") close = findClosingBacktick(line, i + 1);
-  else return null;
-  return close === -1 ? -1 : close + 1;
-}
-
-/** Is `pos` outside the line or a word-boundary character? */
-const isWordBoundary = (line: string, pos: number): boolean =>
-  pos < 0 || pos >= line.length || /\s/.test(line[pos]) || ";&|(){}".includes(line[pos]);
-
-/** Close the innermost open compound of `kind` and everything nested in it. */
-function popCompoundUntil(compound: string[], kind: string): void {
-  for (let k = compound.length - 1; k >= 0; k--) {
-    if (compound[k] === kind) { compound.length = k; return; }
-  }
-}
-
-/** Past the compound syntax at `i` — braces, parens, `[[ ]]`, or a word that
- *  opens/closes `if`/loop/`case` — pushing or popping `compound` (the
- *  caller's open-compound stack); null when `i` starts none of them. */
-function pastCompoundSyntax(line: string, i: number, compound: string[]): number | null {
-  const c = line[i];
-  const top = compound[compound.length - 1];
-  if (c === "{") { compound.push("{"); return i + 1; }
-  if (c === "}") { if (top === "{") compound.pop(); return i + 1; }
-  if (c === "(") { compound.push("("); return i + 1; }
-  // A `)` closes a subshell ONLY when a `(` is open; in `case x in a)` it
-  // terminates a PATTERN and must not uncut the case compound.
-  if (c === ")") { if (top === "(") compound.pop(); return i + 1; }
-  // `[[ … ]]` test brackets: `&&` inside is a test operator, not a chain cut.
-  if (c === "[" && line[i + 1] === "[") { compound.push("[["); return i + 2; }
-  if (c === "]" && line[i + 1] === "]") { popCompoundUntil(compound, "[["); return i + 2; }
-  if (!/[A-Za-z]/.test(c)) return null;
-  const m = line.slice(i).match(/^[A-Za-z][A-Za-z0-9_-]*/);
-  if (m !== null && isWordBoundary(line, i - 1) && isWordBoundary(line, i + m[0].length)) {
-    const word = m[0];
-    if (word === "if") compound.push("if");
-    else if (word === "while" || word === "until" || word === "for") compound.push("loop");
-    else if (word === "case") compound.push("case");
-    else if (word === "fi") popCompoundUntil(compound, "if");
-    else if (word === "done") popCompoundUntil(compound, "loop");
-    else if (word === "esac") popCompoundUntil(compound, "case");
-  }
-  return i + (m?.[0].length ?? 1);
-}
-
-/** Does this operator cut an opener-line group at depth 0? Every separator
- *  does (`;` `&` `&&` `||` newline) EXCEPT a pipe: `|`/`|&` link members of
- *  one group, which share the body's fate. A binding `&` (redirect, fd dup)
- *  cuts nothing. The operator table and the walk that reads it are
- *  readShellOperator's, shared with the segment splitter so the two cannot
- *  disagree on what separates. */
-const cutsGroup = (operator: ShellOperator): boolean =>
-  operator.separator !== null && operator.separator !== "|";
-
-/** The `$(…)` or backtick span opening at `i`: where its body starts and its
- *  closing index (-1 when it never closes), or null when none opens there. */
-function commandSubstitutionAt(text: string, i: number): Readonly<{ bodyStart: number; close: number }> | null {
-  if (text[i] === "$" && text[i + 1] === "(") return { bodyStart: i + 2, close: findClosingParen(text, i + 2) };
-  if (text[i] === "`") return { bodyStart: i + 1, close: findClosingBacktick(text, i + 1) };
-  return null;
-}
-
 /** Does any `$(…)`/backtick substitution in `text` start with a command
  *  that READS stdin? `eval "$(cat)" << 'EOF'` executes the body through the
  *  substitution's stdin channel, so the executor pair must see it as a
  *  reader. One nesting level — recursion re-enters for deeper spans. */
-function textReadsStdinViaSubstitution(text: string): boolean {
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === "\\") { i++; continue; }
-    const span = commandSubstitutionAt(text, i);
-    if (span === null) continue;
-    const { bodyStart, close } = span;
-    if (close === -1) return false;
-    const body = text.slice(bodyStart, close);
-    const analyzed = analyzeCommandHead(body, "head-judgment");
-    if (analyzed !== null && SUBSTITUTION_READER_HEADS.has(analyzed.head)) return true;
-    if (textReadsStdinViaSubstitution(body)) return true;
-    i = close;
-  }
-  return false;
-}
+const textReadsStdinViaSubstitution = (text: string): boolean =>
+  substitutionsPastQuotes(text).some(({ span }) => {
+    if (span.kind === "unclosed") return false;
+    const analyzed = analyzeCommandHead(span.body, "head-judgment");
+    return (analyzed !== null && SUBSTITUTION_READER_HEADS.has(analyzed.head)) || textReadsStdinViaSubstitution(span.body);
+  });
 
 /** Who the commands of a heredoc opener's group have run the body: the
  *  strongest of their runs (`strongest`: shell over code over data). Shell: a shell head
@@ -494,11 +309,9 @@ function textReadsStdinViaSubstitution(text: string): boolean {
  *  `eval "$x"`) — the executor is not on the opener line the group scan
  *  sees, and tracking variable flow across the body is out of scope.
  */
-function commandsExecuteStdin(text: string, depth: number): StdinRun {
+function commandsExecuteStdin(text: ReadText, depth: number): StdinRun {
   if (depth > MAX_SUBSTITUTION_DEPTH) return SHELL_RUN; // recursion bound: fail closed
-  const commands = splitCommandSegmentsWithOps(text)
-    .map((s) => s.text)
-    .filter((t) => t.trim() !== "");
+  const commands = splitCommandSegments(text).filter((t) => t.trim() !== "");
   let readsStdin = false;
   let executesVar = false;
   let run: StdinRun = DATA_RUN;
@@ -545,31 +358,33 @@ function commandsExecuteStdin(text: string, depth: number): StdinRun {
  *  (`bash -c 'eval "$(cat)"'`), the heredoc body is a program even though the
  *  OUTER interpreter's stdin is data (`bash -c 'sh file.sh'` feeds the
  *  script's stdin and stays data). Verified against real bash: each such
- *  recurrence executes the body. */
-function inlineProgramRun(resolved: ResolvedCommand, depth: number): StdinRun | "executes-variable" {
-  if (inlineProgramIsVariable(resolved.head, resolved.args)) return "executes-variable";
-  return inlinePrograms(resolved.head, resolved.args)
-    .reduce<StdinRun>((run, program) => strongest(run, commandsExecuteStdin(program.text, depth + 1)), DATA_RUN);
+ *  recurrence executes the body. A shell's program that does not parse may run
+ *  its stdin (`bash -c $'a=(& \'x\nsh'` drops its first line and runs `sh`). */
+function inlineProgramRun({ head, args }: ResolvedCommand, depth: number): StdinRun | "executes-variable" {
+  if (inlineProgramIsVariable(head, args)) return "executes-variable";
+  return inlinePrograms(head, args).reduce<StdinRun>((run, program) => {
+    const { text, unclosed } = readShellText(programText(program.text));
+    const unread = unclosed && SH_FAMILY_HEADS.has(head);
+    return strongest(run, unread ? SHELL_RUN : commandsExecuteStdin(text, depth + 1));
+  }, DATA_RUN);
 }
 
-/** Who runs the body of the heredoc opener at `openerPos`: its pipe-chain
- *  group's stdin run. Pipe-linked members share the body's fate
+/** Who runs the body of the here-document `line` opens at `openerPos`: its
+ *  pipe-chain group's stdin run (`HeredocLine.groups`, cut by the walk that
+ *  found the here-document). Pipe-linked members share the body's fate
  *  (`cat << 'X' | bash` really runs the body under bash); `&&`/`;`/`&` at
  *  depth 0 cut the group (`cat << 'A' && bash << 'B'` — A is data, B is a
  *  script), but compound internals never do (`{ cat << 'X'; } | bash` and
  *  `while read l; do eval \"$l\"; done << 'X'` still execute).
  *  Quote/substitution-aware so `echo "a|bash"` never classifies. */
-function heredocFeed(line: string, openerPos: number): HeredocFeed {
-  for (const group of openerLineGroups(line)) {
-    if (openerPos < group.start || openerPos > group.end) continue;
-    // Depth 0: the group slice is the TOP of the stdin-execution check —
-    // pipe members share the body's fate, and recursion into inline `-c`
-    // programs starts from here (see commandsExecuteStdin).
-    const reader = line.slice(group.start, group.end);
-    const run = commandsExecuteStdin(reader, 0);
-    return run.kind === "code" ? { ...run, reader: reader.trim() } : run;
-  }
-  return DATA_RUN;
+function heredocFeed(text: ReadText, line: HeredocLine, openerPos: number): HeredocFeed {
+  const group = line.groups.find(({ start, end }) => openerPos >= start && openerPos < end) ?? line;
+  // Depth 0: the group slice is the TOP of the stdin-execution check —
+  // pipe members share the body's fate, and recursion into inline `-c`
+  // programs starts from here (see commandsExecuteStdin).
+  const reader = readSlice(text, group);
+  const run = commandsExecuteStdin(reader, 0);
+  return run.kind === "code" ? { ...run, reader: reader.trim() } : run;
 }
 
 /**
@@ -587,64 +402,89 @@ function heredocFeed(line: string, openerPos: number): HeredocFeed {
  * which lives on the OPENER line (`cat > /tmp/x << 'EOF'`) and stays in
  * `stripped` for normal judging.
  *
+ * This is where a command text enters the guards' grammar, so its comments and
+ * line continuations go here too (`readShellText`): `stripped` holds neither,
+ * and nothing that reads it looks for one.
+ *
  * The returned `stripped` text keeps the opener line (minus the heredoc
  * constructs) and every newline outside bodies, so later chain/segment
  * splitting sees the command as bash would after consuming the heredocs.
- * `unparseable` marks spans the scanner could not parse (unclosed
- * `$(…)`/backtick, or an unclosed substitution inside an unquoted body) —
- * the caller fails closed on those exactly as flattenSubstitutions does.
+ * `unparseable` is the walk's own verdict (`ShellText.unclosed`: bash may not
+ * parse the text as the walk did), or an unclosed substitution inside an
+ * unquoted body — the caller fails closed on those exactly as
+ * flattenSubstitutions does.
  */
-export function splitHeredocs(text: string): HeredocSplit {
-  const n = text.length;
-  const bodies: HeredocBody[] = [];
-  let stripped = "";
-  let unparseable = false;
-  let pos = 0;
+export function splitHeredocs(command: string): HeredocSplit {
+  const { text, heredocLines, unclosed } = readShellText(command);
+  const harvests = heredocLines.flatMap((line) => lineBodies(text, line));
+  return Object.freeze({
+    stripped: readWithout(text, heredocLines.flatMap((line) => [...line.heredocs, { start: line.end + 1, end: line.next }])),
+    feeds: Object.freeze(feedsIn(heredocLines)),
+    bodies: Object.freeze(harvests.flatMap((harvest) => harvest.bodies)),
+    unparseable: unclosed || harvests.some((harvest) => harvest.unclosed),
+  });
+}
 
-  while (pos < n) {
-    const scan = scanPastHeredocSpans(text, pos, n);
-    if (scan.unparseable || scan.next >= n) {
-      if (scan.unparseable) unparseable = true;
-      stripped += text.slice(pos);
-      break;
-    }
-    const openerPos = scan.next;
-    const lineStart = text.lastIndexOf("\n", openerPos - 1) + 1;
-    const lineEnd = text.indexOf("\n", openerPos);
-    const lineEndAt = lineEnd === -1 ? n : lineEnd;
-    const bodyStart = lineEndAt < n ? lineEndAt + 1 : n;
+/** Where in the stripped text each `<<` construct of `lines` stood. */
+function feedsIn(lines: readonly HeredocLine[]): readonly number[] {
+  let removed = 0;
+  return lines.flatMap(({ heredocs, end: lineEnd, next }) => {
+    const feeds = heredocs.map(({ start, end }) => {
+      const at = start - removed;
+      removed += end - start;
+      return at;
+    });
+    removed += next - (lineEnd + 1);
+    return feeds;
+  });
+}
 
-    const collected = collectLineOpeners(text, openerPos, lineStart, lineEndAt);
-    if (collected.kind === "unparseable") {
-      unparseable = true;
-      stripped += text.slice(pos, lineEndAt) + (lineEndAt < n ? "\n" : "");
-      stripped += text.slice(bodyStart);
-      break;
-    }
+/**
+ * The shell texts one level inside a text: the here-document bodies a shell
+ * runs, the substitutions the shell expands in every other body, then the
+ * text's own `substitutions`. Each is a text of its own, not yet read.
+ */
+export const nestedShellTexts = (bodies: readonly HeredocBody[], substitutions: readonly string[]): readonly string[] => [
+  ...bodies.flatMap((body) => (body.kind === "shell" ? [body.text] : body.substitutions)),
+  ...substitutions,
+];
 
-    // The opener line stays in the judged text, minus the heredoc constructs.
-    stripped += openerLineWithoutHeredocs(text, pos, openerPos, collected.openers, lineEndAt);
-    if (lineEndAt < n) stripped += "\n";
+/** What stands for a substitution in the text around it: a substitution that
+ *  runs nothing, so the word it is part of keeps a part no scan can read. */
+const EMPTY_SUBSTITUTION = wordParts("$()");
 
-    if (collected.dangling) {
-      const harvest = danglingHeredocRemainder(text, bodyStart, lineStart, lineEndAt, collected.cursor);
-      if (harvest.unclosed) unparseable = true;
-      bodies.push(...harvest.bodies);
-      break;
-    }
-
-    const consumed = consumeHeredocBodies(text, collected.openers, bodyStart);
-    if (consumed.unparseable) unparseable = true;
-    bodies.push(...consumed.bodies);
-    pos = consumed.next;
+/**
+ * Every shell text one command line runs, each with its comments and its
+ * here-documents taken out: the line itself, the here-document bodies a shell
+ * reads, and the substitutions of all of those, to any depth. What a recorder
+ * scans for writes and invocations, so data is never read as a command and a
+ * command is never read as data. Each text shows a substitution it holds as
+ * `$()`, and the substitution's own text stands beside it: a quote inside one
+ * never reaches the commands after it. A program an interpreter takes from its
+ * words (`bash -c '…'`, `eval '…'`, a here-string) is not followed. A nested
+ * text is always shorter than the one it is cut from, so the walk ends.
+ *
+ * It answers for a text that does not parse too, as far as its pieces read;
+ * the answer does not say so.
+ */
+export function executedShellTexts(command: string): readonly ReadText[] {
+  const texts: ReadText[] = [];
+  const waiting = [command];
+  for (let next = waiting.shift(); next !== undefined; next = waiting.shift()) {
+    const { stripped, bodies } = splitHeredocs(next);
+    const scan = scanSubstitutions(stripped, () => EMPTY_SUBSTITUTION);
+    texts.push(scan.unclosed ? stripped : scan.rebuilt);
+    waiting.push(...nestedShellTexts(bodies, scan.bodies));
   }
-
-  return Object.freeze({ stripped, bodies: Object.freeze(bodies), unparseable });
+  return texts;
 }
 
 interface HeredocSplit {
   /** The command text with every heredoc body and `<<` construct removed. */
-  readonly stripped: string;
+  readonly stripped: ReadText;
+  /** Where in `stripped` each `<<` construct stood: the command there reads the
+   *  here-document, and no longer says so. */
+  readonly feeds: readonly number[];
   /** The bodies still judged as programs: shell and code script bodies, and
    *  the live substitutions of unquoted data bodies. */
   readonly bodies: readonly HeredocBody[];
@@ -652,71 +492,15 @@ interface HeredocSplit {
   readonly unparseable: boolean;
 }
 
-/** `<<` with no delimiter word on its line: bash would read the delimiter
- *  from the next line; we cannot know it, so fail closed — judge the
- *  remainder as one body (full command text when the line feeds an
- *  interpreter, substitutions only otherwise). */
-function danglingHeredocRemainder(
-  text: string,
-  bodyStart: number,
-  lineStart: number,
-  lineEndAt: number,
-  cursor: number,
-): BodyHarvest {
-  const rest = text.slice(bodyStart);
-  if (rest === "") return { bodies: [], unclosed: false };
-  const feed = heredocFeed(text.slice(lineStart, lineEndAt), cursor - lineStart);
-  return heredocBodyContribution(rest, { feed, quoted: false });
-}
-
-/** Every heredoc opener on one opener line, or `unparseable` when a span
- *  after one of them never closes. `dangling` marks a `<<` with no delimiter
- *  word on its line; `cursor` is then that opener's position. */
-type LineOpeners =
-  | Readonly<{ kind: "parsed"; openers: readonly HeredocOpener[]; dangling: boolean; cursor: number }>
-  | Readonly<{ kind: "unparseable" }>;
-
-/** Collect EVERY heredoc opener on this line: bodies attach in order to the
- *  lines that follow, so they must all be known before consumption. */
-function collectLineOpeners(text: string, firstOpener: number, lineStart: number, lineEndAt: number): LineOpeners {
-  const openerLine = text.slice(lineStart, lineEndAt);
-  const openers: HeredocOpener[] = [];
-  let cur = firstOpener;
-  while (cur < lineEndAt) {
-    const word = parseHeredocDelimiter(text, cur, lineEndAt);
-    if (word === null) return { kind: "parsed", openers, dangling: true, cursor: cur };
-    openers.push({
-      start: cur,
-      end: word.end,
-      delimiter: word.delimiter,
-      quoted: word.quoted,
-      minus: word.minus,
-      feed: heredocFeed(openerLine, cur - lineStart),
-    });
-    const more = scanPastHeredocSpans(text, word.end, lineEndAt);
-    if (more.unparseable) return { kind: "unparseable" };
-    if (more.next >= lineEndAt) break;
-    cur = more.next;
-  }
-  return { kind: "parsed", openers, dangling: false, cursor: cur };
-}
-
-/** The opener line's text from `from` to its end with every `<<` construct cut out. */
-function openerLineWithoutHeredocs(
-  text: string,
-  from: number,
-  openerPos: number,
-  openers: readonly HeredocOpener[],
-  lineEndAt: number,
-): string {
-  let kept = text.slice(from, openerPos);
-  let last = openerPos;
-  for (const g of openers) {
-    kept += text.slice(last, g.start);
-    last = g.end;
-  }
-  return kept + text.slice(last, lineEndAt);
-}
+/** What each here-document of one line contributes. A `<<` with no delimiter
+ *  word is a syntax error to bash; its body is then the rest of the text, read
+ *  as an unquoted one (fail closed). */
+const lineBodies = (text: ReadText, line: HeredocLine): readonly BodyHarvest[] =>
+  line.heredocs.map((heredoc: Heredoc) =>
+    heredocBodyContribution(text.slice(heredoc.body.start, heredoc.body.end), {
+      feed: heredocFeed(text, line, heredoc.start),
+      quoted: heredoc.word?.quoted ?? false,
+    }));
 
 type BodyHarvest = Readonly<{ bodies: readonly HeredocBody[]; unclosed: boolean }>;
 
@@ -768,162 +552,6 @@ function heredocBodyContribution(
     .exhaustive();
 }
 
-/** The line at or after `from` that terminates `opener`'s body (`-1` when
- *  none does) and the position just past it. */
-function findHeredocTerminator(
-  text: string,
-  from: number,
-  opener: HeredocOpener,
-): Readonly<{ terminatorAt: number; nextBodyPos: number }> {
-  const n = text.length;
-  let search = from;
-  while (search < n) {
-    const nl = text.indexOf("\n", search);
-    const end = nl === -1 ? n : nl;
-    let line = text.slice(search, end);
-    if (opener.minus) line = line.replace(/^\t+/, "");
-    if (line === opener.delimiter) return { terminatorAt: search, nextBodyPos: nl === -1 ? n : nl + 1 };
-    search = nl === -1 ? n : nl + 1;
-  }
-  return { terminatorAt: -1, nextBodyPos: n };
-}
-
-/** Consume bodies in opener order, one terminator line each. Unterminated
- *  heredocs consume to end of input. */
-function consumeHeredocBodies(
-  text: string,
-  openers: readonly HeredocOpener[],
-  from: number,
-): Readonly<{ bodies: readonly HeredocBody[]; unparseable: boolean; next: number }> {
-  const n = text.length;
-  const bodies: HeredocBody[] = [];
-  let unparseable = false;
-  let bodyPos = from;
-  for (const g of openers) {
-    if (bodyPos >= n) break;
-    const { terminatorAt, nextBodyPos } = findHeredocTerminator(text, bodyPos, g);
-    const harvest = heredocBodyContribution(text.slice(bodyPos, terminatorAt === -1 ? n : terminatorAt), g);
-    if (harvest.unclosed) unparseable = true;
-    bodies.push(...harvest.bodies);
-    bodyPos = nextBodyPos;
-    if (terminatorAt === -1) break;
-  }
-  return { bodies, unparseable, next: bodyPos };
-}
-
-/** Parse the delimiter word after a `<<`/`<<-` at `pos` (text[pos] is the
- *  first `<`). Returns null when no delimiter word exists before `limit` —
- *  bash would continue the line (or error); the caller treats that as an
- *  unparseable opener. Any quoted character marks the body quoted. */
-function parseHeredocDelimiter(
-  text: string,
-  pos: number,
-  limit: number,
-): { delimiter: string; quoted: boolean; minus: boolean; end: number } | null {
-  let i = pos + 2; // past `<<`
-  let minus = false;
-  if (i < limit && text[i] === "-") { minus = true; i++; }
-  while (i < limit && (text[i] === " " || text[i] === "\t")) i++;
-  if (i >= limit) return null;
-  let delimiter = "";
-  let quoted = false;
-  while (i < limit) {
-    const c = text[i];
-    if (c === "\\") {
-      if (i + 1 >= limit || text[i + 1] === "\n") return null; // continuation / EOL
-      quoted = true; // `\EOF` quotes E
-      delimiter += text[i + 1];
-      i += 2;
-      continue;
-    }
-    if (c === "'" || c === "\"") {
-      const q = c;
-      quoted = true;
-      i++;
-      let closed = false;
-      while (i < limit) {
-        if (text[i] === q) { i++; closed = true; break; }
-        if (q === "\"" && text[i] === "\\" && i + 1 < limit && text[i + 1] !== "\n") {
-          delimiter += text[i + 1]; // `\"` inside a double-quoted word
-          i += 2;
-          continue;
-        }
-        delimiter += text[i]; // quoted word content is part of the delimiter
-        i++;
-      }
-      if (!closed) return null; // unclosed quote: no delimiter on this line
-      continue;
-    }
-    if (c === " " || c === "\t") break;
-    delimiter += c;
-    i++;
-  }
-  if (delimiter === "") return null;
-  return { delimiter, quoted, minus, end: i };
-}
-
-/** Scan from `from` to `limit`, skipping quoted spans, `$(…)`/backticks, and
- *  process substitutions (their contents are judged by recursion), and stop
- *  at the FIRST unquoted `<<`/`<<-` that is not a `<<<` here-string. Returns
- *  the opener position, or `limit` when none exists before the bound.
- *  `unparseable` marks an unclosed span — the caller fails closed. */
-function scanPastHeredocSpans(
-  text: string,
-  from: number,
-  limit: number,
-): { next: number; unparseable: boolean } {
-  let i = from;
-  let quote: '"' | "'" | null = null;
-  while (i < limit) {
-    const c = text[i];
-    if (quote === "'") {
-      if (c === "'") quote = null;
-      i++;
-      continue;
-    }
-    if (quote === '"') {
-      if (c === "\\") { i += Math.min(2, limit - i); continue; }
-      if (c === '"') { quote = null; i++; continue; }
-      if (c === "$" && text[i + 1] === "{") {
-        const close = findClosingBrace(text, i + 2);
-        if (close === -1) return { next: limit, unparseable: true };
-        i = close + 1;
-        continue;
-      }
-      if (c === "$" && text[i + 1] === "(") {
-        const close = findClosingParen(text, i + 2);
-        if (close === -1) return { next: limit, unparseable: true };
-        i = close + 1;
-        continue;
-      }
-      if (c === "`") {
-        const close = findClosingBacktick(text, i + 1);
-        if (close === -1) return { next: limit, unparseable: true };
-        i = close + 1;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    if (c === "\\") { i += Math.min(2, limit - i); continue; }
-    if (c === "'" || c === '"') { quote = c; i++; continue; }
-    // `${…}`, `$(…)`, `<(…)`/`>(…)` and backticks, classified by the one
-    // span walker the opener-line grouping also uses. A `<<` inside ${…} is
-    // parameter-expansion WORD text, never a heredoc opener (${x:-<<'EOF'});
-    // skipping the whole span stops it from swallowing the real command text
-    // that follows as a fake body.
-    const pastSpan = pastSubstitutionSpan(text, i);
-    if (pastSpan === -1) return { next: limit, unparseable: true };
-    if (pastSpan !== null) { i = pastSpan; continue; }
-    if (c === "<" && text[i + 1] === "<") {
-      if (text[i + 2] === "<") { i += 3; continue; } // `<<<` here-string: no body
-      return { next: i, unparseable: false };
-    }
-    i++;
-  }
-  return { next: limit, unparseable: false };
-}
-
 /** Substitution bodies inside an UNQUOTED heredoc body. Quote characters are
  *  literal data there, so openers are found quote-INSENSITIVELY (only `\`
  *  escapes `$` and `` ` `` — verified against bash); the closing `)`/backtick
@@ -934,16 +562,11 @@ function scanHeredocBodySubstitutions(body: string): BodySubstitutions {
   const found: string[] = [];
   let opaque = "";
   let from = 0;
-  for (let i = 0; i < body.length; i++) {
-    const c = body[i];
-    if (c === "\\") { i++; continue; }
-    const span = commandSubstitutionAt(body, i);
-    if (span === null) continue;
-    if (span.close === -1) return { bodies: found, unclosed: true, opaque: opaque + body.slice(from) };
-    found.push(body.slice(span.bodyStart, span.close));
-    opaque += body.slice(from, i) + OPAQUE_OUTPUT;
+  for (const { at, span } of substitutionsPastQuotes(body)) {
+    if (span.kind === "unclosed") return { bodies: found, unclosed: true, opaque: opaque + body.slice(from) };
+    found.push(span.body);
+    opaque += body.slice(from, at) + OPAQUE_OUTPUT;
     from = span.close + 1;
-    i = span.close;
   }
   return { bodies: found, unclosed: false, opaque: opaque + body.slice(from) };
 }

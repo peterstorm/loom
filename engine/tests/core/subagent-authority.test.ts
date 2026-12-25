@@ -895,6 +895,8 @@ describe("routine work in a checkout that holds a protected directory (#177)", (
       ["a parameter operation", "T=/tmp; rm -rf ${T%x}"],
       ["a default expansion", "T=/tmp; rm -rf ${T:-}"],
       ["an array element", "T=/tmp; rm -rf ${T[0]}"],
+      ["a value appended to", "T=/tmp; T+=/claude-subagents; rm -rf $T"],
+      ["a value one element of is replaced", "T=/tmp; T[1]=x; rm -rf $T"],
       ["an array", "a=(/tmp); rm -rf ${a[0]}"],
       ["an indirection", "T=/tmp; U=T; rm -rf ${!U}"],
       ["a nameref", "declare -n U=T; T=/tmp; rm -rf $U"],

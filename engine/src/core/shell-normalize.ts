@@ -10,7 +10,11 @@
  * the other — the "twin scanners diverged" bug class that recurred rounds 15–18
  * becomes structurally impossible for the normalization layer. Structural
  * scanning — segment splitting and fd-dup classification — is owned beside it
- * by `core/shell-command.ts`.
+ * by `core/shell-command.ts`. It knows no comment: a `#` is text. What a guard
+ * cuts has had its comments blanked and its continued lines joined where the
+ * whole command entered the grammar (`readShellText`, core/shell-line-lexer).
+ * A command that does not parse is matched here as it was written, on purpose:
+ * no comment in it can be trusted, so what one names counts.
  *
  * Parameter expansion is modeled as the value bash yields when the variable is
  * UNSET — the conservative reveal for a matching layer that cannot know whether
@@ -38,13 +42,14 @@
  * set-state output must ALSO be tested or the guard fails OPEN (it ALLOWed a real
  * state write before round 24); the guard reveals `w` through the same
  * `collapseVariants` cross-product (the alternate form's set-state output is an
- * enumerated view). `$'…'`, `$"…"`, and `$(…)` are NOT parameter
- * expansions and are handled separately (`$(…)` stays literal here — the guard
+ * enumerated view). `$'…'`, `$"…"`, `$(…)` and bash 5.3's `${ …; }` are NOT
+ * parameter expansions and are handled separately (the last two run commands and stay literal here — the guard
  * models command-substitution-to-empty in its own front gate, NOT here; both
  * callers run on UNFLATTENED text).
  */
 
 import { decodeAnsiC, findAnsiCClose } from "./shell-ansi-c";
+import { runsCommands } from "./shell-line-lexer";
 
 /** Unquoted chars that end a word for the redirect-target reader. Includes the
  *  segment separators `|` and `;` and the control operator `&` so a redirect
@@ -66,7 +71,7 @@ const SPECIAL_PARAM = /[0-9@*?$!#-]/;
  * layer (a rule cannot know whether a var is set, so unset is the conservative
  * reveal):
  *
- *   - `none`  — the `$` is literal (`$(`, `$'`, `$"`, `$ `, `$.`, lone `$`).
+ *   - `none`  — the `$` is literal (`$(`, `${ `, `$'`, `$"`, `$ `, `$.`, lone `$`).
  *   - `empty` — the span expands to the empty string on unset: `$name`,
  *     `${name}`, special params, and the modifier forms that yield empty when
  *     unset (`${x:?w}`/`${x?}` error, `${#x}` length, `${!x}` indirect,
@@ -173,6 +178,7 @@ function paramExpansionEnd(text: string, start: number): ParamExpansion {
   const next = text[start + 1];
   if (next === undefined) return { kind: "none" };
   if (next === "{") {
+    if (runsCommands(text[start + 2])) return { kind: "none" };
     let depth = 1;
     for (let j = start + 2; j < text.length; j++) {
       if (text[j] === "{") depth++;

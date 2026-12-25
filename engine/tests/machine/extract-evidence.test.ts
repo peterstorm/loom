@@ -5,6 +5,8 @@ import {
   classifyTestCommand,
   classifyTestCommandDetailed,
   extractEvidence,
+  isLast,
+  isSole,
 } from "../../src/machine/extract-evidence";
 import { extractShellWriteTargets } from "../../src/core/shell-write-targets";
 import { judgeTestRun } from "../../src/machine/test-report";
@@ -91,7 +93,7 @@ describe("classifyTestCommand — parse, don't substring-match", () => {
     const form = "npx --prefix /abs/sub vitest run --root /abs/sub --reporter=json --outputFile=/tmp/r.json";
     expect(classifyTestCommand(form)).toBe(form);
     expect(classifyTestCommand("npx --prefix=/abs/sub jest --json --outputFile=/tmp/r.json")).not.toBeNull();
-    expect(classifyTestCommandDetailed(form)!.isSole).toBe(true);
+    expect(isSole(classifyTestCommandDetailed(form)!)).toBe(true);
     // The option does not launder a non-runner, and a quoted or substituted
     // directory fails closed:
     expect(classifyTestCommand("npx --prefix /abs/sub tsc --noEmit")).toBeNull();
@@ -331,6 +333,40 @@ describe("exit-status ownership — the line's exit is attributed only when prov
   it("attributeExit is fail-closed on unknown exits regardless of position", () => {
     const classified = classifyTestCommandDetailed("cd engine && bun test")!;
     expect(attributeExit(null, classified)).toBeNull();
+  });
+});
+
+describe("classifyTestCommandDetailed — the commands around the test, and what feeds each", () => {
+  it("keeps the line's commands before and after the test, in order", () => {
+    expect(classifyTestCommandDetailed("A=1; cd x && B=2 npm test 2>&1 | tail -5 # it's\n")).toEqual({
+      before: [
+        { text: "A=1", opBefore: null, stdin: "inherited" },
+        { text: "cd x", opBefore: ";", stdin: "inherited" },
+      ],
+      test: { text: "npm test 2>&1", opBefore: "&&", stdin: "inherited" },
+      after: [{ text: "tail -5", opBefore: "|", stdin: "inherited" }],
+      opAfter: "|",
+      isBackgrounded: false,
+    });
+  });
+
+  it.each([
+    ["the stage after the test", "npm test | tail <<E | cat\nx\nE", ["inherited", "here-document", "inherited"]],
+    ["the test", "cd a && npm test <<-'E'\n\tx\n\tE", ["inherited", "here-document"]],
+    ["a later line, past an earlier body", "cat <<A\nx y z\nA\nnpm test | tail <<B\nx\nB", ["here-document", "inherited", "here-document"]],
+    ["a command it stands before", "<<E cat\nx\nE\nnpm test", ["here-document", "inherited"]],
+    ["one with two", "cat <<A <<B | npm test\nA\nB", ["here-document", "inherited"]],
+    ["the last stage, and no command of the next line", "npm test | tee a <<E\nx\nE\nls", ["inherited", "here-document", "inherited"]],
+    ["none, for a here-string or a file: the text still shows it", "npm test | tail <<<x | tail < f", ["inherited", "inherited", "inherited"]],
+  ])("says a here-document feeds %s", (_name, line, stdins) => {
+    const { before, test, after } = classifyTestCommandDetailed(line)!;
+    expect([...before, test, ...after].map(({ stdin }) => stdin)).toEqual(stdins);
+  });
+
+  it("a stage that is a here-document alone is a command, and the pipe's exit is its own", () => {
+    const classified = classifyTestCommandDetailed("npm test | <<E\nx\nE")!;
+    expect(classified.after).toEqual([{ text: "", opBefore: "|", stdin: "here-document" }]);
+    expect(attributeExit(0, classified)).toBeNull();
   });
 });
 
@@ -590,8 +626,8 @@ describe("unquoted & — background compositions (round-10 Fix 3)", () => {
     // opBefore read "&".
     expect(classifyTestCommand("make build |& npm test")).toBe("npm test");
     const c = classifyTestCommandDetailed("make build |& npm test")!;
-    expect(c.opBefore).toBe("|");
-    expect(c.isLast).toBe(true);
+    expect(c.test.opBefore).toBe("|");
+    expect(isLast(c)).toBe(true);
     // Last segment through a pipe owns exit 0, exactly like a plain `|`.
     expect(attributeExit(0, c)).toBe(0);
     // A test BEFORE |& is not the last command and never owns the exit —

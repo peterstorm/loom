@@ -19,7 +19,8 @@ import {
 import { normalizeShellSpan } from "../../src/core/shell-normalize";
 import { quoteShellArgument, scanUnquoted, CONTINUE } from "../../src/core/shell-quoting";
 import { extractShellWriteTargets, isDeviceStreamPath } from "../../src/core/shell-write-targets";
-import { splitCommandSegments, stripComment } from "../../src/core/shell-command";
+import { splitCommandSegments } from "../../src/core/shell-command";
+import { splitHeredocs } from "../../src/core/shell-heredoc";
 import { shellText } from "../fixtures/shell-text-arbitrary";
 
 const kinds = (segment: string): readonly string[] => redirectsOf(segment).map(({ kind }) => kind);
@@ -108,9 +109,10 @@ describe("the evidence reader mints what the guard names", () => {
 
   it("over generated lines, every plain non-device target a guard names is minted", () => {
     fc.assert(fc.property(shellText, (line) => {
-      if (splitCommandSegments(line).length !== 1) return; // the guard reads one segment
-      const segment = stripComment(line); // …with its comment stripped, as the evidence reader does
-      const minted = extractShellWriteTargets(segment);
+      // The guard reads one segment of the line, its comments and here-documents out.
+      const [segment, ...more] = splitCommandSegments(splitHeredocs(line).stripped);
+      if (segment === undefined || more.length > 0) return;
+      const minted = extractShellWriteTargets(line);
       for (const word of outputRedirectTargets(segment) ?? []) {
         if (PLAIN.test(word) && !isDeviceStreamPath(word)) expect(minted).toContain(word);
       }
@@ -168,11 +170,8 @@ describe("redirectTargetsOf — the evidence reader's targets", () => {
     expect(redirectTargetsOf(`cat > "a b" >> c\\ d >| $'e\\x66'`)).toEqual(["a b", "c d", "ef"]);
   });
 
-  it("reads past a word the normalizer ends where the lexer would leave a quote open", () => {
-    // The lexer reads `$'a\'b'` as `$'a\'` then `b` and a quote left open to
-    // the end, so it sees one redirect; bash and the normalizer read the
-    // ANSI-C word `a'b`, and then the second redirect.
-    expect(outputRedirectTargets("cat > $'a\\'b' > out")).toEqual(["$'a\\'b' > out"]);
+  it("ends an ANSI-C word at its own quote, past an escaped one, for the guard and the reader alike", () => {
+    expect(outputRedirectTargets("cat > $'a\\'b' > out")).toEqual(["$'a\\'b'", "out"]);
     expect(redirectTargetsOf("cat > $'a\\'b' > out")).toEqual(["a'b", "out"]);
   });
 
