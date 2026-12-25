@@ -102,6 +102,12 @@ describe("running a CLI worker's process", () => {
 });
 
 describe.skipIf(process.platform === "win32")("the parent process", () => {
+  /** What a test started and may have failed to end: it must not run on for ever. */
+  const started: number[] = [];
+  afterEach(() => {
+    for (const pid of started.splice(0)) if (isAlive(pid)) process.kill(pid, "SIGKILL");
+  });
+
   /** Start `parent.ts`, which starts a worker that writes its pid, and give both. */
   const withWorker = async (extra: string): Promise<Readonly<{ parent: ChildProcess; ended: Promise<NodeJS.Signals | null>; worker: number }>> => {
     const worker = `require("fs").writeFileSync("pid", String(process.pid)); setInterval(() => {}, 1000)`;
@@ -110,9 +116,12 @@ describe.skipIf(process.platform === "win32")("the parent process", () => {
       void runCliProcess({ command: process.execPath, args: ["-e", ${JSON.stringify(worker)}], cwd: process.cwd(), env: process.env, limits: ${JSON.stringify(AMPLE)}, onLine: () => "answering" });
       ${extra}`);
     const parent = spawn("bun", [join(dir, "parent.ts")], { cwd: dir, stdio: "ignore" });
+    started.push(parent.pid!);
     const ended = new Promise<NodeJS.Signals | null>((resolve) => { parent.on("exit", (_code, signal) => resolve(signal)); });
     await waitUntil(() => existsSync(join(dir, "pid")) && readFileSync(join(dir, "pid"), "utf8") !== "");
-    return { parent, ended, worker: Number(readFileSync(join(dir, "pid"), "utf8")) };
+    const workerPid = Number(readFileSync(join(dir, "pid"), "utf8"));
+    started.push(workerPid);
+    return { parent, ended, worker: workerPid };
   };
 
   it("takes its workers with it on Ctrl-C, and ends by that signal as it would have", async () => {
