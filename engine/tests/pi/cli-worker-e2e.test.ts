@@ -261,7 +261,9 @@ describe("a CLI backend end to end through the Pi extension", () => {
     });
 
     const spawned = JSON.parse(readFileSync(log, "utf8")) as { args: string[]; workerAgentHasFinish?: boolean };
-    expect(spawned.args[spawned.args.indexOf("--json-schema") + 1]).toBe(VERIFICATION_RESULT_JSON_SCHEMA);
+    // claude refuses to start on a schema that names its dialect.
+    const { $schema, ...rules } = JSON.parse(VERIFICATION_RESULT_JSON_SCHEMA);
+    expect(JSON.parse(spawned.args[spawned.args.indexOf("--json-schema") + 1]!)).toEqual(backend === "claude" ? rules : { $schema, ...rules });
     // agy hands in a structured answer through this tool.
     if (backend === "agy") expect(spawned.workerAgentHasFinish).toBe(true);
 

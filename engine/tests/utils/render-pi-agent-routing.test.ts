@@ -21,7 +21,7 @@ import {
   type ModelRoutingConfig,
   type PiRoutingContext,
 } from "../../src/core/model-routing";
-import { lowerModelProfile, resolveAgentProfile, type PiBinding } from "../../src/core/model-profiles";
+import { AGENT_CATALOG, lowerModelProfile, resolveAgentProfile, type PiBinding } from "../../src/core/model-profiles";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const AGENTS = ["code-reviewer", "code-implementer-agent", "silent-failure-hunter"];
@@ -167,6 +167,24 @@ describe("routing-aware Pi agent rendering", () => {
     const single = { ...none, config: { ...parsed.value, rules: [{ ...rule, use: { kind: "named" as const, target: "local" } }] },
       served: { "desktop-vllm": { kind: "served" as const, ref: { provider: "desktop-vllm", model: "glm" } } } };
     expect(resolveAgentDefinitionBinding(agent, single)).toMatchObject({ ok: true, value: { effective: { model: "glm" } } });
+  });
+
+  it("renders every Agent under a rule that names a CLI backend, whether or not the backend fits it", () => {
+    for (const when of [{ parentClass: "cloud" }, { parentClass: "cloud", agent: "decompose-agent" }]) {
+      const parsed = parseModelRoutingConfig({
+        schemaVersion: 1, defaultClass: "cloud", modelClasses: { local: ["desktop-vllm/*"] },
+        targets: { claude: { model: "claude/claude-opus-5-6", thinkingLevel: "high" } },
+        rules: [{ id: "cli", when, use: { kind: "named", target: "claude" } }],
+      });
+      if (!parsed.ok) throw new Error(parsed.error.message);
+      const context = { config: parsed.value, parentRef: { provider: "anthropic", model: "x" }, served: {} };
+      for (const agent of Object.keys(AGENT_CATALOG)) {
+        const { provider, model } = declaredBinding(agent);
+        expect(resolveAgentDefinitionBinding(agent, context)).toMatchObject({ ok: true, value: { effective: { provider, model } } });
+      }
+      // The launch itself still refuses what the backend cannot do.
+      expect(resolveAgentLaunchBinding("decompose-agent", context)).toMatchObject({ ok: false, error: { kind: "backend-unfit" } });
+    }
   });
 
   it("rejects tampered routed bytes even under an authorized context", () => {

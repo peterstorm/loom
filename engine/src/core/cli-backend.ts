@@ -30,9 +30,11 @@ export type CliAnswerRole = (typeof CLI_ANSWER_ROLES)[number];
 
 export const isCliAnswerRole = (agent: string): agent is CliAnswerRole => (CLI_ANSWER_ROLES as readonly string[]).includes(agent);
 
+/** Why no CLI backend can do a request issued to a role that an answer does not settle. */
+export const answerIsNotEnough = (role: string): string => `it returns only a final answer, and ${role} must also prove what it read or wrote`;
+
 /** Why no CLI backend can do a request issued to `agent`, or null when they can. */
-export const issuedCliRefusal = (agent: string): string | null =>
-  isCliAnswerRole(agent) ? null : `it returns only a final answer, and ${agent} must also prove what it read or wrote`;
+export const issuedCliRefusal = (agent: string): string | null => isCliAnswerRole(agent) ? null : answerIsNotEnough(agent);
 
 /** The thinking levels a routing target may name. */
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";

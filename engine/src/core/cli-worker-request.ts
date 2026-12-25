@@ -10,13 +10,13 @@
  */
 
 import { match } from "ts-pattern";
-import { issuedCliRefusal, isCliAnswerRole, type CliAnswerRole } from "./cli-backend";
+import { answerIsNotEnough, isCliAnswerRole, type CliAnswerRole } from "./cli-backend";
 import { parseEmissionDescriptor } from "./issued-emission-capability";
 import { resolveAgentPolicy, type AgentPolicy } from "./model-profiles";
 import type { ContextDigest } from "./orchestration-contract";
 import { REFUTATION_VERDICT_SCHEMA_V1 } from "./review-panel";
 import { VERIFICATION_RESULT_JSON_SCHEMA } from "./security-verification";
-import { namesPanelView, parseIssuedTaskIdentity } from "./spawn-task-text";
+import { parseIssuedTaskIdentity } from "./spawn-task-text";
 
 const ANSWER_SCHEMAS: Readonly<Record<CliAnswerRole, string>> = Object.freeze({
   "review-verifier-agent": REFUTATION_VERDICT_SCHEMA_V1,
@@ -59,8 +59,7 @@ export function cliRequestOf({ agent, tools, task }: CliTask): CliRequest {
   if (identity.kind === "malformed") return refused(identity.reason);
   if (identity.kind !== "unbound") {
     const role = policy.ok ? policy.value.agent : agent;
-    if (!isCliAnswerRole(role)) return refused(issuedCliRefusal(role) ?? "this request needs a Pi child");
-    if (namesPanelView(task)) return refused("this panel reads a view of the run before it, which only a Pi child is given");
+    if (!isCliAnswerRole(role)) return refused(answerIsNotEnough(role));
     return Object.freeze({ kind: "issued", identity, answerSchema: ANSWER_SCHEMAS[role] });
   }
   // An Agent that names no tools has all of them.

@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
-  claudeOutage,
+  claudeFailure,
+  claudeSpent,
   NO_CLAUDE_RUN,
   parseClaudeLine,
   parseClaudeShare,
@@ -37,9 +38,22 @@ describe("a recorded run", () => {
   });
 });
 
+describe("what a run reports", () => {
+  it("is the context of its last turn, though the end adds up every turn", () => {
+    const turn = (cache_read_input_tokens: number) => ({ type: "assistant", message: { usage: { input_tokens: 2, output_tokens: 16, cache_read_input_tokens, cache_creation_input_tokens: 100 } } });
+    const run = runOf(turn(3000), turn(6000), { type: "system", subtype: "thinking_tokens" }, { ...DONE, usage: { input_tokens: 4, output_tokens: 32, cache_read_input_tokens: 9000, cache_creation_input_tokens: 200 } });
+    expect(run.end?.usage).toMatchObject({ cacheRead: 9000, contextTokens: 6118 });
+    expect(runOf({ ...DONE, usage: { input_tokens: 5, output_tokens: 2 } }).end?.usage.contextTokens).toBe(7);
+  });
+
+  it("is an error's text also where it comes as a list", () => {
+    expect(runOf({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["first", 2, "second"] }).end?.text).toBe("first; second");
+  });
+});
+
 describe("one line", () => {
   it("counts thinking as an answer begun, and says nothing for lines it does not read", () => {
-    expect(parseClaudeLine('{"type":"system","subtype":"thinking_tokens"}')).toEqual({ kind: "assistant", steps: [] });
+    expect(parseClaudeLine('{"type":"system","subtype":"thinking_tokens"}')).toEqual({ kind: "assistant", steps: [], contextTokens: null });
     for (const line of ["", "[claude-code:unrecognized_model] x", "[]", "null", '{"type":"system","subtype":"init"}', '{"type":"rate_limit_event"}']) {
       expect(parseClaudeLine(line)).toBeNull();
     }
@@ -48,10 +62,12 @@ describe("one line", () => {
   it("never throws, whatever the program prints", () => {
     fc.assert(fc.property(fc.oneof(fc.string(), fc.json(), fc.record({
       type: fc.constantFrom("system", "assistant", "result", "rate_limit_event"), subtype: fc.anything(), message: fc.anything(),
-      rate_limit_info: fc.anything(), usage: fc.anything(), result: fc.anything(),
+      rate_limit_info: fc.anything(), usage: fc.anything(), result: fc.anything(), errors: fc.anything(),
     }).map((event) => JSON.stringify(event))), (line) => {
       const parsed = parseClaudeLine(line);
-      if (parsed !== null) claudeOutage(withClaudeLine(NO_CLAUDE_RUN, parsed), 0.8, NOW);
+      if (parsed === null) return;
+      claudeFailure(withClaudeLine(NO_CLAUDE_RUN, parsed), NOW);
+      claudeSpent(withClaudeLine(NO_CLAUDE_RUN, parsed), 0.8, NOW);
     }));
   });
 });
@@ -69,23 +85,29 @@ describe("which failures are the backend's", () => {
     ["a request the API refuses", { api_error_status: 400, result: "connection string is invalid" }, null],
     ["too many turns", { subtype: "error_max_turns" }, null],
   ])("%s", (_name, fields, reason) => {
-    expect(claudeOutage(runOf(failed(fields)), 0.8, NOW)?.reason ?? null).toBe(reason);
+    expect(claudeFailure(runOf(failed(fields)), NOW)?.reason ?? null).toBe(reason);
   });
 
   it("holds a rejected plan until it resets", () => {
     const rejected = limits({ status: "rejected", resetsAt: NOW / 1000 + 60 });
-    expect(claudeOutage(runOf(rejected, failed({ api_error_status: 429 })), 0.8, NOW)).toEqual({ reason: "usage limit reached", until: NOW + 60_000 });
+    const outage = { reason: "usage limit reached", until: NOW + 60_000 };
+    expect(claudeFailure(runOf(rejected, failed({ api_error_status: 429 })), NOW)).toEqual(outage);
+    expect(claudeSpent(runOf(rejected, DONE), 1, NOW)).toEqual(outage);
   });
 
   it("is none for a run that crashed", () => {
-    expect(claudeOutage(NO_CLAUDE_RUN, 0.8, NOW)).toBeNull();
+    expect(claudeFailure(NO_CLAUDE_RUN, NOW)).toBeNull();
+  });
+
+  it("is never the operator's share: a task that failed then failed by itself", () => {
+    expect(claudeFailure(runOf(week(0.95), failed({ subtype: "error_max_turns" })), NOW)).toBeNull();
   });
 });
 
 describe("the operator's own share of the week", () => {
   it("is kept once subagents used theirs, also after a run that succeeded", () => {
-    expect(claudeOutage(runOf(week(0.79), DONE), 0.8, NOW)).toBeNull();
-    expect(claudeOutage(runOf(week(0.8), DONE), 0.8, NOW)).toEqual({ reason: "80% of the week used, the rest is kept for you", until: NOW + 3_600_000 });
+    expect(claudeSpent(runOf(week(0.79), DONE), 0.8, NOW)).toBeNull();
+    expect(claudeSpent(runOf(week(0.8), DONE), 0.8, NOW)).toEqual({ reason: "80% of the week used, the rest is kept for you", until: NOW + 3_600_000 });
   });
 
   it("is 20 percent unless the variable says otherwise", () => {

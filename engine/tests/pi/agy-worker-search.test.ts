@@ -8,6 +8,9 @@ import { AGY_WORKER_LIST_TOOL, AGY_WORKER_MCP_SERVER, AGY_WORKER_PLUGIN_NAME, AG
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
 const SERVER = fileURLToPath(new URL("../../../pi/agy-worker-search.mjs", import.meta.url));
+type Look = (root: string, args: Readonly<Record<string, string>>, limits: Readonly<{ files: number; fileBytes: number }>) => string;
+// The server is plain JavaScript that agy runs with node, so it carries no types.
+const { listFiles, search }: Readonly<{ listFiles: Look; search: Look }> = await import(SERVER);
 let root: string;
 let outside: string;
 
@@ -95,5 +98,20 @@ describe("the search server", () => {
     const lines = call("search", { pattern: "hit" }).text.split("\n");
     expect(lines).toHaveLength(201);
     expect(lines.at(-1)).toContain("more matches");
+  });
+
+  it("says what it did not look at, so that nothing found is not taken for nothing there", () => {
+    put(root, "large.txt", `limit${"x".repeat(100)}`);
+    expect(search(root, { pattern: "secret" }, { files: 2, fileBytes: 50 }).split("\n")).toEqual(["No matches.", "(only the first 2 files were looked at; give a narrower path)"]);
+    expect(search(root, { pattern: "limitx" }, { files: 50, fileBytes: 50 }).split("\n")).toEqual(["No matches.", "(1 files over 50 bytes were not searched; read them instead)"]);
+    expect(listFiles(root, { glob: "*.none" }, { files: 2, fileBytes: 50 })).toContain("No files.\n(only the first 2 files");
+    expect(listFiles(root, {}, { files: 5, fileBytes: 50 }).split("\n")).toHaveLength(5);
+  });
+
+  it("does not show the worker's own brief and task as files of the repository", () => {
+    put(root, ".loom-brief-aa/contexts/x.json", "limit");
+    put(root, ".loom-task-aa.md", "limit");
+    expect(listed({})).toEqual(["README.md", "blob.bin", "src/a.ts", "src/deep/b.tsx"]);
+    expect(listed({ path: ".loom-brief-aa" })).toEqual([".loom-brief-aa/contexts/x.json"]);
   });
 });

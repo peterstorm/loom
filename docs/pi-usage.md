@@ -247,10 +247,10 @@ A diagnostic beginning `cannot check Pi route reachability:` means the gate coul
 | `is not installed or not signed in` | run `agy` or `claude` once in a terminal and sign in. `AGY_BIN` and `CLAUDE_BIN` name a program that is not on `PATH` |
 | `must also prove what it read or wrote`, `may use …, and this backend only reads` | nothing: that child needs a Pi model |
 | `usage limit reached`, `rate limited`, `server unavailable`, `login refused`, `not answering` | wait for the time it names, or `/backends reset` to try it now |
-| `80% of the week used, the rest is kept for you` | set `PI_CLAUDE_WEEKLY_SHARE` (1 to 100) before you start Pi, to let subagents use another share of the Claude plan |
+| `80% of the week used, the rest is kept for you` | set `PI_CLAUDE_WEEKLY_SHARE` (1 to 100) before you start Pi, to let subagents use another share of the Claude plan, and run `/backends reset` |
 | `Loom, which runs it, is not loaded` | load the Loom package in this Pi session |
 
-`agy` also fails a child outside a Git repository, and while you have global `agy` hooks or plugins of your own; the message names them. On macOS it may keep its login in the keychain, where Loom does not look: it then counts as not signed in.
+`agy` also fails a child outside a Git repository, and while you have global `agy` hooks or plugins of your own; the message names them. In a list the task then goes to the next backend. On macOS it may keep its login in the keychain, where Loom does not look: it then counts as not signed in.
 
 ### A served routing target cannot be resolved
 

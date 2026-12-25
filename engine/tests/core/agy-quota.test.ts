@@ -1,6 +1,8 @@
 /** The report's shape is `agy usage --json` 1.6.1. */
 import { describe, expect, it } from "vitest";
-import { agyOutage } from "../../src/core/agy-quota";
+import { agyOutage as outageOf } from "../../src/core/agy-quota";
+
+const agyOutage = (error: string, usage: string | null, now: number) => outageOf(error, usage, "gemini-helium", now);
 
 const NOW = Date.parse("2026-12-25T10:00:00Z");
 const report = (...buckets: readonly Readonly<{ remaining_fraction: number; reset_time?: string }>[]) => JSON.stringify({
@@ -19,12 +21,30 @@ describe("why an agy run failed", () => {
     expect(agyOutage("invalid model selection", PLENTY, NOW)).toBeNull();
   });
 
-  it("is the server when it had no capacity", () => {
-    expect(agyOutage("503 No capacity available for model gemini-helium", PLENTY, NOW)?.reason).toBe("server unavailable");
+  // The first was seen live; the others are the statuses Google's API documents.
+  it.each([
+    ["503 No capacity available for model gemini-helium", "server unavailable"],
+    ["HTTP 500 Internal error encountered", "server unavailable"],
+    ["504 DEADLINE_EXCEEDED", "server unavailable"],
+    ["429 RESOURCE_EXHAUSTED: too many requests per minute", "rate limited"],
+    ["could not open docs/design in the worktree", null],
+    ["cannot read line 500 of a file with 503 lines", null],
+  ])("is told by the error when quota is left: %s", (error, reason) => {
+    expect(agyOutage(error, PLENTY, NOW)?.reason ?? null).toBe(reason);
+  });
+
+  it("is judged by the quota the model draws on, not by another model's", () => {
+    const group = (name: string, models: string, remaining_fraction: number) => ({ name, description: `Models within this group: ${models}`, buckets: [{ remaining_fraction, reset_time: "2026-12-26T12:00:00Z" }] });
+    const usage = JSON.stringify({ status: "SUCCESS", command: { data: { groups: [group("Gemini Models", "Gemini Helium, Gemini Hydrogen", 0.9), group("Other Models", "Argon", 0)] } } });
+    expect(outageOf("invalid model selection", usage, "gemini-helium", NOW)).toBeNull();
+    expect(outageOf("invalid model selection", usage, "argon", NOW)?.reason).toBe("usage limit reached");
+    // A model no group names may draw on any of them.
+    expect(outageOf("invalid model selection", usage, "neon", NOW)?.reason).toBe("usage limit reached");
   });
 
   it("is the login when the run or the report says so", () => {
     expect(agyOutage("You are not logged into Antigravity", null, NOW)?.reason).toBe("login refused");
+    expect(agyOutage("authentication failed or timed out", null, NOW)?.reason).toBe("login refused");
     expect(agyOutage("failed", JSON.stringify({ status: "ERROR", error: "You are not logged into Antigravity" }), NOW)?.reason).toBe("login refused");
   });
 

@@ -17,6 +17,7 @@
 
 import { lstatSync, readdirSync, rmSync, type Stats } from "node:fs";
 import { join, resolve } from "node:path";
+import { match } from "ts-pattern";
 import type { CliStep } from "../engine/src/core/cli-backend";
 import { isRecord, type UnknownRecord } from "../engine/src/core/plain-record";
 import { AGY_WORKER_LIST_TOOL, AGY_WORKER_SEARCH_TOOL } from "../engine/src/core/agy-worker-receipt";
@@ -374,13 +375,13 @@ export function summarizeStreamEvent(rawEvent: unknown): AgyProgress | null {
 export function agyStepOf(progress: AgyProgress): CliStep | null {
   if (progress.kind !== "step" || progress.stepType !== "tool" || progress.state !== "ACTIVE" || progress.toolName === null) return null;
   const { toolName, toolParameters } = progress;
-  switch (toolName) {
-    case "finish": return null; // It hands over the answer.
-    case "read_file": return Object.freeze({ name: "read", args: Object.freeze({ path: toolParameters.Path }) });
-    case AGY_WORKER_SEARCH_TOOL: return Object.freeze({ name: "grep", args: Object.freeze({ pattern: toolParameters.pattern, path: toolParameters.path }) });
-    case AGY_WORKER_LIST_TOOL: return Object.freeze({ name: "find", args: Object.freeze({ pattern: toolParameters.glob, path: toolParameters.path }) });
-    default: return Object.freeze({ name: toolName, args: toolParameters });
-  }
+  return match(toolName)
+    .returnType<CliStep | null>()
+    .with("finish", () => null) // It hands over the answer.
+    .with("read_file", () => Object.freeze({ name: "read", args: Object.freeze({ path: toolParameters.Path }) }))
+    .with(AGY_WORKER_SEARCH_TOOL, () => Object.freeze({ name: "grep", args: Object.freeze({ pattern: toolParameters.pattern, path: toolParameters.path }) }))
+    .with(AGY_WORKER_LIST_TOOL, () => Object.freeze({ name: "find", args: Object.freeze({ pattern: toolParameters.glob, path: toolParameters.path }) }))
+    .otherwise(() => Object.freeze({ name: toolName, args: toolParameters }));
 }
 
 /** Normalize agy token usage (snake_case) into the spike's common shape. */

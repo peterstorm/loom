@@ -2,7 +2,7 @@
  * One subagent task on each CLI backend, through the port the launcher uses.
  * The programs are stand-ins that print what the real ones were seen to print.
  */
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AGY_WORKER_RECEIPT_FILE, AGY_WORKER_RECEIPT_MAX_BYTES } from "../../src/core/agy-worker-receipt";
@@ -10,6 +10,7 @@ import type { CliStep } from "../../src/core/cli-backend";
 import { normalizeAgyOutput } from "../../../pi/agy-worker";
 import { AGY_WORKER_RECEIPT_DIR_ENV } from "../../../pi/agy-worker-boundary";
 import { AGY_WORKER_RECEIPT_FAILURE_PREFIX, runAgyWorkerWithReceipt } from "../../../pi/agy-worker-receipt";
+import { promptArgument } from "../../../pi/agy-task";
 import { CLI_LIMITS } from "../../../pi/cli-process";
 import { runCliWorker, type CliWorkerRequest } from "../../../pi/cli-worker";
 import { LOOM_CLI_WORKER_CHANNEL, registerCliWorkerPort, type CliWorkerPort } from "../../../pi/cli-worker-port";
@@ -54,20 +55,20 @@ const optionOf = (args: readonly string[], name: string): string | undefined => 
 describe("a task on either backend", () => {
   it.each(["agy", "claude"] as const)("is refused by %s before anything starts when it needs more than reading", async (backend) => {
     const result = await runCliWorker(request({ backend, tools: ["read", "edit"] }));
-    expect(result).toMatchObject({ backend, outcome: "failed", answer: null, outage: null, errorMessage: `${backend} cannot run this task: scout may use edit, and this backend only reads` });
+    expect(result).toMatchObject({ backend, outcome: "failed", answer: null, outage: null, backendFailed: false, errorMessage: `${backend} cannot run this task: scout may use edit, and this backend only reads` });
     expect(existsSync(log)).toBe(false);
   });
 
   it.each([["agy", agy, "sleep"], ["claude", claude, "mute"]] as const)("tells the launcher when %s never begins to answer", async (_backend, run, mode) => {
     const result = await run(mode, {}, { ...CLI_LIMITS, firstAnswerMs: 1_500 });
-    expect(result).toMatchObject({ outcome: "timed-out", exitCode: 124, outage: { reason: "not answering" } });
+    expect(result).toMatchObject({ outcome: "timed-out", exitCode: 124, outage: { reason: "not answering" }, backendFailed: true });
     expect(result.errorMessage).toContain("gave no answer in time");
   });
 
   it.each([["agy", agy, "sleep"], ["claude", claude, "mute"]] as const)("is aborted on %s with the parent, which is no outage", async (_backend, run, mode) => {
     const stop = new AbortController();
     setTimeout(() => stop.abort(), 1_000);
-    expect(await run(mode, { signal: stop.signal })).toMatchObject({ outcome: "aborted", stopReason: "aborted", outage: null });
+    expect(await run(mode, { signal: stop.signal })).toMatchObject({ outcome: "aborted", stopReason: "aborted", outage: null, backendFailed: false });
   });
 });
 
@@ -105,12 +106,14 @@ describe("a task on claude", () => {
   });
 
   it("reports a missing login as the backend's outage, and a crash as the task's failure", async () => {
-    expect(await claude("no-login")).toMatchObject({ outcome: "failed", errorMessage: "Not logged in · Please run /login", outage: { reason: "login refused" } });
-    expect(await claude("crash")).toMatchObject({ outcome: "failed", errorMessage: "claude ended without a result (exit 7): segfault", outage: null });
+    expect(await claude("no-login")).toMatchObject({ outcome: "failed", errorMessage: "Not logged in · Please run /login", outage: { reason: "login refused" }, backendFailed: true });
+    expect(await claude("crash")).toMatchObject({ outcome: "failed", errorMessage: "claude ended without a result (exit 7): segfault", outage: null, backendFailed: false });
   });
 
   it("answers, and asks for no more work, once subagents used their share of the week", async () => {
     expect(await claude("week-spent")).toMatchObject({ outcome: "success", outage: { reason: "93% of the week used, the rest is kept for you" } });
+    // A run that failed by itself, or that the parent aborted, says so too, but did not fail because of it.
+    expect(await claude("week-spent-quiet", {}, { ...CLI_LIMITS, silenceMs: 300 })).toMatchObject({ outcome: "timed-out", outage: { reason: expect.stringContaining("of the week used") }, backendFailed: false });
     env.setEnv("PI_CLAUDE_WEEKLY_SHARE", "95");
     expect(await claude("week-spent")).toMatchObject({ outcome: "success", outage: null });
   });
@@ -121,7 +124,7 @@ describe("a task on claude", () => {
 
   it("fails without a throw when the program or the folder is gone", async () => {
     env.setEnv("CLAUDE_BIN", join(workspace, "gone"));
-    expect((await claude("text")).errorMessage).toContain("could not be started");
+    expect(await claude("text")).toMatchObject({ errorMessage: expect.stringContaining("could not be started"), backendFailed: true });
     expect((await claude("text", { cwd: join(workspace, "no-folder") })).errorMessage).toContain("ENOENT");
   });
 });
@@ -171,11 +174,11 @@ describe("a task on agy", () => {
   it("reports a spent quota as the backend's outage, until the time its report names", async () => {
     const reset = new Date(Date.now() + 3_600_000).toISOString();
     env.setEnv("FAKE_AGY_USAGE", JSON.stringify({ status: "SUCCESS", command: { data: { groups: [{ buckets: [{ remaining_fraction: 0, reset_time: reset }] }] } } }));
-    expect(await agy("error")).toMatchObject({ outcome: "failed", errorMessage: "agent failed", outage: { reason: "usage limit reached", until: Date.parse(reset) } });
+    expect(await agy("error")).toMatchObject({ outcome: "failed", errorMessage: "agent failed", outage: { reason: "usage limit reached", until: Date.parse(reset) }, backendFailed: true });
   });
 
   it("reports an error with quota left, a denied action and an empty run as the task's failure", async () => {
-    expect(await agy("error")).toMatchObject({ outcome: "failed", outage: null });
+    expect(await agy("error")).toMatchObject({ outcome: "failed", outage: null, backendFailed: false });
     expect(await agy("soft-denied")).toMatchObject({ outcome: "soft-denied", outage: null });
     expect(await agy("empty")).toMatchObject({ outcome: "failed", outage: null });
   });
@@ -187,12 +190,30 @@ describe("a task on agy", () => {
     mkdirSync(join(home, ".gemini", "config"), { recursive: true });
     writeFileSync(join(home, ".gemini", "config", "hooks.json"), "{}");
     env.setEnv("HOME", home);
-    expect((await agy("success")).errorMessage).toContain("your own global customizations");
+    expect(await agy("success")).toMatchObject({ errorMessage: expect.stringContaining("your own global customizations"), outage: null, backendFailed: true });
     expect(existsSync(log)).toBe(false);
   });
 
-  it("fails without a throw outside a Git repository", async () => {
-    expect((await agy("success", { cwd: env.tempDir() })).errorMessage).toContain("Cannot isolate agy worker workspace");
+  it("fails without a throw outside a Git repository, where another backend may do", async () => {
+    expect(await agy("success", { cwd: env.tempDir() })).toMatchObject({ errorMessage: expect.stringContaining("Cannot isolate agy worker workspace"), outage: null, backendFailed: true });
+  });
+
+  it("tells paths as they are, also when it was started through a link to a folder below the root", async () => {
+    mkdirSync(join(workspace, "packages", "a"), { recursive: true });
+    const link = join(env.tempDir(), "link");
+    symlinkSync(join(workspace, "packages", "a"), link);
+    env.setEnv("FAKE_AGY_ANSWER_CWD", "1");
+    expect((await agy("success", { cwd: link })).answer).toBe(join(realpathSync.native(workspace), "packages", "a", "file.ts"));
+  });
+
+  it("is given a task too long for an argument as a file", async () => {
+    const task = "Look around. ".repeat(20_000);
+    expect((await agy("success", { task })).outcome).toBe("success");
+    expect(optionOf(logged().args, "-p")).toMatch(/^Your instructions and your task are in .*\/\.loom-task-[0-9a-f-]+\.md\. Read that file FIRST/);
+    const root = env.tempDir();
+    const [path] = /\/\S+\.md/.exec(promptArgument(task, root)) ?? [];
+    expect(readFileSync(path!, "utf8")).toBe(task);
+    expect(promptArgument("short", root)).toBe("short");
   });
 });
 

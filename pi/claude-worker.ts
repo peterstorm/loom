@@ -20,6 +20,7 @@ import {
   type ClaudeRun,
 } from "../engine/src/core/claude-worker-stream";
 import type { CliStep } from "../engine/src/core/cli-backend";
+import { isRecord } from "../engine/src/core/plain-record";
 import { cliProgram } from "../engine/src/utils/cli-login";
 import { cliEnvironment, runCliProcess, type CliLimits, type CliProcessEnd } from "./cli-process";
 
@@ -41,6 +42,12 @@ export type ClaudeWorkerResult = Readonly<{ run: ClaudeRun; end: CliProcessEnd }
 
 type ClaudeArguments = Pick<ClaudeWorkerRequest, "model" | "effort" | "schema" | "readable"> & Readonly<{ systemPromptFile: string }>;
 
+/** `schema` without the line that names its dialect: `claude` 2.1.354 looks that up, does not find it, and refuses to start. */
+function schemaArgument(schema: string): string {
+  const rules: unknown = JSON.parse(schema);
+  return isRecord(rules) ? JSON.stringify({ ...rules, $schema: undefined }) : schema;
+}
+
 /** The program's arguments; the prompt is not among them, since it goes to its input. */
 export const claudeWorkerArgs = ({ model, effort, schema, readable, systemPromptFile }: ClaudeArguments): readonly string[] => Object.freeze([
   "-p",
@@ -53,7 +60,7 @@ export const claudeWorkerArgs = ({ model, effort, schema, readable, systemPrompt
   "--no-session-persistence",
   "--append-system-prompt-file", systemPromptFile,
   ...readable.flatMap((folder) => ["--add-dir", folder]),
-  ...(schema === null ? [] : ["--json-schema", schema]),
+  ...(schema === null ? [] : ["--json-schema", schemaArgument(schema)]),
 ]);
 
 export async function runClaudeWorker(request: ClaudeWorkerRequest): Promise<ClaudeWorkerResult> {

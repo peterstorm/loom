@@ -8,7 +8,7 @@ import type { DomainResult } from "../core/orchestration-contract";
 
 /** Byte budget of the derived readable view (and of reading it back): a
  *  delivery budget, distinct from the stored Context Packet bound. */
-const STANDALONE_PANEL_VIEW_MAX_BYTES = 16_777_216;
+export const STANDALONE_PANEL_VIEW_MAX_BYTES = 16_777_216;
 const standalonePanelViewPath = (digest: string) => `context-views/${digest}.md`;
 const decode = (section: ByteSection) => new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(section.bytes));
 const object = (raw: unknown): raw is Record<string, unknown> => typeof raw === "object" && raw !== null && !Array.isArray(raw);

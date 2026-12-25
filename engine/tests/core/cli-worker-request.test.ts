@@ -54,10 +54,9 @@ describe("an issued request", () => {
       .toMatchObject({ kind: "issued", identity: { contextDigest: DIGEST }, answerSchema: VERIFICATION_RESULT_JSON_SCHEMA });
   });
 
-  it("is refused for every other role, for a predecessor's view, for an emission and for a broken identity", () => {
+  it("is refused for every other role, for an emission and for a broken identity", () => {
     expect(refusalOf({ agent: "code-reviewer", task: ISSUED })).toContain("code-reviewer must also prove what it read");
     expect(refusalOf({ agent: "scout", task: ISSUED })).toContain("scout must also prove");
-    expect(refusalOf({ agent: "review-verifier-agent", task: `${ISSUED}LOOM_CONTEXT_VIEW_PATH: /run/view.txt\n` })).toContain("a view of the run before it");
     expect(refusalOf({ agent: "review-verifier-agent", task: `${ISSUED}LOOM_EMISSION_DESCRIPTOR: broken\n` })).toBe("this request is answered through a Pi tool");
     expect(refusalOf({ agent: "review-verifier-agent", task: ISSUED.split("\n")[0]! })).toContain("incomplete or contradictory");
   });

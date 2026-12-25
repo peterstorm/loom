@@ -9,6 +9,7 @@
  * is how the operator's own share is kept free.
  */
 
+import { match } from "ts-pattern";
 import { heldOutage, outageUntil, type CliOutage, type CliStep } from "./cli-backend";
 import { isRecord, type UnknownRecord } from "./plain-record";
 import type { WorkerUsage } from "./worker-result";
@@ -26,6 +27,8 @@ export type ClaudeLimits = Readonly<{
 export type ClaudeRun = Readonly<{
   model: string | null;
   limits: ClaudeLimits | null;
+  /** What the last turn held in context; the `result` line adds up all turns and does not say. */
+  contextTokens: number | null;
   /** Null when the run ended without a `result` line: it crashed or was killed. */
   end: ClaudeEnd | null;
 }>;
@@ -44,11 +47,11 @@ type ClaudeEnd = Readonly<{
 /** What one line of the stream adds: that the model is at work, with the tools it calls, or a fact about the run. */
 export type ClaudeLine =
   | Readonly<{ kind: "model"; model: string }>
-  | Readonly<{ kind: "assistant"; steps: readonly CliStep[] }>
+  | Readonly<{ kind: "assistant"; steps: readonly CliStep[]; contextTokens: number | null }>
   | Readonly<{ kind: "limits"; limits: ClaudeLimits }>
   | Readonly<{ kind: "end"; end: ClaudeEnd }>;
 
-export const NO_CLAUDE_RUN: ClaudeRun = Object.freeze({ model: null, limits: null, end: null });
+export const NO_CLAUDE_RUN: ClaudeRun = Object.freeze({ model: null, limits: null, contextTokens: null, end: null });
 
 const text = (value: unknown): string | null => typeof value === "string" && value !== "" ? value : null;
 const count = (value: unknown): number => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
@@ -59,14 +62,12 @@ const records = (value: unknown): readonly UnknownRecord[] => {
 };
 
 /** `claude`'s read tools in the words of Pi's; any other tool is shown under its own name. */
-function stepOf(name: string, input: UnknownRecord): CliStep {
-  switch (name) {
-    case "Read": return { name: "read", args: { path: input.file_path, offset: input.offset, limit: input.limit } };
-    case "Grep": return { name: "grep", args: { pattern: input.pattern, path: input.path } };
-    case "Glob": return { name: "find", args: { pattern: input.pattern, path: input.path } };
-    default: return { name, args: input };
-  }
-}
+const stepOf = (name: string, input: UnknownRecord): CliStep =>
+  match(name)
+    .with("Read", () => ({ name: "read", args: { path: input.file_path, offset: input.offset, limit: input.limit } }))
+    .with("Grep", () => ({ name: "grep", args: { pattern: input.pattern, path: input.path } }))
+    .with("Glob", () => ({ name: "find", args: { pattern: input.pattern, path: input.path } }))
+    .otherwise(() => ({ name, args: input }));
 
 /** The tool through which `claude` hands over a schema-bound answer; it is the answer, not a step. */
 const ANSWER_TOOL = "StructuredOutput";
@@ -88,21 +89,43 @@ function limitsOf(info: UnknownRecord): ClaudeLimits {
   });
 }
 
-function endOf(result: UnknownRecord): ClaudeEnd {
-  const usage = isRecord(result.usage) ? result.usage : {};
+/** The tokens a `usage` object counts, and their sum. */
+function tokensOf(raw: unknown): Pick<WorkerUsage, "input" | "output" | "cacheRead" | "cacheWrite" | "contextTokens"> {
+  const usage = isRecord(raw) ? raw : {};
   const [input, output, cacheRead, cacheWrite] = [usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens].map(count);
+  return { input, output, cacheRead, cacheWrite, contextTokens: input + output + cacheRead + cacheWrite };
+}
+
+/** What a `result` line says: the answer, or the error, which some failures give only as a list. */
+const saidIn = (result: UnknownRecord): string => {
+  const errors: readonly unknown[] = Array.isArray(result.errors) ? result.errors : [];
+  return text(result.result) ?? errors.filter((error) => typeof error === "string").join("; ");
+};
+
+function endOf(result: UnknownRecord): ClaudeEnd {
   return Object.freeze({
     failed: result.is_error === true || result.subtype !== "success",
-    text: text(result.result) ?? "",
+    text: saidIn(result),
     structured: result.structured_output ?? null,
     errorStatus: typeof result.api_error_status === "number" ? result.api_error_status : null,
     errorName: text(result.api_error) ?? text(result.api_error_type) ?? (result.subtype === "success" ? null : text(result.subtype)),
     // The plan pays, so the run costs the operator nothing beside it.
-    usage: Object.freeze({ input, output, cacheRead, cacheWrite, cost: 0, contextTokens: input + output + cacheRead + cacheWrite, turns: count(result.num_turns) }),
+    usage: Object.freeze({ ...tokensOf(result.usage), cost: 0, turns: count(result.num_turns) }),
   });
 }
 
-const THINKING: ClaudeLine = Object.freeze({ kind: "assistant", steps: Object.freeze([]) });
+const THINKING: ClaudeLine = Object.freeze({ kind: "assistant", steps: Object.freeze([]), contextTokens: null });
+
+function assistantLine(message: unknown): ClaudeLine {
+  const { contextTokens } = tokensOf(isRecord(message) ? message.usage : null);
+  return Object.freeze({ kind: "assistant", steps: Object.freeze(stepsOf(message)), contextTokens: contextTokens === 0 ? null : contextTokens });
+}
+
+function systemLine(raw: UnknownRecord): ClaudeLine | null {
+  if (raw.subtype === "thinking_tokens") return THINKING;
+  const model = raw.subtype === "init" ? text(raw.model) : null;
+  return model === null ? null : Object.freeze({ kind: "model", model });
+}
 
 /** One line of the stream, or null for a line that says nothing this reads (or is no JSON object). */
 export function parseClaudeLine(line: string): ClaudeLine | null {
@@ -113,17 +136,13 @@ export function parseClaudeLine(line: string): ClaudeLine | null {
     return null;
   }
   if (!isRecord(raw)) return null;
-  switch (raw.type) {
-    case "system": {
-      if (raw.subtype === "thinking_tokens") return THINKING;
-      const model = raw.subtype === "init" ? text(raw.model) : null;
-      return model === null ? null : Object.freeze({ kind: "model", model });
-    }
-    case "assistant": return Object.freeze({ kind: "assistant", steps: Object.freeze(stepsOf(raw.message)) });
-    case "rate_limit_event": return isRecord(raw.rate_limit_info) ? Object.freeze({ kind: "limits", limits: limitsOf(raw.rate_limit_info) }) : null;
-    case "result": return Object.freeze({ kind: "end", end: endOf(raw) });
-    default: return null;
-  }
+  return match(raw.type)
+    .returnType<ClaudeLine | null>()
+    .with("system", () => systemLine(raw))
+    .with("assistant", () => assistantLine(raw.message))
+    .with("rate_limit_event", () => isRecord(raw.rate_limit_info) ? Object.freeze({ kind: "limits", limits: limitsOf(raw.rate_limit_info) }) : null)
+    .with("result", () => Object.freeze({ kind: "end", end: endOf(raw) }))
+    .otherwise(() => null);
 }
 
 /** `run` with what one more line said; the last word on each fact stands. */
@@ -131,8 +150,11 @@ export function withClaudeLine(run: ClaudeRun, line: ClaudeLine): ClaudeRun {
   switch (line.kind) {
     case "model": return Object.freeze({ ...run, model: line.model });
     case "limits": return Object.freeze({ ...run, limits: line.limits });
-    case "end": return Object.freeze({ ...run, end: line.end });
-    case "assistant": return run;
+    case "end": {
+      const { usage } = line.end;
+      return Object.freeze({ ...run, end: Object.freeze({ ...line.end, usage: Object.freeze({ ...usage, contextTokens: run.contextTokens ?? usage.contextTokens }) }) });
+    }
+    case "assistant": return line.contextTokens === null ? run : Object.freeze({ ...run, contextTokens: line.contextTokens });
     default: return assertNever(line);
   }
 }
@@ -141,9 +163,11 @@ const assertNever = (value: never): never => {
   throw new Error(`unreachable: ${JSON.stringify(value)}`);
 };
 
-/** The outage a failed run's error names; null when the failure is about the request, not the backend. */
-function failureOutage({ errorStatus, errorName, text: message }: ClaudeEnd, limits: ClaudeLimits | null, now: number): CliOutage | null {
+/** The outage that ended a run without an answer; null when that was about the request, not the backend. */
+export function claudeFailure({ end, limits }: ClaudeRun, now: number): CliOutage | null {
   if (limits?.rejected) return outageUntil("usage limit reached", limits.resetsAt, now);
+  if (end === null || !end.failed) return null;
+  const { errorStatus, errorName, text: message } = end;
   if (errorStatus === 429) return heldOutage("rate limited", now);
   if (errorStatus === 401 || errorName === "no_credential" || errorName === "authentication_error") return heldOutage("login refused", now);
   if (errorStatus === 402) return heldOutage("usage limit reached", now);
@@ -153,13 +177,11 @@ function failureOutage({ errorStatus, errorName, text: message }: ClaudeEnd, lim
 }
 
 /**
- * Why `claude` should get no more work after this run, or null. A run that
- * succeeded can say so too: once the week is used up to `share`, what is left is
- * the operator's own.
+ * Why `claude` should get no more work after this run, however it ended, or null:
+ * the plan is spent, or the week is used up to `share` and what is left is the
+ * operator's own. It says nothing about why this run failed.
  */
-export function claudeOutage({ end, limits }: ClaudeRun, share: number, now: number): CliOutage | null {
-  const failure = end?.failed === true ? failureOutage(end, limits, now) : null;
-  if (failure !== null) return failure;
+export function claudeSpent({ limits }: ClaudeRun, share: number, now: number): CliOutage | null {
   if (limits?.rejected) return outageUntil("usage limit reached", limits.resetsAt, now);
   const week = limits?.week ?? null;
   return week === null || week.used < share ? null

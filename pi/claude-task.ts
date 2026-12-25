@@ -3,9 +3,9 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLAUDE_SHARE_VARIABLE, claudeOutage, parseClaudeShare } from "../engine/src/core/claude-worker-stream";
-import { heldOutage, type CliOutage } from "../engine/src/core/cli-backend";
-import { cliWorkerResult, EMPTY_WORKER_USAGE, type CliWorkerEnd, type CliWorkerResult } from "../engine/src/core/worker-result";
+import { CLAUDE_SHARE_VARIABLE, claudeFailure, claudeSpent, parseClaudeShare } from "../engine/src/core/claude-worker-stream";
+import { heldOutage } from "../engine/src/core/cli-backend";
+import { cliWorkerResult, EMPTY_WORKER_USAGE, type CliWorkerEnd, type CliWorkerResult, type CliWorkerRun } from "../engine/src/core/worker-result";
 import { resolveCanonicalGitRepositoryRoot } from "../engine/src/utils/workspace-digest";
 import { runClaudeWorker, type ClaudeWorkerResult } from "./claude-worker";
 import type { CliStop } from "./cli-process";
@@ -38,8 +38,11 @@ export function claudeEnd({ run, end }: ClaudeWorkerResult): CliWorkerEnd {
   return failed(`claude ended without a result (exit ${end.exitCode ?? end.exitSignal}): ${lastLine(end.stderr)}`);
 }
 
-const outageAfter = ({ run, end }: ClaudeWorkerResult, share: number, now: number): CliOutage | null =>
-  claudeOutage(run, share, now) ?? (end.stopped === "unanswered" ? heldOutage("not answering", now) : null);
+/** What the run says about the program: whether that is why there is no answer, and whether it should get more work. */
+function backendAfter({ run, end }: ClaudeWorkerResult, share: number, now: number): Pick<CliWorkerRun, "outage" | "backendFailed"> {
+  const failure = claudeFailure(run, now) ?? (end.stopped === "unanswered" ? heldOutage("not answering", now) : null);
+  return { backendFailed: failure !== null || end.spawnError !== null, outage: failure ?? claudeSpent(run, share, now) };
+}
 
 /** The repository around `cwd`, which the file tools may read beside it; none outside a repository. */
 function repositoryAround(cwd: string): readonly string[] {
@@ -72,7 +75,7 @@ export async function runClaudeTask({ request, model, effort, systemPrompt, task
       model: result.run.model ?? model,
       usage: result.run.end?.usage ?? EMPTY_WORKER_USAGE,
       stderr: result.end.stderr,
-      outage: outageAfter(result, parseClaudeShare(process.env[CLAUDE_SHARE_VARIABLE]), Date.now()),
+      ...backendAfter(result, parseClaudeShare(process.env[CLAUDE_SHARE_VARIABLE]), Date.now()),
     });
   } finally {
     if (briefFolder !== null) rmSync(briefFolder, { recursive: true, force: true });

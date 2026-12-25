@@ -12,8 +12,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ContextDigest } from "../engine/src/core/orchestration-contract";
 import type { IssuedCliTaskIdentity } from "../engine/src/core/cli-worker-request";
-import { parseIssuedContextPath } from "../engine/src/core/spawn-task-text";
+import { parseIssuedContextPath, parseIssuedPanelViewPath } from "../engine/src/core/spawn-task-text";
 import { parseContextPacket } from "../engine/src/orchestration/context-packets";
+import { STANDALONE_PANEL_VIEW_MAX_BYTES } from "../engine/src/orchestration/standalone-panel-context";
+import { readRunBytesNoFollow } from "../engine/src/utils/no-follow-fs";
 import {
   CONTEXT_PACKET_BOUNDS,
   CONTEXT_SECTION_BLOBS,
@@ -23,7 +25,12 @@ import {
 /** One packet section, as a file the worker can read. */
 type BriefSection = Readonly<{ label: string; path: string }>;
 
-export type CliWorkerBrief = Readonly<{ packetPath: string; sections: readonly BriefSection[] }>;
+export type CliWorkerBrief = Readonly<{
+  packetPath: string;
+  sections: readonly BriefSection[];
+  /** The readable view a successor panel judges from; null for every other request. */
+  viewPath: string | null;
+}>;
 
 const briefDirectory = (folder: string, digest: ContextDigest): string => join(folder, `.loom-brief-${digest.slice(0, 16)}`);
 
@@ -42,6 +49,9 @@ export function deliverCliWorkerBrief(folder: string, task: string, identity: Is
   if (!packet.ok) throw unavailable(packet.error.message);
   if (packet.value.digest !== identity.contextDigest) throw unavailable("the packet is not the one the task's digest names");
 
+  const view = parseIssuedPanelViewPath(task, identity);
+  if (!view.ok) throw unavailable(view.error);
+
   const root = briefDirectory(folder, identity.contextDigest);
   // Not recursive: a path of the repository already there must not be taken for the brief.
   for (const directory of [root, join(root, "contexts"), join(root, CONTEXT_SECTION_BLOBS)]) mkdirSync(directory);
@@ -52,7 +62,14 @@ export function deliverCliWorkerBrief(folder: string, task: string, identity: Is
     writeFileSync(path, Uint8Array.from(bytes));
     return Object.freeze({ label, path });
   });
-  return Object.freeze({ packetPath, sections: Object.freeze(sections) });
+  return Object.freeze({ packetPath, sections: Object.freeze(sections), viewPath: view.value === null ? null : copyPanelView(view.value, root) });
+}
+
+/** Copy a successor panel's view beside its packet. Loom proves the original against the packet when it issues the task and again when it takes the answer. */
+function copyPanelView(source: string, root: string): string {
+  const path = join(root, "panel-view.md");
+  writeFileSync(path, readRunBytesNoFollow(source, STANDALONE_PANEL_VIEW_MAX_BYTES));
+  return path;
 }
 
 /** What the prompt says about the brief: every copied path, and which of the task's instructions it replaces. */
@@ -60,5 +77,6 @@ export function cliWorkerBriefText(brief: CliWorkerBrief): string {
   return "Loom copied the Context Packet of this request for you. Read these files FIRST, in full, " +
     "wherever your role or task names LOOM_CONTEXT_PATH, a section of the packet, or a command that reads one. If one cannot be read, say so and stop.\n" +
     `- packet: ${brief.packetPath}\n` +
-    brief.sections.map(({ label, path }) => `- section ${label}: ${path}\n`).join("");
+    brief.sections.map(({ label, path }) => `- section ${label}: ${path}\n`).join("") +
+    (brief.viewPath === null ? "" : `Your task names LOOM_CONTEXT_VIEW_PATH. Read this copy of it instead, to its end; it stands in for the packet and its sections:\n- view: ${brief.viewPath}\n`);
 }

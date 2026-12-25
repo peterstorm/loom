@@ -75,8 +75,10 @@ export type CliWorkerResult = Readonly<{
   model: string | null;
   usage: WorkerUsage;
   stderr: string;
-  /** Why the backend should get no more work for now; a run that succeeded can carry one too. */
+  /** Why the backend should get no more work for now, however this run ended. */
   outage: CliOutage | null;
+  /** Whether the backend ended this run, and not the task or the parent: the task may then go to the next backend. */
+  backendFailed: boolean;
 }>;
 
 export type CliWorkerRun = Readonly<{
@@ -86,6 +88,8 @@ export type CliWorkerRun = Readonly<{
   usage?: WorkerUsage;
   stderr?: string;
   outage?: CliOutage | null;
+  /** Whether the backend was why there is no answer; nothing for a run that has one, or that the parent aborted. */
+  backendFailed?: boolean;
 }>;
 
 const FAILED_EXIT: Readonly<Record<Exclude<WorkerOutcome, "success">, number>> = Object.freeze({
@@ -95,8 +99,11 @@ const FAILED_EXIT: Readonly<Record<Exclude<WorkerOutcome, "success">, number>> =
   "soft-denied": 1,
 });
 
-export function cliWorkerResult({ backend, end, model = null, usage = EMPTY_WORKER_USAGE, stderr = "", outage = null }: CliWorkerRun): CliWorkerResult {
-  const common = { backend, evidence: WORKER_EVIDENCE_CAPABILITIES[backend], model, usage, stderr, outage };
+export function cliWorkerResult({ backend, end, model = null, usage = EMPTY_WORKER_USAGE, stderr = "", outage = null, backendFailed = false }: CliWorkerRun): CliWorkerResult {
+  const common = {
+    backend, evidence: WORKER_EVIDENCE_CAPABILITIES[backend], model, usage, stderr, outage,
+    backendFailed: backendFailed && end.kind === "failed" && end.outcome !== "aborted",
+  };
   return Object.freeze(end.kind === "answered"
     ? { ...common, outcome: "success", exitCode: 0, stopReason: "stop", answer: end.answer, errorMessage: null }
     : {

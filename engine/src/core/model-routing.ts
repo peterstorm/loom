@@ -835,8 +835,8 @@ const SUBAGENT_WORKLOAD = "subagent";
 
 /**
  * The workload the launcher matches rules against for a Loom Agent: its bare
- * catalog name and its profile. Loom resolves a route only for work it issues,
- * so `cliRefusal` is the answer for an issued request.
+ * catalog name and its profile. Loom routes a launch only for work it issues, so
+ * `cliRefusal` is the answer for an issued request.
  */
 export const agentRoutingWorkload = ({ agent, profile }: AgentPolicy): RoutingWorkload =>
   Object.freeze({ workload: SUBAGENT_WORKLOAD, profile, agent, cliRefusal: issuedCliRefusal(agent) });
@@ -870,16 +870,18 @@ export function resolveAgentLaunchBinding(agent: unknown, routing: PiRoutingCont
 
 /**
  * The binding `agent`'s generated Pi definition holds, which `render-pi` and
- * the generated-agent validator share: its launch binding, except where a
- * `firstAvailable` list decides that. A list's route changes whenever a backend
- * goes down or comes back, so a definition that held it would soon be refused as
- * stale. It keeps the declared binding, and the launcher passes the route itself.
+ * the generated-agent validator share: its launch binding, except where only the
+ * launch can tell. A `firstAvailable` list's route changes whenever a backend goes
+ * down or comes back, so a definition that held it would soon be refused as stale.
+ * A CLI backend is no model of Pi's, and whether it fits depends on the task. Both
+ * keep the declared binding, and the launcher passes the route itself.
  */
 export function resolveAgentDefinitionBinding(agent: unknown, routing: PiRoutingContext): LaunchBindingResult {
   const { config } = routing;
   if (config === null) return resolveAgentLaunchBinding(agent, routing);
+  const settledAtLaunch = (target: RoutingTarget): boolean => target.kind === "first-available" || isCliBackend(target.provider);
   const rules = config.rules.map((rule): RoutingRule =>
-    rule.use.kind === "named" && config.targets[rule.use.target].kind === "first-available"
+    rule.use.kind === "named" && settledAtLaunch(config.targets[rule.use.target])
       ? Object.freeze({ ...rule, use: Object.freeze({ kind: "declared" as const }) })
       : rule);
   return resolveAgentLaunchBinding(agent, { ...routing, config: { ...config, rules } });

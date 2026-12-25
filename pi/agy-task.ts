@@ -9,7 +9,8 @@
  * whose receipt must show that no other tool ran (`pi/agy-worker-receipt.ts`).
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { agyOutage } from "../engine/src/core/agy-quota";
@@ -51,6 +52,17 @@ export function agyTaskPrompt(systemPrompt: string, task: string, workerCwd: str
     ...(systemPrompt.trim() === "" ? [] : [systemPrompt.trim()]),
     `Task: ${task}`,
   ].join("\n\n");
+}
+
+/** The longest prompt given as an argument: Linux refuses to start a program with one of 128 KiB. */
+const MAX_PROMPT_ARGUMENT_BYTES = 100_000;
+
+/** The prompt as the program can take it: `agy` reads none from its input, so a long one becomes a file it is told to read. */
+export function promptArgument(prompt: string, worktreeRoot: string): string {
+  if (Buffer.byteLength(prompt) <= MAX_PROMPT_ARGUMENT_BYTES) return prompt;
+  const path = join(worktreeRoot, `.loom-task-${randomUUID()}.md`);
+  writeFileSync(path, prompt, { flag: "wx" });
+  return `Your instructions and your task are in ${path}. Read that file FIRST with read_file, to its end, in parts when it is cut off, and do what it says. If you cannot read it, say so and stop.`;
 }
 
 /** What the program held to the schema where there was one, never the prose beside it; else its response. */
@@ -103,10 +115,10 @@ async function quotaReport(): Promise<string | null> {
 }
 
 /** Why `agy` should get no more work after this run. The quota is asked for only when the program itself failed. */
-async function outageAfter(result: AgyWorkerResult, end: CliWorkerEnd): Promise<CliOutage | null> {
+async function outageAfter(result: AgyWorkerResult, end: CliWorkerEnd, model: string): Promise<CliOutage | null> {
   if (end.kind === "answered") return null;
   if (!result.unanswered && end.outcome !== "failed") return null;
-  const outage = agyOutage(result.error ?? "", await quotaReport(), Date.now());
+  const outage = agyOutage(result.error ?? "", await quotaReport(), model, Date.now());
   return outage ?? (result.unanswered ? heldOutage("not answering", Date.now()) : null);
 }
 
@@ -143,14 +155,14 @@ function stepReader(onStep: (step: CliStep) => void, toRealPaths: (text: string)
 export async function runAgyTask({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: CliTaskRun): Promise<CliWorkerResult> {
   assertNoGlobalHooks();
   return withAgyWorkerWorkspace(cwd, async (workerCwd, worktreeRoot) => {
-    const repositoryRoot = resolve(cwd, relative(workerCwd, worktreeRoot));
+    const repositoryRoot = resolve(realpathSync.native(cwd), relative(workerCwd, worktreeRoot));
     const toRealPaths = (text: string): string => text.replaceAll(worktreeRoot, repositoryRoot);
     const issued = request.kind === "issued" ? request : null;
     const brief = issued === null ? null : deliverCliWorkerBrief(worktreeRoot, task, issued.identity);
     installReadOnlyAgyWorkerBoundary(worktreeRoot, { includeFinish: issued !== null });
     const result = await runAgyWorkerWithReceipt((receiptEnv) => withSettingsFile((settingsPath) => runAgyWorker({
       agyBin: cliProgram("agy", process.env),
-      prompt: agyTaskPrompt(systemPrompt, task, workerCwd, brief),
+      prompt: promptArgument(agyTaskPrompt(systemPrompt, task, workerCwd, brief), worktreeRoot),
       cwd: workerCwd,
       model,
       effort,
@@ -165,6 +177,8 @@ export async function runAgyTask({ request, model, effort, systemPrompt, task, c
       ...(signal === undefined ? {} : { signal }),
     })));
     const end = agyEnd(result, toRealPaths);
-    return cliWorkerResult({ backend: "agy", end, model: result.model ?? model, usage: usageOf(result), stderr: result.stderr, outage: await outageAfter(result, end) });
+    // An outage is asked about only when there is no answer, so it is why there is none.
+    const outage = await outageAfter(result, end, model);
+    return cliWorkerResult({ backend: "agy", end, model: result.model ?? model, usage: usageOf(result), stderr: result.stderr, outage, backendFailed: outage !== null });
   });
 }

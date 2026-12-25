@@ -12,12 +12,13 @@ import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const MAX_FILES = 50_000;
-const MAX_FILE_BYTES = 2_000_000;
 const MAX_LISTED = 1_000;
 const MAX_MATCHES = 200;
 const MAX_LINE = 400;
+const LIMITS = Object.freeze({ files: 50_000, fileBytes: 2_000_000 });
 const SKIPPED_DIRECTORIES = new Set([".git", "node_modules"]);
+/** What Loom itself put beside the repository's files: the worker is given its path and must not take it for one of them. */
+const LOOMS_OWN = /^\.loom-(?:brief|task)-/;
 /** The plugin this copy was installed with. It is Loom's, not the repository's, so the worker must not find it there. */
 const OWN_PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -48,45 +49,55 @@ export function insideRoot(root, path) {
   return real;
 }
 
-/** Every regular file at or below `start`, in name order. */
-export function filesBelow(start) {
-  if (lstatSync(start).isFile()) return [start];
+/** The regular files at or below `start`, in name order, and whether there are more than `limit`. */
+function filesBelow(start, limit) {
+  if (lstatSync(start).isFile()) return { files: [start], more: false };
   const files = [];
+  let more = false;
   const walk = (directory) => {
     const entries = readdirSync(directory, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
     for (const entry of entries) {
-      if (files.length >= MAX_FILES) return;
+      if (more) return;
       const path = join(directory, entry.name);
+      if (LOOMS_OWN.test(entry.name)) continue;
       if (entry.isDirectory()) { if (!SKIPPED_DIRECTORIES.has(entry.name) && path !== OWN_PLUGIN) walk(path); }
-      else if (entry.isFile()) files.push(path);
+      else if (entry.isFile()) { if (files.length === limit) more = true; else files.push(path); }
     }
   };
   walk(start);
-  return files;
+  return { files, more };
 }
 
 const slashed = (root, path) => relative(root, path).split(sep).join("/");
 
-/** The files the call's `path` and `glob` select, by absolute path. */
-function selected(root, { path, glob }) {
-  const files = filesBelow(insideRoot(root, path));
+/** The files the call's `path` and `glob` select, by absolute path, and what the answer must say it did not look at. */
+function selected(root, { path, glob }, limit) {
+  const { files, more } = filesBelow(insideRoot(root, path), limit);
   const pattern = glob === undefined || glob === "" ? null : globPattern(String(glob));
-  return pattern === null ? files : files.filter((file) => pattern.test(slashed(root, file)));
+  return {
+    files: pattern === null ? files : files.filter((file) => pattern.test(slashed(root, file))),
+    unseen: more ? [`(only the first ${limit} files were looked at; give a narrower path)`] : [],
+  };
 }
 
-export function listFiles(root, args) {
-  const files = selected(root, args);
-  if (files.length === 0) return "No files.";
+export function listFiles(root, args, limits = LIMITS) {
+  const { files, unseen } = selected(root, args, limits.files);
   const rest = files.length - MAX_LISTED;
-  return files.slice(0, MAX_LISTED).join("\n") + (rest > 0 ? `\n(${rest} more files; narrow path or glob)` : "");
+  return [
+    ...(files.length === 0 ? ["No files."] : files.slice(0, MAX_LISTED)),
+    ...(rest > 0 ? [`(${rest} more files; narrow path or glob)`] : []),
+    ...unseen,
+  ].join("\n");
 }
 
-export function search(root, args) {
+export function search(root, args, limits = LIMITS) {
   if (typeof args.pattern !== "string" || args.pattern === "") throw new Error("pattern must be a regular expression");
   const pattern = new RegExp(args.pattern, args.ignore_case === true ? "iu" : "u");
+  const { files, unseen } = selected(root, args, limits.files);
   const matches = [];
-  for (const file of selected(root, args)) {
-    if (lstatSync(file).size > MAX_FILE_BYTES) continue;
+  let tooLarge = 0;
+  for (const file of files) {
+    if (lstatSync(file).size > limits.fileBytes) { tooLarge += 1; continue; }
     const text = readFileSync(file, "utf8");
     if (text.includes("\0")) continue;
     for (const [index, line] of text.split("\n").entries()) {
@@ -95,7 +106,11 @@ export function search(root, args) {
       matches.push(`${file}:${index + 1}: ${line.slice(0, MAX_LINE)}`);
     }
   }
-  return matches.length === 0 ? "No matches." : matches.join("\n");
+  return [
+    ...(matches.length === 0 ? ["No matches."] : matches),
+    ...(tooLarge > 0 ? [`(${tooLarge} files over ${limits.fileBytes} bytes were not searched; read them instead)`] : []),
+    ...unseen,
+  ].join("\n");
 }
 
 const where = {

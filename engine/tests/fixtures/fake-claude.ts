@@ -7,9 +7,10 @@ const RECORDED = fileURLToPath(new URL("./cli-streams/claude-structured.jsonl", 
 /**
  * Write an executable stand-in for `claude` inside `dir`. `FAKE_CLAUDE_MODE`
  * chooses the run: `recorded` (a real run's lines), `judge-brief` (votes on what
- * it reads in the brief), `text`, `no-login`, `week-spent`, `crash`, `mute` (never answers),
+ * it reads in the brief), `text`, `no-login`, `week-spent`, `week-spent-quiet` (the same, then `quiet`), `crash`, `mute` (never answers),
  * `quiet` (answers once, then nothing). `FAKE_CLAUDE_LOG` receives
- * `{ args, cwd, env, input, systemPrompt }`, with `env` only the variable names.
+ * `{ args, cwd, env, input, systemPrompt }`, with `env` only the variable names. Like the real one it
+ * refuses a schema that names its dialect.
  */
 const SCRIPT = `import { readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
@@ -18,6 +19,10 @@ const input = readFileSync(0, "utf8");
 if (process.env.FAKE_CLAUDE_LOG) writeFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({
   args, cwd: process.cwd(), env: Object.keys(process.env), input, systemPrompt: readFileSync(option("--append-system-prompt-file"), "utf8"),
 }));
+if (args.includes("--json-schema") && "$schema" in JSON.parse(option("--json-schema"))) {
+  process.stderr.write("Error: --json-schema is not a valid JSON Schema: no schema with key or ref\\n");
+  process.exit(1);
+}
 const emit = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 const result = (fields) => emit({ type: "result", subtype: "success", is_error: false, num_turns: 1, usage: { input_tokens: 5, output_tokens: 2 }, ...fields });
 const mode = process.env.FAKE_CLAUDE_MODE ?? "text";
@@ -34,9 +39,10 @@ else if (mode === "judge-brief") {
 } else if (mode === "no-login") {
   result({ is_error: true, api_error_status: null, api_error: "no_credential", result: "Not logged in · Please run /login" });
   process.exitCode = 1;
-} else if (mode === "week-spent") {
+} else if (mode === "week-spent" || mode === "week-spent-quiet") {
   emit({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { utilization: 0.93, resetsAt: Date.now() / 1000 + 86400 } } } });
-  result({ result: "CLAUDE_OK" });
+  if (mode === "week-spent") result({ result: "CLAUDE_OK" });
+  else { emit({ type: "assistant", message: { content: [] } }); setInterval(() => {}, 1000); }
 } else if (mode === "crash") {
   process.stderr.write("first\\nsegfault\\n");
   process.exitCode = 7;

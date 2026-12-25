@@ -1,9 +1,12 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cliEnvironment, runCliProcess, type CliProcessRequest } from "../../../pi/cli-process";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
+const CLI_PROCESS = fileURLToPath(new URL("../../../pi/cli-process.ts", import.meta.url));
 const AMPLE = { firstAnswerMs: 20_000, silenceMs: 20_000, totalMs: 20_000 };
 let dir: string;
 beforeEach(() => { dir = canonicalTempDir("loom-cli-process-"); });
@@ -63,9 +66,29 @@ describe("running a CLI worker's process", () => {
     const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
     await waitUntil(() => !isAlive(pid));
   });
+
+  it("ends with the program, though something that left its group still holds the output open", async () => {
+    const left = `require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true }).unref(); console.log("answer"); process.exit(0)`;
+    const began = Date.now();
+    expect(await run(left)).toMatchObject({ exitCode: 0, stopped: null, stdout: "answer\n" });
+    expect(Date.now() - began).toBeLessThan(10_000);
+  });
+
+  it("does not leave a worker running when the parent process ends", async () => {
+    const worker = `require("fs").writeFileSync("pid", String(process.pid)); setInterval(() => {}, 1000)`;
+    const parent = join(dir, "parent.ts");
+    writeFileSync(parent, `import { runCliProcess } from ${JSON.stringify(CLI_PROCESS)};
+      import { existsSync } from "node:fs";
+      void runCliProcess({ command: process.execPath, args: ["-e", ${JSON.stringify(worker)}], cwd: process.cwd(), env: process.env, limits: ${JSON.stringify(AMPLE)}, onLine: () => true });
+      setInterval(() => { if (existsSync("pid")) process.exit(0); }, 20);`);
+    expect(spawnSync("bun", [parent], { cwd: dir, encoding: "utf8", timeout: 15_000 })).toMatchObject({ status: 0 });
+    const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
+    await waitUntil(() => !isAlive(pid));
+  });
 });
 
 it("keeps the parent session, its harness and any other account out of the worker's environment", () => {
-  const env = { PATH: "/bin", HOME: "/h", PI_CODING_AGENT: "1", LOOM_RUN_DIR: "/r", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", ANTHROPIC_API_KEY: "k", ANTHROPIC_BASE_URL: "u", CLAUDE_CONFIG_DIR: "/c", PIP_INDEX: "i" };
+  const env = { PATH: "/bin", HOME: "/h", PI_CODING_AGENT: "1", LOOM_RUN_DIR: "/r", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", ANTHROPIC_API_KEY: "k", ANTHROPIC_BASE_URL: "u", CLAUDE_CONFIG_DIR: "/c", PIP_INDEX: "i",
+    GEMINI_API_KEY: "k", GOOGLE_API_KEY: "k", GOOGLE_APPLICATION_CREDENTIALS: "/k", GOOGLE_GENAI_USE_VERTEXAI: "1" };
   expect(Object.keys(cliEnvironment(env))).toEqual(["PATH", "HOME", "CLAUDE_CONFIG_DIR", "PIP_INDEX"]);
 });

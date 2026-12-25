@@ -7,6 +7,7 @@ import {
   WORKER_BACKENDS,
   WORKER_EVIDENCE_CAPABILITIES,
   WORKER_OUTCOMES,
+  type CliWorkerEnd,
 } from "../../src/core/worker-result";
 
 describe("evidence", () => {
@@ -19,8 +20,15 @@ describe("the result of a CLI worker", () => {
   it("carries the answer when there is one", () => {
     expect(cliWorkerResult({ backend: "claude", end: { kind: "answered", answer: "done" } })).toEqual({
       backend: "claude", evidence: "claude-result", outcome: "success", exitCode: 0, stopReason: "stop", answer: "done",
-      errorMessage: null, model: null, usage: EMPTY_WORKER_USAGE, stderr: "", outage: null,
+      errorMessage: null, model: null, usage: EMPTY_WORKER_USAGE, stderr: "", outage: null, backendFailed: false,
     });
+  });
+
+  it("blames the backend only for a run it ended: never for one that answered or that the parent aborted", () => {
+    const blamed = (end: CliWorkerEnd) => cliWorkerResult({ backend: "agy", end, backendFailed: true }).backendFailed;
+    expect(blamed({ kind: "failed", outcome: "timed-out", error: "why" })).toBe(true);
+    expect(blamed({ kind: "failed", outcome: "aborted", error: "why" })).toBe(false);
+    expect(blamed({ kind: "answered", answer: "done" })).toBe(false);
   });
 
   it("never looks finished when the run failed", () => {
