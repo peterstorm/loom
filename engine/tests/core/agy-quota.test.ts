@@ -1,0 +1,66 @@
+/** The report's shape is `agy usage --json` 1.6.1. */
+import { describe, expect, it } from "vitest";
+import { agyOutage as outageOf } from "../../src/core/agy-quota";
+
+const agyOutage = (error: string, usage: string | null, now: number, reported = false) => outageOf({ error, reported }, usage, "gemini-helium", now);
+
+const NOW = Date.parse("2026-12-25T10:00:00Z");
+const report = (...buckets: readonly Readonly<{ remaining_fraction: number; reset_time?: string }>[]) => JSON.stringify({
+  status: "SUCCESS", command: { data: { groups: [{ name: "Gemini Models", buckets: buckets.map((bucket) => ({ window: "weekly", ...bucket })) }] } },
+});
+const PLENTY = report({ remaining_fraction: 0.87, reset_time: "2026-12-28T12:00:00Z" });
+
+describe("why an agy run failed", () => {
+  it("is the quota when the report says it is used up, until the last spent window resets", () => {
+    const spent = report({ remaining_fraction: 0, reset_time: "2026-12-25T12:00:00Z" }, { remaining_fraction: 0.001, reset_time: "2026-12-26T12:00:00Z" }, { remaining_fraction: 1 });
+    expect(agyOutage("anything", spent, NOW)).toEqual({ reason: "usage limit reached", until: Date.parse("2026-12-26T12:00:00Z") });
+    expect(agyOutage("anything", report({ remaining_fraction: 0 }), NOW)?.until).toBeGreaterThan(NOW);
+  });
+
+  it("is the task when the quota is fine and the server answered", () => {
+    expect(agyOutage("invalid model selection", PLENTY, NOW)).toBeNull();
+  });
+
+  // The first was seen live; the others are the statuses Google's API documents.
+  it.each([
+    ["503 No capacity available for model gemini-helium", "server unavailable"],
+    ["HTTP 500 Internal error encountered", "server unavailable"],
+    ["504 DEADLINE_EXCEEDED", "server unavailable"],
+    ["429 RESOURCE_EXHAUSTED: too many requests per minute", "rate limited"],
+    ["error 429: slow down", "rate limited"],
+    ["dial tcp 1.2.3.4:443: connection refused", "not answering"],
+    ["the test at line 429 checks the rate limiter", null],
+    ["could not open docs/design in the worktree", null],
+    ["cannot read line 500 of a file with 503 lines", null],
+  ])("is told by the error when quota is left: %s", (error, reason) => {
+    expect(agyOutage(error, PLENTY, NOW)?.reason ?? null).toBe(reason);
+  });
+
+  it("is judged by the quota the model draws on, not by another model's", () => {
+    const group = (name: string, models: string, remaining_fraction: number) => ({ name, description: `Models within this group: ${models}`, buckets: [{ remaining_fraction, reset_time: "2026-12-26T12:00:00Z" }] });
+    const usage = JSON.stringify({ status: "SUCCESS", command: { data: { groups: [group("Gemini Models", "Gemini Helium, Gemini Hydrogen", 0.9), group("Other Models", "Argon", 0)] } } });
+    const outage = (model: string, report = usage) => outageOf({ error: "agent failed", reported: true }, report, model, NOW);
+    expect(outage("gemini-helium")).toBeNull();
+    expect(outage("argon")?.reason).toBe("usage limit reached");
+    // A model no group names may draw on any of them, so it is out only when all are, until the first is back.
+    expect(outage("neon")).toBeNull();
+    const spent = (name: string, reset_time: string) => ({ name, buckets: [{ remaining_fraction: 0, reset_time }] });
+    const allSpent = JSON.stringify({ status: "SUCCESS", command: { data: { groups: [spent("One", "2026-12-27T12:00:00Z"), spent("Two", "2026-12-26T12:00:00Z")] } } });
+    expect(outage("neon", allSpent)).toEqual({ reason: "usage limit reached", until: Date.parse("2026-12-26T12:00:00Z") });
+  });
+
+  it("is the login when the run or the report says so", () => {
+    expect(agyOutage("You are not logged into Antigravity", null, NOW)?.reason).toBe("login refused");
+    expect(agyOutage("authentication failed or timed out", null, NOW)?.reason).toBe("login refused");
+    expect(agyOutage("failed", JSON.stringify({ status: "ERROR", error: "You are not logged into Antigravity" }), NOW)?.reason).toBe("login refused");
+  });
+
+  it("is a program that does not answer when there is no report to read", () => {
+    for (const usage of [null, "not json", "{}", '{"status":"SUCCESS"}']) expect(agyOutage("failed", usage, NOW)?.reason).toBe("not answering");
+  });
+
+  it("is the task when the run ended with its own result, though the quota could not be read", () => {
+    expect(agyOutage("agent failed", null, NOW, true)).toBeNull();
+    expect(agyOutage("503 No capacity available", null, NOW, true)?.reason).toBe("server unavailable");
+  });
+});

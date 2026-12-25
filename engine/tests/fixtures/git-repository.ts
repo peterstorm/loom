@@ -48,6 +48,8 @@ export function git(root: string, args: readonly string[], environment: Readonly
   gitResult(root, args, environment);
 }
 
+export const headOf = (root: string): string => gitResult(root, ["rev-parse", "HEAD"]).stdout.trim();
+
 export function write(root: string, path: string, contents: string): void {
   const full = join(root, path);
   mkdirSync(dirname(full), { recursive: true });

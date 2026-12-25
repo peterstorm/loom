@@ -21,7 +21,7 @@ import { observeRepositoryTree } from "../../src/orchestration/batch-tree-store"
 import { openRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { resolveEmissionEnvironment } from "../../src/utils/emission-environment";
 import { canonicalTempDir } from "./canonical-temp-dir";
-import { committedRepository, git, gitResult, ignoredRunsRoot, write } from "./git-repository";
+import { committedRepository, git, headOf, ignoredRunsRoot, write } from "./git-repository";
 import { value } from "./parse-result";
 import { disposeFixturePiSessions, withFixturePiSession as inDirectory } from "./pi-session";
 import { captureReviewedTranscript } from "./read-coverage";
@@ -160,4 +160,4 @@ export const amendAndPrune = (root: string): void => {
   git(root, ["reflog", "expire", "--expire=now", "--all"]);
   git(root, ["gc", "-q", "--prune=now"]);
 };
-export const headOf = (root: string): string => gitResult(root, ["rev-parse", "HEAD"]).stdout.trim();
+export { headOf };

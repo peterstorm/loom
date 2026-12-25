@@ -68,7 +68,7 @@ const isWorkerBackend = (value: unknown): value is WorkerBackend =>
   typeof value === "string" && (WORKER_BACKENDS as readonly string[]).includes(value);
 
 const isWorkerEvidenceCapability = (value: unknown): value is WorkerEvidenceCapability =>
-  value === WORKER_EVIDENCE_CAPABILITIES.pi || value === WORKER_EVIDENCE_CAPABILITIES.agy;
+  (Object.values(WORKER_EVIDENCE_CAPABILITIES) as readonly unknown[]).includes(value);
 
 const isWorkerOutcome = (value: unknown): value is WorkerOutcome =>
   typeof value === "string" && (WORKER_OUTCOMES as readonly string[]).includes(value);
