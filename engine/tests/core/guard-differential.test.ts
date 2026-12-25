@@ -19,6 +19,7 @@
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { BASH_REJECTS } from "../fixtures/bash-rejects";
 import { commandLine, directoryChangeCorpus, PAST_THE_SPELLING_CAP } from "../fixtures/guard-differential/corpus";
 import { golden, goldenChunks, guardDecisions, guardVerdicts, parseGolden } from "../fixtures/guard-differential/verdicts";
 import { REPLACEMENT, RESERVED_UNIT } from "../fixtures/word-tags";
@@ -415,9 +416,42 @@ describe("a here-document is its reader's program; a metacharacter cuts a word (
     ["code naming a protected path", "python3 - <<\"EOF\"\nmv $@ >> ${IFS?/tmp/claude-subagents/x.evidence.jsonl}\nEOF", "allow", WRITES_EVERYWHERE],
     ["code naming a run", "python3 - <<EOF\nbuiltin cd >(uniq /audits/run-1)\nEOF", "allow", ["authority-path-write", "authority-path-write", "allow"]],
     ["code naming a hook route", "python3 - << EOF\nbun /opt/loom/engine/src/cli.ts subagent-stop x\nEOF", "allow", ["interpreter-authority-code", "interpreter-authority-code", "interpreter-authority-code"]],
-    ["a word an unquoted paren cuts", "/(JZ2", "allow", WRITES_EVERYWHERE],
   ])("refuses %s: %j", (_kind, command, state, subagent) => {
     expect(decisionKinds(command)).toEqual({ state, subagent });
+  });
+});
+
+/**
+ * ADR-0179: comments, continued lines, here-documents and span closers come
+ * from one walk. The moved rows fall in the kinds below; no command bash
+ * parses went from block to allow.
+ */
+describe("one walk reads the command line (ADR-0179)", () => {
+  const UNPARSEABLE_EVERYWHERE = Array<string>(3).fill("unparseable-authority-command");
+
+  it("refuses an unclosed subshell because it does not parse, no longer for the word it cut", () => {
+    expect(decisionKinds("/(JZ2")).toEqual({ state: "allow", subagent: UNPARSEABLE_EVERYWHERE });
+  });
+
+  /** Toward block: main read this body from the wrong line, bash runs it. */
+  it("reads a here-document after a substitution that spans lines as after one that does not", () => {
+    const body = "sh <<EOF\nrm -rf .claude/state\nEOF";
+    const spanning = `git log "$(cat <<'EOF'\nx\nEOF\n)"; ${body}`;
+    expect(decisionKinds(spanning).state).toBe("block");
+    expect(decisionKinds(spanning)).toEqual(decisionKinds(`git log "x"; ${body}`));
+  });
+
+  /** Toward allow, both of them: the `$(` before `; do` never closes, so bash
+   *  rejects the text (shell-line-lexer.differential.test.ts asks it) and runs
+   *  nothing after it. The state guard blocked them for a loop over a value it
+   *  read out of a body that is no command. */
+  it("no longer blocks a loop bash cannot parse", () => {
+    const recorded = new Set(GOLDEN.map((entry) => entry.command));
+    for (const command of BASH_REJECTS) {
+      expect(recorded).toContain(command);
+      expect(decisionKinds(command).state).toBe("allow");
+      expect(decisionKinds(command).subagent[1]).not.toBe("allow");
+    }
   });
 });
 

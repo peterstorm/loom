@@ -11,7 +11,8 @@
 
 import { match } from "ts-pattern";
 import { attributeExit, classifyTestCommandDetailed, type ClassifiedTestCommand } from "../engine/src/machine";
-import { splitCommandSegmentsWithOps, stripComment, stripEnvPrefix } from "../engine/src/core/shell-command";
+import { splitCommandSegmentsWithOps, stripEnvPrefix } from "../engine/src/core/shell-command";
+import { splitHeredocs } from "../engine/src/core/shell-heredoc";
 import { extractTestEvidence, testEvidenceOf, type TestEvidence } from "../engine/src/core/test-evidence";
 import { boundedThrownCause, describeUnknown } from "../engine/src/core/orchestration-contract/identity";
 import { emissionToolFamily, type IssuedEmissionBinding } from "../engine/src/core/emission-tool";
@@ -432,8 +433,9 @@ function isStdinDerivedPipeStage(stage: string): boolean {
 }
 
 function relaxableComposition(command: string, classified: ClassifiedTestCommand): boolean {
-  const segments = splitCommandSegmentsWithOps(command)
-    .map((s) => ({ text: stripEnvPrefix(stripComment(s.text).trim()), opBefore: s.opBefore }))
+  // The same text the classifier cut, so the test's segment is found again.
+  const segments = splitCommandSegmentsWithOps(splitHeredocs(command).stripped)
+    .map((s) => ({ text: stripEnvPrefix(s.text.trim()), opBefore: s.opBefore }))
     .filter((s) => s.text !== "");
   const ownIndex = segments.findIndex((s) => s.text === classified.segment);
   if (ownIndex === -1) return false;

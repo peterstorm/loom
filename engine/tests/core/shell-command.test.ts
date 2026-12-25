@@ -4,12 +4,12 @@ import { shellText } from "../fixtures/shell-text-arbitrary";
 import {
   splitCommandSegments,
   splitCommandSegmentsWithOps,
-  stripComment,
   stripEnvPrefix,
   hasUnbalancedQuotes,
   OPERATOR_WALK_START,
   readShellOperator,
 } from "../../src/core/shell-command";
+import { blankComments } from "../../src/core/shell-line-lexer";
 
 /**
  * Direct pins for the extracted command parser (core/shell-command).
@@ -19,8 +19,9 @@ import {
  * regression in the splitter would have surfaced as a misclassified test
  * verdict, not a parser failure. These tests pin the parser's own contract:
  * quote-aware segment splitting, the operator each segment was preceded by,
- * comment/env stripping, and the fail-closed
- * unbalanced-quote refusal.
+ * env stripping, and the fail-closed
+ * unbalanced-quote refusal. Comments are core/shell-line-lexer's, whose own
+ * tests pin them; the splitter blanks them before it cuts.
  */
 
 describe("splitCommandSegmentsWithOps", () => {
@@ -109,29 +110,6 @@ describe("splitCommandSegments", () => {
     expect(splitCommandSegments(command)).toEqual(
       splitCommandSegmentsWithOps(command).map(({ text }) => text),
     );
-  });
-});
-
-describe("stripComment", () => {
-  it("strips an unquoted trailing comment (with the separator whitespace)", () => {
-    expect(stripComment("echo hi # there")).toBe("echo hi ");
-  });
-
-  it("strips a whole-line comment to the empty string", () => {
-    expect(stripComment("# c")).toBe("");
-  });
-
-  it("leaves # inside quotes untouched (double and single)", () => {
-    expect(stripComment('echo "a # b"')).toBe('echo "a # b"');
-    expect(stripComment("echo 'a # b'")).toBe("echo 'a # b'");
-  });
-
-  it("leaves # untouched when not at a token start (no preceding whitespace)", () => {
-    expect(stripComment("x#y")).toBe("x#y");
-  });
-
-  it("leaves an escaped # untouched", () => {
-    expect(stripComment("echo a\\#b")).toBe("echo a\\#b");
   });
 });
 
@@ -277,9 +255,10 @@ describe("readShellOperator", () => {
 });
 
 describe("the splitter and env-prefix strip read the one quote lexer", () => {
-  it("segments and the separators between them rebuild the command exactly, each starting where it says", () => {
-    fc.assert(fc.property(shellText, (command) => {
-      const segments = splitCommandSegmentsWithOps(command);
+  it("segments and the separators between them rebuild the uncommented command exactly, each starting where it says", () => {
+    fc.assert(fc.property(shellText, (line) => {
+      const command = blankComments(line); // comments go first, as spaces, so every offset holds
+      const segments = splitCommandSegmentsWithOps(line);
       let at = 0;
       segments.forEach(({ text, start, opBefore }, k) => {
         if (k > 0) {
@@ -298,10 +277,12 @@ describe("the splitter and env-prefix strip read the one quote lexer", () => {
     }), { numRuns: 3000 });
   });
 
-  it("a segment holds no separator of its own: re-splitting it yields itself", () => {
+  it("a segment holds no separator of its own: re-splitting it cuts nothing", () => {
     fc.assert(fc.property(shellText, (command) => {
       for (const { text } of splitCommandSegmentsWithOps(command)) {
-        expect(splitCommandSegments(text)).toEqual([text]);
+        // Its text may lose a `#…`: a piece cut out of `${x:+a|#b}` no longer says that `#` is no
+        // comment, which is why comments are blanked before the cut and never looked for after it.
+        expect(splitCommandSegments(text)).toHaveLength(1);
       }
     }), { numRuns: 3000 });
   });

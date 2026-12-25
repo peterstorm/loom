@@ -135,7 +135,7 @@ import { match, P } from "ts-pattern";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
 import { substitutionViews } from "./shell-substitution";
-import { stripComment, type SegmentOp } from "./shell-command";
+import { type SegmentOp } from "./shell-command";
 import {
   analyzeCommandHead,
   ASSIGNMENT_WORD,
@@ -836,9 +836,9 @@ function assignmentsOf(words: readonly string[]): readonly Assignment[] {
   return [...prefix, ...words.slice(leading + 1).filter((word) => ASSIGNMENT_WORD.test(word)).map((word) => parse(word, "declaration"))];
 }
 
-/** A segment's words as the shell splits them, its comment dropped: the ONE
- *  tokenising every per-segment reading shares. */
-const segmentWords = (segment: string): readonly string[] => shellWords(stripComment(segment).trim());
+/** A segment's words as the shell splits them: the ONE tokenising every
+ *  per-segment reading shares. */
+const segmentWords = (segment: string): readonly string[] => shellWords(segment.trim());
 
 const assignmentsAt = (sites: readonly SegmentSite[]): readonly Assignment[] =>
   sites.flatMap(({ segment }) => assignmentsOf(segmentWords(segment)));
@@ -1771,8 +1771,11 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
   if (line.unparseable) {
     // Judged on the UNFLATTENED text: an unclosed substitution truncates the
     // flattened view at its opener, hiding everything after it — and with it
-    // the separators each segment's own directories follow from.
-    const named = pipeChains(line.unflattened).flat().find((segment) =>
+    // the separators each segment's own directories follow from. Then on the
+    // whole text without what quotes or groups: bash may drop the line a quote
+    // opens on and run the next one, and no body or comment can be trusted.
+    const views = [...pipeChains(line.unflattened).flat(), line.text.replace(/['"`\\$(){}[\]<>;&|]/g, " ")];
+    const named = views.find((segment) =>
       segmentTouches(segment, everywhere) !== null || /security-audit|orchestration/.test(segment));
     if (named !== undefined) return refuseUnparseable(named);
   }

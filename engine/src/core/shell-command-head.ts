@@ -31,12 +31,12 @@ import { isReadOnlyAwkInvocation } from "./read-only-awk";
 import { FILTER_INERT_ENVIRONMENT, isReadOnlyFilterInvocation } from "./read-only-filters";
 import { GH_INERT_ENVIRONMENT, isReadOnlyGhInvocation } from "./read-only-gh";
 import { isReadOnlyGitInvocation } from "./read-only-git";
+import { startsArithmeticCommand } from "./shell-line-lexer";
 import { CONTINUE, halt, scanUnquoted, skip } from "./shell-quoting";
 import { collapseVariants, hasRuntimePart, literalSpelling, staticSpelling } from "./shell-match-views";
 import type { SubstitutionViews } from "./shell-substitution";
 import {
   splitCommandSegmentsWithOps,
-  stripComment,
   stripEnvPrefix,
   type SegmentOp,
 } from "./shell-command";
@@ -161,7 +161,7 @@ export function isReadOnlySubcommandInvocation(
   segment: string,
   spell: WordSpelling = staticSpelling,
 ): boolean {
-  const line = stripComment(segment).trim();
+  const line = segment.trim();
   const raw = shellWords(line);
   const prefixLength = raw.length - shellWords(stripEnvPrefix(line)).length;
   const words = raw.slice(prefixLength);
@@ -273,7 +273,7 @@ const CLOSING_RESERVED = /^(?:done|fi|\})(?=\s|$|[<>])\s*/;
  * holding one is refused by `commandNamesRebound`.
  */
 export function withoutReservedWords(segment: string): string {
-  let rest = stripComment(segment).trim();
+  let rest = segment.trim();
   for (;;) {
     const next = rest.replace(LEADING_RESERVED, "").replace(CLOSING_RESERVED, "");
     if (next === rest) return rest;
@@ -303,7 +303,7 @@ export function loopHeader(words: readonly string[]): LoopHeader | null {
  * reach a write elsewhere on its line, which a guard judges there.
  */
 export function bindingNames(segment: string): readonly string[] | null {
-  const line = stripComment(segment).trim();
+  const line = segment.trim();
   if (line === "") return null;
   if (stripEnvPrefix(line).trim() === "") {
     return shellWords(line).map((word) => word.slice(0, word.indexOf("=")));
@@ -366,9 +366,8 @@ export function placedPipeChains(command: string): readonly (readonly PlacedSegm
   const segments = splitCommandSegmentsWithOps(command);
   const chains: PlacedSegment[][] = [];
   segments.forEach(({ text, start, opBefore }, index) => {
-    const uncommented = stripComment(text);
-    const leading = uncommented.length - uncommented.trimStart().length;
-    const placed = { text: uncommented.trim(), start: start + leading, opBefore, opAfter: segments[index + 1]?.opBefore ?? null };
+    const leading = text.length - text.trimStart().length;
+    const placed = { text: text.trim(), start: start + leading, opBefore, opAfter: segments[index + 1]?.opBefore ?? null };
     if (opBefore === "|" && chains.length > 0) chains[chains.length - 1].push(placed);
     else chains.push([placed]);
   });
@@ -746,13 +745,14 @@ const analyzedCommand = <Cut extends WordCut>(
  *  prefix of the command, never its head; `prefixed` says the command has
  *  one. Null when nothing but syntax remains. */
 export function analyzeCommandHead<Cut extends WordCut>(segment: string, cut: Cut): AnalyzedCommand<Cut> | null {
-  const comment = stripComment(segment).trim();
-  const stripped = stripEnvPrefix(comment);
+  const written = segment.trim();
+  const stripped = stripEnvPrefix(written);
   if (stripped === "") return null;
-  let prefixed = stripped !== comment;
+  let prefixed = stripped !== written;
   // `(( … ))` is arithmetic/`((`-test syntax, never a command; its internals
   // must not read as a head (`(( bash )) << 'EOF'` stdin is unused).
-  if (stripped.replace(/^!\s*/, "").startsWith("((")) return null;
+  // Two subshells spell `((` too (`((cmd); cmd)`), and their commands run.
+  if (startsArithmeticCommand(stripped.replace(/^!\s*/, ""))) return null;
   const tokens = commandTokens(stripped);
   const words = tokens.map((token) => token.word);
   let i = 0;

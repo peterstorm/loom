@@ -1,8 +1,9 @@
 /**
  * The ONE quote-aware traversal of top-level command/process substitutions,
- * with the span closers it is built from. Pure: shared by the state-file
- * guard's matching views and recursive judging (`blankSubstitutions`,
- * `flattenSubstitutions`), by the subagent authority guard's two views of a
+ * built on the one quote lexer (`core/shell-quoting`) and the span closers of
+ * `core/shell-line-lexer`. It reads a line whose comments are already blanked
+ * (`splitHeredocs`). Pure: shared by the state-file guard's matching views and
+ * recursive judging (`blankSubstitutions`, `flattenSubstitutions`), by the subagent authority guard's two views of a
  * line (`substitutionViews`) and by test-evidence classification, so the
  * guards and the evidence ledger cannot disagree about where a substitution
  * begins and ends.
@@ -13,7 +14,8 @@
  */
 
 import { match } from "ts-pattern";
-import { CONTINUE, halt, scanUnquoted } from "./shell-quoting";
+import { closingBacktick, closingBrace, closingParen, isArithmeticExpansion, runsCommands } from "./shell-line-lexer";
+import { CONTINUE, halt, lexShellQuotes, skip } from "./shell-quoting";
 import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, type TagPart, type WordPart } from "./shell-word-parts";
 
 /** How a caller replaces one substitution: its body and what the walk knows
@@ -98,36 +100,74 @@ const opaqueRendering: TagRendering = () => [OPAQUE_PART];
 const WORD_EDGE_BEFORE = (c: string | undefined): boolean => c === undefined || /\s/.test(c);
 const WORD_EDGE_AFTER = (c: string | undefined): boolean => c === undefined || /[\s;&|)]/.test(c);
 
-/** The `$(`, `<(` or `>(` substitution opened at `opener` under `quote`: the
- *  index of its closing `)` (-1 when it never closes) and what the walk knows
- *  of it — a known word only for a `cat` quoted heredoc standing as an entire
- *  double-quoted command substitution word. */
-function parenSubstitution(
-  text: string,
-  opener: number,
-  quote: '"' | "'" | null,
-): Readonly<{ close: number; context: SubstitutionContext }> {
-  const heredoc = staticHeredocCat(text, opener + 2);
-  const close = heredoc?.close ?? findGenericClosingParen(text, opener + 2);
-  const wholeQuotedWord = text[opener] === "$" && quote === '"' && text[opener - 1] === '"' &&
+/** Is the `$(…)` at `opener`, closing at `close`, a `cat` quoted heredoc
+ *  standing as an entire double-quoted word? Then its output is known. */
+function knownWordAt(text: string, opener: number, close: number, inDoubleQuotes: boolean): SubstitutionContext {
+  const wholeQuotedWord = inDoubleQuotes && text[opener - 1] === '"' &&
     WORD_EDGE_BEFORE(text[opener - 2]) && text[close + 1] === '"' && WORD_EDGE_AFTER(text[close + 2]);
-  return { close, context: heredoc !== null && wholeQuotedWord ? Object.freeze({ kind: "known-word", literal: heredoc.literal }) : OPAQUE };
+  const heredoc = wholeQuotedWord ? staticHeredocCat(text, opener + 2) : null;
+  return heredoc === null || heredoc.close !== close ? OPAQUE : Object.freeze({ kind: "known-word", literal: heredoc.literal });
+}
+
+/** The commands a backtick body runs: bash drops the backslash before a
+ *  backtick, a `$` or a backslash there (and before a `"` when the whole
+ *  stands in double quotes) and reads what is left. A backslash-newline goes
+ *  first, wherever it stands: even in single quotes or a comment, which then
+ *  runs on over the next line. */
+const backtickBody = (written: string, inDoubleQuotes: boolean): string =>
+  written.replace(/\\([^])/g, (pair, escaped: string) => (escaped === "\n" ? "" : pair))
+    .replace(inDoubleQuotes ? /\\([`$\\"])/g : /\\([`$\\])/g, "$1");
+
+/** One span that runs commands: their text, and the index of its last character (-1 when it never closes). */
+type CommandSpan = Readonly<{ body: string; close: number }>;
+
+/**
+ * The `$(…)`, backtick or (bash 5.3) `${ …; }` span opening at `i`, or null
+ * when none does. The body of a `$((…))` keeps both its parentheses: read again
+ * on its own it must still be arithmetic, where a `#` hides nothing
+ * (`$((1 + #$(cmd)` + newline + `1))` runs `cmd`).
+ */
+export function commandSubstitutionAt(text: string, i: number, inDoubleQuotes: boolean): CommandSpan | null {
+  if (text[i] === "`") {
+    const close = closingBacktick(text, i + 1);
+    return { body: backtickBody(text.slice(i + 1, close), inDoubleQuotes), close };
+  }
+  if (text[i] === "$" && text[i + 1] === "{" && runsCommands(text[i + 2])) {
+    const close = closingBrace(text, i + 2);
+    return { body: text.slice(i + 3, close), close };
+  }
+  if (text[i] !== "$" || text[i + 1] !== "(") return null;
+  const close = closingParen(text, i + 2);
+  return { body: isArithmeticExpansion(text, i, close) ? text.slice(i + 1, close + 1) : text.slice(i + 2, close), close };
+}
+
+/** One substitution found at an opener. */
+type SubstitutionAt = CommandSpan & Readonly<{ context: SubstitutionContext }>;
+
+/**
+ * The substitution opening at `i`, or null. Command substitution `$(…)` and
+ * backticks are live inside double quotes; process substitution `<(…)`/`>(…)`
+ * only outside every quote, so it is literal there.
+ */
+function substitutionAt(text: string, i: number, inDoubleQuotes: boolean): SubstitutionAt | null {
+  const command = commandSubstitutionAt(text, i, inDoubleQuotes);
+  if (command !== null) {
+    return { ...command, context: text[i + 1] === "(" ? knownWordAt(text, i, command.close, inDoubleQuotes) : OPAQUE };
+  }
+  if (inDoubleQuotes || text[i + 1] !== "(" || (text[i] !== "<" && text[i] !== ">")) return null;
+  const close = closingParen(text, i + 2);
+  return { body: text.slice(i + 2, close), close, context: OPAQUE };
 }
 
 /**
- * Quote state is tracked as `'"' | "'" | null`, NOT a lone single-quote flag:
- * a `'` inside double quotes (`"it's"`) is a literal apostrophe that must NOT
- * open a single-quoted region (the round-20 regression that disabled the whole
- * substitution defense after any double-quoted apostrophe). Command
- * substitution `$(…)` and backticks stay LIVE inside double quotes (bash still
- * performs them); process substitution `<(…)`/`>(…)` is a substitution only when
- * UNQUOTED (bash does not perform it inside double quotes), so it is treated
- * literally there. The caller decides the unclosed policy from `unclosed`.
+ * One walk of the quote lexer: a `'` inside double quotes (`"it's"`) is a
+ * literal apostrophe there, and must stay one — reading it as a quote disabled
+ * the whole substitution defense after any double-quoted apostrophe (round
+ * 20). Nothing is live inside `'…'` and `$'…'`. The caller decides the
+ * unclosed policy from `unclosed`.
  *
  * The walker-divergence property net (tests/core/guard-state-file-walkers.test.ts)
- * pins its span decisions against an independent reference walker: a
- * regression in THIS quote state machine silently disables the guard's
- * substitution defense.
+ * pins its span decisions against an independent reference walker.
  */
 export function findSubstitutions(text: string): FoundSubstitutions {
   const pieces: SubstitutionPiece[] = [];
@@ -137,46 +177,22 @@ export function findSubstitutions(text: string): FoundSubstitutions {
   const writtenUpTo = (end: number): void => {
     if (end > writtenFrom) pieces.push(Object.freeze({ kind: "written", text: text.slice(writtenFrom, end) }));
   };
-  const found = (opener: number, bodyStart: number, close: number, context: SubstitutionContext): void => {
-    writtenUpTo(opener);
-    pieces.push(Object.freeze({ kind: "substitution", body: text.slice(bodyStart, close), context }));
-    writtenFrom = close + 1;
-  };
-  const ended = (end: number, unclosed: boolean): FoundSubstitutions => {
-    writtenUpTo(end);
-    return Object.freeze({ pieces: Object.freeze(pieces), unclosed });
-  };
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quote === "'") {
-      if (c === "'") quote = null; // inside '…': everything literal until the close
-      continue;
-    }
-    if (c === "\\") { i++; continue; }
-    // A `'` opens a single-quoted region ONLY when unquoted; inside `"…"` it is a
-    // literal apostrophe (`"it's"`) and MUST NOT flip to single-quote mode — doing
-    // so disabled every substitution after it (the round-20 regression). It stays
-    // written text while `$(…)`/backticks below stay live.
-    if (c === "'" && quote === null) { quote = "'"; continue; }
-    if (c === '"') { quote = quote === '"' ? null : '"'; continue; }
-    const isCmdSub = c === "$" && text[i + 1] === "(";
-    const isProcSub = quote === null && (c === "<" || c === ">") && text[i + 1] === "(";
-    if (isCmdSub || isProcSub) {
-      const { close, context } = parenSubstitution(text, i, quote);
-      if (close === -1) return ended(i, true);
-      found(i, i + 2, close, context);
-      i = close;
-      continue;
-    }
-    if (c === "`") {
-      const close = findClosingBacktick(text, i + 1);
-      if (close === -1) return ended(i, true);
-      found(i, i + 1, close, OPAQUE);
-      i = close;
-    }
-  }
-  return ended(text.length, false);
+  const unclosedAt = lexShellQuotes<number>(text, 0, (token) => {
+    // An unquoted backtick opens a region of its own; every other opener is a character.
+    const opensBacktick = token.kind === "open" && token.quote === "`";
+    const live = token.kind === "text" && !token.pid && (token.quote === null || token.quote === '"');
+    if (!opensBacktick && !live) return CONTINUE;
+    const found = substitutionAt(text, token.index, token.quote === '"');
+    if (found === null) return CONTINUE;
+    if (found.close === -1) return halt(token.index);
+    writtenUpTo(token.index);
+    pieces.push(Object.freeze({ kind: "substitution", body: found.body, context: found.context }));
+    writtenFrom = found.close + 1;
+    // The lexer still closes the region a backtick opened.
+    return skip(opensBacktick ? found.close : found.close + 1);
+  }).halted;
+  writtenUpTo(unclosedAt ?? text.length);
+  return Object.freeze({ pieces: Object.freeze(pieces), unclosed: unclosedAt !== null });
 }
 
 /** The text `found` was found in, with each substitution replaced by the parts
@@ -276,38 +292,4 @@ export function staticHeredocCat(command: string, start: number): Readonly<{ lit
     cursor = newline + 1;
   }
   return null;
-}
-
-/** Index of the `)` closing a substitution opened before `start`. Paren depth
- *  is counted quote-aware, and a BACKTICK body counts as quoted, so
- *  `` $(`a)b`) `` closes at the final `)`. A `cat` quoted-heredoc body
- *  (`staticHeredocCat`) is data and closes at its exact span. -1 when unclosed. */
-export function findClosingParen(command: string, start: number): number {
-  return staticHeredocCat(command, start)?.close ?? findGenericClosingParen(command, start);
-}
-
-/** The quote-aware paren-depth closer behind findClosingParen. */
-function findGenericClosingParen(command: string, start: number): number {
-  let depth = 1;
-  return scanUnquoted<number>(command, start, (c, i) => {
-    if (c === "(") depth++;
-    if (c === ")") {
-      depth--;
-      if (depth === 0) return halt(i);
-    }
-    return CONTINUE;
-  }) ?? -1;
-}
-
-/** Index of the backtick closing a body opened before `start` (backslash-
- *  escape aware). -1 when unclosed. */
-export function findClosingBacktick(command: string, start: number): number {
-  for (let i = start; i < command.length; i++) {
-    if (command[i] === "\\") {
-      i++;
-      continue;
-    }
-    if (command[i] === "`") return i;
-  }
-  return -1;
 }

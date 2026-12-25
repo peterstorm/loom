@@ -10,7 +10,10 @@
  * the other — the "twin scanners diverged" bug class that recurred rounds 15–18
  * becomes structurally impossible for the normalization layer. Structural
  * scanning — segment splitting and fd-dup classification — is owned beside it
- * by `core/shell-command.ts`.
+ * by `core/shell-command.ts`. It knows no comment: the text it is handed has
+ * had its comments blanked and its continued lines joined where the whole
+ * command entered the grammar (`readShellText`, core/shell-line-lexer), and a
+ * `#` in a word is text.
  *
  * Parameter expansion is modeled as the value bash yields when the variable is
  * UNSET — the conservative reveal for a matching layer that cannot know whether

@@ -11,7 +11,8 @@
 import { describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { guardStateFileDecision } from "../../src/core/guard-state-file";
-import { findClosingParen, scanSubstitutions, staticHeredocCat } from "../../src/core/shell-substitution";
+import { scanSubstitutions, staticHeredocCat } from "../../src/core/shell-substitution";
+import { closingParen } from "../../src/core/shell-line-lexer";
 import { defaultGuardedLocations, heredocWord } from "../fixtures/guard-decision";
 import { MODERN_BASH } from "../fixtures/modern-bash";
 
@@ -23,7 +24,7 @@ describe("staticHeredocCat (pure)", () => {
     const start = command.indexOf("$(") + 2;
     const found = staticHeredocCat(command, start);
     expect(found).toEqual({ literal: "it's (a) `body`", close: command.indexOf(')"') });
-    expect(findClosingParen(command, start)).toBe(found!.close);
+    expect(closingParen(command, start)).toBe(found?.close);
   });
 
   it("strips leading tabs for <<- and accepts a double-quoted delimiter", () => {

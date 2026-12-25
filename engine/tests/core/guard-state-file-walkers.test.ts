@@ -200,15 +200,14 @@ describe("guard-state-file walker divergence net", () => {
 });
 
 /**
- * The backtick that `findClosingParen` did not count as a quote.
+ * A backtick inside `$(…)` is a span of its own.
  *
- * `hasOutputRedirect` (same module) and `stripComment` (machine/extract-evidence)
- * both treated a backtick as a quote opener; `findClosingParen` tracked only `"`
- * and `'`. So the `)` inside a backtick body nested in `$(…)` was read as the
+ * The paren closer once tracked only `"` and `'` while the redirect and comment
+ * scans also counted a backtick. So the `)` inside a backtick body nested in `$(…)` was read as the
  * OUTER substitution's close and the guard analysed a truncated body — the twin-
  * scanner divergence class this file's property net exists to catch, in the one
- * dimension no property covered. All three now share `core/shell-quoting`'s
- * `scanUnquoted`, so this pins the alphabet they share.
+ * dimension no property covered. Every span now closes where
+ * core/shell-line-lexer says, so this pins that one answer.
  */
 describe("guard-state-file — backtick inside $( … )", () => {
   it("does not close a $(…) span at a ) inside a nested backtick body", () => {

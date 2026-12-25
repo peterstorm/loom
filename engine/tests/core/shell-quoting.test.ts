@@ -22,9 +22,12 @@ const tokensOf = (text: string): readonly ShellQuoteToken[] => {
   return tokens;
 };
 
-/** The source text one token was read from. */
-const sourceOf = (token: ShellQuoteToken): string =>
-  token.kind === "text" ? token.char : token.kind === "escape" ? `\\${token.escaped}` : token.quote;
+/** The source text one token was read from: `$'` opens an ANSI-C region and `'` closes it. */
+function sourceOf(token: ShellQuoteToken): string {
+  if (token.kind === "text") return token.char;
+  if (token.kind === "escape") return `\\${token.escaped}`;
+  return token.kind === "close" ? token.quote.slice(-1) : token.quote;
+}
 
 /** sh's own reading of one single-quoted word: `'` toggles, everything else is literal. */
 const unquoteSingle = (word: string): string => {
@@ -87,6 +90,24 @@ describe("lexShellQuotes — the one quote lexer", () => {
       }
       expect(openQuoteAfter(text, 0)).toBe(open);
     }), { numRuns: 2000 });
+  });
+
+  it.each<[string, string, readonly string[]]>([
+    ["an escaped quote does not close an ANSI-C region", "a$'\\'' b", ["a", " ", "b"]],
+    ["an escaped backslash leaves the next quote closing it", "$'\\\\' b", [" ", "b"]],
+    ["a `$'` inside double quotes opens nothing", `"$'x" b`, [" ", "b"]],
+    ["an escaped `$` opens a plain single quote", "\\$'\\' b", [" ", "b"]],
+    ["the second `$` of `$$` is the pid's", "$$'\\' b", ["$", "$", " ", "b"]],
+    ["the third `$` opens again", "$$$'\\'' b", ["$", "$", " ", "b"]],
+    [`$"…" is a \`$\` and a double quote`, `$"it's" b`, ["$", " ", "b"]],
+    ["a double quote holds the quotes of a substitution in it", `"$(echo '"')" b`, [" ", "b"]],
+  ])("%s", (_name, text, unquoted) => {
+    const seen: string[] = [];
+    scanUnquoted<never>(text, 0, (char) => {
+      seen.push(char);
+      return CONTINUE;
+    });
+    expect(seen).toEqual(unquoted);
   });
 
   it("scanUnquoted visits exactly the unquoted text characters", () => {

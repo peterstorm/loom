@@ -5,7 +5,9 @@
  * `extractEvidence`, which mints each target as a via-shell FileWrite.
  */
 
-import { splitCommandSegments, stripComment, stripEnvPrefix } from "./shell-command";
+import { decodeAnsiC } from "./shell-ansi-c";
+import { splitCommandSegments, stripEnvPrefix } from "./shell-command";
+import { executedShellTexts } from "./shell-heredoc";
 import { CONTINUE, halt, lexShellQuotes } from "./shell-quoting";
 import { redirectTargetsOf } from "./shell-redirects";
 
@@ -19,8 +21,15 @@ function wordsBeforeRedirect(segment: string): string[] {
     if (current !== "") words.push(current);
     current = "";
   };
-  // Quote characters only delimit regions; an escape contributes the character it escapes.
+  // Quote characters only delimit regions; an escape contributes the character
+  // it escapes, except in `$'…'`, whose whole body is decoded at its close.
+  let ansiCFrom = 0;
   lexShellQuotes<true>(segment, 0, (token) => {
+    if (token.quote === "$'") {
+      if (token.kind === "open") ansiCFrom = token.index + 2;
+      if (token.kind === "close") current += decodeAnsiC(segment.slice(ansiCFrom, token.index));
+      return CONTINUE;
+    }
     if (token.kind === "escape") current += token.escaped;
     if (token.kind !== "text") return CONTINUE;
     if (token.quote === null && /[><&]/.test(token.char)) return halt(true);
@@ -168,7 +177,9 @@ function normalizeAbsolute(path: string): string {
  * Every file path a Bash command line writes, as far as its text names it:
  * redirections (`>`, `>>`, `>|`, `&>`, `n>`, `n>>`, `<>`, `>&file`), `tee` targets, and the
  * destinations of a literal `mv`, `git mv` or `cp` — quote-aware and
- * unquoted, per segment, comments stripped. These mint FileWrite evidence so
+ * unquoted, per segment of every shell text the line runs
+ * (`executedShellTexts`: its substitutions and the here-documents a shell
+ * reads too, never a comment or a here-document that is data). These mint FileWrite evidence so
  * a report artifact STAGED via Bash (`cat > /tmp/r.json <<EOF …`,
  * `cp staged.json r.json`) is visible to the agent-authored-artifact veto
  * exactly like an Edit/Write would be, and so a renamed file appears among
@@ -188,8 +199,7 @@ function normalizeAbsolute(path: string): string {
  */
 export function extractShellWriteTargets(command: string): string[] {
   const targets: string[] = [];
-  for (const raw of splitCommandSegments(command)) {
-    const segment = stripComment(raw);
+  for (const segment of executedShellTexts(command).flatMap(splitCommandSegments)) {
     targets.push(...redirectTargetsOf(segment));
     collectTeeTargets(segment, targets);
     collectMoveCopyTargets(segment, targets);

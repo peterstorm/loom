@@ -1,3 +1,4 @@
+import { blankComments } from "./shell-line-lexer";
 import { CONTINUE, halt, openQuoteAfter, scanUnquoted, skip } from "./shell-quoting";
 
 /** Shell separator between two simple-command segments. */
@@ -13,9 +14,12 @@ export type CommandSegment = Readonly<{
 
 /**
  * Split command text on shell separators while preserving quoted separators
- * and the operator that preceded each segment.
+ * and the operator that preceded each segment. `line` is a whole command text:
+ * its comments are blanked here (`blankComments`), before anything is cut, so
+ * a quote in one hides no separator and no segment holds one.
  */
-export function splitCommandSegmentsWithOps(command: string): readonly CommandSegment[] {
+export function splitCommandSegmentsWithOps(line: string): readonly CommandSegment[] {
+  const command = blankComments(line);
   const segments: CommandSegment[] = [];
   let start = 0;
   let pendingOp: SegmentOp | null = null;
@@ -131,14 +135,6 @@ export function splitCommandSegments(command: string): readonly string[] {
  */
 export function hasUnbalancedQuotes(segment: string): boolean {
   return openQuoteAfter(segment, 0) !== null;
-}
-
-/** Strip a trailing unquoted shell comment. */
-export function stripComment(segment: string): string {
-  return scanUnquoted<string>(segment, 0, (char, index) =>
-    char === "#" && (index === 0 || /\s/.test(segment[index - 1]))
-      ? halt(segment.slice(0, index))
-      : CONTINUE) ?? segment;
 }
 
 /** Strip leading shell environment assignments from a simple command. */

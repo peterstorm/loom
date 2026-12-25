@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 205 docs incl. **176 ADRs** (index test-enforced) | — |
+| `docs/` | 206 docs incl. **177 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -374,8 +374,9 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 
 | Module | Owns | Divergence it killed |
 |---|---|---|
-| `shell-quoting.ts` | THE one quote lexer (`lexShellQuotes`) and its unquoted projection (`scanUnquoted`): the segment splitter, env-prefix strip, fused-redirect split, redirect scans and the evidence word reader all walk it | backtick-as-opener drift (round 15–18 class); six later hand-copied loops |
-| `shell-substitution.ts` | THE one substitution traversal (`scanSubstitutions`: quote state `'"/null`, `'` inside `"…"` literal, `$(…)`/backticks live in double quotes) | the round-20 double-quoted-apostrophe regression, round-21's incomplete fix |
+| `shell-line-lexer.ts` | THE one walk that knows where in a command text bash is: comments, here-documents, continued lines and the close of every span. Comments are blanked and lines joined once, where a whole text enters (`readShellText`, `blankComments`); text it cannot follow is unparseable, and a guard refuses it when it names what the guard protects (ADR-0179) | `# it's`, `$'\''` and `\`+newline each hid the next command from every guard and recorder |
+| `shell-quoting.ts` | THE one quote lexer (`lexShellQuotes`, `$'…'` included; regions end where the walk closes them) and its unquoted projection (`scanUnquoted`): the segment splitter, substitution traversal, env-prefix strip, fused-redirect split, redirect scans and the evidence word reader all walk it | backtick-as-opener drift (round 15–18 class); six later hand-copied loops |
+| `shell-substitution.ts` | THE one substitution traversal (`scanSubstitutions`, over the quote lexer: `'` inside `"…"` literal, `$(…)`/backticks live in double quotes) | the round-20 double-quoted-apostrophe regression, round-21's incomplete fix |
 | `shell-normalize.ts` | THE one word normalizer: quote stripping, backslash escapes, line continuation, ANSI-C decode (NUL truncates), `$"…"`, parameter expansion — including the **default** forms (`${x:-w}` yields `w`) and the **alternate** forms (`${x:+w}`/`${x+w}`: empty on unset, `w` on set — the round-24 fail-open). Two entry points: `normalizeShellSpan` (the evidence reader's redirect word, every variable unset) and `normalizeShellVariants` (the guard's matching view: every reveal/empty combination of the optional word forms, null past the bound) | guard vs evidence scanner disagreeing about what a word *is* |
 | `shell-ansi-c.ts` | shared `$'…'` decode | `\x2e`-spelled paths seen by one scanner and not the other |
 | `shell-command.ts` / `shell-command-head.ts` | segment splitting (an `&` or `\|` binds to a redirect only after a `>` the walk read unquoted: `>&`, `>\|`; `readShellOperator` owns that walk for the splitter and the heredoc group walk alike), tokenizer (`( ) { }` standalone so compound syntax never hides a head), wrapper unwrap (`sudo env timeout …`), the read-only head | truncated-body analysis; `echo \>& rm <state>` read as one `echo` |
@@ -390,8 +391,11 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 drift is caught by an independent reference expectation. **Why it works:** the guard's
 matching view and the ledger's minting view are derived from the same normalization,
 so "the guard taught X" can never again mean "the evidence scanner does not know X".
+`tests/core/shell-line-lexer.differential.test.ts` holds the walk to real bash: over
+generated lines, no command bash runs is missing from the segments the guards judge.
 **Residual:** this is still text-level judgment of command strings, not an execution
-graph — see §8.
+graph — see §8. The write recorder returns only a list and cannot say "unparseable"; a
+caller that must fail closed asks a guard (ADR-0179).
 
 **`core/subagent-authority.ts`** (ADR-0067 D6) — a subagent may not change audit or
 orchestration authority: only read-only helper operations (the split **derived** from
@@ -1319,7 +1323,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (176 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (177 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1755,7 +1759,7 @@ worker-result.ts — backend-neutral WorkerResult envelope, evidence capability 
 wave-* (21 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
 wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
-shell-* (13 modules) — the shared bash grammar (see §4.4) ·
+shell-* (15 modules) — the shared bash grammar (see §4.4) ·
 owner-verification/* (24 modules) — obligations, coverage, import graph, per-language readers (Java syntax and reach), a file's syntax problem, mutation plan, outcome, verdict, integrity ·
 acceptance-contract/* (16 modules) — model, tasks, binding, anchor rule, gate, freeze, wire, stop checks, the acceptance trend ·
 orchestration-contract/* (12 modules) — the shared kernel: identity, rosters, artifacts, effects, publication, actions

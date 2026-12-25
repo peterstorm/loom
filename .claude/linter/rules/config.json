@@ -1519,7 +1519,6 @@
     "engine/src/core/security-lens-select.ts::Chart.yaml",
     "engine/src/core/shell-ansi-c.ts::xy",
     "engine/src/core/shell-command-head.ts::./cat",
-    "engine/src/core/shell-heredoc.ts::EOF",
     "engine/src/core/shell-match-views.ts::.claude/stat",
     "engine/src/core/shell-match-views.ts::.claude/state",
     "engine/src/core/shell-match-views.ts::.claude/state",
