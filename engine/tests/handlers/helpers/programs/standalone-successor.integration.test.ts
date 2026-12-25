@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
+import { standalonePayload } from "../../../fixtures/cited-review";
 import { captureStandaloneCliEvidence } from "../../../fixtures/standalone-cli-capture";
 import { disposeFixturePiSessions, withFixturePiSession } from "../../../fixtures/pi-session";
 import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
@@ -82,9 +83,9 @@ async function predecessor(root: string, criticalHistory = false) {
   const started = await shell.startStandaloneFacade(handle, { kind: "types", files: ["a.ts"], dryRun: false });
   if (!started.ok) throw Error(started.message);
   const action = spawnBatch(started.action);
-  for (const [index, { authority }] of action.requests.entries()) value(await captureReviewedTranscript(handle, authority, [...Buffer.from(json({ schemaVersion: 2, kind: "standalone-review",
-    findings: index === 0 ? criticalHistory ? [critical, { ...critical, claim: "Unchanged upheld blocker" }]
-      : [{ severity: "advisory", file: "a.ts", line: 1, claim: "Original assertion", reason: "Clarity" }] : [] }))]));
+  for (const [index, { authority }] of action.requests.entries()) value(await captureReviewedTranscript(handle, authority, [...Buffer.from(standalonePayload(
+    index === 0 ? criticalHistory ? [critical, { ...critical, claim: "Unchanged upheld blocker" }]
+      : [{ severity: "advisory", file: "a.ts", line: 1, claim: "Original assertion", reason: "Clarity" }] : []))]));
   const registration = value(helpers.parseRegistration(value(handle.readProgramRegistration())));
   let completed = await shell.resumeStandaloneFacade(handle, registration); if (!completed.ok) throw Error(completed.message);
   if (criticalHistory) {

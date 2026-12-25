@@ -1,17 +1,19 @@
 /**
  * Wave reviewer payload fixtures: the exact envelope the issued reviewer
- * descriptor admits (ADR-0084, ADR-0128). A v4 or v5 Wave Gate refuses
- * `packetId` and `generation` (the engine binds both from the issued
- * subject); a v2 Wave Gate registered before v4 still requires them. A v5
+ * descriptor admits (ADR-0084, ADR-0128, ADR-0180). A Wave Gate from v4
+ * refuses `packetId` and `generation` (the engine binds both from the issued
+ * subject); a v2 Wave Gate registered before v4 still requires them. From v5 a
  * payload keys `prior_findings` by Finding ID, so the body's array entries are
- * re-expressed as keys in the order given. The version is always read from
+ * re-expressed as keys in the order given; from v6 every reference is a
+ * citation, so the body's free-text ones are converted. The version is always read from
  * issued authority, never assumed, so a fixture cannot silently emit the
  * envelope of the other protocol.
  */
 import type { ContextPacket } from "../../src/core/context-packets";
-import type { ReviewerProtocolDescriptor } from "../../src/core/reviewer-contract";
+import type { EvidenceCitation, ReviewerProtocolDescriptor } from "../../src/core/reviewer-contract";
 import { readWaveReviewContext } from "../../src/core/wave-review-authority";
 import { assertNever } from "./assert-never";
+import { citedFindings, citedVerdict, issuedVerdictPlace } from "./cited-review";
 
 /** The reviewer-judged body every Wave envelope shares. */
 export type WaveReviewerPayloadBody = Readonly<{
@@ -25,9 +27,11 @@ export type WavePacketIdentity = Readonly<{ packetId: string; generation: number
 /**
  * What one Wave envelope is built from, per descriptor version: a v4 payload
  * carries no packet identity, so its input has none to pass; a v2 payload
- * echoes it, so its input cannot omit it.
+ * echoes it, so its input cannot omit it. A v6 verdict cites a place
+ * (ADR-0180), so its input names the one that holds for the issued request.
  */
 export type WaveReviewerPayloadInput =
+  | Readonly<{ version: 6; place: EvidenceCitation; body: WaveReviewerPayloadBody }>
   | Readonly<{ version: 5; body: WaveReviewerPayloadBody }>
   | Readonly<{ version: 4; body: WaveReviewerPayloadBody }>
   | Readonly<{ version: 2; identity: WavePacketIdentity; body: WaveReviewerPayloadBody }>;
@@ -59,6 +63,7 @@ const PRIOR_ROSTER_ENCODERS: Readonly<Record<WaveEnvelopeVersion, (entries: read
   2: (entries) => entries,
   4: (entries) => entries,
   5: keyedPriorFindings,
+  6: keyedPriorFindings,
 };
 
 /**
@@ -74,6 +79,10 @@ function waveEnvelope(version: WaveEnvelopeVersion, identity: WavePacketIdentity
 /** The exact Wave payload `input.version` admits. */
 export function waveReviewerPayload(input: WaveReviewerPayloadInput): string {
   switch (input.version) {
+    case 6:
+      return waveEnvelope(6, null, {
+        prior_findings: input.body.prior_findings.map((entry) => citedVerdict(entry, input.place)), findings: citedFindings(input.body.findings),
+      });
     case 5:
     case 4:
       return waveEnvelope(input.version, null, input.body);
@@ -86,32 +95,35 @@ export function waveReviewerPayload(input: WaveReviewerPayloadInput): string {
 
 /**
  * The exact Wave payload an issued descriptor admits, for a caller that holds
- * the issued packet identity: `identity` is read only when the descriptor is
- * v2, the one envelope that echoes it.
+ * the issued packet's facts: its `identity` is read only when the descriptor is
+ * v2, the one envelope that echoes it, and its verdict `place` only when it is
+ * v6, the one whose verdicts cite.
  */
 export function issuedDescriptorWavePayload(
   descriptor: ReviewerProtocolDescriptor,
-  identity: () => WavePacketIdentity,
+  issued: Readonly<{ identity: () => WavePacketIdentity; place: () => EvidenceCitation }>,
   body: WaveReviewerPayloadBody,
 ): string {
   switch (descriptor.version) {
+    case 6:
+      return waveReviewerPayload({ version: 6, place: issued.place(), body });
     case 5:
       return waveReviewerPayload({ version: 5, body });
     case 4:
       return waveReviewerPayload({ version: 4, body });
     case 2:
-      return waveReviewerPayload({ version: 2, identity: identity(), body });
+      return waveReviewerPayload({ version: 2, identity: issued.identity(), body });
     default:
       return assertNever(descriptor);
   }
 }
 
 /**
- * A v4 or v5 envelope that still copies the issued packet identity: the shape
+ * A later envelope that still copies the issued packet identity: the shape
  * those Wave Gates refuse (ADR-0084, ADR-0128), and the one a v2 reviewer
  * would emit with the later `schemaVersion`.
  */
-export function waveReviewerPayloadWithIdentity(version: 4 | 5, identity: WavePacketIdentity, body: WaveReviewerPayloadBody): string {
+export function waveReviewerPayloadWithIdentity(version: 4 | 5 | 6,identity: WavePacketIdentity, body: WaveReviewerPayloadBody): string {
   return waveEnvelope(version, identity, body);
 }
 
@@ -125,5 +137,6 @@ export function issuedWavePacketIdentity(packet: ContextPacket): WavePacketIdent
 /** The exact payload the issued packet's own descriptor admits, for `body`; an archived v1 packet issues none. */
 export function issuedWaveReviewerPayload(packet: ContextPacket, body: WaveReviewerPayloadBody): string {
   if (packet.schemaVersion !== 2) throw new Error("an archived v1 Wave packet issues no JSON reviewer payload");
-  return issuedDescriptorWavePayload(packet.reviewerProtocol, () => issuedWavePacketIdentity(packet), body);
+  return issuedDescriptorWavePayload(packet.reviewerProtocol,
+    { identity: () => issuedWavePacketIdentity(packet), place: () => issuedVerdictPlace(packet) }, body);
 }

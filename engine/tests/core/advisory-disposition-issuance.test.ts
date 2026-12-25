@@ -14,7 +14,7 @@ import { DECIDED_ADVISORIES_SECTION } from "../../src/core/decided-advisories-se
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
 import type { CurrentReviewRun, CurrentReviewRunEvidence, CurrentReviewRunSlotAuthority } from "../../src/core/findings-shape";
 import { captureKey } from "../../src/core/harness-capture";
-import { REVIEWER_PROTOCOL_V2, WAVE_REVIEWER_PROTOCOL_V5 } from "../../src/core/reviewer-contract";
+import { REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6 } from "../../src/core/reviewer-contract";
 import { prepareExhaustedWaveGateRestart } from "../../src/core/wave-gate-replacement";
 import type { RegisteredWaveGateProgram } from "../../src/core/wave-gate-program";
 import {
@@ -166,7 +166,7 @@ describe("issuance over advisory dispositions", () => {
 });
 
 describe("a restart over a dismissed advisory carries the accepted slots (ADR-0089, ADR-0090)", () => {
-  const current: RegisteredWaveGateProgram = { ...registration, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5 };
+  const current: RegisteredWaveGateProgram = { ...registration, reviewerProtocol: REVIEWER_PROTOCOL_V6 };
 
   /** Issue under `registration` over the `v1` bytes, then accept every slot of T1's run but the last, which exhausts attempt 2. */
   function exhaustedAfterIssue(graph: TaskGraph, under: RegisteredWaveGateProgram) {
@@ -183,7 +183,7 @@ describe("a restart over a dismissed advisory carries the accepted slots (ADR-00
     const exhaust = (slot: CurrentReviewRunSlotAuthority): CurrentReviewRunSlotAuthority =>
       (slot.agent === exhaustedAgent ? { ...slot, attempted: 2 } : slot);
     const evidence: readonly CurrentReviewRunEvidence[] = run.slot_authority.filter(({ agent }) => agent !== exhaustedAgent)
-      .map((slot) => ({ protocolVersion: 2, agent: slot.agent, slot_id: slot.slot_id, attempted: slot.attempted,
+      .map((slot) => ({ protocolVersion: 6, agent: slot.agent, slot_id: slot.slot_id, attempted: slot.attempted,
         request_id: slot.request_id, context_digest: slot.context_digest, prior_assessments: [], new_findings: [] }));
     const t1Run: CurrentReviewRun = { ...run, evidence, slot_authority: [exhaust(first), ...rest.map(exhaust)] };
     const exhausted: TaskGraph = { ...installed.value, tasks: [{ ...installed.value.tasks[0]!, review_run: t1Run }] };

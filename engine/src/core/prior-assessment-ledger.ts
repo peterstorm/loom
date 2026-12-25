@@ -5,8 +5,8 @@
  * An issued prior closes only on the reviewer's own answer. A ledger binds
  * when the payload answered every issued ID exactly once and named no other;
  * an omitted, unissued or repeated ID is a defect, refused on every attempt.
- * Wave v5 states this in its wire shape (`prior_findings` keyed by the issued
- * IDs, each required), so its parse already refuses every defect; a live v4
+ * v5 and v6 state this in their wire shape (`prior_findings` keyed by the issued
+ * IDs, each required), so their parse already refuses every defect; a live v4
  * run's array is checked here. Order carries no meaning: the ledger is always
  * rebuilt in issued order.
  *
@@ -21,12 +21,17 @@
 import {
   NOT_ASSESSED_REASON,
   PRIOR_FINDING_VERDICTS,
+  type CitedPriorFindingAssessment,
+  type EngineCompletedAssessment,
   type JudgedPriorFindingAssessment,
   type NotAssessedPriorFinding,
   type PriorFindingAssessment,
   type StoredPriorUnassessed,
 } from "./findings-shape";
-import { REVIEWER_PAYLOAD_LIMITS, boundedText, priorFindingAssessmentSchema, type PriorFindingVerdictV5 } from "./reviewer-contract";
+import {
+  REVIEWER_PAYLOAD_LIMITS, boundedText, priorFindingAssessmentSchema, priorFindingVerdictV6Schema,
+  type PriorFindingVerdictV5, type PriorFindingVerdictV6,
+} from "./reviewer-contract";
 import { failure, nonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 import { quoteShellArgument } from "./shell-quoting";
 import { hasExactKeys, isRecord } from "./plain-record";
@@ -43,19 +48,19 @@ export type PriorLedgerDefect =
  * then any issued ID left without an assessment, naming every one in issued
  * order. Never fills a gap.
  */
-export function bindPriorAssessmentLedger(
+export function bindPriorAssessmentLedger<A extends PriorFindingAssessment>(
   issued: readonly string[],
-  assessed: readonly JudgedPriorFindingAssessment[],
-): DomainResult<readonly JudgedPriorFindingAssessment[], PriorLedgerDefect> {
+  assessed: readonly A[],
+): DomainResult<readonly A[], PriorLedgerDefect> {
   const issuedIds = new Set(issued);
-  const judged = new Map<string, JudgedPriorFindingAssessment>();
+  const judged = new Map<string, A>();
   for (const [index, assessment] of assessed.entries()) {
     const findingId = assessment.finding_id;
     if (!issuedIds.has(findingId)) return failure({ kind: "unissued", index, findingId });
     if (judged.has(findingId)) return failure({ kind: "duplicate", index, findingId });
     judged.set(findingId, assessment);
   }
-  const bound: JudgedPriorFindingAssessment[] = [];
+  const bound: A[] = [];
   const unanswered: string[] = [];
   for (const id of issued) {
     const assessment = judged.get(id);
@@ -69,6 +74,11 @@ export function bindPriorAssessmentLedger(
 /** A v5 keyed roster as the assessments it holds, each under its key's Finding ID. */
 export function keyedPriorAssessments(keyed: Readonly<Record<string, PriorFindingVerdictV5>>): readonly JudgedPriorFindingAssessment[] {
   return Object.freeze(Object.entries(keyed).map(([finding_id, { verdict, reason }]) => Object.freeze({ finding_id, verdict, reason })));
+}
+
+/** A v6 keyed roster as the cited assessments it holds, each under its key's Finding ID. */
+export function keyedCitedAssessments(keyed: Readonly<Record<string, PriorFindingVerdictV6>>): readonly CitedPriorFindingAssessment[] {
+  return Object.freeze(Object.entries(keyed).map(([finding_id, verdict]) => Object.freeze({ finding_id, ...verdict })));
 }
 
 /**
@@ -263,13 +273,22 @@ export function parseWireAssessment(raw: unknown): JudgedPriorFindingAssessment 
   return judged.success ? judged.data : null;
 }
 
+/** One entry of a v6 run's stored ledger, exactly as admission wrote it: the Finding ID beside its cited verdict (ADR-0180). */
+export function parseCitedAssessment(raw: unknown): CitedPriorFindingAssessment | null {
+  if (!isRecord(raw)) return null;
+  const { finding_id, ...verdict } = raw;
+  const findingId = findingReference.safeParse(finding_id);
+  const cited = priorFindingVerdictV6Schema.safeParse(verdict);
+  return findingId.success && cited.success ? Object.freeze({ finding_id: findingId.data, ...cited.data }) : null;
+}
+
 /**
  * One entry of a current (protocol v2/v4/v5) run's stored ledger: an exact
  * wire assessment, or exactly the `not_assessed` record an engine before
  * ADR-0128 wrote for an omitted prior. Reading that history is the only place
  * the record is constructed; nothing writes a new one.
  */
-export function parseCompletedLedgerEntry(raw: unknown): PriorFindingAssessment | null {
+export function parseCompletedLedgerEntry(raw: unknown): EngineCompletedAssessment | null {
   if (isRecord(raw) && raw.verdict === "not_assessed") {
     if (!hasExactKeys(raw, ["finding_id", "verdict", "reason"]) || raw.reason !== NOT_ASSESSED_REASON) return null;
     const findingId = findingReference.safeParse(raw.finding_id);
@@ -296,19 +315,26 @@ export function parseHistoricalAssessment(raw: unknown): JudgedPriorFindingAsses
 /**
  * Which ingress wrote a stored ledger. A current (protocol v2/v4/v5) run's
  * ledger holds exact wire assessments, and, when an engine before ADR-0128
- * wrote it, `not_assessed` records. A historical (protocol v1) run's holds
- * judged entries read leniently.
+ * wrote it, `not_assessed` records. A cited (protocol v6) run's holds verdicts
+ * with their citations. A historical (protocol v1) run's holds judged entries
+ * read leniently.
  */
-export type StoredLedgerProtocol = "current" | "historical";
+export type StoredLedgerProtocol = "cited" | "current" | "historical";
+
+const STORED_ENTRY_PARSERS: Readonly<Record<StoredLedgerProtocol, (raw: unknown) => PriorFindingAssessment | null>> = Object.freeze({
+  cited: parseCitedAssessment, current: parseCompletedLedgerEntry, historical: parseHistoricalAssessment,
+});
 
 /** A stored ledger's entries, or null when any entry is not one its ingress could have written. */
+export function parseStoredPriorAssessments(raw: unknown, protocol: "cited"): readonly CitedPriorFindingAssessment[] | null;
+export function parseStoredPriorAssessments(raw: unknown, protocol: "current"): readonly EngineCompletedAssessment[] | null;
 export function parseStoredPriorAssessments(raw: unknown, protocol: "historical"): readonly JudgedPriorFindingAssessment[] | null;
 export function parseStoredPriorAssessments(raw: unknown, protocol: StoredLedgerProtocol): readonly PriorFindingAssessment[] | null;
 export function parseStoredPriorAssessments(raw: unknown, protocol: StoredLedgerProtocol): readonly PriorFindingAssessment[] | null {
   if (!Array.isArray(raw)) return null;
   const entries: unknown[] = raw;
-  if (protocol === "current" && entries.length > REVIEWER_PAYLOAD_LIMITS.priorFindings) return null;
-  const assessments = entries.map(protocol === "current" ? parseCompletedLedgerEntry : parseHistoricalAssessment);
+  if (protocol !== "historical" && entries.length > REVIEWER_PAYLOAD_LIMITS.priorFindings) return null;
+  const assessments = entries.map((entry) => STORED_ENTRY_PARSERS[protocol](entry));
   return assessments.every((entry) => entry !== null) ? Object.freeze(assessments) : null;
 }
 

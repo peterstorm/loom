@@ -22,8 +22,9 @@ import { isRecord } from "./plain-record";
 import { readExactDataRecord } from "./orchestration-contract/bytes";
 import {
   REVIEWER_FIXED_SECTIONS, REVIEWER_OUTPUT_CONTRACT, parseWavePriorRoster, parseWaveReviewerProtocolDescriptor,
-  reviewerFixedSections, waveRequestProtocol, type ReviewerProtocolDescriptorV2,
-  type ReviewerRequestProtocol, type WaveReviewerProtocolDescriptorV4, type WaveReviewerProtocolDescriptorV5,
+  reviewerFixedSections, standaloneRequestProtocol, waveRequestProtocol, type ReviewerProtocolDescriptorV2,
+  type ReviewerProtocolDescriptorV6, type ReviewerRequestProtocol, type WaveReviewerProtocolDescriptorV4,
+  type WaveReviewerProtocolDescriptorV5,
 } from "./reviewer-contract";
 import {
   boundedThrownCause,
@@ -94,14 +95,15 @@ export type LegacyContextPacket = Readonly<{
 }>;
 
 /**
- * The protocol a schema-2 reviewer packet was issued under. A v5 packet also
- * carries the issued prior Finding IDs its request schema is built over
- * (ADR-0128): the roster is part of its digested identity, and its schema
- * section must be exactly the schema over it. v2 and v4 packets carry none.
+ * The protocol a schema-2 reviewer packet was issued under. A v5 packet, and a
+ * v6 packet of a Wave review, also carries the issued prior Finding IDs its
+ * request schema is built over (ADR-0128): the roster is part of its digested
+ * identity, and its schema section must be exactly the schema over it. v2 and
+ * v4 packets, and a v6 packet of a standalone review (ADR-0180), carry none.
  */
 type ReviewerPacketProtocol =
-  | Readonly<{ reviewerProtocol: ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4; priorRoster?: never }>
-  | Readonly<{ reviewerProtocol: WaveReviewerProtocolDescriptorV5; priorRoster: readonly string[] }>;
+  | Readonly<{ reviewerProtocol: ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4 | ReviewerProtocolDescriptorV6; priorRoster?: never }>
+  | Readonly<{ reviewerProtocol: WaveReviewerProtocolDescriptorV5 | ReviewerProtocolDescriptorV6; priorRoster: readonly string[] }>;
 
 export type ReviewerContextPacketV2 = Readonly<Omit<LegacyContextPacket, "schemaVersion"> & {
   schemaVersion: typeof REVIEWER_CONTEXT_PACKET_SCHEMA_VERSION;
@@ -276,7 +278,7 @@ function packetIdentity(packet: ContextPacketIdentity): string {
     ...match(packet)
       .with({ schemaVersion: 1 }, () => ({}))
       .with({ schemaVersion: 2 }, (packet) => ({ reviewerProtocol: packet.reviewerProtocol,
-        // Only a v5 packet carries a roster, so v2 and v4 identities are unchanged.
+        // Only a packet of a keyed roster carries one, so v2 and v4 identities are unchanged.
         ...(packet.priorRoster === undefined ? {} : { priorRoster: packet.priorRoster }) }))
       .with({ schemaVersion: 3 }, ({ reviewerProtocol }) => ({ reviewerProtocol }))
       .exhaustive(),
@@ -388,10 +390,18 @@ function validateReviewerContract(base: LegacyContextPacket,
   return success(base);
 }
 
+/** What a packet records of the protocol it was issued under. */
+function packetProtocol(protocol: ReviewerRequestProtocol): ReviewerPacketProtocol {
+  if (protocol.version === 2 || protocol.version === 4) return { reviewerProtocol: protocol };
+  return protocol.priorRoster === undefined
+    ? { reviewerProtocol: protocol.descriptor }
+    : { reviewerProtocol: protocol.descriptor, priorRoster: protocol.priorRoster };
+}
+
 /** The schema-2 reviewer packet for one request protocol: its fixed sections
- *  must be exactly the protocol's schema and rubric bytes, which for v5 are
- *  the schema over the roster the packet carries. Which program may hold which
- *  descriptor is decided at registration, not here. */
+ *  must be exactly the protocol's schema and rubric bytes, which for a keyed
+ *  roster are the schema over the roster the packet carries. Which program may
+ *  hold which descriptor is decided at registration, not here. */
 function reviewerPacket(base: LegacyContextPacket, protocol: ReviewerRequestProtocol): DomainResult<ReviewerContextPacketV2, ContextPacketError> {
   let identityProblem: ReviewerContractProblem = null;
   if (!isStandaloneReviewAgent(base.role)) {
@@ -401,16 +411,12 @@ function reviewerPacket(base: LegacyContextPacket, protocol: ReviewerRequestProt
   }
   const validated = validateReviewerContract(base, reviewerFixedSections(protocol), identityProblem, "reviewer section");
   if (!validated.ok) return validated;
-  const common = {
+  const identity = {
     schemaVersion: REVIEWER_CONTEXT_PACKET_SCHEMA_VERSION,
     requestId: base.requestId, role: base.role, requiredSkill: base.requiredSkill,
     outputContract: base.outputContract, fixedContext: base.fixedContext, variableContext: base.variableContext,
+    ...packetProtocol(protocol),
   } as const;
-  if (protocol.version === 5) {
-    const identity = { ...common, reviewerProtocol: protocol.descriptor, priorRoster: protocol.priorRoster };
-    return success(canonicalRecord({ ...identity, digest: contextPacketDigest(identity) }));
-  }
-  const identity = { ...common, reviewerProtocol: protocol };
   return success(canonicalRecord({ ...identity, digest: contextPacketDigest(identity) }));
 }
 
@@ -431,10 +437,10 @@ function buildReviewerContractBase(input: Omit<ContextPacketInput, "outputContra
 }
 
 /**
- * Independent standalone (v2) and Wave (v2, v4 or v5) issuance: the request
- * protocol selects the fixed sections. A v5 request is issued with the prior
- * Finding IDs its schema is built over (`waveRequestProtocol`, ADR-0128); v2
- * and v4 issue one schema to every request and take no roster.
+ * Independent standalone (v2 or v6) and Wave (v2, v4, v5 or v6) issuance: the
+ * request protocol selects the fixed sections. A keyed Wave request is issued
+ * with the prior Finding IDs its schema is built over (`waveRequestProtocol`,
+ * ADR-0128); every other request takes no roster.
  */
 export function buildReviewerContextPacket(
   input: Omit<ContextPacketInput, "outputContract">,
@@ -445,21 +451,25 @@ export function buildReviewerContextPacket(
 }
 
 /**
- * A stored schema-2 packet's request protocol: its descriptor, and for v5 the
- * roster it must carry. A v2 or v4 packet carrying a roster is refused, as is
- * a v5 packet without a well-formed one.
+ * A stored schema-2 packet's request protocol: its descriptor, and the roster
+ * a keyed Wave request must carry. A v2 or v4 packet carrying a roster is
+ * refused, as is a v5 packet without a well-formed one. A v6 packet without
+ * one is a standalone request's; that a Wave request carries it is the issued
+ * subject's join (`packetBindsRoster`), and the schema section proves which.
  */
 function storedRequestProtocol(record: Readonly<Record<string, unknown>>): DomainResult<ReviewerRequestProtocol, ContextPacketError> {
   const descriptor = parseWaveReviewerProtocolDescriptor(record["reviewerProtocol"]);
   if (!descriptor.ok) return failure("reviewerProtocol", descriptor.error.message);
+  const { value } = descriptor;
   const carried = Object.hasOwn(record, "priorRoster");
-  if (descriptor.value.version !== 5) {
-    return carried ? failure("priorRoster", "only a v5 reviewer packet carries a prior roster") : success(descriptor.value);
+  if (value.version === 2 || value.version === 4) {
+    return carried ? failure("priorRoster", "only a v5 or v6 reviewer packet carries a prior roster") : success(value);
   }
+  if (value.version === 6 && !carried) return success(standaloneRequestProtocol(value));
   const roster = carried ? parseWavePriorRoster(record["priorRoster"]) : null;
   return roster === null
-    ? failure("priorRoster", "a v5 reviewer packet must carry its issued prior roster: distinct Finding IDs, within the issued bound")
-    : success(waveRequestProtocol(descriptor.value, roster));
+    ? failure("priorRoster", `a v${value.version} reviewer packet must carry its issued prior roster: distinct Finding IDs, within the issued bound`)
+    : success(waveRequestProtocol(value, roster));
 }
 
 function standaloneSuccessorPacket(base: LegacyContextPacket): DomainResult<StandaloneReviewerContextPacketV3, ContextPacketError> {

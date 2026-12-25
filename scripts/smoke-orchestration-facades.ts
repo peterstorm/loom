@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { match } from "ts-pattern";
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,7 +8,7 @@ import { evaluateTaskProof, NO_CONTRACT_TASK_OBSERVATION } from "../engine/src/c
 import { parseContextPacket, type ContextPacket } from "../engine/src/core/context-packets";
 import { CONTEXT_PACKET_BOUNDS, readStoredContextPacketFile } from "../engine/src/orchestration/stored-context-packets";
 import { readWaveReviewContext } from "../engine/src/core/wave-review-authority";
-import type { ReviewerDraftV2 } from "../engine/src/core/reviewer-contract";
+import type { ReviewerDraftV6, ReviewerPayloadV6 } from "../engine/src/core/reviewer-contract";
 import { captureLoomRuntimeIdentity, PI_EXTENSION_RUNTIME_ROOT_ENV, PI_EXTENSION_RUNTIME_REVISION_ENV } from "../engine/src/runtime-compatibility";
 import { PI_AGENT_DIRECTORY_VARIABLE } from "../engine/src/core/pi-agent-directory";
 import { DESKTOP_VLLM_ROUTE } from "../engine/src/core/model-profiles";
@@ -303,7 +302,7 @@ function submit(cwd: string, runsRoot: string, runDir: string, request: SpawnReq
   ], output);
 }
 
-function scriptedFindings(severity: "clean" | "critical" | "advisory", path: string): readonly ReviewerDraftV2[] {
+function scriptedFindings(severity: "clean" | "critical" | "advisory", path: string): readonly ReviewerDraftV6[] {
   if (severity === "clean") return [];
   if (severity === "advisory") return [{
     severity, file: path, line: 1, claim: "prefer a narrower public name",
@@ -318,9 +317,9 @@ function scriptedFindings(severity: "clean" | "critical" | "advisory", path: str
         steps: ["Assume the fixture caller reaches the guarded branch.", "Predict that the branch returns the rejected value."],
         observed: "Predicted guarded failure; no reproduction was executed.",
         expected: "The supported caller receives the accepted value.",
-        reference: "scripts/smoke-orchestration-facades.ts",
+        reference: { kind: "line", file: path, line: 1 },
       },
-      violatedContract: { reference: "scripted smoke contract", statement: "The guarded branch must reject the invalid value." },
+      violatedContract: { reference: { kind: "unanchored", source: "scripted smoke contract" }, statement: "The guarded branch must reject the invalid value." },
       consequence: {
         affected: "Scripted supported caller", preconditions: "The assumed branch is reachable.",
         impact: "The caller receives an invalid value, blocking this hypothetical delivery.",
@@ -351,30 +350,27 @@ function reviewerOutput(
   check(packet.schemaVersion === 2 && packet.digest === request.authority.contextDigest &&
     packet.requestId === request.authority.requestId && packet.role === request.authority.role,
   "fresh reviewer issuance must carry its matching current wire");
+  // Every run this smoke starts is fresh, so every reviewer is issued the current protocol (ADR-0180).
+  check(packet.reviewerProtocol.version === 6, `fresh reviewer issuance must carry protocol v6, got v${packet.reviewerProtocol.version}`);
   const findings = scriptedFindings(severity, path);
   const wave = readWaveReviewContext([packet], packet.digest);
   check(wave.kind !== "corrupt", "published Wave reviewer authority is corrupt");
   if (wave.kind === "absent") {
     check(packet.fixedContext.some(({ label }) => label === "standalone-review-authority"),
       "reviewer packet lacks standalone authority");
-    return JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings });
+    return payloadText({ schemaVersion: 6, kind: "standalone-review", findings });
   }
   check(wave.value.taskRun !== null && wave.value.task !== null, "reviewer packet cannot use spec-check authority");
-  const prior_findings = wave.value.task.priorFindings.map(({ id: finding_id }) => ({
-    finding_id, verdict: "still_present", reason: "Scripted smoke does not claim prior remediation.",
-  }));
-  // The issued descriptor selects the envelope (ADR-0084, ADR-0128): a v5
-  // Wave payload keys its prior roster by Finding ID, a v4 one lists it, and
-  // neither carries packet identity; a v2-registered run still echoes it.
-  const taskRun = wave.value.taskRun;
-  return JSON.stringify(match(packet.reviewerProtocol.version)
-    .with(5, () => ({ schemaVersion: 5, kind: "wave-review", findings,
-      prior_findings: Object.fromEntries(prior_findings.map(({ finding_id, verdict, reason }) => [finding_id, { verdict, reason }])) }))
-    .with(4, () => ({ schemaVersion: 4, kind: "wave-review", prior_findings, findings }))
-    .with(2, () => ({ schemaVersion: 2, kind: "wave-review", packetId: taskRun.packetId,
-      generation: taskRun.generation, prior_findings, findings }))
-    .exhaustive());
+  return payloadText({
+    schemaVersion: 6, kind: "wave-review", findings,
+    prior_findings: Object.fromEntries(wave.value.task.priorFindings.map(({ id }) => [id, {
+      verdict: "still_present", reason: "Scripted smoke does not claim prior remediation.",
+      counterEvidence: [{ kind: "line", file: path, line: 1 }],
+    }])),
+  });
 }
+
+const payloadText = (payload: ReviewerPayloadV6): string => JSON.stringify(payload);
 
 function refutationOutput(
   runDir: string,

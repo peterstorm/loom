@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
+import { standalonePayload } from "../../../fixtures/cited-review";
 import { collectedChild } from "../../../fixtures/collected-child";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -11,7 +12,7 @@ import { captureKey } from "../../../../src/core/harness-capture";
 import { lowerModelProfile, resolveAgentPolicy, resolveModelProfile } from "../../../../src/core/model-profiles";
 import { parseRequestId, type AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
 import { EMISSION_DESCRIPTOR_MARKER, parseEmissionDescriptor } from "../../../../src/core/issued-emission-capability";
-import { REVIEWER_PROTOCOL_V2, REVIEWER_IMPACT_RUBRIC_V1, REVIEWER_PAYLOAD_SCHEMA_V2 } from "../../../../src/core/reviewer-contract";
+import { REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_IMPACT_RUBRIC_V1, reviewerPayloadSchemaV6For } from "../../../../src/core/reviewer-contract";
 import { prepareStandaloneReview } from "../../../../src/core/standalone-review-preparation";
 import { serializeStandaloneReviewAuthority } from "../../../../src/core/standalone-review-records";
 import { STANDALONE_REVIEWER_ROLES } from "../../../../src/core/standalone-review-scope";
@@ -44,7 +45,7 @@ const cli = fileURLToPath(new URL("../../../../src/cli.ts", import.meta.url));
 const roots: string[] = [];
 afterEach(() => { disposeFixturePiSessions(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-const currentEmpty = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+const currentEmpty = standalonePayload();
 const legacyEmpty = "### Machine Summary\nCRITICAL_COUNT: 0\nADVISORY_COUNT: 0\n\n```findings\n[]\n```";
 
 // Deterministic commit SHAs: frozen-source sections embed the head revision, and
@@ -181,7 +182,7 @@ describe("standalone registered protocol delivery and publication", () => {
     expect(bindings[0]!.requestIds).toEqual(initial.requests!.map(({ authority }) => authority.requestId).sort());
     const registration = registered(handle);
     expect(registration.schemaVersion).toBe(2);
-    expect(registration.reviewerProtocol).toEqual(REVIEWER_PROTOCOL_V2);
+    expect(registration.reviewerProtocol).toEqual(REVIEWER_PROTOCOL_V6);
     const requests = initial.requests!;
     expect(requests.map(({ authority }) => authority.role)).toEqual(STANDALONE_REVIEWER_ROLES);
     for (const request of requests) {
@@ -190,7 +191,8 @@ describe("standalone registered protocol delivery and publication", () => {
     for (const { authority, task } of requests) {
       const packet = value(handle.readContext(authority.contextDigest));
       expect(packet.schemaVersion).toBe(2);
-      expect(Buffer.from(packet.fixedContext.find(({ label }) => label === "reviewer-payload-schema")!.bytes).toString()).toBe(REVIEWER_PAYLOAD_SCHEMA_V2);
+      expect(Buffer.from(packet.fixedContext.find(({ label }) => label === "reviewer-payload-schema")!.bytes).toString())
+        .toBe(reviewerPayloadSchemaV6For({ kind: "standalone-review" }));
       expect(Buffer.from(packet.fixedContext.find(({ label }) => label === "reviewer-impact-rubric")!.bytes).toString()).toBe(REVIEWER_IMPACT_RUBRIC_V1);
       expect(task).not.toContain("Machine Summary");
       expect(value(reviewerProtocolResolver(handle, registration)(authority)).protocolVersion).toBe(2);
@@ -209,7 +211,7 @@ describe("standalone registered protocol delivery and publication", () => {
     const retryDescriptor = parseEmissionDescriptor(retry.task);
     if (retryDescriptor.kind !== "issued") throw new Error("a Pi-parented current standalone retry must carry an issued descriptor");
     expect(retryDescriptor).toMatchObject({ contextDigest: retry.authority.contextDigest,
-      binding: { requestId: retry.authority.requestId, version: "v2" } });
+      binding: { requestId: retry.authority.requestId, version: "v6" } });
     expect(retry.task).toContain("Your previous attempt was rejected by the engine's admission check.");
     expect(retry.task).toContain(`This is your final attempt. ${reviewerRetryInstruction({ kind: "emission",
       binding: retryDescriptor.binding, contextDigest: retryDescriptor.contextDigest })}`);
@@ -251,10 +253,10 @@ describe("standalone registered protocol delivery and publication", () => {
     const first = initial.requests![0]!.authority;
     // One in-scope advisory beside one outside the frozen scope: the scope
     // refusal discards both, and the retry is told about both.
-    const refused = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [
+    const refused = standalonePayload([
       { severity: "advisory", file: "src/a.ts", line: 1, claim: "the kept advisory", reason: "clearer" },
       { severity: "advisory", file: "src/elsewhere.ts", line: null, claim: "the outside advisory", reason: "clearer" },
-    ] });
+    ]);
     const rejected = await submit(p.root, handle, first, refused);
     const retry = rejected.requests![0]!;
     expect(retry.authority.attempt).toBe(2);
@@ -270,7 +272,7 @@ describe("standalone registered protocol delivery and publication", () => {
     const handle = value(openRunDirectory(p.runsRoot, "run.current"));
     const [first, ...others] = initial.requests!.map(({ authority }) => authority);
     const claim = "the whole manifest no longer loads";
-    const broken = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [{ severity: "critical", file: "src/a.ts", line: 1, claim }] })
+    const broken = standalonePayload([{ severity: "critical", file: "src/a.ts", line: 1, claim }])
       .replace(',"claim"', '"claim"');
     const retry = (await submit(p.root, handle, first!, broken)).requests![0]!;
     expect(retry.authority.attempt).toBe(2);
@@ -441,7 +443,7 @@ describe("the issued emission route on the standalone program path (T6)", () => 
       expect(extractionTask).not.toContain(EMISSION_DESCRIPTOR_MARKER);
       const descriptor = parseEmissionDescriptor(emissionTask);
       expect(descriptor).toMatchObject({ kind: "issued", contextDigest: emissionRequest.authority.contextDigest,
-        binding: { requestId: emissionRequest.authority.requestId, version: "v2" } });
+        binding: { requestId: emissionRequest.authority.requestId, version: "v6" } });
       if (descriptor.kind !== "issued") throw new Error("a Pi-parented reviewer must mint an issued descriptor");
       expect(withoutEmissionRouteDelta(emissionTask, descriptor.binding, descriptor.contextDigest)).toBe(extractionTask);
       expect(emissionTask).toContain("calling the exact tool loom_emit_reviewer_payload exactly once");

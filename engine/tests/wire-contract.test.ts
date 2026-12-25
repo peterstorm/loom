@@ -21,7 +21,7 @@ import {
 import { renderReviewerWireContract, renderReviewerWireInstructions } from "../src/core/reviewer-protocol";
 import {
   REVIEWER_EMISSION_TOOL_CONTRACT_PLACEHOLDER, REVIEWER_EMISSION_TOOL_CONTRACT_TEMPLATE,
-  REVIEWER_OUTPUT_CONTRACT, REVIEWER_PAYLOAD_SCHEMA_V2, REVIEWER_IMPACT_RUBRIC_V1,
+  REVIEWER_OUTPUT_CONTRACT, REVIEWER_PAYLOAD_SCHEMA_V6, REVIEWER_IMPACT_RUBRIC_V1,
   reviewerEmissionToolContract, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4,
 } from "../src/core/reviewer-contract";
 import { EMISSION_TOOL_SPECS, issueEmissionBinding } from "../src/core/emission-tool";
@@ -335,7 +335,7 @@ describe("the fragment's tool-primary emission wording (FR-020/AS-012)", () => {
     const section = /## Successor review \(standalone-successor-review only\)\n\n([\s\S]*?)\n\n## reviewer-impact-rubric/.exec(fragment);
     expect(section).not.toBeNull();
     for (const phrase of [
-      "explicitly issued standalone successor v3 request", "The v2 payload above is then refused",
+      "explicitly issued standalone successor v3 request", "Every payload above is then refused",
       '"schemaVersion": 3', '"kind": "standalone-successor-review"', "never the v2 envelope",
       // The one roster wording the spawn task and the retry also carry, verbatim.
       `- ${STANDALONE_SUCCESSOR_ROSTER_RULE}`,
@@ -356,12 +356,12 @@ describe("the fragment's tool-primary emission wording (FR-020/AS-012)", () => {
 
   it("the stamped schema is the issued schema value and the rubric bytes are untouched (stamp/schema consistency)", () => {
     // The template fence is plain text: exactly the schema, the standalone
-    // example, the Wave v5 (ADR-0128) and v4 (ADR-0084) examples and the
-    // successor example remain ```json blocks.
+    // example, the Wave v6 (ADR-0180), v5 (ADR-0128) and v4 (ADR-0084)
+    // examples and the successor example remain ```json blocks.
     const source = markdown("references/reviewer-wire/wire-contract.md", fragment);
-    expect(orFail(fencesOf(source, "json"), describeMarkdownError)).toHaveLength(5);
+    expect(orFail(fencesOf(source, "json"), describeMarkdownError)).toHaveLength(6);
     // Shown compact, so the bytes differ from the packet section; the value may not.
-    expect(orFail(compactSchemaOf(source), describeCompactSchemaError).value).toEqual(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V2));
+    expect(orFail(compactSchemaOf(source), describeCompactSchemaError).value).toEqual(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V6));
     expect(fragment).toContain("section in compact form; the packet copy governs.\n\n```json\n");
     expect(fragment.endsWith(REVIEWER_IMPACT_RUBRIC_V1)).toBe(true);
   });

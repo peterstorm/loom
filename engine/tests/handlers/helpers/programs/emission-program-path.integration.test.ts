@@ -38,7 +38,7 @@ import {
 import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
 import { parseRequestId } from "../../../../src/core/orchestration-contract/identity";
 import { buildContextPacket, buildStandaloneReviewerContextPacketV3, encodeByteSection } from "../../../../src/core/context-packets";
-import { WAVE_REVIEWER_PROTOCOL_V5 } from "../../../../src/core/reviewer-contract";
+import { REVIEWER_PROTOCOL_V6 } from "../../../../src/core/reviewer-contract";
 import { STANDALONE_REVIEWER_PROTOCOL_V3 } from "../../../../src/core/standalone-lineage-contract";
 import { evaluateTaskProof } from "../../../../src/core/proof-obligations";
 import { type RegisteredWaveGateProgram } from "../../../../src/core/wave-gate-program";
@@ -238,13 +238,13 @@ describe("the wave-gate program path projects the frozen issued route (T6)", () 
     if (parsed.kind !== "registered" || parsed.program.kind !== "wave-gate") {
       throw new Error("fixture wave-gate registration unavailable");
     }
-    // A Wave Gate started from now on registers reviewer protocol v5 (ADR-0128).
-    expect(parsed.program.reviewerProtocol).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
+    // A Wave Gate started from now on registers reviewer protocol v6 (ADR-0180).
+    expect(parsed.program.reviewerProtocol).toEqual(REVIEWER_PROTOCOL_V6);
     const reviewer = reviewers[0]!;
     const waveAuthority = mustAuthority(reviewer.authority);
     const suppliedRegistration: RegisteredWaveGateProgram = Object.freeze({
       schemaVersion: 2,
-      reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5,
+      reviewerProtocol: REVIEWER_PROTOCOL_V6,
       kind: "wave-gate",
       input: Object.freeze({ wave: parsed.program.input.wave }),
       taskIds: parsed.program.taskIds,
@@ -261,7 +261,7 @@ describe("the wave-gate program path projects the frozen issued route (T6)", () 
 });
 
 describe("positive program-path issuance through a Pi parent (T6)", () => {
-  it("issues every Wave reviewer under its catalog profile on the local route with a v5 descriptor and tool-primary instruction, whatever model the Pi parent runs", async () => {
+  it("issues every Wave reviewer under its catalog profile on the local route with a v6 descriptor and tool-primary instruction, whatever model the Pi parent runs", async () => {
     const project = waveEmissionProject();
     const started = await startFacadeProgram(project, "wave-gate", "run.local-wave", { wave: 1 }, "pi", CLOUD_PI_PARENT_MODEL_ENV);
     const requests = await piDispatchedBatch(project, started);
@@ -279,9 +279,9 @@ describe("positive program-path issuance through a Pi parent (T6)", () => {
         if (descriptor.kind !== "issued") continue;
         expect(descriptor.contextDigest).toBe(authority.contextDigest);
         expect(descriptor.binding.requestId).toBe(authority.requestId);
-        // A fresh Wave Gate issues the v5 cell (ADR-0128), never v2 or v4.
-        expect(descriptor.binding.version).toBe("v5");
-        expect(descriptor.binding.schemaDigest).toBe(WAVE_REVIEWER_PROTOCOL_V5.schemaDigest);
+        // A fresh Wave Gate issues the v6 cell (ADR-0180), never an older one.
+        expect(descriptor.binding.version).toBe("v6");
+        expect(descriptor.binding.schemaDigest).toBe(REVIEWER_PROTOCOL_V6.schemaDigest);
         expect(task).toContain("calling the exact tool loom_emit_reviewer_payload exactly once");
         expect(readPiIssuedSpawnRequest("019fca39-f989-7510-8e62-50dadbcad4ff", authority.requestId, authority.contextDigest, authority.role))
           .toMatchObject({ ok: true, value: { route: { kind: "emission" } } });
@@ -289,7 +289,7 @@ describe("positive program-path issuance through a Pi parent (T6)", () => {
     });
   }, 60_000);
 
-  it("issues standalone v2 reviewers under their catalog profiles with the exact tool descriptor under a Pi parent", async () => {
+  it("issues standalone v6 reviewers under their catalog profiles with the exact tool descriptor under a Pi parent", async () => {
     const project = standaloneEmissionProject();
     const started = await startFacadeProgram(project, "standalone-review", "run.local-standalone",
       { kind: "all", files: ["src/x.ts"], dryRun: false }, "pi", CLOUD_PI_PARENT_MODEL_ENV);
@@ -301,7 +301,7 @@ describe("positive program-path issuance through a Pi parent (T6)", () => {
       expect(authority.harnessBinding.pi).toMatchObject(LOCAL_PI_BINDING);
       expect(parseEmissionDescriptor(task)).toMatchObject({
         kind: "issued", contextDigest: authority.contextDigest,
-        binding: { requestId: authority.requestId, version: "v2" },
+        binding: { requestId: authority.requestId, version: "v6" },
       });
       expect(task).toContain("calling the exact tool loom_emit_reviewer_payload exactly once");
     }
@@ -322,8 +322,8 @@ describe("the Pi issuance read behind the spawn admission port (T6)", () => {
         role: "code-reviewer",
         claim: {
           requestId: authority.requestId, contextDigest: authority.contextDigest,
-          producerKind: "reviewer-payload", version: "v5",
-          schemaDigest: WAVE_REVIEWER_PROTOCOL_V5.schemaDigest,
+          producerKind: "reviewer-payload", version: "v6",
+          schemaDigest: REVIEWER_PROTOCOL_V6.schemaDigest,
         },
       } });
       expect(readPiIssuedSpawnRequest("019fca39-f989-7510-8e62-50dadbcad4ff", REVIEWER_V2.requestId, authority.contextDigest, authority.role).ok).toBe(false);

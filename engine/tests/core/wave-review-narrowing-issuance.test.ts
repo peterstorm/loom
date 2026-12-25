@@ -11,7 +11,7 @@ import { BASE_WAVE_REVIEW_AGENTS, parseNarrowedWaveReviewRoster } from "../../sr
 import type { CurrentReviewRun, CurrentReviewRunEvidence, CurrentReviewRunSlotAuthority, Finding } from "../../src/core/findings-shape";
 import { captureKey } from "../../src/core/harness-capture";
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
-import { WAVE_REVIEWER_PROTOCOL_V5 } from "../../src/core/reviewer-contract";
+import { REVIEWER_PROTOCOL_V6 } from "../../src/core/reviewer-contract";
 import type { NarrowedTaskReview, RegisteredWaveGateProgram } from "../../src/core/wave-gate-program";
 import { prepareExhaustedWaveGateRestart, sameRestartRegistration } from "../../src/core/wave-gate-replacement";
 import { prepareWaveReviewBatch, taskReviewScope } from "../../src/core/wave-review-authority";
@@ -53,7 +53,7 @@ const narrowedTo = (roles: readonly string[]): NarrowedTaskReview => {
 };
 
 const registrationNarrowing = (roles: readonly string[]): RegisteredWaveGateProgram => ({
-  schemaVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5, kind: "wave-gate", input: { wave: 1 }, taskIds: ["T1"],
+  schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V6, kind: "wave-gate", input: { wave: 1 }, taskIds: ["T1"],
   authorityDigest: value(parseArtifactDigest(DIGEST)), narrowedReviews: [narrowedTo(roles)],
 });
 
@@ -114,7 +114,7 @@ describe("an exhausted restart of a narrowed Wave keeps each Task's narrowed ros
     const last = run.slot_authority[run.slot_authority.length - 1]!;
     const exhaust = (slot: CurrentReviewRunSlotAuthority) => (slot.agent === last.agent ? { ...slot, attempted: 2 as const } : slot);
     const evidence: readonly CurrentReviewRunEvidence[] = run.slot_authority.filter(({ agent }) => agent !== last.agent)
-      .map((slot) => ({ protocolVersion: 2, agent: slot.agent, slot_id: slot.slot_id, attempted: slot.attempted,
+      .map((slot) => ({ protocolVersion: 6, agent: slot.agent, slot_id: slot.slot_id, attempted: slot.attempted,
         request_id: slot.request_id, context_digest: slot.context_digest, prior_assessments: [], new_findings: [] }));
     const [first, ...rest] = run.slot_authority;
     const exhausted: CurrentReviewRun = { ...run, evidence, slot_authority: [exhaust(first), ...rest.map(exhaust)] };

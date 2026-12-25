@@ -39,6 +39,7 @@ import {
 } from '../../../core/spawn-task-text';
 import { appendixText, issuedRequestInstruction, refuseInconsistentAppendix, withTaskBinding, type IssuedTaskBinding, type RetryAppendix } from '../../../core/issued-request-task';
 import { readWaveReviewContext } from '../../../core/wave-review-authority';
+import type { FrozenDiff } from '../../../core/standalone-read-coverage';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { parseRegisteredFacadeProgram, readObligated, type RegisteredFacadeProgram, type RegisteredReviewProgram } from './registration';
 import { publishedReviewerRequest } from './durable-requests';
@@ -227,7 +228,7 @@ function observeReviewerDelivery(
 
 /**
  * Verify the request's issued authority, and return the Wave prior roster it
- * issues: what a v5 delivery prints as the payload skeleton (ADR-0128). A
+ * issues: what a v5 or v6 delivery prints as the payload skeleton (ADR-0128). A
  * standalone request issues none.
  */
 function verifiedIssuedPriorRoster(
@@ -249,6 +250,14 @@ function verifiedIssuedPriorRoster(
   return subject.kind === "wave-review" ? subject.priorFindingIds : [];
 }
 
+/** The frozen diff a read-coverage standalone request must be read in full, or null when the run obliges none. */
+function requestReadObligation(handle: RunDirHandle, request: AgentRequestAuthority, program: RegisteredReviewProgram): FrozenDiff | null {
+  if (program.kind !== "standalone-review" || !readObligated(program)) return null;
+  const diff = requestFrozenDiff(handle, request);
+  if (!diff.ok) throw new Error(`read-coverage delivery requires the request's frozen diff: ${diff.error}`);
+  return diff.value;
+}
+
 /** Verify the per-version delivery inputs of the parsed durable program and return them as data. */
 function observeDeliveryInputs(
   handle: RunDirHandle,
@@ -261,14 +270,13 @@ function observeDeliveryInputs(
   }
   if (program.schemaVersion === 3) return Object.freeze({ version: 3 });
   if (program.schemaVersion === 2) {
-    if (program.reviewerProtocol.version === 5) return Object.freeze({ version: 5, priorFindingIds: Object.freeze([...issuedPriorFindingIds]) });
+    const priorFindingIds = Object.freeze([...issuedPriorFindingIds]);
+    if (program.reviewerProtocol.version === 5) return Object.freeze({ version: 5, priorFindingIds });
     if (program.reviewerProtocol.version === 4) return Object.freeze({ version: 4 });
-    if (program.kind !== "standalone-review" || !readObligated(program)) {
-      return Object.freeze({ version: 2, readObligation: null });
-    }
-    const diff = requestFrozenDiff(handle, request);
-    if (!diff.ok) throw new Error(`read-coverage delivery requires the request's frozen diff: ${diff.error}`);
-    return Object.freeze({ version: 2, readObligation: diff.value });
+    if (program.reviewerProtocol.version === 2) return Object.freeze({ version: 2, readObligation: requestReadObligation(handle, request, program) });
+    return Object.freeze({ version: 6, review: program.kind === "wave-gate"
+      ? Object.freeze({ kind: "wave-review", priorFindingIds })
+      : Object.freeze({ kind: "standalone-review", readObligation: requestReadObligation(handle, request, program) }) });
   }
   const archived = archivedReviewerInstructionPaths(LOOM_PACKAGE_ROOT, request.role);
   if (readRunBytesNoFollow(archived.rolePath).length === 0 || readRunBytesNoFollow(archived.wirePath).length === 0) {

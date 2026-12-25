@@ -181,6 +181,17 @@ describe("standaloneRetryAppendixFrame", () => {
     expect(successor.startsWith(current.slice(0, current.indexOf("This is your final attempt.")))).toBe(true);
   });
 
+  it("tells a v6 retry that its citations are checked, and no other version (ADR-0180)", () => {
+    const rule = "Every citation is checked as well: it holds against the frozen scope, or the whole payload is refused.";
+    const cited = frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, 6), "bad citation");
+    const uncited = frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, 2), "bad citation");
+    // The rule is the only difference: it stands on its own paragraph before the closing action.
+    expect(cited).toBe(uncited.replace("This is your final attempt.", `${rule}\n\nThis is your final attempt.`));
+    for (const version of [1, 2, 3] as const) {
+      expect(frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, version), "bad citation"), `v${version}`).not.toContain("citation is checked");
+    }
+  });
+
   it("keeps the archived schema-1 retry wording whatever the route", () => {
     const archived = frameText(standaloneRetryAppendixFrame(EMISSION_ROUTE, 1), "missing summary");
     expect(archived).toBe(frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, 1), "missing summary"));

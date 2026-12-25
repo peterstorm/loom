@@ -9,7 +9,7 @@ import { buildReviewerContextPacket, encodeByteSection, parseContextPacket, type
 import {
   REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PAYLOAD_SCHEMA_V2, REVIEWER_PROTOCOL_V2, WAVE_REVIEWER_PAYLOAD_SCHEMA_V4,
   WAVE_REVIEWER_PROTOCOL_V4, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, parseReviewerProtocolDescriptorFor,
-  parseReviewerProtocolDescriptorV2, parseWaveReviewerProtocolDescriptor, waveRequestProtocol, type ReviewerProtocolDescriptor,
+  parseStandaloneReviewerProtocolDescriptor, parseWaveReviewerProtocolDescriptor, waveRequestProtocol, type ReviewerProtocolDescriptor,
 } from "../../src/core/reviewer-contract";
 import { parseReviewerPayloadV2, parseWaveReviewerPayloadV4 } from "../../src/core/reviewer-protocol";
 import { sha256Hex } from "../../src/core/digest";
@@ -224,7 +224,7 @@ describe("v4 is Wave-only", () => {
     expect(parseWaveReviewerProtocolDescriptor(WAVE_REVIEWER_PROTOCOL_V4).ok).toBe(true);
     expect(parseReviewerProtocolDescriptorFor("wave-gate", WAVE_REVIEWER_PROTOCOL_V4).ok).toBe(true);
     expect(parseReviewerProtocolDescriptorFor("standalone-review", WAVE_REVIEWER_PROTOCOL_V4).ok).toBe(false);
-    expect(parseReviewerProtocolDescriptorV2(WAVE_REVIEWER_PROTOCOL_V4).ok).toBe(false);
+    expect(parseStandaloneReviewerProtocolDescriptor(WAVE_REVIEWER_PROTOCOL_V4).ok).toBe(false);
     expect(parseReviewerProtocolDescriptorFor("standalone-review", REVIEWER_PROTOCOL_V2).ok).toBe(true);
   });
 

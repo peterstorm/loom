@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import { renderReviewerWireContract } from "../../src/core/reviewer-protocol";
-import { REVIEWER_PAYLOAD_SCHEMA_V2 } from "../../src/core/reviewer-contract";
+import { REVIEWER_PAYLOAD_SCHEMA_V6 } from "../../src/core/reviewer-contract";
 import { refusal, value } from "../fixtures/parse-result";
 import { compactSchemaOf, describeCompactSchemaError, type CompactSchema } from "./compact-schema";
 import { markdown } from "../../src/linter/markdown";
@@ -24,8 +24,8 @@ describe("compactSchemaOf", () => {
 
   it("reads the rendered wire contract as the issued schema value", () => {
     const schema = value(compactSchemaOf(markdown("renderReviewerWireContract()", renderReviewerWireContract())));
-    expect(schema.value).toEqual(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V2));
-    expect(schema.text).toBe(JSON.stringify(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V2)));
+    expect(schema.value).toEqual(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V6));
+    expect(schema.text).toBe(JSON.stringify(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V6)));
   });
 
   it.each<readonly [string, readonly string[], string]>([

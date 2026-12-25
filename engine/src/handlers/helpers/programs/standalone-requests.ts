@@ -28,7 +28,8 @@ import { PLAN_DESIGN_LENS_SECTION } from '../../../core/plan-design-review';
 import { type FrozenStandaloneReviewAuthority } from '../../../core/standalone-review-model';
 import { safeIoCause } from '../../../core/safe-io-cause';
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ByteSection, type ContextPacket } from '../../../core/context-packets';
-import { REVIEWER_PROTOCOL_V2 } from '../../../core/reviewer-contract';
+import { STANDALONE_FROZEN_SOURCE_SECTION } from '../../../core/citable-source';
+import { REVIEWER_PROTOCOL_V6, standaloneRequestProtocol } from '../../../core/reviewer-contract';
 import type { StandaloneDoneState } from '../../../core/standalone-review';
 import { readRunBytesNoFollow } from '../../../utils/no-follow-fs';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
@@ -98,7 +99,7 @@ export function frozenScopeSection(scope: readonly string[], headRevision: strin
 }
 
 function frozenSourceSection(files: readonly FrozenScopeFile[], headRevision: string) {
-  const section = encodeByteSection("standalone-frozen-source", JSON.stringify({ schemaVersion: 1, headRevision, files }));
+  const section = encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION,JSON.stringify({ schemaVersion: 1, headRevision, files }));
   if (!section.ok) throw new Error(section.error.message);
   return section.value;
 }
@@ -219,7 +220,7 @@ export function standalonePackets(
           ...lensSections(profile.lens, role, preparedLens),
         ]),
         variableContext: Object.freeze([]),
-      }, REVIEWER_PROTOCOL_V2);
+      }, standaloneRequestProtocol(REVIEWER_PROTOCOL_V6));
       if (!packet.ok) throw new Error(packet.error.message);
       packets.push(packet.value);
       return packet.value.digest;
@@ -347,7 +348,7 @@ export async function recoverOrPublishStandaloneRetry(
     // not equal the digest the roster froze at start.
     const attemptOne = handle.readContext(slot.attempts[0].contextDigest);
     if (!attemptOne.ok) return { ok: false, message: attemptOne.error.message };
-    const frozenSource = attemptOne.value.fixedContext.find((section) => section.label === "standalone-frozen-source");
+    const frozenSource = attemptOne.value.fixedContext.find((section) => section.label === STANDALONE_FROZEN_SOURCE_SECTION);
     if (frozenSource === undefined) {
       return { ok: false, message: "attempt-1 context packet lacks the standalone-frozen-source section" };
     }
@@ -364,7 +365,7 @@ export async function recoverOrPublishStandaloneRetry(
     const packetInput = { requestId: retryAuthority.requestId, role: retryAuthority.role,
       requiredSkill: attemptOne.value.requiredSkill,
       fixedContext: Object.freeze([authoritySection.value, frozenSource]), variableContext: Object.freeze([]) };
-    const rebuilt = authority.schemaVersion === 2 ? buildReviewerContextPacket(packetInput, authority.reviewerProtocol)
+    const rebuilt = authority.schemaVersion === 2 ? buildReviewerContextPacket(packetInput, standaloneRequestProtocol(authority.reviewerProtocol))
       : buildContextPacket({ ...packetInput, outputContract: attemptOne.value.outputContract });
     if (!rebuilt.ok) return { ok: false, message: rebuilt.error.message };
     if (rebuilt.value.digest !== retryAuthority.contextDigest) {

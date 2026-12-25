@@ -34,6 +34,7 @@ import { resolveInitialState } from "../../../src/phase-init";
 import { StateManager } from "../../../src/state-manager";
 import type { HookResult } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { standalonePayload } from "../../fixtures/cited-review";
 import { git } from "../../fixtures/git-repository";
 import { value } from "../../fixtures/parse-result";
 import { disposeFixturePiSessions, withFixturePiSession as inDirectory } from "../../fixtures/pi-session";
@@ -102,8 +103,7 @@ async function review(
   const resume = () => inDirectory(root, () =>
     resumeStandaloneFacade(handle, value(parseRegistration(value(handle.readProgramRegistration())))));
   for (const [index, { authority }] of requests.entries()) {
-    const payload = { schemaVersion: 2, kind: "standalone-review", findings: index === 0 ? findings : [] };
-    value(await captureReviewedTranscript(handle, authority, [...Buffer.from(JSON.stringify(payload))]));
+    value(await captureReviewedTranscript(handle, authority, [...Buffer.from(standalonePayload(index === 0 ? findings : []))]));
   }
   let next = await resume();
   if (next.ok && next.action.kind === "spawn-batch") {

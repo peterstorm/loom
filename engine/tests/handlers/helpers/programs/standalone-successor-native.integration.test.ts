@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import fc from "fast-check";
+import { standalonePayload } from "../../../fixtures/cited-review";
 import { disposeFixturePiSessions, fixturePiEnvironment, withFixturePiSession } from "../../../fixtures/pi-session";
 import { ALLOWED_GATE } from "../../../fixtures/remediation-gate";
 import { git, gitResult } from "../../../fixtures/git-repository";
@@ -371,7 +372,7 @@ describe("owned native v3 → canonical replay → authentic guarded P3", { time
       if (!resumed.ok) throw Error(resumed.message);
       expect((resumed.action as { requests: Requests }).requests.map(row => row.authority)).toEqual(requests.map(row => row.authority));
       const empty = version === 1 ? "### Machine Summary\nCRITICAL_COUNT: 0\nADVISORY_COUNT: 0\n\n```findings\n[]\n```"
-        : JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+        : standalonePayload();
       await native.capture(handle, requests, requests.map((_, index) => [index === 0 ? "{}" : empty]));
       const retried = await standalone.resumeStandaloneFacade(handle, registration);
       if (!retried.ok) throw Error(retried.message);

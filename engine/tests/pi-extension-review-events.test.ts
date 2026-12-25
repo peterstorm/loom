@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
+import { standalonePayload } from "./fixtures/cited-review";
 import { withEnvOverlay } from "./fixtures/env-overlay";
 import { recordedSubagentEvent, replayRecordedEvent } from "./fixtures/pi-recorded/recorded-subagent-result";
 import { derivePendingTaskProof, evaluateTaskProof } from "../src/core/proof-obligations";
@@ -2312,7 +2313,7 @@ describe("Pi extension review tool_result integration", () => {
     expect(call).toEqual([undefined]);
     expect(input.task).not.toBe(request.task);
 
-    const expected = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+    const expected = standalonePayload();
     const responses = await pi.emit("tool_result", {
       toolName: "subagent",
       toolCallId,

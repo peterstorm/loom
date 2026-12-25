@@ -20,6 +20,7 @@ import { readStandaloneDispositionSource } from "../../src/handlers/helpers/prog
 import { openRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { resolveEmissionEnvironment } from "../../src/utils/emission-environment";
 import { canonicalTempDir } from "./canonical-temp-dir";
+import { standalonePayload } from "./cited-review";
 import { committedRepository, git, gitResult, ignoredRunsRoot, write } from "./git-repository";
 import { value } from "./parse-result";
 import { disposeFixturePiSessions, withFixturePiSession as inDirectory } from "./pi-session";
@@ -106,19 +107,20 @@ export async function review(root: string, run: string, input: unknown, findings
   const started = await start(root, run, input);
   if (started.action?.kind !== "spawn-batch") throw new Error(JSON.stringify(started));
   const handle = value(openRunDirectory(join(root, "runs"), run));
-  const capture = async (authority: AgentRequestAuthority, payload: unknown) =>
-    value(await captureReviewedTranscript(handle, authority, [...Buffer.from(JSON.stringify(payload))]));
+  const capture = async (authority: AgentRequestAuthority, payload: string) =>
+    value(await captureReviewedTranscript(handle, authority, [...Buffer.from(payload)]));
   const [example] = REVIEWER_PAYLOAD_EXAMPLE_V2.findings;
   const drafts = findings.map((finding) => finding.severity === "critical" ? { ...example, ...finding } : { ...finding, reason: "Scripted." });
   for (const [index, { authority }] of started.action.requests.entries()) {
-    await capture(authority, { schemaVersion: 2, kind: "standalone-review", findings: index === 0 ? drafts : [] });
+    await capture(authority, standalonePayload(index === 0 ? drafts : []));
   }
   let next = await orchestrate(root, ["resume", ...at(root, run)]);
   if (next.action?.kind === "spawn-batch") {
     for (const { authority } of next.action.requests) {
       const section = value(handle.readContext(authority.contextDigest)).fixedContext[0];
       const context = PANEL_CONTEXT.parse(JSON.parse(Buffer.from(section?.bytes ?? []).toString()));
-      await capture(authority, { criterion: context.lens, verdicts: context.findings.map(({ id }) => ({ finding_id: id, verdict, reasoning: `Judged through ${context.lens}.` })) });
+      await capture(authority, JSON.stringify({ criterion: context.lens,
+        verdicts: context.findings.map(({ id }) => ({ finding_id: id, verdict, reasoning: `Judged through ${context.lens}.` })) }));
     }
     next = await orchestrate(root, ["resume", ...at(root, run)]);
   }

@@ -22,7 +22,8 @@ import type { PiCheckoutObserver } from "../../../pi/emission-launch-bridge";
 import { renderPiAgentDefinition } from "../../src/utils/render-pi-agent";
 import { emissionToolPrimaryInstruction, projectEmissionTaskText } from "../../src/core/issued-emission-capability";
 import { issueEmissionBinding } from "../../src/core/emission-tool";
-import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
+import { REVIEWER_PROTOCOL_V6, standaloneRequestProtocol } from "../../src/core/reviewer-contract";
+import { STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/citable-source";
 import { parseRequestId, success } from "../../src/core/orchestration-contract/identity";
 import loomPiExtension from "../../../pi/extension";
 import {
@@ -88,6 +89,8 @@ const publishedParentSpawnFixture = async (label: string): Promise<PublishedPare
   const created = createRunDirectory(runsRoot, `run.${label}`);
   if (!created.ok) throw new Error(created.error.message);
   const handle = created.value;
+  const frozenSource = value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION,
+    JSON.stringify({ files: [{ path: sourcePath, kind: "text", content: "export const fixture = true;\n" }] })));
   const packets = ([1, 2] as const).map((attempt) => {
     const requestId = value(parseRequestId(standaloneRequestId(handle.runId, "code-reviewer", attempt)));
     const section = value(encodeByteSection(
@@ -98,9 +101,9 @@ const publishedParentSpawnFixture = async (label: string): Promise<PublishedPare
       requestId,
       role: "code-reviewer",
       requiredSkill: "none",
-      fixedContext: Object.freeze([section]),
+      fixedContext: Object.freeze([section, frozenSource]),
       variableContext: Object.freeze([]),
-    }, REVIEWER_PROTOCOL_V2));
+    }, standaloneRequestProtocol(REVIEWER_PROTOCOL_V6)));
   });
   const packet = packets[0]!;
   const prepared = value(prepareFreshStandaloneReview({
@@ -146,7 +149,7 @@ const publishedParentSpawnFixture = async (label: string): Promise<PublishedPare
       }),
     })]),
     Object.freeze([packet]),
-    "standalone-reviewer-payload-v2",
+    "standalone-reviewer-payload-v6",
     registration,
   );
   if (!published.ok) throw new Error(published.message);
@@ -154,7 +157,7 @@ const publishedParentSpawnFixture = async (label: string): Promise<PublishedPare
   const binding = issueEmissionBinding({
     requestId: authority.requestId,
     kind: "reviewer-payload",
-    version: "v2",
+    version: "v6",
   });
   if (!binding.ok) throw new Error(`fixture emission binding refused: ${binding.error.message}`);
   // The fixture task is the PRODUCTION emission render for this request, taken

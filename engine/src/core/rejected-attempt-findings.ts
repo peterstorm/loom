@@ -23,7 +23,7 @@ import { REVIEWER_PAYLOAD_LIMITS } from "./reviewer-contract";
 import { looseObjects } from "./broken-json-reader";
 import { findingsEntryDraft, parseBoundedReviewerJson } from "./reviewer-protocol";
 import { isRecord } from "./plain-record";
-import { escapedByteLength, escapedPrefix } from "./json-escaped-bytes";
+import { escapedByteLength, escapedPrefix, oneLine } from "./json-escaped-bytes";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 
 /** Where a refused attempt's finding points: a file, and its line when one was stated. A line without a file is no location. */
@@ -188,9 +188,6 @@ function within(text: string, budget: number): string {
   return escapedByteLength(text) <= budget ? text : `${escapedPrefix(text, budget - escapedByteLength("…"))}…`;
 }
 
-/** `text` on one line: control characters and runs of whitespace become one space. */
-export const oneLine = (text: string): string => text.replace(/[\p{Cc}\p{Cf}\p{Cs}\s]+/gu, " ").trim();
-
 /** One line of display text, its length capped. */
 function displayText(text: string): string {
   const flat = oneLine(text);
@@ -268,7 +265,8 @@ function withNote(diagnostic: string, note: string): string {
 
 /**
  * The issued reviewer protocol a refusal answers to: archived v1, current v2
- * (standalone review, and Wave review decoded as v2 or v4), or successor v3.
+ * (every standalone and Wave review whose packet is a schema-2 one, v2 to v6),
+ * or successor v3.
  */
 export type RefusalProtocolVersion = 1 | 2 | 3;
 

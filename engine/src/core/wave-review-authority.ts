@@ -70,6 +70,7 @@ import {
 } from "./orchestration-contract";
 import { admitReviewedWorkspace, type ReviewedArtifact, type ReviewedWorkspaceObservation } from "./reviewed-workspace";
 import { issuedPriorFindings } from "./advisory-disposition";
+import { CITABLE_REQUIREMENTS_SECTION, renderCitableRequirements } from "./citable-source";
 import { waveFrozenSource, WAVE_FROZEN_SOURCE_SECTION } from "./wave-frozen-source";
 import { taskOwnerDuty } from "./owner-verification/obligations";
 import { isOwnerMapRole, OWNER_MAP_SECTION, renderOwnerMapSection } from "./owner-verification/owner-map";
@@ -1275,6 +1276,19 @@ function narrowedOwnerProblem(
 }
 
 /**
+ * The specification IDs a v6 reviewer may cite (ADR-0180): one section when
+ * the run is a v6 one with a Spec Index, none otherwise, so an older run's
+ * packets keep their bytes.
+ */
+function citableRequirementsSections(
+  protocol: RegisteredReviewerProtocol, specIndex: SpecIndexAvailability,
+): DomainResult<readonly ByteSection[], Readonly<{ message: string }>> {
+  if (protocol.reviewerProtocol?.version !== 6 || specIndex.kind !== "indexed") return { ok: true, value: [] };
+  const section = encodeByteSection(CITABLE_REQUIREMENTS_SECTION, renderCitableRequirements(specIndex.index));
+  return section.ok ? { ok: true, value: [section.value] } : section;
+}
+
+/**
  * The sole Wave review authority derivation.
  *
  * The shell contributes only the exact registered run and byte observations.
@@ -1462,6 +1476,8 @@ export function prepareWaveReviewBatch(
   // gate completes or in a Contract Revision, which a live gate refuses, so a
   // batch rebuilt while it collects renders the same text.
   const settledTypes = settledTypesSections(registration.schemaVersion, graph.acceptance_contracts ?? []);
+  const citableRequirements = citableRequirementsSections(registration, specCheckObservation.specIndex);
+  if (!citableRequirements.ok) return failure(citableRequirements.error.message);
 
   const subjects = waveReviewSubjects(issuedRosters);
   const requests: IssuedWaveReviewRequest[] = [];
@@ -1503,7 +1519,7 @@ export function prepareWaveReviewBatch(
       : admitted.find(({ task: candidate }) => candidate.id === subject.taskId) ?? null;
     const task = reviewedTask?.task ?? null;
     // One list for both: the subject's prior roster is read back from the
-    // section, and a v5 request carries exactly these IDs as the roster its
+    // section, and a v5 or v6 request carries exactly these IDs as the roster its
     // schema requires (ADR-0128).
     const priorFindings = task === null || reviewedTask === null
       ? [] : waveReviewPriorFindings(graph, task, reviewedTask.workspace.artifacts, "installed").findings;
@@ -1561,6 +1577,7 @@ export function prepareWaveReviewBatch(
       ...(ownerMapSection === null ? [] : [ownerMapSection]),
       ...(contractSurfaceSection === null ? [] : [contractSurfaceSection]),
       ...settledTypes,
+      ...(subject.taskId === null ? [] : citableRequirements.value),
       ...(decidedSection === null ? [] : [decidedSection.value]),
       ...(coverageSection === null ? [] : [coverageSection.value]),
     ];

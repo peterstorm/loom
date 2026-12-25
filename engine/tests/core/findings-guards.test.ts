@@ -11,7 +11,7 @@
 import { describe, expect, it } from "vitest";
 import { findingIdCollisionError, startReviewRun, type Finding } from "../../src/core/findings";
 import type { HeadSha, PacketId } from "../../src/core/review-packet";
-import type { CurrentDraftFinding, Task } from "../../src/types";
+import type { Task, UncitedDraftFinding } from "../../src/types";
 import fc from "fast-check";
 import { REVIEWER_PAYLOAD_EXAMPLE_V2, reviewerDraftV2Schema } from "../../src/core/reviewer-contract";
 import { attributeFindings, parseStoredFindings, parseStoredRefutations, parseStoredResolutions, currentFindingAuthorityError, salvageMalformedFindings, recoverViewOnlyClaims, claimsOfSeverity, applyFindingOutcomes } from "../../src/core/findings";
@@ -20,7 +20,7 @@ import { updateTaskFindings } from "../../src/handlers/helpers/store-review-find
 import { findingId } from "../fixtures/finding-id";
 import { satisfiedProof } from "../fixtures/task-lifecycle";
 
-function currentDraft(claim = "  preserved\n  claim "): CurrentDraftFinding {
+function currentDraft(claim = "  preserved\n  claim "): UncitedDraftFinding {
   return { protocolVersion: 2, ...reviewerDraftV2Schema.parse({ ...REVIEWER_PAYLOAD_EXAMPLE_V2.findings[0], file: "src/x.ts", claim }) };
 }
 

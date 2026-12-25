@@ -1,0 +1,240 @@
+/** The engine's check of a v6 reviewer's typed citations against what the request was issued (ADR-0180). */
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import {
+  citationDefects, invalidCitations, type CitableFile, type CitableSource,
+} from "../../src/core/review-citation";
+import type { ContractCitation, ReviewCitation, ReviewerDraftV6, PriorFindingVerdictV6 } from "../../src/core/reviewer-contract";
+
+const text = (content: string): CitableFile => ({ kind: "text", content });
+const source = (over: Partial<CitableSource> = {}): CitableSource => ({
+  scope: ["docs/rules.md", "gone.ts", "logo.png", "src"],
+  files: new Map<string, CitableFile>([
+    ["docs/rules.md", text("# Rules\n\n## Parse, don't validate ##\n\nBody.\n")],
+    ["gone.ts", { kind: "absent" }],
+    ["logo.png", { kind: "binary", bytes: Uint8Array.from([0xff, 0x0a, 0x00]) }],
+    ["src/a.ts", text("one\ntwo\nthree\n")],
+    ["src/empty.ts", text("")],
+    ["src/open.ts", text("one\ntwo")],
+  ]),
+  requirements: { kind: "issued", ids: new Set(["FR-001", "AS-002"]) },
+  ...over,
+});
+
+const consequence = { affected: "Users.", preconditions: "Any.", impact: "Harm.", evidenceLimits: "Static." };
+const critical = (reference: ReviewCitation, contract: ContractCitation = { kind: "unanchored", source: "Task" }): ReviewerDraftV6 => ({
+  severity: "critical", file: "src/a.ts", line: 1, claim: "It breaks.",
+  basis: {
+    evidence: { kind: "execution-trace", preconditions: ["p"], steps: ["s"], observed: "o", expected: "e",
+      reference: reference as Extract<ReviewerDraftV6, { severity: "critical" }>["basis"]["evidence"]["reference"] },
+    violatedContract: { reference: contract, statement: "It must not." },
+    consequence, truthConfidence: 90, severityRationale: "Blocks.",
+  },
+});
+const resolved = (...fixedAt: Extract<PriorFindingVerdictV6, { verdict: "resolved_by_remediation" }>["fixedAt"]): PriorFindingVerdictV6 =>
+  ({ verdict: "resolved_by_remediation", reason: "Fixed.", fixedAt });
+const present = (...counterEvidence: Extract<PriorFindingVerdictV6, { verdict: "still_present" }>["counterEvidence"]): PriorFindingVerdictV6 =>
+  ({ verdict: "still_present", reason: "Still there.", counterEvidence });
+
+const problemsOf = (verdict: PriorFindingVerdictV6, file: string | null = "src/a.ts", over: Partial<CitableSource> = {}): readonly string[] =>
+  citationDefects({ findings: [], prior_findings: { "code-reviewer-1": verdict } }, source(over), new Map([["code-reviewer-1", file]]))
+    .map(({ problem }) => problem);
+const contractProblems = (contract: ContractCitation, over: Partial<CitableSource> = {}): readonly string[] =>
+  citationDefects({ findings: [critical({ kind: "line", file: "src/a.ts", line: 1 }, contract)] }, source(over), new Map()).map(({ problem }) => problem);
+
+describe("a verdict's citations", () => {
+  it.each<[string, PriorFindingVerdictV6]>([
+    ["the last line of a file that ends in a newline", resolved({ kind: "line", file: "src/a.ts", line: 3 })],
+    ["the last line of a file that does not", resolved({ kind: "line", file: "src/open.ts", line: 2 })],
+    ["the one place an empty file has", present({ kind: "line", file: "src/empty.ts", line: 1 })],
+    ["a line of a binary file", present({ kind: "line", file: "logo.png", line: 2 })],
+    ["a deleted file, as the fix", resolved({ kind: "absent-file", file: "gone.ts" })],
+    ["a missing file, as the defect", present({ kind: "absent-file", file: "gone.ts" })],
+    ["code the file no longer holds", resolved({ kind: "removed-code", file: "src/a.ts", text: "four" })],
+    ["code of a file that is gone", resolved({ kind: "removed-code", file: "gone.ts", text: "four" })],
+    ["several places at once", resolved({ kind: "line", file: "src/a.ts", line: 1 }, { kind: "absent-file", file: "gone.ts" })],
+  ])("admits %s", (_name, verdict) => {
+    expect(problemsOf(verdict)).toEqual([]);
+  });
+
+  it.each<[string, PriorFindingVerdictV6, string]>([
+    ["a line past the end", resolved({ kind: "line", file: "src/a.ts", line: 4 }),
+      "src/a.ts has 3 line(s) in the frozen snapshot, so it has no line 4"],
+    ["a line past the end of a file without a final newline", resolved({ kind: "line", file: "src/open.ts", line: 3 }),
+      "src/open.ts has 2 line(s) in the frozen snapshot, so it has no line 3"],
+    ["a second line of an empty file", present({ kind: "line", file: "src/empty.ts", line: 2 }),
+      "src/empty.ts has 1 line(s) in the frozen snapshot, so it has no line 2"],
+    ["a line past the end of a binary file", present({ kind: "line", file: "logo.png", line: 3 }),
+      "logo.png has 2 line(s) in the frozen snapshot, so it has no line 3"],
+    ["a file outside the scope", present({ kind: "line", file: "lib/b.ts", line: 1 }),
+      "lib/b.ts is outside the frozen review scope"],
+    ["an invented file under a scoped directory", present({ kind: "line", file: "src/invented.ts", line: 1 }),
+      "the frozen snapshot holds no file src/invented.ts"],
+    ["a line of a file that does not exist", resolved({ kind: "line", file: "gone.ts", line: 1 }),
+      'gone.ts does not exist in the frozen snapshot; cite it as "absent-file"'],
+    ["a file said to be absent that exists", resolved({ kind: "absent-file", file: "src/a.ts" }),
+      "src/a.ts exists in the frozen snapshot"],
+    ["an absent file the snapshot never named", resolved({ kind: "absent-file", file: "src/invented.ts" }),
+      "the frozen snapshot holds no file src/invented.ts"],
+    ["an absent file outside the scope", resolved({ kind: "absent-file", file: "lib/b.ts" }),
+      "lib/b.ts is outside the frozen review scope"],
+    ["removed code the file still holds", resolved({ kind: "removed-code", file: "src/a.ts", text: "two" }),
+      "src/a.ts still contains that code"],
+    ["removed code of a binary file", resolved({ kind: "removed-code", file: "logo.png", text: "two" }),
+      "logo.png is a binary file, so its text cannot be compared; cite a line of it"],
+    ["removed code outside the scope", resolved({ kind: "removed-code", file: "lib/b.ts", text: "two" }),
+      "lib/b.ts is outside the frozen review scope"],
+  ])("refuses %s", (_name, verdict, problem) => {
+    expect(problemsOf(verdict)).toEqual([problem]);
+  });
+
+  it("admits the prior Finding's own file as gone when its scoped directory no longer lists it, and no other such file", () => {
+    // `src` is in the scope as a directory: the snapshot lists each file it holds, so a deleted one has no entry.
+    const deleted = resolved({ kind: "absent-file", file: "src/deleted.ts" });
+    const removed = resolved({ kind: "removed-code", file: "src/deleted.ts", text: "four" });
+    expect(problemsOf(deleted, "src/deleted.ts")).toEqual([]);
+    expect(problemsOf(removed, "src/deleted.ts")).toEqual([]);
+    expect(problemsOf(present({ kind: "line", file: "src/deleted.ts", line: 1 }), "src/deleted.ts")).toEqual([
+      'src/deleted.ts does not exist in the frozen snapshot; cite it as "absent-file"']);
+    for (const verdict of [deleted, removed]) {
+      expect(problemsOf(verdict, "src/a.ts")).toEqual(["the frozen snapshot holds no file src/deleted.ts"]);
+      expect(problemsOf(verdict, null)).toEqual(["the frozen snapshot holds no file src/deleted.ts"]);
+    }
+  });
+
+  it("admits a place outside the scope only in the file the prior Finding itself names", () => {
+    const outside = present({ kind: "outside-scope", file: "lib/b.ts", line: 7 });
+    expect(problemsOf(outside, "lib/b.ts")).toEqual([]);
+    expect(problemsOf(resolved({ kind: "outside-scope", file: "lib/b.ts", line: null }), "lib/b.ts")).toEqual([]);
+    expect(problemsOf(outside, "lib/c.ts")).toEqual([
+      "lib/b.ts is neither in the frozen review scope nor the file this prior Finding names (lib/c.ts)"]);
+    expect(problemsOf(outside, null)).toEqual([
+      "lib/b.ts is neither in the frozen review scope nor the file this prior Finding names (it names none)"]);
+    expect(problemsOf(present({ kind: "outside-scope", file: "src/a.ts", line: 1 }), "src/a.ts")).toEqual([
+      "src/a.ts is in the frozen review scope; cite it by its line, or as absent when it does not exist"]);
+  });
+});
+
+describe("a finding's references", () => {
+  it.each<[string, ContractCitation]>([
+    ["a heading of a document in the scope", { kind: "document", file: "docs/rules.md", section: "Parse, don't validate" }],
+    ["a document outside the scope", { kind: "document", file: "rules/architecture.md", section: "Immutability" }],
+    ["a listed requirement", { kind: "requirement", id: "AS-002" }],
+    ["a contract in a file outside the scope", { kind: "outside-scope", file: "lib/b.ts", line: 9 }],
+    ["a contract with no repository address", { kind: "unanchored", source: "ECMAScript Array.prototype.sort" }],
+  ])("admits %s", (_name, contract) => {
+    expect(contractProblems(contract)).toEqual([]);
+  });
+
+  it("admits a well-formed requirement when the request was issued no Spec Index", () => {
+    expect(contractProblems({ kind: "requirement", id: "FR-999" }, { requirements: { kind: "not-issued" } })).toEqual([]);
+  });
+
+  it.each<[string, ContractCitation, string]>([
+    ["a heading the document does not have", { kind: "document", file: "docs/rules.md", section: "Body." },
+      'docs/rules.md has no heading "Body."'],
+    ["a scoped document that does not exist", { kind: "document", file: "gone.ts", section: "Rules" },
+      'gone.ts does not exist in the frozen snapshot; cite it as "absent-file"'],
+    ["a binary document", { kind: "document", file: "logo.png", section: "Rules" },
+      "logo.png is a binary file, so its text cannot be compared; cite a line of it"],
+    ["a requirement the Spec Index does not list", { kind: "requirement", id: "FR-009" },
+      "FR-009 is not an ID of the specification this review was issued"],
+    ["a scoped file cited as outside the scope", { kind: "outside-scope", file: "src/a.ts", line: 1 },
+      "src/a.ts is in the frozen review scope; cite it by its line, or as absent when it does not exist"],
+    ["a line past the end", { kind: "line", file: "src/a.ts", line: 9 },
+      "src/a.ts has 3 line(s) in the frozen snapshot, so it has no line 9"],
+  ])("refuses %s", (_name, contract, problem) => {
+    expect(contractProblems(contract)).toEqual([problem]);
+  });
+
+  it("checks an advisory's basis when it has one, and needs none", () => {
+    const { basis } = critical({ kind: "line", file: "src/a.ts", line: 99 }) as Extract<ReviewerDraftV6, { severity: "critical" }>;
+    const advisory: ReviewerDraftV6 = { severity: "advisory", file: null, line: null, claim: "Tidy.", reason: "Clearer." };
+    expect(citationDefects({ findings: [advisory] }, source(), new Map())).toEqual([]);
+    expect(citationDefects({ findings: [advisory, { ...advisory, basis }] }, source(), new Map())).toMatchObject([
+      { path: "/findings/1/basis/evidence/reference", subject: { kind: "new-finding", index: 1 } }]);
+  });
+});
+
+describe("the refusal", () => {
+  const defects = citationDefects({
+    findings: [critical({ kind: "line", file: "src/a.ts", line: 40 }, { kind: "requirement", id: "FR-009" })],
+    prior_findings: {
+      "a/b-1": present({ kind: "line", file: "src/a.ts", line: 1 }, { kind: "line", file: "src/x.ts", line: 2 }),
+      "b-1": resolved({ kind: "removed-code", file: "src/a.ts", text: "one" }),
+    },
+  }, source(), new Map());
+
+  it("carries every defect, priors first, each with its place, its claim and the citation", () => {
+    expect(defects.map(({ path, subject, citation }) => ({ path, subject, citation }))).toEqual([
+      { path: "/prior_findings/a~1b-1/counterEvidence/1", subject: { kind: "prior-finding", findingId: "a/b-1" }, citation: { kind: "line", file: "src/x.ts", line: 2 } },
+      { path: "/prior_findings/b-1/fixedAt/0", subject: { kind: "prior-finding", findingId: "b-1" }, citation: { kind: "removed-code", file: "src/a.ts", text: "one" } },
+      { path: "/findings/0/basis/evidence/reference", subject: { kind: "new-finding", index: 0 }, citation: { kind: "line", file: "src/a.ts", line: 40 } },
+      { path: "/findings/0/basis/violatedContract/reference", subject: { kind: "new-finding", index: 0 }, citation: { kind: "requirement", id: "FR-009" } },
+    ]);
+  });
+
+  it("names every one in its message, with the finding ID and the citation", () => {
+    const [head, ...tail] = defects;
+    expect(invalidCitations([head!, ...tail])).toEqual({
+      kind: "reviewer-protocol-failed", code: "invalid-citation", path: "/prior_findings/a~1b-1/counterEvidence/1", defects,
+      message: "4 citation(s) do not hold against what this review was issued. Correct each one; never invent a place. " +
+        "prior Finding a/b-1 counterEvidence[1] cites src/x.ts:2: the frozen snapshot holds no file src/x.ts; " +
+        "prior Finding b-1 fixedAt[0] cites removed code in src/a.ts: src/a.ts still contains that code; " +
+        "findings[0] evidence.reference cites src/a.ts:40: src/a.ts has 3 line(s) in the frozen snapshot, so it has no line 40; " +
+        "findings[0] violatedContract.reference cites requirement FR-009: FR-009 is not an ID of the specification this review was issued",
+    });
+  });
+
+  it("counts what its bound leaves out, and never more than the bound", () => {
+    const file = `src/${"x".repeat(200)}.ts`;
+    const many = citationDefects({ findings: [], prior_findings: Object.fromEntries(Array.from({ length: 40 }, (_, index) =>
+      [`r-${index}`, present({ kind: "line", file, line: 1 })])) }, source(), new Map());
+    const [head, ...tail] = many;
+    const { message, defects: carried } = invalidCitations([head!, ...tail]);
+    expect(carried).toHaveLength(40);
+    expect(message).toMatch(/ \(and \d+ more\)$/);
+    expect(new TextEncoder().encode(message).length).toBeLessThan(2_400);
+  });
+
+  it("names every reference form it can carry", () => {
+    const said = (citation: ReviewCitation): string => invalidCitations([{
+      path: "/x", subject: { kind: "new-finding", index: 0 }, citation, problem: "p" }]).message;
+    expect(said({ kind: "absent-file", file: "a.ts" })).toContain("cites absent file a.ts: p");
+    expect(said({ kind: "outside-scope", file: "a.ts", line: 3 })).toContain("cites a.ts:3 outside the scope: p");
+    expect(said({ kind: "outside-scope", file: "a.ts", line: null })).toContain("cites a.ts outside the scope: p");
+    expect(said({ kind: "document", file: "a.md", section: "One\nTwo" })).toContain('cites a.md section "One Two": p');
+    expect(said({ kind: "unanchored", source: "HTTP" })).toContain('cites "HTTP": p');
+  });
+});
+
+describe("laws", () => {
+  const paths = fc.constantFrom("docs/rules.md", "gone.ts", "src/a.ts", "src/empty.ts", "src/open.ts", "src/new.ts", "lib/b.ts", "srcs/a.ts");
+  const lines = new Map([["docs/rules.md", 5], ["src/a.ts", 3], ["src/empty.ts", 1], ["src/open.ts", 2], ["logo.png", 2]]);
+
+  it("no line is ever admitted outside the issued scope or past its file's end", () => {
+    fc.assert(fc.property(paths, fc.integer({ min: 1, max: 9 }), (file, line) => {
+      const admitted = problemsOf(present({ kind: "line", file, line })).length === 0;
+      expect(admitted).toBe(line <= (lines.get(file) ?? 0));
+    }));
+  });
+
+  it("a verdict never cites a file that is neither issued nor the prior Finding's own", () => {
+    fc.assert(fc.property(paths, fc.option(paths, { nil: null }), fc.option(fc.integer({ min: 1, max: 9 }), { nil: null }), (file, own, line) => {
+      const admitted = problemsOf(resolved({ kind: "outside-scope", file, line }), own).length === 0;
+      expect(admitted).toBe(file === own && (file === "lib/b.ts" || file === "srcs/a.ts"));
+    }));
+  });
+
+  it("a file's line count is the lines its text splits into, for any text", () => {
+    fc.assert(fc.property(fc.array(fc.constantFrom("a", "", "\r", "é"), { minLength: 1, maxLength: 8 }), fc.boolean(), (rows, closed) => {
+      const content = rows.join("\n") + (closed ? "\n" : "");
+      const count = Math.max(1, content.endsWith("\n") ? content.split("\n").length - 1 : content.split("\n").length);
+      const files = new Map<string, CitableFile>([["src/t.ts", text(content)], ["src/b.ts", { kind: "binary", bytes: new TextEncoder().encode(content) }]]);
+      for (const file of ["src/t.ts", "src/b.ts"]) {
+        expect(problemsOf(present({ kind: "line", file, line: count }), null, { files })).toEqual([]);
+        expect(problemsOf(present({ kind: "line", file, line: count + 1 }), null, { files })).toHaveLength(1);
+      }
+    }));
+  });
+});

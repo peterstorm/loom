@@ -62,10 +62,12 @@ function historyProblem(row: StandaloneLineageRow): boolean {
     .exhaustive());
 }
 
-export function findingOf(row: StandaloneLineageRow): Finding {
-  return "draft" in row.finding
-    ? canonicalRecord({ ...row.finding.draft, protocolVersion: 2, id: row.finding.id, agent: row.finding.agent })
-    : row.finding;
+export function findingOf({ finding }: StandaloneLineageRow): Finding {
+  if (!("draft" in finding)) return finding;
+  const { id, agent } = finding;
+  return finding.protocolVersion === 6
+    ? canonicalRecord({ ...finding.draft, protocolVersion: finding.protocolVersion, id, agent })
+    : canonicalRecord({ ...finding.draft, protocolVersion: finding.protocolVersion, id, agent });
 }
 
 /** Bounded immutable data reader. Its output cannot be substituted for an authenticated source. */
@@ -93,7 +95,11 @@ export function parseStandaloneLineageInventory(bytes: Uint8Array): DomainResult
 
 /** The retained form of an attributed Finding under its Finding Origin role. */
 export function storedFinding(finding: Finding, agent: FindingOrigin["role"]): StandaloneLineageRow["finding"] {
-  if (finding.protocolVersion !== 2) return canonicalRecord({ ...finding, agent });
+  if (finding.protocolVersion === undefined) return canonicalRecord({ ...finding, agent });
+  if (finding.protocolVersion === 6) {
+    const { id, protocolVersion, agent: _agent, ...draft } = finding;
+    return canonicalRecord({ id, agent, protocolVersion, draft });
+  }
   const { id, protocolVersion, agent: _agent, ...draft } = finding;
   return canonicalRecord({ id, agent, protocolVersion, draft });
 }

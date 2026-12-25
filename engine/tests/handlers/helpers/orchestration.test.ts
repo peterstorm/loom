@@ -15,7 +15,7 @@ import {
 } from "../../../src/handlers/helpers/orchestration";
 import { captureKey } from "../../../src/core/harness-capture";
 import {
-  REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PROTOCOL_V2, WAVE_REVIEWER_PROTOCOL_V5, parseWaveReviewerProtocolDescriptor, type ReviewerDraftV2,
+  REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, parseWaveReviewerProtocolDescriptor, type ReviewerDraftV2,
 } from "../../../src/core/reviewer-contract";
 import { type GateDeps } from "../../../src/core/wave-gate-checks";
 import { BASE_WAVE_REVIEW_AGENTS } from "../../../src/core/agent-catalog-projections";
@@ -75,6 +75,7 @@ import {
   type TaskFixtureInput,
 } from "../../fixtures/task-lifecycle";
 import { issuedDescriptorWavePayload } from "../../fixtures/wave-reviewer-payload";
+import { standalonePayload } from "../../fixtures/cited-review";
 import { specCheckFooter } from "../../fixtures/spec-check-footer";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 
@@ -85,7 +86,7 @@ const CLI = join(ENGINE, "src", "cli.ts");
 const cleanup: string[] = [];
 
 function currentStandaloneCritical(file: string, claim: string): string {
-  return JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [currentCritical(file, claim)] });
+  return standalonePayload([currentCritical(file, claim)]);
 }
 function currentCritical(file: string, claim: string): ReviewerDraftV2 {
   const example = REVIEWER_PAYLOAD_EXAMPLE_V2.findings[0];
@@ -94,19 +95,25 @@ function currentCritical(file: string, claim: string): ReviewerDraftV2 {
 }
 /**
  * The payload a protected current Review Run's own descriptor admits
- * (ADR-0084, ADR-0128): v5 for a freshly started Wave Gate, v2 or v4 for one
- * registered before it. The run is read from the State File, so its descriptor is wire
- * data; a run without one is a legacy run and has no JSON payload at all.
+ * (ADR-0084, ADR-0128, ADR-0180): v6 for a freshly started Wave Gate, an older
+ * one for a run registered before it. The run is read from the State File, so its descriptor is wire
+ * data; a run without one is a legacy run and has no JSON payload at all. A
+ * verdict cites the first file the run's scope froze, as `judged.root` holds it.
  */
 function currentWavePayload(
-  run: Readonly<{ generation: number; packet_id: string; reviewer_protocol?: unknown }>,
+  run: Readonly<{ generation: number; packet_id: string; reviewer_protocol?: unknown; workspace_scope?: readonly string[] }>,
   findings: readonly ReviewerDraftV2[] = [],
-  priors: readonly Readonly<{ finding_id: string; verdict: string; reason: string }>[] = [],
+  judged: Readonly<{ root: string; verdicts: readonly Readonly<{ finding_id: string; verdict: string; reason: string }>[] }> | null = null,
 ): string {
   const descriptor = parseWaveReviewerProtocolDescriptor(run.reviewer_protocol);
   if (!descriptor.ok) throw new Error(`fixture requires a current Wave Review Run descriptor: ${descriptor.error.message}`);
-  return issuedDescriptorWavePayload(descriptor.value, () => ({ packetId: run.packet_id, generation: run.generation }),
-    { prior_findings: priors, findings });
+  return issuedDescriptorWavePayload(descriptor.value, {
+    identity: () => ({ packetId: run.packet_id, generation: run.generation }),
+    place: () => {
+      const file = run.workspace_scope?.[0] ?? "no-scope-recorded";
+      return judged !== null && existsSync(join(judged.root, file)) ? { kind: "line", file, line: 1 } : { kind: "absent-file", file };
+    },
+  }, { prior_findings: judged?.verdicts ?? [], findings });
 }
 
 /**
@@ -348,6 +355,37 @@ async function resumedSingleRetry(root: string, runsRoot: string, runDir: string
   expect(retry.kind, resumed.stdout).toBe("spawn-batch");
   expect(retry.requests).toHaveLength(1);
   return retry;
+}
+
+/** A standalone run over one changed file whose first reviewer raised one critical, `claim`, and whose others raised none. */
+async function standaloneRunWithOneCritical(root: string, name: string, claim: string) {
+  writeFileSync(join(root, "a.txt"), "changed\n");
+  const runsRoot = canonicalTempDir(`loom-${name}-runs-`);
+  cleanup.push(runsRoot);
+  const runDir = join(runsRoot, `run.${name}`);
+  mkdirSync(runDir);
+  const started = await runCli(["start", "standalone-review", "--runs-root", runsRoot, "--run", runDir],
+    JSON.stringify({ kind: "all", files: ["a.txt"], dryRun: false }), root);
+  expect(started.status, started.stderr).toBe(0);
+  const initial = JSON.parse(started.stdout) as { requests: readonly { authority: AgentRequestAuthority }[] };
+  const opened = openRunDirectory(runsRoot, runDir);
+  if (!opened.ok) throw new Error(opened.error.message);
+  for (const [index, { authority }] of initial.requests.entries()) {
+    const payload = index === 0 ? currentStandaloneCritical("a.txt", claim) : standalonePayload();
+    expect((await captureReviewedTranscript(opened.value, authority, [...Buffer.from(payload)])).ok).toBe(true);
+  }
+  return { runsRoot, runDir, opened };
+}
+
+/** The same run with its Refutation Panel issued: three verifier requests, as `resume` prints them. */
+async function standaloneRefutationPanel(root: string, name: string, claim: string) {
+  const run = await standaloneRunWithOneCritical(root, name, claim);
+  const resumed = await runCli(["resume", "--runs-root", run.runsRoot, "--run", run.runDir], "", root);
+  expect(resumed.status, resumed.stderr).toBe(0);
+  const panel = JSON.parse(resumed.stdout) as { kind: string; requests: readonly { authority: AgentRequestAuthority }[] };
+  expect(panel.kind).toBe("spawn-batch");
+  expect(panel.requests).toHaveLength(3);
+  return { ...run, panel };
 }
 
 // --- status -----------------------------------------------------------------
@@ -707,7 +745,7 @@ describe("prepareOrphanedWaveGateRecovery", () => {
     if (!prepared.ok) throw new Error(prepared.message);
     const { registration } = prepared.value;
     if (registration.schemaVersion !== 2) throw new Error("orphan recovery must register a schema-2 Wave Gate");
-    expect(registration.reviewerProtocol).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
+    expect(registration.reviewerProtocol).toEqual(REVIEWER_PROTOCOL_V6);
     expect(registration.reviewerProtocol).not.toEqual(REVIEWER_PROTOCOL_V2);
   });
 
@@ -849,9 +887,9 @@ describe("orchestration CLI", () => {
     for (const { authority } of action.requests) {
       const run = graph.tasks[0]!.review_run!;
       const raw = authority.role === "spec-check-invoker" ? specCheckFooter()
-        : currentWavePayload(run, [], run.prior_finding_ids.map((finding_id) => ({
+        : currentWavePayload(run, [], { root, verdicts: run.prior_finding_ids.map((finding_id) => ({
           finding_id, verdict: "still_present", reason: "Scripted fixture prior remains present",
-        })));
+        })) });
       expect((await captureReviewedTranscript(opened.value, authority, [...Buffer.from(raw)])).ok).toBe(true);
     }
     return resumeWaveFixture(root, runsRoot, runDir, catalog);
@@ -1591,7 +1629,7 @@ describe("orchestration CLI", () => {
     expect(JSON.parse(Buffer.from(frozenSource!.bytes).toString("utf8"))).toEqual(frozenPayload);
 
     const criticalTranscript = currentStandaloneCritical("src/new-production.ts", "New production defect");
-    const cleanTranscript = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+    const cleanTranscript = standalonePayload();
     for (const [index, request] of action.requests.entries()) {
       const transcript = index === 0 ? criticalTranscript : cleanTranscript;
       expect((await captureReviewedTranscript(opened.value, request.authority, [...Buffer.from(transcript)])).ok).toBe(true);
@@ -1628,7 +1666,7 @@ describe("orchestration CLI", () => {
         : claudeChildRequests(runAt(runsRoot, "run.panel-route"), requests);
       const started = { ...printed, requests: await dispatched(printed.requests) };
       const criticalTranscript = currentStandaloneCritical("README.md", "Panel route defect");
-      const cleanTranscript = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+      const cleanTranscript = standalonePayload();
       for (const [index, { authority }] of started.requests.entries()) {
         expect((await captureReviewedTranscript(opened.value, authority, [...Buffer.from(index === 0 ? criticalTranscript : cleanTranscript)])).ok).toBe(true);
       }
@@ -1645,7 +1683,7 @@ describe("orchestration CLI", () => {
     // descriptors, the Claude Code parent's do not.
     for (const { authority, task } of emission.started.requests) {
       expect(authority.role).not.toBe("review-verifier-agent");
-      expect(parseEmissionDescriptor(task)).toMatchObject({ kind: "issued", binding: { version: "v2" } });
+      expect(parseEmissionDescriptor(task)).toMatchObject({ kind: "issued", binding: { version: "v6" } });
       expect(task).toContain("calling the exact tool loom_emit_reviewer_payload exactly once");
     }
     for (const { task } of extraction.started.requests) {
@@ -1836,11 +1874,11 @@ describe("orchestration CLI", () => {
     const beforeSubmission = readFileSync(statePath);
     // A freshly started Wave Gate issues v5 (ADR-0084, ADR-0128): the payload carries no
     // packet identity, so the refusal below comes from the protected slot join.
-    expect(protectedGraph.tasks[0]?.review_run?.["reviewer_protocol"]).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
+    expect(protectedGraph.tasks[0]?.review_run?.["reviewer_protocol"]).toEqual(REVIEWER_PROTOCOL_V6);
     const submitted = (await runCli([
       "submit", "--runs-root", runsRoot, "--run", runDir,
       "--request", reviewer.requestId, "--slot", reviewer.slotId, "--attempt", "1",
-    ], currentWavePayload({ generation: 0, packet_id: "f".repeat(64), reviewer_protocol: WAVE_REVIEWER_PROTOCOL_V5 }), root));
+    ], currentWavePayload({ generation: 0, packet_id: "f".repeat(64), reviewer_protocol: REVIEWER_PROTOCOL_V6 }), root));
 
     expect(submitted.status).not.toBe(0);
     expect(submitted.stderr).toContain("does not belong to Task T1's exact current Review Packet slot");
@@ -2006,7 +2044,7 @@ describe("orchestration CLI", () => {
       expect(text).toContain("unchanged reviewer-payload-schema");
       expect(text).toContain("reviewer-impact-rubric");
       const schema = retryPacket.value.fixedContext.find(({ label }) => label === "reviewer-payload-schema");
-      // v5 (ADR-0128): the request's schema names each issued prior as a required key.
+      // Since v5 (ADR-0128) the request's schema names each issued prior as a required key.
       for (const { id } of packetAuthority.task?.priorFindings ?? []) expect(Buffer.from(schema!.bytes).toString()).toContain(JSON.stringify(id));
       expect(Buffer.from(schema!.bytes).toString()).toContain('"verdict"');
       const requestTask = recovery.requests.find(({ authority: candidate }) =>
@@ -2041,9 +2079,9 @@ describe("orchestration CLI", () => {
       tasks: readonly { review_run?: { generation: number; packet_id: string; prior_finding_ids: readonly string[] } }[];
     }).tasks[0]?.review_run;
     expect(active).toBeDefined();
-    const reviewerTranscript = currentWavePayload(active!, [], active!.prior_finding_ids.map((finding_id) => ({
+    const reviewerTranscript = currentWavePayload(active!, [], { root, verdicts: active!.prior_finding_ids.map((finding_id) => ({
       finding_id, verdict: "still_present", reason: "The current packet still contains the behavior",
-    })));
+    })) });
     // Simulate a crash after durable attempt-2 capture but before semantic
     // application. Resume must reconcile that exact transcript, not exhaust it.
     const crashWindow = recovery.requests[0]!.authority;
@@ -2170,9 +2208,9 @@ describe("orchestration CLI", () => {
     const specCheckOf = (batch: readonly { authority: AgentRequestAuthority }[]) =>
       batch.find(({ authority }) => authority.role === "spec-check-invoker")!.authority;
     const acceptedReviewerTranscript = (run: { generation: number; packet_id: string; prior_finding_ids: readonly string[] }): string =>
-      currentWavePayload(run, [], run.prior_finding_ids.map((finding_id) => ({
+      currentWavePayload(run, [], { root, verdicts: run.prior_finding_ids.map((finding_id) => ({
         finding_id, verdict: "resolved_by_remediation", reason: "verified fixed in this packet",
-      })));
+      })) });
     const specFailureOutput = [
       "SPEC_CHECK_WAVE: 1",
       "SPEC_CHECK_CRITICAL_COUNT: 0",
@@ -2597,13 +2635,13 @@ describe("orchestration CLI", () => {
     expect(startedGraph.active_wave_gate.runsRoot).toBe(runsRoot);
     const acceptedPartialClaim = "preserve accepted partial packet finding";
     const partialRequest = initial.requests.find(({ authority }) => authority.role === "code-reviewer")!.authority;
-    expect(startedGraph.tasks[0]!.review_run["reviewer_protocol"]).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
+    expect(startedGraph.tasks[0]!.review_run["reviewer_protocol"]).toEqual(REVIEWER_PROTOCOL_V6);
     const partial = (await runCli(["submit", "--runs-root", runsRoot, "--run", oldRun,
       "--request", partialRequest.requestId, "--slot", partialRequest.slotId, "--attempt", "1"],
       currentWavePayload({ generation: startedGraph.tasks[0]!.review_generation, packet_id: oldPacketId,
-        reviewer_protocol: WAVE_REVIEWER_PROTOCOL_V5 }, [
+        reviewer_protocol: REVIEWER_PROTOCOL_V6, workspace_scope: ["src/x.ts"] }, [
         { severity: "advisory", file: "src/x.ts", line: 4, claim: acceptedPartialClaim, reason: "Scripted partial improvement" },
-      ], [{ finding_id: activeFinding.id, verdict: "still_present", reason: "still present in partial evidence" }]), root));
+      ], { root, verdicts: [{ finding_id: activeFinding.id, verdict: "still_present", reason: "still present in partial evidence" }] }), root));
     expect(partial.status, partial.stderr).toBe(0);
 
     const replacementRun = join(runsRoot, "run.wave-orphan-replacement");
@@ -2703,8 +2741,8 @@ describe("orchestration CLI", () => {
     expect(batch.requests).toHaveLength(1 + BASE_WAVE_REVIEW_AGENTS.length);
     expect(batch.requests.every(({ authority }) =>
       authority.runId === "run.wave-orphan-replacement" && authority.attempt === 1)).toBe(true);
-    // ADR-0084, ADR-0128: the replacement is a new registration and issues v5.
-    expect(JSON.parse(readFileSync(join(replacementRun, "program.json"), "utf8")).reviewerProtocol).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
+    // ADR-0180: the replacement is a new registration and issues v6.
+    expect(JSON.parse(readFileSync(join(replacementRun, "program.json"), "utf8")).reviewerProtocol).toEqual(REVIEWER_PROTOCOL_V6);
 
     const after = JSON.parse(readFileSync(statePath, "utf8")) as {
       spec_check?: unknown;
@@ -2922,9 +2960,9 @@ describe("orchestration CLI", () => {
     };
     expect(replacement.kind).toBe("spawn-batch");
     expect(replacement.runId).toBe("run.wave-replacement");
-    // ADR-0084, ADR-0128: replacing an archived v1 run registers the current Wave protocol, v5.
+    // ADR-0084, ADR-0180: replacing an archived v1 run registers the current protocol, v6.
     expect(JSON.parse(readFileSync(join(replacementRun, "program.json"), "utf8"))).toMatchObject({
-      schemaVersion: 2, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5,
+      schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V6,
     });
     expect(replacement.requests).toHaveLength(1 + BASE_WAVE_REVIEW_AGENTS.length);
     expect(replacement.requests.every(({ authority }) => authority.runId === "run.wave-replacement" && authority.attempt === 1)).toBe(true);
@@ -3377,23 +3415,7 @@ describe("orchestration CLI", () => {
 
   it("publishes standalone refutation attempt 2 after a malformed attempt-1 verdict", async () => {
     const root = repository();
-    writeFileSync(join(root, "a.txt"), "changed\n");
-    const runsRoot = canonicalTempDir("loom-standalone-refutation-retry-runs-");
-    cleanup.push(runsRoot);
-    const runDir = join(runsRoot, "run.standalone-refutation-retry");
-    mkdirSync(runDir);
-    const started = (await runCli([
-      "start", "standalone-review", "--runs-root", runsRoot, "--run", runDir,
-    ], JSON.stringify({ kind: "all", files: ["a.txt"], dryRun: false }), root));
-    expect(started.status, started.stderr).toBe(0);
-    const initial = JSON.parse(started.stdout) as { requests: readonly { authority: AgentRequestAuthority }[] };
-    const opened = openRunDirectory(runsRoot, runDir);
-    if (!opened.ok) throw new Error(opened.error.message);
-    const critical = currentStandaloneCritical("a.txt", "retry finding");
-    const clean = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
-    for (const [index, request] of initial.requests.entries()) {
-      expect((await captureReviewedTranscript(opened.value, request.authority, [...Buffer.from(index === 0 ? critical : clean)])).ok).toBe(true);
-    }
+    const { runsRoot, runDir, opened } = await standaloneRunWithOneCritical(root, "standalone-refutation-retry", "retry finding");
     const panelResult = (await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root));
     expect(panelResult.status, panelResult.stderr).toBe(0);
     const panel = await piDispatchedSpawnBatch(freshPiSession(root), panelResult.stdout);
@@ -3442,30 +3464,7 @@ describe("orchestration CLI", () => {
 
   it("advances a capture-rejected refutation attempt 1 to its attempt-2 retry and completes the run", async () => {
     const root = repository();
-    writeFileSync(join(root, "a.txt"), "changed\n");
-    const runsRoot = canonicalTempDir("loom-standalone-refutation-tombstone-runs-");
-    cleanup.push(runsRoot);
-    const runDir = join(runsRoot, "run.standalone-refutation-tombstone");
-    mkdirSync(runDir);
-    const started = (await runCli([
-      "start", "standalone-review", "--runs-root", runsRoot, "--run", runDir,
-    ], JSON.stringify({ kind: "all", files: ["a.txt"], dryRun: false }), root));
-    expect(started.status, started.stderr).toBe(0);
-    const initial = JSON.parse(started.stdout) as { requests: readonly { authority: AgentRequestAuthority }[] };
-    const opened = openRunDirectory(runsRoot, runDir);
-    if (!opened.ok) throw new Error(opened.error.message);
-    const critical = currentStandaloneCritical("a.txt", "tombstone finding");
-    const clean = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
-    for (const [index, request] of initial.requests.entries()) {
-      expect((await captureReviewedTranscript(opened.value, request.authority, [...Buffer.from(index === 0 ? critical : clean)])).ok).toBe(true);
-    }
-    const panelResult = (await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root));
-    expect(panelResult.status, panelResult.stderr).toBe(0);
-    const panel = JSON.parse(panelResult.stdout) as {
-      kind: string; requests: readonly { authority: AgentRequestAuthority }[];
-    };
-    expect(panel.kind).toBe("spawn-batch");
-    expect(panel.requests).toHaveLength(3);
+    const { runsRoot, runDir, opened, panel } = await standaloneRefutationPanel(root, "standalone-refutation-tombstone", "tombstone finding");
     // Two slots produce valid verdicts; the third reproduces the harness
     // runtime's exact durable state for a child that exited without a final
     // payload: the capture runtime persistently rejects the attempt AND the
@@ -3535,30 +3534,7 @@ describe("orchestration CLI", () => {
 
   it("terminalizes the refutation panel when the attempt-2 capture is terminally rejected", async () => {
     const root = repository();
-    writeFileSync(join(root, "a.txt"), "changed\n");
-    const runsRoot = canonicalTempDir("loom-standalone-refutation-attempt2-tombstone-runs-");
-    cleanup.push(runsRoot);
-    const runDir = join(runsRoot, "run.standalone-refutation-attempt2-tombstone");
-    mkdirSync(runDir);
-    const started = (await runCli([
-      "start", "standalone-review", "--runs-root", runsRoot, "--run", runDir,
-    ], JSON.stringify({ kind: "all", files: ["a.txt"], dryRun: false }), root));
-    expect(started.status, started.stderr).toBe(0);
-    const initial = JSON.parse(started.stdout) as { requests: readonly { authority: AgentRequestAuthority }[] };
-    const opened = openRunDirectory(runsRoot, runDir);
-    if (!opened.ok) throw new Error(opened.error.message);
-    const critical = currentStandaloneCritical("a.txt", "doomed finding");
-    const clean = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
-    for (const [index, request] of initial.requests.entries()) {
-      expect((await captureReviewedTranscript(opened.value, request.authority, [...Buffer.from(index === 0 ? critical : clean)])).ok).toBe(true);
-    }
-    const panelResult = (await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root));
-    expect(panelResult.status, panelResult.stderr).toBe(0);
-    const panel = JSON.parse(panelResult.stdout) as {
-      kind: string; requests: readonly { authority: AgentRequestAuthority }[];
-    };
-    expect(panel.kind).toBe("spawn-batch");
-    expect(panel.requests).toHaveLength(3);
+    const { runsRoot, runDir, opened, panel } = await standaloneRefutationPanel(root, "standalone-refutation-attempt2-tombstone", "doomed finding");
     // Two slots produce valid verdicts; the third is terminally rejected on
     // attempt 1 — the harness tombstones it and journals the audited event,
     // and no bytes ever land.
@@ -3632,23 +3608,7 @@ describe("orchestration CLI", () => {
    */
   async function standaloneRunWithRetiredRefutationPanel(name: string) {
     const root = repository();
-    writeFileSync(join(root, "a.txt"), "changed\n");
-    const runsRoot = canonicalTempDir(`loom-${name}-runs-`);
-    cleanup.push(runsRoot);
-    const runDir = join(runsRoot, `run.${name}`);
-    mkdirSync(runDir);
-    const started = (await runCli([
-      "start", "standalone-review", "--runs-root", runsRoot, "--run", runDir,
-    ], JSON.stringify({ kind: "all", files: ["a.txt"], dryRun: false }), root));
-    expect(started.status, started.stderr).toBe(0);
-    const initial = JSON.parse(started.stdout) as { requests: readonly { authority: AgentRequestAuthority }[] };
-    const opened = openRunDirectory(runsRoot, runDir);
-    if (!opened.ok) throw new Error(opened.error.message);
-    const critical = currentStandaloneCritical("a.txt", "retired-route finding");
-    const clean = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
-    for (const [index, request] of initial.requests.entries()) {
-      expect((await captureReviewedTranscript(opened.value, request.authority, [...Buffer.from(index === 0 ? critical : clean)])).ok).toBe(true);
-    }
+    const { runsRoot, runDir, opened } = await standaloneRunWithOneCritical(root, name, "retired-route finding");
 
     const panel = await withFixturePiSession(root, async () => {
       const raw = opened.value.readProgramRegistration();
@@ -3785,7 +3745,7 @@ describe("orchestration CLI", () => {
     expect(action.kind).toBe("spawn-batch");
     const opened = openRunDirectory(runsRoot, runDir);
     if (!opened.ok) throw new Error(opened.error.message);
-    const transcript = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+    const transcript = standalonePayload();
     for (const request of action.requests) {
       expect((await captureReviewedTranscript(opened.value, request.authority, [...Buffer.from(transcript)])).ok).toBe(true);
     }
@@ -3814,7 +3774,7 @@ describe("orchestration CLI", () => {
     const action = JSON.parse(started.stdout) as { requests: readonly { authority: AgentRequestAuthority }[] };
     const opened = openRunDirectory(runsRoot, runDir);
     if (!opened.ok) throw new Error(opened.error.message);
-    const transcript = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+    const transcript = standalonePayload();
     for (const { authority } of action.requests) {
       expect((await captureReviewedTranscript(opened.value, authority, [...Buffer.from(transcript)])).ok).toBe(true);
     }
@@ -3858,7 +3818,7 @@ describe("orchestration CLI", () => {
         diagnostic: "no-final-payload: result carried no final text payload",
       },
     });
-    const cleanTranscript = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+    const cleanTranscript = standalonePayload();
     for (const { authority } of initial.requests.filter(({ authority }) => authority.requestId !== rejected.requestId)) {
       expect((await captureReviewedTranscript(opened.value, authority, [...Buffer.from(cleanTranscript)])).ok).toBe(true);
     }
@@ -3923,7 +3883,7 @@ describe("orchestration CLI", () => {
     // Reviewers complete cleanly; the run must finish as a normal run would.
     const opened = openRunDirectory(runsRoot, runDir);
     if (!opened.ok) throw new Error(opened.error.message);
-    const transcript = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+    const transcript = standalonePayload();
     for (const { authority } of resumedAction.requests) {
       expect((await captureReviewedTranscript(opened.value, authority, [...Buffer.from(transcript)])).ok).toBe(true);
     }
@@ -3962,7 +3922,7 @@ describe("orchestration CLI", () => {
       if (!started.ok) throw new Error(started.message);
       const action = started.action;
       if (action.kind !== "spawn-batch") throw new Error(`expected spawn-batch, got ${action.kind}`);
-      const transcript = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+      const transcript = standalonePayload();
       for (const request of action.requests) {
         expect((await captureReviewedTranscript(opened.value, request.authority, [...Buffer.from(transcript)])).ok).toBe(true);
       }
@@ -4274,7 +4234,7 @@ describe("orchestration CLI", () => {
         requests: readonly { authority: AgentRequestAuthority }[];
       };
       const request = action.requests[0]!.authority;
-      const transcript = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+      const transcript = standalonePayload();
       const submit = async () => (await runCli([
         "submit", "--runs-root", runsRoot, "--run", "run.idempotent-submit",
         "--request", request.requestId, "--slot", request.slotId, "--attempt", "1",
@@ -4622,7 +4582,7 @@ describe("orchestration CLI", () => {
       if (!opened.ok) throw new Error(opened.error.message);
       const [captured, rejected] = action.requests;
       if (captured === undefined || rejected === undefined) throw new Error("expected at least two reviewer slots");
-      const transcript = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+      const transcript = standalonePayload();
       expect((await captureReviewedTranscript(opened.value, captured.authority, [...Buffer.from(transcript)])).ok).toBe(true);
       expect((await opened.value.rejectCapture(
         rejected.authority,

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
+import { standalonePayload } from "../../../fixtures/cited-review";
 import { facadeParentEnvironment, type FacadeParent } from "../../../fixtures/facade-parent";
 import { disposeFixturePiSessions, withFixturePiSession as runInFixturePiSession } from "../../../fixtures/pi-session";
 import { standaloneOriginReference } from "../../../../src/core/standalone-finding-origin";
@@ -94,10 +95,10 @@ async function sourceFixture(root: string, parent: FacadeParent = "pi", session:
   for (const [index, { authority }] of requests.entries()) {
     await command(root, ["submit", ...flags(root, "source"), "--request", authority.requestId, "--slot", authority.slotId, "--attempt", "1",
       ...readCoverageSubmitArgs(join(root, "runs"), "source", authority)],
-      JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: index === 0 ? [
+      standalonePayload(index === 0 ? [
         { severity: "advisory", file: "README.md", line: 1, claim: "First advisory", reason: "Nonblocking clarity" },
         { severity: "advisory", file: "README.md", line: 1, claim: "Second advisory", reason: "Nonblocking organization" },
-      ] : [] }), parent);
+      ] : []), parent);
   }
   const locator = join(root, "runs", "source");
   const source = { locator, runId: "source", resultDigest: hash(readFileSync(join(locator, "result.json"))) };
@@ -147,7 +148,7 @@ describe.sequential("admitted standalone advisory publication, correction and re
         JSON.stringify({ kind: "simplify", files: ["README.md"], dryRun: false }));
       for (const { authority } of other.requests) {
         await command(root, ["submit", ...flags(root, "other-source"), "--request", authority.requestId,
-          "--slot", authority.slotId, "--attempt", "1", ...readCoverageSubmitArgs(join(root, "runs"), "other-source", authority)], JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] }));
+          "--slot", authority.slotId, "--attempt", "1", ...readCoverageSubmitArgs(join(root, "runs"), "other-source", authority)], standalonePayload());
       }
       const locator = join(root, "runs/other-source");
       const foreign = value(await f.publisher.readStandaloneDispositionSource({ locator, runId: "other-source",
@@ -466,7 +467,7 @@ describe.sequential("admitted standalone advisory publication, correction and re
     const tasksOf = (fixture: Awaited<ReturnType<typeof sourceFixture>>) =>
       (fixture.initial.requests as readonly { authority: AgentRequestAuthority; task: string }[]).map(({ task }) => task);
     for (const task of tasksOf(emission)) {
-      expect(parseEmissionDescriptor(task)).toMatchObject({ kind: "issued", binding: { version: "v2" } });
+      expect(parseEmissionDescriptor(task)).toMatchObject({ kind: "issued", binding: { version: "v6" } });
       expect(task).toContain("calling the exact tool loom_emit_reviewer_payload exactly once");
     }
     for (const task of tasksOf(extraction)) {

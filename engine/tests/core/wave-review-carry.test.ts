@@ -11,14 +11,14 @@ import { dispositionAnchor } from "../../src/core/advisory-anchor";
 import { preserveAcceptedReviewRunFindings, reviewRunError } from "../../src/core/findings";
 import type {
   CurrentAcceptedReviewAuthority,
-  CurrentDraftFinding,
   CurrentReviewRun,
   CurrentReviewRunEvidence,
   IssuedReviewRunSlotAuthority,
+  CitedDraftFinding,
 } from "../../src/core/findings-shape";
 import { captureKey } from "../../src/core/harness-capture";
 import { parseArtifactDigest, parseOrchestrationRunId, type AgentRequestAuthority } from "../../src/core/orchestration-contract";
-import { REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PROTOCOL_V2, WAVE_REVIEWER_PROTOCOL_V5 } from "../../src/core/reviewer-contract";
+import { REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6 } from "../../src/core/reviewer-contract";
 import { reviewedWorkspaceObservation, type ReviewedWorkspaceObservation } from "../../src/core/reviewed-workspace";
 import { prepareExhaustedWaveGateRestart, sameRestartRegistration, type RestartCarryObservation } from "../../src/core/wave-gate-replacement";
 import type { RegisteredWaveGateProgram, WaveReviewCarryAudit } from "../../src/core/wave-gate-program";
@@ -35,6 +35,7 @@ import {
 import { parseTaskGraph } from "../../src/state-file-wire";
 import type { Task, TaskCommonMetadata, TaskGraph } from "../../src/types";
 import type { ReviewerProtocolDescriptor } from "../../src/core/reviewer-contract";
+import { citedDraft } from "../fixtures/cited-review";
 import { findingFixture } from "../fixtures/finding";
 import { activeWaveGateFixture, graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 import { value } from "../fixtures/parse-result";
@@ -62,13 +63,13 @@ function issuedSlot(agent: string, seed: number, attempted: 1 | 2 = 1): IssuedRe
     request_id: `wave-request:${hex(seed, 32)}:${attempted}`, context_digest: hex(seed, 64) };
 }
 
-const CURRENT_CRITICAL: CurrentDraftFinding = {
-  ...REVIEWER_PAYLOAD_EXAMPLE_V2.findings.find(({ severity }) => severity === "critical")!,
-  file: "src/t2.ts", line: 1, protocolVersion: 2,
+const CURRENT_CRITICAL: CitedDraftFinding = {
+  ...citedDraft({ ...REVIEWER_PAYLOAD_EXAMPLE_V2.findings.find(({ severity }) => severity === "critical")!, file: "src/t2.ts", line: 1 }),
+  protocolVersion: 6,
 };
 
-function evidenceFor(slot: IssuedReviewRunSlotAuthority, findings: readonly CurrentDraftFinding[] = []): CurrentReviewRunEvidence {
-  return { protocolVersion: 2, agent: slot.agent, slot_id: slot.slot_id, attempted: slot.attempted,
+function evidenceFor(slot: IssuedReviewRunSlotAuthority, findings: readonly CitedDraftFinding[] = []): CurrentReviewRunEvidence {
+  return { protocolVersion: 6, agent: slot.agent, slot_id: slot.slot_id, attempted: slot.attempted,
     request_id: slot.request_id, context_digest: slot.context_digest, prior_assessments: [], new_findings: findings };
 }
 
@@ -83,7 +84,7 @@ function predecessorRun(
   return {
     generation: 0, packet_id: PACKET_A, head_sha: EPOCH_A,
     expected_agents: ROSTER, prior_finding_ids: [],
-    reviewer_protocol: WAVE_REVIEWER_PROTOCOL_V5,
+    reviewer_protocol: REVIEWER_PROTOCOL_V6,
     evidence: slots.filter(({ agent }) => accepted.includes(agent))
       .map((slot) => evidenceFor(slot, slot.agent === ROSTER[0] ? [CURRENT_CRITICAL] : [])),
     slot_authority: [first!, ...rest],
@@ -102,7 +103,7 @@ const implemented = (id: string, extra: Partial<TaskCommonMetadata> = {}): Task 
 function acceptanceT1(overrides: Partial<CurrentAcceptedReviewAuthority> = {}): CurrentAcceptedReviewAuthority {
   const bytes = observe("T1", ["src/t1.ts"]);
   return { generation: 0, packet_id: PACKET_T1, head_sha: bytes.headSha, scope: bytes.scope,
-    run_id: "run.previous", authority_digest: DIGEST_A, reviewer_protocol: WAVE_REVIEWER_PROTOCOL_V5, ...overrides };
+    run_id: "run.previous", authority_digest: DIGEST_A, reviewer_protocol: REVIEWER_PROTOCOL_V6, ...overrides };
 }
 
 /** T1 accepted every slot in run A; T2 accepted all but one slot, which exhausted attempt 2. */
@@ -122,7 +123,7 @@ function exhaustedWave(input: Readonly<{
   };
 }
 
-const previousRegistration = (reviewerProtocol: ReviewerProtocolDescriptor = WAVE_REVIEWER_PROTOCOL_V5): RegisteredWaveGateProgram => ({
+const previousRegistration = (reviewerProtocol: ReviewerProtocolDescriptor = REVIEWER_PROTOCOL_V6): RegisteredWaveGateProgram => ({
   schemaVersion: 2, reviewerProtocol, kind: "wave-gate", input: { wave: 1 }, taskIds: ["T1", "T2"], authorityDigest: DIGEST_A,
 });
 
@@ -398,7 +399,7 @@ describe("a chained restart keeps every carried slot's original origin", () => {
     if (carry?.kind !== "accepted-slots" || t1 === undefined || t2 === undefined) throw new Error("T2 must carry its accepted slots");
     const bytes = observe("T2", ["src/t2.ts"]);
     const rebound = value(rebindCarriedReviewRun(t2, carry, {
-      runId: nextRunId, authorityDigest: prepared.registration.authorityDigest, protocol: WAVE_REVIEWER_PROTOCOL_V5,
+      runId: nextRunId, authorityDigest: prepared.registration.authorityDigest, protocol: REVIEWER_PROTOCOL_V6,
       generation: 0, packetId, headSha: epoch, bytes: { scope: bytes.scope, headSha: bytes.headSha }, priorFindingIds: [], roster: ROSTER, narrowing: undefined,
       subject: SUBJECT_T2, issued: issuedRoles(ROSTER, carry).map((agent) => issuedSlot(agent, packetId.charCodeAt(0) * 100 + ROSTER.indexOf(agent))),
     }));
@@ -442,7 +443,7 @@ describe("rebinding a carried Task's Review Run into the replacement run", () =>
   const freshSlot = issuedSlot(EXHAUSTED, 99);
   const bytes = observe("T2", ["src/t2.ts"]);
   const binding: CarriedRunBinding = {
-    runId: "run.next", authorityDigest: DIGEST_B, protocol: WAVE_REVIEWER_PROTOCOL_V5,
+    runId: "run.next", authorityDigest: DIGEST_B, protocol: REVIEWER_PROTOCOL_V6,
     generation: 0, packetId: PACKET_B, headSha: EPOCH_B, bytes: { scope: bytes.scope, headSha: bytes.headSha },
     priorFindingIds: [], roster: ROSTER, narrowing: undefined, subject: SUBJECT_T2, issued: [freshSlot],
   };

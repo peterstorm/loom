@@ -7,7 +7,7 @@ import {
 } from "../../src/core/context-packets";
 import {
   REVIEWER_PROTOCOL_V2, REVIEWER_FIXED_SECTIONS, REVIEWER_OUTPUT_CONTRACT,
-  parseReviewerProtocolDescriptorV2, REVIEWER_PAYLOAD_EXAMPLE_V2,
+  parseStandaloneReviewerProtocolDescriptor, REVIEWER_PAYLOAD_EXAMPLE_V2,
 } from "../../src/core/reviewer-contract";
 import { parseReviewerPayloadV2 } from "../../src/core/reviewer-protocol";
 import { parseRequestId } from "../../src/core/orchestration-contract";
@@ -135,7 +135,7 @@ describe("reviewer-only v2 Context Packet", () => {
   it("requires exact descriptor, with no v1 fallback or inherited authority", () => {
     const packet = current();
     for (const reviewerProtocol of [undefined, null, {}, { ...REVIEWER_PROTOCOL_V2, version: 1 }, { ...REVIEWER_PROTOCOL_V2, rubricVersion: 2 }, { ...REVIEWER_PROTOCOL_V2, schemaDigest: "0".repeat(64) }, { ...REVIEWER_PROTOCOL_V2, rubricDigest: "0".repeat(64) }, { ...REVIEWER_PROTOCOL_V2, extra: true }, Object.create(REVIEWER_PROTOCOL_V2)]) {
-      expect(parseReviewerProtocolDescriptorV2(reviewerProtocol).ok).toBe(false);
+      expect(parseStandaloneReviewerProtocolDescriptor(reviewerProtocol).ok).toBe(false);
       expect(parseContextPacket({ ...packet, reviewerProtocol }).ok).toBe(false);
     }
     expect(parseContextPacket(Object.create(packet)).ok).toBe(false);
@@ -145,7 +145,7 @@ describe("reviewer-only v2 Context Packet", () => {
     expect(parseContextPacket(stripped).ok).toBe(false);
   });
   it("turns hostile descriptor/packet inspection into typed failure", () => {
-    for (const raw of [new Proxy({}, { getPrototypeOf() { throw new Error("hostile"); } }), { get protocol() { throw new Error("hostile"); } }]) expect(parseReviewerProtocolDescriptorV2(raw).ok).toBe(false);
+    for (const raw of [new Proxy({}, { getPrototypeOf() { throw new Error("hostile"); } }), { get protocol() { throw new Error("hostile"); } }]) expect(parseStandaloneReviewerProtocolDescriptor(raw).ok).toBe(false);
     expect(parseContextPacket({ get schemaVersion() { throw new Error("hostile"); } }).ok).toBe(false);
     expect(parseContextPacket({ ...current(), get reviewerProtocol() { throw new Error("must not invoke accessor"); } }).ok).toBe(false);
   });

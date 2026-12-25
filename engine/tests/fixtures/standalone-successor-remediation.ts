@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { firstRoundGit } from "./standalone-disposition-publication";
 import { join } from "node:path";
 import { canonicalTempDir } from "./canonical-temp-dir";
+import { standaloneAnswer } from "./cited-review";
 import { git } from "./git-repository";
 import { value } from "./parse-result";
 import { captureStandaloneCliEvidence as capture } from "./standalone-cli-capture";
@@ -63,11 +64,11 @@ async function publishOriginalReview(runsRoot: string) {
   if (!started.ok) throw Error(started.message);
   const critical = { ...REVIEWER_PAYLOAD_EXAMPLE_V2.findings[0], file: "src/repair.mjs", line: 1 };
   for (const [index, { authority }] of (started.action as Action).requests.entries()) {
-    await capture(source, authority, { schemaVersion: 2, kind: "standalone-review", findings: index === 0 ? [
+    await capture(source, authority, standaloneAnswer(index === 0 ? [
       { ...critical, claim: "Original surviving assertion" }, { ...critical, claim: "Original refuted assertion" },
       { ...critical, claim: "Original subsequently resolved assertion" },
       { severity: "advisory", file: "src/repair.mjs", line: 1, claim: "Original advisory", reason: "Naming clarity" },
-    ] : [] });
+    ] : []));
   }
   const sourceRegistration = value(helpers.parseRegistration(value(source.readProgramRegistration())));
   const panel = await standalone.resumeStandaloneFacade(source, sourceRegistration);

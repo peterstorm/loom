@@ -350,7 +350,7 @@ block.
 audited. Use it only when the operator asks for it: never invoke it
 automatically, and never as a fallback for a reviewer whose output was
 refused. Protocol detail is in
-[standalone review: Reviewer Protocol v2](../docs/standalone-review.md#reviewer-protocol-v2).
+[standalone review: Reviewer Protocol](../docs/standalone-review.md#reviewer-protocol).
 
 ## Completion suite and Project Verification Coverage
 

@@ -7,12 +7,16 @@ How Loom reviews code and plans. Core terms (Finding, Refutation Panel, Review R
 ### Reviewer protocol
 
 **Issued Reviewer Protocol**:
-The nominal authority joining independent registration, published request and Context Packet to reviewer admission. Current packets freeze exact reviewer schema and impact rubric bytes; genuine v1 issuance retains its original contract without inventing a retrospectively frozen rubric. The issued descriptor's version selects the decoder: v2 for standalone review and Wave Gates registered before ADR-0084, v4 for Wave Gates registered between ADR-0084 and ADR-0128, and v5 for Wave Gates registered since. Neither v4 nor v5 carries a Review Packet ID or Review Generation, because the issued subject binds both; a v5 request's schema is built from its own prior Finding IDs. Output shape and caller version hints never select the decoder.
+The nominal authority joining independent registration, published request and Context Packet to reviewer admission. Current packets freeze exact reviewer schema and impact rubric bytes; genuine v1 issuance retains its original contract without inventing a retrospectively frozen rubric. The issued descriptor's version selects the decoder: v6 for a standalone review or a Wave Gate registered since ADR-0180, and for one registered before it the version it was registered under (v2 for a standalone review; v2, v4 or v5 for a Wave Gate). No Wave version since v4 carries a Review Packet ID or Review Generation, because the issued subject binds both; since v5 a Wave request's schema is built from its own prior Finding IDs. Output shape and caller version hints never select the decoder.
 _Avoid_: Payload version authority, decoder fallback, current prompt
 
 **Finding Basis**:
 A reviewer's structured evidence or execution trace, violated contract, consequence and evidence limits, truth confidence, and severity rationale accompanying one claim. Required for a v2 critical; optional but complete for an advisory, which requires a concise reason. These six critical fields (claim plus five basis fields) are semantic assertions, not engine-proven truth, impact, reachability, execution, or test adequacy.
 _Avoid_: Proof of defect, impact score, execution receipt
+
+**Citation**:
+A typed value in which a v6 reviewer names a place or a rule: a line, an absent file, removed code, a file outside the scope, a document's section, a specification ID, or an unanchored source. The engine checks it against what the request was issued, and one that does not hold refuses the whole payload (ADR-0180). It proves that the place exists, never that the place shows what the reviewer says.
+_Avoid_: Reference (the field that holds one), proof, weighted evidence
 
 **Reviewer Protocol Failure**:
 Unusable reviewer evidence under its Issued Reviewer Protocol, consuming only existing bounded evidence-retry authority and creating no v2 product Finding or Defect-Family repair obligation. Infrastructure observation failure instead remains unavailable at the same semantic attempt.
@@ -25,7 +29,7 @@ _Avoid_: Sample payload, snippet, schema example (a hint written as a literal va
 ### Wave review
 
 **Prior Assessment Ledger**:
-One Wave reviewer's verdict on every prior Finding its Review Run issued it. The reviewer may answer the IDs in any order; the engine stores the ledger in issued order. It binds only the reviewer's own answers: an omitted, unissued or repeated ID refuses the payload on every attempt, and the engine never fills a gap (ADR-0128). Under v5 the obligation is in the wire shape: `prior_findings` is keyed by the issued IDs and the request's schema requires each one. A `not_assessed` entry exists only in evidence an engine before ADR-0128 stored.
+One Wave reviewer's verdict on every prior Finding its Review Run issued it. The reviewer may answer the IDs in any order; the engine stores the ledger in issued order. It binds only the reviewer's own answers: an omitted, unissued or repeated ID refuses the payload on every attempt, and the engine never fills a gap (ADR-0128). Since v5 the obligation is in the wire shape: `prior_findings` is keyed by the issued IDs and the request's schema requires each one. Under v6 each verdict also carries the Citations it rests on. A `not_assessed` entry exists only in evidence an engine before ADR-0128 stored.
 _Avoid_: Prior echo, completed ledger (nothing completes it now), default verdict
 
 **Prior-Unassessed Slot**:

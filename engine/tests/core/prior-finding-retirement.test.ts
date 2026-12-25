@@ -1,6 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { priorFindingRetires } from "../../src/core/findings";
+import { storedNotAssessed } from "../fixtures/stored-not-assessed";
 
 const vote = (agent: string, verdict: "resolved_by_remediation" | "still_present", reason = "checked") =>
   ({ agent, verdict, reason });
@@ -51,6 +52,38 @@ describe("priorFindingRetires", () => {
       expect(priorFindingRetires(owner, roster.map((agent) =>
         vote(agent, agent === owner ? "still_present" : "resolved_by_remediation", reason)), "whole")).toBe(false);
     }));
+  });
+
+  describe("on cited votes (ADR-0180)", () => {
+    const [OWNER, OTHER, THIRD] = ["code-reviewer", "comment-analyzer", "pr-test-analyzer"] as const;
+    const place = { kind: "line", file: "src/a.ts", line: 2 } as const;
+    // Prose the older versions read either way: the typed field alone may decide.
+    const fixed = (agent: string, reason = "Fixed.") => ({ agent, verdict: "resolved_by_remediation", reason, fixedAt: [place] }) as const;
+    const present = (agent: string, reason = "Not re-verified.") => ({ agent, verdict: "still_present", reason, counterEvidence: [place] }) as const;
+    const unassessed = (agent: string) => ({ ...storedNotAssessed("code-reviewer-1"), agent });
+
+    it.each([
+      ["retires on its owner's fix alone", OWNER, [fixed(OWNER)], true, true],
+      ["retires when every reviewer resolves it", OWNER, [fixed(OWNER), fixed(OTHER)], true, true],
+      ["stays open on its owner's dissent", OWNER, [present(OWNER), fixed(OTHER)], false, false],
+      ["stays open on another reviewer's dissent, whatever its prose", OWNER, [fixed(OWNER), present(OTHER)], false, false],
+      ["retires over a prior the engine recorded as not assessed", OWNER, [fixed(OWNER), unassessed(OTHER)], true, true],
+      ["stays open when its owner's vote was not assessed", OWNER, [unassessed(OWNER), fixed(OTHER)], false, false],
+      ["without its owner, retires only on a whole roster's unanimity", OWNER, [fixed(OTHER), fixed(THIRD)], true, false],
+      ["without its owner, stays open on one dissent", OWNER, [fixed(OTHER), present(THIRD)], false, false],
+      ["without its owner, stays open on one vote not assessed", OWNER, [fixed(OTHER), unassessed(THIRD)], false, false],
+    ] as const)("%s", (_name, owner, votes, whole, narrowed) => {
+      expect(priorFindingRetires(owner, votes, "whole")).toBe(whole);
+      expect(priorFindingRetires(owner, votes, "narrowed")).toBe(narrowed);
+    });
+
+    it("property: no reason changes what a cited vote weighs", () => {
+      const prose = fc.oneof(fc.string(), fc.constantFrom("src/a.ts:2 still shows it", "not re-verified"));
+      fc.assert(fc.property(prose, prose, (owned, dissent) => {
+        expect(priorFindingRetires(OWNER, [fixed(OWNER, owned), present(OTHER, dissent)], "whole")).toBe(false);
+        expect(priorFindingRetires(OWNER, [fixed(OWNER, owned), fixed(OTHER, dissent)], "whole")).toBe(true);
+      }));
+    });
   });
 
   it("property: a narrowed run retires a Finding only on its owner's vote", () => {

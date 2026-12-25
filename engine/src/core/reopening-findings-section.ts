@@ -7,8 +7,12 @@
 import { match } from "ts-pattern";
 import { advisoryPlace } from "./advisory-lines";
 import { reopenedFindingName } from "./reopening-findings";
-import type { FindingBasis, ReviewerEvidence } from "./reviewer-contract";
+import { citationText } from "./review-citation";
+import type { FindingBasis, FindingBasisV6, ReviewCitation, ReviewerEvidence, ReviewerEvidenceV6 } from "./reviewer-contract";
 import type { Finding } from "../types";
+
+/** What a Finding points at: its reviewer's own words, or from reviewer protocol 6 a typed citation (ADR-0180). */
+const referenceText = (reference: string | ReviewCitation): string => typeof reference === "string" ? reference : citationText(reference);
 
 const executionLine = (execution: Extract<ReviewerEvidence, { kind: "reproduction" }>["execution"]): string =>
   match(execution)
@@ -16,18 +20,18 @@ const executionLine = (execution: Extract<ReviewerEvidence, { kind: "reproductio
     .with("not-executed", () => "Executed: no, so what was observed is a prediction")
     .exhaustive();
 
-const evidenceLines = (evidence: ReviewerEvidence): readonly string[] =>
+const evidenceLines = (evidence: ReviewerEvidence | ReviewerEvidenceV6): readonly string[] =>
   match(evidence)
     .with({ kind: "reproduction" }, ({ execution, setup, input }) => [executionLine(execution), `Setup: ${setup}`, `Input: ${input}`])
     .with({ kind: "execution-trace" }, ({ preconditions, steps }) => [`Preconditions: ${preconditions.join("; ")}`, `Steps: ${steps.join("; ")}`])
     .exhaustive();
 
-const basisLines = ({ evidence, violatedContract, consequence, truthConfidence, severityRationale }: FindingBasis): readonly string[] => [
+const basisLines = ({ evidence, violatedContract, consequence, truthConfidence, severityRationale }: FindingBasis | FindingBasisV6): readonly string[] => [
   ...evidenceLines(evidence),
   `Observed: ${evidence.observed}`,
   `Expected: ${evidence.expected}`,
-  `Evidence at: ${evidence.reference}`,
-  `Must hold (${violatedContract.reference}): ${violatedContract.statement}`,
+  `Evidence at: ${referenceText(evidence.reference)}`,
+  `Must hold (${referenceText(violatedContract.reference)}): ${violatedContract.statement}`,
   `Impact on ${consequence.affected}: ${consequence.impact}`,
   `Impact requires: ${consequence.preconditions}`,
   `Evidence limits: ${consequence.evidenceLimits}`,
@@ -37,7 +41,7 @@ const basisLines = ({ evidence, violatedContract, consequence, truthConfidence, 
 
 /** What the reviewer wrote beyond the claim; a Finding stored before reviewer protocol 2 has nothing more. */
 function detailLines(finding: Finding): readonly string[] {
-  if (finding.protocolVersion !== 2) return [];
+  if (finding.protocolVersion === undefined) return [];
   return [
     ...(finding.severity === "advisory" ? [`Reason: ${finding.reason}`] : []),
     ...(finding.basis === undefined ? [] : basisLines(finding.basis)),
