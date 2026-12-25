@@ -6,6 +6,7 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
+import { match, P } from "ts-pattern";
 import { COMPLETION_REPORT_ROOT, engineOwnedPathClass } from "../core/engine-owned-paths";
 import { isCanonicalStatePath } from "../core/engine-runtime-paths";
 import { compareStrings } from "../core/ordering";
@@ -310,14 +311,14 @@ export function digestObservedWorkspaceEntries(entries: readonly ObservedWorkspa
 }
 
 /**
- * Observe one fail-closed digest epoch: list, read every entry with lstat drift
- * checks, then re-list. Git/read failures are typed and can never mint an empty
- * workspace digest.
+ * Observe one fail-closed epoch of the workspace: list, read every entry with
+ * lstat drift checks, then re-list. Git/read failures are typed and can never
+ * pass for an empty workspace.
  */
-export function observeWorkspaceDigest(
+function observeWorkspaceEntries(
   startPath: string,
-  options: WorkspaceDigestOptions = {},
-): WorkspaceDigestResult<WorkspaceDigestObservation> {
+  options: WorkspaceDigestOptions,
+): WorkspaceDigestResult<Readonly<{ root: CanonicalRepositoryRoot; entries: readonly ObservedWorkspaceEntry[] }>> {
   const root = resolveCanonicalGitRepositoryRoot(startPath);
   if (!root.ok) return root;
   const exclusions = exclusionSet(options.completionReportPaths ?? []);
@@ -345,10 +346,45 @@ export function observeWorkspaceDigest(
     const stable = verifyEntryStillStable(root.value, entry);
     if (!stable.ok) return stable;
   }
+  return success(Object.freeze({ root: root.value, entries: Object.freeze(entries.map(({ entry }) => entry)) }));
+}
+
+/** The digest of the whole workspace, and the paths it covers. */
+export function observeWorkspaceDigest(
+  startPath: string,
+  options: WorkspaceDigestOptions = {},
+): WorkspaceDigestResult<WorkspaceDigestObservation> {
+  const observed = observeWorkspaceEntries(startPath, options);
+  if (!observed.ok) return observed;
+  const { root, entries } = observed.value;
   return success(Object.freeze({
-    repositoryRoot: root.value,
-    digest: digestObservedWorkspaceEntries(entries.map(({ entry }) => entry)),
+    repositoryRoot: root,
+    digest: digestObservedWorkspaceEntries(entries),
     pathCount: entries.length,
-    observedPaths: Object.freeze(entries.map(({ entry }) => entry.path)),
+    observedPaths: Object.freeze(entries.map(({ path }) => path)),
   }));
 }
+
+/** The workspace file by file, each with a digest of its type, mode and bytes, so two observations tell which files differ. */
+export function observeWorkspaceFiles(
+  startPath: string,
+): WorkspaceDigestResult<Readonly<{ root: CanonicalRepositoryRoot; files: readonly Readonly<{ path: ReviewPath; digest: ArtifactDigest }>[] }>> {
+  const observed = observeWorkspaceEntries(startPath, {});
+  if (!observed.ok) return observed;
+  const { root, entries } = observed.value;
+  return success(Object.freeze({
+    root,
+    files: Object.freeze(entries.map((entry) => Object.freeze({ path: entry.path, digest: digestObservedWorkspaceEntries([entry]) }))),
+  }));
+}
+
+/** A failed observation, in the words an operator reads. */
+export const workspaceFailureMessage = (error: WorkspaceDigestFailure): string =>
+  match(error)
+    .with({ kind: "workspace-list-drift" }, ({ before, after }) => `workspace path roster drifted from [${before.join(", ")}] to [${after.join(", ")}]`)
+    .with({ kind: "workspace-file-drift" }, ({ path }) => `workspace path ${path} drifted while it was observed`)
+    .with({ kind: "workspace-read-failed" }, ({ path, message }) => `workspace path ${path} could not be read: ${message}`)
+    .with({ kind: "git-command-failed" }, ({ operation, message }) => `Git ${operation} failed: ${message}`)
+    .with({ kind: "invalid-git-output" }, ({ operation, message }) => `Git ${operation} returned invalid output: ${message}`)
+    .with({ kind: P.union("invalid-repository-root", "invalid-exclusion-path") }, ({ message }) => message)
+    .exhaustive();

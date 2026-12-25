@@ -17,6 +17,7 @@ import { STANDALONE_FROZEN_DIFF_SECTION } from "../../src/core/standalone-read-c
 import { createBranchReviewHandler } from "../../src/handlers/helpers/branch-review";
 import { orchestrationHandler, type Emission } from "../../src/handlers/helpers/orchestration";
 import { readStandaloneDispositionSource } from "../../src/handlers/helpers/programs/standalone-disposition";
+import { observeRepositoryTree } from "../../src/orchestration/batch-tree-store";
 import { openRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { resolveEmissionEnvironment } from "../../src/utils/emission-environment";
 import { canonicalTempDir } from "./canonical-temp-dir";
@@ -74,7 +75,7 @@ export async function orchestrate(root: string, args: readonly string[], input: 
   const unused = (): never => { throw new Error("an unannounced parent probes no route"); };
   const emission: Emission = {
     environment: resolveEmissionEnvironment({ env: {}, bindingDir: join(root, "runs") }),
-    routeGateFacts: unused, probe: unused, reviewRequestExpanders: new Set(),
+    routeGateFacts: unused, probe: unused, reviewRequestExpanders: new Set(), observeTree: observeRepositoryTree,
     output: { stdout: (text) => { printed.push(text); }, stderr: (text) => { said.push(text); } },
   };
   const stdin = typeof input === "string" ? input : JSON.stringify(input);

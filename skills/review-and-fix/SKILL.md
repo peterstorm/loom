@@ -1,6 +1,6 @@
 ---
 name: review-and-fix
-version: "9.1.0"
+version: "9.1.1"
 description: "Review a PR, adjudicate critical findings, remediate, validate, and install an exact verified Git index."
 ---
 
@@ -107,6 +107,10 @@ report its reason and read the refused attempts' transcripts. Tell the user what
 you found, and never call the review clean while one is unchecked.
 One that holds is fixed like any defect you find: name it in the plan's text,
 not as a Finding of the result.
+
+An action may also carry `treeChanges`: files that changed while its reviewers
+were out. Settle each one as `/review-pr` step 4 says before you edit or stage
+anything, so that a file a reviewer left never enters the fix.
 
 Take counts and Finding details from the engine's inspection, never from
 arithmetic of your own:

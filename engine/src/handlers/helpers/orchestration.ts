@@ -237,6 +237,8 @@ import { advisoryDecisionApproved, waveAdvisoryApprovalRefusal, waveGateDecision
 import { advisoryDispositionOperation } from "./advisory-disposition";
 import { parseUserDecision } from "../../core/user-decision";
 import { summaryWithUnanswered, withUnansweredFindings } from "../../orchestration/unanswered-findings";
+import { changesSinceBatch, closeBatchTrees, keepBatchTree, observeRepositoryTree, type ObserveTree } from "../../orchestration/batch-tree-store";
+import type { TreeChangeReport } from "../../core/batch-tree";
 import { parseBoundedReviewerJson } from '../../core/reviewer-protocol';
 import { parseOrchestrationOperation, type OrchestrationOperation } from "./orchestration-operations";
 import { remediateOperation } from "./remediate-implementation-escalation";
@@ -1297,10 +1299,11 @@ export type EmissionOutput = Readonly<{ stdout: (text: string) => void; stderr: 
  * spawn batch whose requests were admitted — the route probe port and the output
  * channel every run-advancing operation prints through, and the parent
  * harnesses whose spawn boundary expands a `LOOM_REVIEW_REQUEST` marker
- * (loom#258; production: `REVIEW_REQUEST_EXPANDING_HARNESSES`). Tests construct
- * each — a resolved environment, a fact reader, a fake probe, a recording
- * output and the expanders under test — instead of mutating the process
- * environment or its streams.
+ * (loom#258; production: `REVIEW_REQUEST_EXPANDING_HARNESSES`), and the
+ * observer of the repository's files a batch is compared by (ADR-0181). Tests
+ * construct each — a resolved environment, a fact reader, a fake probe, a
+ * recording output, the expanders and the tree under test — instead of
+ * mutating the process environment or its streams.
  */
 export type Emission = Readonly<{
   environment: EmissionEnvironment;
@@ -1308,6 +1311,7 @@ export type Emission = Readonly<{
   probe: RouteProbePort;
   output: EmissionOutput;
   reviewRequestExpanders: ReadonlySet<Harness>;
+  observeTree: ObserveTree;
 }>;
 
 /** The production emission: this process's environment and streams, its Pi route-gate facts read on demand, and the HTTP route probe. */
@@ -1321,6 +1325,7 @@ function processEmission(): Emission {
       stderr: (text: string) => { process.stderr.write(text); },
     }),
     reviewRequestExpanders: REVIEW_REQUEST_EXPANDING_HARNESSES,
+    observeTree: observeRepositoryTree,
   });
 }
 
@@ -1380,6 +1385,10 @@ const publishedUnder = (verdict: EmissionVerdict, failure: string | null): Emiss
  * Every program's `done` passes here, so this is also where a completed review
  * or disposition leaves its record, in the ledger of `repository` (loom#425).
  * One that could not be kept is said on stderr; the action stands.
+ *
+ * It is also where a batch leaves and comes back, for every program and every
+ * harness, so here the repository's files are kept as a batch goes out and
+ * compared with them on the run's next action (`withTreeChanges`, ADR-0181).
  */
 export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, emission: Emission, repository: string = process.cwd()): Promise<HookResult> {
   const { bindingDir, parent } = emission.environment;
@@ -1400,10 +1409,41 @@ export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, 
     const retry = "resume this Run with --repo <the repository it reviewed>";
     emission.output.stderr(`${JSON.stringify({ kind: "branch-review-not-recorded", runId: handle.runId, reason: notKept, retry })}\n`);
   }
+  const reported = await withTreeChanges(handle, action, emission, repository);
   return printed(
     emission.output,
-    reportUnverifiedRoutes(withSpawnChunks(withReviewRequestMarkers(withUnansweredFindings(handle, action), parent, emission), parent), verdict.unverified),
+    reportUnverifiedRoutes(withSpawnChunks(withReviewRequestMarkers(withUnansweredFindings(handle, reported), parent, emission), parent), verdict.unverified),
   );
+}
+
+/** A path in the repository a run's agents read: a Wave Gate's own, wherever it is resumed from, and for any other program `repository`. */
+function batchRepository(handle: RunDirHandle, repository: string): string {
+  const stored = handle.readProgramRegistration(STANDALONE_LINEAGE_LIMITS.retainedBytes);
+  const registered = stored.ok && stored.value !== null ? parseRegisteredFacadeProgram(stored.value) : null;
+  return registered?.kind === "registered" && registered.program.kind === "wave-gate" ? handle.runDirectory : repository;
+}
+
+/**
+ * `action` as printed, with what changed in the repository since the run's last
+ * batch went out, when anything did (ADR-0181). A new batch is what the next
+ * action is compared with, and a finished run compares nothing more. A record
+ * that could not be kept is said on stderr; the action stands.
+ */
+async function withTreeChanges(
+  handle: RunDirHandle,
+  action: FacadeAction,
+  emission: Emission,
+  repository: string,
+): Promise<FacadeAction | (FacadeAction & Readonly<{ treeChanges: TreeChangeReport }>)> {
+  const treeChanges = changesSinceBatch(handle, emission.observeTree);
+  const notKept = await match(action)
+    .with({ kind: "spawn-batch" }, ({ requests }) =>
+      keepBatchTree(handle, requests.map(({ authority }) => ({ requestId: authority.requestId, role: authority.role })), batchRepository(handle, repository), emission.observeTree))
+    .with({ kind: "done" }, () => closeBatchTrees(handle))
+    .with({ kind: P.union("await-user", "blocked") }, () => Promise.resolve(null))
+    .exhaustive();
+  if (notKept !== null) emission.output.stderr(`${JSON.stringify({ kind: "batch-tree-not-recorded", runId: handle.runId, reason: notKept })}\n`);
+  return treeChanges === null ? action : { ...action, treeChanges };
 }
 
 /** `action` as printed to `parent`: a spawn batch also carries `parent`'s

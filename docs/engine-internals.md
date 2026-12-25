@@ -120,7 +120,7 @@ run.<id>/
 ├── blobs/              # section bytes, one file per section digest
 ├── transcripts/        # captured final bytes, per fixed output slot
 ├── receipts/           # capture receipts, effect receipts
-└── artifacts/          # published artifacts (result.json, dispositions, read coverage, …)
+└── artifacts/          # published artifacts (result.json, dispositions, read coverage, batch trees, …)
 ```
 
 `orchestration/run-directory-handle.ts` anchors every access: direct-child relation verified, unsafe identity/path shapes rejected, path components reopened **no-follow** (Linux `/proc/self/fd` descriptor-relative; macOS `O_NOFOLLOW_ANY`). Authority, request, context, section-blob, transcript, event and receipt slots are immutable/exclusive — a symlink swap, a duplicate publication or a mismatched run identity fails closed.
@@ -297,6 +297,8 @@ Every semantic Agent request carries `attempt: 1 | 2`. A malformed/failed *seman
 ### 5.4 Batching and transport limits
 
 A batch may contain any number of requests. A parent harness caps its subagents (its **Spawn Width**: Claude Code runs at most **twenty** at once, Pi's native transport takes at most **eight per call**), so the engine sizes every batch it prints (`core/spawn-width.ts`, ADR-0156): `emitRunAction` and the panel helper print `spawnWidth` and `spawnChunks`, the request ids cut into consecutive chunks of at most that width. The parent sends one chunk per message, in order, and resumes only after the last. A process that announces no harness gets eight, the narrowest. Implementation dispatch is capped instead: status offers at most the width less the Wave's active Tasks (`spawnHeadroom`), and the rest once those settle. Before a Pi batch is emitted, every route its children will launch on is probed; an unreachable route refuses the batch (the route gate).
+
+The same function keeps a **Batch Tree** as a batch goes out, a digest of every repository file, and compares the run's later actions with it (`orchestration/batch-tree-store.ts`, ADR-0181). An action after which files differ carries `treeChanges`.
 
 ### 5.5 Resume is idempotent
 
