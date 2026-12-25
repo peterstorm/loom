@@ -31,6 +31,7 @@ import {
   taskMutationCheckSetting,
   type AcceptanceRunner,
   type AffectedRunner,
+  type FileRunner,
   type FrozenVerificationManifest,
   type TaskMutationCheckSetting,
 } from "./verification-manifest";
@@ -76,7 +77,7 @@ export type ChangedPath = Readonly<{ path: string; standing: "file" | "gone" }>;
 
 /** How the project runs the tests a change affects, and one test file by itself, or why the gate cannot. */
 export type ChangeRunner =
-  | Readonly<{ kind: "declared"; runner: AffectedRunner; fileRunner: AcceptanceRunner; mutation: TaskMutationCheckSetting }>
+  | Readonly<{ kind: "declared"; runner: AffectedRunner; fileRunner: FileRunner; mutation: TaskMutationCheckSetting }>
   | Readonly<{ kind: "undeclared"; reason: string }>;
 
 /**
@@ -85,8 +86,10 @@ export type ChangeRunner =
  * they affect, which can take longer than the test. One that launches in
  * another directory may not reach the same files, so it is not used.
  */
-const fileRunnerOf = (affected: AffectedRunner, acceptance: AcceptanceRunner | undefined): AcceptanceRunner =>
-  acceptance?.cwd === affected.cwd ? acceptance : affected;
+function fileRunnerOf(affected: AffectedRunner, acceptance: AcceptanceRunner | undefined): FileRunner {
+  const { cwd: _cwd, ...runner } = acceptance?.cwd === affected.cwd ? acceptance : affected;
+  return runner;
+}
 
 export type ChangeScope = Readonly<{
   /** Every changed file the working tree holds. */
@@ -259,7 +262,7 @@ export const affectedTestsVerdict = (run: MatrixTestRun): StepVerdict => match(c
 export function mutationPlanFor(
   { runner, mutable, tests }: ChangeScope,
   affected: StepVerdict,
-): StepPlan<{ runner: AffectedRunner; fileRunner: AcceptanceRunner; mutable: NonEmpty<string>; tests: readonly string[] }> {
+): StepPlan<{ runner: AffectedRunner; fileRunner: FileRunner; mutable: NonEmpty<string>; tests: readonly string[] }> {
   if (runner.kind === "undeclared") return settled(notOwed(runner.reason));
   if (runner.mutation === "off") return settled(notOwed("the verification manifest sets taskMutationCheck to off"));
   const files = nonEmpty(mutable);

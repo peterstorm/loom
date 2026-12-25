@@ -151,7 +151,8 @@ describe("the plans", () => {
   ])("tries one test file with %s", (_which, cwd, path) => {
     const declared = mutationManifest({ cwd: "engine", ...(cwd === null ? {} : { acceptanceRunner: { ...ACCEPTANCE_RUNNER, cwd } }) });
     const plan = mutationPlanFor(changeScopeOf(present("engine/src/a.ts"), [], declared), PASSED);
-    expect(plan).toMatchObject({ kind: "run", runner: { report: { path: AFFECTED_REPORT } }, fileRunner: { cwd: "engine", report: { path } } });
+    expect(plan).toMatchObject({ kind: "run", runner: { report: { path: AFFECTED_REPORT } }, fileRunner: { report: { path } } });
+    expect(plan.kind === "run" && "cwd" in plan.fileRunner).toBe(false);
   });
 
   it("owes no mutation without changed source, or when the operator switched it off", () => {

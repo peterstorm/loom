@@ -32,7 +32,7 @@ import { failure, success, type DomainResult, type NonEmpty } from "../core/orch
 import { MUTANT_CAP_PER_CHANGE } from "../core/owner-verification/mutation-plan";
 import type { MatrixTestRun } from "../core/owner-verification/types";
 import type { TaskMutationResult } from "../core/task-mutation-check";
-import type { AcceptanceRunner, AffectedRunner } from "../core/verification-manifest";
+import type { AffectedRunner, FileRunner } from "../core/verification-manifest";
 import { describeCause } from "../utils/describe-cause";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
 import { runProjectCommandAt } from "./completion-check-runner";
@@ -55,11 +55,11 @@ const CHANGE_GATE_MUTANT_RUN_LIMIT_MS = 5 * 60_000;
 
 /**
  * The changed test files a mutant meets before the wide run. Each passes alone
- * within the first limit. Together they may take as long as one wide run, so a
+ * within `quickLimitMs`. Together they may take as long as one wide run, so a
  * mutant they all let live costs at most twice what the wide run alone would.
  */
-const quickTestsFirst = (runner: AcceptanceRunner): MutationOrder =>
-  Object.freeze({ kind: "quick-tests-first", runner, quickLimitMs: 60_000, togetherMs: CHANGE_GATE_MUTANT_RUN_LIMIT_MS });
+const quickTestsFirst = (fileRunner: FileRunner): MutationOrder =>
+  Object.freeze({ kind: "quick-tests-first", fileRunner, quickLimitMs: 60_000, togetherMs: CHANGE_GATE_MUTANT_RUN_LIMIT_MS });
 
 /** One run of the project's runner over `files`, with every path in `revert` taken back to `base` first. */
 export type IsolatedTestRun = Readonly<{

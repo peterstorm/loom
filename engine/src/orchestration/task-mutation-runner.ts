@@ -51,7 +51,7 @@ import {
   type TaskMutationResult,
 } from "../core/task-mutation-check";
 import { changedHeadLines } from "../core/unified-diff";
-import type { AcceptanceRunner, AffectedRunner } from "../core/verification-manifest";
+import type { AffectedRunner, FileRunner } from "../core/verification-manifest";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
@@ -137,11 +137,13 @@ type QuickAnswer =
  * mutants tend to die in the same test, so most cost one short run. A kill
  * settles a mutant here, and so does breaking a quick test's collection when
  * every quick run was asked and none kills it: the whole affected run holds that
- * test, so the mutant cannot survive there. The first run in this worktree may
- * take the longest one may: it can have a whole build to do, which the quick
- * limits, measured in a worktree already built, know nothing of. Another test may still have killed it
- * there; that kill is given up here, and `decide` sees that it changes no result.
- * Any other mutant goes to that run, whose word is final.
+ * test, so the mutant cannot survive there. That needs both runners to load a
+ * test file the same way, which docs/verification.md asks of the manifest.
+ * Another test may still have killed it there; that kill is given up here, and
+ * `decide` sees that it changes no result. Any other mutant goes to that run,
+ * whose word is final. The first run in this worktree may take the longest one
+ * may: it can have a whole build to do, which the quick limits, measured in a
+ * worktree already built, know nothing of.
  */
 export async function runFileMutantsQuickFirst(
   { quick, affected }: Readonly<{ quick: readonly QuickRun[]; affected: RunTaskFile }>,
@@ -273,11 +275,11 @@ export async function admitQuickTests<T>(
  * Which tests meet a mutant first. `quick-tests-first` asks the changed test
  * files that pass alone within `quickLimitMs` and fit in `togetherMs`
  * (`admitQuickTests`) before the whole affected run, which holds the others.
- * `runner` runs each of them, so it must be able to run one file by itself.
+ * `fileRunner` runs each of them, in the affected runner's `cwd`.
  */
 export type MutationOrder =
   | Readonly<{ kind: "affected-only" }>
-  | Readonly<{ kind: "quick-tests-first"; runner: AcceptanceRunner; quickLimitMs: number; togetherMs: number }>;
+  | Readonly<{ kind: "quick-tests-first"; fileRunner: FileRunner; quickLimitMs: number; togetherMs: number }>;
 
 /** The changed lines to mutate, and what runs their tests. No Task is named: `subject` is only how a fault names the change. */
 export type ChangedLineMutation = Readonly<{
@@ -348,7 +350,7 @@ async function inWorkspace<T>(
 ): Promise<DomainResult<T, string>> {
   const ownerPath = parseReviewPath(path, "implementation file");
   if (!ownerPath.ok) return failure(ownerPath.errors.join("; "));
-  const quickReports = order.kind === "affected-only" ? [] : [order.runner.report.path];
+  const quickReports = order.kind === "affected-only" ? [] : [order.fileRunner.report.path];
   const ran = await withMutationWorkspace(
     { repositoryRoot: root, ownerPath: ownerPath.value, reportPaths: [runner.report.path, ...quickReports], runnerCwd: runner.cwd }, steps);
   return ran.ok ? ran : failure(`${ran.error.kind}: ${ran.error.detail}`);
@@ -385,15 +387,16 @@ function mostWrittenFirst({ root, tests }: ChangedLineMutation, base: string): D
 
 /** The quick tests of the change, each as the command that runs it over a mutant. */
 async function quickTests(input: MutationRun, base: string, anyFile: string): Promise<DomainResult<QuickTests<QuickTest>, string>> {
-  const { order, tests, expectation, longestRunMs, budgetMs, now, execute } = input;
+  const { order, runner, tests, expectation, longestRunMs, budgetMs, now, execute } = input;
   if (order.kind === "affected-only" || tests.length === 0) return success(NO_QUICK_TESTS);
   const ordered = mostWrittenFirst(input, base);
   if (!ordered.ok) return ordered;
+  const alongside: AffectedRunner = { ...order.fileRunner, cwd: runner.cwd };
   const commands: { path: string; alone: MatrixTestCommand; command: MatrixTestCommand }[] = [];
   for (const path of ordered.value) {
-    const alone = commandOver(order.runner, [path], order.quickLimitMs);
+    const alone = commandOver(alongside, [path], order.quickLimitMs);
     if (!alone.ok) return alone;
-    const command = commandOver(order.runner, [path], longestRunMs);
+    const command = commandOver(alongside, [path], longestRunMs);
     if (!command.ok) return command;
     commands.push({ path, alone: alone.value, command: command.value });
   }

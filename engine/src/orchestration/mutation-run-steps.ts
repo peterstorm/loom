@@ -145,7 +145,7 @@ export type MatrixTestCommand = Extract<AuthorizedWaveCompletionCheck, { readonl
 export const matrixTestCommand = (runner: AffectedRunner, files: NonEmpty<string>): DomainResult<MatrixTestCommand, string> =>
   runnerCommandWithin(runner, files, runner.timeoutMs);
 
-/** A frozen runner's command over `files`, re-authorized to run for at most `timeoutMs`. An acceptance runner has the same shape, and its command is formed the same way. */
+/** A frozen runner's command over `files`, re-authorized to run for at most `timeoutMs`. Any runner of one file may be passed too; its command is still formed as the affected runner's, so its check id and a refusal name that one. */
 export function runnerCommandWithin(runner: AffectedRunner, files: NonEmpty<string>, timeoutMs: number): DomainResult<MatrixTestCommand, string> {
   const formed = affectedRunnerCheck(runner, files);
   if (!formed.ok) return failure(formed.error.errors.join("; "));

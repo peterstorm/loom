@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { emptyAcceptanceExpectation } from "../../src/core/acceptance-contract";
 import { applyMutant, MUTANT_CAP_PER_CHANGE, MUTANT_CAP_PER_TASK, taskMutants } from "../../src/core/owner-verification/mutation-plan";
 import type { MatrixTestRun } from "../../src/core/owner-verification/types";
+import type { FileRunner } from "../../src/core/verification-manifest";
 import {
   KILLING_TEST,
   mutantsByFile,
@@ -520,7 +521,7 @@ function mutateChange(at: TaskMutationRepo, overrides: Partial<ChangedLineMutati
 }
 
 /** The changed tests asked first, by the fixture's own runner unless another is named. */
-const quickFirst = (quickLimitMs: number, runner = ledgerRunner()): MutationOrder => ({ kind: "quick-tests-first", runner, quickLimitMs, togetherMs: 60_000 });
+const quickFirst = (quickLimitMs: number, fileRunner: FileRunner = ledgerRunner()): MutationOrder => ({ kind: "quick-tests-first", fileRunner, quickLimitMs, togetherMs: 60_000 });
 
 describe("helper mutation-check over a real repository", () => {
   it("names the guard a weak test leaves standing, with the test that kills it, and records the survivors", async () => {
@@ -655,7 +656,10 @@ describe("helper mutation-check over a real repository", () => {
   it("tries and asks the changed tests through the order's own runner, and only the wide run through the affected one", async () => {
     const at = taskMutationRepo({ tests: "weak" });
     const report = ".loom/completion-reports/one-file.junit.xml";
-    at.write("scripts/one-file.mjs", readFileSync(join(at.root, LEDGER.runner), "utf8").replace(LEDGER.report, report));
+    const stale = join(tempDir(), "stale");
+    at.write("scripts/one-file.mjs", readFileSync(join(at.root, LEDGER.runner), "utf8").replace(LEDGER.report, report)
+      .replace("process.exit(", `writeFileSync(${JSON.stringify(stale)}, "", { flag: "a" });\nprocess.exit(`)
+      .replace("mkdirSync(dirname(REPORT)", `if (existsSync(REPORT)) writeFileSync(${JSON.stringify(stale)}, "a report was there", { flag: "a" });\nmkdirSync(dirname(REPORT)`));
     const launched: (readonly string[])[] = [];
     const runner = ledgerRunner({ args: ["scripts/one-file.mjs", "{files}"], report: { kind: "required-file", path: report } });
     const result = await mutateChange(at, { order: quickFirst(20_000, runner) }, (workspace, command, variant) => {
@@ -668,6 +672,8 @@ describe("helper mutation-check over a real repository", () => {
     const quick = taskMutationMutants(result);
     expect(launched.slice(0, 2 + quick)).toEqual([["baseline", ...alone], ...Array.from({ length: quick }, () => ["mutant", ...alone]), ["baseline", ...wide]]);
     expect(new Set(launched.slice(2 + quick).map((run) => run.join(" ")))).toEqual(new Set([["mutant", ...wide].join(" ")]));
+    // Its own report is cleared before each of its runs too.
+    expect(readFileSync(stale, "utf8")).toBe("");
   });
 
   it.each([
