@@ -29,7 +29,9 @@ import { ENGINE_DEFAULT_TEST_FILES, testFileClassOf } from "./test-file-classifi
 import type { TypeCheckOutcome, TypeDiagnostic } from "./type-diagnostics";
 import {
   taskMutationCheckSetting,
+  type AcceptanceRunner,
   type AffectedRunner,
+  type FileRunner,
   type FrozenVerificationManifest,
   type TaskMutationCheckSetting,
 } from "./verification-manifest";
@@ -73,10 +75,21 @@ const settled = (verdict: StepVerdict): Readonly<{ kind: "settled"; verdict: Ste
  */
 export type ChangedPath = Readonly<{ path: string; standing: "file" | "gone" }>;
 
-/** How the project runs the tests a change affects, or why the gate cannot. */
+/** How the project runs the tests a change affects, and one test file by itself, or why the gate cannot. */
 export type ChangeRunner =
-  | Readonly<{ kind: "declared"; runner: AffectedRunner; mutation: TaskMutationCheckSetting }>
+  | Readonly<{ kind: "declared"; runner: AffectedRunner; fileRunner: FileRunner; mutation: TaskMutationCheckSetting }>
   | Readonly<{ kind: "undeclared"; reason: string }>;
+
+/**
+ * What runs one test file by itself. An `acceptanceRunner` runs exactly the
+ * files it is given; a related-tests `affectedRunner` first works out what
+ * they affect, which can take longer than the test. One that launches in
+ * another directory may not reach the same files, so it is not used.
+ */
+function fileRunnerOf(affected: AffectedRunner, acceptance: AcceptanceRunner | undefined): FileRunner {
+  const { cwd: _cwd, ...runner } = acceptance?.cwd === affected.cwd ? acceptance : affected;
+  return runner;
+}
 
 export type ChangeScope = Readonly<{
   /** Every changed file the working tree holds. */
@@ -135,7 +148,7 @@ export function changeScopeOf(
     affecting: [...new Set([...reachable.filter(affects), ...everyTest])],
     runner: runner === undefined
       ? { kind: "undeclared", reason: "the verification manifest declares no affectedRunner" }
-      : { kind: "declared", runner, mutation: taskMutationCheckSetting(manifest ?? undefined) },
+      : { kind: "declared", runner, fileRunner: fileRunnerOf(runner, manifest?.acceptanceRunner), mutation: taskMutationCheckSetting(manifest ?? undefined) },
   });
 }
 
@@ -249,14 +262,14 @@ export const affectedTestsVerdict = (run: MatrixTestRun): StepVerdict => match(c
 export function mutationPlanFor(
   { runner, mutable, tests }: ChangeScope,
   affected: StepVerdict,
-): StepPlan<{ runner: AffectedRunner; mutable: NonEmpty<string>; tests: readonly string[] }> {
+): StepPlan<{ runner: AffectedRunner; fileRunner: FileRunner; mutable: NonEmpty<string>; tests: readonly string[] }> {
   if (runner.kind === "undeclared") return settled(notOwed(runner.reason));
   if (runner.mutation === "off") return settled(notOwed("the verification manifest sets taskMutationCheck to off"));
   const files = nonEmpty(mutable);
   if (files === null) return settled(notOwed("no implementation source changed beneath the runner's cwd"));
   return affected.kind === "failed" || affected.kind === "undecided"
     ? settled(undecided("the affected tests did not pass, so no mutant can be judged"))
-    : { kind: "run", runner: runner.runner, mutable: files, tests };
+    : { kind: "run", runner: runner.runner, fileRunner: runner.fileRunner, mutable: files, tests };
 }
 
 export const mutationVerdict = (result: TaskMutationResult): StepVerdict => match(result)

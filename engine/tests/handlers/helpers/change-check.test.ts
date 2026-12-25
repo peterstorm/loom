@@ -163,6 +163,18 @@ describe("helper change-check", () => {
     expect(new Set(weak.slice(5))).toEqual(new Set([wide]));
   });
 
+  it("asks the changed tests with the acceptance runner, which runs exactly the file it is given", async () => {
+    const log = join(tempDir("loom-change-gate-log-"), "runs");
+    const report = ".loom/completion-reports/acceptance.junit.xml";
+    const exact = `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");\n${RUNNER.replaceAll(REPORT, report)}`;
+    const acceptanceRunner = { executable: "node", args: ["exact.mjs", "{files}"], cwd: ".", timeoutMs: 30_000, report: { kind: "required-file", path: report } };
+    const declared = JSON.stringify({ ...JSON.parse(MANIFEST), acceptanceRunner });
+    const repo = repository({ ...LEDGER, ".loom/verification-manifest.json": declared, "exact.mjs": exact }, { "ledger.mjs": FIXED, "ledger.test.mjs": STRONG_TEST });
+    expect(await repo.check()).toEqual({ kind: "passthrough" });
+    // The trial, then the three mutants.
+    expect(readFileSync(log, "utf-8").trim().split("\n")).toEqual(Array.from({ length: 4 }, () => "ledger.test.mjs"));
+  });
+
   it("fails a guard its tests never exercise, naming the surviving mutant", async () => {
     const repo = ledger({ "ledger.mjs": FIXED });
     expect(await repo.check()).toMatchObject({ kind: "block", message: expect.stringContaining("ledger.mjs:2:3 guard-removal") });
