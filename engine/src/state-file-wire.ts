@@ -169,6 +169,13 @@ import {
 import { retroRecordEntry, retroScopeKnown } from "./core/retro-record";
 import { parsePhaseArtifactRelocation } from "./core/phase-artifact-relocation";
 import { parseAdvisoryDispositions } from "./core/advisory-disposition-wire";
+import {
+  parseProblemReportAnswer,
+  parseProblemReportRecord,
+  unfixedRepeatError,
+  type ProblemReportAnswer,
+  type ProblemReportRecord,
+} from "./core/problem-report-record";
 import { dependencyCycles } from "./core/task-dependencies";
 import {
   amendmentHistoryError,
@@ -4012,8 +4019,24 @@ type TaskGraphHistory = Pick<TaskGraph,
   | "wave_reopening_history" | "task_reopening_history" | "reopening_rescope_history" | "forward_fix_history" | "forward_fix_withdrawals"
   | "retro_records" | "advisory_dispositions" | "orphaned_wave_gate_history" | "spec_trace_wave_gate_retirements"
   | "retired_wave_review_runs" | "spec_trace_amendments" | "spec_amendments" | "wave_plan_edits"
-  | "phase_artifact_relocations"
+  | "phase_artifact_relocations" | "problem_reports" | "problem_report_answers"
 >;
+
+/**
+ * The Problem Reports and their answers (ADR-0178). No roster check: a report
+ * outlives its Task, so it may name one a re-population or a withdrawal removed.
+ */
+function parseProblemReportLogs(obj: Record<string, unknown>): ParseResult<Pick<TaskGraph, "problem_reports" | "problem_report_answers">> {
+  const records = parseOptionalLog<ProblemReportRecord>(obj.problem_reports, "problem_reports",
+    (entry, label, earlier) => labelled(label, parseProblemReportRecord(entry, earlier)));
+  if (!records.ok) return records;
+  const answers = parseOptionalLog<ProblemReportAnswer>(obj.problem_report_answers, "problem_report_answers",
+    (entry, label, earlier) => labelled(label, parseProblemReportAnswer(entry, earlier, records.value ?? [])));
+  if (!answers.ok) return answers;
+  const repeat = unfixedRepeatError(records.value ?? [], answers.value ?? []);
+  if (repeat !== null) return parseErr(repeat);
+  return parseOk({ ...present("problem_reports", records.value), ...present("problem_report_answers", answers.value) });
+}
 
 function activeWaveGateRetirementConflict(
   activeWaveGate: ActiveWaveGateRegistration | undefined,
@@ -4079,13 +4102,15 @@ function parseTaskGraphLinkedHistory(
   if (!audits.ok) return audits;
   const retirements = parseTaskGraphRetirementLogs(obj, authority, tasks);
   if (!retirements.ok) return retirements;
+  const problemReports = parseProblemReportLogs(obj);
+  if (!problemReports.ok) return problemReports;
   const scopeLink = reopenScopeLinkError(
     tasks,
     audits.value.task_reopening_history ?? [],
     audits.value.reopening_rescope_history ?? [],
     verificationManifest,
   );
-  return scopeLink === null ? parseOk({ ...audits.value, ...retirements.value }) : parseErr(scopeLink);
+  return scopeLink === null ? parseOk({ ...audits.value, ...retirements.value, ...problemReports.value }) : parseErr(scopeLink);
 }
 
 /**
@@ -4724,7 +4749,8 @@ const STORED_TASK_GRAPH_FIELDS: ReadonlySet<string> = new Set(Object.keys({
   plan_design_review: true, decompose_capture: true, plan_title: true, tasks: true, current_wave: true, executing_tasks: true,
   wave_gates: true, github_issue: true, github_repo: true, spec_check: true, wave_review_epoch: true,
   verification_manifest: true, test_evidence: true, engine_revision: true, wave_plan_edits: true,
-  retro_records: true, advisory_dispositions: true, active_wave_completion_suite: true, active_wave_gate: true,
+  retro_records: true, advisory_dispositions: true, problem_reports: true, problem_report_answers: true,
+  active_wave_completion_suite: true, active_wave_gate: true,
   wave_gate_history: true, wave_reopening_history: true, task_reopening_history: true, reopening_rescope_history: true,
   forward_fix_history: true,
   forward_fix_withdrawals: true, orphaned_wave_gate_history: true, spec_trace_wave_gate_retirements: true,

@@ -81,8 +81,8 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0064](ADR-0064-bun-reports-file-identity-and-console-collection-errors.md) | Bun reports — file identity from the `file` attribute, collection errors from the console | Accepted (2026-11-09) | — |
 | [ADR-0065](ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md) | The manifest helper compares authority, not bytes, and replaces it only before population | Accepted (2026-11-10) | — |
 | [ADR-0066](ADR-0066-security-audit-is-a-registered-program.md) | Security audit is a registered program, not a skill-side workflow | Accepted (2026-11-07) | — |
-| [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113, ADR-0117, ADR-0120, ADR-0147 |
-| [ADR-0068](ADR-0068-the-distill-pass-is-an-engine-added-task-per-wave.md) | The distill pass is an engine-added Task per Wave | Accepted (2026-11-11) | amended by ADR-0130, ADR-0177 |
+| [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113, ADR-0117, ADR-0120, ADR-0147, ADR-0178 |
+| [ADR-0068](ADR-0068-the-distill-pass-is-an-engine-added-task-per-wave.md) | The distill pass is an engine-added Task per Wave | Accepted (2026-11-11) | amended by ADR-0130, ADR-0177, ADR-0178 |
 | [ADR-0069](ADR-0069-the-contract-task-wave-review-judges-the-contract-surface.md) | The Contract Task's Wave review judges the contract surface | Accepted (2026-11-12) | amended by ADR-0114 |
 | [ADR-0070](ADR-0070-the-plan-design-review-gates-decompose.md) | The plan design review gates decompose | Accepted (2026-11-12) | — |
 | [ADR-0071](ADR-0071-the-task-mutation-check-names-surviving-mutants-before-the-stop.md) | The Task mutation check names surviving mutants before the stop | Accepted (2026-11-12) | amended by ADR-0172 |
@@ -99,7 +99,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0082](ADR-0082-a-package-manifest-and-its-lockfile-belong-to-one-task.md) | A package manifest and its lockfile belong to one Task | Accepted (2026-11-17) | amended by ADR-0137 |
 | [ADR-0083](ADR-0083-a-run-records-its-friction-and-a-retro-reads-it-first.md) | A run records its friction, and a retro reads it first | Accepted (2026-11-17) | — |
 | [ADR-0084](ADR-0084-wave-reviewer-payloads-carry-no-packet-identity.md) | Wave reviewer payloads carry no packet identity; the issued subject binds it | Accepted (2026-11-17) | partly supersedes ADR-0009; restart reissue bullet superseded by ADR-0089; prior roster bullet amended by ADR-0110 |
-| [ADR-0085](ADR-0085-an-attesting-attempt-cannot-write.md) | An attesting attempt cannot write | Accepted (2026-11-18) | amended by ADR-0127 |
+| [ADR-0085](ADR-0085-an-attesting-attempt-cannot-write.md) | An attesting attempt cannot write | Accepted (2026-11-18) | amended by ADR-0127, ADR-0178 |
 | [ADR-0086](ADR-0086-a-task-joins-the-active-wave-through-a-plan-edit.md) | A Task joins the active Wave through a plan edit | Accepted (2026-11-18) | supersedes the Forward Fix fallback of ADR-0077; amended by ADR-0132, ADR-0146 |
 | [ADR-0087](ADR-0087-the-spec-is-amended-by-an-audited-operation.md) | The spec is amended by an audited operation | Accepted (2026-11-18) | — |
 | [ADR-0088](ADR-0088-acceptance-tests-run-through-declared-runtime-seams.md) | Acceptance tests run through declared runtime seams | Accepted (2026-11-18) | amended by ADR-0109, ADR-0140 |
@@ -191,4 +191,5 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0175](ADR-0175-a-declared-test-file-must-be-one-the-runner-collects.md) | A declared test file must be one the runner collects | Accepted (2026-12-24) | closes loom#367; amends ADR-0129 |
 | [ADR-0176](ADR-0176-a-reopening-names-its-findings-by-id.md) | A reopening names its Findings by id | Accepted (2026-12-24) | first part of loom#331; amends ADR-0045, ADR-0090 |
 | [ADR-0177](ADR-0177-a-distill-pass-fails-over-a-red-baseline.md) | A distill pass fails over a red baseline | Accepted (2026-12-24) | part of loom#331 (C5); amends ADR-0068 |
+| [ADR-0178](ADR-0178-an-agents-problem-report-is-typed-and-answered.md) | An agent's problem report is typed, and answered | Accepted (2026-12-24) | part of loom#331 (C5); amends ADR-0067, ADR-0068, ADR-0085 |
 | [ADR-0180](ADR-0180-a-routing-target-may-list-backends-to-try-in-order.md) | A routing target may list backends to try in order | Accepted (2026-12-25) | amends ADR-0023 |

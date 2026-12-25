@@ -161,6 +161,17 @@ bun {LOOM_DIR}/engine/src/cli.ts helper orchestration adopt-red-window-waivers
 
 It takes no arguments. It gives every such pending added Task the waiver and the Proof it derives, and keeps its attempt history and owed retry. It refuses while a subagent is active, an implementation is reserved or a Wave Gate run is live, and changes nothing when nothing is owed. Then re-render the Task's brief and dispatch it. The full contract is in `docs/reference/recovery.md` (Bringing an added Task under the red-window rule).
 
+## An open Problem Report holds the Wave Gate
+
+An implementation agent stated a problem its Task may not repair, and status lists it under `problemReports` with its recovery and its answer command. Judge it, and act on it through the recovery status prints. Then answer it; ask the user before you dismiss or file one:
+
+```bash
+bun {LOOM_DIR}/engine/src/cli.ts helper orchestration answer-report \
+  --report <report-id> --as <fixed|dismissed|filed> --reason "<what was done, or why not>"
+```
+
+`filed` also takes `--reference <issue id or URL>`. An answer is final, but a later attempt that repeats a report answered `fixed` opens a new one, which names the fix that did not hold. The full contract is in `docs/reference/recovery.md` (Answering a Problem Report).
+
 ## Advisories at the Wave Gate pause
 
 Approval is refused until every advisory the request issued has a decision that closes it. Record the user's decision on each, with its reason, on the TaskGraph:
@@ -224,7 +235,7 @@ The guard's list also holds `reconcile-implementation-proof` and `upgrade-spec-t
 - `orchestration status`, `contract-status`, `retro-facts` and `stop-check-plan --task <id>`: pure reads of the State File that write only to stdout. `retro-facts [--wave <N>] [--graph <path>]` prints the friction the run recorded, for `/retro`. `contract-status` takes no arguments and prints each Acceptance Contract's freeze state, roster and due Waves. `stop-check-plan` prints what the Acceptance Stop Check would do at that Task's stop, or the one reason the check is off; it refuses an unknown Task id with a non-zero exit. See `docs/reference/helpers.md`.
 - `panel-contract` (the architecture panel): it writes only into a run directory under the runs root it is given (`.claude/specs/{date_slug}/panel-runs/`). Invoked against a guarded path it is blocked like anything else.
 - `accept-plan-design-review` (Phase 3.6): its arguments name only a runs root under `.claude/reviews/`, and its one State File write goes through the engine's locked writer.
-- The audited plan edits `orchestration rescope-task`, `add-dependency`, `amend-export-binding`, `add-task` and `withdraw-task`, the audited relocation `orchestration relocate-phase-artifacts`, the skeleton migration `orchestration refresh-skeletons`, and the red-window migration `orchestration adopt-red-window-waivers`. Each writes the State File through the engine's locked writer, only when the section above that names it applies.
+- The audited plan edits `orchestration rescope-task`, `add-dependency`, `amend-export-binding`, `add-task` and `withdraw-task`, the audited relocation `orchestration relocate-phase-artifacts`, the skeleton migration `orchestration refresh-skeletons`, the red-window migration `orchestration adopt-red-window-waivers`, and the answer to a Problem Report `orchestration answer-report`. Each writes the State File through the engine's locked writer, only when the section above that names it applies.
 
 Everything else is driven by hooks.
 
