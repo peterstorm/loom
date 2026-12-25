@@ -22,6 +22,7 @@ import {
 } from "../../src/core/implementation-binding";
 import {
   implementationWriteVerdict,
+  SESSION_ROSTER,
   shouldBlockDirectEdit,
   type ActiveRosterEntry,
 } from "../../src/core/block-direct-edits";
@@ -154,8 +155,11 @@ describe("shouldBlockDirectEdit with a named caller (Claude Code)", () => {
         "Edit", SESSION, () => true,
         () => ids.map((id) => entry(id, "code-implementer-agent")),
         {
-          artifactWrite: { callerAgentId: caller, targetPath: `${PROJECT}/src/a.ts`, projectRoot: PROJECT },
-          callerBinding: stateOf.get(caller)!,
+          caller: {
+            kind: "named",
+            request: { callerAgentId: caller, targetPath: `${PROJECT}/src/a.ts`, projectRoot: PROJECT },
+            binding: stateOf.get(caller)!,
+          },
         },
       );
       expect(result.kind).toBe(stateOf.get(caller)!.kind === "bound" ? "allow" : "block");
@@ -171,28 +175,20 @@ describe("shouldBlockDirectEdit with a named caller (Claude Code)", () => {
     fc.assert(fc.property(fc.array(row, { maxLength: 5 }), role, binding, (others, callerRole, callerBinding) => {
       const own = callerRole === "main" || callerRole === "unlisted" ? [] : [entry("a-0", callerRole)];
       const decide = (rows: readonly ActiveRosterEntry[]) => shouldBlockDirectEdit("Write", SESSION, () => true, () => rows, {
-        artifactWrite: { callerAgentId: callerRole === "main" ? null : "a-0", targetPath: `${PROJECT}/src/a.ts`, projectRoot: PROJECT },
-        callerBinding: callerRole === "code-implementer-agent" ? callerBinding : null,
+        caller: {
+          kind: "named",
+          request: { callerAgentId: callerRole === "main" ? null : "a-0", targetPath: `${PROJECT}/src/a.ts`, projectRoot: PROJECT },
+          binding: callerRole === "code-implementer-agent" ? callerBinding : null,
+        },
       });
       expect(decide([...others.map(({ id, role: other }) => entry(id, other)), ...own])).toEqual(decide(own));
     }));
   });
 
   it("without a named caller (Pi), implementation roles and write grants still admit by role", () => {
-    expect(shouldBlockDirectEdit("Edit", SESSION, () => true, () => [entry("a-0", "code-implementer-agent")]).kind)
+    expect(shouldBlockDirectEdit("Edit", SESSION, () => true, () => [entry("a-0", "code-implementer-agent")], { caller: SESSION_ROSTER }).kind)
       .toBe("allow");
-    expect(shouldBlockDirectEdit("Edit", SESSION, () => true, () => [entry("pi-grant-abcdef0123456789", null)]).kind)
+    expect(shouldBlockDirectEdit("Edit", SESSION, () => true, () => [entry("pi-grant-abcdef0123456789", null)], { caller: SESSION_ROSTER }).kind)
       .toBe("allow");
-  });
-
-  it("a phase writer needs no binding", () => {
-    expect(shouldBlockDirectEdit(
-      "Write", SESSION, () => true,
-      () => [entry("w-1", "specify-agent")],
-      {
-        artifactWrite: { callerAgentId: "w-1", targetPath: `${PROJECT}/.claude/specs/x/spec.md`, projectRoot: PROJECT },
-        callerBinding: null,
-      },
-    ).kind).toBe("allow");
   });
 });

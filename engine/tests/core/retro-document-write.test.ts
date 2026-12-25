@@ -4,7 +4,7 @@
  * retro directory, and nothing else the admission does not already allow.
  */
 import { describe, expect, it } from "vitest";
-import { retroDocumentWrite, shouldBlockDirectEdit, type EditSite } from "../../src/core/block-direct-edits";
+import { retroDocumentWrite, SESSION_ROSTER, shouldBlockDirectEdit, type EditSite } from "../../src/core/block-direct-edits";
 
 const ROOT = "/repo";
 const PROTECTED = "/tmp/claude-subagents";
@@ -35,7 +35,7 @@ describe("retroDocumentWrite", () => {
 
 describe("shouldBlockDirectEdit and retro documents", () => {
   const decide = (candidate: EditSite) =>
-    shouldBlockDirectEdit("Write", "session-1", () => true, () => [], { locateEdit: () => candidate });
+    shouldBlockDirectEdit("Write", "session-1", () => true, () => [], { caller: SESSION_ROSTER, locateEdit: () => candidate });
 
   it("lets the session write its retro while the TaskGraph is live", () => {
     expect(decide(site(`${ROOT}/.claude/retros/run.md`))).toEqual({ kind: "allow" });

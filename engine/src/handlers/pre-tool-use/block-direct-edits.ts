@@ -325,8 +325,7 @@ const claudeEditSite = (input: PreToolUseInput, sessionId: SessionId | null) => 
 /**
  * Who is writing what, for core. The caller is named on every call. A project
  * root that cannot be canonicalized is `null`, which admits no artifact write,
- * and is announced: a writer blocked for it would otherwise see only the
- * generic direct-edit message.
+ * and is announced with its path, which the refusal does not carry.
  */
 export function artifactWriteRequest(
   input: PreToolUseInput,
@@ -434,8 +433,7 @@ const handler: HookHandler = failClosedGuard("block-direct-edits", (parsed) => {
     graphActiveProbe,
     () => roster,
     {
-      artifactWrite: artifactWriteRequest(parsed),
-      callerBinding: caller?.binding,
+      caller: { kind: "named", request: artifactWriteRequest(parsed), binding: caller?.binding ?? null },
       locateEdit: claudeEditSite(parsed, sessionId),
       callerWriteMode: claudeCallerWriteMode(sessionId, caller),
       attemptTree: claudeAttemptTree(sessionId, caller),

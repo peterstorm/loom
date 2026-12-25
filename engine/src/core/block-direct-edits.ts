@@ -5,13 +5,13 @@
  * injected function, and every path arrives already canonical, so the decision
  * itself performs no I/O.
  *
- * A harness that names the calling Agent (Claude Code, through
- * `ArtifactWriteRequest`) has it judged by its OWN roster row alone: an
+ * Each harness states who is asking (`DirectEditCaller`). A named caller (Claude
+ * Code) is judged by its OWN roster row alone: an
  * implementation Agent by its binding, a phase/panel writer by its role's
  * artifact roots (`artifactWriteRoots`). The main agent, a read-only role and a
  * caller the roster does not know are blocked, whoever else is running.
  *
- * Pi supplies no request: a Pi child is its session's only Agent, so the
+ * Pi answers `session-roster`: a Pi child is its session's only Agent, so the
  * session's roster admits it — as an implementation role or a write-grant
  * holder. Its phase/panel writers hold scoped write grants, confined here to
  * the grant's `deriveArtifactWriteScope` dirs (`WriteGrantScope`). Both paths
@@ -28,9 +28,8 @@
  *
  * On Claude Code an implementation role is not by itself a write grant: the
  * Agent's exact Implementation Attempt is bound lazily (`core/implementation-
- * binding`), and only a `bound` Agent admits. The harness supplies the caller's
- * state as `callerBinding`; Pi binds authority at spawn (write grants) and
- * supplies none.
+ * binding`), and only a `bound` Agent admits. The named caller carries that
+ * state; Pi binds authority at spawn (write grants).
  *
  * Attestation is enforced here (ADR-0085): once a write is admitted, the
  * calling implementation Agent's Task write mode (`callerWriteMode`, each
@@ -42,7 +41,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { RETRO_DIRECTORY } from "./orchestration-records";
 import { match } from "ts-pattern";
 import type { HookResult } from "../types";
-import { IMPL_AGENTS } from "./agent-catalog-projections";
+import { IMPL_AGENTS, isImplementationAgent } from "./agent-catalog-projections";
 import { artifactWriteRoots } from "./artifact-write-scope";
 import { attestationWriteRefusal, unobservableWriteModeRefusal, type TaskWriteMode } from "./attestation-writes";
 import { PENDING_BINDING_ESCALATION, type ImplementationBinding } from "./implementation-binding";
@@ -98,16 +97,6 @@ function isWriteAuthorizedAgent(agentId: string): boolean {
   return IMPL_AGENTS.has(agentId) || parseGrantedAgentId(agentId) !== null;
 }
 
-/**
- * No roster reader supplied — answer `null`, i.e. "cannot prove a subagent is
- * running", which falls through to block. There is deliberately NO filesystem
- * default here: a default that read the shell would put the import this port
- * exists to remove straight back into the functional core. Callers that need
- * the real roster pass `activeRosterProbe` from
- * `handlers/pre-tool-use/block-direct-edits`.
- */
-const noActiveRoster: ActiveRosterProbe = () => null;
-
 const isImplementationRole = (entry: ActiveRosterEntry): boolean =>
   entry.agentType !== null && IMPL_AGENTS.has(entry.agentType);
 
@@ -134,9 +123,8 @@ export const implementationWriteVerdict = (binding: ImplementationBinding): Hook
   binding.kind === "bound" ? { kind: "allow" } : { kind: "block", message: unboundBindingRefusal(binding, "Writes") };
 
 /**
- * Who is writing what. Supplied by every harness that can name the CALLING
- * agent, on every call: Claude Code sets `agent_id` in PreToolUse input only
- * for calls made inside a subagent, so a `null` caller is the main agent.
+ * Who is writing what. Claude Code sets `agent_id` in PreToolUse input only for
+ * calls made inside a subagent, so a `null` caller is the main agent.
  *
  * `targetPath` and `projectRoot` must be absolute and symlink-canonical — the
  * shell resolves them; a `null` one (unresolvable, or no `file_path`) admits no
@@ -148,13 +136,22 @@ export type ArtifactWriteRequest = Readonly<{
   projectRoot: string | null;
 }>;
 
-/** Outcome of the artifact-writer admission. */
-type ArtifactWriteVerdict =
-  | Readonly<{ kind: "inside-roots" }>
-  /** The caller is an artifact writer, but the target is outside its roots. */
-  | Readonly<{ kind: "outside-roots"; allowedRoots: readonly string[]; targetPath: string | null }>
-  /** The role writes no artifacts, or the project root its roots lie under is unknown. */
-  | Readonly<{ kind: "not-a-writer" }>;
+/**
+ * Whose authority one write is judged by. Every harness states it, so leaving
+ * the caller unnamed is a choice in its source and never an omission.
+ *
+ * - `named` — the harness names the calling agent. `binding` is that caller's own:
+ *   the outcome of binding it to its exact attempt, or `null` when it is no
+ *   rostered implementation Agent.
+ * - `session-roster` — it cannot, and any admitted row of the session's roster
+ *   stands for the caller (Pi, whose child is its session's only Agent).
+ */
+export type DirectEditCaller =
+  | Readonly<{ kind: "named"; request: ArtifactWriteRequest; binding: ImplementationBinding | null }>
+  | Readonly<{ kind: "session-roster" }>;
+
+/** The caller of a harness that cannot name one. */
+export const SESSION_ROSTER: DirectEditCaller = Object.freeze({ kind: "session-roster" });
 
 /**
  * The repository the guard protects: the symlink-canonical root of every
@@ -279,13 +276,23 @@ function strictlyInside(root: string, target: string): boolean {
   return rel !== "" && !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`);
 }
 
-function artifactWriteVerdict(agentType: AgentType, { targetPath, projectRoot }: ArtifactWriteRequest): ArtifactWriteVerdict {
+/** A phase or panel writer writes inside its role's roots; any other role writes nothing. */
+function artifactWriteVerdict(agentType: AgentType, { targetPath, projectRoot }: ArtifactWriteRequest): HookResult {
   const roots = artifactWriteRoots(agentType);
-  if (roots === null || projectRoot === null) return { kind: "not-a-writer" };
+  if (roots === null) return DIRECT_EDIT_REFUSED;
+  if (projectRoot === null) {
+    return { kind: "block", message: `BLOCKED: cannot resolve the project root the artifacts of ${agentType} lie under; refusing the edit.` };
+  }
   const allowedRoots = roots.map((root) => join(projectRoot, root));
-  return targetPath !== null && allowedRoots.some((root) => strictlyInside(root, targetPath))
-    ? { kind: "inside-roots" }
-    : { kind: "outside-roots", allowedRoots, targetPath };
+  if (targetPath !== null && allowedRoots.some((root) => strictlyInside(root, targetPath))) return { kind: "allow" };
+  return {
+    kind: "block",
+    message: [
+      `BLOCKED: ${agentType} may write only its artifacts during loom orchestration.`,
+      `Target ${targetPath ?? "(unresolvable path)"} is outside the allowed roots:`,
+      ...allowedRoots.map((root) => `  - ${root}/`),
+    ].join("\n"),
+  };
 }
 
 /**
@@ -334,14 +341,10 @@ function confineToAttemptTree(tree: AttemptWriteTree, targets: EditTargets): Hoo
 }
 
 /**
- * The harness-specific inputs of one decision; each is optional because only
- * some harnesses can supply it.
+ * The harness-specific inputs of one decision. Only `caller` is required: every
+ * other one is optional because only some harnesses can supply it.
  *
- * - `artifactWrite` — who is writing what (Claude Code only; Pi cannot name the
- *   calling agent). Supplied, it is the caller's own row that decides.
- * - `callerBinding` — the outcome of binding the caller to its exact attempt,
- *   which the shell attempts before the decision; `null` for a caller that is no
- *   rostered implementation Agent (Claude Code only; Pi binds at spawn).
+ * - `caller` — whose authority the write is judged by.
  * - `locateEdit` — the write's `EditSite`, placed here by `editPlacement`.
  *   Consulted lazily, at most once — only for an armed file tool with a
  *   parseable session id — because resolving the orchestrated repository
@@ -357,8 +360,7 @@ function confineToAttemptTree(tree: AttemptWriteTree, targets: EditTargets): Hoo
  *   because the shell reads the TaskGraph to answer.
  */
 export type DirectEditPorts = Readonly<{
-  artifactWrite?: ArtifactWriteRequest | undefined;
-  callerBinding?: ImplementationBinding | null | undefined;
+  caller: DirectEditCaller;
   locateEdit?: (() => EditSite) | undefined;
   grantScope?: (() => WriteGrantScope | undefined) | undefined;
   /** The calling attempt's worktree; `undefined` for one that works in the main tree, and for a caller with no attempt. */
@@ -404,8 +406,8 @@ export function shouldBlockDirectEdit(
   toolName: string,
   sessionId: string,
   taskGraphExists: () => boolean,
-  readActiveRoster: ActiveRosterProbe = noActiveRoster,
-  { artifactWrite, callerBinding = null, locateEdit, grantScope, callerWriteMode, attemptTree }: DirectEditPorts = {},
+  readActiveRoster: ActiveRosterProbe,
+  { caller, locateEdit, grantScope, callerWriteMode, attemptTree }: DirectEditPorts,
 ): HookResult {
   if (!taskGraphExists()) return { kind: "allow" };
   if (!FILE_TOOLS.has(toolName)) return { kind: "allow" };
@@ -433,7 +435,7 @@ export function shouldBlockDirectEdit(
   // retro directory is admitted. Unresolved sites stay guarded.
   if (retroDocumentWrite(site)) return { kind: "allow" };
 
-  const admission = admitInsideWrite(parsed, readActiveRoster, artifactWrite, callerBinding);
+  const admission = admitInsideWrite(readActiveRoster(parsed) ?? [], caller);
   if (admission.kind !== "allow") return admission;
   // An attesting attempt verifies and changes nothing (ADR-0085).
   const attestation = callerWriteModeVerdict(callerWriteMode?.());
@@ -461,23 +463,17 @@ const DIRECT_EDIT_REFUSED: HookResult = Object.freeze({
 });
 
 /** The admission of a write placed inside: by the named caller's own row, else by the session's roster. */
-function admitInsideWrite(
-  parsed: SessionId,
-  readActiveRoster: ActiveRosterProbe,
-  artifactWrite: ArtifactWriteRequest | undefined,
-  callerBinding: ImplementationBinding | null,
-): HookResult {
-  const roster = readActiveRoster(parsed) ?? [];
-  if (artifactWrite !== undefined) return admitNamedCaller(roster, artifactWrite, callerBinding);
-  // The type column is the role an Agent serves. The id fallback covers Pi's
-  // `pi-grant-` capability tokens and any roster written before that column existed.
-  return roster.some((entry) => isImplementationRole(entry) || isWriteAuthorizedAgent(entry.agentId))
-    ? { kind: "allow" }
-    : DIRECT_EDIT_REFUSED;
+function admitInsideWrite(roster: readonly ActiveRosterEntry[], caller: DirectEditCaller): HookResult {
+  return match(caller)
+    .with({ kind: "named" }, (named) => admitNamedCaller(roster, named))
+    // The type column is the role an Agent serves. The id fallback covers Pi's
+    // `pi-grant-` capability tokens and any roster written before that column existed.
+    .with({ kind: "session-roster" }, (): HookResult =>
+      roster.some((entry) => isImplementationRole(entry) || isWriteAuthorizedAgent(entry.agentId))
+        ? { kind: "allow" }
+        : DIRECT_EDIT_REFUSED)
+    .exhaustive();
 }
-
-/** What an implementation caller holds when the shell attempted no binding for it: nothing, so its writes stay blocked. */
-const NOTHING_ATTEMPTED: ImplementationBinding = Object.freeze({ kind: "refused", reason: "no binding was attempted for it" });
 
 /**
  * A named caller is judged by its own roster row and by nothing else: whoever
@@ -486,22 +482,11 @@ const NOTHING_ATTEMPTED: ImplementationBinding = Object.freeze({ kind: "refused"
  */
 function admitNamedCaller(
   roster: readonly ActiveRosterEntry[],
-  request: ArtifactWriteRequest,
-  binding: ImplementationBinding | null,
+  { request, binding }: Extract<DirectEditCaller, { kind: "named" }>,
 ): HookResult {
   const agentType = roster.find(({ agentId }) => agentId === request.callerAgentId)?.agentType ?? null;
   if (agentType === null) return DIRECT_EDIT_REFUSED;
-  if (IMPL_AGENTS.has(agentType)) return implementationWriteVerdict(binding ?? NOTHING_ATTEMPTED);
-  return match(artifactWriteVerdict(agentType, request))
-    .with({ kind: "inside-roots" }, (): HookResult => ({ kind: "allow" }))
-    .with({ kind: "outside-roots" }, ({ allowedRoots, targetPath }): HookResult => ({
-      kind: "block",
-      message: [
-        `BLOCKED: ${agentType} may write only its artifacts during loom orchestration.`,
-        `Target ${targetPath === null ? "(unresolvable path)" : targetPath} is outside the allowed roots:`,
-        ...allowedRoots.map((root) => `  - ${root}/`),
-      ].join("\n"),
-    }))
-    .with({ kind: "not-a-writer" }, () => DIRECT_EDIT_REFUSED)
-    .exhaustive();
+  // The predicate the shell binds by, so no Agent it bound is refused as another role.
+  if (!isImplementationAgent(agentType)) return artifactWriteVerdict(agentType, request);
+  return binding === null ? DIRECT_EDIT_REFUSED : implementationWriteVerdict(binding);
 }
