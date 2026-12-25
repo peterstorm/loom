@@ -135,8 +135,8 @@ function linkedWorktree(mainTree: CanonicalRepositoryRoot, worktrees: readonly S
     : { ok: true, value: { root, registered } };
 }
 
-/** What a retry starts from: the declared leaves the failed attempt left. */
-type FailedAttempt = Readonly<{ name: AttemptName; left: DeclaredTree }>;
+/** What a retry starts from: the declared leaves the failed attempt left, and the worktree that holds them. */
+type FailedAttempt = Readonly<{ name: AttemptName; codeRoot: IsolatedCodeRoot; left: DeclaredTree }>;
 
 /**
  * Read the failed attempt before anything is changed, so a retry whose failed
@@ -145,18 +145,17 @@ type FailedAttempt = Readonly<{ name: AttemptName; left: DeclaredTree }>;
  * tree. Claude Code deletes a worktree itself only when its agent changed
  * nothing at all.
  */
-function readFailed(worktrees: readonly SeenWorktree[], { mainTree, declared, attempt, retries }: AttemptPreparation): Prepared<FailedAttempt | null> {
-  if (retries === null) return { ok: true, value: null };
-  const name = { graph: attempt.graph, authorityDigest: retries };
+function readFailed(mainTree: CanonicalRepositoryRoot, worktrees: readonly SeenWorktree[], declared: readonly string[], name: AttemptName): Prepared<FailedAttempt | null> {
   const worktree = worktreesOf(worktrees, name).find(({ present }) => present);
-  if (worktree === undefined) return { ok: false, error: { kind: "failed-attempt-gone", authorityDigest: retries } };
+  if (worktree === undefined) return { ok: false, error: { kind: "failed-attempt-gone", authorityDigest: name.authorityDigest } };
   // A directory that lost its `.git` file resolves to the repository around it, whose files are not the attempt's.
   const found = linkedWorktree(mainTree, worktrees, worktree.path);
   if (!found.ok) return found;
   if (found.value.registered !== worktree) return notAWorktree(worktree.path, `Git takes it for ${found.value.root}`);
-  const trees = attemptTrees({ mainTree, codeRoot: found.value.root, declared, attempt: name });
+  const codeRoot = found.value.root;
+  const trees = attemptTrees({ mainTree, codeRoot, declared, attempt: name });
   if (!trees.ok) return trees;
-  return { ok: true, value: leftAsStarted(trees.value) ? null : { name, left: trees.value.attempt } };
+  return { ok: true, value: leftAsStarted(trees.value) ? null : { name, codeRoot, left: trees.value.attempt } };
 }
 
 /** Carry the claim out. A worktree the attempt does not hold must be clean: preparing discards what is there. Each step may be repeated, so a claim cut short is simply carried out again. */
@@ -229,7 +228,7 @@ function carryOver(codeRoot: IsolatedCodeRoot, failed: FailedAttempt, { declared
 
 /** Make the worktree ready for the attempt; its code root. Calling it again changes nothing once it has succeeded. */
 export function prepareAttempt(preparation: AttemptPreparation): Prepared<IsolatedCodeRoot> {
-  const { mainTree, worktree, declared, attempt, unconfinedReported } = preparation;
+  const { mainTree, worktree, declared, attempt, retries, unconfinedReported } = preparation;
   const worktrees = seenWorktrees(mainTree);
   if (!worktrees.ok) return copyFailed(worktrees.error);
   const found = linkedWorktree(mainTree, worktrees.value, worktree);
@@ -244,7 +243,9 @@ export function prepareAttempt(preparation: AttemptPreparation): Prepared<Isolat
   // What an installation would refuse is refused here, before an agent has worked on it.
   const carried = declaredLeafPaths(mainTree, declared);
   if (!carried.ok) return carried;
-  const failed = readFailed(worktrees.value, preparation);
+  const failed: Prepared<FailedAttempt | null> = retries === null
+    ? { ok: true, value: null }
+    : readFailed(mainTree, worktrees.value, declared, { graph: attempt.graph, authorityDigest: retries });
   if (!failed.ok) return failed;
   const claimed = claim(registered.path, decideClaim(worktrees.value, registered, attempt), preparation);
   if (!claimed.ok) return claimed;
@@ -290,6 +291,21 @@ export function firstPrepared(mainTree: CanonicalRepositoryRoot, attempts: reado
     if (based.value) return { ok: true, value: attempt };
   }
   return { ok: true, value: null };
+}
+
+/**
+ * The worktree a retry's declared files will be carried over from: that of the
+ * first of `attempts` whose work is still there, or null when the retry starts
+ * from the main tree. `prepareAttempt` decides the same way.
+ */
+export function continuedCodeRoot(mainTree: CanonicalRepositoryRoot, declared: readonly string[], attempts: readonly AttemptName[]): Prepared<IsolatedCodeRoot | null> {
+  const continued = firstPrepared(mainTree, attempts);
+  if (!continued.ok) return continued;
+  if (continued.value === null) return { ok: true, value: null };
+  const worktrees = seenWorktrees(mainTree);
+  if (!worktrees.ok) return copyFailed(worktrees.error);
+  const failed = readFailed(mainTree, worktrees.value, declared, continued.value);
+  return failed.ok ? { ok: true, value: failed.value?.codeRoot ?? null } : failed;
 }
 
 /** The code root of the attempt whose worktree holds `directory`, or null when it is in no attempt's. */

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
-import type { HookResult, TaskGraph } from "../types";
+import type { HookResult, Task, TaskGraph } from "../types";
 import {
   locateDeclaredTaskGraph,
   locateRuntimeTaskGraph,
@@ -29,7 +29,7 @@ import {
 } from "../core/validate-task-execution";
 import { parseTaskBaselineField, type ArtifactBaseline } from "../core/artifact-baseline";
 import { describeEscalation } from "../core/implementation-window";
-import { captureDeclaredArtifactBaseline } from "../utils/declared-artifact-snapshot";
+import { captureContinuedArtifactBaseline, captureDeclaredArtifactBaseline } from "../utils/declared-artifact-snapshot";
 import { captureRepositoryChangeBaseline } from "../utils/repository-change-baseline";
 import { repositoryContext } from "../utils/git";
 import {
@@ -55,6 +55,7 @@ import { isolatesAttempts } from "../core/verification-manifest";
 import { nonEmpty, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
 import { attemptGraphOf } from "../orchestration/attempt-code-root";
 import { sweepFinishedAttempts } from "../orchestration/attempt-settlement";
+import { treeToContinue } from "../orchestration/attempt-worktree-readiness";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../orchestration/distill-snapshot";
 import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
 import { LockContentionError } from "../utils/lock-contention";
@@ -122,6 +123,25 @@ function sweepBeforeRegistering(statePath: string, { tasks }: TaskGraph): void {
   for (const problem of sweepFinishedAttempts(statePath, attemptGraphOf(statePath), tasks)) {
     process.stderr.write(`[loom] attempt worktree note: ${problem}\n`);
   }
+}
+
+/**
+ * The attempt baseline: the attempt's scope as its agent will find it. A retry
+ * with a worktree of its own finds the declared files its unfinished
+ * predecessor left (ADR-0167), so they are read there. A Distill Task's stay
+ * the main tree's: its baseline is what a failed attempt is restored to, and an
+ * unfinished distill's edits were never proven. Throws when an artifact cannot
+ * be read.
+ */
+function captureAttemptBaseline(root: ResolvedBaseDirectory, statePath: string, { verification_manifest }: TaskGraph, task: Task): ArtifactBaseline<"declared-artifact"> {
+  const declared = task.file_list ?? [];
+  const scope = [...new Set([...declared, ...(task.files_modified ?? [])])];
+  if (!isolatesAttempts(verification_manifest) || isDistillTask(task)) return captureDeclaredArtifactBaseline(root, scope);
+  const continued = treeToContinue(statePath, task);
+  if (!continued.ok) throw new Error(continued.error);
+  return continued.value === null
+    ? captureDeclaredArtifactBaseline(root, scope)
+    : captureContinuedArtifactBaseline(root, { root: continued.value, declared }, scope);
 }
 
 type SpawnTaskGraph = Readonly<{ statePath: string; base: ResolvedBaseDirectory | undefined }>;
@@ -295,11 +315,9 @@ export async function registerTaskExecutionBatch(
       return { kind: "block", message: `BLOCKED: Invalid retained repository baseline: ${retained.errors.join("; ")}` };
     }
     try {
-      const declared = task.file_list ?? [];
-      const attemptScope = [...new Set([...declared, ...(task.files_modified ?? [])])];
       baselines.set(taskId, {
-        proof: captureDeclaredArtifactBaseline(repository.root, declared),
-        attempt: captureDeclaredArtifactBaseline(repository.root, attemptScope),
+        proof: captureDeclaredArtifactBaseline(repository.root, task.file_list ?? []),
+        attempt: captureAttemptBaseline(repository.root, statePath, state, task),
         repositoryAttempt: retained?.value ?? repositoryAttempt,
         repositoryObservation: repositoryAttempt,
       });

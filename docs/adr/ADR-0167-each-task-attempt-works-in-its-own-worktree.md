@@ -93,9 +93,12 @@ settles as implemented.**
   base stays that of the first attempt. Claude Code deletes the worktree of an agent that changed nothing, so an
   attempt whose worktree is gone left nothing to carry over: the retry continues the newest earlier one that is still
   there, or starts from the main tree. One that is still there but left every declared file as it started is treated the
-  same: its older base would only turn a later edit in the main tree into a conflict.
+  same: its older base would only turn a later edit in the main tree into a conflict. The retry's attempt baseline, which
+  is captured before its worktree exists, is read from the same place, so it is of the bytes the agent finds (amended
+  2026-12-25). It was the main tree's at first: an attestation of an unfinished attempt's work then failed when its agent
+  changed nothing, and passed when it undid that work.
 - **Distill.** The Distill Task runs alone after its siblings and uses the same path. Its restore becomes "install
-  nothing".
+  nothing". Its attempt baseline stays the main tree's on a retry too, so a pass that is not proven is undone whole.
 - **Load.** The runner lock is per tree, so isolated Tasks would run their suites all at once. An agent's worktree therefore
   also needs one of two places the whole machine shares. A tree the Tasks share needs none, even when it is a linked worktree
   or a submodule, so nothing changes for a project that does not isolate its attempts. A stop check that finds no place free is skipped with a note, as when a sibling holds the lock today, and
