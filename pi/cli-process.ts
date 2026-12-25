@@ -79,13 +79,21 @@ export function cliEnvironment(env: Readonly<Record<string, string | undefined>>
 const running = new Set<ChildProcess>();
 const killRunning = (): void => running.forEach((child) => signalGroup(child, "SIGKILL"));
 
-/** Ctrl-C in a Pi without a display ends it at once, and does not reach the workers, which have a process group of their own. */
+/** Workers a Ctrl-C ended. Pi may live on, and must not take that for a program that failed and start the task again elsewhere. */
+const interrupted = new WeakSet<ChildProcess>();
+
+/**
+ * Ctrl-C in a Pi without a display ends it at once, and does not reach the
+ * workers, which have a process group of their own. Listening takes away the
+ * signal's own effect, so this stops listening before anyone else hears it: the
+ * library that cleans up Pi's file locks (signal-exit) listens as well, and
+ * ends Pi only when no listener but its own is left.
+ */
 function onInterrupt(): void {
+  running.forEach((child) => interrupted.add(child));
   killRunning();
-  // Listening took away the signal's own effect; whoever else listens decides about it instead.
-  if (process.listenerCount("SIGINT") > 1) return;
   process.off("SIGINT", onInterrupt);
-  process.kill(process.pid, "SIGINT");
+  if (process.listenerCount("SIGINT") === 0) process.kill(process.pid, "SIGINT");
 }
 
 function stopListeningWhenIdle(): void {
@@ -94,7 +102,9 @@ function stopListeningWhenIdle(): void {
 
 /** Listens before the program starts: a Ctrl-C between the two would end Pi and leave the program running. */
 function startWorker<Child extends ChildProcess>(start: () => Child): Child {
-  if (running.size === 0) process.on("exit", killRunning).on("SIGINT", onInterrupt);
+  if (running.size === 0) process.on("exit", killRunning);
+  // First in line, and again after a Ctrl-C that Pi survived while a worker was still ending.
+  process.off("SIGINT", onInterrupt).prependListener("SIGINT", onInterrupt);
   try {
     const child = start();
     running.add(child);
@@ -184,7 +194,7 @@ export function runCliProcess(request: CliProcessRequest): Promise<CliProcessEnd
     const settle = (end: Pick<CliProcessEnd, "exitCode" | "exitSignal" | "spawnError">): void => {
       clearTimeout(pipeTimer);
       forgetWorker(child);
-      resolve(Object.freeze({ stdout, stderr, stopped: guard.release(), ...end }));
+      resolve(Object.freeze({ stdout, stderr, stopped: guard.release() ?? (interrupted.has(child) ? "aborted" : null), ...end }));
     };
     child.on("error", (error) => settle({ exitCode: null, exitSignal: null, spawnError: error.message }));
     // One that did not start may have no pipes at all; the error that says so is on its way.

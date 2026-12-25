@@ -109,12 +109,15 @@ describe.skipIf(process.platform === "win32")("the parent process", () => {
   });
 
   /** Start `parent.ts`, which starts a worker that writes its pid, and give both. */
-  const withWorker = async (extra: string): Promise<Readonly<{ parent: ChildProcess; ended: Promise<NodeJS.Signals | null>; worker: number }>> => {
+  const withWorker = async (extra: string, onEnd = "undefined"): Promise<Readonly<{ parent: ChildProcess; ended: Promise<NodeJS.Signals | null>; worker: number }>> => {
     const worker = `require("fs").writeFileSync("pid", String(process.pid)); setInterval(() => {}, 1000)`;
     writeFileSync(join(dir, "parent.ts"), `import { runCliProcess } from ${JSON.stringify(CLI_PROCESS)};
       import { appendFileSync } from "node:fs";
-      void runCliProcess({ command: process.execPath, args: ["-e", ${JSON.stringify(worker)}], cwd: process.cwd(), env: process.env, limits: ${JSON.stringify(AMPLE)}, onLine: () => "answering" });
-      ${extra}`);
+      import { createRequire } from "node:module";
+      const require = createRequire(${JSON.stringify(CLI_PROCESS)});
+      ${extra}
+      void runCliProcess({ command: process.execPath, args: ["-e", ${JSON.stringify(worker)}], cwd: process.cwd(), env: process.env, limits: ${JSON.stringify(AMPLE)}, onLine: () => "answering" })
+        .then(${onEnd});`);
     const parent = spawn("bun", [join(dir, "parent.ts")], { cwd: dir, stdio: "ignore" });
     started.push(parent.pid!);
     const ended = new Promise<NodeJS.Signals | null>((resolve) => { parent.on("exit", (_code, signal) => resolve(signal)); });
@@ -131,10 +134,23 @@ describe.skipIf(process.platform === "win32")("the parent process", () => {
     await waitUntil(() => !isAlive(worker));
   });
 
-  it("decides for itself whether to end when it listens for Ctrl-C too", async () => {
-    const { parent, ended, worker } = await withWorker(`process.on("SIGINT", () => { appendFileSync("heard", "x"); }); setInterval(() => {}, 1000);`);
+  it("ends on Ctrl-C with the library loaded through which Pi locks its files, which listens too but leaves the end to others", async () => {
+    const { parent, ended, worker } = await withWorker(`require("proper-lockfile"); if (process.listenerCount("SIGINT") === 0) throw new Error("the library no longer listens"); setInterval(() => {}, 1000);`);
     parent.kill("SIGINT");
-    await waitUntil(() => existsSync(join(dir, "heard")) && !isAlive(worker));
+    await waitUntil(() => !isAlive(parent.pid!) || parent.signalCode !== null);
+    expect(await ended).toBe("SIGINT");
+    await waitUntil(() => !isAlive(worker));
+  });
+
+  it("decides for itself whether to end when it listens for Ctrl-C too, and then hears that the worker was aborted", async () => {
+    const { parent, ended, worker } = await withWorker(
+      `process.on("SIGINT", () => { appendFileSync("heard", "x"); }); setInterval(() => {}, 1000);`,
+      `(end) => appendFileSync("end", String(end.stopped))`,
+    );
+    parent.kill("SIGINT");
+    await waitUntil(() => existsSync(join(dir, "heard")) && existsSync(join(dir, "end")) && !isAlive(worker));
+    // Not a program that failed: that would start the task again on the next backend.
+    expect(readFileSync(join(dir, "end"), "utf8")).toBe("aborted");
     await new Promise((next) => setTimeout(next, 300));
     expect(isAlive(parent.pid!)).toBe(true);
     // Once: a second one means "end now" to many programs.
