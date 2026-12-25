@@ -1,6 +1,6 @@
 ---
 name: review-and-fix
-version: "9.1.0"
+version: "9.2.0"
 description: "Review a PR, adjudicate critical findings, remediate, validate, and install an exact verified Git index."
 ---
 
@@ -476,8 +476,12 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper branch-review
   criticals are in, with two reviewers, and asks for criticals alone. Then ask
   again.
 - **Exit 2, a full review is owed**: no earlier review can vouch for the rest of
-  the change. Run Phase 1 again on the branch. When the answer names files the
-  branch does not change, pass `files`: the changed files and those.
+  the change, or the fix is too large for a Fix Review. Run Phase 1 again with the
+  printed input. When the answer prints several, the change is too large for one
+  review: start each unchanged, in a fresh run of its own.
+- **Exit 2, no review can read a file**: make the change to it smaller or take it
+  out of the branch. Otherwise the branch stays unreviewed: tell the user which
+  file and why, and leave the decision to merge to them.
 - **Exit 2, criticals stand**: repair them. A critical a Fix Review found starts
   the next Fix Round, from Phase 2: its `round` is `later`, naming the previous
   policy publication.

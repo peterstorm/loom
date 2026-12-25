@@ -30,6 +30,7 @@ import { safeIoCause } from '../../../core/safe-io-cause';
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ByteSection, type ContextPacket } from '../../../core/context-packets';
 import { REVIEWER_PROTOCOL_V2 } from '../../../core/reviewer-contract';
 import type { StandaloneDoneState } from '../../../core/standalone-review';
+import { spawnGit, type GitSpawn } from '../../../utils/git-execution-policy';
 import { readRunBytesNoFollow } from '../../../utils/no-follow-fs';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import type { RegisteredReviewProgram } from './registration';
@@ -62,10 +63,11 @@ export type FrozenScopeFile =
   | Readonly<{ path: string; kind: "binary"; digest: string; byteLength: number; contentBase64: string }>
   | Readonly<{ path: string; kind: "absent"; digest: null; byteLength: 0 }>;
 
-export function frozenScopeFiles(scope: readonly string[]): readonly FrozenScopeFile[] {
+/** The files of `scope` beneath `root`, by default the working directory. */
+export function frozenScopeFiles(scope: readonly string[], root = ""): readonly FrozenScopeFile[] {
   return Object.freeze(scope.map((path): FrozenScopeFile => {
     try {
-      const bytes = readRunBytesNoFollow(path);
+      const bytes = readRunBytesNoFollow(join(root, path));
       const digest = createHash("sha256").update(bytes).digest("hex");
       try {
         return Object.freeze({
@@ -136,12 +138,12 @@ export function standaloneReadCoverageStart(kind: StandaloneReviewKind, baseline
  * against the base `start` names. The head side is the exact frozen bytes,
  * never a second worktree read.
  */
-export function frozenScopeDiff(files: readonly FrozenScopeFile[], start: StandaloneReadCoverageStart, headRevision: string): FrozenDiff {
+export function frozenScopeDiff(files: readonly FrozenScopeFile[], start: StandaloneReadCoverageStart, headRevision: string, spawn: GitSpawn = spawnGit): FrozenDiff {
   return freezeDiff({
     baseRevision: start.obligation === "whole-document" ? WHOLE_DOCUMENT_BASE : start.baselineRevision,
     headRevision,
     files: files.map((file) => {
-      const base = start.obligation === "whole-document" || start.whole.includes(file.path) ? null : baselineBlob(start.baselineRevision, file.path);
+      const base = start.obligation === "whole-document" || start.whole.includes(file.path) ? null : baselineBlob(start.baselineRevision, file.path, spawn);
       return {
         path: file.path,
         base: base === null ? { kind: "absent" as const } : decodedSide(base),

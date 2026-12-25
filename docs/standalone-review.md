@@ -298,10 +298,20 @@ its review read that is still changed.
 Otherwise it exits 2 and names what is owed. A Fix Review is asked for only when
 it would read every owed file; otherwise a full review is. A Fix Review reads the Runs it
 names, so when one of them is gone, or more than 16 would have to be named, the
-answer asks for a full review too. It names any owed file the branch does not
-change, to add to that review's `files`: a named file the change left alone is
-shown whole, so its reviewers must read it. When a Fix Review is owed it prints the start
-input, ready to paste:
+answer asks for a full review too. An owed file the branch does not change is
+named in that review's `files`: a named file the change left alone is
+shown whole, so its reviewers must read it. A finished review that read an unread
+file but is of a kind that does not count is named, with the kinds that do.
+
+The answer prints the start input of every review it asks for, ready to paste, and
+never one that `start` refuses for its size ([read coverage](#read-coverage-reviewer-protocol-v4)).
+A fix too large for one Fix Review is read by a full review instead. A change too
+large for one full review is split into full reviews of the owed files, one input
+per line, each for a run of its own; parts already read are not asked for again.
+A file whose own diff is over the budget, and a symlink, can be read by no
+review: the answer names it and why. Such a branch reads as reviewed only once
+the change to that file is smaller or gone; merging it unread is the operator's
+decision. A Fix Review's input looks like this:
 
 <!-- wire-example: standalone-review-start -->
 ```json
@@ -318,8 +328,9 @@ input, ready to paste:
   merge of the default branch brought in are left out. Each critical's file is in
   scope too, even when the change left it alone; such a file is shown whole, as
   if added, because its diff is empty. The engine derives the scope; the input
-  cannot name files. There is no upper size: a large feature committed after a
-  review is read by these two reviewers alone, so run a full review instead.
+  cannot name files. Up to the read-coverage budget there is no upper size: a
+  large feature committed after a review is read by these two reviewers alone, so
+  run a full review instead.
 - **Reviewers.** `code-reviewer` and `silent-failure-hunter`, whatever the fix
   touches. Their packets carry a `fix-review-lens` section: the criticals the
   change had to repair, and the instruction to report criticals only.

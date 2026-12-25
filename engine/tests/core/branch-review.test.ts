@@ -48,7 +48,9 @@ describe("judgeBranchReview", () => {
   });
 
   it("asks for a full review when nothing was recorded", () => {
-    expect(judge([file("a", "1")], [])).toEqual({ kind: "unread", paths: ["a"], standing: [], next: { kind: "full-review", alsoRead: [] } });
+    expect(judge([file("a", "1")], [])).toEqual({
+      kind: "unread", paths: ["a"], standing: [], uncounted: [], next: { kind: "full-review", changed: ["a"], alsoRead: [], owed: ["a"] },
+    });
   });
 
   it("is reviewed when one clean review read every path as it is, deletions included", () => {
@@ -59,7 +61,10 @@ describe("judgeBranchReview", () => {
   it("sends a fix nobody read to a Fix Review of the round it follows", () => {
     const first = review("r1", 1, [file("a", "1"), file("b", "1")]);
     expect(judge([file("a", "2"), file("b", "1")], [first])).toEqual({
-      kind: "unread", paths: ["a"], standing: [], next: { kind: "fix-review", since: [first.record.publication] },
+      kind: "unread", paths: ["a"], standing: [], uncounted: [], next: {
+        kind: "fix-review", since: [first.record.publication], reviewedHead: sha(1), changed: [...EVERY_PATH], alsoRead: [],
+        otherwise: { kind: "full-review", changed: ["a", "b"], alsoRead: [], owed: ["a"] },
+      },
     });
   });
 
@@ -73,8 +78,8 @@ describe("judgeBranchReview", () => {
     const first = review("r1", 1, [file("a", "1")], { survivingCriticals: criticalsIn("a") });
     const fix = review("f1", 2, [file("a", "2")], { reviewKind: "fix", answers: answers("r1"), survivingCriticals: criticalsIn("a") });
     const standing = [{ runId: "f1", survivingCriticals: 1 }];
-    expect(judge([file("a", "2")], [first, fix])).toEqual({ kind: "criticals-stand", reviews: standing, next: { kind: "fix-review", since: [fix.record.publication] } });
-    expect(judge([file("a", "3")], [first, fix])).toEqual({
+    expect(judge([file("a", "2")], [first, fix])).toMatchObject({ kind: "criticals-stand", reviews: standing, next: { kind: "fix-review", since: [fix.record.publication] } });
+    expect(judge([file("a", "3")], [first, fix])).toMatchObject({
       kind: "unread", paths: ["a"], standing, next: { kind: "fix-review", since: [fix.record.publication] },
     });
   });
@@ -151,16 +156,29 @@ describe("judgeBranchReview", () => {
     expect(judge(changed, [undone(true), later])).toMatchObject({ kind: "unread", paths: ["a"], standing: [{ runId: "r1" }], next: { kind: "fix-review" } });
     const owed = judge(changed, [undone(false), later]);
     expect(owed).toMatchObject({ kind: "unread", standing: [{ runId: "r1" }], next: { kind: "full-review", alsoRead: ["a"] } });
-    expect(renderBranchReview(owed)).toContain("the owed ones it does not change: a.");
+    expect(renderBranchReview(owed)).toContain("the owed files it does not change, a:");
     const read = review("r2", 2, [...changed, file("a", "0")]);
     expect(judge(changed, [undone(false), read])).toMatchObject({ kind: "reviewed" });
   });
 
   it.each(["errors", "tests", "types", "comments", "architecture", "simplify", "plan-design", "contract"] as const)("does not take a %s review as having read the code", (reviewKind) => {
     const changed = [file("a", "1")];
-    expect(judge(changed, [review("r1", 1, changed, { reviewKind })])).toEqual({
-      kind: "unread", paths: ["a"], standing: [], next: { kind: "full-review", alsoRead: [] },
-    });
+    const verdict = judge(changed, [review("r1", 1, changed, { reviewKind })]);
+    expect(verdict).toMatchObject({ kind: "unread", paths: ["a"], standing: [], uncounted: [{ runId: "r1", reviewKind }], next: { kind: "full-review", alsoRead: [] } });
+    expect(renderBranchReview(verdict)).toContain(`Not counted: r1 (${reviewKind}). Only these kinds count as having read the code: all, code, fix.`);
+  });
+
+  it("names a review as not counted only while it read an unread file as it is now", () => {
+    const [a, b] = [file("a", "1"), file("b", "1")];
+    const errors = review("e1", 1, [a], { reviewKind: "errors" });
+    expect(judge([file("a", "2")], [errors])).toMatchObject({ kind: "unread", uncounted: [] });
+    expect(judge([a, b], [errors, review("r1", 1, [a])])).toMatchObject({ kind: "unread", paths: ["b"], uncounted: [] });
+    expect(renderBranchReview(judge([a, b], [errors, review("r1", 1, [a])]))).not.toContain("Not counted");
+  });
+
+  it("sizes a Fix Review by the files its reviews left criticals in too, changed since or not", () => {
+    const first = { ...review("r1", 1, [file("a", "1"), file("b", "1")], { survivingCriticals: criticalsIn("b", "a", null) }), changedAfter: new Set(["a"]) };
+    expect(judge([file("a", "2"), file("b", "1")], [first])).toMatchObject({ next: { kind: "fix-review", changed: ["a"], alsoRead: ["b"] } });
   });
 
   it("leaves out criticals of uncommitted work on the branch point unless the change still holds its bytes", () => {
@@ -173,7 +191,7 @@ describe("judgeBranchReview", () => {
 
   it("does not let a review of other work at the branch point stand in for the first full review", () => {
     const elsewhere = review("other", 0, [file("z", "1")]);
-    expect(judge([file("a", "1")], [elsewhere])).toEqual({ kind: "unread", paths: ["a"], standing: [], next: { kind: "full-review", alsoRead: [] } });
+    expect(judge([file("a", "1")], [elsewhere])).toMatchObject({ kind: "unread", paths: ["a"], standing: [], next: { kind: "full-review", alsoRead: [] } });
     const here = review("dirty", 0, [file("a", "1")]);
     expect(judge([file("a", "1"), file("b", "1")], [here])).toMatchObject({ kind: "unread", paths: ["b"], next: { kind: "fix-review" } });
   });
@@ -207,7 +225,7 @@ describe("judgeBranchReview", () => {
     const lost = { ...review("r2", 9, [file("a", "1"), file("b", "1")], { survivingCriticals: criticalsIn("a") }), sequence: 5 };
     const fix = { ...review("f1", 2, [file("b", "2")], { reviewKind: "fix", answers: answers("r1") }), sequence: 6 };
     expect(judge(changed, [before, fix])).toMatchObject({ kind: "reviewed" });
-    expect(judge(changed, [before, fix], [lost])).toMatchObject({ kind: "criticals-stand", reviews: [{ runId: "r2", survivingCriticals: 1 }], next: { kind: "full-review" } });
+    expect(judge(changed, [before, fix], [lost])).toMatchObject({ kind: "criticals-stand", reviews: [{ runId: "r2", survivingCriticals: 1 }], next: { kind: "full-review", owed: ["a"] } });
     // Repaired bytes are other bytes; a full review recorded later, or one that names it, read these.
     expect(judge([file("a", "2")], [review("r3", 2, [file("a", "2")])], [lost])).toMatchObject({ kind: "reviewed" });
     expect(judge(changed, [before, { ...review("r3", 2, changed), sequence: 7 }], [lost])).toMatchObject({ kind: "reviewed" });
@@ -275,6 +293,10 @@ describe("judgeBranchReview", () => {
         if (verdict.next.kind !== "full-review") throw new Error("no Run is left to start a Fix Review from");
         const last = { ...review("last", 4, [...changed, ...verdict.next.alsoRead.map((path) => file(path, "0"))]), sequence: 100 };
         expect(judge(changed, [...gone, last], elsewhere)).toMatchObject({ kind: "reviewed" });
+        // Reviews of the owed files alone settle it too, each file in a run of its own: that is how a large change is split.
+        const present = (path: string): ChangedFile => changed.find((one) => one.path === path) ?? file(path, "0");
+        const slices = verdict.next.owed.map((path, index) => ({ ...review(`slice${index}`, 4, [present(path)]), sequence: 100 }));
+        expect(judge(changed, [...gone, ...slices], elsewhere)).toMatchObject({ kind: "reviewed" });
       }));
     });
   });
@@ -294,7 +316,7 @@ describe("renderBranchReview", () => {
     const changed = Array.from({ length: 12 }, (_, index) => file(`f${index}`, "1"));
     const text = renderBranchReview(judge(changed, []));
     expect(text).toContain("f9 and 2 more");
-    expect(text).toContain("Run a full review of the branch.");
+    expect(text).toContain("Run a full review of the branch: start");
   });
 
   it("words the other verdicts", () => {
