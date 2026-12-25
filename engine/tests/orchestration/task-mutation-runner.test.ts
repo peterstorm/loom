@@ -295,22 +295,26 @@ describe("the limits runs get (ADR-0172)", () => {
 });
 
 describe("admitQuickTests", () => {
-  /** Candidates that each take `ms` of one shared clock and leave `run`. */
+  /** Candidates that each need `ms` of one shared clock and then leave `run`; one still running at its limit is stopped there. */
   const admit = async (tests: readonly Readonly<{ path: string; ms: number; run?: MatrixTestRun }>[], limitMs = 1_000, untilMs = 60_000) => {
     let clock = 0;
-    const tried: string[] = [];
+    const tried: (readonly [string, number])[] = [];
     const result = await admitQuickTests(tests.map(({ path, ms, run = GREEN }) => ({
-      path, use: () => path, runAlone: async () => { tried.push(path); clock += ms; return run; },
+      path, use: () => path, runAlone: async (allowedMs) => {
+        tried.push([path, allowedMs]);
+        clock += Math.min(ms, allowedMs);
+        return ms > allowedMs ? { kind: "timed-out", elapsedMs: allowedMs } : run;
+      },
     })), NO_CONTRACTS, { limitMs, togetherMs: 1_500, untilMs, now: () => clock });
-    return { ...result, tried };
+    return { ...result, tried, clock };
   };
 
   it("admits only tests that pass alone, fastest first, and says why each other one is not", async () => {
     expect(await admit([
-      { path: "slow", ms: 500 }, { path: "red", ms: 1, run: KILLED }, { path: "empty", ms: 1, run: reported([]) }, { path: "late", ms: 1, run: TIMED_OUT }, { path: "fast", ms: 10 },
+      { path: "slow", ms: 500 }, { path: "red", ms: 1, run: KILLED }, { path: "empty", ms: 1, run: reported([]) }, { path: "unread", ms: 1, run: NO_REPORT }, { path: "late", ms: 1_001 }, { path: "fast", ms: 10 },
     ])).toMatchObject({
       admitted: ["fast", "slow"],
-      leftOut: ["red (fails alone)", "empty (runs no test alone)", "late (the unmutated run exceeded its time limit after 1000 ms)"],
+      leftOut: ["red (fails alone)", "empty (runs no test alone)", expect.stringMatching(/^unread \(.*report/), "late (still running alone after 1000 ms)"],
     });
   });
 
@@ -319,10 +323,42 @@ describe("admitQuickTests", () => {
       .toMatchObject({ admitted: ["d", "b", "a"], leftOut: ["c (faster ones fill the 1500 ms)"] });
   });
 
+  it("tries each test briefly before it gives any the whole limit, so slow ones cannot keep a fast one from being tried", async () => {
+    const slow = ["s1", "s2", "s3"].map((path) => ({ path, ms: 5_000 }));
+    // One after another at the whole limit, the slow three would leave no time for the fast one.
+    expect(await admit([...slow, { path: "fast", ms: 50 }], 1_000, 3_000)).toEqual({
+      admitted: ["fast"],
+      leftOut: ["s3 (still running alone after 167 ms)", "s1 (still running alone after 1000 ms)", "s2 (still running alone after 1000 ms)"],
+      tried: [["s1", 167], ["s2", 167], ["s3", 167], ["fast", 167], ["s1", 1_000], ["s2", 1_000]],
+      clock: 2_551,
+    });
+  });
+
+  it("goes on after half the time with the tests it had not reached, and then with those that were too slow", async () => {
+    const slow = ["s1", "s2", "s3", "s4", "s5", "s6"].map((path) => ({ path, ms: 5_000 }));
+    const short = slow.map(({ path }) => [path, 100]);
+    // Six short trials fill the first 600 ms exactly, so the fast test is first met with the whole limit, before any slow one is.
+    const { tried, admitted } = await admit([...slow, { path: "fast", ms: 50 }], 600, 1_200);
+    expect({ tried, admitted }).toEqual({ tried: [...short, ["fast", 600]], admitted: ["fast"] });
+    // One millisecond less in that half, and the sixth slow test is not reached either.
+    expect((await admit([...slow, { path: "fast", ms: 50 }], 600, 1_198)).tried).toEqual([...short.slice(0, 5), ["s6", 600]]);
+  });
+
   it("tries none once the time left cannot hold it", async () => {
-    expect(await admit([{ path: "a", ms: 600 }, { path: "b", ms: 100 }], 1_000, 1_599))
-      .toEqual({ admitted: ["a"], leftOut: ["b (no time to try it alone)"], tried: ["a"] });
-    expect(await admit([{ path: "a", ms: 600 }, { path: "b", ms: 100 }], 1_000, 1_600)).toMatchObject({ tried: ["a", "b"] });
+    const [a, b] = [{ path: "a", ms: 600 }, { path: "b", ms: 100 }];
+    // The short round holds nothing here, so each test meets the whole limit.
+    expect(await admit([a, b], 1_000, 333)).toEqual({ admitted: [], leftOut: ["a (no time to try it alone)", "b (no time to try it alone)"], tried: [], clock: 0 });
+    expect(await admit([a, b], 1_000, 334)).toMatchObject({ tried: [["a", 167]], leftOut: ["b (no time to try it alone)", "a (still running alone after 167 ms)"] });
+  });
+
+  it("property: the trials never outlast the time they are given, and each test is admitted or said why not", async () => {
+    const tests = fc.array(fc.integer({ min: 1, max: 3_000 }), { maxLength: 12 }).map((all) => all.map((ms, index) => ({ path: `t${index}`, ms })));
+    await fc.assert(fc.asyncProperty(tests, fc.integer({ min: 6, max: 2_000 }), fc.integer({ min: 0, max: 10_000 }), async (candidates, limitMs, untilMs) => {
+      const { admitted, leftOut, tried, clock } = await admit(candidates, limitMs, untilMs);
+      expect(clock).toBeLessThanOrEqual(untilMs);
+      expect([...admitted, ...leftOut.map((why) => why.split(" ")[0])].toSorted()).toEqual(candidates.map(({ path }) => path).toSorted());
+      expect(tried.every(([, allowedMs]) => allowedMs <= limitMs)).toBe(true);
+    }));
   });
 });
 
@@ -604,7 +640,7 @@ describe("helper mutation-check over a real repository", () => {
     }, (workspace, command, variant) => { launched.push([variant.kind, command.timeoutMs]); return runOnce(workspace, command, variant); });
     expect(result.kind).toBe("survivors");
     const quick = taskMutationMutants(result);
-    expect(launched.slice(0, 1 + quick)).toEqual([["baseline", 20_000], ["mutant", 240_000], ...Array.from({ length: quick - 1 }, () => ["mutant", 30_000])]);
+    expect(launched.slice(0, 1 + quick)).toEqual([["baseline", 3_334], ["mutant", 240_000], ...Array.from({ length: quick - 1 }, () => ["mutant", 30_000])]);
     // The weak test lets the guard's removal live, so the wide run is asked too.
     const [unmutated, ...mutants] = launched.slice(1 + quick);
     expect(unmutated).toEqual(["baseline", 240_000]);

@@ -191,17 +191,26 @@ export async function runFileMutantsQuickFirst(
   return stopped(reason, inPlanOrder(judged), letLive.filter((mutant) => judged.every((run) => run.mutant !== mutant)));
 }
 
-/** One changed test file, run alone and unmutated, and what stands for it once it is admitted, given how long that took. */
-export type QuickCandidate<T> = Readonly<{ path: string; runAlone: () => Promise<MatrixTestRun>; use: (unmutatedMs: number) => T }>;
+/** One changed test file, run alone and unmutated for `limitMs` at most, and what stands for it once it is admitted, given how long that took. */
+export type QuickCandidate<T> = Readonly<{ path: string; runAlone: (limitMs: number) => Promise<MatrixTestRun>; use: (unmutatedMs: number) => T }>;
 
 /** The tests to ask first, fastest first, and each other one with the reason it is not among them. */
 export type QuickTests<T> = Readonly<{ admitted: readonly T[]; leftOut: readonly string[] }>;
+
+/** The first trial of a test may take this share of the limit, so a few slow tests cannot use up the time of the many fast ones. */
+const FIRST_TRIAL_SHARE = 1 / 6;
+
+/** A candidate no trial has answered yet, and why. */
+type Untried<T> = Readonly<{ candidate: QuickCandidate<T>; why: string }>;
 
 /**
  * Try each candidate alone and admit those that pass, while together they fit
  * in `togetherMs`: a mutant they all let live pays for every one of them. A
  * test that fails alone would seem to kill every mutant, so it is never
- * admitted. Nothing is tried once `untilMs` cannot hold a run of `limitMs`.
+ * admitted. There are two rounds. The first gives each test a short limit and
+ * ends halfway to `untilMs`; the second gives `limitMs` to what it left, the
+ * tests it never reached before those that outlasted it. Nothing is tried once
+ * a round's end cannot hold a run of its limit.
  */
 export async function admitQuickTests<T>(
   candidates: readonly QuickCandidate<T>[],
@@ -210,20 +219,35 @@ export async function admitQuickTests<T>(
 ): Promise<QuickTests<T>> {
   const passed: { path: string; use: QuickCandidate<T>["use"]; elapsedMs: number }[] = [];
   const leftOut: string[] = [];
-  for (const { path, runAlone, use } of candidates) {
-    const started = now();
-    if (untilMs - started < limitMs) {
-      leftOut.push(`${path} (no time to try it alone)`);
-      continue;
+  const tryWithin = async (untried: readonly Untried<T>[], roundLimitMs: number, roundEndMs: number): Promise<readonly Untried<T>[]> => {
+    const unreached: Untried<T>[] = [];
+    const slow: Untried<T>[] = [];
+    for (const open of untried) {
+      const { path, runAlone, use } = open.candidate;
+      const started = now();
+      if (roundEndMs - started < roundLimitMs) {
+        unreached.push(open);
+        continue;
+      }
+      const run = await runAlone(roundLimitMs);
+      if (run.kind === "timed-out") {
+        slow.push({ candidate: open.candidate, why: `still running alone after ${roundLimitMs} ms` });
+        continue;
+      }
+      match(classifyTaskBaseline(run, expectation))
+        .with({ kind: "green" }, () => { passed.push({ path, use, elapsedMs: now() - started }); })
+        .with({ kind: "red" }, () => { leftOut.push(`${path} (fails alone)`); })
+        .with({ kind: "untested" }, () => { leftOut.push(`${path} (runs no test alone)`); })
+        .with({ kind: "unobservable" }, ({ reason }) => { leftOut.push(`${path} (${reason})`); })
+        .exhaustive();
     }
-    const baseline = classifyTaskBaseline(await runAlone(), expectation);
-    match(baseline)
-      .with({ kind: "green" }, () => { passed.push({ path, use, elapsedMs: now() - started }); })
-      .with({ kind: "red" }, () => { leftOut.push(`${path} (fails alone)`); })
-      .with({ kind: "untested" }, () => { leftOut.push(`${path} (runs no test alone)`); })
-      .with({ kind: "unobservable" }, ({ reason }) => { leftOut.push(`${path} (${reason})`); })
-      .exhaustive();
-  }
+    return [...unreached, ...slow];
+  };
+  const started = now();
+  const afterFirst = await tryWithin(
+    candidates.map((candidate) => ({ candidate, why: "no time to try it alone" })), Math.ceil(limitMs * FIRST_TRIAL_SHARE), started + (untilMs - started) / 2);
+  const unanswered = await tryWithin(afterFirst, limitMs, untilMs);
+  leftOut.push(...unanswered.map(({ candidate, why }) => `${candidate.path} (${why})`));
   const admitted: T[] = [];
   let totalMs = 0;
   for (const { path, use, elapsedMs } of passed.toSorted((left, right) => left.elapsedMs - right.elapsedMs)) {
@@ -364,7 +388,7 @@ async function quickTests(input: MutationRun, base: string, anyFile: string): Pr
     commands.map(({ path, alone, command }) => ({
       path,
       use: (unmutatedMs): QuickTest => ({ path, command, limitMs: mutantLimitMs({ unmutatedMs, longestRunMs }) }),
-      runAlone: () => execute(workspace, alone, BASELINE),
+      runAlone: (limitMs) => execute(workspace, shortenedTo(alone, limitMs), BASELINE),
     })),
     expectation,
     { limitMs: order.quickLimitMs, togetherMs: order.togetherMs, untilMs: now() + budgetMs * QUICK_TRIAL_SHARE, now },
