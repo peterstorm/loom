@@ -12,7 +12,7 @@ import {
   sweepExpiredPiWriteGrants,
 } from "../../pi/write-grant";
 import { artifactWriteRoots } from "../src/core/artifact-write-scope";
-import { shouldBlockDirectEdit, UNRESOLVED, type ActiveRosterEntry } from "../src/core/block-direct-edits";
+import { SESSION_ROSTER, shouldBlockDirectEdit, UNRESOLVED, type ActiveRosterEntry } from "../src/core/block-direct-edits";
 import { canonicalEditTargets } from "../src/handlers/pre-tool-use/block-direct-edits";
 import type { HookResult } from "../src/types";
 import { resolveBaseDirectory } from "../src/utils/no-follow-fs";
@@ -26,6 +26,7 @@ import { resolveBaseDirectory } from "../src/utils/no-follow-fs";
 function confined(scopeDirs: readonly string[] | undefined, cwd: string, ...targets: string[]): HookResult["kind"] {
   const grantHolder = [{ agentId: "pi-grant-abcdef0123456789", agentType: null } as ActiveRosterEntry];
   return shouldBlockDirectEdit("write", "scoped-session", () => true, () => grantHolder, {
+    caller: SESSION_ROSTER,
     locateEdit: () => ({ repository: UNRESOLVED, targets: canonicalEditTargets(targets, cwd) }),
     grantScope: () => grantWriteScope(scopeDirs, resolveBaseDirectory(cwd), cwd),
   }).kind;

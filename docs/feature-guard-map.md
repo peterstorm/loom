@@ -230,7 +230,8 @@ misspelled Loom agent passes this gate and is still held by the direct-edit guar
 - **`block-direct-edits`** — during a run the orchestrating session cannot edit files
   directly: phase agents write only under their artifact roots; an implementation
   agent writes only once its exact Implementation Attempt is bound (pending ⇒
-  retriable block, refused ⇒ hard block). Scoped to the Orchestrated Repository
+  retriable block, refused ⇒ hard block). The caller's own roster row decides, so a
+  running implementer lends its authority to nobody. Scoped to the Orchestrated Repository
   (ADR-0046): writes entirely outside the root owning the live graph pass. *Why:*
   unattributed parent edits would make the evidence ledger's attribution — and hence
   every proof — meaningless. Since #218 (ADR-0085, "attestation is enforced, not
