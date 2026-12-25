@@ -106,7 +106,7 @@ describe.skipIf(process.platform === "win32")("the parent process", () => {
   const withWorker = async (extra: string): Promise<Readonly<{ parent: ChildProcess; ended: Promise<NodeJS.Signals | null>; worker: number }>> => {
     const worker = `require("fs").writeFileSync("pid", String(process.pid)); setInterval(() => {}, 1000)`;
     writeFileSync(join(dir, "parent.ts"), `import { runCliProcess } from ${JSON.stringify(CLI_PROCESS)};
-      import { writeFileSync } from "node:fs";
+      import { appendFileSync } from "node:fs";
       void runCliProcess({ command: process.execPath, args: ["-e", ${JSON.stringify(worker)}], cwd: process.cwd(), env: process.env, limits: ${JSON.stringify(AMPLE)}, onLine: () => "answering" });
       ${extra}`);
     const parent = spawn("bun", [join(dir, "parent.ts")], { cwd: dir, stdio: "ignore" });
@@ -123,10 +123,13 @@ describe.skipIf(process.platform === "win32")("the parent process", () => {
   });
 
   it("decides for itself whether to end when it listens for Ctrl-C too", async () => {
-    const { parent, ended, worker } = await withWorker(`process.on("SIGINT", () => { writeFileSync("heard", ""); }); setInterval(() => {}, 1000);`);
+    const { parent, ended, worker } = await withWorker(`process.on("SIGINT", () => { appendFileSync("heard", "x"); }); setInterval(() => {}, 1000);`);
     parent.kill("SIGINT");
     await waitUntil(() => existsSync(join(dir, "heard")) && !isAlive(worker));
+    await new Promise((next) => setTimeout(next, 300));
     expect(isAlive(parent.pid!)).toBe(true);
+    // Once: a second one means "end now" to many programs.
+    expect(readFileSync(join(dir, "heard"), "utf8")).toBe("x");
     parent.kill("SIGKILL");
     await ended;
   });
