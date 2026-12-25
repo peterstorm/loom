@@ -2,7 +2,7 @@
  * Runs one subagent task on a CLI backend (imperative shell). The request is
  * judged again here, by the rule the launcher asked before it chose the backend
  * (`core/cli-worker-request.ts`), so no caller can start work that needs a Pi
- * child. A failure of any kind is a result, never a throw. A backend throws only
+ * child, or a worktree it does not have. A failure of any kind is a result, never a throw. A backend throws only
  * when it cannot do the task here at all, so another one may.
  */
 
@@ -10,6 +10,7 @@ import { cliEffort, type CliBackend, type CliStep } from "../engine/src/core/cli
 import { cliRequestOf, type CliRequest, type CliTask } from "../engine/src/core/cli-worker-request";
 import { abortedCliWorkerResult, cliWorkerResult, type CliWorkerResult } from "../engine/src/core/worker-result";
 import { runAgyTask } from "./agy-task";
+import { CLAUDE_CHILD_LIMITS } from "./claude-child";
 import { runClaudeTask } from "./claude-task";
 import { CLI_LIMITS, type CliLimits } from "./cli-process";
 
@@ -52,15 +53,15 @@ const advisory = (onStep: (step: CliStep) => void) => (step: CliStep): void => {
 
 export async function runCliWorker(
   { backend, agent, tools, task, model, thinking, systemPrompt, cwd, signal, onStep }: CliWorkerRequest,
-  limits: CliLimits = CLI_LIMITS,
+  limits?: CliLimits,
 ): Promise<CliWorkerResult> {
   const failed = (error: string, backendFailed: boolean): CliWorkerResult =>
     cliWorkerResult({ backend, end: { kind: "failed", outcome: "failed", error }, model, backendFailed });
-  const request = cliRequestOf({ agent, tools, task });
+  const request = cliRequestOf({ agent, tools, task }, { backend, cwd });
   if (request.kind === "refused") return failed(`${backend} cannot run this task: ${request.reason}`, false);
   if (signal?.aborted) return abortedCliWorkerResult(backend, model);
   try {
-    return await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits, signal, onStep: advisory(onStep) });
+    return await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits: limits ?? (request.kind === "implementer" ? CLAUDE_CHILD_LIMITS : CLI_LIMITS), signal, onStep: advisory(onStep) });
   } catch (cause) {
     return failed(cause instanceof Error ? cause.message : String(cause), true);
   }

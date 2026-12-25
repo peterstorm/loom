@@ -21,7 +21,7 @@ let repository: string;
 
 /** Deliver as a runner does: the identity the request rule read from the same task. */
 const deliver = (folder: string, task: string, cwd = repository, copy: string | null = null): CliWorkerBrief => {
-  const request = cliRequestOf({ agent: "security-verifier-agent", tools: null, task });
+  const request = cliRequestOf({ agent: "security-verifier-agent", tools: null, task }, null);
   if (request.kind !== "issued") throw new Error(`not an issued request: ${JSON.stringify(request)}`);
   return deliverCliWorkerBrief(folder, { cwd, copy }, task, request.identity);
 };

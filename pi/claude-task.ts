@@ -1,4 +1,4 @@
-/** One subagent task on the operator's own `claude` program, read-only (imperative shell over `pi/claude-worker.ts`). */
+/** One subagent task on the operator's own `claude` program: read-only (`pi/claude-worker.ts`), or an implementer's (`pi/claude-child.ts`). Imperative shell. */
 
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import { CLAUDE_SHARE_VARIABLE, claudeCouldNotRun, claudeFailure, claudeSpent, p
 import { heldOutage } from "../engine/src/core/cli-backend";
 import { cliWorkerResult, EMPTY_WORKER_USAGE, type CliWorkerEnd, type CliWorkerResult, type CliWorkerRun } from "../engine/src/core/worker-result";
 import { resolveCanonicalGitRepositoryRoot } from "../engine/src/utils/workspace-digest";
+import { runClaudeChild, type ClaudeChildEnd } from "./claude-child";
 import { runClaudeWorker, type ClaudeWorkerResult } from "./claude-worker";
 import type { CliStop } from "./cli-process";
 import { cliWorkerBriefText, deliverCliWorkerBrief } from "./cli-worker-brief";
@@ -14,6 +15,9 @@ import type { CliTaskRun } from "./cli-worker";
 
 const TOOL_NOTE = "Your tools are Read, Grep and Glob, and nothing else: where these instructions name read, grep, find, ls or a shell command, " +
   "use those instead. You cannot write files, run commands, use the network or start subagents.";
+
+const CHILD_TOOL_NOTE = "Your tools are Read, Grep, Glob, Edit, Write and Bash, and nothing else: where these instructions name read, grep, find, ls, edit, write " +
+  "or bash, use those. Each command starts at the root of this worktree and runs in the foreground. You cannot start subagents.";
 
 const STOPPED: Readonly<Record<CliStop, Extract<CliWorkerEnd, { kind: "failed" }>>> = Object.freeze({
   aborted: Object.freeze({ kind: "failed", outcome: "aborted", error: "claude was aborted" }),
@@ -38,6 +42,17 @@ export function claudeEnd({ run, end }: ClaudeWorkerResult): CliWorkerEnd {
   return failed(`claude ended without a result (exit ${end.exitCode ?? end.exitSignal}): ${lastLine(end.stderr)}`);
 }
 
+/** How an implementer's run ended. It counts only with the transcript Loom vouches for. */
+export function claudeChildEnd({ run, end, report }: ClaudeChildEnd): CliWorkerEnd {
+  const said = claudeEnd({ run, end });
+  // The process that judges the run can end it before `claude` says anything, and then knows why.
+  if (report.kind === "fault" && end.stopped === null && run.end?.failed !== true) return Object.freeze({ kind: "failed", outcome: "failed", error: report.reason });
+  if (said.kind !== "answered") return said;
+  return report.kind === "messages"
+    ? Object.freeze({ kind: "worked", answer: said.answer, messages: report.messages })
+    : Object.freeze({ kind: "failed", outcome: "failed", error: report.reason });
+}
+
 /** What the run says about the program: whether that is why there is no answer, and whether it should get more work. */
 function backendAfter({ run, end }: ClaudeWorkerResult, share: number, now: number): Pick<CliWorkerRun, "outage" | "backendFailed"> {
   const failure = claudeFailure(run, now) ?? (end.stopped === "unanswered" ? heldOutage("not answering", now) : null);
@@ -51,7 +66,34 @@ function repositoryAround(cwd: string): readonly string[] {
   return root.ok && root.value !== cwd ? [root.value] : [];
 }
 
-export async function runClaudeTask({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: CliTaskRun): Promise<CliWorkerResult> {
+/** The system prompt with a note on the tools the program really has. */
+const withToolNote = (systemPrompt: string, note: string): string => [systemPrompt.trim(), note].filter((part) => part !== "").join("\n\n");
+
+/** What every run says beside how it ended. */
+const reported = ({ run, end }: ClaudeWorkerResult, model: string): Pick<CliWorkerRun, "backend" | "model" | "usage" | "stderr" | "outage" | "backendFailed"> => ({
+  backend: "claude",
+  model: run.model ?? model,
+  usage: run.end?.usage ?? EMPTY_WORKER_USAGE,
+  stderr: end.stderr,
+  ...backendAfter({ run, end }, parseClaudeShare(process.env[CLAUDE_SHARE_VARIABLE]), Date.now()),
+});
+
+/** The write grant is spent when the run starts, so whatever goes wrong then, this task goes to no other backend. */
+async function runImplementer({ model, effort, systemPrompt, task, cwd, limits, signal, onStep }: CliTaskRun): Promise<CliWorkerResult> {
+  const ended = await runClaudeChild({
+    task, model, effort, limits, onStep,
+    systemPrompt: withToolNote(systemPrompt, CHILD_TOOL_NOTE),
+    cwd: realpathSync.native(cwd),
+    ...(signal === undefined ? {} : { signal }),
+  });
+  return cliWorkerResult({ ...reported(ended, model), end: claudeChildEnd(ended), backendFailed: false });
+}
+
+export async function runClaudeTask(taskRun: CliTaskRun): Promise<CliWorkerResult> {
+  return taskRun.request.kind === "implementer" ? runImplementer(taskRun) : runReader(taskRun);
+}
+
+async function runReader({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: CliTaskRun): Promise<CliWorkerResult> {
   const realCwd = realpathSync.native(cwd);
   const briefFolder = request.kind === "issued" ? realpathSync.native(mkdtempSync(join(tmpdir(), "loom-claude-brief-"))) : null;
   try {
@@ -60,7 +102,7 @@ export async function runClaudeTask({ request, model, effort, systemPrompt, task
       : null;
     const result = await runClaudeWorker({
       prompt: [...(brief === null ? [] : [brief]), `Task: ${task}`].join("\n\n"),
-      systemPrompt: [systemPrompt.trim(), TOOL_NOTE].filter((part) => part !== "").join("\n\n"),
+      systemPrompt: withToolNote(systemPrompt, TOOL_NOTE),
       cwd: realCwd,
       readable: [...repositoryAround(realCwd), ...(briefFolder === null ? [] : [briefFolder])],
       model,
@@ -70,14 +112,7 @@ export async function runClaudeTask({ request, model, effort, systemPrompt, task
       onStep,
       ...(signal === undefined ? {} : { signal }),
     });
-    return cliWorkerResult({
-      backend: "claude",
-      end: claudeEnd(result),
-      model: result.run.model ?? model,
-      usage: result.run.end?.usage ?? EMPTY_WORKER_USAGE,
-      stderr: result.end.stderr,
-      ...backendAfter(result, parseClaudeShare(process.env[CLAUDE_SHARE_VARIABLE]), Date.now()),
-    });
+    return cliWorkerResult({ ...reported(result, model), end: claudeEnd(result) });
   } finally {
     if (briefFolder !== null) rmSync(briefFolder, { recursive: true, force: true });
   }

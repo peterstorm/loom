@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CLAUDE_CHILD_LIMITS, runClaudeChild, type ClaudeChildEnd } from "../../../pi/claude-child";
+import { runCliWorker } from "../../../pi/cli-worker";
 import type { CliStep } from "../../src/core/cli-backend";
 import { fsSessionRegistry, parseSessionId } from "../../src/machine";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -95,6 +96,20 @@ describe("a claude in the place of a Pi implementer", () => {
     expect(evidence()).toEqual([expect.objectContaining({ callId: "toolu_2", event: { kind: "FileWrite", path: join(task.cwd!, "src/one.ts"), via: "tool" } })]);
 
     await settle(ended);
+    expect([savedTask()["status"], readFileSync(join(root, "src/one.ts"), "utf8")]).toEqual(["implemented", "one, done\n"]);
+  });
+
+  it("is what the launcher's port runs for an implementer, and its transcript settles the Task", async () => {
+    writeFileSync(at("calls"), JSON.stringify([writing("src/one.ts")]));
+    const run = () => runCliWorker({ backend: "claude", agent: task.agent, tools: null, task: task.task, model: "opus", thinking: "high", systemPrompt: SYSTEM_PROMPT, cwd: task.cwd!, signal: undefined, onStep: () => undefined });
+    const result = await run();
+    expect(result).toMatchObject({ outcome: "success", evidence: "claude-transcript", answer: "All done.", messages: expect.any(Array), usage: { input: 5, output: 2 }, backendFailed: false });
+    expect((JSON.parse(readFileSync(at("log"), "utf8")) as { args: string[] }).args).toEqual(expect.arrayContaining(["--effort", "high", "--model", "opus"]));
+    // The permission is spent, and no other backend could use it either.
+    expect(await run()).toMatchObject({ outcome: "failed", answer: null, messages: null, backendFailed: false, errorMessage: expect.stringContaining("write grant rejected") });
+
+    const { backend, evidence: proves, outcome, exitCode, stopReason, messages } = result;
+    await pi.emit("tool_result", { toolName: "subagent", toolCallId: "call-1", content: [], details: { results: [{ ...task, backend, evidence: proves, outcome, exitCode, stopReason, messages }] } }, parent());
     expect([savedTask()["status"], readFileSync(join(root, "src/one.ts"), "utf8")]).toEqual(["implemented", "one, done\n"]);
   });
 

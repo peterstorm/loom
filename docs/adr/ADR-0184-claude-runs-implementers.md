@@ -1,7 +1,7 @@
 # ADR-0184: `claude` runs implementers
 
 ## Status
-Proposed (2026-12-25). Amends [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md), which sends only work that an
+Accepted (2026-12-26). Amends [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md), which sends only work that an
 answer settles to a CLI backend.
 
 ## Context
@@ -50,6 +50,8 @@ same extension a Pi child loads, and the parent settles the run as it settles a 
   the user's shell is, since only bash reads the file that confines them.
 - **The tools** are `Read`, `Grep`, `Glob`, `Edit`, `Write` and `Bash`. A command in the background is refused: nothing
   would tell how it ended.
+- **The transcript has a name of its own,** `claude-transcript`. A result that carries only `claude-result` is an answer, and
+  settles no implementer.
 - **An unknown exit is a failure.** Pi reads a result without an error as exit 0.
 - **No second backend once a tool has run.** The grant is spent and the worktree may hold half a change. The attempt then
   settles as an environment fault, and its retry chooses a route anew.

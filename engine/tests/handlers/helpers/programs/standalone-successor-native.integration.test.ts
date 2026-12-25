@@ -470,7 +470,7 @@ describe("owned native v3 → canonical replay → authentic guarded P3", { time
         expect(view.toString()).toContain("New evidence contradicts prior applicability");
         expect(view.toString().split("\n").every(line => line.length <= 4096)).toBe(true);
         // A CLI backend may judge the same panel: it is given the view as a file of its own.
-        const cliRequest = cliRequestOf({ agent: "review-verifier-agent", tools: null, task: panelRequests[0]!.task });
+        const cliRequest = cliRequestOf({ agent: "review-verifier-agent", tools: null, task: panelRequests[0]!.task }, null);
         if (cliRequest.kind !== "issued") throw Error(`a CLI backend cannot take the panel: ${JSON.stringify(cliRequest)}`);
         const briefFolder = mkdtempSync(join(tmpdir(), "loom-panel-brief-"));
         try {
