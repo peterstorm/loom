@@ -1,8 +1,8 @@
 /**
  * The ONE quote-aware traversal of top-level command/process substitutions,
  * built on the one quote lexer (`core/shell-quoting`) and the span closers of
- * `core/shell-line-lexer`. It reads a line whose comments are already blanked
- * (`splitHeredocs`). Pure: shared by the state-file guard's matching views and
+ * `core/shell-line-lexer`. A line cut on its substitutions is read already
+ * (`ReadText`), and so is every rendering of it. Pure: shared by the state-file guard's matching views and
  * recursive judging (`blankSubstitutions`, `flattenSubstitutions`), by the subagent authority guard's two views of a
  * line (`substitutionViews`) and by test-evidence classification, so the
  * guards and the evidence ledger cannot disagree about where a substitution
@@ -14,7 +14,7 @@
  */
 
 import { match } from "ts-pattern";
-import { closingBacktick, closingBrace, closingParen, isArithmeticExpansion, runsCommands } from "./shell-line-lexer";
+import { closingBacktick, closingBrace, closingParen, isArithmeticExpansion, rewriteRead, runsCommands, type ReadText } from "./shell-line-lexer";
 import { CONTINUE, halt, lexShellQuotes, skip } from "./shell-quoting";
 import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, type TagPart, type WordPart } from "./shell-word-parts";
 
@@ -29,7 +29,7 @@ export interface SubstitutionScan {
    *  rendered (`renderWordParts`). When `unclosed`,
    *  this holds everything BEFORE the offending opener — the opener onward is
    *  dropped (blank-to-end), which is maximal reveal for the matching view. */
-  readonly rebuilt: string;
+  readonly rebuilt: ReadText;
   /** An opener (`$(`, `<(`/`>(`, backtick) had no matching closer. */
   readonly unclosed: boolean;
 }
@@ -118,8 +118,14 @@ const backtickBody = (written: string, inDoubleQuotes: boolean): string =>
   written.replace(/\\([^])/g, (pair, escaped: string) => (escaped === "\n" ? "" : pair))
     .replace(inDoubleQuotes ? /\\([`$\\"])/g : /\\([`$\\])/g, "$1");
 
-/** One span that runs commands: their text, and the index of its last character (-1 when it never closes). */
-type CommandSpan = Readonly<{ body: string; close: number }>;
+/** One span that runs commands: their text and the index of its last character, or an opener that never closes. */
+type CommandSpan = Readonly<{ kind: "closed"; body: string; close: number }> | Readonly<{ kind: "unclosed" }>;
+
+const UNCLOSED: CommandSpan = Object.freeze({ kind: "unclosed" });
+
+/** The span that ends at `close` (-1: nowhere) and runs what `body` cuts out for it. */
+const spanTo = (close: number, body: (close: number) => string): CommandSpan =>
+  close === -1 ? UNCLOSED : { kind: "closed", body: body(close), close };
 
 /**
  * The `$(…)`, backtick or (bash 5.3) `${ …; }` span opening at `i`, or null
@@ -129,20 +135,42 @@ type CommandSpan = Readonly<{ body: string; close: number }>;
  */
 export function commandSubstitutionAt(text: string, i: number, inDoubleQuotes: boolean): CommandSpan | null {
   if (text[i] === "`") {
-    const close = closingBacktick(text, i + 1);
-    return { body: backtickBody(text.slice(i + 1, close), inDoubleQuotes), close };
+    return spanTo(closingBacktick(text, i + 1), (close) => backtickBody(text.slice(i + 1, close), inDoubleQuotes));
   }
   if (text[i] === "$" && text[i + 1] === "{" && runsCommands(text[i + 2])) {
-    const close = closingBrace(text, i + 2);
-    return { body: text.slice(i + 3, close), close };
+    return spanTo(closingBrace(text, i + 2), (close) => text.slice(i + 3, close));
   }
   if (text[i] !== "$" || text[i + 1] !== "(") return null;
-  const close = closingParen(text, i + 2);
-  return { body: isArithmeticExpansion(text, i, close) ? text.slice(i + 1, close + 1) : text.slice(i + 2, close), close };
+  return spanTo(closingParen(text, i + 2), (close) =>
+    (isArithmeticExpansion(text, i, close) ? text.slice(i + 1, close + 1) : text.slice(i + 2, close)));
+}
+
+/** A substitution `span`, and where it opens. */
+export type PlacedSpan = Readonly<{ at: number; span: CommandSpan }>;
+
+/**
+ * The command substitutions of text whose quote characters are data (an
+ * unquoted here-document's body): only a backslash, and the pid `$$`, keep the
+ * character after them from opening one. In order, up to one that never closes.
+ */
+export function substitutionsPastQuotes(text: string): readonly PlacedSpan[] {
+  const spans: PlacedSpan[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "\\" || text.startsWith("$$", i)) {
+      i++;
+      continue;
+    }
+    const span = commandSubstitutionAt(text, i, false);
+    if (span === null) continue;
+    spans.push({ at: i, span });
+    if (span.kind === "unclosed") break;
+    i = span.close;
+  }
+  return spans;
 }
 
 /** One substitution found at an opener. */
-type SubstitutionAt = CommandSpan & Readonly<{ context: SubstitutionContext }>;
+type SubstitutionAt = Readonly<{ span: CommandSpan; context: SubstitutionContext }>;
 
 /**
  * The substitution opening at `i`, or null. Command substitution `$(…)` and
@@ -150,13 +178,13 @@ type SubstitutionAt = CommandSpan & Readonly<{ context: SubstitutionContext }>;
  * only outside every quote, so it is literal there.
  */
 function substitutionAt(text: string, i: number, inDoubleQuotes: boolean): SubstitutionAt | null {
-  const command = commandSubstitutionAt(text, i, inDoubleQuotes);
-  if (command !== null) {
-    return { ...command, context: text[i + 1] === "(" ? knownWordAt(text, i, command.close, inDoubleQuotes) : OPAQUE };
+  const span = commandSubstitutionAt(text, i, inDoubleQuotes);
+  if (span !== null) {
+    const mayBeKnown = span.kind === "closed" && text[i + 1] === "(";
+    return { span, context: mayBeKnown ? knownWordAt(text, i, span.close, inDoubleQuotes) : OPAQUE };
   }
   if (inDoubleQuotes || text[i + 1] !== "(" || (text[i] !== "<" && text[i] !== ">")) return null;
-  const close = closingParen(text, i + 2);
-  return { body: text.slice(i + 2, close), close, context: OPAQUE };
+  return { span: spanTo(closingParen(text, i + 2), (close) => text.slice(i + 2, close)), context: OPAQUE };
 }
 
 /**
@@ -184,12 +212,13 @@ export function findSubstitutions(text: string): FoundSubstitutions {
     if (!opensBacktick && !live) return CONTINUE;
     const found = substitutionAt(text, token.index, token.quote === '"');
     if (found === null) return CONTINUE;
-    if (found.close === -1) return halt(token.index);
+    const { span, context } = found;
+    if (span.kind === "unclosed") return halt(token.index);
     writtenUpTo(token.index);
-    pieces.push(Object.freeze({ kind: "substitution", body: found.body, context: found.context }));
-    writtenFrom = found.close + 1;
+    pieces.push(Object.freeze({ kind: "substitution", body: span.body, context }));
+    writtenFrom = span.close + 1;
     // The lexer still closes the region a backtick opened.
-    return skip(opensBacktick ? found.close : found.close + 1);
+    return skip(opensBacktick ? span.close : span.close + 1);
   }).halted;
   writtenUpTo(unclosedAt ?? text.length);
   return Object.freeze({ pieces: Object.freeze(pieces), unclosed: unclosedAt !== null });
@@ -211,9 +240,9 @@ const bodiesOf = (found: FoundSubstitutions): readonly string[] =>
 /** One walk of `text`, rendered once: its bodies, the text with each
  *  substitution replaced by the parts `onBody` returns, and whether an opener
  *  was left unclosed. */
-export function scanSubstitutions(text: string, onBody: SubstitutionRendering): SubstitutionScan {
+export function scanSubstitutions(text: ReadText, onBody: SubstitutionRendering): SubstitutionScan {
   const found = findSubstitutions(text);
-  return { bodies: bodiesOf(found), rebuilt: renderSubstitutions(found, onBody), unclosed: found.unclosed };
+  return { bodies: bodiesOf(found), rebuilt: rewriteRead(text, () => renderSubstitutions(found, onBody)), unclosed: found.unclosed };
 }
 
 declare const substitutionViewsBrand: unique symbol;
@@ -238,7 +267,7 @@ declare const substitutionViewsBrand: unique symbol;
  * it refuses to make one whose views differ in length.
  */
 export type SubstitutionViews = Readonly<{
-  opaque: string;
+  opaque: ReadText;
   known: string;
   /** Substitution bodies, outermost-first (one nesting level). */
   bodies: readonly string[];
@@ -249,9 +278,9 @@ export type SubstitutionViews = Readonly<{
 /** One line's two views from one walk. Two views of different lengths would
  *  pair every segment after a misaligned substitution with the wrong span, so
  *  making one is a defect, never a line: it throws. */
-export function substitutionViews(text: string): SubstitutionViews {
+export function substitutionViews(text: ReadText): SubstitutionViews {
   const found = findSubstitutions(text);
-  const opaque = renderSubstitutions(found, opaqueRendering);
+  const opaque = rewriteRead(text, () => renderSubstitutions(found, opaqueRendering));
   const known = renderSubstitutions(found, outputRendering);
   if (known.length !== opaque.length) {
     throw new Error(`the known view (${known.length} code units) is not aligned with the opaque view (${opaque.length}): a tag renders as more than one code unit`);

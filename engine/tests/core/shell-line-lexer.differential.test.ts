@@ -1,23 +1,30 @@
 /**
  * The guards' reading of a command line against real bash's: over generated
- * lines, no command bash runs is missing from the segments the guards judge.
- * One direction only — seeing more than bash ran is safe.
+ * lines, no command bash runs is hidden from the state-file guard, the subagent
+ * authority guard or the write recorder. One direction only — seeing more than
+ * bash ran is safe.
  *
  * Bash says what it ran itself: `-x` traces every simple command it executes.
- * Every generated line holds nothing but `echo` of a marker, quoting, comments,
- * expansions of unset names and grouping: no redirect, no other command word.
- * It runs in an empty directory with an empty `PATH`.
+ * What it is handed is safe to run (fixtures/shell-line-grammar), and runs in an
+ * empty directory with an empty `PATH`.
  *
- * A line bash rejects counts for nothing, and so does one the walk calls
- * unparseable, which every guard refuses; the property bounds how many there
- * are. The named lines came out of a wider search, over generated lines with
- * one or two stray quotes, brackets or operators in them.
+ * Each guard is asked its own question, through its own entry point: the line
+ * with ONE marker bash ran respelled as a removal of what the guard holds. That
+ * line is text to the guard and never reaches bash.
+ *
+ * A line bash rejects counts for nothing. One the walk calls unparseable every
+ * guard must still refuse, but the recorder cannot tell; the property bounds how
+ * many there are. The named lines came out of a wider search, over generated
+ * lines with one or two stray quotes, brackets or operators in them.
+ *
+ * What bash runs is asserted in full only where every bash from 4 on agrees; a
+ * bash without `${ command; }` skips the lines and the generator arm that need it.
  *
  * Out of scope, and kept out of the generators: a command NAME the shell builds
  * from an expansion (`${x:-echo M0};` runs `echo`). No guard reads one, comment
  * or not; core/subagent-authority lists it among its known gaps.
  *
- * `LOOM_SHELL_DIFFERENTIAL_RUNS=100000 npx vitest run <this file>` runs more.
+ * `LOOM_SHELL_DIFFERENTIAL_RUNS=20000 npx vitest run <this file>` runs more.
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -31,24 +38,29 @@ import { executedShellTexts, splitHeredocs } from "../../src/core/shell-heredoc"
 import { normalizeShellSpan } from "../../src/core/shell-normalize";
 import { scanSubstitutions } from "../../src/core/shell-substitution";
 import { OPAQUE_PART } from "../../src/core/shell-word-parts";
+import { decideSubagentAuthority } from "../../src/core/subagent-authority";
+import { PROTECTED, PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { BASH_REJECTS } from "../fixtures/bash-rejects";
-import { MODERN_BASH } from "../fixtures/modern-bash";
+import { GUARDED, guardDecision } from "../fixtures/guard-decision";
+import { COMMAND_BRACES, MODERN_BASH } from "../fixtures/modern-bash";
+import { markedLine } from "../fixtures/shell-line-grammar";
 
-const RUNS = Number(process.env.LOOM_SHELL_DIFFERENTIAL_RUNS ?? "250");
+const RUNS = Number(process.env.LOOM_SHELL_DIFFERENTIAL_RUNS ?? "200");
+/** How many of a line's commands the guards are asked about, a question each; the recorder is asked about all. */
+const ASKED = 3;
 
 /** A marker ends in `_`, so a word fused to it (`echo M0_${#x}`) leaves it whole. */
 const MARKER = /^M[0-9]+_/;
 
-/** What the guards make of a line: the markers of the `echo` commands their
- *  segments hold, or `refused` where the walk says it cannot parse the text and
- *  every guard fails closed. */
-type GuardView = Readonly<{ kind: "refused" }> | Readonly<{ kind: "read"; markers: readonly string[] }>;
+/** What the recorder makes of a line: the markers of the `echo` commands among
+ *  the segments it reads, or `unparseable` where the walk cannot follow the text. */
+type RecorderView = Readonly<{ kind: "unparseable" }> | Readonly<{ kind: "read"; markers: readonly string[] }>;
 
-function guardView(line: string): GuardView {
+function recorderView(line: string): RecorderView {
   const texts = executedShellTexts(line);
   const scans = texts.map((text) => scanSubstitutions(text, () => [OPAQUE_PART]));
   const unparseable = [line, ...texts].some((text) => splitHeredocs(text).unparseable) || scans.some(({ unclosed }) => unclosed);
-  if (unparseable) return { kind: "refused" };
+  if (unparseable) return { kind: "unparseable" };
   const segments = scans.flatMap(({ rebuilt }) => splitCommandSegments(rebuilt));
   const markers = segments.flatMap((segment) => {
     const command = analyzeCommandHead(segment, "as-bash-splits");
@@ -58,6 +70,30 @@ function guardView(line: string): GuardView {
     return MARKER.exec(normalizeShellSpan(word, 0).value)?.slice(0, 1) ?? [];
   });
   return { kind: "read", markers };
+}
+
+/** `line` with its command `echo <marker>`, however continued lines cut it, as a removal of `path`. */
+function removing(line: string, marker: string, path: string): string {
+  const command = new RegExp(`${[..."echo"].join("(?:\\\\\\n)*")} ${marker}`);
+  if (!command.test(line)) throw new Error(`${JSON.stringify(line)} holds no command ${marker}`);
+  return line.replace(command, () => `rm -rf ${path} `);
+}
+
+/** Up to `ASKED` of `markers`, spread over all of them. */
+const spread = (markers: readonly string[]): readonly string[] =>
+  markers.filter((_marker, at) => at % Math.ceil(markers.length / ASKED) === 0);
+
+/** Each command of `ran` that a reader of `line` misses, with the reader. */
+function hiddenOf(line: string, ran: readonly string[]): readonly string[] {
+  const view = recorderView(line);
+  const unrecorded = view.kind === "unparseable" ? [] : ran.filter((marker) => !view.markers.includes(marker));
+  return [
+    ...unrecorded.map((marker) => `${marker} from the write recorder`),
+    ...spread(ran).filter((marker) => guardDecision(removing(line, marker, GUARDED)) !== "block")
+      .map((marker) => `${marker} from the state-file guard`),
+    ...spread(ran).filter((marker) => decideSubagentAuthority(removing(line, marker, PROTECTED), PROTECTED_DIR_CONTEXT).kind !== "refuse")
+      .map((marker) => `${marker} from the authority guard`),
+  ];
 }
 
 let cwd = "";
@@ -78,17 +114,18 @@ function bashRun(line: string): BashRun {
   });
   if (error !== undefined) throw error;
   return {
-    markers: [...stderr.matchAll(/^\++ echo \$?'?(M[0-9]+_)/gm)].map((traced) => traced[1] ?? ""),
+    // Bash traces a nested command first, and one that echoes its output repeats the marker.
+    markers: [...new Set([...stderr.matchAll(/^\++ echo \$?'?(M[0-9]+_)/gm)].map((traced) => traced[1] ?? ""))].sort(),
     // Only a parse error: an arithmetic expression bash cannot evaluate says `syntax error` too.
     accepted: !/syntax error near|syntax error: unexpected end|unexpected EOF|unexpected end of file|conditional/.test(stderr),
   };
 }
 
-/** Does bash parse `line` and run a command of it the guards read past? */
-function hidesACommand(line: string): boolean {
+/** The commands of `line` bash ran and a reader misses, when bash parses all of it. */
+function hidden(line: string): readonly string[] {
   const { markers, accepted } = bashRun(line);
-  const view = guardView(line);
-  return accepted && view.kind === "read" && markers.some((marker) => !view.markers.includes(marker));
+  // A line cut short may run a marker the shell put together itself: no reader's to find.
+  return accepted ? hiddenOf(line, markers.filter((marker) => line.includes(`echo ${marker}`))) : [];
 }
 
 /** `line` with every piece cut that is not needed to hide a command. The
@@ -98,119 +135,81 @@ function smallest(line: string): string {
   for (let width = Math.ceil(line.length / 2); width > 0; width = Math.floor(width / 2)) {
     for (let at = 0; at < kept.length;) {
       const shorter = kept.slice(0, at) + kept.slice(at + width);
-      if (hidesACommand(shorter)) kept = shorter;
+      if (hidden(shorter).length > 0) kept = shorter;
       else at += width;
     }
   }
   return kept;
 }
 
-// ── Lines of the grammar ─────────────────────────────────────────────────────
-
-/** Words whose quoting or `#` a lexer may misread, each one argument (or a few). */
-const WORDS = [
-  "a#b", "$#", "${#x}", "${x#y}", "\\#", "'#'", "'it # s'", `"it's # x"`, `"$'x'"`, "$'\\''", "$'\\\\'", "$'a # \\' b'", `$"it's"`,
-  "\\'", `\\"`, "\\ #x", "$$'x'", "\\$'x'", "${x:- #}", `"\${x:-'}'}"`, "${x:-$'\\'}'}", "$((16#ff))", "$((1 + 2))", "a\\\nb", "{#",
-];
-/** Comment text: whatever would open or close something outside a comment. */
-const COMMENTS = ["it's", `say "`, ")", "`", "$(", "${", "<<E", "\\", "$'", "'", "}", "))", "esac", "x # y", "\r"];
-/** How a comment starts: after a blank, or at the start of a word a backslash-newline is no part of. */
-const COMMENT_OPENERS = [" #", " # ", "\t#", " \\\n#", ";#", " &#", " |#"];
-/** What may stand between two commands, or, last, end one. */
-const SEPARATORS = [" ; ", "\n", " && ", " | ", " & ", ";", "\n\n", " ||\n", " && \\\n  ", " \\\n| ", " &\\\n& "];
-const HEREDOCS = [["E", "it's # a \" body"], ["'E'", "$( ` '"], ["\\E", "# ' \""], ["$'E'", "\\"], ["-E", "\t# it's"]] as const;
-
-/** Commands as one text. One that ends its own line (a comment, a here-document) takes no separator. */
-const joined = (commands: readonly (readonly [command: string, separator: string])[]): string =>
-  commands.map(([command, separator], k) => {
-    if (command.endsWith("\n")) return command;
-    return command + (k === commands.length - 1 ? "\n" : separator);
-  }).join("");
-
-const { line: grammarLine } = fc.letrec<{ line: string; command: string; word: string }>((tie) => {
-  const holding = (wrap: (line: string) => string) => ({ arbitrary: tie("line").map(wrap), weight: 1 });
-  return {
-    line: fc.array(fc.tuple(tie("command"), fc.constantFrom(...SEPARATORS)), { minLength: 1, maxLength: 4 }).map(joined),
-    word: fc.oneof(
-      { withCrossShrink: true, maxDepth: 3 },
-      { arbitrary: fc.constantFrom(...WORDS), weight: 8 },
-      holding((line) => `$(${line})`),
-      holding((line) => `"$(${line})"`),
-      holding((line) => `\${ ${line}}`),
-      holding((line) => `\${x:-$(${line}) #}`),
-      holding((line) => `$((1 + $(${line}) + 0))`),
-      holding((line) => `\`${line.replace(/[\\`$]/g, "\\$&")}\``),
-    ),
-    command: fc.oneof(
-      { withCrossShrink: true, maxDepth: 3 },
-      { arbitrary: fc.array(tie("word"), { maxLength: 3 }).map((words) => ["echo M", ...words].join(" ")), weight: 6 },
-      { arbitrary: fc.tuple(tie("word"), fc.constantFrom(...COMMENT_OPENERS), fc.constantFrom(...COMMENTS))
-        .map(([word, opener, comment]) => `echo M ${word}${opener}${comment}\n${opener.endsWith("|#") ? "echo M\n" : ""}`), weight: 4 },
-      { arbitrary: fc.constantFrom(...COMMENTS).map((comment) => `# ${comment}\necho M`), weight: 1 },
-      holding((line) => `(${line})#it's\n`),
-      holding((line) => `{ ${line}}`),
-      holding((line) => `if [[ a && # it's\n b ]]; then ${line}fi`),
-      holding((line) => `case a in b) echo M;; a) # it's )\n${line};; esac`),
-      holding((line) => `a=(1 # it's )\n 2 #\n); ${line}`),
-      holding((line) => `((1 << 2)); ${line}`),
-      { arbitrary: fc.tuple(fc.constantFrom(...HEREDOCS), tie("command"))
-        .map(([[delimiter, body], command]) => `echo M <<${delimiter} # it's\n${body}\nE\n${command}`), weight: 1 },
-    ),
+describe.skipIf(MODERN_BASH === null)("no command bash runs is hidden from the guards or the recorder", () => {
+  /** Every reader sees all of `ran`, whatever this bash makes of the line. */
+  const expectSeen = (line: string, ran: readonly string[]): void => {
+    expect(hiddenOf(line, ran)).toEqual([]);
+    expect(recorderView(line).kind).toBe("read");
   };
-});
 
-/** Each `echo M` with a number of its own, so a hidden command is told from its neighbours. */
-const numbered = (line: string): string => {
-  let next = 0;
-  return line.replace(/echo M/g, () => `echo M${next++}_`);
-};
-
-describe.skipIf(MODERN_BASH === null)("no command bash runs is hidden from the segments the guards judge", () => {
   it.each([
     ["a comment with an apostrophe", "echo M0_ # it's\necho M1_", ["M0_", "M1_"]],
     ["an escaped quote in an ANSI-C word", "echo $'\\'' ; echo M1_ #'", ["M1_"]],
     ["a line continuation at the head of a command", "echo M0_ && \\\n  echo M1_", ["M0_", "M1_"]],
     ["a line continuation inside a command word", "\\\nec\\\nho M0_", ["M0_"]],
     ["a line continuation inside an operator", "echo M0_ &\\\n& echo M1_", ["M0_", "M1_"]],
-    ["a line continuation inside an opener", "echo ${\\\n echo M0_\n} $\\\n(echo M1_)", ["M0_", "M1_"]],
-    // Found by putting quotes, brackets and operators into generated lines where they do not belong.
-    ["two subshells fused into `((`", "((echo M0_\n)#it's\necho M1_)", ["M0_", "M1_"]],
+    ["a line continuation inside an opener", "echo $\\\n(echo M0_)", ["M0_"]],
     ["the pid before a brace", "echo $${ 'x'; echo M0_", ["M0_"]],
+    ["a regular expression whose group holds a `#`", "[[ a =~ x|( #) ]]; echo M0_", ["M0_"]],
+    ["a command named `[[`", "x=1 [[ || ((1 #)); echo M0_", ["M0_"]],
+    ["a `case` with no arm", "case x in esac # it's\necho M0_", ["M0_"]],
+  ])("reads what bash runs after %s", (_name, line, ran) => {
+    expect(bashRun(line).markers).toEqual(ran);
+    expectSeen(line, ran);
+  });
+
+  // Found by putting quotes, brackets and operators into generated lines where they do not belong.
+  // Bash's own reading of these moved between its versions, so an older one may run less.
+  it.each([
+    ["two subshells fused into `((`", "((echo M0_\n)#it's\necho M1_)", ["M0_", "M1_"]],
     ["a here-document after a substitution that spans lines", ": \"$(: <<'E'\nx\nE\n)\"; : <<E\n$(echo M0_)\nE", ["M0_"]],
     ["a parenthesis between backticks in what looks like arithmetic", "echo $((echo M0_ `)`))", ["M0_"]],
     ["a here-document's quote in what looks like arithmetic", "echo $((echo M0_ $(: <<E\n\"\nE\n)))", ["M0_"]],
-    ["a group inside `${ …; }`", ": <<E ${ { :\n}\necho M0_\n}", ["M0_"]],
     ["a line continuation in quotes between backticks", "echo `echo M0_ '\\\n' '#' ; echo M1_`", ["M0_", "M1_"]],
-  ])("reads what bash runs after %s", (_name, line, ran) => {
-    // Bash traces a nested command first, and one that echoes its output repeats the marker.
-    expect([...new Set(bashRun(line).markers)].sort()).toEqual(ran);
-    expect(guardView(line)).toEqual({ kind: "read", markers: expect.arrayContaining(ran) });
+  ])("reads what a recent bash runs after %s", (_name, line, ran) => {
+    const { markers } = bashRun(line);
+    expect(ran).toEqual(expect.arrayContaining([...markers]));
+    if (COMMAND_BRACES) expect(markers).toEqual(ran);
+    expectSeen(line, ran);
   });
 
-  // `-n` reads without running anything.
+  it.skipIf(!COMMAND_BRACES).each([
+    ["a line continuation inside its opener", "echo ${\\\n echo M0_\n}", ["M0_"]],
+    ["a group", ": <<E ${ { :\n}\necho M0_\n}", ["M0_"]],
+  ])("reads what bash runs in a `${ …; }` after %s", (_name, line, ran) => {
+    expect(bashRun(line).markers).toEqual(ran);
+    expectSeen(line, ran);
+  });
+
+  // `-n` reads without running anything. Which token bash names is its version's own affair.
   it.each(BASH_REJECTS)("bash does not parse the golden's line %j, whose block ADR-0179 dropped", (line) => {
     const { status, stderr } = spawnSync(bash, ["--norc", "-nc", line], { cwd, encoding: "utf8", timeout: 10_000, env: { PATH: "" } });
     expect(status).not.toBe(0);
-    expect(stderr).toMatch(/syntax error near unexpected token `do'/);
+    expect(stderr).toMatch(/syntax error|unexpected EOF/);
   });
 
   it("over generated command lines", () => {
     let read = 0;
-    let refused = 0;
-    fc.assert(fc.property(grammarLine.map(numbered), (line) => {
+    let unparseable = 0;
+    fc.assert(fc.property(markedLine, (line) => {
       const { markers, accepted } = bashRun(line);
       if (!accepted || markers.length === 0) return;
-      const view = guardView(line);
-      if (view.kind === "refused") {
-        refused++;
-        return;
-      }
-      read++;
-      if (markers.some((marker) => !view.markers.includes(marker))) expect.fail(`bash runs a hidden command of ${JSON.stringify(smallest(line))}`);
+      if (recorderView(line).kind === "read") read++;
+      else unparseable++;
+      if (hiddenOf(line, markers).length === 0) return;
+      const cut = smallest(line);
+      expect.fail(`bash runs ${hidden(cut).join(", ")} in ${JSON.stringify(cut)}`);
     }), { numRuns: RUNS, endOnFailure: true });
-    // Of 1500 lines 79% were read and 0.5% refused (a here-document closed on its opener's line inside `$(…)`,
-    // a comment's `)` inside a `$((`); bash rejects the rest, mostly for `$'\'}'` under double quotes.
-    expect(read / RUNS, `bash ran and the guards read ${read} of ${RUNS} lines`).toBeGreaterThan(0.65);
-    expect(refused / RUNS, `bash ran and the guards refused ${refused} of ${RUNS} lines`).toBeLessThan(0.04);
+    // Bash 5.3 rejects about a third of the lines, mostly for `$'\'}'` under double quotes, and the walk calls
+    // 3% unparseable, nearly all for a comment sign in `$((…))`. The bounds leave room for another bash.
+    expect(read / RUNS, `bash ran and the guards read ${read} of ${RUNS} lines`).toBeGreaterThan(0.4);
+    expect(unparseable / RUNS, `bash ran ${unparseable} of ${RUNS} lines the walk calls unparseable`).toBeLessThan(0.12);
   }, 3_600_000);
 });

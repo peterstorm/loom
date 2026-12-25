@@ -193,9 +193,13 @@ function normalizeAbsolute(path: string): string {
  * Under-minting is the other direction, and it is not closed: only these
  * literal forms are read. A file created by any other command (`ln`,
  * `install`, `rsync`, `tar -x`, `sed -i`, `dd of=`, an interpreter) or by a
- * wrapped head (`sudo cp`, `env cp`, `command mv`) mints nothing. That is the
+ * wrapped head (`sudo cp`, `env cp`, `command mv`) mints nothing, and an
+ * inline program (`bash -c '…'`, `eval '…'`) is not followed. That is the
  * logged-facts-only limit of the veto, I6 and I7 that `machines/README.md`
- * documents: such a write is invisible to all three.
+ * documents: such a write is invisible to all three. Nor does the list say
+ * when it may be short for another reason: text the shell grammar cannot parse
+ * (`splitHeredocs(…).unparseable`) yields what was read of it, or nothing
+ * (ADR-0179).
  */
 export function extractShellWriteTargets(command: string): string[] {
   const targets: string[] = [];

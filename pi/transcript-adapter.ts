@@ -11,8 +11,7 @@
 
 import { match } from "ts-pattern";
 import { attributeExit, classifyTestCommandDetailed, type ClassifiedTestCommand } from "../engine/src/machine";
-import { splitCommandSegmentsWithOps, stripEnvPrefix } from "../engine/src/core/shell-command";
-import { splitHeredocs } from "../engine/src/core/shell-heredoc";
+import { stripEnvPrefix } from "../engine/src/core/shell-command";
 import { extractTestEvidence, testEvidenceOf, type TestEvidence } from "../engine/src/core/test-evidence";
 import { boundedThrownCause, describeUnknown } from "../engine/src/core/orchestration-contract/identity";
 import { emissionToolFamily, type IssuedEmissionBinding } from "../engine/src/core/emission-tool";
@@ -422,7 +421,8 @@ const ZERO_FAILURE_MARKER = /\b0 fail(?:ed|ing)?\b|\bFailures: 0\b|\bErrors: 0\b
  *    `;`/`&&`/`||`/`&` command after the test is also refused because its stdout
  *    is concatenated into the paired output and would be read as the verdict.
  *
- *  A segment that cannot be located or proven stdin-derived fails closed. */
+ *  A segment that cannot be proven stdin-derived fails closed. The commands
+ *  are the ones the classifier cut (`ClassifiedTestCommand.commands`). */
 function isStdinDerivedPipeStage(stage: string): boolean {
   if (/^tail(?:\s+(?:-n\s*|-)[1-9][0-9]*)?$/.test(stage)) return true;
   const [command, ...rawArguments] = stage.split(/\s+/);
@@ -432,20 +432,16 @@ function isStdinDerivedPipeStage(stage: string): boolean {
   return paths.every((path) => !path.startsWith("-") && /^[A-Za-z0-9_./-]+$/.test(path));
 }
 
-function relaxableComposition(command: string, classified: ClassifiedTestCommand): boolean {
-  // The same text the classifier cut, so the test's segment is found again.
-  const segments = splitCommandSegmentsWithOps(splitHeredocs(command).stripped)
-    .map((s) => ({ text: stripEnvPrefix(s.text.trim()), opBefore: s.opBefore }))
-    .filter((s) => s.text !== "");
-  const ownIndex = segments.findIndex((s) => s.text === classified.segment);
-  if (ownIndex === -1) return false;
-  const priorsAreCd = segments.slice(0, ownIndex).every((s) => {
-    const head = s.text.split(/\s+/, 1)[0] ?? "";
+function relaxableComposition({ commands, index }: ClassifiedTestCommand): boolean {
+  const programs = commands
+    .map(({ text, opBefore }, at) => ({ text: stripEnvPrefix(text), opBefore, at }))
+    .filter(({ text }) => text !== "");
+  const priorsAreCd = programs.filter(({ at }) => at < index).every(({ text }) => {
+    const head = text.split(/\s+/, 1)[0] ?? "";
     return head === "cd" || /^cd\//.test(head);
   });
-  if (!priorsAreCd) return false;
-  return segments.slice(ownIndex + 1)
-    .every((segment) => segment.opBefore === "|" && isStdinDerivedPipeStage(segment.text));
+  return priorsAreCd && programs.filter(({ at }) => at > index)
+    .every(({ text, opBefore }) => opBefore === "|" && isStdinDerivedPipeStage(text));
 }
 
 /**
@@ -463,13 +459,12 @@ function relaxableComposition(command: string, classified: ClassifiedTestCommand
 function attributeExitForStructuredEvidence(
   exit: number | null,
   classified: ClassifiedTestCommand,
-  command: string,
 ): { attributed: number | null; relaxed: boolean } {
   const standard = attributeExit(exit, classified);
   if (standard !== null) return { attributed: standard, relaxed: false };
   if (exit !== 0) return { attributed: null, relaxed: false };
   if (classified.isBackgrounded) return { attributed: null, relaxed: false };
-  if (!relaxableComposition(command, classified)) return { attributed: null, relaxed: false };
+  if (!relaxableComposition(classified)) return { attributed: null, relaxed: false };
   return { attributed: 0, relaxed: true };
 }
 
@@ -529,7 +524,7 @@ function* structuredTestPairs(calls: readonly PiTranscriptToolCall[]): Generator
     yield { kind: "classified", command };
     if (entry.kind !== "finished" || entry.call.tool !== "Bash") continue;
     const run = testRunOf(entry.call.outcome);
-    const attributed = attributeExitForStructuredEvidence(run.exit, classified, command);
+    const attributed = attributeExitForStructuredEvidence(run.exit, classified);
     if (attributed.attributed === null) {
       yield { kind: "attribution-refused" };
       continue;

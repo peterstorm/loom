@@ -20,11 +20,16 @@
 import { describe, expect, it, vi } from "vitest";
 import fc from "fast-check";
 import { placedPipeChains, viewedPipeChains } from "../../src/core/shell-command-head";
-import { outputRendering, scanSubstitutions, substitutionViews } from "../../src/core/shell-substitution";
+import { rewriteRead, type ReadText } from "../../src/core/shell-line-lexer";
+import { outputRendering, scanSubstitutions, substitutionViews as viewsOf } from "../../src/core/shell-substitution";
 import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, wordParts, type WordPart } from "../../src/core/shell-word-parts";
 import { heredocWord } from "../fixtures/guard-decision";
+import { read } from "../fixtures/read-text";
 import { shellText } from "../fixtures/shell-text-arbitrary";
 import { KNOWN, OPAQUE } from "../fixtures/word-tags";
+
+/** A line's views, the line read first as every caller reads it. */
+const substitutionViews = (line: string) => viewsOf(read(line));
 
 /** Each segment of the line's one cut, as its opaque and its known text. */
 const cutViews = (line: string): readonly (readonly Readonly<{ opaque: string; known: string }>[])[] =>
@@ -81,8 +86,8 @@ describe("substitutionViews: one walk, rendered opaque and known", () => {
     });
     try {
       const widened = await import("../../src/core/shell-substitution");
-      expect(() => widened.substitutionViews(`gh pr comment 1 --body ${heredocWord("x")}`)).toThrow(/not aligned with the opaque view/);
-      expect(widened.substitutionViews("echo $(x)").opaque).toBe(`echo ${OPAQUE}`);
+      expect(() => widened.substitutionViews(read(`gh pr comment 1 --body ${heredocWord("x")}`))).toThrow(/not aligned with the opaque view/);
+      expect(widened.substitutionViews(read("echo $(x)")).opaque).toBe(`echo ${OPAQUE}`);
     } finally {
       vi.doUnmock("../../src/core/shell-word-parts");
       vi.resetModules();
@@ -177,7 +182,8 @@ const noisyLine: fc.Arbitrary<string> = fc
   .array(fc.oneof(segment.map(({ text }) => text), shellText, fc.constantFrom(...SEPARATORS)), { minLength: 1, maxLength: 6 })
   .map((pieces) => pieces.join(""));
 
-const anyLine: fc.Arbitrary<string> = fc.oneof(cleanLine.map(({ line }) => line), noisyLine, shellText);
+/** A line as the guards read it: what any span of it is a span of. */
+const anyLine: fc.Arbitrary<ReadText> = fc.oneof(cleanLine.map(({ line }) => line), noisyLine, shellText).map(read);
 
 /** Marks every substitution's output position: no generated line holds it. */
 const MARK = "\u0001";
@@ -185,7 +191,7 @@ const MARK = "\u0001";
 describe("properties: one walk gives both views the same cut", () => {
   it("each view is what the old second scan rendered, and both carry the walk's bodies and unclosed verdict", () => {
     fc.assert(fc.property(anyLine, (line) => {
-      const views = substitutionViews(line);
+      const views = viewsOf(line);
       const opaque = scanSubstitutions(line, () => [OPAQUE_PART]);
       const known = scanSubstitutions(line, outputRendering);
       expect(views.opaque).toBe(opaque.rebuilt);
@@ -197,9 +203,9 @@ describe("properties: one walk gives both views the same cut", () => {
 
   it("the known view has the opaque view's chain/segment shape, and each segment's span is its re-cut known segment", () => {
     fc.assert(fc.property(anyLine, (line) => {
-      const views = substitutionViews(line);
+      const views = viewsOf(line);
       const opaque = placedPipeChains(views.opaque);
-      const known = placedPipeChains(views.known);
+      const known = placedPipeChains(rewriteRead(line, () => views.known));
       const shape = (chains: typeof opaque) => chains.map((chain) =>
         chain.map(({ start, text, opBefore, opAfter }) => ({ start, length: text.length, opBefore, opAfter })));
       expect(shape(known)).toEqual(shape(opaque));
@@ -211,7 +217,7 @@ describe("properties: one walk gives both views the same cut", () => {
 
   it("each known segment differs from its opaque segment only at a substitution's output position", () => {
     fc.assert(fc.property(anyLine, (line) => {
-      const views = substitutionViews(line);
+      const views = viewsOf(line);
       const marked = scanSubstitutions(line, () => wordParts(MARK)).rebuilt;
       expect(views.known).toHaveLength(views.opaque.length);
       expect(marked).toHaveLength(views.opaque.length);
@@ -240,11 +246,17 @@ describe("properties: one walk gives both views the same cut", () => {
     expect(linesWithKnownWords).toBeGreaterThan(300);
   });
 
+  const expectSpans = (line: ReadText): void => {
+    for (const { text, start } of placedPipeChains(line).flat()) {
+      expect(line.slice(start, start + text.length)).toBe(text);
+    }
+  };
+
   it("a placed segment's text is the span of the line it starts at", () => {
-    fc.assert(fc.property(anyLine, (line) => {
-      for (const { text, start } of placedPipeChains(line).flat()) {
-        expect(line.slice(start, start + text.length)).toBe(text);
-      }
-    }), { numRuns: 2000 });
+    fc.assert(fc.property(anyLine, expectSpans), { numRuns: 2000 });
+  });
+
+  it("and of the line as it is read, its comment blanked, never as it was typed", () => {
+    expectSpans(read(`"$(#echo a"$(cat <<'EOF'\n\nEOF\n)"`));
   });
 });

@@ -88,9 +88,9 @@
  * contracts an independent reference walker would catch if any of them drift:
  *
  *  - readShellText (core/shell-line-lexer) — where bash is in a whole command
- *    text: its comments (blanked with spaces, once, by splitHeredocs and by the
- *    segment splitter; no scan below them knows a comment), its here-documents,
- *    and the close of every span (closingParen, closingBrace,
+ *    text: its comments (blanked once, here; the text it returns is a ReadText,
+ *    the only text the segment splitter takes), its here-documents and the
+ *    pipe-chain of the line that owns each, and the close of every span (closingParen, closingBrace,
  *    closingDoubleQuote, closingBacktick), a comment, `case` pattern or
  *    here-document inside it included.
  *  - lexShellQuotes / scanUnquoted (core/shell-quoting) — THE quote lexer
@@ -128,9 +128,6 @@
  *    `launches` (a launcher's directory, where only the launched command
  *    runs). Both Bash guards read every `cd`/`pushd`/`popd`, `eval`'d, timed
  *    and launched move through it; each judges where the move leads.
- *  - openerLineGroups — heredoc opener-line group cut at depth 0 on
- *    `; && || &` with compound tracking ({ }, ( ), if/fi, while…done,
- *    case…esac, [[ ]]); pipe members stay in ONE group.
  *  - splitHeredocs / scanHeredocBodySubstitutions — the heredoc pre-pass and
  *    the guards' entry to the grammar; bodies are data unless the owning group EXECUTES
  *    stdin (commandsExecuteStdin, which recurses into
@@ -172,6 +169,7 @@ import {
   type SegmentMove,
 } from "./shell-directory-moves";
 import { MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
+import type { ReadText } from "./shell-line-lexer";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
 import { leadingDotPolicyOf, referencesPattern, staticSpelling, type LeadingDotPolicy } from "./shell-match-views";
 import { CONTINUE, lexShellQuotes, type ShellQuote, type ShellQuoteToken } from "./shell-quoting";
@@ -316,7 +314,7 @@ const soleHelperInvocation = (chain: readonly PlacedSegment[]): chain is readonl
  * (`'.claude/state/x'`, still matched as written). Position preserving, one
  * code unit for one, so segment spans keep their offsets.
  */
-export function inertHelperPatterns(text: string): string {
+export function inertHelperPatterns(text: ReadText): string {
   const inert = new Set(placedPipeChains(text)
     .filter(soleHelperInvocation)
     .flatMap(([{ text: segment, start }]) => literalQuotedPatternPositions(segment).map((index) => start + index)));
@@ -407,7 +405,7 @@ interface FlattenedCommand {
   /** Substitution bodies, outermost-first — each is judged as its own line. */
   readonly bodies: readonly string[];
   /** The line with each substitution replaced by a token-preserving placeholder. */
-  readonly flattened: string;
+  readonly flattened: ReadText;
 }
 
 /** Placeholder for an extracted substitution: preserves the body's guarded-
@@ -466,7 +464,7 @@ function placeholderFor(body: string, scope: GuardScope, context: SubstitutionCo
  * leading-dot policy is the fail-closed one).
  */
 export function flattenSubstitutions(
-  command: string,
+  command: ReadText,
   scope: GuardScope,
 ): FlattenedCommand | null {
   const scan = scanSubstitutions(command, (body, context) => placeholderFor(body, scope, context));
@@ -503,16 +501,20 @@ function decideAt(command: string, depth: number, scope: GuardScope): HookResult
   // Text that does not parse has no body and no comment to trust: the whole of it counts.
   if (hd.unparseable && scope.guardedState(command)) return BLOCK;
 
-  // Unquoted-heredoc bodies: substitutions execute, the rest is data. These
-  // are judged BEFORE the stripped-text front gate so a body substitution
-  // (`$(rm .claude/state/…)` inside `cat << EOF … EOF`) cannot hide behind a
-  // stripped text that otherwise references nothing guarded. Quoted bodies
-  // contribute nothing (opaque data). A body another interpreter runs is
-  // judged here as the whole text it is, like a shell's: its substitutions
-  // are inside that text.
-  if (depth > MAX_SUBSTITUTION_DEPTH) return BLOCK;
-  for (const body of hd.bodies) {
-    if (decideAt(body.text, depth + 1, scope).kind === "block") return BLOCK;
+  // Nested too deep to judge: whatever it names counts, with the characters that nest or quote it gone.
+  if (depth > MAX_SUBSTITUTION_DEPTH) {
+    return scope.guardedState(command) || scope.guardedState(command.replace(/["'`\\$(){}]/g, " ")) ? BLOCK : { kind: "allow" };
+  }
+
+  // Every command the line runs in a text of its own is judged BEFORE the
+  // front gate, which reads the line as words and may drop the text one stands
+  // in (`cat << EOF` with `$(rm .claude/state/…)` in its body, `${x:?$(rm …)}`).
+  // Quoted heredoc bodies contribute nothing (opaque data). A body another
+  // interpreter runs is judged here as the whole text it is, like a shell's:
+  // its substitutions are inside that text.
+  const flat = flattenSubstitutions(hd.stripped, scope);
+  for (const body of [...hd.bodies.map(({ text }) => text), ...(flat?.bodies ?? [])]) {
+    if (decideAt(body, depth + 1, scope).kind === "block") return BLOCK;
   }
 
   // Lines that never reference a guarded path are not this guard's business.
@@ -525,12 +527,7 @@ function decideAt(command: string, depth: number, scope: GuardScope): HookResult
   // An engine helper's quoted literal argument is the literal it spells (ADR-0142, `inertHelperPatterns`).
   if (!scope.guardedState(inertHelperPatterns(hd.stripped))) return { kind: "allow" };
 
-  const flat = flattenSubstitutions(hd.stripped, scope);
   if (flat === null) return BLOCK;
-  for (const body of flat.bodies) {
-    if (decideAt(body, depth + 1, scope).kind === "block") return BLOCK;
-  }
-
   return judgePipeChains(command, flat.flattened, scope);
 }
 
@@ -588,7 +585,7 @@ const moveBindingsOf = (command: string): MoveBindings => ({
  * same moves (`readAuthorityLine`); a property holds the two to the same
  * answer (tests/core/shell-directory-moves-agreement.property.test.ts).
  */
-export function stateGuardLineMoves(command: string, flattened: string): readonly (readonly SegmentMove[])[] {
+export function stateGuardLineMoves(command: string, flattened: ReadText): readonly (readonly SegmentMove[])[] {
   const bindings = moveBindingsOf(command);
   return pipeChains(flattened).map((chain) => chain.map((segment) => ({ segment, move: directoryMove(segment, bindings) })));
 }
@@ -601,7 +598,7 @@ export function stateGuardLineMoves(command: string, flattened: string): readonl
  * redirects all name known, unguarded files. `command` is the line as written,
  * `flattened` the same line with each substitution replaced.
  */
-function judgePipeChains(command: string, flattened: string, scope: GuardScope): HookResult {
+function judgePipeChains(command: string, flattened: ReadText, scope: GuardScope): HookResult {
   if (commandNamesRebound(flattened)) return REBOUND_BLOCK;
   const chains = stateGuardLineMoves(command, flattened);
   // Which chains touch a guarded path, each segment read as the scope test

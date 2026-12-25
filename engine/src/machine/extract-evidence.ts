@@ -99,6 +99,9 @@ function isMavenHead(lowerSegment: string): boolean {
   return head === "mvn" || head === "mvnw" || head === "./mvnw";
 }
 
+/** One non-blank command of a line, as written, and the operator before it. */
+export type LineCommand = Readonly<{ text: string; opBefore: SegmentOp | null }>;
+
 /**
  * A classified test invocation with the position facts exit attribution
  * needs: whether the matched segment is the only command on the line,
@@ -107,6 +110,10 @@ function isMavenHead(lowerSegment: string): boolean {
 export interface ClassifiedTestCommand {
   /** The head-matched simple-command segment (env prefix stripped). */
   readonly segment: string;
+  /** Every command of the line, as it was cut to find the test, in order. */
+  readonly commands: readonly LineCommand[];
+  /** Which of `commands` the test is. */
+  readonly index: number;
   readonly isSole: boolean;
   readonly isLast: boolean;
   readonly opBefore: SegmentOp | null;
@@ -154,6 +161,8 @@ export function classifyTestCommandDetailed(command: string): ClassifiedTestComm
     while (raw[afterPipeChain]?.opBefore === "|") afterPipeChain++;
     return {
       segment,
+      commands: segments.map(({ text, opBefore }) => ({ text, opBefore })),
+      index: i,
       isSole: segments.length === 1,
       isLast: i === segments.length - 1,
       opBefore: segments[i].opBefore,
@@ -247,8 +256,8 @@ function isSoleEngineRunInvocation(command: string, isEngineCli: IsEngineCli, sh
   if (unclosed || heredocLines.length > 0) return false;
   const scan = scanSubstitutions(text, () => []);
   if (scan.unclosed || scan.bodies.length > 0) return false;
-  const segments = splitCommandSegmentsWithOps(text)
-    .map((segment) => segment.text.trim())
+  const segments = splitCommandSegments(text)
+    .map((segment) => segment.trim())
     .filter((segment) => segment !== "");
   if (segments.length !== 1) return false;
   const [segment] = segments;

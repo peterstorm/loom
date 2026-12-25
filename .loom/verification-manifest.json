@@ -259,6 +259,27 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/distill-baseline-repair.xml"
       }
+    },
+    {
+      "id": "project:shell-reading-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/shell-line-lexer.test.ts",
+        "tests/core/shell-line-lexer.differential.test.ts",
+        "tests/core/shell-comment-consumers.test.ts",
+        "tests/core/shell-substitution-views.test.ts",
+        "--outputFile=../.loom/completion-reports/shell-reading-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/shell-reading-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

@@ -44,6 +44,8 @@ describe("SandboxRun — the receipt binds to the invocation that runs the scrip
     ["an env prefix", `LANG=C scripts/security-sandbox.sh --nonce ${NONCE} -- repro`],
     ["a wrapper", `timeout 60 scripts/security-sandbox.sh --nonce ${NONCE} -- repro`],
     ["a later segment of the line", `cd /repo && scripts/security-sandbox.sh --nonce ${NONCE} -- repro | tee log`],
+    ["a here-document a shell reads", `sh <<'E'\nscripts/security-sandbox.sh --nonce ${NONCE} -- repro\nE`],
+    ["a substitution", `echo "$(scripts/security-sandbox.sh --nonce ${NONCE} -- repro)"`],
   ])("mints from %s", (_form, command) => {
     expect(sandboxRuns(command)).toHaveLength(1);
   });
@@ -65,6 +67,7 @@ describe("SandboxRun — the receipt binds to the invocation that runs the scrip
     ["sh -xc naming the script as text", `sh -xc 'true' scripts/security-sandbox.sh --nonce ${NONCE} -- true`],
     ["a lookalike script", `scripts/my-security-sandbox.sh --nonce ${NONCE} -- repro`],
     ["a comment", `true # scripts/security-sandbox.sh --nonce ${NONCE}`],
+    ["a here-document that is data", `cat <<E\nscripts/security-sandbox.sh --nonce ${NONCE} -- repro\nE`],
   ])("mints nothing from %s", (_form, command) => {
     expect(sandboxRuns(command)).toEqual([]);
   });

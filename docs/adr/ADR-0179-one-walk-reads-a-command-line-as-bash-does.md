@@ -36,33 +36,62 @@ scanners each answered a part: the quote lexer, two span closers, the here-docum
 **`core/shell-line-lexer.ts` is the one walk that knows where in a command text bash is. Comments are blanked and
 continued lines joined once, where a whole text enters the grammar.**
 
-- `readShellText` returns the text with its continued lines joined and its comments blanked with spaces, its
-  here-documents, and whether it is `unclosed`. Its callers are the here-document pass (`splitHeredocs`, for a command
-  and for each program a shell is handed) and the engine-run reader. `blankComments` changes no offset; the segment
-  splitter uses it.
-- No scan below the entry knows a comment. A piece cut from a line is read as text, `#` included.
+- `readShellText` returns the text with its continued lines joined and its comments blanked, its here-documents with the
+  pipe-chain each stands in, and whether it is `unclosed`. It is called wherever a whole text enters: by the
+  here-document pass (`splitHeredocs`) for a command and each shell text inside it, by `inlineProgramRun` for the program
+  of a `bash -c`, by the two readers of an `eval` program, by the engine-run reader, and by the authority guard for the
+  text it searches without its quoting.
+- The text it returns has its own type, `ReadText`. Only `readShellText` mints one, and `rewriteRead` derives one from
+  another. The segment splitter, the substitution scanner and the pipe-chain readers take nothing else, so no piece cut
+  from a line is ever searched for comments: a `#` in it is text.
+- The walk itself cuts a line into the pipe-chains its here-documents belong to. No second scan can skip a different
+  span (`$[0 ; # ]`, `a[0 ; 1]=x`) and lose the `| sh` that runs a body.
 - The span closers (`closingParen`, `closingBrace`, `closingDoubleQuote`, `closingBacktick`) are the same walk, so a
   `)` in a comment, a `case` pattern or a here-document closes nothing. `lexShellQuotes` ends each region where they do.
 - `core/shell-ansi-c.ts` stays the one reader of `$'…'`.
 
+**A comment wrongly seen hides every command after it on its line, so a comment is erased only where the walk is
+certain.** It is certain when everything open around the `#` is plain command text: a line, a substitution, a subshell,
+a group, a loop, an `if`, a double quote around a substitution. Inside a condition, an array, a `case`, an expansion,
+arithmetic, or a construct bash may read otherwise, only the quote characters after the `#` are blanked. The rest stays
+visible and is judged. The first version did the reverse: it erased everywhere but in one listed construct, and
+`[[ a =~ x|( #) ]]; cmd` hid `cmd` because the regular expression was not on the list.
+
 **Where the text does not say what bash does, the reading is the one that hides no command:**
 
-- `!( … # …` is a negated subshell or, with extended globs on, a pattern. Only the quote characters after the `#` are
-  blanked, so its text stays visible.
-- `${ cmd; }` is a substitution in bash 5.3 and a syntax error before it. It is read as a substitution.
-- Text bash rejects, or may read in a way the walk does not follow, is `unclosed`: a substitution that never closes, an
-  operator inside `a=(…)`, a here-document closed on its opener's line inside `$(…)`, a substitution in single quotes
-  inside arithmetic, a `$((` that ends in two places. Bash's recovery after a syntax error (it may drop one line and
-  run the next) is not modelled.
+- `!( … # …` is a negated subshell or, with extended globs on, a pattern. The walk is not certain in it.
+- `${ cmd; }` and `${|cmd; }` are substitutions in bash 5.3 and an error before it. They are read as substitutions, by
+  the normalizer too: it once dropped the span as an empty expansion.
+- A reserved word is one only where a command starts. After an assignment or a redirect `[[`, `case` and `{` are names
+  (`x=1 [[ || ((1 #)); cmd`).
+- Text bash rejects, or may read in a way the walk does not follow, is `unclosed`: a substitution or condition that
+  never closes, an operator inside `a=(…)`, a here-document closed on its opener's line inside `$(…)`, a substitution in
+  single quotes inside arithmetic, a `$((` that ends in two places. Bash's recovery after a syntax error (it may drop
+  one line and run the next) is not modelled.
+- What a reading costs is bounded by the length of the text: 200 levels of nesting, 64 steps a character. Text past
+  either bound is `unclosed`. Deciding a `$((` takes a walk of its own, and without the bound a line of nested ones took
+  time in the square of its length.
 
 **A guard refuses unparseable text that names what it protects, anywhere in the text.** No quote, comment or
 here-document body in such text can be trusted to be data. The state-file guard matches the whole command. The subagent
 authority guard also reads it with the quoting and grouping characters taken out. The attesting Bash guard decides
-through the authority guard, so it refuses the same way.
+through the authority guard, so it refuses the same way. A program inside a readable line (`bash -c`, `eval`) that does
+not parse counts as one that does its worst: it reads its stdin as commands, or moves the directory and rebinds names.
+
+**The state-file guard judges the body of every substitution before anything else.** Its first question, whether the
+line mentions guarded state at all, reads each word as the shell expands it, and an expansion may drop the text a
+command ran inside it. A body is now a command of its own whatever word holds it.
 
 **The write recorder cannot say "unparseable".** `extractShellWriteTargets` returns a list of paths, and for such text
-the list may miss a write. It is a record of what was seen, never a permission: a caller that must fail closed asks a
-guard, not the recorder. Test classification and the engine-run reader refuse unparseable text themselves.
+the list may miss a write. It is a record of what was seen, never a permission. What follows from a missed write:
+- The artifact veto does not fire for a report the agent wrote that way, so the report may count as a test's own.
+- A test pass is not demoted for a file written after it that way.
+- The guards cover neither: they protect fixed paths, and these are ordinary ones.
+
+The same holds for every write the recorder does not read (`sed -i`, an interpreter, `bash -c '…'`), so unparseable
+text opens nothing a plainer command does not. Closing it for unparseable text needs a fact the recorder has no kind
+for: beside its `FileWrite`s, that the writes of a command are unknown, which the veto and the demotion then read as a
+write to any path. Test classification and the engine-run reader refuse unparseable text themselves.
 
 ## Consequences
 
@@ -72,11 +101,15 @@ guard, not the recorder. Test classification and the engine-run reader refuse un
 - A second here-document after a multi-line `"$(cat <<'EOF' …)"` is read from its own first line. It was read from the
   wrong one, and a script fed to `sh` that way was not judged.
 - `tests/core/shell-line-lexer.differential.test.ts` holds the walk to real bash: over generated lines, no command bash
-  traces is missing from the segments the guards judge. It bounds how many accepted lines may read as unparseable.
+  traces is hidden from the state-file guard, the authority guard or the recorder, each asked through its own entry
+  point. It bounds how many accepted lines may read as unparseable. It probes bash for `${ cmd; }` and leaves out what
+  needs it, and asserts what bash runs only where every bash from 4 on agrees.
 
 **Negative:**
 - Some valid but rare text is refused when it names a protected path: the `unclosed` forms above, and an extended glob
   inside an array.
+- A comment inside a `case`, a condition or an array that spells out a command on a protected path may be refused, since
+  its words stay visible there.
 - Two command lines of the guard golden went from block to allow for the state-file guard. Bash rejects both: a `$(`
   before `; do` never closes. The old block came from a loop value read out of a body that is no command. Both are
   pinned, and the differential test asks bash.

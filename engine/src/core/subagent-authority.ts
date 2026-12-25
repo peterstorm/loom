@@ -171,11 +171,13 @@ import {
 } from "./shell-directory-moves";
 import {
   MAX_SUBSTITUTION_DEPTH,
+  nestedShellTexts,
   readsProgramFromStdin,
   splitHeredocs,
   type HeredocBody,
   type HeredocCode,
 } from "./shell-heredoc";
+import { readShellText, type ReadText } from "./shell-line-lexer";
 import { inlinePrograms, readInlinePrograms, SH_FAMILY_HEADS } from "./shell-inline-program";
 import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell-path-pieces";
 import {
@@ -979,7 +981,7 @@ function withLineShell(line: ParsedText, scope: PathScope): PathScope {
       searchPathRebound: shell.searchPathRebound || mayRebind(command, CD_SEARCH_VARIABLE),
       splittingRebound: shell.splittingRebound || splittingRebound(command, sites),
       separatorsUnreliable: shell.separatorsUnreliable || SEPARATORS_UNRELIABLE.test(command),
-      commandsRebound: shell.commandsRebound || commandNamesRebound(command),
+      commandsRebound: shell.commandsRebound || commandNamesRebound(readShellText(command).text),
     },
   };
 }
@@ -1563,7 +1565,7 @@ const AUTHORITY_TEXT = /security-audit|orchestration|\bhelper\b|cli\.(?:ts|js|mj
 
 function lineMayConcernAuthority(line: string, scope: PathScope): boolean {
   if (AUTHORITY_TEXT.test(line)) return true;
-  return pipeChains(line).flat().some((segment) => segmentTouches(segment, scope) !== null);
+  return pipeChains(readShellText(line).text).flat().some((segment) => segmentTouches(segment, scope) !== null);
 }
 
 /** Harness CLIs a subagent may not launch: a nested harness session is a
@@ -1666,7 +1668,7 @@ type ParsedLine =
       unparseable: boolean;
       /** The line with heredoc bodies stripped but substitutions NOT
        *  flattened — an unclosed substitution truncates the flattened view. */
-      unflattened: string;
+      unflattened: ReadText;
       chains: readonly (readonly SegmentSite[])[];
       /** A program a segment of this line is fed at judgment, parsed one level
        *  deeper through the command's one parser: the same text is one parse
@@ -1716,10 +1718,7 @@ function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
   return {
     kind: "parsed",
     text,
-    nested: [
-      ...heredocs.bodies.flatMap((body) => (body.kind === "shell" ? [body.text] : body.substitutions)),
-      ...views.bodies,
-    ].map(deeper),
+    nested: nestedShellTexts(heredocs.bodies, views.bodies).map(deeper),
     code: heredocs.bodies.filter(isHeredocCode),
     unparseable: heredocs.unparseable || views.unclosed,
     unflattened: heredocs.stripped,

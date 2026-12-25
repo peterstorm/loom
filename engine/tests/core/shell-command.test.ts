@@ -1,15 +1,20 @@
 import { describe, it, expect } from "vitest";
 import fc from "fast-check";
 import { shellText } from "../fixtures/shell-text-arbitrary";
+import { read } from "../fixtures/read-text";
+import { rewriteRead } from "../../src/core/shell-line-lexer";
 import {
-  splitCommandSegments,
-  splitCommandSegmentsWithOps,
+  splitCommandSegments as segmentsOf,
+  splitCommandSegmentsWithOps as segmentsWithOpsOf,
   stripEnvPrefix,
   hasUnbalancedQuotes,
   OPERATOR_WALK_START,
   readShellOperator,
 } from "../../src/core/shell-command";
-import { blankComments } from "../../src/core/shell-line-lexer";
+
+/** The splitter over a command line, read as every caller reads it first. */
+const splitCommandSegments = (line: string) => segmentsOf(read(line));
+const splitCommandSegmentsWithOps = (line: string) => segmentsWithOpsOf(read(line));
 
 /**
  * Direct pins for the extracted command parser (core/shell-command).
@@ -21,7 +26,7 @@ import { blankComments } from "../../src/core/shell-line-lexer";
  * quote-aware segment splitting, the operator each segment was preceded by,
  * env stripping, and the fail-closed
  * unbalanced-quote refusal. Comments are core/shell-line-lexer's, whose own
- * tests pin them; the splitter blanks them before it cuts.
+ * tests pin them; the splitter takes only text it has read.
  */
 
 describe("splitCommandSegmentsWithOps", () => {
@@ -186,9 +191,7 @@ const operatorAfterUnquotedGt = (text: string, index: number) => {
 
 /**
  * readShellOperator is the ONE operator table and the one walk that reads it:
- * the segment splitter and the heredoc opener-line group walk both consume it,
- * so this pins what each operator does in both (the group walk cuts on every
- * separator but `|`).
+ * this pins what each operator does to the segment splitter.
  */
 describe("readShellOperator", () => {
   it.each([
@@ -255,10 +258,9 @@ describe("readShellOperator", () => {
 });
 
 describe("the splitter and env-prefix strip read the one quote lexer", () => {
-  it("segments and the separators between them rebuild the uncommented command exactly, each starting where it says", () => {
-    fc.assert(fc.property(shellText, (line) => {
-      const command = blankComments(line); // comments go first, as spaces, so every offset holds
-      const segments = splitCommandSegmentsWithOps(line);
+  it("segments and the separators between them rebuild the read command exactly, each starting where it says", () => {
+    fc.assert(fc.property(shellText.map(read), (command) => {
+      const segments = segmentsWithOpsOf(command);
       let at = 0;
       segments.forEach(({ text, start, opBefore }, k) => {
         if (k > 0) {
@@ -278,13 +280,18 @@ describe("the splitter and env-prefix strip read the one quote lexer", () => {
   });
 
   it("a segment holds no separator of its own: re-splitting it cuts nothing", () => {
-    fc.assert(fc.property(shellText, (command) => {
-      for (const { text } of splitCommandSegmentsWithOps(command)) {
-        // Its text may lose a `#…`: a piece cut out of `${x:+a|#b}` no longer says that `#` is no
-        // comment, which is why comments are blanked before the cut and never looked for after it.
-        expect(splitCommandSegments(text)).toHaveLength(1);
+    fc.assert(fc.property(shellText.map(read), (command) => {
+      for (const { text, start } of segmentsWithOpsOf(command)) {
+        const piece = rewriteRead(command, (whole) => whole.slice(start, start + text.length));
+        expect(segmentsOf(piece)).toEqual([text]);
       }
     }), { numRuns: 3000 });
+  });
+
+  it("text already read is never read again: a `#` left in a piece hides nothing after it", () => {
+    // Cut out of `$[0 ; # ]`, the `#` no longer says it is no comment.
+    const piece = rewriteRead(read("$[0 ; # ] | sh"), (whole) => whole.slice(whole.indexOf("#") - 1));
+    expect(segmentsOf(piece)).toEqual([" # ] ", " sh"]);
   });
 
   it("stripEnvPrefix returns an idempotent suffix that starts with no assignment, stripping exactly the prefix", () => {

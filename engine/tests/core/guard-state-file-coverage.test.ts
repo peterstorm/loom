@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
+import { MAX_SUBSTITUTION_DEPTH } from "../../src/core/shell-heredoc";
 import { expandBraces } from "../../src/core/shell-match-views";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
 import { MODERN_BASH } from "../fixtures/modern-bash";
@@ -156,6 +157,23 @@ describe.skipIf(MODERN_BASH === null)("guard-state-file — brace sequence expan
     // unpadded (`8 9 10`) would produce views that match nothing under the
     // guarded directory prefix and the write would be allowed.
     expect(bashExpand("{08..10}")).toEqual(["08", "09", "10"]);
+  });
+});
+
+/** Readings of the line that once hid the command after them (ADR-0179); the forms are listed in shell-comment-consumers.test.ts. */
+describe("guard-state-file — nothing on the line hides a command", () => {
+  it.each([
+    ["a `#` in a regular expression's group", `[[ a =~ x|( #) ]]; rm ${GUARDED}`],
+    ["a `${ …; }` that runs it", `echo \${ rm ${GUARDED}; }`],
+    ["a `#` in `$[…]` before the shell that reads a here-document", `echo $[0 ; # ] | sh <<E\nrm ${GUARDED}\nE`],
+  ])("%s → block", (_label, command) => {
+    expect(guardDecision(command)).toBe("block");
+  });
+
+  it("text nested past the depth it judges counts for whatever it names, a read included", () => {
+    const nested = (depth: number): string => `${"echo $(".repeat(depth)}cat ${GUARDED}${")".repeat(depth)}`;
+    expect(guardDecision(nested(2))).toBe("allow");
+    expect(guardDecision(nested(MAX_SUBSTITUTION_DEPTH + 2))).toBe("block");
   });
 });
 

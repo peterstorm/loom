@@ -1,15 +1,20 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { flattenSubstitutions, guardScope } from "../../src/core/guard-state-file";
+import { flattenSubstitutions as flattenRead, guardScope } from "../../src/core/guard-state-file";
 import { guardedLocations } from "../../src/config";
 import { analyzeCommandHead } from "../../src/core/shell-command-head";
 import { splitHeredocs } from "../../src/core/shell-heredoc";
 import { blankSubstitutions } from "../../src/core/shell-match-views";
-import { scanSubstitutions } from "../../src/core/shell-substitution";
+import { scanSubstitutions as scanRead, type SubstitutionRendering } from "../../src/core/shell-substitution";
 import { literalFields, wordParts } from "../../src/core/shell-word-parts";
+import { read } from "../fixtures/read-text";
 
 /** The production guard scope every substitution walk below is read under. */
 const SCOPE = guardScope(literalFields(guardedLocations()));
+
+/** Both walks over a command line, read as every caller reads it first. */
+const flattenSubstitutions = (line: string, scope: typeof SCOPE) => flattenRead(read(line), scope);
+const scanSubstitutions = (line: string, onBody: SubstitutionRendering) => scanRead(read(line), onBody);
 
 /**
  * Walker-divergence property net for guard-state-file's shell scanners.
@@ -184,7 +189,7 @@ describe("guard-state-file walker divergence net", () => {
     expect(data.bodies).toEqual([]); // quoted DATA body: opaque
   });
 
-  it("the opener-line group walk binds a & only after a > it read unquoted itself (readShellOperator's walk)", () => {
+  it("a here-document's pipe-chain is cut at a & only when no unquoted > binds it", () => {
     // An escaped or quoted `>` is a word: the `&` after it is background and
     // cuts `cat`'s group off from `bash`, so the body stays data. A walk that
     // read the raw `>` before the `&` would bind it, merge the groups and run

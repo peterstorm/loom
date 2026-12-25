@@ -291,7 +291,12 @@ describe("minting: only a sole bare engine invocation with a receipt is an engin
     expect(run).toMatchObject({ kind: "TestRun", origin: { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: DIGEST }, exit: 1 });
   });
 
+  it("mints one beside a comment, which runs nothing", () => {
+    expect(engineRuns(mint(`# it's the second try\n${RUN_TESTS} # rerun; don't stop`, stdout))).toHaveLength(1);
+  });
+
   it.each([
+    ["a here-document", `${RUN_TESTS} <<E\nx\nE`],
     ["an environment prefix", `CI=1 ${RUN_TESTS}`],
     ["a chain", `cd /repo && ${RUN_TESTS}`],
     ["a second command", `${RUN_TESTS}; true`],

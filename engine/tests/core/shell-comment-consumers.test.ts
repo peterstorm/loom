@@ -6,34 +6,20 @@
 import { describe, expect, it } from "vitest";
 import { attestedBashRefusal, placeAttestedScope } from "../../src/core/attestation-writes";
 import { extractShellWriteTargets } from "../../src/core/shell-write-targets";
-import { LEXICAL_FILESYSTEM, parseInheritedEnvironment, type SubagentAuthorityContext } from "../../src/core/subagent-authority";
 import { subagentAuthorityBlock } from "../../src/handlers/pre-tool-use/guard-subagent-authority";
-import { AUTHORITY_HELPER_OPERATIONS, HARNESS_HOOK_ROUTES } from "../../src/handlers/pre-tool-use/subagent-authority-operations";
 import { classifyTestCommandDetailed } from "../../src/machine/extract-evidence";
 import { piStructuredTestResult } from "../../../pi/transcript-adapter";
+import { PROTECTED, PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
 
-const context: SubagentAuthorityContext = {
-  cwd: "/repo",
-  home: "/home/u",
-  runs: { kind: "known", directories: ["/audits/run-1"] },
-  protectedDirectories: ["/protected/dir"],
-  helperOperations: AUTHORITY_HELPER_OPERATIONS,
-  hookRoutes: HARNESS_HOOK_ROUTES,
-  readOnlyScripts: [],
-  cdSearchPath: [],
-  environment: parseInheritedEnvironment({}),
-  filesystem: LEXICAL_FILESYSTEM,
-};
-
 /** The refusal both harnesses give a subagent: the Claude hook and the Pi gate call this one function. */
-const authority = (command: string): string | null => subagentAuthorityBlock(command, context);
+const authority = (command: string): string | null => subagentAuthorityBlock(command, PROTECTED_DIR_CONTEXT);
 
 /** The refusal an attempt attesting `src/a.ts` gets for `command`. */
 function attesting(command: string): string | null {
   const scope = placeAttestedScope({ kind: "held", paths: ["src/a.ts"] }, "/repo", (path) => [path]);
   if (!scope.ok) throw new Error(scope.error);
-  return attestedBashRefusal("T1", { kind: "shell", text: command }, context, scope.value);
+  return attestedBashRefusal("T1", { kind: "shell", text: command }, PROTECTED_DIR_CONTEXT, scope.value);
 }
 
 /** Ways to write a command after text the old lexer read out of step with bash. */
@@ -47,6 +33,17 @@ const HIDING: readonly (readonly [name: string, line: (command: string) => strin
   ["an ANSI-C word inside a substitution", (command) => `echo "$(echo $'\\'' ; ${command} #'\n)"`],
   ["a continued line", (command) => `true && \\\n  ${command}`],
   ["a line continued before anything", (command) => `\\\n${command}`],
+  // A `#` that starts no comment.
+  ["a regular expression's group", (command) => `[[ a =~ x|( #) ]]; ${command}`],
+  ["arithmetic after a command named `[[`", (command) => `x=1 [[ || ((1 #)); ${command}`],
+  ["a `$[…]`", (command) => `echo $[0 ; # ]; ${command}`],
+  ["a `${ …; }` that holds it", (command) => `echo \${ ${command}; }`],
+  ["a `${|…; }` that holds it", (command) => `echo \${| ${command}; }`],
+  ["a `#` in arithmetic that holds it", (command) => `echo $((1 + #$(${command})\n1))`],
+  ["an error word that holds it", (command) => `: \${x:?$(${command})}`],
+  ["a pattern substitution that holds it", (command) => `: "\${x//$(${command})/y}"`],
+  ["a here-document's odd quote, in a substitution", (command) => `x=$(cat <<E\nit's\nE\n); ${command}`],
+  ["a here-document that a shell of the same line reads past a `$[…]`", (command) => `echo $[0 ; # ] | sh <<E\n${command}\nE`],
 ];
 
 describe.each(HIDING)("a command after %s", (_name, line) => {
@@ -67,6 +64,49 @@ describe.each(HIDING)("a command after %s", (_name, line) => {
     expect(extractShellWriteTargets(line("echo x > a.ts"))).toContain("a.ts");
     expect(extractShellWriteTargets(line("tee a.ts"))).toContain("a.ts");
     expect(extractShellWriteTargets(line("cp b.ts a.ts"))).toContain("a.ts");
+  });
+});
+
+describe("a guarded path that only the command's text shows", () => {
+  it("is refused by the state guard as the output of a `${ …; }`, as of a `$(…)`", () => {
+    expect(guardDecision(`rm \${ echo ${GUARDED}; }`)).toBe("block");
+    expect(guardDecision(`rm $(echo ${GUARDED})`)).toBe("block");
+  });
+
+  it.each([
+    ["an inline program between backticks in double quotes", (path: string) => `"\`bash -c \\"rm ${path}\\"\`"`],
+    ["a here-document read by a shell whose program does not parse", (path: string) => `bash -c $'a=(& \\'x\\nsh' <<'EOF'\nrm ${path}\nEOF`],
+    ["the data of a line that does not parse", (path: string) => `cat <<'E'\nrm ${path}\nE\necho $(ls`],
+    ["a program a bound shell reads", (path: string) => `eval 'a=(& "x' ; rm ${path}`],
+  ])("is refused as %s", (_name, line) => {
+    expect(guardDecision(line(GUARDED))).toBe("block");
+    expect(authority(line(PROTECTED))).not.toBeNull();
+  });
+
+  it.each([
+    ["`$(`", "echo $(", ")"],
+    ["`$((`", "echo $((", "))"],
+    ["`((`", "((", "))"],
+  ])("is refused under %s nested past the bound, and nothing else there is", (_name, open, close) => {
+    const nested = (inner: string): string => `${open.repeat(400)}${inner}${close.repeat(400)}`;
+    expect(guardDecision(nested(`rm ${GUARDED}`))).toBe("block");
+    expect(guardDecision(nested("1"))).toBe("allow");
+    expect(authority(nested("rm /protected/dir/x"))).not.toBeNull();
+    expect(authority(nested("1"))).toBeNull();
+  });
+});
+
+describe("the writes a line makes below its top level", () => {
+  it.each([
+    ["in a substitution", "echo $(echo x > a.ts)"],
+    ["in a here-document a shell reads", "bash <<E\ntee a.ts\nE"],
+    ["to an ANSI-C word", "tee $'a.ts'"],
+  ])("are minted %s", (_name, command) => {
+    expect(extractShellWriteTargets(command)).toEqual(["a.ts"]);
+  });
+
+  it("are none in a here-document that is data", () => {
+    expect(extractShellWriteTargets("cat <<E\necho x > b.ts\nE")).toEqual([]);
   });
 });
 

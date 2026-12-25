@@ -8,8 +8,8 @@
  * backtick as a quote opener; the closer did not. So in `` $(`a)b`) ``
  * the `)` inside the backtick body was read as the outer substitution's close,
  * and the command guard analysed a truncated body: not fail-closed, because
- * `openerLineGroups` and the heredoc opener scan resume at `close + 1` — inside
- * a still-live substitution — rather than treating the span as unparseable.
+ * each scan resumed at `close + 1` — inside a still-live substitution — rather
+ * than treating the span as unparseable.
  *
  * Later copies — the segment splitter and the env-prefix strip
  * (`core/shell-command`), `splitFusedRedirect` (`core/shell-command-head`),

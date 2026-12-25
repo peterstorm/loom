@@ -15,6 +15,7 @@ import { scanSubstitutions, staticHeredocCat } from "../../src/core/shell-substi
 import { closingParen } from "../../src/core/shell-line-lexer";
 import { defaultGuardedLocations, heredocWord } from "../fixtures/guard-decision";
 import { MODERN_BASH } from "../fixtures/modern-bash";
+import { read } from "../fixtures/read-text";
 
 const decision = (command: string) => guardStateFileDecision(command, defaultGuardedLocations()).kind;
 
@@ -47,7 +48,7 @@ describe("staticHeredocCat (pure)", () => {
   it("reports a known word only for a quoted cat heredoc that is a whole double-quoted word", () => {
     const contexts = (command: string) => {
       const seen: string[] = [];
-      scanSubstitutions(command, (_body, context) => {
+      scanSubstitutions(read(command), (_body, context) => {
         seen.push(context.kind === "known-word" ? `known:${context.literal}` : "opaque");
         return [];
       });
