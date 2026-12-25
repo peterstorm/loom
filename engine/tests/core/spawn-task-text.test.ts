@@ -10,7 +10,8 @@ import {
   archivedReviewerInstructionPaths,
   contextPacketReaderPath,
   issuedTaskForDispatch,
-  namesPanelView,
+  parseIssuedPanelViewPath,
+  parseIssuedTaskIdentity,
   renderSpawnTaskText,
   requiredSkillMarker,
   REVIEWER_RESULT_INSTRUCTION,
@@ -133,10 +134,21 @@ describe("renderSpawnTaskText", () => {
     expect(text).toContain("LOOM_CONTEXT_VIEW_PATH: /run/dir/views/v.txt\n");
     expect(renderSpawnTaskText(facts())).not.toContain("LOOM_CONTEXT_VIEW_PATH");
     expect(text).toContain("views/v.txt\nThis current successor Refutation Panel has Read/Glob/Grep, not Bash.");
-    // What is rendered is what a backend without that file is refused by; a mention inside a line is not.
-    expect(namesPanelView(text)).toBe(true);
-    expect(namesPanelView(renderSpawnTaskText(facts()))).toBe(false);
-    expect(namesPanelView(renderSpawnTaskText(facts({ instruction: "Explain LOOM_CONTEXT_VIEW_PATH: /x" })))).toBe(false);
+  });
+
+  it("reads back the view path it rendered, and only one of the packet the task is bound to", () => {
+    const view = (panelViewPath: string | null, instruction?: string) => {
+      const text = renderSpawnTaskText(facts({ panelViewPath, ...(instruction === undefined ? {} : { instruction }) }));
+      const identity = parseIssuedTaskIdentity(text);
+      if (!("contextDigest" in identity)) throw new Error("the rendered task has no identity");
+      return { digest: identity.contextDigest, read: parseIssuedPanelViewPath(text, identity) };
+    };
+    const { digest, read } = view(null, "Explain LOOM_CONTEXT_VIEW_PATH: /x");
+    expect(read).toEqual({ ok: true, value: null });
+    const path = `/run/artifacts/context-views/${digest}.md`;
+    expect(view(path).read).toEqual({ ok: true, value: path });
+    expect(view("/run/artifacts/context-views/other.md").read).toMatchObject({ ok: false, error: expect.stringContaining("not the view of the packet") });
+    expect(view(path, "x\nLOOM_CONTEXT_VIEW_PATH: /other").read).toMatchObject({ ok: false, error: expect.stringContaining("contradictory") });
   });
 
   it("property: shell-quoted command words survive any request id and Skill text", () => {

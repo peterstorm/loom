@@ -1,15 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-const FIXED_ENV_KEYS = [
-  "AGY_BIN",
-  "FAKE_AGY_MODE",
-  "FAKE_AGY_LOG",
-  "FAKE_AGY_RESPONSE",
-  "FAKE_AGY_RECEIPT_MODE",
-  "HOME",
-] as const;
 
 export type AgyTestEnv = Readonly<{
   tempDir: () => string;
@@ -17,7 +8,7 @@ export type AgyTestEnv = Readonly<{
   cleanup: () => void;
 }>;
 
-/** Per-test temp directories plus restore of the fake-agy environment keys. */
+/** Per-test temp directories plus restore of every variable the test set. */
 export function createAgyTestEnv(): AgyTestEnv {
   const originalEnv = new Map<string, string | undefined>();
   const temporaries: string[] = [];
@@ -29,14 +20,14 @@ export function createAgyTestEnv(): AgyTestEnv {
   };
 
   const tempDir = (): string => {
-    const dir = mkdtempSync(join(tmpdir(), "loom-agy-test-"));
+    // The temp folder of macOS is reached through a link, and a worker is always given real paths.
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "loom-agy-test-")));
     temporaries.push(dir);
     return dir;
   };
 
   const cleanup = (): void => {
-    for (const key of FIXED_ENV_KEYS) {
-      const value = originalEnv.get(key);
+    for (const [key, value] of originalEnv) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }

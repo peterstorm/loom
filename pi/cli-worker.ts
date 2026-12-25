@@ -1,0 +1,67 @@
+/**
+ * Runs one subagent task on a CLI backend (imperative shell). The request is
+ * judged again here, by the rule the launcher asked before it chose the backend
+ * (`core/cli-worker-request.ts`), so no caller can start work that needs a Pi
+ * child. A failure of any kind is a result, never a throw. A backend throws only
+ * when it cannot do the task here at all, so another one may.
+ */
+
+import { cliEffort, type CliBackend, type CliStep } from "../engine/src/core/cli-backend";
+import { cliRequestOf, type CliRequest, type CliTask } from "../engine/src/core/cli-worker-request";
+import { abortedCliWorkerResult, cliWorkerResult, type CliWorkerResult } from "../engine/src/core/worker-result";
+import { runAgyTask } from "./agy-task";
+import { runClaudeTask } from "./claude-task";
+import { CLI_LIMITS, type CliLimits } from "./cli-process";
+
+export type CliWorkerRequest = CliTask & Readonly<{
+  backend: CliBackend;
+  model: string;
+  thinking: string | undefined;
+  systemPrompt: string;
+  cwd: string;
+  signal: AbortSignal | undefined;
+  onStep: (step: CliStep) => void;
+}>;
+
+/** A request that was judged and may run, with what a backend needs to run it. */
+export type CliTaskRun = Readonly<{
+  request: Exclude<CliRequest, { kind: "refused" }>;
+  model: string;
+  effort: string;
+  systemPrompt: string;
+  task: string;
+  cwd: string;
+  limits: CliLimits;
+  signal: AbortSignal | undefined;
+  onStep: (step: CliStep) => void;
+}>;
+
+const RUNNERS: Readonly<Record<CliBackend, (run: CliTaskRun) => Promise<CliWorkerResult>>> = Object.freeze({
+  agy: runAgyTask,
+  claude: runClaudeTask,
+});
+
+/** `onStep`, which only shows the parent's user what happens, so that its failure never ends the run. */
+const advisory = (onStep: (step: CliStep) => void) => (step: CliStep): void => {
+  try {
+    onStep(step);
+  } catch {
+    // The answer still counts when a step could not be shown.
+  }
+};
+
+export async function runCliWorker(
+  { backend, agent, tools, task, model, thinking, systemPrompt, cwd, signal, onStep }: CliWorkerRequest,
+  limits: CliLimits = CLI_LIMITS,
+): Promise<CliWorkerResult> {
+  const failed = (error: string, backendFailed: boolean): CliWorkerResult =>
+    cliWorkerResult({ backend, end: { kind: "failed", outcome: "failed", error }, model, backendFailed });
+  const request = cliRequestOf({ agent, tools, task });
+  if (request.kind === "refused") return failed(`${backend} cannot run this task: ${request.reason}`, false);
+  if (signal?.aborted) return abortedCliWorkerResult(backend, model);
+  try {
+    return await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits, signal, onStep: advisory(onStep) });
+  } catch (cause) {
+    return failed(cause instanceof Error ? cause.message : String(cause), true);
+  }
+}

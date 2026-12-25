@@ -17,9 +17,9 @@ import { readSavedLogin } from "./route-endpoint";
 /** The launcher's outage file, under the Pi agent directory. */
 export const backendOutagePath = (agentDir: string): string => join(agentDir, "cache", "backend-outages.json");
 
-/** Whether Pi holds a saved login for `provider`. A file that cannot be read or parsed proves none. */
-export function hasSavedLogin(agentDir: string, provider: string): boolean {
-  const login = readSavedLogin(agentDir, provider);
+/** Whether `provider` has a saved login. A file that cannot be read or parsed proves none. */
+export function hasSavedLogin(agentDir: string, provider: string, env: Readonly<Record<string, string | undefined>>): boolean {
+  const login = readSavedLogin(agentDir, provider, env);
   return login.ok && login.saved;
 }
 
@@ -41,7 +41,7 @@ export function observeBackends(
   now: number = Date.now(),
 ): BackendObservation {
   return Object.freeze({
-    logins: Object.freeze(Object.fromEntries(providers.map((provider) => [provider, hasSavedLogin(agentDir, provider)]))),
+    logins: Object.freeze(Object.fromEntries(providers.map((provider) => [provider, hasSavedLogin(agentDir, provider, env)]))),
     outages: parseBackendOutages(readOutageFile(agentDir), now),
     session: parseSessionBackends(env[SESSION_BACKENDS_VARIABLE]),
   });

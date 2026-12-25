@@ -1,17 +1,19 @@
 /**
- * The `loom_agy_worker` Pi tool through the real extension boundary: spawn
- * admission and lifecycle reservation on `tool_call`, the isolated-worktree
- * agy worker run (fake binary, no model call), and capture on `tool_result`:
- * a decomposition, and a security verifier's ballot over the brief it was given.
+ * A CLI backend under Pi's `subagent` tool, through the real extension boundary:
+ * spawn admission and lifecycle reservation on `tool_call`, the run through the
+ * port the launcher uses (stand-in program, no model call), and capture on
+ * `tool_result`: a decomposition, and a security verifier's ballot over the
+ * brief it was given.
  */
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import loomPiExtension from "../../../pi/extension";
-import { LOOM_AGY_WORKER_TOOL } from "../../../pi/agy-worker-tool";
+import type { CliWorkerPort } from "../../../pi/cli-worker-port";
+import { LOOM_CLI_WORKER_CHANNEL } from "../../../pi/cli-worker-port";
+import type { CliBackend } from "../../src/core/cli-backend";
 import { VERIFICATION_RESULT_JSON_SCHEMA } from "../../src/core/security-verification";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 import { fsSessionRegistry } from "../../src/machine";
@@ -21,8 +23,9 @@ import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { singleTaskPayload } from "../fixtures/decompose-capture";
 import { advertiseInstalledLaunchPort, SynchronousEventBus } from "../fixtures/emission-launch-port";
 import { writeFakeAgy } from "../fixtures/fake-agy";
+import { writeFakeClaude } from "../fixtures/fake-claude";
 import { fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory";
-import { committedRepository } from "../fixtures/git-repository";
+import { committedRepository, headOf } from "../fixtures/git-repository";
 import { sessionIdOf } from "../fixtures/machine-identities";
 import { fixtureSession, withFixturePiSession } from "../fixtures/pi-session";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
@@ -31,7 +34,6 @@ import { resumeVerification, startVerification, verificationPlan } from "../hand
 
 const packageRoot = fileURLToPath(new URL("../../../", import.meta.url));
 type Handler = (event: Record<string, unknown>, context: Record<string, unknown>) => unknown;
-type RegisteredTool = Parameters<ExtensionAPI["registerTool"]>[0];
 
 let env: AgyTestEnv | undefined;
 let root: string | undefined;
@@ -47,8 +49,8 @@ afterEach(() => {
 
 type LoadedExtension = Readonly<{
   emit: (event: string, payload: Record<string, unknown>) => Promise<readonly unknown[]>;
-  tool: RegisteredTool;
-  context: unknown;
+  /** What the launcher returns for one task it ran on `backend`. */
+  launch: (backend: CliBackend, input: Readonly<{ agent: string; task: string }>, tools: readonly string[]) => Promise<Record<string, unknown>>;
   session: ReturnType<typeof fixtureSession>;
 }>;
 
@@ -66,12 +68,11 @@ async function withLoadedExtension(repository: string, agent: string, use: (load
     vi.stubEnv("CLAUDE_PROJECT_DIR", repository);
 
     const handlers = new Map<string, Handler[]>();
-    const tools = new Map<string, RegisteredTool>();
     const events = new SynchronousEventBus();
     advertiseInstalledLaunchPort(events);
     loomPiExtension({
       on: (event: string, handler: Handler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
-      registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
+      registerTool: () => undefined,
       registerCommand: () => undefined,
       events,
     } as never, () => []);
@@ -85,17 +86,26 @@ async function withLoadedExtension(repository: string, agent: string, use: (load
       for (const handler of handlers.get(event) ?? []) responses.push(await handler(payload, context));
       return responses;
     };
-    const tool = tools.get(LOOM_AGY_WORKER_TOOL);
-    if (tool === undefined) throw new Error("loom_agy_worker was not registered");
+    const launch: LoadedExtension["launch"] = async (backend, { agent: name, task }, tools) => {
+      let port: CliWorkerPort | undefined;
+      events.emit(LOOM_CLI_WORKER_CHANNEL, { kind: "connect", respond: (answer: CliWorkerPort) => { port = answer; } });
+      if (port === undefined) throw new Error("the extension registered no CLI worker port");
+      const { answer, errorMessage, ...result } = await port.run({ backend, agent: name, task, tools, model: "a-model", thinking: "low", systemPrompt: "", cwd: repository, signal: undefined, onStep: () => undefined });
+      return {
+        ...result, agent: name, agentSource: "user", task,
+        messages: answer === null ? [] : [{ role: "assistant", content: [{ type: "text", text: answer }] }],
+        ...(errorMessage === null ? {} : { errorMessage }),
+      };
+    };
     try {
-      await use({ emit, tool, context, session });
+      await use({ emit, launch, session });
     } finally {
       await emit("session_shutdown", { reason: "quit" });
     }
   });
 }
 
-describe("loom_agy_worker end to end through the Pi extension", () => {
+describe("a CLI backend end to end through the Pi extension", () => {
   it("admits a decompose spawn, runs agy in a stripped isolated worktree, captures the answer, and releases the reservation", async () => {
     env = createAgyTestEnv();
     root = canonicalTempDir("loom-agy-e2e-");
@@ -135,25 +145,19 @@ describe("loom_agy_worker end to end through the Pi extension", () => {
     env.setEnv("FAKE_AGY_RESPONSE", answer);
     env.setEnv("FAKE_AGY_LOG", log);
 
-    await withLoadedExtension(repository, "decompose-agent", async ({ emit, tool, context, session }) => {
+    await withLoadedExtension(repository, "decompose-agent", async ({ emit, launch, session }) => {
       const toolCallId = "agy-e2e-decompose";
       const input = { agent: "decompose-agent", task: "Decompose the plan at plan.md." };
-      expect(await emit("tool_call", { toolName: LOOM_AGY_WORKER_TOOL, toolCallId, input })).toEqual([undefined]);
-      const result = await tool.execute(toolCallId, input, undefined, () => undefined, context as never);
-      const firstBlock = result.content[0];
-      const responseText = firstBlock !== undefined && firstBlock.type === "text" ? firstBlock.text : "";
-      expect(responseText).toBe(answer);
-      expect(result.details).toMatchObject({
-        mode: "single",
-        results: [{ agent: "decompose-agent", backend: "agy", exitCode: 0, stopReason: "stop" }],
-      });
+      expect(await emit("tool_call", { toolName: "subagent", toolCallId, input })).toEqual([undefined]);
+      const result = await launch("agy", input, ["read", "grep", "find"]);
+      expect(result).toMatchObject({ backend: "agy", exitCode: 0, stopReason: "stop", messages: [{ content: [{ text: answer }] }] });
 
       const settled = await emit("tool_result", {
-        toolName: LOOM_AGY_WORKER_TOOL,
+        toolName: "subagent",
         toolCallId,
         input,
-        content: result.content,
-        details: result.details,
+        content: [],
+        details: { mode: "single", results: [result] },
         isError: false,
       });
       expect(JSON.stringify(settled)).not.toContain("decompose capture failed");
@@ -220,41 +224,49 @@ describe("loom_agy_worker end to end through the Pi extension", () => {
   }, 60_000);
 
   it.each([
-    { title: "gives a security verifier its brief, and the audit accepts the answer agy read from it", mode: "judge-brief", next: "done" },
-    { title: "never captures a verifier whose action was denied, and the audit issues its second attempt", mode: "soft-denied", next: "spawn-batch" },
-  ])("$title", async ({ mode, next }) => {
+    { title: "gives a security verifier its brief, and the audit accepts the answer agy read from it", backend: "agy", mode: "judge-brief", next: "done" },
+    { title: "gives a security verifier its brief, and the audit accepts the answer claude read from it", backend: "claude", mode: "judge-brief", next: "done" },
+    { title: "never captures a verifier whose action was denied, and the audit issues its second attempt", backend: "agy", mode: "soft-denied", next: "spawn-batch" },
+    { title: "never captures a verifier whose run failed, and the audit issues its second attempt", backend: "claude", mode: "crash", next: "spawn-batch" },
+  ] as const)("$title", async ({ backend, mode, next }) => {
     env = createAgyTestEnv();
     root = canonicalTempDir("loom-agy-e2e-");
-    committedRepository(root, { "seed.txt": "seed\n" });
+    // The file the audit's finding is about: a worker that could not see it would be refused the brief.
+    committedRepository(root, { "src/api/login.ts": "export {};\n" });
     env.setEnv("HOME", env.tempDir());
     env.setEnv("AGY_BIN", writeFakeAgy(env.tempDir()));
+    env.setEnv("CLAUDE_BIN", writeFakeClaude(env.tempDir()));
     env.setEnv("FAKE_AGY_MODE", mode);
-    const log = join(env.tempDir(), "agy.log");
+    env.setEnv("FAKE_CLAUDE_MODE", mode);
+    const log = join(env.tempDir(), "cli.log");
     env.setEnv("FAKE_AGY_LOG", log);
+    env.setEnv("FAKE_CLAUDE_LOG", log);
     vi.stubEnv("LOOM_SUBAGENT_DIR", undefined);
     isolateSubagentDir();
-    const plan = await verificationPlan(await huntedRun({ units: 1 }));
+    const plan = await verificationPlan(await huntedRun({ units: 1, audited: { repo: root, source: headOf(root) } }));
     if (plan === null) throw new Error("the audit owes no verification run");
     const request = (await startVerification(plan)).requests?.[0];
     if (request === undefined) throw new Error("start printed no verifier request");
     vi.stubEnv(RUNS_ROOT_ENV, plan.runsRoot);
     vi.stubEnv(RUN_DIR_ENV, join(plan.runsRoot, plan.run));
 
-    await withLoadedExtension(root, "security-verifier-agent", async ({ emit, tool, context }) => {
+    await withLoadedExtension(root, "security-verifier-agent", async ({ emit, launch }) => {
       const toolCallId = "agy-e2e-verifier";
-      // The caller's own schema: the role's must win, or the answer would fit nothing the run reads.
-      const input = { agent: "security-verifier-agent", task: request.task, schema: "{}" };
-      expect(await emit("tool_call", { toolName: LOOM_AGY_WORKER_TOOL, toolCallId, input })).toEqual([undefined]);
-      const result = await tool.execute(toolCallId, input, undefined, () => undefined, context as never);
+      const input = { agent: "security-verifier-agent", task: request.task };
+      expect(await emit("tool_call", { toolName: "subagent", toolCallId, input })).toEqual([undefined]);
+      // Admission replaced the run's marker with the task the child receives.
+      const result = await launch(backend, input, ["read", "bash"]);
       await emit("tool_result", {
-        toolName: LOOM_AGY_WORKER_TOOL, toolCallId, input, content: result.content, details: result.details, isError: false,
+        toolName: "subagent", toolCallId, input, content: [], details: { mode: "single", results: [result] }, isError: false,
       });
     });
 
-    const spawned = JSON.parse(readFileSync(log, "utf8")) as { args: string[]; workerAgentHasFinish: boolean };
-    expect(spawned.args[spawned.args.indexOf("--json-schema") + 1]).toBe(VERIFICATION_RESULT_JSON_SCHEMA);
+    const spawned = JSON.parse(readFileSync(log, "utf8")) as { args: string[]; workerAgentHasFinish?: boolean };
+    // claude refuses to start on a schema that names its dialect.
+    const { $schema, ...rules } = JSON.parse(VERIFICATION_RESULT_JSON_SCHEMA);
+    expect(JSON.parse(spawned.args[spawned.args.indexOf("--json-schema") + 1]!)).toEqual(backend === "claude" ? rules : { $schema, ...rules });
     // agy hands in a structured answer through this tool.
-    expect(spawned.workerAgentHasFinish).toBe(true);
+    if (backend === "agy") expect(spawned.workerAgentHasFinish).toBe(true);
 
     const { action } = await resumeVerification(plan);
     expect(action?.kind).toBe(next);

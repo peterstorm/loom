@@ -23,7 +23,7 @@ describe("the backend observation shell", () => {
     write("cache/backend-outages.json", { schemaVersion: 1, outages: { [provider]: { reason: "usage limit reached", until } } });
 
   it("proves a login by a stored credential or a declared key, and by nothing else", () => {
-    expect(hasSavedLogin(dir, "openai-codex")).toBe(false);
+    expect(hasSavedLogin(dir, "openai-codex", {})).toBe(false);
     write("auth.json", { "openai-codex": OAUTH, broken: { type: "other" } });
     const baseUrl = "http://h/v1";
     write("models.json", { providers: {
@@ -33,15 +33,15 @@ describe("the backend observation shell", () => {
       keyless: { baseUrl },
     } });
     const providers = ["openai-codex", "keyed", "command", "environment", "keyless", "broken", "absent"];
-    expect(providers.filter((provider) => hasSavedLogin(dir, provider))).toEqual(["openai-codex", "keyed", "command"]);
+    expect(providers.filter((provider) => hasSavedLogin(dir, provider, {}))).toEqual(["openai-codex", "keyed", "command"]);
   });
 
   it("proves no login from files it cannot parse", () => {
     write("auth.json", "{");
-    expect(hasSavedLogin(dir, "openai-codex")).toBe(false);
+    expect(hasSavedLogin(dir, "openai-codex", {})).toBe(false);
     write("auth.json", {});
     write("models.json", "{");
-    expect(hasSavedLogin(dir, "openai-codex")).toBe(false);
+    expect(hasSavedLogin(dir, "openai-codex", {})).toBe(false);
   });
 
   it("reads the outages and the session's choice", () => {

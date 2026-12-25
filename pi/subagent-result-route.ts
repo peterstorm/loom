@@ -43,6 +43,8 @@ import type { Phase } from "../engine/src/types";
 import { parseDecomposeAgentId, type DecomposeAgentId } from "../engine/src/core/decompose-capture";
 import {
   WORKER_EVIDENCE_CAPABILITIES,
+  isAnswerOnly,
+  type WorkerBackend,
   type WorkerEvidenceCapability,
 } from "../engine/src/core/worker-result";
 
@@ -210,15 +212,14 @@ export function piDecomposeAgentId(
 }
 
 /** The evidence-capability marker a worker result carries. Pi-native results
- *  predate the marker and stay pi-transcript; an agy result is answer-only
- *  even if an older envelope omitted the explicit marker. */
-export function resultEvidenceCapabilityOf(result: Readonly<{
-  backend?: "pi" | "agy";
-  evidence?: "pi-transcript" | "agy-result";
+ *  carry no marker and stay pi-transcript; a CLI backend's result is
+ *  answer-only even when it omits the explicit marker. */
+export function resultEvidenceCapabilityOf({ backend = "pi", evidence }: Readonly<{
+  backend?: WorkerBackend;
+  evidence?: WorkerEvidenceCapability;
 }>): WorkerEvidenceCapability {
-  return result.evidence === WORKER_EVIDENCE_CAPABILITIES.agy || result.backend === "agy"
-    ? WORKER_EVIDENCE_CAPABILITIES.agy
-    : WORKER_EVIDENCE_CAPABILITIES.pi;
+  const produced = WORKER_EVIDENCE_CAPABILITIES[backend];
+  return isAnswerOnly(produced) ? produced : evidence ?? produced;
 }
 
 export type PiCapturedResultFacts = Readonly<{
@@ -231,7 +232,7 @@ export type PiCapturedResultFacts = Readonly<{
   resultFailed: boolean;
   spawnedWithoutTaskGraph: boolean;
   capture: CaptureOutcome;
-  /** What the result actually carries: Pi transcript or agy answer only. */
+  /** What the result actually carries: a Pi transcript, or a CLI backend's answer only. */
   evidence: WorkerEvidenceCapability;
 }>;
 
@@ -242,15 +243,15 @@ export type PiCapturedResultRoute =
 
 const skip = (reason: PiResultNotice): PiCapturedResultRoute => Object.freeze({ kind: "skip" as const, notice: reason });
 
-/** The refusal of answer-only agy evidence that would reach an applier which
+/** The refusal of answer-only evidence that would reach an applier which
  *  reads a transcript: `routeCapturedPiResult` returns it, and those appliers
  *  return it again if they are ever handed such evidence. */
 export function answerOnlyRefusalNotice(
   agentType: string,
   role: "implementation" | "phase",
 ): PiResultNotice {
-  const diagnostic = `${agentType} agy result carries answer-only evidence, not a Pi transcript — ` +
-    `${role} settlement was not attempted; protected state unchanged; use subagent`;
+  const diagnostic = `${agentType} result carries answer-only evidence, not a Pi transcript — ` +
+    `${role} settlement was not attempted; protected state unchanged; run it on a Pi backend`;
   return notice(`loom(pi): ${diagnostic}`, diagnostic);
 }
 
@@ -269,7 +270,7 @@ const transcriptApplier = (applier: PiResultApplier): TranscriptApplier | null =
  * failed capture is a processing error rather than a harmless short-circuit.
  * A rejected capture, or a Loom-owned result under run authority without
  * exact captured evidence, leaves protected state unchanged. An ad-hoc batch
- * has no TaskGraph to change. An agy result passes the same gates; it only
+ * has no TaskGraph to change. An answer-only result passes the same gates; it only
  * never reaches an applier that reads a Pi transcript.
  */
 export function routeCapturedPiResult(facts: PiCapturedResultFacts): PiCapturedResultRoute {
@@ -294,7 +295,7 @@ export function routeCapturedPiResult(facts: PiCapturedResultFacts): PiCapturedR
     ));
   }
   const applier = piResultApplier(agentType, facts.resultFailed);
-  const reads = facts.evidence === WORKER_EVIDENCE_CAPABILITIES.agy ? transcriptApplier(applier) : null;
+  const reads = isAnswerOnly(facts.evidence) ? transcriptApplier(applier) : null;
   if (reads !== null) return skip(answerOnlyRefusalNotice(agentType, reads.kind));
   return Object.freeze({ kind: "settle" as const, applier });
 }

@@ -129,7 +129,7 @@ export function isolateSubagentDir(): string {
 export const SOURCE = "0".repeat(40);
 
 /** The start argv of a test run at `profile`, short of `--repo` (each run names its own). */
-const startArgv = (profile: SecurityProfile): readonly string[] => ["start", "--source", SOURCE, "--profile", profile];
+const startArgv = (profile: SecurityProfile, source = SOURCE): readonly string[] => ["start", "--source", source, "--profile", profile];
 
 /** The start argv every test run uses unless it names a profile. */
 export const STARTED = startArgv("standard");
@@ -149,6 +149,8 @@ export type StartOptions = Readonly<{
   units?: readonly unknown[];
   /** `--repo` (default: the run directory itself). */
   repo?: string;
+  /** `--source`, the pinned commit (default: `SOURCE`). */
+  source?: string;
   /** Stack signals for lens selection (default: none). */
   signals?: Readonly<Record<string, unknown>>;
   /** The budget profile (default: `standard`). */
@@ -159,7 +161,7 @@ export type StartOptions = Readonly<{
 
 /** The `start` invocation (argv and payload) a test run starts with. */
 export const startInvocation = (run: Run, options: StartOptions = {}): Readonly<{ args: readonly string[]; stdin: string }> => ({
-  args: [...startArgv(options.profile ?? "standard"), "--repo", options.repo ?? run.out, ...(options.flags ?? [])],
+  args: [...startArgv(options.profile ?? "standard", options.source), "--repo", options.repo ?? run.out, ...(options.flags ?? [])],
   stdin: JSON.stringify({ units: options.units ?? [seedFor(0)], ...(options.signals === undefined ? {} : { signals: options.signals }) }),
 });
 
@@ -181,6 +183,8 @@ export const claimPayload = (index = 0, finding: Record<string, unknown> = aConf
     findings: [finding] });
 
 export type HuntOptions = Readonly<{
+  /** The repository and commit audited, where a test reads them (default: `startRun`'s). */
+  audited?: Readonly<{ repo: string; source: string }>;
   run?: Run;
   /** Two units: unit 1 is assigned too and left in flight. */
   units?: 1 | 2;
@@ -192,7 +196,7 @@ export type HuntOptions = Readonly<{
 export async function huntedRun(options: HuntOptions = {}): Promise<Run> {
   const run = options.run ?? aRun();
   const units = options.units ?? 1;
-  await startRun(run, { units: [seedFor(0), seedFor(1)].slice(0, units), signals: options.signals });
+  await startRun(run, { units: [seedFor(0), seedFor(1)].slice(0, units), signals: options.signals, ...options.audited });
   await assignUnit(run, 0);
   if (units === 2) await assignUnit(run, 1);
   await must(run, ["submit"], claimPayload(0));
