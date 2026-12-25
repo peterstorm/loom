@@ -346,7 +346,7 @@ describe("the fragment's tool-primary emission wording (FR-020/AS-012)", () => {
 
   it("the stamped schema is the issued schema value and the rubric bytes are untouched (stamp/schema consistency)", () => {
     // The template fence is plain text: exactly the schema, the standalone
-    // example, the Wave v6 (ADR-0180), v5 (ADR-0128) and v4 (ADR-0084)
+    // example, the Wave v6 (ADR-0182), v5 (ADR-0128) and v4 (ADR-0084)
     // examples and the successor example remain ```json blocks.
     const source = markdown("references/reviewer-wire/wire-contract.md", fragment);
     expect(orFail(fencesOf(source, "json"), describeMarkdownError)).toHaveLength(6);

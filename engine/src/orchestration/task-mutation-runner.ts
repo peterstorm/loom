@@ -51,7 +51,7 @@ import {
   type TaskMutationResult,
 } from "../core/task-mutation-check";
 import { changedHeadLines } from "../core/unified-diff";
-import type { AffectedRunner } from "../core/verification-manifest";
+import type { AffectedRunner, FileRunner } from "../core/verification-manifest";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
@@ -137,11 +137,13 @@ type QuickAnswer =
  * mutants tend to die in the same test, so most cost one short run. A kill
  * settles a mutant here, and so does breaking a quick test's collection when
  * every quick run was asked and none kills it: the whole affected run holds that
- * test, so the mutant cannot survive there. The first run in this worktree may
- * take the longest one may: it can have a whole build to do, which the quick
- * limits, measured in a worktree already built, know nothing of. Another test may still have killed it
- * there; that kill is given up here, and `decide` sees that it changes no result.
- * Any other mutant goes to that run, whose word is final.
+ * test, so the mutant cannot survive there. That needs both runners to load a
+ * test file the same way, which docs/verification.md asks of the manifest.
+ * Another test may still have killed it there; that kill is given up here, and
+ * `decide` sees that it changes no result. Any other mutant goes to that run,
+ * whose word is final. The first run in this worktree may take the longest one
+ * may: it can have a whole build to do, which the quick limits, measured in a
+ * worktree already built, know nothing of.
  */
 export async function runFileMutantsQuickFirst(
   { quick, affected }: Readonly<{ quick: readonly QuickRun[]; affected: RunTaskFile }>,
@@ -273,10 +275,11 @@ export async function admitQuickTests<T>(
  * Which tests meet a mutant first. `quick-tests-first` asks the changed test
  * files that pass alone within `quickLimitMs` and fit in `togetherMs`
  * (`admitQuickTests`) before the whole affected run, which holds the others.
+ * `fileRunner` runs each of them, in the affected runner's `cwd`.
  */
 export type MutationOrder =
   | Readonly<{ kind: "affected-only" }>
-  | Readonly<{ kind: "quick-tests-first"; quickLimitMs: number; togetherMs: number }>;
+  | Readonly<{ kind: "quick-tests-first"; fileRunner: FileRunner; quickLimitMs: number; togetherMs: number }>;
 
 /** The changed lines to mutate, and what runs their tests. No Task is named: `subject` is only how a fault names the change. */
 export type ChangedLineMutation = Readonly<{
@@ -341,21 +344,22 @@ function planChangedLines({ root, subject, base: sha, mutable, mutantCap }: Chan
 
 /** Run `steps` in an isolated worktree whose one rewritable file is `path`. */
 async function inWorkspace<T>(
-  { root, runner }: ChangedLineMutation,
+  { root, runner, order }: ChangedLineMutation,
   path: string,
   steps: (workspace: MutationWorkspace) => Promise<T>,
 ): Promise<DomainResult<T, string>> {
   const ownerPath = parseReviewPath(path, "implementation file");
   if (!ownerPath.ok) return failure(ownerPath.errors.join("; "));
+  const quickReports = order.kind === "affected-only" ? [] : [order.fileRunner.report.path];
   const ran = await withMutationWorkspace(
-    { repositoryRoot: root, ownerPath: ownerPath.value, reportPath: runner.report.path, runnerCwd: runner.cwd }, steps);
+    { repositoryRoot: root, ownerPath: ownerPath.value, reportPaths: [runner.report.path, ...quickReports], runnerCwd: runner.cwd }, steps);
   return ran.ok ? ran : failure(`${ran.error.kind}: ${ran.error.detail}`);
 }
 
 /** The runner's command over `files`, or why none can be authorized, naming the files. */
 function commandOver(runner: AffectedRunner, files: NonEmpty<string>, limitMs: number): DomainResult<MatrixTestCommand, string> {
   const command = runnerCommandWithin(runner, files, limitMs);
-  return command.ok ? command : failure(`the affectedRunner cannot run over ${files.join(", ")}: ${command.error}`);
+  return command.ok ? command : failure(`the runner cannot run over ${files.join(", ")}: ${command.error}`);
 }
 
 /** Trying changed tests alone may take this share of the budget, so most of it is left for the mutants. */
@@ -387,11 +391,12 @@ async function quickTests(input: MutationRun, base: string, anyFile: string): Pr
   if (order.kind === "affected-only" || tests.length === 0) return success(NO_QUICK_TESTS);
   const ordered = mostWrittenFirst(input, base);
   if (!ordered.ok) return ordered;
+  const alongside: AffectedRunner = { ...order.fileRunner, cwd: runner.cwd };
   const commands: { path: string; alone: MatrixTestCommand; command: MatrixTestCommand }[] = [];
   for (const path of ordered.value) {
-    const alone = commandOver(runner, [path], order.quickLimitMs);
+    const alone = commandOver(alongside, [path], order.quickLimitMs);
     if (!alone.ok) return alone;
-    const command = commandOver(runner, [path], longestRunMs);
+    const command = commandOver(alongside, [path], longestRunMs);
     if (!command.ok) return command;
     commands.push({ path, alone: alone.value, command: command.value });
   }

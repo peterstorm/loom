@@ -6,7 +6,7 @@
  * registration. The shell re-derives the transition under the state lock and
  * compares registrations with the matching `same…Registration` predicate.
  * A replacement is a new Wave Gate registration and issues the current Wave
- * reviewer protocol (v6, ADR-0180) whatever its predecessor issued.
+ * reviewer protocol (v6, ADR-0182) whatever its predecessor issued.
  *
  * A restart carries every accepted reviewer slot of a same-protocol
  * predecessor into the replacement by reference (ADR-0089) and records the

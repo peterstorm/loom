@@ -121,7 +121,7 @@ describe("EMISSION_TOOL_SPECS", () => {
     expect(EMISSION_TOOL_SPECS["reviewer-payload"].schemaVersions["v6"]?.parsePayload).toBe(parseReviewerPayloadV6Template);
   });
 
-  it("the v6 cell registers the bytes the v6 descriptor digests and admits both of its arms (ADR-0180)", () => {
+  it("the v6 cell registers the bytes the v6 descriptor digests and admits both of its arms (ADR-0182)", () => {
     const v6 = mintedBinding("reviewer-payload", "v6");
     expect(v6.schemaDigest).toBe(REVIEWER_PROTOCOL_V6.schemaDigest);
     for (const example of [REVIEWER_WIRE_CONTRACT_EXAMPLE_V6, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V6]) {

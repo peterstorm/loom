@@ -138,7 +138,8 @@ const unreadable = (cause: string): string => `cannot check Pi route reachabilit
  * before any route is probed, when the gate mode names no mode, the routing
  * config is malformed (the child may launch elsewhere than the declared
  * route) or a launch binding cannot be resolved — a role outside the
- * catalog, or a served target whose provider's model is unknown, which
+ * catalog, a served target whose provider's model is unknown, or a
+ * `firstAvailable` target with no available backend, which
  * refuses the batch with that reason; otherwise its launch routes
  * are observed and the batch is decided on them and on the retired routes it
  * recorded (`decideSpawnGate`).
@@ -155,7 +156,7 @@ function gateRoutes(requests: readonly AgentRequestAuthority[], facts: PiRouteGa
   if (!facts.routing.ok) return refuse(unreadable(facts.routing.error));
   const plan = planSpawnRoutes(requests, facts.routing.value);
   if (!plan.ok) {
-    return refuse(plan.error.kind === "served-model-unknown"
+    return refuse(plan.error.kind === "served-model-unknown" || plan.error.kind === "no-backend-available"
       ? `refusing to spawn: ${plan.error.message}. Nothing was spawned.`
       : unreadable(plan.error.message));
   }

@@ -1,5 +1,5 @@
 /**
- * Whether a v6 reviewer's citations hold (ADR-0180): each one checked against
+ * Whether a v6 reviewer's citations hold (ADR-0182): each one checked against
  * what the request it answers was issued, which is the frozen scope, the bytes
  * frozen of it, the IDs of the Spec Index and the file each issued prior
  * Finding names. The grammar of a citation is the reviewer wire contract's;

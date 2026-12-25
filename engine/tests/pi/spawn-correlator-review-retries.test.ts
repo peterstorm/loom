@@ -159,7 +159,7 @@ describe("Pi dispatches a standalone reviewer retry only against its journaled r
     const retry = resumed.action.requests.find(({ authority }) => authority.role === "code-reviewer" && authority.attempt === 2);
     if (retry === undefined) throw new Error("resume issued no code-reviewer attempt-2 retry");
     expect(retry.task).toContain(UNOBSERVED);
-    // The run is registered under v6, so its retry states the citation rule beside the other two (ADR-0180).
+    // The run is registered under v6, so its retry states the citation rule beside the other two (ADR-0182).
     expect(retry.task).toContain("Every citation is checked as well");
     return Object.freeze({ handle, request: retry.authority, task: retry.task });
   }

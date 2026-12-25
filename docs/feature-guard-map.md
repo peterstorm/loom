@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 207 docs incl. **178 ADRs** (index test-enforced) | — |
+| `docs/` | 208 docs incl. **179 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -768,7 +768,7 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   rerun erases the old blocker by omission" failure stays structurally impossible, and
   no stored vote is one the reviewer never cast (ADR-0110's `not_assessed` default
   is gone; stored ones still load and never retire a Finding).
-- **Typed citations** (ADR-0180, #331 A4 and A10): under Reviewer Protocol v6 a verdict
+- **Typed citations** (ADR-0182, #331 A4 and A10): under Reviewer Protocol v6 a verdict
   and a critical's references are typed citations, checked against the bytes and the
   specification IDs its request was issued. A place outside the scope, an `unanchored`
   source and a requirement ID without an issued list are checked by form only, and a
@@ -789,7 +789,7 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
 - **Wire Contract**: the exact machine-readable output a reviewer must emit, fixed by
   protocol version, generated and **stamped** into reviewer definitions
   (`scripts/stamp-wire-contract.ts`) — never hand-edited. Versioned (ADR-0009); runs
-  started under an older protocol finish under it. **Protocol v6 (ADR-0180)** is what a
+  started under an older protocol finish under it. **Protocol v6 (ADR-0182)** is what a
   fresh Wave Gate and a fresh **standalone** review register now: one descriptor, with a
   Wave arm keyed by the issued prior IDs and a standalone arm without them. Since
   **v4 (#214, ADR-0084)** a Wave payload carries no packet identity: the engine binds the
@@ -1075,10 +1075,11 @@ records receipts; on resume an already-receipted effect is **reconciled, not rer
   children silently inherit the orchestrator's expensive model, both forbidden.
   `model-routing.json` can authorize binding children to the parent's (e.g. local)
   model; a malformed config degrades to declared bindings.
-- **Pi runs local models only, fails closed on an unreachable route, releases
-  emission per route** (ADR-0023): `route-reachability.ts` gates spawning before a
+- **Pi runs local models unless the routing config says otherwise, fails closed on an
+  unreachable route, releases emission per route** (ADR-0023, ADR-0180): `route-reachability.ts` gates spawning before a
   parent spawns into a dead route; `served-model-probe.ts` observes what each routing
-  target actually serves.
+  target actually serves; `backend-availability.ts` and `backend-observation.ts` decide
+  which backend of a `firstAvailable` list a child launches on.
 - **Emission** (the Pi child-launch system): a model-**initiated** launch request is
   issued a capability; child readiness is a **launcher barrier, not a notification**
   (ADR-0014 — the launcher proves the child's readiness command exists and answers
@@ -1292,7 +1293,7 @@ per-mechanism *why it works* and *what remains*.
 | 45 | A comment fix cannot satisfy I6, and a tests-only reopening forbids it | Reopen scope `comments`, measured from the Review Basis; `rescope-reopening` recovers a stuck full reopening (ADR-0149) | Comment-only change proven per file by the ADR-0094 classifier; a code change fails by name; attempt history kept | No Review Basis or unreadable basis run ⇒ refused; files no lexer reads must stay byte-identical |
 | 46 | A behaviour-preserving fix cannot show I6's red, so it fakes one or is attested (loom#380) | Reopen scope `refactor`: a green baseline before the first implementation write, held in flight; `rescope-reopening --needs refactor` recovers a stuck full reopening (ADR-0151) | I6's own epoch reading, green rule and byte binding, inverted; a red suite turned green fails as no baseline | A Task with no test file of its own cannot be scoped; a retry's green runs over the previous attempt's bytes |
 | 47 | A bug or a scope need is reported only in a final message, and lost (loom#331) | Problem Reports: a typed receipt, a ledger fact, a protected record, one operator answer (ADR-0178) | The Wave Gate cannot start while a report of its Wave is open, and status names each with its command | An agent that says it only in prose is not heard |
-| 48 | A reviewer's cited place does not exist, or its dissent is dropped unread (loom#331) | Reviewer Protocol v6: typed citations checked at admission (ADR-0180) | A citation the frozen bytes refute refuses the payload and reaches the retry; retirement reads the type, not the prose | A place outside the scope, an `unanchored` source and a requirement ID without an issued list are checked by form only; successor reviews (v3) keep free text |
+| 48 | A reviewer's cited place does not exist, or its dissent is dropped unread (loom#331) | Reviewer Protocol v6: typed citations checked at admission (ADR-0182) | A citation the frozen bytes refute refuses the payload and reaches the retry; retirement reads the type, not the prose | A place outside the scope, an `unanchored` source and a requirement ID without an issued list are checked by form only; successor reviews (v3) keep free text |
 
 ---
 
@@ -1347,7 +1348,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (178 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (179 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1673,6 +1674,7 @@ distill-pass-setting.ts — the operator's distill-pass switch (ADR-0068) ·
 distill-snapshot.ts — the bytes a Distill Task attempt's scope froze ·
 scope-tree.ts — declared paths as one Git tree ·
 attempt-installation.ts — which of an attempt's files reach the main tree ·
+backend-availability.ts — which backends a `firstAvailable` routing target may use (ADR-0180) ·
 attempt-worktree.ts — an attempt's name in Git's locks and refs, and what claiming or sweeping its worktree does ·
 distill-task.ts — the one engine-added Task a Wave carries (ADR-0068) ·
 emission-ingestion/observation/tool.ts — the emission vocabulary and frozen registry ·
@@ -1683,7 +1685,7 @@ family-sites.ts — the family-site metric (counting raw second sites) ·
 file-reference.ts — File References: whether one repository file references another (a path spelled, a TS/JS import resolved as TypeScript maps it, a JVM class or Rust module name), shared by the Pinning Test and Removal rules (ADR-0143) ·
 findings.ts/findings-shape.ts — Finding identity (agent, ordinal) and shape ·
 frozen.ts — genuinely immutable collection singletons ·
-frozen-source-file.ts — one file of a frozen-source section, the entry the Wave and the standalone section codecs share (ADR-0180) ·
+frozen-source-file.ts — one file of a frozen-source section, the entry the Wave and the standalone section codecs share (ADR-0182) ·
 git-sha.ts — exact lowercase Git object id grammar for SHA-1 and SHA-256 repositories ·
 grandfathered-spawn-model.ts — grandfathered spawn-model authorization ·
 guarded-locations.ts — the guarded directories as one domain value ·
@@ -1751,7 +1753,7 @@ run-memory.ts — when an engine-run command is stopped for the machine's memory
 retired-wave-review-runs.ts — retired Wave review runs as protected provenance (ADR-0091) ·
 retry-appendix-frame.ts — one retry appendix's fixed frame around its single diagnostic ·
 review-* (authority-receipt/change/ed-workspace/emission-route/narrowing/output/packet/panel/protocol/retry) — review authority machinery; change classification and the Review Basis (ADR-0094) ·
-review-citation.ts/citable-source.ts — whether a v6 reviewer's citations hold, and what its packet issued to check them against (ADR-0180) ·
+review-citation.ts/citable-source.ts — whether a v6 reviewer's citations hold, and what its packet issued to check them against (ADR-0182) ·
 review-request-marker.ts — `LOOM_REVIEW_REQUEST: <request-id>`: its one writer and reader (lint rule inv-12), its licence and the emission projection (ADR-0119) ·
 review-subject.ts — the Subject Digest of a Wave review and its seal on an acceptance (ADR-0091) ·
 reviewer-contract.ts — reviewer wire definitions only: no issuance, Findings behavior, or shell authority ·
@@ -1873,7 +1875,7 @@ prefer-array-methods, switch-totality.
 **utils/** — no-follow-fs (anchored fs primitives, lowest shell layer), lock, path-presence
 (ENOENT-only absence), git* (command scope, execution policy, leaves, probe, spawn
 outcome), declared-artifact-snapshot, repository-change-baseline,
-workspace-digest, agent-definition, agent-transcript-path, child-launch-route,
+workspace-digest, agent-definition, agent-transcript-path, backend-observation, child-launch-route,
 claude-config-dir, emission-environment, find-file, frontmatter, hook-diagnostic,
 loom-package-root, model-routing-context, persisted-output, pi-auth-store,
 read-settled-jsonl, read-transcript-with-retry, render-pi-agent, route-endpoint,

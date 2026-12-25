@@ -64,7 +64,7 @@ describe("renderReopenedFindings: the Finding as its reviewer reported it", () =
     ]);
   });
 
-  it("shows where a v6 Finding points as text: its evidence, and the requirement or document it breaks (ADR-0180)", () => {
+  it("shows where a v6 Finding points as text: its evidence, and the requirement or document it breaks (ADR-0182)", () => {
     const cited = (id: Finding["id"], reference: ContractCitation): Finding => ({
       protocolVersion: 6, id, agent: "code-reviewer", severity: "critical", file: "src/t1.ts", line: 4, claim: "the total is wrong",
       basis: { ...shared, violatedContract: { reference, statement: "totals add up" }, evidence: { kind: "execution-trace",

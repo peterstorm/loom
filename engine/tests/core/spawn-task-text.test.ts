@@ -269,7 +269,7 @@ describe("the Wave v5 payload skeleton (ADR-0128)", () => {
   });
 });
 
-describe("the v6 payload lines (ADR-0180)", () => {
+describe("the v6 payload lines (ADR-0182)", () => {
   const ids = ["code-reviewer-1", "type-design-analyzer-2"] as const;
   const encode = (text: string) => new TextEncoder().encode(text);
 

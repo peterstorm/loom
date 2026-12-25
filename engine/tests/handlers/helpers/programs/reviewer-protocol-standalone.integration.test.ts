@@ -172,7 +172,7 @@ async function legacyPrefix(p: Project): Promise<{ handle: RunDirHandle; initial
   return { handle, initial: published.action as Action };
 }
 
-/** A run as the engine registered it while fresh reviews issued v2 with read coverage (ADR-0022), before ADR-0180. */
+/** A run as the engine registered it while fresh reviews issued v2 with read coverage (ADR-0022), before ADR-0182. */
 async function v2RegisteredPrefix(p: Project, section: ByteSection = frozenScope(p).section): Promise<{ handle: RunDirHandle; initial: Action }> {
   const handle = value(createRunDirectory(p.runsRoot, "run.v2-registered"));
   const { files, head } = frozenScope(p);
@@ -382,7 +382,7 @@ describe("standalone registered protocol delivery and publication", () => {
     for (const [digest, bytes] of originalPackets) expect(readFileSync(join(handle.runDirectory, "contexts", `${digest}.json`))).toEqual(bytes);
   }, 60_000);
 
-  it("finishes a run registered under v2 with v2 payloads and its read obligation, though fresh runs register v6 (ADR-0180)", async () => {
+  it("finishes a run registered under v2 with v2 payloads and its read obligation, though fresh runs register v6 (ADR-0182)", async () => {
     const p = project();
     const { handle, initial } = await v2RegisteredPrefix(p);
     expect(registered(handle)).toMatchObject({ schemaVersion: 2, reviewerProtocol: { version: 2 } });

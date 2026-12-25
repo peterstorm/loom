@@ -11,7 +11,7 @@ import { citationText } from "./review-citation";
 import type { FindingBasis, FindingBasisV6, ReviewCitation, ReviewerEvidence, ReviewerEvidenceV6 } from "./reviewer-contract";
 import type { Finding } from "../types";
 
-/** What a Finding points at: its reviewer's own words, or from reviewer protocol 6 a typed citation (ADR-0180). */
+/** What a Finding points at: its reviewer's own words, or from reviewer protocol 6 a typed citation (ADR-0182). */
 const referenceText = (reference: string | ReviewCitation): string => typeof reference === "string" ? reference : citationText(reference);
 
 const executionLine = (execution: Extract<ReviewerEvidence, { kind: "reproduction" }>["execution"]): string =>

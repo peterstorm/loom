@@ -355,7 +355,7 @@ describe("authoritative generated wire contract", () => {
     const schema = orFail(compactSchemaOf(source), describeCompactSchemaError);
     expect(schema.value).toEqual(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V6));
     // One compact schema, then the examples in section order: standalone v6,
-    // Wave v6 (ADR-0180), Wave v5 (ADR-0128), Wave v4 (ADR-0084), standalone
+    // Wave v6 (ADR-0182), Wave v5 (ADR-0128), Wave v4 (ADR-0084), standalone
     // successor v3. v2 has no example: its section states how it differs.
     expect(json).toEqual([
       schema.text,
@@ -371,7 +371,7 @@ describe("authoritative generated wire contract", () => {
     // #185), and the v5 and v4 Wave sections only how they differ from v6 and
     // their examples (ADR-0128, ADR-0084; both stay while a Wave Gate
     // registered under them can still issue). Measured at 16153 bytes before
-    // v6 and at 23547 with it (ADR-0180): 3869 of those are the compact v6
+    // v6 and at 23547 with it (ADR-0182): 3869 of those are the compact v6
     // schema's typed citations and its two arms, over the v2 schema's one.
     expect(bytes(rendered).length).toBeLessThanOrEqual(23 * 1024);
     expect(rendered).toContain(STANDALONE_SUCCESSOR_ROSTER_RULE);
@@ -406,7 +406,7 @@ describe("authoritative generated wire contract", () => {
       expect(finding.line).not.toBeNull();
     }
   });
-  it("says of every citation form whether it is verified or checked by form only (ADR-0180)", () => {
+  it("says of every citation form whether it is verified or checked by form only (ADR-0182)", () => {
     const line = (lead: string): string => renderReviewerWireContract().split("\n").find((candidate) => candidate.startsWith(lead)) ?? "";
     const named = (text: string): ReadonlySet<string> => new Set([...text.matchAll(/`([a-z-]+)`/g)].map(([, name]) => name!));
     const verified = named(line("- Verified: "));
@@ -418,12 +418,12 @@ describe("authoritative generated wire contract", () => {
     expect(formOnly).toContain("outside-scope");
     expect(formOnly).toContain("unanchored");
   });
-  it("states a verdict's limit on outside-scope beside that form, in both verdict fields and in no other (ADR-0180)", () => {
+  it("states a verdict's limit on outside-scope beside that form, in both verdict fields and in no other (ADR-0182)", () => {
     const limited = '{"kind":"outside-scope","file":"src/caller.ts","line":7} (only the prior Finding\'s own file, when the frozen source has no entry for it)';
     expect(CITING_FIELDS.filter((field) => citationFormsText(field).includes(limited))).toEqual(["fixedAt", "counterEvidence"]);
     for (const field of ["fixedAt", "counterEvidence"] as const) expect(renderReviewerWireContract()).toContain(citationFormsText(field));
   });
-  it("says that a verdict takes a list of citations and a reference exactly one (ADR-0180)", () => {
+  it("says that a verdict takes a list of citations and a reference exactly one (ADR-0182)", () => {
     const lists = CITING_FIELDS.filter((field) => citationFormsText(field).startsWith("a non-empty list of {"));
     expect(lists).toEqual(["fixedAt", "counterEvidence"]);
     expect(CITING_FIELDS.filter((field) => citationFormsText(field).startsWith("one of {"))).toEqual(CITING_FIELDS.filter((field) => !lists.includes(field)));
@@ -526,7 +526,7 @@ describe("reviewer payload rejection diagnostics", () => {
     return parsed.error;
   };
 
-  it("names the forms a v6 citing field takes, and no form in an older version, whose references are free text (ADR-0180)", () => {
+  it("names the forms a v6 citing field takes, and no form in an older version, whose references are free text (ADR-0182)", () => {
     const [v6Critical] = REVIEWER_WIRE_CONTRACT_EXAMPLE_V6.findings;
     const withReference = (finding: typeof v6Critical | typeof critical, reference: unknown) =>
       [{ ...finding, basis: { ...finding!.basis, evidence: { ...finding!.basis!.evidence, reference } } }];
@@ -539,7 +539,7 @@ describe("reviewer payload rejection diagnostics", () => {
     expect(v2.message).not.toContain(" takes ");
   });
 
-  it("refuses a v6 payload under the contract of its own review, and types an omission only for a Wave's roster (ADR-0180)", () => {
+  it("refuses a v6 payload under the contract of its own review, and types an omission only for a Wave's roster (ADR-0182)", () => {
     expect(refusalOf(parseReviewerPayloadV6(waveV6([]), roster)).message).toContain("the issued Wave v6 schema");
     expect(refusalOf(parseReviewerPayloadV6(waveV6({}), { kind: "standalone-review" })).message).toContain("the issued standalone v6 schema");
     expect(refusalOf(parseReviewerPayloadV6(waveV6({ "p-2": cited }), roster)))

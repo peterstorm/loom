@@ -389,7 +389,7 @@ describe("registered Wave reviewer protocol", () => {
       .toEqual({ ok: false, message: "task T1 Review Packet is not bound to the active epoch and exact reviewer roster" });
   }, 30_000);
 
-  it("ADR-0128, ADR-0180: a freshly started Wave Gate registers v6, issues every Task review packet a request schema requiring its roster, and gives each reviewer the skeleton", async () => {
+  it("ADR-0128, ADR-0182: a freshly started Wave Gate registers v6, issues every Task review packet a request schema requiring its roster, and gives each reviewer the skeleton", async () => {
     const p = project(mixedPriors());
     const { handle, action } = await start(p);
     const issued = action.requests!;
@@ -414,7 +414,7 @@ describe("registered Wave reviewer protocol", () => {
     }
   }, 30_000);
 
-  it("ADR-0084, ADR-0128, ADR-0180: a v6 reviewer that copies packetId is refused naming the v6 envelope, and the identity-free payload is admitted bound to the issued packet", async () => {
+  it("ADR-0084, ADR-0128, ADR-0182: a v6 reviewer that copies packetId is refused naming the v6 envelope, and the identity-free payload is admitted bound to the issued packet", async () => {
     const priors = mixedPriors();
     const p = project(priors);
     const { handle, action } = await start(p);
@@ -477,7 +477,7 @@ describe("registered Wave reviewer protocol", () => {
       open: { kind: "findings", findings: [{ severity: "critical", claim: "x is off by one" }] } }] } });
   }, 60_000);
 
-  it("ADR-0084, ADR-0128, ADR-0180: restarting an exhausted v2-registered Wave Gate registers the replacement under v6", async () => {
+  it("ADR-0084, ADR-0128, ADR-0182: restarting an exhausted v2-registered Wave Gate registers the replacement under v6", async () => {
     const p = project();
     const { handle } = await start(p);
     // The same run as it stood when Wave Gates registered v2: its registration and its Review Run carry the v2 descriptor.
@@ -699,7 +699,7 @@ describe("registered Wave reviewer protocol", () => {
     expect(graph(p).tasks[0]!.accepted_review_authority?.reviewer_protocol).toEqual(REVIEWER_PROTOCOL_V2);
   }, 60_000);
 
-  it("ADR-0180: a v5-registered Wave Gate keeps v5 until it ends: it refuses the v6 payload, admits the v5 one, and retires on its uncited verdicts", async () => {
+  it("ADR-0182: a v5-registered Wave Gate keeps v5 until it ends: it refuses the v6 payload, admits the v5 one, and retires on its uncited verdicts", async () => {
     const priors = mixedPriors();
     const p = project(priors);
     const { handle, action } = await registeredPrefix(p, WAVE_REVIEWER_PROTOCOL_V5);
@@ -728,7 +728,7 @@ describe("registered Wave reviewer protocol", () => {
     expect(settled.accepted_review_authority?.reviewer_protocol).toEqual(WAVE_REVIEWER_PROTOCOL_V5);
   }, 60_000);
 
-  it("ADR-0180: a verdict whose citation does not hold is refused naming the Finding and the citation beside an omitted prior, and the corrected retry is admitted and stored with its citation", async () => {
+  it("ADR-0182: a verdict whose citation does not hold is refused naming the Finding and the citation beside an omitted prior, and the corrected retry is admitted and stored with its citation", async () => {
     const p = project(mixedPriors());
     const { handle, action } = await start(p);
     const [specCheck, first, ...siblings] = action.requests!;
@@ -763,7 +763,7 @@ describe("registered Wave reviewer protocol", () => {
     }
   }, 60_000);
 
-  it("ADR-0180: a final attempt whose citation still does not hold is never admitted: the slot is exhausted and its Finding stays open", async () => {
+  it("ADR-0182: a final attempt whose citation still does not hold is never admitted: the slot is exhausted and its Finding stays open", async () => {
     const p = project(mixedPriors());
     const { handle, action } = await start(p);
     const [specCheck, first, ...siblings] = action.requests!;

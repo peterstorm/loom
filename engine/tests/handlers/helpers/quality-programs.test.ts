@@ -327,6 +327,37 @@ describe("quality-program helper boundaries", () => {
     expect(specify).toMatch(/^loom-agent-digest: [a-f0-9]{64}$/m);
   });
 
+  describe("rendering while the desktop server is down", () => {
+    const render = (target: string) => {
+      const piRoot = disposableDirectory();
+      const output = join(piRoot, "agents");
+      writeFileSync(join(piRoot, "models.json"), JSON.stringify({ providers: { desktop: { baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", apiKey: "k", models: [{ id: "m" }] } } }));
+      writeFileSync(join(piRoot, "model-routing.json"), JSON.stringify({
+        schemaVersion: 1, defaultClass: "cloud", modelClasses: { local: ["desktop/*"] },
+        targets: { local: { served: "desktop", thinkingLevel: "high" }, list: { firstAvailable: ["local", "parent"] } },
+        rules: [{ id: "children", when: { parentClass: "cloud", workload: "subagent" }, use: { kind: "named", target } }],
+      }));
+      const args = ["helper", "model-profiles", "render-pi", "--agents-dir", join(ROOT, "agents"), "--package-root", ROOT, "--output", output, "--parent-model", "openai-codex/gpt-5.6-sol"];
+      const { status, stdout, stderr } = spawnSync("bun", [CLI, ...args], { cwd: piRoot, encoding: "utf-8", env: { ...admittedEnv(), ...routingIsolatedEnv(piRoot) } });
+      // A config that does not parse only warns, and would leave nothing here to test.
+      expect(stdout).not.toContain("invalid routing config");
+      return { status, stderr, output };
+    };
+
+    it("fails with the reason, and writes no definition, when a rule names the server alone", () => {
+      const { status, stderr, output } = render("local");
+      expect(status).not.toBe(0);
+      expect(stderr).toContain("routing rule children selects target \"local\", served by provider 'desktop'");
+      expect(readdirSync(output)).toEqual([]);
+    });
+
+    it("keeps the declared model when a rule lists backends, since the launcher passes the route", () => {
+      const { status, output } = render("list");
+      expect(status).toBe(0);
+      expect(readFileSync(join(output, "code-reviewer.md"), "utf-8").split("\n")).toContain(`model: ${LOCAL_PI_MODEL_ARGUMENT}`);
+    });
+  });
+
   it("the user-facing sync script publishes a fully lowered Pi agent catalog", () => {
     const piRoot = canonicalTempDir("loom-pi-agent-home-");
     cleanup.push(piRoot);

@@ -487,7 +487,7 @@ type CurrentIssuedProducerClaim = Exclude<IssuedProducerClaim, ArchivedIssuedPro
  *  the issuance renderer and Pi parent admission. The registration schema
  *  version fixes which descriptor versions it can carry: a schema-2
  *  registration carries v2, the Wave v4 or v5 descriptor (ADR-0084, ADR-0128) or v6
- *  (ADR-0180), a schema-3 one only the successor v3, so a schema-3 v2/v4 or
+ *  (ADR-0182), a schema-3 one only the successor v3, so a schema-3 v2/v4 or
  *  schema-2 v3 pair is unrepresentable. The descriptor's own version selects the
  *  producer-claim arm. */
 type IssuedReviewerProtocol =

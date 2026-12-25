@@ -95,7 +95,7 @@ function currentCritical(file: string, claim: string): ReviewerDraftV2 {
 }
 /**
  * The payload a protected current Review Run's own descriptor admits
- * (ADR-0084, ADR-0128, ADR-0180) when no prior Finding was issued: v6 for a
+ * (ADR-0084, ADR-0128, ADR-0182) when no prior Finding was issued: v6 for a
  * freshly started Wave Gate, an older one for a run registered before it. The
  * run is read from the State File, so its descriptor is wire data; a run
  * without one is a legacy run and has no JSON payload at all. A verdict cites
@@ -742,7 +742,7 @@ describe("prepareOrphanedWaveGateRecovery", () => {
     });
   });
 
-  it("registers the replacement under Wave reviewer protocol v6, whatever its predecessor issued (ADR-0084, ADR-0180)", () => {
+  it("registers the replacement under Wave reviewer protocol v6, whatever its predecessor issued (ADR-0084, ADR-0182)", () => {
     const prepared = prepareOrphanedWaveGateRecovery(
       graph(), { runId: activeRunId, wave: 1, authorityDigest }, "/runs", "run.orphan-replacement", "/runs",
     );
@@ -1875,7 +1875,7 @@ describe("orchestration CLI", () => {
       })),
     }));
     const beforeSubmission = readFileSync(statePath);
-    // A freshly started Wave Gate issues v6 (ADR-0084, ADR-0180): the payload carries no
+    // A freshly started Wave Gate issues v6 (ADR-0084, ADR-0182): the payload carries no
     // packet identity, so the refusal below comes from the protected slot join.
     expect(protectedGraph.tasks[0]?.review_run?.["reviewer_protocol"]).toEqual(REVIEWER_PROTOCOL_V6);
     const submitted = (await runCli([
@@ -2742,7 +2742,7 @@ describe("orchestration CLI", () => {
     expect(batch.requests).toHaveLength(1 + BASE_WAVE_REVIEW_AGENTS.length);
     expect(batch.requests.every(({ authority }) =>
       authority.runId === "run.wave-orphan-replacement" && authority.attempt === 1)).toBe(true);
-    // ADR-0180: the replacement is a new registration and issues v6.
+    // ADR-0182: the replacement is a new registration and issues v6.
     expect(JSON.parse(readFileSync(join(replacementRun, "program.json"), "utf8")).reviewerProtocol).toEqual(REVIEWER_PROTOCOL_V6);
 
     const after = JSON.parse(readFileSync(statePath, "utf8")) as {
@@ -2961,7 +2961,7 @@ describe("orchestration CLI", () => {
     };
     expect(replacement.kind).toBe("spawn-batch");
     expect(replacement.runId).toBe("run.wave-replacement");
-    // ADR-0084, ADR-0180: replacing an archived v1 run registers the current protocol, v6.
+    // ADR-0084, ADR-0182: replacing an archived v1 run registers the current protocol, v6.
     expect(JSON.parse(readFileSync(join(replacementRun, "program.json"), "utf8"))).toMatchObject({
       schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V6,
     });

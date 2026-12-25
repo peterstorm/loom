@@ -1,6 +1,6 @@
 /**
  * Reviewer findings and verdicts written with free-text references, as the v6
- * payload spells them (ADR-0180): the one conversion every suite uses that
+ * payload spells them (ADR-0182): the one conversion every suite uses that
  * reports a finding but does not test its citations.
  *
  * The citations hold under every scope that does not contain

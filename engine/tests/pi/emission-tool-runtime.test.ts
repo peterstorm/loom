@@ -129,7 +129,7 @@ const malformedArguments = (cell: RegistryCell): unknown => {
  *  command registers, with the observation record around its execute). */
 const SHELL_REQUEST_ID = "req-emission-tool-t5-shell";
 
-/** The Wave cells' own wire examples (ADR-0084, ADR-0128, ADR-0180): each Wave
+/** The Wave cells' own wire examples (ADR-0084, ADR-0128, ADR-0182): each Wave
  *  version has an envelope the shared v2 fixture does not carry. */
 const WAVE_EXAMPLES = {
   v4: WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, v5: WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5, v6: WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V6,

@@ -1,4 +1,4 @@
-/** The engine's check of a v6 reviewer's typed citations against what the request was issued (ADR-0180). */
+/** The engine's check of a v6 reviewer's typed citations against what the request was issued (ADR-0182). */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { escapedByteLength } from "../../src/core/json-escaped-bytes";

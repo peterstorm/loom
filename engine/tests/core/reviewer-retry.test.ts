@@ -207,7 +207,7 @@ describe("standaloneRetryAppendixFrame", () => {
       expect(found).toEqual(stated);
     });
 
-    it("v6 differs from v2 only by the citation rule, a paragraph of its own before the closing action (ADR-0180)", () => {
+    it("v6 differs from v2 only by the citation rule, a paragraph of its own before the closing action (ADR-0182)", () => {
       const [cited, uncited] = ([6, 2] as const).map((version) => frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, version), "bad citation"));
       expect(cited).toBe(uncited!.replace(RULES.finalAttempt, `${RULES.citations}\n\n${RULES.finalAttempt}`));
     });

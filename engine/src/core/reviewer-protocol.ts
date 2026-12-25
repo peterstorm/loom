@@ -59,7 +59,7 @@ export const WAVE_V4_ENVELOPE_HINT =
 
 /**
  * What a top-level refusal of a keyed Wave payload adds (v5, ADR-0128; v6,
- * ADR-0180): v5 and v6 share the keyed roster, which v4 lacks, so the hint
+ * ADR-0182): v5 and v6 share the keyed roster, which v4 lacks, so the hint
  * names it beside the envelope. `citationHint` adds v6's citation forms.
  */
 const keyedWaveEnvelopeHint = (version: 5 | 6): string =>
@@ -86,7 +86,7 @@ export const CITING_FIELDS = Object.keys(CITATION_FORMS) as readonly CitingField
 /** What a verdict's `outside-scope` may name, said beside the form: `citationDefects` in review-citation.ts holds it to this. */
 const VERDICT_OUTSIDE_SCOPE_LIMIT = " (only the prior Finding's own file, when the frozen source has no entry for it)";
 
-/** Every form `field` admits, as one example each: the one wording the wire contract, the task and a refusal share (ADR-0180). */
+/** Every form `field` admits, as one example each: the one wording the wire contract, the task and a refusal share (ADR-0182). */
 export function citationFormsText(field: CitingField): string {
   const inVerdict = field === "fixedAt" || field === "counterEvidence";
   const forms = CITATION_FORMS[field].map((form) =>
@@ -461,7 +461,7 @@ export function parseWaveReviewerPayloadV5Template(rawBytes: Uint8Array): Domain
 }
 
 /**
- * The v6 decoder one request admits with (ADR-0180): the request's own schema,
+ * The v6 decoder one request admits with (ADR-0182): the request's own schema,
  * keyed by its issued prior Finding IDs for a Wave review. It decides shape
  * and completeness; whether the citations hold is `citationDefects`' question,
  * asked at admission beside this parse.
@@ -522,7 +522,7 @@ export const WAVE_PRIOR_OMISSION_RULE =
 
 /**
  * The one statement, in the wire contract and the v6 task text, of what the
- * engine does with a citation (ADR-0180).
+ * engine does with a citation (ADR-0182).
  */
 export const CITATION_RULE =
   "The engine checks a citation into the frozen scope against the frozen bytes, and a requirement ID against the issued list, if any. " +
@@ -558,7 +558,7 @@ const V2_WIRE_SECTION = [
 ].join("\n\n");
 
 /**
- * The Wave v6 arm of the wire contract (ADR-0180). Live v2, v4 and v5 Wave
+ * The Wave v6 arm of the wire contract (ADR-0182). Live v2, v4 and v5 Wave
  * runs share one stamped contract with v6 runs, so each Wave arm is
  * conditional on the task, which names its schemaVersion.
  */

@@ -1702,7 +1702,7 @@ type VoteWeight = "resolves" | "counter-evidence" | "no-weight";
 /**
  * What a dissent of protocols v1 to v5 weighs, whose evidence is prose. A v6
  * dissent never reaches it: its counter-evidence is a checked citation
- * (ADR-0180), which {@link JudgedPriorFindingAssessment} cannot hold.
+ * (ADR-0182), which {@link JudgedPriorFindingAssessment} cannot hold.
  */
 const uncitedDissentWeight = ({ reason }: WithoutFindingId<JudgedPriorFindingAssessment>): VoteWeight =>
   COUNTER_EVIDENCE.test(reason) ? "counter-evidence" : "no-weight";
@@ -1735,7 +1735,7 @@ export type RetirementRoster = "whole" | "narrowed";
  * The reviewer role that raised the finding owns the verdict: it retires when
  * the owner marks it `resolved_by_remediation` and no other reviewer's
  * `still_present` carries concrete counter-evidence: a v6 vote's citations,
- * which admission checked (ADR-0180), or a `file.ext:line` reference in an
+ * which admission checked (ADR-0182), or a `file.ext:line` reference in an
  * older vote's reason. There, a bare "not re-verified" or a file name without
  * a line does not keep a remediated finding alive — that is how out-of-scope reviewers
  * carried fixed findings across generations under unanimity. A finding whose
@@ -1796,7 +1796,7 @@ function rosterVotes<A extends PriorFindingAssessment>(
 
 /**
  * The ledger a retiring run leaves on its resolution. It follows the run
- * (ADR-0110): a v6 run's ledger is cited (ADR-0180), a v2, v4 or v5 run's is
+ * (ADR-0110): a v6 run's ledger is cited (ADR-0182), a v2, v4 or v5 run's is
  * engine-completed, and each says so, whatever protocol the retired Finding was
  * raised under.
  */

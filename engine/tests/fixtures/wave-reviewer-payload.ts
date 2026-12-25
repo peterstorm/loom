@@ -1,6 +1,6 @@
 /**
  * Wave reviewer payload fixtures: the exact envelope the issued reviewer
- * descriptor admits (ADR-0084, ADR-0128, ADR-0180). A Wave Gate from v4
+ * descriptor admits (ADR-0084, ADR-0128, ADR-0182). A Wave Gate from v4
  * refuses `packetId` and `generation` (the engine binds both from the issued
  * subject); a v2 Wave Gate registered before v4 still requires them. From v5 a
  * payload keys `prior_findings` by Finding ID, so the body's array entries are
@@ -28,7 +28,7 @@ export type WavePacketIdentity = Readonly<{ packetId: string; generation: number
  * What one Wave envelope is built from, per descriptor version: a v4 payload
  * carries no packet identity, so its input has none to pass; a v2 payload
  * echoes it, so its input cannot omit it. A v6 verdict cites a place
- * (ADR-0180), so its input names the one that holds for the issued request.
+ * (ADR-0182), so its input names the one that holds for the issued request.
  */
 export type WaveReviewerPayloadInput =
   | Readonly<{ version: 6; place: EvidenceCitation; body: WaveReviewerPayloadBody }>

@@ -1,5 +1,5 @@
 /**
- * Reviewer Protocol v6 (ADR-0180): a verdict and a finding cite in a typed
+ * Reviewer Protocol v6 (ADR-0182): a verdict and a finding cite in a typed
  * form, and admission checks every citation against what the request issued.
  *
  * - A verdict without its citations does not parse, and neither does a form

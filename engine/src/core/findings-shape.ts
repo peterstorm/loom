@@ -44,7 +44,7 @@ export interface LegacyDraftFinding {
 
 /** Exact v2, v4 or v5 wire data plus its engine-owned durable discriminator: free-text references. */
 export type UncitedDraftFinding = ReviewerDraftV2 & Readonly<{ protocolVersion: 2 }>;
-/** Exact v6 wire data plus its discriminator: references are typed citations (ADR-0180). */
+/** Exact v6 wire data plus its discriminator: references are typed citations (ADR-0182). */
 export type CitedDraftFinding = ReviewerDraftV6 & Readonly<{ protocolVersion: 6 }>;
 export type CurrentDraftFinding = UncitedDraftFinding | CitedDraftFinding;
 export type DraftFinding = LegacyDraftFinding | CurrentDraftFinding;
@@ -81,7 +81,7 @@ export interface JudgedPriorFindingAssessment {
 }
 
 /**
- * One reviewer's assessment under protocol v6 (ADR-0180): each verdict carries
+ * One reviewer's assessment under protocol v6 (ADR-0182): each verdict carries
  * the citations admission checked against the frozen scope.
  */
 export type CitedPriorFindingAssessment = Readonly<{ finding_id: string }> & (
@@ -184,7 +184,7 @@ export type UncitedReviewRunEvidence = CurrentEvidenceSlot & Readonly<ReviewRunE
   protocolVersion: 2;
   new_findings: readonly UncitedDraftFinding[];
 }>;
-/** Evidence of a run issued under v6 (ADR-0180). */
+/** Evidence of a run issued under v6 (ADR-0182). */
 export type CitedReviewRunEvidence = CurrentEvidenceSlot & Readonly<ReviewRunEvidenceBase<CitedPriorFindingAssessment> & {
   protocolVersion: 6;
   new_findings: readonly CitedDraftFinding[];
@@ -338,7 +338,7 @@ type CurrentReviewRunOf<D extends ReviewerProtocolDescriptor, E extends CurrentR
 }>;
 /** A run issued under v2, v4 or v5. */
 export type UncitedReviewRun = CurrentReviewRunOf<Exclude<ReviewerProtocolDescriptor, { version: 6 }>, UncitedReviewRunEvidence>;
-/** A run issued under v6 (ADR-0180). */
+/** A run issued under v6 (ADR-0182). */
 export type CitedReviewRun = CurrentReviewRunOf<Extract<ReviewerProtocolDescriptor, { version: 6 }>, CitedReviewRunEvidence>;
 export type CurrentReviewRun = UncitedReviewRun | CitedReviewRun;
 export type ReviewRun = LegacyReviewRun | CurrentReviewRun;
@@ -401,7 +401,7 @@ type FindingResolutionBase = Readonly<{
  * so their shape follows that run, not the Finding (ADR-0110). A v2, v4 or v5
  * run's ledger is engine-completed (`ledger: "engine-completed"`) and may hold
  * `not_assessed` votes, whatever protocol the retired Finding was raised
- * under. A v6 run's is `cited`: every vote carries its citations (ADR-0180). A
+ * under. A v6 run's is `cited`: every vote carries its citations (ADR-0182). A
  * resolution without the stamp, which a historical run or an engine before
  * ADR-0110 wrote, holds judged votes only.
  */

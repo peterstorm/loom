@@ -178,7 +178,7 @@ describe("current brief and independently frozen parent authority refuse downgra
     expect(!raised.ok && raised.errors.join("\n")).toContain("outcomes.threshold must be the strict majority 2 of its 3 lenses");
   });
 
-  it("holds a v6 claim to its exact bytes, padding included, in the panel's outcomes (ADR-0180)", () => {
+  it("holds a v6 claim to its exact bytes, padding included, in the panel's outcomes (ADR-0182)", () => {
     const [critical] = attributeFindings([{ protocolVersion: 6, ...citedDraft({ ...example, claim: hostile }) }], "code-reviewer");
     if (critical === undefined) throw new Error("critical fixture required");
     const panelFindings = canonicalStandalonePanelFindings([critical]);

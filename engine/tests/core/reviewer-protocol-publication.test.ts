@@ -34,7 +34,7 @@ import { value } from "../fixtures/parse-result";
 const bytes = (raw: unknown) => Buffer.from(JSON.stringify(raw));
 const hash = (raw: Uint8Array) => createHash("sha256").update(raw).digest("hex");
 
-/** Every descriptor a schema-2 standalone run can have been registered under, and how each writes a finding (ADR-0180). */
+/** Every descriptor a schema-2 standalone run can have been registered under, and how each writes a finding (ADR-0182). */
 const PROTOCOLS = [
   { descriptor: REVIEWER_PROTOCOL_V2, written: (draft: ReviewerDraftV2) => draft },
   { descriptor: REVIEWER_PROTOCOL_V6, written: citedDraft },

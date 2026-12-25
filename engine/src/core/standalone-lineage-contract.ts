@@ -69,7 +69,7 @@ const findingIdentity = { id: findingId, agent: role };
 const legacyFinding = z.strictObject({ ...findingIdentity, severity: z.enum(["critical", "advisory"]), file: path.nullable(),
   line: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).nullable(), claim: boundedText(4_096),
 }).readonly();
-/** Identity stays outside the unchanged strict draft grammars: v2's, or v6's for a Finding a v6 review raised (ADR-0180). */
+/** Identity stays outside the unchanged strict draft grammars: v2's, or v6's for a Finding a v6 review raised (ADR-0182). */
 const standaloneStoredFindingSchema = z.union([
   legacyFinding,
   z.strictObject({ protocolVersion: z.literal(2), ...findingIdentity, draft: reviewerDraftV2Schema }).readonly(),

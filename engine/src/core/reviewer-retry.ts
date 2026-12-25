@@ -55,7 +55,7 @@ const CURRENT_STANDALONE_RETRY_RULES = [
   "the assertion, or emit an honest null location — never an unfrozen path.",
 ].join("\n");
 
-/** What a v6 retry adds (ADR-0180): the third admission rule. The diagnostic
+/** What a v6 retry adds (ADR-0182): the third admission rule. The diagnostic
  *  already names each citation that did not hold; a retry refused for another
  *  reason still has to hear that its citations are checked. */
 const CITED_STANDALONE_RETRY_RULE =

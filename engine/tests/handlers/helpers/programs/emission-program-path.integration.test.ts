@@ -238,7 +238,7 @@ describe("the wave-gate program path projects the frozen issued route (T6)", () 
     if (parsed.kind !== "registered" || parsed.program.kind !== "wave-gate") {
       throw new Error("fixture wave-gate registration unavailable");
     }
-    // A Wave Gate started from now on registers reviewer protocol v6 (ADR-0180).
+    // A Wave Gate started from now on registers reviewer protocol v6 (ADR-0182).
     expect(parsed.program.reviewerProtocol).toEqual(REVIEWER_PROTOCOL_V6);
     const reviewer = reviewers[0]!;
     const waveAuthority = mustAuthority(reviewer.authority);
@@ -279,7 +279,7 @@ describe("positive program-path issuance through a Pi parent (T6)", () => {
         if (descriptor.kind !== "issued") continue;
         expect(descriptor.contextDigest).toBe(authority.contextDigest);
         expect(descriptor.binding.requestId).toBe(authority.requestId);
-        // A fresh Wave Gate issues the v6 cell (ADR-0180), never an older one.
+        // A fresh Wave Gate issues the v6 cell (ADR-0182), never an older one.
         expect(descriptor.binding.version).toBe("v6");
         expect(descriptor.binding.schemaDigest).toBe(REVIEWER_PROTOCOL_V6.schemaDigest);
         expect(task).toContain("calling the exact tool loom_emit_reviewer_payload exactly once");

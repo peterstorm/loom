@@ -87,7 +87,7 @@ describe("current Finding stored authority", () => {
     expect(recoverViewOnlyClaims(findings, [], { critical: [" a  b ", "a b", "a   b"], advisory: [] }).map(({ claim }) => claim)).toEqual(["a b"]);
   });
 
-  it("consumes a v6 Finding's exact multi-line claim, so a repair mints no second Finding for it (ADR-0180)", () => {
+  it("consumes a v6 Finding's exact multi-line claim, so a repair mints no second Finding for it (ADR-0182)", () => {
     const { protocolVersion: _uncited, ...draft } = currentDraft();
     const findings = attributeFindings([{ protocolVersion: 6, ...citedDraft(draft) }], "code-reviewer");
     const views = { critical: claimsOfSeverity(findings, "critical"), advisory: [] };

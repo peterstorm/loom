@@ -1282,7 +1282,7 @@ function narrowedOwnerProblem(
 }
 
 /**
- * The specification IDs a v6 reviewer may cite (ADR-0180): one section when
+ * The specification IDs a v6 reviewer may cite (ADR-0182): one section when
  * the run is a v6 one with a Spec Index, none otherwise, so an older run's
  * packets keep their bytes. Text under a fixed label always encodes, so a
  * refusal here is an engine defect: it throws.

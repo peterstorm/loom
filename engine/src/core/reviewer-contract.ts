@@ -55,7 +55,7 @@ export type CitationPlace =
   | Readonly<{ kind: "prior-finding"; findingId: string; field: VerdictCitingField; index: number }>
   | Readonly<{ kind: "new-finding"; finding: number; field: FindingCitingField }>;
 
-/** One citation of a v6 payload the engine's own bytes refute (ADR-0180): where it stands, the citation itself and what is wrong with it. */
+/** One citation of a v6 payload the engine's own bytes refute (ADR-0182): where it stands, the citation itself and what is wrong with it. */
 export type CitationDefect = Readonly<{ place: CitationPlace; citation: ReviewCitation; problem: string }>;
 
 /**
@@ -100,7 +100,7 @@ const narrative = boundedText(REVIEWER_PAYLOAD_LIMITS.narrative);
 const traceEntries = z.tuple([narrative]).rest(narrative).check(z.maxLength(REVIEWER_PAYLOAD_LIMITS.traceEntries)).readonly();
 /*
  * One finding's grammar, built over what its two references are: free text up
- * to v5, a typed citation from v6 (ADR-0180). The v2 schemas below are these
+ * to v5, a typed citation from v6 (ADR-0182). The v2 schemas below are these
  * builders over the free-text reference, so their bytes stay the frozen ones.
  */
 const evidenceOver = <R extends z.ZodType>(cited: R) => z.discriminatedUnion("kind", [
@@ -226,7 +226,7 @@ export function waveReviewerPayloadV5Schema(issuedPriorFindingIds: readonly stri
 }
 
 /*
- * Typed citations (ADR-0180): what a v6 reviewer points at, in a form the
+ * Typed citations (ADR-0182): what a v6 reviewer points at, in a form the
  * engine can check against the request it issued. The grammar is here; the
  * check against the issued scope, the frozen bytes and the Spec Index is
  * `citationDefects` in review-citation.ts, which admission runs on every
@@ -323,7 +323,7 @@ const waveV6Envelope = <P extends z.ZodType>(priorFindings: P) => z.strictObject
 const WAVE_BINDING_RULE = "The engine binds the Review Packet ID and Review Generation from the issued request; never include them.";
 
 /**
- * The Reviewer Protocol v6 schema family (ADR-0180): one arm for a Wave review
+ * The Reviewer Protocol v6 schema family (ADR-0182): one arm for a Wave review
  * and one for an independent standalone review. This generic form is what the
  * v6 descriptor's `schemaDigest` binds and what the emission tool registers. A
  * request is issued only its own arm ({@link reviewerPayloadV6Schema}).
@@ -454,7 +454,7 @@ export type WaveReviewerProtocolDescriptorV5 = Readonly<{
   protocol: "loom-reviewer"; version: 5; rubricVersion: 1;
   schemaDigest: ArtifactDigest; rubricDigest: ArtifactDigest;
 }>;
-/** The v6 descriptor: Wave and independent standalone review (ADR-0180). Its
+/** The v6 descriptor: Wave and independent standalone review (ADR-0182). Its
  *  digest binds the v6 schema family; each request's packet carries its own
  *  arm of it. */
 export type ReviewerProtocolDescriptorV6 = Readonly<{
@@ -498,7 +498,7 @@ export const REVIEWER_PROTOCOL_V6: ReviewerProtocolDescriptorV6 = canonicalRecor
 
 /**
  * A keyed request's protocol: its descriptor and the issued prior Finding IDs
- * its request schema is built over (v5, ADR-0128; v6, ADR-0180). The roster is
+ * its request schema is built over (v5, ADR-0128; v6, ADR-0182). The roster is
  * a required part of a keyed Wave request, so no packet of one can be built or
  * read without the roster it binds; v2 and v4 issue one schema to every request
  * and take none. A v6 request says which review it belongs to, so a standalone
@@ -695,7 +695,7 @@ export const WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5: WaveReviewerPayloadV5 = wav
 });
 
 /**
- * The standalone v6 example the stamped Wire Contract shows (ADR-0180): the v2
+ * The standalone v6 example the stamped Wire Contract shows (ADR-0182): the v2
  * example's critical with its two references as typed citations, and its
  * advisory. Parsed by the schema a standalone request issues.
  */
@@ -723,7 +723,7 @@ export const REVIEWER_WIRE_CONTRACT_EXAMPLE_V6: ReviewerPayloadV6 = reviewerPayl
 });
 
 /**
- * The Wave v6 example the stamped Wire Contract shows (ADR-0180): one issued
+ * The Wave v6 example the stamped Wire Contract shows (ADR-0182): one issued
  * prior Finding of each verdict, with its citations, and one new finding.
  * Parsed by the schema a request issued those two IDs would carry.
  */

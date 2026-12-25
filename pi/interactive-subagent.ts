@@ -11,13 +11,14 @@ import {
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
+  agentRoutingWorkload,
   NO_ROUTING,
   resolveEffectivePiBindingFromParent,
   type EffectivePiBinding,
   type PiRoutingContext,
   type RoutedPiThinkingLevel,
 } from "../engine/src/core/model-routing";
-import { lowerModelProfile, resolveAgentProfile } from "../engine/src/core/model-profiles";
+import { lowerModelProfile, resolveAgentPolicy, resolveModelProfile } from "../engine/src/core/model-profiles";
 import { buildPiRoutingContext } from "../engine/src/utils/model-routing-context";
 import { childAgentEnvironment } from "./subagent-process";
 import { piAgentDefinitionPath } from "../engine/src/core/pi-agent-directory";
@@ -281,7 +282,9 @@ export async function runInteractiveSubagent(
   );
   if (!validation.ok) throw new Error(validation.error);
   const definition = loadInteractiveAgentDefinition(agentPath);
-  const profile = resolveAgentProfile(input.agent);
+  const policy = resolveAgentPolicy(input.agent);
+  if (!policy.ok) throw new Error(policy.error.message);
+  const profile = resolveModelProfile(policy.value.profile);
   if (!profile.ok) throw new Error(profile.error.message);
   const declared = lowerModelProfile(profile.value, "pi");
   const parentRef = input.routing?.context.parentRef ?? null;
@@ -296,7 +299,7 @@ export async function runInteractiveSubagent(
     declared,
     parent,
     input.routing?.context ?? NO_ROUTING,
-    Object.freeze({ workload: "subagent", profile: profile.value.id, agent: input.agent }),
+    agentRoutingWorkload(policy.value),
   );
   if (!resolved.ok) throw new Error(`Cannot route interactive Pi Agent: ${resolved.error.message}`);
   const effective = resolved.value;

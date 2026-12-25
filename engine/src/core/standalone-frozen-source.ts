@@ -3,7 +3,7 @@
  * (`wave-frozen-source`): the section of a standalone reviewer's Context
  * Packet that holds the scope as frozen at the review's start. The review's
  * start writes it, the reviewed-source attestation and the citation check
- * (ADR-0180) read it, and test fixtures build it, all here.
+ * (ADR-0182) read it, and test fixtures build it, all here.
  *
  * Version 1 is an independent review's. Version 2 is a successor review's
  * (ADR-0010): every present file is base64 with its Git mode, whatever its bytes.

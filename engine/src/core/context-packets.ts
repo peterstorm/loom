@@ -98,7 +98,7 @@ export type LegacyContextPacket = Readonly<{
  * The protocol a schema-2 reviewer packet was issued under. A v5 packet also
  * carries the issued prior Finding IDs its request schema is built over
  * (ADR-0128), and a v6 packet the review it belongs to, with those IDs when it
- * is a Wave review's (ADR-0180). Either is part of the packet's digested
+ * is a Wave review's (ADR-0182). Either is part of the packet's digested
  * identity, and its schema section must be exactly the schema over it. v2 and
  * v4 packets carry neither.
  */

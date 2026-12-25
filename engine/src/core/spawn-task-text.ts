@@ -40,7 +40,7 @@ export type ReviewerDelivery =
   | Readonly<{ version: 4 }>
   /** Wave v5 issuance (ADR-0128): the keyed roster, with the prior Finding IDs this request issues. */
   | Readonly<{ version: 5; priorFindingIds: readonly string[] }>
-  /** v6 issuance (ADR-0180): typed citations, over the review the request belongs to. */
+  /** v6 issuance (ADR-0182): typed citations, over the review the request belongs to. */
   | Readonly<{ version: 6; review: ReviewDeliveryV6 }>;
 
 /** A Wave review with the prior Finding IDs its request issues, or a standalone one with its read obligation. */
@@ -309,7 +309,7 @@ type KeyedWaveVersion = keyof typeof SKELETON_PLACEHOLDERS;
 
 /**
  * The payload skeleton a keyed Wave reviewer fills (v5, ADR-0128; v6,
- * ADR-0180): every issued prior Finding ID is already a key of
+ * ADR-0182): every issued prior Finding ID is already a key of
  * `prior_findings`, so the obligation is on the page rather than recalled from
  * the packet. Each placeholder must be replaced; the request's schema requires
  * every key and refuses a placeholder left in place.
@@ -338,7 +338,7 @@ const keyedWavePayloadLines = (version: KeyedWaveVersion, priorFindingIds: reado
 export const waveV5PayloadLines = (priorFindingIds: readonly string[]): string =>
   keyedWavePayloadLines(5, priorFindingIds, "your verdict and reason");
 
-/** The two forms a v6 verdict takes, each with the citations it requires (ADR-0180). */
+/** The two forms a v6 verdict takes, each with the citations it requires (ADR-0182). */
 const WAVE_V6_VERDICT_LINES =
   `- fixed: {"verdict": "resolved_by_remediation", "reason": "<why, from the current source>", "fixedAt": [...]}, where "fixedAt" is ${citationFormsText("fixedAt")}. ` +
   "When the fix deleted code or a file, cite that form instead of a line.\n" +
@@ -347,12 +347,12 @@ const WAVE_V6_VERDICT_LINES =
 /** What a v6 reviewer owes every place it names: the engine's rule, and where each form is described. */
 const CITATION_LINE = `${CITATION_RULE} A finding's two "reference" fields are citations too: follow your wire contract's "Citations" section.\n`;
 
-/** The payload a Wave v6 reviewer must emit (ADR-0180): the keyed envelope, whose verdicts carry citations. */
+/** The payload a Wave v6 reviewer must emit (ADR-0182): the keyed envelope, whose verdicts carry citations. */
 export const waveV6PayloadLines = (priorFindingIds: readonly string[]): string =>
   keyedWavePayloadLines(6, priorFindingIds, "one of the two verdict forms below") +
   (priorFindingIds.length === 0 ? "" : WAVE_V6_VERDICT_LINES) + CITATION_LINE;
 
-/** The payload a standalone v6 reviewer must emit (ADR-0180). */
+/** The payload a standalone v6 reviewer must emit (ADR-0182). */
 export const STANDALONE_V6_PAYLOAD_LINES =
   `Your payload's "schemaVersion" is 6 and its "kind" is "standalone-review".\n${CITATION_LINE}`;
 

@@ -13,8 +13,17 @@ export type SecretJsonFile =
   | Readonly<{ kind: "parsed"; value: unknown }>
   | Readonly<{ kind: "error"; error: string }>;
 
-/** The JSON value at `path` (a leading BOM stripped, as Pi strips it), absent, or an error that quotes nothing of the file. */
-export function readSecretJsonFile(path: string): SecretJsonFile {
+/** Remove `//` comments and trailing commas outside strings, exactly as Pi's `stripJsonComments` does for `models.json`. */
+const stripJsonComments = (text: string): string => text
+  .replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, (match) => match.startsWith('"') ? match : "")
+  .replace(/"(?:\\.|[^"\\])*"|,(\s*[}\]])/g, (match, tail: string | undefined) => tail ?? match);
+
+/**
+ * The JSON value at `path` (a leading BOM stripped, as Pi strips it), absent, or an
+ * error that quotes nothing of the file. Pi accepts comments in `models.json` and
+ * not in `auth.json`, so the caller says which it reads.
+ */
+export function readSecretJsonFile(path: string, comments: "allowed" | "refused"): SecretJsonFile {
   const presence = observePathPresence(path);
   if (presence.kind === "absent") return { kind: "absent" };
   if (presence.kind === "unknown") return { kind: "error", error: `cannot read ${path}: ${presence.cause}` };
@@ -26,7 +35,8 @@ export function readSecretJsonFile(path: string): SecretJsonFile {
     return { kind: "error", error: `cannot read ${path}: ${code}` };
   }
   try {
-    return { kind: "parsed", value: JSON.parse(text.replace(/^﻿/, "")) };
+    const json = text.replace(/^\uFEFF/, "");
+    return { kind: "parsed", value: JSON.parse(comments === "allowed" ? stripJsonComments(json) : json) };
   } catch {
     return { kind: "error", error: `cannot parse ${path}: it is not JSON` };
   }

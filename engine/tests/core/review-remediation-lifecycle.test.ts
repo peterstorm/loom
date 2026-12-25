@@ -128,7 +128,7 @@ describe("a not_assessed ledger entry through staging, finalization and reload (
   });
 });
 
-/** The current lifecycle Task issued under v6, its evidence cited (ADR-0180). */
+/** The current lifecycle Task issued under v6, its evidence cited (ADR-0182). */
 function citedLifecycleTask(): Task {
   const task = currentLifecycleTask(3, AGENTS[0]);
   const issued = task.review_run;
@@ -148,7 +148,7 @@ function citedEvidence(task: Task, agent: string, verdict: "still_present" | "re
     new_findings: [{ protocolVersion: 6, ...reviewerDraftV6Schema.parse({ ...cited, file: "src/x.ts", claim: `${agent} found it` }) }] };
 }
 
-describe("a v6 run's cited ledger through staging, finalization and reload (ADR-0180)", () => {
+describe("a v6 run's cited ledger through staging, finalization and reload (ADR-0182)", () => {
   const settle = (last: "still_present" | "resolved_by_remediation"): Task => {
     const task = citedLifecycleTask();
     const staged = recordReviewRunEvidence(task, PACKET, 3, citedEvidence(task, AGENTS[0], "resolved_by_remediation"));

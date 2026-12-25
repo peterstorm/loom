@@ -216,7 +216,7 @@ function currentPriorRosterIsRepresentable(subject: WaveReviewerSubject, descrip
  * The packet parse proved a keyed packet's schema section is exactly the
  * schema over the roster the packet carries, so binding that roster to the
  * subject's binds the schema. v2 and v4 packets carry none. A v6 packet names
- * the review its schema is an arm for (ADR-0180), which must be the subject's.
+ * the review its schema is an arm for (ADR-0182), which must be the subject's.
  */
 function packetBindsRoster(packet: ReviewerContextPacketV2, subject: ReviewerSubjectBinding): boolean {
   if (packet.review !== undefined) return canonicalStructuralEquals(packet.review, subjectReviewRoster(subject));
@@ -349,7 +349,7 @@ function decodePayloadV2(rawBytes: Uint8Array): DomainResult<UncitedPayload, Rev
 
 type CurrentIssuedProtocol = Extract<IssuedReviewerProtocol, { protocolVersion: 2 }>;
 
-/** Why `payload`'s citations do not hold against what `authority` issued, or null when every one does (ADR-0180). */
+/** Why `payload`'s citations do not hold against what `authority` issued, or null when every one does (ADR-0182). */
 function citationRefusal({ packet, subject }: CurrentIssuedProtocol, payload: ReviewerPayloadV6): DomainResult<never, ReviewerProtocolFailure> | null {
   const source = issuedCitableSource(packet, subject);
   if (!source.ok) return protocolFailure("authority-unavailable", "/packet", source.error);
@@ -631,7 +631,7 @@ type CurrentFindingsOf<V extends EvidenceVersion> = Readonly<{
 }>;
 /** Findings of a v2, v4 or v5 payload: free-text references. */
 export type UncitedParsedFindings = CurrentFindingsOf<2>;
-/** Findings of a v6 payload, whose citations admission has checked (ADR-0180). */
+/** Findings of a v6 payload, whose citations admission has checked (ADR-0182). */
 export type CitedParsedFindings = CurrentFindingsOf<6>;
 export type CurrentParsedFindings = UncitedParsedFindings | CitedParsedFindings;
 export type ParsedFindings = LegacyParsedFindings | CurrentParsedFindings;

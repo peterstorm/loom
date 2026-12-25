@@ -1,4 +1,4 @@
-# ADR-0180: A reviewer's citation is typed, and checked at admission
+# ADR-0182: A reviewer's citation is typed, and checked at admission
 
 ## Status
 Accepted (2026-12-25). Part of loom#331 (A4, A10). Amends ADR-0009 (independent standalone reviews issue v6) and

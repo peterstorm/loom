@@ -107,7 +107,7 @@ describe("batch preparation refuses a narrowed review that leaves a prior Findin
   });
 });
 
-describe("the specification IDs a batch's packets list as citable (ADR-0180)", () => {
+describe("the specification IDs a batch's packets list as citable (ADR-0182)", () => {
   /** What each packet of the batch lists, by role; null for a packet with no such section. */
   const citableByRole = (specFile: string | null, protocol: ReviewerProtocolDescriptor) => {
     const graph = { ...graphHolding(taskHolding([])), spec_file: specFile };

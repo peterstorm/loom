@@ -56,7 +56,7 @@ describe("priorFindingRetires", () => {
     }));
   });
 
-  describe("on cited votes (ADR-0180)", () => {
+  describe("on cited votes (ADR-0182)", () => {
     const [OWNER, OTHER, THIRD] = ["code-reviewer", "comment-analyzer", "pr-test-analyzer"] as const;
     const place = { kind: "line", file: "src/a.ts", line: 2 } as const;
     // Prose the older versions read either way: the typed field alone may decide.
@@ -102,7 +102,7 @@ it("weighs no vote whose verdict it does not know, rather than counting it as an
   expect(() => priorFindingRetires("code-reviewer", [unknownVerdict], "whole")).toThrow(/unreachable prior-assessment verdict/);
 });
 
-describe("a v6 run's stored ledger (ADR-0180)", () => {
+describe("a v6 run's stored ledger (ADR-0182)", () => {
   const place = { kind: "line", file: "src/a.ts", line: 2 } as const;
   const fix = { verdict: "resolved_by_remediation", reason: "  Fixed.\n", fixedAt: [place] } as const;
   const dissent = { verdict: "still_present", reason: "Still there.", counterEvidence: [place] } as const;

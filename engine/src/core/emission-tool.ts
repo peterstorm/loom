@@ -186,7 +186,7 @@ export const EMISSION_TOOL_SPECS = Object.freeze({
         schemaBytes: WAVE_REVIEWER_PAYLOAD_SCHEMA_V5,
         parsePayload: parseWaveReviewerPayloadV5Template,
       }),
-      // v6 is a family for the same reason (ADR-0180). Its citations need the
+      // v6 is a family for the same reason (ADR-0182). Its citations need the
       // request's frozen source too, so admission alone checks them.
       v6: Object.freeze({
         schemaBytes: REVIEWER_PAYLOAD_SCHEMA_V6,

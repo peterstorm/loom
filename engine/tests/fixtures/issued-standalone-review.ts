@@ -2,7 +2,7 @@
  * One fresh standalone review of a single file and a single reviewer role,
  * prepared by the production preparation and registered under a chosen
  * descriptor. A fresh review is issued under v6; one registered under v2 is a
- * run started before it (ADR-0180).
+ * run started before it (ADR-0182).
  */
 import { buildReviewerContextPacket, encodeByteSection, type ByteSection } from "../../src/core/context-packets";
 import { frozenSourceFile } from "../../src/core/frozen-source-file";

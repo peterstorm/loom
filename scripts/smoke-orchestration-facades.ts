@@ -350,7 +350,7 @@ function reviewerOutput(
   check(packet.schemaVersion === 2 && packet.digest === request.authority.contextDigest &&
     packet.requestId === request.authority.requestId && packet.role === request.authority.role,
   "fresh reviewer issuance must carry its matching current wire");
-  // Every run this smoke starts is fresh, so every reviewer is issued the current protocol (ADR-0180).
+  // Every run this smoke starts is fresh, so every reviewer is issued the current protocol (ADR-0182).
   check(packet.reviewerProtocol.version === 6, `fresh reviewer issuance must carry protocol v6, got v${packet.reviewerProtocol.version}`);
   const findings = scriptedFindings(severity, path);
   const wave = readWaveReviewContext([packet], packet.digest);

@@ -273,7 +273,7 @@ export function parseWireAssessment(raw: unknown): JudgedPriorFindingAssessment 
   return judged.success ? judged.data : null;
 }
 
-/** One entry of a v6 run's stored ledger, exactly as admission wrote it: the Finding ID beside its cited verdict (ADR-0180). */
+/** One entry of a v6 run's stored ledger, exactly as admission wrote it: the Finding ID beside its cited verdict (ADR-0182). */
 export function parseCitedAssessment(raw: unknown): CitedPriorFindingAssessment | null {
   if (!isRecord(raw)) return null;
   const { finding_id, ...verdict } = raw;
