@@ -66,7 +66,7 @@ orchestrator happened to read it and act.
   Task, its Wave, the attempt digest and the report. A fault has one settlement, `settleAttemptFault`, and it takes the
   ledger, so no harness can settle one without saying what became of its reports.
 - **What reaches no record is said.** The settlement message says that the attempt's reports could not be read, and why,
-  when its ledger could not: the stop names no session or agent, the read failed, or a Pi slot holds no write grant. It
+  when its ledger could not: the stop names no agent, the read failed, or a Pi slot holds no write grant. It
   names a report bound to another Task or attempt (`misbound`), which is recorded nowhere. A Pi child refused before
   launch never ran, so it has no ledger by design and gets no such line.
 - **Identity.** The id is derived from the Task, the attempt digest and the report's content. Two reports of one Task with

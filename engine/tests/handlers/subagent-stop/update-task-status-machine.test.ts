@@ -184,6 +184,20 @@ describe("machine terminal requirements gate the persisted verdict (Fix 7)", () 
     expect(persisted.tasks[0].status).toBe("pending");
   }, 30000);
 
+  it.each(["", "../elsewhere"])("a session id that does not parse (%j) settles nothing", async (sessionId) => {
+    writeStrictMachine();
+    const armed = await armedClaudeImplementation({ label: "session-unparsed", verificationPolicy: REGRESSION_ONLY });
+    disposals.push(armed.dispose);
+    const before = readFileSync(armed.statePath);
+    const stop = JSON.stringify({ ...JSON.parse(armed.stopInput), session_id: sessionId });
+
+    expect(await runUpdateTaskStatus(stop, [], undefined, armed.observation)).toEqual({
+      kind: "error",
+      message: `update-task-status: session TaskGraph authority unavailable: invalid session id ${JSON.stringify(sessionId)} — task status and test evidence NOT updated`,
+    });
+    expect(readFileSync(armed.statePath).equals(before)).toBe(true);
+  }, 30000);
+
   it("control: requirements met → the trusted-pass persists untouched", async () => {
     writeStrictMachine();
     const { result, state } = await stopArmedImplementation("complete", [{ epoch, event: pass }, { epoch, event: pass }]);

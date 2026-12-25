@@ -35,7 +35,7 @@ import {
   parseSessionId,
   readEvidence,
 } from "../../machine";
-import type { AgentId, AgentType, EvidenceRecord, LoadedMachine } from "../../machine";
+import type { AgentId, AgentType, EvidenceRecord, LoadedMachine, SessionId } from "../../machine";
 import type { LedgerObservation } from "../../core/red-then-green-types";
 import { TRUSTED_LEDGER_ONLY_POLICY } from "../../core/proof-obligations";
 import { passthroughDiagnostic } from "../../utils/hook-diagnostic";
@@ -122,11 +122,10 @@ export function claudeEpochLedger(
 
 /**
  * Why a stop has no ledger epoch to read:
- * - `unnamed`: nothing went wrong while reading, but the stop names no session,
- *   or no agent whose epoch it would be. The test verdict falls back as for an
- *   epoch without events;
- * - `failed`: a ledger the stop does name could not be read, or its session id
- *   does not parse. Its contents are unknown, so the test verdict is labeled
+ * - `unnamed`: nothing went wrong while reading, but the stop names no agent
+ *   whose epoch it would be. The test verdict falls back as for an epoch
+ *   without events;
+ * - `failed`: the session's ledger could not be read. Its contents are unknown, so the test verdict is labeled
  *   snapshot-read-failed and no machine requirement is judged unmet.
  */
 type NoStopLedger = Readonly<{ kind: "unnamed" | "failed"; reason: string }>;
@@ -140,7 +139,7 @@ const ledgerObservationOf = (stop: StopLedger): LedgerObservation =>
 
 /** The session ledger behind one stop. A read that failed is said on stderr and never returned as an empty ledger ("degraded"). */
 function readSessionLedger(
-  sessionId: string | undefined,
+  sessionId: SessionId,
   snapshot: EvidenceSnapshot | undefined,
 ): Extract<ClaudeLedgerRead, { kind: "read" }> | NoStopLedger {
   const failed = (note: string, reason: string): NoStopLedger => {
@@ -154,18 +153,11 @@ function readSessionLedger(
       `the dispatcher's evidence snapshot for ${sessionId} failed`,
     );
   }
-  // Standalone route (no dispatcher snapshot): read the ledger directly, but
-  // parse the session id at this boundary first — an unparseable id names no
-  // ledger file. A PRESENT-but-unparseable one is a failed read, mirroring
-  // dispatch.ts: the ledger was never read, so it is not empty.
-  const noSession = "the stop names no valid session id, so no evidence ledger was read";
-  if (!sessionId) return { kind: "unnamed", reason: noSession };
-  const parsed = parseSessionId(sessionId);
-  if (parsed === null) return failed(`invalid session id ${sessionId} — ledger not read; verdict labeled snapshot-read-failed`, noSession);
+  // Standalone route (no dispatcher snapshot): read the ledger directly.
   try {
-    return { kind: "read", records: readEvidence(parsed) };
+    return { kind: "read", records: readEvidence(sessionId) };
   } catch (error) {
-    const reason = `evidence ledger read failed for ${parsed}: ${describeCause(error)}`;
+    const reason = `evidence ledger read failed for ${sessionId}: ${describeCause(error)}`;
     return failed(`${reason}; verdict labeled snapshot-read-failed`, reason);
   }
 }
@@ -178,11 +170,12 @@ function readSessionLedger(
  * no epoch (`unnamed`), never another agent's.
  */
 function readStopLedger(
-  input: Readonly<{ session_id?: string; agent_id?: string }>,
+  sessionId: SessionId,
+  input: Readonly<{ agent_id?: string }>,
   agentType: string,
   snapshot: EvidenceSnapshot | undefined,
 ): StopLedger {
-  const session = readSessionLedger(input.session_id, snapshot);
+  const session = readSessionLedger(sessionId, snapshot);
   if (session.kind !== "read") return session;
   const agentId = input.agent_id ? parseAgentId(input.agent_id) : null;
   const epoch = claudeEpochLedger(session, agentId, parseAgentType(agentType));
@@ -279,9 +272,17 @@ export const runUpdateTaskStatus = async (
     return { kind: "passthrough" };
   }
 
+  // Parsed once: an id that does not parse names neither a TaskGraph nor a ledger.
+  const sessionId = parseSessionId(input.session_id);
+  if (sessionId === null) {
+    return {
+      kind: "error",
+      message: `update-task-status: session TaskGraph authority unavailable: invalid session id ${JSON.stringify(input.session_id)} — task status and test evidence NOT updated`,
+    };
+  }
   let mgr: StateManager | null;
   try {
-    mgr = StateManager.fromSession(input.session_id);
+    mgr = StateManager.fromSession(sessionId);
   } catch (error) {
     return {
       kind: "error",
@@ -291,7 +292,7 @@ export const runUpdateTaskStatus = async (
   if (!mgr) {
     return {
       kind: "error",
-      message: `update-task-status: no TaskGraph authority for session ${JSON.stringify(input.session_id)} — task status and test evidence NOT updated`,
+      message: `update-task-status: no TaskGraph authority for session ${JSON.stringify(sessionId)} — task status and test evidence NOT updated`,
     };
   }
 
@@ -363,7 +364,7 @@ export const runUpdateTaskStatus = async (
 
   // Read before the transcript, so an attempt settled on a fault of the
   // transcript still has its Problem Reports collected.
-  const stopLedger = readStopLedger(input, agentType, evidenceSnapshot);
+  const stopLedger = readStopLedger(sessionId, input, agentType, evidenceSnapshot);
   const epochLedger = ledgerObservationOf(stopLedger);
   const snapshotFailed = stopLedger.kind === "failed";
   const settleOnFault = (fault: AttemptFault): Promise<HookResult> => settleFault(mgr, authority, fault, epochLedger);
