@@ -142,6 +142,14 @@ Execute only the one typed action `start` or `resume` returns:
   `open.unreadable` is above zero, and for `kind: "not-read"` say that it
   could not be checked, and why.
 
+Any action may carry `treeChanges`
+([ADR-0181](../docs/adr/ADR-0181-what-changed-while-a-batch-was-out-is-named.md)):
+files of the repository that changed after the requests in `whileOut` were sent
+out. Those agents only read, so look at each file. Undo one that nobody meant to
+change, and never commit it; when it may be the user's own work, ask. Tell the
+user what you found. With `kind: "not-compared"` the engine cannot tell: report
+its reason, and compare `git status` before and after the batch yourself.
+
 After a complete batch:
 
 ```bash

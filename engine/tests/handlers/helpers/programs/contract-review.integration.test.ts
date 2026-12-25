@@ -19,6 +19,7 @@ import { resolveEmissionEnvironment } from "../../../../src/utils/emission-envir
 import { spawnGit, type GitSpawn } from "../../../../src/utils/git-execution-policy";
 import { contract, stateFileJson, surface } from "../../../fixtures/contract-status-fixtures";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
+import { EMPTY_TREE } from "../../../fixtures/facade-parent";
 import { committedRepository, git, gitResult, write } from "../../../fixtures/git-repository";
 import { value } from "../../../fixtures/parse-result";
 import { disposeFixturePiSessions, withFixturePiSession as inDirectory } from "../../../fixtures/pi-session";
@@ -217,7 +218,7 @@ describe("a contract review", () => {
       const printed: string[] = [];
       const emission: Emission = {
         environment: resolveEmissionEnvironment({ env: {}, bindingDir: join(root, "runs") }),
-        routeGateFacts: unused, probe: unused, reviewRequestExpanders: new Set(),
+        routeGateFacts: unused, probe: unused, reviewRequestExpanders: new Set(), observeTree: EMPTY_TREE,
         output: { stdout: (text) => { printed.push(text); }, stderr: () => {} },
       };
       await inDirectory(root, () =>

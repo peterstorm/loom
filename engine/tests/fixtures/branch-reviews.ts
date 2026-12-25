@@ -17,6 +17,7 @@ import { STANDALONE_FROZEN_DIFF_SECTION } from "../../src/core/standalone-read-c
 import { createBranchReviewHandler } from "../../src/handlers/helpers/branch-review";
 import { orchestrationHandler, type Emission } from "../../src/handlers/helpers/orchestration";
 import { readStandaloneDispositionSource } from "../../src/handlers/helpers/programs/standalone-disposition";
+import { observeRepositoryTree } from "../../src/orchestration/batch-tree-store";
 import { openRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { resolveEmissionEnvironment } from "../../src/utils/emission-environment";
 import { canonicalTempDir } from "./canonical-temp-dir";
@@ -67,19 +68,25 @@ export function branch(): string {
   return root;
 }
 
-/** One orchestration helper call in `root`: its result, the action it printed, and what it said on stderr. */
-export async function orchestrate(root: string, args: readonly string[], input: unknown = "") {
+/** How the helper prints in `root`, under no announced harness, and what it printed so far. */
+export function emissionIn(root: string) {
   const printed: string[] = [];
   const said: string[] = [];
   const unused = (): never => { throw new Error("an unannounced parent probes no route"); };
   const emission: Emission = {
     environment: resolveEmissionEnvironment({ env: {}, bindingDir: join(root, "runs") }),
-    routeGateFacts: unused, probe: unused, reviewRequestExpanders: new Set(),
+    routeGateFacts: unused, probe: unused, reviewRequestExpanders: new Set(), observeTree: observeRepositoryTree,
     output: { stdout: (text) => { printed.push(text); }, stderr: (text) => { said.push(text); } },
   };
+  return { emission, said: () => said.join(""), action: () => printed.length === 0 ? null : ACTION.parse(JSON.parse(printed.join(""))) };
+}
+
+/** One orchestration helper call in `root`: its result, the action it printed, and what it said on stderr. */
+export async function orchestrate(root: string, args: readonly string[], input: unknown = "") {
+  const { emission, said, action } = emissionIn(root);
   const stdin = typeof input === "string" ? input : JSON.stringify(input);
   const result = await inDirectory(root, async () => orchestrationHandler(() => emission)(stdin, [...args]));
-  return { result, said: said.join(""), action: printed.length === 0 ? null : ACTION.parse(JSON.parse(printed.join(""))) };
+  return { result, said: said(), action: action() };
 }
 
 export const at = (root: string, run: string): readonly string[] => ["--runs-root", join(root, "runs"), "--run", run];
