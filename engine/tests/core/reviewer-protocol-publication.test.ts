@@ -7,21 +7,27 @@ import {
   reduceStandaloneReviewMachine,
   startStandaloneReviewMachine,
 } from "../../src/core/standalone-review";
-import { findingOf } from "../../src/core/standalone-finding-origin";
+import { findingOf, storedFinding } from "../../src/core/standalone-finding-origin";
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { buildReviewerContextPacket, encodeByteSection } from "../../src/core/context-packets";
-import { frozenSourceFile } from "../../src/core/frozen-source-file";
-import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
-import { REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_PAYLOAD_EXAMPLE_V2, standaloneRequestProtocol, type ReviewerDraftV2 } from "../../src/core/reviewer-contract";
-import { acceptedAgentResult, createPublicationAuthorityResolver, parseArtifactRef, parseEffectId, parseIssuedSpawnRequest, parseOrchestrationRunId, parseRequestId, prepareInitialBatchPublicationIntent } from "../../src/core/orchestration-contract";
+import type { ContextPacket } from "../../src/core/context-packets";
+import type { Finding } from "../../src/core/findings-shape";
+import { STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
+import { REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_PAYLOAD_EXAMPLE_V2, type ReviewerDraftV2 } from "../../src/core/reviewer-contract";
+import { acceptedAgentResult, createPublicationAuthorityResolver, parseArtifactRef, parseEffectId, parseIssuedSpawnRequest, prepareInitialBatchPublicationIntent } from "../../src/core/orchestration-contract";
 import { capturedReviewerResultFromBytes } from "../../src/core/standalone-reviewer-capture";
-import { prepareFreshStandaloneReview } from "../../src/core/standalone-review-preparation";
-import { renderStandaloneReviewSummary, serializeAdjudicatedStandaloneReview, serializeStandaloneAggregate } from "../../src/core/standalone-review-records";
+import { parseStandaloneReviewAuthority } from "../../src/core/standalone-review-preparation";
+import { renderStandaloneReviewSummary, serializeAdjudicatedStandaloneReview, serializeStandaloneAggregate, serializeStandaloneReviewAuthority } from "../../src/core/standalone-review-records";
 import { parseStandaloneReviewMachineState, serializeStandaloneReviewMachineState } from "../../src/core/standalone-review-checkpoint";
-import { parsedAuthority } from "../../src/handlers/helpers/programs/registration";
-import { standaloneRequestId } from "../../src/handlers/helpers/programs/standalone-requests";
-import { fixtureReviewerProtocols, standaloneFixtureRegistration } from "../fixtures/standalone-reviewer-protocol";
+import { publicationFile } from "../../src/handlers/helpers/programs/durable-requests";
+import { parsedAuthority, type RegisteredReviewProgram } from "../../src/handlers/helpers/programs/registration";
+import { recoverOrPublishStandaloneRetry, standaloneRetryEffectId } from "../../src/handlers/helpers/programs/standalone-requests";
+import type { RunDirHandle } from "../../src/orchestration/run-directory-handle";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { issuedStandaloneReview } from "../fixtures/issued-standalone-review";
+import { fixtureReviewerProtocols } from "../fixtures/standalone-reviewer-protocol";
 import { citedDraft } from "../fixtures/cited-review";
 import { value } from "../fixtures/parse-result";
 
@@ -35,26 +41,8 @@ const PROTOCOLS = [
 ] as const;
 type Protocol = (typeof PROTOCOLS)[number];
 
-const frozenSource = (scope: readonly string[]) => value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION,
-  renderStandaloneFrozenSource("a".repeat(40), scope.map((path) => frozenSourceFile(path, Buffer.from("one line\n"))))));
-
 function fixture({ descriptor }: Protocol, name = "run.current-publication") {
-  const runId = value(parseOrchestrationRunId(name));
-  const scope = ["src/a.ts"];
-  const packets = ([1, 2] as const).map((attempt) => value(buildReviewerContextPacket({
-    requestId: value(parseRequestId(standaloneRequestId(runId, "code-reviewer", attempt))), role: "code-reviewer", requiredSkill: "none",
-    fixedContext: [value(encodeByteSection("standalone-review-authority", JSON.stringify({ runId, scope, role: "code-reviewer", attempt }))), frozenSource(scope)], variableContext: [],
-  }, standaloneRequestProtocol(descriptor))));
-  const prepared = value(prepareFreshStandaloneReview({ runId, explicitScope: scope,
-    changedPaths: { unstaged: scope, staged: [], committed: [], base_revision: null, head_revision: "a".repeat(40) },
-    reviewMetadata: { requested_kinds: ["types"], docs_only: false, source_or_test_changed: false, types_changed: false,
-      comments_changed: false, additions: 1, file_count: 1, new_structure: false, languages: ["TypeScript"] },
-    scopeSafety: [{ path: scope[0], status: "safe" }], reviewerContexts: [{ attempts: [packets[0]!.digest, packets[1]!.digest] }],
-  }));
-  if (prepared.authority.schemaVersion !== 2) throw new Error("a fresh review is prepared under schema 2");
-  // A fresh review is issued under v6; a v2 authority is one registered before it.
-  const registration = standaloneFixtureRegistration({ ...prepared.authority, reviewerProtocol: descriptor });
-  const authority = value(parsedAuthority(registration));
+  const { runId, packets, registration, authority } = issuedStandaloneReview(descriptor, name);
   const request = authority.roster.orderedSlots[0].attempts[0];
   const inputs = [{ authority: request, context: { digest: request.contextDigest, slot: `contexts/${request.contextDigest}.json` } }];
   const intent = value(prepareInitialBatchPublicationIntent(runId, "effect:current-review", inputs));
@@ -70,7 +58,7 @@ function fixture({ descriptor }: Protocol, name = "run.current-publication") {
     return proveStandaloneRosterCompletion(authority, publications, [value(acceptedAgentResult(issued, captured))], protocols);
   };
   const report = (findings: readonly unknown[]) => complete(bytes({ schemaVersion: descriptor.version, kind: "standalone-review", findings }));
-  return { authority, registration, publications, protocols, complete, report, issued };
+  return { authority, registration, publications, protocols, packets, complete, report, issued };
 }
 
 function completed(f: ReturnType<typeof fixture>, findings: readonly unknown[] = []) {
@@ -179,6 +167,65 @@ describe.each(PROTOCOLS)("current standalone publication authority under reviewe
         raw.predecessor.schema_version = 1;
         expect(parseStandaloneReviewMachineState(raw, f.publications, f.protocols, registered).ok).toBe(false);
       }
+    }
+  });
+
+  describe("a retry whose packet the run never published", () => {
+    /** Recover attempt 2 of the fixture's one slot in a run that holds only `held` as attempt 1's packet, up to its durable receipt, which cannot be read. */
+    async function recovered(f: ReturnType<typeof fixture>, held: ContextPacket) {
+      const runDirectory = canonicalTempDir("loom-retry-rebuild-");
+      try {
+        const slot = f.authority.roster.orderedSlots[0];
+        const effectId = value(standaloneRetryEffectId(slot.slotId, slot.attempts[1].requestId));
+        mkdirSync(join(runDirectory, "artifacts", publicationFile(effectId)), { recursive: true });
+        const published: ContextPacket[] = [];
+        const handle = { runId: f.authority.runId, runDirectory,
+          readContext: (digest: string) => digest === slot.attempts[0].contextDigest ? { ok: true, value: held } : { ok: false, error: { message: "no such packet" } },
+          publishContext: async (packet: ContextPacket) => { published.push(packet); return { ok: true, value: undefined }; },
+        } as unknown as RunDirHandle;
+        // Publishing the request is never reached, so its emission authority is never read.
+        const result = await recoverOrPublishStandaloneRetry(handle, f.authority, slot, f.publications, {} as RegisteredReviewProgram);
+        return { result, published };
+      } finally {
+        rmSync(runDirectory, { recursive: true, force: true });
+      }
+    }
+
+    it("is rebuilt from attempt 1's frozen source into exactly the packet its request was issued with", async () => {
+      const f = fixture(protocol);
+      const { result, published } = await recovered(f, f.packets[0]);
+      expect(published).toEqual([f.packets[1]]);
+      expect(result).toMatchObject({ ok: false, message: expect.stringContaining("cannot read durable publication receipt") });
+    });
+
+    it("is refused when attempt 1's packet holds no frozen source to rebuild it from", async () => {
+      const f = fixture(protocol);
+      const [first] = f.packets;
+      const held = { ...first, fixedContext: first.fixedContext.filter(({ label }) => label !== STANDALONE_FROZEN_SOURCE_SECTION) } as ContextPacket;
+      expect(await recovered(f, held)).toEqual({ published: [],
+        result: { ok: false, message: `attempt-1 context packet lacks the ${STANDALONE_FROZEN_SOURCE_SECTION} section` } });
+    });
+  });
+
+  it("reads back a registered authority under its descriptor, and one registered before descriptors under none", () => {
+    const stored = JSON.parse(serializeStandaloneReviewAuthority(fixture(protocol).authority));
+    expect(value(parseStandaloneReviewAuthority(stored))).toMatchObject({ schemaVersion: 2, reviewerProtocol: descriptor });
+    const { reviewer_protocol: _none, ...unversioned } = stored;
+    const historical = value(parseStandaloneReviewAuthority({ ...unversioned, schema_version: 1 }));
+    expect(historical.schemaVersion).toBe(1);
+    expect(historical).not.toHaveProperty("reviewerProtocol");
+  });
+
+  it("retains a Finding under its origin's role and reads it back whole, a historical one in the flat form it always had", () => {
+    const [row] = value(prepareStandaloneLineageSource(completed(fixture(protocol),
+      [written({ severity: "advisory", file: "src/a.ts", line: 1, claim: "current", reason: "clearer" })]).done.result, "/owned/current")).inventory;
+    if (row === undefined) throw new Error("one retained row expected");
+    const current = findingOf(row);
+    const historical: Finding = { id: current.id, agent: "old-name", severity: "advisory", file: null, line: null, claim: "historical" };
+    for (const finding of [{ ...current, agent: "old-name" }, historical]) {
+      const retained = storedFinding(finding, "code-reviewer");
+      expect("draft" in retained).toBe(finding.protocolVersion !== undefined);
+      expect(findingOf({ ...row, finding: retained })).toEqual({ ...finding, agent: "code-reviewer" });
     }
   });
 

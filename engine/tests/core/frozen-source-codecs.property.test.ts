@@ -80,8 +80,32 @@ describe("the frozen-source codecs", () => {
       "absent file 0 is malformed"],
     ["a file mode in an independent review", { schemaVersion: 1, headRevision: HEAD, files: [executable] }, "file 0 is malformed"],
     ["a successor file without its mode", { schemaVersion: 2, headRevision: HEAD, files: [{ ...executable, mode: undefined }] }, "file 0 is malformed"],
+    ["a successor file its digest does not name", { schemaVersion: 2, headRevision: HEAD, files: [{ ...executable, contentBase64: "dHdvCg==" }] },
+      "file 0 content differs from its digest or length"],
     ["a successor file kept as text", { schemaVersion: 2, headRevision: HEAD, files: [{ ...file, mode: "100644" }] }, "file 0 is malformed"],
   ])("refuses a standalone section with %s", (_name, raw, error) => {
     expect(parseStandaloneFrozenSource(raw)).toEqual({ ok: false, error: `standalone-frozen-source ${error}` });
+  });
+
+  // Each entry is the good one with a single fact wrong, so no check stands only behind another.
+  const asBase64 = frozenSourceFile("a.ts", Uint8Array.from([0xff]));
+  it.each<[string, unknown, string]>([
+    ["is nothing", null, "has an invalid or duplicate path"],
+    ["names its path with a number", { ...file, path: 5 }, "has an invalid or duplicate path"],
+    ["names a blank path", { ...file, path: " " }, "has an invalid or duplicate path"],
+    ["is of a kind no file has", { ...asBase64, kind: "link" }, "is malformed"],
+    ["has a field no file has", { ...file, note: "x" }, "is malformed"],
+    ["has content that is not text", { ...file, content: 1 }, "is malformed"],
+    ["has a digest that is not text", { ...file, digest: 7 }, "is malformed"],
+    ["has a digest that is not SHA-256", { ...file, digest: "abc" }, "is malformed"],
+    ["has a length that is not a number", { ...file, byteLength: "4" }, "is malformed"],
+    ["has a fractional length", { ...file, byteLength: 1.5 }, "is malformed"],
+    ["has a negative length", { ...file, byteLength: -1 }, "is malformed"],
+    ["has another length", { ...file, byteLength: 5 }, "content differs from its digest or length"],
+    ["has base64 no encoder writes", { ...asBase64, contentBase64: "/w" },
+      "content differs from its digest or length"],
+  ])("refuses a file entry that %s", (_name, entry, error) => {
+    expect(parseStandaloneFrozenSource({ schemaVersion: 1, headRevision: HEAD, files: [entry] }))
+      .toEqual({ ok: false, error: `standalone-frozen-source file 0 ${error}` });
   });
 });

@@ -1024,7 +1024,7 @@ export function reviewRunError(
     return `${label} current review requires supported descriptor, workspace and slots`;
   }
   /** What this run's evidence and drafts are stored under; undefined on a historical run. */
-  const evidenceVersion = current && descriptor.ok ? evidenceVersionOf(descriptor.value) : undefined;
+  const evidenceVersion = descriptor.ok ? evidenceVersionOf(descriptor.value) : undefined;
   if (Object.hasOwn(run, "subject_digest") && (!current || parseSubjectDigest(run.subject_digest) === null)) {
     return `${label}.subject_digest must be a lowercase SHA-256 digest on a current review`;
   }

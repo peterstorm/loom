@@ -39,6 +39,7 @@ import {
   type VerifiedIndexInstallation,
   type VerifiedTemporaryIndex,
 } from "../../src/core/remediation-machine";
+import { REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, WAVE_REVIEWER_PROTOCOL_V5 } from "../../src/core/reviewer-contract";
 import { serializeAdjudicatedStandaloneReview } from "../../src/core/standalone-review-records";
 import {
   createCandidateRepositoryWitness,
@@ -454,6 +455,18 @@ describe("canonical remediation authority and path algebra", () => {
     };
     publicationDrift.sourcePublicationAuthority.publicationReceipt.artifacts[0]!.digest = digest(998);
     expect(parseRemediationPathAuthority(publicationDrift).ok).toBe(false);
+  });
+
+  it("reads a schema-2 result under each protocol a standalone review registers, and under no other", () => {
+    const authority = jsonRoundTrip(registeredAuthority()) as Record<string, unknown> & { sourceResultJson: string };
+    const { schema_version: _one, ...result } = JSON.parse(authority.sourceResultJson) as Record<string, unknown>;
+    const refusedAt = (reviewer_protocol: unknown): string | null => {
+      const parsed = parseRemediationPathAuthority({ ...authority, sourceResultJson: JSON.stringify({ schema_version: 2, reviewer_protocol, ...result }, null, 2) });
+      return parsed.ok ? null : parsed.error.field;
+    };
+    // The result itself is read; only the publication, which named the original bytes, no longer matches.
+    for (const protocol of [REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6]) expect(refusedAt(protocol)).toBe("sourcePublicationAuthority");
+    for (const protocol of [WAVE_REVIEWER_PROTOCOL_V5, { ...REVIEWER_PROTOCOL_V6, version: 7 }, null]) expect(refusedAt(protocol)).toBe("sourceResultJson");
   });
 
   it("rejects self-consistent caller publication JSON unless trusted LC-2 authority resolves it", () => {

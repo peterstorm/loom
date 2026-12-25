@@ -94,6 +94,38 @@ describe("current Finding stored authority", () => {
     expect(views.critical).toEqual(["  preserved\n  claim "]);
     expect(recoverViewOnlyClaims(findings, [], views)).toEqual([]);
   });
+
+  const legacyDraft = { severity: "critical", file: null, line: null, claim: " a  b " } as const;
+
+  it("attributes only a valid current draft, and a historical one as it was given", () => {
+    expect(() => attributeFindings([{ ...currentDraft(), claim: "" }], "code-reviewer")).toThrow("finding attribution requires a valid current draft");
+    expect(attributeFindings([legacyDraft], "code-reviewer")).toEqual([{ ...legacyDraft, id: "code-reviewer-1", agent: "code-reviewer" }]);
+  });
+
+  it("freezes a current Finding when it is attributed and when it is loaded", () => {
+    const attributed = attributeFindings([currentDraft()], "code-reviewer");
+    expect(attributed.map(Object.isFrozen)).toEqual([true]);
+    expect(parseStoredFindings(JSON.parse(JSON.stringify(attributed))).map(Object.isFrozen)).toEqual([true]);
+  });
+
+  it("keeps a stored current Finding's agent exactly, and trims a historical one's", () => {
+    const [current] = attributeFindings([currentDraft()], "code-reviewer");
+    const agent = " code-reviewer ";
+    expect(parseStoredFindings([{ ...current, agent }, { ...legacyDraft, id: "code-reviewer-2", agent }]).map((finding) => finding.agent))
+      .toEqual([agent, "code-reviewer"]);
+  });
+
+  it("reads an unstamped resolution's votes as its Finding's protocol was: a current one exactly, a historical one leniently", () => {
+    const resolvedAs = (stored: Finding | undefined, vote: object) => parseStoredResolutions([{ finding: stored, resolution: {
+      kind: "resolved_by_remediation", generation: 2, packet_id: PACKET, head_sha: HEAD, expected_agents: ["code-reviewer"],
+      assessments: [{ agent: "code-reviewer", finding_id: stored?.id, verdict: "resolved_by_remediation", reason: " verified ", ...vote }],
+    } }]).map(({ resolution }) => resolution.assessments.map(({ reason }) => reason));
+    const [current] = attributeFindings([currentDraft()], "code-reviewer");
+    const [legacy] = attributeFindings([legacyDraft], "code-reviewer");
+    expect(resolvedAs(current, {})).toEqual([[" verified "]]);
+    expect(resolvedAs(current, { note: "x" })).toEqual([]);
+    expect(resolvedAs(legacy, { note: "x" })).toEqual([["verified"]]);
+  });
 });
 
 // Branded as the smart constructors would mint them. The malformed cases below

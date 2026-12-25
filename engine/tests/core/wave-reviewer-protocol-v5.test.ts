@@ -29,6 +29,7 @@ import {
   WAVE_REVIEWER_PROTOCOL_V5,
   parseReviewerProtocolDescriptorFor,
   parseWaveReviewerProtocolDescriptor,
+  waveRequestProtocol,
   waveReviewerPayloadSchemaV5For,
 } from "../../src/core/reviewer-contract";
 import { sha256Hex } from "../../src/core/digest";
@@ -326,6 +327,9 @@ describe("a v5 packet proves its own request schema", () => {
     for (const descriptor of [WAVE_REVIEWER_PROTOCOL_V5, REVIEWER_PROTOCOL_V6]) {
       expect(joinWavePacket(wavePacket(priors, descriptor, 1), priors, 1, descriptor).ok).toBe(true);
       expect(joinWavePacket(wavePacket(priors.slice(0, 1), descriptor, 1), priors, 1, descriptor).ok).toBe(false);
+      // The authority section names both priors; only the roster the schema was built over leaves one out.
+      const shortRoster = value(buildReviewerContextPacket(wavePacketInput(priors, 1), waveRequestProtocol(descriptor, [priors[0]!.id])));
+      expect(joinWavePacket(shortRoster, priors, 1, descriptor)).toMatchObject({ ok: false, error: { code: "authority-mismatch", path: "/subject" } });
     }
   });
 });

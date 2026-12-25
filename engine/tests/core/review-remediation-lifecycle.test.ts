@@ -4,9 +4,9 @@ import fc from "fast-check";
 import { readFileSync } from "node:fs";
 import {
   REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_WIRE_CONTRACT_EXAMPLE_V6, WAVE_REVIEWER_PROTOCOL_V5,
-  reviewerDraftV2Schema, reviewerDraftV6Schema,
+  REVIEWER_PAYLOAD_LIMITS, reviewerDraftV2Schema, reviewerDraftV6Schema,
 } from "../../src/core/reviewer-contract";
-import { attributeFindings, claimsOfSeverity, preserveAcceptedReviewRunFindings } from "../../src/core/findings";
+import { attributeFindings, claimsOfSeverity, preserveAcceptedReviewRunFindings, reviewRunError } from "../../src/core/findings";
 import { storedNotAssessed } from "../fixtures/stored-not-assessed";
 import type { CitedReviewRun, CitedReviewRunEvidence, CurrentReviewRun, UncitedReviewRunEvidence } from "../../src/core/findings-shape";
 
@@ -182,6 +182,20 @@ describe("a v6 run's cited ledger through staging, finalization and reload (ADR-
     expect(recordReviewRunEvidence(uncited, PACKET, 3, citedEvidence(uncited, AGENTS[0], "still_present")).ok).toBe(false);
   });
 
+  it("stages no v6 evidence that holds one uncited verdict or one uncited finding, and drops neither", () => {
+    const task = citedLifecycleTask();
+    const cited = citedEvidence(task, AGENTS[0], "still_present");
+    const uncited = currentEvidence(task, AGENTS[0], "still_present", 1);
+    expect(recordReviewRunEvidence(task, PACKET, 3, cited).ok).toBe(true);
+    for (const mixed of [
+      { ...cited, prior_assessments: uncited.prior_assessments },
+      { ...cited, new_findings: [...cited.new_findings, ...uncited.new_findings] },
+    ]) {
+      expect(recordReviewRunEvidence(task, PACKET, 3, mixed as unknown as CitedReviewRunEvidence))
+        .toEqual({ ok: false, error: "current review requires current evidence" });
+    }
+  });
+
   type StoredRun = { reviewer_protocol: unknown; evidence: [{ protocolVersion: number;
     prior_assessments: [Record<string, unknown>]; new_findings: [Record<string, unknown>] }] };
   it.each<[string, (run: StoredRun) => void]>([
@@ -190,6 +204,11 @@ describe("a v6 run's cited ledger through staging, finalization and reload (ADR-
     ["a not_assessed vote", (run) => { run.evidence[0].prior_assessments[0] = { ...storedNotAssessed("code-reviewer-1") }; }],
     ["a finding stored as uncited", (run) => { run.evidence[0].new_findings[0].protocolVersion = 2; }],
     ["evidence stored as uncited", (run) => { run.evidence[0].protocolVersion = 2; }],
+    ["a field no evidence has", (run) => { Object.assign(run.evidence[0], { note: "x" }); }],
+    ["more findings than one payload may hold", (run) => {
+      const [found] = run.evidence[0].new_findings;
+      Object.assign(run.evidence[0], { new_findings: Array.from({ length: REVIEWER_PAYLOAD_LIMITS.findings + 1 }, () => found) });
+    }],
     ["a run said to be a v5 one", (run) => { run.reviewer_protocol = WAVE_REVIEWER_PROTOCOL_V5; }],
   ])("refuses at load a staged v6 run with %s", (_name, corrupt) => {
     const task = citedLifecycleTask();
@@ -212,6 +231,48 @@ describe("a v6 run's cited ledger through staging, finalization and reload (ADR-
     expect(parseTaskGraph(structuredClone(raw)).ok).toBe(true);
     corrupt(raw.tasks[0].resolved_findings[0].resolution);
     expect(parseTaskGraph(raw).ok).toBe(false);
+  });
+});
+
+describe("what a stored Review Run must be before anything reads it", () => {
+  const errorOf = (task: Task, run: object): string | null =>
+    reviewRunError(JSON.parse(JSON.stringify(run)), task.review_generation, task.findings, "review_run");
+
+  it("refuses a current run that lacks a supported descriptor, its Wave Gate run, its workspace or its slots", () => {
+    const task = currentLifecycleTask(3);
+    const run = task.review_run!;
+    expect(errorOf(task, run)).toBeNull();
+    for (const lacking of [
+      { reviewer_protocol: { ...REVIEWER_PROTOCOL_V6, version: 7 } }, { wave_gate_run_id: "not a run id" },
+      { workspace_scope: undefined }, { slot_authority: undefined },
+    ]) {
+      expect(errorOf(task, { ...run, ...lacking }), Object.keys(lacking)[0])
+        .toBe("review_run current review requires supported descriptor, workspace and slots");
+    }
+  });
+
+  it("refuses a current draft whose file the run's workspace does not hold", () => {
+    const task = citedLifecycleTask();
+    const evidence = citedEvidence(task, AGENTS[0], "still_present");
+    const naming = (file: string) => errorOf(task, { ...task.review_run!, evidence: [{ ...evidence, new_findings: evidence.new_findings.map((draft) => ({ ...draft, file })) }] });
+    expect(naming("src/x.ts")).toBeNull();
+    expect(naming("src/elsewhere.ts")).toBe("review_run.evidence[0].new_findings must be well-formed draft findings");
+  });
+
+  it("refuses in a historical run what only a current one could have written, and a draft that is none", () => {
+    const task = start();
+    const run = task.review_run!;
+    const evidence = { agent: AGENTS[0], new_findings: [{ severity: "advisory", claim: "vague", file: null, line: null }],
+      prior_assessments: run.prior_finding_ids.map((finding_id) => ({ finding_id, verdict: "still_present", reason: "checked" })) };
+    const holding = (changed: object) => errorOf(task, { ...run, evidence: [{ ...evidence, ...changed }] });
+    expect(holding({})).toBeNull();
+    for (const field of [{ protocolVersion: 2 }, { request_id: "request:first:1" }, { context_digest: "c".repeat(64) }]) {
+      expect(holding(field), Object.keys(field)[0]).toBe("review_run.evidence[0] protocol must match Review Run authority");
+    }
+    const [currentDraft] = currentEvidence(currentLifecycleTask(1), AGENTS[0], "still_present", 1).new_findings;
+    for (const draft of [currentDraft, { severity: "advisory" }, null]) {
+      expect(holding({ new_findings: [draft] })).toBe("review_run.evidence[0].new_findings must be well-formed draft findings");
+    }
   });
 });
 

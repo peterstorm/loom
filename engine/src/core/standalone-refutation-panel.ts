@@ -119,11 +119,7 @@ export function canonicalStandalonePanelFindingAuthority(
   criticals: readonly Finding[],
 ): readonly StandalonePanelFindingAuthority[] {
   return Object.freeze(criticals.map((finding): StandalonePanelFindingAuthority => {
-    if (finding.protocolVersion !== undefined) {
-      const projected = projectFindingForPanel(STANDALONE_REVIEW_SUBJECT, finding);
-      if (projected.protocolVersion === undefined) throw new Error("current panel projection lost its protocol invariant");
-      return projected;
-    }
+    if (finding.protocolVersion !== undefined) return projectFindingForPanel(STANDALONE_REVIEW_SUBJECT, finding);
     return Object.freeze({
     id: `${STANDALONE_REVIEW_SUBJECT}:${finding.id}`,
     taskId: STANDALONE_REVIEW_SUBJECT,

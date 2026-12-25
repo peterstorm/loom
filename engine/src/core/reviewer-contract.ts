@@ -126,10 +126,7 @@ export type ReviewerEvidence = z.infer<typeof evidenceSchema>;
 const basisSchema = basisOver(evidenceSchema, reference);
 export type FindingBasis = z.infer<typeof basisSchema>;
 
-const isCanonicalReviewPath = (path: string): boolean => {
-  const parsed = parseReviewPath(path);
-  return parsed.ok && parsed.value === path;
-};
+const isCanonicalReviewPath = (path: string): boolean => parseReviewPath(path).ok;
 const location = {
   file: reference.refine(isCanonicalReviewPath).describe(`1–${REVIEWER_PAYLOAD_LIMITS.reference} UTF-8 bytes; canonical parseReviewPath repository-relative POSIX path; must belong to issued frozen scope (checked by ingress).`).nullable(),
   line: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).nullable(),

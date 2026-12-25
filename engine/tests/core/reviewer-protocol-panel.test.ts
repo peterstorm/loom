@@ -117,6 +117,24 @@ describe("current brief and independently frozen parent authority refuse downgra
     expect(parseCurrentBriefFinding(entry).ok).toBe(false);
   });
 
+  it("reads back exactly the entry it projected, and nothing that is not a brief entry of a versioned Finding", () => {
+    const projected = projectFindingForPanel("T1", current());
+    const entry = JSON.parse(JSON.stringify(projected));
+    expect(value(parseCurrentBriefFinding(entry))).toEqual(projected);
+    const { protocolVersion: _version, ...unversioned } = entry;
+    // A stored Finding's own provenance is well formed, and still no part of a brief.
+    const stored = { ...entry, review_generation: 1, review_packet_id: "a".repeat(64) };
+    for (const raw of [null, "T1:code-reviewer-1", [entry], unversioned, stored, { ...entry, extra: true }]) {
+      expect(parseCurrentBriefFinding(raw)).toEqual({ ok: false, errors: ["current Finding must be an exact versioned data record"] });
+    }
+    expect(parseCurrentBriefFinding({ ...entry, claim: "" }))
+      .toEqual({ ok: false, errors: ["current Finding draft or nested basis is malformed"] });
+  });
+
+  it("projects no current Finding that is not a valid one", () => {
+    expect(() => projectFindingForPanel("T1", { ...current(), claim: "" })).toThrow("current panel projection requires a valid Finding");
+  });
+
   it("refuses changed or wholly stripped basis against parent projection even with recomputed self-digests", () => {
     const aggregate: StandaloneReviewAggregate = { schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V2,
       runId: "run.source", subjectId: "standalone-review", scope: ["src/x.ts"], reviewerEvidence: [], findings: [current()] };
@@ -168,5 +186,12 @@ describe("current brief and independently frozen parent authority refuse downgra
     expect(value(parsed(hostile)).outcomes.map(({ claim }) => claim)).toEqual([hostile]);
     const trimmed = parsed(hostile.trim());
     expect(!trimmed.ok && trimmed.errors.join("\n")).toContain("claim does not match canonical panel finding");
+  });
+
+  it("reads a historical claim without the padding around it, whose canonical form never had any", () => {
+    const panelFindings = canonicalStandalonePanelFindings([legacy]);
+    const parsed = (claim: string) => parseStandalonePanelOutcomes(survivingOutcome(legacy, claim, 2), [legacy], panelFindings, lenses);
+    expect(value(parsed("\n old  claim ")).outcomes.map(({ claim }) => claim)).toEqual(["old  claim"]);
+    expect(parsed("another claim").ok).toBe(false);
   });
 });

@@ -12,13 +12,16 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { CITABLE_REQUIREMENTS_SECTION, issuedCitableSource } from "../../src/core/citable-source";
 import {
-  buildReviewerContextPacket, encodeByteSection, parseContextPacket, type ByteSection, type ContextPacket, type ReviewerContextPacketV2,
+  buildReviewerContextPacket, encodeByteSection, parseContextPacket, type ByteSectionInput, type ContextPacket, type ReviewerContextPacketV2,
 } from "../../src/core/context-packets";
-import { sha256Hex } from "../../src/core/digest";
+import { artifactDigestOfBytes, sha256Hex } from "../../src/core/digest";
 import type { Finding } from "../../src/core/findings";
 import { frozenSourceFile } from "../../src/core/frozen-source-file";
+import { parseArtifactByteLength, parseOrchestrationRunId, parseRequestId } from "../../src/core/orchestration-contract";
 import { renderStandaloneFrozenSource, renderSuccessorFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
-import { subjectPriorFindings, parseReviewerEvidence, resolveIssuedTaskReviewFindings } from "../../src/core/review-output";
+import {
+  parseIssuedReviewerProtocol, parseReviewerEvidence, resolveIssuedTaskReviewFindings, subjectPriorFindings, type IssuedWaveReviewerProtocol,
+} from "../../src/core/review-output";
 import {
   CITATION_FORMS, REVIEWER_IMPACT_RUBRIC_V1, REVIEWER_PAYLOAD_LIMITS, REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_WIRE_CONTRACT_EXAMPLE_V6,
   WAVE_REVIEWER_PROTOCOL_V4, WAVE_REVIEWER_PROTOCOL_V5, evidenceVersionOf, parseReviewerProtocolDescriptorFor, parseWaveReviewerProtocolDescriptor,
@@ -27,6 +30,7 @@ import {
 import { parseSpec } from "../../src/core/parse-spec";
 import { issuedWaveReview, joinWavePacket, priorsOf, wavePacket, wavePacketInput, type IssuedSource } from "../fixtures/issued-wave-review";
 import { value } from "../fixtures/parse-result";
+import { publishReviewerRequest } from "../fixtures/reviewer-publication";
 import { CANONICAL_SPEC } from "../fixtures/spec-index-fixture";
 
 const json = (raw: unknown) => new TextEncoder().encode(JSON.stringify(raw));
@@ -73,6 +77,10 @@ describe("the v6 contract", () => {
     expect(value(parseWaveReviewerProtocolDescriptor(stored))).toEqual(REVIEWER_PROTOCOL_V6);
     expect(value(parseReviewerProtocolDescriptorFor("standalone-review", stored))).toEqual(REVIEWER_PROTOCOL_V6);
     expect([REVIEWER_PROTOCOL_V2, WAVE_REVIEWER_PROTOCOL_V4, WAVE_REVIEWER_PROTOCOL_V5, REVIEWER_PROTOCOL_V6].map(evidenceVersionOf)).toEqual([2, 2, 2, 6]);
+  });
+
+  it("issues no request under a descriptor version it does not have", () => {
+    expect(() => waveRequestProtocol({ ...REVIEWER_PROTOCOL_V6, version: 7 } as never, [])).toThrow(/unreachable reviewer descriptor version/);
   });
 
   it.each<[string, unknown]>([
@@ -246,6 +254,29 @@ describe("admission of a v6 payload", () => {
       message: "the reviewer packet carries no readable frozen source to check citations against: it carries none" } });
   });
 
+  it("refuses a payload its schema refuses as that defect, and one that only leaves a prior out as that omission", () => {
+    const issued = issuedWaveReview(priors, 1, REVIEWER_PROTOCOL_V6, SOURCE);
+    expect(parseReviewerEvidence(issued, answer({ [first]: fixed(LINE), [second]: fixed() }))).toMatchObject({ ok: false, error: {
+      code: "invalid-payload", path: `/prior_findings/${second}/fixedAt/0`, message: expect.stringContaining("the issued Wave v6 schema") } });
+    expect(parseReviewerEvidence(issued, answer({ [first]: fixed(LINE) }))).toMatchObject({ ok: false, error: {
+      code: "omitted-prior-findings", path: "/prior_findings", omitted: [second] } });
+  });
+
+  it("resolves no Task's findings from a standalone review's authority", () => {
+    const packet = value(buildReviewerContextPacket({ requestId: value(parseRequestId("request:standalone")), role: "code-reviewer", requiredSkill: "none", variableContext: [],
+      fixedContext: [value(encodeByteSection("standalone-review-authority", JSON.stringify({ runId: "run.standalone", scope: ["src/a.ts"], role: "code-reviewer", attempt: 1 }))),
+        value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, renderStandaloneFrozenSource("a".repeat(40), [frozenSourceFile("src/a.ts", Buffer.from("one\n"))])))],
+    }, standaloneRequestProtocol(REVIEWER_PROTOCOL_V6)));
+    const runId = value(parseOrchestrationRunId("run.standalone"));
+    const authority = value(parseIssuedReviewerProtocol({ packet, request: publishReviewerRequest(packet, { runId, program: "standalone-review", attempt: 1 }),
+      registration: { schemaVersion: 2, runId, program: "standalone-review", reviewerProtocol: REVIEWER_PROTOCOL_V6 },
+      subject: { kind: "standalone-review", runId, scope: ["src/a.ts"] } }));
+    const report = json({ schemaVersion: 6, kind: "standalone-review", findings: [] });
+    expect(parseReviewerEvidence(authority, report).ok).toBe(true);
+    expect(resolveIssuedTaskReviewFindings(authority as unknown as IssuedWaveReviewerProtocol, report))
+      .toEqual({ kind: "evidence-failed", agent: "code-reviewer", message: "Task evidence requires issued Wave authority" });
+  });
+
   it("refuses the same verdict in the v5 spelling", () => {
     expect(resolve(priors, 1, json({ schemaVersion: 5, kind: "wave-review", findings: [],
       prior_findings: { [first]: { verdict: "still_present", reason: "src/a.ts:2" }, [second]: { verdict: "still_present", reason: "src/a.ts:2" } } })).kind).toBe("evidence-failed");
@@ -281,7 +312,7 @@ describe("admission of a v6 payload", () => {
 });
 
 describe("the citable source of a packet", () => {
-  const frozenIn = (sections: readonly ByteSection[]): ReviewerContextPacketV2 => {
+  const frozenIn = (sections: readonly ByteSectionInput[]): ReviewerContextPacketV2 => {
     const input = wavePacketInput([], 1);
     const packet = value(buildReviewerContextPacket({ ...input, fixedContext: [input.fixedContext[0]!, ...sections] }, standaloneRequestProtocol(REVIEWER_PROTOCOL_V6)));
     if (packet.schemaVersion !== 2) throw new Error("expected a schema-2 reviewer packet");
@@ -313,7 +344,12 @@ describe("the citable source of a packet", () => {
     expect([...source.priorFiles]).toEqual([[priors[0]!.id, "lib/moved.ts"], [priors[1]!.id, null]]);
   });
 
-  it.each<[string, readonly ByteSection[], string]>([
+  const IDS = JSON.stringify({ schemaVersion: 1, ids: ["FR-001"] });
+  /** A section of exactly these bytes, which may be no text at all. */
+  const sectionOf = (label: string, bytes: Uint8Array): ByteSectionInput =>
+    ({ label, bytes, digest: artifactDigestOfBytes(bytes), byteLength: value(parseArtifactByteLength(bytes.byteLength)) });
+
+  it.each<[string, readonly ByteSectionInput[], string]>([
     ["no frozen source", [], `${NO_SOURCE}it carries none`],
     ["the other review's frozen source", [section("wave-frozen-source", {})], `${NO_SOURCE}it carries none`],
     ["a frozen source without files", [section(STANDALONE_FROZEN_SOURCE_SECTION, { schemaVersion: 1, headRevision: "a" })],
@@ -332,6 +368,10 @@ describe("the citable source of a packet", () => {
       `${NO_SOURCE}standalone-frozen-source is not UTF-8 JSON (SyntaxError)`],
     ["requirements that are not JSON", [frozen, value(encodeByteSection(CITABLE_REQUIREMENTS_SECTION, "not JSON"))],
       `${NO_IDS}citable-requirements is not UTF-8 JSON (SyntaxError)`],
+    ["requirements behind a byte order mark, which is no part of JSON", [frozen, value(encodeByteSection(CITABLE_REQUIREMENTS_SECTION, `\ufeff${IDS}`))],
+      `${NO_IDS}citable-requirements is not UTF-8 JSON (SyntaxError)`],
+    ["requirements with a byte that is not UTF-8", [frozen, sectionOf(CITABLE_REQUIREMENTS_SECTION, Buffer.from(IDS.replace("FR-001", "FR-\u00ff"), "latin1"))],
+      `${NO_IDS}citable-requirements is not UTF-8 JSON (TypeError)`],
   ])("is refused for %s, never read as less than was issued", (_name, sections, error) => {
     expect(issuedCitableSource(frozenIn(sections), standalone)).toEqual({ ok: false, error });
   });

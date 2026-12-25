@@ -37,8 +37,6 @@ export function frozenSourceFile(path: string, bytes: Uint8Array | null): Frozen
 /** A read entry beside the bytes it was proved to hold, null for an absent file. */
 export type ProvedFrozenFile = Readonly<{ file: FrozenSourceFile; bytes: Uint8Array | null }>;
 
-const CONTENT_KEYS = { text: "content", binary: "contentBase64" } as const;
-
 /** An entry of a section's file list whose path is known to be one. */
 export type FrozenFileEntry = Readonly<Record<string, unknown>> & Readonly<{ path: string }>;
 const namesPath = (entry: unknown): entry is FrozenFileEntry =>
@@ -72,10 +70,10 @@ export function parseFrozenSourceFile(entry: FrozenFileEntry, index: number, sou
       ? { ok: true, value: { file: frozenSourceFile(path, null), bytes: null } }
       : failed(`absent file ${index} is malformed`);
   }
-  if (kind !== "text" && kind !== "binary") return failed(`file ${index} is malformed`);
-  const contentKey = CONTENT_KEYS[kind];
+  const contentKey = kind === "text" ? "content" : "contentBase64";
   const content = entry[contentKey];
-  if (!hasExactPlainKeys(entry, ["path", "kind", "digest", "byteLength", contentKey]) || typeof content !== "string" ||
+  if ((kind !== "text" && kind !== "binary") ||
+      !hasExactPlainKeys(entry, ["path", "kind", "digest", "byteLength", contentKey]) || typeof content !== "string" ||
       typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest) ||
       typeof byteLength !== "number" || !Number.isSafeInteger(byteLength) || byteLength < 0) {
     return failed(`file ${index} is malformed`);

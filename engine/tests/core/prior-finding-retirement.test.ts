@@ -1,6 +1,8 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { priorFindingRetires } from "../../src/core/findings";
+import { keyedCitedAssessments, parseCitedAssessment, parseStoredPriorAssessments } from "../../src/core/prior-assessment-ledger";
+import { REVIEWER_PAYLOAD_LIMITS } from "../../src/core/reviewer-contract";
 import { storedNotAssessed } from "../fixtures/stored-not-assessed";
 
 const vote = (agent: string, verdict: "resolved_by_remediation" | "still_present", reason = "checked") =>
@@ -92,5 +94,48 @@ describe("priorFindingRetires", () => {
       const votes = voters.map((agent) => vote(agent, "resolved_by_remediation"));
       expect(priorFindingRetires(owner, votes, "narrowed")).toBe(voters.includes(owner));
     }));
+  });
+});
+
+it("weighs no vote whose verdict it does not know, rather than counting it as an abstention", () => {
+  const unknownVerdict = { ...vote("code-reviewer", "still_present"), verdict: "waived" } as never;
+  expect(() => priorFindingRetires("code-reviewer", [unknownVerdict], "whole")).toThrow(/unreachable prior-assessment verdict/);
+});
+
+describe("a v6 run's stored ledger (ADR-0180)", () => {
+  const place = { kind: "line", file: "src/a.ts", line: 2 } as const;
+  const fix = { verdict: "resolved_by_remediation", reason: "  Fixed.\n", fixedAt: [place] } as const;
+  const dissent = { verdict: "still_present", reason: "Still there.", counterEvidence: [place] } as const;
+  const entry = { finding_id: "code-reviewer-1", ...fix };
+
+  it("keeps each verdict of a keyed roster, with its citations, under its key's Finding ID", () => {
+    const stored = keyedCitedAssessments({ "code-reviewer-2": dissent, "code-reviewer-1": fix });
+    expect(stored).toEqual([{ finding_id: "code-reviewer-2", ...dissent }, entry]);
+    expect(parseStoredPriorAssessments(JSON.parse(JSON.stringify(stored)), "cited")).toEqual(stored);
+  });
+
+  it.each<[string, unknown]>([
+    ["nothing", null],
+    ["text", "code-reviewer-1 is fixed"],
+    ["a list", [entry]],
+    ["a verdict without a Finding ID", fix],
+    ["a verdict under an empty Finding ID", { ...entry, finding_id: "" }],
+    ["a Finding ID without a verdict", { finding_id: "code-reviewer-1" }],
+    ["a verdict that lost its citations", { ...entry, fixedAt: undefined }],
+  ])("reads an entry that is %s as no assessment", (_name, raw) => {
+    expect(parseCitedAssessment(entry)).toEqual(entry);
+    expect(parseCitedAssessment(raw)).toBeNull();
+    expect(parseStoredPriorAssessments([entry, raw], "cited")).toBeNull();
+  });
+
+  it("holds at most the prior Findings a request may issue; only a historical ledger, written before the bound, may hold more", () => {
+    const bound = REVIEWER_PAYLOAD_LIMITS.priorFindings;
+    const judged = { finding_id: "code-reviewer-1", verdict: "still_present", reason: "Still there." };
+    const ledgerOf = (length: number, entry: unknown): readonly unknown[] => Array.from({ length }, () => entry);
+    for (const [protocol, one] of [["cited", entry], ["current", judged]] as const) {
+      expect(parseStoredPriorAssessments(ledgerOf(bound, one), protocol), protocol).toHaveLength(bound);
+      expect(parseStoredPriorAssessments(ledgerOf(bound + 1, one), protocol), protocol).toBeNull();
+    }
+    expect(parseStoredPriorAssessments(ledgerOf(bound + 1, judged), "historical")).toHaveLength(bound + 1);
   });
 });

@@ -222,12 +222,17 @@ export type BriefFinding = Readonly<{
 /** A brief Finding of the current reviewer protocols, whose draft is kept as exact data. */
 export type CurrentBriefFinding = Extract<BriefFinding, { protocolVersion: CurrentDraftFinding["protocolVersion"] }>;
 
-function projectCurrentFinding(taskId: string, finding: Extract<Finding, { protocolVersion: CurrentDraftFinding["protocolVersion"] }>): CurrentBriefFinding {
+/** A stored Finding of the current reviewer protocols. */
+type CurrentFinding = Extract<Finding, { protocolVersion: CurrentDraftFinding["protocolVersion"] }>;
+
+function projectCurrentFinding(taskId: string, finding: CurrentFinding): CurrentBriefFinding {
   const { id: _id, agent, review_generation: _generation, review_packet_id: _packet, ...draft } = finding;
   return Object.freeze({ ...draft, id: waveFindingId(taskId, finding), taskId, agent });
 }
 
 /** Shared current projection; callers retain their distinct historical entry points. */
+export function projectFindingForPanel(taskId: string, finding: CurrentFinding): CurrentBriefFinding;
+export function projectFindingForPanel(taskId: string, finding: Finding): BriefFinding;
 export function projectFindingForPanel(taskId: string, finding: Finding): BriefFinding {
   if (finding.protocolVersion !== undefined) {
     const [copy] = parseStoredFindings([finding]);

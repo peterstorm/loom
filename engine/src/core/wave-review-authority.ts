@@ -1,3 +1,4 @@
+import { match } from "ts-pattern";
 import { sha256Hex } from "./digest";
 import { rejudgeClaimsOf } from "./spec-rejudgement";
 import type {
@@ -1283,14 +1284,14 @@ function narrowedOwnerProblem(
 /**
  * The specification IDs a v6 reviewer may cite (ADR-0180): one section when
  * the run is a v6 one with a Spec Index, none otherwise, so an older run's
- * packets keep their bytes.
+ * packets keep their bytes. Text under a fixed label always encodes, so a
+ * refusal here is an engine defect: it throws.
  */
-function citableRequirementsSections(
-  protocol: RegisteredReviewerProtocol, specIndex: SpecIndexAvailability,
-): DomainResult<readonly ByteSection[], Readonly<{ message: string }>> {
-  if (protocol.reviewerProtocol?.version !== 6 || specIndex.kind !== "indexed") return { ok: true, value: [] };
-  const section = encodeByteSection(CITABLE_REQUIREMENTS_SECTION, renderCitableRequirements(specIndex.index));
-  return section.ok ? { ok: true, value: [section.value] } : section;
+function citableRequirementsSections(protocol: RegisteredReviewerProtocol, specIndex: SpecIndexAvailability): readonly ByteSection[] {
+  if (protocol.reviewerProtocol?.version !== 6 || specIndex.kind !== "indexed") return [];
+  return match(encodeByteSection(CITABLE_REQUIREMENTS_SECTION, renderCitableRequirements(specIndex.index)))
+    .with({ ok: true }, ({ value }) => Object.freeze([value]))
+    .otherwise((refused) => { throw new Error(`the ${CITABLE_REQUIREMENTS_SECTION} section did not encode: ${JSON.stringify(refused)}`); });
 }
 
 /**
@@ -1482,7 +1483,6 @@ export function prepareWaveReviewBatch(
   // batch rebuilt while it collects renders the same text.
   const settledTypes = settledTypesSections(registration.schemaVersion, graph.acceptance_contracts ?? []);
   const citableRequirements = citableRequirementsSections(registration, specCheckObservation.specIndex);
-  if (!citableRequirements.ok) return failure(citableRequirements.error.message);
 
   const subjects = waveReviewSubjects(issuedRosters);
   const requests: IssuedWaveReviewRequest[] = [];
@@ -1582,7 +1582,7 @@ export function prepareWaveReviewBatch(
       ...(ownerMapSection === null ? [] : [ownerMapSection]),
       ...(contractSurfaceSection === null ? [] : [contractSurfaceSection]),
       ...settledTypes,
-      ...(subject.taskId === null ? [] : citableRequirements.value),
+      ...(subject.taskId === null ? [] : citableRequirements),
       ...(decidedSection === null ? [] : [decidedSection.value]),
       ...(coverageSection === null ? [] : [coverageSection.value]),
     ];

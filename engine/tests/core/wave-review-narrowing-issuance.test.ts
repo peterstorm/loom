@@ -11,7 +11,7 @@ import { BASE_WAVE_REVIEW_AGENTS, parseNarrowedWaveReviewRoster } from "../../sr
 import type { CurrentReviewRun, Finding } from "../../src/core/findings-shape";
 import { captureKey } from "../../src/core/harness-capture";
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
-import { REVIEWER_PROTOCOL_V6 } from "../../src/core/reviewer-contract";
+import { REVIEWER_PROTOCOL_V6, WAVE_REVIEWER_PROTOCOL_V5, type ReviewerProtocolDescriptor } from "../../src/core/reviewer-contract";
 import type { NarrowedTaskReview, RegisteredWaveGateProgram } from "../../src/core/wave-gate-program";
 import { prepareExhaustedWaveGateRestart, sameRestartRegistration } from "../../src/core/wave-gate-replacement";
 import { prepareWaveReviewBatch, taskReviewScope } from "../../src/core/wave-review-authority";
@@ -23,6 +23,7 @@ import { exhaustedAtLastSlot } from "../fixtures/exhausted-review-run";
 import { findingId } from "../fixtures/finding-id";
 import { value } from "../fixtures/parse-result";
 import { observedWorkspace } from "../fixtures/reviewed-workspace";
+import { CANONICAL_SPEC } from "../fixtures/spec-index-fixture";
 import { activeWaveGateFixture, fileOf, protectedGraphFixture, siblingTaskFixture } from "../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 
@@ -32,6 +33,7 @@ afterEach(() => {
 });
 
 const PLAN = ".claude/plans/2026-11-18-narrowing.md";
+const SPEC = ".claude/plans/spec.md";
 const RUN = value(parseOrchestrationRunId("run.narrowing"));
 const DIGEST = "b".repeat(64);
 
@@ -53,8 +55,10 @@ const narrowedTo = (roles: readonly string[]): NarrowedTaskReview => {
     basis: { runId: "run.basis", authorityDigest: DIGEST, packetId: DIGEST, headSha: DIGEST } };
 };
 
-const registrationNarrowing = (roles: readonly string[]): RegisteredWaveGateProgram => ({
-  schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V6, kind: "wave-gate", input: { wave: 1 }, taskIds: ["T1"],
+const registrationNarrowing = (
+  roles: readonly string[], reviewerProtocol: ReviewerProtocolDescriptor = REVIEWER_PROTOCOL_V6,
+): RegisteredWaveGateProgram => ({
+  schemaVersion: 2, reviewerProtocol, kind: "wave-gate", input: { wave: 1 }, taskIds: ["T1"],
   authorityDigest: value(parseArtifactDigest(DIGEST)), narrowedReviews: [narrowedTo(roles)],
 });
 
@@ -64,12 +68,14 @@ const graphHolding = (task: Task): TaskGraph => protectedGraphFixture({
   active_wave_gate: activeWaveGateFixture({ runId: RUN, wave: 1, authorityDigest: DIGEST }),
 });
 
-function documents() {
+/** The observed plan and, when `specFile` names one, the canonical specification. */
+function documents(specFile: string | null = null) {
   const root = canonicalTempDir("loom-narrowing-issuance-");
   roots.push(root);
   mkdirSync(join(root, ".claude", "plans"), { recursive: true });
   writeFileSync(join(root, PLAN), "# Plan: narrowing\n");
-  return observeWaveSpecCheckDocuments({ specFile: null, planFile: PLAN, projectBoundary: { kind: "state-layout", root } });
+  if (specFile !== null) writeFileSync(join(root, specFile), CANONICAL_SPEC);
+  return observeWaveSpecCheckDocuments({ specFile, planFile: PLAN, projectBoundary: { kind: "state-layout", root } });
 }
 
 const workspace = (task: Task) => {
@@ -77,8 +83,8 @@ const workspace = (task: Task) => {
   return observedWorkspace("T1", scope, scope.map((path) => ({ path, bytes: Buffer.from(`// ${path}\n`) })));
 };
 
-const prepare = (graph: TaskGraph, registration: RegisteredWaveGateProgram, run = RUN) =>
-  prepareWaveReviewBatch(run, { ...registration, input: { wave: 1 } }, graph, 1, [workspace(graph.tasks[0]!)], documents());
+const prepare = (graph: TaskGraph, registration: RegisteredWaveGateProgram, run = RUN, specFile: string | null = null) =>
+  prepareWaveReviewBatch(run, { ...registration, input: { wave: 1 } }, graph, 1, [workspace(graph.tasks[0]!)], documents(specFile));
 
 describe("batch preparation refuses a narrowed review that leaves a prior Finding without its owner", () => {
   it("refuses a narrowing that omits the owner of an issued prior Finding on the derived roster", () => {
@@ -98,6 +104,28 @@ describe("batch preparation refuses a narrowed review that leaves a prior Findin
     const graph = graphHolding(taskHolding([ownedBy("code-reviewer")]));
     const batch = value(prepare(graph, registrationNarrowing(["code-reviewer", "comment-analyzer"])));
     expect(batch.subjects.map(({ role }) => role)).toEqual(["spec-check-invoker", "code-reviewer", "comment-analyzer"]);
+  });
+});
+
+describe("the specification IDs a batch's packets list as citable (ADR-0180)", () => {
+  /** What each packet of the batch lists, by role; null for a packet with no such section. */
+  const citableByRole = (specFile: string | null, protocol: ReviewerProtocolDescriptor) => {
+    const graph = { ...graphHolding(taskHolding([])), spec_file: specFile };
+    const batch = value(prepare(graph, registrationNarrowing(["code-reviewer", "comment-analyzer"], protocol), RUN, specFile));
+    return batch.packets.map(({ role, fixedContext }) => [role, fixedContext.filter(({ label }) => label === "citable-requirements")
+      .map(({ bytes }) => JSON.parse(Buffer.from(bytes.valueOf()).toString("utf8")).ids)]);
+  };
+  const none = [["spec-check-invoker", []], ["code-reviewer", []], ["comment-analyzer", []]];
+
+  it("lists every ID of the run's Spec Index to each Task reviewer of a v6 run, and to no spec check", () => {
+    const ids = ["FR-001", "FR-002", "AS-001", "AS-002", "OOS-001"];
+    expect(citableByRole(SPEC, REVIEWER_PROTOCOL_V6))
+      .toEqual([["spec-check-invoker", []], ["code-reviewer", [ids]], ["comment-analyzer", [ids]]]);
+  });
+
+  it("lists none in a run without a Spec Index, or under an older protocol, whose packets keep their bytes", () => {
+    expect(citableByRole(null, REVIEWER_PROTOCOL_V6)).toEqual(none);
+    expect(citableByRole(SPEC, WAVE_REVIEWER_PROTOCOL_V5)).toEqual(none);
   });
 });
 

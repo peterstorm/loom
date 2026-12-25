@@ -5,12 +5,15 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync, truncateSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
 import { standalonePayload } from "../../../fixtures/cited-review";
 import { captureStandaloneCliEvidence } from "../../../fixtures/standalone-cli-capture";
 import { disposeFixturePiSessions, withFixturePiSession } from "../../../fixtures/pi-session";
+import { encodeByteSection, type ByteSection } from "../../../../src/core/context-packets";
 import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
+import { STANDALONE_FROZEN_SOURCE_SECTION } from "../../../../src/core/standalone-frozen-source";
 import type { FacadeAction } from "../../../../src/handlers/helpers/programs/program-result";
 import { EMISSION_DESCRIPTOR_MARKER, parseEmissionDescriptor } from "../../../../src/core/issued-emission-capability";
 import { facadeParentEnvironment, type FacadeParent } from "../../../fixtures/facade-parent";
@@ -305,46 +308,91 @@ describe.sequential("actual standalone successor CLI lifecycle", { timeout: 60_0
     });
   });
 
+  /** A completed v1 run whose one reviewer needed its retry; `source` is the frozen source its packets hold, which the oldest runs never froze. */
+  async function legacyPredecessor(root: string, source: readonly ByteSection[] = []) {
+    const handles = await import("../../../../src/orchestration/run-directory-handle");
+    const shell = await import("../../../../src/handlers/helpers/programs/standalone");
+    const publication = await import("../../../../src/handlers/helpers/programs/request-publication");
+    const helpers = await import("../../../../src/handlers/helpers/programs/registration");
+    const publisher = await import("../../../../src/handlers/helpers/programs/standalone-disposition");
+    const { legacyStandaloneContext, standaloneFixtureRegistration } = await import("../../../fixtures/standalone-reviewer-protocol");
+    const { buildContextPacket } = await import("../../../../src/core/context-packets");
+    const { prepareStandaloneReview } = await import("../../../../src/core/standalone-review-preparation");
+    const machine = await import("../../../../src/core/standalone-review");
+    const checkpoint = await import("../../../../src/core/standalone-review-checkpoint");
+    const { resolveAgentPolicy, resolveModelProfile, lowerModelProfile } = await import("../../../../src/core/model-profiles");
+    const handle = value(handles.createRunDirectory(join(root, "runs"), "source"));
+    const agent = value(resolveAgentPolicy("code-reviewer")); const profile = value(resolveModelProfile(agent.profile));
+    const attempts = ([1, 2] as const).map(attempt => {
+      const identity = { runId: handle.runId, requestId: `request:legacy:${attempt}`, role: agent.agent, attempt, requiredSkill: agent.requiredSkill };
+      const legacy = legacyStandaloneContext(identity, ["a.ts"]);
+      const packet = value(buildContextPacket({ ...legacy, fixedContext: [...legacy.fixedContext, ...source] }));
+      return { packet, authority: { ...identity, slotId: "slot:legacy", program: "standalone-review", modelProfile: agent.profile,
+        harnessBinding: { pi: lowerModelProfile(profile, "pi"), claude: lowerModelProfile(profile, "claude-code") },
+        contextDigest: packet.digest, outputSlot: `transcripts/slot:legacy/attempt-${attempt}.raw` } };
+    });
+    const prepared = value(prepareStandaloneReview({ runId: handle.runId, explicitScope: ["a.ts"],
+      changedPaths: { unstaged: ["a.ts"], staged: [], committed: [], base_revision: null,
+        head_revision: spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim() },
+      reviewMetadata: { requested_kinds: ["types"], docs_only: false, source_or_test_changed: false, types_changed: false,
+        comments_changed: false, additions: 1, file_count: 1, new_structure: false, languages: ["TypeScript"] },
+      scopeSafety: [{ path: "a.ts", status: "safe" }], roster: [{ slotId: "slot:legacy", attempts: attempts.map(row => row.authority) }] }));
+    const registration = standaloneFixtureRegistration(prepared.authority); value(await handle.registerProgram(registration));
+    const batch = await publication.publishLegacyInitialBatch(handle, prepared.initialRequests.map(authority => ({ authority,
+      context: { digest: authority.contextDigest, slot: `contexts/${authority.contextDigest}.json` } })), attempts.map(row => row.packet), "standalone-review");
+    expect(batch.ok).toBe(true);
+    const awaiting = value(machine.reduceStandaloneReviewMachine(machine.startStandaloneReviewMachine(prepared.authority), { kind: "review-batch-published", runId: handle.runId }));
+    await handle.writeCheckpoint(checkpoint.serializeStandaloneReviewMachineState(awaiting));
+    value(await captureReviewedTranscript(handle, prepared.initialRequests[0], [...Buffer.from("Missing historical required markers")]));
+    const retried = await shell.resumeStandaloneFacade(handle, registration);
+    if (!retried.ok) throw Error(retried.message);
+    const retry = spawnBatch(retried.action).requests[0]!.authority;
+    expect(retry.attempt).toBe(2);
+    value(await captureReviewedTranscript(handle, retry, [...Buffer.from("### Machine Summary\nCRITICAL_COUNT: 0\nADVISORY_COUNT: 1\nADVISORY: exact original v1 assertion")]));
+    expect((await shell.resumeStandaloneFacade(handle, registration)).ok).toBe(true);
+    return { handles, shell, helpers, publisher, handle, retry };
+  }
+
+  it("refuses a v1 predecessor whose frozen source does not hold, rather than calling its bytes historically unknown", async () => {
+    const root = project(); await ownedSession(root, async () => {
+      await legacyPredecessor(root, [value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, "{}"))]);
+      const { readAuthenticatedStandaloneLineageSource } = await import("../../../../src/handlers/helpers/programs/standalone-source");
+      expect(await readAuthenticatedStandaloneLineageSource(join(root, "runs"), "source"))
+        .toEqual({ ok: false, message: expect.stringContaining(`${STANDALONE_FROZEN_SOURCE_SECTION} context section is malformed: `) });
+    });
+  });
+
+  it("proves a successor registered with its predecessor inline against the exact source that predecessor froze", async () => {
+    const root = project(); await ownedSession(root, async () => {
+      const f = await predecessor(root); const p = await policy(root, "source", "policy-zero", f.publisher);
+      const parsed = value(f.helpers.parseStandaloneStartInput(input(p)));
+      if (!("schemaVersion" in parsed)) throw Error("successor expected");
+      const prepared = await f.shell.prepareStandaloneSuccessorFacadeStart(join(root, "runs"), "inline", parsed);
+      if (!prepared.ok) throw Error(prepared.message);
+      const { registration, authority } = prepared.value;
+      const text = (section: ByteSection) => Buffer.from(section.bytes).toString();
+      const source = value(f.handles.openRegisteredRunDirectory(join(root, "runs"), "source"));
+      const [first] = value(source.readIssuedRequests()).filter(({ role }) => role === p.lineage.reviewers[0]);
+      const frozen = value(source.readContext(first!.contextDigest)).fixedContext.find(({ label }) => label === STANDALONE_FROZEN_SOURCE_SECTION);
+      if (frozen === undefined) throw Error("the predecessor froze its source");
+      // Earlier issuance carried each predecessor packet's exact bytes and its source, not references to them.
+      const inline = (predecessorSource: string) => registration.previousContexts.map(section => {
+        if (section.label === "predecessor-frozen-source") return value(encodeByteSection(section.label, predecessorSource));
+        const bytes = readFileSync(JSON.parse(text(section)).path);
+        return value(encodeByteSection(section.label, json({ encoding: "gzip-base64", contentBase64: gzipSync(bytes).toString("base64"), byteLength: bytes.length, digest: hash(bytes) })));
+      });
+      const { prepareStandaloneSuccessorSource } = await import("../../../../src/handlers/helpers/programs/standalone-source");
+      const proved = (contexts: readonly ByteSection[]) =>
+        prepareStandaloneSuccessorSource(parsed, "inline", registration.currentSource, authority.reviewers, undefined, contexts);
+      expect((await proved(inline(text(frozen)))).ok).toBe(true);
+      expect(await proved(inline(json({ kind: "historical-unknown", snapshot: p.lineage.snapshot }))))
+        .toEqual({ ok: false, message: "frozen predecessor source/context inventory differs from authenticated observations" });
+    });
+  });
+
   it("consumes genuine owned v1 issuance with honest unknown historical bytes/modes, while current modes and full fresh roster are frozen", async () => {
     const root = project(); await ownedSession(root, async () => {
-      const handles = await import("../../../../src/orchestration/run-directory-handle");
-      const shell = await import("../../../../src/handlers/helpers/programs/standalone");
-      const publication = await import("../../../../src/handlers/helpers/programs/request-publication");
-      const helpers = await import("../../../../src/handlers/helpers/programs/registration");
-      const publisher = await import("../../../../src/handlers/helpers/programs/standalone-disposition");
-      const { legacyStandaloneContext, standaloneFixtureRegistration } = await import("../../../fixtures/standalone-reviewer-protocol");
-      const { prepareStandaloneReview } = await import("../../../../src/core/standalone-review-preparation");
-      const machine = await import("../../../../src/core/standalone-review");
-      const checkpoint = await import("../../../../src/core/standalone-review-checkpoint");
-      const { resolveAgentPolicy, resolveModelProfile, lowerModelProfile } = await import("../../../../src/core/model-profiles");
-      const handle = value(handles.createRunDirectory(join(root, "runs"), "source"));
-      const agent = value(resolveAgentPolicy("code-reviewer")); const profile = value(resolveModelProfile(agent.profile));
-      const attempts = ([1, 2] as const).map(attempt => {
-        const identity = { runId: handle.runId, requestId: `request:legacy:${attempt}`, role: agent.agent, attempt, requiredSkill: agent.requiredSkill };
-        const packet = legacyStandaloneContext(identity, ["a.ts"]);
-        return { packet, authority: { ...identity, slotId: "slot:legacy", program: "standalone-review", modelProfile: agent.profile,
-          harnessBinding: { pi: lowerModelProfile(profile, "pi"), claude: lowerModelProfile(profile, "claude-code") },
-          contextDigest: packet.digest, outputSlot: `transcripts/slot:legacy/attempt-${attempt}.raw` } };
-      });
-      const prepared = value(prepareStandaloneReview({ runId: handle.runId, explicitScope: ["a.ts"],
-        changedPaths: { unstaged: ["a.ts"], staged: [], committed: [], base_revision: null,
-          head_revision: spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim() },
-        reviewMetadata: { requested_kinds: ["types"], docs_only: false, source_or_test_changed: false, types_changed: false,
-          comments_changed: false, additions: 1, file_count: 1, new_structure: false, languages: ["TypeScript"] },
-        scopeSafety: [{ path: "a.ts", status: "safe" }], roster: [{ slotId: "slot:legacy", attempts: attempts.map(row => row.authority) }] }));
-      const registration = standaloneFixtureRegistration(prepared.authority); value(await handle.registerProgram(registration));
-      const batch = await publication.publishLegacyInitialBatch(handle, prepared.initialRequests.map(authority => ({ authority,
-        context: { digest: authority.contextDigest, slot: `contexts/${authority.contextDigest}.json` } })), attempts.map(row => row.packet), "standalone-review");
-      expect(batch.ok).toBe(true);
-      const awaiting = value(machine.reduceStandaloneReviewMachine(machine.startStandaloneReviewMachine(prepared.authority), { kind: "review-batch-published", runId: handle.runId }));
-      await handle.writeCheckpoint(checkpoint.serializeStandaloneReviewMachineState(awaiting));
-      value(await captureReviewedTranscript(handle, prepared.initialRequests[0], [...Buffer.from("Missing historical required markers")]));
-      const retried = await shell.resumeStandaloneFacade(handle, registration);
-      if (!retried.ok) throw Error(retried.message);
-      const retry = spawnBatch(retried.action).requests[0]!.authority;
-      expect(retry.attempt).toBe(2);
-      value(await captureReviewedTranscript(handle, retry, [...Buffer.from("### Machine Summary\nCRITICAL_COUNT: 0\nADVISORY_COUNT: 1\nADVISORY: exact original v1 assertion")]));
-      expect((await shell.resumeStandaloneFacade(handle, registration)).ok).toBe(true);
+      const { handles, shell, helpers, publisher, handle, retry } = await legacyPredecessor(root);
       const before = readFileSync(join(handle.runDirectory, "result.json"));
       const p = await policy(root, "source", "policy-zero", publisher);
       expect(p.lineage.snapshot).toEqual([{ kind: "historical-unknown", path: "a.ts" }]);

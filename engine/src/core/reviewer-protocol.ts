@@ -390,17 +390,6 @@ export function parseStandaloneReviewerPayloadV3(rawBytes: Uint8Array): DomainRe
   return schemaRefusal("standalone v3", parsed.error.issues[0]);
 }
 
-/**
- * Whether a schema issue is only an issued prior Finding ID the payload's
- * keyed `roster` left out: a missing required key directly under
- * `prior_findings`. Any other issue is a defect of its own.
- */
-function isIssuedKeyOmission(roster: unknown, issued: ReadonlySet<string>, issue: SchemaIssue): boolean {
-  const [field, key] = issue.path;
-  if (issue.path.length !== 2 || field !== "prior_findings" || typeof key !== "string" || !issued.has(key)) return false;
-  return isRecord(roster) && !Object.hasOwn(roster, key);
-}
-
 /** All a decoder needs of a payload schema: its parse. */
 type PayloadSchema<P> = Readonly<{
   safeParse(payload: unknown):
@@ -425,11 +414,12 @@ function decodeUnder<P>(
     if (parsed.success) return success(parsed.data);
     const { issues } = parsed.error;
     const roster = isRecord(payload) ? payload.prior_findings : undefined;
-    const issuedIds = new Set(issued);
-    const defect = issues.find((issue) => !isIssuedKeyOmission(roster, issuedIds, issue));
-    // With no other defect, the roster is an object missing at least one issued key.
-    const omitted = defect === undefined && isRecord(roster) ? nonEmpty(issued.filter((id) => !Object.hasOwn(roster, id))) : null;
-    return omitted === null ? schemaRefusal(contract, defect ?? issues[0]) : failure(priorRosterOmission(omitted));
+    const missing = isRecord(roster) ? issued.filter((id) => !Object.hasOwn(roster, id)) : [];
+    // An omission is an issue at an issued key the roster does not have. Any other issue is a defect of its own.
+    const omissions = new Set(missing.map((id) => pointer(["prior_findings", id])));
+    const defect = issues.find(({ path }) => !omissions.has(pointer(path)));
+    const omitted = defect === undefined ? nonEmpty(missing) : null;
+    return omitted === null ? schemaRefusal(contract, defect) : failure(priorRosterOmission(omitted));
   } catch {
     // Never expose a dependency exception: it can contain the complete input.
     return rejected("invalid-payload", "Reviewer payload could not be inspected safely.");

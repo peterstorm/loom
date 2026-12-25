@@ -423,6 +423,11 @@ describe("authoritative generated wire contract", () => {
     expect(CITING_FIELDS.filter((field) => citationFormsText(field).includes(limited))).toEqual(["fixedAt", "counterEvidence"]);
     for (const field of ["fixedAt", "counterEvidence"] as const) expect(renderReviewerWireContract()).toContain(citationFormsText(field));
   });
+  it("says that a verdict takes a list of citations and a reference exactly one (ADR-0180)", () => {
+    const lists = CITING_FIELDS.filter((field) => citationFormsText(field).startsWith("a non-empty list of {"));
+    expect(lists).toEqual(["fixedAt", "counterEvidence"]);
+    expect(CITING_FIELDS.filter((field) => citationFormsText(field).startsWith("one of {"))).toEqual(CITING_FIELDS.filter((field) => !lists.includes(field)));
+  });
   it("says what each check does not show, and how a request's version is read", () => {
     const rendered = renderReviewerWireContract();
     // Absence of the text shows neither that it was ever there nor that this fix removed it.
@@ -511,6 +516,42 @@ describe("reviewer payload rejection diagnostics", () => {
     );
     // Bounded: a refinement that interpolates payload text cannot grow the preamble.
     expect(bytes(refused.error.message).length).toBeLessThanOrEqual(2_048);
+  });
+
+  const waveV6 = (prior_findings: unknown) => bytes(JSON.stringify({ schemaVersion: 6, kind: "wave-review", prior_findings, findings: [] }));
+  const cited = { verdict: "resolved_by_remediation", reason: "Fixed.", fixedAt: [CITATION_FORMS.fixedAt[0]] };
+  const roster = { kind: "wave-review", priorRoster: ["p-1", "p-2"] } as const;
+  const refusalOf = (parsed: ReturnType<typeof parseReviewerPayloadV6 | typeof parseReviewerPayloadV2>): ReviewerProtocolFailure => {
+    if (parsed.ok) throw new Error("expected whole-response refusal");
+    return parsed.error;
+  };
+
+  it("names the forms a v6 citing field takes, and no form in an older version, whose references are free text (ADR-0180)", () => {
+    const [v6Critical] = REVIEWER_WIRE_CONTRACT_EXAMPLE_V6.findings;
+    const withReference = (finding: typeof v6Critical | typeof critical, reference: unknown) =>
+      [{ ...finding, basis: { ...finding!.basis, evidence: { ...finding!.basis!.evidence, reference } } }];
+    const v6 = refusalOf(parseReviewerPayloadV6(bytes(JSON.stringify({ schemaVersion: 6, kind: "standalone-review",
+      findings: withReference(v6Critical, "src/a.ts:2") })), { kind: "standalone-review" }));
+    expect(v6.path).toBe("/findings/0/basis/evidence/reference");
+    expect(v6.message.endsWith(` "evidence.reference" takes ${citationFormsText("evidence.reference")}.`)).toBe(true);
+    const v2 = refusalOf(parseReviewerPayloadV2(bytes(JSON.stringify(standalone(withReference(critical, " "))))));
+    expect(v2.path).toBe("/findings/0/basis/evidence/reference");
+    expect(v2.message).not.toContain(" takes ");
+  });
+
+  it("refuses a v6 payload under the contract of its own review, and types an omission only for a Wave's roster (ADR-0180)", () => {
+    expect(refusalOf(parseReviewerPayloadV6(waveV6([]), roster)).message).toContain("the issued Wave v6 schema");
+    expect(refusalOf(parseReviewerPayloadV6(waveV6({}), { kind: "standalone-review" })).message).toContain("the issued standalone v6 schema");
+    expect(refusalOf(parseReviewerPayloadV6(waveV6({ "p-2": cited }), roster)))
+      .toMatchObject({ code: "omitted-prior-findings", path: "/prior_findings", omitted: ["p-1"] });
+  });
+
+  it.each<[string, unknown, string]>([
+    ["an answered ID whose verdict is text", { "p-1": "fixed" }, "/prior_findings/p-1"],
+    ["an answered ID whose verdict cites nothing", { "p-1": { ...cited, fixedAt: undefined } }, "/prior_findings/p-1/fixedAt"],
+    ["an ID that was not issued", { "p-1": cited, "p-3": cited }, "/prior_findings"],
+  ])("refuses %s as that defect, although another issued ID is left out", (_name, prior_findings, path) => {
+    expect(refusalOf(parseReviewerPayloadV6(waveV6(prior_findings), roster))).toMatchObject({ code: "invalid-payload", path });
   });
 
   it("names the whole successor envelope when a v3 payload is wrong at its top level (issue #185)", () => {
