@@ -14,6 +14,7 @@ import {
 } from "../../src/core/attestation-writes";
 import {
   callerWriteModeVerdict,
+  SESSION_ROSTER,
   shouldBlockDirectEdit,
   type ActiveRosterEntry,
   type CallerWriteMode,
@@ -41,8 +42,7 @@ const callerEdit = (mode: CallerWriteMode | undefined) => shouldBlockDirectEdit(
   "Edit", SESSION, () => true,
   () => [entry("a-1", "code-implementer-agent")],
   {
-    artifactWrite: { callerAgentId: "a-1", targetPath: `${PROJECT}/src/a.ts`, projectRoot: PROJECT },
-    implementationBinding: () => bound,
+    caller: { kind: "named", request: { callerAgentId: "a-1", targetPath: `${PROJECT}/src/a.ts`, projectRoot: PROJECT }, binding: bound },
     callerWriteMode: () => mode,
   },
 );
@@ -78,7 +78,7 @@ describe("the edit guard enforces attestation (Claude Code)", () => {
     const result = shouldBlockDirectEdit(
       "Edit", SESSION, () => true, () => [entry("r-1", "code-reviewer")],
       {
-        artifactWrite: { callerAgentId: "r-1", targetPath: `${PROJECT}/src/a.ts`, projectRoot: PROJECT },
+        caller: { kind: "named", request: { callerAgentId: "r-1", targetPath: `${PROJECT}/src/a.ts`, projectRoot: PROJECT }, binding: null },
         callerWriteMode: () => { asked = true; return { taskId: "T7", mode: ATTESTING }; },
       },
     );
@@ -90,6 +90,7 @@ describe("the edit guard enforces attestation (Claude Code)", () => {
     const result = shouldBlockDirectEdit(
       "Write", SESSION, () => true, () => [entry("a-1", "code-implementer-agent")],
       {
+        caller: { kind: "named", request: { callerAgentId: "a-1", targetPath: "/elsewhere/scratch.md", projectRoot: PROJECT }, binding: bound },
         locateEdit: () => ({
           repository: { kind: "resolved", roots: [PROJECT], protectedRoots: ["/tmp/claude-subagents"] },
           targets: { kind: "resolved", paths: ["/elsewhere/scratch.md"] },
@@ -105,7 +106,7 @@ describe("the edit guard enforces attestation (Pi write grants)", () => {
   it("refuses a granted implementation child whose Task is attesting, and admits one that is implementing", () => {
     const granted = (mode: TaskWriteMode) => shouldBlockDirectEdit(
       "edit", SESSION, () => true, () => [entry("pi-grant-abcdef0123456789", null)],
-      { callerWriteMode: () => ({ taskId: "T4", mode }) },
+      { caller: SESSION_ROSTER, callerWriteMode: () => ({ taskId: "T4", mode }) },
     );
     expect(granted(ATTESTING)).toEqual({ kind: "block", message: attestationWriteRefusal("T4") });
     expect(granted(IMPLEMENTING).kind).toBe("allow");

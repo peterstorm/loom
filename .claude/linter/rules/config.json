@@ -1635,7 +1635,6 @@
   "maxFunctionLinesBaseline": [
     "calibration/grammar-constrained-decoding/pilot-quality.ts::compareQuality",
     "engine/src/core/acceptance-contract/binding.ts::contractBindingErrors",
-    "engine/src/core/block-direct-edits.ts::admitInsideWrite",
     "engine/src/core/contract-revision.ts::reviseAcceptanceContract",
     "engine/src/core/defect-family-accounting.ts::createSourceFindingInventory",
     "engine/src/core/defect-family-accounting.ts::evaluateDefectFamilyAccounting",
