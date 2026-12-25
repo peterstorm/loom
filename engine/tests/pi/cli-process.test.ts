@@ -143,13 +143,29 @@ describe.skipIf(process.platform === "win32")("the parent process", () => {
     await ended;
   });
 
+  it("listens for Ctrl-C before the worker starts, and no longer than it runs", async () => {
+    const before = process.listenerCount("SIGINT");
+    let atStart = before;
+    // The environment is read to start the program, so this sees what listens at that moment.
+    const env = { ...process.env, get PROBE() { atStart = process.listenerCount("SIGINT"); return ""; } };
+    expect((await run("", { env })).exitCode).toBe(0);
+    expect(atStart).toBe(before + 1);
+    expect(process.listenerCount("SIGINT")).toBe(before);
+  });
+
+  it("does not keep Ctrl-C from the parent when a worker cannot be started at all", async () => {
+    const before = process.listenerCount("SIGINT");
+    await expect(run("\0")).rejects.toThrow("null bytes");
+    expect(process.listenerCount("SIGINT")).toBe(before);
+  });
+
   it("goes on when it has no file descriptors left to start a worker with", () => {
     const bundle = join(dir, "cli-process.mjs");
     expect(spawnSync("bun", ["build", CLI_PROCESS, "--target=node", `--outfile=${bundle}`], { encoding: "utf8" })).toMatchObject({ status: 0 });
     writeFileSync(join(dir, "parent.mjs"), `import { openSync, closeSync } from "node:fs";
       const { runCliProcess } = await import("./cli-process.mjs");
       const open = [];
-      try { for (;;) open.push(openSync("parent.mjs")); } catch {}
+      try { for (;;) open.push(openSync("parent.mjs")); } catch (error) { if (error.code !== "EMFILE") throw error; }
       open.splice(0, 3).forEach((fd) => closeSync(fd));
       const end = await runCliProcess({ command: process.execPath, args: ["-e", ""], cwd: process.cwd(), env: process.env, limits: ${JSON.stringify(AMPLE)}, onLine: () => "answering" })
         .catch((error) => ({ spawnError: "thrown: " + error.message }));

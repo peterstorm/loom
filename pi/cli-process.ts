@@ -88,14 +88,26 @@ function onInterrupt(): void {
   process.kill(process.pid, "SIGINT");
 }
 
-function rememberWorker(child: ChildProcess): void {
+function stopListeningWhenIdle(): void {
+  if (running.size === 0) process.off("exit", killRunning).off("SIGINT", onInterrupt);
+}
+
+/** Listens before the program starts: a Ctrl-C between the two would end Pi and leave the program running. */
+function startWorker<Child extends ChildProcess>(start: () => Child): Child {
   if (running.size === 0) process.on("exit", killRunning).on("SIGINT", onInterrupt);
-  running.add(child);
+  try {
+    const child = start();
+    running.add(child);
+    return child;
+  } finally {
+    // Nothing runs when `start` threw, and a listener left behind would take Ctrl-C from Pi.
+    stopListeningWhenIdle();
+  }
 }
 
 function forgetWorker(child: ChildProcess): void {
   running.delete(child);
-  if (running.size === 0) process.off("exit", killRunning).off("SIGINT", onInterrupt);
+  stopListeningWhenIdle();
 }
 
 type RunGuard = Readonly<{
@@ -159,8 +171,7 @@ export function runCliProcess(request: CliProcessRequest): Promise<CliProcessEnd
   }
   return new Promise((resolve) => {
     const { command, args, cwd, env, input = "" } = request;
-    const child = spawn(command, [...args], { cwd, env: { ...env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
-    rememberWorker(child);
+    const child = startWorker(() => spawn(command, [...args], { cwd, env: { ...env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" }));
     const guard = guardRun(child, request);
     let stdout = "";
     let stderr = "";
