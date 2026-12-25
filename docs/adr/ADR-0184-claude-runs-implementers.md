@@ -35,8 +35,11 @@ Claude Code 2.1.354 was probed headless in a throwaway repository, with the setu
 same extension a Pi child loads, and the parent settles the run as it settles a Pi child's.**
 
 - **Fail closed.** A hook that cannot reach the process, or gets no clear answer, refuses the call.
-- **Every call is accounted for.** The messages handed to settlement take each result from the hook, not from the stream. A
-  call that ran, and that the process did not judge, makes the run a fault.
+- **Two witnesses must agree.** The messages handed to settlement take each result from the hook, not from the stream. A
+  call that ran without being judged makes the run a fault. So does a call the hooks reported and the stream does not show:
+  a command of the child can reach the process and could report a test run that never was.
+- **Only our extension is loaded,** none of the user's or the project's own, and `claude` runs its commands in bash, whatever
+  the user's shell is, since only bash reads the file that confines them.
 - **The tools** are `Read`, `Grep`, `Glob`, `Edit`, `Write` and `Bash`. A command in the background is refused: nothing
   would tell how it ended.
 - **An unknown exit is a failure.** Pi reads a result without an error as exit 0.

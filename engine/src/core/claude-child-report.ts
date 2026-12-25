@@ -1,0 +1,46 @@
+/**
+ * What passes between Pi and the process that runs a `claude` as a Pi child
+ * (functional core: no I/O). That process prints `claude`'s own stream as it
+ * comes, for the parent to show, and one line of ours at its end.
+ */
+
+import { match } from "ts-pattern";
+import { failure, success, type DomainResult } from "./orchestration-contract/identity";
+import { isRecord } from "./plain-record";
+
+/** The work, handed over on the process's input: the task holds a one-time permission, which no argument list may show. */
+export type ClaudeChildJob = Readonly<{ task: string; systemPrompt: string; model: string; effort: string }>;
+
+export function parseClaudeChildJob(raw: unknown): DomainResult<ClaudeChildJob, string> {
+  if (!isRecord(raw)) return failure("the job is no object");
+  const { task, systemPrompt, model, effort } = raw;
+  return typeof task === "string" && typeof systemPrompt === "string" && typeof model === "string" && typeof effort === "string"
+    ? success(Object.freeze({ task, systemPrompt, model, effort }))
+    : failure("the job lacks its task, system prompt, model or effort");
+}
+
+/** How the run may be settled: from its messages, or not at all. */
+export type ClaudeChildReport =
+  | Readonly<{ kind: "messages"; messages: readonly unknown[] }>
+  | Readonly<{ kind: "fault"; reason: string }>;
+
+const LINE_TYPE = "loom_claude_child";
+
+export const claudeChildReportLine = (report: ClaudeChildReport): string => JSON.stringify({ type: LINE_TYPE, report });
+
+/** The report in one line of the output, or null for a line of `claude`'s own. */
+export function parseClaudeChildReport(line: string): ClaudeChildReport | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!isRecord(raw) || raw.type !== LINE_TYPE || !isRecord(raw.report)) return null;
+  const { kind, messages, reason } = raw.report;
+  return match(kind)
+    .returnType<ClaudeChildReport | null>()
+    .with("messages", () => Array.isArray(messages) ? Object.freeze({ kind: "messages", messages: Object.freeze([...messages as readonly unknown[]]) }) : null)
+    .with("fault", () => typeof reason === "string" ? Object.freeze({ kind: "fault", reason }) : null)
+    .otherwise(() => null);
+}

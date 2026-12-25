@@ -95,6 +95,20 @@ const bashSaid = (outcome: BashToolOutcome, errors: string): Said =>
     .with({ kind: "exit-unknown" }, ({ stdout }) => ({ text: withStatus(stdout, "Claude Code did not say how this command ended"), isError: true, details: undefined }))
     .exhaustive();
 
+/** What a hook answers `claude`: exit 2 refuses a call that has not run, or reports one that has as failed; the text on stdout is only context. */
+export type ClaudeHookAnswer = Readonly<{ exit: 0 | 2; stdout: string; stderr: string }>;
+export const SILENT_HOOK: ClaudeHookAnswer = Object.freeze({ exit: 0, stdout: "", stderr: "" });
+export const refusingHook = (reason: string): ClaudeHookAnswer => Object.freeze({ exit: 2, stdout: "", stderr: reason });
+
+/** What the extension made of a result, for the model: Pi rewrites the result itself, `claude` can only be told beside it. */
+export function claudeResultAnswer(event: "PostToolUse" | "PostToolUseFailure", own: PiChildResult, judged: PiChildResult): ClaudeHookAnswer {
+  const known = new Set(own.content.map(({ text }) => text));
+  const added = judged.content.flatMap(({ text }) => known.has(text) ? [] : [text]).join("\n\n");
+  if (judged.isError && !own.isError) return refusingHook(added || "Loom reports this call as failed");
+  return added === "" ? SILENT_HOOK
+    : Object.freeze({ exit: 0, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: added } }), stderr: "" });
+}
+
 const textOf = (response: unknown): string => typeof response === "string" ? response : JSON.stringify(response) ?? "";
 
 const commandSaid = (payload: ClaudeToolPayload): Said => {
@@ -108,11 +122,12 @@ const otherSaid = (payload: ClaudeToolPayload): Said =>
     .with({ kind: "succeeded" }, ({ toolResponse }) => ({ text: textOf(toolResponse), isError: isClaudeToolFailure(toolResponse), details: undefined }))
     .exhaustive();
 
-/** A finished call. `payload` is whole: the shell has put back an output Claude Code cut short. */
-export function claudeChildResult(payload: unknown): DomainResult<PiChildResult, string> {
-  const call = readCall(payload);
+/** A finished call. `restore` puts back an output Claude Code cut short, which takes reading the file it names. */
+export function claudeChildResult(raw: unknown, restore: (payload: ClaudeToolPayload) => ClaudeToolPayload = (payload) => payload): DomainResult<PiChildResult, string> {
+  const call = readCall(raw);
   if (!call.ok) return failure(call.error);
-  const { tool, toolName, toolCallId, input, payload: whole } = call.value;
+  const { tool, toolName, toolCallId, input } = call.value;
+  const whole = restore(call.value.payload);
   const said = tool === "Bash" ? commandSaid(whole) : otherSaid(whole);
   return success(Object.freeze({
     type: "tool_result", toolName, toolCallId, input,

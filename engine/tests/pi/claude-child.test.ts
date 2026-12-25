@@ -1,0 +1,158 @@
+/**
+ * A `claude` in the place of a Pi implementer (ADR-0184), end to end but for the
+ * model: a real parent hands out the Task with its worktree and write grant, the
+ * real extension judges the stand-in's calls, and the parent settles its run.
+ */
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runClaudeChild, type ClaudeChildEnd } from "../../../pi/claude-child";
+import { CLI_LIMITS } from "../../../pi/cli-process";
+import type { CliStep } from "../../src/core/cli-backend";
+import { fsSessionRegistry, parseSessionId } from "../../src/machine";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { armedTask } from "../fixtures/claude-implementation-attempt";
+import { applyEnvOverlayUntilRestored } from "../fixtures/env-overlay";
+import { piProcess, type FakePi } from "../fixtures/fake-pi";
+import { writeFakeClaudeChild, type FakeCall } from "../fixtures/fake-claude-child";
+import { fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory";
+import { committedRepository, write } from "../fixtures/git-repository";
+import { frozenDocument } from "../fixtures/manifest-documents";
+import { AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
+import { graphFixture } from "../fixtures/task-lifecycle";
+
+const PACKAGE = fileURLToPath(new URL("../../../", import.meta.url));
+const temp = canonicalTempDir("loom-claude-child-test-");
+const piAgentDir = join(temp, "pi-agent");
+mkdirSync(join(temp, "home"));
+execFileSync("bash", [join(PACKAGE, "scripts/sync-pi-agents.sh")], {
+  cwd: PACKAGE, env: { ...process.env, PI_CODING_AGENT_DIR: piAgentDir, HOME: join(temp, "home"), PI_PROVIDER: "", PI_MODEL: "" },
+});
+cpSync(join(fixturePiAgentDirectory(), "models.json"), join(piAgentDir, "models.json"));
+mkdirSync(join(temp, "bin"));
+writeFakeClaudeChild(join(temp, "bin"));
+
+const PARENT = "019fca39-f989-7510-8e62-50dadbcae001";
+const parent = () => ({ cwd: root, sessionManager: { getSessionId: () => PARENT } });
+const SYSTEM_PROMPT = "You implement.\n<!-- LOOM_PI_AGENT_ID:code-implementer-agent -->";
+const NOTHING_TO_TEST = { regression: { kind: "waived", reason: "documentation-only" }, newTests: { kind: "waived", reason: "documentation-only" } } as const;
+
+let count = 0;
+let root: string;
+let pi: FakePi;
+let task: { agent: string; task: string; cwd?: string };
+let restore: () => void;
+const at = (name: string) => join(temp, `${name}-${count}`);
+
+beforeEach(async () => {
+  root = join(temp, `project-${count += 1}`);
+  mkdirSync(root);
+  committedRepository(root, { ".gitignore": ".pi/state/\n", "src/one.ts": "one\n", "src/two.ts": "two\n" });
+  const document = at("plan.md");
+  writeFileSync(document, "# Plan\n");
+  write(root, ".pi/state/active_task_graph.json", JSON.stringify({
+    ...graphFixture([armedTask(["src/one.ts"], NOTHING_TO_TEST, "T1")]),
+    plan_file: document, phase_artifacts: { architecture: document }, skipped_phases: ["plan-alignment"],
+    verification_manifest: frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] }, affectedRunner: AFFECTED_RUNNER, taskMutationCheck: "off" }),
+  }));
+  restore = applyEnvOverlayUntilRestored({
+    LOOM_STATE_PATH: undefined, LOOM_ORCHESTRATION_RUNS_ROOT: undefined, LOOM_ORCHESTRATION_RUN_DIR: undefined,
+    PI_CODING_AGENT_DIR: piAgentDir, LOOM_SUBAGENT_DIR: at("subagents"), PATH: `${join(temp, "bin")}:${process.env.PATH}`,
+    FAKE_CLAUDE_CALLS: at("calls"), FAKE_CLAUDE_HEARD: at("heard"), FAKE_CLAUDE_LOG: at("log"), ANTHROPIC_API_KEY: "billed",
+  });
+  pi = piProcess();
+  task = { agent: "code-implementer-agent", task: "Task ID: T1\nUse the code-implementer skill. Implement and test." };
+  expect(await pi.emit("tool_call", { toolName: "subagent", toolCallId: "call-1", input: { tasks: [task], agentScope: "user" } }, parent())).toEqual([undefined]);
+});
+afterEach(() => restore());
+
+const steps: CliStep[] = [];
+const work = (calls: readonly FakeCall[], more: { task?: string; signal?: AbortSignal } = {}): Promise<ClaudeChildEnd> => {
+  steps.length = 0;
+  writeFileSync(at("calls"), JSON.stringify(calls));
+  return runClaudeChild({ task: task.task, systemPrompt: SYSTEM_PROMPT, model: "opus", effort: "high", cwd: task.cwd!, limits: CLI_LIMITS, onStep: (step) => { steps.push(step); }, ...more });
+};
+const settle = ({ report }: ClaudeChildEnd) => pi.emit("tool_result", {
+  toolName: "subagent", toolCallId: "call-1", content: [],
+  details: { results: [{ ...task, exitCode: report.kind === "messages" ? 0 : 1, messages: report.kind === "messages" ? report.messages : [] }] },
+}, parent());
+const savedTask = () => (JSON.parse(readFileSync(join(root, ".pi/state/active_task_graph.json"), "utf8")) as { tasks: Record<string, unknown>[] }).tasks[0]!;
+const heard = () => existsSync(at("heard")) ? readFileSync(at("heard"), "utf8") : "";
+const evidence = () => fsSessionRegistry.readEvidence(parseSessionId(PARENT)!);
+const writing = (path: string, content = "one, done\n"): FakeCall => ({ tool: "Write", input: { file_path: join(task.cwd!, path), content } });
+const running = (command: string): FakeCall => ({ tool: "Bash", input: { command } });
+
+describe("a claude in the place of a Pi implementer", () => {
+  it("does the Task in its worktree, records its evidence with the parent, and is settled as a Pi child is", async () => {
+    const ended = await work([running("true"), writing("src/one.ts"), running("echo failing; exit 3")]);
+    expect(ended.report).toMatchObject({ kind: "messages", messages: expect.arrayContaining([
+      expect.objectContaining({ role: "toolResult", toolName: "bash", isError: true, content: [{ type: "text", text: "failing\n\n\nCommand exited with code 3" }] }),
+    ]) });
+    expect(ended.run.end).toMatchObject({ failed: false, text: "All done." });
+    expect(steps.map(({ name }) => name)).toEqual(["bash", "write", "bash"]);
+    expect(evidence()).toEqual([expect.objectContaining({ callId: "toolu_2", event: { kind: "FileWrite", path: join(task.cwd!, "src/one.ts"), via: "tool" } })]);
+
+    await settle(ended);
+    expect([savedTask()["status"], readFileSync(join(root, "src/one.ts"), "utf8")]).toEqual(["implemented", "one, done\n"]);
+  });
+
+  it("is refused what a Pi child is refused, and told why", async () => {
+    const outside: FakeCall = { tool: "Write", input: { file_path: join(root, "src/two.ts"), content: "x" } };
+    const background: FakeCall = { tool: "Bash", input: { command: "true", run_in_background: true } };
+    const ended = await work([outside, running(`echo '{}' > ${join(root, ".pi/state/active_task_graph.json")}`), background]);
+    expect(ended.report.kind).toBe("messages");
+    expect(readFileSync(join(root, "src/two.ts"), "utf8")).toBe("two\n");
+    expect(savedTask()["id"]).toBe("T1");
+    expect(heard().match(/PreToolUse: /g)).toHaveLength(3);
+    expect(heard()).toContain("works in its own worktree");
+    expect(heard()).toContain("run it in the foreground");
+  });
+
+  it.each([
+    ["unasked", "that Loom did not judge"],
+    ["untold", "was not reported to Loom"],
+  ] as const)("does not count when a call ran %s", async (wrong, reason) => {
+    const ended = await work([{ ...writing("src/one.ts"), wrong }]);
+    expect(ended.report).toEqual({ kind: "fault", reason: expect.stringContaining(reason) });
+    await settle(ended);
+    expect([savedTask()["status"], readFileSync(join(root, "src/one.ts"), "utf8")]).toEqual(["pending", "one\n"]);
+  });
+
+  it("does not start claude when the permission to write is spent already", async () => {
+    await work([]);
+    writeFileSync(at("log"), "");
+    expect((await work([])).report).toEqual({ kind: "fault", reason: expect.stringContaining("write grant rejected") });
+    expect(readFileSync(at("log"), "utf8")).toBe("");
+  });
+
+  it("writes in no place but an attempt's own worktree", async () => {
+    task.cwd = root;
+    await expect(work([])).rejects.toThrow("is none");
+  });
+
+  it("gives claude the child's environment, a shell that can be confined, and no key that is billed", async () => {
+    await work([]);
+    const log = JSON.parse(readFileSync(at("log"), "utf8")) as { args: string[]; prompt: string; shell: string; bashEnv: string | null; keys: string[] };
+    expect(log.shell).toMatch(/\/bash$/);
+    expect(log.bashEnv).toBe(join(PACKAGE, "hooks/scripts/confine-bash.sh"));
+    expect(log.keys).toEqual(expect.arrayContaining(["LOOM_PLUGIN_ROOT", "LOOM_PI_SUBAGENT"]));
+    expect(log.keys).not.toContain("ANTHROPIC_API_KEY");
+    expect(log.args).not.toContain("--safe-mode");
+    expect(log.args.join(" ")).not.toContain("LOOM_PI_WRITE_GRANT");
+    expect(log.prompt).toContain("Task ID: T1");
+  });
+
+  it("ends claude, its command and the judging process when the parent aborts", async () => {
+    const stop = new AbortController();
+    const pid = at("pid");
+    const ended = work([running(`echo $$ > ${pid}; sleep 60`)], { signal: stop.signal });
+    while (!existsSync(pid) || readFileSync(pid, "utf8") === "") await new Promise((next) => setTimeout(next, 25));
+    stop.abort();
+    expect((await ended).end.stopped).toBe("aborted");
+    const alive = () => { try { process.kill(Number(readFileSync(pid, "utf8")), 0); return true; } catch { return false; } };
+    for (let turn = 0; turn < 100 && alive(); turn += 1) await new Promise((next) => setTimeout(next, 25));
+    expect(alive()).toBe(false);
+  });
+});

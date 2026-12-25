@@ -44,11 +44,13 @@ export type CliProcessRequest = Readonly<{
   command: string;
   args: readonly string[];
   cwd: string;
-  env: Readonly<Record<string, string | undefined>>;
+  env: Environment;
   /** Written to the program's input, which is closed after it. */
   input?: string;
   signal?: AbortSignal;
   limits: CliLimits;
+  /** Keep the program in this process's own group, for whoever ends this process to end both. */
+  sharesGroup?: boolean;
   /** One complete line of output. */
   onLine: (line: string) => CliLineShows;
 }>;
@@ -58,22 +60,32 @@ const KILL_GRACE_MS = 2_000;
 
 function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   try {
-    if (child.pid !== undefined && process.platform !== "win32") process.kill(-child.pid, signal);
-    else child.kill(signal);
+    if (child.pid !== undefined && process.platform !== "win32") {
+      process.kill(-child.pid, signal);
+      return;
+    }
   } catch {
-    // The group is gone already.
+    // The group is gone already, or the program is in ours and leads none.
   }
+  child.kill(signal);
 }
 
+type Environment = Readonly<Record<string, string | undefined>>;
+
+const without = (env: Environment, names: RegExp): Environment =>
+  Object.freeze(Object.fromEntries(Object.entries(env).filter(([name]) => !names.test(name))));
+
 /**
- * The environment a CLI worker starts in: the parent's, without what belongs to
- * the session that starts it, and without any key that could be billed in place
- * of the operator's plan. What the operator told `claude` not to do still holds.
+ * The environment of a `claude` that stands in for a Pi child: the child's own,
+ * which its commands need, without the Claude session around it and without any
+ * key that could be billed in place of the operator's plan. What the operator
+ * told `claude` not to do still holds.
  */
-export function cliEnvironment(env: Readonly<Record<string, string | undefined>>): Readonly<Record<string, string | undefined>> {
-  return Object.freeze(Object.fromEntries(Object.entries(env).filter(([name]) =>
-    !/^(?:PI_|LOOM_|CLAUDE_CODE_(?!DISABLE_)|CLAUDECODE$|ANTHROPIC_|GEMINI_API_KEY$|GOOGLE_API_KEY$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_GENAI_)/.test(name))));
-}
+export const planEnvironment = (env: Environment): Environment =>
+  without(env, /^(?:CLAUDE_CODE_(?!DISABLE_)|CLAUDECODE$|ANTHROPIC_|GEMINI_API_KEY$|GOOGLE_API_KEY$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_GENAI_)/);
+
+/** The environment of a worker that only answers: also without what belongs to the Pi session that starts it. */
+export const cliEnvironment = (env: Environment): Environment => without(planEnvironment(env), /^(?:PI_|LOOM_)/);
 
 /** The running workers. Pi stops them itself when it shuts down; one it had no time for must not run on, on the operator's plan, with nobody to stop it. */
 const running = new Set<ChildProcess>();
@@ -180,8 +192,8 @@ export function runCliProcess(request: CliProcessRequest): Promise<CliProcessEnd
     return Promise.resolve(Object.freeze({ stdout: "", stderr: "", exitCode: null, exitSignal: null, spawnError: null, stopped: "aborted" }));
   }
   return new Promise((resolve) => {
-    const { command, args, cwd, env, input = "" } = request;
-    const child = startWorker(() => spawn(command, [...args], { cwd, env: { ...env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" }));
+    const { command, args, cwd, env, input = "", sharesGroup = false } = request;
+    const child = startWorker(() => spawn(command, [...args], { cwd, env: { ...env }, stdio: ["pipe", "pipe", "pipe"], detached: !sharesGroup && process.platform !== "win32" }));
     const guard = guardRun(child, request);
     let stdout = "";
     let stderr = "";
