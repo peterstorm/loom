@@ -1,4 +1,5 @@
-import { closeSync, existsSync, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fchmodSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -11,6 +12,8 @@ import { nativeSuccessorCapture } from "../../../fixtures/standalone-native-capt
 import { representativeNativeWorkload } from "../../../fixtures/standalone-native-workload";
 import { addRepairTest, hash, publishedSuccessorForRemediation, repairDeclaration, successorRemediationRepository } from "../../../fixtures/standalone-successor-remediation";
 import { value } from "../../../fixtures/parse-result";
+import { cliWorkerBriefText, deliverCliWorkerBrief } from "../../../../../pi/cli-worker-brief";
+import { cliRequestOf } from "../../../../src/core/cli-worker-request";
 import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
 import type { RunDirHandle } from "../../../../src/orchestration/run-directory-handle";
 
@@ -466,6 +469,15 @@ describe("owned native v3 → canonical replay → authentic guarded P3", { time
         expect(view.toString()).toContain("export const repaired = () => false; // reviewed");
         expect(view.toString()).toContain("New evidence contradicts prior applicability");
         expect(view.toString().split("\n").every(line => line.length <= 4096)).toBe(true);
+        // A CLI backend may judge the same panel: it is given the view as a file of its own.
+        const cliRequest = cliRequestOf({ agent: "review-verifier-agent", tools: null, task: panelRequests[0]!.task });
+        if (cliRequest.kind !== "issued") throw Error(`a CLI backend cannot take the panel: ${JSON.stringify(cliRequest)}`);
+        const briefFolder = mkdtempSync(join(tmpdir(), "loom-panel-brief-"));
+        try {
+          const brief = deliverCliWorkerBrief(briefFolder, { cwd: briefFolder, copy: null }, panelRequests[0]!.task, cliRequest.identity);
+          expect(readFileSync(brief.viewPath!)).toEqual(view);
+          expect(cliWorkerBriefText(brief)).toContain(`- view: ${brief.viewPath}\n`);
+        } finally { rmSync(briefFolder, { recursive: true, force: true }); }
         writeFileSync(viewPath, "corrupted current view");
         try {
           if (harness === "pi") await expect(native.capture(handle, panelRequests.slice(0, 1), [[verdicts[0]!]])).rejects.toThrow("panel view differs");

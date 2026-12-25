@@ -19,11 +19,19 @@ export const AGY_WORKER_RECEIPT_VERSION = 1;
 export const AGY_WORKER_RECEIPT_FILE = "receipt.jsonl";
 export const AGY_WORKER_RECEIPT_MAX_BYTES = 1_048_576;
 
+/** The worker plugin, its MCP server, and the names `agy` gives that server's tools: `mcp_<plugin>_<server>_<tool>`. */
+export const AGY_WORKER_PLUGIN_NAME = "loom-agy-worker";
+export const AGY_WORKER_MCP_SERVER = "loom";
+export const AGY_WORKER_SEARCH_TOOL = `mcp_${AGY_WORKER_PLUGIN_NAME}_${AGY_WORKER_MCP_SERVER}_search` as const;
+export const AGY_WORKER_LIST_TOOL = `mcp_${AGY_WORKER_PLUGIN_NAME}_${AGY_WORKER_MCP_SERVER}_list_files` as const;
+
+/** The one built-in tool a worker declares. `agy` 1.6 dropped `list_dir`, `find_by_name` and `grep_search` without an error. */
+export const AGY_WORKER_BUILT_IN_TOOLS = Object.freeze(["read_file"] as const);
+
 export const AGY_WORKER_READ_ONLY_TOOLS = Object.freeze([
-  "read_file",
-  "list_dir",
-  "find_by_name",
-  "grep_search",
+  ...AGY_WORKER_BUILT_IN_TOOLS,
+  AGY_WORKER_SEARCH_TOOL,
+  AGY_WORKER_LIST_TOOL,
 ] as const);
 
 export const AGY_WORKER_HOOK_ALLOWED_TOOLS = Object.freeze([
@@ -73,8 +81,8 @@ export type AgyWorkerReceiptErrorKind =
   | "invalid-expectation"
   | "token-mismatch"
   | "hook-error"
-  | "policy-violation"
   | "disallowed-tool"
+  | "unrecorded-tool"
   | "conversation-mismatch"
   | "missing-session-start"
   | "missing-stop"
@@ -89,6 +97,8 @@ export type AgyWorkerReceiptVerifyInput = Readonly<{
   raw: string;
   expectedToken: string;
   expectedConversationId: string;
+  /** The tool of every call the program itself reported, one entry per call. */
+  reportedTools: readonly string[];
 }>;
 
 type ReceiptBase = Readonly<{
@@ -311,20 +321,13 @@ function hookAndToolPolicyFailure(records: readonly AgyWorkerReceiptRecord[]): A
   if (hookError !== undefined) {
     return receiptError("hook-error", `agy worker hook reported an error: ${hookError.message}`);
   }
-  const denied = records.find(
-    (record): record is Extract<AgyWorkerReceiptRecord, { event: "PreToolUse"; policy: "deny" }> =>
-      record.event === "PreToolUse" && record.policy === "deny",
-  );
-  if (denied !== undefined) {
-    return receiptError(
-      "policy-violation",
-      `agy worker hook denied tool ${JSON.stringify(denied.toolName)}: ${denied.reason}`,
-    );
-  }
+  // A call the hook denied never ran (agy then reports no PostToolUse), so it proves the boundary and
+  // is no breach of it. A breach is any other tool that the hook let through or that ran.
   const allowed = new Set<string>(AGY_WORKER_HOOK_ALLOWED_TOOLS);
   const disallowed = records.find(
     (record): record is Extract<AgyWorkerReceiptRecord, { event: "PreToolUse" | "PostToolUse" }> =>
-      (record.event === "PreToolUse" || record.event === "PostToolUse") && !allowed.has(record.toolName),
+      ((record.event === "PreToolUse" && record.policy === "allow") || record.event === "PostToolUse") &&
+      !allowed.has(record.toolName),
   );
   if (disallowed !== undefined) {
     return receiptError(
@@ -346,6 +349,19 @@ function conversationFailure(
     `agy worker hook receipt conversation id ${JSON.stringify(mismatched.conversationId)} ` +
       `does not match result conversation id ${JSON.stringify(expectedConversationId)}`,
   );
+}
+
+/**
+ * A call `agy` reported and the hook did not record. `agy` asks the hook about
+ * every call before it runs, also about one it then refuses (measured on 1.6.1),
+ * and goes on without it when the hook fails, so this is the hook having failed.
+ */
+function unrecordedToolFailure(records: readonly AgyWorkerReceiptRecord[], reportedTools: readonly string[]): AgyWorkerReceiptError | null {
+  const recorded = (tool: string): number => records.filter((record) => record.event === "PreToolUse" && record.toolName === tool).length;
+  const reported = (tool: string): number => reportedTools.filter((name) => name === tool).length;
+  const missed = reportedTools.find((tool) => reported(tool) > recorded(tool));
+  return missed === undefined ? null
+    : receiptError("unrecorded-tool", `agy reported ${reported(missed)} calls of ${missed} and its hook recorded ${recorded(missed)}`);
 }
 
 function lifecycleFailure(records: readonly AgyWorkerReceiptRecord[]): AgyWorkerReceiptError | null {
@@ -373,16 +389,14 @@ function lifecycleFailure(records: readonly AgyWorkerReceiptRecord[]): AgyWorker
   return null;
 }
 
-function verificationFailure(
+const verificationFailure = (
   records: readonly AgyWorkerReceiptRecord[],
-  expectedConversationId: string,
-): AgyWorkerReceiptError | null {
-  const hookOrPolicy = hookAndToolPolicyFailure(records);
-  if (hookOrPolicy !== null) return hookOrPolicy;
-  const conversation = conversationFailure(records, expectedConversationId);
-  if (conversation !== null) return conversation;
-  return lifecycleFailure(records);
-}
+  { expectedConversationId, reportedTools }: AgyWorkerReceiptVerifyInput,
+): AgyWorkerReceiptError | null =>
+  hookAndToolPolicyFailure(records)
+    ?? conversationFailure(records, expectedConversationId)
+    ?? lifecycleFailure(records)
+    ?? unrecordedToolFailure(records, reportedTools);
 
 /** Parse and verify one complete agy worker hook receipt against this spawn. */
 export function verifyAgyWorkerReceipt(
@@ -400,7 +414,7 @@ export function verifyAgyWorkerReceipt(
   if (records.some((record) => !tokensMatch(record.token, input.expectedToken))) {
     return failure("token-mismatch", "agy worker hook receipt token does not match this worker spawn");
   }
-  const failureDetail = verificationFailure(records, input.expectedConversationId);
+  const failureDetail = verificationFailure(records, input);
   if (failureDetail !== null) return Object.freeze({ ok: false, error: failureDetail });
   return Object.freeze({ ok: true, value: Object.freeze({ records }) });
 }

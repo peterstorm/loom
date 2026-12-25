@@ -26,7 +26,7 @@ import {
   type ReviewResolution,
 } from "../engine/src/core/review-output";
 import { parseSpecCheckOutput } from "../engine/src/core/spec-check";
-import { WORKER_EVIDENCE_CAPABILITIES } from "../engine/src/core/worker-result";
+import { isAnswerOnly } from "../engine/src/core/worker-result";
 import { observeWaveSpecCheckDocuments } from "../engine/src/orchestration/wave-spec-check-documents";
 import { parseSpecArtifactDirectory } from "../engine/src/core/phase-artifact-paths";
 import type { Phase, TaskGraph } from "../engine/src/types";
@@ -109,7 +109,7 @@ function answerOnlyTranscriptDependent(
   role: "implementation" | "phase",
 ): PiResultOutcome | null {
   if (piSubagentResultFailed(result)) return null;
-  if (resultEvidenceCapabilityOf(result) !== WORKER_EVIDENCE_CAPABILITIES.agy) return null;
+  if (!isAnswerOnly(resultEvidenceCapabilityOf(result))) return null;
   return answerOnlyOutcome(agentType, role);
 }
 

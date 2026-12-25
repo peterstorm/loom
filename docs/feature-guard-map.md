@@ -60,12 +60,12 @@ Two persistence domains carry all authority:
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 26 files |
 | `engine/` | The engine: about 790 src files / 210k lines TS; `engine/tests/` holds about 1200 TS files / 326k lines (fixtures and helpers included) | — |
-| `pi/` | Pi adapter: about 50 modules / 17k lines | — |
+| `pi/` | Pi adapter: about 56 modules / 17k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 207 docs incl. **178 ADRs** (index test-enforced) | — |
+| `docs/` | 208 docs incl. **179 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1339,7 +1339,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (178 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (179 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1623,7 +1623,7 @@ advisory-disposition.ts / advisory-disposition-record.ts / advisory-disposition-
 affected-stop-check.ts — Affected-test stop check's pure core (I7, AD-10) ·
 affected-stop-check-types.ts — CT-2 types file: the surface of I7 ·
 agent-catalog-projections.ts — every agent set, phase map, classification ·
-agy-worker-routing.ts — low-tier agy model/effort defaults and effort validation ·
+agy-quota.ts — whether a failed agy run was the account's quota, from `agy usage --json` ·
 agy-worker-receipt.ts — fail-closed agy worker hook receipt verifier (lifecycle, tool policy, token and conversation binding) ·
 agent-skills.ts — parse block- or flow-style skills from already-read agent markdown ·
 agent-tools.ts — Agent tool declarations written once, in Claude Code's vocabulary ·
@@ -1638,6 +1638,10 @@ changed-files.ts — the one derivation of a Task's changed files at stop (INV-7
 claude-record-kind.ts — the one classification of a Claude transcript record ·
 claude-transcript-integrity.ts — anti-corruption boundary for Claude JSONL transcripts ·
 claude-transcript-projection.ts — everything the engine reads out of one transcript ·
+claude-worker-stream.ts — what a headless `claude` run prints, and when it says the backend is out (ADR-0183) ·
+cli-backend.ts — the two CLI backends, the issued roles they can settle, their efforts and outages (ADR-0183) ·
+cited-source.ts — the files a request's findings are about, and whether a worker is shown them (ADR-0183) ·
+cli-worker-request.ts — whether a CLI backend can do a task, and the schema its answer must fit (ADR-0183) ·
 cli-flag-token.ts — the value-is-a-flag rule every engine CLI grammar shares ·
 compiler-diagnostic-policy.ts — what compiler diagnostics mean to the gate ·
 completion-suite.ts — pure completion-suite kernel (frozen checks, digest, receipts) ·
@@ -1883,10 +1887,10 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, about 780 ln); agy worker machinery (agy-worker-tool,
-agy-worker-boundary, agy-worker-brief, agy-worker-receipt, agy-worker, agy-workspace — optional
-headless Antigravity backend with isolated worktree/read-only launch and
-fail-closed hook receipt); spawn machinery (spawn-{claims,
+extension.ts (registration shell, about 780 ln); CLI backends (ADR-0183: cli-worker-port,
+cli-worker, cli-worker-brief, cli-process — the port the `subagent` launcher runs them through;
+claude-task, claude-worker; agy-task, agy-worker, agy-worker-boundary, agy-worker-search.mjs,
+agy-worker-receipt, agy-workspace — isolated worktree, read-only launch and fail-closed hook receipt); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, marker-expansion, preparation, reservation},
 reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission

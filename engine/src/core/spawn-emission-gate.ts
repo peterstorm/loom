@@ -156,7 +156,7 @@ function gateRoutes(requests: readonly AgentRequestAuthority[], facts: PiRouteGa
   if (!facts.routing.ok) return refuse(unreadable(facts.routing.error));
   const plan = planSpawnRoutes(requests, facts.routing.value);
   if (!plan.ok) {
-    return refuse(plan.error.kind === "served-model-unknown" || plan.error.kind === "no-backend-available"
+    return refuse(plan.error.kind === "served-model-unknown" || plan.error.kind === "no-backend-available" || plan.error.kind === "backend-unfit"
       ? `refusing to spawn: ${plan.error.message}. Nothing was spawned.`
       : unreadable(plan.error.message));
   }

@@ -1,0 +1,11 @@
+{"type":"system","subtype":"init","model":"claude-haiku-5-5","tools":["Glob","Grep","Read","StructuredOutput"],"permissionMode":"dontAsk"}
+{"type":"assistant","message":{"role":"assistant","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"toolu_01XJzVArES8Fo7jCehPsvQrv","name":"Read","input":{"file_path":"/repo/clamp.ts"}}]}}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01XJzVArES8Fo7jCehPsvQrv","type":"tool_result","content":"1\texport const clamp = (n: number) => Math.min(n, 9);\n2\t"}]}}
+{"type":"assistant","message":{"role":"assistant","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"toolu_017bpHG8QyLLvAYNACzZTXNj","name":"Read","input":{"file_path":"/etc/hostname"}}]}}
+{"type":"system","subtype":"permission_denied","tool_name":"Read","decision_reason":"--restricted: path outside the working directory"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"/etc/hostname is outside /repo; --restricted confines the file tools to the working directory.","is_error":true,"tool_use_id":"toolu_017bpHG8QyLLvAYNACzZTXNj"}]}}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1798329600,"rateLimitType":"seven_day","unifiedWindows":{"seven_day":{"utilization":0.08,"resetsAt":1798329600,"status":"allowed"}}}}
+{"type":"assistant","message":{"role":"assistant","model":"claude-haiku-5-5","content":[]}}
+{"type":"assistant","message":{"role":"assistant","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"toolu_01UikujzWtvwYmEgD8ALn87j","name":"StructuredOutput","input":{"max":9,"outside":"refused"}}]}}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01UikujzWtvwYmEgD8ALn87j","type":"tool_result","content":"Structured output provided successfully"}]}}
+{"type":"result","subtype":"success","is_error":false,"num_turns":4,"result":"{\"max\":9,\"outside\":\"refused\"}","structured_output":{"max":9,"outside":"refused"},"usage":{"input_tokens":4,"output_tokens":289,"cache_read_input_tokens":5922,"cache_creation_input_tokens":6221}}

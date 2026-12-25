@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import contract from "../fixtures/routing-contract.json";
 import type { BackendOutage } from "../../src/core/backend-availability";
+import { issuedCliRefusal } from "../../src/core/cli-backend";
 import { resolveAgentProfile } from "../../src/core/model-profiles";
 import {
   parseModelRef,
@@ -57,8 +58,10 @@ describe("the routing contract shared with Pi's subagent launcher", () => {
   describe("firstAvailable", () => {
     const fallback = policyOf(contract.fallback.policy);
 
-    it.each(contract.fallback.cases)("$name", ({ parent, agent, profile, served, logins, outages, session, route, skipped }) => {
+    it.each(contract.fallback.cases)("$name", ({ parent, agent, profile, served, logins, outages, session, cliRefusal, route, skipped }) => {
       expectCatalogProfile(agent, profile);
+      // Loom knows the refusal itself; the launcher is given it.
+      expect(issuedCliRefusal(agent) === null).toBe(cliRefusal === null);
       const launch = resolveAgentLaunchBinding(agent, {
         config: fallback,
         parentRef: ref(parent),

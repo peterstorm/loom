@@ -35,12 +35,12 @@ describe("answer-only agy evidence at transcript-dependent appliers", () => {
 
     expect(result).toEqual({
       log: [
-        "loom(pi): architecture-agent agy result carries answer-only evidence, not a Pi transcript — " +
-          "phase settlement was not attempted; protected state unchanged; use subagent",
+        "loom(pi): architecture-agent result carries answer-only evidence, not a Pi transcript — " +
+          "phase settlement was not attempted; protected state unchanged; run it on a Pi backend",
       ],
       processingErrors: [
-        "architecture-agent agy result carries answer-only evidence, not a Pi transcript — " +
-          "phase settlement was not attempted; protected state unchanged; use subagent",
+        "architecture-agent result carries answer-only evidence, not a Pi transcript — " +
+          "phase settlement was not attempted; protected state unchanged; run it on a Pi backend",
       ],
     });
   });
@@ -58,12 +58,12 @@ describe("answer-only agy evidence at transcript-dependent appliers", () => {
 
     expect(result).toEqual({
       log: [
-        "loom(pi): code-implementer-agent agy result carries answer-only evidence, not a Pi transcript — " +
-          "implementation settlement was not attempted; protected state unchanged; use subagent",
+        "loom(pi): code-implementer-agent result carries answer-only evidence, not a Pi transcript — " +
+          "implementation settlement was not attempted; protected state unchanged; run it on a Pi backend",
       ],
       processingErrors: [
-        "code-implementer-agent agy result carries answer-only evidence, not a Pi transcript — " +
-          "implementation settlement was not attempted; protected state unchanged; use subagent",
+        "code-implementer-agent result carries answer-only evidence, not a Pi transcript — " +
+          "implementation settlement was not attempted; protected state unchanged; run it on a Pi backend",
       ],
     });
   });
