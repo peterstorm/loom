@@ -588,6 +588,11 @@ describe("resolveAgentLaunchBinding routes on the child's own workload", () => {
     expect(launchModel("code-reviewer", scopedConfig({ workload: "interactive" }))).toBe(qwenRef.model);
   });
 
+  it("refuses an Agent it has no policy for, whatever the rules say", () => {
+    expect(resolveAgentLaunchBinding("no-such-agent", { config: scopedConfig({ workload: "subagent" }), parentRef: qwenRef, served: {} }))
+      .toMatchObject({ ok: false, error: { kind: "unknown-agent", message: "no Loom model policy for agent 'no-such-agent'" } });
+  });
+
   it("matches a plugin-prefixed Agent name against the rule's bare one", () => {
     expect(launchModel("loom:review-verifier-agent", scopedConfig({ agent: "review-verifier-agent" }))).toBe(GLM);
   });
