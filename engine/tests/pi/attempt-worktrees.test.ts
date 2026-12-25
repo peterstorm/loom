@@ -85,9 +85,9 @@ function plan(
 
 type Item = { agent: string; task: string; cwd?: string };
 const item = (id: string): Item => ({ agent: "code-implementer-agent", task: `Task ID: ${id}\nUse the code-implementer skill. Implement and test.` });
-/** A session without a UI of its own. No case expects the extension to notify its user, so what it says fails the case in its own words (loom#484). */
+/** A headless session. What the extension tells its user without asking for a UI first, such as a TaskGraph it cannot resume, fails the case in its own words (loom#484). */
 const session = (id: string, cwd: string = root) => ({
-  cwd, sessionManager: { getSessionId: () => id },
+  cwd, sessionManager: { getSessionId: () => id }, hasUI: false,
   ui: { notify: (message: string): never => { throw new Error(`the extension told its user: ${message}`); } },
 });
 const PARENT = "019fca39-f989-7510-8e62-50dadbcae001";
