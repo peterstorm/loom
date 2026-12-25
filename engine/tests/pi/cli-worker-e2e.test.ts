@@ -25,6 +25,7 @@ import { advertiseInstalledLaunchPort, SynchronousEventBus } from "../fixtures/e
 import { writeFakeAgy } from "../fixtures/fake-agy";
 import { writeFakeClaude } from "../fixtures/fake-claude";
 import { fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory";
+import { headOf } from "../fixtures/branch-reviews";
 import { committedRepository } from "../fixtures/git-repository";
 import { sessionIdOf } from "../fixtures/machine-identities";
 import { fixtureSession, withFixturePiSession } from "../fixtures/pi-session";
@@ -242,7 +243,7 @@ describe("a CLI backend end to end through the Pi extension", () => {
     env.setEnv("FAKE_CLAUDE_LOG", log);
     vi.stubEnv("LOOM_SUBAGENT_DIR", undefined);
     isolateSubagentDir();
-    const plan = await verificationPlan(await huntedRun({ units: 1 }));
+    const plan = await verificationPlan(await huntedRun({ units: 1, audited: { repo: root, source: headOf(root) } }));
     if (plan === null) throw new Error("the audit owes no verification run");
     const request = (await startVerification(plan)).requests?.[0];
     if (request === undefined) throw new Error("start printed no verifier request");

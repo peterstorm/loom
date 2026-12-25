@@ -6,15 +6,21 @@
  * the folders it was started with and nothing else. So the packet is copied into
  * one of those, in the run directory's own layout, and the prompt names each copy.
  * Which requests that is enough for is decided in `core/cli-worker-request.ts`.
+ *
+ * Nor can it reach another repository or an earlier revision. A security
+ * verifier that cannot see the code it judges would vote that nothing proves the
+ * finding, so a brief about other source than the worker's folder shows is refused.
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ContextDigest } from "../engine/src/core/orchestration-contract";
 import type { IssuedCliTaskIdentity } from "../engine/src/core/cli-worker-request";
+import { parseBriefAudit, VERIFICATION_BRIEF_SECTION } from "../engine/src/core/security-verification";
 import { parseIssuedContextPath, parseIssuedPanelViewPath } from "../engine/src/core/spawn-task-text";
 import { parseContextPacket } from "../engine/src/orchestration/context-packets";
 import { STANDALONE_PANEL_VIEW_MAX_BYTES } from "../engine/src/orchestration/standalone-panel-context";
+import { repositoryContext } from "../engine/src/utils/git";
 import { readRunBytesNoFollow } from "../engine/src/utils/no-follow-fs";
 import {
   CONTEXT_PACKET_BOUNDS,
@@ -34,12 +40,25 @@ export type CliWorkerBrief = Readonly<{
 
 const briefDirectory = (folder: string, digest: ContextDigest): string => join(folder, `.loom-brief-${digest.slice(0, 16)}`);
 
+/** Why the checkout around `cwd` does not show the source a verification brief is about, or null when it does. */
+function unseenSource(briefText: string, cwd: string): string | null {
+  const audit = parseBriefAudit(briefText);
+  if (!audit.ok) return audit.error;
+  const { target, commit } = audit.value;
+  const [audited, shown] = [repositoryContext(target), repositoryContext(cwd)];
+  if (!audited.ok) return audited.error;
+  if (!shown.ok) return shown.error;
+  if (shown.root !== audited.root) return `the audit is about ${audited.root}, and this worker sees only ${shown.root}`;
+  return shown.headSha === commit ? null : `the audit is about commit ${commit}, and ${shown.root} is at ${shown.headSha}`;
+}
+
 /**
- * Copy the Context Packet an issued task names into `folder`. Throws when the
- * packet cannot be read or is not the one the task's digest names: a worker
- * without its brief would still answer.
+ * Copy the Context Packet an issued task names into `folder`, for a worker that
+ * reads the checkout around `cwd`. Throws when the packet cannot be read, is not
+ * the one the task's digest names, or is about source that checkout does not
+ * show: a worker without its brief or its source would still answer.
  */
-export function deliverCliWorkerBrief(folder: string, task: string, identity: IssuedCliTaskIdentity): CliWorkerBrief {
+export function deliverCliWorkerBrief(folder: string, cwd: string, task: string, identity: IssuedCliTaskIdentity): CliWorkerBrief {
   const unavailable = (detail: string): Error => new Error(`Cannot give the worker its brief: ${detail}`);
   const source = parseIssuedContextPath(task, identity);
   if (!source.ok) throw unavailable(source.error);
@@ -49,6 +68,12 @@ export function deliverCliWorkerBrief(folder: string, task: string, identity: Is
   if (!packet.ok) throw unavailable(packet.error.message);
   if (packet.value.digest !== identity.contextDigest) throw unavailable("the packet is not the one the task's digest names");
 
+  const packetSections = [...packet.value.fixedContext, ...packet.value.variableContext];
+  for (const { label, bytes } of packetSections) {
+    const unseen = label === VERIFICATION_BRIEF_SECTION ? unseenSource(Buffer.from(bytes).toString("utf8"), cwd) : null;
+    if (unseen !== null) throw unavailable(unseen);
+  }
+
   const view = parseIssuedPanelViewPath(task, identity);
   if (!view.ok) throw unavailable(view.error);
 
@@ -57,7 +82,7 @@ export function deliverCliWorkerBrief(folder: string, task: string, identity: Is
   for (const directory of [root, join(root, "contexts"), join(root, CONTEXT_SECTION_BLOBS)]) mkdirSync(directory);
   const packetPath = join(root, "contexts", `${identity.contextDigest}.json`);
   writeFileSync(packetPath, stored.value.fileBytes);
-  const sections = [...packet.value.fixedContext, ...packet.value.variableContext].map(({ label, digest, bytes }) => {
+  const sections = packetSections.map(({ label, digest, bytes }) => {
     const path = join(root, CONTEXT_SECTION_BLOBS, digest);
     writeFileSync(path, Uint8Array.from(bytes));
     return Object.freeze({ label, path });

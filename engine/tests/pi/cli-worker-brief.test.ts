@@ -3,39 +3,46 @@
  * verification program issues.
  */
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cliWorkerBriefText, deliverCliWorkerBrief, type CliWorkerBrief } from "../../../pi/cli-worker-brief";
 import { cliRequestOf } from "../../src/core/cli-worker-request";
 import { expandReviewRequest } from "../../src/handlers/helpers/programs/review-request";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { commit, headOf } from "../fixtures/branch-reviews";
+import { committedRepository } from "../fixtures/git-repository";
 import { SQLI, huntedRun, isolateSubagentDir, removeRuns } from "../handlers/security-audit-harness";
 import { startVerification, verificationPlan } from "../handlers/security-verification-harness";
 
 const ISSUED = `LOOM_REQUEST_ID: request:${"a".repeat(64)}\nLOOM_CONTEXT_DIGEST: ${"b".repeat(64)}\nLOOM_CONTEXT_PATH: /run/contexts/${"b".repeat(64)}.json\n`;
 
+/** The audited repository, which the worker sees. */
+let repository: string;
+
 /** Deliver as a runner does: the identity the request rule read from the same task. */
-const deliver = (folder: string, task: string): CliWorkerBrief => {
+const deliver = (folder: string, task: string, cwd = repository): CliWorkerBrief => {
   const request = cliRequestOf({ agent: "security-verifier-agent", tools: null, task });
   if (request.kind !== "issued") throw new Error(`not an issued request: ${JSON.stringify(request)}`);
-  return deliverCliWorkerBrief(folder, task, request.identity);
+  return deliverCliWorkerBrief(folder, cwd, task, request.identity);
 };
 
 describe("delivering the brief", () => {
   let worktree: string;
   beforeEach(() => {
     worktree = canonicalTempDir("loom-agy-brief-");
+    repository = canonicalTempDir("loom-audited-");
+    committedRepository(repository, { "src/login.ts": "export {};\n" });
     isolateSubagentDir();
   });
   afterEach(() => {
-    rmSync(worktree, { recursive: true, force: true });
+    for (const folder of [worktree, repository]) rmSync(folder, { recursive: true, force: true });
     delete process.env.LOOM_SUBAGENT_DIR;
     removeRuns();
   });
 
   const issuedTask = async (): Promise<string> => {
-    const plan = await verificationPlan(await huntedRun({ units: 1 }));
+    const plan = await verificationPlan(await huntedRun({ units: 1, audited: { repo: repository, source: headOf(repository) } }));
     if (plan === null) throw new Error("the audit owes no verification run");
     // The run prints a marker; the spawn boundary expands it to the task the worker receives.
     const { task } = (await startVerification(plan)).requests![0]!;
@@ -70,6 +77,26 @@ describe("delivering the brief", () => {
     expect(() => deliver(worktree, task.replace(/^LOOM_CONTEXT_DIGEST.*$/m, ""))).toThrow("incomplete or contradictory");
     expect(() => deliver(worktree, task.replace(/^LOOM_CONTEXT_PATH.*$/m, ""))).toThrow("LOOM_CONTEXT_PATH marker is absent");
     expect(existsSync(join(worktree, "contexts"))).toBe(false);
+  });
+
+  it("refuses a brief about source the worker would not see, which it could only call unproven", async () => {
+    const task = await issuedTask();
+    mkdirSync(join(repository, "deep"));
+    expect(deliver(worktree, task, join(repository, "deep")).sections.length).toBeGreaterThan(0);
+
+    const elsewhere = canonicalTempDir("loom-elsewhere-");
+    const folder = canonicalTempDir("loom-agy-brief-");
+    try {
+      expect(() => deliver(folder, task, elsewhere)).toThrow(/Cannot give the worker its brief: cannot resolve repository root/);
+      committedRepository(elsewhere, { "a.ts": "export {};\n" });
+      expect(() => deliver(folder, task, elsewhere)).toThrow(`the audit is about ${repository}, and this worker sees only ${elsewhere}`);
+      writeFileSync(join(repository, "src/login.ts"), "export const later = 1;\n");
+      commit(repository, "moved on");
+      expect(() => deliver(folder, task)).toThrow(/the audit is about commit [0-9a-f]{40}, and .* is at [0-9a-f]{40}/);
+      expect(readdirSync(folder)).toEqual([]);
+    } finally {
+      for (const each of [elsewhere, folder]) rmSync(each, { recursive: true, force: true });
+    }
   });
 
   it("refuses a packet that is not the one the task's digest names", async () => {

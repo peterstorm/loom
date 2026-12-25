@@ -41,6 +41,15 @@ const RUNNERS: Readonly<Record<CliBackend, (run: CliTaskRun) => Promise<CliWorke
   claude: runClaudeTask,
 });
 
+/** `onStep`, which only shows the parent's user what happens, so that its failure never ends the run. */
+const advisory = (onStep: (step: CliStep) => void) => (step: CliStep): void => {
+  try {
+    onStep(step);
+  } catch {
+    // The answer still counts when a step could not be shown.
+  }
+};
+
 export async function runCliWorker(
   { backend, agent, tools, task, model, thinking, systemPrompt, cwd, signal, onStep }: CliWorkerRequest,
   limits: CliLimits = CLI_LIMITS,
@@ -50,7 +59,7 @@ export async function runCliWorker(
   const request = cliRequestOf({ agent, tools, task });
   if (request.kind === "refused") return failed(`${backend} cannot run this task: ${request.reason}`, false);
   try {
-    return await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits, signal, onStep });
+    return await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits, signal, onStep: advisory(onStep) });
   } catch (cause) {
     return failed(cause instanceof Error ? cause.message : String(cause), true);
   }

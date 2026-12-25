@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AGY_WORKER_RECEIPT_FILE, AGY_WORKER_RECEIPT_MAX_BYTES } from "../../src/core/agy-worker-receipt";
 import type { CliStep } from "../../src/core/cli-backend";
-import { normalizeAgyOutput } from "../../../pi/agy-worker";
+import { agyWorkerResult } from "../../../pi/agy-worker";
 import { AGY_WORKER_RECEIPT_DIR_ENV } from "../../../pi/agy-worker-boundary";
 import { AGY_WORKER_RECEIPT_FAILURE_PREFIX, runAgyWorkerWithReceipt } from "../../../pi/agy-worker-receipt";
 import { promptArgument } from "../../../pi/agy-task";
@@ -97,6 +97,13 @@ describe("a task on claude", () => {
     await claude("text", { cwd });
     expect(logged()).toMatchObject({ cwd });
     expect(optionOf(logged().args, "--add-dir")).toBe(workspace);
+  });
+
+  it("does not end over a step that could not be shown", async () => {
+    let shown = 0;
+    const onStep = (): void => { shown += 1; throw new Error("the display is gone"); };
+    expect((await claude("recorded", { onStep })).outcome).toBe("success");
+    expect(shown).toBe(2);
   });
 
   it("shows its reads while it works", async () => {
@@ -218,7 +225,10 @@ describe("a task on agy", () => {
 });
 
 describe("the receipt of an agy run", () => {
-  const success = normalizeAgyOutput({ stdout: JSON.stringify({ event: "result", result: { conversation_id: "c", status: "SUCCESS", response: "OK" } }), exitCode: 0 });
+  const success = agyWorkerResult({
+    stdout: JSON.stringify({ event: "result", result: { conversation_id: "c", status: "SUCCESS", response: "OK" } }),
+    stderr: "", exitCode: 0, exitSignal: null, spawnError: null, stopped: null,
+  });
 
   it.each([
     ["is not a regular file", (path: string) => mkdirSync(path)],
@@ -230,7 +240,7 @@ describe("the receipt of an agy run", () => {
       write(join(directory, AGY_WORKER_RECEIPT_FILE));
       return success;
     });
-    expect(result.ok).toBe(false);
+    expect(result.outcome).toBe("failed");
     expect(result.error).toContain(detail);
     expect(existsSync(directory)).toBe(false);
   });

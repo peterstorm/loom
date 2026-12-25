@@ -55,7 +55,7 @@ export async function runClaudeTask({ request, model, effort, systemPrompt, task
   const briefFolder = request.kind === "issued" ? realpathSync.native(mkdtempSync(join(tmpdir(), "loom-claude-brief-"))) : null;
   try {
     const brief = request.kind === "issued" && briefFolder !== null
-      ? cliWorkerBriefText(deliverCliWorkerBrief(briefFolder, task, request.identity))
+      ? cliWorkerBriefText(deliverCliWorkerBrief(briefFolder, realCwd, task, request.identity))
       : null;
     const result = await runClaudeWorker({
       prompt: [...(brief === null ? [] : [brief]), `Task: ${task}`].join("\n\n"),

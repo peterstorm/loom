@@ -1,17 +1,15 @@
 /**
- * Headless Antigravity (agy) worker adapter for the Option B Pi-tool proof.
+ * Runs the operator's own `agy` program headless and reads what it printed.
  *
- * Spawns `agy -p` with stream-json output, parses progress as it arrives, and
- * normalizes the terminal result into one WorkerResult shape. The production
- * routing decision (which agent/task uses this backend) still belongs to the
- * Loom engine; this module is only the transport adapter plus its pure parser.
+ * Spawns `agy -p` with stream-json output, tells its steps as they arrive, and
+ * says once how the run ended ({@link AgyWorkerResult}).
  *
  * Safety: `agy -p` discovers workspace customizations under .agents (and the
  * alternate .agent/_agents/_agent spellings) without a trust prompt (probe
  * recording 035, upstream #1400). `stripWorkspaceAgentHooks` removes
  * untrusted hooks, plugins, MCP config, custom agents, rules, skills,
  * workflows and prompt files from the disposable worktree before launch;
- * `findGlobalAgyHookEntries` lets the tool fail closed on user-global
+ * `findGlobalAgyHookEntries` lets the caller fail closed on user-global
  * executable or prompt customizations it cannot strip.
  */
 
@@ -21,10 +19,11 @@ import { match } from "ts-pattern";
 import type { CliStep } from "../engine/src/core/cli-backend";
 import { isRecord, type UnknownRecord } from "../engine/src/core/plain-record";
 import { AGY_WORKER_LIST_TOOL, AGY_WORKER_SEARCH_TOOL } from "../engine/src/core/agy-worker-receipt";
-import { CLI_LIMITS, cliEnvironment, runCliProcess, type CliLimits, type CliStop } from "./cli-process";
+import type { WorkerOutcome, WorkerUsage } from "../engine/src/core/worker-result";
+import { cliEnvironment, runCliProcess, type CliLimits, type CliProcessEnd } from "./cli-process";
 
 /** agy's own limit on a run, which starts before the model answers: none, since `pi/cli-process.ts` ends a run that does nothing. */
-export const DEFAULT_AGY_PRINT_TIMEOUT = "0s";
+const PRINT_TIMEOUT = "0s";
 
 export const AGY_CUSTOMIZATION_DIRECTORY_NAMES = Object.freeze([
   ".agents",
@@ -92,128 +91,55 @@ export const UNTRUSTED_GLOBAL_AGY_HOOK_ENTRIES = Object.freeze([
   ".gemini/antigravity-cli/skills",
 ] as const);
 
-export type AgyOutputFormat = "stream-json" | "json";
-export type AgyWorkerOutcome = "success" | "soft_denied" | "timeout" | "error";
-
-export type AgyMalformedLine = Readonly<{
-  line: number;
-  excerpt: string;
-  error: string;
-}>;
-
-export type AgyUsage = Readonly<{
-  inputTokens: number | null;
-  outputTokens: number | null;
-  thinkingTokens: number | null;
-  cacheReadTokens: number | null;
-  totalTokens: number | null;
-}>;
-
-export type AgySubagentProgress = Readonly<{
-  typeName: string | null;
-  role: string | null;
-  conversationId: string | null;
-}>;
-
+/** One event that shows what the model is doing. */
 export type AgyProgress =
   | Readonly<{
-    kind: "init";
-    conversationId: string | null;
-    model: string | null;
-  }>
-  | Readonly<{
     kind: "step";
-    conversationId: string | null;
     stepIndex: number | null;
     stepType: string | null;
     state: string | null;
     toolName: string | null;
     /** What the tool was called with; empty when the step is no tool call. */
     toolParameters: UnknownRecord;
-    textDelta: string | null;
-    durationSeconds: number | null;
-    subagents: readonly AgySubagentProgress[];
   }>
-  | Readonly<{
-    kind: "result";
-    conversationId: string | null;
-    status: string | null;
-    durationSeconds: number | null;
-  }>;
+  | Readonly<{ kind: "result" }>;
 
-export type AgyWorkerResult = Readonly<{
-  backend: "agy";
-  protocol: 1;
-  outcome: AgyWorkerOutcome;
-  ok: boolean;
-  status: string | null;
+type AgyFailure = Exclude<WorkerOutcome, "success">;
+
+/** How a run ended, with an `error` exactly when there is no answer. */
+export type AgyWorkerResult = AgyWorkerFacts &
+  (Readonly<{ outcome: "success"; error: null }> | Readonly<{ outcome: AgyFailure; error: string }>);
+
+type AgyWorkerFacts = Readonly<{
   model: string | null;
   conversationId: string | null;
   response: string | null;
+  /** The answer as the schema holds it; null when no schema was given. */
   structuredOutput: unknown;
-  usage: AgyUsage | null;
-  durationSeconds: number | null;
-  numTurns: number | null;
-  deniedActions: readonly unknown[] | null;
-  error: string | null;
-  finishedReason: string | null;
-  exitCode: number | null;
-  exitSignal: string | null;
-  timedOut: boolean;
+  usage: WorkerUsage;
   /** The model never began to answer, so the backend failed and not the task. */
   unanswered: boolean;
   stderr: string;
-  malformedLines: readonly AgyMalformedLine[];
-  progress: readonly AgyProgress[];
 }>;
 
-export type AgyRawOutput = Readonly<{
-  outputFormat?: AgyOutputFormat;
-  stdout?: string;
-  stderr?: string;
-  exitCode?: number | null;
-  exitSignal?: string | null;
-  timedOut?: boolean;
-  spawnError?: string | null;
-}>;
-
-export type AgyWorkerOptions = Readonly<{
-  agyBin?: string;
+type AgyArguments = Readonly<{
   prompt: string;
-  cwd: string;
   model: string;
   effort: string;
-  agent?: string | null;
-  printTimeout?: string;
-  limits?: CliLimits;
-  outputFormat?: AgyOutputFormat;
-  schema?: string | null;
-  settingsPath?: string | null;
-  skipPermissions?: boolean;
-  disableSlashCommands?: boolean;
-  sandbox?: boolean;
-  extraArgs?: readonly string[];
-  extraEnv?: Readonly<Record<string, string>>;
-  onProgress?: (progress: AgyProgress) => void;
+  agent: string;
+  settingsPath: string;
+  schema: string | null;
+}>;
+
+export type AgyWorkerRequest = AgyArguments & Readonly<{
+  agyBin: string;
+  cwd: string;
+  /** What the run gets beside the parent's environment. */
+  extraEnv: Readonly<Record<string, string>>;
+  limits: CliLimits;
+  onProgress: (progress: AgyProgress) => void;
   signal?: AbortSignal;
 }>;
-
-export type AgyArgsOptions = Readonly<{
-  prompt: string;
-  model: string;
-  effort: string;
-  agent?: string | null;
-  printTimeout?: string;
-  outputFormat?: AgyOutputFormat;
-  schema?: string | null;
-  settingsPath?: string | null;
-  skipPermissions?: boolean;
-  disableSlashCommands?: boolean;
-  sandbox?: boolean;
-  extraArgs?: readonly string[];
-}>;
-
-const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 const stringOrNull = (value: unknown): string | null => (typeof value === "string" ? value : null);
 
@@ -222,153 +148,42 @@ const numberOrNull = (value: unknown): number | null =>
 
 const recordOrNull = (value: unknown): UnknownRecord | null => (isRecord(value) ? value : null);
 
-const unknownArrayOrNull = (value: unknown): readonly unknown[] | null =>
-  Array.isArray(value) ? Object.freeze(value.map((item: unknown) => item)) : null;
+/** The program's arguments. It is never told to skip permissions: what its settings file does not allow stays refused. */
+export const agyWorkerArgs = ({ prompt, model, effort, agent, settingsPath, schema }: AgyArguments): readonly string[] => Object.freeze([
+  "-p", prompt,
+  "--output-format", "stream-json",
+  "--print-timeout", PRINT_TIMEOUT,
+  "--model", model,
+  "--effort", effort,
+  "--agent", agent,
+  "--settings", settingsPath,
+  ...(schema === null ? [] : ["--json-schema", schema]),
+  "--disable-slash-commands",
+  "--sandbox",
+]);
 
-const unknownElements = (value: unknown): readonly unknown[] =>
-  Array.isArray(value) ? Object.freeze(value.map((item: unknown) => item)) : Object.freeze([]);
-
-/** Arguments for the headless worker. Exported so tests can pin the shape. */
-export function buildAgyArgs(options: AgyArgsOptions): readonly string[] {
-  const {
-    prompt,
-    model,
-    effort,
-    agent = null,
-    printTimeout = DEFAULT_AGY_PRINT_TIMEOUT,
-    outputFormat = "stream-json",
-    schema = null,
-    settingsPath = null,
-    skipPermissions = true,
-    disableSlashCommands = true,
-    sandbox = false,
-    extraArgs = [],
-  } = options;
-  const args: string[] = [
-    "-p",
-    prompt,
-    "--output-format",
-    outputFormat,
-    "--print-timeout",
-    printTimeout,
-    "--model",
-    model,
-    "--effort",
-    effort,
-  ];
-  if (agent !== null && agent.length > 0) args.push("--agent", agent);
-  if (settingsPath !== null && settingsPath.length > 0) args.push("--settings", settingsPath);
-  if (schema !== null && schema.length > 0) args.push("--json-schema", schema);
-  if (skipPermissions) args.push("--dangerously-skip-permissions");
-  if (disableSlashCommands) args.push("--disable-slash-commands");
-  if (sandbox) args.push("--sandbox");
-  args.push(...extraArgs);
-  return Object.freeze(args);
-}
-
-/** Parse one stream-json line into an event object, or null when malformed. */
-export function parseStreamEventLine(line: string): UnknownRecord | null {
-  const trimmed = line.trim();
-  if (trimmed.length === 0) return null;
+/** One line of the stream as an event, or null when it is no JSON object. */
+function parseEvent(line: string): UnknownRecord | null {
   try {
-    const parsed: unknown = JSON.parse(trimmed);
+    const parsed: unknown = JSON.parse(line);
     return recordOrNull(parsed);
   } catch {
     return null;
   }
 }
 
-/** Parse a whole stream-json stdout, tracking malformed lines by line number. */
-export function parseAgyStream(stdout: string): Readonly<{
-  events: readonly UnknownRecord[];
-  malformed: readonly AgyMalformedLine[];
-}> {
-  const events: UnknownRecord[] = [];
-  const malformed: AgyMalformedLine[] = [];
-  const lines = stdout.split("\n");
-  for (let index = 0; index < lines.length; index += 1) {
-    const trimmed = lines[index]?.trim() ?? "";
-    if (trimmed.length === 0) continue;
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      const record = recordOrNull(parsed);
-      if (record !== null) events.push(record);
-      else malformed.push(Object.freeze({
-        line: index + 1,
-        excerpt: trimmed.slice(0, 120),
-        error: "not a JSON object",
-      }));
-    } catch (error: unknown) {
-      malformed.push(Object.freeze({
-        line: index + 1,
-        excerpt: trimmed.slice(0, 120),
-        error: errorText(error),
-      }));
-    }
-  }
-  return Object.freeze({ events: Object.freeze(events), malformed: Object.freeze(malformed) });
-}
-
-function summarizeInitEvent(event: UnknownRecord): AgyProgress {
-  const init = recordOrNull(event.init);
-  return Object.freeze({
-    kind: "init",
-    conversationId: stringOrNull(event.conversation_id),
-    model: init === null ? null : stringOrNull(init.model),
-  });
-}
-
-function summarizeSubagent(rawSubagent: unknown): AgySubagentProgress | null {
-  const subagent = recordOrNull(rawSubagent);
-  if (subagent === null) return null;
-  return Object.freeze({
-    typeName: stringOrNull(subagent.type_name),
-    role: stringOrNull(subagent.role),
-    conversationId: stringOrNull(subagent.conversation_id),
-  });
-}
-
-function summarizeStepEvent(event: UnknownRecord): AgyProgress | null {
-  const step = recordOrNull(event.step_update);
+function progressOf(event: UnknownRecord): AgyProgress | null {
+  if (event.event === "result") return Object.freeze({ kind: "result" });
+  const step = event.event === "step_update" ? recordOrNull(event.step_update) : null;
   if (step === null) return null;
-  const subagentInfo = recordOrNull(step.subagent_info);
-  const toolInfo = recordOrNull(step.tool_info);
-  const subagents = unknownElements(subagentInfo?.subagents)
-    .map(summarizeSubagent)
-    .filter((entry): entry is AgySubagentProgress => entry !== null);
   return Object.freeze({
     kind: "step",
-    conversationId: stringOrNull(step.conversation_id),
     stepIndex: numberOrNull(step.step_index),
     stepType: stringOrNull(step.step_type),
     state: stringOrNull(step.state),
     toolName: stringOrNull(step.tool_name),
-    toolParameters: Object.freeze({ ...recordOrNull(toolInfo?.parameters) }),
-    textDelta: stringOrNull(step.text_delta),
-    durationSeconds: numberOrNull(step.duration_seconds),
-    subagents: Object.freeze(subagents),
+    toolParameters: Object.freeze({ ...recordOrNull(recordOrNull(step.tool_info)?.parameters) }),
   });
-}
-
-function summarizeResultEvent(event: UnknownRecord): AgyProgress {
-  const result = recordOrNull(event.result);
-  return Object.freeze({
-    kind: "result",
-    conversationId: result === null ? null : stringOrNull(result.conversation_id),
-    status: result === null ? null : stringOrNull(result.status),
-    durationSeconds: result === null ? null : numberOrNull(result.duration_seconds),
-  });
-}
-
-/** Compact progress notification for one stream event. */
-export function summarizeStreamEvent(rawEvent: unknown): AgyProgress | null {
-  const event = recordOrNull(rawEvent);
-  if (event === null) return null;
-  const eventName = stringOrNull(event.event);
-  if (eventName === "init") return summarizeInitEvent(event);
-  if (eventName === "step_update") return summarizeStepEvent(event);
-  if (eventName === "result") return summarizeResultEvent(event);
-  return null;
 }
 
 /** The tool call a progress event begins, in the words of Pi's own tools; null for any other event. */
@@ -384,235 +199,61 @@ export function agyStepOf(progress: AgyProgress): CliStep | null {
     .otherwise(() => Object.freeze({ name: toolName, args: toolParameters }));
 }
 
-/** Normalize agy token usage (snake_case) into the spike's common shape. */
-export function normalizeUsage(rawUsage: unknown): AgyUsage | null {
-  const usage = recordOrNull(rawUsage);
-  if (usage === null) return null;
+/** What the plan paid for; the run costs the operator nothing beside it. */
+function usageOf(result: UnknownRecord | null): WorkerUsage {
+  const usage = recordOrNull(result?.usage);
+  const count = (value: unknown): number => numberOrNull(value) ?? 0;
   return Object.freeze({
-    inputTokens: numberOrNull(usage.input_tokens),
-    outputTokens: numberOrNull(usage.output_tokens),
-    thinkingTokens: numberOrNull(usage.thinking_tokens),
-    cacheReadTokens: numberOrNull(usage.cache_read_tokens),
-    totalTokens: numberOrNull(usage.total_tokens),
+    input: count(usage?.input_tokens),
+    output: count(usage?.output_tokens),
+    cacheRead: count(usage?.cache_read_tokens),
+    cacheWrite: 0,
+    cost: 0,
+    contextTokens: count(usage?.total_tokens),
+    turns: count(result?.num_turns),
   });
 }
 
-type ParsedAgyRaw = Readonly<{
-  rawResult: UnknownRecord | null;
-  rawEvents: readonly UnknownRecord[];
-  malformedLines: readonly AgyMalformedLine[];
-  initConversationId: string | null;
-  initModel: string | null;
-  parseError: string | null;
-}>;
-
-const emptyParsedAgyRaw = (parseError: string): ParsedAgyRaw => Object.freeze({
-  rawResult: null,
-  rawEvents: Object.freeze([]),
-  malformedLines: Object.freeze([]),
-  initConversationId: null,
-  initModel: null,
-  parseError,
-});
-
-function parseStreamJsonOutput(stdout: string): ParsedAgyRaw {
-  const parsed = parseAgyStream(stdout);
-  const initEvent = parsed.events.find((event) => event.event === "init");
-  const initConnection = initEvent === undefined ? null : stringOrNull(initEvent.conversation_id);
-  const initRecord = initEvent === undefined ? null : recordOrNull(initEvent.init);
-  const initModel = initRecord === null ? null : stringOrNull(initRecord.model);
-  let lastResultEvent: UnknownRecord | undefined;
-  for (const event of parsed.events) {
-    if (event.event === "result") lastResultEvent = event;
-  }
-  const rawResult = lastResultEvent === undefined ? null : recordOrNull(lastResultEvent.result);
-  const parseError = rawResult === null
-    ? `no result event in stream-json output (${parsed.events.length} event(s), ${parsed.malformed.length} malformed line(s))`
-    : null;
-  return Object.freeze({
-    rawResult,
-    rawEvents: parsed.events,
-    malformedLines: parsed.malformed,
-    initConversationId: initConnection,
-    initModel,
-    parseError,
-  });
+/** Measured on 1.5.32: a success exits 0 with status SUCCESS and no denied action; headless `agy` calls a denial a success too. */
+function outcomeOf({ stopped, spawnError, exitCode }: CliProcessEnd, result: UnknownRecord | null): WorkerOutcome {
+  if (stopped === "aborted") return "aborted";
+  if (spawnError !== null) return "failed";
+  if (stopped !== null || result?.finished_reason === "print_timeout") return "timed-out";
+  if (result === null || result.status !== "SUCCESS") return "failed";
+  if (Array.isArray(result.denied_actions) && result.denied_actions.length > 0) return "soft-denied";
+  return exitCode === 0 ? "success" : "failed";
 }
 
-function parseJsonOutput(stdout: string): ParsedAgyRaw {
-  const trimmed = stdout.trim();
-  if (trimmed.length === 0) return emptyParsedAgyRaw("empty stdout");
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    const rawResult = recordOrNull(parsed);
-    if (rawResult === null) return emptyParsedAgyRaw("JSON stdout is not an object");
-    return Object.freeze({
-      rawResult,
-      rawEvents: Object.freeze([]),
-      malformedLines: Object.freeze([]),
-      initConversationId: null,
-      initModel: null,
-      parseError: null,
-    });
-  } catch (error: unknown) {
-    return emptyParsedAgyRaw(`invalid JSON stdout: ${errorText(error)}`);
-  }
-}
-
-function parseAgyOutput(outputFormat: AgyOutputFormat, stdout: string): ParsedAgyRaw {
-  if (outputFormat === "stream-json") return parseStreamJsonOutput(stdout);
-  if (outputFormat === "json") return parseJsonOutput(stdout);
-  return emptyParsedAgyRaw(`unsupported output format: ${String(outputFormat)}`);
-}
-
-type AgyResultFields = Readonly<{
-  status: string | null;
-  finishedReason: string | null;
-  response: string | null;
-  structuredOutput: unknown;
-  rawError: string | null;
-  deniedActions: readonly unknown[] | null;
-}>;
-
-function resultFields(rawResult: UnknownRecord | null): AgyResultFields {
-  if (rawResult === null) {
-    return Object.freeze({
-      status: null,
-      finishedReason: null,
-      response: null,
-      structuredOutput: null,
-      rawError: null,
-      deniedActions: null,
-    });
-  }
-  return Object.freeze({
-    status: stringOrNull(rawResult.status),
-    finishedReason: stringOrNull(rawResult.finished_reason),
-    response: stringOrNull(rawResult.response),
-    structuredOutput: Object.hasOwn(rawResult, "structured_output") ? rawResult.structured_output : null,
-    rawError: stringOrNull(rawResult.error),
-    deniedActions: unknownArrayOrNull(rawResult.denied_actions),
-  });
-}
-
-function resolveAgyError(
-  rawError: string | null,
-  spawnError: string | null,
-  timedOut: boolean,
-  parseError: string | null,
-): string | null {
-  let error = rawError;
-  if (spawnError !== null && spawnError.length > 0) error = spawnError;
-  else if (timedOut && (error === null || error.length === 0)) error = "agy worker exceeded outer timeout";
-  else if (parseError !== null && (error === null || error.length === 0)) error = parseError;
-  return error;
-}
-
-type AgyOutcomeInputs = Readonly<{
-  spawnError: string | null;
-  timedOut: boolean;
-  rawResultPresent: boolean;
-  finishedReason: string | null;
-  status: string | null;
-  deniedActions: readonly unknown[] | null;
-  exitCode: number | null;
-}>;
-
-function classifyAgyOutcome(inputs: AgyOutcomeInputs): Readonly<{ outcome: AgyWorkerOutcome; ok: boolean }> {
-  if (inputs.spawnError !== null && inputs.spawnError.length > 0) return Object.freeze({ outcome: "error", ok: false });
-  if (inputs.timedOut) return Object.freeze({ outcome: "timeout", ok: false });
-  if (!inputs.rawResultPresent) return Object.freeze({ outcome: "error", ok: false });
-  if (inputs.finishedReason === "print_timeout") return Object.freeze({ outcome: "timeout", ok: false });
-  if (inputs.status === "SUCCESS") {
-    if (inputs.deniedActions !== null && inputs.deniedActions.length > 0) {
-      return Object.freeze({ outcome: "soft_denied", ok: false });
-    }
-    if (inputs.exitCode !== 0) return Object.freeze({ outcome: "error", ok: false });
-    return Object.freeze({ outcome: "success", ok: true });
-  }
-  return Object.freeze({ outcome: "error", ok: false });
-}
-
-function normalizeAgyError(
-  rawError: string | null,
-  outcome: AgyWorkerOutcome,
-  status: string | null,
-  exitCode: number | null,
-  timedOut: boolean,
-): string | null {
-  if (outcome === "success") return null;
-  if (rawError !== null && rawError.length > 0) return rawError;
-  if (outcome === "soft_denied") return "agy soft-denied one or more tool calls";
-  if (outcome === "timeout") return timedOut ? "agy worker exceeded outer timeout" : "agy finished with print_timeout";
+/** Why a run gave no answer: what this side did first, then the program's own words, then what is known without them. */
+function errorOf({ stopped, spawnError, exitCode }: CliProcessEnd, result: UnknownRecord | null, outcome: AgyFailure): string {
+  if (stopped === "aborted") return "agy worker aborted";
+  if (spawnError !== null) return spawnError;
+  if (stopped === "unanswered") return "agy gave no answer in time";
+  const said = stringOrNull(result?.error);
+  if (said !== null && said !== "") return said;
+  if (stopped !== null) return "agy worker exceeded outer timeout";
+  if (result === null) return "agy ended without a result event";
+  if (outcome === "soft-denied") return "agy soft-denied one or more tool calls";
+  if (outcome === "timed-out") return "agy finished with print_timeout";
   if (exitCode !== null && exitCode !== 0) return `agy exited with code ${exitCode}`;
-  return status === null ? "agy output carried no result status" : `agy returned status ${status}`;
+  return `agy returned status ${stringOrNull(result.status) ?? "none"}`;
 }
 
-function progressFromEvents(events: readonly UnknownRecord[]): readonly AgyProgress[] {
-  const progress: AgyProgress[] = [];
-  for (const event of events) {
-    const summary = summarizeStreamEvent(event);
-    if (summary !== null) progress.push(summary);
-  }
-  return Object.freeze(progress);
-}
-
-/**
- * Turn raw agy output/exit state into the normalized WorkerResult. Pure.
- * Contract measured on 1.5.32:
- *  - success: status SUCCESS, exit 0, no denied_actions
- *  - soft_denied: status SUCCESS + denied_actions (headless cannot prompt)
- *  - timeout: outer deadline or finished_reason print_timeout
- *  - error: spawn failure, unparseable output, or any other non-success
- */
-export function normalizeAgyOutput(input: AgyRawOutput): AgyWorkerResult {
-  const {
-    outputFormat = "stream-json",
-    stdout = "",
-    stderr = "",
-    exitCode = null,
-    exitSignal = null,
-    timedOut = false,
-    spawnError = null,
-  } = input;
-  const parsed = parseAgyOutput(outputFormat, stdout);
-  const rawResult = parsed.rawResult;
-  const fields = resultFields(rawResult);
-  const resolvedError = resolveAgyError(fields.rawError, spawnError, timedOut, parsed.parseError);
-  const classified = classifyAgyOutcome({
-    spawnError,
-    timedOut,
-    rawResultPresent: rawResult !== null,
-    finishedReason: fields.finishedReason,
-    status: fields.status,
-    deniedActions: fields.deniedActions,
-    exitCode,
-  });
-  const error = normalizeAgyError(resolvedError, classified.outcome, fields.status, exitCode, timedOut);
+/** What a finished `agy` process did, read from all it printed. Pure. */
+export function agyWorkerResult(end: CliProcessEnd): AgyWorkerResult {
+  const events = end.stdout.split("\n").map(parseEvent).filter((event) => event !== null);
+  const init = events.find(({ event }) => event === "init");
+  const result = recordOrNull(events.findLast(({ event }) => event === "result")?.result);
+  const outcome = outcomeOf(end, result);
   return Object.freeze({
-    backend: "agy",
-    protocol: 1,
-    outcome: classified.outcome,
-    ok: classified.ok,
-    status: fields.status,
-    model: parsed.initModel ?? (rawResult === null ? null : stringOrNull(rawResult.model)),
-    conversationId:
-      (rawResult === null ? null : stringOrNull(rawResult.conversation_id)) ?? parsed.initConversationId,
-    response: fields.response,
-    structuredOutput: fields.structuredOutput,
-    usage: rawResult === null ? null : normalizeUsage(rawResult.usage),
-    durationSeconds: rawResult === null ? null : numberOrNull(rawResult.duration_seconds),
-    numTurns: rawResult === null ? null : numberOrNull(rawResult.num_turns),
-    deniedActions: fields.deniedActions,
-    error,
-    finishedReason: fields.finishedReason,
-    exitCode,
-    exitSignal,
-    timedOut,
-    unanswered: false,
-    stderr,
-    malformedLines: parsed.malformedLines,
-    progress: progressFromEvents(parsed.rawEvents),
+    ...(outcome === "success" ? { outcome, error: null } : { outcome, error: errorOf(end, result, outcome) }),
+    model: stringOrNull(recordOrNull(init?.init)?.model) ?? stringOrNull(result?.model),
+    conversationId: stringOrNull(result?.conversation_id) ?? stringOrNull(init?.conversation_id),
+    response: stringOrNull(result?.response),
+    structuredOutput: result?.structured_output ?? null,
+    usage: usageOf(result),
+    unanswered: end.stopped === "unanswered",
+    stderr: end.spawnError === null ? end.stderr : [end.stderr, end.spawnError].filter((part) => part !== "").join("\n"),
   });
 }
 
@@ -682,115 +323,25 @@ export function stripWorkspaceAgentHooks(workspace: string): readonly string[] {
   return Object.freeze(removed);
 }
 
-type ResolvedAgyWorkerOptions = Readonly<{
-  agyBin: string;
-  prompt: string;
-  cwd: string;
-  model: string;
-  effort: string;
-  agent: string | null;
-  printTimeout: string;
-  limits: CliLimits;
-  outputFormat: AgyOutputFormat;
-  schema: string | null;
-  settingsPath: string | null;
-  skipPermissions: boolean;
-  disableSlashCommands: boolean;
-  sandbox: boolean;
-  extraArgs: readonly string[];
-  extraEnv: Readonly<Record<string, string>>;
-  onProgress: (progress: AgyProgress) => void;
-  signal?: AbortSignal;
-}>;
-
-function resolveWorkerOptions(options: AgyWorkerOptions): ResolvedAgyWorkerOptions {
-  if (typeof options.prompt !== "string" || options.prompt.trim().length === 0) {
-    throw new Error("runAgyWorker requires a non-empty prompt");
-  }
-  if (typeof options.cwd !== "string" || options.cwd.length === 0) {
-    throw new Error("runAgyWorker requires a cwd");
-  }
-  return Object.freeze({
-    agyBin: options.agyBin ?? (process.env.AGY_BIN || "agy"),
-    prompt: options.prompt,
-    cwd: options.cwd,
-    model: options.model,
-    effort: options.effort,
-    agent: options.agent ?? null,
-    printTimeout: options.printTimeout ?? DEFAULT_AGY_PRINT_TIMEOUT,
-    limits: options.limits ?? CLI_LIMITS,
-    outputFormat: options.outputFormat ?? "stream-json",
-    schema: options.schema ?? null,
-    settingsPath: options.settingsPath ?? null,
-    skipPermissions: options.skipPermissions ?? true,
-    disableSlashCommands: options.disableSlashCommands ?? true,
-    sandbox: options.sandbox ?? false,
-    extraArgs: options.extraArgs ?? Object.freeze([]),
-    extraEnv: options.extraEnv ?? Object.freeze({}),
-    onProgress: options.onProgress ?? (() => {}),
-    ...(options.signal === undefined ? {} : { signal: options.signal }),
-  });
-}
-
-/** Whether a line shows that the model has begun: `agy` first echoes the prompt, and says nothing while it retries a full server. */
+/** Whether an event shows that the model has begun: `agy` first echoes the prompt, and says nothing while it retries a full server. */
 const showsModel = (progress: AgyProgress): boolean =>
-  progress.kind === "result" || (progress.kind === "step" && progress.stepType !== "user_input" && progress.stepType !== "error_message");
+  progress.kind === "result" || (progress.stepType !== "user_input" && progress.stepType !== "error_message");
 
-function readProgressLine(line: string, onProgress: (progress: AgyProgress) => void): boolean {
-  const progress = summarizeStreamEvent(parseStreamEventLine(line));
-  if (progress === null) return false;
-  try {
-    onProgress(progress);
-  } catch {
-    /* progress is advisory; never break the worker */
-  }
-  return showsModel(progress);
-}
-
-/** What a stop by this side means for the result: an abort is the parent's, any other a limit of ours. */
-const stopError = (stopped: CliStop | null, spawnError: string | null): string | null => stopped === "aborted" ? "agy worker aborted" : spawnError;
-
-async function spawnAgyWorker(resolved: ResolvedAgyWorkerOptions, args: readonly string[]): Promise<AgyWorkerResult> {
-  const end = await runCliProcess({
-    command: resolved.agyBin,
-    args,
-    cwd: resolved.cwd,
-    env: { ...cliEnvironment(process.env), ...resolved.extraEnv },
-    limits: resolved.limits,
-    onLine: (line) => readProgressLine(line, resolved.onProgress),
-    ...(resolved.signal === undefined ? {} : { signal: resolved.signal }),
-  });
-  const result = normalizeAgyOutput({
-    outputFormat: resolved.outputFormat,
-    stdout: end.stdout,
-    stderr: end.spawnError === null ? end.stderr : [end.stderr, end.spawnError].filter((part) => part !== "").join("\n"),
-    exitCode: end.exitCode,
-    exitSignal: end.exitSignal,
-    timedOut: end.stopped !== null && end.stopped !== "aborted",
-    spawnError: stopError(end.stopped, end.spawnError),
-  });
-  return end.stopped === "unanswered" ? Object.freeze({ ...result, unanswered: true, error: "agy gave no answer in time" }) : result;
-}
-
-/**
- * Spawn an agy worker and resolve one normalized WorkerResult. Progress events
- * are delivered to `onProgress` as each complete stream-json line arrives.
- */
-export function runAgyWorker(options: AgyWorkerOptions): Promise<AgyWorkerResult> {
-  const resolved = resolveWorkerOptions(options);
-  const args = buildAgyArgs({
-    prompt: resolved.prompt,
-    model: resolved.model,
-    effort: resolved.effort,
-    agent: resolved.agent,
-    printTimeout: resolved.printTimeout,
-    outputFormat: resolved.outputFormat,
-    schema: resolved.schema,
-    settingsPath: resolved.settingsPath,
-    skipPermissions: resolved.skipPermissions,
-    disableSlashCommands: resolved.disableSlashCommands,
-    sandbox: resolved.sandbox,
-    extraArgs: resolved.extraArgs,
-  });
-  return spawnAgyWorker(resolved, args);
+/** Run `agy` once, telling each progress event as its line arrives. */
+export async function runAgyWorker({ agyBin, cwd, extraEnv, limits, onProgress, signal, ...request }: AgyWorkerRequest): Promise<AgyWorkerResult> {
+  return agyWorkerResult(await runCliProcess({
+    command: agyBin,
+    args: agyWorkerArgs(request),
+    cwd,
+    env: { ...cliEnvironment(process.env), ...extraEnv },
+    limits,
+    onLine: (line) => {
+      const event = parseEvent(line);
+      const progress = event === null ? null : progressOf(event);
+      if (progress === null) return false;
+      onProgress(progress);
+      return showsModel(progress);
+    },
+    ...(signal === undefined ? {} : { signal }),
+  }));
 }

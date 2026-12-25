@@ -30,6 +30,8 @@ operator. Only a task that needs nothing but reading and an answer goes there. `
   `grep`, `find` or `ls`, and Loom must not settle it by files it wrote. An issued request is limited to
   `review-verifier-agent` and `security-verifier-agent`, whose answer is all there is to judge. They get their Context
   Packet as files, with the panel view where the task names one, and the program holds the answer to the role's schema.
+  A security verifier goes there only when the worker's folder is the audited repository at the pinned commit. It could
+  not read other source, and would call a real finding unproven.
 - **When they may not.** A list passes them over and names the reason. A rule that names only one of them refuses the
   spawn (`backend-unfit`). The runner asks the same rule again. A generated Agent definition keeps its declared model under
   such a rule, since only the launch knows the task.

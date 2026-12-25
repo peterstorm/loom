@@ -21,7 +21,7 @@ import {
   AGY_WORKER_SEARCH_TOOL,
 } from "../engine/src/core/agy-worker-receipt";
 import { heldOutage, type CliOutage, type CliStep } from "../engine/src/core/cli-backend";
-import { cliWorkerResult, type CliWorkerEnd, type CliWorkerResult, type WorkerUsage } from "../engine/src/core/worker-result";
+import { cliWorkerResult, type CliWorkerEnd, type CliWorkerResult } from "../engine/src/core/worker-result";
 import { cliProgram } from "../engine/src/utils/cli-login";
 import { agyStepOf, findGlobalAgyHookEntries, runAgyWorker, type AgyProgress, type AgyWorkerResult } from "./agy-worker";
 import { AGY_WORKER_AGENT_NAME, installReadOnlyAgyWorkerBoundary } from "./agy-worker-boundary";
@@ -67,37 +67,16 @@ export function promptArgument(prompt: string, worktreeRoot: string): string {
 
 /** What the program held to the schema where there was one, never the prose beside it; else its response. */
 const answerOf = ({ structuredOutput, response }: AgyWorkerResult): string =>
-  structuredOutput === null || structuredOutput === undefined ? response ?? "" : JSON.stringify(structuredOutput);
+  structuredOutput === null ? response ?? "" : JSON.stringify(structuredOutput);
 
 /** How the run ended, with the disposable worktree's paths told as the operator's own. */
 export function agyEnd(result: AgyWorkerResult, toRealPaths: (text: string) => string): CliWorkerEnd {
-  const failed = (outcome: Extract<CliWorkerEnd, { kind: "failed" }>["outcome"], error: string): CliWorkerEnd =>
-    Object.freeze({ kind: "failed", outcome, error });
-  switch (result.outcome) {
-    case "success": {
-      const answer = answerOf(result).trim();
-      return answer === "" ? failed("failed", "agy gave an empty answer") : Object.freeze({ kind: "answered", answer: toRealPaths(answer) });
-    }
-    case "soft_denied": return failed("soft-denied", result.error ?? "agy was denied a tool");
-    case "timeout": return failed("timed-out", result.error ?? "agy did not finish");
-    case "error": return failed(result.error === "agy worker aborted" ? "aborted" : "failed", result.error ?? "agy failed");
-    default: return assertNever(result.outcome);
-  }
+  if (result.outcome !== "success") return Object.freeze({ kind: "failed", outcome: result.outcome, error: result.error });
+  const answer = answerOf(result).trim();
+  return Object.freeze(answer === ""
+    ? { kind: "failed", outcome: "failed", error: "agy gave an empty answer" }
+    : { kind: "answered", answer: toRealPaths(answer) });
 }
-
-const assertNever = (value: never): never => {
-  throw new Error(`unreachable: ${JSON.stringify(value)}`);
-};
-
-const usageOf = ({ usage, numTurns }: AgyWorkerResult): WorkerUsage => Object.freeze({
-  input: usage?.inputTokens ?? 0,
-  output: usage?.outputTokens ?? 0,
-  cacheRead: usage?.cacheReadTokens ?? 0,
-  cacheWrite: 0,
-  cost: 0,
-  contextTokens: usage?.totalTokens ?? 0,
-  turns: numTurns ?? 0,
-});
 
 const QUOTA_TIMEOUT_MS = 15_000;
 
@@ -158,7 +137,7 @@ export async function runAgyTask({ request, model, effort, systemPrompt, task, c
     const repositoryRoot = resolve(realpathSync.native(cwd), relative(workerCwd, worktreeRoot));
     const toRealPaths = (text: string): string => text.replaceAll(worktreeRoot, repositoryRoot);
     const issued = request.kind === "issued" ? request : null;
-    const brief = issued === null ? null : deliverCliWorkerBrief(worktreeRoot, task, issued.identity);
+    const brief = issued === null ? null : deliverCliWorkerBrief(worktreeRoot, cwd, task, issued.identity);
     installReadOnlyAgyWorkerBoundary(worktreeRoot, { includeFinish: issued !== null });
     const result = await runAgyWorkerWithReceipt((receiptEnv) => withSettingsFile((settingsPath) => runAgyWorker({
       agyBin: cliProgram("agy", process.env),
@@ -169,8 +148,6 @@ export async function runAgyTask({ request, model, effort, systemPrompt, task, c
       agent: AGY_WORKER_AGENT_NAME,
       schema: issued?.answerSchema ?? null,
       settingsPath,
-      skipPermissions: false,
-      sandbox: true,
       extraEnv: receiptEnv,
       limits,
       onProgress: stepReader(onStep, toRealPaths),
@@ -179,6 +156,6 @@ export async function runAgyTask({ request, model, effort, systemPrompt, task, c
     const end = agyEnd(result, toRealPaths);
     // An outage is asked about only when there is no answer, so it is why there is none.
     const outage = await outageAfter(result, end, model);
-    return cliWorkerResult({ backend: "agy", end, model: result.model ?? model, usage: usageOf(result), stderr: result.stderr, outage, backendFailed: outage !== null });
+    return cliWorkerResult({ backend: "agy", end, model: result.model ?? model, usage: result.usage, stderr: result.stderr, outage, backendFailed: outage !== null });
   });
 }

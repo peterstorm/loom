@@ -73,9 +73,7 @@ function readReceiptRaw(session: AgyWorkerReceiptSession): DomainResult<string, 
 function receiptFailure(result: AgyWorkerResult, detail: string): AgyWorkerResult {
   return Object.freeze({
     ...result,
-    outcome: "error" as const,
-    ok: false,
-    status: "ERROR",
+    outcome: "failed" as const,
     response: null,
     structuredOutput: null,
     error: `${AGY_WORKER_RECEIPT_FAILURE_PREFIX}: ${detail}`,
@@ -87,7 +85,7 @@ function verifyAgyWorkerRunReceipt(
   result: AgyWorkerResult,
   session: AgyWorkerReceiptSession,
 ): AgyWorkerResult {
-  if (!result.ok) return result;
+  if (result.outcome !== "success") return result;
   if (result.conversationId === null || result.conversationId.length === 0) {
     return receiptFailure(result, "agy worker result has no conversation id to bind the hook receipt");
   }
