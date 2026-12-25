@@ -74,5 +74,10 @@ describe("the routing contract shared with Pi's subagent launcher", () => {
     it.each(contract.invalidTargets)("refuses $name", ({ targets }) => {
       expect(parseModelRoutingConfig({ ...contract.fallback.policy, targets, rules: [] }).ok).toBe(false);
     });
+
+    it("lets a target be named parent while no list gives that word a meaning", () => {
+      const targets = { parent: { model: "a/b", thinkingLevel: "high" } };
+      expect(parseModelRoutingConfig({ ...contract.fallback.policy, targets, rules: [] }).ok).toBe(true);
+    });
   });
 });

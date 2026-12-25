@@ -65,9 +65,12 @@ export function parseSessionBackends(raw: string | undefined): SessionBackends {
   return off.every(isName) ? Object.freeze({ first: choice.first, off: Object.freeze([...off]) }) : NO_SESSION_BACKENDS;
 }
 
+/** The last instant a `Date` can name; a later one could not be told to the operator. */
+const MAX_INSTANT = 8_640_000_000_000_000;
+
 function parseOutage(raw: unknown): BackendOutage | null {
   const outage = exactRecord(raw, ["reason", "until"]);
-  if (outage === null || !isName(outage.reason) || typeof outage.until !== "number") return null;
+  if (outage === null || !isName(outage.reason) || typeof outage.until !== "number" || !(Math.abs(outage.until) <= MAX_INSTANT)) return null;
   return Object.freeze({ reason: outage.reason, until: outage.until });
 }
 

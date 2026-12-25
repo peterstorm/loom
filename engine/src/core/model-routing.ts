@@ -452,6 +452,9 @@ function parseTargets(raw: unknown): RoutingPolicyResult<Record<string, RoutingT
     if (!parsed.ok) return parsed;
     single[name] = parsed.value;
   }
+  if (lists.length > 0 && Object.hasOwn(raw, PARENT_ENTRY)) {
+    return invalidConfig(`no routing config target may be named ${JSON.stringify(PARENT_ENTRY)}, which a firstAvailable list reads as the parent's model`);
+  }
   const targets: Record<string, RoutingTarget> = { ...single };
   for (const [name, target] of lists) {
     const parsed = parseFirstAvailable(name, target, single);
@@ -474,9 +477,6 @@ function parseFirstAvailable(
   const label = `routing config target ${JSON.stringify(name)}`;
   const unknownTarget = unknownFields(target, ["firstAvailable"]);
   if (unknownTarget.length > 0) return invalidConfig(`${label} contains unknown field ${unknownTarget[0]} beside firstAvailable`);
-  if (Object.hasOwn(single, PARENT_ENTRY)) {
-    return invalidConfig(`${label}: no target may be named ${JSON.stringify(PARENT_ENTRY)}, which a firstAvailable list reads as the parent's model`);
-  }
   const { firstAvailable } = target;
   if (!Array.isArray(firstAvailable)) return invalidConfig(`${label} firstAvailable must be an array`);
   const names: readonly unknown[] = firstAvailable;
@@ -828,9 +828,8 @@ export type LaunchBindingResult =
  * for Pi, then routed exactly as {@link resolveEffectivePiBinding} under the
  * Agent's own {@link agentRoutingWorkload}, so a rule scoped to an Agent, a
  * profile or the subagent workload applies here as it does in the launcher.
- * This is the one rule the generated-agent validator, `render-pi` and the Pi
- * spawn route gate share, so the route the gate probes is the route the child
- * runs on.
+ * The Pi spawn route gate and spawn admission share it, so the route the gate
+ * probes is the route the child runs on.
  */
 export function resolveAgentLaunchBinding(agent: unknown, routing: PiRoutingContext): LaunchBindingResult {
   const policy = resolveAgentPolicy(agent);
@@ -841,4 +840,21 @@ export function resolveAgentLaunchBinding(agent: unknown, routing: PiRoutingCont
   const effective = resolveEffectivePiBinding(declared, routing, agentRoutingWorkload(policy.value));
   if (!effective.ok) return effective;
   return Object.freeze({ ok: true, value: Object.freeze({ declared, effective: effective.value }) });
+}
+
+/**
+ * The binding `agent`'s generated Pi definition holds, which `render-pi` and
+ * the generated-agent validator share: its launch binding, except where a
+ * `firstAvailable` list decides that. A list's route changes whenever a backend
+ * goes down or comes back, so a definition that held it would soon be refused as
+ * stale. It keeps the declared binding, and the launcher passes the route itself.
+ */
+export function resolveAgentDefinitionBinding(agent: unknown, routing: PiRoutingContext): LaunchBindingResult {
+  const { config } = routing;
+  if (config === null) return resolveAgentLaunchBinding(agent, routing);
+  const rules = config.rules.map((rule): RoutingRule =>
+    rule.use.kind === "named" && config.targets[rule.use.target].kind === "first-available"
+      ? Object.freeze({ ...rule, use: Object.freeze({ kind: "declared" as const }) })
+      : rule);
+  return resolveAgentLaunchBinding(agent, { ...routing, config: { ...config, rules } });
 }

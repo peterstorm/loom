@@ -16,7 +16,7 @@ the child. They each have their own resolver, and they had already drifted apart
 
 ## Options Considered
 1. **An ordered list in the routing config, decided from observed facts by both programs (chosen).**
-   - Pros: the order is written down and reviewed. Nothing changes for a config without a list. Both programs read the
+   - Pros: the order is written down and reviewed. A config without a list still never falls back. Both programs read the
      same facts, and one set of cases is tested in both.
    - Cons: two observations a moment apart can differ.
 2. **Loom decides and hands the route to the launcher.**
@@ -34,19 +34,23 @@ launch route. When none is, the batch is refused and every backend's reason is n
   of two proofs. A provider that some target is `served` by must serve that very model now. Any other provider must have
   a login Pi saved, in `auth.json` or as a key in `models.json`. A key found only in the environment is not a saved login.
 - **Outages** are recorded by the launcher in the file backend-outages.json, in the cache folder of the Pi agent directory, each with the
-  time it ends. Loom only reads them. A file that does not parse holds none: the cost is one launch that fails.
+  time it ends, for every provider that failed. Loom only reads them. A file that does not parse holds none: the cost is one launch that fails.
 - **The session's choice** is the launcher's `/backends` command, held in `PI_BACKENDS_SESSION`: the entry to try first,
   and the entries to leave out. It changes the order of a list and never adds to it.
 - **The gate.** A provider with no `baseUrl` that Pi is signed in to has no listing to probe. Such a route is admitted and
   reported as unverified with cause `signed-in`, and `LOOM_ROUTE_GATE=strict` refuses it. With no login it stays
-  `unconfigured` and is refused.
+  `unconfigured` and is refused. This holds for every route, also one a plain `parent` or exact rule gives, which was
+  refused before.
+- **Generated Agent definitions.** A definition that a list routes holds the Agent's declared model, whichever backend is
+  up: a route that changes by the minute cannot be compared byte for byte. The launcher passes the route itself.
 - **One contract.** `engine/tests/fixtures/routing-contract.json` holds the decisions both programs must make. The
   launcher runs a copy.
 
 ## Consequences
 - A child that leaves the qualified local route returns its payload as final-message JSON, as ADR-0023 already has it.
 - Should the two observations differ, an emission request fails its launch, because the launcher's route is not the one
-  Loom admitted. Its retry is routed again. A request without an emission descriptor runs on the launcher's route.
+  Loom admitted. A failed backend is in the outage file by then, so the retry is routed to the next one by both programs.
+- A server that lists its model but cannot run it costs one failed launch each time its outage, a minute, has ended. A request without an emission descriptor runs on the launcher's route.
 - A backend that is up but answers badly is not passed over. That is the Task's failure, not the backend's.
 - Loom does not yet record which backend answered in the review evidence. A Refutation Panel that falls back to the model
   that wrote the review is therefore visible in the spawn's display and result only.

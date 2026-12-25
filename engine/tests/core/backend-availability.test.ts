@@ -19,6 +19,7 @@ describe("parseBackendOutages", () => {
     ["text that is not JSON", "{"],
     ["another schema version", file({ a: { reason: "x", until: NOW + 1 } }, 2)],
     ["an entry of another shape", file({ a: { reason: "x" } })],
+    ["an end no date can name", file({ a: { reason: "x", until: 1e300 } })],
     ["an entry with an unknown field", file({ a: { reason: "x", until: NOW + 1, key: "k" } })],
     ["a list", file([])],
   ])("knows no outage from %s", (_label, raw) => {

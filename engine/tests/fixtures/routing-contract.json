@@ -70,6 +70,7 @@
     { "name": "a list inside a list", "targets": { "inner": { "firstAvailable": ["parent"] }, "default": { "firstAvailable": ["inner"] } } },
     { "name": "a list that is also a model", "targets": { "default": { "firstAvailable": ["parent"], "model": "a/b" } } },
     { "name": "a list with a thinking level", "targets": { "default": { "firstAvailable": ["parent"], "thinkingLevel": "high" } } },
-    { "name": "a target named parent beside a list", "targets": { "parent": { "model": "a/b", "thinkingLevel": "high" }, "default": { "firstAvailable": ["parent"] } } }
+    { "name": "a target named parent beside a list", "targets": { "parent": { "model": "a/b", "thinkingLevel": "high" }, "default": { "firstAvailable": ["parent"] } } },
+    { "name": "a list named parent", "targets": { "parent": { "firstAvailable": ["parent"] } } }
   ]
 }

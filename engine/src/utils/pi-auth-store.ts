@@ -57,7 +57,7 @@ function entryIssueText(path: string, provider: string, issue: z.core.$ZodIssue 
  */
 export function readStoredCredential(agentDir: string, provider: string): StoredCredentialLookup {
   const path = join(agentDir, "auth.json");
-  const file = readSecretJsonFile(path);
+  const file = readSecretJsonFile(path, "refused");
   if (file.kind === "absent") return { ok: true, credential: null };
   if (file.kind === "error") return { ok: false, error: file.error };
   const entries = authFileSchema.safeParse(file.value);

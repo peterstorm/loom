@@ -9,6 +9,7 @@ import {
   observeRouteReachability,
   readModelsProvider,
   readRouteEndpoint,
+  readSavedLogin,
   type RouteProbePort,
 } from "../../src/utils/route-endpoint";
 import { LOCAL_PI_BINDING } from "../fixtures/local-pi-binding";
@@ -91,6 +92,13 @@ describe("readModelsProvider", () => {
     expect(readModelsProvider(agentDir({ providers: {} }), LOCAL.provider)).toEqual({ ok: true, provider: null });
     expect(readModelsProvider(agentDir({ providers: { [LOCAL.provider]: {} } }), LOCAL.provider))
       .toEqual({ ok: true, provider: { baseUrl: null, apiKey: null, catalog: [] } });
+  });
+
+  it("reads models.json with the comments and trailing commas Pi allows, and auth.json without", async () => {
+    const dir = agentDir('{ "providers": { // mine\n "p": { "baseUrl": "http://h//v1", "apiKey": "a,]b", }, } }');
+    expect(readModelsProvider(dir, "p")).toMatchObject({ ok: true, provider: { baseUrl: "http://h//v1", apiKey: "a,]b" } });
+    writeFileSync(join(dir, "auth.json"), "{} // mine");
+    expect(readSavedLogin(dir, "p")).toMatchObject({ ok: false });
   });
 
   it("reports a mistyped field without echoing its value", () => {
@@ -180,6 +188,13 @@ describe("observeRouteReachability", () => {
     });
     writeFileSync(join(dir, "auth.json"), "{");
     expect(await observeRouteReachability([codex], dir, probe)).toMatchObject({ ok: false });
+  });
+
+  it("counts a key models.json saves as signed in, and an environment variable's value not", async () => {
+    const probe: RouteProbePort = async () => { throw new Error("must not probe"); };
+    const dir = agentDir({ providers: { saved: { apiKey: "k" }, environment: { apiKey: "$SOME_KEY" } } });
+    const result = await observeRouteReachability(["saved", "environment"].map((provider) => ({ provider, model: "m" })), dir, probe);
+    expect(result).toMatchObject({ ok: true, decisions: [{ kind: "signed-in" }, { kind: "unconfigured" }] });
   });
 
   it("reports a malformed models.json", async () => {
