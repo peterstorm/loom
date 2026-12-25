@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 209 docs incl. **180 ADRs** (index test-enforced) | — |
+| `docs/` | 210 docs incl. **181 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -782,6 +782,11 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   admitted, so before this a real finding could live only in a refused transcript
   that nothing reads. An answer that is not JSON is read and quoted too, and a finished run
   reports what a refused attempt said and its retry left out (`unansweredFindings`, #433).
+- **Batch Tree** (ADR-0181, #481): the engine keeps a digest of every repository file as it
+  prints a batch, and the run's next action names each file that differs since
+  (`treeChanges`), with the requests that were out. *Why:* a reviewer has a shell, and a
+  file it left made the next gate refuse as stale without saying which file. It reports and
+  never refuses: an operator may work in the same tree.
 - **Resolved ≠ refuted**: resolved requires every expected reviewer to verify the fix
   against one immutable packet; refuted requires panel adjudication (or audited manual
   override). Both retained forever — a wrong refutation is a shipped bug, and a
@@ -1348,7 +1353,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (180 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (181 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.

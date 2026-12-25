@@ -887,7 +887,6 @@
     "engine/src/handlers/helpers/orchestration.ts::operation",
     "engine/src/handlers/helpers/panel-contract.ts::operation.kind",
     "engine/src/handlers/helpers/reviewed-workspace.ts::leaf.kind",
-    "engine/src/handlers/helpers/wave-completion-suite.ts::error.kind",
     "engine/src/handlers/helpers/wave-completion-suite.ts::failure.kind",
     "engine/src/handlers/pre-tool-use/claude-transcript-events.ts::block[\"name\"]",
     "engine/src/handlers/pre-tool-use/claude-transcript-events.ts::entry[\"type\"]",

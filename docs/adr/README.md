@@ -193,5 +193,6 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0177](ADR-0177-a-distill-pass-fails-over-a-red-baseline.md) | A distill pass fails over a red baseline | Accepted (2026-12-24) | part of loom#331 (C5); amends ADR-0068 |
 | [ADR-0178](ADR-0178-an-agents-problem-report-is-typed-and-answered.md) | An agent's problem report is typed, and answered | Accepted (2026-12-24) | part of loom#331 (C5); amends ADR-0067, ADR-0068, ADR-0085 |
 | [ADR-0180](ADR-0180-a-routing-target-may-list-backends-to-try-in-order.md) | A routing target may list backends to try in order | Accepted (2026-12-25) | amends ADR-0023 |
+| [ADR-0181](ADR-0181-what-changed-while-a-batch-was-out-is-named.md) | What changed while a batch was out is named | Accepted (2026-12-25) | closes loom#481 |
 | [ADR-0182](ADR-0182-a-reviewers-citation-is-typed-and-checked-at-admission.md) | A reviewer's citation is typed, and checked at admission | Accepted (2026-12-25) | part of loom#331 (A4, A10); amends ADR-0009, ADR-0128 |
 | [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md) | `agy` and `claude` run read-only subagents | Accepted (2026-12-25) | amends ADR-0180 |

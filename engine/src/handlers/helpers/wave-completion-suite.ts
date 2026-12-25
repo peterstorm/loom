@@ -77,8 +77,8 @@ import type {
 import {
   observeWorkspaceDigest,
   resolveCanonicalGitRepositoryRoot,
+  workspaceFailureMessage,
   type CanonicalRepositoryRoot,
-  type WorkspaceDigestFailure,
 } from "../../utils/workspace-digest";
 import { describeCause } from "../../utils/describe-cause";
 import { runFullTierWaveLint } from "./lint-wave-gate";
@@ -144,23 +144,6 @@ type ObservedWorkspace = Extract<WaveWorkspaceObservation, { readonly kind: "obs
 
 const freeze = <const T extends object>(value: T): Readonly<T> => Object.freeze(value);
 const freezeArray = <T>(values: readonly T[]): readonly T[] => Object.freeze([...values]);
-
-function workspaceFailureMessage(error: WorkspaceDigestFailure): string {
-  switch (error.kind) {
-    case "workspace-list-drift":
-      return `workspace path roster drifted from [${error.before.join(", ")}] to [${error.after.join(", ")}]`;
-    case "workspace-file-drift":
-      return `workspace path ${error.path} drifted while it was observed`;
-    case "workspace-read-failed":
-      return `workspace path ${error.path} could not be read: ${error.message}`;
-    case "git-command-failed":
-      return `Git ${error.operation} failed: ${error.message}`;
-    case "invalid-git-output":
-      return `Git ${error.operation} returned invalid output: ${error.message}`;
-    default:
-      return error.message;
-  }
-}
 
 function completionReportPaths(graph: TaskGraph): readonly string[] {
   return freezeArray(graph.verification_manifest?.projectChecks.flatMap((check) =>

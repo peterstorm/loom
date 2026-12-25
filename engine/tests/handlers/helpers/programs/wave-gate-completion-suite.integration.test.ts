@@ -295,6 +295,14 @@ describe("Wave Gate façade completion-suite integration", () => {
       facts: { waveCompletionSuiteReadiness: { kind: "known", value: { kind: "accepted" } } },
     });
     expect(sentinelCount(root)).toBe(1);
+
+    // A file a reviewer leaves is named on the next action, wherever the gate is resumed from (ADR-0181).
+    expect(resumedSuite).not.toHaveProperty("treeChanges");
+    write(root, "page.json", "");
+    expect(await resume(root, runId, outside)).toMatchObject({ treeChanges: {
+      kind: "changed", changes: [{ path: "page.json", change: "added" }], whileOut: expect.arrayContaining([expect.objectContaining({ role: "code-reviewer" })]) } });
+    rmSync(join(root, "page.json"));
+    expect(await resume(root, runId, outside)).not.toHaveProperty("treeChanges");
   });
 
   it.each([
