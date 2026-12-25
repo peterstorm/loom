@@ -1,0 +1,48 @@
+# ADR-0184: `claude` runs implementers
+
+## Status
+Proposed (2026-12-25). Amends [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md), which sends only work that an
+answer settles to a CLI backend.
+
+## Context
+A Pi implementer is a Pi process that loads Loom's extension. The extension refuses what the Task may not do, records what
+was done in the parent's evidence ledger, and lints each edit. Settlement then reads the child's messages and that ledger.
+`claude` loads no Pi extension, so ADR-0183 passes it over for every Agent that writes.
+
+Claude Code 2.1.354 was probed headless in a throwaway repository, with the setup of the user and the project left out
+(`--setting-sources ""`) and hooks of ours given by `--settings`:
+
+- `PreToolUse` ran before every tool call. A call it refused with exit 2 did not run, and the model was told why.
+- `PostToolUse` and `PostToolUseFailure` carried the input and the result, a failed command's exit code among them.
+- Its Bash tool reads the file `BASH_ENV` names, so the script that confines a Pi child's shell confines this one.
+- `--restricted` refused a write outside the working directory.
+- `--safe-mode`, which the read-only worker uses, turns off hooks given by `--settings` too.
+- The result of a command with much output is cut short, in the stream and in the hook, which names the file that holds it.
+
+## Options Considered
+1. **Loom's own Pi extension judges `claude`'s calls (chosen).** A process beside `claude` loads the extension as a Pi
+   child does, and the hooks hand it each call and result in Pi's words.
+   - Pros: one set of guards, one recorder and one settlement. A rule added for Pi children holds here the same day.
+   - Cons: a second process per implementer, and a translation that has to stay right.
+2. **Loom's Claude Code hooks.**
+   - Cons: they judge a subagent of a Claude Code session. Here `claude` is the session, and the grant, the roster and the
+     attempt belong to a Pi parent. Every one of them would need a second way to find its authority.
+3. **Settle from the diff alone.**
+   - Cons: nothing then proves that a test failed before it passed, and nothing is refused while it happens.
+
+## Decision
+**An implementer whose route is `claude` runs there when its attempt has a worktree of its own. Every tool call passes the
+same extension a Pi child loads, and the parent settles the run as it settles a Pi child's.**
+
+- **Fail closed.** A hook that cannot reach the process, or gets no clear answer, refuses the call.
+- **Every call is accounted for.** The messages handed to settlement take each result from the hook, not from the stream. A
+  call that ran, and that the process did not judge, makes the run a fault.
+- **The tools** are `Read`, `Grep`, `Glob`, `Edit`, `Write` and `Bash`. A command in the background is refused: nothing
+  would tell how it ended.
+- **An unknown exit is a failure.** Pi reads a result without an error as exit 0.
+- **No second backend once a tool has run.** The grant is spent and the worktree may hold half a change. The attempt then
+  settles as an environment fault, and its retry chooses a route anew.
+
+## Consequences
+- A project that does not isolate its attempts keeps its implementers on Pi models.
+- `agy` stays read-only until its hooks are shown to do the same.
