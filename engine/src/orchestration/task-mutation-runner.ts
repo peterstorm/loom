@@ -197,11 +197,23 @@ export type QuickCandidate<T> = Readonly<{ path: string; runAlone: (limitMs: num
 /** The tests to ask first, fastest first, and each other one with the reason it is not among them. */
 export type QuickTests<T> = Readonly<{ admitted: readonly T[]; leftOut: readonly string[] }>;
 
-/** The first trial of a test may take this share of the limit, so a few slow tests cannot use up the time of the many fast ones. */
-const FIRST_TRIAL_SHARE = 1 / 6;
+/**
+ * A trial of the first round may take this share of the limit, so a few slow
+ * tests cannot use up the time of the many fast ones. It holds for the first
+ * run in the worktree too: a trial that a build cuts short defers a test, and
+ * decides no mutant.
+ */
+const FIRST_ROUND_SHARE = 1 / 6;
 
-/** A candidate no trial has answered yet, and why. */
-type Untried<T> = Readonly<{ candidate: QuickCandidate<T>; why: string }>;
+/** A candidate no trial has answered yet: none was made, or it was still running at the last one's limit. */
+type Open<T> = Readonly<{ candidate: QuickCandidate<T>; state: Readonly<{ kind: "untried" }> | Readonly<{ kind: "outlasted"; limitMs: number }> }>;
+
+/** Why an open candidate is left out. One cut before `wholeLimitMs` never got the whole limit, and the text says so. */
+function openText<T>({ candidate: { path }, state }: Open<T>, wholeLimitMs: number): string {
+  if (state.kind === "untried") return `${path} (no time to try it alone)`;
+  const cut = state.limitMs < wholeLimitMs ? ", and no time to try it longer" : "";
+  return `${path} (still running alone after ${state.limitMs} ms${cut})`;
+}
 
 /**
  * Try each candidate alone and admit those that pass, while together they fit
@@ -219,19 +231,19 @@ export async function admitQuickTests<T>(
 ): Promise<QuickTests<T>> {
   const passed: { path: string; use: QuickCandidate<T>["use"]; elapsedMs: number }[] = [];
   const leftOut: string[] = [];
-  const tryWithin = async (untried: readonly Untried<T>[], roundLimitMs: number, roundEndMs: number): Promise<readonly Untried<T>[]> => {
-    const unreached: Untried<T>[] = [];
-    const slow: Untried<T>[] = [];
-    for (const open of untried) {
-      const { path, runAlone, use } = open.candidate;
+  const round = async (open: readonly Open<T>[], roundLimitMs: number, roundEndMs: number): Promise<readonly Open<T>[]> => {
+    const unreached: Open<T>[] = [];
+    const slow: Open<T>[] = [];
+    for (const one of open) {
+      const { path, runAlone, use } = one.candidate;
       const started = now();
       if (roundEndMs - started < roundLimitMs) {
-        unreached.push(open);
+        unreached.push(one);
         continue;
       }
       const run = await runAlone(roundLimitMs);
       if (run.kind === "timed-out") {
-        slow.push({ candidate: open.candidate, why: `still running alone after ${roundLimitMs} ms` });
+        slow.push({ candidate: one.candidate, state: { kind: "outlasted", limitMs: roundLimitMs } });
         continue;
       }
       match(classifyTaskBaseline(run, expectation))
@@ -244,10 +256,9 @@ export async function admitQuickTests<T>(
     return [...unreached, ...slow];
   };
   const started = now();
-  const afterFirst = await tryWithin(
-    candidates.map((candidate) => ({ candidate, why: "no time to try it alone" })), Math.ceil(limitMs * FIRST_TRIAL_SHARE), started + (untilMs - started) / 2);
-  const unanswered = await tryWithin(afterFirst, limitMs, untilMs);
-  leftOut.push(...unanswered.map(({ candidate, why }) => `${candidate.path} (${why})`));
+  const untried = candidates.map((candidate): Open<T> => ({ candidate, state: { kind: "untried" } }));
+  const afterFirst = await round(untried, Math.ceil(limitMs * FIRST_ROUND_SHARE), started + (untilMs - started) / 2);
+  leftOut.push(...(await round(afterFirst, limitMs, untilMs)).map((open) => openText(open, limitMs)));
   const admitted: T[] = [];
   let totalMs = 0;
   for (const { path, use, elapsedMs } of passed.toSorted((left, right) => left.elapsedMs - right.elapsedMs)) {

@@ -295,9 +295,10 @@ describe("the limits runs get (ADR-0172)", () => {
 });
 
 describe("admitQuickTests", () => {
-  /** Candidates that each need `ms` of one shared clock and then leave `run`; one still running at its limit is stopped there. */
+  /** Candidates that each need `ms` of one shared clock and then leave `run`; one still running at its limit is stopped there. `untilMs` counts from the start. */
   const admit = async (tests: readonly Readonly<{ path: string; ms: number; run?: MatrixTestRun }>[], limitMs = 1_000, untilMs = 60_000) => {
-    let clock = 0;
+    const start = 1_000_000;
+    let clock = start;
     const tried: (readonly [string, number])[] = [];
     const result = await admitQuickTests(tests.map(({ path, ms, run = GREEN }) => ({
       path, use: () => path, runAlone: async (allowedMs) => {
@@ -305,8 +306,8 @@ describe("admitQuickTests", () => {
         clock += Math.min(ms, allowedMs);
         return ms > allowedMs ? { kind: "timed-out", elapsedMs: allowedMs } : run;
       },
-    })), NO_CONTRACTS, { limitMs, togetherMs: 1_500, untilMs, now: () => clock });
-    return { ...result, tried, clock };
+    })), NO_CONTRACTS, { limitMs, togetherMs: 1_500, untilMs: start + untilMs, now: () => clock });
+    return { ...result, tried, elapsedMs: clock - start };
   };
 
   it("admits only tests that pass alone, fastest first, and says why each other one is not", async () => {
@@ -328,9 +329,9 @@ describe("admitQuickTests", () => {
     // One after another at the whole limit, the slow three would leave no time for the fast one.
     expect(await admit([...slow, { path: "fast", ms: 50 }], 1_000, 3_000)).toEqual({
       admitted: ["fast"],
-      leftOut: ["s3 (still running alone after 167 ms)", "s1 (still running alone after 1000 ms)", "s2 (still running alone after 1000 ms)"],
+      leftOut: ["s3 (still running alone after 167 ms, and no time to try it longer)", "s1 (still running alone after 1000 ms)", "s2 (still running alone after 1000 ms)"],
       tried: [["s1", 167], ["s2", 167], ["s3", 167], ["fast", 167], ["s1", 1_000], ["s2", 1_000]],
-      clock: 2_551,
+      elapsedMs: 2_551,
     });
   });
 
@@ -346,16 +347,16 @@ describe("admitQuickTests", () => {
 
   it("tries none once the time left cannot hold it", async () => {
     const [a, b] = [{ path: "a", ms: 600 }, { path: "b", ms: 100 }];
-    // The short round holds nothing here, so each test meets the whole limit.
-    expect(await admit([a, b], 1_000, 333)).toEqual({ admitted: [], leftOut: ["a (no time to try it alone)", "b (no time to try it alone)"], tried: [], clock: 0 });
-    expect(await admit([a, b], 1_000, 334)).toMatchObject({ tried: [["a", 167]], leftOut: ["b (no time to try it alone)", "a (still running alone after 167 ms)"] });
+    // At 333 ms the first round, which ends halfway, cannot hold its 167 ms limit; at 334 ms it holds one trial. Neither leaves room for the whole limit.
+    expect(await admit([a, b], 1_000, 333)).toEqual({ admitted: [], leftOut: ["a (no time to try it alone)", "b (no time to try it alone)"], tried: [], elapsedMs: 0 });
+    expect(await admit([a, b], 1_000, 334)).toMatchObject({ tried: [["a", 167]], leftOut: ["b (no time to try it alone)", "a (still running alone after 167 ms, and no time to try it longer)"] });
   });
 
   it("property: the trials never outlast the time they are given, and each test is admitted or said why not", async () => {
     const tests = fc.array(fc.integer({ min: 1, max: 3_000 }), { maxLength: 12 }).map((all) => all.map((ms, index) => ({ path: `t${index}`, ms })));
     await fc.assert(fc.asyncProperty(tests, fc.integer({ min: 6, max: 2_000 }), fc.integer({ min: 0, max: 10_000 }), async (candidates, limitMs, untilMs) => {
-      const { admitted, leftOut, tried, clock } = await admit(candidates, limitMs, untilMs);
-      expect(clock).toBeLessThanOrEqual(untilMs);
+      const { admitted, leftOut, tried, elapsedMs } = await admit(candidates, limitMs, untilMs);
+      expect(elapsedMs).toBeLessThanOrEqual(untilMs);
       expect([...admitted, ...leftOut.map((why) => why.split(" ")[0])].toSorted()).toEqual(candidates.map(({ path }) => path).toSorted());
       expect(tried.every(([, allowedMs]) => allowedMs <= limitMs)).toBe(true);
     }));
