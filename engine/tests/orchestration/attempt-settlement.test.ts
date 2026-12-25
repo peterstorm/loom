@@ -20,6 +20,7 @@ import { DISTILL_AGENT } from "../../src/core/model-profiles";
 import { RESERVATION_START_WINDOW_MS } from "../../src/core/reservation-liveness";
 import { changedDeclaredArtifactsSince } from "../../src/utils/declared-artifact-snapshot";
 import { resolveCanonicalGitRepositoryRoot } from "../../src/utils/workspace-digest";
+import type { Task } from "../../src/types";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
 import { attemptGraphOf, observeAttemptCodeRoot } from "../../src/orchestration/attempt-code-root";
 import { installAttemptOf, sweepFinishedAttempts } from "../../src/orchestration/attempt-settlement";
@@ -158,6 +159,13 @@ async function registerWith(one: ArmedClaudeImplementation, appendix: string): P
   return registered.authorities[0]!;
 }
 
+/** The appendix the engine's dispatch of `task` carries now. */
+function dispatchAppendix(task: Task): string {
+  const derived = deriveTaskImplementationDispatch(task, undefined);
+  if (derived.kind !== "dispatch") throw new Error(derived.kind);
+  return derived.dispatch.promptAppendix ?? "";
+}
+
 /** Put T1 in attestation mode and register the attempt that verifies it. */
 async function attesting(one: ArmedClaudeImplementation): Promise<ImplementationAttemptAuthority> {
   const promptAppendix = await managerOf(one).updateAndReturn((state) => {
@@ -210,6 +218,27 @@ describe("the baseline of an attempt with a worktree of its own", () => {
     expect([changedSinceStart(one, second), changedSinceStart(one, one.root)]).toEqual([[], [ARMED_ARTIFACT]]);
   });
 
+  it("is the main tree's for a retry of an attempt that changed nothing, whatever the main tree holds by then", async () => {
+    const one = await working();
+    start(one, "agent-1");
+    expect(await settle(one)).toMatchObject({ kind: "retry-required" });
+    write(one.root, ARMED_ARTIFACT, "a person's edit since\n");
+    const task = managerOf(one).load().tasks[0]!;
+    const authority = await registerWith(one, dispatchAppendix(task));
+    expect(changedSinceStart(one, start(one, "agent-2", authority))).toEqual([]);
+  });
+
+  it("reads a file outside the declared ones, which is not carried over, from the main tree", async () => {
+    const one = await working();
+    const first = await blockedWith(one, "half\n");
+    write(first, "docs/extra.md", "the attempt's\n");
+    write(one.root, "docs/extra.md", "the main tree's\n");
+    await managerOf(one).update((state) => ({ ...state, tasks: state.tasks.map((task) => task.id === "T1" ? { ...task, files_modified: ["docs/extra.md"] } : task) }));
+    const { authority } = await rearmClaudeImplementation(one);
+    expect(changedSinceStart(one, start(one, "agent-2", authority))).toEqual([]);
+    expect(changedSinceStart(one, first)).toEqual(["docs/extra.md"]);
+  });
+
   it("is what the agent whose reservation is reclaimed left", async () => {
     const one = await working();
     write(start(one, "agent-1"), ARMED_ARTIFACT, "half\n");
@@ -226,7 +255,7 @@ describe("the baseline of an attempt with a worktree of its own", () => {
     await blockedWith(one, "half\n");
     const name = { graph: attemptGraphAt(CanonicalTaskGraphPath(one.statePath)), authorityDigest: one.authority.authorityDigest };
     git(one.root, ["update-ref", attemptBaseRef(name), "HEAD:.gitignore"]);
-    await expect(rearmClaudeImplementation(one)).rejects.toThrow(/^BLOCKED: Cannot snapshot declared artifacts for T1: git /);
+    await expect(rearmClaudeImplementation(one)).rejects.toThrow(/^BLOCKED: Cannot snapshot declared artifacts for T1: the unfinished attempt it continues cannot be read: git /);
   });
 
   it("stays the main tree's for a Distill Task, so an unproven pass is taken back whole", async () => {
@@ -239,9 +268,7 @@ describe("the baseline of an attempt with a worktree of its own", () => {
     const task = { ...distill, ...lineage };
     rmSync(one.statePath);
     writeFileSync(one.statePath, JSON.stringify({ ...graph, tasks: [task] }));
-    const derived = deriveTaskImplementationDispatch(task, undefined);
-    if (derived.kind !== "dispatch") throw new Error(derived.kind);
-    const authority = await registerWith(one, derived.dispatch.promptAppendix ?? "");
+    const authority = await registerWith(one, dispatchAppendix(task));
     const second = start(one, "agent-2", authority);
     expect(readFileSync(join(second, ARMED_ARTIFACT), "utf8")).toBe("unproven\n");
     await settle(one, authority, { verdict: "trusted-fail" });

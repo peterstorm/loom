@@ -55,7 +55,7 @@ import { isolatesAttempts } from "../core/verification-manifest";
 import { nonEmpty, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
 import { attemptGraphOf } from "../orchestration/attempt-code-root";
 import { sweepFinishedAttempts } from "../orchestration/attempt-settlement";
-import { treeToContinue } from "../orchestration/attempt-worktree-readiness";
+import { treeOfNextAttempt } from "../orchestration/attempt-worktree-readiness";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../orchestration/distill-snapshot";
 import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
 import { LockContentionError } from "../utils/lock-contention";
@@ -128,16 +128,15 @@ function sweepBeforeRegistering(statePath: string, { tasks }: TaskGraph): void {
 /**
  * The attempt baseline: the attempt's scope as its agent will find it. A retry
  * with a worktree of its own finds the declared files its unfinished
- * predecessor left (ADR-0167), so they are read there. A Distill Task's stay
- * the main tree's: its baseline is what a failed attempt is restored to, and an
- * unfinished distill's edits were never proven. Throws when an artifact cannot
- * be read.
+ * predecessor left (ADR-0167), so they are read there. A Distill Task's
+ * baseline is read from the main tree all the same: it is what a failed
+ * attempt is restored to, and an unfinished distill's edits were never proven.
+ * Throws when an artifact cannot be read.
  */
 function captureAttemptBaseline(root: ResolvedBaseDirectory, statePath: string, { verification_manifest }: TaskGraph, task: Task): ArtifactBaseline<"declared-artifact"> {
   const declared = task.file_list ?? [];
   const scope = [...new Set([...declared, ...(task.files_modified ?? [])])];
-  if (!isolatesAttempts(verification_manifest) || isDistillTask(task)) return captureDeclaredArtifactBaseline(root, scope);
-  const continued = treeToContinue(statePath, task);
+  const continued = isolatesAttempts(verification_manifest) && !isDistillTask(task) ? treeOfNextAttempt(statePath, task) : success(null);
   if (!continued.ok) throw new Error(continued.error);
   return continued.value === null
     ? captureDeclaredArtifactBaseline(root, scope)
