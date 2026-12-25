@@ -15,7 +15,7 @@ const failed = (tool: string, input: object, error: string, is_interrupt = false
 describe("claudeChildCall", () => {
   it("says each call as Pi's own tool would", () => {
     const said = (tool: string, input: object) => {
-      const { toolName, input: piInput } = value(claudeChildCall(pre(tool, input)));
+      const { toolName, input: piInput } = value(claudeChildCall(pre(tool, input), "/repo"));
       return [toolName, piInput];
     };
     expect(said("Read", { file_path: "/repo/a.ts", limit: 5 })).toEqual(["read", { path: "/repo/a.ts", limit: 5 }]);
@@ -37,9 +37,10 @@ describe("claudeChildCall", () => {
     ["a call without an id", pre("Read", { file_path: "a" }, { tool_use_id: "" }), "has no id"],
     ["a call without a directory", pre("Read", { file_path: "a" }, { cwd: undefined }), "names no directory"],
     ["a call without input", pre("Read", null), "has no input"],
+    ["a call from another folder, where a relative path means another file", pre("Bash", { command: "echo x > a.ts" }, { cwd: "/repo/src" }), "claude works in /repo/src and not in /repo"],
     ["no payload", null, "is no object"],
   ])("refuses %s", (_what, payload, reason) => {
-    expect(claudeChildCall(payload)).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
+    expect(claudeChildCall(payload, "/repo")).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
   });
 });
 
@@ -100,6 +101,6 @@ describe("claudeChildResult", () => {
 
   it("knows a tool of Pi for each tool it offers", () => {
     const input = { file_path: "a", command: "x", pattern: "x" };
-    expect(CLAUDE_CHILD_TOOLS.map((tool) => value(claudeChildCall(pre(tool, input))).toolName)).toEqual(["read", "grep", "find", "edit", "write", "bash"]);
+    expect(CLAUDE_CHILD_TOOLS.map((tool) => value(claudeChildCall(pre(tool, input), "/repo")).toolName)).toEqual(["read", "grep", "find", "edit", "write", "bash"]);
   });
 });

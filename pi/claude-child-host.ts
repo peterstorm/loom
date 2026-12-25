@@ -5,8 +5,7 @@
  * line that says how the run may be settled. `pi/claude-child.ts` starts it.
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { childMessages, parseClaudeTurn, type ClaudeTurn } from "../engine/src/core/claude-child-record";
 import { claudeChildReportLine, parseClaudeChildJob, type ClaudeChildJob, type ClaudeChildReport } from "../engine/src/core/claude-child-report";
@@ -19,57 +18,65 @@ import { claudeChildArgs } from "./claude-worker";
 import { planEnvironment, runCliProcess, type CliLimits } from "./cli-process";
 
 /** The parent watches the run and ends both programs; here only a `claude` that stays after its result is ended. */
+const END_MS = 8_000;
 const NO_LIMIT = 2 ** 31 - 1;
 const LIMITS: CliLimits = Object.freeze({ firstAnswerMs: NO_LIMIT, silenceMs: NO_LIMIT, totalMs: NO_LIMIT, finishMs: 5_000 });
 
-/** The shell `claude` runs commands in: one that reads the file which confines them, whatever the user's own is. */
-const inBash = (env: ReturnType<typeof planEnvironment>): ReturnType<typeof planEnvironment> => ({ ...env, SHELL: programPath("bash", process.env) ?? "/bin/bash" });
+/**
+ * How `claude` runs commands: in a shell that reads the file which confines them,
+ * whatever the user's own is, and each from the root of the worktree, as Pi does.
+ */
+const childShell = (env: ReturnType<typeof planEnvironment>): ReturnType<typeof planEnvironment> =>
+  ({ ...env, CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1", SHELL: programPath("bash", process.env) ?? "/bin/bash" });
 
-async function runJob({ task, systemPrompt, model, effort }: ClaudeChildJob): Promise<ClaudeChildReport> {
-  const cwd = process.cwd();
-  const directory = mkdtempSync(join(tmpdir(), "loom-claude-child-"));
+async function runJob({ task, systemPrompt, model, effort, cwd, directory }: ClaudeChildJob): Promise<ClaudeChildReport> {
+  process.chdir(cwd);
+  const root = process.cwd();
   const prompt = `Task: ${task}`;
+  const session = await openClaudeChildSession({ cwd: root, prompt, systemPrompt });
   try {
-    const session = await openClaudeChildSession({ cwd, prompt, systemPrompt });
+    const bridge = await openClaudeChildBridge(session.judge, { directory, root });
     try {
-      const bridge = await openClaudeChildBridge(session.judge, directory);
-      try {
-        const [systemPromptFile, settingsFile] = [join(directory, "system-prompt.md"), join(directory, "settings.json")];
-        writeFileSync(systemPromptFile, systemPrompt, { mode: 0o600 });
-        writeFileSync(settingsFile, JSON.stringify(bridge.settings), { mode: 0o600 });
-        const turns: ClaudeTurn[] = [];
-        const end = await runCliProcess({
-          command: cliProgram("claude", process.env),
-          args: claudeChildArgs({ model, effort, systemPromptFile, settingsFile }),
-          cwd,
-          env: inBash(planEnvironment(process.env)),
-          input: [prompt, ...session.notes].join("\n\n"),
-          limits: LIMITS,
-          sharesGroup: true,
-          onLine: (line) => {
-            process.stdout.write(`${line}\n`);
-            const turn = parseClaudeTurn(line);
-            if (turn !== null) turns.push(turn);
-            return parseClaudeLine(line)?.kind === "end" ? "finished" : "answering";
-          },
-        });
-        process.stderr.write(end.stderr);
-        if (end.spawnError !== null) return { kind: "fault", reason: `claude could not be started: ${end.spawnError}` };
-        const messages = childMessages(turns, bridge.record());
-        return messages.ok ? { kind: "messages", messages: messages.value } : { kind: "fault", reason: messages.error };
-      } finally {
-        await bridge.close();
-      }
+      const [systemPromptFile, settingsFile] = [join(directory, "system-prompt.md"), join(directory, "settings.json")];
+      writeFileSync(systemPromptFile, systemPrompt, { mode: 0o600 });
+      writeFileSync(settingsFile, JSON.stringify(bridge.settings), { mode: 0o600 });
+      const turns: ClaudeTurn[] = [];
+      let hasResult = false;
+      const end = await runCliProcess({
+        command: cliProgram("claude", process.env),
+        args: claudeChildArgs({ model, effort, systemPromptFile, settingsFile }),
+        cwd: root,
+        env: childShell(planEnvironment(process.env)),
+        input: [prompt, ...session.notes].join("\n\n"),
+        limits: LIMITS,
+        sharesGroup: true,
+        onLine: (line) => {
+          process.stdout.write(`${line}\n`);
+          const turn = parseClaudeTurn(line);
+          if (turn !== null) turns.push(turn);
+          hasResult ||= parseClaudeLine(line)?.kind === "end";
+          return hasResult ? "finished" : "answering";
+        },
+      });
+      process.stderr.write(end.stderr);
+      if (end.spawnError !== null) return { kind: "fault", reason: `claude could not be started: ${end.spawnError}` };
+      if (!hasResult) return { kind: "fault", reason: `claude ended without a result (exit ${end.exitCode ?? end.exitSignal})` };
+      const messages = childMessages(turns, bridge.record());
+      return messages.ok ? { kind: "messages", messages: messages.value } : { kind: "fault", reason: messages.error };
     } finally {
-      await session.close();
+      await bridge.close();
     }
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await session.close();
   }
 }
 
-/** The parent asks the whole group to end. `claude` does, and then what it did is reported and the grant's claims are released. */
-process.on("SIGTERM", () => undefined);
+/**
+ * The parent asks the whole group to end. `claude` needs up to two seconds to end
+ * the command it runs, which is in no group of ours, and then the grant's claims
+ * are released. A `claude` that does not end is not left running.
+ */
+process.on("SIGTERM", () => { setTimeout(() => process.kill(-process.pid, "SIGKILL"), END_MS).unref(); });
 
 const report = await (async (): Promise<ClaudeChildReport> => {
   try {

@@ -36,8 +36,16 @@ same extension a Pi child loads, and the parent settles the run as it settles a 
 
 - **Fail closed.** A hook that cannot reach the process, or gets no clear answer, refuses the call.
 - **Two witnesses must agree.** The messages handed to settlement take each result from the hook, not from the stream. A
-  call that ran without being judged makes the run a fault. So does a call the hooks reported and the stream does not show:
-  a command of the child can reach the process and could report a test run that never was.
+  call that ran without being judged makes the run a fault, whether it succeeded or failed. So does a report that cannot be
+  true: a call the stream does not show, a second end of one call, a success the stream shows as failed. A command of the
+  child can reach the process and could report a test run that never was, also about itself while it runs.
+- **Nothing starts in the worktree but `claude`.** The process and the hook run on bun, which runs what a configuration file
+  in its folder names. The child writes there, and could so answer for the hook.
+- **Every command starts at the root of the worktree,** as a Pi child's does. `claude` would carry a `cd` over to the next
+  call, and a relative path would then be judged as another file than the one it writes. A call from elsewhere is refused.
+- **A run without a result of its own is a fault,** however much it did.
+- **An abort gives `claude` eight seconds.** It runs each command in a session of its own, which no signal of ours reaches,
+  and needed 1.8 seconds to end one. A `claude` that hangs for longer is killed, and a command it left would then run on.
 - **Only our extension is loaded,** none of the user's or the project's own, and `claude` runs its commands in bash, whatever
   the user's shell is, since only bash reads the file that confines them.
 - **The tools** are `Read`, `Grep`, `Glob`, `Edit`, `Write` and `Bash`. A command in the background is refused: nothing

@@ -72,11 +72,12 @@ function readCall(raw: unknown): DomainResult<ReadCall, string> {
     : failure(translated.error);
 }
 
-/** A call about to run, or why it may not. */
-export function claudeChildCall(raw: unknown): DomainResult<PiChildCall, string> {
+/** A call about to run in `root`, or why it may not. Every guard and record reads a relative path against the root, so nothing may run elsewhere. */
+export function claudeChildCall(raw: unknown, root: string): DomainResult<PiChildCall, string> {
   const call = readCall(raw);
   if (!call.ok) return failure(call.error);
-  const { toolName, toolCallId, input } = call.value;
+  const { toolName, toolCallId, input, payload } = call.value;
+  if (payload.cwd !== root) return failure(`claude works in ${payload.cwd} and not in ${root}`);
   return success(Object.freeze({ type: "tool_call", toolName, toolCallId, input }));
 }
 

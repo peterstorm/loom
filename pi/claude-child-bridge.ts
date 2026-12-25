@@ -10,7 +10,7 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { EMPTY_CHILD_RECORD, isUnjudged, unexpectedResult, withJudgement, withResult, type ChildRecord } from "../engine/src/core/claude-child-record";
+import { EMPTY_CHILD_RECORD, isUnjudged, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord } from "../engine/src/core/claude-child-record";
 import {
   claudeChildCall,
   claudeChildResult,
@@ -48,8 +48,9 @@ const JUDGE_SECONDS = 300;
 const CLAUDE_HOOK_SECONDS = JUDGE_SECONDS + 60;
 
 export function claudeHookSettings(socketPath: string, waitMs: number = JUDGE_SECONDS * 1000): UnknownSettings {
-  // A program that cannot even start ends with a code `claude` does not take for a refusal.
-  const command = `${[process.execPath, HOOK, socketPath, String(waitMs)].map(quoteShellArgument).join(" ")} || exit 2`;
+  // Not started where the child writes: there bun would run what a configuration file of the child names inside this program. And one that
+  // cannot even start ends with a code `claude` does not take for a refusal.
+  const command = `cd / && ${[process.execPath, HOOK, socketPath, String(waitMs)].map(quoteShellArgument).join(" ")} || exit 2`;
   const everyCall = Object.freeze([Object.freeze({ hooks: Object.freeze([Object.freeze({ type: "command", command, timeout: CLAUDE_HOOK_SECONDS })]) })]);
   return Object.freeze({ hooks: Object.freeze({ PreToolUse: everyCall, PostToolUse: everyCall, PostToolUseFailure: everyCall }) });
 }
@@ -60,13 +61,22 @@ async function bodyOf(request: IncomingMessage): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
-export async function openClaudeChildBridge(judge: ChildJudge, directory: string): Promise<ClaudeChildBridge> {
+type Judging = Readonly<{ record: () => ChildRecord; answer: (payload: unknown) => Promise<ClaudeHookAnswer> }>;
+
+/** Answers each hook from `judge`, one at a time, and keeps the record of the calls, which are to run in `root`. */
+function judging(judge: ChildJudge, root: string): Judging {
   let record = EMPTY_CHILD_RECORD;
 
+  /** A report that cannot be true. The run no longer counts, whatever comes after. */
+  const fault = (reason: string): ClaudeHookAnswer => {
+    record = withFault(record, reason);
+    return refusingHook(reason);
+  };
+
   const before = async (payload: unknown): Promise<ClaudeHookAnswer> => {
-    const call = claudeChildCall(payload);
+    const call = claudeChildCall(payload, root);
     if (!call.ok) return refusingHook(call.error);
-    if (!isUnjudged(record, call.value)) return refusingHook("this call was judged already");
+    if (!isUnjudged(record, call.value)) return fault("this call was judged already");
     const refusal = await judge.before(call.value);
     record = withJudgement(record, call.value, refusal);
     return refusal === null ? SILENT_HOOK : refusingHook(refusal);
@@ -74,16 +84,16 @@ export async function openClaudeChildBridge(judge: ChildJudge, directory: string
 
   const after = async (event: "PostToolUse" | "PostToolUseFailure", payload: unknown): Promise<ClaudeHookAnswer> => {
     const result = claudeChildResult(payload, restoreSpilledOutput);
-    if (!result.ok) return refusingHook(result.error);
+    if (!result.ok) return fault(result.error);
     // Asked before the extension hears of it: a result nobody was waiting for must leave no evidence.
     const unexpected = unexpectedResult(record, result.value);
-    if (unexpected !== null) return refusingHook(unexpected);
+    if (unexpected !== null) return fault(unexpected);
     const judged = await judge.after(result.value);
-    record = withResult(record, judged);
+    record = withResult(record, judged, event === "PostToolUseFailure");
     return claudeResultAnswer(event, result.value, judged);
   };
 
-  const answer = async (payload: unknown): Promise<ClaudeHookAnswer> => {
+  const answerOne = async (payload: unknown): Promise<ClaudeHookAnswer> => {
     const event = isRecord(payload) ? payload.hook_event_name : undefined;
     if (event === "PreToolUse") return before(payload);
     if (event === "PostToolUse" || event === "PostToolUseFailure") return after(event, payload);
@@ -91,23 +101,28 @@ export async function openClaudeChildBridge(judge: ChildJudge, directory: string
   };
 
   let turn: Promise<unknown> = Promise.resolve();
-  const inTurn = (payload: unknown): Promise<ClaudeHookAnswer> => {
-    const mine = turn.then(() => answer(payload)).catch((cause: unknown) => refusingHook(`Loom failed to judge this call: ${describeCause(cause)}`));
+  const answer = (payload: unknown): Promise<ClaudeHookAnswer> => {
+    const mine = turn.then(() => answerOne(payload)).catch((cause: unknown) => refusingHook(`Loom failed to judge this call: ${describeCause(cause)}`));
     turn = mine;
     return mine;
   };
+  return Object.freeze({ record: () => record, answer });
+}
 
+/** `directory` takes the socket; the calls are to run in `root`. */
+export async function openClaudeChildBridge(judge: ChildJudge, { directory, root }: Readonly<{ directory: string; root: string }>): Promise<ClaudeChildBridge> {
+  const { record, answer } = judging(judge, root);
   const server = createServer((request, response) => {
-    void bodyOf(request).then(inTurn, (cause: unknown) => refusingHook(`the hook payload cannot be read: ${describeCause(cause)}`))
+    void bodyOf(request).then(answer, (cause: unknown) => refusingHook(`the hook payload cannot be read: ${describeCause(cause)}`))
       .then((said) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(said)));
   });
   const socketPath = join(directory, "judge");
   await new Promise<void>((resolve, reject) => { server.once("error", reject).listen(socketPath, resolve); });
   return Object.freeze({
     settings: claudeHookSettings(socketPath),
-    record: () => record,
+    record,
+    // Only a run that was broken off still has a call being judged, and it has no time to wait for it.
     close: async () => {
-      await turn;
       await new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
     },
   });

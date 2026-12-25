@@ -9,14 +9,24 @@ import { failure, success, type DomainResult } from "./orchestration-contract/id
 import { isRecord } from "./plain-record";
 
 /** The work, handed over on the process's input: the task holds a one-time permission, which no argument list may show. */
-export type ClaudeChildJob = Readonly<{ task: string; systemPrompt: string; model: string; effort: string }>;
+export type ClaudeChildJob = Readonly<{
+  task: string;
+  systemPrompt: string;
+  model: string;
+  effort: string;
+  /** Where the work is done. The process starts elsewhere: bun runs what the configuration file in its folder names, and reads the environment file there. */
+  cwd: string;
+  /** A folder for the run's own files, which the parent removes however the run ends. */
+  directory: string;
+}>;
 
 export function parseClaudeChildJob(raw: unknown): DomainResult<ClaudeChildJob, string> {
   if (!isRecord(raw)) return failure("the job is no object");
-  const { task, systemPrompt, model, effort } = raw;
-  return typeof task === "string" && typeof systemPrompt === "string" && typeof model === "string" && typeof effort === "string"
-    ? success(Object.freeze({ task, systemPrompt, model, effort }))
-    : failure("the job lacks its task, system prompt, model or effort");
+  const { task, systemPrompt, model, effort, cwd, directory } = raw;
+  return typeof task === "string" && typeof systemPrompt === "string" && typeof model === "string" && typeof effort === "string" &&
+    typeof cwd === "string" && typeof directory === "string"
+    ? success(Object.freeze({ task, systemPrompt, model, effort, cwd, directory }))
+    : failure("the job lacks its task, system prompt, model, effort or folders");
 }
 
 /** How the run may be settled: from its messages, or not at all. */

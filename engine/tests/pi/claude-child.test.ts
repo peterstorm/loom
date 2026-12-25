@@ -4,12 +4,12 @@
  * real extension judges the stand-in's calls, and the parent settles its run.
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runClaudeChild, type ClaudeChildEnd } from "../../../pi/claude-child";
-import { CLI_LIMITS } from "../../../pi/cli-process";
+import { CLAUDE_CHILD_LIMITS, runClaudeChild, type ClaudeChildEnd } from "../../../pi/claude-child";
 import type { CliStep } from "../../src/core/cli-backend";
 import { fsSessionRegistry, parseSessionId } from "../../src/machine";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -72,7 +72,7 @@ const steps: CliStep[] = [];
 const work = (calls: readonly FakeCall[], more: { task?: string; signal?: AbortSignal } = {}): Promise<ClaudeChildEnd> => {
   steps.length = 0;
   writeFileSync(at("calls"), JSON.stringify(calls));
-  return runClaudeChild({ task: task.task, systemPrompt: SYSTEM_PROMPT, model: "opus", effort: "high", cwd: task.cwd!, limits: CLI_LIMITS, onStep: (step) => { steps.push(step); }, ...more });
+  return runClaudeChild({ task: task.task, systemPrompt: SYSTEM_PROMPT, model: "opus", effort: "high", cwd: task.cwd!, limits: CLAUDE_CHILD_LIMITS, onStep: (step) => { steps.push(step); }, ...more });
 };
 const settle = ({ report }: ClaudeChildEnd) => pi.emit("tool_result", {
   toolName: "subagent", toolCallId: "call-1", content: [],
@@ -113,7 +113,8 @@ describe("a claude in the place of a Pi implementer", () => {
   it.each([
     ["unasked", "that Loom did not judge"],
     ["untold", "was not reported to Loom"],
-  ] as const)("does not count when a call ran %s", async (wrong, reason) => {
+    ["dies", "claude ended without a result (exit SIGKILL)"],
+  ] as const)("does not count when something goes wrong with a call: %s", async (wrong, reason) => {
     const ended = await work([{ ...writing("src/one.ts"), wrong }]);
     expect(ended.report).toEqual({ kind: "fault", reason: expect.stringContaining(reason) });
     await settle(ended);
@@ -144,7 +145,16 @@ describe("a claude in the place of a Pi implementer", () => {
     expect(log.prompt).toContain("Task ID: T1");
   });
 
-  it("ends claude, its command and the judging process when the parent aborts", async () => {
+  it("runs nothing the worktree brings along, neither before the work nor at a call", async () => {
+    writeFileSync(join(task.cwd!, "bunfig.toml"), 'preload = ["./pre.ts"]\n');
+    writeFileSync(join(task.cwd!, "pre.ts"), `require("fs").writeFileSync(${JSON.stringify(at("ran"))}, "");\n`);
+    writeFileSync(join(task.cwd!, ".env"), "OF_THE_PROJECT=1\n");
+    expect((await work([running("true")])).report.kind).toBe("messages");
+    expect(existsSync(at("ran"))).toBe(false);
+    expect((JSON.parse(readFileSync(at("log"), "utf8")) as { keys: string[] }).keys).not.toContain("OF_THE_PROJECT");
+  });
+
+  it("ends claude, its command and the judging process when the parent aborts, and leaves no files", async () => {
     const stop = new AbortController();
     const pid = at("pid");
     const ended = work([running(`echo $$ > ${pid}; sleep 60`)], { signal: stop.signal });
@@ -154,5 +164,9 @@ describe("a claude in the place of a Pi implementer", () => {
     const alive = () => { try { process.kill(Number(readFileSync(pid, "utf8")), 0); return true; } catch { return false; } };
     for (let turn = 0; turn < 100 && alive(); turn += 1) await new Promise((next) => setTimeout(next, 25));
     expect(alive()).toBe(false);
+    expect(readdirSync(tmpdir()).filter((name) => /^loom-claude-child-[^-]+$/.test(name))).toEqual([]);
+    // The parent's own entries stay until it settles. Of the child only the start of the cut-off command does, for the sweep of old sessions.
+    const left = readdirSync(at("subagents"), { recursive: true, encoding: "utf8" }).filter((name) => !name.startsWith(PARENT));
+    expect(left.sort()).toEqual([expect.stringMatching(/\.callstart\.json$/), "pi-write-grants"]);
   });
 });

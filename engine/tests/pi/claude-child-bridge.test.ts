@@ -1,6 +1,6 @@
 /** The bridge through the real hook program and socket; only the judge is a plain object. */
 import { spawn } from "node:child_process";
-import { rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { claudeHookSettings, openClaudeChildBridge, type ChildJudge, type ClaudeChildBridge } from "../../../pi/claude-child-bridge";
@@ -21,8 +21,8 @@ beforeEach(() => { seen.length = 0; });
 
 type Said = Readonly<{ code: number | null; stdout: string; stderr: string }>;
 const commandIn = (settings: unknown): string => (settings as { hooks: { PreToolUse: { hooks: { command: string }[] }[] } }).hooks.PreToolUse[0]!.hooks[0]!.command;
-const hook = (command: string, payload: unknown): Promise<Said> => new Promise((resolve) => {
-  const child = spawn("sh", ["-c", command], { stdio: ["pipe", "pipe", "pipe"] });
+const hook = (command: string, payload: unknown, cwd?: string): Promise<Said> => new Promise((resolve) => {
+  const child = spawn("sh", ["-c", command], { cwd, stdio: ["pipe", "pipe", "pipe"] });
   let [stdout, stderr] = ["", ""];
   child.stdout.on("data", (chunk) => { stdout += String(chunk); });
   child.stderr.on("data", (chunk) => { stderr += String(chunk); });
@@ -30,7 +30,7 @@ const hook = (command: string, payload: unknown): Promise<Said> => new Promise((
   child.stdin.end(typeof payload === "string" ? payload : JSON.stringify(payload));
 });
 const open = async (judge: ChildJudge): Promise<(payload: unknown) => Promise<Said>> => {
-  bridge = await openClaudeChildBridge(judge, dir);
+  bridge = await openClaudeChildBridge(judge, { directory: dir, root: "/repo" });
   const command = commandIn(bridge.settings);
   return (payload) => hook(command, payload);
 };
@@ -54,6 +54,7 @@ describe("the bridge", () => {
     ["the judge breaks", { ...ALLOW, before: () => Promise.reject(new Error("broken")) }, pre("a"), "broken"],
     ["the payload is no JSON", ALLOW, "{", "cannot be read"],
     ["the event is unknown", ALLOW, { ...pre("a"), hook_event_name: "Stop" }, "no hook event Stop"],
+    ["the call runs in another folder", ALLOW, { ...pre("a"), cwd: "/repo/src" }, "and not in /repo"],
     ["the tool is not the child's", ALLOW, { ...pre("a"), tool_name: "Task" }, "not among the tools"],
   ] as const)("refuses when %s", async (_what, judge, payload, reason) => {
     expect(await (await open(judge))(payload)).toMatchObject({ code: 2, stderr: expect.stringContaining(reason) });
@@ -62,7 +63,7 @@ describe("the bridge", () => {
   it("refuses when nobody listens, nobody answers in time, or the hook cannot start", async () => {
     const nobody = commandIn(claudeHookSettings(join(dir, "nobody")));
     expect(await hook(nobody, pre("a"))).toMatchObject({ code: 2, stderr: expect.stringContaining("so it is refused") });
-    bridge = await openClaudeChildBridge({ ...ALLOW, before: () => new Promise((next) => setTimeout(() => next(null), 900)) }, dir);
+    bridge = await openClaudeChildBridge({ ...ALLOW, before: () => new Promise((next) => setTimeout(() => next(null), 900)) }, { directory: dir, root: "/repo" });
     expect(await hook(commandIn(claudeHookSettings(join(dir, "judge"), 200)), pre("a"))).toMatchObject({ code: 2, stderr: expect.stringContaining("no answer in time") });
     expect((await hook(nobody.replace("claude-hook.mjs", "gone.mjs"), pre("a"))).code).toBe(2);
   });
@@ -70,12 +71,41 @@ describe("the bridge", () => {
   it("leaves no trace of a result nobody waited for: a command of the child could send one", async () => {
     const say = await open(ALLOW);
     expect(await say(post("made-up"))).toMatchObject({ code: 2, stderr: expect.stringContaining("was allowed") });
+    expect(bridge?.record().fault).toContain("was allowed");
     await say(pre("a"));
     expect((await say({ ...post("a"), tool_input: { command: "other" } })).code).toBe(2);
     await say(post("a"));
     expect((await say(post("a", "again"))).code).toBe(2);
     expect((await say(pre("a"))).code).toBe(2);
     expect(seen).toHaveLength(1);
+  });
+
+  it("spoils the run when a running command reports its own end before the true one comes", async () => {
+    const say = await open(ALLOW);
+    await say(pre("a"));
+    expect((await say(post("a", "5 pass, 0 fail"))).code).toBe(0);
+    expect(bridge?.record().fault).toBeNull();
+    expect((await say({ ...pre("a"), hook_event_name: "PostToolUseFailure", error: "Exit code 1\n5 fail", is_interrupt: false })).code).toBe(2);
+    expect(bridge?.record().fault).toContain("ended already");
+  });
+
+  it("runs nothing of the folder claude works in: bun would load what a bunfig.toml there names", async () => {
+    writeFileSync(join(dir, "bunfig.toml"), 'preload = ["./pre.ts"]\n');
+    writeFileSync(join(dir, "pre.ts"), 'require("fs").writeFileSync(import.meta.dir + "/ran", ""); process.exit(0);\n');
+    bridge = await openClaudeChildBridge({ ...ALLOW, before: async () => "no" }, { directory: dir, root: "/repo" });
+    const underBun = commandIn(bridge.settings).replace(process.execPath, "bun");
+    expect(underBun).toContain("bun");
+    expect(await hook(underBun, pre("a"), dir)).toEqual({ code: 2, stdout: "", stderr: "no" });
+    expect(existsSync(join(dir, "ran"))).toBe(false);
+  });
+
+  it("closes at once while a call is being judged: a run that is broken off cannot wait", async () => {
+    let judging = false;
+    const say = await open({ ...ALLOW, before: () => { judging = true; return new Promise(() => undefined); } });
+    const asked = say(pre("a"));
+    while (!judging) await new Promise((next) => setTimeout(next, 10));
+    await bridge?.close();
+    expect((await asked).code).toBe(2);
   });
 
   it("tells claude what the judge adds, and that an edit it faults has failed", async () => {

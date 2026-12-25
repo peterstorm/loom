@@ -5,8 +5,8 @@ import { join } from "node:path";
 export type FakeCall = Readonly<{
   tool: "Bash" | "Write" | "Read" | "Edit";
   input: Readonly<Record<string, unknown>>;
-  /** `unasked`: runs it without a hook, as when a hook cannot start. `untold`: does not say how it ended. */
-  wrong?: "unasked" | "untold";
+  /** `unasked`: runs it without a hook, as when a hook cannot start. `untold`: does not say how it ended. `dies`: ends itself after it. */
+  wrong?: "unasked" | "untold" | "dies";
 }>;
 
 /**
@@ -14,8 +14,10 @@ export type FakeCall = Readonly<{
  * `FAKE_CLAUDE_CALLS` names: asks the PreToolUse hook of its `--settings`, runs
  * the command or writes the file, tells the hook how it ended, and prints the
  * stream the real one prints. Hook feedback goes to the file `FAKE_CLAUDE_HEARD` names.
+ * Like the real one it runs a command in a session of its own, and ends it when it is
+ * asked to end itself, which takes a while: 2.1.354 needed 1.8 seconds.
  */
-const SCRIPT = `import { spawnSync } from "node:child_process";
+const SCRIPT = `import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const option = (name) => args[args.indexOf(name) + 1];
@@ -28,12 +30,23 @@ const hook = (event, payload) => {
   if (run.stderr || run.stdout) appendFileSync(process.env.FAKE_CLAUDE_HEARD, event + ": " + run.stderr + run.stdout + "\\n");
   return run;
 };
-const perform = (tool, input) => {
+let running = null;
+process.on("SIGTERM", () => setTimeout(() => {
+  if (running) process.kill(-running.pid, "SIGKILL");
+  process.exit(143);
+}, 1800));
+const inShell = (command) => new Promise((resolve) => {
+  running = spawn(process.env.SHELL, ["-c", command], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const run = { stdout: "", stderr: "" };
+  for (const name of ["stdout", "stderr"]) running[name].on("data", (chunk) => { run[name] += chunk; });
+  running.on("close", (status) => { running = null; resolve({ ...run, status }); });
+});
+const perform = async (tool, input) => {
   if (tool !== "Bash") {
     if (tool === "Write") writeFileSync(input.file_path, input.content);
     return { tool_response: { filePath: input.file_path } };
   }
-  const run = spawnSync(process.env.SHELL, ["-c", input.command], { encoding: "utf8" });
+  const run = await inShell(input.command);
   return run.status === 0 ? { tool_response: { stdout: run.stdout, stderr: run.stderr, interrupted: false } } : { error: "Exit code " + run.status + "\\n" + run.stdout + run.stderr, is_interrupt: false };
 };
 emit({ type: "system", subtype: "init", model: option("--model") });
@@ -45,9 +58,10 @@ for (const { tool, input, wrong } of JSON.parse(readFileSync(process.env.FAKE_CL
   const asked = wrong === "unasked" ? { status: 0 } : hook("PreToolUse", call);
   const back = (content, is_error) => emit({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error }] } });
   if (asked.status === 2) { back("hook error: " + asked.stderr, true); continue; }
-  const ended = perform(tool, input);
-  if (wrong === undefined) hook(ended.error === undefined ? "PostToolUse" : "PostToolUseFailure", { ...call, ...ended });
+  const ended = await perform(tool, input);
+  if (wrong === undefined || wrong === "dies") hook(ended.error === undefined ? "PostToolUse" : "PostToolUseFailure", { ...call, ...ended });
   back(ended.error ?? "cut short", ended.error !== undefined);
+  if (wrong === "dies") process.kill(process.pid, "SIGKILL");
 }
 emit({ type: "assistant", message: { model: option("--model"), content: [{ type: "text", text: "All done." }] } });
 emit({ type: "result", subtype: "success", is_error: false, num_turns: 1, result: "All done.", usage: { input_tokens: 5, output_tokens: 2 } });

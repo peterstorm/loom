@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
-  childMessages, EMPTY_CHILD_RECORD, isUnjudged, parseClaudeTurn, unexpectedResult, withJudgement, withResult,
+  childMessages, EMPTY_CHILD_RECORD, isUnjudged, parseClaudeTurn, unexpectedResult, withFault, withJudgement, withResult,
   type ChildRecord, type ClaudeTurn,
 } from "../../src/core/claude-child-record";
 import type { PiChildCall, PiChildResult } from "../../src/core/claude-child-tools";
@@ -24,7 +24,7 @@ describe("the record of judged calls", () => {
     expect(unexpectedResult(record, result("a"))).toBeNull();
     expect(unexpectedResult(record, result("b"))).toContain("was allowed");
     expect(unexpectedResult(record, result("a", "ok", false, "true"))).toContain("not the bash call");
-    expect(unexpectedResult(withResult(record, result("a")), result("a"))).toContain("ended already");
+    expect(unexpectedResult(withResult(record, result("a"), false), result("a"))).toContain("ended already");
     expect(unexpectedResult(withJudgement(EMPTY_CHILD_RECORD, call("a"), "no"), result("a"))).toContain("was allowed");
   });
 });
@@ -33,7 +33,7 @@ describe("childMessages", () => {
   const messages = (turns: readonly ClaudeTurn[], record: ChildRecord) => value(childMessages(turns, record));
 
   it("gives the whole output the hook saw, not the one the stream cut short", () => {
-    const record = withResult(allowed("a"), result("a", "head and the receipt at the end"));
+    const record = withResult(allowed("a"), result("a", "head and the receipt at the end"), false);
     expect(messages([made("a"), returned("a", "head…")], record)).toEqual([
       { role: "assistant", content: [{ type: "toolCall", id: "a", name: "bash", arguments: { command: "npm test" } }] },
       { role: "toolResult", toolCallId: "a", toolName: "bash", content: [{ type: "text", text: "head and the receipt at the end" }], isError: false },
@@ -50,7 +50,12 @@ describe("childMessages", () => {
     ["a call ran that nobody judged", [made("a"), returned("a", "ok")], EMPTY_CHILD_RECORD, "a Bash call ran that Loom did not judge"],
     ["a refused call ran", [made("a"), returned("a", "ok")], withJudgement(EMPTY_CHILD_RECORD, call("a"), "no"), "that Loom had refused"],
     ["a call's end was not reported", [made("a"), returned("a", "ok")], allowed("a"), "was not reported"],
-    ["a call was reported that claude never made", [], withResult(allowed("x"), result("x")), "that claude never made"],
+    ["a call was reported that claude never made", [], withResult(allowed("x"), result("x"), false), "that claude never made"],
+    ["a call that nobody judged ran and failed", [made("a"), returned("a", "Exit code 3", true)], EMPTY_CHILD_RECORD, "a Bash call ran that Loom did not judge"],
+    ["a refused call ran and failed", [made("a"), returned("a", "Exit code 3\nno", true)], withJudgement(EMPTY_CHILD_RECORD, call("a"), "no"), "that Loom had refused"],
+    ["the end of a failed call was not reported", [made("a"), returned("a", "Exit code 1", true)], allowed("a"), "was not reported"],
+    ["a call was reported as a success and failed", [made("a"), returned("a", "Exit code 1", true)], withResult(allowed("a"), result("a"), false), "reported to Loom as a success and failed"],
+    ["a report came that nobody was waiting for", [made("a"), returned("a", "ok")], withFault(withResult(allowed("a"), result("a"), false), "ended already"), "ended already"],
   ] as const)("is a fault when %s", (_what, turns, record, reason) => {
     expect(childMessages(turns, record)).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
   });
@@ -67,16 +72,18 @@ describe("childMessages", () => {
 
   it("is what settlement reads: every run that agrees parses, and no run with a forged or unjudged call passes", () => {
     const step = fc.record({ how: fc.constantFrom("ran", "failed", "refused", "denied"), text: fc.string({ maxLength: 8 }) });
-    fc.assert(fc.property(fc.array(step, { maxLength: 6 }), fc.constantFrom("none", "forged", "unjudged"), (steps, wrong) => {
+    fc.assert(fc.property(fc.array(step, { maxLength: 6 }), fc.constantFrom("none", "forged", "unjudged", "failed unjudged", "ended twice"), (steps, wrong) => {
       let record: ChildRecord = EMPTY_CHILD_RECORD;
       const turns = steps.flatMap(({ how, text }, at) => {
         const id = `c${at}`;
         record = withJudgement(record, call(id), how === "refused" ? "no" : null);
-        if (how === "ran" || how === "failed") record = withResult(record, result(id, text, how === "failed"));
+        if (how === "ran" || how === "failed") record = withResult(record, result(id, text, how === "failed"), how === "failed");
         return [made(id), returned(id, text, how !== "ran")];
       });
-      if (wrong === "forged") record = withResult(withJudgement(record, call("z"), null), result("z"));
-      const read = childMessages(wrong === "unjudged" ? [...turns, made("z"), returned("z", "")] : turns, record);
+      if (wrong === "forged") record = withResult(withJudgement(record, call("z"), null), result("z"), false);
+      if (wrong === "ended twice") record = withFault(record, "ended already");
+      const unjudged = { unjudged: [made("z"), returned("z", "")], "failed unjudged": [made("z"), returned("z", "Exit code 1", true)] };
+      const read = childMessages([...turns, ...(wrong === "unjudged" || wrong === "failed unjudged" ? unjudged[wrong] : [])], record);
       expect(read.ok).toBe(wrong === "none");
       if (!read.ok) return;
       const calls = piTranscriptToolCalls(value(parsePiMessages(read.value)), "/repo");
