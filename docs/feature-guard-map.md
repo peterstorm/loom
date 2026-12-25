@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 207 docs incl. **178 ADRs** (index test-enforced) | — |
+| `docs/` | 208 docs incl. **179 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1072,10 +1072,11 @@ records receipts; on resume an already-receipted effect is **reconciled, not rer
   children silently inherit the orchestrator's expensive model, both forbidden.
   `model-routing.json` can authorize binding children to the parent's (e.g. local)
   model; a malformed config degrades to declared bindings.
-- **Pi runs local models only, fails closed on an unreachable route, releases
-  emission per route** (ADR-0023): `route-reachability.ts` gates spawning before a
+- **Pi runs local models unless the routing config says otherwise, fails closed on an
+  unreachable route, releases emission per route** (ADR-0023, ADR-0180): `route-reachability.ts` gates spawning before a
   parent spawns into a dead route; `served-model-probe.ts` observes what each routing
-  target actually serves.
+  target actually serves; `backend-availability.ts` and `backend-observation.ts` decide
+  which backend of a `firstAvailable` list a child launches on.
 - **Emission** (the Pi child-launch system): a model-**initiated** launch request is
   issued a capability; child readiness is a **launcher barrier, not a notification**
   (ADR-0014 — the launcher proves the child's readiness command exists and answers
@@ -1343,7 +1344,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (178 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (179 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1669,6 +1670,7 @@ distill-pass-setting.ts — the operator's distill-pass switch (ADR-0068) ·
 distill-snapshot.ts — the bytes a Distill Task attempt's scope froze ·
 scope-tree.ts — declared paths as one Git tree ·
 attempt-installation.ts — which of an attempt's files reach the main tree ·
+backend-availability.ts — which backends a `firstAvailable` routing target may use (ADR-0180) ·
 attempt-worktree.ts — an attempt's name in Git's locks and refs, and what claiming or sweeping its worktree does ·
 distill-task.ts — the one engine-added Task a Wave carries (ADR-0068) ·
 emission-ingestion/observation/tool.ts — the emission vocabulary and frozen registry ·
@@ -1866,7 +1868,7 @@ prefer-array-methods, switch-totality.
 **utils/** — no-follow-fs (anchored fs primitives, lowest shell layer), lock, path-presence
 (ENOENT-only absence), git* (command scope, execution policy, leaves, probe, spawn
 outcome), declared-artifact-snapshot, repository-change-baseline,
-workspace-digest, agent-definition, agent-transcript-path, child-launch-route,
+workspace-digest, agent-definition, agent-transcript-path, backend-observation, child-launch-route,
 claude-config-dir, emission-environment, find-file, frontmatter, hook-diagnostic,
 loom-package-root, model-routing-context, persisted-output, pi-auth-store,
 read-settled-jsonl, read-transcript-with-retry, render-pi-agent, route-endpoint,

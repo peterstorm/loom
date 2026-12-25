@@ -1,0 +1,76 @@
+{
+  "policy": {
+    "schemaVersion": 1,
+    "defaultClass": "cloud",
+    "modelClasses": { "local": ["desktop-vllm/*", "llama.cpp/*"] },
+    "targets": {
+      "gemini": { "model": "agy/gemini-helium", "thinkingLevel": "high" },
+      "served": { "served": "desktop-vllm", "thinkingLevel": "max" }
+    },
+    "rules": [
+      { "id": "desktop-children-use-served", "when": { "parentClass": "local", "parentModel": "desktop-vllm/*" }, "use": { "kind": "named", "target": "served" } },
+      { "id": "other-local-children-inherit", "when": { "parentClass": "local" }, "use": { "kind": "parent" } },
+      { "id": "verifiers-use-gemini", "when": { "parentClass": "local", "workload": "subagent", "agent": "review-verifier-agent" }, "use": { "kind": "named", "target": "gemini" } },
+      { "id": "cloud-refutation-uses-gemini", "when": { "parentClass": "cloud", "profile": "refutation" }, "use": { "kind": "named", "target": "gemini" } },
+      { "id": "cloud-implementers-inherit", "when": { "parentClass": "cloud", "workload": "subagent", "agent": "code-implementer-agent" }, "use": { "kind": "parent" } },
+      { "id": "cloud-other-workload", "when": { "parentClass": "cloud", "workload": "other", "profile": "general-review" }, "use": { "kind": "named", "target": "gemini" } },
+      { "id": "cloud-children-use-served", "when": { "parentClass": "cloud" }, "use": { "kind": "named", "target": "served" } }
+    ]
+  },
+  "served": { "desktop-vllm": "served-now" },
+  "cases": [
+    { "name": "an agent rule outranks a parent-model rule", "parent": "desktop-vllm/glm", "agent": "review-verifier-agent", "profile": "refutation", "route": "agy/gemini-helium" },
+    { "name": "an agent rule leaves another agent alone", "parent": "desktop-vllm/glm", "agent": "code-reviewer", "profile": "general-review", "route": "desktop-vllm/served-now" },
+    { "name": "an agent rule outranks a class rule", "parent": "llama.cpp/qwen", "agent": "review-verifier-agent", "profile": "refutation", "route": "agy/gemini-helium" },
+    { "name": "a class rule inherits the parent", "parent": "llama.cpp/qwen", "agent": "code-reviewer", "profile": "general-review", "route": "llama.cpp/qwen" },
+    { "name": "a profile rule applies to each of its agents", "parent": "openai-codex/gpt", "agent": "security-verifier-agent", "profile": "refutation", "route": "agy/gemini-helium" },
+    { "name": "an agent rule may keep the parent", "parent": "openai-codex/gpt", "agent": "code-implementer-agent", "profile": "implementation", "route": "openai-codex/gpt" },
+    { "name": "a rule for another workload does not apply", "parent": "openai-codex/gpt", "agent": "code-reviewer", "profile": "general-review", "route": "desktop-vllm/served-now" }
+  ],
+  "fallback": {
+    "policy": {
+      "schemaVersion": 1,
+      "defaultClass": "cloud",
+      "modelClasses": { "local": ["desktop-vllm/*"] },
+      "targets": {
+        "local": { "served": "desktop-vllm", "thinkingLevel": "max" },
+        "gemini": { "model": "agy/gemini-helium", "thinkingLevel": "high" },
+        "default": { "firstAvailable": ["local", "parent", "gemini"] },
+        "parent-first": { "firstAvailable": ["parent", "gemini"] }
+      },
+      "rules": [
+        { "id": "cloud-default", "when": { "parentClass": "cloud" }, "use": { "kind": "named", "target": "default" } },
+        { "id": "local-default", "when": { "parentClass": "local" }, "use": { "kind": "named", "target": "default" } },
+        { "id": "local-verifiers", "when": { "parentClass": "local", "agent": "review-verifier-agent" }, "use": { "kind": "named", "target": "parent-first" } }
+      ]
+    },
+    "cases": [
+      { "name": "the first backend is used while it is available", "agent": "code-reviewer", "profile": "general-review", "served": { "desktop-vllm": "served-now" }, "logins": { "openai-codex": true, "agy": true }, "outages": {}, "session": { "first": null, "off": [] }, "parent": "openai-codex/gpt", "route": "desktop-vllm/served-now" },
+      { "name": "the parent's model follows when the local server is down", "agent": "code-reviewer", "profile": "general-review", "served": { "desktop-vllm": null }, "logins": { "openai-codex": true, "agy": true }, "outages": {}, "session": { "first": null, "off": [] }, "parent": "openai-codex/gpt", "route": "openai-codex/gpt" },
+      { "name": "a parent on the server that is down is passed over", "agent": "code-reviewer", "profile": "general-review", "served": { "desktop-vllm": null }, "logins": { "openai-codex": true, "agy": true }, "outages": {}, "session": { "first": null, "off": [] }, "parent": "desktop-vllm/glm", "route": "agy/gemini-helium" },
+      { "name": "a parent on the served model is available", "agent": "review-verifier-agent", "profile": "refutation", "served": { "desktop-vllm": "served-now" }, "logins": { "openai-codex": true, "agy": true }, "outages": {}, "session": { "first": null, "off": [] }, "parent": "desktop-vllm/served-now", "route": "desktop-vllm/served-now" },
+      { "name": "a parent whose server now serves another model is passed over", "agent": "review-verifier-agent", "profile": "refutation", "served": { "desktop-vllm": "served-now" }, "logins": { "openai-codex": true, "agy": true }, "outages": {}, "session": { "first": null, "off": [] }, "parent": "desktop-vllm/glm", "route": "agy/gemini-helium" },
+      { "name": "a provider with no saved login is passed over", "agent": "code-reviewer", "profile": "general-review", "served": { "desktop-vllm": null }, "logins": { "openai-codex": false, "agy": true }, "outages": {}, "session": { "first": null, "off": [] }, "parent": "openai-codex/gpt", "route": "agy/gemini-helium" },
+      { "name": "a provider whose login was not checked is passed over", "agent": "code-reviewer", "profile": "general-review", "served": { "desktop-vllm": null }, "logins": { "agy": true }, "outages": {}, "session": { "first": null, "off": [] }, "parent": "openai-codex/gpt", "route": "agy/gemini-helium" },
+      { "name": "a provider with a recorded outage is passed over", "agent": "code-reviewer", "profile": "general-review", "served": { "desktop-vllm": null }, "logins": { "openai-codex": true, "agy": true }, "outages": { "openai-codex": { "reason": "usage limit reached", "until": 1798200000000 } }, "session": { "first": null, "off": [] }, "parent": "openai-codex/gpt", "route": "agy/gemini-helium" },
+      { "name": "an outage passes over a served provider that still answers", "agent": "code-reviewer", "profile": "general-review", "served": { "desktop-vllm": "served-now" }, "logins": { "openai-codex": true, "agy": true }, "outages": { "desktop-vllm": { "reason": "usage limit reached", "until": 1798200000000 } }, "session": { "first": null, "off": [] }, "parent": "openai-codex/gpt", "route": "openai-codex/gpt" },
+      { "name": "the session's first choice is tried first", "agent": "code-reviewer", "profile": "general-review", "served": { "desktop-vllm": "served-now" }, "logins": { "openai-codex": true, "agy": true }, "outages": {}, "session": { "first": "gemini", "off": [] }, "parent": "openai-codex/gpt", "route": "agy/gemini-helium" },
+      { "name": "an unavailable first choice falls back to the written order", "agent": "code-reviewer", "profile": "general-review", "served": { "desktop-vllm": "served-now" }, "logins": { "openai-codex": true, "agy": false }, "outages": {}, "session": { "first": "gemini", "off": [] }, "parent": "openai-codex/gpt", "route": "desktop-vllm/served-now" },
+      { "name": "a first choice the list does not name changes nothing", "agent": "code-reviewer", "profile": "general-review", "served": { "desktop-vllm": "served-now" }, "logins": { "openai-codex": true, "agy": true }, "outages": {}, "session": { "first": "other", "off": [] }, "parent": "openai-codex/gpt", "route": "desktop-vllm/served-now" },
+      { "name": "a switched-off backend is never used", "agent": "code-reviewer", "profile": "general-review", "served": { "desktop-vllm": "served-now" }, "logins": { "openai-codex": true, "agy": true }, "outages": {}, "session": { "first": null, "off": ["local"] }, "parent": "openai-codex/gpt", "route": "openai-codex/gpt" },
+      { "name": "nothing available names every backend", "agent": "code-reviewer", "profile": "general-review", "served": { "desktop-vllm": null }, "logins": { "openai-codex": false, "agy": false }, "outages": {}, "session": { "first": null, "off": [] }, "parent": "openai-codex/gpt", "skipped": ["local", "parent", "gemini"] },
+      { "name": "switching off every other backend refuses rather than using one", "agent": "code-reviewer", "profile": "general-review", "served": { "desktop-vllm": null }, "logins": { "openai-codex": true, "agy": true }, "outages": {}, "session": { "first": null, "off": ["parent", "gemini"] }, "parent": "openai-codex/gpt", "skipped": ["local", "parent", "gemini"] }
+    ]
+  },
+  "invalidTargets": [
+    { "name": "an empty list", "targets": { "default": { "firstAvailable": [] } } },
+    { "name": "a value that is not a list", "targets": { "default": { "firstAvailable": "parent" } } },
+    { "name": "an entry that names nothing", "targets": { "default": { "firstAvailable": ["missing"] } } },
+    { "name": "the same entry twice", "targets": { "default": { "firstAvailable": ["parent", "parent"] } } },
+    { "name": "a list inside a list", "targets": { "inner": { "firstAvailable": ["parent"] }, "default": { "firstAvailable": ["inner"] } } },
+    { "name": "a list that is also a model", "targets": { "default": { "firstAvailable": ["parent"], "model": "a/b" } } },
+    { "name": "a list with a thinking level", "targets": { "default": { "firstAvailable": ["parent"], "thinkingLevel": "high" } } },
+    { "name": "a target named parent beside a list", "targets": { "parent": { "model": "a/b", "thinkingLevel": "high" }, "default": { "firstAvailable": ["parent"] } } },
+    { "name": "a list named parent", "targets": { "parent": { "firstAvailable": ["parent"] } } }
+  ]
+}

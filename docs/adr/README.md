@@ -192,4 +192,5 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0176](ADR-0176-a-reopening-names-its-findings-by-id.md) | A reopening names its Findings by id | Accepted (2026-12-24) | first part of loom#331; amends ADR-0045, ADR-0090 |
 | [ADR-0177](ADR-0177-a-distill-pass-fails-over-a-red-baseline.md) | A distill pass fails over a red baseline | Accepted (2026-12-24) | part of loom#331 (C5); amends ADR-0068 |
 | [ADR-0178](ADR-0178-an-agents-problem-report-is-typed-and-answered.md) | An agent's problem report is typed, and answered | Accepted (2026-12-24) | part of loom#331 (C5); amends ADR-0067, ADR-0068, ADR-0085 |
+| [ADR-0180](ADR-0180-a-routing-target-may-list-backends-to-try-in-order.md) | A routing target may list backends to try in order | Accepted (2026-12-25) | amends ADR-0023 |
 | [ADR-0181](ADR-0181-what-changed-while-a-batch-was-out-is-named.md) | What changed while a batch was out is named | Accepted (2026-12-25) | closes loom#481 |

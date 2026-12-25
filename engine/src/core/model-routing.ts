@@ -6,10 +6,8 @@
  * environment. The imperative shell — the agent renderer and the spawn
  * gate — loads `model-routing.json`, observes the parent session's model
  * ref and probes the model each `served` target's provider serves (the
- * {@link PiRoutingContext}), then calls {@link resolveAgentLaunchBinding}
- * (or, for an interactive child with a parent thinking level and workload,
- * {@link resolveEffectivePiBindingFromParent}) to obtain the binding a child
- * actually runs on.
+ * {@link PiRoutingContext}), then calls {@link resolveAgentLaunchBinding} to
+ * obtain the binding a child actually runs on.
  *
  * This is the spawn-boundary override the model-profile core deliberately
  * defers to the launcher: `model-profiles.ts` owns the *declared* (pinned)
@@ -19,10 +17,21 @@
  * ref, or a parent that classifies as anything other than the rule's class
  * all resolve to the declared binding. A rule that selects a served target
  * whose model the shell could not determine is a typed failure, never a
- * fallback to another binding.
+ * fallback to another binding. Falling back is only ever the operator's written
+ * choice: a `firstAvailable` target lists the backends to try, in order, and
+ * the first one the shell observed as available is the launch route
+ * (ADR-0180).
  */
 
-import { lowerModelProfile, resolveAgentProfile, type PiBinding, type PolicyError } from "./model-profiles";
+import {
+  lowerModelProfile,
+  resolveAgentPolicy,
+  resolveModelProfile,
+  type AgentPolicy,
+  type PiBinding,
+  type PolicyError,
+} from "./model-profiles";
+import { NO_BACKEND_OBSERVATION, type BackendObservation } from "./backend-availability";
 import { describeServedModelUnknown, type ServedModelUnknownCause } from "./served-model-cause";
 
 /** A parsed `provider/model` reference, as a value object (not a raw string). */
@@ -56,10 +65,16 @@ export type RoutingRule = Readonly<{
   use: RoutingRuleUse;
 }>;
 
+/**
+ * The child a rule's `workload`, `profile` and `agent` are matched against.
+ * Every field is required: a rule scoped by a field the caller left out would
+ * silently not match, and Loom would then judge a route the child does not
+ * run on.
+ */
 export type RoutingWorkload = Readonly<{
-  workload?: string;
-  profile?: string;
-  agent?: string;
+  workload: string;
+  profile: string;
+  agent: string;
 }>;
 
 export type RoutedPiThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -74,10 +89,22 @@ export type RoutedPiThinkingLevel = "off" | "minimal" | "low" | "medium" | "high
  *   interactive child ({@link resolveEffectivePiBindingFromParent} with the
  *   session's level), the Agent's declared level for every headless launch
  *   ({@link resolveEffectivePiBinding}, whose ref-only parent has none).
+ * - `first-available` — the first of its entries that is available: another
+ *   target's name, or {@link PARENT_ENTRY} for the parent session's own model.
  */
-export type RoutingTarget =
+export type SingleRoutingTarget =
   | Readonly<{ kind: "exact"; provider: string; model: string; thinking: RoutedPiThinkingLevel }>
   | Readonly<{ kind: "served"; provider: string; thinking: RoutedPiThinkingLevel | null }>;
+
+/** One backend of a `firstAvailable` list: the name the config gives it, and what it stands for. */
+export type BackendEntry = Readonly<{ name: string; use: Readonly<{ kind: "parent" }> | SingleRoutingTarget }>;
+
+export type RoutingTarget =
+  | SingleRoutingTarget
+  | Readonly<{ kind: "first-available"; entries: readonly [BackendEntry, ...BackendEntry[]] }>;
+
+/** The `firstAvailable` entry that means the parent session's own model; no target may take its name. */
+export const PARENT_ENTRY = "parent";
 
 export type ModelRoutingConfig = Readonly<{
   schemaVersion: 1;
@@ -98,7 +125,7 @@ export type ServedModel =
   | Readonly<{ kind: "served"; ref: ModelRef }>
   | Readonly<{ kind: "unknown"; cause: ServedModelUnknownCause }>;
 
-/** Provider → what it serves now, for the providers {@link servedProvidersFor} names. */
+/** Provider → what it serves now, for the providers {@link providersToObserve} names. */
 export type ServedModels = Readonly<Record<string, ServedModel>>;
 
 /**
@@ -113,6 +140,8 @@ export type PiRoutingContext = Readonly<{
   config: ModelRoutingConfig | null;
   parentRef: ModelRef | null;
   served: ServedModels;
+  /** What the shell observed about the backends of `firstAvailable` lists. Absent is nothing observed: no login is proven. */
+  backends?: BackendObservation;
 }>;
 
 /** No routing: every launch is its declared binding. */
@@ -150,7 +179,18 @@ export type RoutingPolicyError =
       provider: string;
       cause: ServedModelUnknownCause;
       message: string;
+    }>
+  /** Every backend of a `firstAvailable` list was skipped; `skipped` says why, in the order tried. */
+  | Readonly<{
+      kind: "no-backend-available";
+      ruleId: string;
+      target: string;
+      skipped: readonly SkippedBackend[];
+      message: string;
     }>;
+
+/** A backend a `firstAvailable` list passed over, and why. */
+export type SkippedBackend = Readonly<{ entry: string; reason: string }>;
 
 export type RoutingPolicyResult<T> =
   | Readonly<{ ok: true; value: T }>
@@ -364,12 +404,12 @@ const isProviderName = (value: unknown): value is string =>
   isNonEmptyString(value) && hasNoWhitespace(value) && !value.includes("/") && !value.includes("*");
 
 /**
- * Parse one named target: exactly one of `model` (an exact ref, with an exact
+ * Parse one single target: exactly one of `model` (an exact ref, with an exact
  * `thinkingLevel`) or `served` (a provider name, with an optional
  * `thinkingLevel` — without one, the parent thinking level the resolver is
  * given, see {@link RoutingTarget}).
  */
-function parseTarget(name: string, target: Readonly<Record<string, unknown>>): RoutingPolicyResult<RoutingTarget> {
+function parseTarget(name: string, target: Readonly<Record<string, unknown>>): RoutingPolicyResult<SingleRoutingTarget> {
   const label = `routing config target ${JSON.stringify(name)}`;
   const unknownTarget = unknownFields(target, ["model", "served", "thinkingLevel"]);
   if (unknownTarget.length > 0) return invalidConfig(`${label} contains unknown field ${unknownTarget[0]}`);
@@ -398,16 +438,60 @@ function parseTarget(name: string, target: Readonly<Record<string, unknown>>): R
 function parseTargets(raw: unknown): RoutingPolicyResult<Record<string, RoutingTarget>> {
   if (raw === undefined) return ok({});
   if (!isRecord(raw)) return invalidConfig("routing config targets must be an object");
-  const targets: Record<string, RoutingTarget> = {};
+  const single: Record<string, SingleRoutingTarget> = {};
+  const lists: [name: string, target: Readonly<Record<string, unknown>>][] = [];
   for (const [name, target] of Object.entries(raw)) {
     if (!isNonEmptyString(name) || !isRecord(target)) {
       return invalidConfig(`routing config target ${JSON.stringify(name)} must be an object naming a model or a served provider`);
     }
+    if (target.firstAvailable !== undefined) {
+      lists.push([name, target]);
+      continue;
+    }
     const parsed = parseTarget(name, target);
+    if (!parsed.ok) return parsed;
+    single[name] = parsed.value;
+  }
+  if (lists.length > 0 && Object.hasOwn(raw, PARENT_ENTRY)) {
+    return invalidConfig(`no routing config target may be named ${JSON.stringify(PARENT_ENTRY)}, which a firstAvailable list reads as the parent's model`);
+  }
+  const targets: Record<string, RoutingTarget> = { ...single };
+  for (const [name, target] of lists) {
+    const parsed = parseFirstAvailable(name, target, single);
     if (!parsed.ok) return parsed;
     targets[name] = parsed.value;
   }
   return ok(targets);
+}
+
+/**
+ * Parse one `firstAvailable` target: a non-empty list of distinct entries,
+ * each {@link PARENT_ENTRY} or the name of a single target. A list cannot name
+ * another list, so the order tried is the order written.
+ */
+function parseFirstAvailable(
+  name: string,
+  target: Readonly<Record<string, unknown>>,
+  single: Readonly<Record<string, SingleRoutingTarget>>,
+): RoutingPolicyResult<RoutingTarget> {
+  const label = `routing config target ${JSON.stringify(name)}`;
+  const unknownTarget = unknownFields(target, ["firstAvailable"]);
+  if (unknownTarget.length > 0) return invalidConfig(`${label} contains unknown field ${unknownTarget[0]} beside firstAvailable`);
+  const { firstAvailable } = target;
+  if (!Array.isArray(firstAvailable)) return invalidConfig(`${label} firstAvailable must be an array`);
+  const names: readonly unknown[] = firstAvailable;
+  const entries: BackendEntry[] = [];
+  for (const entry of names) {
+    if (!isNonEmptyString(entry)) return invalidConfig(`${label} firstAvailable entries must be target names or ${JSON.stringify(PARENT_ENTRY)}`);
+    if (entries.some((seen) => seen.name === entry)) return invalidConfig(`${label} firstAvailable names ${JSON.stringify(entry)} twice`);
+    if (entry !== PARENT_ENTRY && !Object.hasOwn(single, entry)) {
+      return invalidConfig(`${label} firstAvailable names ${JSON.stringify(entry)}, which is not a model or served target`);
+    }
+    entries.push(Object.freeze({ name: entry, use: entry === PARENT_ENTRY ? Object.freeze({ kind: "parent" as const }) : single[entry] }));
+  }
+  const [head, ...rest] = entries;
+  if (head === undefined) return invalidConfig(`${label} firstAvailable must name at least one backend`);
+  return ok(Object.freeze({ kind: "first-available", entries: Object.freeze([head, ...rest] as const) }));
 }
 
 /** Parse the ordered rules: unique ids, and no two equal-specificity rules able to match one workload. */
@@ -505,7 +589,7 @@ function parseRuleUse(
     return invalidConfig(`routing rule ${index} use contains unknown field ${unknownUse[0]}`);
   }
   if (use.kind !== "named") return ok(Object.freeze({ kind: use.kind }));
-  if (!isNonEmptyString(use.target) || targets[use.target] === undefined) {
+  if (!isNonEmptyString(use.target) || !Object.hasOwn(targets, use.target)) {
     return invalidConfig(`routing rule ${index} references an unknown named target`);
   }
   return ok(Object.freeze({ kind: "named", target: use.target }));
@@ -517,29 +601,47 @@ const ruleCanMatchParent = (rule: RoutingRule, parent: ModelRef, parentClass: Mo
   (rule.when.parentModel === undefined || globMatches(rule.when.parentModel, parent));
 
 /**
- * The providers whose served model a launch under `parentRef` may need: those
- * of the served targets named by every rule that can match this parent. The
- * shell probes exactly these, once per routing context, so a config whose
- * served targets this parent can never reach costs no probe, and no parent
- * (or no config) needs none.
+ * Whether the config reads `provider` through its live listing: some target is
+ * served by it. An exact or parent backend on such a provider is available only
+ * while the provider serves that very model.
  */
-export function servedProvidersFor(config: ModelRoutingConfig | null, parentRef: ModelRef | null): readonly string[] {
-  if (config === null || parentRef === null) return Object.freeze([]);
-  const parentClass = classifyModelRef(parentRef, config);
-  const providers = new Set<string>();
-  for (const rule of config.rules) {
-    if (rule.use.kind !== "named" || !ruleCanMatchParent(rule, parentRef, parentClass)) continue;
-    const target = config.targets[rule.use.target];
-    if (target.kind === "served") providers.add(target.provider);
+const isServedProvider = (config: ModelRoutingConfig, provider: string): boolean =>
+  Object.values(config.targets).some((target) => target.kind === "served" && target.provider === provider);
+
+/** The providers a launch under `parentRef` may need observed, split by how: a live listing, or a saved login. */
+export type ProvidersToObserve = Readonly<{ served: readonly string[]; logins: readonly string[] }>;
+
+/**
+ * The providers whose state a launch under `parentRef` may need: those of the
+ * served targets and of the `firstAvailable` entries named by every rule that
+ * can match this parent. The shell observes exactly these, once per routing
+ * context, so a config whose targets this parent can never reach costs no
+ * probe, and no parent (or no config) needs none.
+ */
+export function providersToObserve(config: ModelRoutingConfig | null, parentRef: ModelRef | null): ProvidersToObserve {
+  const served = new Set<string>();
+  const logins = new Set<string>();
+  if (config !== null && parentRef !== null) {
+    const parentClass = classifyModelRef(parentRef, config);
+    for (const rule of config.rules) {
+      if (rule.use.kind !== "named" || !ruleCanMatchParent(rule, parentRef, parentClass)) continue;
+      const target = config.targets[rule.use.target];
+      if (target.kind === "served") served.add(target.provider);
+      if (target.kind !== "first-available") continue;
+      for (const { use } of target.entries) {
+        const provider = use.kind === "parent" ? parentRef.provider : use.provider;
+        (isServedProvider(config, provider) ? served : logins).add(provider);
+      }
+    }
   }
-  return Object.freeze([...providers].sort());
+  return Object.freeze({ served: Object.freeze([...served].sort()), logins: Object.freeze([...logins].sort()) });
 }
 
-/** The binding a named target stands for under this parent, or why its served model is unknown. */
-function targetBinding(
+/** The binding a single target stands for under this parent, or why its served model is unknown. */
+function singleTargetBinding(
   ruleId: string,
   name: string,
-  target: RoutingTarget,
+  target: SingleRoutingTarget,
   parent: EffectivePiBinding,
   served: ServedModels,
 ): RoutingPolicyResult<EffectivePiBinding> {
@@ -569,6 +671,68 @@ function targetBinding(
   }));
 }
 
+/** Why `provider` cannot take a launch of `model` now, or null when it can. */
+function unavailableReason(
+  { provider, model }: ModelRef,
+  config: ModelRoutingConfig,
+  served: ServedModels,
+  { logins, outages }: BackendObservation,
+): string | null {
+  const outage = Object.hasOwn(outages, provider) ? outages[provider] : undefined;
+  if (outage !== undefined) return `${outage.reason} (tried again after ${new Date(outage.until).toISOString()})`;
+  if (isServedProvider(config, provider)) {
+    const observed = Object.hasOwn(served, provider) ? served[provider] : undefined;
+    if (observed === undefined) return describeServedModelUnknown(provider, { kind: "not-probed" });
+    if (observed.kind === "unknown") return describeServedModelUnknown(provider, observed.cause);
+    return observed.ref.model === model ? null : `${provider} serves ${observed.ref.model} now, not ${model}`;
+  }
+  return Object.hasOwn(logins, provider) && logins[provider] ? null : `Pi has no saved login for provider '${provider}'`;
+}
+
+/**
+ * The first available backend of a list, or every reason there is none. The
+ * session's preferred entry is tried first and its switched-off entries never;
+ * the rest keep the order the config gives them.
+ */
+function firstAvailableBinding(
+  ruleId: string,
+  name: string,
+  entries: readonly BackendEntry[],
+  parent: EffectivePiBinding,
+  config: ModelRoutingConfig,
+  served: ServedModels,
+  backends: BackendObservation,
+): RoutingPolicyResult<EffectivePiBinding> {
+  const { first, off } = backends.session;
+  const ordered = [...entries.filter((entry) => entry.name === first), ...entries.filter((entry) => entry.name !== first)];
+  const skipped: SkippedBackend[] = [];
+  const skip = (entry: string, reason: string): void => { skipped.push(Object.freeze({ entry, reason })); };
+  for (const { name: entry, use } of ordered) {
+    if (off.includes(entry)) {
+      skip(entry, "switched off for this session");
+      continue;
+    }
+    const bound = use.kind === "parent" ? ok(Object.freeze({ ...parent })) : singleTargetBinding(ruleId, entry, use, parent, served);
+    if (!bound.ok) {
+      skip(entry, bound.error.kind === "served-model-unknown"
+        ? describeServedModelUnknown(bound.error.provider, bound.error.cause)
+        : bound.error.message);
+      continue;
+    }
+    const reason = unavailableReason(bound.value, config, served, backends);
+    if (reason === null) return bound;
+    skip(entry, reason);
+  }
+  return err({
+    kind: "no-backend-available",
+    ruleId,
+    target: name,
+    skipped: Object.freeze(skipped),
+    message: `routing rule ${ruleId} selects target ${JSON.stringify(name)}, and none of its backends is available: ` +
+      skipped.map(({ entry, reason }) => `${entry}: ${reason}`).join("; "),
+  });
+}
+
 /**
  * Resolve the binding a child spawns with. Pure, never throws; it fails only
  * when the deciding rule selects a served target whose model is unknown.
@@ -581,6 +745,7 @@ function targetBinding(
 export function resolveEffectivePiBinding(
   declared: PiBinding,
   routing: PiRoutingContext,
+  workload: RoutingWorkload,
 ): RoutingPolicyResult<EffectivePiBinding> {
   const { parentRef } = routing;
   return resolveEffectivePiBindingFromParent(
@@ -589,6 +754,7 @@ export function resolveEffectivePiBinding(
       ? null
       : Object.freeze({ provider: parentRef.provider, model: parentRef.model, thinking: declared.thinking }),
     routing,
+    workload,
   );
 }
 
@@ -602,14 +768,15 @@ export function resolveEffectivePiBinding(
  *   pinned binding, and `named` selects a configured target: an exact one as
  *   written, a served one as the model `routing.served` says its provider
  *   serves (refused when that is unknown), at its pinned thinking level or
- *   the parent's.
+ *   the parent's, and a `firstAvailable` one as its first backend that
+ *   `routing.backends` and `routing.served` show available (refused when none is).
  * - No matching rule → the declared binding.
  */
 export function resolveEffectivePiBindingFromParent(
   declared: PiBinding,
   parent: EffectivePiBinding | null,
-  routing: Pick<PiRoutingContext, "config" | "served">,
-  workload: RoutingWorkload = Object.freeze({}),
+  routing: Pick<PiRoutingContext, "config" | "served" | "backends">,
+  workload: RoutingWorkload,
 ): RoutingPolicyResult<EffectivePiBinding> {
   const declaredEffective: EffectivePiBinding = Object.freeze({
     provider: declared.provider,
@@ -635,8 +802,18 @@ export function resolveEffectivePiBindingFromParent(
   if (rule === undefined) return ok(declaredEffective);
   if (rule.use.kind === "parent") return ok(Object.freeze({ ...parent }));
   if (rule.use.kind === "declared") return ok(declaredEffective);
-  return targetBinding(rule.id, rule.use.target, config.targets[rule.use.target], parent, routing.served);
+  const target = config.targets[rule.use.target];
+  return target.kind === "first-available"
+    ? firstAvailableBinding(rule.id, rule.use.target, target.entries, parent, config, routing.served, routing.backends ?? NO_BACKEND_OBSERVATION)
+    : singleTargetBinding(rule.id, rule.use.target, target, parent, routing.served);
 }
+
+/** The workload Pi's `subagent` launcher routes every spawned child under. */
+const SUBAGENT_WORKLOAD = "subagent";
+
+/** The workload the launcher matches rules against for a Loom Agent: its bare catalog name and its profile. */
+export const agentRoutingWorkload = ({ agent, profile }: AgentPolicy): RoutingWorkload =>
+  Object.freeze({ workload: SUBAGENT_WORKLOAD, profile, agent });
 
 /** One Agent's launch under a routing context: its catalog binding and the binding Pi actually launches. */
 export type AgentLaunchBinding = Readonly<{ declared: PiBinding; effective: EffectivePiBinding }>;
@@ -648,16 +825,36 @@ export type LaunchBindingResult =
 
 /**
  * The binding Pi launches `agent` with: the Agent's catalog profile lowered
- * for Pi, then routed exactly as {@link resolveEffectivePiBinding}. This is
- * the one rule the generated-agent validator, `render-pi` and the Pi spawn
- * route gate share, so the route the gate probes is the route the child runs
- * on.
+ * for Pi, then routed exactly as {@link resolveEffectivePiBinding} under the
+ * Agent's own {@link agentRoutingWorkload}, so a rule scoped to an Agent, a
+ * profile or the subagent workload applies here as it does in the launcher.
+ * The Pi spawn route gate and spawn admission share it, so the route the gate
+ * probes is the route the child runs on.
  */
 export function resolveAgentLaunchBinding(agent: unknown, routing: PiRoutingContext): LaunchBindingResult {
-  const profile = resolveAgentProfile(agent);
+  const policy = resolveAgentPolicy(agent);
+  if (!policy.ok) return policy;
+  const profile = resolveModelProfile(policy.value.profile);
   if (!profile.ok) return profile;
   const declared = lowerModelProfile(profile.value, "pi");
-  const effective = resolveEffectivePiBinding(declared, routing);
+  const effective = resolveEffectivePiBinding(declared, routing, agentRoutingWorkload(policy.value));
   if (!effective.ok) return effective;
   return Object.freeze({ ok: true, value: Object.freeze({ declared, effective: effective.value }) });
+}
+
+/**
+ * The binding `agent`'s generated Pi definition holds, which `render-pi` and
+ * the generated-agent validator share: its launch binding, except where a
+ * `firstAvailable` list decides that. A list's route changes whenever a backend
+ * goes down or comes back, so a definition that held it would soon be refused as
+ * stale. It keeps the declared binding, and the launcher passes the route itself.
+ */
+export function resolveAgentDefinitionBinding(agent: unknown, routing: PiRoutingContext): LaunchBindingResult {
+  const { config } = routing;
+  if (config === null) return resolveAgentLaunchBinding(agent, routing);
+  const rules = config.rules.map((rule): RoutingRule =>
+    rule.use.kind === "named" && config.targets[rule.use.target].kind === "first-available"
+      ? Object.freeze({ ...rule, use: Object.freeze({ kind: "declared" as const }) })
+      : rule);
+  return resolveAgentLaunchBinding(agent, { ...routing, config: { ...config, rules } });
 }

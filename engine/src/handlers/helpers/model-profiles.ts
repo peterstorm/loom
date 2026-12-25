@@ -20,7 +20,7 @@ import {
   validateAgentPolicyCatalog,
   validateAgentPolicyFrontmatter,
 } from "../../core/model-profiles";
-import { parseModelRef, resolveAgentLaunchBinding, type ModelRef } from "../../core/model-routing";
+import { parseModelRef, resolveAgentDefinitionBinding, type ModelRef } from "../../core/model-routing";
 import { renderPiAgentDefinitionWithBinding } from "../../utils/render-pi-agent";
 import { activeAgentDir, buildPiRoutingContext } from "../../utils/model-routing-context";
 
@@ -105,7 +105,8 @@ const handler: HookHandler = async (_stdin, args) => {
   // effective binding equals the declared one, so the render is byte-identical
   // to the un-routed output. A served target renders the model its provider
   // serves now; when that is unknown the render fails rather than write a
-  // binding the child would not run on.
+  // binding the child would not run on. Under a `firstAvailable` list the
+  // definition keeps the declared binding: the launcher passes the route.
   const parentOverrideRaw = argumentValue(args, "--parent-model");
   let parentOverride: ModelRef | null = null;
   if (parentOverrideRaw !== null) {
@@ -120,9 +121,9 @@ const handler: HookHandler = async (_stdin, args) => {
   for (const file of files) {
     const agent = basename(file, ".md");
     const content = readFileSync(join(agentsDir, file), "utf-8");
-    const launch = resolveAgentLaunchBinding(agent, built.context);
-    if (!launch.ok) return { kind: "error", message: launch.error.message };
-    writePiAgent(join(output, file), renderPiAgentDefinitionWithBinding(content, agent, packageRoot, launch.value.effective));
+    const definition = resolveAgentDefinitionBinding(agent, built.context);
+    if (!definition.ok) return { kind: "error", message: definition.error.message };
+    writePiAgent(join(output, file), renderPiAgentDefinitionWithBinding(content, agent, packageRoot, definition.value.effective));
   }
   process.stdout.write(`Rendered ${files.length} Pi agent definitions to ${output}.\n`);
   return { kind: "passthrough" };
