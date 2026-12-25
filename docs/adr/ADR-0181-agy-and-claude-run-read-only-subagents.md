@@ -30,8 +30,9 @@ operator. Only a task that needs nothing but reading and an answer goes there. `
   `grep`, `find` or `ls`, and Loom must not settle it by files it wrote. An issued request is limited to
   `review-verifier-agent` and `security-verifier-agent`, whose answer is all there is to judge. They get their Context
   Packet as files, with the panel view where the task names one, and the program holds the answer to the role's schema.
-  A security verifier goes there only when the worker's folder is the audited repository at the pinned commit. It could
-  not read other source, and would call a real finding unproven.
+  A verifier that cannot read the source would call a real finding unproven, and that vote counts. So neither role goes there
+  when a file its findings name is kept from the worker, or when none of them is in the repository. A security verifier
+  needs the audited repository with no tracked file changed since the pinned commit, committed or not.
 - **When they may not.** A list passes them over and names the reason. A rule that names only one of them refuses the
   spawn (`backend-unfit`). The runner asks the same rule again. A generated Agent definition keeps its declared model under
   such a rule, since only the launch knows the task.
@@ -40,19 +41,27 @@ operator. Only a task that needs nothing but reading and an answer goes there. `
 - **Two facts about a failure.** A result says whether the backend should get more work (`outage`) and whether it was the
   backend that ended this run (`backendFailed`). Only the second moves the task to the next backend. A task that failed by
   itself after the week's share was used up has the first and not the second, and an aborted run never has the second.
+  A program that ends before the model began, that lacks the model, or whose receipt does not hold has the second and not
+  the first: it could not do this task, and may do others.
+- **An answer that arrived counts.** A program that stays after its result is ended after 10 seconds, and one that then
+  exits badly has still answered. For `agy` the receipt must hold all the same. A worktree that cannot be removed is
+  reported with the answer, not in place of it.
 - **Evidence.** A result carries `evidence: "agy-result"` or `"claude-result"`. Every step that needs a Pi transcript refuses it.
 - **Read-only, for `claude`.** It runs in the real folder with three reading tools, confined to the repository, and loads
-  no project or user setup. `ANTHROPIC_*` is removed from its environment, so it never bills a key in place of the plan. Google's key variables are removed
-  for `agy` in the same way.
+  no project or user setup. `ANTHROPIC_*` is removed from its environment, and Google's key variables for `agy`, so that no
+  key in the environment is billed in place of the plan. What the operator set up inside either program is theirs.
 - **Read-only, for `agy`.** It has no such switch. It runs in a disposable worktree that carries the uncommitted changes and
   no customizations, with an agent, permission rules and a hook of ours. The hook's receipt must show that no other tool
-  ran. A call the hook denied never ran, so it no longer discards the answer. Our own search server stands in for the
-  search tools of `agy` 1.6.1, which do not work.
+  ran, and must hold every call `agy` itself reports: `agy` goes on without a hook that fails. A call the hook denied never
+  ran, so it no longer discards the answer. Our own search server stands in for the search tools of `agy` 1.6.1, which do
+  not work, and ends a search after 20 seconds. The hook and the server run on the absolute path of the operator's `node`.
 - **The operator keeps a share.** Once subagents find 80% of the week of the Claude plan used, `claude` counts as out until
   the week resets. `PI_CLAUDE_WEEKLY_SHARE` changes the percentage.
 - **A program that hangs.** Both retry a full server without a word. A run that shows no answer in 3 minutes is stopped and
-  recorded as an outage. Silence of 10 minutes, or an hour in all, stops it as the task's failure. A Pi that ends kills the
-  workers it still has.
+  recorded as an outage. Silence of 10 minutes, or an hour in all, stops it as the task's failure. A Pi that ends, also by
+  Ctrl-C, kills the workers it still has.
+- **An outage is dated by the program, within reason.** A reset more than 8 days ahead is not believed, as in ADR-0180. When
+  no quota group names the model, `agy` counts as out only once every group is spent.
 
 ## Consequences
 - With the local server and the parent's model down, a run's verifiers go on; its implementers and full reviewers still need
@@ -60,6 +69,14 @@ operator. Only a task that needs nothing but reading and an answer goes there. `
 - A Refutation Panel on a second vendor's model is a routing rule away.
 - `agy` needs a Git repository, and refuses to run beside global `agy` hooks or plugins of the operator's own. The task then
   goes to the next backend.
+- `agy`'s worktree lacks ignored files, the files of submodules, and customizations such as `AGENTS.md` at the root and along
+  the worker's folder. Its prompt says so. Customizations in other folders are still there as files, and `agy` does not load
+  them. A repository nested in the folder and not tracked by it is copied whole, with the files that it ignores.
+- Making that worktree holds up Pi while Git copies. Workers that start together make theirs one by one, with a turn for
+  the display and for an abort in between; one copy of a large repository is still felt.
+- A prompt is an argument of `agy`, which reads none from its input, so other users of the machine can see it in the process
+  list. One over 100 kB is a file in the worktree instead. `claude` reads its prompt from its input.
+- A Pi that ends while `agy` works leaves that worktree behind.
 - A Pi that is killed outright (SIGKILL, power loss) can leave a worker running and `agy`'s disposable worktree behind.
 - On macOS `agy` may keep its login in the keychain. Loom reads only the login file, so it then counts as not signed in.
 - Both programs change without notice. The parsers read what `agy` 1.6.1 and `claude` 2.1.354 were seen to print; an unknown

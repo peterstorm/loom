@@ -10,8 +10,7 @@ import { cliWorkerBriefText, deliverCliWorkerBrief, type CliWorkerBrief } from "
 import { cliRequestOf } from "../../src/core/cli-worker-request";
 import { expandReviewRequest } from "../../src/handlers/helpers/programs/review-request";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
-import { commit, headOf } from "../fixtures/branch-reviews";
-import { committedRepository } from "../fixtures/git-repository";
+import { committedRepository, headOf } from "../fixtures/git-repository";
 import { SQLI, huntedRun, isolateSubagentDir, removeRuns } from "../handlers/security-audit-harness";
 import { startVerification, verificationPlan } from "../handlers/security-verification-harness";
 
@@ -21,10 +20,10 @@ const ISSUED = `LOOM_REQUEST_ID: request:${"a".repeat(64)}\nLOOM_CONTEXT_DIGEST:
 let repository: string;
 
 /** Deliver as a runner does: the identity the request rule read from the same task. */
-const deliver = (folder: string, task: string, cwd = repository): CliWorkerBrief => {
+const deliver = (folder: string, task: string, cwd = repository, copy: string | null = null): CliWorkerBrief => {
   const request = cliRequestOf({ agent: "security-verifier-agent", tools: null, task });
   if (request.kind !== "issued") throw new Error(`not an issued request: ${JSON.stringify(request)}`);
-  return deliverCliWorkerBrief(folder, cwd, task, request.identity);
+  return deliverCliWorkerBrief(folder, { cwd, copy }, task, request.identity);
 };
 
 describe("delivering the brief", () => {
@@ -32,7 +31,7 @@ describe("delivering the brief", () => {
   beforeEach(() => {
     worktree = canonicalTempDir("loom-agy-brief-");
     repository = canonicalTempDir("loom-audited-");
-    committedRepository(repository, { "src/login.ts": "export {};\n" });
+    committedRepository(repository, { "src/api/login.ts": "export {};\n" });
     isolateSubagentDir();
   });
   afterEach(() => {
@@ -90,12 +89,27 @@ describe("delivering the brief", () => {
       expect(() => deliver(folder, task, elsewhere)).toThrow(/Cannot give the worker its brief: cannot resolve repository root/);
       committedRepository(elsewhere, { "a.ts": "export {};\n" });
       expect(() => deliver(folder, task, elsewhere)).toThrow(`the audit is about ${repository}, and this worker sees only ${elsewhere}`);
-      writeFileSync(join(repository, "src/login.ts"), "export const later = 1;\n");
-      commit(repository, "moved on");
-      expect(() => deliver(folder, task)).toThrow(/the audit is about commit [0-9a-f]{40}, and .* is at [0-9a-f]{40}/);
+      writeFileSync(join(repository, "src/api/login.ts"), "export const later = 1;\n");
+      // The verifier reads the files as they are, so an edit counts before it is committed as well as after.
+      const changed = /the audit is about commit [0-9a-f]{40}, and 1 files in .* differ from it, such as src\/api\/login\.ts/;
+      expect(() => deliver(folder, task)).toThrow(changed);
+      committedRepository(repository, {}, "moved on");
+      expect(() => deliver(folder, task)).toThrow(changed);
       expect(readdirSync(folder)).toEqual([]);
     } finally {
       for (const each of [elsewhere, folder]) rmSync(each, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a brief about a file that is kept out of the worker's copy", async () => {
+    const task = await issuedTask();
+    const [bare, whole] = [canonicalTempDir("loom-agy-copy-"), canonicalTempDir("loom-agy-copy-")];
+    try {
+      expect(() => deliver(worktree, task, repository, bare)).toThrow(/Cannot give the worker its brief: it is about src\/.*, which this worker is not shown/);
+      committedRepository(whole, { "src/api/login.ts": "export {};\n" });
+      expect(deliver(worktree, task, repository, whole).sections.length).toBeGreaterThan(0);
+    } finally {
+      for (const each of [bare, whole]) rmSync(each, { recursive: true, force: true });
     }
   });
 

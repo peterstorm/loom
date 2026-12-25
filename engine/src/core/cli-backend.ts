@@ -12,6 +12,7 @@
  * so the launcher holds no copy of it.
  */
 
+import { MAX_OUTAGE_MS } from "./backend-availability";
 import type { LoomAgentName } from "./model-profiles";
 
 export const CLI_BACKENDS = Object.freeze(["agy", "claude"] as const);
@@ -75,9 +76,9 @@ export const CLI_OUTAGE_HOLD = Object.freeze({
 export const heldOutage = (reason: keyof typeof CLI_OUTAGE_HOLD, now: number): CliOutage =>
   Object.freeze({ reason, until: now + CLI_OUTAGE_HOLD[reason] });
 
-/** An outage that ends when the program said its limit resets, or after the usual hold when that is no future instant. */
+/** An outage that ends when the program said its limit resets, or after the usual hold when that is no instant ahead that can be believed. */
 export const outageUntil = (reason: string, until: number | null, now: number): CliOutage =>
-  Object.freeze({ reason, until: until !== null && until > now ? until : now + CLI_OUTAGE_HOLD["usage limit reached"] });
+  Object.freeze({ reason, until: until !== null && until > now && until <= now + MAX_OUTAGE_MS ? until : now + CLI_OUTAGE_HOLD["usage limit reached"] });
 
 /** One tool call of a running worker, in the words of Pi's own tools so that Pi shows it as one of its own. */
 export type CliStep = Readonly<{ name: string; args: Readonly<Record<string, unknown>> }>;

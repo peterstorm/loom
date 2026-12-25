@@ -92,17 +92,17 @@ export const UNTRUSTED_GLOBAL_AGY_HOOK_ENTRIES = Object.freeze([
 ] as const);
 
 /** One event that shows what the model is doing. */
-export type AgyProgress =
-  | Readonly<{
-    kind: "step";
-    stepIndex: number | null;
-    stepType: string | null;
-    state: string | null;
-    toolName: string | null;
-    /** What the tool was called with; empty when the step is no tool call. */
-    toolParameters: UnknownRecord;
-  }>
-  | Readonly<{ kind: "result" }>;
+export type AgyProgress = AgyStep | Readonly<{ kind: "result" }>;
+
+type AgyStep = Readonly<{
+  kind: "step";
+  stepIndex: number | null;
+  stepType: string | null;
+  state: string | null;
+  toolName: string | null;
+  /** What the tool was called with; empty when the step is no tool call. */
+  toolParameters: UnknownRecord;
+}>;
 
 type AgyFailure = Exclude<WorkerOutcome, "success">;
 
@@ -117,8 +117,16 @@ type AgyWorkerFacts = Readonly<{
   /** The answer as the schema holds it; null when no schema was given. */
   structuredOutput: unknown;
   usage: WorkerUsage;
-  /** The model never began to answer, so the backend failed and not the task. */
-  unanswered: boolean;
+  /** The tool of every call `agy` reported, one entry per call. */
+  tools: readonly string[];
+  /** It ended with a result of its own, whatever that says. */
+  reported: boolean;
+  /**
+   * What failed, as far as the stream shows it: the model never began in time
+   * (`silence`), the program could not do this task at all (`program`), or the
+   * run itself. Null with an answer.
+   */
+  blame: "silence" | "program" | "run" | null;
   stderr: string;
 }>;
 
@@ -161,6 +169,9 @@ export const agyWorkerArgs = ({ prompt, model, effort, agent, settingsPath, sche
   "--disable-slash-commands",
   "--sandbox",
 ]);
+
+/** Whether a step shows that the model has begun: `agy` first echoes the prompt, and says nothing while it retries a full server. */
+const showsModel = ({ stepType }: AgyStep): boolean => stepType !== "user_input" && stepType !== "error_message";
 
 /** One line of the stream as an event, or null when it is no JSON object. */
 function parseEvent(line: string): UnknownRecord | null {
@@ -214,30 +225,51 @@ function usageOf(result: UnknownRecord | null): WorkerUsage {
   });
 }
 
-/** Measured on 1.5.32: a success exits 0 with status SUCCESS and no denied action; headless `agy` calls a denial a success too. */
-function outcomeOf({ stopped, spawnError, exitCode }: CliProcessEnd, result: UnknownRecord | null): WorkerOutcome {
+/**
+ * Measured on 1.5.32: a success has status SUCCESS and no denied action; headless
+ * `agy` calls a denial a success too. An answer that arrived counts, also when
+ * the program was stopped or ended badly after it: the receipt still has to prove it.
+ */
+function outcomeOf({ stopped, spawnError }: CliProcessEnd, result: UnknownRecord | null): WorkerOutcome {
   if (stopped === "aborted") return "aborted";
   if (spawnError !== null) return "failed";
-  if (stopped !== null || result?.finished_reason === "print_timeout") return "timed-out";
-  if (result === null || result.status !== "SUCCESS") return "failed";
-  if (Array.isArray(result.denied_actions) && result.denied_actions.length > 0) return "soft-denied";
-  return exitCode === 0 ? "success" : "failed";
+  if (result?.finished_reason === "print_timeout") return "timed-out";
+  if (result?.status === "SUCCESS") return Array.isArray(result.denied_actions) && result.denied_actions.length > 0 ? "soft-denied" : "success";
+  return stopped === null ? "failed" : "timed-out";
 }
 
+/** What a program that broke off wrote first to stderr: `agy` names the cause there and then prints its usage or a stack. */
+const firstLine = (text: string): string => text.trim().split("\n")[0] ?? "";
+
 /** Why a run gave no answer: what this side did first, then the program's own words, then what is known without them. */
-function errorOf({ stopped, spawnError, exitCode }: CliProcessEnd, result: UnknownRecord | null, outcome: AgyFailure): string {
+function errorOf({ stopped, spawnError, exitCode, exitSignal, stderr }: CliProcessEnd, result: UnknownRecord | null, outcome: AgyFailure): string {
   if (stopped === "aborted") return "agy worker aborted";
   if (spawnError !== null) return spawnError;
   if (stopped === "unanswered") return "agy gave no answer in time";
   const said = stringOrNull(result?.error);
   if (said !== null && said !== "") return said;
   if (stopped !== null) return "agy worker exceeded outer timeout";
-  if (result === null) return "agy ended without a result event";
+  if (result === null) return `agy ended without a result event (exit ${exitCode ?? exitSignal}): ${firstLine(stderr)}`;
   if (outcome === "soft-denied") return "agy soft-denied one or more tool calls";
   if (outcome === "timed-out") return "agy finished with print_timeout";
   if (exitCode !== null && exitCode !== 0) return `agy exited with code ${exitCode}`;
   return `agy returned status ${stringOrNull(result.status) ?? "none"}`;
 }
+
+/** `agy` 1.6.1 refuses a model it does not know, or an effort the model lacks, before anything runs. */
+const NO_SUCH_MODEL = /^invalid model\b/iu;
+
+function blameOf(end: CliProcessEnd, result: UnknownRecord | null, outcome: WorkerOutcome, began: boolean): AgyWorkerFacts["blame"] {
+  if (outcome === "success") return null;
+  if (end.stopped === "unanswered") return "silence";
+  if (outcome !== "failed") return "run";
+  const couldNotRun = result === null ? !began : NO_SUCH_MODEL.test(stringOrNull(result.error) ?? "");
+  return couldNotRun ? "program" : "run";
+}
+
+/** The tool of each call the run reported. `agy` tells a call more than once, under one step. */
+const toolsOf = (steps: readonly AgyStep[]): readonly string[] =>
+  Object.freeze([...new Map(steps.flatMap((step) => step.stepType === "tool" && step.toolName !== null ? [[step.stepIndex ?? step, step.toolName] as const] : [])).values()]);
 
 /** What a finished `agy` process did, read from all it printed. Pure. */
 export function agyWorkerResult(end: CliProcessEnd): AgyWorkerResult {
@@ -245,6 +277,7 @@ export function agyWorkerResult(end: CliProcessEnd): AgyWorkerResult {
   const init = events.find(({ event }) => event === "init");
   const result = recordOrNull(events.findLast(({ event }) => event === "result")?.result);
   const outcome = outcomeOf(end, result);
+  const steps = events.map(progressOf).filter((progress) => progress?.kind === "step");
   return Object.freeze({
     ...(outcome === "success" ? { outcome, error: null } : { outcome, error: errorOf(end, result, outcome) }),
     model: stringOrNull(recordOrNull(init?.init)?.model) ?? stringOrNull(result?.model),
@@ -252,7 +285,9 @@ export function agyWorkerResult(end: CliProcessEnd): AgyWorkerResult {
     response: stringOrNull(result?.response),
     structuredOutput: result?.structured_output ?? null,
     usage: usageOf(result),
-    unanswered: end.stopped === "unanswered",
+    tools: toolsOf(steps),
+    reported: result !== null,
+    blame: blameOf(end, result, outcome, steps.some(showsModel)),
     stderr: end.spawnError === null ? end.stderr : [end.stderr, end.spawnError].filter((part) => part !== "").join("\n"),
   });
 }
@@ -323,10 +358,6 @@ export function stripWorkspaceAgentHooks(workspace: string): readonly string[] {
   return Object.freeze(removed);
 }
 
-/** Whether an event shows that the model has begun: `agy` first echoes the prompt, and says nothing while it retries a full server. */
-const showsModel = (progress: AgyProgress): boolean =>
-  progress.kind === "result" || (progress.stepType !== "user_input" && progress.stepType !== "error_message");
-
 /** Run `agy` once, telling each progress event as its line arrives. */
 export async function runAgyWorker({ agyBin, cwd, extraEnv, limits, onProgress, signal, ...request }: AgyWorkerRequest): Promise<AgyWorkerResult> {
   return agyWorkerResult(await runCliProcess({
@@ -338,9 +369,10 @@ export async function runAgyWorker({ agyBin, cwd, extraEnv, limits, onProgress, 
     onLine: (line) => {
       const event = parseEvent(line);
       const progress = event === null ? null : progressOf(event);
-      if (progress === null) return false;
+      if (progress === null) return "nothing";
       onProgress(progress);
-      return showsModel(progress);
+      if (progress.kind === "result") return "finished";
+      return showsModel(progress) ? "answering" : "nothing";
     },
     ...(signal === undefined ? {} : { signal }),
   }));

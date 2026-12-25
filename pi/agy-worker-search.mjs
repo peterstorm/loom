@@ -7,15 +7,21 @@
  * It is copied into the worker's disposable worktree and reads only below the
  * folder it is started with. Symbolic links are never followed, so a link in
  * the repository cannot lead it out.
+ *
+ * Each call runs in a thread of its own and has a deadline: the model writes the
+ * pattern, and one that backtracks without end would hold the worker, and after
+ * it this process, for good.
  */
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
 const MAX_LISTED = 1_000;
 const MAX_MATCHES = 200;
 const MAX_LINE = 400;
 const LIMITS = Object.freeze({ files: 50_000, fileBytes: 2_000_000 });
+const CALL_DEADLINE_MS = 20_000;
 const SKIPPED_DIRECTORIES = new Set([".git", "node_modules"]);
 /** What Loom itself put beside the repository's files: the worker is given its path and must not take it for one of them. */
 const LOOMS_OWN = /^\.loom-(?:brief|task)-/;
@@ -120,18 +126,43 @@ const where = {
 const TOOLS = {
   search: {
     run: search,
-    description: "Search the text of the worktree's files, line by line, with a regular expression. Returns path:line: text.",
+    description: "Search the text of the worktree's files, line by line, with a regular expression. Returns path:line: text. Links, binary files and everything in .git and node_modules are left out.",
     inputSchema: {
       type: "object",
       properties: { pattern: { type: "string", description: "JavaScript regular expression" }, ...where, ignore_case: { type: "boolean" } },
       required: ["pattern"],
     },
   },
-  list_files: { run: listFiles, description: "List the worktree's files, by absolute path.", inputSchema: { type: "object", properties: where } },
+  list_files: { run: listFiles, description: "List the worktree's files, by absolute path. Links and everything in .git and node_modules are left out.", inputSchema: { type: "object", properties: where } },
 };
 
+/** What one tool call says, and whether that is an error. */
+function outcomeOf({ root, name, args }) {
+  try {
+    return { text: TOOLS[name].run(root, args), isError: false };
+  } catch (error) {
+    return { text: error instanceof Error ? error.message : String(error), isError: true };
+  }
+}
+
+/** Run one tool call in a thread, which is ended when it has not answered within `deadlineMs`. */
+export function runCall(call, deadlineMs = CALL_DEADLINE_MS) {
+  return new Promise((settle) => {
+    const thread = new Worker(new URL(import.meta.url), { workerData: { loomCall: call } });
+    const finish = (outcome) => {
+      clearTimeout(deadline);
+      settle(outcome);
+      void thread.terminate();
+    };
+    const tooSlow = `${call.name} took longer than ${deadlineMs / 1000} seconds and was stopped; give a simpler pattern or a narrower path`;
+    const deadline = setTimeout(() => finish({ text: tooSlow, isError: true }), deadlineMs);
+    thread.once("message", finish);
+    thread.once("error", (error) => finish({ text: error.message, isError: true }));
+  });
+}
+
 /** The answer to one MCP message, or null for a notification. */
-export function answer(root, { id, method, params }) {
+async function answer(root, { id, method, params }) {
   if (id === undefined) return null;
   const reply = (result) => ({ jsonrpc: "2.0", id, result });
   switch (method) {
@@ -141,19 +172,16 @@ export function answer(root, { id, method, params }) {
     case "tools/list":
       return reply({ tools: Object.entries(TOOLS).map(([name, { description, inputSchema }]) => ({ name, description, inputSchema, annotations: { readOnlyHint: true } })) });
     case "tools/call": {
-      const tool = Object.hasOwn(TOOLS, params?.name) ? TOOLS[params.name] : null;
-      const said = (text, isError) => reply({ content: [{ type: "text", text }], ...(isError ? { isError } : {}) });
-      if (tool === null) return said(`Unknown tool ${params?.name}`, true);
-      try {
-        return said(tool.run(root, params.arguments ?? {}), false);
-      } catch (error) {
-        return said(error instanceof Error ? error.message : String(error), true);
-      }
+      const { text, isError } = Object.hasOwn(TOOLS, params?.name)
+        ? await runCall({ root, name: params.name, args: params.arguments ?? {} })
+        : { text: `Unknown tool ${params?.name}`, isError: true };
+      return reply({ content: [{ type: "text", text }], ...(isError ? { isError } : {}) });
     }
     default: return { jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown method ${method}` } };
   }
 }
 
+/** Answers until its input closes; a call still running then ends by its deadline, and the process with it. */
 function serve(root) {
   let partial = "";
   process.stdin.setEncoding("utf8").on("data", (chunk) => {
@@ -161,10 +189,12 @@ function serve(root) {
     partial = lines.pop();
     for (const line of lines) {
       if (line.trim() === "") continue;
-      const reply = answer(root, JSON.parse(line));
-      if (reply !== null) process.stdout.write(`${JSON.stringify(reply)}\n`);
+      void answer(root, JSON.parse(line)).then((reply) => {
+        if (reply !== null) process.stdout.write(`${JSON.stringify(reply)}\n`);
+      });
     }
   });
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) serve(realpathSync(process.argv[2]));
+if (!isMainThread && workerData?.loomCall !== undefined) parentPort.postMessage(outcomeOf(workerData.loomCall));
+else if (isMainThread && process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) serve(realpathSync(process.argv[2]));

@@ -25,8 +25,7 @@ import { advertiseInstalledLaunchPort, SynchronousEventBus } from "../fixtures/e
 import { writeFakeAgy } from "../fixtures/fake-agy";
 import { writeFakeClaude } from "../fixtures/fake-claude";
 import { fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory";
-import { headOf } from "../fixtures/branch-reviews";
-import { committedRepository } from "../fixtures/git-repository";
+import { committedRepository, headOf } from "../fixtures/git-repository";
 import { sessionIdOf } from "../fixtures/machine-identities";
 import { fixtureSession, withFixturePiSession } from "../fixtures/pi-session";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
@@ -232,7 +231,8 @@ describe("a CLI backend end to end through the Pi extension", () => {
   ] as const)("$title", async ({ backend, mode, next }) => {
     env = createAgyTestEnv();
     root = canonicalTempDir("loom-agy-e2e-");
-    committedRepository(root, { "seed.txt": "seed\n" });
+    // The file the audit's finding is about: a worker that could not see it would be refused the brief.
+    committedRepository(root, { "src/api/login.ts": "export {};\n" });
     env.setEnv("HOME", env.tempDir());
     env.setEnv("AGY_BIN", writeFakeAgy(env.tempDir()));
     env.setEnv("CLAUDE_BIN", writeFakeClaude(env.tempDir()));

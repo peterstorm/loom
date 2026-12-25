@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,13 +7,13 @@ import { cliEnvironment, runCliProcess, type CliProcessRequest } from "../../../
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
 const CLI_PROCESS = fileURLToPath(new URL("../../../pi/cli-process.ts", import.meta.url));
-const AMPLE = { firstAnswerMs: 20_000, silenceMs: 20_000, totalMs: 20_000 };
+const AMPLE = { firstAnswerMs: 20_000, silenceMs: 20_000, totalMs: 20_000, finishMs: 20_000 };
 let dir: string;
 beforeEach(() => { dir = canonicalTempDir("loom-cli-process-"); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const run = (script: string, request: Partial<CliProcessRequest> = {}) =>
-  runCliProcess({ command: process.execPath, args: ["-e", script], cwd: dir, env: process.env, limits: AMPLE, onLine: () => true, ...request });
+  runCliProcess({ command: process.execPath, args: ["-e", script], cwd: dir, env: process.env, limits: AMPLE, onLine: () => "answering", ...request });
 
 const isAlive = (pid: number): boolean => {
   try { process.kill(pid, 0); return true; } catch { return false; }
@@ -26,7 +26,7 @@ const waitUntil = async (holds: () => boolean): Promise<void> => {
 describe("running a CLI worker's process", () => {
   it("hands over whole lines however the output is split, also a last one without a line end", async () => {
     const lines: string[] = [];
-    const end = await run(`process.stdout.write("a\\nb"); setTimeout(() => process.stdout.write("é\\n\\nlast"), 60)`, { onLine: (line) => { lines.push(line); return true; } });
+    const end = await run(`process.stdout.write("a\\nb"); setTimeout(() => process.stdout.write("é\\n\\nlast"), 60)`, { onLine: (line) => { lines.push(line); return "answering"; } });
     expect(lines).toEqual(["a", "bé", "last"]);
     expect(end).toMatchObject({ exitCode: 0, stopped: null, spawnError: null, stdout: "a\nbé\n\nlast" });
   });
@@ -41,13 +41,27 @@ describe("running a CLI worker's process", () => {
   });
 
   it("stops one that never begins to answer, though it prints", async () => {
-    const end = await run(`setInterval(() => console.log("retrying"), 20)`, { onLine: () => false, limits: { ...AMPLE, firstAnswerMs: 300 } });
+    const end = await run(`setInterval(() => console.log("retrying"), 20)`, { onLine: () => "nothing", limits: { ...AMPLE, firstAnswerMs: 300 } });
     expect(end.stopped).toBe("unanswered");
   });
 
   it("stops one that goes quiet after it began, and one that never ends", async () => {
     expect((await run(`console.log("a"); setInterval(() => {}, 1000)`, { limits: { ...AMPLE, silenceMs: 200 } })).stopped).toBe("silent");
     expect((await run(`setInterval(() => console.log("a"), 20)`, { limits: { ...AMPLE, totalMs: 500 } })).stopped).toBe("deadline");
+  });
+
+  it("ends one that gave its result and stays, which is no failure", async () => {
+    const script = `console.log("result"); setInterval(() => {}, 1000)`;
+    const end = await run(script, { onLine: () => "finished", limits: { ...AMPLE, finishMs: 200 } });
+    expect(end).toMatchObject({ stopped: null, spawnError: null, exitCode: null, stdout: "result\n" });
+  });
+
+  it("reads a line of many megabytes in time that grows with its length", async () => {
+    let length = 0;
+    const began = Date.now();
+    await run(`process.stdout.write("x".repeat(60_000_000) + "\\n")`, { onLine: (line) => { length = line.length; return "answering"; } });
+    expect(length).toBe(60_000_000);
+    expect(Date.now() - began).toBeLessThan(15_000);
   });
 
   it("does not start for a caller that already gave up", async () => {
@@ -79,7 +93,7 @@ describe("running a CLI worker's process", () => {
     const parent = join(dir, "parent.ts");
     writeFileSync(parent, `import { runCliProcess } from ${JSON.stringify(CLI_PROCESS)};
       import { existsSync } from "node:fs";
-      void runCliProcess({ command: process.execPath, args: ["-e", ${JSON.stringify(worker)}], cwd: process.cwd(), env: process.env, limits: ${JSON.stringify(AMPLE)}, onLine: () => true });
+      void runCliProcess({ command: process.execPath, args: ["-e", ${JSON.stringify(worker)}], cwd: process.cwd(), env: process.env, limits: ${JSON.stringify(AMPLE)}, onLine: () => "answering" });
       setInterval(() => { if (existsSync("pid")) process.exit(0); }, 20);`);
     expect(spawnSync("bun", [parent], { cwd: dir, encoding: "utf8", timeout: 15_000 })).toMatchObject({ status: 0 });
     const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
@@ -87,8 +101,56 @@ describe("running a CLI worker's process", () => {
   });
 });
 
+describe.skipIf(process.platform === "win32")("the parent process", () => {
+  /** Start `parent.ts`, which starts a worker that writes its pid, and give both. */
+  const withWorker = async (extra: string): Promise<Readonly<{ parent: ChildProcess; ended: Promise<NodeJS.Signals | null>; worker: number }>> => {
+    const worker = `require("fs").writeFileSync("pid", String(process.pid)); setInterval(() => {}, 1000)`;
+    writeFileSync(join(dir, "parent.ts"), `import { runCliProcess } from ${JSON.stringify(CLI_PROCESS)};
+      import { writeFileSync } from "node:fs";
+      void runCliProcess({ command: process.execPath, args: ["-e", ${JSON.stringify(worker)}], cwd: process.cwd(), env: process.env, limits: ${JSON.stringify(AMPLE)}, onLine: () => "answering" });
+      ${extra}`);
+    const parent = spawn("bun", [join(dir, "parent.ts")], { cwd: dir, stdio: "ignore" });
+    const ended = new Promise<NodeJS.Signals | null>((resolve) => { parent.on("exit", (_code, signal) => resolve(signal)); });
+    await waitUntil(() => existsSync(join(dir, "pid")) && readFileSync(join(dir, "pid"), "utf8") !== "");
+    return { parent, ended, worker: Number(readFileSync(join(dir, "pid"), "utf8")) };
+  };
+
+  it("takes its workers with it on Ctrl-C, and ends by that signal as it would have", async () => {
+    const { parent, ended, worker } = await withWorker("");
+    parent.kill("SIGINT");
+    expect(await ended).toBe("SIGINT");
+    await waitUntil(() => !isAlive(worker));
+  });
+
+  it("decides for itself whether to end when it listens for Ctrl-C too", async () => {
+    const { parent, ended, worker } = await withWorker(`process.on("SIGINT", () => { writeFileSync("heard", ""); }); setInterval(() => {}, 1000);`);
+    parent.kill("SIGINT");
+    await waitUntil(() => existsSync(join(dir, "heard")) && !isAlive(worker));
+    expect(isAlive(parent.pid!)).toBe(true);
+    parent.kill("SIGKILL");
+    await ended;
+  });
+
+  it("goes on when it has no file descriptors left to start a worker with", () => {
+    const bundle = join(dir, "cli-process.mjs");
+    expect(spawnSync("bun", ["build", CLI_PROCESS, "--target=node", `--outfile=${bundle}`], { encoding: "utf8" })).toMatchObject({ status: 0 });
+    writeFileSync(join(dir, "parent.mjs"), `import { openSync, closeSync } from "node:fs";
+      const { runCliProcess } = await import("./cli-process.mjs");
+      const open = [];
+      try { for (;;) open.push(openSync("parent.mjs")); } catch {}
+      open.splice(0, 3).forEach((fd) => closeSync(fd));
+      const end = await runCliProcess({ command: process.execPath, args: ["-e", ""], cwd: process.cwd(), env: process.env, limits: ${JSON.stringify(AMPLE)}, onLine: () => "answering" })
+        .catch((error) => ({ spawnError: "thrown: " + error.message }));
+      open.forEach((fd) => closeSync(fd));
+      console.log(end.spawnError);`);
+    const parent = spawnSync("sh", ["-c", 'ulimit -n 128 && exec "$0" parent.mjs', process.execPath], { cwd: dir, encoding: "utf8", timeout: 15_000 });
+    expect(parent).toMatchObject({ status: 0, stderr: "" });
+    expect(parent.stdout).toContain("EMFILE");
+  });
+});
+
 it("keeps the parent session, its harness and any other account out of the worker's environment", () => {
   const env = { PATH: "/bin", HOME: "/h", PI_CODING_AGENT: "1", LOOM_RUN_DIR: "/r", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", ANTHROPIC_API_KEY: "k", ANTHROPIC_BASE_URL: "u", CLAUDE_CONFIG_DIR: "/c", PIP_INDEX: "i",
-    GEMINI_API_KEY: "k", GOOGLE_API_KEY: "k", GOOGLE_APPLICATION_CREDENTIALS: "/k", GOOGLE_GENAI_USE_VERTEXAI: "1" };
-  expect(Object.keys(cliEnvironment(env))).toEqual(["PATH", "HOME", "CLAUDE_CONFIG_DIR", "PIP_INDEX"]);
+    GEMINI_API_KEY: "k", GOOGLE_API_KEY: "k", GOOGLE_APPLICATION_CREDENTIALS: "/k", GOOGLE_GENAI_USE_VERTEXAI: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+  expect(Object.keys(cliEnvironment(env))).toEqual(["PATH", "HOME", "CLAUDE_CONFIG_DIR", "PIP_INDEX", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]);
 });

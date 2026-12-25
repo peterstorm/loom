@@ -3,7 +3,7 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLAUDE_SHARE_VARIABLE, claudeFailure, claudeSpent, parseClaudeShare } from "../engine/src/core/claude-worker-stream";
+import { CLAUDE_SHARE_VARIABLE, claudeCouldNotRun, claudeFailure, claudeSpent, parseClaudeShare } from "../engine/src/core/claude-worker-stream";
 import { heldOutage } from "../engine/src/core/cli-backend";
 import { cliWorkerResult, EMPTY_WORKER_USAGE, type CliWorkerEnd, type CliWorkerResult, type CliWorkerRun } from "../engine/src/core/worker-result";
 import { resolveCanonicalGitRepositoryRoot } from "../engine/src/utils/workspace-digest";
@@ -41,7 +41,8 @@ export function claudeEnd({ run, end }: ClaudeWorkerResult): CliWorkerEnd {
 /** What the run says about the program: whether that is why there is no answer, and whether it should get more work. */
 function backendAfter({ run, end }: ClaudeWorkerResult, share: number, now: number): Pick<CliWorkerRun, "outage" | "backendFailed"> {
   const failure = claudeFailure(run, now) ?? (end.stopped === "unanswered" ? heldOutage("not answering", now) : null);
-  return { backendFailed: failure !== null || end.spawnError !== null, outage: failure ?? claudeSpent(run, share, now) };
+  const couldNotRun = end.spawnError !== null || (end.stopped === null && claudeCouldNotRun(run));
+  return { backendFailed: failure !== null || couldNotRun, outage: failure ?? claudeSpent(run, share, now) };
 }
 
 /** The repository around `cwd`, which the file tools may read beside it; none outside a repository. */
@@ -55,7 +56,7 @@ export async function runClaudeTask({ request, model, effort, systemPrompt, task
   const briefFolder = request.kind === "issued" ? realpathSync.native(mkdtempSync(join(tmpdir(), "loom-claude-brief-"))) : null;
   try {
     const brief = request.kind === "issued" && briefFolder !== null
-      ? cliWorkerBriefText(deliverCliWorkerBrief(briefFolder, realCwd, task, request.identity))
+      ? cliWorkerBriefText(deliverCliWorkerBrief(briefFolder, { cwd: realCwd, copy: null }, task, request.identity))
       : null;
     const result = await runClaudeWorker({
       prompt: [...(brief === null ? [] : [brief]), `Task: ${task}`].join("\n\n"),

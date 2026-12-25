@@ -29,6 +29,8 @@ export type ClaudeRun = Readonly<{
   limits: ClaudeLimits | null;
   /** What the last turn held in context; the `result` line adds up all turns and does not say. */
   contextTokens: number | null;
+  /** Whether the model began to answer. */
+  began: boolean;
   /** Null when the run ended without a `result` line: it crashed or was killed. */
   end: ClaudeEnd | null;
 }>;
@@ -51,7 +53,7 @@ export type ClaudeLine =
   | Readonly<{ kind: "limits"; limits: ClaudeLimits }>
   | Readonly<{ kind: "end"; end: ClaudeEnd }>;
 
-export const NO_CLAUDE_RUN: ClaudeRun = Object.freeze({ model: null, limits: null, contextTokens: null, end: null });
+export const NO_CLAUDE_RUN: ClaudeRun = Object.freeze({ model: null, limits: null, contextTokens: null, began: false, end: null });
 
 const text = (value: unknown): string | null => typeof value === "string" && value !== "" ? value : null;
 const count = (value: unknown): number => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
@@ -114,9 +116,13 @@ function endOf(result: UnknownRecord): ClaudeEnd {
   });
 }
 
+/** The model named on a message `claude` writes itself, to tell an error as if the model had. */
+const NO_MODEL = "<synthetic>";
+
 const THINKING: ClaudeLine = Object.freeze({ kind: "assistant", steps: Object.freeze([]), contextTokens: null });
 
-function assistantLine(message: unknown): ClaudeLine {
+function assistantLine(message: unknown): ClaudeLine | null {
+  if (isRecord(message) && message.model === NO_MODEL) return null;
   const { contextTokens } = tokensOf(isRecord(message) ? message.usage : null);
   return Object.freeze({ kind: "assistant", steps: Object.freeze(stepsOf(message)), contextTokens: contextTokens === 0 ? null : contextTokens });
 }
@@ -154,7 +160,7 @@ export function withClaudeLine(run: ClaudeRun, line: ClaudeLine): ClaudeRun {
       const { usage } = line.end;
       return Object.freeze({ ...run, end: Object.freeze({ ...line.end, usage: Object.freeze({ ...usage, contextTokens: run.contextTokens ?? usage.contextTokens }) }) });
     }
-    case "assistant": return line.contextTokens === null ? run : Object.freeze({ ...run, contextTokens: line.contextTokens });
+    case "assistant": return Object.freeze({ ...run, began: true, contextTokens: line.contextTokens ?? run.contextTokens });
     default: return assertNever(line);
   }
 }
@@ -163,18 +169,44 @@ const assertNever = (value: never): never => {
   throw new Error(`unreachable: ${JSON.stringify(value)}`);
 };
 
+/** What the program or the API calls an error that no HTTP status came with. */
+const NAMED_OUTAGE: Readonly<Record<string, Parameters<typeof heldOutage>[0]>> = Object.freeze({
+  no_credential: "login refused",
+  authentication_error: "login refused",
+  permission_error: "login refused",
+  billing_error: "usage limit reached",
+  rate_limit: "rate limited",
+  rate_limit_error: "rate limited",
+  overloaded_error: "server unavailable",
+  api_error: "server unavailable",
+  timeout_error: "not answering",
+});
+
+const UNREACHED = /unable to connect|fetch failed|timed out|(?:connection|network|socket).{0,16}(?:error|refused|reset|closed|lost)|\bE(?:CONN\w+|TIMEDOUT|NOTFOUND|AI_AGAIN)\b/iu;
+
 /** The outage that ended a run without an answer; null when that was about the request, not the backend. */
 export function claudeFailure({ end, limits }: ClaudeRun, now: number): CliOutage | null {
   if (limits?.rejected) return outageUntil("usage limit reached", limits.resetsAt, now);
   if (end === null || !end.failed) return null;
   const { errorStatus, errorName, text: message } = end;
   if (errorStatus === 429) return heldOutage("rate limited", now);
-  if (errorStatus === 401 || errorName === "no_credential" || errorName === "authentication_error") return heldOutage("login refused", now);
+  // The API answers 403 to a login that was revoked, and to an account that is closed.
+  if (errorStatus === 401 || errorStatus === 403) return heldOutage("login refused", now);
   if (errorStatus === 402) return heldOutage("usage limit reached", now);
   if (errorStatus === 408 || (errorStatus !== null && errorStatus >= 500)) return heldOutage("server unavailable", now);
+  if (errorStatus !== null) return null;
+  if (errorName !== null && Object.hasOwn(NAMED_OUTAGE, errorName)) return heldOutage(NAMED_OUTAGE[errorName], now);
   // Without a status the request never got an answer.
-  return errorStatus === null && /connection|network|timed out|unable to connect|fetch failed/iu.test(message) ? heldOutage("not answering", now) : null;
+  return UNREACHED.test(message) ? heldOutage("not answering", now) : null;
 }
+
+/**
+ * Whether the program could not do this task at all, though it may do others: it
+ * ended before the model began, or has no such model. A run that broke off after
+ * the model began is the task's failure.
+ */
+export const claudeCouldNotRun = ({ began, end }: ClaudeRun): boolean =>
+  end === null ? !began : end.failed && end.errorStatus === 404;
 
 /**
  * Why `claude` should get no more work after this run, however it ended, or null:

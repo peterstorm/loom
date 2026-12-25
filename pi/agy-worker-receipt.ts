@@ -74,6 +74,8 @@ function receiptFailure(result: AgyWorkerResult, detail: string): AgyWorkerResul
   return Object.freeze({
     ...result,
     outcome: "failed" as const,
+    // Nothing is wrong with the task: `agy` cannot vouch for how it did it, and another backend need not.
+    blame: "program" as const,
     response: null,
     structuredOutput: null,
     error: `${AGY_WORKER_RECEIPT_FAILURE_PREFIX}: ${detail}`,
@@ -95,6 +97,7 @@ function verifyAgyWorkerRunReceipt(
     raw: raw.value,
     expectedToken: session.token,
     expectedConversationId: result.conversationId,
+    reportedTools: result.tools,
   });
   if (!verified.ok) return receiptFailure(result, verified.error.message);
   return result;

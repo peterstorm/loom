@@ -1,6 +1,6 @@
 /**
- * Whether a CLI backend (`core/cli-backend.ts`) is installed and signed in,
- * read from disk without starting it (imperative shell).
+ * Where a CLI backend's program (`core/cli-backend.ts`) is, and whether it is
+ * signed in, read from disk without starting it (imperative shell).
  *
  * Only the presence of the login is read, never its content. One that has
  * expired still counts: the run then fails, which records an outage. `agy` on
@@ -16,12 +16,6 @@ import { isRecord } from "../core/plain-record";
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
-/** The program each backend runs, or the one a variable names in its place. */
-export const cliProgram = (backend: CliBackend, env: Environment): string => {
-  const named = backend === "agy" ? env.AGY_BIN : env.CLAUDE_BIN;
-  return named === undefined || named === "" ? backend : named;
-};
-
 function isExecutableFile(path: string): boolean {
   try {
     accessSync(path, constants.X_OK);
@@ -31,10 +25,23 @@ function isExecutableFile(path: string): boolean {
   }
 }
 
-const isInstalled = (program: string, env: Environment): boolean =>
-  isAbsolute(program)
-    ? isExecutableFile(program)
-    : (env.PATH ?? "").split(delimiter).some((directory) => directory !== "" && isExecutableFile(join(directory, program)));
+/**
+ * The file `program` names, or null when there is none. A relative folder in PATH
+ * is passed over: it would name a file of whatever repository a worker starts in.
+ */
+export const programPath = (program: string, env: Environment): string | null =>
+  (isAbsolute(program) ? [program] : (env.PATH ?? "").split(delimiter).filter(isAbsolute).map((directory) => join(directory, program)))
+    .find(isExecutableFile) ?? null;
+
+/** The program each backend runs, or the one a variable names in its place. */
+const programName = (backend: CliBackend, env: Environment): string =>
+  (backend === "agy" ? env.AGY_BIN : env.CLAUDE_BIN) || backend;
+
+/** What to start for a backend: its file, or its bare name when there is none, which then says so. */
+export const cliProgram = (backend: CliBackend, env: Environment): string => {
+  const name = programName(backend, env);
+  return programPath(name, env) ?? name;
+};
 
 const homeOf = (env: Environment): string => env.HOME === undefined || env.HOME === "" ? homedir() : env.HOME;
 
@@ -59,4 +66,4 @@ function isAgySignedIn(env: Environment): boolean {
 }
 
 export const isCliSignedIn = (backend: CliBackend, env: Environment): boolean =>
-  isInstalled(cliProgram(backend, env), env) && (backend === "claude" ? isClaudeSignedIn(env) : isAgySignedIn(env));
+  programPath(programName(backend, env), env) !== null && (backend === "claude" ? isClaudeSignedIn(env) : isAgySignedIn(env));

@@ -8,13 +8,13 @@ import {
   AGY_WORKER_AGENT_NAME,
   AGY_WORKER_HOOKS_FILE,
   AGY_WORKER_HOOK_ALLOWED_TOOLS,
-  AGY_WORKER_HOOKS_MANIFEST,
   AGY_WORKER_HOOK_SCRIPT_PATH,
   AGY_WORKER_PLUGIN_MANIFEST,
   AGY_WORKER_PLUGIN_NAME,
   AGY_WORKER_READ_ONLY_TOOLS,
   AGY_WORKER_RECEIPT_DIR_ENV,
   AGY_WORKER_RECEIPT_TOKEN_ENV,
+  agyWorkerHooksManifest,
   installReadOnlyAgyWorkerBoundary,
   readOnlyAgyWorkerAgentMarkdown,
   readOnlyAgyWorkerHookScript,
@@ -22,6 +22,9 @@ import {
 
 const env = createAgyTestEnv();
 const tempDir = (): string => env.tempDir();
+
+const NODE = process.execPath;
+const install = (root: string, options: Readonly<{ includeFinish?: boolean }> = {}): void => installReadOnlyAgyWorkerBoundary(root, { node: NODE, ...options });
 
 afterEach(() => env.cleanup());
 
@@ -86,8 +89,9 @@ const hookCommandFor = (root: string, event: string): HookCommand => {
     throw new Error(`installed ${AGY_WORKER_HOOKS_FILE} ${event} wires inconsistent commands`);
   }
   const [command] = unique;
-  const [program, ...args] = (command ?? "").trim().split(/\s+/u);
-  if (program !== "node" || args.length === 0) {
+  const program = `'${NODE}' `;
+  const args = (command ?? "").startsWith(program) ? (command ?? "").slice(program.length).trim().split(/\s+/u) : [];
+  if (args.length === 0) {
     throw new Error(`installed ${AGY_WORKER_HOOKS_FILE} ${event} command is not a node script: ${command ?? ""}`);
   }
   for (const arg of args) {
@@ -155,14 +159,14 @@ describe("read-only agy worker boundary", () => {
       expect(withFinish).not.toContain(`  - ${excluded}`);
     }
     const root = tempDir();
-    installReadOnlyAgyWorkerBoundary(root, { includeFinish: true });
+    install(root, { includeFinish: true });
     const agentPath = join(root, ".agents", "plugins", AGY_WORKER_PLUGIN_NAME, "agents", `${AGY_WORKER_AGENT_NAME}.md`);
     expect(readFileSync(agentPath, "utf8")).toBe(withFinish);
   });
 
   it("installs the trusted plugin, hooks, hook script and read-only agent under the worktree .agents/plugins", () => {
     const root = tempDir();
-    installReadOnlyAgyWorkerBoundary(root);
+    install(root);
     const pluginDir = join(root, ".agents", "plugins", AGY_WORKER_PLUGIN_NAME);
     const pluginPath = join(pluginDir, "plugin.json");
     const hooksPath = join(pluginDir, AGY_WORKER_HOOKS_FILE);
@@ -175,7 +179,7 @@ describe("read-only agy worker boundary", () => {
     const manifest: unknown = JSON.parse(readFileSync(pluginPath, "utf8"));
     expect(manifest).toMatchObject(AGY_WORKER_PLUGIN_MANIFEST);
     const hooks: unknown = JSON.parse(readFileSync(hooksPath, "utf8"));
-    expect(hooks).toEqual(AGY_WORKER_HOOKS_MANIFEST);
+    expect(hooks).toEqual(agyWorkerHooksManifest(NODE));
     expect(readFileSync(installedHookScriptPath, "utf8")).toBe(readOnlyAgyWorkerHookScript(realpathSync(root)));
     expect(readFileSync(agentPath, "utf8")).toBe(readOnlyAgyWorkerAgentMarkdown());
     expect(existsSync(join(pluginDir, "agents", "..", "hooks.json"))).toBe(true);
@@ -191,11 +195,11 @@ describe("read-only agy worker boundary", () => {
   it("round-trips installed hook output through the core receipt verifier", () => {
     const root = tempDir();
     const receiptDir = tempDir();
-    installReadOnlyAgyWorkerBoundary(root);
+    install(root);
     const hookEnv = receiptEnv(receiptDir);
     const payloads = [
       { hookEventName: "SessionStart", conversationId: "conv-roundtrip" },
-      { hookEventName: "PreToolUse", conversationId: "conv-roundtrip", toolCall: { name: "read_file", args: {} } },
+      { hookEventName: "PreToolUse", conversationId: "conv-roundtrip", toolCall: { name: "read_file", args: { Path: join(root, "a.ts") } } },
       {
         hookEventName: "PostToolUse",
         conversationId: "conv-roundtrip",
@@ -211,6 +215,7 @@ describe("read-only agy worker boundary", () => {
       raw: readReceiptText(receiptDir),
       expectedToken: HOOK_TOKEN,
       expectedConversationId: "conv-roundtrip",
+      reportedTools: ["read_file"],
     });
     expect(verified.ok).toBe(true);
     if (verified.ok) {
@@ -226,7 +231,7 @@ describe("read-only agy worker boundary", () => {
   it("hook denies tools outside the read-only allowlist and writes the lifecycle receipt", () => {
     const root = tempDir();
     const receiptDir = tempDir();
-    installReadOnlyAgyWorkerBoundary(root);
+    install(root);
     const hookEnv = receiptEnv(receiptDir);
     const start = runHook(root, { hookEventName: "SessionStart", conversationId: "conv-hook" }, hookEnv);
     expect(start).toMatchObject({ status: 0, stdout: "{}" });
@@ -278,22 +283,24 @@ describe("read-only agy worker boundary", () => {
     const elsewhere = tempDir();
     writeFileSync(join(elsewhere, "secret"), "x");
     writeFileSync(join(root, "in"), "x");
-    installReadOnlyAgyWorkerBoundary(root);
+    install(root);
     symlinkSync(join(elsewhere, "secret"), join(root, "link"));
     const hookEnv = receiptEnv(tempDir());
     const decisionOn = (args: unknown): string | undefined => (JSON.parse(runHook(root, {
       hookEventName: "PreToolUse", conversationId: "conv-read", toolCall: { name: "read_file", args },
     }, hookEnv).stdout) as { decision?: string }).decision;
     for (const path of ["/etc/hostname", join(elsewhere, "secret"), join(root, "link"), join(root, "..", "x")]) expect(decisionOn({ Path: path })).toBe("deny");
-    for (const args of [{ Path: join(root, "in") }, { Path: join(root, "missing") }, { Path: "in" }, {}, null]) expect(decisionOn(args)).toBeUndefined();
+    for (const args of [{ Path: join(root, "in") }, { AbsolutePath: join(root, "in") }, { Path: join(root, "missing") }]) expect(decisionOn(args)).toBeUndefined();
+    // A path the hook cannot read is one it cannot vouch for.
+    for (const args of [{ Path: "in" }, { path: "/etc/hostname" }, { Path: join(root, "in"), AbsolutePath: "/etc/hostname" }, { Path: 1 }, {}, null]) expect(decisionOn(args)).toBe("deny");
   });
 
   it("starts its search server over the worktree and nothing else", () => {
     const root = tempDir();
-    installReadOnlyAgyWorkerBoundary(root);
+    install(root);
     const pluginDir = join(root, ".agents", "plugins", AGY_WORKER_PLUGIN_NAME);
     const { mcpServers } = JSON.parse(readFileSync(join(pluginDir, "mcp_config.json"), "utf8")) as { mcpServers: Record<string, { command: string; args: string[] }> };
-    expect(mcpServers).toEqual({ loom: { command: "node", args: [join(pluginDir, "scripts/worker-search.mjs"), root], tools: { search: { eager: true }, list_files: { eager: true } } } });
+    expect(mcpServers).toEqual({ loom: { command: NODE, args: [join(pluginDir, "scripts/worker-search.mjs"), root], tools: { search: { eager: true }, list_files: { eager: true } } } });
     writeFileSync(join(root, "a.ts"), "x");
     const listing = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_files", arguments: {} } };
     const { stdout } = spawnSync(mcpServers.loom!.command, mcpServers.loom!.args, { input: `${JSON.stringify(listing)}\n`, encoding: "utf8" });
@@ -301,10 +308,27 @@ describe("read-only agy worker boundary", () => {
     expect(JSON.parse(stdout)).toMatchObject({ result: { content: [{ text: join(root, "a.ts") }] } });
   });
 
+  it("runs its hook with the node it was given, whatever that path holds and whatever is called node in the folder", () => {
+    const root = tempDir();
+    const odd = join(tempDir(), "it's $(touch ran) `x`");
+    symlinkSync(NODE, odd);
+    installReadOnlyAgyWorkerBoundary(root, { node: odd });
+    const { [AGY_WORKER_PLUGIN_NAME]: hooks } = agyWorkerHooksManifest(odd);
+    const receiptDir = tempDir();
+    writeFileSync(join(pluginDirOf(root), "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const { status, stdout } = spawnSync("sh", ["-c", hooks!.SessionStart[0]!.command], {
+      cwd: pluginDirOf(root), encoding: "utf8", input: JSON.stringify({ hookEventName: "SessionStart", conversationId: "conv-node" }),
+      env: { ...process.env, ...receiptEnv(receiptDir), PATH: `.:${process.env.PATH}` },
+    });
+    expect({ status, stdout: stdout.trim() }).toEqual({ status: 0, stdout: "{}" });
+    expect(receiptEvents(receiptDir)).toHaveLength(1);
+    expect(existsSync(join(pluginDirOf(root), "ran"))).toBe(false);
+  });
+
   it("hook allows finish for structured-output runs while the agent does not declare it", () => {
     const root = tempDir();
     const receiptDir = tempDir();
-    installReadOnlyAgyWorkerBoundary(root);
+    install(root);
     const hookResult = runHook(root, {
       hookEventName: "PreToolUse",
       conversationId: "conv-finish",
@@ -318,7 +342,7 @@ describe("read-only agy worker boundary", () => {
 
   it("denies PreToolUse when the receipt environment is missing", () => {
     const root = tempDir();
-    installReadOnlyAgyWorkerBoundary(root);
+    install(root);
     const result = runHook(root, {
       hookEventName: "PreToolUse",
       conversationId: "conv-missing-env",
@@ -333,7 +357,7 @@ describe("read-only agy worker boundary", () => {
   it("records a HookError for an invalid payload instead of denying an unknown event", () => {
     const root = tempDir();
     const receiptDir = tempDir();
-    installReadOnlyAgyWorkerBoundary(root);
+    install(root);
     const result = runHook(root, "not-json", receiptEnv(receiptDir));
     expect(result).toMatchObject({ status: 0, stdout: "{}" });
     const records = receiptEvents(receiptDir);
@@ -344,7 +368,7 @@ describe("read-only agy worker boundary", () => {
 
   it("records HookError and fails verification for unknown events and non-object payloads", () => {
     const root = tempDir();
-    installReadOnlyAgyWorkerBoundary(root);
+    install(root);
     const payloads: readonly unknown[] = [
       { hookEventName: "Mystery", conversationId: "conv-hook" },
       [],
@@ -366,6 +390,7 @@ describe("read-only agy worker boundary", () => {
         raw: readReceiptText(receiptDir),
         expectedToken: HOOK_TOKEN,
         expectedConversationId: "conv-hook",
+      reportedTools: [],
       });
       expect(verified.ok).toBe(false);
       if (!verified.ok) expect(verified.error.kind).toBe("hook-error");
@@ -375,7 +400,7 @@ describe("read-only agy worker boundary", () => {
   it("records HookError and denies when PreToolUse omits the tool name", () => {
     const root = tempDir();
     const receiptDir = tempDir();
-    installReadOnlyAgyWorkerBoundary(root);
+    install(root);
     const result = runHook(root, {
       hookEventName: "PreToolUse",
       conversationId: "conv-hook",
@@ -393,6 +418,7 @@ describe("read-only agy worker boundary", () => {
       raw: readReceiptText(receiptDir),
       expectedToken: HOOK_TOKEN,
       expectedConversationId: "conv-hook",
+      reportedTools: [],
     });
     expect(verified.ok).toBe(false);
     if (!verified.ok) expect(verified.error.kind).toBe("hook-error");
@@ -401,7 +427,7 @@ describe("read-only agy worker boundary", () => {
   it("records HookError when PostToolUse omits the tool name", () => {
     const root = tempDir();
     const receiptDir = tempDir();
-    installReadOnlyAgyWorkerBoundary(root);
+    install(root);
     const result = runHook(root, {
       hookEventName: "PostToolUse",
       conversationId: "conv-hook",
@@ -415,6 +441,7 @@ describe("read-only agy worker boundary", () => {
       raw: readReceiptText(receiptDir),
       expectedToken: HOOK_TOKEN,
       expectedConversationId: "conv-hook",
+      reportedTools: [],
     });
     expect(verified.ok).toBe(false);
     if (!verified.ok) expect(verified.error.kind).toBe("hook-error");
@@ -423,7 +450,7 @@ describe("read-only agy worker boundary", () => {
   it("removes the receipt when appending fails so verification fails closed", () => {
     const root = tempDir();
     const receiptDir = tempDir();
-    installReadOnlyAgyWorkerBoundary(root);
+    install(root);
     mkdirSync(join(receiptDir, AGY_WORKER_RECEIPT_FILE), { recursive: true });
     const result = runHook(root, {
       hookEventName: "SessionStart",
@@ -436,6 +463,6 @@ describe("read-only agy worker boundary", () => {
   it("refuses a non-directory .agents path instead of installing through it", () => {
     const root = tempDir();
     symlinkSync(tempDir(), join(root, ".agents"));
-    expect(() => installReadOnlyAgyWorkerBoundary(root)).toThrow(/non-directory .*\.agents/u);
+    expect(() => install(root)).toThrow(/non-directory .*\.agents/u);
   });
 });

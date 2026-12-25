@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  claudeCouldNotRun,
   claudeFailure,
   claudeSpent,
   NO_CLAUDE_RUN,
@@ -88,6 +89,12 @@ describe("which failures are the backend's", () => {
   it.each([
     ["no login", { api_error_status: null, api_error: "no_credential", result: "Not logged in · Please run /login" }, "login refused"],
     ["a refused key", { api_error_status: 401, api_error_type: "authentication_error" }, "login refused"],
+    ["a login that was revoked", { api_error_status: 403, api_error_type: "permission_error" }, "login refused"],
+    ["a refusal without a status", { api_error_status: null, api_error_type: "permission_error" }, "login refused"],
+    ["an overload without a status", { api_error_status: null, api_error_type: "overloaded_error" }, "server unavailable"],
+    ["a rate limit without a status", { api_error_status: null, api_error: "rate_limit" }, "rate limited"],
+    ["a dropped connection", { api_error_status: null, result: "Connection error." }, "not answering"],
+    ["a task about networks", { api_error_status: null, result: "The network diagram has no connection to node 3" }, null],
     ["an unknown model", { api_error_status: 404, api_error_type: "not_found_error" }, null],
     ["a rate limit", { api_error_status: 429 }, "rate limited"],
     ["no credit", { api_error_status: 402 }, "usage limit reached"],
@@ -104,6 +111,18 @@ describe("which failures are the backend's", () => {
     const outage = { reason: "usage limit reached", until: NOW + 60_000 };
     expect(claudeFailure(runOf(rejected, failed({ api_error_status: 429 })), NOW)).toEqual(outage);
     expect(claudeSpent(runOf(rejected, DONE), 1, NOW)).toEqual(outage);
+  });
+
+  it("could not run the task at all when it ended before the model began, or has no such model", () => {
+    // As `claude` 2.1.354 answers for a model it does not know: a message of its own, then a 404.
+    const synthetic = { type: "assistant", error: "model_not_found", message: { model: "<synthetic>", content: [{ type: "text", text: "no such model" }] } };
+    const thinking = { type: "system", subtype: "thinking_tokens" };
+    expect(runOf(synthetic).began).toBe(false);
+    expect(claudeCouldNotRun(runOf())).toBe(true);
+    expect(claudeCouldNotRun(runOf(synthetic, failed({ api_error_status: 404, api_error_type: "not_found_error" })))).toBe(true);
+    expect(claudeCouldNotRun(runOf(thinking))).toBe(false);
+    expect(claudeCouldNotRun(runOf(thinking, failed({ subtype: "error_max_turns" })))).toBe(false);
+    expect(claudeCouldNotRun(runOf(DONE))).toBe(false);
   });
 
   it("is none for a run that crashed", () => {

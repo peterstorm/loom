@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 207 docs incl. **178 ADRs** (index test-enforced) | — |
+| `docs/` | 208 docs incl. **179 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1338,7 +1338,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (178 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (179 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1639,6 +1639,7 @@ claude-transcript-integrity.ts — anti-corruption boundary for Claude JSONL tra
 claude-transcript-projection.ts — everything the engine reads out of one transcript ·
 claude-worker-stream.ts — what a headless `claude` run prints, and when it says the backend is out (ADR-0181) ·
 cli-backend.ts — the two CLI backends, the issued roles they can settle, their efforts and outages (ADR-0181) ·
+cited-source.ts — the files a request's findings are about, and whether a worker is shown them (ADR-0181) ·
 cli-worker-request.ts — whether a CLI backend can do a task, and the schema its answer must fit (ADR-0181) ·
 cli-flag-token.ts — the value-is-a-flag rule every engine CLI grammar shares ·
 compiler-diagnostic-policy.ts — what compiler diagnostics mean to the gate ·

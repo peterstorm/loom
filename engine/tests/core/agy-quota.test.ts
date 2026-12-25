@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { agyOutage as outageOf } from "../../src/core/agy-quota";
 
-const agyOutage = (error: string, usage: string | null, now: number) => outageOf(error, usage, "gemini-helium", now);
+const agyOutage = (error: string, usage: string | null, now: number, reported = false) => outageOf({ error, reported }, usage, "gemini-helium", now);
 
 const NOW = Date.parse("2026-12-25T10:00:00Z");
 const report = (...buckets: readonly Readonly<{ remaining_fraction: number; reset_time?: string }>[]) => JSON.stringify({
@@ -27,6 +27,9 @@ describe("why an agy run failed", () => {
     ["HTTP 500 Internal error encountered", "server unavailable"],
     ["504 DEADLINE_EXCEEDED", "server unavailable"],
     ["429 RESOURCE_EXHAUSTED: too many requests per minute", "rate limited"],
+    ["error 429: slow down", "rate limited"],
+    ["dial tcp 1.2.3.4:443: connection refused", "not answering"],
+    ["the test at line 429 checks the rate limiter", null],
     ["could not open docs/design in the worktree", null],
     ["cannot read line 500 of a file with 503 lines", null],
   ])("is told by the error when quota is left: %s", (error, reason) => {
@@ -36,10 +39,14 @@ describe("why an agy run failed", () => {
   it("is judged by the quota the model draws on, not by another model's", () => {
     const group = (name: string, models: string, remaining_fraction: number) => ({ name, description: `Models within this group: ${models}`, buckets: [{ remaining_fraction, reset_time: "2026-12-26T12:00:00Z" }] });
     const usage = JSON.stringify({ status: "SUCCESS", command: { data: { groups: [group("Gemini Models", "Gemini Helium, Gemini Hydrogen", 0.9), group("Other Models", "Argon", 0)] } } });
-    expect(outageOf("invalid model selection", usage, "gemini-helium", NOW)).toBeNull();
-    expect(outageOf("invalid model selection", usage, "argon", NOW)?.reason).toBe("usage limit reached");
-    // A model no group names may draw on any of them.
-    expect(outageOf("invalid model selection", usage, "neon", NOW)?.reason).toBe("usage limit reached");
+    const outage = (model: string, report = usage) => outageOf({ error: "agent failed", reported: true }, report, model, NOW);
+    expect(outage("gemini-helium")).toBeNull();
+    expect(outage("argon")?.reason).toBe("usage limit reached");
+    // A model no group names may draw on any of them, so it is out only when all are, until the first is back.
+    expect(outage("neon")).toBeNull();
+    const spent = (name: string, reset_time: string) => ({ name, buckets: [{ remaining_fraction: 0, reset_time }] });
+    const allSpent = JSON.stringify({ status: "SUCCESS", command: { data: { groups: [spent("One", "2026-12-27T12:00:00Z"), spent("Two", "2026-12-26T12:00:00Z")] } } });
+    expect(outage("neon", allSpent)).toEqual({ reason: "usage limit reached", until: Date.parse("2026-12-26T12:00:00Z") });
   });
 
   it("is the login when the run or the report says so", () => {
@@ -50,5 +57,10 @@ describe("why an agy run failed", () => {
 
   it("is a program that does not answer when there is no report to read", () => {
     for (const usage of [null, "not json", "{}", '{"status":"SUCCESS"}']) expect(agyOutage("failed", usage, NOW)?.reason).toBe("not answering");
+  });
+
+  it("is the task when the run ended with its own result, though the quota could not be read", () => {
+    expect(agyOutage("agent failed", null, NOW, true)).toBeNull();
+    expect(agyOutage("503 No capacity available", null, NOW, true)?.reason).toBe("server unavailable");
   });
 });

@@ -37,6 +37,7 @@ const verify = (
   raw,
   expectedToken: TOKEN,
   expectedConversationId: CONVERSATION,
+  reportedTools: [],
   ...overrides,
 });
 
@@ -195,7 +196,14 @@ describe("agy worker hook receipt verification", () => {
 
   it("accepts a run in which the hook denied a tool, which then never ran", () => {
     const raw = rawOf([lifecycle("SessionStart"), preTool("write_file", "deny", "blocked by gate"), lifecycle("Stop")]);
-    expect(verifyAgyWorkerReceipt({ raw, expectedToken: TOKEN, expectedConversationId: CONVERSATION }).ok).toBe(true);
+    expect(verify(raw, { reportedTools: ["write_file"] }).ok).toBe(true);
+  });
+
+  it("rejects a call agy reported and the hook did not record", () => {
+    const raw = rawOf([lifecycle("SessionStart"), preTool("read_file"), postTool("read_file"), lifecycle("Stop")]);
+    expect(verify(raw, { reportedTools: ["read_file"] }).ok).toBe(true);
+    expectFailure(raw, "unrecorded-tool", "2 calls of read_file and its hook recorded 1", { reportedTools: ["read_file", "read_file"] });
+    expectFailure(raw, "unrecorded-tool", "run_command", { reportedTools: ["read_file", "run_command"] });
   });
 
   it("rejects a denied tool that ran all the same", () => {

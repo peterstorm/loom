@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cliProgram, isCliSignedIn } from "../../src/utils/cli-login";
+import { cliProgram, isCliSignedIn, programPath } from "../../src/utils/cli-login";
 import { hasSavedLogin } from "../../src/utils/backend-observation";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
@@ -52,10 +52,19 @@ describe("whether a CLI backend can be used", () => {
     expect(isCliSignedIn("agy", { ...env, AGY_BIN: join(home, "bin") })).toBe(false);
   });
 
+  it("never finds a program through a relative folder in PATH, which would be the repository's own", () => {
+    install("agy");
+    expect(programPath("agy", env)).toBe(join(home, "bin", "agy"));
+    const relativeBin = relative(process.cwd(), join(home, "bin"));
+    expect(programPath("agy", { PATH: `:.:${relativeBin}` })).toBeNull();
+    expect(programPath("agy", {})).toBeNull();
+  });
+
   it("uses the program a variable names", () => {
     write(AGY_TOKEN, "token");
     install("my-agy");
     expect(cliProgram("agy", { AGY_BIN: "" })).toBe("agy");
+    expect(cliProgram("agy", { ...env, AGY_BIN: "my-agy" })).toBe(join(home, "bin", "my-agy"));
     expect(isCliSignedIn("agy", { ...env, AGY_BIN: join(home, "bin", "my-agy") })).toBe(true);
   });
 

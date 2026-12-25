@@ -3,10 +3,11 @@
  * output line by line, and the ways it can be stopped (imperative shell).
  *
  * Both CLI backends retry a full or failing server in silence, so a run that
- * will never answer looks like one that is thinking. The caller says which line
- * shows that the model has begun (`onLine` returns true); a run that shows none
- * within `firstAnswerMs` is stopped as `unanswered`, which is the backend's
- * failure. A run that goes quiet later is stopped as `silent`.
+ * will never answer looks like one that is thinking. The caller says what each
+ * line shows (`onLine`); a run in which the model has not begun within
+ * `firstAnswerMs` is stopped as `unanswered`, which is the backend's failure. A
+ * run that goes quiet later is stopped as `silent`, and one that gave its result
+ * and stays is ended without a word, since the result is what counts.
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
@@ -14,10 +15,19 @@ import { spawn, type ChildProcess } from "node:child_process";
 /** Why this module stopped the process itself. */
 export type CliStop = "aborted" | "unanswered" | "silent" | "deadline";
 
-export type CliLimits = Readonly<{ firstAnswerMs: number; silenceMs: number; totalMs: number }>;
+/** What one line of output shows: that the model is at work, that the run gave its result, or neither. */
+export type CliLineShows = "nothing" | "answering" | "finished";
+
+export type CliLimits = Readonly<{
+  firstAnswerMs: number;
+  silenceMs: number;
+  totalMs: number;
+  /** How long a program that gave its result gets to end by itself. */
+  finishMs: number;
+}>;
 
 /** A child of Pi has no limit at all; these only end a run that is no longer doing anything. */
-export const CLI_LIMITS: CliLimits = Object.freeze({ firstAnswerMs: 180_000, silenceMs: 600_000, totalMs: 3_600_000 });
+export const CLI_LIMITS: CliLimits = Object.freeze({ firstAnswerMs: 180_000, silenceMs: 600_000, totalMs: 3_600_000, finishMs: 10_000 });
 
 export type CliProcessEnd = Readonly<{
   stdout: string;
@@ -26,6 +36,7 @@ export type CliProcessEnd = Readonly<{
   exitSignal: string | null;
   /** The program could not be started. */
   spawnError: string | null;
+  /** Why it was stopped; null also for one that was ended after it gave its result. */
   stopped: CliStop | null;
 }>;
 
@@ -38,8 +49,8 @@ export type CliProcessRequest = Readonly<{
   input?: string;
   signal?: AbortSignal;
   limits: CliLimits;
-  /** One complete line of output; whether it shows that the model has begun to answer. */
-  onLine: (line: string) => boolean;
+  /** One complete line of output. */
+  onLine: (line: string) => CliLineShows;
 }>;
 
 /** How long a process group gets to end itself before it is killed. */
@@ -57,45 +68,49 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
 /**
  * The environment a CLI worker starts in: the parent's, without what belongs to
  * the session that starts it, and without any key that could be billed in place
- * of the operator's plan.
+ * of the operator's plan. What the operator told `claude` not to do still holds.
  */
 export function cliEnvironment(env: Readonly<Record<string, string | undefined>>): Readonly<Record<string, string | undefined>> {
   return Object.freeze(Object.fromEntries(Object.entries(env).filter(([name]) =>
-    !/^(?:PI_|LOOM_|CLAUDE_CODE_|CLAUDECODE$|ANTHROPIC_|GEMINI_API_KEY$|GOOGLE_API_KEY$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_GENAI_)/.test(name))));
+    !/^(?:PI_|LOOM_|CLAUDE_CODE_(?!DISABLE_)|CLAUDECODE$|ANTHROPIC_|GEMINI_API_KEY$|GOOGLE_API_KEY$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_GENAI_)/.test(name))));
 }
 
 /** The running workers. Pi stops them itself when it shuts down; one it had no time for must not run on, on the operator's plan, with nobody to stop it. */
 const running = new Set<ChildProcess>();
 const killRunning = (): void => running.forEach((child) => signalGroup(child, "SIGKILL"));
 
-function startWorker({ command, args, cwd, env, input = "" }: CliProcessRequest) {
-  const child = spawn(command, [...args], { cwd, env: { ...env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
-  if (running.size === 0) process.on("exit", killRunning);
+/** Ctrl-C in a Pi without a display ends it at once, and does not reach the workers, which have a process group of their own. */
+function onInterrupt(): void {
+  killRunning();
+  // Listening took away the signal's own effect; whoever else listens decides about it instead.
+  if (process.listenerCount("SIGINT") > 1) return;
+  process.off("SIGINT", onInterrupt);
+  process.kill(process.pid, "SIGINT");
+}
+
+function rememberWorker(child: ChildProcess): void {
+  if (running.size === 0) process.on("exit", killRunning).on("SIGINT", onInterrupt);
   running.add(child);
-  // A program that ends without reading its input breaks the pipe; its exit says what went wrong.
-  child.stdin.on("error", () => undefined);
-  child.stdin.end(input);
-  return child;
 }
 
 function forgetWorker(child: ChildProcess): void {
   running.delete(child);
-  if (running.size === 0) process.off("exit", killRunning);
+  if (running.size === 0) process.off("exit", killRunning).off("SIGINT", onInterrupt);
 }
 
 type RunGuard = Readonly<{
-  /** Output arrived; `answered` once the model has begun. */
-  heard: (answered: boolean) => void;
+  /** Output arrived, and this is what the run has shown so far. */
+  heard: (shown: CliLineShows) => void;
   /** Why the guard stopped the process, or null when it did not. Ends the guard. */
   release: () => CliStop | null;
 }>;
 
 /** Stops the process on the caller's abort and at each limit, once: a request first, then by force. */
 function guardRun(child: ChildProcess, { signal, limits }: CliProcessRequest): RunGuard {
-  let stopped: CliStop | null = null;
+  let stopped: CliStop | "finished" | null = null;
   let killTimer: NodeJS.Timeout | undefined;
   let quietTimer: NodeJS.Timeout | undefined;
-  const stop = (reason: CliStop): void => {
+  const stop = (reason: CliStop | "finished"): void => {
     if (stopped !== null) return;
     stopped = reason;
     signalGroup(child, "SIGTERM");
@@ -106,31 +121,35 @@ function guardRun(child: ChildProcess, { signal, limits }: CliProcessRequest): R
   const deadline = setTimeout(() => stop("deadline"), limits.totalMs);
   signal?.addEventListener("abort", onAbort, { once: true });
   return Object.freeze({
-    heard: (answered) => {
-      if (!answered) return;
+    heard: (shown) => {
+      if (shown === "nothing") return;
       clearTimeout(firstAnswer);
       clearTimeout(quietTimer);
-      quietTimer = setTimeout(() => stop("silent"), limits.silenceMs);
+      quietTimer = shown === "finished" ? setTimeout(() => stop("finished"), limits.finishMs) : setTimeout(() => stop("silent"), limits.silenceMs);
     },
     release: () => {
       for (const timer of [killTimer, quietTimer, firstAnswer, deadline]) clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      return stopped;
+      return stopped === "finished" ? null : stopped;
     },
   });
 }
 
 /** Cuts text that arrives in pieces into its non-empty lines. */
 function lineReader(onLine: (line: string) => void): Readonly<{ add: (chunk: string) => void; end: () => void }> {
-  let partial = "";
+  // Kept in pieces, so that a line of many megabytes is not read again with each one.
+  let partial: string[] = [];
   const read = (line: string): void => { if (line.trim() !== "") onLine(line); };
   return Object.freeze({
     add: (chunk) => {
-      const lines = (partial + chunk).split("\n");
-      partial = lines.pop() ?? "";
-      lines.forEach(read);
+      const [first, ...rest] = chunk.split("\n");
+      partial.push(first);
+      if (rest.length === 0) return;
+      read(partial.join(""));
+      partial = [rest.pop() ?? ""];
+      rest.forEach(read);
     },
-    end: () => read(partial),
+    end: () => read(partial.join("")),
   });
 }
 
@@ -139,25 +158,35 @@ export function runCliProcess(request: CliProcessRequest): Promise<CliProcessEnd
     return Promise.resolve(Object.freeze({ stdout: "", stderr: "", exitCode: null, exitSignal: null, spawnError: null, stopped: "aborted" }));
   }
   return new Promise((resolve) => {
-    const child = startWorker(request);
+    const { command, args, cwd, env, input = "" } = request;
+    const child = spawn(command, [...args], { cwd, env: { ...env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
+    rememberWorker(child);
     const guard = guardRun(child, request);
     let stdout = "";
     let stderr = "";
-    let answered = false;
+    let shown: CliLineShows = "nothing";
     let pipeTimer: NodeJS.Timeout | undefined;
-    const lines = lineReader((line) => { answered = request.onLine(line) || answered; });
+    const lines = lineReader((line) => {
+      const said = request.onLine(line);
+      if (said !== "nothing") shown = said;
+    });
     const settle = (end: Pick<CliProcessEnd, "exitCode" | "exitSignal" | "spawnError">): void => {
       clearTimeout(pipeTimer);
       forgetWorker(child);
       resolve(Object.freeze({ stdout, stderr, stopped: guard.release(), ...end }));
     };
+    child.on("error", (error) => settle({ exitCode: null, exitSignal: null, spawnError: error.message }));
+    // One that did not start may have no pipes at all; the error that says so is on its way.
+    if (child.pid === undefined) return;
+    // A program that ends without reading its input breaks the pipe; its exit says what went wrong.
+    child.stdin.on("error", () => undefined);
+    child.stdin.end(input);
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
       stdout += chunk;
       lines.add(chunk);
-      guard.heard(answered);
+      guard.heard(shown);
     });
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
-    child.on("error", (error) => settle({ exitCode: null, exitSignal: null, spawnError: error.message }));
     child.on("exit", () => {
       // What the program left behind in its group must not outlive it. What left the group too may hold the pipes open for ever.
       signalGroup(child, "SIGKILL");

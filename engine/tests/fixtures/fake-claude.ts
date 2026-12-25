@@ -7,7 +7,7 @@ const RECORDED = fileURLToPath(new URL("./cli-streams/claude-structured.jsonl", 
 /**
  * Write an executable stand-in for `claude` inside `dir`. `FAKE_CLAUDE_MODE`
  * chooses the run: `recorded` (a real run's lines), `judge-brief` (votes on what
- * it reads in the brief), `text`, `no-login`, `week-spent`, `week-spent-quiet` (the same, then `quiet`), `crash`, `mute` (never answers),
+ * it reads in the brief), `text`, `hang-after-result` and `exit-badly` (`text`, then wrong), `bad-model`, `crash-midway`, `no-login`, `week-spent`, `week-spent-quiet` (the same, then `quiet`), `crash`, `mute` (never answers),
  * `quiet` (answers once, then nothing). `FAKE_CLAUDE_LOG` receives
  * `{ args, cwd, env, input, systemPrompt }`, with `env` only the variable names. Like the real one it
  * refuses a schema that names its dialect.
@@ -28,7 +28,16 @@ const result = (fields) => emit({ type: "result", subtype: "success", is_error: 
 const mode = process.env.FAKE_CLAUDE_MODE ?? "text";
 emit({ type: "system", subtype: "init", model: option("--model"), tools: [] });
 if (mode === "recorded") process.stdout.write(readFileSync(${JSON.stringify(RECORDED)}, "utf8"));
-else if (mode === "text") result({ result: "CLAUDE_OK\\n" });
+else if (mode === "text" || mode === "hang-after-result" || mode === "exit-badly") {
+  result({ result: "CLAUDE_OK\\n" });
+  if (mode === "exit-badly") process.exitCode = 1;
+  if (mode === "hang-after-result") setInterval(() => {}, 1000);
+}
+else if (mode === "bad-model") {
+  emit({ type: "assistant", error: "model_not_found", message: { model: "<synthetic>", content: [{ type: "text", text: "no such model" }] } });
+  result({ is_error: true, api_error_status: 404, api_error_type: "not_found_error", result: "There's an issue with the selected model" });
+  process.exitCode = 1;
+}
 else if (mode === "judge-brief") {
   const brief = /^- section security-verification-brief: (.+)$/m.exec(input)?.[1];
   const readable = args.flatMap((arg, at) => arg === "--add-dir" ? [args[at + 1]] : []);
@@ -43,7 +52,8 @@ else if (mode === "judge-brief") {
   emit({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { utilization: 0.93, resetsAt: Date.now() / 1000 + 86400 } } } });
   if (mode === "week-spent") result({ result: "CLAUDE_OK" });
   else { emit({ type: "assistant", message: { content: [] } }); setInterval(() => {}, 1000); }
-} else if (mode === "crash") {
+} else if (mode === "crash" || mode === "crash-midway") {
+  if (mode === "crash-midway") emit({ type: "assistant", message: { content: [] } });
   process.stderr.write("first\\nsegfault\\n");
   process.exitCode = 7;
 } else {

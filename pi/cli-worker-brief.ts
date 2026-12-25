@@ -7,20 +7,22 @@
  * one of those, in the run directory's own layout, and the prompt names each copy.
  * Which requests that is enough for is decided in `core/cli-worker-request.ts`.
  *
- * Nor can it reach another repository or an earlier revision. A security
- * verifier that cannot see the code it judges would vote that nothing proves the
- * finding, so a brief about other source than the worker's folder shows is refused.
+ * Nor can it reach another repository, an earlier revision or a file its copy
+ * leaves out. A verifier that cannot see the code it judges would vote that
+ * nothing proves the finding, so a request about source the worker is not shown
+ * is refused.
  */
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { citedFiles, unseenCitation } from "../engine/src/core/cited-source";
 import type { ContextDigest } from "../engine/src/core/orchestration-contract";
 import type { IssuedCliTaskIdentity } from "../engine/src/core/cli-worker-request";
 import { parseBriefAudit, VERIFICATION_BRIEF_SECTION } from "../engine/src/core/security-verification";
 import { parseIssuedContextPath, parseIssuedPanelViewPath } from "../engine/src/core/spawn-task-text";
 import { parseContextPacket } from "../engine/src/orchestration/context-packets";
 import { STANDALONE_PANEL_VIEW_MAX_BYTES } from "../engine/src/orchestration/standalone-panel-context";
-import { repositoryContext } from "../engine/src/utils/git";
+import { changedPathsSince, repositoryContext } from "../engine/src/utils/git";
 import { readRunBytesNoFollow } from "../engine/src/utils/no-follow-fs";
 import {
   CONTEXT_PACKET_BOUNDS,
@@ -40,25 +42,43 @@ export type CliWorkerBrief = Readonly<{
 
 const briefDirectory = (folder: string, digest: ContextDigest): string => join(folder, `.loom-brief-${digest.slice(0, 16)}`);
 
-/** Why the checkout around `cwd` does not show the source a verification brief is about, or null when it does. */
-function unseenSource(briefText: string, cwd: string): string | null {
+/** What a worker sees of the repository around `cwd`: the repository itself, or the root of a copy of it. */
+export type WorkerSight = Readonly<{ cwd: string; copy: string | null }>;
+
+/** Why the files below `root` are not the source a verification brief is about, or null when they are. */
+function otherThanAudited(briefText: string, root: string): string | null {
   const audit = parseBriefAudit(briefText);
   if (!audit.ok) return audit.error;
   const { target, commit } = audit.value;
-  const [audited, shown] = [repositoryContext(target), repositoryContext(cwd)];
+  const audited = repositoryContext(target);
   if (!audited.ok) return audited.error;
-  if (!shown.ok) return shown.error;
-  if (shown.root !== audited.root) return `the audit is about ${audited.root}, and this worker sees only ${shown.root}`;
-  return shown.headSha === commit ? null : `the audit is about commit ${commit}, and ${shown.root} is at ${shown.headSha}`;
+  if (root !== audited.root) return `the audit is about ${audited.root}, and this worker sees only ${root}`;
+  const changed = changedPathsSince(root, commit);
+  return changed.length === 0 ? null : `the audit is about commit ${commit}, and ${changed.length} files in ${root} differ from it, such as ${changed[0]}`;
+}
+
+type SectionText = Readonly<{ label: string; text: string }>;
+
+/** Why the worker is not shown the source the packet's findings are about, or null when it is. */
+function unseenSource(sections: readonly SectionText[], { cwd, copy }: WorkerSight): string | null {
+  const repository = repositoryContext(cwd);
+  if (!repository.ok) return repository.error;
+  const { root } = repository;
+  const brief = sections.find(({ label }) => label === VERIFICATION_BRIEF_SECTION);
+  const other = brief === undefined ? null : otherThanAudited(brief.text, root);
+  return other ?? unseenCitation(sections.flatMap(({ text }) => citedFiles(text)), {
+    inRepository: (path) => existsSync(join(root, path)),
+    shown: (path) => existsSync(join(copy ?? root, path)),
+  });
 }
 
 /**
- * Copy the Context Packet an issued task names into `folder`, for a worker that
- * reads the checkout around `cwd`. Throws when the packet cannot be read, is not
- * the one the task's digest names, or is about source that checkout does not
- * show: a worker without its brief or its source would still answer.
+ * Copy the Context Packet an issued task names into `folder`. Throws when the
+ * packet cannot be read, is not the one the task's digest names, or is about
+ * source `sight` does not show: a worker without its brief or its source would
+ * still answer.
  */
-export function deliverCliWorkerBrief(folder: string, cwd: string, task: string, identity: IssuedCliTaskIdentity): CliWorkerBrief {
+export function deliverCliWorkerBrief(folder: string, sight: WorkerSight, task: string, identity: IssuedCliTaskIdentity): CliWorkerBrief {
   const unavailable = (detail: string): Error => new Error(`Cannot give the worker its brief: ${detail}`);
   const source = parseIssuedContextPath(task, identity);
   if (!source.ok) throw unavailable(source.error);
@@ -69,13 +89,11 @@ export function deliverCliWorkerBrief(folder: string, cwd: string, task: string,
   if (packet.value.digest !== identity.contextDigest) throw unavailable("the packet is not the one the task's digest names");
 
   const packetSections = [...packet.value.fixedContext, ...packet.value.variableContext];
-  for (const { label, bytes } of packetSections) {
-    const unseen = label === VERIFICATION_BRIEF_SECTION ? unseenSource(Buffer.from(bytes).toString("utf8"), cwd) : null;
-    if (unseen !== null) throw unavailable(unseen);
-  }
-
   const view = parseIssuedPanelViewPath(task, identity);
   if (!view.ok) throw unavailable(view.error);
+  // A panel view brings the source it is about with it.
+  const unseen = view.value === null ? unseenSource(packetSections.map(({ label, bytes }) => ({ label, text: Buffer.from(bytes).toString("utf8") })), sight) : null;
+  if (unseen !== null) throw unavailable(unseen);
 
   const root = briefDirectory(folder, identity.contextDigest);
   // Not recursive: a path of the repository already there must not be taken for the brief.

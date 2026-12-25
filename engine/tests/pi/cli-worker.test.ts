@@ -7,10 +7,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AGY_WORKER_RECEIPT_FILE, AGY_WORKER_RECEIPT_MAX_BYTES } from "../../src/core/agy-worker-receipt";
 import type { CliStep } from "../../src/core/cli-backend";
+import { cliWorkerResult } from "../../src/core/worker-result";
 import { agyWorkerResult } from "../../../pi/agy-worker";
 import { AGY_WORKER_RECEIPT_DIR_ENV } from "../../../pi/agy-worker-boundary";
 import { AGY_WORKER_RECEIPT_FAILURE_PREFIX, runAgyWorkerWithReceipt } from "../../../pi/agy-worker-receipt";
-import { promptArgument } from "../../../pi/agy-task";
+import { promptArgument, withLeftover } from "../../../pi/agy-task";
 import { CLI_LIMITS } from "../../../pi/cli-process";
 import { runCliWorker, type CliWorkerRequest } from "../../../pi/cli-worker";
 import { LOOM_CLI_WORKER_CHANNEL, registerCliWorkerPort, type CliWorkerPort } from "../../../pi/cli-worker-port";
@@ -72,6 +73,32 @@ describe("a task on either backend", () => {
   });
 });
 
+describe("a program that goes wrong", () => {
+  it.each([["agy", agy, "AGY_TOOL_OK"], ["claude", claude, "CLAUDE_OK"]] as const)("after its answer does not cost %s that answer", async (_backend, run, answer) => {
+    expect(await run("exit-badly")).toMatchObject({ outcome: "success", answer, outage: null, backendFailed: false });
+    const began = Date.now();
+    expect(await run("hang-after-result", {}, { ...CLI_LIMITS, finishMs: 300 })).toMatchObject({ outcome: "success", answer, outage: null, backendFailed: false });
+    expect(Date.now() - began).toBeLessThan(15_000);
+  });
+
+  it("before the model began, or without the model, leaves the task to another backend and is no outage", async () => {
+    expect(await agy("bad-model")).toMatchObject({ errorMessage: expect.stringContaining("invalid model selection"), outage: null, backendFailed: true });
+    expect(await claude("bad-model")).toMatchObject({ errorMessage: expect.stringContaining("selected model"), outage: null, backendFailed: true });
+    expect(await claude("crash")).toMatchObject({ errorMessage: "claude ended without a result (exit 7): segfault", outage: null, backendFailed: true });
+    expect(await agy("bad-flag")).toMatchObject({ errorMessage: "agy ended without a result event (exit 2): flags provided but not defined: -x", backendFailed: true });
+  });
+
+  it("after the model began is the task's failure", async () => {
+    expect(await claude("crash-midway")).toMatchObject({ outcome: "failed", outage: null, backendFailed: false });
+    expect(await agy("crash")).toMatchObject({ outcome: "failed", errorMessage: "agy ended without a result event (exit 2): panic: index out of range", outage: null, backendFailed: false });
+  });
+
+  it.each(["agy", "claude"] as const)("is not even prepared on %s for a parent that already gave up", async (backend) => {
+    expect(await runCliWorker(request({ backend, cwd: join(workspace, "no-folder"), signal: AbortSignal.abort() }))).toMatchObject({ outcome: "aborted", outage: null, backendFailed: false });
+    expect(existsSync(log)).toBe(false);
+  });
+});
+
 describe("a task on claude", () => {
   it("runs read-only in the real folder, signed in as the operator, and answers", async () => {
     env.setEnv("ANTHROPIC_API_KEY", "not-for-the-worker");
@@ -112,9 +139,8 @@ describe("a task on claude", () => {
     expect(steps.map(({ name }) => name)).toEqual(["read", "read"]);
   });
 
-  it("reports a missing login as the backend's outage, and a crash as the task's failure", async () => {
+  it("reports a missing login as the backend's outage", async () => {
     expect(await claude("no-login")).toMatchObject({ outcome: "failed", errorMessage: "Not logged in · Please run /login", outage: { reason: "login refused" }, backendFailed: true });
-    expect(await claude("crash")).toMatchObject({ outcome: "failed", errorMessage: "claude ended without a result (exit 7): segfault", outage: null, backendFailed: false });
   });
 
   it("answers, and asks for no more work, once subagents used their share of the week", async () => {
@@ -167,10 +193,57 @@ describe("a task on agy", () => {
   ])("throws away an answer whose receipt is %s", async (mode, detail) => {
     env.setEnv("FAKE_AGY_RECEIPT_MODE", mode);
     const result = await agy("success");
-    expect(result).toMatchObject({ outcome: "failed", answer: null, outage: null });
+    // Nothing is wrong with the task, so another backend may take it.
+    expect(result).toMatchObject({ outcome: "failed", answer: null, outage: null, backendFailed: true });
     expect(result.errorMessage).toContain(AGY_WORKER_RECEIPT_FAILURE_PREFIX);
     expect(result.errorMessage).toContain(detail);
     expect(existsSync(logged().receiptDir)).toBe(false);
+  });
+
+  it("throws away an answer that came with a call its receipt does not have", async () => {
+    expect(await agy("unrecorded-tool")).toMatchObject({ outcome: "failed", answer: null, backendFailed: true, errorMessage: expect.stringContaining("agy reported 1 calls of run_command and its hook recorded 0") });
+  });
+
+  it("tells the worker what its copy leaves out", async () => {
+    writeFileSync(join(workspace, "AGENTS.md"), "prompt");
+    await agy("success");
+    expect(optionOf(logged().args, "-p")).toContain("The copy leaves out files that Git ignores and the files of submodules, and also AGENTS.md. If your task needs one of those, say that you could not see it");
+  });
+
+  it("hears an abort between two workers that start together, before the second copies the repository", async () => {
+    const outside = env.tempDir();
+    const stop = new AbortController();
+    const [first, second] = [agy("success", { cwd: outside }), agy("success", { cwd: outside, signal: stop.signal })];
+    expect((await first).errorMessage).toContain("Cannot isolate");
+    stop.abort();
+    expect(await second).toMatchObject({ outcome: "aborted", backendFailed: false });
+  });
+
+  it("records nothing against the backend when the parent gives up while the quota is asked for", async () => {
+    env.setEnv("FAKE_AGY_USAGE_HANGS", "1");
+    const stop = new AbortController();
+    const marker = join(env.tempDir(), "asked");
+    env.setEnv("FAKE_AGY_USAGE_ASKED", marker);
+    const running = agy("error", { signal: stop.signal });
+    for (let turn = 0; turn < 400 && !existsSync(marker); turn += 1) await new Promise((next) => setTimeout(next, 25));
+    expect(existsSync(marker)).toBe(true);
+    const began = Date.now();
+    stop.abort();
+    expect(await running).toMatchObject({ outcome: "aborted", outage: null, backendFailed: false });
+    expect(Date.now() - began).toBeLessThan(8_000);
+  });
+
+  it("needs a node of the operator's, and says so before it copies anything", async () => {
+    const programs = env.tempDir();
+    symlinkSync(process.execPath, join(programs, "bun-only"));
+    env.setEnv("PATH", programs);
+    expect(await agy("success")).toMatchObject({ outcome: "failed", errorMessage: expect.stringContaining("there is none in PATH"), outage: null, backendFailed: true });
+    expect(existsSync(log)).toBe(false);
+  });
+
+  it("keeps its answer beside a copy that could not be removed, and says what is left", () => {
+    const answered = cliWorkerResult({ backend: "agy", end: { kind: "answered", answer: "OK" }, model: "m", stderr: "a warning\n" });
+    expect(withLeftover(answered, "/tmp/copy: EACCES")).toEqual({ ...answered, stderr: "a warning\nThe worker's copy of the repository was left behind: /tmp/copy: EACCES" });
   });
 
   it("keeps an answer when a tool it tried was denied and so never ran", async () => {
@@ -184,10 +257,10 @@ describe("a task on agy", () => {
     expect(await agy("error")).toMatchObject({ outcome: "failed", errorMessage: "agent failed", outage: { reason: "usage limit reached", until: Date.parse(reset) }, backendFailed: true });
   });
 
-  it("reports an error with quota left, a denied action and an empty run as the task's failure", async () => {
+  it("reports an error with quota left, and a denied action, as the task's failure, but not a run without a result", async () => {
     expect(await agy("error")).toMatchObject({ outcome: "failed", outage: null, backendFailed: false });
     expect(await agy("soft-denied")).toMatchObject({ outcome: "soft-denied", outage: null });
-    expect(await agy("empty")).toMatchObject({ outcome: "failed", outage: null });
+    expect(await agy("empty")).toMatchObject({ outcome: "failed", outage: null, backendFailed: true });
   });
 
   it("does not start beside the operator's own global hooks, or in a folder whose customizations are linked elsewhere", async () => {

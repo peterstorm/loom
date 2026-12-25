@@ -10,7 +10,8 @@ import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 const SERVER = fileURLToPath(new URL("../../../pi/agy-worker-search.mjs", import.meta.url));
 type Look = (root: string, args: Readonly<Record<string, string>>, limits: Readonly<{ files: number; fileBytes: number }>) => string;
 // The server is plain JavaScript that agy runs with node, so it carries no types.
-const { listFiles, search }: Readonly<{ listFiles: Look; search: Look }> = await import(SERVER);
+type RunCall = (call: Readonly<{ root: string; name: string; args: Readonly<Record<string, unknown>> }>, deadlineMs?: number) => Promise<Readonly<{ text: string; isError: boolean }>>;
+const { listFiles, runCall, search }: Readonly<{ listFiles: Look; runCall: RunCall; search: Look }> = await import(SERVER);
 let root: string;
 let outside: string;
 
@@ -91,6 +92,26 @@ describe("the search server", () => {
     for (const [name, args] of [["search", {}], ["search", { pattern: "(" }], ["list_files", { path: "gone" }], ["toString", {}]] as const) {
       expect(call(name, args).isError).toBe(true);
     }
+  });
+
+  it("stops a pattern that would never end, and answers the next call", async () => {
+    put(root, "long.txt", `${"a".repeat(60)}!\n`);
+    const began = Date.now();
+    const slow = await runCall({ root, name: "search", args: { pattern: "^(a+)+$", path: "long.txt" } }, 500);
+    expect(slow).toEqual({ text: "search took longer than 0.5 seconds and was stopped; give a simpler pattern or a narrower path", isError: true });
+    expect(Date.now() - began).toBeLessThan(10_000);
+    expect(await runCall({ root, name: "search", args: { pattern: "the limit" } })).toEqual({ text: `${root}/README.md:1: the limit`, isError: false });
+  });
+
+  it("answers calls sent together, each under its own id", () => {
+    const calls = ["the limit", "absent"].map((pattern) => ({ method: "tools/call", params: { name: "search", arguments: { pattern } } }));
+    const text = new Map(talk(...calls).map(({ id, result }) => [id, result?.content?.[0]?.text]));
+    expect([text.get(0), text.get(1)]).toEqual([`${root}/README.md:1: the limit`, "No matches."]);
+  });
+
+  it("tells the model what it leaves out", () => {
+    const [tools] = talk({ method: "tools/list" });
+    for (const tool of tools?.result?.tools ?? []) expect((tool as { description?: string }).description).toContain(".git and node_modules are left out");
   });
 
   it("bounds what it returns", () => {

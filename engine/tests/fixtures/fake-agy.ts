@@ -5,11 +5,14 @@ import { join } from "node:path";
  * Write an executable stand-in for `agy` inside `dir`.
  *
  * Behavior is chosen with `FAKE_AGY_MODE` (success, judge-brief, structured, soft-denied,
- * print-timeout, sleep, empty, error), with `FAKE_AGY_RESPONSE` overriding the
+ * print-timeout, sleep, empty, error, and the ones below), with `FAKE_AGY_RESPONSE` overriding the
  * success response text and `FAKE_AGY_ANSWER_CWD` making it a path in the worker's folder; `agy usage --json`
- * prints `FAKE_AGY_USAGE`, or a quota with plenty left; `FAKE_AGY_RECEIPT_MODE` chooses the simulated hook
+ * prints `FAKE_AGY_USAGE`, or a quota with plenty left, or never ends with `FAKE_AGY_USAGE_HANGS`; `FAKE_AGY_RECEIPT_MODE` chooses the simulated hook
  * receipt (`valid`, `missing`, `bad-json`, `bad-token`, `missing-start`,
  * `missing-stop`, `hook-error`, `denied-tool`, `disallowed-tool`).
+ * `bad-model` and `bad-flag` refuse to start as 1.6.1 does, `crash` ends after the model began,
+ * `hang-after-result` and `exit-badly` go wrong after the answer, and `unrecorded-tool` streams a
+ * call its receipt lacks.
  * `FAKE_AGY_LOG` receives `{ args, cwd, hasHooks, pluginNames, hasAgents,
  * hasRules, hasSkills, hasAgentsMd, hasGeminiMd, hasWorkerPlugin,
  * hasWorkerAgent, workerAgentHasFinish, hasWorkerHooks, hasWorkerHookScript, hasWorkerSearch,
@@ -22,6 +25,8 @@ const receiptDir = process.env.LOOM_AGY_WORKER_RECEIPT_DIR ?? "";
 const receiptToken = process.env.LOOM_AGY_WORKER_RECEIPT_TOKEN ?? "";
 const args = process.argv.slice(2);
 if (args[0] === "usage") {
+  if (process.env.FAKE_AGY_USAGE_ASKED) writeFileSync(process.env.FAKE_AGY_USAGE_ASKED, "");
+  if (process.env.FAKE_AGY_USAGE_HANGS) await new Promise(() => { setInterval(() => {}, 1000); });
   process.stdout.write(process.env.FAKE_AGY_USAGE ??
     '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.9}]}]}}}');
   process.exit(0);
@@ -92,7 +97,9 @@ function writeReceipt(conversationId) {
 
 const FAKE_AGY_MODES_SCRIPT = `const mode = process.env.FAKE_AGY_MODE ?? "success";
 const emit = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
-if (mode === "success") {
+const ANSWERING = ["success", "hang-after-result", "exit-badly", "unrecorded-tool"];
+if (ANSWERING.includes(mode)) {
+  if (mode === "unrecorded-tool") for (const state of ["ACTIVE", "DONE"]) emit({ event: "step_update", step_update: { step_index: 7, step_type: "tool", state, tool_name: "run_command" } });
   emit({ event: "init", conversation_id: "conv-success", init: { model: "gemini-4-hydrogen-low" } });
   emit({ event: "step_update", step_update: {
     conversation_id: "conv-success", step_index: 1, step_type: "agent_response", state: "ACTIVE", text_delta: "working"
@@ -103,6 +110,8 @@ if (mode === "success") {
     num_turns: 2, usage: { input_tokens: 10, output_tokens: 2, thinking_tokens: 1, cache_read_tokens: 3, total_tokens: 12 }
   } });
   writeReceipt("conv-success");
+  if (mode === "exit-badly") process.exitCode = 1;
+  if (mode === "hang-after-result") setInterval(() => {}, 1000);
 } else if (mode === "judge-brief") {
   // A verifier that knows only what its prompt and its own worktree hold: it votes on the fingerprints it reads there.
   const prompt = args[args.indexOf("-p") + 1] ?? "";
@@ -142,6 +151,16 @@ if (mode === "success") {
 } else if (mode === "error") {
   emit({ event: "result", result: { conversation_id: "conv-error", status: "ERROR", error: "agent failed" } });
   process.exitCode = 1;
+} else if (mode === "bad-model") {
+  emit({ event: "result", result: { conversation_id: "", status: "ERROR", error: 'invalid model selection (--model "x"): no such model' } });
+  process.exitCode = 1;
+} else if (mode === "bad-flag") {
+  process.stderr.write("flags provided but not defined: -x\\nUsage of agy:\\n  -p string\\n");
+  process.exitCode = 2;
+} else if (mode === "crash") {
+  emit({ event: "step_update", step_update: { step_index: 1, step_type: "agent_response", state: "ACTIVE", text_delta: "working" } });
+  process.stderr.write("panic: index out of range\\ngoroutine 1\\n");
+  process.exitCode = 2;
 } else if (mode === "sleep") {
   emit({ event: "init", conversation_id: "conv-sleep", init: { model: "gemini-4-hydrogen-low" } });
   setInterval(() => {}, 1000);

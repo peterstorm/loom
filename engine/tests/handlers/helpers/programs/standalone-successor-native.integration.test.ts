@@ -474,7 +474,7 @@ describe("owned native v3 → canonical replay → authentic guarded P3", { time
         if (cliRequest.kind !== "issued") throw Error(`a CLI backend cannot take the panel: ${JSON.stringify(cliRequest)}`);
         const briefFolder = mkdtempSync(join(tmpdir(), "loom-panel-brief-"));
         try {
-          const brief = deliverCliWorkerBrief(briefFolder, briefFolder, panelRequests[0]!.task, cliRequest.identity);
+          const brief = deliverCliWorkerBrief(briefFolder, { cwd: briefFolder, copy: null }, panelRequests[0]!.task, cliRequest.identity);
           expect(readFileSync(brief.viewPath!)).toEqual(view);
           expect(cliWorkerBriefText(brief)).toContain(`- view: ${brief.viewPath}\n`);
         } finally { rmSync(briefFolder, { recursive: true, force: true }); }

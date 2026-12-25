@@ -79,10 +79,12 @@ export async function runClaudeWorker(request: ClaudeWorkerRequest): Promise<Cla
       ...(request.signal === undefined ? {} : { signal: request.signal }),
       onLine: (raw) => {
         const line = parseClaudeLine(raw);
-        if (line === null) return false;
+        if (line === null) return "nothing";
         run = withClaudeLine(run, line);
-        if (line.kind === "assistant") line.steps.forEach(request.onStep);
-        return line.kind === "assistant" || line.kind === "end";
+        if (line.kind === "end") return "finished";
+        if (line.kind !== "assistant") return "nothing";
+        line.steps.forEach(request.onStep);
+        return "answering";
       },
     });
     return Object.freeze({ run, end });

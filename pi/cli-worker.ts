@@ -8,7 +8,7 @@
 
 import { cliEffort, type CliBackend, type CliStep } from "../engine/src/core/cli-backend";
 import { cliRequestOf, type CliRequest, type CliTask } from "../engine/src/core/cli-worker-request";
-import { cliWorkerResult, type CliWorkerResult } from "../engine/src/core/worker-result";
+import { abortedCliWorkerResult, cliWorkerResult, type CliWorkerResult } from "../engine/src/core/worker-result";
 import { runAgyTask } from "./agy-task";
 import { runClaudeTask } from "./claude-task";
 import { CLI_LIMITS, type CliLimits } from "./cli-process";
@@ -58,6 +58,7 @@ export async function runCliWorker(
     cliWorkerResult({ backend, end: { kind: "failed", outcome: "failed", error }, model, backendFailed });
   const request = cliRequestOf({ agent, tools, task });
   if (request.kind === "refused") return failed(`${backend} cannot run this task: ${request.reason}`, false);
+  if (signal?.aborted) return abortedCliWorkerResult(backend, model);
   try {
     return await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits, signal, onStep: advisory(onStep) });
   } catch (cause) {

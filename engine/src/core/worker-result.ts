@@ -115,3 +115,7 @@ export function cliWorkerResult({ backend, end, model = null, usage = EMPTY_WORK
         errorMessage: end.error,
       });
 }
+
+/** The result of a run the parent gave up on, also when its program never started. */
+export const abortedCliWorkerResult = (backend: CliBackend, model: string): CliWorkerResult =>
+  cliWorkerResult({ backend, end: { kind: "failed", outcome: "aborted", error: `${backend} was aborted` }, model });
