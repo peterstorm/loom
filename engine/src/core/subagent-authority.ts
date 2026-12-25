@@ -20,6 +20,9 @@
  *  2. HARNESS ENTRYPOINTS. A Loom CLI hook route (`subagent-stop`,
  *     `post-tool-use`, … — the harness's job, never an agent's) and a nested
  *     harness (`claude`, `pi`, `npx|bunx|pnpm dlx` of either) are refused.
+ *     So is every `helper report-problem` this walk finds (ADR-0178): the
+ *     shell admits the bare one before it asks here, and any other form would
+ *     print a receipt that nothing records.
  *  3. AUTHORITY PATH WRITES. A write onto a registered audit run's authority
  *     entries (`audit-run-authority.ts`), onto the run directory itself or an
  *     ancestor of it (`rm -rf <run>`, `cp x <run>/`, `tar -C <parent>`), or into
@@ -357,6 +360,7 @@ type JudgedRefusal =
   | Readonly<{ rule: "authority-helper-operation"; segment: string; helper: AuthorityHelper | "unresolved"; operation: string | null }>
   | Readonly<{ rule: "authority-path-write"; segment: string; path: string }>
   | Readonly<{ rule: "unparseable-authority-command"; segment: string }>
+  | Readonly<{ rule: "composed-problem-report"; segment: string }>
   | Readonly<{ rule: "harness-hook-entrypoint"; segment: string; route: string }>
   | Readonly<{ rule: "nested-harness"; segment: string; harness: string }>
   | Readonly<{ rule: "interpreter-authority-code"; segment: string; reason: string }>
@@ -459,6 +463,16 @@ type HelperInvocation = Readonly<{
   rest: readonly string[];
 }>;
 
+/** One `helper <name> …` a simple command may give the Loom CLI: the raw word naming the helper, and the raw words after it. */
+type HelperCall = Readonly<{ name: string; rest: readonly string[] }>;
+
+/** Every `helper <name> …` a simple command may give the Loom CLI, in order; none when it runs another program. */
+function helperCalls(head: string, args: readonly string[], mode: ScopeMode): readonly HelperCall[] {
+  const cliArgs = loomCliArguments(head, args, mode) ?? [];
+  return cliArgs.slice(0, -1).flatMap((word, index) =>
+    namesLiteral(word, "helper", mode) ? [{ name: cliArgs[index + 1], rest: cliArgs.slice(index + 2) }] : []);
+}
+
 /** The governed helper invocation a simple command makes, or null. */
 function helperInvocation(
   operations: AuthorityHelperOperations,
@@ -466,22 +480,21 @@ function helperInvocation(
   args: readonly string[],
   mode: ScopeMode,
 ): HelperInvocation | null {
-  const cliArgs = loomCliArguments(head, args, mode);
-  if (cliArgs === null) return null;
-  for (let index = 0; index + 1 < cliArgs.length; index++) {
-    if (!namesLiteral(cliArgs[index], "helper", mode)) continue;
-    const helper = helperNamed(cliArgs[index + 1]);
+  for (const { name, rest: [operation, ...rest] } of helperCalls(head, args, mode)) {
+    const helper = helperNamed(name);
     if (helper === null || (mode === "script" && helper === "unresolved")) continue;
-    const operation = cliArgs[index + 2];
-    return {
-      helper,
-      operation: operation ?? null,
-      verdict: operationVerdict(operations, helper, operation),
-      rest: cliArgs.slice(index + 3),
-    };
+    return { helper, operation: operation ?? null, verdict: operationVerdict(operations, helper, operation), rest };
   }
   return null;
 }
+
+/** The helper that prints a Problem Report's receipt (ADR-0178). */
+const PROBLEM_REPORT_HELPER = "report-problem";
+
+/** Does a simple command run `helper report-problem`? A name the shell builds
+ *  at runtime is judged as a governed helper's instead (`helperNamed`). */
+const runsProblemReport = (head: string, args: readonly string[], mode: ScopeMode): boolean =>
+  helperCalls(head, args, mode).some(({ name }) => namesLiteral(name, PROBLEM_REPORT_HELPER, "script"));
 
 // ── Paths ────────────────────────────────────────────────────────────────────
 
@@ -1534,12 +1547,15 @@ function fedPrograms(site: SegmentSite, scope: PathScope, filesystem: LiteralFil
 const ENGINE_AUTHORITY_MODULE =
   /handlers\/helpers\/(?:security-audit|orchestration|programs)|handlers\/subagent-stop|handlers\/post-tool-use|handler-routes|orchestration\/(?:capture-attestation-store|security-audit-run-registry|run-directory-handle|harness-capture-runtime|session-run-bindings)/;
 
+/** The words interpreter code spells, whatever quotes, commas or brackets separate them. */
+const codeWords = (code: string): readonly string[] => code.split(/[^A-Za-z0-9_./@:-]+/).filter((token) => token !== "");
+
 /** Why interpreter code may write authority, or null: a literal `helper
  *  security-audit|orchestration <op>` invocation of a write (or unknown)
  *  operation, a CLI entry point followed by a hook route, or an import of an
  *  engine authority module. */
 function codeAuthorityReason(code: string, context: LiteralContext): string | null {
-  const tokens = code.split(/[^A-Za-z0-9_./@:-]+/).filter((token) => token !== "");
+  const tokens = codeWords(code);
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
     const helper = AUTHORITY_HELPERS.find((name) => name === tokens[index + 1]);
@@ -1823,13 +1839,24 @@ function judgeFedPrograms(line: ParsedText, site: SegmentSite, context: LiteralC
 const heredocProgram = ({ program, interpreter }: HeredocCode): InterpreterCode =>
   ({ kind: "code", text: program, source: `the here-document ${interpreter} reads`, from: "literal" });
 
+/** Does interpreter code run `helper report-problem`: the CLI entry point, then
+ *  both words, as a command line or an argument list spells them? Code that
+ *  only mentions the helper names no entry point before it. */
+function codeRunsProblemReport(code: string): boolean {
+  const tokens = codeWords(code);
+  return tokens.some((token, index) =>
+    CLI_ENTRY.test(headBase(token)) && tokens[index + 1] === "helper" && tokens[index + 2] === PROBLEM_REPORT_HELPER);
+}
+
 /** Judge interpreter code `segment` runs: by its literal authority content
- *  (`codeAuthorityReason`), then by the paths it names (`codeTouches`) — a
- *  script FILE's, as a script names them. Code is never read-only: an
- *  interpreter may write whatever path its code names. */
+ *  (`codeAuthorityReason`), by whether it runs a Problem Report, then by the
+ *  paths it names (`codeTouches`) — a script FILE's, as a script names them.
+ *  Code is never read-only: an interpreter may write whatever path its code
+ *  names. */
 function judgeCode({ text, source, from }: InterpreterCode, segment: string, context: LiteralContext, scope: PathScope): Judged {
   const reason = codeAuthorityReason(text, context);
   if (reason !== null) return { rule: "interpreter-authority-code", segment, reason: `${source}: ${reason}` };
+  if (codeRunsProblemReport(text)) return { rule: "composed-problem-report", segment };
   const path = codeTouches(text, from === "file" ? { ...scope, mode: "script" } : scope);
   return path === null ? null : { rule: "authority-path-write", segment, path };
 }
@@ -1871,6 +1898,7 @@ function judgeSegment(
       refusal: { rule: "authority-helper-operation", segment, helper: invocation.helper, operation: invocation.operation },
     };
   }
+  if (runsProblemReport(head, args, scope.mode)) return { kind: "refused", refusal: { rule: "composed-problem-report", segment } };
 
   const redirectTouch = redirectTargets(segment)
     .map((target) => wordTouches(target, scope, "reaches", "shell-word"))
@@ -1965,7 +1993,7 @@ export function decideProtectedPathWrite(command: string, context: ProtectedPath
   const path = match(decision.refusal)
     .with({ rule: P.union("authority-path-write", "unreadable-script") }, (refusal) => refusal.path)
     .with(
-      { rule: P.union("authority-helper-operation", "unparseable-authority-command", "harness-hook-entrypoint", "nested-harness", "interpreter-authority-code") },
+      { rule: P.union("authority-helper-operation", "unparseable-authority-command", "composed-problem-report", "harness-hook-entrypoint", "nested-harness", "interpreter-authority-code") },
       () => null,
     )
     .exhaustive();
@@ -2164,11 +2192,30 @@ export const securityAuditVerifyInvocations = (
   context: SubagentAuthorityContext,
 ): readonly SecurityAuditVerifyInvocation[] => readAuthorityLine(command, context).verifyInvocations();
 
+/** The refusal of a composed Problem Report: this one is to be retried, in the
+ *  form that is recorded, so it does not end as every other refusal does. */
+const composedProblemReport = (segment: DisplayText): string => [
+  "BLOCKED by loom guard-subagent-authority (ADR-0178): this Problem Report would not be recorded.",
+  "Rule: composed-problem-report",
+  `\`helper ${PROBLEM_REPORT_HELPER}\` is recorded only when the call is that one command and nothing else.`,
+  `Offending segment: ${JSON.stringify(segment)}`,
+  "Run it again alone, as your brief prints it: `bun <this engine's cli.ts> helper report-problem …` as the whole command, with the statement in single quotes " +
+    "(write an apostrophe as '\\''). No `cd`, no environment prefix, no pipe, redirect, `;`, `&&`, comment, second line or substitution, and no wrapper, script or other interpreter.",
+].join("\n");
+
 /** The refusal text both harnesses show the subagent: the rule that matched
  *  (by its name), why — with the exact path, helper, route or harness it
  *  judged — the segment, and what to do instead. */
 export function renderSubagentAuthorityRefusal(
   refusal: SubagentAuthorityRefusal,
+  context: Pick<SubagentAuthorityContext, "runs" | "helperOperations">,
+): string {
+  return refusal.rule === "composed-problem-report" ? composedProblemReport(refusal.segment) : renderAuthorityChange(refusal, context);
+}
+
+/** The refusal of a command that may change audit or orchestration authority. */
+function renderAuthorityChange(
+  refusal: Exclude<SubagentAuthorityRefusal, { rule: "composed-problem-report" }>,
   context: Pick<SubagentAuthorityContext, "runs" | "helperOperations">,
 ): string {
   const reason = match(refusal)

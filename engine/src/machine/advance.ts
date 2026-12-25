@@ -47,6 +47,8 @@ export function tokensFor(e: Evidence, judge: TestRunJudge = judgeRunFacts): Eve
     // token would let a hunter advance a phase with `true`. The fact exists
     // for adjudication and the published reports.
     .with({ kind: "SandboxRun" }, (): EventToken[] => [])
+    // A report is the agent's word (ADR-0178): it advances no phase.
+    .with({ kind: "ProblemReport" }, (): EventToken[] => [])
     .exhaustive();
 }
 

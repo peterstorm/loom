@@ -52,6 +52,11 @@ The immutable, self-digested audit record of one Implementation Attempt's transi
 _Avoid_: Rollback receipt, cleanup log, retry counter
 _Mechanics_: Receipt identity makes duplicate delivery idempotent; matching the exact active authority and reservation digest stops a late result from releasing a newer reservation.
 
+**Problem Report**:
+What the Agent of a live **Implementation Attempt** states that its Task may not repair: a bug, a file outside its list that must change, or a frozen acceptance test that is wrong. It is the Agent's word, never evidence: no Proof and no outcome reads it. Settlement keeps it in the TaskGraph, and it holds its Wave's gate until the operator gives it one answer: fixed, dismissed or filed (ADR-0178).
+_Avoid_: Finding (a review Agent's assertion), Task Report, issue, escalation
+_Mechanics_: Its id is derived from the Task, the attempt and the content. A later attempt that says the same again makes no second report while the first is open, dismissed or filed. After `fixed` it makes a new, open one: the fix did not hold.
+
 **Task-local Byte Scope**:
 The exact path set an attempt is judged on: the Task's declared paths plus those previously attributed to it. Changes there are the Task's; changes to a same-Wave sibling's paths are inert; a change to any other path is out-of-scope evidence against the attempt, whether or not the transcript mentions it.
 _Avoid_: Repository dirty set, transcript file list, Task test command
@@ -88,7 +93,7 @@ What one engine test run observed of the bytes every live **Implementation Attem
 _Avoid_: Run snapshot, workspace digest, run baseline (the **Baseline Arm** is another thing)
 
 **Attestation**:
-An Implementation Attempt armed by `helper orchestration attest` to verify an implementation already judged, and to change nothing. It owes no red and no `new_tests`, and none of an earlier attempt's failure kinds. Its Edit and Write calls are refused, and so is any Bash command that may write, move, delete or restore a file of its scope; the exception is the bare engine test run. An attempt whose scope holds no file runs no command but that one. It counts only runs whose **Run Scope** shows its whole attempt baseline, and drift is the backstop.
+An Implementation Attempt armed by `helper orchestration attest` to verify an implementation already judged, and to change nothing. It owes no red and no `new_tests`, and none of an earlier attempt's failure kinds. Its Edit and Write calls are refused, and so is any Bash command that may write, move, delete or restore a file of its scope; the exceptions are the bare engine test run and the bare Problem Report command. An attempt whose scope holds no file runs no command but that one. It counts only runs whose **Run Scope** shows its whole attempt baseline, and drift is the backstop.
 _Avoid_: Re-verification, dry attempt, read-only attempt (a reviewer is that)
 
 **Completion Check Result**:
@@ -205,6 +210,7 @@ _Avoid_: using it for new work
 ## Relationships
 
 - An **Implementation Attempt** is settled only by the **Implementation Completion Oracle**, leaving exactly one **Implementation Settlement Receipt**
+- An **Implementation Attempt** makes zero or more **Problem Reports**; each has at most one answer, and none changes its settlement
 - A first-attempt semantic failure yields exactly one **Implementation Retry Context**
 - An implementation Agent on Claude Code has at most one **Implementation Binding**
 - A dependent Task's brief shows one **Predecessor Output** per direct dependency

@@ -190,6 +190,8 @@ type FailedImplementationArgs = Readonly<{
   slot: ReservedSlot | undefined;
   failure: string;
   now: string;
+  /** Reads the child's ledger epoch, for the Problem Reports it made (ADR-0178). */
+  readLedger: () => LedgerObservation;
 }>;
 
 async function settleFailedExactImplementation(
@@ -201,8 +203,9 @@ async function settleFailedExactImplementation(
   // The child's cause is not visible to the engine, so its process failure is
   // an environment block, bounded by the Environment Block Cap (ADR-0130).
   const fault = environmentFault("agent-process-failed", args.failure);
+  const ledger = args.readLedger();
   const settlement = await args.store.updateAndReturn((state) => {
-    const applied = settleAttemptFault(state, authority, observedAt.value, fault);
+    const applied = settleAttemptFault(state, authority, observedAt.value, fault, ledger);
     return {
       state: applicationState(state, applied),
       value: applied,
@@ -279,6 +282,8 @@ type FailedPiResultArgs = Readonly<{
   reservedSlot: ReservedSlot | undefined;
   now: string;
   projectBoundary: TaskGraphProjectBoundary;
+  /** Reads the child's ledger epoch. Called for an implementation attempt alone: no other role's result is settled from a ledger. */
+  readLedger: () => LedgerObservation;
 }>;
 
 async function applyFailedSpecCheckResult(args: Readonly<{
@@ -349,7 +354,7 @@ export async function applyFailedPiResult(args: FailedPiResultArgs): Promise<PiR
   // already-settled attempt is ignored, so the applier stays correct in
   // isolation without overwriting that richer proof.
   if (IMPL_AGENTS.has(agentType)) {
-    return applyFailedImplementationResult({ store, slot, failure, now: args.now });
+    return applyFailedImplementationResult({ store, slot, failure, now: args.now, readLedger: args.readLedger });
   }
   if (PHASE_AGENTS.has(agentType)) {
     const message = `loom(pi): ${failure} — phase was not advanced`;
@@ -510,7 +515,7 @@ async function settleExactPiFault(
   priorLog: readonly string[] = [],
 ): Promise<PiResultOutcome> {
   const settled = await args.store.updateAndReturn((state): Readonly<{ state: TaskGraph; value: LockedPiSettlement }> => {
-    const application = settleAttemptFault(state, args.authority, args.observedAt, fault);
+    const application = settleAttemptFault(state, args.authority, args.observedAt, fault, args.ledger);
     return { state: applicationState(state, application), value: { application } };
   });
   return renderExactPiSettlement(args.authority.taskId, priorLog, settled);
