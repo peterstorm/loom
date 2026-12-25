@@ -1,4 +1,4 @@
-# ADR-0181: `agy` and `claude` run read-only subagents
+# ADR-0183: `agy` and `claude` run read-only subagents
 
 ## Status
 Accepted (2026-12-25). Amends [ADR-0180](ADR-0180-a-routing-target-may-list-backends-to-try-in-order.md): its last

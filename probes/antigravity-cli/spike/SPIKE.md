@@ -25,7 +25,7 @@
 > `engine/tests/pi/agy-worker-e2e.test.ts`.
 > **Since then (2026-12-25):** the tool this log ends with, `loom_agy_worker`,
 > is gone. `agy` is now a backend of Pi's own `subagent` tool, see
-> [ADR-0181](../../../docs/adr/ADR-0181-agy-and-claude-run-read-only-subagents.md).
+> [ADR-0183](../../../docs/adr/ADR-0183-agy-and-claude-run-read-only-subagents.md).
 > In agy 1.6.1 the built-in `list_dir`, `find_by_name` and `grep_search` no
 > longer work, so the worker plugin brings its own search server
 > (`pi/agy-worker-search.mjs`). `agy-worker-tool.ts` and

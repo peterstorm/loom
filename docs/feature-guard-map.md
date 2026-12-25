@@ -1638,10 +1638,10 @@ changed-files.ts — the one derivation of a Task's changed files at stop (INV-7
 claude-record-kind.ts — the one classification of a Claude transcript record ·
 claude-transcript-integrity.ts — anti-corruption boundary for Claude JSONL transcripts ·
 claude-transcript-projection.ts — everything the engine reads out of one transcript ·
-claude-worker-stream.ts — what a headless `claude` run prints, and when it says the backend is out (ADR-0181) ·
-cli-backend.ts — the two CLI backends, the issued roles they can settle, their efforts and outages (ADR-0181) ·
-cited-source.ts — the files a request's findings are about, and whether a worker is shown them (ADR-0181) ·
-cli-worker-request.ts — whether a CLI backend can do a task, and the schema its answer must fit (ADR-0181) ·
+claude-worker-stream.ts — what a headless `claude` run prints, and when it says the backend is out (ADR-0183) ·
+cli-backend.ts — the two CLI backends, the issued roles they can settle, their efforts and outages (ADR-0183) ·
+cited-source.ts — the files a request's findings are about, and whether a worker is shown them (ADR-0183) ·
+cli-worker-request.ts — whether a CLI backend can do a task, and the schema its answer must fit (ADR-0183) ·
 cli-flag-token.ts — the value-is-a-flag rule every engine CLI grammar shares ·
 compiler-diagnostic-policy.ts — what compiler diagnostics mean to the gate ·
 completion-suite.ts — pure completion-suite kernel (frozen checks, digest, receipts) ·
@@ -1887,7 +1887,7 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, about 780 ln); CLI backends (ADR-0181: cli-worker-port,
+extension.ts (registration shell, about 780 ln); CLI backends (ADR-0183: cli-worker-port,
 cli-worker, cli-worker-brief, cli-process — the port the `subagent` launcher runs them through;
 claude-task, claude-worker; agy-task, agy-worker, agy-worker-boundary, agy-worker-search.mjs,
 agy-worker-receipt, agy-workspace — isolated worktree, read-only launch and fail-closed hook receipt); spawn machinery (spawn-{claims,
