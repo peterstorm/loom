@@ -125,6 +125,9 @@ export type AcceptanceRunner = Readonly<{
  *  types file re-exports it. */
 export type AffectedRunner = AcceptanceRunner;
 
+/** A runner that runs one test file by itself. It has no `cwd`: it launches where the affected runner it stands beside does. */
+export type FileRunner = Omit<AcceptanceRunner, "cwd">;
+
 type VerificationManifestBase = Readonly<{
   kind: typeof VERIFICATION_MANIFEST_KIND;
   checks: readonly VerificationManifestCheck[];

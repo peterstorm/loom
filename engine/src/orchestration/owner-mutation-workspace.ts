@@ -8,8 +8,8 @@
  * - The reviewed workspace's uncommitted state and dependencies are brought
  *   into it (`main-tree-copy.ts`), so the matrix test runs against the Wave's
  *   bytes.
- * - `runWithOwner` rewrites only the owner file, deletes the runner's stale
- *   report and makes sure its directory exists (an ignored report directory
+ * - `runWithOwner` rewrites only the owner file, deletes the runners' stale
+ *   reports and makes sure their directories exist (an ignored report directory
  *   is never overlaid), runs, and restores the owner's original bytes afterwards, even
  *   when the run throws; a restore that fails after a throwing run keeps the
  *   run's throw as the cause.
@@ -25,7 +25,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
+import { failure, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
 import type { OwnerInfrastructureFailure } from "../core/owner-verification/types";
 import type { RepositoryRelativePath } from "../core/completion-suite";
 import type { ReviewPath } from "../core/review-packet";
@@ -35,7 +35,7 @@ import { absolute, copyMainTree, git, removeWorktree } from "./main-tree-copy";
 
 /**
  * What one isolated workspace is for: the real workspace, the one file a
- * mutant rewrites, and the runner's report and cwd. Every path is already
+ * mutant rewrites, the reports its runs may leave, and the runner's cwd. Every path is already
  * parsed repository-relative (`ReviewPath`), so no spec names a path outside
  * the worktree.
  */
@@ -44,8 +44,8 @@ export type MutationWorkspaceSpec = Readonly<{
   repositoryRoot: CanonicalRepositoryRoot;
   /** The only file a run rewrites. */
   ownerPath: ReviewPath;
-  /** Deleted before every run, so a stale report can never be read as this run's. */
-  reportPath: ReviewPath;
+  /** The report of each runner used here. All are deleted before every run, so a stale one can never be read as this run's. */
+  reportPaths: NonEmpty<ReviewPath>;
   /** The runner's cwd, or "."; its `node_modules` is shared beside the root's and the listed packages'. */
   runnerCwd: RepositoryRelativePath;
 }>;
@@ -60,7 +60,7 @@ export type MutationWorkspace = Readonly<{
   root: CanonicalRepositoryRoot;
   /**
    * One run with the owner's bytes as `owner` says (a mutant's text, or the
-   * Wave's own for the baseline), the report deleted first, and the owner's
+   * Wave's own for the baseline), the reports deleted first, and the owner's
    * original bytes restored afterwards, even when `execute` throws.
    */
   runWithOwner: <R>(owner: OwnerVariant, execute: (root: CanonicalRepositoryRoot) => Promise<R>) => Promise<R>;
@@ -95,9 +95,9 @@ function restoreAndRethrow(restore: () => void, cause: unknown): never {
   throw cause;
 }
 
-function workspaceAt(root: CanonicalRepositoryRoot, ownerPath: ReviewPath, reportPath: ReviewPath): MutationWorkspace {
+function workspaceAt(root: CanonicalRepositoryRoot, ownerPath: ReviewPath, reportPaths: NonEmpty<ReviewPath>): MutationWorkspace {
   const owner = absolute(root, ownerPath);
-  const report = absolute(root, reportPath);
+  const reports = reportPaths.map((path) => absolute(root, path));
   const original = existsSync(owner) ? Uint8Array.from(readFileSync(owner)) : null;
   const restore = (): void => {
     if (original === null) rmSync(owner, { force: true });
@@ -106,10 +106,12 @@ function workspaceAt(root: CanonicalRepositoryRoot, ownerPath: ReviewPath, repor
   return Object.freeze({
     root,
     runWithOwner: async <R>(variant: OwnerVariant, execute: (at: CanonicalRepositoryRoot) => Promise<R>): Promise<R> => {
-      rmSync(report, { force: true });
-      // The report directory is usually ignored, so the overlay never brings it;
-      // a runner that does not create it (Bun's JUnit reporter) would exit 0 reportless.
-      mkdirSync(dirname(report), { recursive: true });
+      for (const report of reports) {
+        rmSync(report, { force: true });
+        // The report directory is usually ignored, so the overlay never brings it;
+        // a runner that does not create it (Bun's JUnit reporter) would exit 0 reportless.
+        mkdirSync(dirname(report), { recursive: true });
+      }
       let value: R;
       try {
         if (variant.kind === "mutant") {
@@ -156,7 +158,7 @@ function open(spec: MutationWorkspaceSpec): DomainResult<Opened, OwnerInfrastruc
   if (!base.ok) return base;
   const { directory, root } = base.value;
   try {
-    return success({ directory, workspace: workspaceAt(root, spec.ownerPath, spec.reportPath) });
+    return success({ directory, workspace: workspaceAt(root, spec.ownerPath, spec.reportPaths) });
   } catch (cause) {
     const detail = `the isolated copy's owner could not be read: ${describeCause(cause)}`;
     const leftover = removeWorktree(spec.repositoryRoot, directory);
