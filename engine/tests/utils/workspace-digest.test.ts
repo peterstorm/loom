@@ -17,6 +17,7 @@ import {
   digestObservedWorkspaceEntries,
   observeWorkspaceDigest,
   resolveCanonicalGitRepositoryRoot,
+  workspaceFailureMessage,
   type ObservedWorkspaceEntry,
 } from "../../src/utils/workspace-digest";
 
@@ -273,6 +274,29 @@ describe("workspace digest shell", () => {
       ok: false,
       error: { kind: "workspace-read-failed", path: "tracked.txt" },
     });
+  });
+});
+
+describe("what an observation refuses", () => {
+  it("names a listed path it cannot hold instead of leaving it out", () => {
+    const root = repository();
+    write(root, "odd\\name.txt", "");
+    const observed = observeWorkspaceDigest(root);
+    expect(observed).toMatchObject({ ok: false, error: { kind: "invalid-git-output", message: expect.stringContaining("must use POSIX '/' separators") } });
+  });
+
+  it("names a report path outside the reports' own directory", () => {
+    expect(observeWorkspaceDigest(repository(), { completionReportPaths: ["src/report.xml"] })).toMatchObject({
+      ok: false, error: { kind: "invalid-exclusion-path", message: "completionReportPaths[0] must be beneath protected .loom/completion-reports/" },
+    });
+  });
+
+  it("says of a drifted list only what differs, and counts it past the first twenty", () => {
+    const many = (count: number) => Array.from({ length: count }, (_, index) => `n${index}`);
+    const drift = (before: readonly string[], after: readonly string[]) => workspaceFailureMessage({ kind: "workspace-list-drift", before, after });
+    expect(drift(["a", "gone"], ["a", "new"])).toBe("workspace path roster drifted while it was observed: gone [gone], new [new]");
+    expect(drift([], many(20))).toBe(`workspace path roster drifted while it was observed: gone [], new [${many(20).join(", ")}]`);
+    expect(drift([], many(22))).toBe(`workspace path roster drifted while it was observed: gone [], new [${many(20).join(", ")} and 2 more]`);
   });
 });
 

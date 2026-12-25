@@ -38,7 +38,7 @@ import type { FacadeAction } from "../../../src/handlers/helpers/programs/progra
 import { readPiRouteGateFacts, resolveEmissionEnvironment } from "../../../src/utils/emission-environment";
 import type { RouteProbePort } from "../../../src/utils/route-endpoint";
 import { agentRequestAuthority } from "../../fixtures/agent-request-authority";
-import { FIXTURE_CLAUDE_CODE_SESSION_ID, parentAnnouncement } from "../../fixtures/facade-parent";
+import { EMPTY_TREE, FIXTURE_CLAUDE_CODE_SESSION_ID, parentAnnouncement } from "../../fixtures/facade-parent";
 import {
   LOCAL_PI_BINDING,
   LOCAL_PI_ROUTE,
@@ -131,6 +131,7 @@ const emission = (
   probe,
   output: { stdout: (text) => { stdout.push(text); }, stderr: (text) => { stderr.push(text); } },
   reviewRequestExpanders,
+  observeTree: EMPTY_TREE,
 });
 
 /** A recording probe fake: each provider answers as configured; unlisted providers refuse. */

@@ -200,4 +200,9 @@ npm run verify
 
 ## License
 
-MIT
+Apache License 2.0. See [LICENSE](LICENSE).
+
+These bundled parts are third-party work and stay under the MIT License:
+
+- `references/security-lenses/` and `engine/tests/fixtures/security/upstream/`, from Cloudflare. See [ATTRIBUTION.md](references/security-lenses/ATTRIBUTION.md) and the [upstream license](engine/tests/fixtures/security/upstream/LICENSE).
+- `skills/vercel-react-best-practices/`, from Vercel.
