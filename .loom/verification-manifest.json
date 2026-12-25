@@ -259,6 +259,26 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/distill-baseline-repair.xml"
       }
+    },
+    {
+      "id": "project:problem-report-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/problem-report.test.ts",
+        "tests/core/subagent-authority.test.ts",
+        "tests/handlers/helpers/problem-report-helpers.test.ts",
+        "--outputFile=../.loom/completion-reports/problem-report-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/problem-report-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

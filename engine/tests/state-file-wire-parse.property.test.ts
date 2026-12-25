@@ -27,6 +27,7 @@ import { parseIsoInstant } from "../src/core/implementation-completion";
 import { authorizeImplementationSpawn, createImplementationAttemptContext } from "../src/core/implementation-retry";
 import { REVIEWER_PROTOCOL_V2 } from "../src/core/reviewer-contract";
 import type { Task, TaskGraph, TaskStatus } from "../src/types";
+import { EMPTY_EPOCH } from "./fixtures/problem-report";
 import { executingGraphFixture, graphFixture, taskFixture, type TaskFixtureInput } from "./fixtures/task-lifecycle";
 
 type TaskShape = Readonly<{
@@ -190,6 +191,7 @@ function settleAttempts(graph: TaskGraph, taskIds: readonly string[]): TaskGraph
       authority,
       SETTLED_AT,
       environmentFault("byte-observation-unavailable", "fixture observation unavailable"),
+      EMPTY_EPOCH,
     );
     if (settled.kind === "error") throw new Error(`fixture settlement of ${taskId} failed: ${JSON.stringify(settled.error)}`);
     return settled.state;

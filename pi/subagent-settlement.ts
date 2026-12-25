@@ -43,7 +43,7 @@ import type { ImplementationAttemptAuthority } from "../engine/src/core/implemen
 import {
   describeSettlement,
   environmentBlockDetail,
-  type ImplementationSettlementApplicationResult,
+  type ReportedSettlementApplication,
 } from "../engine/src/core/implementation-application";
 import type { AttemptFault } from "../engine/src/core/attempt-fault";
 import { settlementRemedy } from "../engine/src/core/settlement-remedy";
@@ -459,13 +459,16 @@ export function piImplementationLedger(
   return piChildEvidence(parentSession, grantToken, parsedAgentType, registry);
 }
 
-export function applicationState(state: TaskGraph, application: ImplementationSettlementApplicationResult): TaskGraph {
+/** The epoch of a child that never ran: nothing was recorded and nothing was lost. */
+export const NO_CHILD_EPOCH: LedgerObservation = Object.freeze({ kind: "read", events: Object.freeze([]) });
+
+export function applicationState(state: TaskGraph, application: ReportedSettlementApplication): TaskGraph {
   return application.kind === "error" ? state : application.state;
 }
 
-/** An exact settlement application; why a blocked one was blocked is read from it (`environmentBlockDetail`). */
+/** An exact settlement application, its attempt's Problem Reports collected; why a blocked one was blocked is read from it (`environmentBlockDetail`). */
 export type LockedPiSettlement = Readonly<{
-  application: ImplementationSettlementApplicationResult;
+  application: ReportedSettlementApplication;
 }>;
 
 /**

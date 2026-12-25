@@ -13,6 +13,7 @@
  */
 
 import { match, P } from "ts-pattern";
+import { problemReportsStatus, renderProblemReports, type ProblemReportsStatus } from "./problem-report-state";
 import { renderRetroStatus, retroStatusReport, type RetroStatusReport } from "./retro-status";
 import type {
   CanonicalStatusFacts,
@@ -122,6 +123,8 @@ export type LoomStatusDocument = LoomStatus & Readonly<{
   retro: RetroStatusReport;
   /** The stop checks the current Wave's stops let through without an answer (ADR-0171); never blocking. */
   openStopChecks: OpenStopChecksReport;
+  /** The Problem Reports no one has answered (ADR-0178), of every Wave; those of a Wave hold its gate. */
+  problemReports: ProblemReportsStatus;
 }>;
 
 const SKELETONS_NOT_OBSERVED: SkeletonStatusReport =
@@ -844,6 +847,7 @@ export function deriveLoomStatusFromParsedGraph(
     skeletons,
     retro: retroStatusReport(parsed),
     openStopChecks: deps.openStopChecks ?? openStopChecksNotObserved("status was derived without reading them"),
+    problemReports: problemReportsStatus(parsed),
   });
 }
 
@@ -912,7 +916,7 @@ function projectCoverageDiagnostic(status: LoomStatus): readonly string[] {
 
 /** Versioned human renderer over the same values used by the JSON renderer. */
 export function renderLoomStatusHuman(document: LoomStatusDocument): string {
-  const { ownerVerification, skeletons, retro, openStopChecks, ...status } = document;
+  const { ownerVerification, skeletons, retro, openStopChecks, problemReports, ...status } = document;
   const fact = (name: keyof CanonicalStatusFacts): string => {
     const value = status.facts[name];
     return value.kind === "known"
@@ -938,6 +942,7 @@ export function renderLoomStatusHuman(document: LoomStatusDocument): string {
     ...renderSkeletonStatus(skeletons),
     ...renderRetroStatus(retro),
     ...renderOpenStopChecks(openStopChecks),
+    ...renderProblemReports(problemReports),
     `- nextAction: ${status.next.action.kind}`,
     `- nextActionPayload: ${JSON.stringify(status.next.action)}`,
     "- reasons:",

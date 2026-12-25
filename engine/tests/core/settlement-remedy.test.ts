@@ -27,6 +27,7 @@ import type { DistillBaselineObservation } from "../../src/core/distill-baseline
 import type { NonEmpty } from "../../src/core/orchestration-contract";
 import { DISTILL_VERIFICATION_POLICY } from "../../src/core/verification-policy";
 import { distillTaskFixture, observedEvidence, siblingTaskFixture, trustedPassEvidence } from "../fixtures/task-lifecycle";
+import { BUG, NO_REPORTS, recordOf } from "../fixtures/problem-report";
 import {
   attemptAuthority,
   faultObservation as faultObservedAt,
@@ -36,8 +37,9 @@ import {
 
 /** A graph whose attempts share the main tree, as every graph with no manifest does. */
 const SHARED: AppliedSettlement["state"] = { tasks: [] };
-const settlementRemedy = (taskId: string, transition: SettledTransition) => remedyApplied(taskId, { state: SHARED, transition });
-const reportSettlement = (taskId: string, transition: SettledTransition) => reportApplied(taskId, { state: SHARED, transition });
+const applied = (transition: SettledTransition, state = SHARED): AppliedSettlement => ({ state, transition, reports: NO_REPORTS });
+const settlementRemedy = (taskId: string, transition: SettledTransition) => remedyApplied(taskId, applied(transition));
+const reportSettlement = (taskId: string, transition: SettledTransition) => reportApplied(taskId, applied(transition));
 
 const observedAtStep = (step: number) => `2026-09-01T00:01:${String(step).padStart(2, "0")}.000Z`;
 
@@ -118,7 +120,7 @@ describe("settlementRemedy", () => {
     it("marks the files, then dispatches again where the work is in the attempt's own worktree", () => {
       const isolated = frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] } });
       const transition = judged(owing(files), ["src/a.ts"]);
-      expect(remedyApplied("T1", { state: { ...SHARED, verification_manifest: isolated }, transition })).toBe(`${MARK}dispatch the Task again`);
+      expect(remedyApplied("T1", applied(transition, { ...SHARED, verification_manifest: isolated }))).toBe(`${MARK}dispatch the Task again`);
     });
 
     it("comes after the remediation of an attempt that escalated", () => {
@@ -177,7 +179,7 @@ describe("settlementRemedy", () => {
     /** What follows the verb, which some statements capitalize. */
     const REOPEN = "the Task whose code is wrong: helper orchestration reopen-task --wave 1 --task '<the Task whose code is wrong>' " +
       "--reason '<which test fails and why>'; once it is implemented, dispatch T1 again";
-    const remedy = (transition: SettledTransition) => remedyApplied("T1", { state: WAVE, transition });
+    const remedy = (transition: SettledTransition) => remedyApplied("T1", applied(transition, WAVE));
 
     it("names the failing files, the Tasks of the Wave that declare them, and the reopening", () => {
       expect(remedy(judged(red("tests/pay.test.ts", "tests/tax.test.ts")))).toBe(
@@ -267,5 +269,19 @@ describe("settlementRemedy", () => {
       `environment block 1 of 3 on semantic attempt 1. ${settlementRemedy("T1", blocked)}`,
     );
     expect(reportSettlement("T1", settle([], 1, 2, completed(true, 2)))).toBe("implemented");
+  });
+
+  it("tells an escalated attempt that reported a bug both: the remedy, then the report and its answer command", () => {
+    const retry = settle([], 1, 1, completed(false, 1));
+    const escalation = settle([retry.receipt], 2, 2, completed(false, 2));
+    expect(escalation).toMatchObject({ kind: "escalation-required" });
+    const record = recordOf(BUG, authority(2, 2));
+    const state: AppliedSettlement["state"] = { ...SHARED, problem_reports: [record] };
+    const message = reportApplied("T1", applied(escalation, state));
+    const remedy = settlementRemedy("T1", escalation) ?? "no remedy";
+    const [before, after] = message.split(`${remedy}. `);
+    expect(before).toContain("escalation-required");
+    expect(after).toMatch(/^Problem Reports recorded/u);
+    expect(after).toContain(`helper orchestration answer-report --report ${record.id} --as fixed --reason`);
   });
 });

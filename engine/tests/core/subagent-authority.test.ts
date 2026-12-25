@@ -1631,6 +1631,69 @@ describe("read-only awk and pgrep (loom#282)", () => {
   });
 });
 
+/**
+ * ADR-0178: a Problem Report is recorded only from the bare command, which the
+ * shell admits before it asks here. Whatever else runs the helper would print a
+ * receipt that nothing records, so this walk refuses every call it finds.
+ */
+describe("a composed Problem Report is refused before it runs (ADR-0178)", () => {
+  const CLI = `${LOOM}/engine/src/cli.ts`;
+  const REPORT = `bun ${CLI} helper report-problem --task T1 --kind bug --file src/a.ts --statement 'x'`;
+  const WITH_SCRIPT = (text: string): SubagentAuthorityContext => context({
+    filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => path === "/repo/report.sh" ? { kind: "text", text } : FAKE_FILESYSTEM.readScript(path) },
+  });
+
+  it.each([
+    ["after a cd", `cd engine && ${REPORT}`],
+    ["before another command", `${REPORT} && echo reported`],
+    ["on a second line", `echo reporting\n${REPORT}`],
+    ["in a pipe", `${REPORT} | cat`],
+    ["with a redirect", `${REPORT} > /tmp/out.txt`],
+    ["with its stderr joined", `${REPORT} 2>&1`],
+    ["behind an environment prefix", `FOO=1 ${REPORT}`],
+    ["behind env", `env FOO=1 ${REPORT}`],
+    ["behind timeout", `timeout 10 ${REPORT}`],
+    ["with a backtick in a double-quoted statement", `bun ${CLI} helper report-problem --task T1 --statement "the \`debit\` is wrong"`],
+    ["with a substitution in its statement", `bun ${CLI} helper report-problem --task T1 --statement "$(cat notes.txt)"`],
+    ["in the background", `${REPORT} &`],
+    ["in a group", `(${REPORT})`],
+    ["in a substitution", `echo "$(${REPORT})"`],
+    ["in a loop", `for f in a b; do ${REPORT}; done`],
+    ["through bash -c", `bash -c "bun ${CLI} helper report-problem --task T1"`],
+    ["through eval", `eval "bun ${CLI} helper report-problem --task T1"`],
+    ["fed to a shell", `bash <<'EOF'\n${REPORT}\nEOF`],
+    ["through the loom command", "loom helper report-problem --task T1"],
+    ["through Python", `python3 -c "import subprocess; subprocess.run(['bun', '${CLI}', 'helper', 'report-problem'])"`],
+  ])("refuses it %s", (_label, command) => {
+    expect(verdict(command)).toBe("composed-problem-report");
+  });
+
+  it("refuses it in a script a shell or an interpreter runs", () => {
+    expect(verdict("bash /repo/report.sh", WITH_SCRIPT(`cd /repo\n${REPORT}\n`))).toBe("composed-problem-report");
+  });
+
+  it.each([
+    ["echoing its name", "echo 'then run helper report-problem'"],
+    ["echoing the whole command", `echo "${REPORT}"`],
+    ["searching for it", `grep -rn "helper report-problem" docs`],
+    ["reading the CLI's source for it", `grep -n report-problem ${CLI}`],
+    ["committing a message about it", "git commit -m 'docs: helper report-problem'"],
+    ["Python that only mentions it", "python3 -c \"print('helper report-problem')\""],
+    ["another helper of the CLI", `cd engine && bun ${CLI} helper run-tests --files a.test.ts`],
+  ])("allows %s", (_label, command) => {
+    expect(verdict(command)).toBe("allow");
+  });
+
+  it("says that nothing would be recorded and how to write the call", () => {
+    const text = renderSubagentAuthorityRefusal(refusalOf(`cd engine && ${REPORT}`), context());
+    expect(text).toContain("this Problem Report would not be recorded");
+    expect(text).toContain("Rule: composed-problem-report");
+    expect(text).toContain("as the whole command, with the statement in single quotes (write an apostrophe as '\\'')");
+    // Not the ending of an authority refusal, which tells the agent not to try again.
+    expect(text).not.toContain("ADR-0067");
+  });
+});
+
 describe("decideProtectedPathWrite: the protected-path judgment as its own entry point (ADR-0127, architecture-tech-lead-3)", () => {
   const FILE = "/repo/src/ledger.ts";
   const PATHS = nonEmptyOf(FILE);
