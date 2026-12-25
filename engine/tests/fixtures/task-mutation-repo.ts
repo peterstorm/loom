@@ -27,7 +27,7 @@ import type { TaskGraph } from "../../src/types";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { canonicalTempDir } from "./canonical-temp-dir";
 import { stateFileJson, task, writeStateFile } from "./contract-status-fixtures";
-import { labelledValue } from "./parse-result";
+import { present } from "./parse-result";
 import { taskFixture } from "./task-lifecycle";
 import { mutationManifest, type AffectedRunnerDeclaration } from "./task-mutation";
 
@@ -147,7 +147,7 @@ const LEDGER_RUNNER: AffectedRunnerDeclaration = {
 /** A runner over the fixture's test files as a frozen manifest holds it: the fixture's own, with what `changed` replaces. */
 export function ledgerRunner(changed: Partial<AffectedRunnerDeclaration> = {}): AffectedRunner {
   const { affectedRunner } = mutationManifest({ affectedRunner: { ...LEDGER_RUNNER, ...changed } });
-  return labelledValue("ledger runner", affectedRunner === undefined ? { ok: false } : { ok: true, value: affectedRunner });
+  return present("the fixture manifest's affected runner", affectedRunner);
 }
 
 const manifestOf = (setting: TaskMutationCheckSetting | undefined): FrozenVerificationManifest =>
