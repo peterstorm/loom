@@ -299,8 +299,41 @@ describe("shouldBlockDirectEdit — artifact writers (Claude Code caller admissi
     }
   });
 
-  it("does not loosen the implementation admission or the no-task-graph pass", () => {
-    expect(decide([entry(CALLER, "code-implementer-agent")], null, "/anywhere/x.ts").kind).toBe("allow");
+  it("lends no running implementation Agent's authority to the main agent, a reviewer or an unknown caller", () => {
+    const running = entry("implementer00000", "code-implementer-agent");
+    for (const [callerAgentId, entries] of [
+      [null, [running]],
+      [CALLER, [running, entry(CALLER, "code-reviewer")]],
+      [CALLER, [running, entry(CALLER)]],
+      ["f00000000000000000", [running]],
+    ] as const) {
+      const result = shouldBlockDirectEdit("Write", s, orchestrating, roster(...entries), {
+        artifactWrite: { callerAgentId, targetPath: "/proj/src/x.ts", projectRoot: PROJECT }, callerBinding: null,
+      });
+      expect(result, String(callerAgentId)).toMatchObject({ kind: "block", message: expect.stringContaining("Direct edits not allowed") });
+    }
+  });
+
+  it("keeps a phase writer to its own roots while an implementation Agent runs", () => {
+    const entries = [entry("implementer00000", "code-implementer-agent"), entry(CALLER, "specify-agent")];
+    expect(decide(entries, CALLER, SPEC).kind).toBe("allow");
+    expect(decide(entries, CALLER, "/proj/src/x.ts")).toMatchObject({ kind: "block", message: expect.stringContaining("specify-agent may write only its artifacts") });
+  });
+
+  it("refuses an implementation caller whose binding nobody attempted", () => {
+    expect(decide([entry(CALLER, "code-implementer-agent")], CALLER, "/proj/src/x.ts"))
+      .toMatchObject({ kind: "block", message: expect.stringContaining("implementation authority binding refused") });
+  });
+
+  it("still names the caller when the project root cannot be resolved, and admits no artifact write then", () => {
+    const unrooted = (callerAgentId: string | null, ...entries: readonly ActiveRosterEntry[]) => shouldBlockDirectEdit(
+      "Write", s, orchestrating, roster(...entries), { artifactWrite: { callerAgentId, targetPath: SPEC, projectRoot: null } },
+    );
+    expect(unrooted(null, entry("implementer00000", "code-implementer-agent")).kind).toBe("block");
+    expect(unrooted(CALLER, entry(CALLER, "specify-agent"))).toMatchObject({ kind: "block", message: expect.stringContaining("Direct edits not allowed") });
+  });
+
+  it("leaves the no-task-graph pass alone", () => {
     expect(shouldBlockDirectEdit("Write", s, () => false, noRoster, { artifactWrite: { callerAgentId: null, targetPath: null, projectRoot: PROJECT } }).kind).toBe("allow");
   });
 });
@@ -359,7 +392,7 @@ describe("artifactWriteRequest — the handler's canonicalization shell", () => 
     expect(shouldBlockDirectEdit("MultiEdit", s, orchestrating, roster(entry("a1", "specify-agent")), { artifactWrite: request }).kind).toBe("allow");
   });
 
-  it("an unresolvable project root yields no request AND announces the cause on stderr", () => {
+  it("an unresolvable project root leaves the request without one AND announces the cause on stderr", () => {
     const d = project();
     const dangling = join(d, "dangling-root");
     symlinkSync(join(d, "nowhere"), dangling);
@@ -369,7 +402,8 @@ describe("artifactWriteRequest — the handler's canonicalization shell", () => 
       return true;
     });
     try {
-      expect(artifactWriteRequest(input({ cwd: d, agent_id: "a1", tool_input: { file_path: "x.md" } }), dangling)).toBeUndefined();
+      expect(artifactWriteRequest(input({ cwd: d, agent_id: "a1", tool_input: { file_path: "x.md" } }), dangling))
+        .toEqual({ callerAgentId: "a1", targetPath: join(d, "x.md"), projectRoot: null });
     } finally {
       stderr.mockRestore();
     }
@@ -652,10 +686,10 @@ describe("shouldBlockDirectEdit — panel-artifact admission (grammar-constraine
     expect(decide(null, "/proj/.claude/specs/slug/panel-runs/run-1/interview.md")).toBe("block");
   });
 
-  it("keeps the impl admission untouched: the request is irrelevant to it", () => {
+  it("admits by the roster only when the harness names no caller", () => {
     const impl = roster(entry("code-implementer-agent"));
     expect(shouldBlockDirectEdit("Edit", s, orchestrating, impl).kind).toBe("allow");
-    expect(shouldBlockDirectEdit("Edit", s, orchestrating, impl, { artifactWrite: request(null, "/etc/passwd") }).kind).toBe("allow");
+    expect(shouldBlockDirectEdit("Edit", s, orchestrating, impl, { artifactWrite: request(null, "/etc/passwd") }).kind).toBe("block");
   });
 
   it("both admissions share ONE roster probe", () => {

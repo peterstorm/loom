@@ -42,7 +42,7 @@ const callerEdit = (mode: CallerWriteMode | undefined) => shouldBlockDirectEdit(
   () => [entry("a-1", "code-implementer-agent")],
   {
     artifactWrite: { callerAgentId: "a-1", targetPath: `${PROJECT}/src/a.ts`, projectRoot: PROJECT },
-    implementationBinding: () => bound,
+    callerBinding: bound,
     callerWriteMode: () => mode,
   },
 );

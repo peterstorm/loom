@@ -223,18 +223,3 @@ export function ensureReadyImplementationBinding(
     return ready.ok ? bound : Object.freeze({ kind: "pending", reason: `the worktree of its attempt is not ready: ${ready.error}` });
   });
 }
-
-/** The observed (never published) binding of a rostered Agent. */
-export function observeImplementationBinding(sessionId: SessionId, agentId: AgentId): ImplementationBinding {
-  try {
-    const existing = snapshotImplementationAttemptSidecar(sessionId, agentId);
-    if (existing.kind === "authority-observed") {
-      return Object.freeze({ kind: "bound", authority: existing.sidecar.authority });
-    }
-    return existing.failure.kind === "missing-sidecar"
-      ? Object.freeze({ kind: "pending", reason: "exact implementation attempt not bound yet" })
-      : Object.freeze({ kind: "refused", reason: existing.failure.message });
-  } catch (error) {
-    return Object.freeze({ kind: "refused", reason: message(error) });
-  }
-}
