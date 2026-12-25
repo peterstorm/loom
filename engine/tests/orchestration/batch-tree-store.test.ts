@@ -11,12 +11,12 @@ import { refusal, value } from "../fixtures/parse-result";
 
 const no = (message: string) => ({ ok: false, error: { message } }) as const;
 
-/** A Run Directory in memory. `fails` names the operation that is refused. */
-function memoryRun(issued: string[], fails: { operation?: keyof BatchRun } = {}) {
+/** A Run Directory in memory. `fails` names the operation that is refused, and may narrow it to reads of a record or of the closed marker. */
+function memoryRun(issued: string[], fails: { operation?: keyof BatchRun; read?: RegExp } = {}) {
   const artifacts = new Map<string, Uint8Array>();
   const run: BatchRun = {
     readIssuedRequests: () => fails.operation === "readIssuedRequests" ? no("no roster") : { ok: true, value: issued.map((requestId) => ({ requestId })) },
-    readArtifactBytes: (path) => fails.operation === "readArtifactBytes" ? no("no artifact") : { ok: true, value: artifacts.get(path) ?? null },
+    readArtifactBytes: (path) => fails.operation === "readArtifactBytes" && (fails.read ?? /./).test(path) ? no("no artifact") : { ok: true, value: artifacts.get(path) ?? null },
     publishArtifactSet: async (staged) => {
       if (fails.operation === "publishArtifactSet") return no("no space");
       for (const { relativePath, bytes } of staged) artifacts.set(relativePath, Uint8Array.from(bytes));
@@ -78,8 +78,12 @@ describe("the tree a run's batches read", () => {
 });
 
 describe("a tree that cannot be kept or compared", () => {
-  it.each([["readIssuedRequests", "no roster"], ["readArtifactBytes", "no artifact"]] as const)("says why when %s fails", async (operation, reason) => {
-    const { run } = memoryRun(["r1"], { operation });
+  it.each([
+    ["readIssuedRequests", undefined, "no roster"],
+    ["readArtifactBytes", /closed/, "no artifact"],
+    ["readArtifactBytes", /[0-9a-f]{64}/, "no artifact"],
+  ] as const)("says why when %s fails for %s", async (operation, read, reason) => {
+    const { run } = memoryRun(["r1"], { operation, read });
     const tree = memoryTree();
     expect(changesSinceBatch(run, tree.observe)).toEqual({ kind: "not-compared", reason });
     expect(await keepBatchTree(run, requests("r1"), "/repo", tree.observe)).toBe(reason);
