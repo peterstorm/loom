@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AGY_WORKER_RECEIPT_FILE, verifyAgyWorkerReceipt } from "../../src/core/agy-worker-receipt";
@@ -131,9 +131,8 @@ describe("read-only agy worker boundary", () => {
   it("declares only read-only tools and disables default components and subagents", () => {
     const markdown = readOnlyAgyWorkerAgentMarkdown();
     expect(markdown).toContain(`name: ${AGY_WORKER_AGENT_NAME}`);
-    for (const tool of AGY_WORKER_READ_ONLY_TOOLS) {
-      expect(markdown).toContain(`  - ${tool}`);
-    }
+    // The search tools come from the plugin's server; agy refuses an agent that also lists them.
+    expect(markdown).toContain("tools:\n  - read_file\nexclude");
     expect(markdown).toContain("excludeDefaultComponents: true");
     expect(markdown).toContain("mainAgent: true");
     expect(markdown).toContain("subagent: false");
@@ -177,7 +176,7 @@ describe("read-only agy worker boundary", () => {
     expect(manifest).toMatchObject(AGY_WORKER_PLUGIN_MANIFEST);
     const hooks: unknown = JSON.parse(readFileSync(hooksPath, "utf8"));
     expect(hooks).toEqual(AGY_WORKER_HOOKS_MANIFEST);
-    expect(readFileSync(installedHookScriptPath, "utf8")).toBe(readOnlyAgyWorkerHookScript());
+    expect(readFileSync(installedHookScriptPath, "utf8")).toBe(readOnlyAgyWorkerHookScript(realpathSync(root)));
     expect(readFileSync(agentPath, "utf8")).toBe(readOnlyAgyWorkerAgentMarkdown());
     expect(existsSync(join(pluginDir, "agents", "..", "hooks.json"))).toBe(true);
     for (const event of HOOK_EVENTS) {
@@ -243,7 +242,7 @@ describe("read-only agy worker boundary", () => {
     const allowed = runHook(root, {
       hookEventName: "PreToolUse",
       conversationId: "conv-hook",
-      toolCall: { name: "read_file", args: { Path: "/tmp/in" } },
+      toolCall: { name: "read_file", args: { Path: join(root, "in") } },
     }, hookEnv);
     expect(allowed).toMatchObject({ status: 0, stdout: "{}" });
     const post = runHook(root, {
@@ -272,6 +271,34 @@ describe("read-only agy worker boundary", () => {
     });
     expect(records[2]).toMatchObject({ token: HOOK_TOKEN, toolName: "read_file", policy: "allow" });
     expect(records[3]).toMatchObject({ token: HOOK_TOKEN, toolName: "read_file", error: null });
+  });
+
+  it("hook denies a read outside the worktree, over which agy itself would end the run", () => {
+    const root = tempDir();
+    const elsewhere = tempDir();
+    writeFileSync(join(elsewhere, "secret"), "x");
+    writeFileSync(join(root, "in"), "x");
+    installReadOnlyAgyWorkerBoundary(root);
+    symlinkSync(join(elsewhere, "secret"), join(root, "link"));
+    const hookEnv = receiptEnv(tempDir());
+    const decisionOn = (args: unknown): string | undefined => (JSON.parse(runHook(root, {
+      hookEventName: "PreToolUse", conversationId: "conv-read", toolCall: { name: "read_file", args },
+    }, hookEnv).stdout) as { decision?: string }).decision;
+    for (const path of ["/etc/hostname", join(elsewhere, "secret"), join(root, "link"), join(root, "..", "x")]) expect(decisionOn({ Path: path })).toBe("deny");
+    for (const args of [{ Path: join(root, "in") }, { Path: join(root, "missing") }, { Path: "in" }, {}, null]) expect(decisionOn(args)).toBeUndefined();
+  });
+
+  it("starts its search server over the worktree and nothing else", () => {
+    const root = tempDir();
+    installReadOnlyAgyWorkerBoundary(root);
+    const pluginDir = join(root, ".agents", "plugins", AGY_WORKER_PLUGIN_NAME);
+    const { mcpServers } = JSON.parse(readFileSync(join(pluginDir, "mcp_config.json"), "utf8")) as { mcpServers: Record<string, { command: string; args: string[] }> };
+    expect(mcpServers).toEqual({ loom: { command: "node", args: [join(pluginDir, "scripts/worker-search.mjs"), root], tools: { search: { eager: true }, list_files: { eager: true } } } });
+    writeFileSync(join(root, "a.ts"), "x");
+    const listing = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_files", arguments: {} } };
+    const { stdout } = spawnSync(mcpServers.loom!.command, mcpServers.loom!.args, { input: `${JSON.stringify(listing)}\n`, encoding: "utf8" });
+    // The operator's repository holds no Loom plugin, so the worker is not shown one.
+    expect(JSON.parse(stdout)).toMatchObject({ result: { content: [{ text: join(root, "a.ts") }] } });
   });
 
   it("hook allows finish for structured-output runs while the agent does not declare it", () => {

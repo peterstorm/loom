@@ -5,28 +5,34 @@
  * workspace plugin. The agent declares only the read-only tools (plus `finish`
  * for `--json-schema` spawns) with
  * `excludeDefaultComponents: true`, disables subagents, and does not inherit
- * workspace or user MCP/customizations. agy enforces the `tools` allowlist, so
- * `invoke_subagent`, shell, write, network and MCP tools are not declared to
- * the model; the per-session settings file adds permission denies as a second
- * layer. The plugin hook adds a third layer: it denies tools outside the
+ * workspace or user MCP/customizations. Its search tools come from the one MCP
+ * server the plugin brings (`pi/agy-worker-search.mjs`), which reads only this
+ * worktree. agy enforces the `tools` allowlist, so `invoke_subagent`, shell,
+ * write, network and other MCP tools are not declared to the model; the
+ * per-session settings file adds permission denies as a second layer. The plugin hook adds a third layer: it denies tools outside the
  * allowlist and records a per-spawn receipt the parent verifies fail-closed.
  */
 
-import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
+  AGY_WORKER_BUILT_IN_TOOLS,
   AGY_WORKER_HOOK_ALLOWED_TOOLS,
+  AGY_WORKER_MCP_SERVER,
+  AGY_WORKER_PLUGIN_NAME,
   AGY_WORKER_READ_ONLY_TOOLS,
   AGY_WORKER_RECEIPT_FILE,
   AGY_WORKER_RECEIPT_VERSION,
 } from "../engine/src/core/agy-worker-receipt";
 
-export { AGY_WORKER_HOOK_ALLOWED_TOOLS, AGY_WORKER_READ_ONLY_TOOLS };
+export { AGY_WORKER_HOOK_ALLOWED_TOOLS, AGY_WORKER_PLUGIN_NAME, AGY_WORKER_READ_ONLY_TOOLS };
 
-export const AGY_WORKER_PLUGIN_NAME = "loom-agy-worker";
 export const AGY_WORKER_AGENT_NAME = "loom-agy-readonly";
 export const AGY_WORKER_HOOKS_FILE = "hooks.json";
 export const AGY_WORKER_HOOK_SCRIPT_PATH = "scripts/worker-hook.mjs";
+export const AGY_WORKER_SEARCH_SCRIPT_PATH = "scripts/worker-search.mjs";
+const SEARCH_SCRIPT_SOURCE = fileURLToPath(new URL("./agy-worker-search.mjs", import.meta.url));
 export const AGY_WORKER_RECEIPT_DIR_ENV = "LOOM_AGY_WORKER_RECEIPT_DIR";
 export const AGY_WORKER_RECEIPT_TOKEN_ENV = "LOOM_AGY_WORKER_RECEIPT_TOKEN";
 
@@ -55,8 +61,19 @@ export const AGY_WORKER_HOOKS_MANIFEST = Object.freeze({
   }),
 });
 
+/** The worker's search server, over `worktreeRoot` only. `eager` makes `agy` declare each tool to the model by name. */
+export const agyWorkerMcpConfig = (pluginDirectory: string, worktreeRoot: string) => Object.freeze({
+  mcpServers: Object.freeze({
+    [AGY_WORKER_MCP_SERVER]: Object.freeze({
+      command: "node",
+      args: Object.freeze([join(pluginDirectory, AGY_WORKER_SEARCH_SCRIPT_PATH), worktreeRoot]),
+      tools: Object.freeze({ search: Object.freeze({ eager: true }), list_files: Object.freeze({ eager: true }) }),
+    }),
+  }),
+});
+
 const AGENT_BODY = `You are a read-only Loom worker in an isolated disposable worktree.
-Follow the task instructions. Use only the declared read-only tools. Never write files, run commands, access the network or MCP, or invoke subagents.`;
+Follow the task instructions. Use only the declared read-only tools. Never write files, run commands, access the network, or invoke subagents.`;
 
 // `inheritCustomizations: false` blocks inherited hooks, so the agent explicitly
 // declares its trusted plugin hooks dependency; agy resolves the parent
@@ -65,7 +82,8 @@ Follow the task instructions. Use only the declared read-only tools. Never write
 const AGENT_HOOKS_DEPENDENCY = "../hooks.json";
 
 function declaredReadOnlyTools(options: AgyWorkerBoundaryOptions): readonly string[] {
-  return options.includeFinish === true ? AGY_WORKER_HOOK_ALLOWED_TOOLS : AGY_WORKER_READ_ONLY_TOOLS;
+  // The search server's tools are declared by its own configuration; named here, agy refuses to start.
+  return options.includeFinish === true ? [...AGY_WORKER_BUILT_IN_TOOLS, "finish"] : AGY_WORKER_BUILT_IN_TOOLS;
 }
 
 export function readOnlyAgyWorkerAgentMarkdown(options: AgyWorkerBoundaryOptions = {}): string {
@@ -93,10 +111,11 @@ export function readOnlyAgyWorkerAgentMarkdown(options: AgyWorkerBoundaryOptions
 }
 
 const AGY_WORKER_HOOK_SCRIPT_TEMPLATE = `#!/usr/bin/env node
-import { appendFileSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
 
 const ALLOWED_TOOLS = new Set(__ALLOWED_TOOLS__);
+const WORKTREE_ROOT = __WORKTREE_ROOT__;
 const RECEIPT_DIR = process.env.__RECEIPT_DIR_ENV__ ?? "";
 const RECEIPT_TOKEN = process.env.__RECEIPT_TOKEN_ENV__ ?? "";
 const RECEIPT_FILE = __RECEIPT_FILE__;
@@ -144,6 +163,22 @@ function toolNameOf(payload) {
   return typeof legacyName === "string" ? legacyName : "";
 }
 
+/** Why the call is refused, or null. A read outside the worktree is refused here, since agy itself ends the whole run over one. */
+function refusalOf(toolName, payload) {
+  if (!ALLOWED_TOOLS.has(toolName)) return toolName + " is not in the read-only worker tool allowlist";
+  const args = payload.toolCall !== null && typeof payload.toolCall === "object" ? payload.toolCall.args : null;
+  const path = args !== null && typeof args === "object" ? args.Path ?? args.AbsolutePath : null;
+  if (toolName !== "read_file" || typeof path !== "string" || !isAbsolute(path)) return null;
+  let real = path;
+  try {
+    real = realpathSync(path);
+  } catch {
+    // A file that does not exist is read_file's to report.
+  }
+  const from = relative(WORKTREE_ROOT, real);
+  return from === ".." || from.startsWith(".." + sep) || isAbsolute(from) ? path + " is outside the worktree " + WORKTREE_ROOT : null;
+}
+
 function handle(event, payload) {
   const conversationId = conversationIdOf(payload);
   let record;
@@ -153,10 +188,11 @@ function handle(event, payload) {
   } else if (event === "PreToolUse") {
     const toolName = toolNameOf(payload);
     if (toolName.length === 0) throw new Error("PreToolUse payload is missing a tool name");
-    if (ALLOWED_TOOLS.has(toolName)) {
+    const refusal = refusalOf(toolName, payload);
+    if (refusal === null) {
       record = { event, conversationId, toolName, policy: "allow", reason: null };
     } else {
-      const reason = "LOOM_AGY_WORKER_POLICY_DENY: " + toolName + " is not in the read-only worker tool allowlist";
+      const reason = "LOOM_AGY_WORKER_POLICY_DENY: " + refusal;
       record = { event, conversationId, toolName, policy: "deny", reason };
       response = { decision: "deny", reason };
     }
@@ -201,8 +237,10 @@ try {
 }
 `;
 
-export function readOnlyAgyWorkerHookScript(): string {
+export function readOnlyAgyWorkerHookScript(worktreeRoot: string): string {
   return AGY_WORKER_HOOK_SCRIPT_TEMPLATE
+    // A function, so that a $ in the path is not read as a replacement pattern.
+    .replace("__WORKTREE_ROOT__", () => JSON.stringify(worktreeRoot))
     .replace("__ALLOWED_TOOLS__", JSON.stringify(AGY_WORKER_HOOK_ALLOWED_TOOLS))
     .replace("__RECEIPT_DIR_ENV__", AGY_WORKER_RECEIPT_DIR_ENV)
     .replace("__RECEIPT_TOKEN_ENV__", AGY_WORKER_RECEIPT_TOKEN_ENV)
@@ -224,7 +262,7 @@ function assertDirectoryOrAbsent(path: string): void {
 
 /** Install the trusted read-only plugin and agent into a disposable worktree root. */
 export function installReadOnlyAgyWorkerBoundary(worktreeRoot: string, options: AgyWorkerBoundaryOptions = {}): void {
-  const root = resolve(worktreeRoot);
+  const root = realpathSync.native(resolve(worktreeRoot));
   const agentsDirectory = join(root, ".agents");
   const pluginsDirectory = join(agentsDirectory, "plugins");
   const pluginDirectory = join(pluginsDirectory, AGY_WORKER_PLUGIN_NAME);
@@ -238,7 +276,9 @@ export function installReadOnlyAgyWorkerBoundary(worktreeRoot: string, options: 
     join(pluginDirectory, AGY_WORKER_HOOKS_FILE),
     `${JSON.stringify(AGY_WORKER_HOOKS_MANIFEST, null, 2)}\n`,
   );
-  writeFileSync(join(pluginDirectory, AGY_WORKER_HOOK_SCRIPT_PATH), readOnlyAgyWorkerHookScript());
+  writeFileSync(join(pluginDirectory, AGY_WORKER_HOOK_SCRIPT_PATH), readOnlyAgyWorkerHookScript(root));
+  copyFileSync(SEARCH_SCRIPT_SOURCE, join(pluginDirectory, AGY_WORKER_SEARCH_SCRIPT_PATH));
+  writeFileSync(join(pluginDirectory, "mcp_config.json"), `${JSON.stringify(agyWorkerMcpConfig(pluginDirectory, root), null, 2)}\n`);
   writeFileSync(
     join(pluginDirectory, "agents", `${AGY_WORKER_AGENT_NAME}.md`),
     readOnlyAgyWorkerAgentMarkdown(options),

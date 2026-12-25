@@ -5,11 +5,9 @@ import { createAgyTestEnv } from "../fixtures/agy-test-env";
 import { writeFakeAgy } from "../fixtures/fake-agy";
 import {
   buildAgyArgs,
-  defaultTimeoutMs,
   findGlobalAgyHookEntries,
   findWorkspaceHookEntries,
   normalizeAgyOutput,
-  parseDurationMs,
   runAgyWorker,
   stripWorkspaceAgentHooks,
   type AgyProgress,
@@ -18,8 +16,10 @@ import {
   AGY_WORKER_RECEIPT_DIR_ENV,
   AGY_WORKER_RECEIPT_TOKEN_ENV,
 } from "../../../pi/agy-worker-boundary";
+import { CLI_LIMITS } from "../../../pi/cli-process";
 
 const env = createAgyTestEnv();
+const ROUTE = { model: "gemini-test", effort: "low" };
 
 const tempDir = (): string => env.tempDir();
 const setTestEnv = (key: string, value: string | undefined): void => env.setEnv(key, value);
@@ -27,25 +27,13 @@ const setTestEnv = (key: string, value: string | undefined): void => env.setEnv(
 afterEach(() => env.cleanup());
 
 describe("agy worker pure parsing", () => {
-  it("parses agy duration strings and derives outer deadlines", () => {
-    expect(parseDurationMs("45s")).toBe(45_000);
-    expect(parseDurationMs("1.5m")).toBe(90_000);
-    expect(parseDurationMs("2h")).toBe(7_200_000);
-    expect(parseDurationMs("250ms")).toBe(250);
-    expect(parseDurationMs("0s")).toBe(0);
-    expect(parseDurationMs("soon")).toBeNull();
-    expect(defaultTimeoutMs("60s")).toBe(75_000);
-    expect(defaultTimeoutMs("0s")).toBe(600_000);
-    expect(defaultTimeoutMs("invalid")).toBe(150_000);
-  });
-
   it("builds the pinned stream-json headless worker command", () => {
-    const defaults = buildAgyArgs({ prompt: "do it" });
+    const defaults = buildAgyArgs({ prompt: "do it", model: "gemini-4-hydrogen", effort: "low" });
     expect(defaults).toEqual([
       "-p", "do it",
       "--output-format", "stream-json",
-      "--print-timeout", "60s",
-      "--model", "gemini-4-hydrogen-low",
+      "--print-timeout", "0s",
+      "--model", "gemini-4-hydrogen",
       "--effort", "low",
       "--dangerously-skip-permissions",
       "--disable-slash-commands",
@@ -376,7 +364,6 @@ describe("agy worker shell", () => {
       printTimeout: "5s",
       schema: "{\"type\":\"object\"}",
       settingsPath,
-      timeoutMs: 5_000,
       onProgress: (progress) => updates.push(progress),
     });
 
@@ -413,6 +400,7 @@ describe("agy worker shell", () => {
       agyBin: fake,
       prompt: "env task",
       cwd: dir,
+      ...ROUTE,
       extraEnv: {
         [AGY_WORKER_RECEIPT_DIR_ENV]: receiptDir,
         [AGY_WORKER_RECEIPT_TOKEN_ENV]: token,
@@ -435,7 +423,7 @@ describe("agy worker shell", () => {
     const dir = tempDir();
     const fake = writeFakeAgy(dir);
     setTestEnv("FAKE_AGY_MODE", "soft-denied");
-    const result = await runAgyWorker({ agyBin: fake, prompt: "deny", cwd: dir });
+    const result = await runAgyWorker({ agyBin: fake, prompt: "deny", cwd: dir, ...ROUTE });
     expect(result.outcome).toBe("soft_denied");
     expect(result.ok).toBe(false);
     expect(result.deniedActions).toHaveLength(1);
@@ -446,7 +434,7 @@ describe("agy worker shell", () => {
     const dir = tempDir();
     const fake = writeFakeAgy(dir);
     setTestEnv("FAKE_AGY_MODE", "sleep");
-    const result = await runAgyWorker({ agyBin: fake, prompt: "sleep", cwd: dir, timeoutMs: 150 });
+    const result = await runAgyWorker({ agyBin: fake, prompt: "sleep", cwd: dir, ...ROUTE, limits: { ...CLI_LIMITS, totalMs: 150 } });
     expect(result.outcome).toBe("timeout");
     expect(result.timedOut).toBe(true);
     expect(result.error).toBe("agy worker exceeded outer timeout");
@@ -454,7 +442,7 @@ describe("agy worker shell", () => {
 
   it("reports spawn failures as errors without throwing", async () => {
     const dir = tempDir();
-    const result = await runAgyWorker({ agyBin: join(dir, "missing-agy"), prompt: "x", cwd: dir });
+    const result = await runAgyWorker({ agyBin: join(dir, "missing-agy"), prompt: "x", cwd: dir, ...ROUTE });
     expect(result.outcome).toBe("error");
     expect(result.ok).toBe(false);
     expect(result.error).toContain("ENOENT");
@@ -467,7 +455,7 @@ describe("agy worker shell", () => {
     setTestEnv("FAKE_AGY_LOG", log);
     const controller = new AbortController();
     controller.abort();
-    const result = await runAgyWorker({ agyBin: fake, prompt: "x", cwd: dir, signal: controller.signal });
+    const result = await runAgyWorker({ agyBin: fake, prompt: "x", cwd: dir, ...ROUTE, signal: controller.signal });
     expect(result.outcome).toBe("error");
     expect(result.error).toBe("agy worker aborted");
     expect(result.progress).toEqual([]);

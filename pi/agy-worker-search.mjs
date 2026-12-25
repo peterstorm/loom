@@ -1,0 +1,155 @@
+#!/usr/bin/env node
+/**
+ * The two search tools of a read-only `agy` worker, as an MCP server on
+ * standard input and output. `agy` 1.6 has none of its own left: it searches by
+ * running shell commands, which a read-only worker must not do.
+ *
+ * It is copied into the worker's disposable worktree and reads only below the
+ * folder it is started with. Symbolic links are never followed, so a link in
+ * the repository cannot lead it out.
+ */
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const MAX_FILES = 50_000;
+const MAX_FILE_BYTES = 2_000_000;
+const MAX_LISTED = 1_000;
+const MAX_MATCHES = 200;
+const MAX_LINE = 400;
+const SKIPPED_DIRECTORIES = new Set([".git", "node_modules"]);
+/** The plugin this copy was installed with. It is Loom's, not the repository's, so the worker must not find it there. */
+const OWN_PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)));
+
+/** `glob` as a pattern over a path with forward slashes; without a slash it is matched against the file's name. */
+export function globPattern(glob) {
+  let source = "";
+  for (let at = 0; at < glob.length; at += 1) {
+    const char = glob[at];
+    if (glob.startsWith("**/", at)) { source += "(?:.*/)?"; at += 2; }
+    else if (glob.startsWith("**", at)) { source += ".*"; at += 1; }
+    else if (char === "*") source += "[^/]*";
+    else if (char === "?") source += "[^/]";
+    else if (char === "{" && glob.includes("}", at)) {
+      const end = glob.indexOf("}", at);
+      source += `(?:${glob.slice(at + 1, end).split(",").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\*/g, "[^/]*")).join("|")})`;
+      at = end;
+    } else source += char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(glob.includes("/") ? `^${source}$` : `(?:^|/)${source}$`);
+}
+
+/** The path a tool call names, inside `root`; throws for one outside it. */
+export function insideRoot(root, path) {
+  const target = resolve(root, path === undefined || path === "" ? "." : String(path));
+  const real = realpathSync(target);
+  const from = relative(root, real);
+  if (from === ".." || from.startsWith(`..${sep}`) || isAbsolute(from)) throw new Error(`${path} is outside the worktree`);
+  return real;
+}
+
+/** Every regular file at or below `start`, in name order. */
+export function filesBelow(start) {
+  if (lstatSync(start).isFile()) return [start];
+  const files = [];
+  const walk = (directory) => {
+    const entries = readdirSync(directory, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+    for (const entry of entries) {
+      if (files.length >= MAX_FILES) return;
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) { if (!SKIPPED_DIRECTORIES.has(entry.name) && path !== OWN_PLUGIN) walk(path); }
+      else if (entry.isFile()) files.push(path);
+    }
+  };
+  walk(start);
+  return files;
+}
+
+const slashed = (root, path) => relative(root, path).split(sep).join("/");
+
+/** The files the call's `path` and `glob` select, by absolute path. */
+function selected(root, { path, glob }) {
+  const files = filesBelow(insideRoot(root, path));
+  const pattern = glob === undefined || glob === "" ? null : globPattern(String(glob));
+  return pattern === null ? files : files.filter((file) => pattern.test(slashed(root, file)));
+}
+
+export function listFiles(root, args) {
+  const files = selected(root, args);
+  if (files.length === 0) return "No files.";
+  const rest = files.length - MAX_LISTED;
+  return files.slice(0, MAX_LISTED).join("\n") + (rest > 0 ? `\n(${rest} more files; narrow path or glob)` : "");
+}
+
+export function search(root, args) {
+  if (typeof args.pattern !== "string" || args.pattern === "") throw new Error("pattern must be a regular expression");
+  const pattern = new RegExp(args.pattern, args.ignore_case === true ? "iu" : "u");
+  const matches = [];
+  for (const file of selected(root, args)) {
+    if (lstatSync(file).size > MAX_FILE_BYTES) continue;
+    const text = readFileSync(file, "utf8");
+    if (text.includes("\0")) continue;
+    for (const [index, line] of text.split("\n").entries()) {
+      if (!pattern.test(line)) continue;
+      if (matches.length === MAX_MATCHES) return `${matches.join("\n")}\n(more matches; narrow path, glob or pattern)`;
+      matches.push(`${file}:${index + 1}: ${line.slice(0, MAX_LINE)}`);
+    }
+  }
+  return matches.length === 0 ? "No matches." : matches.join("\n");
+}
+
+const where = {
+  path: { type: "string", description: "Folder or file to look in; the whole worktree when left out" },
+  glob: { type: "string", description: "Only files that match, for example *.ts or src/**/*.ts" },
+};
+const TOOLS = {
+  search: {
+    run: search,
+    description: "Search the text of the worktree's files, line by line, with a regular expression. Returns path:line: text.",
+    inputSchema: {
+      type: "object",
+      properties: { pattern: { type: "string", description: "JavaScript regular expression" }, ...where, ignore_case: { type: "boolean" } },
+      required: ["pattern"],
+    },
+  },
+  list_files: { run: listFiles, description: "List the worktree's files, by absolute path.", inputSchema: { type: "object", properties: where } },
+};
+
+/** The answer to one MCP message, or null for a notification. */
+export function answer(root, { id, method, params }) {
+  if (id === undefined) return null;
+  const reply = (result) => ({ jsonrpc: "2.0", id, result });
+  switch (method) {
+    case "initialize":
+      return reply({ protocolVersion: params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "loom", version: "1" } });
+    case "ping": return reply({});
+    case "tools/list":
+      return reply({ tools: Object.entries(TOOLS).map(([name, { description, inputSchema }]) => ({ name, description, inputSchema, annotations: { readOnlyHint: true } })) });
+    case "tools/call": {
+      const tool = Object.hasOwn(TOOLS, params?.name) ? TOOLS[params.name] : null;
+      const said = (text, isError) => reply({ content: [{ type: "text", text }], ...(isError ? { isError } : {}) });
+      if (tool === null) return said(`Unknown tool ${params?.name}`, true);
+      try {
+        return said(tool.run(root, params.arguments ?? {}), false);
+      } catch (error) {
+        return said(error instanceof Error ? error.message : String(error), true);
+      }
+    }
+    default: return { jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown method ${method}` } };
+  }
+}
+
+function serve(root) {
+  let partial = "";
+  process.stdin.setEncoding("utf8").on("data", (chunk) => {
+    const lines = (partial + chunk).split("\n");
+    partial = lines.pop();
+    for (const line of lines) {
+      if (line.trim() === "") continue;
+      const reply = answer(root, JSON.parse(line));
+      if (reply !== null) process.stdout.write(`${JSON.stringify(reply)}\n`);
+    }
+  });
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) serve(realpathSync(process.argv[2]));

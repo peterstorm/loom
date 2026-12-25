@@ -149,8 +149,8 @@
         "run",
         "test:report",
         "--",
-        "tests/pi/agy-worker-brief.test.ts",
-        "tests/pi/agy-worker-e2e.test.ts",
+        "tests/pi/cli-worker-brief.test.ts",
+        "tests/pi/cli-worker-e2e.test.ts",
         "--outputFile=../.loom/completion-reports/agy-worker-brief-repair.xml"
       ],
       "cwd": "engine",

@@ -32,7 +32,7 @@ const SPAWN_AUTHORITY_ALLOWLIST: Readonly<Record<string, string>> = Object.freez
   "engine/src/orchestration/process-listing.ts":
     "asks `ps` (fixed columns, no shell) for every process's group, start and memory, on a system without /proc",
   "pi/interactive-subagent.ts": "spawns the Pi RPC subagent child process",
-  "pi/agy-worker.ts": "spawns the headless agy worker child process",
+  "pi/cli-process.ts": "spawns the headless CLI backends, `agy` and `claude`, as worker child processes",
   "engine/src/utils/served-model-probe.ts":
     "runs a provider's `!command` apiKey from Pi's models.json exactly as Pi does (default shell), and the bounded synchronous `GET {baseUrl}/models` child that lists a served provider's model",
   "engine/src/handlers/type-diagnostics-runner.ts":

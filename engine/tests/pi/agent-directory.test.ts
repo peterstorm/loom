@@ -142,21 +142,4 @@ describe("the extension factory's definition port", () => {
     expect(secondRefusal).toContain(`cannot read generated agent ${piAgentDefinitionPath(second, "code-reviewer")}`);
     expect(secondRefusal).not.toContain(first);
   }, 30_000);
-
-  it("refuses a loom_agy_worker spawn naming an implementation agent before definition admission", async () => {
-    const refusal = await spawnRefusalUnder(
-      join(root, "pi-agent-agy-policy"),
-      { agent: "code-implementer-agent", task: "Implement it" },
-      "loom_agy_worker",
-    );
-    expect(refusal).toContain("loom_agy_worker refuses implementation agent");
-    expect(refusal).toContain("use subagent");
-  });
-
-  it("runs Spawn Admission over the loom_agy_worker definition identity", async () => {
-    const agentDirectory = join(root, "pi-agent-agy-admission");
-    const refusal = await spawnRefusalUnder(agentDirectory, { agent: "code-reviewer", task: "Review the change" }, "loom_agy_worker");
-    expect(refusal).toContain("must be rendered from active Loom package");
-    expect(refusal).toContain(`cannot read generated agent ${piAgentDefinitionPath(agentDirectory, "code-reviewer")}`);
-  }, 30_000);
 });

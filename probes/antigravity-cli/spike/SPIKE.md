@@ -23,6 +23,13 @@
 > `engine/src/core/agy-worker-routing.ts`,
 > `engine/src/core/agy-worker-receipt.ts`, `pi/subagent-result-route.ts`, and
 > `engine/tests/pi/agy-worker-e2e.test.ts`.
+> **Since then (2026-12-25):** the tool this log ends with, `loom_agy_worker`,
+> is gone. `agy` is now a backend of Pi's own `subagent` tool, see
+> [ADR-0181](../../../docs/adr/ADR-0181-agy-and-claude-run-read-only-subagents.md).
+> In agy 1.6.1 the built-in `list_dir`, `find_by_name` and `grep_search` no
+> longer work, so the worker plugin brings its own search server
+> (`pi/agy-worker-search.mjs`). `agy-worker-tool.ts` and
+> `agy-worker-routing.ts`, named below, no longer exist.
 > **Probe context:** `../REPORT.md`, `../recordings/` (agy 1.5.32 contract).
 
 ## Decisions locked for this spike

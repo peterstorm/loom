@@ -100,11 +100,7 @@ import {
   LOOM_INTERACTIVE_SUBAGENT_TOOL,
   registerInteractiveSubagentTool,
 } from "./interactive-subagent";
-import {
-  LOOM_AGY_WORKER_TOOL,
-  agyWorkerPolicyRefusalForInput,
-  registerAgyWorkerTool,
-} from "./agy-worker-tool";
+import { registerCliWorkerPort } from "./cli-worker-port";
 import { observeSpawnBatchGraph } from "./spawn-graph";
 import { renderTaskImplementationBrief } from "../engine/src/orchestration/implementation-brief";
 import { installedLoomPackageRoot } from "../engine/src/utils/loom-package-root";
@@ -169,8 +165,7 @@ const PI_RESOURCE_CACHE = join(resolvePiAgentDirectory(process.env, homedir()), 
 const writeStderrLine = (line: string): void => { process.stderr.write(`${line}\n`); };
 const isPiSpawnTool = (toolName: string): boolean =>
   toolName === "subagent" ||
-  toolName === LOOM_INTERACTIVE_SUBAGENT_TOOL ||
-  toolName === LOOM_AGY_WORKER_TOOL;
+  toolName === LOOM_INTERACTIVE_SUBAGENT_TOOL;
 
 /**
  * Fail-closed path existence check. Returns `true` (assume active) for any
@@ -281,7 +276,6 @@ export default function (
   // under test may select a different PI_CODING_AGENT_DIR.
   const piAgentDir = resolvePiAgentDirectory(process.env, homedir());
   registerInteractiveSubagentTool(pi, PACKAGE_ROOT, piAgentDir);
-  registerAgyWorkerTool(pi, piAgentDir);
   // The per-factory session aggregates every handler below shares.
   const parentSessions = createPiParentSessions();
   const childWriteGrants = createPiChildWriteGrants();
@@ -309,10 +303,9 @@ export default function (
   });
   const reviewWitnesses = createTrustedReviewWitnesses();
   publishLoomReviewAuthorityBridge(globalThis, { verify: reviewWitnesses.verify });
-  const emissionLaunchBridge = registerPiEmissionLaunchBridge(
-    pi.events as unknown as PiSubagentLaunchEventBus | undefined,
-    observeCheckout,
-  );
+  const launcherEvents = pi.events as unknown as PiSubagentLaunchEventBus | undefined;
+  const emissionLaunchBridge = registerPiEmissionLaunchBridge(launcherEvents, observeCheckout);
+  registerCliWorkerPort(launcherEvents);
 
   // ─── Resource Discovery ───────────────────────────────────────────────
   // The package.json "pi" manifest declares NO raw skills or prompt
@@ -393,12 +386,6 @@ export default function (
           captureLoomRuntimeIdentity(PACKAGE_ROOT),
         );
         if (!compatibility.ok) return { block: true, reason: compatibility.message };
-      }
-
-      if (event.toolName === LOOM_AGY_WORKER_TOOL) {
-        currentGuard = "agy-worker-agent-policy";
-        const refusal = agyWorkerPolicyRefusalForInput(event.input);
-        if (refusal !== null) return { block: true, reason: `BLOCKED: ${refusal}` };
       }
 
       const sessionId = ctx.sessionManager.getSessionId() ?? "unknown";

@@ -19,11 +19,19 @@ export const AGY_WORKER_RECEIPT_VERSION = 1;
 export const AGY_WORKER_RECEIPT_FILE = "receipt.jsonl";
 export const AGY_WORKER_RECEIPT_MAX_BYTES = 1_048_576;
 
+/** The worker plugin, its MCP server, and the names `agy` gives that server's tools: `mcp_<plugin>_<server>_<tool>`. */
+export const AGY_WORKER_PLUGIN_NAME = "loom-agy-worker";
+export const AGY_WORKER_MCP_SERVER = "loom";
+export const AGY_WORKER_SEARCH_TOOL = `mcp_${AGY_WORKER_PLUGIN_NAME}_${AGY_WORKER_MCP_SERVER}_search` as const;
+export const AGY_WORKER_LIST_TOOL = `mcp_${AGY_WORKER_PLUGIN_NAME}_${AGY_WORKER_MCP_SERVER}_list_files` as const;
+
+/** The one built-in tool a worker declares. `agy` 1.6 dropped `list_dir`, `find_by_name` and `grep_search` without an error. */
+export const AGY_WORKER_BUILT_IN_TOOLS = Object.freeze(["read_file"] as const);
+
 export const AGY_WORKER_READ_ONLY_TOOLS = Object.freeze([
-  "read_file",
-  "list_dir",
-  "find_by_name",
-  "grep_search",
+  ...AGY_WORKER_BUILT_IN_TOOLS,
+  AGY_WORKER_SEARCH_TOOL,
+  AGY_WORKER_LIST_TOOL,
 ] as const);
 
 export const AGY_WORKER_HOOK_ALLOWED_TOOLS = Object.freeze([
@@ -73,7 +81,6 @@ export type AgyWorkerReceiptErrorKind =
   | "invalid-expectation"
   | "token-mismatch"
   | "hook-error"
-  | "policy-violation"
   | "disallowed-tool"
   | "conversation-mismatch"
   | "missing-session-start"
@@ -311,20 +318,13 @@ function hookAndToolPolicyFailure(records: readonly AgyWorkerReceiptRecord[]): A
   if (hookError !== undefined) {
     return receiptError("hook-error", `agy worker hook reported an error: ${hookError.message}`);
   }
-  const denied = records.find(
-    (record): record is Extract<AgyWorkerReceiptRecord, { event: "PreToolUse"; policy: "deny" }> =>
-      record.event === "PreToolUse" && record.policy === "deny",
-  );
-  if (denied !== undefined) {
-    return receiptError(
-      "policy-violation",
-      `agy worker hook denied tool ${JSON.stringify(denied.toolName)}: ${denied.reason}`,
-    );
-  }
+  // A call the hook denied never ran (agy then reports no PostToolUse), so it proves the boundary and
+  // is no breach of it. A breach is any other tool that the hook let through or that ran.
   const allowed = new Set<string>(AGY_WORKER_HOOK_ALLOWED_TOOLS);
   const disallowed = records.find(
     (record): record is Extract<AgyWorkerReceiptRecord, { event: "PreToolUse" | "PostToolUse" }> =>
-      (record.event === "PreToolUse" || record.event === "PostToolUse") && !allowed.has(record.toolName),
+      ((record.event === "PreToolUse" && record.policy === "allow") || record.event === "PostToolUse") &&
+      !allowed.has(record.toolName),
   );
   if (disallowed !== undefined) {
     return receiptError(
