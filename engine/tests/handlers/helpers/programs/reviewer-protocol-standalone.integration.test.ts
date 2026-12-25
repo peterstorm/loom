@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { buildContextPacket, encodeByteSection } from "../../../../src/core/context-packets";
 import { captureKey } from "../../../../src/core/harness-capture";
 import { lowerModelProfile, resolveAgentPolicy, resolveModelProfile } from "../../../../src/core/model-profiles";
@@ -282,7 +283,10 @@ describe("standalone registered protocol delivery and publication", () => {
       role: first!.role, requestId: first!.requestId, transcript: first!.outputSlot.path,
       open: { kind: "findings", unreadable: 0, findings: [{ severity: "critical", location: { file: "src/a.ts", line: 1 }, claim }] },
     }] } });
-    expect(await resume(p.root, handle)).toEqual(done);
+    // This project keeps its transcripts in the reviewed tree, so the finished run names them, once (ADR-0181).
+    const { treeChanges, ...settled } = z.looseObject({ treeChanges: z.unknown() }).parse(done);
+    expect(treeChanges).toMatchObject({ kind: "changed", changes: [{ path: expect.stringContaining("tool-outputs-") }, { path: expect.stringContaining("tool-outputs-") }] });
+    expect(await resume(p.root, handle)).toEqual(settled);
     const inspected = await collectedChild("bun", [cli, "helper", "orchestration", "inspect", "--runs-root", p.runsRoot, "--run", "run.current"], { cwd: p.root, env: facadeParentEnvironment("pi", p.root) }, "");
     expect(inspected.stdout).toContain(`- [critical] src/a.ts:1 — ${claim} (${first!.role}, ${first!.outputSlot.path})`);
   }, 60_000);

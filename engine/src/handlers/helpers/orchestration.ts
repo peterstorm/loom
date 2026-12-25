@@ -189,6 +189,7 @@ import {
   isNonEmpty,
   parseEffectId,
   type AgentRequestAuthority,
+  nonEmpty,
   type DomainResult,
   type EffectIntent,
 } from "../../core/orchestration-contract";
@@ -237,8 +238,8 @@ import { advisoryDecisionApproved, waveAdvisoryApprovalRefusal, waveGateDecision
 import { advisoryDispositionOperation } from "./advisory-disposition";
 import { parseUserDecision } from "../../core/user-decision";
 import { summaryWithUnanswered, withUnansweredFindings } from "../../orchestration/unanswered-findings";
-import { changesSinceBatch, closeBatchTrees, keepBatchTree, observeRepositoryTree, type ObserveTree } from "../../orchestration/batch-tree-store";
-import type { TreeChangeReport } from "../../core/batch-tree";
+import { observeRepositoryTree, settleBatchTree, type ObserveTree } from "../../orchestration/batch-tree-store";
+import type { PrintedStep, TreeChangeReport } from "../../core/batch-tree";
 import { parseBoundedReviewerJson } from '../../core/reviewer-protocol';
 import { parseOrchestrationOperation, type OrchestrationOperation } from "./orchestration-operations";
 import { remediateOperation } from "./remediate-implementation-escalation";
@@ -1417,33 +1418,42 @@ export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, 
 }
 
 /** A path in the repository a run's agents read: a Wave Gate's own, wherever it is resumed from, and for any other program `repository`. */
-function batchRepository(handle: RunDirHandle, repository: string): string {
+function batchRepository(handle: RunDirHandle, repository: string): DomainResult<string, string> {
   const stored = handle.readProgramRegistration(STANDALONE_LINEAGE_LIMITS.retainedBytes);
-  const registered = stored.ok && stored.value !== null ? parseRegisteredFacadeProgram(stored.value) : null;
-  return registered?.kind === "registered" && registered.program.kind === "wave-gate" ? handle.runDirectory : repository;
+  if (!stored.ok) return { ok: false, error: stored.error.message };
+  return match(parseRegisteredFacadeProgram(stored.value))
+    .returnType<DomainResult<string, string>>()
+    .with({ kind: "invalid" }, ({ message }) => ({ ok: false, error: message }))
+    .with({ kind: "registered", program: { kind: "wave-gate" } }, () => ({ ok: true, value: handle.runDirectory }))
+    .with({ kind: P.union("registered", "unclaimed") }, () => ({ ok: true, value: repository }))
+    .exhaustive();
 }
+
+const printedStep = (action: FacadeAction): PrintedStep =>
+  match(action)
+    .returnType<PrintedStep>()
+    .with({ kind: "spawn-batch" }, ({ requests }) => {
+      const sent = nonEmpty(requests.map(({ authority: { requestId, role } }) => ({ requestId, role })));
+      return sent === null ? { kind: "waits" } : { kind: "sends", requests: sent };
+    })
+    .with({ kind: "done" }, () => ({ kind: "finishes" }))
+    .with({ kind: P.union("await-user", "blocked") }, () => ({ kind: "waits" }))
+    .exhaustive();
 
 /**
  * `action` as printed, with what changed in the repository since the run's last
- * batch went out, when anything did (ADR-0181). A new batch is what the next
- * action is compared with, and a finished run compares nothing more. A record
- * that could not be kept is said on stderr; the action stands.
+ * batch went out, when anything did (ADR-0181). An entry that could not be kept
+ * is said on stderr too; the action stands.
  */
 async function withTreeChanges(
   handle: RunDirHandle,
   action: FacadeAction,
   emission: Emission,
   repository: string,
-): Promise<FacadeAction | (FacadeAction & Readonly<{ treeChanges: TreeChangeReport }>)> {
-  const treeChanges = changesSinceBatch(handle, emission.observeTree);
-  const notKept = await match(action)
-    .with({ kind: "spawn-batch" }, ({ requests }) =>
-      keepBatchTree(handle, requests.map(({ authority }) => ({ requestId: authority.requestId, role: authority.role })), batchRepository(handle, repository), emission.observeTree))
-    .with({ kind: "done" }, () => closeBatchTrees(handle))
-    .with({ kind: P.union("await-user", "blocked") }, () => Promise.resolve(null))
-    .exhaustive();
+): Promise<FacadeAction & Readonly<{ treeChanges?: TreeChangeReport }>> {
+  const { report, notKept } = await settleBatchTree(handle, printedStep(action), () => batchRepository(handle, repository), emission.observeTree);
   if (notKept !== null) emission.output.stderr(`${JSON.stringify({ kind: "batch-tree-not-recorded", runId: handle.runId, reason: notKept })}\n`);
-  return treeChanges === null ? action : { ...action, treeChanges };
+  return report === null ? action : { ...action, treeChanges: report };
 }
 
 /** `action` as printed to `parent`: a spawn batch also carries `parent`'s

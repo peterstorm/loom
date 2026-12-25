@@ -147,8 +147,8 @@ Any action may carry `treeChanges`
 files of the repository that changed after the requests in `whileOut` were sent
 out. Those agents only read, so look at each file. Undo one that nobody meant to
 change, and never commit it; when it may be the user's own work, ask. Tell the
-user what you found. With `kind: "not-compared"`, report its reason and run
-`git status` yourself.
+user what you found. With `kind: "not-compared"` the engine cannot tell: report
+its reason, and compare `git status` before and after the batch yourself.
 
 After a complete batch:
 

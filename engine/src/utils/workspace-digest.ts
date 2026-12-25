@@ -159,9 +159,12 @@ function excluded(path: string, completionReports: ReadonlySet<string>): boolean
     completionReports.has(path);
 }
 
+/** Which listed paths an observation leaves out. It is asked before a path is parsed or read: Git lists a nested worktree as one directory, which is no path of a file. */
+type LeaveOut = (path: string) => boolean;
+
 function parseListedPaths(
   bytes: Buffer,
-  completionReports: ReadonlySet<string>,
+  leaveOut: LeaveOut,
 ): WorkspaceDigestResult<readonly ReviewPath[]> {
   const byPath = new Set<ReviewPath>();
   const errors: string[] = [];
@@ -175,9 +178,10 @@ function parseListedPaths(
       errors.push(`git path ${index} is not UTF-8: ${causeMessage(cause)}`);
       continue;
     }
+    if (leaveOut(decoded.replace(/\/$/u, ""))) continue;
     const parsed = parseReviewPath(decoded, `git path ${index}`);
-    if (!parsed.ok) errors.push(...parsed.errors);
-    else if (!excluded(parsed.value, completionReports)) byPath.add(parsed.value);
+    if (parsed.ok) byPath.add(parsed.value);
+    else errors.push(...parsed.errors);
   }
   return errors.length === 0
     ? success(Object.freeze([...byPath].sort(compareStrings)))
@@ -186,10 +190,10 @@ function parseListedPaths(
 
 function listWorkspacePaths(
   root: CanonicalRepositoryRoot,
-  completionReports: ReadonlySet<string>,
+  leaveOut: LeaveOut,
 ): WorkspaceDigestResult<readonly ReviewPath[]> {
   const listed = runGit(root, "list-paths", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
-  return listed.ok ? parseListedPaths(listed.value, completionReports) : listed;
+  return listed.ok ? parseListedPaths(listed.value, leaveOut) : listed;
 }
 
 function statIdentity(stat: BigIntStats): string {
@@ -317,13 +321,12 @@ export function digestObservedWorkspaceEntries(entries: readonly ObservedWorkspa
  */
 function observeWorkspaceEntries(
   startPath: string,
-  options: WorkspaceDigestOptions,
+  leaveOutOf: (root: string) => LeaveOut,
 ): WorkspaceDigestResult<Readonly<{ root: CanonicalRepositoryRoot; entries: readonly ObservedWorkspaceEntry[] }>> {
   const root = resolveCanonicalGitRepositoryRoot(startPath);
   if (!root.ok) return root;
-  const exclusions = exclusionSet(options.completionReportPaths ?? []);
-  if (!exclusions.ok) return exclusions;
-  const before = listWorkspacePaths(root.value, exclusions.value);
+  const leaveOut = leaveOutOf(root.value);
+  const before = listWorkspacePaths(root.value, leaveOut);
   if (!before.ok) return before;
 
   const entries: StableObservedEntry[] = [];
@@ -333,7 +336,7 @@ function observeWorkspaceEntries(
     entries.push(observed.value);
   }
 
-  const after = listWorkspacePaths(root.value, exclusions.value);
+  const after = listWorkspacePaths(root.value, leaveOut);
   if (!after.ok) return after;
   if (before.value.length !== after.value.length || before.value.some((path, index) => path !== after.value[index])) {
     return failure({
@@ -354,7 +357,9 @@ export function observeWorkspaceDigest(
   startPath: string,
   options: WorkspaceDigestOptions = {},
 ): WorkspaceDigestResult<WorkspaceDigestObservation> {
-  const observed = observeWorkspaceEntries(startPath, options);
+  const exclusions = exclusionSet(options.completionReportPaths ?? []);
+  if (!exclusions.ok) return exclusions;
+  const observed = observeWorkspaceEntries(startPath, () => (path) => excluded(path, exclusions.value));
   if (!observed.ok) return observed;
   const { root, entries } = observed.value;
   return success(Object.freeze({
@@ -365,23 +370,35 @@ export function observeWorkspaceDigest(
   }));
 }
 
-/** The workspace file by file, each with a digest of its type, mode and bytes, so two observations tell which files differ. */
+/** The files on disk one by one, each with a digest of its type, mode and bytes, so two observations tell which files differ. */
 export function observeWorkspaceFiles(
   startPath: string,
+  leaveOutOf: (root: string) => LeaveOut,
 ): WorkspaceDigestResult<Readonly<{ root: CanonicalRepositoryRoot; files: readonly Readonly<{ path: ReviewPath; digest: ArtifactDigest }>[] }>> {
-  const observed = observeWorkspaceEntries(startPath, {});
+  const observed = observeWorkspaceEntries(startPath, leaveOutOf);
   if (!observed.ok) return observed;
   const { root, entries } = observed.value;
   return success(Object.freeze({
     root,
-    files: Object.freeze(entries.map((entry) => Object.freeze({ path: entry.path, digest: digestObservedWorkspaceEntries([entry]) }))),
+    // Git still lists a tracked file that was deleted; here that is no file.
+    files: Object.freeze(entries.filter(({ type }) => type !== "missing")
+      .map((entry) => Object.freeze({ path: entry.path, digest: digestObservedWorkspaceEntries([entry]) }))),
   }));
+}
+
+const MAX_NAMED_DRIFT = 20;
+/** The paths only `listed` holds, the first few by name. */
+function onlyIn(listed: readonly string[], other: readonly string[]): string {
+  const known = new Set(other);
+  const only = listed.filter((path) => !known.has(path));
+  const more = only.length - MAX_NAMED_DRIFT;
+  return `[${only.slice(0, MAX_NAMED_DRIFT).join(", ")}${more > 0 ? ` and ${more} more` : ""}]`;
 }
 
 /** A failed observation, in the words an operator reads. */
 export const workspaceFailureMessage = (error: WorkspaceDigestFailure): string =>
   match(error)
-    .with({ kind: "workspace-list-drift" }, ({ before, after }) => `workspace path roster drifted from [${before.join(", ")}] to [${after.join(", ")}]`)
+    .with({ kind: "workspace-list-drift" }, ({ before, after }) => `workspace path roster drifted while it was observed: gone ${onlyIn(before, after)}, new ${onlyIn(after, before)}`)
     .with({ kind: "workspace-file-drift" }, ({ path }) => `workspace path ${path} drifted while it was observed`)
     .with({ kind: "workspace-read-failed" }, ({ path, message }) => `workspace path ${path} could not be read: ${message}`)
     .with({ kind: "git-command-failed" }, ({ operation, message }) => `Git ${operation} failed: ${message}`)
