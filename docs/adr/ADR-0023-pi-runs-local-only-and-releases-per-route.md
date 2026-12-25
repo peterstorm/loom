@@ -25,6 +25,11 @@ capture reads the emission decision spawn admission recorded instead of re-resol
 served target without a thinking level is documented as the launcher's parent level, not always the
 parent session's.
 
+Amended (2026-12-25): decision 3. A rule's `workload`, `profile` and `agent` now decide Loom's launch route
+as they decide the launcher's. Loom resolved every child without them, so a rule scoped to one Agent sent the
+child to one route while the gate probed, and the generated-agent check expected, another. The resolver now
+requires them.
+
 ## Context
 
 Grammar-constrained emission is Pi-only: Claude Code has no Loom extension seam for the frozen emission

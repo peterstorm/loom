@@ -1,0 +1,30 @@
+{
+  "policy": {
+    "schemaVersion": 1,
+    "defaultClass": "cloud",
+    "modelClasses": { "local": ["desktop-vllm/*", "llama.cpp/*"] },
+    "targets": {
+      "gemini": { "model": "agy/gemini-helium", "thinkingLevel": "high" },
+      "served": { "served": "desktop-vllm", "thinkingLevel": "max" }
+    },
+    "rules": [
+      { "id": "desktop-children-use-served", "when": { "parentClass": "local", "parentModel": "desktop-vllm/*" }, "use": { "kind": "named", "target": "served" } },
+      { "id": "other-local-children-inherit", "when": { "parentClass": "local" }, "use": { "kind": "parent" } },
+      { "id": "verifiers-use-gemini", "when": { "parentClass": "local", "workload": "subagent", "agent": "review-verifier-agent" }, "use": { "kind": "named", "target": "gemini" } },
+      { "id": "cloud-refutation-uses-gemini", "when": { "parentClass": "cloud", "profile": "refutation" }, "use": { "kind": "named", "target": "gemini" } },
+      { "id": "cloud-implementers-inherit", "when": { "parentClass": "cloud", "workload": "subagent", "agent": "code-implementer-agent" }, "use": { "kind": "parent" } },
+      { "id": "cloud-other-workload", "when": { "parentClass": "cloud", "workload": "other", "profile": "general-review" }, "use": { "kind": "named", "target": "gemini" } },
+      { "id": "cloud-children-use-served", "when": { "parentClass": "cloud" }, "use": { "kind": "named", "target": "served" } }
+    ]
+  },
+  "served": { "desktop-vllm": "served-now" },
+  "cases": [
+    { "name": "an agent rule outranks a parent-model rule", "parent": "desktop-vllm/glm", "agent": "review-verifier-agent", "profile": "refutation", "route": "agy/gemini-helium" },
+    { "name": "an agent rule leaves another agent alone", "parent": "desktop-vllm/glm", "agent": "code-reviewer", "profile": "general-review", "route": "desktop-vllm/served-now" },
+    { "name": "an agent rule outranks a class rule", "parent": "llama.cpp/qwen", "agent": "review-verifier-agent", "profile": "refutation", "route": "agy/gemini-helium" },
+    { "name": "a class rule inherits the parent", "parent": "llama.cpp/qwen", "agent": "code-reviewer", "profile": "general-review", "route": "llama.cpp/qwen" },
+    { "name": "a profile rule applies to each of its agents", "parent": "openai-codex/gpt", "agent": "security-verifier-agent", "profile": "refutation", "route": "agy/gemini-helium" },
+    { "name": "an agent rule may keep the parent", "parent": "openai-codex/gpt", "agent": "code-implementer-agent", "profile": "implementation", "route": "openai-codex/gpt" },
+    { "name": "a rule for another workload does not apply", "parent": "openai-codex/gpt", "agent": "code-reviewer", "profile": "general-review", "route": "desktop-vllm/served-now" }
+  ]
+}

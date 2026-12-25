@@ -15,7 +15,7 @@ import {
   type RoutingWorkload,
   type ServedModels,
 } from "../../src/core/model-routing";
-import type { PiBinding } from "../../src/core/model-profiles";
+import { AGENT_POLICIES, type PiBinding } from "../../src/core/model-profiles";
 
 const declared: PiBinding = Object.freeze({
   harness: "pi",
@@ -49,6 +49,9 @@ const localConfig: ModelRoutingConfig = localConfigParsed.value;
 const qwenRef: ModelRef = { provider: "desktop-vllm", model: "qwen3.8-27b" };
 const codexRef: ModelRef = { provider: "openai-codex", model: "gpt-5.6-sol" };
 
+/** The child the resolver tests route when the rule under test names none. */
+const REVIEWER: RoutingWorkload = { workload: "subagent", profile: "general-review", agent: "code-reviewer" };
+
 /** The routed binding for a ref-only parent; a routing refusal fails the test. */
 function routed(
   declaredBinding: PiBinding,
@@ -56,7 +59,7 @@ function routed(
   config: ModelRoutingConfig | null,
   served: ServedModels = {},
 ): EffectivePiBinding {
-  const result = resolveEffectivePiBinding(declaredBinding, { config, parentRef, served });
+  const result = resolveEffectivePiBinding(declaredBinding, { config, parentRef, served }, REVIEWER);
   if (!result.ok) throw new Error(result.error.message);
   return result.value;
 }
@@ -66,7 +69,7 @@ function fromParent(
   declaredBinding: PiBinding,
   parent: EffectivePiBinding,
   config: ModelRoutingConfig | null,
-  workload?: RoutingWorkload,
+  workload: RoutingWorkload = REVIEWER,
   served: ServedModels = {},
 ): EffectivePiBinding {
   const result = resolveEffectivePiBindingFromParent(declaredBinding, parent, { config, served }, workload);
@@ -459,7 +462,7 @@ describe("served routing targets", () => {
     });
 
     it("carries the parent's thinking level over when the served target pins none", () => {
-      expect(fromParent(declared, { ...qwenRef, thinking: "low" }, servedConfig, {}, warmind))
+      expect(fromParent(declared, { ...qwenRef, thinking: "low" }, servedConfig, REVIEWER, warmind))
         .toEqual({ provider: "desktop-vllm", model: "warmind-1017", thinking: "low" });
       // A ref-only parent's thinking is the declared one.
       expect(routed(declaredMini, qwenRef, servedConfig, warmind).thinking).toBe("medium");
@@ -467,7 +470,7 @@ describe("served routing targets", () => {
 
     it("lets a more specific rule keep the parent instead of the served target", () => {
       const parent: EffectivePiBinding = { ...codexRef, thinking: "high" };
-      expect(fromParent(declared, parent, servedConfig, { workload: "subagent", agent: "worker" }, warmind)).toEqual(parent);
+      expect(fromParent(declared, parent, servedConfig, { workload: "subagent", profile: "none", agent: "worker" }, warmind)).toEqual(parent);
     });
 
     it("needs no probe for a parent whose deciding rule names no served target", () => {
@@ -480,7 +483,7 @@ describe("served routing targets", () => {
         config: servedConfig,
         parentRef: codexRef,
         served: { "desktop-vllm": { kind: "unknown", cause } },
-      });
+      }, REVIEWER);
       expect(result).toEqual({
         ok: false,
         error: {
@@ -497,14 +500,14 @@ describe("served routing targets", () => {
     });
 
     it("refuses a provider the context never probed, and a probe keyed to the wrong provider", () => {
-      const unprobed = resolveEffectivePiBinding(declared, { config: servedConfig, parentRef: codexRef, served: {} });
+      const unprobed = resolveEffectivePiBinding(declared, { config: servedConfig, parentRef: codexRef, served: {} }, REVIEWER);
       expect(unprobed).toMatchObject({ ok: false, error: { kind: "served-model-unknown", cause: { kind: "not-probed" } } });
       if (!unprobed.ok) expect(unprobed.error.message).toContain("the routing context did not probe it");
       const misKeyed = resolveEffectivePiBinding(declared, {
         config: servedConfig,
         parentRef: codexRef,
         served: { "desktop-vllm": { kind: "served", ref: { provider: "other", model: "m" } } },
-      });
+      }, REVIEWER);
       expect(misKeyed).toMatchObject({ ok: false, error: { cause: { kind: "foreign-model", provider: "other", model: "m" } } });
       if (!misKeyed.ok) expect(misKeyed.error.message).toContain("a model of another provider");
     });
@@ -526,7 +529,7 @@ describe("served routing targets", () => {
         fc.string().map((detail) => ({ kind: "unknown" as const, cause: { kind: "unreachable" as const, url: "http://h/v1/models", detail } })),
       );
       fc.assert(fc.property(observation, fc.constantFrom(codexRef, qwenRef), (observed, parentRef) => {
-        const result = resolveEffectivePiBinding(declared, { config: servedConfig, parentRef, served: { "desktop-vllm": observed } });
+        const result = resolveEffectivePiBinding(declared, { config: servedConfig, parentRef, served: { "desktop-vllm": observed } }, REVIEWER);
         if (observed.kind === "unknown") {
           expect(result.ok).toBe(false);
           return;
@@ -534,5 +537,63 @@ describe("served routing targets", () => {
         expect(result.ok && result.value.provider === "desktop-vllm" && result.value.model === observed.ref.model).toBe(true);
       }));
     });
+  });
+});
+
+describe("resolveAgentLaunchBinding routes on the child's own workload", () => {
+  const scopedConfig = (when: Readonly<{ workload?: string; profile?: string; agent?: string }>): ModelRoutingConfig => parse({
+    ...localConfigRaw,
+    rules: [
+      { id: "scoped", when: { parentClass: "local", ...when }, use: { kind: "named", target: "glm" } },
+      { id: "local-parent", when: { parentClass: "local" }, use: { kind: "parent" } },
+    ],
+  });
+  const launchModel = (agent: string, config: ModelRoutingConfig): string => {
+    const launch = resolveAgentLaunchBinding(agent, { config, parentRef: qwenRef, served: {} });
+    if (!launch.ok) throw new Error(launch.error.message);
+    return launch.value.effective.model;
+  };
+  const GLM = "glm-5.3-flash-exl3-k4-vision-mtp";
+
+  it.each([
+    ["agent", { agent: "review-verifier-agent" }],
+    ["profile", { profile: "refutation" }],
+    ["workload and agent", { workload: "subagent", agent: "review-verifier-agent" }],
+    ["workload, profile and agent", { workload: "subagent", profile: "refutation", agent: "review-verifier-agent" }],
+  ])("applies a rule scoped by %s to the Agent it names, not to another", (_label, when) => {
+    const config = scopedConfig(when);
+    expect(launchModel("review-verifier-agent", config)).toBe(GLM);
+    expect(launchModel("code-reviewer", config)).toBe(qwenRef.model);
+  });
+
+  it("applies a rule for the subagent workload, and not one for another workload", () => {
+    expect(launchModel("code-reviewer", scopedConfig({ workload: "subagent" }))).toBe(GLM);
+    expect(launchModel("code-reviewer", scopedConfig({ workload: "interactive" }))).toBe(qwenRef.model);
+  });
+
+  it("matches a plugin-prefixed Agent name against the rule's bare one", () => {
+    expect(launchModel("loom:review-verifier-agent", scopedConfig({ agent: "review-verifier-agent" }))).toBe(GLM);
+  });
+
+  it("applies a scoped rule to a catalog Agent exactly when every named field is that Agent's (property)", () => {
+    const children = AGENT_POLICIES.map(({ agent, profile }) => ({ agent, profile }));
+    const optional = (values: readonly string[]) => fc.option(fc.constantFrom(...values), { nil: undefined });
+    fc.assert(fc.property(
+      fc.constantFrom(...children),
+      optional(["subagent", "other"]),
+      optional(children.map(({ profile }) => profile)),
+      optional(children.map(({ agent }) => agent)),
+      (child, workload, profile, agent) => {
+        fc.pre(workload !== undefined || profile !== undefined || agent !== undefined);
+        const applies = (workload ?? "subagent") === "subagent" &&
+          (profile ?? child.profile) === child.profile && (agent ?? child.agent) === child.agent;
+        const config = scopedConfig({
+          ...(workload === undefined ? {} : { workload }),
+          ...(profile === undefined ? {} : { profile }),
+          ...(agent === undefined ? {} : { agent }),
+        });
+        expect(launchModel(child.agent, config)).toBe(applies ? GLM : qwenRef.model);
+      },
+    ));
   });
 });

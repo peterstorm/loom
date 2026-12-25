@@ -6,10 +6,8 @@
  * environment. The imperative shell — the agent renderer and the spawn
  * gate — loads `model-routing.json`, observes the parent session's model
  * ref and probes the model each `served` target's provider serves (the
- * {@link PiRoutingContext}), then calls {@link resolveAgentLaunchBinding}
- * (or, for an interactive child with a parent thinking level and workload,
- * {@link resolveEffectivePiBindingFromParent}) to obtain the binding a child
- * actually runs on.
+ * {@link PiRoutingContext}), then calls {@link resolveAgentLaunchBinding} to
+ * obtain the binding a child actually runs on.
  *
  * This is the spawn-boundary override the model-profile core deliberately
  * defers to the launcher: `model-profiles.ts` owns the *declared* (pinned)
@@ -22,7 +20,14 @@
  * fallback to another binding.
  */
 
-import { lowerModelProfile, resolveAgentProfile, type PiBinding, type PolicyError } from "./model-profiles";
+import {
+  lowerModelProfile,
+  resolveAgentPolicy,
+  resolveModelProfile,
+  type AgentPolicy,
+  type PiBinding,
+  type PolicyError,
+} from "./model-profiles";
 import { describeServedModelUnknown, type ServedModelUnknownCause } from "./served-model-cause";
 
 /** A parsed `provider/model` reference, as a value object (not a raw string). */
@@ -56,10 +61,16 @@ export type RoutingRule = Readonly<{
   use: RoutingRuleUse;
 }>;
 
+/**
+ * The child a rule's `workload`, `profile` and `agent` are matched against.
+ * Every field is required: a rule scoped by a field the caller left out would
+ * silently not match, and Loom would then judge a route the child does not
+ * run on.
+ */
 export type RoutingWorkload = Readonly<{
-  workload?: string;
-  profile?: string;
-  agent?: string;
+  workload: string;
+  profile: string;
+  agent: string;
 }>;
 
 export type RoutedPiThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -581,6 +592,7 @@ function targetBinding(
 export function resolveEffectivePiBinding(
   declared: PiBinding,
   routing: PiRoutingContext,
+  workload: RoutingWorkload,
 ): RoutingPolicyResult<EffectivePiBinding> {
   const { parentRef } = routing;
   return resolveEffectivePiBindingFromParent(
@@ -589,6 +601,7 @@ export function resolveEffectivePiBinding(
       ? null
       : Object.freeze({ provider: parentRef.provider, model: parentRef.model, thinking: declared.thinking }),
     routing,
+    workload,
   );
 }
 
@@ -609,7 +622,7 @@ export function resolveEffectivePiBindingFromParent(
   declared: PiBinding,
   parent: EffectivePiBinding | null,
   routing: Pick<PiRoutingContext, "config" | "served">,
-  workload: RoutingWorkload = Object.freeze({}),
+  workload: RoutingWorkload,
 ): RoutingPolicyResult<EffectivePiBinding> {
   const declaredEffective: EffectivePiBinding = Object.freeze({
     provider: declared.provider,
@@ -638,6 +651,13 @@ export function resolveEffectivePiBindingFromParent(
   return targetBinding(rule.id, rule.use.target, config.targets[rule.use.target], parent, routing.served);
 }
 
+/** The workload Pi's `subagent` launcher routes every spawned child under. */
+const SUBAGENT_WORKLOAD = "subagent";
+
+/** The workload the launcher matches rules against for a Loom Agent: its bare catalog name and its profile. */
+export const agentRoutingWorkload = ({ agent, profile }: AgentPolicy): RoutingWorkload =>
+  Object.freeze({ workload: SUBAGENT_WORKLOAD, profile, agent });
+
 /** One Agent's launch under a routing context: its catalog binding and the binding Pi actually launches. */
 export type AgentLaunchBinding = Readonly<{ declared: PiBinding; effective: EffectivePiBinding }>;
 
@@ -648,16 +668,20 @@ export type LaunchBindingResult =
 
 /**
  * The binding Pi launches `agent` with: the Agent's catalog profile lowered
- * for Pi, then routed exactly as {@link resolveEffectivePiBinding}. This is
- * the one rule the generated-agent validator, `render-pi` and the Pi spawn
- * route gate share, so the route the gate probes is the route the child runs
- * on.
+ * for Pi, then routed exactly as {@link resolveEffectivePiBinding} under the
+ * Agent's own {@link agentRoutingWorkload}, so a rule scoped to an Agent, a
+ * profile or the subagent workload applies here as it does in the launcher.
+ * This is the one rule the generated-agent validator, `render-pi` and the Pi
+ * spawn route gate share, so the route the gate probes is the route the child
+ * runs on.
  */
 export function resolveAgentLaunchBinding(agent: unknown, routing: PiRoutingContext): LaunchBindingResult {
-  const profile = resolveAgentProfile(agent);
+  const policy = resolveAgentPolicy(agent);
+  if (!policy.ok) return policy;
+  const profile = resolveModelProfile(policy.value.profile);
   if (!profile.ok) return profile;
   const declared = lowerModelProfile(profile.value, "pi");
-  const effective = resolveEffectivePiBinding(declared, routing);
+  const effective = resolveEffectivePiBinding(declared, routing, agentRoutingWorkload(policy.value));
   if (!effective.ok) return effective;
   return Object.freeze({ ok: true, value: Object.freeze({ declared, effective: effective.value }) });
 }
