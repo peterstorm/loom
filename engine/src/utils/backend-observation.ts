@@ -4,8 +4,8 @@
  * the subagent launcher recorded, and the session's `/backends` choice.
  *
  * A login is proven by a credential `auth.json` stores or a key `models.json`
- * declares. Neither is resolved or sent. A key that exists only in the
- * environment is not a saved login, here or in the launcher.
+ * declares. Neither is resolved or sent. A key read from the environment is
+ * not a saved login, here or in the launcher.
  */
 
 import { readFileSync } from "node:fs";
@@ -16,11 +16,18 @@ import {
   SESSION_BACKENDS_VARIABLE,
   type BackendObservation,
 } from "../core/backend-availability";
+import { parseConfigValueReference, templateVariables } from "../core/pi-config-value";
 import { readStoredCredential } from "./pi-auth-store";
 import { readModelsProvider } from "./route-endpoint";
 
 /** The launcher's outage file, under the Pi agent directory. */
 export const backendOutagePath = (agentDir: string): string => join(agentDir, "cache", "backend-outages.json");
+
+/** Whether a `models.json` key is saved with it: literal, or the output of its command, but not an environment variable's value. */
+function isSavedKey(apiKey: string): boolean {
+  const reference = parseConfigValueReference(apiKey);
+  return reference.kind === "command" || templateVariables(reference.parts).length === 0;
+}
 
 /** Whether Pi holds a saved login for `provider`. A file that cannot be read or parsed proves none. */
 export function hasSavedLogin(agentDir: string, provider: string): boolean {
@@ -28,7 +35,7 @@ export function hasSavedLogin(agentDir: string, provider: string): boolean {
   if (!stored.ok) return false;
   if (stored.credential !== null) return true;
   const declared = readModelsProvider(agentDir, provider);
-  return declared.ok && declared.provider !== null && declared.provider.apiKey !== null;
+  return declared.ok && declared.provider !== null && declared.provider.apiKey !== null && isSavedKey(declared.provider.apiKey);
 }
 
 /** The outage file's text, or null when it is absent or cannot be read. */

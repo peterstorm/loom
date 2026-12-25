@@ -25,9 +25,15 @@ describe("the backend observation shell", () => {
   it("proves a login by a stored credential or a declared key, and by nothing else", () => {
     expect(hasSavedLogin(dir, "openai-codex")).toBe(false);
     write("auth.json", { "openai-codex": OAUTH, broken: { type: "other" } });
-    write("models.json", { providers: { keyed: { baseUrl: "http://h/v1", apiKey: "k" }, keyless: { baseUrl: "http://h/v1" } } });
-    expect(["openai-codex", "keyed", "keyless", "broken", "absent"].map((provider) => [provider, hasSavedLogin(dir, provider)]))
-      .toEqual([["openai-codex", true], ["keyed", true], ["keyless", false], ["broken", false], ["absent", false]]);
+    const baseUrl = "http://h/v1";
+    write("models.json", { providers: {
+      keyed: { baseUrl, apiKey: "k" },
+      command: { baseUrl, apiKey: "!pass show key" },
+      environment: { baseUrl, apiKey: "$SOME_KEY" },
+      keyless: { baseUrl },
+    } });
+    const providers = ["openai-codex", "keyed", "command", "environment", "keyless", "broken", "absent"];
+    expect(providers.filter((provider) => hasSavedLogin(dir, provider))).toEqual(["openai-codex", "keyed", "command"]);
   });
 
   it("proves no login from files it cannot parse", () => {
