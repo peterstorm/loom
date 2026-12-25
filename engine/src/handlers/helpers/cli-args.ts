@@ -113,6 +113,31 @@ export function parseTaskReasonArguments<const Flag extends string>(
   };
 }
 
+/**
+ * A command line of value flags alone: each `required` flag exactly once, each
+ * `optional` flag at most once, every one with a value, and nothing else.
+ */
+export function parseSingleValueFlags<const Required extends string, const Optional extends string>(
+  args: readonly string[],
+  required: readonly Required[],
+  optional: readonly Optional[],
+): Readonly<{ ok: true; value: Readonly<Record<Required, string> & Partial<Record<Optional, string>>> }> | Readonly<{ ok: false; message: string }> {
+  const flags = new Set<string>([...required, ...optional]);
+  const unconsumed = unconsumedValueArguments(args, flags);
+  if (unconsumed.length > 0) return { ok: false, message: `unknown or unconsumed argument(s): ${unconsumed.join(" ")}` };
+  const values: Record<string, string> = {};
+  for (const flag of flags) {
+    const given = argumentValues(args, flag);
+    if (given === null) return { ok: false, message: `${flag} needs a value` };
+    if (given.length > 1) return { ok: false, message: `${flag} may be given once` };
+    if (given.length === 1) values[flag] = given[0];
+  }
+  const missing = required.filter((flag) => values[flag] === undefined);
+  if (missing.length > 0) return { ok: false, message: `missing ${missing.join(", ")}` };
+  // Every required flag was just found, and an optional one is absent or a string.
+  return { ok: true, value: Object.freeze(values) as Readonly<Record<Required, string> & Partial<Record<Optional, string>>> };
+}
+
 /** Is this bare switch present? Pass the full flag, `--json`, not `json`. */
 export function hasFlag(args: readonly string[], flag: string): boolean {
   return args.includes(flag);

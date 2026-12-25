@@ -151,7 +151,7 @@ The number of consecutive environment-fault blocks one semantic attempt may take
 _Avoid_: Retry limit, infrastructure budget, block counter
 
 **Evidence Ledger**:
-A session's append-only record of facts the engine minted from observed tool calls: file writes, test runs with their parsed reports, sandbox runs. An Agent's own account of what it did is never a ledger fact.
+A session's append-only record of facts the engine minted from observed tool calls: file writes, test runs with their parsed reports, sandbox runs, and the Problem Reports an Agent sent. An Agent's own account of what it did is never a ledger fact; a Problem Report is recorded as something said, and proves nothing.
 _Avoid_: Log, transcript, audit trail
 
 **Epoch**:

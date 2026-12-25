@@ -34,7 +34,8 @@ launch route. When none is, the batch is refused and every backend's reason is n
   of two proofs. A provider that some target is `served` by must serve that very model now. Any other provider must have
   a login Pi saved, in `auth.json` or as a key in `models.json`. A key found only in the environment is not a saved login.
 - **Outages** are recorded by the launcher in the file backend-outages.json, in the cache folder of the Pi agent directory, each with the
-  time it ends, for every provider that failed. Loom only reads them. A file that does not parse holds none: the cost is one launch that fails.
+  time it ends, for every provider that failed. Loom only reads them. A file or an entry that does not parse is no outage, and neither is one that ends more than
+  eight days from now: a wrong clock or unit must not take a backend away for years. The cost is one launch that fails.
 - **The session's choice** is the launcher's `/backends` command, held in `PI_BACKENDS_SESSION`: the entry to try first,
   and the entries to leave out. It changes the order of a list and never adds to it.
 - **The gate.** A provider with no `baseUrl` that Pi is signed in to has no listing to probe. Such a route is admitted and
@@ -51,6 +52,9 @@ launch route. When none is, the batch is refused and every backend's reason is n
 - Should the two observations differ, an emission request fails its launch, because the launcher's route is not the one
   Loom admitted. A failed backend is in the outage file by then, so the retry is routed to the next one by both programs.
 - A server that lists its model but cannot run it costs one failed launch each time its outage, a minute, has ended. A request without an emission descriptor runs on the launcher's route.
+- A child that fails on its backend after Loom admitted it is started again by the launcher, on the next entry, without
+  asking Loom. `LOOM_ROUTE_GATE=strict` therefore binds the first launch only. A Task that carries a write grant is not
+  started again, since its first child spent the grant: it fails, and Loom issues it anew.
 - A backend that is up but answers badly is not passed over. That is the Task's failure, not the backend's.
 - Loom does not yet record which backend answered in the review evidence. A Refutation Panel that falls back to the model
   that wrote the review is therefore visible in the spawn's display and result only.

@@ -38,6 +38,7 @@ import type { InvariantId } from "./core/invariant-id";
 import type { TaskId } from "./core/task-id";
 import type { TypeReshape } from "./core/type-reshapes";
 import type { AdvisoryDisposition } from "./core/advisory-disposition-shape";
+import type { ProblemReportAnswer, ProblemReportRecord } from "./core/problem-report-record";
 import type { ProjectRelativePath } from "./core/phase-artifact-paths";
 // The G2 values (AD-4) are owned by their dependency-free leaf, which imports
 // nothing from this file, so the canonical Task and TaskGraph declare them.
@@ -1703,6 +1704,14 @@ export interface TaskGraph {
    *  decision (`standingDispositions`, ADR-0176).
    *  Re-population drops them with the Tasks they named. */
   readonly advisory_dispositions?: readonly AdvisoryDisposition[];
+  /** What implementation agents reported through `helper report-problem` and
+   *  their settlements collected (ADR-0178), append-only and oldest first.
+   *  Kept by a Task's reset and by re-population, so a record may name a Task
+   *  the roster no longer holds. */
+  readonly problem_reports?: readonly ProblemReportRecord[];
+  /** The operator's one answer to each answered Problem Report
+   *  (`orchestration answer-report`), append-only. Kept as the reports are. */
+  readonly problem_report_answers?: readonly ProblemReportAnswer[];
   /** Accepted quiescent-Wave result bound to the exact active registration. */
   readonly active_wave_completion_suite?: AcceptedWaveCompletionReceipt;
   /** Parser-proven protected registration; absent until a Wave Gate is explicitly registered. */

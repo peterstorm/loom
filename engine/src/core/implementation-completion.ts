@@ -66,8 +66,10 @@ import {
 } from "./task-id";
 
 import { collectDenseArray, exactRecordErrors, isPlainRecord, parseExactRecord, type UnknownRecord } from "./plain-record";
+import { parseAuthorityDigest, type ImplementationAuthorityDigest } from "./authority-digest";
 
 export { parseTaskId, type TaskId } from "./task-id";
+export type { ImplementationAuthorityDigest } from "./authority-digest";
 
 const RESERVATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,191}$/;
 const GIT_SHA_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -83,7 +85,6 @@ declare const RESERVATION_ID: unique symbol;
 declare const GIT_SHA: unique symbol;
 declare const ISO_INSTANT: unique symbol;
 declare const BASELINE_DIGEST: unique symbol;
-declare const AUTHORITY_DIGEST: unique symbol;
 declare const SETTLEMENT_RECEIPT_ID: unique symbol;
 
 export type Wave = WaveNumber;
@@ -92,7 +93,6 @@ export type ReservationId = string & { readonly [RESERVATION_ID]: true };
 export type GitSha = string & { readonly [GIT_SHA]: true };
 export type IsoInstant = string & { readonly [ISO_INSTANT]: true };
 export type ArtifactBaselineDigest = string & { readonly [BASELINE_DIGEST]: true };
-export type ImplementationAuthorityDigest = string & { readonly [AUTHORITY_DIGEST]: true };
 export type ImplementationSettlementReceiptId = string & { readonly [SETTLEMENT_RECEIPT_ID]: true };
 
 export type ImplementationCompletionParseError = CanonicalTaskIdParseError;
@@ -205,7 +205,8 @@ export function parseImplementationAuthorityDigest(
   raw: unknown,
   path = "authorityDigest",
 ): Parsed<ImplementationAuthorityDigest> {
-  return total(() => parseSha256<ImplementationAuthorityDigest>(raw, path));
+  const digest = parseAuthorityDigest(raw, path);
+  return digest.ok ? success(digest.value) : failure([digest.error]);
 }
 
 export function parseImplementationSettlementReceiptId(

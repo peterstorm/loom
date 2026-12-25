@@ -166,6 +166,38 @@ describe("machine terminal requirements gate the persisted verdict (Fix 7)", () 
     expect(state.wave_gates["1"].impl_complete).toBe(false);
   }, 30000);
 
+  it("a ledger that could not be read says so, and judges no machine requirement unmet", async () => {
+    writeStrictMachine();
+    const armed = await armedClaudeImplementation({ label: "ledger-unread", verificationPolicy: REGRESSION_ONLY });
+    disposals.push(armed.dispose);
+    writeFileSync(join(armed.root, ARMED_ARTIFACT), "export const value = 2;\n");
+    writeFileSync(armed.transcript, writesTranscript("Changed the artifact.", [ARMED_ARTIFACT]));
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    await runUpdateTaskStatus(armed.stopInput, [], { kind: "snapshot-failed" }, armed.observation);
+
+    const stderr = stderrSpy.mock.calls.map((c) => String(c[0])).join("");
+    expect(stderr).toContain("ledger unavailable; verdict will be labeled snapshot-read-failed");
+    expect(stderr).not.toContain("unmet terminal requirements");
+    const persisted = JSON.parse(readFileSync(armed.statePath, "utf-8"));
+    expect(persisted.tasks[0].test_result.label).toContain("snapshot-read-failed");
+    expect(persisted.tasks[0].status).toBe("pending");
+  }, 30000);
+
+  it.each(["", "../elsewhere"])("a session id that does not parse (%j) settles nothing", async (sessionId) => {
+    writeStrictMachine();
+    const armed = await armedClaudeImplementation({ label: "session-unparsed", verificationPolicy: REGRESSION_ONLY });
+    disposals.push(armed.dispose);
+    const before = readFileSync(armed.statePath);
+    const stop = JSON.stringify({ ...JSON.parse(armed.stopInput), session_id: sessionId });
+
+    expect(await runUpdateTaskStatus(stop, [], undefined, armed.observation)).toEqual({
+      kind: "error",
+      message: `update-task-status: session TaskGraph authority unavailable: invalid session id ${JSON.stringify(sessionId)} — task status and test evidence NOT updated`,
+    });
+    expect(readFileSync(armed.statePath).equals(before)).toBe(true);
+  }, 30000);
+
   it("control: requirements met → the trusted-pass persists untouched", async () => {
     writeStrictMachine();
     const { result, state } = await stopArmedImplementation("complete", [{ epoch, event: pass }, { epoch, event: pass }]);

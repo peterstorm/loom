@@ -65,28 +65,27 @@ export function parseSessionBackends(raw: string | undefined): SessionBackends {
   return off.every(isName) ? Object.freeze({ first: choice.first, off: Object.freeze([...off]) }) : NO_SESSION_BACKENDS;
 }
 
-/** The last instant a `Date` can name; a later one could not be told to the operator. */
-const MAX_INSTANT = 8_640_000_000_000_000;
+/** The furthest end of an outage that is believed. The longest known quota window is a week; a later end is a wrong clock or unit. */
+export const MAX_OUTAGE_MS = 8 * 24 * 60 * 60_000;
 
-function parseOutage(raw: unknown): BackendOutage | null {
+/** One recorded outage that is in force at `now`; null for one that has ended, and for anything else. */
+function parseOutage(raw: unknown, now: number): BackendOutage | null {
   const outage = exactRecord(raw, ["reason", "until"]);
-  if (outage === null || !isName(outage.reason) || typeof outage.until !== "number" || !(Math.abs(outage.until) <= MAX_INSTANT)) return null;
-  return Object.freeze({ reason: outage.reason, until: outage.until });
+  if (outage === null || !isName(outage.reason) || typeof outage.until !== "number") return null;
+  return outage.until > now && outage.until <= now + MAX_OUTAGE_MS ? Object.freeze({ reason: outage.reason, until: outage.until }) : null;
 }
 
 /**
  * The outages still in force at `now` from the launcher's outage file. The
- * file only saves a launch that would fail, so one that does not parse holds
- * no outage: the worst case is trying a backend that is still down.
+ * file only saves a launch that would fail, so what does not parse is no
+ * outage: the worst case is trying a backend that is still down. Each entry
+ * counts by itself, so a bad one never hides the outage of another backend.
  */
 export function parseBackendOutages(raw: string | null, now: number): Readonly<Record<string, BackendOutage>> {
   const file = raw === null ? null : exactRecord(parsedJson(raw), ["schemaVersion", "outages"]);
   if (file === null || file.schemaVersion !== 1 || !isRecord(file.outages)) return Object.freeze({});
-  const inForce: [provider: string, outage: BackendOutage][] = [];
-  for (const [provider, value] of Object.entries(file.outages)) {
-    const outage = parseOutage(value);
-    if (provider === "" || outage === null) return Object.freeze({});
-    if (outage.until > now) inForce.push([provider, outage]);
-  }
-  return Object.freeze(Object.fromEntries(inForce));
+  return Object.freeze(Object.fromEntries(Object.entries(file.outages).flatMap(([provider, value]) => {
+    const outage = parseOutage(value, now);
+    return provider === "" || outage === null ? [] : [[provider, outage]];
+  })));
 }

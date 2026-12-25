@@ -24,6 +24,7 @@
 
 import { match } from "ts-pattern";
 import { hasExactKeys, isRecord, type UnknownRecord } from "./plain-record";
+import { readReceiptLine } from "./receipt-line";
 import {
   describeTestRunSummaryRefusal,
   parseReportSource,
@@ -167,17 +168,9 @@ function parseReceiptReport(raw: unknown, exit: number): Parsed<TestReportSummar
  * `parseReportSummary`. Anything else is refused whole.
  */
 export function parseEngineTestRunReceipt(stdout: string): EngineTestRunReceiptParse {
-  const last = stdout.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "").at(-1);
-  if (last === undefined || !last.startsWith(ENGINE_TEST_RUN_RECEIPT_PREFIX)) {
-    return refused("the last output line is not an engine test-run receipt");
-  }
-  let raw: unknown;
-  try {
-    raw = JSON.parse(last.slice(ENGINE_TEST_RUN_RECEIPT_PREFIX.length));
-  } catch {
-    return refused("the receipt is not JSON");
-  }
-  if (!isRecord(raw)) return refused("the receipt must be an object");
+  const line = readReceiptLine(stdout, ENGINE_TEST_RUN_RECEIPT_PREFIX, "an engine test-run receipt");
+  if (!line.ok) return refused(line.error);
+  const raw = line.value;
   const keys = KEYS_BY_SCHEMA.get(raw.schemaVersion);
   if (keys === undefined || raw.kind !== RECEIPT_KIND) return refused("the receipt tag is not recognized");
   if (!hasExactKeys(raw, keys)) return refused(`the receipt must carry exactly ${keys.join(", ")}`);

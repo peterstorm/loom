@@ -53,6 +53,7 @@ import { observeAttemptCodeRoot } from "../../orchestration/attempt-code-root";
 import { attestedBashBlock, type AttestedBashPorts } from "../attested-bash-guard";
 import { claudeHookCallerAttempt } from "./block-direct-edits";
 import { isEngineCliScript } from "../../utils/engine-cli-path";
+import { isProblemReportCommand } from "../../machine/extract-evidence";
 
 /** A path and its realpath, when the two differ and the path exists. */
 export const pathSpellings = (path: string): readonly string[] => {
@@ -149,8 +150,20 @@ export function observeSubagentAuthorityContext(
   };
 }
 
-/** The block for one subagent Bash command, or null when it may run. */
+/**
+ * The block for one subagent Bash command, or null when it may run.
+ *
+ * This pass admits the bare `helper report-problem` of this engine's own CLI
+ * (ADR-0178): it is one command without a redirect or a substitution, and the
+ * helper writes nothing. Its statement is prose, so no path is read out of it;
+ * a `*` in it is no glob over an authority path. Every other form of it is
+ * refused by the decision below, before it runs, since nothing would record it.
+ *
+ * The attesting pass still judges the bare command after this one, so an
+ * implementation subagent whose attempt is not yet bound runs none (ADR-0127).
+ */
 export function subagentAuthorityBlock(command: string, context: SubagentAuthorityContext): string | null {
+  if (isProblemReportCommand(command, (word) => isEngineCliScript(context.cwd ?? "/", word))) return null;
   const decision = decideSubagentAuthority(command, context);
   return decision.kind === "allow" ? null : renderSubagentAuthorityRefusal(decision.refusal, context);
 }
