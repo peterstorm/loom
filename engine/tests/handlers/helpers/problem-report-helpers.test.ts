@@ -23,6 +23,7 @@ import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { writeStateFile } from "../../fixtures/contract-status-fixtures";
 import { value } from "../../fixtures/parse-result";
 import { BUG, recordOf } from "../../fixtures/problem-report";
+import { frozenContract } from "../../fixtures/stop-check-plan-fixtures";
 import { executingGraphFixture, graphFixture, protectedGraphFixture, taskFixture } from "../../fixtures/task-lifecycle";
 import { piAttestedBashDecision, piBashAuthorityDecision } from "../../../../pi/subagent-authority-gate";
 
@@ -32,11 +33,14 @@ let root: string;
 let statePath: string;
 let printed: string[];
 
+/** T1, which lists `files`, with a live implementation attempt. */
+const liveGraph = (files: readonly string[] = ["src/ledger.ts"]) => executingGraphFixture(graphFixture([taskFixture({
+  id: "T1", description: "ledger", agent: "code-implementer-agent", wave: 1, depends_on: [], file_list: [...files],
+})]), ["T1"]);
+
 beforeEach(() => {
   root = canonicalTempDir("loom-problem-report-");
-  const graph = executingGraphFixture(graphFixture([taskFixture({
-    id: "T1", description: "ledger", agent: "code-implementer-agent", wave: 1, depends_on: [], file_list: ["src/ledger.ts"],
-  })]), ["T1"]);
+  const graph = liveGraph();
   attempt = graph.tasks[0]?.active_implementation_attempt?.authorityDigest;
   statePath = writeStateFile(root, JSON.stringify({ ...graph, problem_reports: [recordOf(BUG)] }));
   vi.stubEnv("LOOM_STATE_PATH", statePath);
@@ -91,9 +95,32 @@ describe("helper report-problem", () => {
     ["a file of the Task's own as a scope-need", ["--task", "T1", "--kind", "scope-need", "--file", "src/ledger.ts", "--statement", "x"], "own file list"],
     ["another Task", ["--task", "T2", "--kind", "bug", "--file", "src/a.ts", "--statement", "x"], "holds no Task T2"],
   ])("refuses %s, naming what to fix and printing no receipt", async (_label, args, message) => {
-    expect(await report(...args)).toMatchObject({ kind: "error", message: expect.stringMatching(/^report-problem: nothing was reported: /u) });
-    expect(await report(...args)).toMatchObject({ message: expect.stringContaining(message) });
+    const refused = await report(...args);
+    if (refused.kind !== "error") throw new Error(`the report was ${refused.kind}`);
+    expect(refused.message).toMatch(/^report-problem: nothing was reported: /u);
+    expect(refused.message).toContain(message);
     expect(printed).toEqual([]);
+  });
+
+  it("claims no more than it knows: the report is recorded when the call is the whole command", async () => {
+    await report("--task", "T1", "--kind", "bug", "--file", "src/other.ts", "--statement", "x");
+    expect(printed.join("")).toContain("It is recorded when this call is the whole Bash command");
+  });
+
+  it("reports one testcase of a frozen acceptance test, or the whole file without the flag", async () => {
+    const [file, types] = ["tests/ledger.acceptance.test.ts", "src/ledger-types.ts"];
+    const contract = frozenContract({
+      id: "CT-1", types, files: [{ path: file, anchors: ["AS-001"] }],
+      roster: [{ file, name: "AS-001: rejects", anchors: ["AS-001"] }],
+    });
+    rmSync(statePath, { force: true });
+    writeStateFile(root, JSON.stringify({ ...liveGraph([types, file]), acceptance_contracts: [contract] }));
+    const args = ["--task", "T1", "--kind", "contract-wrong", "--file", file, "--statement", "it expects 200"];
+    for (const [flags, testcase] of [[["--testcase", "AS-001: rejects"], "AS-001: rejects"], [[], null]] as const) {
+      printed = [];
+      expect(await report(...args, ...flags)).toEqual({ kind: "passthrough" });
+      expect(value(parseProblemReportReceipt(printed.join(""))).report).toEqual({ kind: "contract-wrong", file, testcase, statement: "it expects 200" });
+    }
   });
 
   it("refuses without a TaskGraph", async () => {
@@ -142,6 +169,7 @@ describe("who may run each", () => {
   const reporting = (statement: string): string => `${CLI} helper report-problem --task 'T1' --kind bug --file src/a.ts --statement ${statement}`;
   const REPORT = reporting(quoteShellArgument("it's a * b > ledger.json; `rm` $(x)"));
   const ANSWER = `${CLI} helper orchestration answer-report --report problem-0 --as fixed --reason x`;
+  const authorityFile = (): string => join(root, "subagents", "security-audit-runs", "run.json");
   const claudeCall = (command: string): string => JSON.stringify({
     session_id: "s-1", agent_id: "agent-7", tool_name: "Bash", tool_input: { command }, cwd: root,
   });
@@ -165,11 +193,49 @@ describe("who may run each", () => {
     ["a backtick substitution", reporting("\"`rm FILE`\"")],
     ["a process substitution", reporting("<(rm FILE)")],
     ["an output process substitution", reporting(">(tee FILE)")],
-  ])("%s beside a report is judged as before: no authority file is written, on either", async (_label, command) => {
-    const line = command.replace("FILE", join(root, "subagents", "security-audit-runs", "run.json"));
+  ])("a report writes no authority file through %s, on either", async (_label, command) => {
+    const line = command.replace("FILE", authorityFile());
     expect(await claude(`${CLI} helper run-tests --files a.test.ts`)).toEqual({ kind: "passthrough" });
     expect(await claude(line)).toMatchObject({ kind: "block" });
     expect(await pi(line)).toMatchObject({ block: true });
+  });
+
+  it.each([
+    ["after a cd", `cd src && ${REPORT}`],
+    ["into cat", `${REPORT} | cat`],
+    ["behind an environment prefix", `FOO=1 ${REPORT}`],
+    ["with a redirect", `${REPORT} > out.txt`],
+    ["with a backtick in a double-quoted statement", reporting("\"the `debit` is wrong\"")],
+    ["with an unclosed backtick in a double-quoted statement", reporting("\"the `debit is wrong\"")],
+    ["with a comment that hides a second line", `${REPORT} #'\necho done #'`],
+    ["with an ANSI-C statement that hides a second command", reporting("$'\\'' ; echo done #'")],
+  ])("a report %s is refused before it runs, on both, with the form that is recorded", async (_label, command) => {
+    const advice = "as the whole command, with the statement in single quotes";
+    expect(await claude(command)).toMatchObject({ kind: "block", message: expect.stringContaining(advice) });
+    expect(await pi(command)).toMatchObject({ block: true, reason: expect.stringContaining(advice) });
+  });
+
+  it.each([
+    ["echoes it", "echo 'then run: helper report-problem --task T1'"],
+    ["searches for it", "grep -rn 'helper report-problem' docs"],
+  ])("a command that only %s still runs, on both", async (_label, command) => {
+    expect(await claude(command)).toEqual({ kind: "passthrough" });
+    expect(await pi(command)).toBeUndefined();
+  });
+
+  it("only this engine's CLI is admitted unjudged, on both: the bare form of another may name no authority file", async () => {
+    const foreign = `bun /tmp/other.ts helper report-problem --task T1 --kind bug --file ${authorityFile()} --statement x`;
+    expect(await claude(foreign)).toMatchObject({ kind: "block", message: expect.stringContaining("ADR-0067 D6") });
+    expect(await pi(foreign)).toMatchObject({ block: true });
+  });
+
+  it("a bare report whose quoted statement names a ledger with a glob is admitted, and the same words in another command are not, on both", async () => {
+    const words = quoteShellArgument(`${join(root, "subagents", "*")} holds the wrong fact`);
+    expect(await claude(reporting(words))).toEqual({ kind: "passthrough" });
+    expect(await pi(reporting(words))).toBeUndefined();
+    const deleting = `rm -rf ${join(root, "subagents", "*")}`;
+    expect(await claude(deleting)).toMatchObject({ kind: "block" });
+    expect(await pi(deleting)).toMatchObject({ block: true });
   });
 
   it("a subagent may not answer, on either", async () => {
@@ -187,9 +253,9 @@ describe("who may run each", () => {
     const onPi = (command: string) => piAttestedBashDecision(piCall(command), piContext(), () => caller, ports);
     expect(await onClaude(REPORT)).toEqual({ kind: "passthrough" });
     expect(onPi(REPORT)).toBeUndefined();
-    // A plain statement, so the authority pass has nothing to answer first.
+    // On Claude the authority pass answers first; Pi's attesting decision, asked alone, holds the scope by itself.
     const redirected = `${reporting("wrong")} > src/ledger.ts`;
-    expect(await onClaude(redirected)).toMatchObject({ kind: "block", message: expect.stringContaining("T1 is in attestation mode") });
+    expect(await onClaude(redirected)).toMatchObject({ kind: "block", message: expect.stringContaining("this Problem Report would not be recorded") });
     expect(onPi(redirected)?.reason).toContain("T1 is in attestation mode");
   });
 });

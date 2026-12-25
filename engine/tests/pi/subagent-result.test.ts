@@ -81,11 +81,12 @@ const DEFAULT_PROJECT_BOUNDARY = projectBoundaryAt(process.cwd());
 
 type FailedPiArgs = Parameters<typeof applyFailedPiResultWithBoundary>[0];
 const applyFailedPiResult = (
-  args: Omit<FailedPiArgs, "projectBoundary" | "ledger"> & Partial<Pick<FailedPiArgs, "projectBoundary">>,
+  args: Omit<FailedPiArgs, "projectBoundary" | "readLedger"> & Partial<Pick<FailedPiArgs, "projectBoundary">>,
 ) => applyFailedPiResultWithBoundary({
   ...args,
   projectBoundary: args.projectBoundary ?? DEFAULT_PROJECT_BOUNDARY,
-  ledger: EMPTY_LEDGER,
+  // No failure here is settled as a live implementation attempt, and no other one reads a ledger.
+  readLedger: () => { throw new Error("only an implementation attempt's settlement reads a ledger"); },
 });
 
 type ImplementationPiArgs = Parameters<typeof applyImplementationPiResultWithAuthority>[0];

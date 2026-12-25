@@ -29,7 +29,7 @@ import { observeChangedFileLint } from "../engine/src/handlers/helpers/changed-f
 import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { match } from "ts-pattern";
 import { settleSpecCheck } from "../engine/src/core/spec-check";
-import { settleReportedFault } from "../engine/src/core/problem-report-collection";
+import { settleAttemptFault } from "../engine/src/core/implementation-application";
 import { environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
 import { reportSettlement } from "../engine/src/core/settlement-remedy";
 import {
@@ -93,6 +93,7 @@ import {
   type ReservedSlot,
 } from "./reserved-slot";
 import {
+  NO_CHILD_EPOCH,
   piImplementationLedger,
   retireCompletedImplementation,
   type PiResultOutcome,
@@ -474,7 +475,7 @@ async function settleReservedImplementationCrash(
       ? StateManager.fromLocalSession(reservation?.sessionId ?? "", crashBoundary) ?? plainManager
       : plainManager;
     const applied = await manager.updateAndReturn((state) => {
-      const settlement = settleReportedFault(
+      const settlement = settleAttemptFault(
         state,
         item.authority,
         finalizedAt.value,
@@ -558,6 +559,13 @@ async function finalizeReservedImplementations(
       );
     }
   }
+  // Every attempt's epoch is read before the State File is locked, so no file
+  // but the State File is read under its lock. A slot refused before launch
+  // ran no child: it has no epoch by design, which is not a ledger that was lost.
+  const ledgers = reservation.items.map((item, index) =>
+    item.role === "implementation" && dispositions.slots[index]?.kind !== "refused-before-launch"
+      ? batchChildLedger(batch, index, item.agentType)
+      : NO_CHILD_EPOCH);
   try {
     const committed = await manager.updateAndReturn((initial) => {
       let state: TaskGraph = initial;
@@ -589,7 +597,7 @@ async function finalizeReservedImplementations(
           .exhaustive();
         if (failure === null) continue;
 
-        const applied = settleReportedFault(state, item.authority, finalizedAt.value, failure, batchChildLedger(batch, index, item.agentType));
+        const applied = settleAttemptFault(state, item.authority, finalizedAt.value, failure, ledgers[index]);
         if (applied.kind === "error") {
           const diagnostic = `Oracle could not finalize ${item.taskId}: ${JSON.stringify(applied.error)}`;
           diagnostics.push(diagnostic);
@@ -1034,7 +1042,7 @@ async function processPiResult(
         reservedSlot: reservedItem,
         now: new Date().toISOString(),
         projectBoundary,
-        ledger: batchChildLedger(batch, resultIndex, agentType),
+        readLedger: () => batchChildLedger(batch, resultIndex, agentType),
       }));
     case "phase":
       return emit(await applyPhaseAgentPiResult({

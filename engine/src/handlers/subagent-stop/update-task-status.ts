@@ -50,8 +50,7 @@ import {
   capVerdictForMachineCompletion,
   resolveTestEvidence,
 } from "../../core/implementation-evidence";
-import { isWaveComplete } from "../../core/implementation-application";
-import { settleReportedFault } from "../../core/problem-report-collection";
+import { isWaveComplete, settleAttemptFault } from "../../core/implementation-application";
 import { environmentFault, type AttemptFault } from "../../core/attempt-fault";
 import { reportSettlement } from "../../core/settlement-remedy";
 import {
@@ -121,16 +120,34 @@ export function claudeEpochLedger(
   return Object.freeze({ kind: "read", events: Object.freeze(eventsForEpoch(read.records, epochOf(agentId, agentType))) });
 }
 
-/** The stop's own ledger epoch. `failed` says the ledger's contents are unknown, which labels the test verdict snapshot-read-failed. */
-type StopLedger = Readonly<{ epoch: LedgerObservation; failed: boolean }>;
+/**
+ * Why a stop has no ledger epoch to read:
+ * - `unnamed`: nothing went wrong while reading, but the stop names no session,
+ *   or no agent whose epoch it would be. The test verdict falls back as for an
+ *   epoch without events;
+ * - `failed`: a ledger the stop does name could not be read, or its session id
+ *   does not parse. Its contents are unknown, so the test verdict is labeled
+ *   snapshot-read-failed and no machine requirement is judged unmet.
+ */
+type NoStopLedger = Readonly<{ kind: "unnamed" | "failed"; reason: string }>;
 
-/** The session ledger behind one stop. A read that failed is said on stderr and returned as unreadable, never as an empty ledger ("degraded"). */
-function readSessionLedger(sessionId: string | undefined, snapshot: EvidenceSnapshot | undefined): Readonly<{ read: ClaudeLedgerRead; failed: boolean }> {
-  const failed = (note: string, reason: string) => {
+/** The stop's own ledger epoch, or why there is none. */
+type StopLedger = Extract<LedgerObservation, { kind: "read" }> | NoStopLedger;
+
+/** The epoch as settlement reads it: whatever the reason, one that was not read is `unreadable`. */
+const ledgerObservationOf = (stop: StopLedger): LedgerObservation =>
+  stop.kind === "read" ? stop : Object.freeze({ kind: "unreadable", reason: stop.reason });
+
+/** The session ledger behind one stop. A read that failed is said on stderr and never returned as an empty ledger ("degraded"). */
+function readSessionLedger(
+  sessionId: string | undefined,
+  snapshot: EvidenceSnapshot | undefined,
+): Extract<ClaudeLedgerRead, { kind: "read" }> | NoStopLedger {
+  const failed = (note: string, reason: string): NoStopLedger => {
     process.stderr.write(`update-task-status: ${note}\n`);
-    return { read: { kind: "unreadable", reason }, failed: true } as const;
+    return { kind: "failed", reason };
   };
-  if (snapshot?.kind === "snapshot") return { read: { kind: "read", records: snapshot.events }, failed: false };
+  if (snapshot?.kind === "snapshot") return { kind: "read", records: snapshot.events };
   if (snapshot?.kind === "snapshot-failed") {
     return failed(
       `evidence snapshot for ${sessionId} failed — ledger unavailable; verdict will be labeled snapshot-read-failed`,
@@ -142,26 +159,34 @@ function readSessionLedger(sessionId: string | undefined, snapshot: EvidenceSnap
   // ledger file. A PRESENT-but-unparseable one is a failed read, mirroring
   // dispatch.ts: the ledger was never read, so it is not empty.
   const noSession = "the stop names no valid session id, so no evidence ledger was read";
-  if (!sessionId) return { read: { kind: "unreadable", reason: noSession }, failed: false };
+  if (!sessionId) return { kind: "unnamed", reason: noSession };
   const parsed = parseSessionId(sessionId);
   if (parsed === null) return failed(`invalid session id ${sessionId} — ledger not read; verdict labeled snapshot-read-failed`, noSession);
   try {
-    return { read: { kind: "read", records: readEvidence(parsed) }, failed: false };
+    return { kind: "read", records: readEvidence(parsed) };
   } catch (error) {
     const reason = `evidence ledger read failed for ${parsed}: ${describeCause(error)}`;
     return failed(`${reason}; verdict labeled snapshot-read-failed`, reason);
   }
 }
 
-/** The one epoch the test verdict, exact settlement (I6) and a fault's settlement (its Problem Reports, ADR-0178) all read. */
+/**
+ * The one epoch the test verdict, exact settlement (I6) and a fault's
+ * settlement (its Problem Reports, ADR-0178) all read. The agent's identity is
+ * parsed before the epoch is built: an `agent_id` with a reserved or
+ * path-unsafe character could never have been bound or recorded, so it names
+ * no epoch (`unnamed`), never another agent's.
+ */
 function readStopLedger(
   input: Readonly<{ session_id?: string; agent_id?: string }>,
   agentType: string,
   snapshot: EvidenceSnapshot | undefined,
 ): StopLedger {
-  const { read, failed } = readSessionLedger(input.session_id, snapshot);
+  const session = readSessionLedger(input.session_id, snapshot);
+  if (session.kind !== "read") return session;
   const agentId = input.agent_id ? parseAgentId(input.agent_id) : null;
-  return { epoch: claudeEpochLedger(read, agentId, parseAgentType(agentType)), failed };
+  const epoch = claudeEpochLedger(session, agentId, parseAgentType(agentType));
+  return epoch.kind === "read" ? epoch : { kind: "unnamed", reason: epoch.reason };
 }
 
 /**
@@ -185,7 +210,7 @@ async function settleFault(
     return { kind: "error", message: `update-task-status: ${observedAt.error.errors.join("; ")}` };
   }
   const settlement = await manager.updateAndReturn((state) => {
-    const applied = settleReportedFault(state, authority, observedAt.value, fault, ledger);
+    const applied = settleAttemptFault(state, authority, observedAt.value, fault, ledger);
     return { state: applied.kind === "applied" ? applied.state : state, value: applied };
   });
   if (settlement.kind === "error") {
@@ -338,7 +363,9 @@ export const runUpdateTaskStatus = async (
 
   // Read before the transcript, so an attempt settled on a fault of the
   // transcript still has its Problem Reports collected.
-  const { epoch: epochLedger, failed: snapshotFailed } = readStopLedger(input, agentType, evidenceSnapshot);
+  const stopLedger = readStopLedger(input, agentType, evidenceSnapshot);
+  const epochLedger = ledgerObservationOf(stopLedger);
+  const snapshotFailed = stopLedger.kind === "failed";
   const settleOnFault = (fault: AttemptFault): Promise<HookResult> => settleFault(mgr, authority, fault, epochLedger);
 
   // Parse transcript (read file content, then parse). The path is RESOLVED,
@@ -429,20 +456,16 @@ export const runUpdateTaskStatus = async (
   // Section 1: Test evidence — the agent's OWN epoch in the ledger first
   // (execution-time ground truth, attribution via agent_id), transcript
   // regex as explicit labeled fallback. Foreign epochs are never consulted.
-  // Identity is PARSED before epoch construction (`readStopLedger`) AND before
-  // loadMachine: a reserved or path-unsafe character in the hook input could
-  // never have been bound/recorded (the bind boundary rejects it) and must
-  // never name a machine file. The two parses are independent, so the
-  // consequences are too: an unparseable `agent_id` yields no epoch events, and
-  // an unparseable `agentType` yields no machine. Either way the lookup is
-  // never mis-keyed — the missing half routes to the existing fallback path
-  // instead.
-  const epochAgentType = parseAgentType(agentType);
+  // The Agent type is PARSED before loadMachine: a reserved or path-unsafe
+  // character in the hook input could never have been bound (the bind boundary
+  // rejects it) and must never name a machine file. An unparseable one yields
+  // no machine, which routes to the existing fallback path.
+  const machineAgentType = parseAgentType(agentType);
   // machineSource() is resolved at call time (not the import-frozen constant)
   // so a re-pointed LOOM_MACHINES_DIR is honored without a module reload —
   // the same dir and pins the gate and recorder consult.
   const loadedMachine: LoadedMachine =
-    epochAgentType !== null ? loadMachine(machineSource(), epochAgentType) : { kind: "none" };
+    machineAgentType !== null ? loadMachine(machineSource(), machineAgentType) : { kind: "none" };
   const machineBound = isMachineBound(loadedMachine);
   const epochEvents = epochLedger.kind === "read" ? epochLedger.events : [];
   // A failure in a file only unsettled siblings of this Wave declare is

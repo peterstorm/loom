@@ -408,7 +408,8 @@ judged by `judgeCode`, never as shell lines), or data. An interpreter's inline p
 grammar (`shell-inline-program.ts`, ADR-0150), judged as code, and their words are never path arguments of the segment.
 A refusal names the rule that matched.
 The sole bare `helper report-problem` invocation passes before any of this, since its quoted statement is
-prose and no path (`isProblemReportCommand`, ADR-0178).
+prose and no path (`isProblemReportCommand`, ADR-0178). Any other command that runs it, also through a wrapper,
+a script or interpreter code, is refused as `composed-problem-report`: it would print a receipt nothing records.
 Explicitly **defence in depth**: a ballot's authority rests on the capture-attestation
 data path, not on this fence (see §8.5).
 
@@ -733,6 +734,8 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   with its recovery and its command until the operator runs `helper orchestration answer-report`. A repeat adds
   nothing while the report is open, dismissed or filed; a later attempt that repeats one answered `fixed` opens it
   again, shown with the fix that did not hold.
+  Only the bare command is recorded; any other form is refused before it runs. A ledger that could not be read, and a
+  report made for another Task or attempt, are said in the settlement message.
   **Residual:** an agent that reports only in prose is not heard, and an attempt whose ledger no settlement read
   loses its reports.
 
@@ -1710,6 +1713,7 @@ predecessor-archive/-output.ts — retained predecessor records ·
 proof-boundary-observation.ts — compact record of TaskGraph proof state ·
 proof-obligations.ts — what a Task must discharge to become implemented ·
 problem-report.ts — a Problem Report's content, its one parser, and the receipt `helper report-problem` prints (loom#331, ADR-0178) ·
+authority-digest.ts — the digest that identifies one implementation attempt, and its parser (ADR-0178) ·
 problem-report-brief.ts — what an implementation brief says of Problem Reports: the command, when to use it, what is none (ADR-0178) ·
 problem-report-collection.ts — how a settlement copies its attempt's reports from the ledger into the graph (ADR-0178) ·
 problem-report-record.ts — the stored report and its answer: the derived id and the State File parsers (ADR-0178) ·

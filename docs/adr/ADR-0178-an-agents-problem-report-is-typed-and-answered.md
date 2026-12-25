@@ -5,7 +5,8 @@ Accepted (2026-12-24). Part of loom#331 (row C5). Amends three decisions:
 - [ADR-0068](ADR-0068-the-distill-pass-is-an-engine-added-task-per-wave.md): "report it" in the distill pass now names a
   command;
 - [ADR-0085](ADR-0085-an-attesting-attempt-cannot-write.md): an attesting attempt may run that command too;
-- [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md): the subagent guard admits it.
+- [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md): the subagent guard admits it,
+  and refuses every other form of it.
 
 ## Context
 Implementation agents are told to stop and report what they may not repair: a bug in code that is not theirs, a file
@@ -38,10 +39,21 @@ orchestrator happened to read it and act.
   The file is a canonical repository-relative path. The statement is one line of at most 1000 characters.
 - **Emission.** `helper report-problem` reads the State File, writes nothing, and prints one receipt as its last stdout
   line. The recorder mints a `ProblemReport` fact only from a sole bare invocation of the engine's own CLI, by the rule
-  an engine test run has. A chained, piped or redirected command mints nothing. An attesting attempt may run it too.
-- **Who may run it.** Any subagent. The subagent guard reads the words of a command as paths, so a statement holding
-  `a * b` looked like a write over protected files. `subagentAuthorityBlock` now admits exactly the bare form the
-  recorder counts, whatever its statement says. A redirect, a chain or a substitution is judged as before.
+  an engine test run has. The helper cannot see how it was called, so its output says that the report is recorded when
+  the call is the whole Bash command, and claims no more.
+- **The bare form.** One simple command, every character of which `isSoleReceiptInvocation` accounts for with a grammar
+  of its own. A separator, a redirect, a group, a substitution, an unquoted newline before the end, a comment, `$'…'`
+  or `$"…"` outside single quotes, or an unclosed quote makes it another form. The shell lexer's cut is not asked first:
+  a construct it does not know could hide a second command from it. The rule holds for `helper run-tests` too.
+- **Who may run it.** Any subagent the authority pass judges; an implementation subagent whose attempt is not yet bound
+  runs no command (ADR-0127). An attesting attempt may run it. The subagent guard reads the words of a command as paths,
+  so a statement holding `a * b` looked like a write over protected files. `subagentAuthorityBlock` admits exactly the
+  bare form of this engine's own CLI, whatever its statement says.
+- **Any other form is refused before it runs.** `cd x && …`, `| cat`, `FOO=1 …`, a redirect or a backtick in a
+  double-quoted statement would run, print a receipt and record nothing. The guard's walk over governed helpers finds the
+  call also behind a wrapper, in a script and in interpreter code, and refuses it on both harnesses
+  (`composed-problem-report`). The refusal says how to write it: alone, with the statement in single quotes. A command
+  that only mentions the helper, such as an `echo` or a `grep`, still runs.
 - **What the helper refuses**, saying what to fix: a Task with no live attempt, a `scope-need` for a file the Task
   already lists, a `contract-wrong` for a file no Acceptance Contract freezes as an acceptance test, and a flag that does
   not belong to the kind.
@@ -50,7 +62,12 @@ orchestrator happened to read it and act.
   no claim about bytes, so a settlement whose code root cannot be resolved can still collect it.
 - **Collection.** Every settlement that applies and has read the attempt's ledger appends the attempt's own reports to
   `problem_reports`, whatever the outcome: implemented, retry, escalation or infrastructure-blocked. A record holds the
-  Task, its Wave, the attempt digest and the report.
+  Task, its Wave, the attempt digest and the report. A fault has one settlement, `settleAttemptFault`, and it takes the
+  ledger, so no harness can settle one without saying what became of its reports.
+- **What reaches no record is said.** The settlement message says that the attempt's reports could not be read, and why,
+  when its ledger could not: the stop names no session or agent, the read failed, or a Pi slot holds no write grant. It
+  names a report bound to another Task or attempt (`misbound`), which is recorded nowhere. A Pi child refused before
+  launch never ran, so it has no ledger by design and gets no such line.
 - **Identity.** The id is derived from the Task, the attempt digest and the report's content. Two reports of one Task with
   equal content state the same problem (`problemKeyOf`), whichever attempts made them.
 - **A repeat.** What a repeat adds depends on the records of its problem:
@@ -71,8 +88,12 @@ orchestrator happened to read it and act.
   answer that stands.
 - **Gate.** An open report holds its Wave: `openProblemReportsReason` is one of the start prerequisites that status, the
   start and the completion share. A Wave with no open report has the checks it had before.
-- **Shown.** Status lists every open report with its answer command and the recovery its kind asks for. Both harnesses
-  name the reports a settlement recorded beside the settlement.
+- **Shown.** Status lists every open report with its answer command and the recovery its kind asks for. In the JSON,
+  `answerCommand` is the `fixed` command and no other text. Both harnesses name the reports a settlement recorded beside
+  the settlement.
+- **Recovery.** It is a command that its operation admits now, read from the same rules (`pathAdmission`,
+  `rescopableTask`). A `scope-need` for a file another Task of the Wave lists goes to that Task. A file only a later
+  Wave's Task lists goes to an added Task, because that Task can be briefed only once its Wave is current.
 - **Not a report**: an opportunity the agent skipped, a remark on style, a deepening it would like, and a red baseline of
   a distill pass, which already fails the pass (ADR-0177).
 
@@ -86,10 +107,12 @@ orchestrator happened to read it and act.
   that the answer came before the repeat.
 - An attempt that repeats an open report adds no record. When the operator then answers `fixed`, that repeat is closed
   with it, and only a later attempt opens the problem again.
-- An attempt that ends with no settlement that read its ledger loses its reports: a reservation reclaimed after its
-  session died, or a ledger that could not be read.
-- A command that names another Task's id is bound to that Task's attempt, and the settlement of the attempt that ran it
-  does not collect it. The brief prints the command with the right id.
+- An attempt that ends with no settlement that read its ledger loses its reports. A ledger that could not be read is said
+  in the settlement message. A reservation reclaimed after its session died has no message, so there it is silent.
+- A command that names another Task's id is bound to that Task's attempt. The settlement of the attempt that ran it does
+  not record it, and says so. The brief prints the command with the right id.
+- The refusal of a composed report judges interpreter code by its text. Code that spells the CLI and
+  `helper report-problem` in a string it never runs is refused too.
 - The state guard still refuses a statement that spells the path of a protected state file. The agent names the thing in
   other words.
 - A State File written before this ADR loads as it is and holds no report.

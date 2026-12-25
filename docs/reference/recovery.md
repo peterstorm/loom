@@ -217,10 +217,12 @@ Use this when status lists an entry under `problemReports`, or a Wave Gate refus
    | The file the report names | Recovery |
    |---|---|
    | is frozen by an Acceptance Contract | correct it, then `helper revise-contract` ([A frozen acceptance test or contract types file is wrong](../verification.md#a-frozen-acceptance-test-or-contract-types-file-is-wrong)) |
-   | is needed by a reporting Task that is still pending | [`rescope-task`](#re-scoping-a-pending-task) |
+   | is needed by a reporting Task that is still pending, and no other Task of its Wave lists it | [`rescope-task`](#re-scoping-a-pending-task) |
    | belongs to an implemented Task of the active Wave | [`reopen-task`](#reopening-an-implemented-task-to-fix-a-wave-gate-finding) |
-   | belongs to a Task that is not implemented yet | that Task's `helper orchestration brief`, with a `--note` |
-   | belongs to a completed Wave, or to no Task | [`add-task`](#adding-a-task-to-the-active-wave) |
+   | belongs to a Task of the active Wave that is not implemented yet | that Task's `helper orchestration brief`, with a `--note`, once status owes it a dispatch |
+   | belongs to a completed Wave, only to a later Wave, or to no Task | [`add-task`](#adding-a-task-to-the-active-wave) |
+
+   The engine checks that the file may be taken before it prints a re-scope or an added Task. The operation can still refuse for another reason, such as a missing test file, and then says what to add.
 
 3. Answer it:
 

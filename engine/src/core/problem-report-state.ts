@@ -10,19 +10,26 @@
  */
 
 import { match } from "ts-pattern";
-import type { TaskGraph } from "../types";
+import type { Task, TaskGraph } from "../types";
 import { frozenPaths } from "./acceptance-contract";
+import { dispatchHoldOf } from "./dispatch-holds";
 import { isDistillTask } from "./distill-task";
 import type { ImplementationAuthorityDigest } from "./implementation-completion";
 import { failure, isNonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 import { samePlanPath } from "./plan-path-match";
 import { problemReportPlace, type ProblemReport, type ReportedProblem } from "./problem-report";
+import type { CollectedReports } from "./problem-report-collection";
 import { problemKeyOf, type ProblemReportAnswer, type ProblemReportDecision, type ProblemReportRecord } from "./problem-report-record";
 import { quoteShellArgument } from "./shell-quoting";
 import type { TaskId } from "./task-id";
+import { deriveTaskImplementationDispatch } from "./task-implementation-dispatch";
+import { pathAdmission, RESCOPE_FLAGS, rescopableTask } from "./task-rescope";
 
 /** The two append-only lists of a TaskGraph. */
 export type ProblemReportLog = Pick<TaskGraph, "problem_reports" | "problem_report_answers">;
+
+/** Does `paths` name `file`, whichever way either is spelled? */
+const listsFile = (paths: readonly string[] | undefined, file: string): boolean => (paths ?? []).some((listed) => samePlanPath(listed, file));
 
 // --- Making one ---
 
@@ -30,12 +37,12 @@ export type ProblemReportLog = Pick<TaskGraph, "problem_reports" | "problem_repo
 function misplacedReport(graph: Pick<TaskGraph, "acceptance_contracts">, fileList: readonly string[], report: ProblemReport): string | null {
   return match(report)
     .with({ kind: "bug" }, () => null)
-    .with({ kind: "scope-need" }, ({ file }) => fileList.some((listed) => samePlanPath(listed, file))
+    .with({ kind: "scope-need" }, ({ file }) => listsFile(fileList, file)
       ? `${file} is in the Task's own file list, so the Task may change it; a scope-need names a file outside the list`
       : null)
     .with({ kind: "contract-wrong" }, ({ file }) => {
       const frozen = (graph.acceptance_contracts ?? []).flatMap(({ acceptance }) => acceptance.map(({ path }) => path));
-      if (frozen.some((path) => samePlanPath(path, file))) return null;
+      if (listsFile(frozen, file)) return null;
       return `no Acceptance Contract freezes ${file} as an acceptance test ` +
         `(${frozen.length === 0 ? "the TaskGraph has none" : `frozen: ${frozen.join(", ")}`}); report any other file with --kind bug or --kind scope-need`;
     })
@@ -94,9 +101,12 @@ export function answerProblemReport(state: TaskGraph, reportId: string, decision
 
 // --- What the operator is shown ---
 
+/** The command that answers a report `fixed`, and nothing else: a consumer of the JSON may run it once the reason is filled in. */
 const answerCommand = ({ id }: ProblemReportRecord): string =>
-  `helper orchestration answer-report --report ${id} --as fixed --reason '<what was done>' ` +
-  "(or --as dismissed, or --as filed --reference '<issue id or URL>')";
+  `helper orchestration answer-report --report ${id} --as fixed --reason '<what was done>'`;
+
+/** The answers beside `fixed`, as a person reads them after the command. */
+const OTHER_ANSWERS = "(or --as dismissed, or --as filed --reference '<issue id or URL>')";
 
 const REPORT_NOUN: Readonly<Record<ProblemReport["kind"], string>> = Object.freeze({
   bug: "a bug",
@@ -107,7 +117,7 @@ const REPORT_NOUN: Readonly<Record<ProblemReport["kind"], string>> = Object.free
 /** The reason of the last `fixed` answer to the problem `record` states again, or null when it is stated for the first time. */
 function earlierFix({ problem_reports: records = [], problem_report_answers: answers = [] }: ProblemReportLog, record: ProblemReportRecord): string | null {
   const problem = problemKeyOf(record);
-  const before = records.slice(0, records.findIndex(({ id }) => id === record.id)).filter((earlier) => problemKeyOf(earlier) === problem).at(-1);
+  const before = records.slice(0, records.findIndex(({ id }) => id === record.id)).findLast((earlier) => problemKeyOf(earlier) === problem);
   const answer = answers.find(({ reportId }) => reportId === before?.id);
   return answer?.answer === "fixed" ? answer.reason : null;
 }
@@ -116,57 +126,104 @@ const describeReport = ({ id, taskId, report }: ProblemReportRecord, fixedBefore
   `${id}, ${taskId} reports ${REPORT_NOUN[report.kind]} at ${problemReportPlace(report)}: ${report.statement}` +
   (fixedBefore === null ? "" : ` (reported again: it was answered fixed before, with "${fixedBefore}")`);
 
-/** The graph fields a recovery is chosen from. */
-export type RecoveryGraph = ProblemReportLog & Pick<TaskGraph, "tasks" | "current_wave" | "acceptance_contracts">;
+/** Does status owe `task`, of the current Wave, a dispatch now? Only then does `brief --task` render its brief. */
+function dispatchOwed(graph: TaskGraph, task: Task): boolean {
+  const reserved = new Set(graph.executing_tasks ?? []);
+  return !reserved.has(task.id) && task.active_implementation_attempt === undefined && dispatchHoldOf(graph, reserved, task) === null &&
+    deriveTaskImplementationDispatch(task, graph.export_bindings).kind === "dispatch";
+}
 
-const lists = ({ file_list }: RecoveryGraph["tasks"][number], file: string): boolean =>
-  (file_list ?? []).some((listed) => samePlanPath(listed, file));
+/** The one owner of `file` in the current Wave changes it: reopened when it is implemented, else told in its brief. */
+function repairByOwner(graph: TaskGraph, owner: Task, file: string): string {
+  if (owner.status === "implemented") {
+    return `helper orchestration reopen-task --wave ${owner.wave} --task ${owner.id} --reason ${quoteShellArgument(`<what is wrong in ${file}>`)}`;
+  }
+  const brief = `helper orchestration brief --task ${owner.id} --note ${quoteShellArgument(`<what to change in ${file}>`)}`;
+  return dispatchOwed(graph, owner)
+    ? `${owner.id} lists the file and is not implemented yet: ${brief}`
+    : `${owner.id} lists the file and has no dispatch owed now; once status owes it: ${brief}`;
+}
 
-/** How `file` gets changed when the reporting Task cannot: by the Task that lists it, or by an added one. A Distill Task lists its Wave's files and owns none. */
-function repairOf({ tasks, current_wave: wave }: RecoveryGraph, file: string): string {
-  const owners = tasks.filter((task) => !isDistillTask(task) && lists(task, file));
-  const settled = owners.find((task) => task.status === "implemented" && task.wave === wave);
-  if (settled !== undefined) {
-    return `helper orchestration reopen-task --wave ${settled.wave} --task ${settled.id} --reason ${quoteShellArgument(`<what is wrong in ${file}>`)}`;
-  }
-  const outstanding = owners.find(({ status }) => status !== "implemented" && status !== "completed");
-  if (outstanding !== undefined) {
-    return `${outstanding.id} lists the file and is not implemented yet: helper orchestration brief --task ${outstanding.id} ` +
-      `--note ${quoteShellArgument(`<what to change in ${file}>`)}`;
-  }
-  const flag = owners.some(({ status }) => status === "completed") ? "--sealed-file" : "--file";
-  return `helper orchestration add-task ${flag} ${quoteShellArgument(file)} --description '<the change>' --reason '<why>'`;
+/** A Task added to the current Wave `wave` changes `file`, named as `pathAdmission` admits it. */
+const repairByAddedTask = (graph: TaskGraph, wave: number, file: string): string => {
+  const addWith = (flag: string): string =>
+    `helper orchestration add-task ${flag} ${quoteShellArgument(file)} --description '<the change>' --reason '<why>'`;
+  return match(pathAdmission(graph, { id: "added-task", wave }, file))
+    .with({ kind: "plain" }, () => addWith("--file"))
+    .with({ kind: "sealed" }, () => addWith("--sealed-file"))
+    .with({ kind: "barred" }, ({ why }) => `no Task can take the file (${why})`)
+    .exhaustive();
+};
+
+/**
+ * How `file` gets changed when the reporting Task cannot: by the Task of the
+ * current Wave that lists it, else by an added one. A Task of a later Wave can
+ * only be briefed once its Wave is current. A Distill Task lists its Wave's
+ * files and owns none.
+ */
+function repairOf(graph: TaskGraph, wave: number, file: string): string {
+  const owners = graph.tasks.filter((task) => !isDistillTask(task) && listsFile(task.file_list, file));
+  const owner = owners.find((task) => task.wave === wave && task.status !== "completed");
+  if (owner !== undefined) return repairByOwner(graph, owner, file);
+  const later = owners.find((task) => task.wave > wave);
+  return (later === undefined ? "" : `${later.id} of Wave ${later.wave} lists the file and can be briefed only once that Wave is current; to change it now: `) +
+    repairByAddedTask(graph, wave, file);
+}
+
+/** The re-scope that gives the reporting Task the `file` it needs, or null when the Task or the path is not admitted to one. */
+function rescopeOf(graph: TaskGraph, taskId: TaskId, file: string): string | null {
+  const reporter = graph.tasks.find(({ id }) => id === taskId);
+  if (reporter === undefined || !rescopableTask(graph, reporter).ok) return null;
+  const admission = pathAdmission(graph, reporter, file);
+  if (admission.kind === "barred") return null;
+  const flag = admission.kind === "sealed" ? RESCOPE_FLAGS.sealed : RESCOPE_FLAGS.plain;
+  return `helper orchestration rescope-task --task ${taskId} ${flag} ${quoteShellArgument(file)} --reason '<why>'`;
 }
 
 /**
  * The operation that repairs the file a report names (ADR-0178). A file an
  * Acceptance Freeze covers changes only through a Contract Revision, whatever
- * the report's kind. A Task still pending can take the file it needs; every
- * other file is changed by the Task that owns it.
+ * the report's kind. A Task that may still be re-scoped can take the file it
+ * needs, unless another Task of its Wave lists it; every other file is changed
+ * by the Task that owns it, or by an added one.
  */
-export function problemReportRecovery(graph: RecoveryGraph, { taskId, report: { kind, file } }: ProblemReportRecord): string {
+export function problemReportRecovery(graph: TaskGraph, { taskId, wave, report: { kind, file } }: ProblemReportRecord): string {
   const contract = (graph.acceptance_contracts ?? []).find((candidate) =>
-    candidate.freeze.state !== "awaiting-red" && frozenPaths(candidate).some((path) => samePlanPath(path, file)));
+    candidate.freeze.state !== "awaiting-red" && listsFile(frozenPaths(candidate), file));
   if (contract !== undefined) return `correct the frozen file, then: helper revise-contract --contract ${contract.id} --reason '<why>'`;
-  const reporter = graph.tasks.find(({ id }) => id === taskId);
-  if (kind !== "scope-need" || reporter?.status !== "pending" || isDistillTask(reporter)) return repairOf(graph, file);
-  const sealed = graph.tasks.some((task) => task.status === "completed" && lists(task, file));
-  return `helper orchestration rescope-task --task ${taskId} ${sealed ? "--add-sealed-file" : "--add-file"} ${quoteShellArgument(file)} --reason '<why>'`;
+  const rescope = kind === "scope-need" ? rescopeOf(graph, taskId, file) : null;
+  return rescope ?? repairOf(graph, graph.current_wave ?? wave, file);
 }
 
 /** What a settlement adds to its message for the open reports `attempt` added, or null when it added none. */
-export function newProblemReportsNotice(log: ProblemReportLog, attempt: ImplementationAuthorityDigest): string | null {
+function newProblemReportsNotice(log: ProblemReportLog, attempt: ImplementationAuthorityDigest): string | null {
   const reports = openProblemReports(log).filter((record) => record.attempt === attempt);
   return reports.length === 0 ? null : `Problem Reports recorded, which hold the Wave Gate until answered: ${reports
-    .map((record) => `${describeReport(record, earlierFix(log, record))} [answer: ${answerCommand(record)}]`).join("; ")}`;
+    .map((record) => `${describeReport(record, earlierFix(log, record))} [answer: ${answerCommand(record)} ${OTHER_ANSWERS}]`).join("; ")}`;
 }
+
+/** What a settlement says of the reports in its ledger that no record holds, or null when it holds none. */
+const unrecordedReportsNotice = (reports: CollectedReports): string | null =>
+  match(reports)
+    .with({ kind: "unread" }, ({ reason }) =>
+      `This attempt's Problem Reports could not be read, so any it made are not recorded (${reason}); read its final message for them`)
+    .with({ kind: "collected" }, ({ misbound }) => misbound.length === 0 ? null : misbound
+      .map(({ taskId, attempt, report }) =>
+        `A Problem Report in this attempt's ledger names ${taskId}, attempt ${attempt.slice(0, 12)}, not the attempt that settled, and is not recorded: ` +
+        `${REPORT_NOUN[report.kind]} at ${problemReportPlace(report)}: ${report.statement}`)
+      .join(". "))
+    .exhaustive();
+
+/** Everything a settlement says of Problem Reports: the open ones its `attempt` added to `log`, and what reached no record. Null when there is nothing. */
+export const settledReportsNotice = (log: ProblemReportLog, attempt: ImplementationAuthorityDigest, reports: CollectedReports): string | null =>
+  [newProblemReportsNotice(log, attempt), unrecordedReportsNotice(reports)].filter((notice) => notice !== null).join(". ") || null;
 
 /** Why Wave `wave`'s gate may not start: its open reports, each with its command. Null when it has none. */
 export function openProblemReportsReason(log: ProblemReportLog, wave: number): string | null {
   const open = openProblemReports(log).filter((record) => record.wave === wave);
   return open.length === 0 ? null : [
     `FAILED: Wave ${wave} has ${open.length} open Problem Report(s). Act on each, then answer it:`,
-    ...open.flatMap((record) => [`  ${describeReport(record, earlierFix(log, record))}`, `    answer: ${answerCommand(record)}`]),
+    ...open.flatMap((record) => [`  ${describeReport(record, earlierFix(log, record))}`, `    answer: ${answerCommand(record)} ${OTHER_ANSWERS}`]),
   ].join("\n");
 }
 
@@ -180,7 +237,7 @@ export type ProblemReportsStatus =
 
 /** The open reports of a parsed graph, of every Wave: one of an earlier Wave or a removed Task still wants its answer. */
 export function problemReportsStatus(
-  parsed: Readonly<{ ok: true; value: RecoveryGraph }> | Readonly<{ ok: false; error: string }>,
+  parsed: Readonly<{ ok: true; value: TaskGraph }> | Readonly<{ ok: false; error: string }>,
 ): ProblemReportsStatus {
   if (!parsed.ok) return Object.freeze({ kind: "not-observed", reason: `the TaskGraph did not parse: ${parsed.error.slice(0, 300)}` });
   const graph = parsed.value;
@@ -199,7 +256,7 @@ export const renderProblemReports = (status: ProblemReportsStatus): readonly str
       ...reports.flatMap((shown) => [
         `  - Wave ${shown.wave}, ${describeReport(shown, shown.fixedBefore)}`,
         `    recover: ${shown.recovery}`,
-        `    answer: ${shown.answerCommand}`,
+        `    answer: ${shown.answerCommand} ${OTHER_ANSWERS}`,
       ]),
     ])
     .exhaustive();

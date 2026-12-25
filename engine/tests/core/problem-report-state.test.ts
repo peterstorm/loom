@@ -6,21 +6,21 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { environmentFault } from "../../src/core/attempt-fault";
-import { settleAttemptFault } from "../../src/core/implementation-application";
-import { parseIsoInstant } from "../../src/core/implementation-completion";
+import { settleAttemptFault, withProblemReports as withProblemReportsApplied, type ReportedSettlementApplication } from "../../src/core/implementation-application";
+import { parseIsoInstant, type ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
 import { deriveLoomStatusFromParsedGraph, renderLoomStatusHuman, renderLoomStatusJson } from "../../src/core/loom-status";
 import { problemReportPlace, type ProblemReport } from "../../src/core/problem-report";
-import { withProblemReports } from "../../src/core/problem-report-collection";
 import type { ProblemReportDecision } from "../../src/core/problem-report-record";
+import type { LedgerObservation } from "../../src/core/red-then-green-types";
 import {
   answerProblemReport,
-  newProblemReportsNotice,
   openProblemReports,
   openProblemReportsReason,
   problemReportRecovery,
   problemReportsStatus,
   renderProblemReports,
   reportFromLiveAttempt,
+  settledReportsNotice,
 } from "../../src/core/problem-report-state";
 import { parseTaskId } from "../../src/core/task-id";
 import { deriveWaveStartReadiness, evaluateWaveGate } from "../../src/core/wave-gate-checks";
@@ -28,13 +28,14 @@ import { parseTaskGraph } from "../../src/state-file-wire";
 import type { Task, TaskGraph } from "../../src/types";
 import { refusal, value } from "../fixtures/parse-result";
 import {
-  BUG, CONTRACT_WRONG, decisionOf, ledgerReporting, problemReportArbitrary, recordOf, reportingAttempt, reportOf, SCOPE_NEED,
+  BUG, CONTRACT_WRONG, decisionOf, EMPTY_EPOCH, ledgerReporting, NO_REPORTS, problemReportArbitrary, recordOf, reportingAttempt, reportOf, SCOPE_NEED,
 } from "../fixtures/problem-report";
 import { awaitingRedContract, frozenContract } from "../fixtures/stop-check-plan-fixtures";
 import {
-  activeWaveGateFixture, distillTaskFixture, graphFixture, manifestedGraphFixture, taskFixture, type TaskFixtureInput,
+  activeWaveGateFixture, completedWaveGateFixture, distillTaskFixture, graphFixture, manifestedGraphFixture, taskFixture, type TaskFixtureInput,
 } from "../fixtures/task-lifecycle";
 
+type ReportedSettlement = Extract<ReportedSettlementApplication, { kind: "applied" }>;
 const T1 = value(parseTaskId("T1"));
 const task = (id: string, files: readonly string[], overrides: Partial<TaskFixtureInput> = {}): Task => taskFixture({
   id, description: id, agent: "code-implementer-agent", wave: 1, depends_on: [], file_list: [...files], test_result: { verdict: "trusted-pass" },
@@ -75,12 +76,20 @@ describe("reportFromLiveAttempt", () => {
   });
 });
 
+/** `withProblemReportsApplied` over a settlement that was applied, which stays one. */
+function withProblemReports(settled: ReportedSettlement, attempt: ImplementationAttemptAuthority, ledger: LedgerObservation): ReportedSettlement {
+  const reported = withProblemReportsApplied(settled, attempt, ledger);
+  if (reported.kind !== "applied") throw new Error(`an applied settlement became ${reported.kind}`);
+  return reported;
+}
+
 /** The production settlement of T1's attempt on a fault, as applied. */
-const SETTLED = (() => {
+const SETTLED: ReportedSettlement = (() => {
   const attempt = reportingAttempt();
   const applied = settleAttemptFault(
     { ...graphFixture([task("T1", ["src/ledger.ts"], { active_implementation_attempt: attempt })]), executing_tasks: ["T1"] },
     attempt, value(parseIsoInstant("2026-12-24T01:00:00.000Z")), environmentFault("agent-process-failed", "the process ended"),
+    EMPTY_EPOCH,
   );
   if (applied.kind !== "applied") throw new Error(`fixture settlement is ${applied.kind}`);
   return applied;
@@ -109,10 +118,20 @@ describe("collection and answers", () => {
     }));
   });
 
-  it("takes only this attempt's own reports, and nothing from a ledger it could not read", () => {
-    expect(withProblemReports(SETTLED, first, ledgerReporting(retry, BUG))).toBe(SETTLED);
-    expect(withProblemReports(SETTLED, first, ledgerReporting({ ...first, taskId: value(parseTaskId("T2")) }, BUG))).toBe(SETTLED);
-    expect(withProblemReports(SETTLED, first, { kind: "unreadable", reason: "gone" })).toBe(SETTLED);
+  it("records only this attempt's own reports, and says which it left out or that it could not read any", () => {
+    for (const other of [retry, { ...first, taskId: value(parseTaskId("T2")) }]) {
+      const settled = withProblemReports(SETTLED, first, ledgerReporting(other, BUG));
+      expect(settled.state).toBe(SETTLED.state);
+      expect(settled.reports).toEqual({ kind: "collected", misbound: [{ taskId: other.taskId, attempt: other.authorityDigest, report: BUG }] });
+    }
+    const unread = withProblemReports(SETTLED, first, { kind: "unreadable", reason: "gone" });
+    expect(unread.state).toBe(SETTLED.state);
+    expect(unread.reports).toEqual({ kind: "unread", reason: "gone" });
+  });
+
+  it("changes nothing of a settlement but its reports: the transition is the one decided", () => {
+    const settled = withProblemReports(SETTLED, first, ledgerReporting(first, BUG));
+    expect(settled).toEqual({ ...SETTLED, state: { ...SETTLED.state, problem_reports: [recordOf(BUG, first)] }, reports: NO_REPORTS });
   });
 
   const answered = (graph: TaskGraph, id: string, decision: ProblemReportDecision): TaskGraph => {
@@ -181,7 +200,7 @@ describe("collection and answers", () => {
     const graph = collected(answered(collected(implemented, first, [BUG]), recordOf(BUG, first).id, decisionOf("fixed", "reopened T2")), retry, [BUG, SCOPE_NEED]);
     const status = problemReportsStatus({ ok: true, value: graph });
     expect(status).toMatchObject({ kind: "open", reports: [{ id: recordOf(BUG, retry).id, fixedBefore: "reopened T2" }, { fixedBefore: null }] });
-    for (const text of [openProblemReportsReason(graph, 1), renderProblemReports(status).join("\n"), newProblemReportsNotice(graph, retry.authorityDigest)]) {
+    for (const text of [openProblemReportsReason(graph, 1), renderProblemReports(status).join("\n"), settledReportsNotice(graph, retry.authorityDigest, NO_REPORTS)]) {
       expect(text?.split(again)).toHaveLength(2);
     }
     const twice = collected(answered(graph, recordOf(BUG, retry).id, decisionOf("fixed", "for real")), reportingAttempt("T1", 1, "2026-12-24T10:00:00.000Z"), [BUG]);
@@ -209,26 +228,54 @@ describe("problemReportRecovery", () => {
   const recovery = (tasks: readonly Task[], report: ProblemReport, extra: Partial<TaskGraph> = {}): string =>
     problemReportRecovery({ ...graphFixture(tasks), ...extra }, recordOf(report));
   const reporter = task("T1", ["src/ledger.ts"]);
+  /** Wave 1 is completed, so its Tasks' files are sealed, and Wave 2 is current. */
+  const SECOND_WAVE: Partial<TaskGraph> = { current_wave: 2, wave_gate_history: [completedWaveGateFixture({ runId: "run.wave-1", wave: 1 })] };
+  const ADD = "helper orchestration add-task --file 'src/ledger.ts' --description '<the change>' --reason '<why>'";
 
   it("reopens the implemented Task of the current Wave that owns the file", () => {
-    expect(recovery([reporter, task("T2", ["src/ledger.ts"], { status: "implemented" })], BUG))
+    expect(recovery([task("T1", []), task("T2", ["src/ledger.ts"], { status: "implemented" })], BUG))
       .toBe("helper orchestration reopen-task --wave 1 --task T2 --reason '<what is wrong in src/ledger.ts>'");
   });
 
-  it("notes the change to an owner that is not implemented yet", () => {
-    expect(recovery([task("T1", []), task("T2", ["src/ledger.ts"], { wave: 2 })], BUG)).toContain("helper orchestration brief --task T2 --note");
+  it("notes the change to an owner of the current Wave that is not implemented yet, and says when no dispatch is owed", () => {
+    const tasks = [task("T1", []), task("T2", ["src/ledger.ts"])];
+    const brief = "helper orchestration brief --task T2 --note '<what to change in src/ledger.ts>'";
+    expect(recovery(tasks, BUG)).toBe(`T2 lists the file and is not implemented yet: ${brief}`);
+    expect(recovery(tasks, BUG, { executing_tasks: ["T2"] })).toBe(`T2 lists the file and has no dispatch owed now; once status owes it: ${brief}`);
   });
 
-  it("adds a Task for a file no Task owns, sealed when a completed Task does; a Distill Task owns none", () => {
-    expect(recovery([task("T1", [])], BUG)).toContain("helper orchestration add-task --file 'src/ledger.ts'");
-    expect(recovery([task("T1", []), task("T2", ["src/ledger.ts"], { status: "completed" })], BUG)).toContain("add-task --sealed-file 'src/ledger.ts'");
-    expect(recovery([task("T1", []), distillTaskFixture({ id: "T3", wave: 1, scope: ["src/ledger.ts"] })], BUG)).toContain("add-task --file");
+  it("adds a Task for a file only a later Wave's Task lists, which no brief reaches yet", () => {
+    expect(recovery([task("T1", []), task("T2", ["src/ledger.ts"], { wave: 2 })], BUG))
+      .toBe(`T2 of Wave 2 lists the file and can be briefed only once that Wave is current; to change it now: ${ADD}`);
+  });
+
+  it("adds a Task for a file no Task owns, sealed when a completed Wave's Task does", () => {
+    expect(recovery([task("T1", [])], BUG)).toBe(ADD);
+    expect(recovery([task("T1", [], { wave: 2 }), task("T0", ["src/ledger.ts"], { status: "completed" })], BUG, SECOND_WAVE))
+      .toBe(ADD.replace("--file", "--sealed-file"));
+  });
+
+  it("says why no Task can take a file its Wave's Distill Task covers", () => {
+    expect(recovery([task("T1", []), distillTaskFixture({ id: "T3", wave: 1, scope: ["src/ledger.ts"] })], BUG))
+      .toBe("no Task can take the file (src/ledger.ts is already T3's, in the same Wave)");
   });
 
   it("re-scopes a reporter that is still pending, and finds the owner once it is not", () => {
     expect(recovery([reporter], SCOPE_NEED)).toBe("helper orchestration rescope-task --task T1 --add-file 'src/router.ts' --reason '<why>'");
-    expect(recovery([reporter, task("T0", ["src/router.ts"], { status: "completed" })], SCOPE_NEED)).toContain("--add-sealed-file 'src/router.ts'");
+    expect(recovery([task("T1", ["src/ledger.ts"], { wave: 2 }), task("T0", ["src/router.ts"], { status: "completed" })], SCOPE_NEED, SECOND_WAVE))
+      .toContain("rescope-task --task T1 --add-sealed-file 'src/router.ts'");
     expect(recovery([task("T1", ["src/ledger.ts"], { status: "implemented" })], SCOPE_NEED)).toContain("add-task --file 'src/router.ts'");
+  });
+
+  it("sends a scope-need to the Task of the reporter's Wave that lists the file: no re-scope may take it", () => {
+    expect(recovery([reporter, task("T2", ["src/router.ts"])], SCOPE_NEED)).toContain("brief --task T2 --note");
+    expect(recovery([reporter, task("T2", ["src/router.ts"], { status: "implemented" })], SCOPE_NEED)).toContain("reopen-task --wave 1 --task T2");
+  });
+
+  it("does not re-scope a pending Distill reporter, whose scope the engine derives", () => {
+    const distill = recovery([distillTaskFixture({ id: "T1", wave: 1, scope: ["src/ledger.ts"], status: "pending" })], SCOPE_NEED);
+    expect(distill).toContain("add-task --file 'src/router.ts'");
+    expect(distill).not.toContain("rescope-task");
   });
 
   it("revises the contract for a file its freeze covers, whatever the kind, and not before the freeze", () => {
@@ -283,9 +330,11 @@ describe("status", () => {
     const text = renderLoomStatusHuman(document);
     expect(text).toContain(`Wave 1, ${id}, T1 reports a bug at src/ledger.ts:12: debit accepts a negative amount`);
     expect(text).toContain("recover: helper orchestration reopen-task --wave 1 --task T1");
-    expect(text).toContain(`answer: helper orchestration answer-report --report ${id} --as fixed --reason '<what was done>'`);
+    const answerCommand = `helper orchestration answer-report --report ${id} --as fixed --reason '<what was done>'`;
+    expect(text).toContain(`answer: ${answerCommand} (or --as dismissed, or --as filed --reference '<issue id or URL>')`);
+    // The JSON field is a command and nothing else: a consumer may run it.
     expect(JSON.parse(renderLoomStatusJson(document))).toMatchObject({
-      problemReports: { kind: "open", reports: [{ id, wave: 1, report: BUG, recovery: expect.stringContaining("reopen-task"), answerCommand: expect.stringContaining(id) }] },
+      problemReports: { kind: "open", reports: [{ id, wave: 1, report: BUG, recovery: expect.stringContaining("reopen-task"), answerCommand }] },
     });
   });
 
@@ -302,11 +351,38 @@ describe("status", () => {
 });
 
 describe("the settlement message", () => {
+  const attempt = reportingAttempt();
+
   it("names the open reports its attempt added, and no others", () => {
-    const attempt = reportingAttempt();
     const graph = holding(implemented, BUG);
-    expect(newProblemReportsNotice(graph, attempt.authorityDigest)).toContain(`${recordOf(BUG).id}, T1 reports a bug at src/ledger.ts:12`);
-    expect(newProblemReportsNotice(graph, reportingAttempt("T1", 1, "2026-12-24T09:00:00.000Z").authorityDigest)).toBeNull();
-    expect(newProblemReportsNotice(implemented, attempt.authorityDigest)).toBeNull();
+    expect(settledReportsNotice(graph, attempt.authorityDigest, NO_REPORTS)).toContain(`${recordOf(BUG).id}, T1 reports a bug at src/ledger.ts:12`);
+    expect(settledReportsNotice(graph, reportingAttempt("T1", 1, "2026-12-24T09:00:00.000Z").authorityDigest, NO_REPORTS)).toBeNull();
+    expect(settledReportsNotice(implemented, attempt.authorityDigest, NO_REPORTS)).toBeNull();
+  });
+
+  it("says that a ledger could not be read, and why", () => {
+    const { reports } = withProblemReports(SETTLED, attempt, { kind: "unreadable", reason: "the session id is missing" });
+    expect(settledReportsNotice(implemented, attempt.authorityDigest, reports)).toBe(
+      "This attempt's Problem Reports could not be read, so any it made are not recorded (the session id is missing); read its final message for them",
+    );
+  });
+
+  it("gives a report made for another Task or attempt a line beside the attempt's own", () => {
+    const other = reportingAttempt("T2");
+    const ledger = { kind: "read" as const, events: [ledgerReporting(attempt, BUG), ledgerReporting(other, SCOPE_NEED, SCOPE_NEED)].flatMap((read) => read.kind === "read" ? read.events : []) };
+    const { state, reports } = withProblemReports(SETTLED, attempt, ledger);
+    expect(state.problem_reports).toEqual([recordOf(BUG, attempt)]);
+    const notice = settledReportsNotice(state, attempt.authorityDigest, reports) ?? "";
+    expect(notice).toMatch(/^Problem Reports recorded, .*T1 reports a bug/u);
+    expect(notice.split(
+      `A Problem Report in this attempt's ledger names T2, attempt ${other.authorityDigest.slice(0, 12)}, not the attempt that settled, and is not recorded: ` +
+      `a file it must not change at src/router.ts: ${SCOPE_NEED.statement}`,
+    )).toHaveLength(2);
+  });
+
+  it("says nothing of an earlier attempt's report that is recorded already: a resumed agent's ledger still holds it", () => {
+    const retry = reportingAttempt("T1", 1, "2026-12-24T09:00:00.000Z");
+    const { state, reports } = withProblemReports({ ...SETTLED, state: holding(implemented, BUG) }, retry, ledgerReporting(attempt, BUG));
+    expect(settledReportsNotice(state, retry.authorityDigest, reports)).toBeNull();
   });
 });

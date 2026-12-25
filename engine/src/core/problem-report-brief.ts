@@ -21,7 +21,8 @@ export function problemReportSection(taskId: string, commands: Pick<LoomCommands
     "- `--kind scope-need`: a file outside this Task's file list that must change. The statement says which change.",
     "- `--kind contract-wrong`: a frozen acceptance test that asserts the wrong thing. Add `--testcase '<name>'` for one testcase.",
     `The file is a repository-relative path, and the statement one line of at most ${MAX_PROBLEM_STATEMENT_LENGTH} characters. Run the call exactly as one ` +
-      "command: no `cd ... &&`, no environment prefix, no pipe, redirect, `;` or `&&`. It ends with a receipt line; an error reports nothing and says " +
+      "command: no `cd ... &&`, no environment prefix, no pipe, redirect, comment, `;` or `&&`. Any other form is refused before it runs. Keep the " +
+      "statement in single quotes, and write an apostrophe in it as `'\\''`. The call ends with a receipt line; an error reports nothing and says " +
       "what to fix. A report changes neither your proof nor how this attempt settles. The operator answers it before the Wave Gate starts. " +
       "Say the same in your final message.",
     "Not a report: an opportunity you skipped, a remark on style, a refactor you would like, or tests that already failed when a distill pass " +

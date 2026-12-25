@@ -15,10 +15,12 @@ import {
   settleEnvironmentBlock,
   settleObservedImplementation,
   unavailableTaskLocalByteObservation,
+  withProblemReports,
   type ImplementationSettlementApplicationResult,
   type IncomingImplementationEvidence,
   type NewTestEvidence,
   type RedThenGreenDuty,
+  type ReportedSettlementApplication,
   type TaskLocalByteObservation,
 } from "../../core/implementation-application";
 import {
@@ -37,7 +39,6 @@ import { discardDistillSnapshots, gitDistillSnapshots } from "../../orchestratio
 import type { NewTestRunEvidence } from "../../core/new-test-observation";
 import { judgeRedThenGreen } from "../../core/red-then-green";
 import type { LedgerObservation, RedThenGreenObservation } from "../../core/red-then-green-types";
-import { withProblemReports } from "../../core/problem-report-collection";
 import { observeTaskFiles } from "../../utils/declared-deletion-observation";
 import { judgeTestFilesPass, type TestFilesPassObservation } from "../../core/test-files-pass";
 import { testEvidencePolicyAt } from "../../utils/test-evidence-policy-at";
@@ -116,10 +117,16 @@ export type ExactImplementationSettlementPorts = Readonly<{
 }>;
 
 /**
- * One exact settlement: the Oracle's application. Why a blocked settlement was
- * blocked is read from the application itself (`environmentBlockDetail`).
+ * One exact settlement: the Oracle's application, with the attempt's Problem
+ * Reports collected (ADR-0178). Why a blocked settlement was blocked is read
+ * from the application itself (`environmentBlockDetail`).
  */
 export type ExactImplementationSettlement = Readonly<{
+  application: ReportedSettlementApplication;
+}>;
+
+/** A settlement still being decided: the attempt's Problem Reports are not collected yet. */
+type DecidedSettlement = Readonly<{
   application: ImplementationSettlementApplicationResult;
 }>;
 
@@ -173,7 +180,7 @@ function unavailable(
   facts: ExactImplementationTransportFacts,
   fault: EnvironmentFault,
   bytes: TaskLocalByteObservation = unavailableTaskLocalByteObservation(fault),
-): ExactImplementationSettlement {
+): DecidedSettlement {
   return Object.freeze({
     application: settleEnvironmentBlock(state, facts.authority, facts.observedAt, fault, bytes),
   });
@@ -317,10 +324,10 @@ type SettlementContext = Readonly<{
 /** An observation the settlement needs, or the infrastructure settlement its failure already is. */
 type Observed<T> =
   | Readonly<{ ok: true; value: T }>
-  | Readonly<{ ok: false; settlement: ExactImplementationSettlement }>;
+  | Readonly<{ ok: false; settlement: DecidedSettlement }>;
 
 const observed = <T>(value: T): Observed<T> => ({ ok: true, value });
-const withheld = (settlement: ExactImplementationSettlement): Observed<never> => ({ ok: false, settlement });
+const withheld = (settlement: DecidedSettlement): Observed<never> => ({ ok: false, settlement });
 
 /** An observation that could not be made: the infrastructure settlement naming its fault, it and its cause. */
 const withheldBecause = (
@@ -448,7 +455,7 @@ function observeAttemptEvidence(
  * (`attemptScopeChangedPaths`; empty when the bytes could not be observed).
  */
 type ObservedSettlement = Readonly<{
-  settlement: ExactImplementationSettlement;
+  settlement: DecidedSettlement;
   scopeChanged: readonly string[];
 }>;
 
@@ -501,7 +508,7 @@ function restoreUnavailable(
   after: NonEmpty<string>,
   problem: string,
   failure?: DistillSnapshotFailure,
-): ExactImplementationSettlement {
+): DecidedSettlement {
   const kept = failure?.kind === "no-snapshot" ? "" : `; ${keptDistillSnapshotNote(facts.authority.authorityDigest)}`;
   return unavailable(
     state,
@@ -525,7 +532,7 @@ function settleRestoredDistillAttempt(
   context: SettlementContext,
   snapshots: DistillSnapshotPort<ResolvedBaseDirectory>,
   after: NonEmpty<string>,
-): ExactImplementationSettlement {
+): DecidedSettlement {
   const { task, facts, ports } = context;
   const restored = snapshots.restore(
     ports.repository.root,
@@ -548,7 +555,7 @@ function settleRestoredDistillAttempt(
  * semantic failure) discards the trial and settles again on the restored
  * bytes.
  */
-function settleDistillAttempt(context: SettlementContext, snapshots: DistillSnapshotPort<ResolvedBaseDirectory>): ExactImplementationSettlement {
+function settleDistillAttempt(context: SettlementContext, snapshots: DistillSnapshotPort<ResolvedBaseDirectory>): DecidedSettlement {
   const trial = observeAndSettle(context);
   const decision = distillSettlementOutcome(trial.scopeChanged, trial.settlement.application).restore;
   switch (decision.kind) {
@@ -568,7 +575,7 @@ function settleDistillAttempt(context: SettlementContext, snapshots: DistillSnap
  * committed, so no Task is ever recorded as implemented without them. A crash
  * in between is repaired by settling again, which installs what is missing.
  */
-function installed({ state, facts, ports }: SettlementContext, settlement: ExactImplementationSettlement): ExactImplementationSettlement {
+function installed({ state, facts, ports }: SettlementContext, settlement: DecidedSettlement): DecidedSettlement {
   const { application } = settlement;
   if (application.kind !== "applied" || application.transition.kind !== "implemented") return settlement;
   const outcome = ports.install(state, facts.authority.taskId);
@@ -603,7 +610,7 @@ export function settleExactImplementation(
   const duty = redThenGreenDuty(task, state.verification_manifest);
   const context: SettlementContext = { state, task, duty, facts, ports };
   const settled = installed(context, isDistillTask(task) ? settleDistillAttempt(context, distillSnapshots) : observeAndSettle(context).settlement);
-  return Object.freeze({ ...settled, application: withProblemReports(settled.application, facts.authority, facts.ledger) });
+  return Object.freeze({ application: withProblemReports(settled.application, facts.authority, facts.ledger) });
 }
 
 /**

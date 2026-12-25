@@ -13,12 +13,15 @@ import { defaultVerificationManifest } from "../../src/core/verification-manifes
 import { isProblemReportCommand } from "../../src/machine/extract-evidence";
 import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
 import type { TaskGraph } from "../../src/types";
+import { renderI6Brief } from "../fixtures/i6-brief";
+import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { value } from "../fixtures/parse-result";
 import { BUG, decisionOf, recordOf } from "../fixtures/problem-report";
 import { distillTaskFixture } from "../fixtures/task-lifecycle";
 
 const COMMANDS = loomCommandsAt("/loom");
+const ENGINE_RUN = { kind: "engine-run" as const, manifestDigest: "0".repeat(64), adoptedBy: "population" as const };
 const SECTION = problemReportSection("T3", COMMANDS);
 
 describe("the brief's section", () => {
@@ -27,6 +30,19 @@ describe("the brief's section", () => {
     expect(printed).toContain("helper report-problem --task 'T3' --kind <kind>");
     const filled = printed.replace("<kind>", "bug").replace("<path>", "src/a.ts");
     expect(isProblemReportCommand(filled, (word) => word.startsWith("/loom/"))).toBe(true);
+  });
+
+  it.each([
+    ["without engine test runs", {}],
+    ["with engine test runs", { testEvidence: ENGINE_RUN }],
+  ])("is in the rendered brief of a Task, once, %s", (_label, input) => {
+    const prompt = renderI6Brief(i6PlanTask("T3", 1, ["src/a.ts", "src/a.test.ts"]), input);
+    expect(prompt.split(SECTION)).toHaveLength(2);
+  });
+
+  it("says that any other form is refused, and how to write an apostrophe", () => {
+    expect(SECTION).toContain("Any other form is refused before it runs");
+    expect(SECTION).toContain("write an apostrophe in it as `'\\''`");
   });
 
   it("names every kind, and what is not a report", () => {

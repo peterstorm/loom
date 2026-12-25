@@ -16,6 +16,7 @@
  */
 
 import { match } from "ts-pattern";
+import { parseAuthorityDigest, type ImplementationAuthorityDigest } from "./authority-digest";
 import { parseErr, parseOk, toParseResult, type LineParseResult } from "./parse-result";
 import { hasExactKeys, isRecord, isTrimmedText, type UnknownRecord } from "./plain-record";
 import { readReceiptLine } from "./receipt-line";
@@ -27,30 +28,39 @@ export const MAX_PROBLEM_STATEMENT_LENGTH = 1_000;
 /** The longest testcase name a report holds. */
 const MAX_TESTCASE_NAME_LENGTH = 500;
 
+type ProblemReportContent =
+  | Readonly<{ kind: "bug"; file: ReviewPath; line: number | null; statement: string }>
+  | Readonly<{ kind: "scope-need"; file: ReviewPath; statement: string }>
+  | Readonly<{ kind: "contract-wrong"; file: ReviewPath; testcase: string | null; statement: string }>;
+
+declare const PROBLEM_REPORT: unique symbol;
+
 /**
- * What the agent reports:
+ * What the agent reports, minted by `parseProblemReport` alone:
  * - `bug`: behaviour at `file` that looks wrong and that this Task may not fix;
  * - `scope-need`: `file`, outside the Task's file list, must change, and how;
  * - `contract-wrong`: the frozen acceptance test `file`, or its one
  *   `testcase`, asserts the wrong thing.
  */
-export type ProblemReport =
-  | Readonly<{ kind: "bug"; file: ReviewPath; line: number | null; statement: string }>
-  | Readonly<{ kind: "scope-need"; file: ReviewPath; statement: string }>
-  | Readonly<{ kind: "contract-wrong"; file: ReviewPath; testcase: string | null; statement: string }>;
+export type ProblemReport = ProblemReportContent & Readonly<{ [PROBLEM_REPORT]: true }>;
 
-export type ProblemReportKind = ProblemReport["kind"];
+export type ProblemReportKind = ProblemReportContent["kind"];
 
-/** The fields of each kind on the wire, in the one order they are written. */
-const REPORT_FIELDS = {
+/** Every kind with its fields on the wire, in the one order they are written: the one list of either. */
+const REPORT_FIELDS = Object.freeze({
   bug: ["kind", "file", "line", "statement"],
   "scope-need": ["kind", "file", "statement"],
   "contract-wrong": ["kind", "file", "testcase", "statement"],
-} as const satisfies Readonly<Record<ProblemReportKind, readonly string[]>>;
+}) satisfies { readonly [Kind in ProblemReportKind]: readonly (keyof Extract<ProblemReportContent, { kind: Kind }>)[] };
 
-export const PROBLEM_REPORT_KINDS: readonly ProblemReportKind[] = Object.freeze(["bug", "scope-need", "contract-wrong"]);
+const isProblemReportKind = (raw: unknown): raw is ProblemReportKind => typeof raw === "string" && Object.hasOwn(REPORT_FIELDS, raw);
 
-const isProblemReportKind = (raw: unknown): raw is ProblemReportKind => PROBLEM_REPORT_KINDS.some((kind) => kind === raw);
+export const PROBLEM_REPORT_KINDS: readonly ProblemReportKind[] = Object.freeze(Object.keys(REPORT_FIELDS).filter(isProblemReportKind));
+
+const fieldsOf = (kind: ProblemReportKind): readonly string[] => REPORT_FIELDS[kind];
+
+const parseKind = (raw: unknown): LineParseResult<ProblemReportKind> =>
+  isProblemReportKind(raw) ? parseOk(raw) : parseErr(`kind must be one of ${PROBLEM_REPORT_KINDS.join(", ")}`);
 
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f\u2028\u2029]/u;
 
@@ -70,51 +80,84 @@ function parseLine(raw: unknown): LineParseResult<number | null> {
 const parseTestcase = (raw: unknown): LineParseResult<string | null> =>
   raw === null ? parseOk(null) : parseReportText(raw, "testcase", MAX_TESTCASE_NAME_LENGTH);
 
+/** The brand's one minting point, reached only from `parseProblemReport`. */
+const mintReport = (content: ProblemReportContent): LineParseResult<ProblemReport> => parseOk(Object.freeze(content) as ProblemReport);
+
 /** The one parser of a report's content: an exact record of its kind, or the first reason it is none. */
 export function parseProblemReport(raw: unknown): LineParseResult<ProblemReport> {
   if (!isRecord(raw)) return parseErr("a problem report must be an object");
-  const { kind } = raw;
-  if (!isProblemReportKind(kind)) return parseErr(`kind must be one of ${PROBLEM_REPORT_KINDS.join(", ")}`);
-  if (!hasExactKeys(raw, REPORT_FIELDS[kind])) return parseErr(`a ${kind} report has exactly ${REPORT_FIELDS[kind].join(", ")}`);
+  const kind = parseKind(raw.kind);
+  if (!kind.ok) return kind;
+  const fields = fieldsOf(kind.value);
+  if (!hasExactKeys(raw, fields)) return parseErr(`a ${kind.value} report has exactly ${fields.join(", ")}`);
   const path = toParseResult(parseReviewPath(raw.file, "file"));
   if (!path.ok) return path;
   const said = parseReportText(raw.statement, "statement", MAX_PROBLEM_STATEMENT_LENGTH);
   if (!said.ok) return said;
   const file = path.value;
   const statement = said.value;
-  return match(kind)
+  return match(kind.value)
     .returnType<LineParseResult<ProblemReport>>()
     .with("bug", () => {
       const line = parseLine(raw.line);
-      return line.ok ? parseOk(Object.freeze({ kind: "bug", file, line: line.value, statement })) : line;
+      return line.ok ? mintReport({ kind: "bug", file, line: line.value, statement }) : line;
     })
-    .with("scope-need", () => parseOk(Object.freeze({ kind: "scope-need", file, statement })))
+    .with("scope-need", () => mintReport({ kind: "scope-need", file, statement }))
     .with("contract-wrong", () => {
       const testcase = parseTestcase(raw.testcase);
-      return testcase.ok ? parseOk(Object.freeze({ kind: "contract-wrong", file, testcase: testcase.value, statement })) : testcase;
+      return testcase.ok ? mintReport({ kind: "contract-wrong", file, testcase: testcase.value, statement }) : testcase;
     })
     .exhaustive();
+}
+
+/** A report as `helper report-problem` is given it: each flag's text, undefined when the flag was left out. */
+export type ProblemReportFlags = Readonly<{
+  kind: string;
+  file: string;
+  statement: string;
+  line?: string | undefined;
+  testcase?: string | undefined;
+}>;
+
+/** The flags only some kinds take, each named as the report's field is. */
+const KIND_FLAGS = ["line", "testcase"] as const;
+
+/** The report the flags state. The kind is read first, so an unknown one is named before any flag is judged against it. */
+export function parseProblemReportFlags(flags: ProblemReportFlags): LineParseResult<ProblemReport> {
+  const kind = parseKind(flags.kind);
+  if (!kind.ok) return kind;
+  const stray = KIND_FLAGS.find((flag) => flags[flag] !== undefined && !fieldsOf(kind.value).includes(flag));
+  if (stray !== undefined) {
+    const owners = PROBLEM_REPORT_KINDS.filter((candidate) => fieldsOf(candidate).includes(stray));
+    return parseErr(`--${stray} belongs to --kind ${owners.join(" or ")}; leave it out`);
+  }
+  const { file, statement, line, testcase = null } = flags;
+  return parseProblemReport(match(kind.value)
+    // Text that is no whole number stays text, which `parseLine` refuses.
+    .with("bug", (bug) => ({ kind: bug, file, line: line !== undefined && /^\d+$/.test(line) ? Number(line) : line ?? null, statement }))
+    .with("scope-need", (scopeNeed) => ({ kind: scopeNeed, file, statement }))
+    .with("contract-wrong", (contractWrong) => ({ kind: contractWrong, file, testcase, statement }))
+    .exhaustive());
 }
 
 /** A report with the Task and the attempt it was made in: what the receipt and the ledger fact both carry. */
 export type ReportedProblem = Readonly<{
   taskId: TaskId;
   /** The reporting attempt's authority digest. Settlement collects a report only when it is its own attempt's. */
-  attempt: string;
+  attempt: ImplementationAuthorityDigest;
   report: ProblemReport;
 }>;
 
 const REPORTED_FIELDS: readonly string[] = Object.freeze(["taskId", "attempt", "report"]);
-const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 /** The reported fields of a record whose own key set the caller has checked. */
-function parseReportedFields(raw: Readonly<UnknownRecord>): LineParseResult<ReportedProblem> {
+export function parseReportedFields(raw: Readonly<UnknownRecord>): LineParseResult<ReportedProblem> {
   const taskId = toParseResult(parseTaskId(raw.taskId));
   if (!taskId.ok) return taskId;
-  const { attempt } = raw;
-  if (typeof attempt !== "string" || !SHA256_HEX.test(attempt)) return parseErr("attempt must be a sha256 authority digest");
+  const attempt = parseAuthorityDigest(raw.attempt, "attempt");
+  if (!attempt.ok) return attempt;
   const report = parseProblemReport(raw.report);
-  return report.ok ? parseOk(Object.freeze({ taskId: taskId.value, attempt, report: report.value })) : report;
+  return report.ok ? parseOk(Object.freeze({ taskId: taskId.value, attempt: attempt.value, report: report.value })) : report;
 }
 
 /** The reported problem a ledger line carries, re-minted exactly. */
@@ -124,7 +167,7 @@ export const parseReportedProblem = (raw: unknown): LineParseResult<ReportedProb
     : parseErr(`a reported problem has exactly ${REPORTED_FIELDS.join(", ")}`);
 
 /** The receipt line's fixed prefix; the JSON receipt follows it on the same line. */
-const PROBLEM_REPORT_RECEIPT_PREFIX ="LOOM_PROBLEM_REPORT_RECEIPT " as const;
+const PROBLEM_REPORT_RECEIPT_PREFIX = "LOOM_PROBLEM_REPORT_RECEIPT " as const;
 const RECEIPT_KIND = "loom-problem-report" as const;
 const RECEIPT_SCHEMA_VERSION = 1 as const;
 const RECEIPT_FIELDS: readonly string[] = Object.freeze(["schemaVersion", "kind", ...REPORTED_FIELDS]);

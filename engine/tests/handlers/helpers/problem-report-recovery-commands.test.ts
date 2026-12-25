@@ -1,35 +1,43 @@
 /**
  * Every recovery status prints for a Problem Report (ADR-0178) is a command
- * that exists: its words, read as a shell reads them, are accepted by the
- * argument parser of the operation it names, and carry the file it is about.
+ * that works now: its words, read as a shell reads them, are accepted by the
+ * argument parser of the operation it names, carry the file it is about, and
+ * the operation itself admits them in the graph they were printed for.
  */
 import { describe, expect, it } from "vitest";
 import { parseContractRevisionArgs } from "../../../src/core/contract-revision";
 import type { ProblemReport } from "../../../src/core/problem-report";
 import { problemReportRecovery } from "../../../src/core/problem-report-state";
-import { parseAddTaskArgs } from "../../../src/core/task-addition";
-import { parseTaskReopeningArgs } from "../../../src/core/task-reopening";
-import { parseTaskRescopeArgs } from "../../../src/core/task-rescope";
+import { addTask, parseAddTaskArgs } from "../../../src/core/task-addition";
+import { parseTaskReopeningArgs, reopenImplementedTasks } from "../../../src/core/task-reopening";
+import { commentFingerprint } from "../../../src/core/reviewed-file";
+import { parseTaskRescopeArgs, rescopableTask, rescopeTask } from "../../../src/core/task-rescope";
 import { KNOWN_HANDLERS } from "../../../src/handler-routes";
 import orchestration from "../../../src/handlers/helpers/orchestration";
 import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestration-operations";
 import type { Task, TaskGraph } from "../../../src/types";
 import { value } from "../../fixtures/parse-result";
-import { BUG, CONTRACT_WRONG, recordOf, reportOf, SCOPE_NEED } from "../../fixtures/problem-report";
+import { BUG, CONTRACT_WRONG, recordOf, reportingAttempt, reportOf, SCOPE_NEED } from "../../fixtures/problem-report";
 import { frozenContract } from "../../fixtures/stop-check-plan-fixtures";
-import { graphFixture, taskFixture } from "../../fixtures/task-lifecycle";
+import { completedWaveGateFixture, graphFixture, taskFixture } from "../../fixtures/task-lifecycle";
 
-const task = (id: string, status: Task["status"], files: readonly string[]): Task =>
-  taskFixture({ id, description: id, agent: "code-implementer-agent", wave: 1, depends_on: [], file_list: [...files], status });
+const task = (id: string, status: Task["status"], files: readonly string[], wave = 1): Task =>
+  taskFixture({ id, description: id, agent: "code-implementer-agent", wave, depends_on: [], file_list: [...files], status });
+
+/** A graph whose first Wave is current. */
+const inFirstWave = (tasks: readonly Task[]): TaskGraph => graphFixture(tasks);
+/** A graph whose second Wave is current: the first is completed, so what its Tasks list is sealed. */
+const inSecondWave = (tasks: readonly Task[]): TaskGraph =>
+  ({ ...graphFixture(tasks), current_wave: 2, wave_gate_history: [completedWaveGateFixture({ runId: "run.wave-1", wave: 1 })] });
 
 /** The argument words a shell passes for `text`, whose only quoting is single quotes and backslashes. */
 const shellArguments = (text: string): readonly string[] =>
   (text.match(/(?:'[^']*'|\\.|[^\s'\\])+/gu) ?? []).map((word) =>
     word.replace(/'([^']*)'|\\(.)/gu, (_part, quoted?: string, escaped?: string) => quoted ?? escaped ?? ""));
 
-/** The words after `helper` of the command in the recovery of `report`. */
-function recoveryWords(tasks: readonly Task[], report: ProblemReport, extra: Partial<TaskGraph> = {}): readonly string[] {
-  const recovery = problemReportRecovery({ ...graphFixture(tasks), ...extra }, recordOf(report));
+/** The words after `helper` of the command in the recovery of `report`, made by T1 in the current Wave. */
+function recoveryWords(graph: TaskGraph, report: ProblemReport): readonly string[] {
+  const recovery = problemReportRecovery(graph, recordOf(report, reportingAttempt("T1", graph.current_wave)));
   return shellArguments(recovery.slice(recovery.indexOf("helper ") + "helper ".length));
 }
 
@@ -45,14 +53,16 @@ const FILE = "src/it's here.ts";
 const bug = reportOf({ ...BUG, file: FILE });
 const need = reportOf({ ...SCOPE_NEED, file: FILE });
 
-describe("the recovery of a Problem Report is a command its operation accepts", () => {
+describe("the recovery of a Problem Report is a command its operation accepts and admits", () => {
   it("reopen-task", () => {
-    const args = operationArgs("reopen-task", recoveryWords([task("T1", "pending", []), task("T2", "implemented", [FILE])], bug));
-    expect(value(parseTaskReopeningArgs(args))).toMatchObject({ wave: 1, taskIds: ["T2"], reason: `<what is wrong in ${FILE}>` });
+    const graph = inFirstWave([task("T1", "pending", []), task("T2", "implemented", [FILE])]);
+    const request = value(parseTaskReopeningArgs(operationArgs("reopen-task", recoveryWords(graph, bug))));
+    expect(request).toMatchObject({ wave: 1, taskIds: ["T2"], reason: `<what is wrong in ${FILE}>` });
+    expect(reopenImplementedTasks(graph, request)).toMatchObject({ ok: true });
   });
 
   it("brief --note", async () => {
-    const args = operationArgs("brief", recoveryWords([task("T1", "pending", []), task("T2", "pending", [FILE])], bug));
+    const args = operationArgs("brief", recoveryWords(inFirstWave([task("T1", "pending", []), task("T2", "pending", [FILE])]), bug));
     expect(args).toEqual(["--task", "T2", "--note", `<what to change in ${FILE}>`]);
     // `brief` judges its arguments before it reads a graph, and says so in one of these two ways.
     const refusesArguments = expect.stringMatching(/^brief takes only|^brief --note/u);
@@ -61,21 +71,54 @@ describe("the recovery of a Problem Report is a command its operation accepts", 
   });
 
   it.each([
-    ["--file", [task("T1", "implemented", [])], { files: [FILE], sealed: [] }],
-    ["--sealed-file", [task("T1", "implemented", []), task("T0", "completed", [FILE])], { files: [FILE], sealed: [FILE] }],
-  ] as const)("add-task %s", (flag, tasks, parsed) => {
-    const args = operationArgs("add-task", recoveryWords(tasks, bug));
+    ["a file no Task lists", "--file", inFirstWave([task("T1", "implemented", [])]), []],
+    ["a file of a completed Wave", "--sealed-file", inSecondWave([task("T1", "implemented", [], 2), task("T0", "completed", [FILE])]), [FILE]],
+    ["a file only a Task of a later Wave lists", "--file", inFirstWave([task("T1", "implemented", []), task("T5", "pending", [FILE], 2)]), []],
+  ] as const)("add-task, for %s", (_label, flag, graph, sealed) => {
+    const args = operationArgs("add-task", recoveryWords(graph, bug));
     expect(args).toContain(flag);
-    expect(value(parseAddTaskArgs(args))).toMatchObject(parsed);
+    const request = value(parseAddTaskArgs(args));
+    expect(request).toMatchObject({ files: [FILE], sealed });
+    expect(value(addTask(graph, request))).toMatchObject({ kind: "added", task: { file_list: [FILE] } });
   });
 
   it.each([
-    ["--add-file", [task("T1", "pending", [])]],
-    ["--add-sealed-file", [task("T1", "pending", []), task("T0", "completed", [FILE])]],
-  ] as const)("rescope-task %s", (flag, tasks) => {
-    const args = operationArgs("rescope-task", recoveryWords(tasks, need));
+    ["a file no Task lists", "--add-file", inFirstWave([task("T1", "pending", [])])],
+    ["a file of a completed Wave", "--add-sealed-file", inSecondWave([task("T1", "pending", [], 2), task("T0", "completed", [FILE])])],
+  ] as const)("rescope-task, for %s", (_label, flag, graph) => {
+    const args = operationArgs("rescope-task", recoveryWords(graph, need));
     expect(args.slice(0, 4)).toEqual(["--task", "T1", flag, FILE]);
-    expect(value(parseTaskRescopeArgs(args))).toMatchObject({ taskId: "T1" });
+    const rescoped = value(rescopeTask(graph, value(parseTaskRescopeArgs(args)), null));
+    if (rescoped.kind !== "rescoped") throw new Error("the recovery changes the reporter's file list");
+    expect(rescoped.graph.tasks.map(({ id, file_list }) => [id, file_list])).toEqual(graph.tasks.map(({ id, file_list }) => [id, id === "T1" ? [FILE] : file_list]));
+  });
+
+  it("reopen-task, for a file a pending reporter needs and an implemented Task of its Wave lists: a re-scope would be refused", () => {
+    const graph = inFirstWave([task("T1", "pending", []), task("T2", "implemented", [FILE])]);
+    const request = value(parseTaskReopeningArgs(operationArgs("reopen-task", recoveryWords(graph, need))));
+    expect(reopenImplementedTasks(graph, request)).toMatchObject({ ok: true });
+    const rescope = value(parseTaskRescopeArgs(["--task", "T1", "--add-file", FILE, "--reason", "why"]));
+    expect(rescopeTask(graph, rescope, null)).toMatchObject({ ok: false, error: { kind: "path-not-addable" } });
+  });
+
+  const pending = task("T1", "pending", ["src/ledger.ts"]);
+  const refactor = { needs: "refactor", implementationFiles: ["src/ledger.ts"], testFiles: ["tests/ledger.test.ts"], reopening: 0 } as const;
+  const measured = [{ artifact: "src/ledger.ts", snapshot: { kind: "missing" } }] as const;
+  it.each<[string, string, Task, Partial<TaskGraph>]>([
+    ["not-pending", "T1 is implemented", task("T1", "implemented", ["src/ledger.ts"]), {}],
+    ["completed-wave", "completed Wave 1", pending, { current_wave: 2 }],
+    ["attested", "armed for attestation", { ...pending, implementation_attestation: true }, {}],
+    ["comments-only-rescoped", "for comments only", { ...pending, reopen_scope: {
+      needs: "comments", implementationFiles: [{ path: "src/ledger.ts", before: commentFingerprint("src/ledger.ts", { kind: "text", text: "export {};\n" }) }], testFiles: [], reopening: 0,
+    } }, {}],
+    ["refactor-attempted", "reopened for a refactor", { ...pending, reopen_scope: refactor, reopen_baseline: measured }, {}],
+    ["tests-only-attempted", "reopened for tests only", { ...pending, reopen_baseline: measured }, {}],
+  ])("adds a Task when the reporter's own list is fixed (%s), which a re-scope refuses for that reason", (kind, message, reporter, extra) => {
+    const graph = { ...inFirstWave([reporter]), ...extra };
+    const rescope = value(parseTaskRescopeArgs(["--task", "T1", "--add-file", FILE, "--reason", "why"]));
+    expect(rescopableTask(graph, reporter)).toMatchObject({ ok: false, error: { kind, message: expect.stringContaining(message) } });
+    expect(rescopeTask(graph, rescope, null)).toEqual(rescopableTask(graph, reporter));
+    expect(problemReportRecovery(graph, recordOf(need))).toContain("add-task");
   });
 
   it("revise-contract", () => {
@@ -83,7 +126,7 @@ describe("the recovery of a Problem Report is a command its operation accepts", 
       id: "CT-1", types: "src/ledger-types.ts", files: [{ path: CONTRACT_WRONG.file, anchors: ["AS-001"] }],
       roster: [{ file: CONTRACT_WRONG.file, name: "AS-001: rejects", anchors: ["AS-001"] }],
     });
-    const [helper, ...args] = recoveryWords([task("T1", "pending", [])], CONTRACT_WRONG, { acceptance_contracts: [contract] });
+    const [helper, ...args] = recoveryWords({ ...inFirstWave([task("T1", "pending", [])]), acceptance_contracts: [contract] }, CONTRACT_WRONG);
     expect(helper).toBe("revise-contract");
     expect(KNOWN_HANDLERS.helper).toContain(helper);
     expect(value(parseContractRevisionArgs(args))).toMatchObject({ contract: "CT-1" });

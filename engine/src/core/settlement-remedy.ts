@@ -15,7 +15,8 @@
  * A distill pass that started from red code is told whose files fail and how
  * to reopen the Task whose code is wrong (ADR-0177).
  *
- * Any settlement also names the Problem Reports its attempt made (ADR-0178).
+ * Any settlement also names the Problem Reports its attempt made, and says when
+ * some could not be read or were made for another attempt (ADR-0178).
  *
  * Pure.
  */
@@ -31,7 +32,8 @@ import type { ImplementationCompletionTransition } from "./implementation-comple
 import { escalationRemedy } from "./implementation-window";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 import { samePlanPath } from "./plan-path-match";
-import { newProblemReportsNotice, type ProblemReportLog } from "./problem-report-state";
+import type { CollectedReports } from "./problem-report-collection";
+import { settledReportsNotice, type ProblemReportLog } from "./problem-report-state";
 import { isAttestationDriftFailureKind } from "./proof-obligations";
 import { quoteShellArgument } from "./shell-quoting";
 import { isolatesAttempts } from "./verification-manifest";
@@ -39,10 +41,11 @@ import { isolatesAttempts } from "./verification-manifest";
 /** A settled transition: every Oracle outcome but an ignored delivery. */
 export type SettledTransition = Exclude<ImplementationCompletionTransition, { kind: "ignored" }>;
 
-/** A settlement as it was applied: what settled, and the graph it settled in. */
+/** A settlement as it was applied: what settled, the graph it settled in, and what became of the attempt's Problem Reports. */
 export type AppliedSettlement = Readonly<{
   state: Pick<TaskGraph, "tasks" | "verification_manifest"> & ProblemReportLog;
   transition: SettledTransition;
+  reports: CollectedReports;
 }>;
 
 type JudgedSettlement = Extract<SettledTransition, { basis: "judged" }>;
@@ -167,11 +170,11 @@ function outcomeRemedy(taskId: string, { state, transition }: AppliedSettlement)
 
 /**
  * What follows Task `taskId`'s settlement: the remedy of its outcome, then the
- * Problem Reports the attempt made (ADR-0178), whatever the outcome. Null when
- * there is neither.
+ * Problem Reports the attempt made and those that could not be recorded
+ * (ADR-0178), whatever the outcome. Null when there is neither.
  */
 export function settlementRemedy(taskId: string, settlement: AppliedSettlement): string | null {
-  const reports = newProblemReportsNotice(settlement.state, settlement.transition.receipt.authorityDigest);
+  const reports = settledReportsNotice(settlement.state, settlement.transition.receipt.authorityDigest, settlement.reports);
   return [outcomeRemedy(taskId, settlement), reports].filter((part) => part !== null).join(". ") || null;
 }
 

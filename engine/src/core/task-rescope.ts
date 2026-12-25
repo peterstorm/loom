@@ -490,6 +490,34 @@ function rescopedReopenScope(
 }
 
 /**
+ * `task` as one a re-scope may edit, whatever the paths, or why it is none:
+ * it is pending, its Wave is not completed, and no engine-derived scope,
+ * attestation or reopening baseline fixes its file list. A Problem Report's
+ * recovery asks here too (ADR-0178), so it never prints a refused re-scope.
+ */
+export function rescopableTask(graph: TaskGraph, task: Task): DomainResult<PendingTask, TaskRescopeRefusal> {
+  if (task.status !== "pending") return refuse("not-pending", `${task.id} is ${task.status}; only a pending Task is re-scoped (reopen it first)`);
+  const completedWaves = new Set((graph.wave_gate_history ?? []).map(({ wave }) => wave));
+  if (completedWaves.has(task.wave) || task.wave < (graph.current_wave ?? task.wave)) {
+    return refuse("completed-wave", `${task.id} is in completed Wave ${task.wave}; take its sealed code into a Task of the active Wave ` +
+      "(rescope-task --add-sealed-file, or add-task --sealed-file)");
+  }
+  if (isDistillTask(task)) return refuse("distill-task", `${task.id} is a Distill Task; the engine derives its scope`);
+  if (task.implementation_attestation === true) return refuse("attested", `${task.id} is armed for attestation; a re-scoped Task needs a fresh implementation, not an attestation`);
+  if (task.reopen_scope !== undefined && isCommentsOnlyScope(task.reopen_scope)) {
+    return refuse("comments-only-rescoped", `${task.id} is reopened for comments only, measured from the files its Review Basis ` +
+      "reviewed; a re-scope would add files that basis never froze, so let the lineage settle (or reopen it fully) first");
+  }
+  if (task.reopen_baseline !== undefined) {
+    const refactor = task.reopen_scope?.needs === "refactor";
+    return refuse(refactor ? "refactor-attempted" : "tests-only-attempted",
+      `${task.id} is reopened for ${refactor ? "a refactor" : "tests only"} and an attempt already measures from its reopen ` +
+      "baseline; a re-scope would move what that baseline covers, so let the lineage settle first");
+  }
+  return freeze({ ok: true as const, value: task });
+}
+
+/**
  * Re-scope one pending Task. `observed` are the added files as the shell read
  * them at the revision `rescopeBaselineDuty` named; they must be read at the
  * Task's `start_sha` and cover every added path when the Task carries a
@@ -521,24 +549,9 @@ export function rescopeTask(
   if ([added, removed, declaring, waiving, marking].every((paths) => paths.length === 0)) {
     return freeze({ ok: true as const, value: freeze({ kind: "unchanged" as const, taskId: request.taskId }) });
   }
-  if (task.status !== "pending") return refuse("not-pending", `${task.id} is ${task.status}; only a pending Task is re-scoped (reopen it first)`);
-  const completedWaves = new Set((graph.wave_gate_history ?? []).map(({ wave }) => wave));
-  if (completedWaves.has(task.wave) || task.wave < (graph.current_wave ?? task.wave)) {
-    return refuse("completed-wave", `${task.id} is in completed Wave ${task.wave}; take its sealed code into a Task of the active Wave ` +
-      "(rescope-task --add-sealed-file, or add-task --sealed-file)");
-  }
-  if (isDistillTask(task)) return refuse("distill-task", `${task.id} is a Distill Task; the engine derives its scope`);
-  if (task.implementation_attestation === true) return refuse("attested", `${task.id} is armed for attestation; a re-scoped Task needs a fresh implementation, not an attestation`);
-  if (task.reopen_scope !== undefined && isCommentsOnlyScope(task.reopen_scope)) {
-    return refuse("comments-only-rescoped", `${task.id} is reopened for comments only, measured from the files its Review Basis ` +
-      "reviewed; a re-scope would add files that basis never froze, so let the lineage settle (or reopen it fully) first");
-  }
-  if (task.reopen_baseline !== undefined) {
-    const refactor = task.reopen_scope?.needs === "refactor";
-    return refuse(refactor ? "refactor-attempted" : "tests-only-attempted",
-      `${task.id} is reopened for ${refactor ? "a refactor" : "tests only"} and an attempt already measures from its reopen ` +
-      "baseline; a re-scope would move what that baseline covers, so let the lineage settle first");
-  }
+  const standing = rescopableTask(graph, task);
+  if (!standing.ok) return standing;
+  const pending = standing.value;
   for (const { path, sealed } of additions) {
     const refusal = pathAdmissionRefusal(graph, task, path, sealed, RESCOPE_FLAGS);
     if (refusal !== null) return refuse("path-not-addable", refusal);
@@ -572,12 +585,12 @@ export function rescopeTask(
     { manifest: graph.verification_manifest, contracts: graph.acceptance_contracts ?? [] },
   );
   if (scopeProblem !== null) return refuse("unprovable-scope", renderTaskScopeProblem(scopeProblem));
-  const unobserved = baselineRefusal(task, added, observed);
+  const unobserved = baselineRefusal(pending, added, observed);
   if (unobserved !== null) return refuse("baseline-unobserved", unobserved);
   const reopenScope = rescopedReopenScope(graph, task, files);
   if (!reopenScope.ok) return reopenScope;
   const tasks = graph.tasks.map((candidate) =>
-    (candidate.id === task.id ? rescopedTask(graph, task, files, observed, reopenScope.value) : candidate));
+    (candidate.id === task.id ? rescopedTask(graph, pending, files, observed, reopenScope.value) : candidate));
   // Only a set this edit touches: a live graph may predate ADR-0082, and an
   // unrelated re-scope must not have to repair a split it did not make.
   const touched = new Set([...added, ...removed].flatMap((path) => coupledSetKey(path) ?? []));

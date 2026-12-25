@@ -7,6 +7,7 @@
 import fc from "fast-check";
 import type { ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
 import { formatProblemReportReceipt, parseProblemReport, parseReportedProblem, type ProblemReport } from "../../src/core/problem-report";
+import type { CollectedReports } from "../../src/core/problem-report-collection";
 import {
   parseProblemReportDecision,
   parseProblemReportRecord,
@@ -38,6 +39,12 @@ export const ledgerReporting = (authority: Pick<ImplementationAttemptAuthority, 
     reported: labelledValue("reported problem", parseReportedProblem({ taskId: authority.taskId, attempt: authority.authorityDigest, report })),
   })),
 });
+
+/** The epoch of an attempt whose agent ran no command the ledger records. */
+export const EMPTY_EPOCH: LedgerObservation = { kind: "read", events: [] };
+
+/** What a settlement collected from an attempt that made no report. */
+export const NO_REPORTS: CollectedReports = { kind: "collected", misbound: [] };
 
 /** The receipt line `helper report-problem` prints for `report`. */
 export const receiptLine = (authority: Pick<ImplementationAttemptAuthority, "taskId" | "authorityDigest">, report: ProblemReport): string =>

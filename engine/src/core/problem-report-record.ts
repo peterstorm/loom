@@ -12,33 +12,28 @@
  */
 
 import { canonicalDigest } from "./digest";
-import { parseImplementationAuthorityDigest, type ImplementationAuthorityDigest } from "./implementation-completion";
-import { parseErr, parseOk, toParseResult, type LineParseResult } from "./parse-result";
+import { parseErr, parseOk, type LineParseResult } from "./parse-result";
 import { hasExactKeys, isRecord } from "./plain-record";
-import { parseProblemReport, parseReportText, type ProblemReport, type ReportedProblem } from "./problem-report";
-import { parseTaskId, type TaskId } from "./task-id";
+import { parseReportedFields, parseReportText, type ReportedProblem } from "./problem-report";
 
 declare const PROBLEM_REPORT_ID: unique symbol;
 /** `problem-<16 hex>`: the identity of one report of one attempt. Minted by `problemReportIdOf`, re-proven by the State File parser. */
 export type ProblemReportId = string & { readonly [PROBLEM_REPORT_ID]: true };
 
 /** One collected report. `attempt` is the attempt that made it, the first one since the problem was last answered `fixed`. */
-export type ProblemReportRecord = Readonly<{
-  schemaVersion: 1;
-  id: ProblemReportId;
-  taskId: TaskId;
-  wave: number;
-  attempt: ImplementationAuthorityDigest;
-  report: ProblemReport;
-}>;
+export type ProblemReportRecord = Readonly<{ schemaVersion: 1; id: ProblemReportId; wave: number }> & ReportedProblem;
 
 const PROBLEM_REPORT_ANSWERS = ["fixed", "dismissed", "filed"] as const;
 type ProblemReportAnswerKind = (typeof PROBLEM_REPORT_ANSWERS)[number];
 
-/** What the operator decided: a `filed` report names where it was filed, the others name nothing. */
-export type ProblemReportDecision =
+type DecisionContent =
   | Readonly<{ answer: "fixed" | "dismissed"; reason: string; reference: null }>
   | Readonly<{ answer: "filed"; reason: string; reference: string }>;
+
+declare const PROBLEM_REPORT_DECISION: unique symbol;
+
+/** What the operator decided: a `filed` report names where it was filed, the others name nothing. Minted by `parseProblemReportDecision` alone. */
+export type ProblemReportDecision = DecisionContent & Readonly<{ [PROBLEM_REPORT_DECISION]: true }>;
 
 /** The one answer a report holds. */
 export type ProblemReportAnswer = Readonly<{ schemaVersion: 1; reportId: ProblemReportId }> & ProblemReportDecision;
@@ -54,8 +49,35 @@ export const problemReportIdOf = ({ taskId, attempt, report }: ReportedProblem):
 export const problemKeyOf = ({ taskId, report }: Pick<ReportedProblem, "taskId" | "report">): string => canonicalDigest([taskId, report]);
 
 /** The reports answered `fixed`: the only answer under which a repeat of the report is news. */
-export const fixedReportIds = (answers: readonly ProblemReportAnswer[]): ReadonlySet<ProblemReportId> =>
+const fixedReportIds = (answers: readonly ProblemReportAnswer[]): ReadonlySet<ProblemReportId> =>
   new Set(answers.filter(({ answer }) => answer === "fixed").map(({ reportId }) => reportId));
+
+/**
+ * `records` with the news in `reported`, in order; `records` itself when there
+ * is none. A report is no news when a record of the same problem is open,
+ * dismissed or filed, or was made by the same attempt. After every record of
+ * it was answered `fixed`, a later attempt's report is news again: the fix did
+ * not hold. `unfixedRepeatError` is the same rule read back from a State File.
+ */
+export function appendProblemRecords(
+  records: readonly ProblemReportRecord[],
+  answers: readonly ProblemReportAnswer[],
+  reported: readonly ReportedProblem[],
+  wave: number,
+): readonly ProblemReportRecord[] {
+  const fixed = fixedReportIds(answers);
+  return reported.reduce((known, problem) => {
+    const key = problemKeyOf(problem);
+    const stands = known.some((record) => problemKeyOf(record) === key && (record.attempt === problem.attempt || !fixed.has(record.id)));
+    return stands ? known : Object.freeze([...known, recordOf(problem, wave)]);
+  }, records);
+}
+
+const recordOf = ({ taskId, attempt, report }: ReportedProblem, wave: number): ProblemReportRecord =>
+  Object.freeze({ schemaVersion: 1, id: problemReportIdOf({ taskId, attempt, report }), taskId, wave, attempt, report });
+
+/** The brand's one minting point, reached only from `parseProblemReportDecision`. */
+const mintDecision = (content: DecisionContent): LineParseResult<ProblemReportDecision> => parseOk(Object.freeze(content) as ProblemReportDecision);
 
 const isAnswerKind = (raw: unknown): raw is ProblemReportAnswerKind => PROBLEM_REPORT_ANSWERS.some((answer) => answer === raw);
 
@@ -71,14 +93,14 @@ export function parseProblemReportDecision(raw: Readonly<{ answer: unknown; reas
   if (!reason.ok) return reason;
   if (answer !== "filed") {
     return raw.reference === null
-      ? parseOk(Object.freeze({ answer, reason: reason.value, reference: null }))
+      ? mintDecision({ answer, reason: reason.value, reference: null })
       : parseErr(`a reference belongs to a filed report, not to a ${answer} one`);
   }
   if (raw.reference === null) return parseErr("a filed report names its reference: an issue id (#12, owner/repo#12) or an https URL");
   const reference = parseReportText(raw.reference, "reference", MAX_ANSWER_TEXT_LENGTH);
   if (!reference.ok) return reference;
   return ISSUE_REFERENCE.test(reference.value) || HTTPS_REFERENCE.test(reference.value)
-    ? parseOk(Object.freeze({ answer, reason: reason.value, reference: reference.value }))
+    ? mintDecision({ answer, reason: reason.value, reference: reference.value })
     : parseErr("reference must be an issue id (#12, owner/repo#12) or an https URL");
 }
 
@@ -91,16 +113,11 @@ export function parseProblemReportRecord(raw: unknown, earlier: readonly Problem
   if (raw.schemaVersion !== 1) return parseErr("has an unsupported schemaVersion");
   const { wave } = raw;
   if (typeof wave !== "number" || !Number.isSafeInteger(wave) || wave < 1) return parseErr("wave must be a positive integer");
-  const taskId = toParseResult(parseTaskId(raw.taskId));
-  if (!taskId.ok) return taskId;
-  const attempt = toParseResult(parseImplementationAuthorityDigest(raw.attempt, "attempt"));
-  if (!attempt.ok) return attempt;
-  const report = parseProblemReport(raw.report);
-  if (!report.ok) return report;
-  const id = problemReportIdOf({ taskId: taskId.value, attempt: attempt.value, report: report.value });
-  if (raw.id !== id) return parseErr(`id must be ${id}, the identity of its Task, attempt and content`);
-  if (earlier.some((record) => record.id === id)) return parseErr(`repeats report ${id}`);
-  return parseOk(Object.freeze({ schemaVersion: 1, id, taskId: taskId.value, wave, attempt: attempt.value, report: report.value }));
+  const reported = parseReportedFields(raw);
+  if (!reported.ok) return reported;
+  const record = recordOf(reported.value, wave);
+  if (raw.id !== record.id) return parseErr(`id must be ${record.id}, the identity of its Task, attempt and content`);
+  return earlier.some(({ id }) => id === record.id) ? parseErr(`repeats report ${record.id}`) : parseOk(record);
 }
 
 /** One stored answer: it names a recorded report no earlier answer names. */

@@ -5,6 +5,9 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  appendProblemRecords,
+  type ProblemReportAnswer,
+  type ProblemReportRecord,
   MAX_ANSWER_TEXT_LENGTH,
   parseProblemReportAnswer,
   parseProblemReportDecision,
@@ -52,6 +55,8 @@ describe("a record's identity", () => {
     ["an extra field", { note: "x" }, "must have exactly"],
     ["another schema", { schemaVersion: 2 }, "unsupported schemaVersion"],
     ["Wave 0", { wave: 0 }, "wave must be a positive integer"],
+    ["half a Wave", { wave: 1.5 }, "wave must be a positive integer"],
+    ["a Wave that is text", { wave: "1" }, "wave must be a positive integer"],
     ["a malformed Task id", { taskId: "one" }, "T"],
     ["a malformed attempt", { attempt: "abc" }, "attempt"],
     ["a malformed report", { report: { ...BUG, line: 0 } }, "line must be a positive integer"],
@@ -59,8 +64,37 @@ describe("a record's identity", () => {
     expect(refusal(parseProblemReportRecord({ ...RECORD, ...patch }, []))).toContain(message);
   });
 
+  it("refuses what is no record at all", () => {
+    for (const raw of [null, "problem", [RECORD]]) expect(refusal(parseProblemReportRecord(raw, []))).toContain("must have exactly");
+  });
+
   it("refuses a report recorded twice", () => {
     expect(refusal(parseProblemReportRecord(RECORD, [RECORD]))).toContain(`repeats report ${RECORD.id}`);
+  });
+});
+
+describe("appendProblemRecords", () => {
+  it("appends each problem once with its Wave, and returns the same list when nothing is new", () => {
+    const reported = [BUG, SCOPE_NEED, BUG].map((report) => ({ taskId: RECORD.taskId, attempt: RECORD.attempt, report }));
+    const records = appendProblemRecords([], [], reported, 1);
+    expect(records).toEqual([RECORD, recordOf(SCOPE_NEED)]);
+    expect(appendProblemRecords(records, [], reported, 1)).toBe(records);
+    expect(appendProblemRecords([], [], reported.slice(0, 1), 4)).toMatchObject([{ wave: 4 }]);
+  });
+
+  it("agrees with the State File's rule over any answers: whatever it appends loads", () => {
+    const attempts = ["09", "10", "11"].map((hour) => reportingAttempt("T1", 1, `2026-12-24T${hour}:00:00.000Z`));
+    const decisions = fc.constantFrom(null, decisionOf("fixed"), decisionOf("dismissed"), decisionOf("filed", "later", "#12"));
+    fc.assert(fc.property(fc.array(decisions, { minLength: 3, maxLength: 3 }), (chosen) => {
+      const log = attempts.reduce<{ records: readonly ProblemReportRecord[]; answers: readonly ProblemReportAnswer[] }>(({ records, answers }, attempt, index) => {
+        const next = appendProblemRecords(records, answers, [{ taskId: attempt.taskId, attempt: attempt.authorityDigest, report: BUG }], 1);
+        const [last, decision] = [next.at(-1), chosen[index] ?? null];
+        const answered = last === undefined || decision === null || answers.some(({ reportId }) => reportId === last.id);
+        return { records: next, answers: answered ? answers : [...answers, { schemaVersion: 1, reportId: last.id, ...decision }] };
+      }, { records: [], answers: [] });
+      const graph = graphFixture([taskFixture({ id: "T1", description: "ledger", agent: "code-implementer-agent", wave: 1, depends_on: [], file_list: [] })]);
+      expect(parseTaskGraph(wire({ ...graph, problem_reports: log.records, problem_report_answers: log.answers }))).toMatchObject({ ok: true });
+    }));
   });
 });
 
@@ -74,6 +108,7 @@ describe("parseProblemReportDecision", () => {
     ["a filed report without its reference", "filed", "later", null, "names its reference"],
     ["a reference that is prose", "filed", "later", "the backlog", "must be an issue id"],
     ["an unsafe URL", "filed", "later", "http://example.test/1", "must be an issue id"],
+    ["a reference that is not text", "filed", "later", 12, "reference must be non-empty text"],
     ["issue zero", "filed", "later", "#0", "must be an issue id"],
     ["a reference on a fix", "fixed", "done", "#12", "belongs to a filed report, not to a fixed one"],
     ["a reference on a dismissal", "dismissed", "no", "#12", "not to a dismissed one"],
@@ -92,6 +127,7 @@ describe("parseProblemReportAnswer", () => {
     expect(refusal(parseProblemReportAnswer(ANSWER, [], []))).toContain("names no entry of problem_reports");
     expect(refusal(parseProblemReportAnswer({ ...ANSWER, reference: "#1" }, [], [RECORD]))).toContain("not to a fixed one");
     expect(refusal(parseProblemReportAnswer({ ...ANSWER, by: "me" }, [], [RECORD]))).toContain("must have exactly");
+    expect(refusal(parseProblemReportAnswer({ ...ANSWER, schemaVersion: 2 }, [], [RECORD]))).toContain("unsupported schemaVersion");
   });
 });
 

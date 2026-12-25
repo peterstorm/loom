@@ -24,6 +24,7 @@ import { frozenDocument } from "../fixtures/manifest-documents";
 import { settleAttemptFault } from "../../src/core/implementation-application";
 import { environmentFault } from "../../src/core/attempt-fault";
 import { value } from "../fixtures/parse-result";
+import { EMPTY_EPOCH } from "../fixtures/problem-report";
 
 const ENGINE = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const armed: ArmedClaudeImplementation[] = [];
@@ -143,7 +144,7 @@ describe("the lock one attempt's preparation holds", () => {
 async function blockAndRearm(one: ArmedClaudeImplementation, live: ImplementationAttemptAuthority = one.authority): Promise<ImplementationAttemptAuthority> {
   await managerOf(one).update((state) => {
     const now = value(parseIsoInstant(new Date().toISOString(), "now"));
-    const settled = settleAttemptFault(state, live, now, environmentFault("transcript-unavailable", "no transcript"));
+    const settled = settleAttemptFault(state, live, now, environmentFault("transcript-unavailable", "no transcript"), EMPTY_EPOCH);
     if (settled.kind !== "applied") throw new Error(JSON.stringify(settled));
     return settled.state;
   });

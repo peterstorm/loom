@@ -50,7 +50,8 @@ import {
   type ProofEvaluationPolicy,
   type RedThenGreenScope,
 } from "./proof-obligations";
-import type { RedThenGreenObservation } from "./red-then-green-types";
+import { collectProblemReports, type CollectedReports } from "./problem-report-collection";
+import type { LedgerObservation, RedThenGreenObservation } from "./red-then-green-types";
 import type { ChangedFileLint } from "./changed-file-lint";
 import type { TestFilesPassObservation } from "./test-files-pass";
 import type { DistillBaselineObservation } from "./distill-baseline";
@@ -906,20 +907,46 @@ function settleUnobservedAttempt(
     : invalidObservationResult(state, parsed.error.errors);
 }
 
+type Applied = Extract<ImplementationSettlementApplicationResult, { kind: "applied" }>;
+
+/**
+ * A settlement with its attempt's Problem Reports collected (ADR-0178), and
+ * what became of them. A harness reports only this one, so no settlement
+ * message can be printed for an attempt whose ledger nobody looked at.
+ */
+export type ReportedSettlementApplication =
+  | (Applied & Readonly<{ reports: CollectedReports }>)
+  | Exclude<ImplementationSettlementApplicationResult, Applied>;
+
+/** `application` with the attempt's Problem Reports collected from its `ledger`. One that settled nothing collects nothing. */
+export function withProblemReports(
+  application: ImplementationSettlementApplicationResult,
+  authority: ImplementationAttemptAuthority,
+  ledger: LedgerObservation,
+): ReportedSettlementApplication {
+  if (application.kind !== "applied") return application;
+  const { graph, reports } = collectProblemReports(application.state, authority, ledger);
+  return freeze({ ...application, state: graph, reports });
+}
+
 /**
  * Pure shared settlement of an attempt that cannot be settled on observed
  * evidence (ADR-0130), by who caused it. An environment fault is an
  * `infrastructure-blocked` settlement on the same fault's unavailable byte
  * observation (`settleEnvironmentBlock`). An agent fault is a semantic failure
  * that consumes the attempt; its bytes are never read.
+ *
+ * It takes the attempt's `ledger` for its Problem Reports alone: an attempt
+ * that could not be judged still says what it found.
  */
 export function settleAttemptFault(
   state: TaskGraph,
   authority: ImplementationAttemptAuthority,
   observedAt: IsoInstant,
   fault: AttemptFault,
-): ImplementationSettlementApplicationResult {
-  return fault.party === "agent"
+  ledger: LedgerObservation,
+): ReportedSettlementApplication {
+  const application = fault.party === "agent"
     ? settleUnobservedAttempt(
         state,
         authority,
@@ -927,6 +954,7 @@ export function settleAttemptFault(
         unavailableTaskLocalByteObservation(BYTES_UNREAD_AFTER_AGENT_FAULT),
       )
     : settleEnvironmentBlock(state, authority, observedAt, fault, unavailableTaskLocalByteObservation(fault));
+  return withProblemReports(application, authority, ledger);
 }
 
 /**

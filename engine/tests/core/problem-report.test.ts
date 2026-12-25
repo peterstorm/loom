@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_PROBLEM_STATEMENT_LENGTH,
   parseProblemReport,
+  parseProblemReportFlags,
   parseProblemReportReceipt,
   parseReportedProblem,
   problemReportPlace,
@@ -16,7 +17,7 @@ import { quoteShellArgument } from "../../src/core/shell-quoting";
 import { renderEpoch } from "../../src/core/ledger-epoch-view";
 import { epochOf } from "../../src/machine";
 import { parseEvidenceLine } from "../../src/machine/evidence";
-import { extractEvidence, isProblemReportCommand } from "../../src/machine/extract-evidence";
+import { extractEvidence, isEngineTestRunCommand, isProblemReportCommand } from "../../src/machine/extract-evidence";
 import type { Evidence } from "../../src/machine/types";
 import { claudeCall } from "../fixtures/claude-tool-call";
 import { agentIdOf, agentTypeOf } from "../fixtures/machine-identities";
@@ -57,6 +58,30 @@ describe("parseProblemReport", () => {
 
   it("holds a statement of exactly the longest length", () => {
     expect(parseProblemReport({ ...BUG, statement: "x".repeat(MAX_PROBLEM_STATEMENT_LENGTH) }).ok).toBe(true);
+  });
+});
+
+describe("parseProblemReportFlags", () => {
+  const said = { file: "src/a.ts", statement: "x" };
+
+  it("reads each kind's own flags, and null for one that was left out", () => {
+    expect(value(parseProblemReportFlags({ kind: "bug", ...said, line: "7" }))).toEqual({ kind: "bug", ...said, line: 7 });
+    expect(value(parseProblemReportFlags({ kind: "bug", ...said }))).toEqual({ kind: "bug", ...said, line: null });
+    expect(value(parseProblemReportFlags({ kind: "scope-need", ...said }))).toEqual({ kind: "scope-need", ...said });
+    expect(value(parseProblemReportFlags({ kind: "contract-wrong", ...said, testcase: "t" }))).toEqual({ kind: "contract-wrong", ...said, testcase: "t" });
+    expect(value(parseProblemReportFlags({ kind: "contract-wrong", ...said }))).toEqual({ kind: "contract-wrong", ...said, testcase: null });
+  });
+
+  it("names an unknown kind before a flag that would belong to another", () => {
+    expect(refusal(parseProblemReportFlags({ kind: "idea", ...said, line: "3" }))).toBe("kind must be one of bug, scope-need, contract-wrong");
+  });
+
+  it("refuses a flag of another kind, naming the kind that has it, and a line that is no number", () => {
+    expect(refusal(parseProblemReportFlags({ kind: "scope-need", ...said, line: "3" }))).toBe("--line belongs to --kind bug; leave it out");
+    expect(refusal(parseProblemReportFlags({ kind: "bug", ...said, testcase: "t" }))).toBe("--testcase belongs to --kind contract-wrong; leave it out");
+    for (const line of ["7a", "", "-1", "0", "1.5", "1e3", " 7"]) {
+      expect(refusal(parseProblemReportFlags({ kind: "bug", ...said, line }))).toBe("line must be a positive integer");
+    }
   });
 });
 
@@ -115,6 +140,50 @@ describe("the recorder mints a ProblemReport from the helper's receipt", () => {
     expect(minted(REPORT, { ...printed, interrupted: true })).toEqual([]);
     expect(minted(REPORT, { exit_code: 1, stdout: "", stderr: "report-problem: nothing was reported" })).toEqual([]);
     expect(minted(REPORT, printed, () => false)).toEqual([]);
+  });
+
+  describe.each([
+    ["report-problem", REPORT, isProblemReportCommand],
+    ["run-tests", `bun ${CLI} helper run-tests --files 'a.test.ts'`, isEngineTestRunCommand],
+  ] as const)("the bare form of %s accounts for every character", (_helper, bare, isBare) => {
+    it.each([
+      ["a comment that hides a second line's quote", `${bare} #'\nrm -rf src #'`],
+      ["a comment", `${bare} # done`],
+      ["an ANSI-C string that hides a separator", `${bare} --note $'\\'' ; rm -rf src #'`],
+      ["an ANSI-C string", `${bare} --note $'x'`],
+      ["a translated string", `${bare} --note $"x"`],
+      ["a second line", `${bare}\nrm -rf src`],
+      ["a line before it that sets the environment", `FOO=1\n${bare}`],
+      ["an expansion that nests quotes", `${bare} --note "\${X:-'}" ; rm -rf src "'"`],
+      ["a command substitution", `${bare} --note $(rm -rf src)`],
+      ["a backtick in double quotes", `${bare} --note "\`rm -rf src\`"`],
+      ["a process substitution", `${bare} --note <(rm -rf src)`],
+      ["a group", `(${bare})`],
+      ["a trailing ampersand", `${bare} &`],
+      ["a trailing semicolon", `${bare};`],
+      ["an unclosed quote", `${bare} --note 'x`],
+    ])("refuses %s", (_label, command) => {
+      expect(isBare(command, isEngineCli)).toBe(false);
+    });
+
+    it.each([
+      ["itself", bare],
+      ["a trailing newline", `${bare}\n`],
+      ["a newline inside single quotes", `${bare} --note 'one\ntwo # not a comment'`],
+      ["an apostrophe between single-quoted spans", `${bare} --note 'it'\\''s; done'`],
+      ["shell characters inside single quotes", `${bare} --note 'a > b; \`c\` $(d) $'`],
+      ["a hash inside a word", `${bare} --note issue#12`],
+      ["a plain variable read", `${bare} --note "$HOME"`],
+    ])("accepts %s", (_label, command) => {
+      expect(isBare(command, isEngineCli)).toBe(true);
+    });
+
+    it("refuses anything appended to it that a shell reads as more than words", () => {
+      const more = fc.constantFrom(" ; x", " && x", " | x", " > x", " # x", "\nx", " `x`", " $(x)", " $'x'", " &", " <x", " (x)");
+      fc.assert(fc.property(more, fc.constantFrom("", " 'q'", " #'", " \""), (added, tail) => {
+        expect(isBare(`${bare}${added}${tail}`, isEngineCli)).toBe(false);
+      }));
+    });
   });
 
   it("recognizes the command whatever its quoted statement holds", () => {

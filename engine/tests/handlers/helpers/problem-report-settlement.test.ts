@@ -1,10 +1,12 @@
 /**
  * Settlement collects the attempt's Problem Reports (ADR-0178), whatever the
- * outcome, and a report moves nothing else: every settlement here is run with
- * and without reports in its ledger, and differs in `problem_reports` alone.
+ * outcome, and a report moves nothing else: each of the four outcomes is
+ * settled with and without reports in its ledger, and the two settlements
+ * differ in `problem_reports` alone. The other cases settle with reports, or
+ * with a ledger that could not be read.
  */
 import { attemptRootAt } from "../../fixtures/attempt-code-root";
-import { appendFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -21,7 +23,7 @@ import {
 } from "../../../src/handlers/helpers/exact-implementation-settlement";
 import { runUpdateTaskStatus } from "../../../src/handlers/subagent-stop/update-task-status";
 import { eventsForEpoch, fsSessionRegistry, recordToolEvidence } from "../../../src/machine";
-import type { TaskGraph } from "../../../src/types";
+import type { HookResult, TaskGraph } from "../../../src/types";
 import { parseNewTestEvidence } from "../../../src/types";
 import { claudeCall } from "../../fixtures/claude-tool-call";
 import {
@@ -172,15 +174,16 @@ describe("a real Claude Code stop", () => {
     expect(graph.problem_reports).toEqual([recordOf(BUG, attempt.authority)]);
     expect(graph.tasks[0]?.implementation_attempt_history).toMatchObject([{ transition: "infrastructure-blocked" }]);
   });
-});
 
-describe("the one entry a fault is settled through", () => {
-  const PACKAGE = join(__dirname, "..", "..", "..", "..");
-  const sources = (directory: string): readonly string[] => readdirSync(join(PACKAGE, directory), { recursive: true, encoding: "utf8" })
-    .filter((name) => name.endsWith(".ts")).map((name) => join(directory, name));
-
-  it("is settleReportedFault: only it calls settleAttemptFault, so no harness drops the reports of a fault", () => {
-    const callers = [...sources("engine/src"), ...sources("pi")].filter((file) => readFileSync(join(PACKAGE, file), "utf8").includes("settleAttemptFault("));
-    expect(callers.sort()).toEqual(["engine/src/core/implementation-application.ts", "engine/src/core/problem-report-collection.ts"]);
+  it.each<[string, (attempt: ArmedClaudeImplementation) => Promise<HookResult>]>([
+    ["the dispatcher's snapshot of it failed", (attempt) =>
+      runUpdateTaskStatus(attempt.stopInput, [], { kind: "snapshot-failed" }, attempt.observation)],
+    ["the stop names no agent a ledger could hold", (attempt) =>
+      runUpdateTaskStatus(JSON.stringify({ ...JSON.parse(attempt.stopInput) as Record<string, unknown>, agent_id: "a/../b" }), [], undefined, attempt.observation)],
+  ])("says that its reports are lost when %s", async (_label, stop) => {
+    const attempt = await reportingStop("report-unread");
+    const outcome = await stop(attempt);
+    expect(outcome).toMatchObject({ kind: "error", message: expect.stringContaining("This attempt's Problem Reports could not be read, so any it made are not recorded (") });
+    expect(settled(attempt)).not.toHaveProperty("problem_reports");
   });
 });
