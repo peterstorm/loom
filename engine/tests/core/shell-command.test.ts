@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import fc from "fast-check";
 import { shellText } from "../fixtures/shell-text-arbitrary";
 import { read } from "../fixtures/read-text";
-import { rewriteRead } from "../../src/core/shell-line-lexer";
+import { readSlice } from "../../src/core/shell-line-lexer";
 import {
   splitCommandSegments as segmentsOf,
   splitCommandSegmentsWithOps as segmentsWithOpsOf,
@@ -134,6 +134,17 @@ describe("stripEnvPrefix", () => {
 
   it("is escape-aware inside the assignment value", () => {
     expect(stripEnvPrefix("FOO=a\\ b bar")).toBe("bar");
+  });
+
+  it("strips an assignment that appends and one to an array's element", () => {
+    expect(stripEnvPrefix("a+=1 cmd")).toBe("cmd");
+    expect(stripEnvPrefix("a[0]=1 b[i + 1]+=2 c[d[0]]=3 e[']']=4 cmd")).toBe("cmd");
+  });
+
+  it("strips no word that only looks like one", () => {
+    for (const command of ["a[0 cmd", "a[0]b=1 cmd", "a+b=1 cmd", "--a[0]=1 cmd", "a++=1 cmd"]) {
+      expect(stripEnvPrefix(command)).toBe(command);
+    }
   });
 
   it("returns the empty string when the segment is only an assignment", () => {
@@ -282,7 +293,7 @@ describe("the splitter and env-prefix strip read the one quote lexer", () => {
   it("a segment holds no separator of its own: re-splitting it cuts nothing", () => {
     fc.assert(fc.property(shellText.map(read), (command) => {
       for (const { text, start } of segmentsWithOpsOf(command)) {
-        const piece = rewriteRead(command, (whole) => whole.slice(start, start + text.length));
+        const piece = readSlice(command, { start, end: start + text.length });
         expect(segmentsOf(piece)).toEqual([text]);
       }
     }), { numRuns: 3000 });
@@ -290,17 +301,18 @@ describe("the splitter and env-prefix strip read the one quote lexer", () => {
 
   it("text already read is never read again: a `#` left in a piece hides nothing after it", () => {
     // Cut out of `$[0 ; # ]`, the `#` no longer says it is no comment.
-    const piece = rewriteRead(read("$[0 ; # ] | sh"), (whole) => whole.slice(whole.indexOf("#") - 1));
+    const whole = read("$[0 ; # ] | sh");
+    const piece = readSlice(whole, { start: whole.indexOf("#") - 1, end: whole.length });
     expect(segmentsOf(piece)).toEqual([" # ] ", " sh"]);
   });
 
   it("stripEnvPrefix returns an idempotent suffix that starts with no assignment, stripping exactly the prefix", () => {
-    const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-    fc.assert(fc.property(fc.tuple(fc.constantFrom("", "A=", "A=1 ", "B='x y' ", "C=a\\ b "), shellText), ([prefix, rest]) => {
+    const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\+?=|\[)/;
+    fc.assert(fc.property(fc.tuple(fc.constantFrom("", "A=", "A=1 ", "B='x y' ", "C=a\\ b ", "D+=1 ", "E[0 1]=x "), shellText), ([prefix, rest]) => {
       const segment = prefix + rest;
       const stripped = stripEnvPrefix(segment);
       expect(segment.endsWith(stripped)).toBe(true);
-      expect(stripped).not.toMatch(ASSIGNMENT);
+      expect(stripped).not.toMatch(/^[A-Za-z_][A-Za-z0-9_]*\+?=/);
       expect(stripEnvPrefix(stripped)).toBe(stripped);
       // The oracle: every prefix but a bare `A=` closes its value at its own
       // unquoted, unescaped trailing space, so what is left is `rest` itself —

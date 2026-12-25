@@ -13,7 +13,8 @@
  * Pure.
  */
 
-import { ASSIGNMENT_WORD, splitFusedRedirect } from "./shell-command-head";
+import { assignmentWord } from "./shell-assignment";
+import { splitFusedRedirect } from "./shell-command-head";
 import { wordViews } from "./shell-match-views";
 
 /**
@@ -89,7 +90,9 @@ function pathPieces(view: string, origin: WordOrigin): readonly PathPiece[] {
   };
   add(view, whole);
   const equals = view.indexOf("=");
-  if (equals !== -1) add(view.slice(equals + 1), ASSIGNMENT_WORD.test(view) ? whole : "embedded");
+  const assignment = assignmentWord(view);
+  if (assignment !== null) add(assignment.value, whole);
+  else if (equals !== -1) add(view.slice(equals + 1), "embedded");
   if (/^-[A-Za-z]./.test(view) && !view.startsWith("--")) add(view.slice(2), "embedded");
   const fused = splitFusedRedirect(view);
   if (fused !== null) add(fused.rest.replace(/^(?:&>>?|[0-9]*(?:>>|>\||<>|>&|>|<))/, ""), whole);

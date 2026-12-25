@@ -1,5 +1,6 @@
+import { assignmentPrefix } from "./shell-assignment";
 import type { ReadText } from "./shell-line-lexer";
-import { CONTINUE, halt, openQuoteAfter, scanUnquoted, skip } from "./shell-quoting";
+import { CONTINUE, openQuoteAfter, scanUnquoted, skip } from "./shell-quoting";
 
 /** Shell separator between two simple-command segments. */
 export type SegmentOp = "&&" | "||" | ";" | "|" | "&";
@@ -136,14 +137,5 @@ export function hasUnbalancedQuotes(segment: string): boolean {
   return openQuoteAfter(segment, 0) !== null;
 }
 
-/** Strip leading shell environment assignments from a simple command. */
-export function stripEnvPrefix(segment: string): string {
-  let rest = segment;
-  for (;;) {
-    const assignment = rest.match(/^[A-Za-z_][A-Za-z0-9_]*=/);
-    if (!assignment) return rest;
-    const valueEnd = scanUnquoted<number>(rest, assignment[0].length, (char, index) =>
-      /\s/.test(char) ? halt(index) : CONTINUE) ?? rest.length;
-    rest = rest.slice(valueEnd).trimStart();
-  }
-}
+/** Strip leading shell environment assignments (`assignmentPrefix`) from a simple command. */
+export const stripEnvPrefix = (segment: string): string => assignmentPrefix(segment).rest;

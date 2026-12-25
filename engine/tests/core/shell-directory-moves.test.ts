@@ -141,6 +141,8 @@ describe("a move made through another command", () => {
     // Text that does more than one move.
     ["eval 'cd a; cd b'", unknown("indirect", null)],
     ["eval 'cd x; ls'", unknown("indirect", "x")],
+    // Text that does not parse may move anywhere.
+    ["eval 'a=(& \"x'", unknown("indirect", null)],
     ["eval 'pushd -n x'", unknown("indirect", "x")],
     // `time` and a runner option run the builtin in this shell.
     ["time cd x", unknown("indirect", "x")],

@@ -13,8 +13,10 @@ export { judgeTestRun } from "./test-report";
 export {
   attributeExit,
   classifyTestCommandDetailed,
+  isCommand,
   mintsOrderFacts,
   type ClassifiedTestCommand,
+  type LineCommand,
 } from "./extract-evidence";
 export type {
   PiEvidenceNoRecordReason,

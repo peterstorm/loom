@@ -2,7 +2,9 @@
  * Command lines whose only commands are `echo` of a marker and `:`, wrapped in
  * whatever a reader of shell text may lose its place in: quoting, comments,
  * conditions, arithmetic, `case`, substitutions and here-documents, each with a
- * `#` that does and one that does not start a comment. Safe to hand to bash:
+ * `#` that does and one that does not start a comment; with comments that open
+ * something where the walk is not sure of one, and with arithmetic that runs what
+ * single quotes hold. Safe to hand to bash:
  * no redirect except a here-document, no other command word (`[[` or `case`
  * after an assignment is a name no command has).
  */
@@ -20,7 +22,25 @@ const COMMENTS = ["it's", `say "`, ")", "`", "$(", "${", "<<E", "\\", "$'", "'",
 const COMMENT_OPENERS = [" #", " # ", "\t#", " \\\n#", ";#", " &#", " |#"];
 /** What may stand between two commands, or, last, end one. */
 const SEPARATORS = [" ; ", "\n", " && ", " | ", " & ", ";", "\n\n", " ||\n", " && \\\n  ", " \\\n| ", " &\\\n& "];
-const HEREDOCS = [["E", "it's # a \" body"], ["'E'", "$( ` '"], ["\\E", "# ' \""], ["$'E'", "\\"], ["-E", "\t# it's"]] as const;
+/** A here-document's delimiter word, its body, and the line that ends it. */
+const HEREDOCS = [
+  ["E", "it's # a \" body", "E"], ["'E'", "$( ` '", "E"], ["\\E", "# ' \"", "E"], ["$'E'", "\\", "E"],
+  ["-E", "\t# it's", "E"], ["-E", "x '", "\t\tE"], ["-'E'", "\t$( '", "\tE"], ["E", "x '", "E\\\n"], ["EE", "it's", "E\\\nE"],
+] as const;
+/** What a comment may hold that a reader who takes it for text runs on from, over the lines below. */
+const RUNS_ON = ["$(: <<E", "$(: <<'E'", "<(: <<E", "x $((", "${x/a/", "${x:+", "$[", "\"$(: <<E", "`: <<E", "( : <<E", "{ $(: <<E", "$(: # <<E"];
+/** Where bash reads a comment and the walk is not sure of one, up to it and from its end to the commands after. */
+const UNSURE = [
+  ["case x in x) : ", ""], ["case x in # y\n x) ", ""], ["[[ a && ", "b ]]; "], ["[[ ( a ", ") ]]; "], ["a=(1 ", "2); "],
+  ["if [[ a ", "]]; then :; fi; "], ["case x in x) a=( ", "); "],
+].map(([before = "", after = ""]) => ({ before, after, arm: before.startsWith("case") }));
+/** Arithmetic that runs a substitution although single quotes stand around it, or a quoted name holds it. */
+const QUOTED = [
+  "echo $(('$(echo M)'))", "(('$(echo M)'))", "echo $['$(echo M)']", "echo \"$['$(echo M)']\"", "a['$(echo M)']=1", "x=1 a['$(echo M)']=1",
+  "a=(['$(echo M)']=1)", "a+=(['$(echo M)']=1)", ": ${a['$(echo M)']}", ": \"${a['$(echo M)']}\"", ": ${!a['$(echo M)']}", "a=1; : ${a:'$(echo M)'}",
+  "a=1; : ${a:0:'$(echo M)'}", "a=1; : \"${a: ('$(echo M)')}\"", "a=(1); : ${a[@]:'$(echo M)'}", "a['`echo M`']=1", "for (('$(echo M)';0;)); do :; done",
+  "let 'a[$(echo M)]=1'", "let a['$(echo M)']=1", "[[ 'a[$(echo M)]' -eq 1 ]]", "[[ -v 'a[$(echo M)]' ]]",
+];
 /** What a condition holds: a `#` that starts a comment, and one that belongs to a pattern. */
 const CONDITIONS = [
   "a =~ x|( #)", "a =~ ( #|a)", "a =~ (#)|a", "a =~ a|(b|( # ))", "a =~ (a|#b)", "a = a # it's\n","a =~ \\#|a", "a =~ x|'#'",
@@ -37,6 +57,9 @@ const CASES = [
   "case a in b) echo M;; a) # it's )\n", "case a in (a|b) ", "case a in b|a) ", "case a in \\#|a) ", "case a in '#'|a) ", "case a # it's )\n in a) ",
   "case a in # it's )\n a) ", "case esac in (esac) ", "case a in a) echo M ;& # it's\n b) ", "case x in esac # it's\ncase a in a) ",
 ];
+
+/** How often a line ends in one of `QUOTED`: the walk refuses such a line whole, and the rest of it proves nothing. */
+const QUOTED_SHARE = 20;
 
 /** Commands as one text. One that ends its own line (a comment, a here-document) takes no separator. */
 const joined = (commands: readonly (readonly [command: string, separator: string])[]): string =>
@@ -77,14 +100,20 @@ const { line } = fc.letrec<{ line: string; command: string; word: string }>((tie
       after(CASES, (opening, held) => `${opening}${held};; esac`),
       holding((held) => `a=(1 # it's )\n 2 #\n); ${held}`),
       { arbitrary: fc.tuple(fc.constantFrom(...HEREDOCS), tie("command"))
-        .map(([[delimiter, body], command]) => `echo M <<${delimiter} # it's\n${body}\nE\n${command}`), weight: 1 },
+        .map(([[delimiter, body, end], command]) => `echo M <<${delimiter} # it's\n${body}\n${end}\n${command}`), weight: 1 },
+      { arbitrary: fc.tuple(fc.constantFrom(...UNSURE), fc.constantFrom(...RUNS_ON), tie("line"))
+        .map(([{ before, after, arm }, comment, held]) => `${before}# ${comment}\n${after}${held}E\n${arm ? ";; y) :;; esac" : "(:)"}`), weight: 2 },
     ),
   };
 });
 
 /** A line of the grammar, each `echo M` with a number of its own (`echo M3_`),
  *  so a hidden command is told from its neighbours. */
-export const markedLine: fc.Arbitrary<string> = line.map((text) => {
+export const markedLine: fc.Arbitrary<string> = fc.oneof(
+  { withCrossShrink: true },
+  { arbitrary: line, weight: QUOTED_SHARE - 1 },
+  { arbitrary: fc.tuple(line, fc.constantFrom(...QUOTED)).map(([before, quoted]) => before + quoted), weight: 1 },
+).map((text) => {
   let next = 0;
   return text.replace(/echo M/g, () => `echo M${next++}_`);
 });

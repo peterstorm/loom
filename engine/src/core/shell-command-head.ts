@@ -31,6 +31,7 @@ import { isReadOnlyAwkInvocation } from "./read-only-awk";
 import { FILTER_INERT_ENVIRONMENT, isReadOnlyFilterInvocation } from "./read-only-filters";
 import { GH_INERT_ENVIRONMENT, isReadOnlyGhInvocation } from "./read-only-gh";
 import { isReadOnlyGitInvocation } from "./read-only-git";
+import { assignmentPrefix, pastAssignment } from "./shell-assignment";
 import { readShellText, startsArithmeticCommand, type ReadText } from "./shell-line-lexer";
 import { CONTINUE, halt, scanUnquoted, skip } from "./shell-quoting";
 import { collapseVariants, hasRuntimePart, literalSpelling, staticSpelling } from "./shell-match-views";
@@ -141,10 +142,6 @@ function withoutRedirects(words: readonly string[]): readonly string[] {
   return kept;
 }
 
-/** The names a run of `NAME=value` words assigns. */
-const assignmentNames = (words: readonly string[]): readonly string[] =>
-  words.map((word) => word.slice(0, word.indexOf("=")));
-
 /**
  * Is the segment a `git`, `gh`, `sort`, `uniq`, `find` or `awk` invocation
  * that writes no local file and runs no program? Every word after the
@@ -161,14 +158,11 @@ export function isReadOnlySubcommandInvocation(
   segment: string,
   spell: WordSpelling = staticSpelling,
 ): boolean {
-  const line = segment.trim();
-  const raw = shellWords(line);
-  const prefixLength = raw.length - shellWords(stripEnvPrefix(line)).length;
-  const words = raw.slice(prefixLength);
+  const { assignments, rest } = assignmentPrefix(segment.trim());
+  const words = shellWords(rest);
   if (words.length === 0) return false;
-  const prefixNames = assignmentNames(raw.slice(0, prefixLength));
   return READ_ONLY_CLASSIFIERS.some(({ environment, reads }) =>
-    prefixNames.every((name) => environment.has(name)) && reads(words, spell));
+    assignments.every(({ name }) => environment.has(name)) && reads(words, spell));
 }
 
 /** Names the shell itself reads: assigning one changes where `~`, `cd`, a
@@ -301,16 +295,15 @@ export function loopHeader(words: readonly string[]): LoopHeader | null {
 
 /**
  * The variable names a segment binds when binding is all it does, else null:
- * only `NAME=value` words (`F=a G="b c"`), `for NAME [in WORDS]`, or
+ * only assignments (`F=a G="b c" H+=d`), `for NAME [in WORDS]`, or
  * `read [-r] [-s] NAME…`. Such a segment writes no file; what it binds may
  * reach a write elsewhere on its line, which a guard judges there.
  */
 export function bindingNames(segment: string): readonly string[] | null {
   const line = segment.trim();
   if (line === "") return null;
-  if (stripEnvPrefix(line).trim() === "") {
-    return shellWords(line).map((word) => word.slice(0, word.indexOf("=")));
-  }
+  const { assignments, rest } = assignmentPrefix(line);
+  if (rest.trim() === "") return assignments.map(({ name }) => name);
   const words = shellWords(line);
   const loop = loopHeader(words);
   if (loop !== null) return [loop.name];
@@ -576,28 +569,12 @@ export function resolvedCommand<Cut extends WordCut>(command: CutCommand<Cut>): 
   return resolved === null ? null : { cut: command.cut, ...resolved };
 }
 
-/** A `NAME=value` word: an assignment — before the head, a prefix of the command. */
-export const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
-/** An assignment, or the end of one whose subscript a cut went through (`1]=x` of `a[0 ; 1]=x`). */
-const ASSIGNMENT_END = /^(?:[A-Za-z_][A-Za-z0-9_]*|[^=\]]*\])\+?=/;
-/** The first word of an assignment whose subscript holds a blank (`a[0` of `a[0 1]=x`). */
-const OPEN_SUBSCRIPT = /^[A-Za-z_][A-Za-z0-9_]*\[[^\]]*$/;
-
 /** Is `words[at]` a `case` PATTERN: a word immediately followed by a standalone
  *  `)` with a real word after it? A `)` followed only by redirects is a subshell
  *  close (`( x ) << 'EOF'`), not a pattern terminator. */
 function isCasePattern(words: readonly string[], at: number): boolean {
   const after = words[at + 2];
   return words[at + 1] === ")" && after !== undefined && after !== ")" && !PURE_REDIRECT.test(after) && !isFusedRedirect(after);
-}
-
-/** The index after the assignment that starts at `words[at]`, or null when
- *  none does: bash runs the command after `a[k]=1` and `a+=1` too. */
-function pastAssignment(words: readonly string[], at: number): number | null {
-  if (ASSIGNMENT_END.test(words[at] ?? "")) return at + 1;
-  if (!OPEN_SUBSCRIPT.test(words[at] ?? "")) return null;
-  const end = words.findIndex((word, index) => index > at && ASSIGNMENT_END.test(word) && word.includes("]"));
-  return end === -1 ? null : end + 1;
 }
 
 /** Leading words that are compound syntax, never a command head. */
@@ -752,8 +729,10 @@ const analyzedCommand = <Cut extends WordCut>(
 ): AnalyzedCommand<Cut> => ({ cut, head: commandName(head), args: ARGUMENT_CUTS[cut](text, tokens, at), prefixed });
 
 /** The head token (and remaining argument words, in the cut the caller
- *  names) of a simple-command slice, after comments, env assignments, compound keywords, `case`
- *  words/patterns, and `name()` function-definition prefixes are stripped.
+ *  names) of a simple-command slice, after env assignments, compound keywords,
+ *  `case` words/patterns, and `name()` function-definition prefixes are
+ *  stripped. It knows no comment: the slice must be cut from read text
+ *  (`ReadText`).
  *  Redirect operators (and their targets/delimiters) are removed from the
  *  args so `<< 'EOF'` never reads as a script-file argument; fused
  *  redirects (`3>file`, `2>&1`, `<<'EOF'`) are dropped whole. A redirect

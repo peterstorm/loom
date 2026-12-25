@@ -297,6 +297,9 @@ describe("minting: only a sole bare engine invocation with a receipt is an engin
 
   it.each([
     ["a here-document", `${RUN_TESTS} <<E\nx\nE`],
+    ["a here-document no line follows", `${RUN_TESTS} <<E`],
+    ["a substitution among its arguments", `${RUN_TESTS} $(ls)`],
+    ["an expansion that never closes", `${RUN_TESTS} \${x`],
     ["an environment prefix", `CI=1 ${RUN_TESTS}`],
     ["a chain", `cd /repo && ${RUN_TESTS}`],
     ["a second command", `${RUN_TESTS}; true`],

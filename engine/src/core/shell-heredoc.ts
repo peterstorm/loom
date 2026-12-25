@@ -20,7 +20,7 @@
 
 import { match } from "ts-pattern";
 import { decodeAnsiC, findAnsiCClose } from "./shell-ansi-c";
-import { readShellText, rewriteRead, type Heredoc, type HeredocLine, type ReadText } from "./shell-line-lexer";
+import { readShellText, readSlice, readWithout, type Heredoc, type HeredocLine, type ReadText } from "./shell-line-lexer";
 import { scanSubstitutions, substitutionsPastQuotes } from "./shell-substitution";
 import { splitCommandSegments } from "./shell-command";
 import { analyzeCommandHead, headBase, resolvedCommand, resolvedInterpreter, unquote } from "./shell-command-head";
@@ -382,7 +382,7 @@ function heredocFeed(text: ReadText, line: HeredocLine, openerPos: number): Here
   // Depth 0: the group slice is the TOP of the stdin-execution check —
   // pipe members share the body's fate, and recursion into inline `-c`
   // programs starts from here (see commandsExecuteStdin).
-  const reader = rewriteRead(text, (whole) => whole.slice(group.start, group.end));
+  const reader = readSlice(text, group);
   const run = commandsExecuteStdin(reader, 0);
   return run.kind === "code" ? { ...run, reader: reader.trim() } : run;
 }
@@ -409,28 +409,33 @@ function heredocFeed(text: ReadText, line: HeredocLine, openerPos: number): Here
  * The returned `stripped` text keeps the opener line (minus the heredoc
  * constructs) and every newline outside bodies, so later chain/segment
  * splitting sees the command as bash would after consuming the heredocs.
- * `unparseable` marks spans the scanner could not parse (unclosed
- * `$(…)`/backtick, or an unclosed substitution inside an unquoted body) —
- * the caller fails closed on those exactly as flattenSubstitutions does.
+ * `unparseable` is the walk's own verdict (`ShellText.unclosed`: bash may not
+ * parse the text as the walk did), or an unclosed substitution inside an
+ * unquoted body — the caller fails closed on those exactly as
+ * flattenSubstitutions does.
  */
 export function splitHeredocs(command: string): HeredocSplit {
   const { text, heredocLines, unclosed } = readShellText(command);
-  const bodies: HeredocBody[] = [];
-  let stripped = "";
-  let unparseable = unclosed;
-  let from = 0;
-  for (const line of heredocLines) {
-    stripped += withoutOperators(text, from, line) + text.slice(line.end, line.end + 1);
-    from = line.next;
-    for (const harvest of lineBodies(text, line)) {
-      bodies.push(...harvest.bodies);
-      if (harvest.unclosed) unparseable = true;
-    }
-  }
+  const harvests = heredocLines.flatMap((line) => lineBodies(text, line));
   return Object.freeze({
-    stripped: rewriteRead(text, (whole) => stripped + whole.slice(from)),
-    bodies: Object.freeze(bodies),
-    unparseable,
+    stripped: readWithout(text, heredocLines.flatMap((line) => [...line.heredocs, { start: line.end + 1, end: line.next }])),
+    feeds: Object.freeze(feedsIn(heredocLines)),
+    bodies: Object.freeze(harvests.flatMap((harvest) => harvest.bodies)),
+    unparseable: unclosed || harvests.some((harvest) => harvest.unclosed),
+  });
+}
+
+/** Where in the stripped text each `<<` construct of `lines` stood. */
+function feedsIn(lines: readonly HeredocLine[]): readonly number[] {
+  let removed = 0;
+  return lines.flatMap(({ heredocs, end: lineEnd, next }) => {
+    const feeds = heredocs.map(({ start, end }) => {
+      const at = start - removed;
+      removed += end - start;
+      return at;
+    });
+    removed += next - (lineEnd + 1);
+    return feeds;
   });
 }
 
@@ -477,22 +482,14 @@ export function executedShellTexts(command: string): readonly ReadText[] {
 interface HeredocSplit {
   /** The command text with every heredoc body and `<<` construct removed. */
   readonly stripped: ReadText;
+  /** Where in `stripped` each `<<` construct stood: the command there reads the
+   *  here-document, and no longer says so. */
+  readonly feeds: readonly number[];
   /** The bodies still judged as programs: shell and code script bodies, and
    *  the live substitutions of unquoted data bodies. */
   readonly bodies: readonly HeredocBody[];
   /** An unclosed span was met — the caller fails closed. */
   readonly unparseable: boolean;
-}
-
-/** A line's text from `from` to its end with every `<<` construct cut out. */
-function withoutOperators(text: string, from: number, { end, heredocs }: HeredocLine): string {
-  let kept = "";
-  let last = from;
-  for (const heredoc of heredocs) {
-    kept += text.slice(last, heredoc.start);
-    last = heredoc.end;
-  }
-  return kept + text.slice(last, end);
 }
 
 /** What each here-document of one line contributes. A `<<` with no delimiter

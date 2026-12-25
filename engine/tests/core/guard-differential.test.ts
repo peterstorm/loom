@@ -433,7 +433,19 @@ describe("one walk reads the command line (ADR-0179)", () => {
     expect(decisionKinds("/(JZ2")).toEqual({ state: "allow", subagent: UNPARSEABLE_EVERYWHERE });
   });
 
-  /** Toward block: main read this body from the wrong line, bash runs it. */
+  /** Toward block: text that does not parse may name guarded state inside an
+   *  expansion or a quote, where the word readers drop it or take it for data. */
+  it("blocks text it cannot parse that names guarded state only inside an expansion or a quote", () => {
+    const moved = [
+      "exec ${HOME:?$(cat .claude/state/active_task_graph.json}",
+      "node -e \"' '$(git log .claude/st?te' & cat; node -e > \"$(:)\"",
+      "ls ${T?${PWD=.claude/state}} $(bun cli.ts helper 2>/dev/null",
+    ];
+    for (const command of moved) expect(decisionKinds(command).state).toBe("block");
+  });
+
+  /** Toward block: the body of the second here-document starts after the line
+   *  its opener ends, wherever the substitution before it ends; bash runs it. */
   it("reads a here-document after a substitution that spans lines as after one that does not", () => {
     const body = "sh <<EOF\nrm -rf .claude/state\nEOF";
     const spanning = `git log "$(cat <<'EOF'\nx\nEOF\n)"; ${body}`;

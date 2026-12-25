@@ -88,11 +88,13 @@
  * contracts an independent reference walker would catch if any of them drift:
  *
  *  - readShellText (core/shell-line-lexer) — where bash is in a whole command
- *    text: its comments (blanked once, here; the text it returns is a ReadText,
+ *    text: its comments (blanked once, here, or kept without what they open
+ *    where the walk is not certain of them; the text it returns is a ReadText,
  *    the only text the segment splitter takes), its here-documents and the
- *    pipe-chain of the line that owns each, and the close of every span (closingParen, closingBrace,
- *    closingDoubleQuote, closingBacktick), a comment, `case` pattern or
- *    here-document inside it included.
+ *    pipe-chain of the line that owns each, and the close of every span
+ *    (closingParen, closingBrace, closingDoubleQuote), a comment, `case`
+ *    pattern or here-document inside it included. closingBacktick is no walk:
+ *    bash ends backticks at the first unescaped one, whatever stands before it.
  *  - lexShellQuotes / scanUnquoted (core/shell-quoting) — THE quote lexer
  *    (`"` `'` `` ` `` and `$'` regions, `\` escapes except in single quotes),
  *    each region ending where the walk above closes it. Every command-level
@@ -487,6 +489,12 @@ export function guardStateFileDecision(command: string, configured: GuardedLocat
 /** The decision for a command line read as outside text: the grammar's entry. */
 const decide = (line: LiteralText, scope: GuardScope): HookResult => decideAt(line, 0, scope);
 
+/** Does text no reader follows name guarded state, read as words or with the
+ *  characters that quote or nest it gone? The word reading alone drops what
+ *  stands in an expansion (`${a['$(rm …)']}`). */
+const namesGuardedAnywhere = (command: string, scope: GuardScope): boolean =>
+  scope.guardedState(command) || scope.guardedState(command.replace(/["'\\]/g, "").replace(/[`$(){}]/g, " "));
+
 /** The decision for guard text at a nesting depth: the line at 0, and each
  *  body cut from it (a heredoc's, a substitution's) one level deeper. */
 function decideAt(command: string, depth: number, scope: GuardScope): HookResult {
@@ -499,18 +507,16 @@ function decideAt(command: string, depth: number, scope: GuardScope): HookResult
   // come back through `bodies` below.
   const hd = splitHeredocs(command);
   // Text that does not parse has no body and no comment to trust: the whole of it counts.
-  if (hd.unparseable && scope.guardedState(command)) return BLOCK;
+  if (hd.unparseable && namesGuardedAnywhere(command, scope)) return BLOCK;
 
-  // Nested too deep to judge: whatever it names counts, with the characters that nest or quote it gone.
-  if (depth > MAX_SUBSTITUTION_DEPTH) {
-    return scope.guardedState(command) || scope.guardedState(command.replace(/["'`\\$(){}]/g, " ")) ? BLOCK : { kind: "allow" };
-  }
+  // Nested too deep to judge: whatever it names counts.
+  if (depth > MAX_SUBSTITUTION_DEPTH) return namesGuardedAnywhere(command, scope) ? BLOCK : { kind: "allow" };
 
   // Every command the line runs in a text of its own is judged BEFORE the
   // front gate, which reads the line as words and may drop the text one stands
   // in (`cat << EOF` with `$(rm .claude/state/…)` in its body, `${x:?$(rm …)}`).
-  // Quoted heredoc bodies contribute nothing (opaque data). A body another
-  // interpreter runs is judged here as the whole text it is, like a shell's:
+  // Quoted DATA bodies contribute nothing; a body a shell or another
+  // interpreter runs is judged here as the whole text it is, quoted or not:
   // its substitutions are inside that text.
   const flat = flattenSubstitutions(hd.stripped, scope);
   for (const body of [...hd.bodies.map(({ text }) => text), ...(flat?.bodies ?? [])]) {

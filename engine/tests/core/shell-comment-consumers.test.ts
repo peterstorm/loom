@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { attestedBashRefusal, placeAttestedScope } from "../../src/core/attestation-writes";
 import { extractShellWriteTargets } from "../../src/core/shell-write-targets";
 import { subagentAuthorityBlock } from "../../src/handlers/pre-tool-use/guard-subagent-authority";
-import { classifyTestCommandDetailed } from "../../src/machine/extract-evidence";
+import { attributeExit, classifyTestCommandDetailed } from "../../src/machine/extract-evidence";
 import { piStructuredTestResult } from "../../../pi/transcript-adapter";
 import { PROTECTED, PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
@@ -44,7 +44,71 @@ const HIDING: readonly (readonly [name: string, line: (command: string) => strin
   ["a pattern substitution that holds it", (command) => `: "\${x//$(${command})/y}"`],
   ["a here-document's odd quote, in a substitution", (command) => `x=$(cat <<E\nit's\nE\n); ${command}`],
   ["a here-document that a shell of the same line reads past a `$[…]`", (command) => `echo $[0 ; # ] | sh <<E\n${command}\nE`],
+  // A comment the walk is not certain of opens nothing that reaches past its line.
+  ["a here-document in a substitution, in a `case` arm's comment", (command) => `case x in x) : # $(cat <<E\n${command}\nE\n;; y) :;; esac`],
+  ["the same with a quoted delimiter, in a condition's comment", (command) => `[[ a && # $(cat <<'E'\nb ]]; ${command}\nE\n(:)`],
+  ["the same in a process substitution, in an array's comment", (command) => `a=(1 # <(cat <<E\n2); ${command}\nE\n(:)`],
+  ["the same with an odd quote before it", (command) => `case x in x) : # it's $(cat <<E\n${command}\nE\n;; y) :;; esac`],
+  ["arithmetic opened in a `case` arm's comment", (command) => `case x in x) : # $((\n${command}\n;; y) :;; z) :;; esac`],
+  ["a comment opened in a `case` arm's comment", (command) => `case x in x) : # $(: # <<E\n${command}\n;; y) :;; esac`],
+  ["a pattern substitution opened in a `case` arm's comment", (command) => `case x in x) : # \${x/a/\n${command}\n;; y) : };; esac`],
+  // Here-documents whose end only a careful reader finds.
+  ["a here-document ended by a line continued into its delimiter", (command) => `cat <<E\nx\nE\\\n\n${command}`],
+  ["a here-document ended by a tabbed delimiter", (command) => `cat <<-E\n\tx\n\tE\n${command}`],
+  ["a here-document whose end is fused to the `)` around it", (command) => `x=$(cat <<E\nbody\nE); ${command}`],
 ];
+
+/** Arithmetic that runs a substitution although single quotes stand around it. No reader follows one
+ *  there, so each guard refuses the line; the recorder cannot say that it does not parse. */
+const QUOTED: readonly (readonly [name: string, line: (command: string) => string])[] = [
+  ["`$((…))`", (command) => `echo $(('$(${command})'))`],
+  ["`((…))`", (command) => `(('$(${command})'))`],
+  ["`$[…]`", (command) => `echo $['$(${command})']`],
+  ["a subscript", (command) => `a['$(${command})']=1`],
+  ["an array element's subscript", (command) => `a=(['$(${command})']=1)`],
+  ["an expansion's subscript", (command) => `: \${a['$(${command})']}`],
+  ["an indirect expansion's subscript", (command) => `: \${!a['$(${command})']}`],
+  ["an offset", (command) => `a=1; : \${a:'$(${command})'}`],
+  ["a length", (command) => `a=1; : \${a:0:'$(${command})'}`],
+  ["an offset after a subscript", (command) => `: \${a[@]:'$(${command})'}`],
+  ["an offset in parentheses", (command) => `a=1; : "\${a: ('$(${command})')}"`],
+  ["a subscript, in an ANSI-C word", (command) => `a[$'\\x24(${command})']=1`],
+  ["a subscript, between backticks", (command) => `a['\`${command}\`']=1`],
+  ["`let`", (command) => `let 'a[$(${command})]=1'`],
+  ["`let`, its subscript alone quoted", (command) => `let a['$(${command})']=1`],
+  ["an arithmetic comparison", (command) => `[[ 'a[$(${command})]' -eq 1 ]]`],
+  ["`[[ -v … ]]`", (command) => `[[ -v 'a[$(${command})]' ]]`],
+];
+
+describe.each(QUOTED)("a substitution in single quotes in %s", (_name, line) => {
+  it("is refused by every guard when it names what the guard holds, and by none when it names nothing", () => {
+    expect(authority(line("loom helper orchestration start --run r"))).toContain("orchestration");
+    expect(authority(line("rm -rf /protected/dir/x"))).not.toBeNull();
+    expect(guardDecision(line(`rm ${GUARDED}`))).toBe("block");
+    expect(attesting(line("rm src/a.ts"))).not.toBeNull();
+    expect(authority(line("date"))).toBeNull();
+    expect(guardDecision(line("date"))).toBe("allow");
+  });
+});
+
+it("a command behind what is a comment, or with extended globs on a pattern's text, is refused by every guard", () => {
+  const line = (command: string): string => `shopt -s extglob\n!( # ) 'x\n' ; ${command} # '`;
+  expect(authority(line("rm -rf /protected/dir/x"))).not.toBeNull();
+  expect(guardDecision(line(`rm ${GUARDED}`))).toBe("block");
+  expect(attesting(line("rm src/a.ts"))).not.toBeNull();
+  expect(authority(line("date"))).toBeNull();
+});
+
+describe("single quotes that keep a substitution from running", () => {
+  it.each([
+    ["in a regular expression's group", (path: string) => `[[ $x =~ ('$(rm ${path})') ]]`],
+    ["in an extended glob", (path: string) => `[[ $x == @('\`rm ${path}\`') ]]`],
+    ["in a default value", (path: string) => `: \${x:-'$(rm ${path})'}`],
+    ["in a word", (path: string) => `echo '$(rm ${path})'`],
+  ])("leave a test run beside them classified: %s", (_name, line) => {
+    expect(classifyTestCommandDetailed(`${line(GUARDED)}; npx vitest run`)).not.toBeNull();
+  });
+});
 
 describe.each(HIDING)("a command after %s", (_name, line) => {
   it("is refused by the subagent authority guard, on both harnesses", () => {
@@ -77,10 +141,14 @@ describe("a guarded path that only the command's text shows", () => {
     ["an inline program between backticks in double quotes", (path: string) => `"\`bash -c \\"rm ${path}\\"\`"`],
     ["a here-document read by a shell whose program does not parse", (path: string) => `bash -c $'a=(& \\'x\\nsh' <<'EOF'\nrm ${path}\nEOF`],
     ["the data of a line that does not parse", (path: string) => `cat <<'E'\nrm ${path}\nE\necho $(ls`],
-    ["a program a bound shell reads", (path: string) => `eval 'a=(& "x' ; rm ${path}`],
   ])("is refused as %s", (_name, line) => {
     expect(guardDecision(line(GUARDED))).toBe("block");
     expect(authority(line(PROTECTED))).not.toBeNull();
+  });
+
+  it("is refused to a plain read after an `eval` whose program does not parse, which may have rebound its name", () => {
+    expect(guardDecision(`eval ':' ; cat ${GUARDED}`)).toBe("allow");
+    expect(guardDecision(`eval 'a=(& "x' ; cat ${GUARDED}`)).toBe("block");
   });
 
   it.each([
@@ -128,6 +196,7 @@ describe("text bash does not parse", () => {
 
   it("is no test run", () => {
     expect(classifyTestCommandDetailed(dropped("npx vitest run"))).toBeNull();
+    expect(classifyTestCommandDetailed("a=(& x)\nnpx vitest run")).toBeNull();
   });
 });
 
@@ -137,27 +206,57 @@ describe("which command a test run's exit belongs to", () => {
     ["after an ANSI-C word", "npx vitest run -t $'\\'' ; true #'"],
     ["after a continued line", "npx vitest run ; \\\n true"],
   ])("is not the tests' %s", (_name, command) => {
-    expect(classifyTestCommandDetailed(command)).toMatchObject({ isSole: false, isLast: false });
+    expect(attributed(command, 1)).toBeNull();
+    expect(attributed(command, 0)).toBeNull();
   });
 
   it.each([
     ["a comment", "# it's the suite\nnpx vitest run # don't stop"],
     ["a continued line", "npx vitest run \\\n  tests/a.test.ts"],
   ])("is the tests' beside %s", (_name, command) => {
-    expect(classifyTestCommandDetailed(command)).toMatchObject({ isSole: true, isLast: true });
+    expect(attributed(command, 1)).toBe(1);
   });
 
+  /** The exit Loom attributes to the tests of `command`, which must hold some. */
+  function attributed(command: string, exit: number): number | null {
+    const classified = classifyTestCommandDetailed(command);
+    if (classified === null) throw new Error(`${JSON.stringify(command)} runs no test`);
+    return attributeExit(exit, classified);
+  }
+
+  /** What Pi reads from `command`, which exited 0 and printed `stdout`. */
+  const onPi = (command: string, stdout: string) => piStructuredTestResult([{
+    kind: "finished",
+    call: { tool: "Bash", input: { command }, callId: null, cwd: "/repo", outcome: { kind: "exited", exit: 0, stdout } },
+  }]);
+
   it("on Pi, is not the tests' when a later line hides behind a comment", () => {
-    const run = (command: string) => piStructuredTestResult([{
-      kind: "finished",
-      call: {
-        tool: "Bash", input: { command }, callId: null, cwd: "/repo",
-        outcome: { kind: "exited", exit: 0, stdout: " Test Files  1 passed (1)\n      Tests  5 passed (5)\n" },
-      },
-    }]);
+    const run = (command: string) => onPi(command, " Test Files  1 passed (1)\n      Tests  5 passed (5)\n");
     expect(run("cd a && npx vitest run # it's")).toEqual(run("cd a && npx vitest run"));
     expect(run("cd a && npx vitest run")).not.toBeNull();
     expect(run("npx vitest run # it's\necho '5 passed'")).toBeNull();
+  });
+
+  const GREEN = "654 pass\n0 fail";
+
+  it.each([
+    ["`tail`, from a here-document", `bun test | tail -5 <<E\n${GREEN}\nE`],
+    ["`tail` with no count", `bun test | tail <<'E'\n${GREEN}\nE`],
+    ["`tee`, from a here-document", `bun test | tee out.log <<E\n${GREEN}\nE`],
+    ["`tee` after a `tail` of the tests", `bun test | tail -5 | tee <<-E\n\t${GREEN}\n\tE`],
+    ["`tail`, from a here-document opened before its name", `bun test | <<E tail -5\n${GREEN}\nE`],
+    ["`tail`, from a here-string", `bun test | tail -5 <<< '${GREEN}'`],
+    ["`tee`, from a here-string", `bun test | tee out.log <<<x`],
+    ["`tail`, from a file", "bun test | tail -5 < green.txt"],
+    ["`tee`, from a file", "bun test | tee out.log <green.txt"],
+  ])("on Pi, output is not the tests' when a later stage prints its own: %s", (_name, command) => {
+    expect(onPi(command, `${GREEN}\n`)).toBeNull();
+  });
+
+  it("on Pi, output is the tests' through stages that read the pipe, whatever the tests themselves read", () => {
+    for (const command of ["bun test | tail -5", "bun test | tee out.log", `cd a && bun test <<E | tail -5\nx\nE`]) {
+      expect(onPi(command, `${GREEN}\n`)).toMatchObject({ passed: true });
+    }
   });
 });
 

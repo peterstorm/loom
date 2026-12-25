@@ -10,7 +10,7 @@
  */
 
 import { match } from "ts-pattern";
-import { attributeExit, classifyTestCommandDetailed, type ClassifiedTestCommand } from "../engine/src/machine";
+import { attributeExit, classifyTestCommandDetailed, isCommand, type ClassifiedTestCommand, type LineCommand } from "../engine/src/machine";
 import { stripEnvPrefix } from "../engine/src/core/shell-command";
 import { extractTestEvidence, testEvidenceOf, type TestEvidence } from "../engine/src/core/test-evidence";
 import { boundedThrownCause, describeUnknown } from "../engine/src/core/orchestration-contract/identity";
@@ -400,6 +400,16 @@ export function piUnprovableWriteCalls(calls: readonly PiTranscriptToolCall[]): 
  *  logs a diagnostic naming exactly why). */
 const ZERO_FAILURE_MARKER = /\b0 fail(?:ed|ing)?\b|\bFailures: 0\b|\bErrors: 0\b/;
 
+/** Does the stage `stage` print its standard input, whole or its end, and nothing else? */
+function isStdinDerivedPipeStage(stage: string): boolean {
+  if (/^tail(?:\s+(?:-n\s*|-)[1-9][0-9]*)?$/.test(stage)) return true;
+  const [command, ...rawArguments] = stage.split(/\s+/);
+  if (command !== "tee") return false;
+  const withoutAppend = rawArguments[0] === "-a" ? rawArguments.slice(1) : rawArguments;
+  const paths = withoutAppend[0] === "--" ? withoutAppend.slice(1) : withoutAppend;
+  return paths.every((path) => !path.startsWith("-") && /^[A-Za-z0-9_./-]+$/.test(path));
+}
+
 /** May a non-attributable composition be relaxed — i.e. is the paired output
  *  provably the test runner's OWN, uncontaminated by any other command's
  *  stdout? Two conditions, both structural:
@@ -418,31 +428,25 @@ const ZERO_FAILURE_MARKER = /\b0 fail(?:ed|ing)?\b|\bFailures: 0\b|\bErrors: 0\b
  *    stays byte-equal to its stdin, so the paired output is untouched; an
  *    arbitrary pipe command can ignore stdin
  *    and fabricate a green summary just as easily as a sequenced trailer. A
+ *    stage a here-document feeds reads that text and not the tests' output, so
+ *    it is refused too (`LineCommand.stdin`). A
  *    `;`/`&&`/`||`/`&` command after the test is also refused because its stdout
  *    is concatenated into the paired output and would be read as the verdict.
  *
  *  A segment that cannot be proven stdin-derived fails closed. The commands
- *  are the ones the classifier cut (`ClassifiedTestCommand.commands`). */
-function isStdinDerivedPipeStage(stage: string): boolean {
-  if (/^tail(?:\s+(?:-n\s*|-)[1-9][0-9]*)?$/.test(stage)) return true;
-  const [command, ...rawArguments] = stage.split(/\s+/);
-  if (command !== "tee") return false;
-  const withoutAppend = rawArguments[0] === "-a" ? rawArguments.slice(1) : rawArguments;
-  const paths = withoutAppend[0] === "--" ? withoutAppend.slice(1) : withoutAppend;
-  return paths.every((path) => !path.startsWith("-") && /^[A-Za-z0-9_./-]+$/.test(path));
-}
-
-function relaxableComposition({ commands, index }: ClassifiedTestCommand): boolean {
-  const programs = commands
-    .map(({ text, opBefore }, at) => ({ text: stripEnvPrefix(text), opBefore, at }))
-    .filter(({ text }) => text !== "");
-  const priorsAreCd = programs.filter(({ at }) => at < index).every(({ text }) => {
+ *  are the ones the classifier cut around the test (`ClassifiedTestCommand`). */
+function relaxableComposition({ before, after }: ClassifiedTestCommand): boolean {
+  const priorsAreCd = programsOf(before).every(({ text }) => {
     const head = text.split(/\s+/, 1)[0] ?? "";
     return head === "cd" || /^cd\//.test(head);
   });
-  return priorsAreCd && programs.filter(({ at }) => at > index)
-    .every(({ text, opBefore }) => opBefore === "|" && isStdinDerivedPipeStage(text));
+  return priorsAreCd && programsOf(after).every(({ text, opBefore, stdin }) =>
+    opBefore === "|" && stdin === "inherited" && isStdinDerivedPipeStage(text));
 }
+
+/** `commands` without their environment prefixes, and without those that only assign. */
+const programsOf = (commands: readonly LineCommand[]): readonly LineCommand[] =>
+  commands.map((command) => ({ ...command, text: stripEnvPrefix(command.text) })).filter(isCommand);
 
 /**
  * PI-path exit attribution: the standard rule first (a test segment can own

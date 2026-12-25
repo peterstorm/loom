@@ -135,10 +135,10 @@ import { match, P } from "ts-pattern";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
 import { substitutionViews } from "./shell-substitution";
-import { type SegmentOp } from "./shell-command";
+import { ASSIGNMENT_PATTERN, assignmentWord, type AssignmentWord } from "./shell-assignment";
+import type { SegmentOp } from "./shell-command";
 import {
   analyzeCommandHead,
-  ASSIGNMENT_WORD,
   commandNamesRebound,
   commandWords,
   hasReadOnlyHead,
@@ -805,38 +805,43 @@ function boundSpellings(word: string, scope: PathScope): readonly string[] | nul
 /** The pattern of a plain read of `name`: `$name` or `${name}`. */
 const plainReference = (name: string): string => `\\$(?:\\{${name}\\}|${name}(?![A-Za-z0-9_]))`;
 
-/** One `NAME=value` word of a simple command, and how the shell takes it:
+/** One assignment word of a simple command, and how the shell takes it:
  *  `bare` (the whole command is assignments: they bind for the rest of the
  *  line — a `for NAME in WORDS` header binds NAME to each word alike),
  *  `prefix` (an environment prefix: it binds for its command alone) or
  *  `declaration` (an argument of `export`, `declare`, …: it binds and may
  *  export). */
-type Assignment = Readonly<{ name: string; value: string; form: "bare" | "prefix" | "declaration" }>;
+type Assignment = AssignmentWord & Readonly<{ form: "bare" | "prefix" | "declaration" }>;
 
 /** Builtins whose `NAME=value` arguments are assignments, like a leading one. */
 const DECLARATION_HEADS: ReadonlySet<string> = new Set(["export", "declare", "typeset", "local", "readonly"]);
 
-/** The leading `NAME=value` words of a simple command. */
-function leadingAssignments(words: readonly string[]): number {
-  let leading = 0;
-  while (leading < words.length && ASSIGNMENT_WORD.test(words[leading])) leading++;
+/** The assignment words a simple command starts with. */
+function leadingAssignments(words: readonly string[]): readonly AssignmentWord[] {
+  const leading: AssignmentWord[] = [];
+  for (const word of words) {
+    const assignment = assignmentWord(word);
+    if (assignment === null) break;
+    leading.push(assignment);
+  }
   return leading;
 }
 
 /** Every assignment one simple command makes. */
 function assignmentsOf(words: readonly string[]): readonly Assignment[] {
-  const parse = (word: string, form: Assignment["form"]): Assignment => {
-    const equals = word.indexOf("=");
-    return { name: word.slice(0, equals), value: word.slice(equals + 1), form };
-  };
   const loop = loopHeader(words);
-  if (loop !== null) return loop.values.map((value) => ({ name: loop.name, value, form: "bare" }));
+  if (loop !== null) return loop.values.map((value) => ({ name: loop.name, value, whole: true, form: "bare" }));
   const leading = leadingAssignments(words);
-  if (leading === words.length) return words.map((word) => parse(word, "bare"));
-  const prefix = words.slice(0, leading).map((word) => parse(word, "prefix"));
-  if (!DECLARATION_HEADS.has(unquote(words[leading]))) return prefix;
-  return [...prefix, ...words.slice(leading + 1).filter((word) => ASSIGNMENT_WORD.test(word)).map((word) => parse(word, "declaration"))];
+  if (leading.length === words.length) return leading.map((assignment) => ({ ...assignment, form: "bare" }));
+  const prefix = leading.map((assignment): Assignment => ({ ...assignment, form: "prefix" }));
+  if (!DECLARATION_HEADS.has(unquote(words[leading.length]))) return prefix;
+  const declared = words.slice(leading.length + 1).map(assignmentWord).filter((assignment) => assignment !== null);
+  return [...prefix, ...declared.map((assignment): Assignment => ({ ...assignment, form: "declaration" }))];
 }
+
+/** The value an assignment gives its name, spliceable where the name is read,
+ *  or null: `T+=x` and `T[0]=x` leave the name holding more than the value written. */
+const splicedValue = ({ value, whole }: Assignment): string | null => (whole ? spliceable(value) : null);
 
 /** A segment's words as the shell splits them: the ONE tokenising every
  *  per-segment reading shares. */
@@ -856,8 +861,9 @@ const assignmentsAt = (sites: readonly SegmentSite[]): readonly Assignment[] =>
  */
 function lineVariables(sites: readonly SegmentSite[], inherited: BoundVariables): BoundVariables {
   const bound = new Map<string, readonly string[]>(inherited);
-  for (const { name, value, form } of assignmentsAt(sites)) {
-    const spliced = form === "prefix" ? null : spliceable(value);
+  for (const assignment of assignmentsAt(sites)) {
+    const { name } = assignment;
+    const spliced = assignment.form === "prefix" ? null : splicedValue(assignment);
     if (spliced !== null) bound.set(name, [...new Set([...(bound.get(name) ?? []), spliced])]);
   }
   return bound;
@@ -878,7 +884,7 @@ const UNSEEN_VARIABLE_READS = /(?:^|[;&|(`\n]|\$\()\s*(?:source|\.)\s|\bset\s+[-
  */
 function readsOnlyPlainly(text: string, name: string): boolean {
   const plain = plainReference(name);
-  if (new RegExp(`(?:^|[\\s;&|(\`])[A-Za-z_][A-Za-z0-9_]*=\\S*${plain}`).test(text)) return false;
+  if (new RegExp(`(?:^|[\\s;&|(\`])${ASSIGNMENT_PATTERN}\\S*${plain}`).test(text)) return false;
   const rest = text.replace(new RegExp(plain, "g"), "")
     .replace(new RegExp(`(?<=^|[\\s;&|(\`])${name}=`, "g"), "")
     .replace(new RegExp(`(?<=^|[\\s;&|(\`])for\\s+${name}(?=\\s|;|$)`, "g"), "for");
@@ -934,7 +940,7 @@ function inertNamesOf(line: ParsedText): ReadonlySet<string> {
   return new Set([...candidates].filter((name) =>
     !SHELL_STATE_NAMES.has(name) &&
     !moveNames.has(name) &&
-    assignments.every((assignment) => assignment.name !== name || (assignment.form === "bare" && spliceable(assignment.value) !== null)) &&
+    assignments.every((assignment) => assignment.name !== name || (assignment.form === "bare" && splicedValue(assignment) !== null)) &&
     readsOnlyPlainly(text, name)));
 }
 
@@ -1025,11 +1031,12 @@ function wordRoles(words: readonly string[], inertNames: ReadonlySet<string>): r
     return words.map((_, index) => (index < words.length - loop.values.length ? "names" : valueRole));
   }
   const leading = leadingAssignments(words);
-  const bare = leading === words.length;
-  return words.map((word, index): WordRole => {
-    if (index >= leading) return "reaches";
+  const bare = leading.length === words.length;
+  return words.map((_, index): WordRole => {
+    const assignment = leading[index];
+    if (assignment === undefined) return "reaches";
     if (!bare) return "names";
-    return inertNames.has(word.slice(0, word.indexOf("="))) ? "binds" : "reaches";
+    return inertNames.has(assignment.name) ? "binds" : "reaches";
   });
 }
 
@@ -1199,7 +1206,7 @@ const GROUPING_WORDS: ReadonlySet<string> = new Set(["(", ")", "{", "}"]);
  *  where a later segment runs no longer follows from the separators. */
 function holdsCompoundSyntax(segment: string): boolean {
   const words = commandWords(segment);
-  const head = words.find((word) => !ASSIGNMENT_WORD.test(word));
+  const head = words.find((word) => assignmentWord(word) === null);
   return words.some((word) => GROUPING_WORDS.has(word)) || (head !== undefined && COMPOUND_WORDS.has(unquote(head)));
 }
 

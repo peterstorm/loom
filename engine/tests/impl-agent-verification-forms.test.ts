@@ -13,7 +13,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { attributeExit, classifyTestCommandDetailed } from "../src/machine/extract-evidence";
+import { attributeExit, classifyTestCommandDetailed, isSole } from "../src/machine/extract-evidence";
 import { bunJunitOutputFileFromCommand, findReport, outputFileFromCommand } from "../src/machine/report-discovery";
 
 /** A finished run with no output and no attributed exit: no console fact can vouch. */
@@ -60,10 +60,10 @@ describe("documented final-verification forms stay accepted by the evidence reco
       it(`${name}: \`${cmd}\` is a sole, guard-clean test run naming an absolute report`, () => {
         const classified = classifyTestCommandDetailed(cmd);
         expect(classified).not.toBeNull();
-        expect(classified!.isSole).toBe(true);
+        expect(isSole(classified!)).toBe(true);
         expect(attributeExit(0, classified!)).toBe(0);
         expect(attributeExit(1, classified!)).toBe(1);
-        const report = reportPathOf(classified!.segment);
+        const report = reportPathOf(classified!.test.text);
         expect(report).not.toBeNull();
         expect(isAbsolute(report!)).toBe(true);
         expect(guardStateFileDecision(cmd, guardedLocations()).kind).toBe("allow");
@@ -108,7 +108,7 @@ describe("a documented form fed a fresh runner-written report judges trusted-pas
       const callStartMs = Date.now() - 1000;
       writeFileSync(reportPath, body); // the runner's write, during the call
       const classified = classifyTestCommandDetailed(cmd)!;
-      const report = findReport(classified.segment, "/elsewhere", NO_RUN, { nowMs: Date.now(), callStartMs });
+      const report = findReport(classified.test.text,"/elsewhere", NO_RUN, { nowMs: Date.now(), callStartMs });
       expect(judgeTestRun(attributeExit(0, classified), report)).toEqual({ verdict: "trusted-pass" });
     });
   }

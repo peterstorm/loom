@@ -160,6 +160,10 @@ describe.skipIf(MODERN_BASH === null)("no command bash runs is hidden from the g
     ["a regular expression whose group holds a `#`", "[[ a =~ x|( #) ]]; echo M0_", ["M0_"]],
     ["a command named `[[`", "x=1 [[ || ((1 #)); echo M0_", ["M0_"]],
     ["a `case` with no arm", "case x in esac # it's\necho M0_", ["M0_"]],
+    ["a condition with no `;` before its `then`", "if [[ a ]] then [[ a =~ x|( #) ]]; echo M0_; fi", ["M0_"]],
+    ["a counting loop's header", "for ((i=0;i<1;i++)) do [[ a =~ x|( #) ]]; echo M0_; done", ["M0_"]],
+    ["a function whose `()` stands apart", "f () { [[ a =~ x|( #) ]]; echo M0_; }; f", ["M0_"]],
+    ["patterns spelled like reserved words", "case x in a|case) :;; case) :;; x) echo M0_;;& if) :;; esac # it's\necho M1_", ["M0_", "M1_"]],
   ])("reads what bash runs after %s", (_name, line, ran) => {
     expect(bashRun(line).markers).toEqual(ran);
     expectSeen(line, ran);
@@ -207,8 +211,9 @@ describe.skipIf(MODERN_BASH === null)("no command bash runs is hidden from the g
       const cut = smallest(line);
       expect.fail(`bash runs ${hidden(cut).join(", ")} in ${JSON.stringify(cut)}`);
     }), { numRuns: RUNS, endOnFailure: true });
-    // Bash 5.3 rejects about a third of the lines, mostly for `$'\'}'` under double quotes, and the walk calls
-    // 3% unparseable, nearly all for a comment sign in `$((…))`. The bounds leave room for another bash.
+    // Bash 5.3 rejects about two lines in five, mostly for `$'\'}'` under double quotes, and the walk calls 4%
+    // unparseable, for a comment sign in `$((…))` or a substitution arithmetic runs in single quotes. The bounds
+    // leave room for another bash.
     expect(read / RUNS, `bash ran and the guards read ${read} of ${RUNS} lines`).toBeGreaterThan(0.4);
     expect(unparseable / RUNS, `bash ran ${unparseable} of ${RUNS} lines the walk calls unparseable`).toBeLessThan(0.12);
   }, 3_600_000);

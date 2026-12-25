@@ -20,7 +20,7 @@
 import { describe, expect, it, vi } from "vitest";
 import fc from "fast-check";
 import { placedPipeChains, viewedPipeChains } from "../../src/core/shell-command-head";
-import { rewriteRead, type ReadText } from "../../src/core/shell-line-lexer";
+import type { ReadText } from "../../src/core/shell-line-lexer";
 import { outputRendering, scanSubstitutions, substitutionViews as viewsOf } from "../../src/core/shell-substitution";
 import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, wordParts, type WordPart } from "../../src/core/shell-word-parts";
 import { heredocWord } from "../fixtures/guard-decision";
@@ -205,7 +205,7 @@ describe("properties: one walk gives both views the same cut", () => {
     fc.assert(fc.property(anyLine, (line) => {
       const views = viewsOf(line);
       const opaque = placedPipeChains(views.opaque);
-      const known = placedPipeChains(rewriteRead(line, () => views.known));
+      const known = placedPipeChains(views.known);
       const shape = (chains: typeof opaque) => chains.map((chain) =>
         chain.map(({ start, text, opBefore, opAfter }) => ({ start, length: text.length, opBefore, opAfter })));
       expect(shape(known)).toEqual(shape(opaque));

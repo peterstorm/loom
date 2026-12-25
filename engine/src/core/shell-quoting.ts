@@ -2,22 +2,10 @@
  * The ONE quote-aware shell lexer (`lexShellQuotes`) and its unquoted
  * projection (`scanUnquoted`).
  *
- * Hand-rolled copies of this loop existed — `hasOutputRedirect` and a
- * parenthesis closer in `core/guard-state-file`, and the command parser now in
- * `core/shell-command` — and they had already diverged. Two counted a
- * backtick as a quote opener; the closer did not. So in `` $(`a)b`) ``
- * the `)` inside the backtick body was read as the outer substitution's close,
- * and the command guard analysed a truncated body: not fail-closed, because
- * each scan resumed at `close + 1` — inside a still-live substitution — rather
- * than treating the span as unparseable.
- *
- * Later copies — the segment splitter and the env-prefix strip
- * (`core/shell-command`), `splitFusedRedirect` (`core/shell-command-head`),
- * and the redirect and word scans of `core/shell-write-targets` — were folded
- * in the same way. The quote alphabet and the escape rule live here, once:
- * most callers supply only what they do at an unquoted character
- * (`scanUnquoted`); a caller that rebuilds a word's value sees every token
- * (`lexShellQuotes`).
+ * The quote alphabet and the escape rule live here, once, so that no two scans
+ * of a segment can disagree about what is quoted: most callers supply only what
+ * they do at an unquoted character (`scanUnquoted`); a caller that rebuilds a
+ * word's value sees every token (`lexShellQuotes`).
  *
  * Where a region CLOSES is not decided here: a double quote holds whole
  * substitutions, each with quotes of its own (`"$(echo '"')"`), so the close
@@ -26,9 +14,8 @@
  * comments are already blanked, so it may start anywhere in it, a segment cut
  * mid-word included: a `#` here is an ordinary character.
  *
- * The substitution and heredoc walks (`core/shell-substitution`,
- * `core/shell-heredoc`) visit this lexer too. The normalizer
- * (`core/shell-normalize`) keeps its own loop, because it decodes what it
+ * The substitution walk (`core/shell-substitution`) visits this lexer too. The
+ * normalizer (`core/shell-normalize`) keeps its own loop, because it decodes what it
  * reads; it takes the ANSI-C close and decode from `core/shell-ansi-c`.
  *
  * Pure module: no I/O, no clock, no randomness.

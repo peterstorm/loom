@@ -9,12 +9,12 @@
  * begins and ends.
  *
  * One walk (`findSubstitutions`) finds a text's substitutions; every rendering
- * of the text is derived from what it found (`renderSubstitutions`), so two
- * renderings of one text can never disagree about where a substitution is.
+ * of the text is derived from what it found (`standingIn`, `renderSubstitutions`),
+ * so two renderings of one text can never disagree about where a substitution is.
  */
 
 import { match } from "ts-pattern";
-import { closingBacktick, closingBrace, closingParen, isArithmeticExpansion, rewriteRead, runsCommands, type ReadText } from "./shell-line-lexer";
+import { closingBacktick, closingBrace, closingParen, isArithmeticExpansion, readWithStandIns, runsCommands, type ReadText, type TextSpan } from "./shell-line-lexer";
 import { CONTINUE, halt, lexShellQuotes, skip } from "./shell-quoting";
 import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, type TagPart, type WordPart } from "./shell-word-parts";
 
@@ -35,10 +35,10 @@ export interface SubstitutionScan {
 }
 
 /** One piece of a walked text: text the walk copied as written, or one
- *  substitution with what the walk knows of it. */
+ *  substitution with where it stands and what the walk knows of it. */
 export type SubstitutionPiece =
   | Readonly<{ kind: "written"; text: string }>
-  | Readonly<{ kind: "substitution"; body: string; context: SubstitutionContext }>;
+  | Readonly<{ kind: "substitution"; body: string; span: TextSpan; context: SubstitutionContext }>;
 
 /**
  * A text's top-level substitutions, found by one walk (`findSubstitutions`):
@@ -47,7 +47,9 @@ export type SubstitutionPiece =
  */
 export type FoundSubstitutions = Readonly<{
   pieces: readonly SubstitutionPiece[];
-  /** An opener had no matching closer: `pieces` end before it. */
+  /** Where `pieces` end: the text's end, or the opener that never closed. */
+  end: number;
+  /** An opener had no matching closer. */
   unclosed: boolean;
 }>;
 
@@ -133,7 +135,7 @@ const spanTo = (close: number, body: (close: number) => string): CommandSpan =>
  * on its own it must still be arithmetic, where a `#` hides nothing
  * (`$((1 + #$(cmd)` + newline + `1))` runs `cmd`).
  */
-export function commandSubstitutionAt(text: string, i: number, inDoubleQuotes: boolean): CommandSpan | null {
+function commandSubstitutionAt(text: string, i: number, inDoubleQuotes: boolean): CommandSpan | null {
   if (text[i] === "`") {
     return spanTo(closingBacktick(text, i + 1), (close) => backtickBody(text.slice(i + 1, close), inDoubleQuotes));
   }
@@ -215,17 +217,27 @@ export function findSubstitutions(text: string): FoundSubstitutions {
     const { span, context } = found;
     if (span.kind === "unclosed") return halt(token.index);
     writtenUpTo(token.index);
-    pieces.push(Object.freeze({ kind: "substitution", body: span.body, context }));
     writtenFrom = span.close + 1;
+    pieces.push(Object.freeze({ kind: "substitution", body: span.body, span: { start: token.index, end: writtenFrom }, context }));
     // The lexer still closes the region a backtick opened.
     return skip(opensBacktick ? span.close : span.close + 1);
   }).halted;
-  writtenUpTo(unclosedAt ?? text.length);
-  return Object.freeze({ pieces: Object.freeze(pieces), unclosed: unclosedAt !== null });
+  const end = unclosedAt ?? text.length;
+  writtenUpTo(end);
+  return Object.freeze({ pieces: Object.freeze(pieces), end, unclosed: unclosedAt !== null });
 }
 
+/** `text`, which `found` was found in, up to where it ends, with the parts
+ *  `onBody` returns for each substitution in its place: read text still. */
+const standingIn = (text: ReadText, found: FoundSubstitutions, onBody: SubstitutionRendering): ReadText =>
+  readWithStandIns(text, [
+    ...found.pieces.flatMap((piece) => (piece.kind === "substitution" ? [{ ...piece.span, parts: onBody(piece.body, piece.context) }] : [])),
+    { start: found.end, end: text.length, parts: [] },
+  ]);
+
 /** The text `found` was found in, with each substitution replaced by the parts
- *  `onBody` returns for it, rendered (`renderWordParts`) in order. */
+ *  `onBody` returns for it, rendered (`renderWordParts`) in order: for matching,
+ *  never for a cut into segments, which takes a `ReadText`. */
 export const renderSubstitutions = (found: FoundSubstitutions, onBody: SubstitutionRendering): string =>
   found.pieces.map((piece) =>
     match(piece)
@@ -242,7 +254,7 @@ const bodiesOf = (found: FoundSubstitutions): readonly string[] =>
  *  was left unclosed. */
 export function scanSubstitutions(text: ReadText, onBody: SubstitutionRendering): SubstitutionScan {
   const found = findSubstitutions(text);
-  return { bodies: bodiesOf(found), rebuilt: rewriteRead(text, () => renderSubstitutions(found, onBody)), unclosed: found.unclosed };
+  return { bodies: bodiesOf(found), rebuilt: standingIn(text, found, onBody), unclosed: found.unclosed };
 }
 
 declare const substitutionViewsBrand: unique symbol;
@@ -268,7 +280,7 @@ declare const substitutionViewsBrand: unique symbol;
  */
 export type SubstitutionViews = Readonly<{
   opaque: ReadText;
-  known: string;
+  known: ReadText;
   /** Substitution bodies, outermost-first (one nesting level). */
   bodies: readonly string[];
   /** An opener had no closer: both views end before it. */
@@ -280,12 +292,12 @@ export type SubstitutionViews = Readonly<{
  *  making one is a defect, never a line: it throws. */
 export function substitutionViews(text: ReadText): SubstitutionViews {
   const found = findSubstitutions(text);
-  const opaque = rewriteRead(text, () => renderSubstitutions(found, opaqueRendering));
-  const known = renderSubstitutions(found, outputRendering);
+  const opaque = standingIn(text, found, opaqueRendering);
+  const known = standingIn(text, found, outputRendering);
   if (known.length !== opaque.length) {
     throw new Error(`the known view (${known.length} code units) is not aligned with the opaque view (${opaque.length}): a tag renders as more than one code unit`);
   }
-  const views = { opaque, known, bodies: bodiesOf(found), unclosed: found.unclosed };
+  const views: Omit<SubstitutionViews, typeof substitutionViewsBrand> = { opaque, known, bodies: bodiesOf(found), unclosed: found.unclosed };
   return Object.freeze(views) as SubstitutionViews;
 }
 
@@ -297,8 +309,8 @@ export function substitutionViews(text: ReadText): SubstitutionViews {
  * position just past `$(`/`<(`/`>(`; returns the literal and the index of the
  * closing `)`, or null for any other shape (an unquoted delimiter, another
  * command, arguments or a pipe on the opener line, a missing terminator).
- * The body is data, so quote characters and parentheses inside it never
- * affect the span — which the generic quote-aware closer would get wrong.
+ * `knownWordAt` reads a known word through it: where the span closes is still
+ * `closingParen`'s answer, and the two must agree.
  */
 export function staticHeredocCat(command: string, start: number): Readonly<{ literal: string; close: number }> | null {
   const opener = /^[ \t]*cat[ \t]+<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\\\n$`]+)")[ \t]*\n/.exec(command.slice(start));
