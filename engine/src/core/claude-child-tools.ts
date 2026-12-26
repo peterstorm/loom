@@ -10,14 +10,19 @@
  */
 
 import { match } from "ts-pattern";
+import type { JudgedWork } from "./cli-backend";
 import { addedTo, bashSaid, SILENT_HOOK, toldEnd, type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildCall, type PiChildResult, type Returned, type Said } from "./cli-child-dialect";
 import { claudeBashOutcome, claudeToolResult, isClaudeToolFailure, type ClaudeToolPayload } from "./harness-tool-call";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { isRecord, type UnknownRecord } from "./plain-record";
 
-/** The tools an implementing `claude` gets: each has a tool of Pi that the extension knows. */
+/** The tools of a judged `claude`: each has a tool of Pi that the extension knows. */
 export const CLAUDE_CHILD_TOOLS = Object.freeze(["Read", "Grep", "Glob", "Edit", "Write", "Bash"] as const);
 export type ClaudeChildTool = (typeof CLAUDE_CHILD_TOOLS)[number];
+
+/** The tools it is given for its work. */
+export const claudeToolsFor = (work: JudgedWork): readonly ClaudeChildTool[] =>
+  work === "implement" ? CLAUDE_CHILD_TOOLS : CLAUDE_CHILD_TOOLS.filter((tool) => tool !== "Edit" && tool !== "Write");
 
 const isChildTool = (name: string): name is ClaudeChildTool => (CLAUDE_CHILD_TOOLS as readonly string[]).includes(name);
 

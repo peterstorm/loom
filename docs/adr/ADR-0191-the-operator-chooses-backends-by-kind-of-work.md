@@ -53,7 +53,7 @@ past an *only*. It is refused for a task with an emission descriptor, whose rout
 - Loom must be updated, and its Agents rendered again, before a launcher that writes the new shape: an older Loom reads it as
   no choice and admits another route than the launcher takes. A definition without `work` is refused as stale by this Loom,
   and an older launcher ignores the line.
-- An *only* can leave a kind of work without any backend, for instance full reviewers on `claude`, which cannot prove there
-  what they read. The batch is then refused with the reason. The launcher shows it before the operator chooses:
+- An *only* can leave a kind of work without any backend, for instance `plan` on `claude`, where a phase that writes its
+  document cannot run. (Full reviewers were another until [ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md).) The batch is then refused with the reason. The launcher shows it before the operator chooses:
   `usualRefusal` of the CLI worker port tells why a backend can never do what an Agent is there for.
 - `route-reachability.ts` gates the chosen route like any other.

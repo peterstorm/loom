@@ -102,8 +102,8 @@ describe("the bridge", () => {
     const say = await open(ALLOW);
     await say(pre("a"));
     await say(post("a", "5 pass, 0 fail"));
-    expect(childMessages("claude", turns("5 pass, 0 fail"), bridge!.record()).ok).toBe(true);
-    expect(childMessages("claude", turns("no test ran"), bridge!.record())).toMatchObject({ ok: false, error: expect.stringContaining("otherwise than claude says") });
+    expect(childMessages({ program: "claude", work: "implement" }, turns("5 pass, 0 fail"), bridge!.record()).ok).toBe(true);
+    expect(childMessages({ program: "claude", work: "implement" }, turns("no test ran"), bridge!.record())).toMatchObject({ ok: false, error: expect.stringContaining("otherwise than claude says") });
   });
 
   it("runs nothing of the folder claude works in: bun would load what a bunfig.toml there names", async () => {

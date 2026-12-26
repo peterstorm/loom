@@ -5,13 +5,14 @@
  */
 
 import { match } from "ts-pattern";
-import { isCliBackend, type CliBackend } from "./cli-backend";
+import { isCliBackend, JUDGED_WORK, type CliBackend, type JudgedWork } from "./cli-backend";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { isRecord } from "./plain-record";
 
 /** The work, handed over on the process's input: the task holds a one-time permission, which no argument list may show. */
 export type CliChildJob = Readonly<{
   backend: CliBackend;
+  work: JudgedWork;
   task: string;
   systemPrompt: string;
   model: string;
@@ -25,10 +26,11 @@ export type CliChildJob = Readonly<{
 export function parseCliChildJob(raw: unknown): DomainResult<CliChildJob, string> {
   if (!isRecord(raw)) return failure("the job is no object");
   const { backend, task, systemPrompt, model, effort, cwd, directory } = raw;
-  return typeof backend === "string" && isCliBackend(backend) && typeof task === "string" && typeof systemPrompt === "string" && typeof model === "string" && typeof effort === "string" &&
+  const work = JUDGED_WORK.find((known) => known === raw.work);
+  return work !== undefined && typeof backend === "string" && isCliBackend(backend) && typeof task === "string" && typeof systemPrompt === "string" && typeof model === "string" && typeof effort === "string" &&
     typeof cwd === "string" && typeof directory === "string"
-    ? success(Object.freeze({ backend, task, systemPrompt, model, effort, cwd, directory }))
-    : failure("the job lacks its backend, task, system prompt, model, effort or folders");
+    ? success(Object.freeze({ backend, work, task, systemPrompt, model, effort, cwd, directory }))
+    : failure("the job lacks its backend, work, task, system prompt, model, effort or folders");
 }
 
 /** How the run may be settled: from its messages, or not at all. `unable` is a program that never got to work, or cannot be judged, which would be so the next time too. */
