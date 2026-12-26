@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 209 docs incl. **180 ADRs** (index test-enforced) | — |
+| `docs/` | 210 docs incl. **181 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -761,13 +761,21 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   Finding ids** frozen at creation. Every expected reviewer's slot carries one verdict
   per prior Finding before atomic finalization, which resolves old findings and
   activates new ones together or not at all. That **Prior Assessment Ledger** binds
-  only the reviewer's own answers (ADR-0128, #299): Wave v5 keys `prior_findings` by
+  only the reviewer's own answers (ADR-0128, #299): since Wave v5 a payload keys `prior_findings` by
   the issued IDs and the request's schema requires each one, an omission is refused on
   every attempt, and a final attempt's omission fails the slot `prior-unassessed`,
   blocking the gate until `orchestration restart` re-issues it. *Why:* the "clean
   rerun erases the old blocker by omission" failure stays structurally impossible, and
   no stored vote is one the reviewer never cast (ADR-0110's `not_assessed` default
   is gone; stored ones still load and never retire a Finding).
+- **Typed citations** (ADR-0182, #331 A4 and A10): under Reviewer Protocol v6 a verdict
+  and a critical's references are typed citations, checked against the bytes and the
+  specification IDs its request was issued. A place outside the scope, an `unanchored`
+  source and a requirement ID without an issued list are checked by form only, and a
+  verdict's place outside the scope may name only the prior Finding's own file, when the
+  frozen source has no entry for it. A file is absent only when the snapshot recorded that.
+  A citation that does not hold refuses the payload, naming the Finding and the citation.
+  *Why:* a dissent whose prose missed a pattern was dropped in silence, an invented path counted, and a critical retired on prose alone.
 - **Rejected-Attempt Findings** (ADR-0110, #247, #276 item 4): a current refusal
   names every finding the refused attempt reported, in the one diagnostic both the
   attempt-2 retry and `review_error` read. *Why:* a refused payload is never partially
@@ -786,15 +794,15 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
 - **Wire Contract**: the exact machine-readable output a reviewer must emit, fixed by
   protocol version, generated and **stamped** into reviewer definitions
   (`scripts/stamp-wire-contract.ts`) — never hand-edited. Versioned (ADR-0009); runs
-  started under an older protocol finish under it. **Protocol v4 (#214, ADR-0084)**:
-  a Wave Gate registered from now on issues a payload of `{schemaVersion: 4, kind:
-  "wave-review", prior_findings, findings}` — the engine binds the Review Packet ID
-  and Review Generation from the issued subject, so a mistyped hash can no longer
-  exhaust a final attempt; a payload still carrying packetId or generation is refused,
-  naming the v4 envelope. A Wave Gate registered before v4 keeps v2 until it ends; a
-  restart or orphan replacement of it issues v4. Fresh **standalone** reviews still
-  admit exact v2 bytes only — v3 is not a fresh protocol but the explicit-successor
-  descriptor (ADR-0010), and v4 is Wave-only so it cannot collide with it.
+  started under an older protocol finish under it. **Protocol v6 (ADR-0182)** is what a
+  fresh Wave Gate and a fresh **standalone** review register now: one descriptor, with a
+  Wave arm keyed by the issued prior IDs and a standalone arm without them. Since
+  **v4 (#214, ADR-0084)** a Wave payload carries no packet identity: the engine binds the
+  Review Packet ID and Review Generation from the issued subject, so a mistyped hash can
+  no longer exhaust a final attempt, and a payload still carrying packetId or generation
+  is refused, naming the envelope it was issued. A run registered under v2, v4 or v5
+  keeps that version until it ends; a restart or orphan replacement of a Wave Gate
+  issues v6. v3 is not a fresh protocol but the explicit-successor descriptor (ADR-0010).
 - **Restart carry (ADR-0089, #222, Cause 1b).** After a restart of an exhausted Wave
   Gate, the replacement run issues only spec-check and the exhausted reviewer slots;
   accepted reviewer slots carry by reference (original slot, request and context
@@ -1290,6 +1298,7 @@ per-mechanism *why it works* and *what remains*.
 | 45 | A comment fix cannot satisfy I6, and a tests-only reopening forbids it | Reopen scope `comments`, measured from the Review Basis; `rescope-reopening` recovers a stuck full reopening (ADR-0149) | Comment-only change proven per file by the ADR-0094 classifier; a code change fails by name; attempt history kept | No Review Basis or unreadable basis run ⇒ refused; files no lexer reads must stay byte-identical |
 | 46 | A behaviour-preserving fix cannot show I6's red, so it fakes one or is attested (loom#380) | Reopen scope `refactor`: a green baseline before the first implementation write, held in flight; `rescope-reopening --needs refactor` recovers a stuck full reopening (ADR-0151) | I6's own epoch reading, green rule and byte binding, inverted; a red suite turned green fails as no baseline | A Task with no test file of its own cannot be scoped; a retry's green runs over the previous attempt's bytes |
 | 47 | A bug or a scope need is reported only in a final message, and lost (loom#331) | Problem Reports: a typed receipt, a ledger fact, a protected record, one operator answer (ADR-0178) | The Wave Gate cannot start while a report of its Wave is open, and status names each with its command | An agent that says it only in prose is not heard |
+| 48 | A reviewer's cited place does not exist, or its dissent is dropped unread (loom#331) | Reviewer Protocol v6: typed citations checked at admission (ADR-0182) | A citation the frozen bytes refute refuses the payload and reaches the retry; retirement reads the type, not the prose | A place outside the scope, an `unanchored` source and a requirement ID without an issued list are checked by form only; successor reviews (v3) keep free text |
 
 ---
 
@@ -1344,7 +1353,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (180 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (181 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1685,6 +1694,7 @@ family-sites.ts — the family-site metric (counting raw second sites) ·
 file-reference.ts — File References: whether one repository file references another (a path spelled, a TS/JS import resolved as TypeScript maps it, a JVM class or Rust module name), shared by the Pinning Test and Removal rules (ADR-0143) ·
 findings.ts/findings-shape.ts — Finding identity (agent, ordinal) and shape ·
 frozen.ts — genuinely immutable collection singletons ·
+frozen-source-file.ts — one file of a frozen-source section, the entry the Wave and the standalone section codecs share (ADR-0182) ·
 git-sha.ts — exact lowercase Git object id grammar for SHA-1 and SHA-256 repositories ·
 grandfathered-spawn-model.ts — grandfathered spawn-model authorization ·
 guarded-locations.ts — the guarded directories as one domain value ·
@@ -1695,6 +1705,7 @@ implementation-* (application/binding/brief/completion/evidence/lifecycle/retry/
 invariant-id.ts — the branded Invariant id (INV-3) ·
 issued-emission-capability.ts — the emission capability contract ·
 issued-request-task.ts — the one composition of an issued request's task text: instruction, Task/Wave binding line, retry appendix (loom#258) ·
+json-escaped-bytes.ts — how many bytes text takes once JSON escapes it, and its cut to a budget ·
 judged-paths.ts — decompose-time rule: a judge never runs after its subject's Wave ·
 ledger-epoch-view.ts — one epoch's facts rendered for I6 ·
 lint-coverage-ignore.ts — the user's silenced-repository list ·
@@ -1751,6 +1762,7 @@ run-memory.ts — when an engine-run command is stopped for the machine's memory
 retired-wave-review-runs.ts — retired Wave review runs as protected provenance (ADR-0091) ·
 retry-appendix-frame.ts — one retry appendix's fixed frame around its single diagnostic ·
 review-* (authority-receipt/change/ed-workspace/emission-route/narrowing/output/packet/panel/protocol/retry) — review authority machinery; change classification and the Review Basis (ADR-0094) ·
+review-citation.ts/citable-source.ts — whether a v6 reviewer's citations hold, and what its packet issued to check them against (ADR-0182) ·
 review-request-marker.ts — `LOOM_REVIEW_REQUEST: <request-id>`: its one writer and reader (lint rule inv-12), its licence and the emission projection (ADR-0119) ·
 review-subject.ts — the Subject Digest of a Wave review and its seal on an acceptance (ADR-0091) ·
 reviewer-contract.ts — reviewer wire definitions only: no issuance, Findings behavior, or shell authority ·
@@ -1772,7 +1784,7 @@ spawn-emission-gate.ts — the façade's emission gate: the verdict on a Pi pare
 spawn-request-authority.ts — an emitted spawn batch's request authorities, parsed once as the stored-request parser admits them ·
 spawn-task-text.ts — engine-issued spawn task text: authority markers, packet path, Skill marker, emission descriptor, delivery bootstrap; `parseIssuedTaskIdentity`, the one reader of the two authority markers for both harnesses (ADR-0099) ·
 spec-check.ts/spec-trace*.ts — requirement trace and its amendment/migration ·
-standalone-* (19 modules) — the standalone review program: kinds, scope, rosters, read coverage, attempt admission, transcripts, records, lineage, disposition, refutation, successor, checkpoint ·
+standalone-* (20 modules) — the standalone review program: kinds, scope, frozen-source section, rosters, read coverage, attempt admission, transcripts, records, lineage, disposition, refutation, successor, checkpoint ·
 stop-check-*.ts — the stop-check planner and note surface ·
 structured-test-report.ts — one test file as its structured report lists it ·
 subagent-authority.ts — which Bash a subagent may not run (ADR-0067 D6) ·

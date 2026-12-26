@@ -19,8 +19,8 @@ import { changedPathUnion } from '../../../core/scope-classification';
 import { CONTRACT_REVIEW_KIND, FIX_REVIEW_KIND } from '../../../core/standalone-review-kinds';
 import { parseStandaloneReviewKind, standaloneReviewProfile, type StandaloneReviewKind } from '../../../core/standalone-review-scope';
 import {
-  parseReviewerProtocolDescriptorV2, parseWaveReviewerProtocolDescriptor,
-  type ReviewerProtocolDescriptor, type ReviewerProtocolDescriptorV2, type ReviewerProtocolFailure,
+  parseStandaloneReviewerProtocolDescriptor, parseWaveReviewerProtocolDescriptor,
+  type ReviewerProtocolDescriptor, type ReviewerProtocolFailure, type StandaloneReviewerProtocolDescriptor,
 } from '../../../core/reviewer-contract';
 import { parseStandaloneReadCoverage, type StandaloneReadCoveragePolicy } from '../../../core/standalone-read-coverage';
 import type {
@@ -40,15 +40,15 @@ import { parseRegisteredSecurityVerificationProgram, type RegisteredSecurityVeri
 
 /**
  * A fresh standalone review's read obligation (ADR-0022, "Reviewer Protocol
- * v4"): the unchanged v2 payload descriptor plus the exact read-coverage
+ * v4"): the run's payload descriptor plus the exact read-coverage
  * policy. Only a schema-2 registration can carry it; a registration without
- * it is a v2 run whose admission is exactly what it always was.
+ * it is a run whose admission reads no coverage.
  */
 type StandaloneReadObligation =
   | Readonly<{ schemaVersion: 1; readCoverage?: never }>
   | Readonly<{ schemaVersion: 2; readCoverage?: StandaloneReadCoveragePolicy }>;
 
-export type RegisteredStandaloneProgram = RegisteredStandaloneSuccessorProgram | (RegisteredReviewerProtocol<ReviewerProtocolDescriptorV2> & StandaloneReadObligation & Readonly<{
+export type RegisteredStandaloneProgram = RegisteredStandaloneSuccessorProgram | (RegisteredReviewerProtocol<StandaloneReviewerProtocolDescriptor> & StandaloneReadObligation & Readonly<{
   kind: "standalone-review";
   input: FreshReviewStartInput;
   authority: unknown;
@@ -171,7 +171,7 @@ function scopeFollowsInput(input: FreshReviewStartInput, { scopeSource, scope, c
 }
 
 /** The registration's protocol arm under the program's own descriptor parse:
- *  the Wave Gate admits v2 or v4, a standalone review v2 only. */
+ *  the Wave Gate admits v2, v4, v5 or v6, a standalone review v2 or v6. */
 function registrationProtocol<Descriptor extends ReviewerProtocolDescriptor>(
   raw: unknown,
   parseDescriptor: (descriptor: unknown) => DomainResult<Descriptor, ReviewerProtocolFailure>,
@@ -199,7 +199,7 @@ function registrationProtocol<Descriptor extends ReviewerProtocolDescriptor>(
 export function parseRegistration(raw: unknown): ProgramParse<RegisteredStandaloneProgram> {
   try {
     if (typeof raw === "object" && raw !== null && Object.getOwnPropertyDescriptor(raw, "schemaVersion")?.value === 3) return parseStandaloneSuccessorRegistration(raw);
-    const protocol = registrationProtocol(raw, parseReviewerProtocolDescriptorV2);
+    const protocol = registrationProtocol(raw, parseStandaloneReviewerProtocolDescriptor);
     if (!protocol.ok) return protocol;
     const keys = ["schemaVersion", "kind", "input", "authority"];
     if (protocol.value.schemaVersion === 2) keys.push("reviewerProtocol");

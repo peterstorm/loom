@@ -16,7 +16,7 @@ import {
   type RequestId,
 } from "./orchestration-contract";
 import type { RefutationPanelAuthority } from "./panel-authority";
-import type { IssuedWaveReviewerProtocol } from "./review-output";
+import { priorFindingIds, type IssuedWaveReviewerProtocol } from "./review-output";
 import { buildFindingBrief } from "./review-panel";
 import { parseWaveRetryDiagnosticSection } from "./reviewer-retry";
 import { settleSpecCheck } from "./spec-check";
@@ -220,7 +220,7 @@ export function waveReviewerSlotProblem(
         run.workspace_head_sha !== taskRun.workspaceHeadSha ||
         !canonicalStructuralEquals(run.workspace_scope, protocol.subject.scope) ||
         !canonicalStructuralEquals(taskReviewScope(task), protocol.subject.scope) ||
-        !canonicalStructuralEquals(run.prior_finding_ids, protocol.subject.priorFindingIds) ||
+        !canonicalStructuralEquals(run.prior_finding_ids, priorFindingIds(protocol.subject)) ||
         (checkAttempt && (slot.request_id !== request.requestId || slot.context_digest !== request.contextDigest))) {
       return "current reviewer protocol differs from protected workspace/request/context authority";
     }

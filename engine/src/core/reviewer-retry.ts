@@ -55,6 +55,12 @@ const CURRENT_STANDALONE_RETRY_RULES = [
   "the assertion, or emit an honest null location — never an unfrozen path.",
 ].join("\n");
 
+/** What a v6 retry adds (ADR-0182): the third admission rule. The diagnostic
+ *  already names each citation that did not hold; a retry refused for another
+ *  reason still has to hear that its citations are checked. */
+const CITED_STANDALONE_RETRY_RULE =
+  "Every citation is checked as well: it holds against the frozen scope, or the whole payload is refused.";
+
 /** What a successor (schema-3) retry adds: the envelope and the roster rule its
  *  prior assessments are admitted by (issue #185, ADR-0078), in the wording the
  *  spawn task and wire contract carry. Without it, attempt 2 hears the v2-era
@@ -87,6 +93,9 @@ const lineFrame = (
   encode,
 });
 
+/** The Reviewer Protocol versions a standalone review can be registered under; 1 is a registration without a descriptor. */
+export type StandaloneRetryProtocolVersion = 1 | 2 | 3 | 6;
+
 /**
  * The standalone retry appendix: a current attempt states the rules the
  *  admission enforces, an archived v1 one restates the Machine Summary and
@@ -104,9 +113,9 @@ const lineFrame = (
  */
 export function standaloneRetryAppendixFrame(
   route: IssuedSpawnEmissionRoute,
-  schemaVersion: 1 | 2 | 3,
+  protocolVersion: StandaloneRetryProtocolVersion,
 ): DiagnosticFrame {
-  if (schemaVersion === 1) {
+  if (protocolVersion === 1) {
     return lineFrame([
       "", "Your previous attempt was rejected by the engine's admission check:", "",
     ], [
@@ -121,7 +130,8 @@ export function standaloneRetryAppendixFrame(
     "", "Your previous attempt was rejected by the engine's admission check.",
   ], [
     "", CURRENT_STANDALONE_RETRY_RULES, "",
-    ...(schemaVersion === 3 ? [SUCCESSOR_STANDALONE_RETRY_RULE, ""] : []),
+    ...(protocolVersion === 6 ? [CITED_STANDALONE_RETRY_RULE, ""] : []),
+    ...(protocolVersion === 3 ? [SUCCESSOR_STANDALONE_RETRY_RULE, ""] : []),
     `This is your final attempt. ${reviewerRetryInstruction(route)}`,
   ], jsonDiagnostic);
 }

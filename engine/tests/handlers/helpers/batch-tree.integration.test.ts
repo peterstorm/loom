@@ -12,6 +12,7 @@ import { emitRunAction } from "../../../src/handlers/helpers/orchestration";
 import { parseRegisteredFacadeProgram, resumeStandaloneFacade } from "../../../src/handlers/helpers/programs";
 import { openRunDirectory, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
 import { at, branch, commit, emissionIn, FULL, orchestrate, start, useBranchReviews } from "../../fixtures/branch-reviews";
+import { standalonePayload } from "../../fixtures/cited-review";
 import { write } from "../../fixtures/git-repository";
 import { value } from "../../fixtures/parse-result";
 import { captureReviewedTranscript } from "../../fixtures/read-coverage";
@@ -30,7 +31,7 @@ const refused = (message: string) => ({ ok: false, error: { kind: "invalid-run-d
 /** Every reviewer of the batch answers: the first with `findings`, the others with none. */
 async function answerAll(root: string, { action }: Awaited<ReturnType<typeof start>>, findings: readonly unknown[] = []): Promise<void> {
   for (const [index, { authority }] of (action?.requests ?? []).entries()) {
-    await answer(root, authority, JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: index === 0 ? findings : [] }));
+    await answer(root, authority, standalonePayload(index === 0 ? findings : []));
   }
 }
 

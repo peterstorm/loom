@@ -1,10 +1,14 @@
 import { satisfiedProof } from "../fixtures/task-lifecycle";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2, reviewerDraftV2Schema } from "../../src/core/reviewer-contract";
-import { attributeFindings, claimsOfSeverity, preserveAcceptedReviewRunFindings } from "../../src/core/findings";
+import { readFileSync } from "node:fs";
+import {
+  REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_WIRE_CONTRACT_EXAMPLE_V6, WAVE_REVIEWER_PROTOCOL_V5,
+  REVIEWER_PAYLOAD_LIMITS, reviewerDraftV2Schema, reviewerDraftV6Schema,
+} from "../../src/core/reviewer-contract";
+import { attributeFindings, claimsOfSeverity, preserveAcceptedReviewRunFindings, reviewRunError } from "../../src/core/findings";
 import { storedNotAssessed } from "../fixtures/stored-not-assessed";
-import type { CurrentReviewRun, CurrentReviewRunEvidence } from "../../src/types";
+import type { CitedReviewRun, CitedReviewRunEvidence, CurrentReviewRun, UncitedReviewRunEvidence } from "../../src/core/findings-shape";
 
 function currentLifecycleTask(generation: number, owner = "old-reviewer"): Task {
   const findings = attributeFindings([{ protocolVersion: 2, ...reviewerDraftV2Schema.parse({ ...REVIEWER_PAYLOAD_EXAMPLE_V2.findings[0], file: "src/x.ts", claim: "  original\n assertion " }) }], owner);
@@ -17,7 +21,7 @@ function currentLifecycleTask(generation: number, owner = "old-reviewer"): Task 
   return { ...reviewedTask(), review_generation: generation, findings, critical_findings: claimsOfSeverity(findings, "critical"), advisory_findings: [], review_run: run };
 }
 
-function currentEvidence(task: Task, agent: string, verdict: "still_present" | "resolved_by_remediation", count: number): CurrentReviewRunEvidence {
+function currentEvidence(task: Task, agent: string, verdict: "still_present" | "resolved_by_remediation", count: number): UncitedReviewRunEvidence {
   const run = task.review_run;
   if (run?.reviewer_protocol === undefined) throw new Error("current fixture required");
   const slot = run.slot_authority.find((slot) => slot.agent === agent);
@@ -29,7 +33,7 @@ function currentEvidence(task: Task, agent: string, verdict: "still_present" | "
 }
 
 /** A slot's evidence whose ledger the engine completed: every prior ID recorded as not assessed (ADR-0110). */
-function notAssessedEvidence(task: Task, agent: string): CurrentReviewRunEvidence {
+function notAssessedEvidence(task: Task, agent: string): UncitedReviewRunEvidence {
   const judged = currentEvidence(task, agent, "still_present", 0);
   return { ...judged, prior_assessments: judged.prior_assessments.map(({ finding_id }) => storedNotAssessed(finding_id)) };
 }
@@ -121,6 +125,184 @@ describe("a not_assessed ledger entry through staging, finalization and reload (
     expect(parseTaskGraph(structuredClone(rawLegacy)).ok).toBe(true);
     rawLegacy.tasks[0].review_run.evidence[0].prior_assessments[0] = storedNotAssessed(rawLegacy.tasks[0].review_run.prior_finding_ids[0]);
     expect(parseTaskGraph(rawLegacy).ok).toBe(false);
+  });
+});
+
+/** The current lifecycle Task issued under v6, its evidence cited (ADR-0182). */
+function citedLifecycleTask(): Task {
+  const task = currentLifecycleTask(3, AGENTS[0]);
+  const issued = task.review_run;
+  if (issued?.reviewer_protocol === undefined) throw new Error("current fixture required");
+  const run: CitedReviewRun = { ...issued, reviewer_protocol: REVIEWER_PROTOCOL_V6, evidence: [] };
+  return { ...task, review_run: run };
+}
+
+const PLACE = { kind: "line", file: "src/x.ts", line: 4 } as const;
+function citedEvidence(task: Task, agent: string, verdict: "still_present" | "resolved_by_remediation"): CitedReviewRunEvidence {
+  const { protocolVersion: _uncited, prior_assessments, new_findings: _none, ...slot } = currentEvidence(task, agent, verdict, 0);
+  const [cited] = REVIEWER_WIRE_CONTRACT_EXAMPLE_V6.findings;
+  return { protocolVersion: 6, ...slot,
+    prior_assessments: prior_assessments.map(({ finding_id }) => verdict === "still_present"
+      ? { finding_id, verdict, reason: "Still there.", counterEvidence: [PLACE] }
+      : { finding_id, verdict, reason: "Fixed.", fixedAt: [PLACE] }),
+    new_findings: [{ protocolVersion: 6, ...reviewerDraftV6Schema.parse({ ...cited, file: "src/x.ts", claim: `${agent} found it` }) }] };
+}
+
+describe("a v6 run's cited ledger through staging, finalization and reload (ADR-0182)", () => {
+  const settle = (last: "still_present" | "resolved_by_remediation"): Task => {
+    const task = citedLifecycleTask();
+    const staged = recordReviewRunEvidence(task, PACKET, 3, citedEvidence(task, AGENTS[0], "resolved_by_remediation"));
+    if (!staged.ok) throw new Error(staged.error);
+    const done = recordReviewRunEvidence(reload(staged.task), PACKET, 3, citedEvidence(task, AGENTS[1], last));
+    if (!done.ok) throw new Error(done.error);
+    return done.task;
+  };
+
+  it("retires a Finding with every vote's citation kept, and reloads it with the run's own cited Findings", () => {
+    const settled = settle("resolved_by_remediation");
+    expect(settled.resolved_findings?.map(({ resolution }) => [resolution.ledger, resolution.assessments])).toEqual([["cited", AGENTS.map((agent) =>
+      ({ finding_id: "code-reviewer-1", verdict: "resolved_by_remediation", reason: "Fixed.", fixedAt: [PLACE], agent }))]]);
+    expect(settled.findings?.map(({ protocolVersion, claim }) => [protocolVersion, claim]))
+      .toEqual(AGENTS.map((agent) => [6, `${agent} found it`]));
+    const reloaded = reload(settled);
+    expect(reloaded.resolved_findings).toEqual(settled.resolved_findings);
+    expect(reloaded.findings).toEqual(settled.findings);
+  });
+
+  it("keeps the Finding when another reviewer's dissent is cited, although its reason names no line", () => {
+    const settled = settle("still_present");
+    expect(settled.resolved_findings).toEqual([]);
+    expect(settled.findings?.[0]?.id).toBe("code-reviewer-1");
+  });
+
+  it("refuses evidence of the other version, in either direction, without a change", () => {
+    const cited = citedLifecycleTask();
+    expect(recordReviewRunEvidence(cited, PACKET, 3, currentEvidence(cited, AGENTS[0], "still_present", 0)).ok).toBe(false);
+    const uncited = currentLifecycleTask(3, AGENTS[0]);
+    expect(recordReviewRunEvidence(uncited, PACKET, 3, citedEvidence(uncited, AGENTS[0], "still_present")).ok).toBe(false);
+  });
+
+  it("stages no v6 evidence that holds one uncited verdict or one uncited finding, and drops neither", () => {
+    const task = citedLifecycleTask();
+    const cited = citedEvidence(task, AGENTS[0], "still_present");
+    const uncited = currentEvidence(task, AGENTS[0], "still_present", 1);
+    expect(recordReviewRunEvidence(task, PACKET, 3, cited).ok).toBe(true);
+    for (const mixed of [
+      { ...cited, prior_assessments: uncited.prior_assessments },
+      { ...cited, new_findings: [...cited.new_findings, ...uncited.new_findings] },
+    ]) {
+      expect(recordReviewRunEvidence(task, PACKET, 3, mixed as unknown as CitedReviewRunEvidence))
+        .toEqual({ ok: false, error: "current review requires current evidence" });
+    }
+  });
+
+  type StoredRun = { reviewer_protocol: unknown; evidence: [{ protocolVersion: number;
+    prior_assessments: [Record<string, unknown>]; new_findings: [Record<string, unknown>] }] };
+  it.each<[string, (run: StoredRun) => void]>([
+    ["a verdict that lost its citations", (run) => { delete run.evidence[0].prior_assessments[0].fixedAt; }],
+    ["an empty citation list", (run) => { run.evidence[0].prior_assessments[0].fixedAt = []; }],
+    ["a not_assessed vote", (run) => { run.evidence[0].prior_assessments[0] = { ...storedNotAssessed("code-reviewer-1") }; }],
+    ["a finding stored as uncited", (run) => { run.evidence[0].new_findings[0].protocolVersion = 2; }],
+    ["evidence stored as uncited", (run) => { run.evidence[0].protocolVersion = 2; }],
+    ["a field no evidence has", (run) => { Object.assign(run.evidence[0], { note: "x" }); }],
+    ["more findings than one payload may hold", (run) => {
+      const [found] = run.evidence[0].new_findings;
+      Object.assign(run.evidence[0], { new_findings: Array.from({ length: REVIEWER_PAYLOAD_LIMITS.findings + 1 }, () => found) });
+    }],
+    ["a run said to be a v5 one", (run) => { run.reviewer_protocol = WAVE_REVIEWER_PROTOCOL_V5; }],
+  ])("refuses at load a staged v6 run with %s", (_name, corrupt) => {
+    const task = citedLifecycleTask();
+    const staged = recordReviewRunEvidence(task, PACKET, 3, citedEvidence(task, AGENTS[0], "resolved_by_remediation"));
+    if (!staged.ok) throw new Error(staged.error);
+    const raw = JSON.parse(JSON.stringify(graph(staged.task)));
+    expect(parseTaskGraph(structuredClone(raw)).ok).toBe(true);
+    corrupt(raw.tasks[0].review_run);
+    expect(parseTaskGraph(raw).ok).toBe(false);
+  });
+
+  type StoredResolution = { ledger: string; assessments: [Record<string, unknown>, Record<string, unknown>] };
+  it.each<[string, (resolution: StoredResolution) => void]>([
+    ["whose first vote lost its citation", ({ assessments }) => { delete assessments[0].fixedAt; }],
+    ["whose last vote lost its citation", ({ assessments }) => { delete assessments[1].fixedAt; }],
+    ["with a not_assessed vote", ({ assessments }) => { assessments[1] = { ...storedNotAssessed("code-reviewer-1"), agent: AGENTS[1] }; }],
+    ["whose stamp says it never had a citation", (resolution) => { resolution.ledger = "engine-completed"; }],
+  ])("refuses at load a cited resolution %s", (_name, corrupt) => {
+    const raw = JSON.parse(JSON.stringify(graph(settle("resolved_by_remediation"))));
+    expect(parseTaskGraph(structuredClone(raw)).ok).toBe(true);
+    corrupt(raw.tasks[0].resolved_findings[0].resolution);
+    expect(parseTaskGraph(raw).ok).toBe(false);
+  });
+});
+
+describe("what a stored Review Run must be before anything reads it", () => {
+  const errorOf = (task: Task, run: object): string | null =>
+    reviewRunError(JSON.parse(JSON.stringify(run)), task.review_generation, task.findings, "review_run");
+
+  it("refuses a current run that lacks a supported descriptor, its Wave Gate run, its workspace or its slots", () => {
+    const task = currentLifecycleTask(3);
+    const run = task.review_run!;
+    expect(errorOf(task, run)).toBeNull();
+    for (const lacking of [
+      { reviewer_protocol: { ...REVIEWER_PROTOCOL_V6, version: 7 } }, { wave_gate_run_id: "not a run id" },
+      { workspace_scope: undefined }, { slot_authority: undefined },
+    ]) {
+      expect(errorOf(task, { ...run, ...lacking }), Object.keys(lacking)[0])
+        .toBe("review_run current review requires supported descriptor, workspace and slots");
+    }
+  });
+
+  it("refuses a current draft whose file the run's workspace does not hold", () => {
+    const task = citedLifecycleTask();
+    const evidence = citedEvidence(task, AGENTS[0], "still_present");
+    const naming = (file: string) => errorOf(task, { ...task.review_run!, evidence: [{ ...evidence, new_findings: evidence.new_findings.map((draft) => ({ ...draft, file })) }] });
+    expect(naming("src/x.ts")).toBeNull();
+    expect(naming("src/elsewhere.ts")).toBe("review_run.evidence[0].new_findings must be well-formed draft findings");
+  });
+
+  it("refuses in a historical run what only a current one could have written, and a draft that is none", () => {
+    const task = start();
+    const run = task.review_run!;
+    const evidence = { agent: AGENTS[0], new_findings: [{ severity: "advisory", claim: "vague", file: null, line: null }],
+      prior_assessments: run.prior_finding_ids.map((finding_id) => ({ finding_id, verdict: "still_present", reason: "checked" })) };
+    const holding = (changed: object) => errorOf(task, { ...run, evidence: [{ ...evidence, ...changed }] });
+    expect(holding({})).toBeNull();
+    for (const field of [{ protocolVersion: 2 }, { request_id: "request:first:1" }, { context_digest: "c".repeat(64) }]) {
+      expect(holding(field), Object.keys(field)[0]).toBe("review_run.evidence[0] protocol must match Review Run authority");
+    }
+    const [currentDraft] = currentEvidence(currentLifecycleTask(1), AGENTS[0], "still_present", 1).new_findings;
+    for (const draft of [currentDraft, { severity: "advisory" }, null]) {
+      expect(holding({ new_findings: [draft] })).toBe("review_run.evidence[0].new_findings must be well-formed draft findings");
+    }
+  });
+});
+
+describe("a v5 run recorded before v6 existed", () => {
+  const recorded = JSON.parse(readFileSync(new URL("../fixtures/reviewer-protocol-v5/settlement.json", import.meta.url), "utf8"));
+  /** The recorded Task holding `evidence`, loaded as a stored State File. */
+  const loaded = (state: object, evidence?: readonly unknown[]): Task => {
+    const raw = JSON.parse(JSON.stringify(graph(reviewedTask())));
+    const { review_run, ...task } = { ...recorded.issued, ...state };
+    raw.tasks = [{ ...raw.tasks[0], ...task, ...(evidence === undefined ? {} : { review_run: { ...review_run, evidence } }) }];
+    const parsed = parseTaskGraph(raw);
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed));
+    return parsed.value.tasks[0]!;
+  };
+
+  it("loads, and settles to the exact Task the older engine wrote: prose decides its dissents", () => {
+    const [first, second] = recorded.evidence;
+    // The second reviewer's recorded evidence, typed by the stored-evidence parse alone.
+    const last = loaded({}, [second]).review_run!.evidence[0]!;
+    const settled = recordReviewRunEvidence(loaded({}, [first]), PACKET, 3, last);
+    if (!settled.ok) throw new Error(settled.error);
+    expect(settled.completed).toBe(true);
+    const written = JSON.parse(JSON.stringify(settled.task));
+    for (const [field, value] of Object.entries(recorded.settled)) expect(written[field], field).toEqual(value);
+    expect(written).not.toHaveProperty("review_run");
+  });
+
+  it("reloads the settled Task the older engine wrote, unchanged", () => {
+    const task = JSON.parse(JSON.stringify(loaded(recorded.settled)));
+    for (const [field, value] of Object.entries(recorded.settled)) expect(task[field], field).toEqual(value);
   });
 });
 

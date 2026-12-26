@@ -41,6 +41,12 @@ export function present<T>(label: string, optional: T | undefined): T {
   return optional;
 }
 
+/** `candidate` as the arm of its union `is` tells, or a thrown fixture bug naming the `label` it was to be. */
+export function narrowed<T, A extends T>(label: string, candidate: T, is: (candidate: T) => candidate is A): A {
+  if (!is(candidate)) throw new Error(`expected ${label}`);
+  return candidate;
+}
+
 /** The refusal of a result that must fail, or a thrown failure naming the success that came back. */
 export function refusal<E>(result: { readonly ok: true } | { readonly ok: false; readonly error: E }): E {
   if (result.ok) throw new Error(`expected a refusal, got ${render(result)}`);

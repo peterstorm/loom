@@ -68,6 +68,7 @@ A payload that fails the issued schema is refused and costs your one retry. Chec
 - `execution-trace` evidence has `kind`, `preconditions`, `steps`, `observed`, `expected` and `reference`. `reproduction` evidence has `kind`, `execution` (`"not-executed"` or `"reviewer-reported"`), `setup`, `input`, `observed`, `expected` and `reference`. Only `reproduction` takes an `execution` key, and no object takes a key the schema does not list.
 - A critical carries the whole `basis`: `evidence`, `violatedContract`, `consequence`, `truthConfidence` (0–100) and `severityRationale`. An advisory carries `reason`; its `basis` is complete or absent, never null or partial.
 - Each finding makes one assertion and names its file and line. `file: null` requires `line: null`; use it only when the assertion has no single location in the frozen scope.
+- With `"schemaVersion": 6`, every `reference` and every entry of `fixedAt` and `counterEvidence` is a citation object, never a string. Open the frozen file and read the line number from it: the engine refuses a line or a heading a frozen-scope file does not have, and, when the packet has a `citable-requirements` section, a requirement ID not listed there, and the whole payload with it. It does not verify a place outside the scope, so open that file yourself.
 - No findings is `"findings": []`. Everything you have to say goes in the payload's fields: no summary, score or report beside it.
 <!-- reviewer-preflight:end -->
 
@@ -84,17 +85,17 @@ Emit the required payload by calling the exact tool <issued emission tool name> 
 
 ## reviewer-payload-schema
 
-The issued Context Packet's `reviewer-payload-schema` section in compact form; the packet copy governs.
+The schemaVersion 6 `reviewer-payload-schema` section in compact form; the packet copy governs, and an older request's packet carries an older schema.
 
 ```json
-{"$schema":"https://json-schema.org/draft/2020-12/schema","oneOf":[{"$ref":"#/$defs/__schema0"},{"$ref":"#/$defs/__schema13"}],"description":"Exactly one strict JSON object, at most 1048576 UTF-8 bytes, no BOM, duplicate keys or more than 32 nested containers including root. Byte decoder enforces these limits before schema parsing. Evidence is reviewer-reported, never engine proof.","$defs":{"__schema0":{"readOnly":true,"type":"object","properties":{"schemaVersion":{"type":"number","const":2},"kind":{"type":"string","const":"standalone-review"},"findings":{"$ref":"#/$defs/__schema1"}},"required":["schemaVersion","kind","findings"],"additionalProperties":false},"__schema1":{"readOnly":true,"maxItems":128,"type":"array","items":{"$ref":"#/$defs/__schema2"}},"__schema2":{"oneOf":[{"readOnly":true,"type":"object","properties":{"severity":{"$ref":"#/$defs/__schema3"},"file":{"$ref":"#/$defs/__schema4"},"line":{"$ref":"#/$defs/__schema6"},"claim":{"$ref":"#/$defs/__schema7"},"basis":{"$ref":"#/$defs/__schema8"}},"required":["severity","file","line","claim","basis"],"additionalProperties":false,"description":"A null file requires a null line."},{"readOnly":true,"type":"object","properties":{"severity":{"$ref":"#/$defs/__schema11"},"file":{"$ref":"#/$defs/__schema4"},"line":{"$ref":"#/$defs/__schema6"},"claim":{"$ref":"#/$defs/__schema7"},"reason":{"$ref":"#/$defs/__schema7"},"basis":{"$ref":"#/$defs/__schema12"}},"required":["severity","file","line","claim","reason"],"additionalProperties":false,"description":"A null file requires a null line. Optional basis must be complete, never null."}]},"__schema3":{"type":"string","const":"critical"},"__schema4":{"anyOf":[{"type":"string","minLength":1,"maxLength":2048,"description":"1–2048 UTF-8 bytes; canonical parseReviewPath repository-relative POSIX path; must belong to issued frozen scope (checked by ingress).","$ref":"#/$defs/__schema5"},{"type":"null"}]},"__schema5":{"type":"string","minLength":1,"maxLength":2048,"description":"1–2048 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."},"__schema6":{"anyOf":[{"type":"integer","minimum":1,"maximum":9007199254740991},{"type":"null"}]},"__schema7":{"type":"string","minLength":1,"maxLength":4096,"description":"1–4096 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."},"__schema8":{"readOnly":true,"type":"object","properties":{"evidence":{"oneOf":[{"readOnly":true,"type":"object","properties":{"kind":{"type":"string","const":"reproduction"},"execution":{"type":"string","enum":["not-executed","reviewer-reported"]},"setup":{"$ref":"#/$defs/__schema9"},"input":{"$ref":"#/$defs/__schema9"},"observed":{"$ref":"#/$defs/__schema9"},"expected":{"$ref":"#/$defs/__schema9"},"reference":{"$ref":"#/$defs/__schema5"}},"required":["kind","execution","setup","input","observed","expected","reference"],"additionalProperties":false},{"readOnly":true,"type":"object","properties":{"kind":{"type":"string","const":"execution-trace"},"preconditions":{"$ref":"#/$defs/__schema10"},"steps":{"$ref":"#/$defs/__schema10"},"observed":{"$ref":"#/$defs/__schema9"},"expected":{"$ref":"#/$defs/__schema9"},"reference":{"$ref":"#/$defs/__schema5"}},"required":["kind","preconditions","steps","observed","expected","reference"],"additionalProperties":false}]},"violatedContract":{"readOnly":true,"type":"object","properties":{"reference":{"$ref":"#/$defs/__schema5"},"statement":{"$ref":"#/$defs/__schema9"}},"required":["reference","statement"],"additionalProperties":false},"consequence":{"readOnly":true,"type":"object","properties":{"affected":{"$ref":"#/$defs/__schema9"},"preconditions":{"$ref":"#/$defs/__schema9"},"impact":{"$ref":"#/$defs/__schema9"},"evidenceLimits":{"$ref":"#/$defs/__schema9"}},"required":["affected","preconditions","impact","evidenceLimits"],"additionalProperties":false},"truthConfidence":{"type":"number","minimum":0,"maximum":100},"severityRationale":{"$ref":"#/$defs/__schema7"}},"required":["evidence","violatedContract","consequence","truthConfidence","severityRationale"],"additionalProperties":false},"__schema9":{"type":"string","minLength":1,"maxLength":8192,"description":"1–8192 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."},"__schema10":{"readOnly":true,"type":"array","prefixItems":[{"$ref":"#/$defs/__schema9"}],"items":{"$ref":"#/$defs/__schema9"},"maxItems":32},"__schema11":{"type":"string","const":"advisory"},"__schema12":{"$ref":"#/$defs/__schema8"},"__schema13":{"readOnly":true,"type":"object","properties":{"schemaVersion":{"type":"number","const":2},"kind":{"type":"string","const":"wave-review"},"packetId":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"Must equal the issued Review Packet ID."},"generation":{"type":"integer","minimum":0,"maximum":9007199254740991,"description":"Must equal the issued Review Generation."},"prior_findings":{"readOnly":true,"description":"Every issued prior Finding ID exactly once in packet order; empty roster requires empty array. Ingress checks the issued roster.","$ref":"#/$defs/__schema14"},"findings":{"$ref":"#/$defs/__schema1"}},"required":["schemaVersion","kind","packetId","generation","prior_findings","findings"],"additionalProperties":false},"__schema14":{"maxItems":4096,"type":"array","items":{"$ref":"#/$defs/__schema15"}},"__schema15":{"readOnly":true,"type":"object","properties":{"finding_id":{"$ref":"#/$defs/__schema5"},"verdict":{"type":"string","enum":["resolved_by_remediation","still_present"]},"reason":{"$ref":"#/$defs/__schema9"}},"required":["finding_id","verdict","reason"],"additionalProperties":false}}}
+{"$schema":"https://json-schema.org/draft/2020-12/schema","oneOf":[{"$ref":"#/$defs/__schema0"},{"$ref":"#/$defs/__schema25"}],"description":"Exactly one strict JSON object, at most 1048576 UTF-8 bytes, no BOM, duplicate keys or more than 32 nested containers including root. Byte decoder enforces these limits before schema parsing. Evidence is reviewer-reported, never engine proof.","$defs":{"__schema0":{"readOnly":true,"type":"object","properties":{"schemaVersion":{"type":"number","const":6},"kind":{"type":"string","const":"standalone-review"},"findings":{"$ref":"#/$defs/__schema1"}},"required":["schemaVersion","kind","findings"],"additionalProperties":false},"__schema1":{"readOnly":true,"maxItems":128,"type":"array","items":{"$ref":"#/$defs/__schema2"}},"__schema2":{"oneOf":[{"readOnly":true,"type":"object","properties":{"severity":{"$ref":"#/$defs/__schema3"},"file":{"$ref":"#/$defs/__schema4"},"line":{"$ref":"#/$defs/__schema6"},"claim":{"$ref":"#/$defs/__schema7"},"basis":{"$ref":"#/$defs/__schema8"}},"required":["severity","file","line","claim","basis"],"additionalProperties":false,"description":"A null file requires a null line."},{"readOnly":true,"type":"object","properties":{"severity":{"$ref":"#/$defs/__schema23"},"file":{"$ref":"#/$defs/__schema4"},"line":{"$ref":"#/$defs/__schema6"},"claim":{"$ref":"#/$defs/__schema7"},"reason":{"$ref":"#/$defs/__schema7"},"basis":{"$ref":"#/$defs/__schema24"}},"required":["severity","file","line","claim","reason"],"additionalProperties":false,"description":"A null file requires a null line. Optional basis must be complete, never null."}]},"__schema3":{"type":"string","const":"critical"},"__schema4":{"anyOf":[{"type":"string","minLength":1,"maxLength":2048,"description":"1–2048 UTF-8 bytes; canonical parseReviewPath repository-relative POSIX path; must belong to issued frozen scope (checked by ingress).","$ref":"#/$defs/__schema5"},{"type":"null"}]},"__schema5":{"type":"string","minLength":1,"maxLength":2048,"description":"1–2048 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."},"__schema6":{"anyOf":[{"type":"integer","minimum":1,"maximum":9007199254740991},{"type":"null"}]},"__schema7":{"type":"string","minLength":1,"maxLength":4096,"description":"1–4096 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."},"__schema8":{"readOnly":true,"type":"object","properties":{"evidence":{"oneOf":[{"readOnly":true,"type":"object","properties":{"kind":{"type":"string","const":"reproduction"},"execution":{"type":"string","enum":["not-executed","reviewer-reported"]},"setup":{"$ref":"#/$defs/__schema9"},"input":{"$ref":"#/$defs/__schema9"},"observed":{"$ref":"#/$defs/__schema9"},"expected":{"$ref":"#/$defs/__schema9"},"reference":{"$ref":"#/$defs/__schema10"}},"required":["kind","execution","setup","input","observed","expected","reference"],"additionalProperties":false},{"readOnly":true,"type":"object","properties":{"kind":{"type":"string","const":"execution-trace"},"preconditions":{"$ref":"#/$defs/__schema19"},"steps":{"$ref":"#/$defs/__schema19"},"observed":{"$ref":"#/$defs/__schema9"},"expected":{"$ref":"#/$defs/__schema9"},"reference":{"$ref":"#/$defs/__schema10"}},"required":["kind","preconditions","steps","observed","expected","reference"],"additionalProperties":false}]},"violatedContract":{"readOnly":true,"type":"object","properties":{"reference":{"oneOf":[{"$ref":"#/$defs/__schema11"},{"readOnly":true,"description":"A section of a rule or other document, by its heading text without the leading # marks. When the document is in the frozen scope, it must have that ATX (#) heading.","$ref":"#/$defs/__schema20"},{"readOnly":true,"description":"A specification entry by its ID, such as FR-001, AS-001 or OOS-001. When the packet has a citable-requirements section, the ID must be listed there.","$ref":"#/$defs/__schema21"},{"$ref":"#/$defs/__schema17"},{"readOnly":true,"description":"Only for a contract with no address in a repository: language, library or protocol semantics, or the issued Task description. Name it.","$ref":"#/$defs/__schema22"}]},"statement":{"$ref":"#/$defs/__schema9"}},"required":["reference","statement"],"additionalProperties":false},"consequence":{"readOnly":true,"type":"object","properties":{"affected":{"$ref":"#/$defs/__schema9"},"preconditions":{"$ref":"#/$defs/__schema9"},"impact":{"$ref":"#/$defs/__schema9"},"evidenceLimits":{"$ref":"#/$defs/__schema9"}},"required":["affected","preconditions","impact","evidenceLimits"],"additionalProperties":false},"truthConfidence":{"type":"number","minimum":0,"maximum":100},"severityRationale":{"$ref":"#/$defs/__schema7"}},"required":["evidence","violatedContract","consequence","truthConfidence","severityRationale"],"additionalProperties":false},"__schema9":{"type":"string","minLength":1,"maxLength":8192,"description":"1–8192 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."},"__schema10":{"oneOf":[{"$ref":"#/$defs/__schema11"},{"$ref":"#/$defs/__schema15"},{"$ref":"#/$defs/__schema17"}]},"__schema11":{"readOnly":true,"description":"A line of a file in the frozen scope. Refused when the file is not in the scope or has no such line.","$ref":"#/$defs/__schema12"},"__schema12":{"type":"object","properties":{"kind":{"type":"string","const":"line"},"file":{"$ref":"#/$defs/__schema13"},"line":{"$ref":"#/$defs/__schema14"}},"required":["kind","file","line"],"additionalProperties":false},"__schema13":{"type":"string","minLength":1,"maxLength":2048,"description":"Canonical repository-relative POSIX path.","$ref":"#/$defs/__schema5"},"__schema14":{"type":"integer","minimum":1,"maximum":9007199254740991},"__schema15":{"readOnly":true,"description":"A file of the frozen scope that does not exist, for a deleted or missing file. Refused when the file exists.","$ref":"#/$defs/__schema16"},"__schema16":{"type":"object","properties":{"kind":{"type":"string","const":"absent-file"},"file":{"$ref":"#/$defs/__schema13"}},"required":["kind","file"],"additionalProperties":false},"__schema17":{"readOnly":true,"description":"A place in a file outside the frozen scope, never a scoped file; null line only when no line applies. In fixedAt and counterEvidence: only the prior Finding's own file, when the frozen source has no entry for it.","$ref":"#/$defs/__schema18"},"__schema18":{"type":"object","properties":{"kind":{"type":"string","const":"outside-scope"},"file":{"$ref":"#/$defs/__schema13"},"line":{"anyOf":[{"$ref":"#/$defs/__schema14"},{"type":"null"}]}},"required":["kind","file","line"],"additionalProperties":false},"__schema19":{"readOnly":true,"type":"array","prefixItems":[{"$ref":"#/$defs/__schema9"}],"items":{"$ref":"#/$defs/__schema9"},"maxItems":32},"__schema20":{"type":"object","properties":{"kind":{"type":"string","const":"document"},"file":{"$ref":"#/$defs/__schema13"},"section":{"$ref":"#/$defs/__schema5"}},"required":["kind","file","section"],"additionalProperties":false},"__schema21":{"type":"object","properties":{"kind":{"type":"string","const":"requirement"},"id":{"type":"string","pattern":"^(?:FR|AS|OOS)-\\d{3}$"}},"required":["kind","id"],"additionalProperties":false},"__schema22":{"type":"object","properties":{"kind":{"type":"string","const":"unanchored"},"source":{"$ref":"#/$defs/__schema5"}},"required":["kind","source"],"additionalProperties":false},"__schema23":{"type":"string","const":"advisory"},"__schema24":{"$ref":"#/$defs/__schema8"},"__schema25":{"readOnly":true,"type":"object","properties":{"schemaVersion":{"type":"number","const":6},"kind":{"type":"string","const":"wave-review"},"prior_findings":{"readOnly":true,"description":"Keyed by issued prior Finding ID. The issued request's schema names every issued ID as a required key and admits no other key.","$ref":"#/$defs/__schema26"},"findings":{"$ref":"#/$defs/__schema1"}},"required":["schemaVersion","kind","prior_findings","findings"],"additionalProperties":false},"__schema26":{"type":"object","propertyNames":{"$ref":"#/$defs/__schema5"},"additionalProperties":{"oneOf":[{"readOnly":true,"type":"object","properties":{"verdict":{"type":"string","const":"resolved_by_remediation"},"reason":{"$ref":"#/$defs/__schema9"},"fixedAt":{"readOnly":true,"description":"Where the fix is.","$ref":"#/$defs/__schema27"}},"required":["verdict","reason","fixedAt"],"additionalProperties":false},{"readOnly":true,"type":"object","properties":{"verdict":{"type":"string","const":"still_present"},"reason":{"$ref":"#/$defs/__schema9"},"counterEvidence":{"readOnly":true,"description":"Where the defect still shows.","$ref":"#/$defs/__schema30"}},"required":["verdict","reason","counterEvidence"],"additionalProperties":false}]}},"__schema27":{"type":"array","prefixItems":[{"$ref":"#/$defs/__schema28"}],"items":{"$ref":"#/$defs/__schema28"},"minItems":1,"maxItems":32},"__schema28":{"oneOf":[{"$ref":"#/$defs/__schema11"},{"readOnly":true,"description":"Code the fix deleted from a file of the frozen scope, copied exactly as it was. Refused when the file still contains it.","$ref":"#/$defs/__schema29"},{"$ref":"#/$defs/__schema15"},{"$ref":"#/$defs/__schema17"}]},"__schema29":{"type":"object","properties":{"kind":{"type":"string","const":"removed-code"},"file":{"$ref":"#/$defs/__schema13"},"text":{"$ref":"#/$defs/__schema7"}},"required":["kind","file","text"],"additionalProperties":false},"__schema30":{"type":"array","prefixItems":[{"$ref":"#/$defs/__schema10"}],"items":{"$ref":"#/$defs/__schema10"},"minItems":1,"maxItems":32}}}
 ```
 
 ## Example (standalone-review only)
 
 ```json
 {
-  "schemaVersion": 2,
+  "schemaVersion": 6,
   "kind": "standalone-review",
   "findings": [
     {
@@ -113,10 +114,18 @@ The issued Context Packet's `reviewer-payload-schema` section in compact form; t
           ],
           "observed": "Predicted unauthorized write; not executed.",
           "expected": "Reject before writing.",
-          "reference": "Entry-point control flow"
+          "reference": {
+            "kind": "line",
+            "file": "src/orders/update-order.ts",
+            "line": 42
+          }
         },
         "violatedContract": {
-          "reference": "Project authorization obligation",
+          "reference": {
+            "kind": "document",
+            "file": "docs/security.md",
+            "section": "Authorization"
+          },
           "statement": "Writes require authorization."
         },
         "consequence": {
@@ -140,16 +149,80 @@ The issued Context Packet's `reviewer-payload-schema` section in compact form; t
 }
 ```
 
-A Wave request is refused this shape: its payload is `"kind": "wave-review"` with `prior_findings`. The packet's `reviewer-payload-schema` governs which Wave envelope applies, and your task states whether `packetId` and `generation` are required.
+A Wave request is refused this shape: its payload is `"kind": "wave-review"` with `prior_findings`, and your task states whether `packetId` and `generation` are required. A request has the `schemaVersion` its packet's `reviewer-payload-schema` names.
+
+## Citations (schemaVersion 6)
+
+The engine checks a citation into the frozen scope against the frozen bytes, and a requirement ID against the issued list, if any. Anything else is checked by form only, so read it yourself. A citation that fails refuses the whole payload, and the retry names it. Never invent a place.
+
+- Verified: `line`, `absent-file`, `removed-code` (only that the file no longer has the text, line endings ignored: copy it from the old source yourself), a scoped `document` (an ATX `#` heading outside code blocks), and `requirement` when the packet has a `citable-requirements` section.
+- By form only: `outside-scope` (never a file the frozen source has), any other `document`, `unanchored`, and `requirement` without that section.
+
+- `fixedAt`, required with `resolved_by_remediation`: a non-empty list of {"kind":"line","file":"src/a.ts","line":42} or {"kind":"absent-file","file":"src/deleted.ts"} or {"kind":"removed-code","file":"src/a.ts","text":"the exact deleted code"} or {"kind":"outside-scope","file":"src/caller.ts","line":7} (only the prior Finding's own file, when the frozen source has no entry for it).
+- `counterEvidence`, required with `still_present`: a non-empty list of {"kind":"line","file":"src/a.ts","line":42} or {"kind":"absent-file","file":"src/deleted.ts"} or {"kind":"outside-scope","file":"src/caller.ts","line":7} (only the prior Finding's own file, when the frozen source has no entry for it).
+- `basis.evidence.reference`: one of {"kind":"line","file":"src/a.ts","line":42} or {"kind":"absent-file","file":"src/deleted.ts"} or {"kind":"outside-scope","file":"src/caller.ts","line":7}.
+- `basis.violatedContract.reference`: one of {"kind":"line","file":"src/a.ts","line":42} or {"kind":"document","file":"rules/architecture.md","section":"Heading text"} or {"kind":"requirement","id":"FR-001"} or {"kind":"outside-scope","file":"src/caller.ts","line":7} or {"kind":"unanchored","source":"ECMAScript Array.prototype.sort"}.
+
+## Wave review v6 (wave-review, schemaVersion 6)
+
+Only when your task says the Wave payload is schemaVersion 6. The engine binds the Review Packet ID and Review Generation from your issued request: a payload that carries `packetId` or `generation` is refused.
+
+- `"schemaVersion": 6` and `"kind": "wave-review"`.
+- `prior_findings` is an object: one key per issued prior Finding ID, each `{"verdict": "resolved_by_remediation", "reason": "…", "fixedAt": […]}` or `{"verdict": "still_present", "reason": "…", "counterEvidence": […]}`. Your task gives the skeleton with every issued ID already present, and the packet's `reviewer-payload-schema` requires exactly those keys; an empty roster takes `{}`. A key that was not issued, or a key written twice, is refused.
+- A payload that leaves an issued prior Finding ID out is refused on every attempt: the first is retried naming the IDs, and a final attempt that still leaves one out fails your slot as prior-unassessed, which blocks the Wave Gate until the slot is re-issued. The engine never records a verdict you did not give.
+- `findings` holds only new Findings, each one `findings` entry as above.
+
+```json
+{
+  "schemaVersion": 6,
+  "kind": "wave-review",
+  "prior_findings": {
+    "code-reviewer-1": {
+      "verdict": "resolved_by_remediation",
+      "reason": "The remediation added the authorization check before the write.",
+      "fixedAt": [
+        {
+          "kind": "line",
+          "file": "src/orders/update-order.ts",
+          "line": 40
+        }
+      ]
+    },
+    "code-reviewer-2": {
+      "verdict": "still_present",
+      "reason": "The failed write is still reported as a success.",
+      "counterEvidence": [
+        {
+          "kind": "line",
+          "file": "src/orders/update-order.ts",
+          "line": 63
+        }
+      ]
+    }
+  },
+  "findings": [
+    {
+      "severity": "advisory",
+      "file": "src/orders/update-order.ts",
+      "line": 57,
+      "claim": "The retry loop repeats the lookup the caller already performed.",
+      "reason": "Passing the loaded order in removes one query per retry; behavior is unchanged."
+    }
+  ]
+}
+```
+
+## Earlier versions (schemaVersion 2, 3, 4 and 5)
+
+A v2 `findings` entry is the entry above, except that `basis.evidence.reference` and `basis.violatedContract.reference` are plain strings. A schemaVersion 2 standalone payload is otherwise the example above.
 
 ## Wave review v5 (wave-review, schemaVersion 5)
 
-Only when your task says the Wave payload is schemaVersion 5. Copy nothing from the packet's identity: the engine binds the Review Packet ID and Review Generation from your issued request, and a payload that carries `packetId` or `generation` is refused.
+Only when your task says the Wave payload is schemaVersion 5. The v6 rules hold, so a payload that carries `packetId` or `generation` is refused, except that:
 
-- `"schemaVersion": 5` and `"kind": "wave-review"`.
-- `prior_findings` is an object: one key per issued prior Finding ID, each `{"verdict": "resolved_by_remediation" | "still_present", "reason": "…"}`. Your task gives the skeleton with every issued ID already present, and the packet's `reviewer-payload-schema` requires exactly those keys; an empty roster takes `{}`. A key that was not issued, or a key written twice, is refused.
-- A payload that leaves an issued prior Finding ID out is refused on every attempt: the first is retried naming the IDs, and a final attempt that still leaves one out fails your slot as prior-unassessed, which blocks the Wave Gate until the slot is re-issued. The engine never records a verdict you did not give.
-- `findings` holds only new Findings, each one v2 `findings` entry.
+- the envelope is `"schemaVersion": 5` and `"kind": "wave-review"`.
+- `prior_findings` holds `{"verdict": "resolved_by_remediation" | "still_present", "reason": "…"}` per key, never a citation.
+- `findings` holds v2 `findings` entries.
 
 ```json
 {
@@ -175,12 +248,11 @@ Only when your task says the Wave payload is schemaVersion 5. Copy nothing from 
 
 ## Wave review v4 (wave-review, schemaVersion 4)
 
-Only when your task says the Wave payload is schemaVersion 4. Then copy nothing from the packet's identity: the engine binds the Review Packet ID and Review Generation from your issued request, and a payload that carries `packetId` or `generation` is refused.
+Only when your task says the Wave payload is schemaVersion 4. The v6 rules hold, so a payload that carries `packetId` or `generation` is refused, except that:
 
-- `"schemaVersion": 4` and `"kind": "wave-review"`.
-- `prior_findings` assesses every issued prior Finding ID once, in any order; an empty roster takes an empty array. An unissued or repeated ID is refused.
-- A payload that leaves an issued prior Finding ID out is refused on every attempt: the first is retried naming the IDs, and a final attempt that still leaves one out fails your slot as prior-unassessed, which blocks the Wave Gate until the slot is re-issued. The engine never records a verdict you did not give.
-- `findings` holds only new Findings, each one v2 `findings` entry.
+- the envelope is `"schemaVersion": 4` and `"kind": "wave-review"`.
+- `prior_findings` is an array that assesses every issued prior Finding ID once, in any order; an empty roster takes an empty array. An unissued or repeated ID is refused.
+- `findings` holds v2 `findings` entries.
 
 ```json
 {
@@ -207,7 +279,7 @@ Only when your task says the Wave payload is schemaVersion 4. Then copy nothing 
 
 ## Successor review (standalone-successor-review only)
 
-Only when your task says it is an explicitly issued standalone successor v3 request. The v2 payload above is then refused: the packet's schema section holds the v3 schema, and your payload has this shape.
+Only when your task says it is an explicitly issued standalone successor v3 request. Every payload above is then refused: the packet's schema section holds the v3 schema, and your payload has this shape.
 
 - `"schemaVersion": 3` and `"kind": "standalone-successor-review"`.
 - Copy every digest from the standalone-assessment-roster section; never compute one. Copy lineageDigest and snapshotDigest, and give one priorAssessments entry per priors row, in roster order, carrying that row's origin. Each verdict must be one that its row's verdicts lists: still-present and repaired only for an active prior, retained and reopen only when the row lists decisions, not-assessable whenever you cannot judge the prior. retained copies one of the row's decisions references into decisionDigest, reopen into proposal.decisionDigest. A repaired change names a path from the roster's repairablePaths.

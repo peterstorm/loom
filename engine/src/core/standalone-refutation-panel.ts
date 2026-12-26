@@ -13,7 +13,7 @@ import {
 } from "./orchestration-contract";
 import { failure, success } from "./orchestration-contract/identity";
 import { fail, isRecord, ok, sanitizeProse, type ParseResult } from "./panel-kernel";
-import { defaultRefutationThreshold, projectFindingForPanel, type BriefFinding } from "./review-panel";
+import { defaultRefutationThreshold, projectFindingForPanel, type CurrentBriefFinding } from "./review-panel";
 import { STANDALONE_REVIEW_SUBJECT } from "./reviewer-contract";
 import { findingOf } from "./standalone-finding-origin";
 import type {
@@ -56,7 +56,7 @@ export function canonicalStandalonePanelOutcomes(panel: ParsedPanelOutcomes): Pa
       }));
 }
 
-export type StandalonePanelFindingAuthority = Extract<BriefFinding, { protocolVersion: 2 }> | Readonly<{
+export type StandalonePanelFindingAuthority = CurrentBriefFinding | Readonly<{
   protocolVersion?: never;
   basis?: never;
   reason?: never;
@@ -119,11 +119,7 @@ export function canonicalStandalonePanelFindingAuthority(
   criticals: readonly Finding[],
 ): readonly StandalonePanelFindingAuthority[] {
   return Object.freeze(criticals.map((finding): StandalonePanelFindingAuthority => {
-    if (finding.protocolVersion === 2) {
-      const projected = projectFindingForPanel(STANDALONE_REVIEW_SUBJECT, finding);
-      if (projected.protocolVersion !== 2) throw new Error("current panel projection lost its protocol invariant");
-      return projected;
-    }
+    if (finding.protocolVersion !== undefined) return projectFindingForPanel(STANDALONE_REVIEW_SUBJECT, finding);
     return Object.freeze({
     id: `${STANDALONE_REVIEW_SUBJECT}:${finding.id}`,
     taskId: STANDALONE_REVIEW_SUBJECT,
@@ -280,7 +276,7 @@ export function parseStandalonePanelOutcomes(
     if (entry.task_id !== STANDALONE_REVIEW_SUBJECT) errors.push(`${path}.task_id must be '${STANDALONE_REVIEW_SUBJECT}'`);
     if (!finding) errors.push(`${path}.finding_id is not an expected critical: ${findingId || "<empty>"}`);
     let claim = typeof entry.claim === "string" ? entry.claim : "";
-    if (finding?.protocolVersion !== 2) claim = claim.trim();
+    if (finding?.protocolVersion === undefined) claim = claim.trim();
     const expectedPanelClaim = expectedPanelClaims.get(findingId);
     if (finding && expectedPanelClaim !== undefined && claim !== expectedPanelClaim) errors.push(`${path}.claim does not match canonical panel finding ${findingId}`);
     if (typeof entry.survives !== "boolean") errors.push(`${path}.survives must be boolean`);

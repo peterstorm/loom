@@ -18,9 +18,12 @@ import {
   type LicensedAppendixTail,
   type SpawnTaskFacts,
   waveV5PayloadLines,
+  waveV6PayloadLines,
   wavePriorFindingsSkeleton,
 } from "../../src/core/spawn-task-text";
-import { parseWaveReviewerPayloadV5, WAVE_PRIOR_OMISSION_RULE } from "../../src/core/reviewer-protocol";
+import {
+  CITATION_RULE, citationFormsText, parseReviewerPayloadV6, parseWaveReviewerPayloadV5, WAVE_PRIOR_OMISSION_RULE,
+} from "../../src/core/reviewer-protocol";
 import type { DiagnosticFrame } from "../../src/core/reviewer-retry";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "../../src/core/standalone-lineage-contract";
 import { FROZEN_DIFF_PAGE_UNITS, freezeDiff } from "../../src/core/standalone-read-coverage";
@@ -253,7 +256,7 @@ describe("the Wave v5 payload skeleton (ADR-0128)", () => {
   };
 
   it("prints a skeleton that parses as JSON and keys every issued ID, in issued order", () => {
-    const skeleton = JSON.parse(wavePriorFindingsSkeleton(ids)) as { schemaVersion: number; kind: string; prior_findings: object; findings: unknown[] };
+    const skeleton = JSON.parse(wavePriorFindingsSkeleton(5, ids)) as { schemaVersion: number; kind: string; prior_findings: object; findings: unknown[] };
     expect(skeleton).toMatchObject({ schemaVersion: 5, kind: "wave-review", findings: [] });
     expect(Object.keys(skeleton.prior_findings)).toEqual([...ids]);
     expect(skeletonOf(waveV5PayloadLines(ids))).toEqual(skeleton);
@@ -272,8 +275,52 @@ describe("the Wave v5 payload skeleton (ADR-0128)", () => {
   });
 
   it("an unfilled skeleton is refused by the request's own schema: every placeholder must be replaced", () => {
-    const unfilled = parseWaveReviewerPayloadV5(new TextEncoder().encode(wavePriorFindingsSkeleton(ids)), ids);
+    const unfilled = parseWaveReviewerPayloadV5(new TextEncoder().encode(wavePriorFindingsSkeleton(5, ids)), ids);
     expect(unfilled.ok).toBe(false);
     if (!unfilled.ok) expect(unfilled.error.path).toBe(`/prior_findings/${ids[0]}/verdict`);
+  });
+});
+
+describe("the v6 payload lines (ADR-0182)", () => {
+  const ids = ["code-reviewer-1", "type-design-analyzer-2"] as const;
+  const encode = (text: string) => new TextEncoder().encode(text);
+
+  it("prints a skeleton that keys every issued ID, which the request's schema refuses unfilled", () => {
+    const skeleton: unknown = JSON.parse(wavePriorFindingsSkeleton(6, ids));
+    expect(skeleton).toEqual({ schemaVersion: 6, kind: "wave-review", findings: [],
+      prior_findings: { "code-reviewer-1": "<your verdict>", "type-design-analyzer-2": "<your verdict>" } });
+    expect(waveV6PayloadLines(ids)).toContain(wavePriorFindingsSkeleton(6, ids));
+    expect(parseReviewerPayloadV6(encode(wavePriorFindingsSkeleton(6, ids)), { kind: "wave-review", priorRoster: ids }))
+      .toMatchObject({ ok: false, error: { code: "invalid-payload", path: `/prior_findings/${ids[0]}` } });
+  });
+
+  it("shows both verdict forms with every citation form each admits, and no form it refuses", () => {
+    const lines = waveV6PayloadLines(ids);
+    const [fixed, open] = ["- fixed: ", "- not fixed: "].map((lead) => lines.split("\n").find((line) => line.startsWith(lead))!);
+    expect(fixed).toContain(citationFormsText("fixedAt"));
+    expect(fixed).toContain("removed-code");
+    expect(open).toContain(citationFormsText("counterEvidence"));
+    expect(open).not.toContain("removed-code");
+    expect(lines).toContain(WAVE_PRIOR_OMISSION_RULE);
+    expect(lines).toContain(CITATION_RULE);
+  });
+
+  it("an empty roster is {}, with no verdict form to fill", () => {
+    const lines = waveV6PayloadLines([]);
+    expect(lines).toContain("This request issues no prior Finding: \"prior_findings\" is {}.");
+    expect(lines).not.toContain("\"fixedAt\"");
+    expect(lines).toContain(CITATION_RULE);
+  });
+
+  it("delivers a standalone request its own envelope and its read obligation, and a Wave request neither", () => {
+    const obligation = frozenDiff([{ path: "src/a.ts", base: { kind: "absent" }, head: { kind: "text", text: "x" } }]);
+    const standalone = renderSpawnTaskText(facts({ standalone: true,
+      reviewer: { version: 6, review: { kind: "standalone-review", readObligation: obligation } } }));
+    expect(standalone).toContain('"schemaVersion" is 6 and its "kind" is "standalone-review"');
+    expect(standalone).toContain("LOOM_READ_COVERAGE: every-frozen-diff-unit\n");
+    expect(standalone).not.toContain("prior_findings");
+    const wave = renderSpawnTaskText(facts({ reviewer: { version: 6, review: { kind: "wave-review", priorFindingIds: ids } } }));
+    expect(wave).toContain(waveV6PayloadLines(ids));
+    expect(wave).not.toContain("LOOM_READ_COVERAGE");
   });
 });

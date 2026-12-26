@@ -25,6 +25,7 @@ import { orchestrationHandler, type Emission } from "../../../../src/handlers/he
 import { createRunDirectory } from "../../../../src/orchestration/run-directory-handle";
 import { spawnGit, type GitSpawn } from "../../../../src/utils/git-execution-policy";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
+import { standalonePayload } from "../../../fixtures/cited-review";
 import { committedRepository, git, gitResult, ignoredRunsRoot, write } from "../../../fixtures/git-repository";
 import { value } from "../../../fixtures/parse-result";
 import { disposeFixturePiSessions, withFixturePiSession as inDirectory } from "../../../fixtures/pi-session";
@@ -69,8 +70,7 @@ async function reviewRound(root: string, run: string, advisories: readonly Advis
   if (!started.ok) throw new Error(started.message);
   const findings = advisories.map(({ file = PLAN, line, claim }) => ({ severity: "advisory", file, line, claim, reason: "Scripted for the round." }));
   for (const [index, { authority }] of (started.action as { requests: Requests }).requests.entries()) {
-    const payload = { schemaVersion: 2, kind: "standalone-review", findings: index === 0 ? findings : [] };
-    value(await captureReviewedTranscript(handle, authority, [...Buffer.from(JSON.stringify(payload))]));
+    value(await captureReviewedTranscript(handle, authority, [...Buffer.from(standalonePayload(index === 0 ? findings : []))]));
   }
   const done = await inDirectory(root, () => resumeStandaloneFacade(handle, value(parseRegistration(value(handle.readProgramRegistration())))));
   expect(done).toMatchObject({ ok: true, action: { kind: "done" } });

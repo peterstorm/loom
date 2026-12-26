@@ -193,7 +193,7 @@ Find what you see in the first column. An entry that has mechanics of its own is
 | `skeleton-bindings-unresolved` in status | the plan's export bindings and the frozen types disagree | [Skeletons](verification.md#skeletons-and-contract-stubs) |
 | The completion suite's formatter check rejects untouched engine skeletons after an engine update | they hold an earlier engine's canonical bytes | [Rewriting skeletons after an engine update](reference/recovery.md#rewriting-skeletons-after-an-engine-update) |
 | A decompose spawn refused with `plan-design-review (…)` | the plan has no accepted design review, or changed after it | [Plan design review](standalone-review.md#decompose-is-blocked-on-the-plan-design-review) |
-| A reviewer result refused for unread units | the reviewer did not page through the whole frozen diff | [Read coverage](standalone-review.md#read-coverage-reviewer-protocol-v4) |
+| A reviewer result refused for unread units | the reviewer did not page through the whole frozen diff | [Read coverage](standalone-review.md#read-coverage) |
 | Remediation returns `blocked`, or `required report reset failed before launch` | the candidate drifted, a check failed, or its old report could not be removed | [Remediation and Git safety](standalone-review.md#remediation-and-git-safety), [enrolling a check](verification.md#enrolling-a-critical-repair-check) |
 | Status reports the active Wave Gate run as orphaned | its Run Directory is missing | [Active Wave Gate Run Directory is missing](#active-wave-gate-run-directory-is-missing) |
 | A completed Wave's reviewed bytes drifted | a remediation invalidation was missed | [Reopen the completed Wave](reference/recovery.md#completed-wave-has-post-review-workspace-integrity-loss) |

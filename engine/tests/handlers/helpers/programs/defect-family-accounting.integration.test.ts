@@ -4,6 +4,7 @@ import type { ChangeGateMode } from "../../../../src/core/change-gate";
 import type { ObserveRemediationGate } from "../../../../src/orchestration/change-gate-evidence";
 import { spawnSync } from "node:child_process";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
+import { citedDraft, standalonePayload } from "../../../fixtures/cited-review";
 import { captureNativeReview } from "../../../fixtures/native-review-capture";
 import { disposeFixturePiSessions, withFixturePiSession as inDirectory } from "../../../fixtures/pi-session";
 import { createHash } from "node:crypto";
@@ -69,7 +70,7 @@ function reviewerTranscript(critical: boolean): string {
         { severity: "advisory", file: "src/repair.mjs", line: 1, claim: "advisory naming improvement", reason: "Clarify the exported predicate name." },
       ]
     : [];
-  return JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings });
+  return standalonePayload(findings);
 }
 
 function registeredStandalone(handle: RunDirHandle) {
@@ -184,9 +185,9 @@ async function completeCriticalStandaloneReview(repository: string, runsRoot: st
   expect(accounting.value.source.survivingCriticals).toEqual(published.surviving_critical_findings);
   expect(accounting.value.source.refutedCriticals).toEqual(published.refuted_critical_findings);
   expect(accounting.value.source.advisories).toEqual(published.advisory_findings);
-  expect(accounting.value.source.survivingCriticals[0]?.basis).toEqual(REVIEWER_PAYLOAD_EXAMPLE_V2.findings[0]!.basis);
+  expect(accounting.value.source.survivingCriticals[0]?.basis).toEqual(citedDraft(REVIEWER_PAYLOAD_EXAMPLE_V2.findings[0]!).basis);
   expect(accounting.value.source.survivingCriticals[0]?.claim).toBe("  repair predicate returns the vulnerable result\n  ");
-  expect(accounting.value.source.refutedCriticals[0]?.finding.basis).toEqual(REVIEWER_PAYLOAD_EXAMPLE_V2.findings[0]!.basis);
+  expect(accounting.value.source.refutedCriticals[0]?.finding.basis).toEqual(citedDraft(REVIEWER_PAYLOAD_EXAMPLE_V2.findings[0]!).basis);
   expect(accounting.value.source.sourceResultDigest).toBe(createHash("sha256").update(readFileSync(join(created.value.runDirectory, "result.json"))).digest("hex"));
   expect(renderStandaloneReviewSummary(replay.value.result)).toContain("Emitted/admitted: 2 critical; 1 advisory.");
   expect(renderStandaloneReviewSummary(replay.value.result)).toContain("After refutation: 1 surviving critical; 1 refuted critical; 1 advisory.");

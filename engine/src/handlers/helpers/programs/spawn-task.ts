@@ -28,6 +28,7 @@ import { STANDALONE_REVIEWER_PROTOCOL_V3 } from '../../../core/standalone-lineag
 import { readRunBytesNoFollow } from '../../../utils/no-follow-fs';
 import { CONTEXT_PACKET_MAX_BYTES } from '../../../orchestration/stored-context-packets';
 import type { ReviewerProtocolDescriptor } from '../../../core/reviewer-contract';
+import { priorFindingIds } from '../../../core/review-output';
 import { projectEmissionTaskText, type IssuedSpawnEmissionRoute } from '../../../core/issued-emission-capability';
 import { issuedReviewerEmissionRoute, reviewerEmissionEligible } from '../../../core/reviewer-emission-route';
 import {
@@ -39,6 +40,7 @@ import {
 } from '../../../core/spawn-task-text';
 import { appendixText, issuedRequestInstruction, refuseInconsistentAppendix, withTaskBinding, type IssuedTaskBinding, type RetryAppendix } from '../../../core/issued-request-task';
 import { readWaveReviewContext } from '../../../core/wave-review-authority';
+import type { FrozenDiff } from '../../../core/standalone-read-coverage';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { parseRegisteredFacadeProgram, readObligated, type RegisteredFacadeProgram, type RegisteredReviewProgram } from './registration';
 import { publishedReviewerRequest } from './durable-requests';
@@ -227,7 +229,7 @@ function observeReviewerDelivery(
 
 /**
  * Verify the request's issued authority, and return the Wave prior roster it
- * issues: what a v5 delivery prints as the payload skeleton (ADR-0128). A
+ * issues: what a v5 or v6 delivery prints as the payload skeleton (ADR-0128). A
  * standalone request issues none.
  */
 function verifiedIssuedPriorRoster(
@@ -246,7 +248,34 @@ function verifiedIssuedPriorRoster(
   const protocol = reviewerProtocolResolver(handle, program)(request);
   if (!protocol.ok) throw new Error(protocol.error.message);
   const subject = protocol.value.subject;
-  return subject.kind === "wave-review" ? subject.priorFindingIds : [];
+  return subject.kind === "wave-review" ? priorFindingIds(subject) : [];
+}
+
+/** The frozen diff a read-coverage standalone request must be read in full, or null when the run obliges none. */
+function requestReadObligation(handle: RunDirHandle, request: AgentRequestAuthority, program: RegisteredReviewProgram): FrozenDiff | null {
+  if (program.kind !== "standalone-review" || !readObligated(program)) return null;
+  const diff = requestFrozenDiff(handle, request);
+  if (!diff.ok) throw new Error(`read-coverage delivery requires the request's frozen diff: ${diff.error}`);
+  return diff.value;
+}
+
+/** The delivery of a request registered under a schema-2 descriptor, by the version that descriptor issues. */
+function currentDelivery(
+  handle: RunDirHandle, request: AgentRequestAuthority, program: Extract<RegisteredReviewProgram, { schemaVersion: 2 }>, issued: readonly string[],
+): ReviewerDelivery {
+  const { version } = program.reviewerProtocol;
+  switch (version) {
+    case 2: return Object.freeze({ version, readObligation: requestReadObligation(handle, request, program) });
+    case 4: return Object.freeze({ version });
+    case 5: return Object.freeze({ version, priorFindingIds: Object.freeze([...issued]) });
+    case 6: return Object.freeze({ version, review: program.kind === "wave-gate"
+      ? Object.freeze({ kind: "wave-review", priorFindingIds: Object.freeze([...issued]) })
+      : Object.freeze({ kind: "standalone-review", readObligation: requestReadObligation(handle, request, program) }) });
+    default: {
+      const unreachable: never = version;
+      return unreachable;
+    }
+  }
 }
 
 /** Verify the per-version delivery inputs of the parsed durable program and return them as data. */
@@ -260,16 +289,7 @@ function observeDeliveryInputs(
     throw new Error("Context Packet reader is unavailable");
   }
   if (program.schemaVersion === 3) return Object.freeze({ version: 3 });
-  if (program.schemaVersion === 2) {
-    if (program.reviewerProtocol.version === 5) return Object.freeze({ version: 5, priorFindingIds: Object.freeze([...issuedPriorFindingIds]) });
-    if (program.reviewerProtocol.version === 4) return Object.freeze({ version: 4 });
-    if (program.kind !== "standalone-review" || !readObligated(program)) {
-      return Object.freeze({ version: 2, readObligation: null });
-    }
-    const diff = requestFrozenDiff(handle, request);
-    if (!diff.ok) throw new Error(`read-coverage delivery requires the request's frozen diff: ${diff.error}`);
-    return Object.freeze({ version: 2, readObligation: diff.value });
-  }
+  if (program.schemaVersion === 2) return currentDelivery(handle, request, program, issuedPriorFindingIds);
   const archived = archivedReviewerInstructionPaths(LOOM_PACKAGE_ROOT, request.role);
   if (readRunBytesNoFollow(archived.rolePath).length === 0 || readRunBytesNoFollow(archived.wirePath).length === 0) {
     throw new Error("historical reviewer instructions are unavailable; refusing current-contract fallback");

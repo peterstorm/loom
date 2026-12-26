@@ -14,6 +14,7 @@ import { spawnGit } from "../../../src/utils/git-execution-policy";
 import {
   ask, at, branch, commit, diffOf, disposeFrom, fixReview, FULL, IDENTITY, orchestrate, review, scopeOf, start, temp, useBranchReviews, type Scripted,
 } from "../../fixtures/branch-reviews";
+import { standalonePayload } from "../../fixtures/cited-review";
 import { git, gitResult, write } from "../../fixtures/git-repository";
 import { value } from "../../fixtures/parse-result";
 import { withFixturePiSession as inDirectory } from "../../fixtures/pi-session";
@@ -228,7 +229,7 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     for (const { authority } of started.action?.requests ?? []) {
       const submitted = await orchestrate(root, ["submit", ...at(root, "round-1"), "--request", authority.requestId, "--slot", authority.slotId,
         "--attempt", "1", ...readCoverageSubmitArgs(join(root, "runs"), "round-1", authority)],
-      JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] }));
+      standalonePayload());
       expect(submitted.result.kind, JSON.stringify(submitted)).not.toBe("error");
     }
     expect(await ask(root)).toMatchObject({ kind: "passthrough" });

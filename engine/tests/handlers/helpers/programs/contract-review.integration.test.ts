@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { taskGraphPath } from "../../../../src/config";
 import { CONTRACT_REVIEW_LENS_SECTION, CONTRACT_REVIEWERS, renderContractReviewLens } from "../../../../src/core/contract-review";
 import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
+import { REVIEWER_PROTOCOL_V6 } from "../../../../src/core/reviewer-contract";
 import { currentOrchestrationStatus, orchestrationHandler, type Emission } from "../../../../src/handlers/helpers/orchestration";
 import { observeOwedContractReviews, prepareContractReviewStart, startPreparedContractReview } from "../../../../src/handlers/helpers/programs";
 import { keepCompletion } from "../../../../src/handlers/helpers/programs/branch-review-record";
@@ -19,6 +20,7 @@ import { resolveEmissionEnvironment } from "../../../../src/utils/emission-envir
 import { spawnGit, type GitSpawn } from "../../../../src/utils/git-execution-policy";
 import { contract, stateFileJson, surface } from "../../../fixtures/contract-status-fixtures";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
+import { standalonePayload } from "../../../fixtures/cited-review";
 import { EMPTY_TREE } from "../../../fixtures/facade-parent";
 import { committedRepository, git, gitResult, write } from "../../../fixtures/git-repository";
 import { value } from "../../../fixtures/parse-result";
@@ -101,8 +103,7 @@ async function reviewContract(root: string, run: string) {
   if (!started.ok) throw new Error(started.message);
   const requests = (started.action as { requests: Requests }).requests;
   for (const { authority } of requests) {
-    const payload = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
-    value(await captureReviewedTranscript(handle, authority, [...Buffer.from(payload)]));
+    value(await captureReviewedTranscript(handle, authority, [...Buffer.from(standalonePayload())]));
   }
   const done = await inDirectory(root, async () =>
     resumeStandaloneFacade(handle, value(parseRegistration(value(await handle.readProgramRegistration())))));
@@ -232,7 +233,7 @@ describe("a contract review", () => {
   it("never goes out without the contract its reviewers judge", async () => {
     const root = await project();
     await inDirectory(root, async () => {
-      expect(() => standalonePackets("contract-1", classifyScope("contract", FILES, new Set(), 0), FILES, headOf(root)))
+      expect(() => standalonePackets("contract-1", classifyScope("contract", FILES, new Set(), 0), FILES, headOf(root), REVIEWER_PROTOCOL_V6))
         .toThrow("a review of this kind needs the lens its start prepares");
     });
   });

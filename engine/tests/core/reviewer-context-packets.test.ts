@@ -6,8 +6,8 @@ import {
   type ByteSection, type ContextPacketInput, type ReviewerContextPacketV2,
 } from "../../src/core/context-packets";
 import {
-  REVIEWER_PROTOCOL_V2, REVIEWER_FIXED_SECTIONS, REVIEWER_OUTPUT_CONTRACT,
-  parseReviewerProtocolDescriptorV2, REVIEWER_PAYLOAD_EXAMPLE_V2,
+  REVIEWER_PROTOCOL_V2, REVIEWER_FIXED_SECTIONS, REVIEWER_OUTPUT_CONTRACT, REVIEWER_PROTOCOL_V6, STANDALONE_REVIEW_ROSTER, WAVE_REVIEWER_PROTOCOL_V5,
+  parseStandaloneReviewerProtocolDescriptor, REVIEWER_PAYLOAD_EXAMPLE_V2, waveRequestProtocol, waveReviewRoster, type ReviewerProtocolDescriptor,
 } from "../../src/core/reviewer-contract";
 import { parseReviewerPayloadV2 } from "../../src/core/reviewer-protocol";
 import { parseRequestId } from "../../src/core/orchestration-contract";
@@ -73,6 +73,21 @@ describe("reviewer-only v2 Context Packet", () => {
     const { reviewerProtocol, ...without } = identity;
     expect(packet.digest).not.toBe(sha256Hex(JSON.stringify({ ...without, reviewerProtocol })));
   });
+  it("hashes a v5 packet's roster and a v6 packet's review, so no packet can name another under its digest", () => {
+    const issued = (descriptor: ReviewerProtocolDescriptor): ReviewerContextPacketV2 => {
+      const built = buildReviewerContextPacket(input, waveRequestProtocol(descriptor, ["old-reviewer-1"]));
+      if (!built.ok || built.value.schemaVersion !== 2) throw new Error("a schema-2 reviewer packet expected");
+      return built.value;
+    };
+    const [v5, v6] = [issued(WAVE_REVIEWER_PROTOCOL_V5), issued(REVIEWER_PROTOCOL_V6)];
+    expect([v5, v6].map(contextPacketDigest)).toEqual([v5.digest, v6.digest]);
+    for (const other of [{ ...v5, priorRoster: ["old-reviewer-2"] }, { ...v5, priorRoster: undefined }]) {
+      expect(contextPacketDigest(other)).not.toBe(v5.digest);
+    }
+    for (const review of [waveReviewRoster(["old-reviewer-2"]), STANDALONE_REVIEW_ROSTER, undefined]) {
+      expect(contextPacketDigest({ ...v6, review })).not.toBe(v6.digest);
+    }
+  });
   it("retains all input bytes without aliasing caller arrays, and freezes every level", () => {
     const data = { ...input, fixedContext: [...input.fixedContext], variableContext: [section("task", "exact\n 🧵 bytes")] };
     const before = JSON.stringify(data);
@@ -135,7 +150,7 @@ describe("reviewer-only v2 Context Packet", () => {
   it("requires exact descriptor, with no v1 fallback or inherited authority", () => {
     const packet = current();
     for (const reviewerProtocol of [undefined, null, {}, { ...REVIEWER_PROTOCOL_V2, version: 1 }, { ...REVIEWER_PROTOCOL_V2, rubricVersion: 2 }, { ...REVIEWER_PROTOCOL_V2, schemaDigest: "0".repeat(64) }, { ...REVIEWER_PROTOCOL_V2, rubricDigest: "0".repeat(64) }, { ...REVIEWER_PROTOCOL_V2, extra: true }, Object.create(REVIEWER_PROTOCOL_V2)]) {
-      expect(parseReviewerProtocolDescriptorV2(reviewerProtocol).ok).toBe(false);
+      expect(parseStandaloneReviewerProtocolDescriptor(reviewerProtocol).ok).toBe(false);
       expect(parseContextPacket({ ...packet, reviewerProtocol }).ok).toBe(false);
     }
     expect(parseContextPacket(Object.create(packet)).ok).toBe(false);
@@ -145,7 +160,7 @@ describe("reviewer-only v2 Context Packet", () => {
     expect(parseContextPacket(stripped).ok).toBe(false);
   });
   it("turns hostile descriptor/packet inspection into typed failure", () => {
-    for (const raw of [new Proxy({}, { getPrototypeOf() { throw new Error("hostile"); } }), { get protocol() { throw new Error("hostile"); } }]) expect(parseReviewerProtocolDescriptorV2(raw).ok).toBe(false);
+    for (const raw of [new Proxy({}, { getPrototypeOf() { throw new Error("hostile"); } }), { get protocol() { throw new Error("hostile"); } }]) expect(parseStandaloneReviewerProtocolDescriptor(raw).ok).toBe(false);
     expect(parseContextPacket({ get schemaVersion() { throw new Error("hostile"); } }).ok).toBe(false);
     expect(parseContextPacket({ ...current(), get reviewerProtocol() { throw new Error("must not invoke accessor"); } }).ok).toBe(false);
   });
@@ -169,6 +184,13 @@ describe("historical and non-reviewer Context Packets remain v1", () => {
     expect(packet.digest).toBe(sha256Hex(oldIdentity));
     expect(parseContextPacket(JSON.parse(JSON.stringify(packet)))).toEqual(result);
   });
+  it.each([["priorRoster", ["old-reviewer-1"]], ["review", { kind: "standalone-review" }], ["reviewerProtocol", REVIEWER_PROTOCOL_V2]] as const)(
+    "refuses a v1 packet that carries %s, a field only a reviewer packet has", (field, held) => {
+      const packet = buildContextPacket(input);
+      if (!packet.ok) throw new Error(packet.error.message);
+      expect(parseContextPacket(packet.value).ok).toBe(true);
+      expect(parseContextPacket({ ...packet.value, [field]: held })).toMatchObject({ ok: false, error: { field: `packet.${field}` } });
+    });
   it("does not cut over any existing builder caller, including reviewers or spec-check", () => {
     for (const role of [...roles, "spec-check", "review-verifier", "architecture-agent"]) {
       const result = buildContextPacket({ ...input, role });

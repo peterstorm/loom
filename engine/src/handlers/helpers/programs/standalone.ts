@@ -15,7 +15,7 @@ export { replayStandaloneCliCaptures, replayStandaloneResultFromEvidence, readSt
 export type { StandaloneCaptureWitness, StandaloneEvidenceReplayResult } from './standalone-evidence';
 import { parseRunDirectoryReference } from '../../../orchestration/run-directory-handle';
 import { publishStandalonePanelView } from '../../../orchestration/standalone-panel-context';
-import { REVIEWER_PROTOCOL_V2 } from '../../../core/reviewer-contract';
+import { REVIEWER_PROTOCOL_V6 } from '../../../core/reviewer-contract';
 import { batchPublicationIdentity, type AgentRequestAuthority, type SpawnRequest, type PublicationAuthorityResolver, type SemanticAttempt } from '../../../core/orchestration-contract';
 import { decideAttemptOneSlots } from '../../../core/standalone-attempt-admission';
 import {
@@ -49,7 +49,7 @@ import { durableCaptureRejection, durablePublishedReceipt, durablePublicationDig
 import { executableRefutationRequests, appendRefutationRejection, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry } from './refutation-requests';
 import { failed, type FacadeDriveResult, type ProgramParse } from './program-result';
 import { renderIssuedRequestBatch } from './spawn-task';
-import { observeStandaloneRetry } from './retry-appendix-observation';
+import { observeStandaloneRetry, standaloneProtocolVersion } from './retry-appendix-observation';
 import type { RetryAppendix } from '../../../core/issued-request-task';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
 import type { BranchReviewStartInput, FreshReviewStartInput, RegisteredStandaloneProgram } from './registration';
@@ -220,7 +220,8 @@ async function startFreshReview(
     // each reviewer must be engine-observed reading the scope's whole frozen
     // diff. A scope too large for one reviewer to read is refused here, before
     // anything is registered or issued.
-    const packetSet = standalonePackets(handle.runId, reviewMetadata, scope, changed.authority.head_revision,
+    const reviewerProtocol = REVIEWER_PROTOCOL_V6;
+    const packetSet = standalonePackets(handle.runId, reviewMetadata, scope, changed.authority.head_revision, reviewerProtocol,
       standaloneReadCoverageStart(input.kind, reviewBaseline(changed), untouchedBy(changed, scope)), lens);
     const budget = packetSet.frozenDiff === null ? "read-coverage frozen diff was not built" : readCoverageBudgetProblem(packetSet.frozenDiff);
     if (budget !== null) return failed(budget);
@@ -235,7 +236,7 @@ async function startFreshReview(
     if (!prepared.ok) return failed(prepared.error.errors.join("; "));
     const registration: RegisteredStandaloneProgram = Object.freeze({
       schemaVersion: 2,
-      reviewerProtocol: REVIEWER_PROTOCOL_V2,
+      reviewerProtocol,
       readCoverage: STANDALONE_READ_COVERAGE_V1,
       kind: "standalone-review",
       input,
@@ -839,7 +840,7 @@ async function resumeAwaitingResults(
           handle,
           authority: request.authority,
           attemptOne: attemptOne.authority,
-          schemaVersion: activeAuthority.schemaVersion,
+          protocolVersion: standaloneProtocolVersion(registration),
         });
         if (!observed.ok) return failed(observed.error);
         appendix = observed.value;

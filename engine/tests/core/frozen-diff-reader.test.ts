@@ -9,6 +9,7 @@ import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import {
   FROZEN_DIFF_PAGE_UNITS, STANDALONE_FROZEN_DIFF_SECTION, freezeDiff, observeReadCoverage, readCoverageGaps,
 } from "../../src/core/standalone-read-coverage";
+import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { value } from "../fixtures/parse-result";
 
@@ -28,13 +29,14 @@ const DIFF = freezeDiff({ baseRevision: "base", headRevision: "head", files: [
   { path: "src/same.ts", base: { kind: "text", text: "same\n" }, head: { kind: "text", text: "same\n" } },
 ] });
 
+const EMPTY_SOURCE = value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, renderStandaloneFrozenSource("head", [])));
+
 function fixture() {
   const root = canonicalTempDir("loom-diff-reader-");
   roots.push(root);
-  const source = value(encodeByteSection("standalone-frozen-source", JSON.stringify({ schemaVersion: 1, headRevision: "head", files: [] })));
   const diff = value(encodeByteSection(STANDALONE_FROZEN_DIFF_SECTION, JSON.stringify(DIFF)));
   const packet = value(buildReviewerContextPacket({ requestId: value(parseRequestId("request:diff-reader")), role: "code-reviewer",
-    requiredSkill: "none", fixedContext: [source, diff], variableContext: [] }, REVIEWER_PROTOCOL_V2));
+    requiredSkill: "none", fixedContext: [EMPTY_SOURCE, diff], variableContext: [] }, REVIEWER_PROTOCOL_V2));
   const path = join(root, "packet.json");
   writeFileSync(path, JSON.stringify(packet));
   const args = ["--packet", path, "--request", packet.requestId, "--digest", packet.digest, "--role", packet.role, "--skill", "none"];
@@ -95,9 +97,8 @@ describe("frozen diff reader pages", () => {
   it("refuses --diff on a packet without a frozen diff", () => {
     const root = canonicalTempDir("loom-diff-reader-");
     roots.push(root);
-    const source = value(encodeByteSection("standalone-frozen-source", JSON.stringify({ schemaVersion: 1, headRevision: "head", files: [] })));
     const packet = value(buildReviewerContextPacket({ requestId: value(parseRequestId("request:no-diff")), role: "code-reviewer",
-      requiredSkill: "none", fixedContext: [source], variableContext: [] }, REVIEWER_PROTOCOL_V2));
+      requiredSkill: "none", fixedContext: [EMPTY_SOURCE],variableContext: [] }, REVIEWER_PROTOCOL_V2));
     const path = join(root, "packet.json");
     writeFileSync(path, JSON.stringify(packet));
     const refused = run(["--packet", path, "--request", packet.requestId, "--digest", packet.digest, "--role", packet.role, "--skill", "none", "--diff", "src/big.ts"]);
