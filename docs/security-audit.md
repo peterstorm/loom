@@ -316,11 +316,14 @@ notice naming why and which policy applies.
   (globbed where the name is read unquoted), and each part an unquoted
   metacharacter cuts off (`(rm -rf /tm*)`). Text inside a word — a `--flag=`
   value, a fused short option, a piece of a quoted script, a token of code — is
-  not globbed by the shell, but a program may expand it (`watch`, `flock -c`,
-  `glob.glob`): there a pattern is matched at or inside an authority root and
+  not globbed by the shell, but a program may expand it (`watch`, `flock -c`):
+  there a pattern is matched at or inside an authority root and
   never reaches an ancestor of one. So a Javadoc `/**` in a `sed` script or a
   `[^}]*` regex in `perl -ne` code names no directory, while
-  `watch "rm -rf /tmp/claude-sub*"` is refused. A redirect fused to the word
+  `watch "rm -rf /tmp/claude-sub*"` is refused. The argument of a call known to
+  expand patterns (`glob.glob("/tm*")`, `Path("/").rglob`, `globSync`,
+  `Dir[…]`, Perl's `<…>`: `core/code-pattern-expanders.ts`) reaches every
+  directory it may match, as a whole word does. A redirect fused to the word
   before it (`echo hi>f`) is a write. A bracket expression is matched as bash
   matches it: a reversed range such as `[t-r]` is empty (ADR-0147).
 
@@ -330,8 +333,9 @@ shell strings, and it does not see a command or helper name the shell builds
 from pieces (`eval "$a $b"`), a variable whose value it cannot see (built at
 runtime, set by a shell profile, or inherited with a value that does not
 splice) holding an authority path, interpreter code built at runtime, a
-pattern inside a word or code that matches only an ancestor of an authority
-root (`glob.glob("/tm*")`), names spelled in
+pattern that matches only an ancestor of an authority root and that a program
+hands to a shell (`watch "rm -rf /tm*"`) or that code expands in a way the
+guard does not read (`glob.glob("/" + "t*")`), names spelled in
 `printf` escapes, or a script whose text is runtime-built.
 `engine/tests/core/subagent-authority.test.ts` pins each of these as a known
 gap. It also trusts that the harness gives the agent's shell the environment
