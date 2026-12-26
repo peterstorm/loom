@@ -118,7 +118,7 @@ function scopeFromPathTokens(task: string): readonly string[] {
     const lastSlash = token.lastIndexOf("/");
     const name = lastSlash === -1 ? token : token.slice(lastSlash + 1);
     if (name !== "" && !name.endsWith("/") && /\.[A-Za-z][A-Za-z0-9]*$/.test(name)) {
-      // `spec.md`, `brainstorm.md`, `{date_slug}.md` … → its directory. `release-1.2` is one itself.
+      // `spec.md`, `brainstorm.md`, `{date_slug}.md` … → its directory. A name that ends in a version is one itself.
       token = lastSlash === -1 ? token : token.slice(0, lastSlash);
     }
     if (token.endsWith("/")) token = token.slice(0, -1);
