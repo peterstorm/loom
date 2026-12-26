@@ -150,6 +150,70 @@ describe("a quoted character is text to bash", () => {
   });
 });
 
+describe("a bracket class is read as bash reads it, wherever its parts come from", () => {
+  // Each of these is `.claude/state` or `.loom` to bash 5.3, in a directory that holds them.
+  it.each([
+    ".claude/[,s{],x}tate", ".claude/[,{s],x}tate", ".claude/[,s{x,]}tate", ".claude/s[{],x},t]ate", ".claude/s{[,x}t,x]ate",
+    ".claude/{Y..a..2}s,x]tate", ".claude/s{Y..a..2}t,x]ate", ".claude/[s,{Y..a..2}tate", ".claude/[!,]tate", ".claude/s[a-z,]ate",
+    ".claude/s[]t,]ate", ".claude/s[]t]ate", ".claude/[!],]tate", ".claude/s[^]]ate", ".lo[],o]m", ".loo[],m]",
+    ".claude/s[[:alpha:]]ate", ".claude/s[[:alpha:],x]ate", ".claude/s[[.t.],x]ate", ".claude/s[x[:t]ate", ".claude/s[[:t]ate", ".claude/s[t[:]ate",
+    ".claude/s[{t,x},]ate", ".claude/s[\\!-u]ate",
+    ".claude/s[x\\],t]ate", ".claude/s[x']',t]ate", ".claude/s[\\!t]ate", ".claude/s[\\^t]ate", ".claude/s[t\\-a]ate",
+  ])("blocks rm -rf %s", (word) => {
+    expect(stateDecision(`rm -rf ${word}`)).toBe("block");
+  });
+
+  it.each([
+    "build/s[t,x]ate", ".claude/s[a,b]ate", ".claude/s[!t,]ate", ".claude/s[z-a]ate", ".claude/s[t,x", ".claude/s[t/]ate",
+  ])("allows rm -rf %s", (word) => {
+    expect(stateDecision(`rm -rf ${word}`)).toBe("allow");
+  });
+
+  it("a quoted dash of a name is a dash, in a class and beside one", () => {
+    const DIRS = [["tmp", "claude-runs"]];
+    expect(names("rm -rf /tmp/claude[\\-x]runs", "guarded", DIRS)).toBe(true);
+    expect(names("rm -rf /tmp/claude[\\!\\-]runs", "guarded", DIRS)).toBe(true);
+    expect(names("rm -rf /tmp/claude-r[\\!-u]ns", "guarded", DIRS)).toBe(true);
+    expect(names("rm -rf /[tx]mp/'claude-'{'{',runs}", "guarded", DIRS)).toBe(true);
+    expect(names("rm -rf '/tmp/claude-'{'{',runs}/[xy]", "/tmp/claude-runs")).toBe(true);
+    expect(names("rm -rf /[tx]mp/'claude-'{'{',run}", "guarded", DIRS)).toBe(false);
+  });
+
+  it("a leading dot is matched by a class that lists it", () => {
+    expect(stateDecision("rm -rf [],.]loom")).toBe("block");
+    expect(stateDecision("rm -rf [],x]loom")).toBe("allow");
+  });
+});
+
+describe("braces that bash 5.2 drops and bash 5.3 keeps", () => {
+  it.each([
+    ["around a deeper group", "rm -rf .claude/sta{te/x..y{,}}"],
+    ["that begins the name", "rm -rf .clau{de/state/x..y{,}}"],
+    ["around a quoted comma", "rm -rf .l{oom/a..'b,'}"],
+  ])("blocks a name %s", (_label, command) => {
+    expect(stateDecision(command)).toBe("block");
+  });
+
+  it("are read both ways", () => {
+    expect(new Set(expandBraces("a{b..{c,d}}e"))).toEqual(new Set(["ab..ce", "ab..de", "a{b..ce", "a{b..de", "ab..c}e", "ab..d}e", "a{b..c}e", "a{b..d}e"]));
+    expect(names("a{b..'c,'}d", "ab")).toBe(true);
+    expect(names("a{bb..c}d", "ab")).toBe(false);
+    expect(names("a{b{c,d}}e", "ab")).toBe(false);
+  });
+});
+
+describe("a {} is text where bash begins to read", () => {
+  it.each([
+    ["at the start of a word", "rm -rf {}/../.l{x..},o}?m"],
+    ["after a metacharacter", "ls >{}/../.l{x..},o}?m"],
+    ["after a group", "rm -rf .claude/{a,b}{}/../sta{x..},t}?"],
+    ["but not when a quote stands in it", "rm -rf {''}a,,b}.l*"],
+    ["but not after a comma", "rm -rf .claude/s[t,{}1,x],'a b{}''{'[a,b]}ate"],
+  ])("%s", (_label, command) => {
+    expect(stateDecision(command)).toBe("block");
+  });
+});
+
 describe("other spellings of a guarded name in one word", () => {
   it.each([
     ["a letter sequence that passes a backslash", "rm -rf .claude/sta{Y..b..3}te"],
@@ -193,6 +257,8 @@ for (const mode of cases) { const next = lamps.map((lamp) => step(lamp, mode)); 
     ["the same script from a here-document", `node - <<'EOF'${SIMULATION}EOF`],
     ["minified code", `node -e '${"function f(){g({a:0,b:2},{c:1,d:2})};".repeat(30)}'`],
     ["an array of objects without a blank", `curl -d '${JSON.stringify(Array.from({ length: 40 }, (_, id) => ({ id, tags: [1, 2], meta: {}, on: true })))}' localhost`],
+    ["a method call on an array of objects", `node -e 'var r=[${Array.from({ length: 12 }, (_, a) => `{a:${a},b:2}`).join(",")}].map(x=>x.a);'`],
+    ["calls with objects after an array", `node -e '${"[1,2].map(f);g({a:0,b:2},{c:1,d:2},{e:1,f:2});".repeat(10)}'`],
     ["a sed script whose comma stands before a pattern", "sed 's,.*/,,' names.txt > bases.txt"],
     ["a sed script whose comma stands after a pattern", "sed -i -E 's/(.*, function)/\\1/' names.txt"],
     // A word that begins at a blank in one object reads on through the next ones, outside the braces that hold them all.
@@ -218,7 +284,7 @@ describe("a reading past its bounds fails closed", () => {
   it("one word reads up to 256 spellings and no more", () => {
     expect(expandBraces("{a,b}".repeat(8))).toHaveLength(256);
     expect(expandBraces("{a,b}".repeat(9))).toBeNull();
-    expect(expandBraces("s[t,x]ate b")).toEqual(["s[t,x]ate b"]);
+    expect(expandBraces("a/../s[t,x]ate b")).toEqual(["a/../s[t,x]ate b"]);
     expect(names("rm {a,b}".repeat(9), "guarded")).toBe(false);
     expect(names(`rm ${"{a,b},".repeat(9)}`, "guarded")).toBe(false);
     expect(names(`rm ${"{a,b}".repeat(9)}`, "guarded")).toBe(true);
@@ -260,6 +326,18 @@ describe("a reading past its bounds fails closed", () => {
     expect(plain).toBeGreaterThan(3 * 4 * 10_000);
     expect(plain).toBeLessThan(5 * 4 * 10_000);
     expect(spentOn(`'{'${"x".repeat(10_000)}`)).toBeGreaterThan(1.9 * plain);
+  });
+
+  // A reading that takes cubic time needs more than a minute for these, and the test's own time limit fails it.
+  it.each(["/[,a", "[", "[,", "[[:", "[:a", "x[a]", "[1,2],", "{a,[", "{[,x},", "{},", "/../,", ";a/../b"])(
+    "12,000 characters of %s do not keep the guard reading", (piece) => {
+      expect(stateDecision(`rm -rf .loom; echo ${piece.repeat(12_000 / piece.length)}`)).toBe("block");
+    });
+
+  it("a class that stays open is read on without its length, and none reaches over a slash", () => {
+    const enoughForOnePass = { charactersLeft: 20_000_000 };
+    expect(names(`echo [${'"ab",'.repeat(4_000)}`, "guarded", [], { ...enoughForOnePass })).toBe(false);
+    expect(names(`echo ${'["a/b",'.repeat(4_000)}`, "guarded", [], { ...enoughForOnePass })).toBe(false);
   });
 
   it("one long list is no product", () => {
