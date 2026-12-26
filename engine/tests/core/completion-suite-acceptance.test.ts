@@ -145,6 +145,16 @@ describe("evaluateWaveCompletionSuite — acceptance at the Wave Gate", () => {
     });
   });
 
+  it("lists another check's non-zero exit before the acceptance finding", () => {
+    const notRed = result(0, [testcase("payload > AS-003: one call wins", "passed")]);
+    const checks = notRed.checks.map((check) => check.checkId === "loom:full-tier-lint" ? { ...check, outcome: { ...check.outcome, exitCode: 1 } } : check);
+    const evaluation = evaluateWaveCompletionSuite(authority, { ...notRed, checks }, RED_EXPECTATION);
+    expect(evaluation.kind === "rejected" && evaluation.cause === "semantic" ? evaluation.semanticFailures : []).toEqual([
+      { kind: "non-zero-exit", checkId: "loom:full-tier-lint", exitCode: 1 },
+      { kind: "acceptance-rejected", checkId: "project:verify", failures: [expect.objectContaining({ kind: "acceptance-not-red", contract: "CT-1" })] },
+    ]);
+  });
+
   it("keeps the non-zero exit when a failure leaves the acceptance files", () => {
     const evaluation = evaluateWaveCompletionSuite(authority, result(1, [...RED, testcase("breaks", "failed", "tests/core/other.test.ts")]), RED_EXPECTATION);
     expect(evaluation).toMatchObject({ kind: "rejected", semanticFailures: [{ kind: "non-zero-exit", checkId: "project:verify" }] });
@@ -180,6 +190,21 @@ describe("evaluateWaveCompletionSuite — acceptance at the Wave Gate", () => {
     expect(evaluateWaveCompletionSuite(authority, result(1, null), none)).toMatchObject({
       kind: "rejected",
       semanticFailures: [{ kind: "non-zero-exit" }],
+    });
+  });
+
+  it.each<[string, object, object]>([
+    ["a timeout", { timedOut: true }, { cause: "semantic", semanticFailures: [{ kind: "timed-out", checkId: "project:verify" }] }],
+    ["an unknown exit", { exitCode: null }, { cause: "infrastructure", infrastructureFailures: [{ kind: "incomplete-process-observation", checkId: "project:verify" }] }],
+  ])("excuses the non-zero exit of a RED run, but not %s, in the evaluator and in a receipt", (_label, fault, rejection) => {
+    const red = result(1, RED);
+    const checks = red.checks.map((check) => check.checkId === "project:verify" ? { ...check, outcome: { ...check.outcome, ...fault } } : check);
+    expect(evaluateWaveCompletionSuite(authority, { ...red, checks }, RED_EXPECTATION)).toMatchObject({ kind: "rejected", ...rejection });
+    const accepted = evaluateWaveCompletionSuite(authority, red, RED_EXPECTATION);
+    if (accepted.kind !== "accepted") throw new Error("fixture must be accepted");
+    expect(parseAcceptedWaveCompletionReceipt({ ...accepted.receipt, checks })).toMatchObject({
+      ok: false,
+      error: { errors: ["acceptedReceipt.checks check project:verify is not a successful completion result"] },
     });
   });
 
