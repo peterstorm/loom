@@ -31,9 +31,11 @@ import {
 import { parseJunitTestcasesUnder } from "../../core/report-run-root";
 import type { JunitTestcasesResult } from "../../core/structured-test-report";
 import { sha256Bytes } from "../../core/digest";
+import { settledClaimantLines, settledConformanceProblem } from "../../core/settled-claimants";
 import type { ArtifactDigest, DomainResult } from "../../core/orchestration-contract";
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
 import { observeAcceptanceContracts, observeFrozenDigests } from "../../orchestration/frozen-path-observation";
+import { observeSettledConformance } from "../../orchestration/settled-conformance-observation";
 import {
   FULL_TIER_LINT_CHECK_ID_TEXT,
   boundedFailureMessage,
@@ -733,7 +735,7 @@ type ReplayedCompletionResult =
   | Readonly<{ kind: "semantic-rejected"; diagnostic: WaveCompletionSuiteDiagnostic }>
   | Readonly<{ kind: "artifact-conflict"; checkIds: readonly CompletionCheckId[]; message: string }>;
 
-function evaluationDiagnostic(evaluation: RejectedCompletionSuite): WaveCompletionSuiteDiagnostic {
+function evaluationDiagnostic(graph: TaskGraph, evaluation: RejectedCompletionSuite): WaveCompletionSuiteDiagnostic {
   const { authority, infrastructure, semantic } = rejectionFailures(evaluation);
   const categories: WaveCompletionSuiteFailureCategory[] = [];
   if (authority.length > 0) categories.push("authority");
@@ -764,7 +766,7 @@ function evaluationDiagnostic(evaluation: RejectedCompletionSuite): WaveCompleti
     ...semantic.map((failure) => failure.kind),
   ];
   const acceptance = semantic.flatMap((failure) =>
-    failure.kind === "acceptance-rejected" ? failure.failures.map(renderAcceptanceFailure) : []);
+    failure.kind === "acceptance-rejected" ? [...failure.failures.map(renderAcceptanceFailure), ...settledClaimantLines(graph, failure.failures)] : []);
   const mismatches = authority.flatMap((failure) =>
     failure.kind === "owner-verification-mismatch" ? [`${failure.checkId}: ${failure.reason}`] : []);
   return diagnostic(
@@ -804,6 +806,7 @@ function ownerAttemptArtifactPath(authority: AuthorizedWaveCompletionSuite, byte
 
 function replayCompletionResult(
   bytes: Uint8Array,
+  graph: TaskGraph,
   authority: AuthorizedWaveCompletionSuite,
   expectation: AcceptanceExpectation,
 ): ReplayedCompletionResult {
@@ -819,7 +822,7 @@ function replayCompletionResult(
   if (evaluation.kind === "accepted") {
     return freeze({ kind: "accepted", receipt: evaluation.receipt });
   }
-  const rejectedDiagnostic = evaluationDiagnostic(evaluation);
+  const rejectedDiagnostic = evaluationDiagnostic(graph, evaluation);
   const conflict = (): ReplayedCompletionResult => freeze({
     kind: "artifact-conflict",
     checkIds: rejectedDiagnostic.checkIds,
@@ -922,6 +925,24 @@ type SuiteContext = ProvenSuiteInputs & Readonly<{
 }>;
 
 /**
+ * What blocks a suite before it runs: a frozen path drifted, or the code
+ * completed Waves settled does not hold to a contract revised since
+ * (ADR-0197). Null when neither does. The second is judged only over undrifted
+ * files, and its repairs wait for this gate, which must be abandoned first.
+ */
+function blockedByContractFiles(repositoryRoot: CanonicalRepositoryRoot, graph: TaskGraph, before: ObservedWorkspace): BlockedSuite | null {
+  const contracts = graph.acceptance_contracts ?? [];
+  const drift = frozenPathDrift(contracts, observeFrozenDigests(repositoryRoot, frozenPathsToObserve(contracts)));
+  if (drift.length > 0) return blocked(before, ["artifact"], [], renderFrozenPathDrift(drift));
+  const settled = observeSettledConformance(repositoryRoot, graph);
+  const problem = settledConformanceProblem(settled);
+  if (problem === null) return null;
+  return settled.kind === "breached"
+    ? blocked(before, ["artifact"], [], `${problem}\nAbandon this Wave Gate run first; no command above is accepted while it is live.`)
+    : blocked(before, ["infrastructure"], [], problem);
+}
+
+/**
  * Observe, execute, evaluate, publish, and install one modern Wave completion suite.
  * The interface is deliberately deep: callers receive only current workspace
  * authority plus an accepted/rejected disposition, never subprocess details.
@@ -951,10 +972,9 @@ export async function ensureWaveCompletionSuite(
   // `exactActiveAuthorityProblem` proved the registration names this Wave.
   const wave = registration.input.wave;
   if (wave === null) return blocked(before, ["authority"], [], "Wave Gate registration names no Wave");
-  const contracts = graph.acceptance_contracts ?? [];
   const expectation = graphAcceptanceExpectation(graph, wave);
-  const drift = frozenPathDrift(contracts, observeFrozenDigests(repositoryRoot, frozenPathsToObserve(contracts)));
-  if (drift.length > 0) return blocked(before, ["artifact"], [], renderFrozenPathDrift(drift));
+  const unfit = blockedByContractFiles(repositoryRoot, graph, before);
+  if (unfit !== null) return unfit;
   if (reusableReceipt(graph, before, expectation) !== null) return accepted("reused", before);
 
   if (graph.active_wave_completion_suite !== undefined) {
@@ -999,7 +1019,7 @@ async function runAuthorizedSuite(proven: ProvenSuiteInputs): Promise<EnsureWave
     );
   }
   if (persistedBytes.value === null) return executeSuite(context, authorized.value);
-  const replayed = replayCompletionResult(persistedBytes.value, authorized.value, expectation);
+  const replayed = replayCompletionResult(persistedBytes.value, graph, authorized.value, expectation);
   if (replayed.kind === "accepted") {
     return installAcceptedReceiptAndVerifyWorkspace(manager, graph, replayed.receipt, repositoryRoot, before);
   }
@@ -1139,16 +1159,16 @@ async function rejectSuite(
   result: WaveCompletionSuiteResult,
   lintRefusal: string | null,
 ): Promise<BlockedSuite> {
-  const { handle, before } = context;
+  const { handle, graph, before } = context;
   const blockedBy = (rejected: WaveCompletionSuiteDiagnostic): BlockedSuite =>
     blocked(before, rejected.categories, rejected.checkIds, rejected.message);
   const slot = publicationSlotOf(rejection);
   if (slot === "none") {
-    return blockedBy(rejection.cause === "infrastructure" ? infrastructureEvaluationDiagnostic(rejection) : evaluationDiagnostic(rejection));
+    return blockedBy(rejection.cause === "infrastructure" ? infrastructureEvaluationDiagnostic(rejection) : evaluationDiagnostic(graph, rejection));
   }
   const bytes = canonicalResultBytes(result);
   const destination = slot === "owner-attempt" ? ownerAttemptArtifactPath(authorized, bytes) : completionResultArtifactPath(authorized);
   const failed = await publishResult(handle, destination, bytes);
   if (failed !== null) return blocked(before, ["artifact"], [], failed);
-  return blockedBy(withLintRefusal(evaluationDiagnostic(rejection), lintRefusal));
+  return blockedBy(withLintRefusal(evaluationDiagnostic(graph, rejection), lintRefusal));
 }

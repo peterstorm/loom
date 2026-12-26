@@ -63,7 +63,7 @@ At a claimant's stop, the engine runs the frozen acceptance files that decide it
 _Avoid_: Stop gate, pre-gate (it gates nothing the Wave Gate owns)
 
 **Contract Revision**:
-The operator-only way to change an **Acceptance Contract**'s frozen bytes: it re-stamps them, clears the roster for the next gate to re-record, appends an audited revision, and returns the current Wave's implemented claimants to revalidation. Refused while a Wave Gate is live, before the freeze, while any claimant sits in a completed Wave, and while the revised acceptance tests, read with their **Acceptance Support Modules**, do not reference every declared runtime seam. A contract that carries a **Runtime Seam Deferral** may defer again, to a pending Task of a Wave after the current one.
+The operator-only way to change an **Acceptance Contract**'s frozen bytes: it re-stamps them, clears the roster for the next gate to re-record, appends an audited revision, and returns the current Wave's implemented claimants to revalidation. What completed Waves settled stays closed and is judged by the new bytes at the next gate. Refused while a Wave Gate is live, before the freeze, and while the revised acceptance tests, read with their **Acceptance Support Modules**, do not reference every declared runtime seam. A contract that carries a **Runtime Seam Deferral** may defer again, to a pending Task of a Wave after the current one.
 _Avoid_: Unfreeze, test fix, override
 
 **Acceptance Trend**:
@@ -87,6 +87,6 @@ _Avoid_: Contract report, freeze dump, contract list
 - An **Acceptance Contract** declares zero or more **Frozen ADTs** and at most one **Contract Entry Point**
 - An **Acceptance Contract** has exactly one **Acceptance Freeze** state and exactly one **Red Window**
 - Only an accepted Wave Gate stamps an **Acceptance Freeze**; only a **Contract Revision** changes one
-- A claimant in a completed Wave blocks a **Contract Revision** until that Wave is reopened
+- A **Contract Revision** leaves completed Waves closed; no gate freezes it while a file they settled breaks its **Contract Surface**
 - An acceptance file has zero or more **Acceptance Support Modules**; the Wave Gate start, the freeze, a **Contract Revision** and the re-stamp after it each check runtime seams against the file and its support modules together
 - An **Acceptance Contract** has at most one **Runtime Seam Deferral**; only a RED freeze grants one, and only the contract's first GREEN judgement settles it
