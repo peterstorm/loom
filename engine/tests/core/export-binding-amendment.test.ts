@@ -165,6 +165,16 @@ describe("amendExportBinding: what changes", () => {
     expect(refusal(dropped, REBIND_QUOTE)).toMatchObject({ kind: "not-bound", message: `${PATHS.tsQuotes} carries no export binding` });
   });
 
+  it("knows a Task's file however its file_list spells it", () => {
+    const spelled = withTask(graph(), "T4", (task) => ({ ...task, file_list: (task.file_list ?? []).map((path) => `./${path}`) }));
+    expect(amendExportBinding(spelled, DROP_PARSE)).toMatchObject({ ok: true, value: { kind: "amended" } });
+    const shared = withTask(spelled, "T5", (task) => taskFixture({
+      id: task.id, description: task.description, agent: task.agent, wave: task.wave, depends_on: [], file_list: [`./${PATHS.tsPricing}`],
+      status: "implemented", proof: satisfiedProof([`./${PATHS.tsPricing}`]),
+    }));
+    expect(refusal(shared, DROP_PARSE)).toMatchObject({ kind: "shared-with-settled-task", message: expect.stringContaining("is also T5's") });
+  });
+
   it("the plan's bindings with the audit replayed agree with the amended stamp", () => {
     const before = graph();
     const plan = before.export_bindings ?? [];
