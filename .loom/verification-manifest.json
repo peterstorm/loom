@@ -381,6 +381,25 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/contract-revision-last-wave-repair.xml"
       }
+    },
+    {
+      "id": "project:code-pattern-names-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/code-pattern-expanders.test.ts",
+        "tests/core/subagent-authority.test.ts",
+        "--outputFile=../.loom/completion-reports/code-pattern-names-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/code-pattern-names-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {
