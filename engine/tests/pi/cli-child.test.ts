@@ -77,7 +77,7 @@ afterEach(() => restore());
 let backend: CliBackend;
 const work = (calls: readonly FakeCall[], more: { signal?: AbortSignal } = {}): Promise<CliChildEnd> => {
   writeFileSync(at("calls"), JSON.stringify(calls));
-  return runCliChild({ backend, task: task.task, systemPrompt: SYSTEM_PROMPT, model: "a-model", effort: "high", cwd: task.cwd!, limits: CLI_CHILD_LIMITS, onLine: () => "answering", ...more });
+  return runCliChild({ backend, task: task.task, systemPrompt: SYSTEM_PROMPT, model: "a-model", effort: "high", cwd: task.cwd!, limits: CLI_CHILD_LIMITS[backend], onLine: () => "answering", ...more });
 };
 const port = (signal?: AbortSignal, onStep: (step: CliStep) => void = () => undefined) =>
   runCliWorker({ backend, agent: task.agent, tools: null, task: task.task, model: "a-model", thinking: "high", systemPrompt: SYSTEM_PROMPT, cwd: task.cwd!, signal, onStep });
@@ -246,6 +246,7 @@ describe("agy's own setup", () => {
     const log = logged();
     expect(log.settings).toMatchObject({ permissions: { allow: [] } });
     expect(log.args).not.toContain("--dangerously-skip-permissions");
+    expect(log.args).toContain("--no-server");
     expect(optionOf("--add-dir")).toContain("loom-cli-child-");
     expect(optionOf("--agent")).toMatch(/^loom-implementer-[0-9a-f-]{36}$/);
     expect(log.instructions).toContain("You implement.");

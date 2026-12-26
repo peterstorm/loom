@@ -253,7 +253,8 @@ function errorOf({ stopped, spawnError, exitCode, exitSignal, stderr }: CliProce
   if (stopped === "unanswered") return "agy gave no answer in time";
   const said = stringOrNull(result?.error);
   if (said !== null && said !== "") return said;
-  if (stopped !== null) return "agy worker exceeded outer timeout";
+  if (stopped === "silent") return "agy went quiet and was stopped";
+  if (stopped !== null) return "agy ran for too long and was stopped";
   if (result === null) return `agy ended without a result event (exit ${exitCode ?? exitSignal}): ${firstLine(stderr)}`;
   if (outcome === "soft-denied") return "agy soft-denied one or more tool calls";
   if (outcome === "timed-out") return "agy finished with print_timeout";
@@ -268,8 +269,7 @@ function blameOf(end: CliProcessEnd, result: UnknownRecord | null, outcome: Work
   if (outcome === "success") return null;
   if (end.stopped === "unanswered") return "silence";
   if (outcome !== "failed") return "run";
-  const couldNotRun = result === null ? !began : NO_SUCH_MODEL.test(stringOrNull(result.error) ?? "");
-  return couldNotRun ? "program" : "run";
+  return !began || NO_SUCH_MODEL.test(stringOrNull(result?.error) ?? "") ? "program" : "run";
 }
 
 /** The tool of each call the run reported. `agy` tells a call more than once, under one step. */

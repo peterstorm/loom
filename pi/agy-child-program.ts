@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AGY_CHILD_TOOLS, agyDialect } from "../engine/src/core/agy-child-tools";
 import { cliProgram } from "../engine/src/utils/cli-login";
+import { describeCause } from "../engine/src/utils/describe-cause";
 import { agyLineShows, agyWorkerResult, PRINT_TIMEOUT, promptArgument } from "./agy-worker";
 import { HOOK_SECONDS } from "./cli-child-bridge";
 import { childEnvironment, type CliChildProgram, type CliChildVerdict } from "./cli-child-program";
@@ -70,12 +71,17 @@ function installPlugin(directory: string, name: string, instructions: string, ho
   return home;
 }
 
-/** The whole of a result `agy` cut short. Without it the preview has to do. */
-function readSpill(path: string): string | null {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
+/** The whole of a result `agy` cut short. Without it the preview has to do, which can lack the proof of a test run, so that is said. */
+function readSpill(path: string, isWhole: (text: string) => boolean): string | null {
+  const unproven = (why: string): null => {
+    process.stderr.write(`loom(cli child): a long result counts only as agy showed it, since ${path} ${why}\n`);
     return null;
+  };
+  try {
+    const text = readFileSync(path, "utf8");
+    return isWhole(text) ? text : unproven("does not hold it");
+  } catch (cause) {
+    return unproven(`cannot be read: ${describeCause(cause)}`);
   }
 }
 
@@ -99,7 +105,9 @@ export const AGY_CHILD: CliChildProgram = Object.freeze({
       // The task holds a permission to write, and every user of the machine can read the arguments.
       args: [
         "-p=", "--input-format", "stream-json", "--output-format", "stream-json", "--print-timeout", PRINT_TIMEOUT,
-        "--model", model, "--effort", effort, "--agent", agent, "--settings", settingsFile, "--disable-slash-commands", "--add-dir", home,
+        "--model", model, "--effort", effort, "--agent", agent, "--settings", settingsFile, "--disable-slash-commands",
+        // Another agy's server would run the commands with that one's environment, so without what confines them.
+        "--no-server", "--add-dir", home,
       ],
       env: { ...env, LOOM_OUTER_BASH_ENV: PLAIN_SHELL, ...(env.LOOM_OUTER_BASH_ENV === undefined ? {} : { LOOM_PLAIN_OUTER_BASH_ENV: env.LOOM_OUTER_BASH_ENV }) },
       input: `${JSON.stringify({ event: "user", message: { content: promptArgument(prompt, directory) } })}\n`,

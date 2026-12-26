@@ -115,10 +115,10 @@ function commandOutcome(result: string): BashToolOutcome {
   return STOPPED.test(result) ? { kind: "interrupted" } : { kind: "exit-unknown", stdout: result };
 }
 
-/** Reads the file of a spilled result, or gives null when it cannot be read. */
-type ReadSpill = (path: string) => string | null;
+/** Reads the file of a spilled result; null when there is none, or when `isWhole` says it is not that result's. */
+type ReadSpill = (path: string, isWhole: (text: string) => boolean) => string | null;
 
-const CUT = /\n<truncated \d+ of (\d+) bytes from the middle of the output>\n\n/u;
+const CUT = /\n<truncated \d+ of (\d+) bytes from the middle of the output>\n/u;
 
 /** Whether `whole` is the text `preview` was cut from: as long as it says, with the same start and end. A cut through a character leaves a mark in its place. */
 function isCutFrom(whole: string, preview: string): boolean {
@@ -129,10 +129,7 @@ function isCutFrom(whole: string, preview: string): boolean {
 }
 
 /** The whole result where the file still holds it, else what stands in for it, which says how the command ended too. */
-function restored({ path, preview }: AgySpill, readSpill: ReadSpill): string {
-  const whole = readSpill(path);
-  return whole !== null && isCutFrom(whole, preview) ? whole : preview;
-}
+const restored = ({ path, preview }: AgySpill, readSpill: ReadSpill): string => readSpill(path, (text) => isCutFrom(text, preview)) ?? preview;
 
 const textOf = (value: unknown): string => typeof value === "string" ? value : "";
 

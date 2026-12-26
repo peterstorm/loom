@@ -52,7 +52,7 @@ const advisory = (onStep: (step: CliStep) => void) => (step: CliStep): void => {
   }
 };
 
-const defaultLimits = ({ kind }: CliTaskRun["request"]): CliLimits => kind === "implementer" ? CLI_CHILD_LIMITS : CLI_LIMITS;
+const defaultLimits = (request: CliTaskRun["request"]): CliLimits => request.kind === "implementer" ? CLI_CHILD_LIMITS[request.backend] : CLI_LIMITS;
 
 export async function runCliWorker(
   { backend, agent, tools, task, model, thinking, systemPrompt, cwd, signal, onStep }: CliWorkerRequest,

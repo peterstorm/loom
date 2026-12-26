@@ -1,6 +1,6 @@
 /** `hooks/scripts/plain-shell.sh` in a real terminal, as an implementing `agy` gives each command (ADR-0186). */
-import { spawnSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
@@ -23,6 +23,36 @@ const hasTerminals = process.platform === "linux" && spawnSync("script", ["--ver
 describe.skipIf(!hasTerminals)("the shell of an agy's command", () => {
   it("has no terminal and nothing to read, and passes on the output and the exit", () => {
     expect(inTerminal("[ -t 1 ] || echo no terminal; [ -t 0 ] || echo no keys; cat; echo problem >&2; exit 7")).toEqual({ output: "no terminal\nno keys\nproblem\n", status: 7 });
+  });
+
+  it("fails at once where a program asks for a password, and does not wait for one", () => {
+    expect(inTerminal("read -r secret < /dev/tty || echo asked in vain").output).toMatch(/asked in vain\n$/);
+  });
+
+  it("lets the command hear signals as it would in Pi", () => {
+    expect(inTerminal("trap 'echo heard' INT; kill -INT $$; echo done").output).toBe("heard\ndone\n");
+    expect(inTerminal("kill -TERM $$").status).toBe(143);
+  });
+
+  it("ends the command with all it started when the shell agy knows of is killed, and nothing when it ends by itself", async () => {
+    const pids = join(dir, "pids");
+    const running = spawn("script", ["-qec", 'exec bash -c "$THE_COMMAND"', "/dev/null"], {
+      stdio: "ignore", env: { PATH: process.env.PATH, SHELL: "/bin/sh", BASH_ENV: PLAIN, THE_COMMAND: `sleep 60 & echo $! $$ $PPID > '${pids}'; wait` },
+    });
+    const read = (): readonly number[] => existsSync(pids) ? readFileSync(pids, "utf8").trim().split(" ").map(Number) : [];
+    const isAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const until = async (holds: () => boolean): Promise<void> => { for (let turn = 0; turn < 200 && !holds(); turn += 1) await new Promise((next) => setTimeout(next, 25)); };
+    await until(() => read().length === 3);
+    const [sleeping, command, outer] = read();
+    process.kill(outer!, "SIGKILL");
+    await until(() => ![sleeping!, command!].some(isAlive));
+    expect([sleeping!, command!].map(isAlive)).toEqual([false, false]);
+    running.kill();
+
+    const left = Number(inTerminal("sleep 5 > /dev/null 2>&1 & echo $!").output);
+    await new Promise((next) => setTimeout(next, 300));
+    expect(isAlive(left)).toBe(true);
+    process.kill(left);
   });
 
   it("would have had one without the script", () => {

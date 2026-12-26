@@ -2,15 +2,27 @@
 # Read by the bash that starts a command of an implementing agy (LOOM_OUTER_BASH_ENV,
 # ADR-0186). agy runs commands in a terminal, where a test runner would wait for
 # changes and a pager for a key. This runs the command again as Pi would: with
-# nothing to read, and with a pipe to write to. Only the outermost shell does so;
+# nothing to read, with a pipe to write to, and in a session of its own, where no
+# program can ask for a password at the terminal. Only the outermost shell does so;
 # a terminal that the command makes for itself stays one.
 if [ -z "${LOOM_PLAIN_SHELL:-}" ] && [ -t 1 ] && [ -n "${BASH_EXECUTION_STRING:-}" ]; then
   export LOOM_PLAIN_SHELL=1
-  exec 9> >(exec cat)
+  if command -v setsid > /dev/null; then
+    # agy stops a command by ending what is in the terminal's session, which this one has left. So a
+    # watcher ends it when this shell is gone without a word: then nobody holds its pipe open any more.
+    # sh and not bash, which would read the user's file here too.
+    exec 8> >(exec setsid sh -c 'read -r group && ! read -r over && kill -KILL -- "-$group"' > /dev/null 2>&1)
+    loom_own_session() { setsid sh -c 'echo "$$" >&8; exec "$0" -c "$1" 8>&-' "$@"; }
+  else
+    exec 8> /dev/null
+    loom_own_session() { "$1" -c "$2" 8>&-; }
+  fi
+  exec 9> >(exec cat 8>&-)
   loom_copier=$!
-  "$BASH" -c "$BASH_EXECUTION_STRING" < /dev/null >&9 2>&1 9>&-
+  loom_own_session "$BASH" "$BASH_EXECUTION_STRING" < /dev/null >&9 2>&1 9>&-
   loom_status=$?
-  exec 9>&-
+  echo over >&8
+  exec 8>&- 9>&-
   # What the command left running may hold the pipe open, so the wait for its last words has an end.
   loom_waits=20
   while kill -0 "$loom_copier" 2>/dev/null && [ "$loom_waits" -gt 0 ]; do

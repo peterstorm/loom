@@ -52,7 +52,7 @@ const cutShort = (step, whole) => {
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "output.txt"), whole);
   return "The tool's output was truncated due to being too long. You can find the full output in a file at file://" + join(folder, "output.txt") + ".\\n\\nHere is a preview with the middle of the output truncated:\\n" +
-    whole.slice(0, 4000) + "\\n<truncated " + (whole.length - 8000) + " of " + whole.length + " bytes from the middle of the output>\\n\\n" + whole.slice(-4000);
+    whole.slice(0, 4000) + "\\n<truncated " + (whole.length - 8000) + " of " + whole.length + " bytes from the middle of the output>\\n" + whole.slice(-4000);
 };
 const perform = async (step, name, args) => {
   if (name === "write_file") { writeFileSync(args.Path, args.Content); return "Created file"; }

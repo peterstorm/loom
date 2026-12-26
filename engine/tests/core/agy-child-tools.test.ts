@@ -18,7 +18,7 @@ const FILE = `/home/me/.gemini/antigravity-cli/brain/${CONVERSATION}/.system_gen
 /** The recorded shape of a result that was cut short. */
 const cutShort = (whole: string, kept: number, path = FILE): string =>
   `The tool's output was truncated due to being too long. You can find the full output in a file at file://${path}.\n\nHere is a preview with the middle of the output truncated:\n` +
-  `${whole.slice(0, kept)}\n<truncated ${whole.length - 2 * kept} of ${whole.length} bytes from the middle of the output>\n\n${whole.slice(-kept)}`;
+  `${whole.slice(0, kept)}\n<truncated ${whole.length - 2 * kept} of ${whole.length} bytes from the middle of the output>\n${whole.slice(-kept)}`;
 
 describe("agyChildCall", () => {
   it("says each call as Pi's own tool would", () => {
@@ -96,10 +96,11 @@ describe("agyChildResult", () => {
 
 describe("a result agy cut short", () => {
   const whole = `Command exited with code 0.\n\nCommand output:\n${"line\r\n".repeat(3_000)}the receipt\r\n`;
-  const textOf = (readSpill: (path: string) => string | null): string => value(agyChildResult(ran(cutShort(whole, 4_000)), readSpill)).content[0]!.text;
+  const reading = (file: string | null) => (path: string, isWhole: (text: string) => boolean): string | null => path === FILE && file !== null && isWhole(file) ? file : null;
+  const textOf = (file: string | null, kept = 4_000): string => value(agyChildResult(ran(cutShort(whole, kept)), reading(file))).content[0]!.text;
 
-  it("is read back whole from agy's own file of that step", () => {
-    expect(textOf((path) => path === FILE ? whole : null)).toBe(`${"line\n".repeat(3_000)}the receipt\n`);
+  it("is read back whole from agy's own file of that step, wherever the cut fell", () => {
+    for (const kept of [4_000, 4_001, 4_002, 4_003, 4_004, 4_005]) expect(textOf(whole, kept)).toBe(`${"line\n".repeat(3_000)}the receipt\n`);
   });
 
   it.each([
@@ -108,7 +109,7 @@ describe("a result agy cut short", () => {
     ["was given another start", `Command exited with code 9.${whole.slice(27)}`],
     ["grew", `${whole}x`],
   ])("keeps the part agy told when the file %s", (_what, file) => {
-    expect(textOf(() => file)).toContain("<truncated");
+    expect(textOf(file)).toContain("<truncated");
   });
 
   it("takes no other file for it: a command can print these words too", () => {

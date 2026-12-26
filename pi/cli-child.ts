@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseCliChildReport, type CliChildJob, type CliChildReport } from "../engine/src/core/cli-child-report";
+import type { CliBackend } from "../engine/src/core/cli-backend";
 import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
 import type { CliWorkerEnd } from "../engine/src/core/worker-result";
 import { runCliProcess, type CliLimits, type CliLineShows, type CliProcessEnd } from "./cli-process";
@@ -12,11 +13,14 @@ import { PI_SUBAGENT_ENV } from "./subagent-process";
 
 const HOST = fileURLToPath(new URL("./cli-child-host.ts", import.meta.url));
 
+const limitsWith = (silenceMs: number): CliLimits => Object.freeze({ firstAnswerMs: 180_000, silenceMs, totalMs: 14_400_000, finishMs: 10_000 });
+
 /**
- * A program says nothing while a command runs, for up to 10 minutes in `claude`,
- * nor while the call after it is judged, for up to 5. A Pi child has no limit at all.
+ * A program says nothing while a command runs, nor while the call after it is
+ * judged, for up to 5 minutes. `claude` ends a command after 10 minutes; `agy` lets
+ * it run as long as it takes, as a Pi child does, which has no limit at all.
  */
-export const CLI_CHILD_LIMITS: CliLimits = Object.freeze({ firstAnswerMs: 180_000, silenceMs: 1_200_000, totalMs: 14_400_000, finishMs: 10_000 });
+export const CLI_CHILD_LIMITS: Readonly<Record<CliBackend, CliLimits>> = Object.freeze({ agy: limitsWith(3_600_000), claude: limitsWith(1_200_000) });
 
 /** `cwd` is the attempt's own worktree. */
 export type CliChildRequest = Omit<CliChildJob, "directory"> & Readonly<{

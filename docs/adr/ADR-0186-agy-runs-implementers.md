@@ -17,7 +17,8 @@ repository. Its hooks do enough, but it differs from `claude` in ways that decid
 - **A command that takes longer than about ten seconds moves to the background,** whatever the call asks. The hook and the
   stream tell its end when it comes, with the true exit code, and `agy` gives no result before that. A command started with
   `IsDaemon` is not waited for.
-- **Commands run in a terminal.** A test runner there waits for changes and does not end.
+- **Commands run in a terminal.** A test runner there waits for changes and does not end, and a program that asks for a
+  password at `/dev/tty` waits for ever. `agy` stops a command by ending what is in that terminal's session.
 - **It reads its task from its input,** and cuts off a message above about 190 KB without saying so.
 - A result above about 10 KB is cut short, in the stream and in the hook, which names the file that holds it.
 - With `inheritCustomizations: false` it used no hooks, rules or `AGENTS.md` of the repository.
@@ -44,8 +45,13 @@ call judged by Loom's Pi extension, and only when hook and stream agree.**
   such a preview; any other path in them is ignored.
 - **A command in the background is judged like any other,** since nothing about it is lost. A daemon is refused, and so is
   typing into a running command.
-- **Commands get no terminal.** `hooks/scripts/plain-shell.sh` runs each again with nothing to read and a pipe to write to,
-  inside the sandbox `confine-bash.sh` puts around it.
+- **Commands get no terminal.** `hooks/scripts/plain-shell.sh` runs each again with nothing to read, a pipe to write to and
+  a session of its own, inside the sandbox `confine-bash.sh` puts around it. `agy` no longer reaches such a command when it
+  stops one, so a watcher ends it once the shell `agy` started is gone. Without `setsid`, as on macOS, the command stays in
+  the terminal's session and can still ask there.
+- **A call that nobody saw end is a fault,** also in a run that ended well.
+- **`agy` may be quiet for an hour,** `claude` for twenty minutes: `claude` ends a command after ten, `agy` never does.
+- **No server of another `agy` is used** (`--no-server`), since that would run the commands without what confines them.
 - **The agent has a new name for each run,** which no repository can know, so none can bring an agent of that name.
 - **The task goes to `agy`'s input,** since it holds the permission to write, and arguments can be read by every user of the
   machine. A long one is written to a file in the run's own folder, and `agy` is told to read that first.
