@@ -107,7 +107,8 @@ describe("a result agy cut short", () => {
     ["is gone", null],
     ["was given another end", `${whole.slice(0, -13)}5 pass, 0 f\r\n`],
     ["was given another start", `Command exited with code 9.${whole.slice(27)}`],
-    ["grew", `${whole}x`],
+    ["grew at the end", `${whole}x`],
+    ["grew in the middle", whole.replace("line\r\n".repeat(1_500), (half) => `${half}line\r\n`)],
   ])("keeps the part agy told when the file %s", (_what, file) => {
     expect(textOf(file)).toContain("<truncated");
   });
