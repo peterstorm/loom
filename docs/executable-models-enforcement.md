@@ -156,7 +156,7 @@ reviews are byte-identical to what they were.
    an audited revision, returns the current Wave's implemented claimants to
    revalidation, and retires the current Wave's review and suite authority.
    Completed Waves stay closed: the next gate judges what they settled by the
-   new bytes, and the current Wave repairs what fails (ADR-0196).
+   new bytes, and the current Wave repairs what fails (ADR-0197).
 
 ## What the engine does with export bindings
 

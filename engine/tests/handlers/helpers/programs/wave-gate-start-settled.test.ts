@@ -1,4 +1,4 @@
-/** `start wave-gate` over a contract revised after a claimant's Wave completed (ADR-0196), through the real CLI. */
+/** `start wave-gate` over a contract revised after a claimant's Wave completed (ADR-0197), through the real CLI. */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";

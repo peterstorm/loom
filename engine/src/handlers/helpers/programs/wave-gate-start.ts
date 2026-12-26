@@ -147,7 +147,7 @@ function reviewRolesOf(
  * What the gate's own completion would refuse in this Wave's code, judged
  * before a Run Directory is claimed: full-tier lint, then the runtime-seam
  * check over the repository's current bytes (ADR-0140), then what completed
- * Waves settled against the contracts revised since (ADR-0196). On a pass, the
+ * Waves settled against the contracts revised since (ADR-0197). On a pass, the
  * seam deferrals the completion would record.
  */
 function preflightWaveCode(graph: TaskGraph, wave: number, waveTasks: readonly Task[]): DomainResult<readonly string[], string> {
@@ -170,7 +170,7 @@ function preflightWaveCode(graph: TaskGraph, wave: number, waveTasks: readonly T
  * (executing Tasks, implementation proof, test evidence, new tests), a graph
  * without a frozen Verification Manifest, full-tier lint, a runtime-seam
  * check the gate's completion would refuse (ADR-0140), and settled code that
- * breaks a contract revised since (ADR-0196). Every one of these
+ * breaks a contract revised since (ADR-0197). Every one of these
  * used to surface only after registration, leaving a run to abandon.
  *
  * It also plans the start's Successor Carry from the same snapshot, so the

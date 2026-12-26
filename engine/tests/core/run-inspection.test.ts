@@ -45,6 +45,7 @@ function observation(overrides: Partial<RunInspectionObservation> = {}): RunInsp
     markerRejections: observed<ReadonlyMap<string, string>>(new Map()),
     events: observed<readonly InspectedEvent[]>([]),
     abandonment: observed<null>(null),
+    backends: new Map(),
     ...overrides,
   });
 }
@@ -180,9 +181,9 @@ describe("deriveRunInspection — slots", () => {
 
     expect(inspection.slots).toMatchObject({ kind: "observed" });
     expect(inspection.slots.kind === "observed" && inspection.slots.value).toEqual([
-      { slotId: "slot-1", requestId: "request:slot-1:1", role: "code-reviewer", attempt: 1, capture: "rejected", diagnostic: "attempt 1 was rejected" },
-      { slotId: "slot-1", requestId: "request:slot-1:2", role: "code-reviewer", attempt: 2, capture: "captured", diagnostic: null },
-      { slotId: "slot-2", requestId: "request:slot-2:1", role: "comment-analyzer", attempt: 1, capture: "awaited", diagnostic: null },
+      { slotId: "slot-1", requestId: "request:slot-1:1", role: "code-reviewer", attempt: 1, capture: "rejected", diagnostic: "attempt 1 was rejected", backend: null },
+      { slotId: "slot-1", requestId: "request:slot-1:2", role: "code-reviewer", attempt: 2, capture: "captured", diagnostic: null, backend: null },
+      { slotId: "slot-2", requestId: "request:slot-2:1", role: "comment-analyzer", attempt: 1, capture: "awaited", diagnostic: null, backend: null },
     ]);
   });
 
@@ -214,7 +215,7 @@ describe("deriveRunInspection — slots", () => {
     }));
 
     expect(inspection.slots.kind === "observed" && inspection.slots.value[0])
-      .toMatchObject({ capture: "captured", diagnostic: null });
+      .toMatchObject({ capture: "captured", diagnostic: null, backend: null });
   });
 
   it("reports slots as unavailable when the requests or captures could not be read", () => {
@@ -272,6 +273,19 @@ describe("deriveRunInspection — event tail", () => {
   });
 });
 
+describe("the backend of a slot", () => {
+  it("is not named while the slot is still to be answered, though a withdrawn child left a record", () => {
+    const backend = { kind: "known", model: { provider: "claude", model: "sonnet" } } as const;
+    const { slots } = deriveRunInspection(observation({
+      requests: observed<readonly AgentRequestAuthority[]>([request("slot-1", "code-reviewer"), request("slot-2", "comment-analyzer")]),
+      capturedAttempts: observed<ReadonlySet<CaptureKey>>(new Set([captureKey("slot-2", 1)])),
+      backends: new Map([["request:slot-1:1", backend], ["request:slot-2:1", backend]]),
+    }));
+
+    expect(slots).toMatchObject({ value: [{ capture: "awaited", backend: null }, { capture: "captured", backend }] });
+  });
+});
+
 describe("run inspection renderers", () => {
   const inspection = deriveRunInspection(observation({
     requests: observed<readonly AgentRequestAuthority[]>([
@@ -280,6 +294,7 @@ describe("run inspection renderers", () => {
     capturedAttempts: observed<ReadonlySet<CaptureKey>>(new Set([captureKey("slot-1", 1)])),
     markerRejections: observed<ReadonlyMap<string, string>>(new Map([["request:slot-2:1", "agent-failed: stopReason=error"]])),
     abandonment: observed({ supersededBy: "run.replacement", reason: "shared endpoint dropped every child" }),
+    backends: new Map([["request:slot-1:1", { kind: "known", model: { provider: "claude", model: "sonnet" } }]]),
   }));
 
   it("renders the human form with the tally, each slot, and the reason it refused", () => {
@@ -289,6 +304,8 @@ describe("run inspection renderers", () => {
     expect(text).toContain("program:   standalone-review");
     expect(text).toContain("state:     awaiting-results");
     expect(text).toContain("2 issued — 1 captured, 1 rejected, 0 awaited");
+    expect(text).toContain("code-reviewer  on claude/sonnet\n");
+    expect(text).toMatch(/comment-analyzer(?!  on)/u);
     expect(text).toContain("agent-failed: stopReason=error");
     expect(text).toContain("abandoned: yes — superseded by run.replacement: shared endpoint dropped every child");
   });
@@ -313,6 +330,6 @@ describe("run inspection renderers", () => {
       state: { kind: "observed", value: "awaiting-results" },
       abandonment: { kind: "observed", value: { supersededBy: "run.replacement" } },
     });
-    expect((json.slots as { value: unknown[] }).value).toHaveLength(2);
+    expect((json.slots as { value: unknown[] }).value).toMatchObject([{ backend: { model: { model: "sonnet" } } }, { backend: null }]);
   });
 });

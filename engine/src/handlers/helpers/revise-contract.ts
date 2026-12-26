@@ -21,7 +21,7 @@
  * That may take minutes, so the revision is admitted again afterwards.
  *
  * Once recorded, the files completed Waves settled are judged against the new
- * types (ADR-0196). One that no longer conforms is named with its repair; it
+ * types (ADR-0197). One that no longer conforms is named with its repair; it
  * does not undo the revision, and the Wave Gate holds until it is repaired.
  */
 

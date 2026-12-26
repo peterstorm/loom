@@ -27,6 +27,8 @@ export type PiSubagentResult = Readonly<{
   stopReason?: string;
   /** Harness-supplied cause line; absent on pi versions that do not emit it. */
   errorMessage?: unknown;
+  /** The provider and model the launcher started it on; read only to note who answered (ADR-0195). */
+  model?: unknown;
   messages: unknown;
   /** Present on non-Pi worker results; a Pi-native result omits it and is pi-transcript. */
   backend?: WorkerBackend;
@@ -140,6 +142,7 @@ export function parsePiSubagentResults(raw: readonly unknown[]): readonly PiSuba
         exitCode: record.exitCode,
         ...(record.stopReason === undefined ? {} : { stopReason: record.stopReason as string }),
         ...(record.errorMessage === undefined ? {} : { errorMessage: record.errorMessage }),
+        ...(record.model === undefined ? {} : { model: record.model }),
         messages: record.messages,
         ...optionalEvidence,
       }),

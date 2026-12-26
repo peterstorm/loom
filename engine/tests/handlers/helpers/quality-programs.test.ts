@@ -219,6 +219,7 @@ describe("quality-program helper boundaries", () => {
       "publishedReviewerRequest",
       "readFixRoundConvergence",
       "readPlanDesignEvidence",
+      "readReviewRunAuthority",
       "readStandaloneReviewedSource",
       "recoverOrphanedWaveGateFacade",
       "renderExtractionOnlyTask",

@@ -664,7 +664,7 @@ On success, one locked write:
 
 The next Wave Gate judges the contract green against the new bytes and re-records its roster, which freezes it again.
 
-**Claimants in completed Waves.** Those Waves stay closed, and their Tasks stay `completed`. What they settled is judged by the new bytes instead ([ADR-0196](adr/ADR-0196-a-revised-contract-judges-what-completed-waves-settled.md)):
+**Claimants in completed Waves.** Those Waves stay closed, and their Tasks stay `completed`. What they settled is judged by the new bytes instead ([ADR-0197](adr/ADR-0197-a-revised-contract-judges-what-completed-waves-settled.md)):
 
 - their acceptance tests are due, so the next gate runs them. A failure names each completed Task that claimed the test and the command that changes each of its files;
 - the production files of each completed Task that claims the contract, or lists a file bound to it, must conform to the new types file, by the rules a settlement uses. While one does not, `start wave-gate` and the completion suite refuse with `code of completed Waves breaks a contract revised since`. The revision prints the same lines as soon as it is recorded.

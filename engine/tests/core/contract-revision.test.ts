@@ -216,7 +216,7 @@ describe("reviseAcceptanceContract", () => {
     expect(refusal(populated({ wave_gate_history: [] }))).toMatchObject({ kind: "contract-wave-open" });
   });
 
-  it("revises a contract whose claimant sits in a completed Wave: that Task stays completed and is named (ADR-0196)", () => {
+  it("revises a contract whose claimant sits in a completed Wave: that Task stays completed and is named (ADR-0197)", () => {
     const before = populated({
       current_wave: 3,
       tasks: [

@@ -1,4 +1,4 @@
-# ADR-0196: A revised contract judges what completed Waves settled
+# ADR-0197: A revised contract judges what completed Waves settled
 
 ## Status
 Accepted (2026-12-26). Closes loom#393. Amends

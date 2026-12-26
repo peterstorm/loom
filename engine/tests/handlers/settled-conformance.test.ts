@@ -1,6 +1,6 @@
 /**
  * The files completed Waves settled, judged from a real repository against a
- * contract revised since (ADR-0196): the observation, and what
+ * contract revised since (ADR-0197): the observation, and what
  * `revise-contract` says of it.
  */
 

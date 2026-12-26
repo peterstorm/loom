@@ -1,6 +1,6 @@
 /**
  * Whether the files completed Waves settled still conform to the contracts
- * revised since (ADR-0196), read from the repository as it is now. Which files
+ * revised since (ADR-0197), read from the repository as it is now. Which files
  * those are, and what repairs one, is `core/settled-claimants.ts`.
  *
  * A graph with no such file reads nothing. Each file is judged as a settlement

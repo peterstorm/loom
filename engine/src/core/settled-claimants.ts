@@ -1,5 +1,5 @@
 /**
- * What a completed Wave settled that a contract judges again (ADR-0196).
+ * What a completed Wave settled that a contract judges again (ADR-0197).
  *
  * A Contract Revision changes bytes that Tasks of completed Waves were judged
  * by. Their acceptance testcases are due, so the next Wave Gate runs them

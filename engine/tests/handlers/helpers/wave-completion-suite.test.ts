@@ -1115,7 +1115,7 @@ describe("modern Wave completion suite shell", () => {
       });
     });
 
-    describe("a contract revised after a claimant's Wave completed (ADR-0196)", () => {
+    describe("a contract revised after a claimant's Wave completed (ADR-0197)", () => {
       const EARLY = "src/early.ts";
       const TYPES = "src/payload-types.ts";
       const TYPES_SOURCE = 'export type Payload = Readonly<{ kind: "won" }> | Readonly<{ kind: "lost" }>;\n';

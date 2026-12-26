@@ -10,7 +10,7 @@
  * return to revalidation, with that Wave's settled Distill Task when any
  * claimant does (ADR-0068 §7). A claimant in a completed Wave stays completed: the
  * next Wave Gate judges it by the new bytes before it freezes them, and the
- * current Wave repairs what fails (ADR-0196, `settled-claimants.ts`).
+ * current Wave repairs what fails (ADR-0197, `settled-claimants.ts`).
  *
  * Its Wave precondition (execute Phase, no live gate, no implementation
  * reservation or active attempt) is the one Task Reopening shares,

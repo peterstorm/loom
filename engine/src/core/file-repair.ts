@@ -2,7 +2,7 @@
  * How a file gets changed in the current Wave when no running Task may change
  * it: by the Task of that Wave that lists it, else by a Task added for it. It
  * is what an operator is told for a Problem Report (ADR-0178) and for settled
- * code that a revised contract breaks (ADR-0196).
+ * code that a revised contract breaks (ADR-0197).
  *
  * Pure.
  */

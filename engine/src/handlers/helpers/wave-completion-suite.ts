@@ -927,7 +927,7 @@ type SuiteContext = ProvenSuiteInputs & Readonly<{
 /**
  * What blocks a suite before it runs: a frozen path drifted, or the code
  * completed Waves settled does not hold to a contract revised since
- * (ADR-0196). Null when neither does. The second is judged only over undrifted
+ * (ADR-0197). Null when neither does. The second is judged only over undrifted
  * files, and its repairs wait for this gate, which must be abandoned first.
  */
 function blockedByContractFiles(repositoryRoot: CanonicalRepositoryRoot, graph: TaskGraph, before: ObservedWorkspace): BlockedSuite | null {
