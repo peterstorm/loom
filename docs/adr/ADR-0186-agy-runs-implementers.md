@@ -21,7 +21,8 @@ repository. Its hooks do enough, but it differs from `claude` in ways that decid
   password at `/dev/tty` waits for ever. `agy` stops a command by ending what is in that terminal's session.
 - **It reads its task from its input,** and cuts off a message above about 190 KB without saying so.
 - A result above about 10 KB is cut short, in the stream and in the hook, which names the file that holds it.
-- With `inheritCustomizations: false` it used no hooks, rules or `AGENTS.md` of the repository.
+- With `inheritCustomizations: false` it used no hooks, rules, plugins, MCP servers, `.gemini` settings or `AGENTS.md` of the
+  repository.
 
 ## Options Considered
 1. **The process of ADR-0184, with one translation per program (chosen).** What differs between the programs is how a call
