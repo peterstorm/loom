@@ -50,6 +50,7 @@ import {
 import { canonicalStructuralEquals, type DomainResult } from "./orchestration-contract";
 import { renderSourceSyntaxProblem, sourceSyntaxProblem, type SourceSyntaxProblem } from "./owner-verification/source-syntax";
 import { normalizePlanPath } from "./plan-path-match";
+import { settledTasks } from "./settled-claimants";
 import type { LeftPreparedName, SkeletonProblem } from "./skeleton/problems";
 import { installSkeletonRecords } from "./skeleton/records";
 import { renderSkeletonRevisionLines } from "./skeleton/status";
@@ -316,7 +317,7 @@ export function reviseAcceptanceContract(
       graph: revisedGraph,
       contract: contract.id,
       revision,
-      settledClaimantIds: Object.freeze(claimants.filter((task) => completedWaves.has(task.wave)).map(({ id }) => id)),
+      settledClaimantIds: Object.freeze(contractClaimants(contract, settledTasks(graph)).map(({ id }) => id)),
       refreshed: settledPaths(skeletons, "refreshed"),
       staleSkeletons: flaggedStalePaths(graph.skeletons ?? [], skeletons),
       bindingProblems: skeletons.bindingProblems,

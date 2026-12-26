@@ -20,6 +20,7 @@ import { testcaseAnchors } from "./acceptance-contract/anchor-rule";
 import { claims } from "./acceptance-contract/tasks";
 import { repairByAddedTask, repairInWave } from "./file-repair";
 import type { NonEmpty } from "./orchestration-contract/identity";
+import { normalizePlanPath } from "./plan-path-match";
 import { renderConformanceViolations } from "./skeleton/conformance";
 import { productionFiles } from "./skeleton/graph-view";
 import { conformanceScope, type ConformanceScope } from "./skeleton/scope";
@@ -32,28 +33,28 @@ export function settledTasks(graph: Pick<TaskGraph, "tasks" | "wave_gate_history
 }
 
 /** One settled Task's files as one revised contract judges them. */
-export type SettledScope = Readonly<{ task: Task; contract: string; scope: Extract<ConformanceScope, { kind: "owed" }> }>;
+export type SettledScope = Readonly<{
+  task: Task;
+  scope: Extract<ConformanceScope, { kind: "owed" }> & Readonly<{ contracts: readonly [AcceptanceContract] }>;
+}>;
 
-/** Every settled Task that owes a `revised` contract conformance, narrowed to that contract. */
+/** Every settled Task that owes a `revised` contract conformance, once for each such contract. */
 export function settledScopes(graph: TaskGraph): readonly SettledScope[] {
   const revised = (graph.acceptance_contracts ?? []).filter(({ freeze }) => freeze.state === "revised");
   return revised.flatMap((contract) => settledTasks(graph).flatMap((task): readonly SettledScope[] => {
-    const scope = conformanceScope(graph, task);
-    if (scope.kind === "not-owed" || !scope.contracts.some(({ id }) => id === contract.id)) return [];
-    const bindings = scope.bindings.filter((binding) => binding.contract === contract.id);
-    return [Object.freeze({ task, contract: contract.id, scope: Object.freeze({ ...scope, contracts: Object.freeze([contract] as const), bindings }) })];
+    const scope = conformanceScope(graph, task, [contract]);
+    return scope.kind === "not-owed" ? [] : [Object.freeze({ task, scope: Object.freeze({ ...scope, contracts: Object.freeze([contract] as const) }) })];
   }));
 }
 
 /** One settled file that breaks a revised contract's types. */
-export type SettledBreach = Readonly<{ contract: string; taskId: string; wave: number; path: string; violations: NonEmpty<ConformanceViolation> }>;
+export type SettledBreach = Readonly<{ contract: AcceptanceContract; task: Task; path: string; violations: NonEmpty<ConformanceViolation> }>;
 
-/** The breaches `conformance`, the verdict over `settled`'s files, holds. */
-export const settledBreaches = ({ task, contract }: SettledScope, conformance: ContractConformance): readonly SettledBreach[] =>
+/** The breaches `conformance`, the verdict over the settled scope's files, holds. */
+export const settledBreaches = ({ task, scope: { contracts: [contract] } }: SettledScope, conformance: ContractConformance): readonly SettledBreach[] =>
   match(conformance)
     .with({ kind: "not-owed" }, () => [])
-    .with({ kind: "judged" }, ({ violations }) =>
-      [...violations].map(([path, found]) => Object.freeze({ contract, taskId: task.id, wave: task.wave, path, violations: found })))
+    .with({ kind: "judged" }, ({ violations }) => [...violations].map(([path, found]) => Object.freeze({ contract, task, path, violations: found })))
     .exhaustive();
 
 /** How the current Wave changes `file`, which an earlier Wave settled. */
@@ -62,22 +63,46 @@ const settledRepair = (graph: TaskGraph, settledIn: number, file: string): strin
   return repairInWave(graph, wave, file) ?? repairByAddedTask(graph, wave, file);
 };
 
-/** One line per breached file, with its repair. Of the Tasks that settled one file, the last is named. */
+/** One line per file and contract it breaches, with its repair. Of the Tasks that settled one file, the last is named. */
 export function settledBreachLines(graph: TaskGraph, breaches: readonly SettledBreach[]): readonly string[] {
-  const last = new Map(breaches.map((breach) => [`${breach.contract} ${breach.path}`, breach]));
-  return [...last.values()].map(({ contract, taskId, wave, path, violations }) =>
-    `${contract}: ${renderConformanceViolations(path, violations)} (settled by ${taskId} in Wave ${wave}): ${settledRepair(graph, wave, path)}`);
+  const last = new Map(breaches.map((breach) => [`${breach.contract.id} ${normalizePlanPath(breach.path)}`, breach]));
+  return [...last.values()].map(({ contract, task, path, violations }) =>
+    `${contract.id}: ${renderConformanceViolations(path, violations)} (settled by ${task.id} in Wave ${task.wave}): ${settledRepair(graph, task.wave, path)}`);
 }
+
+/** Whether the files completed Waves settled conform to the contracts revised since; `unobservable` is no verdict. */
+export type SettledConformance =
+  | Readonly<{ kind: "clear" }>
+  | Readonly<{ kind: "breached"; lines: NonEmpty<string> }>
+  | Readonly<{ kind: "unobservable"; reason: string }>;
+
+/** Why the revised contracts cannot be frozen yet, or null when `found` is clear. */
+export const settledConformanceProblem = (found: SettledConformance): string | null =>
+  match(found)
+    .with({ kind: "clear" }, () => null)
+    .with({ kind: "breached" }, ({ lines }) =>
+      `code of completed Waves breaks a contract revised since, so the revision cannot be frozen:\n${lines.map((line) => `  - ${line}`).join("\n")}`)
+    .with({ kind: "unobservable" }, ({ reason }) => `the files completed Waves settled could not be judged against the revised contracts: ${reason}`)
+    .exhaustive();
 
 /** The anchors the failing testcases of `failure` decide. */
 const failingAnchors = (contract: AcceptanceContract, failure: Extract<AcceptanceFailure, { kind: "acceptance-not-green" }>): readonly string[] =>
   failure.testcases.flatMap(({ file, name }) =>
     testcaseAnchors(name, contract.acceptance.find(({ path }) => path === file)?.anchors ?? []));
 
+/** How the current Wave changes what `task` settled. */
+function claimantRepair(graph: TaskGraph, task: Task): string {
+  const files = productionFiles(graph, task);
+  return files.length === 0
+    ? "add a Task for the file that is wrong; this one lists no production file"
+    : `change the file that is wrong: ${files.map((file) => `${file}: ${settledRepair(graph, task.wave, file)}`).join("; ")}`;
+}
+
 /**
  * Who settled what the failing acceptance testcases of `failures` ask for: one
  * line per Task of a completed Wave that claimed one of their anchors, with the
- * repair of each of its files. Which file must change is the operator's to say.
+ * repair of each of its production files; a test file is not offered. Which file
+ * must change is the operator's to say.
  */
 export function settledClaimantLines(graph: TaskGraph, failures: readonly AcceptanceFailure[]): readonly string[] {
   return failures.flatMap((failure) => {
@@ -85,7 +110,6 @@ export function settledClaimantLines(graph: TaskGraph, failures: readonly Accept
     if (failure.kind !== "acceptance-not-green" || contract === undefined) return [];
     const anchors = failingAnchors(contract, failure);
     return settledTasks(graph).filter((task) => claims(contract, task, anchors)).map((task) =>
-      `${contract.id}: ${task.id} claimed it in completed Wave ${task.wave}. Abandon this Wave Gate run, then change the file that is wrong: ` +
-      productionFiles(graph, task).map((file) => `${file}: ${settledRepair(graph, task.wave, file)}`).join("; "));
+      `${contract.id}: ${task.id} claimed it in completed Wave ${task.wave}. Abandon this Wave Gate run, then ${claimantRepair(graph, task)}`);
   });
 }

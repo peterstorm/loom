@@ -32,11 +32,12 @@ import { StateManager } from "../../state-manager";
 import { attestationExitNote } from "../../core/attestation-mode";
 import { parseContractRevisionArgs, reviseAcceptanceContract, revisionOutcomeMessage, type ContractRevisionRequest } from "../../core/contract-revision";
 import type { FrozenPathObservations } from "../../core/acceptance-contract";
+import { settledConformanceProblem } from "../../core/settled-claimants";
 import { canonicalStructuralEquals, type DomainResult } from "../../core/orchestration-contract";
 import { observeAcceptanceContracts } from "../../orchestration/frozen-path-observation";
 import { probeRevision, type ProbeRevision, type RevisionProbe } from "../../orchestration/revision-collection-probe";
 import { refreshRevisedSkeletons } from "../../orchestration/skeleton-revision";
-import { settledConformanceRefusal } from "../../orchestration/settled-conformance-observation";
+import { observeSettledConformance } from "../../orchestration/settled-conformance-observation";
 import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 import { describeCause } from "../../utils/describe-cause";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../utils/workspace-digest";
@@ -89,8 +90,8 @@ const collectionNotice = (contract: string, { collection }: RevisionProbe): stri
 
 /** What the current Wave must repair before its gate can freeze the revision, or nothing. */
 function settledNotice(root: CanonicalRepositoryRoot, graph: TaskGraph): string {
-  const refusal = settledConformanceRefusal(root, graph);
-  return refusal === null ? "" : `The next Wave Gate cannot start yet: ${refusal}\n`;
+  const problem = settledConformanceProblem(observeSettledConformance(root, graph));
+  return problem === null ? "" : `The next Wave Gate cannot start yet: ${problem}\n`;
 }
 
 export function createReviseContractHandler(

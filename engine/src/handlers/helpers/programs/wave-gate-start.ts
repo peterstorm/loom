@@ -7,11 +7,12 @@
  */
 import { realpathSync } from 'node:fs';
 import { REVIEWER_PROTOCOL_V6 } from '../../../core/reviewer-contract';
-import { settledConformanceRefusal } from '../../../orchestration/settled-conformance-observation';
+import { observeSettledConformance } from '../../../orchestration/settled-conformance-observation';
 import { openRunDirectory, parseRunDirectoryReference, type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { admitWaveGateRegistration, successionPredecessorOf } from '../../../core/wave-gate-registration';
 import { TASK_GRAPH_PATH } from '../../../config';
 import { parseActiveWaveGateRegistration, registerActiveWaveGate, StateManager } from '../../../state-manager';
+import { settledConformanceProblem } from '../../../core/settled-claimants';
 import { deriveWaveStartReadiness } from '../../../core/wave-gate-checks';
 import { parseManifestedTaskGraph } from '../../../core/manifested-task-graph';
 import type { DomainResult } from '../../../core/orchestration-contract';
@@ -156,7 +157,7 @@ function preflightWaveCode(graph: TaskGraph, wave: number, waveTasks: readonly T
   }
   const seams = preflightWaveGateRuntimeSeams(graph, wave, process.cwd());
   if (seams.kind === "refused") return { ok: false, error: seams.message };
-  const settled = settledConformanceRefusal(process.cwd(), graph);
+  const settled = settledConformanceProblem(observeSettledConformance(process.cwd(), graph));
   return settled === null ? { ok: true, value: seams.deferrals } : { ok: false, error: `wave ${wave} cannot start its Wave Gate: ${settled}` };
 }
 

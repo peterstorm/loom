@@ -75,16 +75,20 @@ const frozenTypesContracts = (contracts: readonly AcceptanceContract[]): readonl
     return typesPath === null ? [] : [{ contract, typesPath }];
   });
 
-export function conformanceScope(graph: TaskGraph, task: Task): ConformanceScope {
+/** What `task` owes the contracts `judged`: every contract of the graph, unless a caller asks about some of them. */
+export function conformanceScope(
+  graph: TaskGraph,
+  task: Task,
+  judged: readonly AcceptanceContract[] = graph.acceptance_contracts ?? [],
+): ConformanceScope {
   const stamp = graph.export_bindings;
   if (stamp === undefined) return notOwed("pre-g2-graph");
   const exempt = exemption(task);
   if (exempt !== null) return notOwed(exempt);
-  const contracts = graph.acceptance_contracts ?? [];
-  const frozen = new Set(contracts.flatMap((contract) => frozenPaths(contract)).map(normalizePlanPath));
+  const frozen = new Set((graph.acceptance_contracts ?? []).flatMap((contract) => frozenPaths(contract)).map(normalizePlanPath));
   const candidates = productionFiles(graph, task).filter((path) => !frozen.has(normalizePlanPath(path)));
   const held = stamp.filter((binding) => candidates.some((path) => samePlanPath(path, binding.path)));
-  const inScope = frozenTypesContracts(contracts).filter(({ contract }) =>
+  const inScope = frozenTypesContracts(judged).filter(({ contract }) =>
     held.some((binding) => binding.contract === contract.id) || contractRole(contract, task, graph.tasks).kind === "claimant");
   const scopedContracts = inScope.map(({ contract }) => contract);
   if (!isNonEmpty(scopedContracts)) return notOwed("no-frozen-contract");

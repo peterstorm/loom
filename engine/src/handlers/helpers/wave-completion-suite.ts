@@ -31,11 +31,11 @@ import {
 import { parseJunitTestcasesUnder } from "../../core/report-run-root";
 import type { JunitTestcasesResult } from "../../core/structured-test-report";
 import { sha256Bytes } from "../../core/digest";
-import { settledClaimantLines } from "../../core/settled-claimants";
+import { settledClaimantLines, settledConformanceProblem } from "../../core/settled-claimants";
 import type { ArtifactDigest, DomainResult } from "../../core/orchestration-contract";
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
 import { observeAcceptanceContracts, observeFrozenDigests } from "../../orchestration/frozen-path-observation";
-import { settledConformanceRefusal } from "../../orchestration/settled-conformance-observation";
+import { observeSettledConformance } from "../../orchestration/settled-conformance-observation";
 import {
   FULL_TIER_LINT_CHECK_ID_TEXT,
   boundedFailureMessage,
@@ -925,14 +925,21 @@ type SuiteContext = ProvenSuiteInputs & Readonly<{
 }>;
 
 /**
- * Why no suite can prove the contracts by the files as they are, or null: a
- * frozen path drifted, or code a completed Wave settled breaks a contract
- * revised since (ADR-0196). The second is judged only over undrifted files.
+ * What blocks a suite before it runs: a frozen path drifted, or the code
+ * completed Waves settled does not hold to a contract revised since
+ * (ADR-0196). Null when neither does. The second is judged only over undrifted
+ * files, and its repairs wait for this gate, which must be abandoned first.
  */
-function contractFilesProblem(repositoryRoot: CanonicalRepositoryRoot, graph: TaskGraph): string | null {
+function blockedByContractFiles(repositoryRoot: CanonicalRepositoryRoot, graph: TaskGraph, before: ObservedWorkspace): BlockedSuite | null {
   const contracts = graph.acceptance_contracts ?? [];
   const drift = frozenPathDrift(contracts, observeFrozenDigests(repositoryRoot, frozenPathsToObserve(contracts)));
-  return drift.length > 0 ? renderFrozenPathDrift(drift) : settledConformanceRefusal(repositoryRoot, graph);
+  if (drift.length > 0) return blocked(before, ["artifact"], [], renderFrozenPathDrift(drift));
+  const settled = observeSettledConformance(repositoryRoot, graph);
+  const problem = settledConformanceProblem(settled);
+  if (problem === null) return null;
+  return settled.kind === "breached"
+    ? blocked(before, ["artifact"], [], `${problem}\nAbandon this Wave Gate run first; no command above is accepted while it is live.`)
+    : blocked(before, ["infrastructure"], [], problem);
 }
 
 /**
@@ -966,8 +973,8 @@ export async function ensureWaveCompletionSuite(
   const wave = registration.input.wave;
   if (wave === null) return blocked(before, ["authority"], [], "Wave Gate registration names no Wave");
   const expectation = graphAcceptanceExpectation(graph, wave);
-  const contractProblem = contractFilesProblem(repositoryRoot, graph);
-  if (contractProblem !== null) return blocked(before, ["artifact"], [], contractProblem);
+  const unfit = blockedByContractFiles(repositoryRoot, graph, before);
+  if (unfit !== null) return unfit;
   if (reusableReceipt(graph, before, expectation) !== null) return accepted("reused", before);
 
   if (graph.active_wave_completion_suite !== undefined) {

@@ -667,7 +667,7 @@ The next Wave Gate judges the contract green against the new bytes and re-record
 **Claimants in completed Waves.** Those Waves stay closed, and their Tasks stay `completed`. What they settled is judged by the new bytes instead ([ADR-0196](adr/ADR-0196-a-revised-contract-judges-what-completed-waves-settled.md)):
 
 - their acceptance tests are due, so the next gate runs them. A failure names each completed Task that claimed the test and the command that changes each of its files;
-- every settled file that is bound to the contract, or that a completed claimant lists, must conform to the new types file. While one does not, `start wave-gate` and the completion suite refuse with `code of completed Waves breaks a contract revised since`. The revision prints the same lines as soon as it is recorded.
+- the production files of each completed Task that claims the contract, or lists a file bound to it, must conform to the new types file, by the rules a settlement uses. While one does not, `start wave-gate` and the completion suite refuse with `code of completed Waves breaks a contract revised since`. The revision prints the same lines as soon as it is recorded.
 
 Repair each named file in the current Wave with the printed command, usually `helper orchestration add-task --sealed-file '<path>' …`. The refusal ends when the file conforms; there is nothing to mark as done. Add that Task before you dispatch the Wave's other Tasks: until the code is repaired, the project's tests may fail for all of them.
 

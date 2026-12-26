@@ -6,9 +6,12 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import reviseContract from "../../src/handlers/helpers/revise-contract";
-import { settledConformanceRefusal } from "../../src/orchestration/settled-conformance-observation";
+import { settledConformanceProblem } from "../../src/core/settled-claimants";
+import { observeSettledConformance } from "../../src/orchestration/settled-conformance-observation";
+import type { TaskGraph } from "../../src/types";
 import {
-  cleanupSkeletonRepos, graphOf, PATHS, skeletonRepo, TS_CONTRACT, TS_TYPES_TEXT, type SkeletonRepo,
+  canonicalSkeletonOf, cleanupSkeletonRepos, graphOf, PATHS, recordedSkeletons, seededRecord, sha256, skeletonRepo, TS_CONTRACT, TS_TYPES_TEXT,
+  type SkeletonRepo,
 } from "../fixtures/skeleton-repo";
 import { completedWaveGateFixture, protectedGraphFixture, satisfiedProof, taskFixture } from "../fixtures/task-lifecycle";
 
@@ -34,10 +37,10 @@ export const parseOrder: ParseOrderFn = (raw) => ({ id: raw, lines: [] });
 /** Freezes the `Currency` union that the settled helpers file declares too. */
 const TYPES_WITH_CURRENCY = `${TS_TYPES_TEXT}export type Currency = Readonly<{ code: "EUR" }> | Readonly<{ code: "USD" }> | Readonly<{ code: "DKK" }>;\n`;
 
-/** The skeleton fixture with Wave 2 completed over files that conform to CT-1 as it was frozen, and Wave 3 current. */
-function settledRepo(): SkeletonRepo {
-  const repo = skeletonRepo();
-  for (const [path, text] of Object.entries(CONFORMING)) repo.write(path, text);
+/** The skeleton fixture with Wave 2 completed over files that conform to CT-1 as it was frozen, but for the skeletons left `untouched`, and Wave 3 current. */
+function settledRepo(untouched: readonly string[] = []): SkeletonRepo {
+  const repo = skeletonRepo({ skeletons: untouched.map((path) => seededRecord(path, canonicalSkeletonOf(path))) });
+  for (const [path, text] of Object.entries(CONFORMING)) repo.write(path, untouched.includes(path) ? canonicalSkeletonOf(path) : text);
   repo.rewriteState((raw) => {
     const graph = protectedGraphFixture(raw);
     const settled = graph.tasks.map((task) => task.wave !== 2 ? task : taskFixture({
@@ -55,6 +58,8 @@ function settledRepo(): SkeletonRepo {
   repo.commit("Wave 2 settled");
   return repo;
 }
+
+const problemIn = (startPath: string, graph: TaskGraph): string | null => settledConformanceProblem(observeSettledConformance(startPath, graph));
 
 async function revise(repo: SkeletonRepo, types: string): Promise<string> {
   repo.write(TS_CONTRACT.types, types);
@@ -75,8 +80,8 @@ describe("settled files under a revised contract", () => {
   it("reads nothing while no contract is revised", () => {
     const repo = settledRepo();
     repo.remove(TS_CONTRACT.types);
-    expect(settledConformanceRefusal(repo.root, graphOf(repo))).toBeNull();
-    expect(settledConformanceRefusal(`${repo.root}/absent`, graphOf(repo))).toBeNull();
+    expect(problemIn(repo.root, graphOf(repo))).toBeNull();
+    expect(problemIn(`${repo.root}/absent`, graphOf(repo))).toBeNull();
   });
 
   it("revises a contract settled by a completed Wave, and says which files must change before the next gate", async () => {
@@ -95,9 +100,24 @@ describe("settled files under a revised contract", () => {
   it("asks nothing once the file conforms, whoever changed it", async () => {
     const repo = settledRepo();
     await revise(repo, TYPES_WITH_CURRENCY);
-    expect(settledConformanceRefusal(repo.root, graphOf(repo))).toContain(HELPERS_LINE);
+    expect(problemIn(repo.root, graphOf(repo))).toContain(HELPERS_LINE);
     repo.write(PATHS.tsHelpers, 'export type { Currency } from "./order-contract";\n');
-    expect(settledConformanceRefusal(repo.root, graphOf(repo))).toBeNull();
+    expect(problemIn(repo.root, graphOf(repo))).toBeNull();
+  });
+
+  it("reads the repository from any directory in it", async () => {
+    const repo = settledRepo();
+    await revise(repo, TYPES_WITH_CURRENCY);
+    expect(problemIn(`${repo.root}/src/order`, graphOf(repo))).toBe(problemIn(repo.root, graphOf(repo)));
+  });
+
+  it("refreshes a skeleton a completed Task left untouched, and judges the refreshed bytes", async () => {
+    const repo = settledRepo([PATHS.tsQuotes]);
+    const said = await revise(repo, TYPES_WITH_CURRENCY);
+    expect(said).toContain(`skeleton refreshed ${PATHS.tsQuotes} from the revised types`);
+    expect(recordedSkeletons(repo.rawState()).get(PATHS.tsQuotes)).toMatchObject({ origin: "revision", typesSha256: sha256(TYPES_WITH_CURRENCY), stale: null });
+    expect(graphOf(repo).tasks.find(({ id }) => id === "T4")?.status).toBe("completed");
+    expect(said).toContain(`CT-1: ${PATHS.tsQuotes}:\n  - quote: still unimplemented`);
   });
 
   it("says nothing more when every settled file still conforms", async () => {
@@ -111,7 +131,7 @@ describe("settled files under a revised contract", () => {
     await revise(repo, TYPES_WITH_CURRENCY);
     const graph = graphOf(repo);
     repo.remove(TS_CONTRACT.types);
-    expect(settledConformanceRefusal(repo.root, graph)).toContain("could not be judged against the revised contracts");
-    expect(settledConformanceRefusal(`${repo.root}/absent`, graph)).toMatch(/could not be judged against the revised contracts: .*the repository root/);
+    expect(problemIn(repo.root, graph)).toContain("could not be judged against the revised contracts");
+    expect(problemIn(`${repo.root}/absent`, graph)).toMatch(/could not be judged against the revised contracts: .*absent/);
   });
 });

@@ -119,7 +119,7 @@ const describeReport = ({ id, taskId, report }: ProblemReportRecord, fixedBefore
  * current Wave that lists it, else by the Task of a later Wave that does, which
  * is handed the report, or now by an added one.
  */
-function repairOf(graph: TaskGraph, wave: number, reportId: string, file: string): string {
+function repairOf(graph: TaskGraph, wave: number, reportId: ProblemReportRecord["id"], file: string): string {
   const inWave = repairInWave(graph, wave, file);
   if (inWave !== null) return inWave;
   const later = fileOwners(graph, file).find((task) => task.wave > wave);

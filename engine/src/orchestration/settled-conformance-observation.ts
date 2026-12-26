@@ -3,35 +3,34 @@
  * revised since (ADR-0196), read from the repository as it is now. Which files
  * those are, and what repairs one, is `core/settled-claimants.ts`.
  *
- * A graph with no such file reads nothing. A file or a types file that cannot
- * be read is an error, never a pass.
+ * A graph with no such file reads nothing. Each file is judged as a settlement
+ * judges it (`judgeOwedConformance`): a missing one is absent, so its bound
+ * exports are `deleted` and it breaks nothing else. A types file that does not
+ * read as a surface, and a file whose read fails, leave no verdict.
  */
 
-import type { DomainResult } from "../core/orchestration-contract";
-import { settledBreaches, settledBreachLines, settledScopes, type SettledBreach } from "../core/settled-claimants";
+import { isNonEmpty } from "../core/orchestration-contract";
+import { settledBreaches, settledBreachLines, settledScopes, type SettledBreach, type SettledConformance } from "../core/settled-claimants";
 import type { TaskGraph } from "../types";
+import { resolveCanonicalGitRepositoryRoot, workspaceFailureMessage } from "../utils/workspace-digest";
 import { judgeOwedConformance, resolveRepositoryRoot } from "./contract-conformance-observation";
 import { readRepositoryLeafNoFollow } from "./repository-leaf";
 
-/** One line per settled file that breaks a revised contract, with its repair. */
-function observeSettledConformance(root: string, graph: TaskGraph): DomainResult<readonly string[], string> {
+const unobservable = (reason: string): SettledConformance => Object.freeze({ kind: "unobservable", reason });
+
+/** The verdict over the repository that holds `startPath`, which may be any directory in it. */
+export function observeSettledConformance(startPath: string, graph: TaskGraph): SettledConformance {
   const scopes = settledScopes(graph);
-  if (scopes.length === 0) return { ok: true, value: [] };
-  const realRoot = resolveRepositoryRoot(root);
-  if (!realRoot.ok) return realRoot;
+  if (scopes.length === 0) return Object.freeze({ kind: "clear" });
+  const repository = resolveCanonicalGitRepositoryRoot(startPath);
+  const root = repository.ok ? resolveRepositoryRoot(repository.value) : { ok: false as const, error: workspaceFailureMessage(repository.error) };
+  if (!root.ok) return unobservable(root.error);
   const breaches: SettledBreach[] = [];
   for (const settled of scopes) {
-    const judged = judgeOwedConformance(realRoot.value, settled.scope, (path) => readRepositoryLeafNoFollow(realRoot.value, path));
-    if (!judged.ok) return judged;
+    const judged = judgeOwedConformance(root.value, settled.scope, (path) => readRepositoryLeafNoFollow(root.value, path));
+    if (!judged.ok) return unobservable(judged.error);
     breaches.push(...settledBreaches(settled, judged.value));
   }
-  return { ok: true, value: settledBreachLines(graph, breaches) };
-}
-
-/** Why no Wave Gate may freeze the revised contracts of `graph` yet, or null. */
-export function settledConformanceRefusal(root: string, graph: TaskGraph): string | null {
-  const observed = observeSettledConformance(root, graph);
-  if (!observed.ok) return `the files completed Waves settled could not be judged against the revised contracts: ${observed.error}`;
-  return observed.value.length === 0 ? null
-    : `code of completed Waves breaks a contract revised since, so the revision cannot be frozen:\n${observed.value.map((line) => `  - ${line}`).join("\n")}`;
+  const lines = settledBreachLines(graph, breaches);
+  return isNonEmpty(lines) ? Object.freeze({ kind: "breached", lines }) : Object.freeze({ kind: "clear" });
 }

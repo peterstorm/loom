@@ -1123,7 +1123,7 @@ describe("modern Wave completion suite shell", () => {
       const settledTask = (id: string, settled: Pick<Task, "file_list" | "spec_anchors"> & Readonly<{ proof: ReturnType<typeof satisfiedProof> }>): Task =>
         taskFixture({ id, description: id, agent: "code-implementer-agent", wave: 1, depends_on: [], status: "completed", review_status: "passed", ...settled });
 
-      /** Wave 1 also settled T0, the claimant of AS-003 over `early`; CT-1 was revised since and shares a types file. */
+      /** Wave 1 also settled T0, the claimant of AS-003 over `early`; CT-1 was revised since, and now declares a types file. */
       async function settledClaimant(mode: string, early: string): Promise<Fixture> {
         const f = contractFixture(mode, "after-revision");
         write(f.root, TYPES, TYPES_SOURCE);
@@ -1152,7 +1152,24 @@ describe("modern Wave completion suite shell", () => {
         expect(result, JSON.stringify(result)).toMatchObject({ ok: false, error: { diagnostic: { categories: ["artifact"], checkIds: [] } } });
         if (result.ok) return;
         expect(result.error.diagnostic.message).toContain("code of completed Waves breaks a contract revised since, so the revision cannot be frozen:\n  - CT-1: src/early.ts:");
+        expect(result.error.diagnostic.message).toMatch(/\nAbandon this Wave Gate run first; no command above is accepted while it is live\.$/u);
         expect(result.error.diagnostic.message).toContain(`(settled by T0 in Wave 1): helper orchestration add-task --sealed-file '${EARLY}'`);
+      });
+
+      it("blocks as infrastructure, and asks for no repair, when the settled files cannot be judged", async () => {
+        const f = await settledClaimant("junit:AS-001=pass,AS-002=fail,AS-003=pass", "export const early = 1;\n");
+        const unreadable = "export type Payload = {{{\n";
+        write(f.root, TYPES, unreadable);
+        await f.manager.update((graph) => ({
+          ...graph,
+          acceptance_contracts: graph.acceptance_contracts?.map((entry): AcceptanceContract => {
+            const paths = [{ path: TYPES, sha256: contentDigest(unreadable) }, { path: ACCEPTANCE_FILE, sha256: ACCEPTANCE_DIGEST }] as const;
+            return { ...entry, freeze: { state: "revised", paths }, revisions: entry.revisions.map((revision) => ({ ...revision, paths })) };
+          }),
+        }));
+        const result = await ensure(f);
+        expect(result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["infrastructure"], message: expect.stringContaining("could not be judged") } } });
+        expect(result.ok ? "" : result.error.diagnostic.message).not.toContain("Abandon");
       });
 
       it("accepts the suite once the settled file conforms and its acceptance test passes", async () => {

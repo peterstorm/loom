@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AcceptanceContract, AcceptanceFailure } from "../../src/core/acceptance-contract";
-import { settledBreachLines, settledBreaches, settledClaimantLines, settledScopes, settledTasks, type SettledBreach } from "../../src/core/settled-claimants";
+import { settledBreachLines, settledBreaches, settledClaimantLines, settledConformanceProblem, settledScopes, settledTasks, type SettledBreach } from "../../src/core/settled-claimants";
 import type { Task, TaskGraph } from "../../src/types";
 import { digest } from "../fixtures/acceptance-fixtures";
 import { completedWaveGateFixture, protectedGraphFixture, satisfiedProof, taskFixture } from "../fixtures/task-lifecycle";
@@ -43,8 +43,13 @@ const graph = (overrides: Partial<TaskGraph> = {}): TaskGraph => protectedGraphF
   ...overrides,
 });
 
-const breach = (taskId: string, path: string): SettledBreach =>
-  ({ contract: "CT-1", taskId, wave: 2, path, violations: [{ subject: "one", reason: "deleted", remedy: null }] });
+/** `taskId` of the fixture settled `path`, which breaks `contractId`. */
+const breach = (taskId: string, path: string, contractId = "CT-1"): SettledBreach => {
+  const settledBy = graph().tasks.find(({ id }) => id === taskId);
+  const broken = graph().acceptance_contracts?.find(({ id }) => id === contractId);
+  if (settledBy === undefined || broken === undefined) throw new Error("the fixture holds no such Task or contract");
+  return { contract: broken, task: settledBy, path, violations: [{ subject: "one", reason: "deleted", remedy: null }] };
+};
 
 describe("settledTasks", () => {
   it("are the Tasks of the completed Waves only", () => {
@@ -56,10 +61,16 @@ describe("settledTasks", () => {
 describe("settledScopes", () => {
   it("are the settled files a revised contract judges, narrowed to that contract", () => {
     const scopes = settledScopes(graph());
-    expect(scopes.map(({ task: { id }, contract: owed }) => [id, owed])).toEqual([["T3", "CT-1"], ["T4", "CT-1"]]);
-    expect(scopes[0]?.scope.contracts.map(({ id }) => id)).toEqual(["CT-1"]);
+    expect(scopes.map(({ task: { id }, scope }) => [id, ...scope.contracts.map((owed) => owed.id)])).toEqual([["T3", "CT-1"], ["T4", "CT-1"]]);
     expect(scopes[0]?.scope.bindings.map(({ path }) => path)).toEqual(["src/one.ts"]);
     expect(scopes[0]?.scope.files.map(({ path }) => path)).toEqual(["src/one.ts", "src/two.ts"]);
+  });
+
+  it("are one for each revised contract a settled Task owes", () => {
+    const both = graph({ acceptance_contracts: [contract("CT-1", "T1", "AS-001", "revised"), contract("CT-2", "T2", "AS-002", "revised")] });
+    expect(settledScopes(both).map(({ task: { id }, scope }) => [id, scope.contracts[0].id, scope.bindings.map(({ path }) => path)])).toEqual([
+      ["T3", "CT-1", ["src/one.ts"]], ["T4", "CT-1", ["src/one.ts"]], ["T3", "CT-2", ["src/two.ts"]],
+    ]);
   });
 
   it("are none while no contract is revised, or the graph stamps no bindings", () => {
@@ -87,6 +98,11 @@ describe("settledBreachLines", () => {
     ]);
   });
 
+  it("knows one file by either spelling, and names it once for each contract it breaks", () => {
+    const lines = settledBreachLines(graph(), [breach("T3", "src/one.ts"), breach("T4", "./src/one.ts"), breach("T3", "src/one.ts", "CT-2")]);
+    expect(lines.map((line) => line.split(" ").slice(0, 2).join(" ").split("\n")[0])).toEqual(["CT-1: ./src/one.ts:", "CT-2: src/one.ts:"]);
+  });
+
   it("names each file on its own line", () => {
     expect(settledBreachLines(graph(), [breach("T3", "src/one.ts"), breach("T3", "src/two.ts")])).toHaveLength(2);
   });
@@ -98,6 +114,16 @@ describe("settledBreachLines", () => {
   });
 });
 
+describe("settledConformanceProblem", () => {
+  it("is none when clear, and otherwise says whether code breaks the contract or could not be judged", () => {
+    expect(settledConformanceProblem({ kind: "clear" })).toBeNull();
+    expect(settledConformanceProblem({ kind: "breached", lines: ["one", "two"] })).toBe(
+      "code of completed Waves breaks a contract revised since, so the revision cannot be frozen:\n  - one\n  - two");
+    expect(settledConformanceProblem({ kind: "unobservable", reason: "EIO" })).toBe(
+      "the files completed Waves settled could not be judged against the revised contracts: EIO");
+  });
+});
+
 describe("settledClaimantLines", () => {
   const notGreen = (id: string, name: string): AcceptanceFailure =>
     ({ kind: "acceptance-not-green", contract: id, testcases: [{ file: `tests/${id}.acceptance.test.ts`, name }] });
@@ -106,6 +132,16 @@ describe("settledClaimantLines", () => {
     const add = (file: string) => `${file}: helper orchestration add-task --sealed-file '${file}' --description '<the change>' --reason '<why>'`;
     expect(settledClaimantLines(graph(), [notGreen("CT-1", "AS-001: holds")])).toEqual([
       `CT-1: T3 claimed it in completed Wave 2. Abandon this Wave Gate run, then change the file that is wrong: ${add("src/one.ts")}; ${add("src/two.ts")}`,
+    ]);
+  });
+
+  it("says a claimant that lists no production file has none to change", () => {
+    const base = graph();
+    const testsOnly = graph({
+      tasks: base.tasks.map((entry) => entry.id === "T3" ? task("T3", 2, "completed", ["AS-001", "AS-002"], ["tests/one.test.ts"]) : entry), export_bindings: [],
+    });
+    expect(settledClaimantLines(testsOnly, [notGreen("CT-1", "AS-001: holds")])).toEqual([
+      "CT-1: T3 claimed it in completed Wave 2. Abandon this Wave Gate run, then add a Task for the file that is wrong; this one lists no production file",
     ]);
   });
 

@@ -36,15 +36,16 @@ Task settles, and never again.
   left as they are. The outcome names the completed claimants.
 - **Acceptance tests.** Unchanged: the next gate runs every due test against the new bytes. When one fails, the refusal
   now also names each completed Task that claimed it, its Wave, and the command that changes each of its files.
-- **Conformance.** While a contract is `revised`, every file a completed Wave settled that owes it conformance is judged
-  against its types file, by the rules a settlement uses. It is derived from the files as they are, never stored
-  (`settled-claimants.ts`). Bound files count too, whether or not their Task claims an anchor.
+- **Conformance.** While a contract is `revised`, the production files of each completed Task that owes it conformance are
+  judged against its types file, by the rules a settlement uses: the Task claims the contract, or lists a file bound to
+  it. The verdict is derived from the files as they are, never stored (`settled-claimants.ts`).
 - **Where it holds.** `start wave-gate` refuses before it claims a run, and the completion suite refuses before it runs a
-  check. `revise-contract` prints the same lines once the revision is recorded. A file or types file that cannot be read
-  refuses as well.
+  check. `revise-contract` prints the same lines once the revision is recorded. A types file that does not read as one, or a
+  file whose read fails, gives no verdict and refuses as well. A missing file is judged as a settlement judges it: its
+  bound exports are deleted.
 - **Repair.** Each line gives the command: `add-task --sealed-file` for sealed code, or the current Wave's own Task when
-  it already lists the file. The added Task lists the file, so its own settlement judges it too. Nothing has to be
-  marked as done: the hold ends when the file conforms.
+  it already lists the file. Nothing has to be marked as done: the hold ends when the file conforms. When the file is bound
+  to the contract, the added Task's own settlement judges it too; for any other file the hold is the check.
 - **Skeletons.** A revision refreshes an untouched skeleton, whoever holds it. In a completed Wave that is a file its
   Task never had to fill, and the conformance judge sees the refreshed bytes.
 
@@ -57,4 +58,5 @@ Task settles, and never again.
 - The revised frozen bytes are reviewed only through the current Wave's Tasks. When none of them claims the contract, no
   reviewer is given the new bytes. This gap existed before.
 - Which completed claimants a revision judged is not recorded. It follows from the roster and the Wave history.
+- A settled file that nothing binds and the engine cannot parse is not found to break the types, as at a settlement.
 - A TaskGraph written before this decision needs no change.
