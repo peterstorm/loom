@@ -36,7 +36,7 @@ import {
 } from "./model-profiles";
 import { isRoutedPiThinkingLevel, type ModelRef, type RoutedPiThinkingLevel } from "./model-reference";
 import { NO_BACKEND_OBSERVATION, type BackendObservation } from "./backend-availability";
-import { isCliBackend, issuedCliRefusal } from "./cli-backend";
+import { byCliBackend, isCliBackend, issuedCliRefusal, type ByCliBackend } from "./cli-backend";
 import { describeServedModelUnknown, type ServedModelUnknownCause } from "./served-model-cause";
 import {
   chosenBackends,
@@ -88,8 +88,8 @@ export type RoutingWorkload = Readonly<{
   agent: string;
   /** The kind of work the child does, which a row of the session's choice may name. */
   work: WorkKind;
-  /** Why no CLI backend (`core/cli-backend.ts`) can do this work, or null when they can. */
-  cliRefusal: string | null;
+  /** Why each CLI backend (`core/cli-backend.ts`) cannot do this work, or null when it can. */
+  cliRefusals: ByCliBackend<string | null>;
 }>;
 
 /**
@@ -733,7 +733,7 @@ function singleTargetBinding(
 }
 
 /** Why `provider` can never take this child's work, or null when it can: only a CLI backend is limited so. */
-const unfitReason = (provider: string, { cliRefusal }: RoutingWorkload): string | null => isCliBackend(provider) ? cliRefusal : null;
+const unfitReason = (provider: string, { cliRefusals }: RoutingWorkload): string | null => isCliBackend(provider) ? cliRefusals[provider] : null;
 
 /** Why `provider` cannot take a launch of `model` now, or null when it can. */
 function unavailableReason(
@@ -968,14 +968,14 @@ const SUBAGENT_WORKLOAD = "subagent";
 /**
  * The workload the launcher matches rules against for a Loom Agent: its bare
  * catalog name and its profile. Loom routes a launch only for work it issues, so
- * `cliRefusal` is the answer for an issued request.
+ * `cliRefusals` are the answer for an issued request.
  */
 export const agentRoutingWorkload = (policy: AgentPolicy): RoutingWorkload => Object.freeze({
   workload: SUBAGENT_WORKLOAD,
   profile: policy.profile,
   agent: policy.agent,
   work: workKindOf(policy),
-  cliRefusal: issuedCliRefusal(policy.agent),
+  cliRefusals: byCliBackend(() => issuedCliRefusal(policy.agent)),
 });
 
 /** One Agent's launch under a routing context: its catalog binding and the binding Pi actually launches. */

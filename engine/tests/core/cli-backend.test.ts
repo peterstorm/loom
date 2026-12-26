@@ -29,8 +29,12 @@ describe("the CLI backends", () => {
   });
 
   it("write for a Task and for a document only, and run commands for all but an Agent that has files alone", () => {
-    expect(JUDGED_WORK.filter((work) => WORK_ALLOWS[work].writes)).toEqual(["implement", "document", "document-from-files"]);
-    expect(JUDGED_WORK.filter((work) => WORK_ALLOWS[work].commands)).toEqual(["implement", "read", "document"]);
+    expect(JUDGED_WORK.filter((work) => WORK_ALLOWS[work].writes)).toEqual(["implement", "document", "document-from-files", "interview"]);
+    expect(JUDGED_WORK.filter((work) => WORK_ALLOWS[work].commands)).toEqual(["implement", "read", "document", "interview"]);
+  });
+
+  it("ask the user in an interview alone", () => {
+    expect(JUDGED_WORK.filter((work) => WORK_ALLOWS[work].asks)).toEqual(["interview"]);
   });
 
   it("take the nearest effort each program accepts", () => {

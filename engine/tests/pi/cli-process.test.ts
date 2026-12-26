@@ -50,6 +50,17 @@ describe("running a CLI worker's process", () => {
     expect((await run(`setInterval(() => console.log("a"), 20)`, { limits: { ...AMPLE, totalMs: 500 } })).stopped).toBe("deadline");
   });
 
+  it("counts no time in which it waits for the user against any limit, and goes on counting after it", async () => {
+    const began = performance.now();
+    // It waits from 100 ms on, for `waitMs`.
+    const waitedMs = (waitMs: number) => () => Math.max(0, Math.min(performance.now() - began - 100, waitMs));
+    const quiet = `console.log("a"); setTimeout(() => console.log("b"), 900); setTimeout(() => {}, 1000)`;
+    const limits = { ...AMPLE, silenceMs: 400, totalMs: 700 };
+    const [held, shorter] = await Promise.all([run(quiet, { limits, waitedMs: waitedMs(60_000) }), run(quiet, { limits, waitedMs: waitedMs(100) })]);
+    expect([held.stopped, held.exitCode, held.stdout]).toEqual([null, 0, "a\nb\n"]);
+    expect(shorter.stopped).toBe("silent");
+  });
+
   it("ends one that gave its result and stays, which is no failure", async () => {
     const script = `console.log("result"); setInterval(() => {}, 1000)`;
     const end = await run(script, { onLine: () => "finished", limits: { ...AMPLE, finishMs: 200 } });

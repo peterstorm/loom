@@ -14,7 +14,7 @@ import { match } from "ts-pattern";
 import type { BashToolOutcome } from "../machine/harness-tool-call-types";
 import { WORK_ALLOWS, type JudgedWork } from "./cli-backend";
 import {
-  addedTo, bashSaid, toldEnd,
+  addedTo, bashSaid, CLI_QUESTION_TOOL, QUESTION_TOOL, toldEnd,
   type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildAct, type PiChildCall, type PiChildResult, type Returned, type Said,
 } from "./cli-child-dialect";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
@@ -30,21 +30,23 @@ export function agyToolsFor(work: JudgedWork): readonly (typeof AGY_CHILD_TOOLS)
 
 /** What Loom's own search server offers an `agy` that has no commands, for it has no search of its own. */
 const SEARCH_TOOLS = Object.freeze(["search", "list_files"] as const);
-/** The server's name in the plugin. */
+/** The names of our servers in the plugin: the one that searches, and the one that asks the user. */
 export const AGY_SEARCH_SERVER = "loom";
+export const AGY_QUESTION_SERVER = "user";
 /** The start of the name an agent of ours has, and its plugin; what follows is random. `agy` leaves out a tool whose whole name is longer than 64 characters. */
 export const AGY_AGENT_PREFIX = "loom-";
+const SERVER_TOOLS = Object.freeze([...SEARCH_TOOLS, CLI_QUESTION_TOOL] as const);
 /** `agy` calls a server's tool `mcp_<plugin>_<server>_<tool>`. */
-const SEARCH_TOOL_NAME = new RegExp(`^mcp_${AGY_AGENT_PREFIX}[0-9a-f-]+_${AGY_SEARCH_SERVER}_(${SEARCH_TOOLS.join("|")})$`, "u");
+const SERVER_TOOL_NAME = new RegExp(`^mcp_${AGY_AGENT_PREFIX}[0-9a-f-]+_(?:${AGY_SEARCH_SERVER}_(${SEARCH_TOOLS.join("|")})|${AGY_QUESTION_SERVER}_(${CLI_QUESTION_TOOL}))$`, "u");
 
 const BUILT_IN_TOOLS = Object.freeze([...AGY_CHILD_TOOLS, "manage_task"] as const);
-type AgyChildTool = (typeof BUILT_IN_TOOLS)[number] | (typeof SEARCH_TOOLS)[number];
+type AgyChildTool = (typeof BUILT_IN_TOOLS)[number] | (typeof SERVER_TOOLS)[number];
 
-/** The tool of ours that `agy` calls `name`, or null for any other. A search tool is known only by its full name. */
+/** The tool of ours that `agy` calls `name`, or null for any other. A server's tool is known only by its full name. */
 function childToolOf(name: unknown): AgyChildTool | null {
   if (typeof name !== "string") return null;
-  const searching = SEARCH_TOOL_NAME.exec(name)?.[1];
-  return BUILT_IN_TOOLS.find((tool) => tool === name) ?? SEARCH_TOOLS.find((tool) => tool === searching) ?? null;
+  const [, searching, asking] = SERVER_TOOL_NAME.exec(name) ?? [];
+  return BUILT_IN_TOOLS.find((tool) => tool === name) ?? SERVER_TOOLS.find((tool) => tool === (searching ?? asking)) ?? null;
 }
 
 const named = (toolName: string, input: UnknownRecord): DomainResult<PiChildAct, string> => success(Object.freeze({ toolName, input: Object.freeze(input) }));
@@ -78,6 +80,7 @@ function piInputOf(tool: AgyChildTool, args: UnknownRecord): DomainResult<PiChil
     })
     .with("search", () => named("grep", { pattern: args.pattern, path: args.path, glob: args.glob }))
     .with("list_files", () => named("find", { pattern: args.glob, path: args.path }))
+    .with(CLI_QUESTION_TOOL, () => named(QUESTION_TOOL, { questions: args.questions }))
     .with("manage_task", () => args.Action === "send_input"
       ? failure("what is typed into a running command cannot be judged: give the command its input when you start it")
       : named("manage_task", { action: args.Action, task: args.TaskId }))

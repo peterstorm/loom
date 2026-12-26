@@ -15,6 +15,7 @@ import { runClaudeTask } from "./claude-task";
 import { CLI_CHILD_LIMITS } from "./cli-child";
 import { CLI_LIMITS, type CliLimits } from "./cli-process";
 import { isGrantSpent, type CliTaskRun } from "./cli-task-run";
+import type { DialogsUntil } from "./question-desk";
 
 export type CliWorkerRequest = CliTask & Readonly<{
   backend: CliBackend;
@@ -23,6 +24,8 @@ export type CliWorkerRequest = CliTask & Readonly<{
   systemPrompt: string;
   cwd: string;
   signal: AbortSignal | undefined;
+  /** The dialogs of the session that starts the task; without them an Agent that asks the user is refused. */
+  dialogs?: DialogsUntil;
   onStep: (step: CliStep) => void;
 }>;
 
@@ -43,12 +46,12 @@ const advisory = (onStep: (step: CliStep) => void) => (step: CliStep): void => {
 const defaultLimits = (request: CliTaskRun["request"], backend: CliBackend): CliLimits => request.kind === "judged" ? CLI_CHILD_LIMITS[backend] : CLI_LIMITS;
 
 export async function runCliWorker(
-  { backend, agent, tools, task, model, thinking, systemPrompt, cwd, signal, onStep }: CliWorkerRequest,
+  { backend, agent, tools, task, model, thinking, systemPrompt, cwd, signal, dialogs, onStep }: CliWorkerRequest,
   limits?: CliLimits,
 ): Promise<CliWorkerResult> {
   const failed = (error: string, backendFailed: boolean): CliWorkerResult =>
     cliWorkerResult({ backend, end: { kind: "failed", outcome: "failed", error }, model, backendFailed });
-  const request = cliRequestOf({ agent, tools, task }, { backend, cwd });
+  const request = cliRequestOf({ agent, tools, task }, { backend, cwd, hasUser: dialogs !== undefined });
   if (request.kind === "refused") return failed(`${backend} cannot run this task: ${request.reason}`, false);
   if (signal?.aborted) return abortedCliWorkerResult(backend, model);
   let ranCommand = false;
@@ -60,7 +63,7 @@ export async function runCliWorker(
   // As for a Pi child, a judged task goes to no other backend once a command may have changed something, or its write grant is spent.
   const mayStartOver = (): boolean => request.kind !== "judged" || (!ranCommand && !isGrantSpent(request));
   try {
-    const result = await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits: limits ?? defaultLimits(request, backend), signal, onStep: watch });
+    const result = await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits: limits ?? defaultLimits(request, backend), signal, dialogs, onStep: watch });
     return Object.freeze({ ...result, backendFailed: result.backendFailed && mayStartOver() });
   } catch (cause) {
     return failed(cause instanceof Error ? cause.message : String(cause), mayStartOver());

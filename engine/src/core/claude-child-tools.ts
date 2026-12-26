@@ -11,22 +11,27 @@
 
 import { match } from "ts-pattern";
 import { WORK_ALLOWS, type JudgedWork } from "./cli-backend";
-import { addedTo, bashSaid, SILENT_HOOK, toldEnd, type AskedPermission, type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildAct, type PiChildCall, type PiChildResult, type Returned, type Said } from "./cli-child-dialect";
+import { addedTo, bashSaid, CLI_QUESTION_TOOL, QUESTION_TOOL, SILENT_HOOK, toldEnd, type AskedPermission, type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildAct, type PiChildCall, type PiChildResult, type Returned, type Said } from "./cli-child-dialect";
 import { claudeBashOutcome, claudeToolResult, isClaudeToolFailure, type ClaudeToolPayload } from "./harness-tool-call";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { isRecord, type UnknownRecord } from "./plain-record";
 
-/** The tools of a judged `claude`: each has a tool of Pi that the extension knows. */
+/** The tools of a judged `claude` that are its own: each has a tool of Pi that the extension knows. */
 export const CLAUDE_CHILD_TOOLS = Object.freeze(["Read", "Grep", "Glob", "Edit", "Write", "Bash"] as const);
-export type ClaudeChildTool = (typeof CLAUDE_CHILD_TOOLS)[number];
 
-/** The tools it is given for its work. */
-export function claudeToolsFor(work: JudgedWork): readonly ClaudeChildTool[] {
+/** The server that gives `claude` the tool to ask the user with, which has none without a terminal. */
+export const CLAUDE_QUESTION_SERVER = "loom";
+/** What `claude` calls that server's tool. */
+export const CLAUDE_QUESTION_TOOL = `mcp__${CLAUDE_QUESTION_SERVER}__${CLI_QUESTION_TOOL}` as const;
+export type ClaudeChildTool = (typeof CLAUDE_CHILD_TOOLS)[number] | typeof CLAUDE_QUESTION_TOOL;
+
+/** The tools of its own that it is given for its work. */
+export function claudeToolsFor(work: JudgedWork): readonly (typeof CLAUDE_CHILD_TOOLS)[number][] {
   const { writes, commands } = WORK_ALLOWS[work];
   return CLAUDE_CHILD_TOOLS.filter((tool) => tool === "Bash" ? commands : writes || (tool !== "Edit" && tool !== "Write"));
 }
 
-const isChildTool = (name: string): name is ClaudeChildTool => (CLAUDE_CHILD_TOOLS as readonly string[]).includes(name);
+const isChildTool = (name: string): name is ClaudeChildTool => name === CLAUDE_QUESTION_TOOL || (CLAUDE_CHILD_TOOLS as readonly string[]).includes(name);
 
 const named = (toolName: string, input: UnknownRecord): DomainResult<PiChildAct, string> => success(Object.freeze({ toolName, input: Object.freeze(input) }));
 
@@ -41,6 +46,7 @@ function piInputOf(tool: ClaudeChildTool, input: UnknownRecord): DomainResult<Pi
     .with("Edit", () => onFile("edit", { edits: [{ oldText: input.old_string, newText: input.new_string }] }))
     .with("Grep", () => named("grep", { pattern: input.pattern, path: input.path }))
     .with("Glob", () => named("find", { pattern: input.pattern, path: input.path }))
+    .with(CLAUDE_QUESTION_TOOL, () => named(QUESTION_TOOL, { questions: input.questions }))
     .with("Bash", () => {
       if (typeof input.command !== "string") return failure("Bash names no command");
       // Nothing would tell how such a command ended.
@@ -94,7 +100,11 @@ function claudeResultAnswer(event: "PostToolUse" | "PostToolUseFailure", own: Pi
     : Object.freeze({ exit: 0, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: added } }), stderr: "" });
 }
 
-const textOf = (response: unknown): string => typeof response === "string" ? response : JSON.stringify(response) ?? "";
+/** What a tool gave back, as text: a server's tool gives a list of its parts. */
+const textOf = (response: unknown): string => {
+  if (typeof response === "string") return response;
+  return Array.isArray(response) ? textIn(response) : JSON.stringify(response) ?? "";
+};
 
 type CallSaid = ReturnType<typeof bashSaid>;
 

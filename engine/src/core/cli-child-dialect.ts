@@ -69,12 +69,18 @@ export type ChildTurn =
   | Readonly<{ kind: "assistant"; said: readonly Said[] }>
   | Readonly<{ kind: "returned"; results: readonly Returned[] }>;
 
+/** Pi's tool that asks the user, which is also what a question of a CLI program is judged as. */
+export const QUESTION_TOOL = "AskUserQuestion";
+/** Its name on the server a CLI program gets it from. `agy` leaves out a tool whose whole name is longer than 64 characters, and puts 47 before it. */
+export const CLI_QUESTION_TOOL = "ask_user";
+
 const isWriting = ({ toolName }: PiChildAct): boolean => toolName === "edit" || toolName === "write";
 
 /** Why a call is none of `work`, or null when it is. The program was given no tool for it, and may make it all the same. */
 export function outsideWork(call: PiChildCall, work: JudgedWork): string | null {
-  const { writes, commands } = WORK_ALLOWS[work];
+  const { writes, commands, asks } = WORK_ALLOWS[work];
   if (isWriting(call) && !writes) return "this Agent only reads";
+  if (call.toolName === QUESTION_TOOL && !asks) return "this Agent asks the user nothing";
   return call.toolName === "bash" && !commands ? "this Agent runs no commands" : null;
 }
 

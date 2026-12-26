@@ -58,13 +58,13 @@ describe("a task with no issued request", () => {
 });
 
 describe("what a backend can usually do for an Agent", () => {
-  it("is open to exactly these installed Loom Agents: those that write code, plan without asking the user, review, or answer an issued request", () => {
+  it("is open to exactly these installed Loom Agents: those that write code, plan, review, or answer an issued request", () => {
     for (const backend of CLI_BACKENDS) {
       const open = Object.keys(AGENT_CATALOG).filter((agent) => usualCliRefusal({ agent, tools: installedTools(agent) }, backend) === null);
       expect(open.sort()).toEqual([
-        "adr-writer-agent", "arch-designer-agent", "arch-judge-agent", "architecture-tech-lead", "brainstorm-agent", "code-implementer-agent", "code-reviewer", "code-simplifier", "comment-analyzer", "decompose-agent",
+        "adr-writer-agent", "arch-designer-agent", "arch-interviewer-agent", "arch-judge-agent", "architecture-agent", "architecture-tech-lead", "brainstorm-agent", "clarify-agent", "code-implementer-agent", "code-reviewer", "code-simplifier", "comment-analyzer", "decompose-agent",
         "distill-agent", "frontend-agent", "java-test-agent", "plan-alignment-agent", "pr-test-analyzer", "review-verifier-agent", "security-agent", "security-verifier-agent",
-        "silent-failure-hunter", "spec-check-invoker", "ts-test-agent", "type-design-analyzer",
+        "silent-failure-hunter", "spec-check-invoker", "specify-agent", "ts-test-agent", "type-design-analyzer",
       ]);
     }
   });
@@ -94,12 +94,30 @@ describe("an Agent that writes a document", () => {
       expect(refusalOf(asked(agent, "Write it down."))).toBe(`${agent} writes a document, and this task holds no permission of a Loom run to write one`);
   });
 
-  it("is refused when it interviews the user, with a permission too", () => {
-    for (const agent of ["specify-agent", "clarify-agent", "architecture-agent", "arch-interviewer-agent"]) {
-      const reason = `${agent} asks the user questions, which needs a Pi session`;
-      expect(refusalOf(asked(agent))).toBe(reason);
-      expect(usualCliRefusal({ agent, tools: installedTools(agent) }, "claude")).toBe(reason);
-    }
+  describe("that interviews the user first", () => {
+    const INTERVIEWERS = ["specify-agent", "clarify-agent", "architecture-agent", "arch-interviewer-agent"];
+
+    it("runs on either program where a question reaches the user, and nowhere else", () => {
+      for (const agent of INTERVIEWERS) for (const backend of CLI_BACKENDS) {
+        expect(judge(asked(agent), { backend, cwd: "/repo", hasUser: true })).toEqual({ kind: "judged", work: "interview" });
+        for (const place of [null, { backend, cwd: "/repo" }, { backend, cwd: "/repo", hasUser: false }])
+          expect(refusalOf(asked(agent), place)).toBe(`${agent} asks the user questions, and only loom_interactive_subagent can put them to the user`);
+      }
+    });
+
+    it("needs its permission there too", () => {
+      expect(refusalOf(asked("specify-agent", "Ask."), { backend: "claude", cwd: "/repo", hasUser: true })).toContain("holds no permission of a Loom run");
+    });
+
+    it("gets no commands its definition does not give it, so without them it is refused", () => {
+      const reason = "specify-agent asks the user questions but may run no commands, which no work on this backend is for";
+      expect(refusalOf({ ...asked("specify-agent"), tools: ["read", "write"] }, { backend: "agy", cwd: "/repo", hasUser: true })).toBe(reason);
+      expect(usualCliRefusal({ agent: "specify-agent", tools: ["read", "write"] }, "agy")).toBe(reason);
+    });
+  });
+
+  it("gains nothing from a user it does not ask", () => {
+    expect(judge(asked("brainstorm-agent"), { backend: "claude", cwd: "/repo", hasUser: true })).toEqual({ kind: "judged", work: "document" });
   });
 });
 

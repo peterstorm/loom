@@ -9,6 +9,7 @@ import type { CliBackend } from "../engine/src/core/cli-backend";
 import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
 import type { CliWorkerEnd } from "../engine/src/core/worker-result";
 import { runCliProcess, type CliLimits, type CliLineShows, type CliProcessEnd } from "./cli-process";
+import { openQuestionDesk, type DialogsUntil } from "./question-desk";
 import { PI_SUBAGENT_ENV } from "./subagent-process";
 
 const HOST = fileURLToPath(new URL("./cli-child-host.ts", import.meta.url));
@@ -26,6 +27,8 @@ export const CLI_CHILD_LIMITS: Readonly<Record<CliBackend, CliLimits>> = Object.
 export type CliChildRequest = Omit<CliChildJob, "directory"> & Readonly<{
   limits: CliLimits;
   signal?: AbortSignal;
+  /** How a program that asks the user reaches them. */
+  dialogs?: DialogsUntil;
   /** One line of the program's own stream. */
   onLine: (line: string) => CliLineShows;
 }>;
@@ -37,7 +40,13 @@ export async function runCliChild(request: CliChildRequest): Promise<CliChildEnd
   if (request.work === "implement" && projectOfAgentWorktree(request.cwd) === null) throw new Error(`${request.backend} writes only in an attempt's own worktree, and ${request.cwd} is none`);
   const directory = mkdtempSync(join(tmpdir(), "loom-cli-child-"));
   try {
-    return await runHost(request, directory);
+    if (request.dialogs === undefined) return await runHost(request, directory);
+    const desk = await openQuestionDesk(directory, request.dialogs);
+    try {
+      return await runHost(request, directory, desk.waitedMs);
+    } finally {
+      await desk.close();
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -47,7 +56,7 @@ const unreported = (backend: string, { spawnError }: CliProcessEnd): CliChildRep
   ? { kind: "fault", reason: `the process that judges ${backend} ended without a report` }
   : { kind: "unable", reason: `bun, which judges ${backend}, could not be started: ${spawnError}` });
 
-async function runHost({ limits, signal, onLine, ...job }: CliChildRequest, directory: string): Promise<CliChildEnd> {
+async function runHost({ limits, signal, onLine, dialogs: _dialogs, ...job }: CliChildRequest, directory: string, waitedMs?: () => number): Promise<CliChildEnd> {
   let report: CliChildReport | null = null;
   const end = await runCliProcess({
     command: "bun",
@@ -58,6 +67,7 @@ async function runHost({ limits, signal, onLine, ...job }: CliChildRequest, dire
     limits,
     endsItsOwn: true,
     ...(signal === undefined ? {} : { signal }),
+    ...(waitedMs === undefined ? {} : { waitedMs }),
     onLine: (line) => {
       report = parseCliChildReport(line) ?? report;
       if (report !== null) return "finished";

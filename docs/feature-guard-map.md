@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 224 docs incl. **195 ADRs** (index test-enforced) | — |
+| `docs/` | 225 docs incl. **196 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1363,7 +1363,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (195 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (196 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1948,7 +1948,9 @@ claim-shell, graph, lifecycle, marker-expansion, preparation, reservation},
 reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission
 machinery (emission-{tool,readiness,readiness-gate,readiness-protocol,
-readiness-sequence,launch-bridge}, interactive-{rpc,subagent}); capability machinery
+readiness-sequence,launch-bridge}, interactive-{rpc,subagent}); questions to the user (user-questions —
+their rules and dialogs, ask-user-question — the Pi tool; ADR-0198: cli-interview, question-desk, question-server.mjs —
+the same for a CLI program); capability machinery
 (write-grant, child-write-grant, cleanup-actions, session-shutdown); evidence
 (evidence-recorder — child → parent ledger under its grant's epoch; red-then-green-feedback —
 the in-flight I6 refusal and notice for the attempt the grant names, ADR-0124); review machinery
@@ -1957,7 +1959,7 @@ the in-flight I6 refusal and notice for the attempt the grant names, ADR-0124); 
 both markers, in that order, in one all-or-nothing stage (spawn-marker-expansion) before
 admission, over the one Spawn Mode the admission parses;
 rules-gate — twin of the Claude hook over one core,
-lint-coverage — twin over one shell, ask-user-question, resources, session-model-env,
+lint-coverage — twin over one shell, resources, session-model-env,
 tool-input, transcript-adapter — the one Pi transcript projection: messages →
 `HarnessToolCall`s paired with results through core/harness-tool-call's Pi vocabulary,
 folded into write targets and structured test evidence; no regex fallback).

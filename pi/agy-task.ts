@@ -20,6 +20,7 @@ import {
   AGY_WORKER_SEARCH_TOOL,
 } from "../engine/src/core/agy-worker-receipt";
 import { heldOutage, type CliOutage, type CliStep, type JudgedWork } from "../engine/src/core/cli-backend";
+import { CLI_QUESTION_TOOL, QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { abortedCliWorkerResult, cliWorkerResult, type CliWorkerEnd, type CliWorkerResult } from "../engine/src/core/worker-result";
 import { cliProgram, programPath } from "../engine/src/utils/cli-login";
 import { agyLineShows, agyStepOf, agyWorkerResult, globalAgyRefusal, promptArgument, runAgyWorker, type AgyProgress, type AgyWorkerResult } from "./agy-worker";
@@ -29,7 +30,7 @@ import { withAgyWorkerWorkspace, type AgyWorkspace } from "./agy-workspace";
 import { isUnable, judgedEnd, runCliChild } from "./cli-child";
 import { cliEnvironment, runCliProcess } from "./cli-process";
 import { cliWorkerBriefText, deliverCliWorkerBrief, type CliWorkerBrief } from "./cli-worker-brief";
-import { isGrantSpent, type AnsweringTaskRun, type CliTaskRun, type JudgedTaskRun } from "./cli-task-run";
+import { isGrantSpent, QUESTION_NOTE, type AnsweringTaskRun, type CliTaskRun, type JudgedTaskRun } from "./cli-task-run";
 
 /** Deny rules win over allow rules, so MCP is allowed for the worker's own server and otherwise left unanswered, which headless `agy` refuses. */
 export const READ_ONLY_AGY_SETTINGS = Object.freeze({
@@ -148,9 +149,12 @@ const COMMAND_NOTE = "with no terminal and nothing to read from. One that takes 
 
 const DOCUMENT_NOTE = "You may write only below the folders your task names for its document; a write anywhere else is refused.";
 
+const AUTHOR_NOTE = "Where these instructions name read, edit, write or bash, use those, " +
+  `and where they name grep, find or ls, run a command. Give every tool absolute paths. Each command starts in the folder you were started in, ${COMMAND_NOTE} ${DOCUMENT_NOTE}`;
+
 const JUDGED_TOOL_NOTE: Readonly<Record<JudgedWork, string>> = Object.freeze({
-  document: "Your tools are read_file, edit_file, write_file and run_command, and nothing else: where these instructions name read, edit, write or bash, use those, " +
-    `and where they name grep, find or ls, run a command. Give every tool absolute paths. Each command starts in the folder you were started in, ${COMMAND_NOTE} ${DOCUMENT_NOTE}`,
+  document: `Your tools are read_file, edit_file, write_file and run_command, and nothing else. ${AUTHOR_NOTE}`,
+  interview: `Your tools are read_file, edit_file, write_file and run_command, one of Loom's that asks the user (its name ends in _${CLI_QUESTION_TOOL}), and nothing else. Where these instructions name ${QUESTION_TOOL}, use the last: ${QUESTION_NOTE} ${AUTHOR_NOTE}`,
   "document-from-files": "Your tools are read_file, edit_file and write_file, and two of Loom's: one that searches the project's text (its name ends in _search) and one that lists its files (_list_files). " +
     "Where these instructions name read, edit or write, use the first three, for grep the search and for find or ls the list. Give every tool absolute paths. " +
     `You run no commands and start no subagents. ${DOCUMENT_NOTE}`,
@@ -167,10 +171,10 @@ const JUDGED_TOOL_NOTE: Readonly<Record<JudgedWork, string>> = Object.freeze({
  * would come here again, so an `agy` that never got to work counts as out for a while. A
  * reader's task goes on at once, and another model may well work here.
  */
-async function runJudged({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: JudgedTaskRun): Promise<CliWorkerResult> {
+async function runJudged({ request, model, effort, systemPrompt, task, cwd, limits, signal, dialogs, onStep }: JudgedTaskRun): Promise<CliWorkerResult> {
   const showStep = stepReader(onStep, (text) => text);
   const ended = await runCliChild({
-    backend: "agy", work: request.work, task, model, effort, limits,
+    backend: "agy", work: request.work, task, model, effort, limits, ...(dialogs === undefined ? {} : { dialogs }),
     systemPrompt: [systemPrompt.trim(), JUDGED_TOOL_NOTE[request.work]].filter((part) => part !== "").join("\n\n"),
     cwd: realpathSync.native(cwd),
     onLine: (line) => {

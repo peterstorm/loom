@@ -7,7 +7,8 @@
  * outages the subagent launcher recorded for it, and what the operator chose
  * for this session with `/backends` (`core/session-backends.ts`). The launcher
  * reads the same facts from the same places, so Loom and the launcher pick the
- * same backend. This module parses the launcher's outage file, which is wire data.
+ * same backend. This module parses the launcher's outage file, which is wire data, and
+ * says what it holds after an interview met an outage, which Loom starts itself.
  */
 
 import { NO_SESSION_BACKENDS, type SessionBackends } from "./session-backends";
@@ -69,4 +70,12 @@ export function parseBackendOutages(raw: string | null, now: number): Readonly<R
     const outage = parseOutage(value, now);
     return provider === "" || outage === null ? [] : [[provider, outage]];
   })));
+}
+
+/** The outage file with one more outage in it. A provider keeps the outage that ends last, as in the launcher, so a short one never cuts a long one short. */
+export function backendOutagesWith(raw: string | null, provider: string, outage: BackendOutage, now: number): string {
+  const outages = parseBackendOutages(raw, now);
+  const known = Object.hasOwn(outages, provider) ? outages[provider] : undefined;
+  const kept = known !== undefined && known.until >= outage.until ? known : { reason: outage.reason, until: outage.until };
+  return `${JSON.stringify({ schemaVersion: 1, outages: { ...outages, [provider]: kept } }, null, 2)}\n`;
 }

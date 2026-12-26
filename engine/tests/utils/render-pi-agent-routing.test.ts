@@ -240,7 +240,7 @@ describe("routing-aware Pi agent rendering", () => {
           const parentRef = parseModelRef(`${provider}/${model}`);
           if (!parentRef.ok) return;
           const ref = parentRef.value;
-          const resolved = resolveEffectivePiBinding(declared, routing(ref, config), { workload: "subagent", profile: "general-review", agent, work: "review", cliRefusal: null });
+          const resolved = resolveEffectivePiBinding(declared, routing(ref, config), { workload: "subagent", profile: "general-review", agent, work: "review", cliRefusals: { agy: null, claude: null } });
           if (!resolved.ok) throw new Error(resolved.error.message);
           const effective = resolved.value;
           const inherits = effective.provider !== declared.provider || effective.model !== declared.model;

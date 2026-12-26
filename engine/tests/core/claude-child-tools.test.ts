@@ -15,7 +15,7 @@ const failed = (tool: string, input: object, error: string, is_interrupt = false
 
 it("gives each work the tools to write or to run commands only when it may", () => {
   expect(claudeToolsFor("implement")).toEqual(CLAUDE_CHILD_TOOLS);
-  expect(claudeToolsFor("document")).toEqual(CLAUDE_CHILD_TOOLS);
+  for (const work of ["document", "interview"] as const) expect(claudeToolsFor(work)).toEqual(CLAUDE_CHILD_TOOLS);
   expect(claudeToolsFor("read")).toEqual(["Read", "Grep", "Glob", "Bash"]);
   expect([...claudeToolsFor("document-from-files")].sort()).toEqual(["Edit", "Glob", "Grep", "Read", "Write"]);
 });
@@ -56,6 +56,7 @@ describe("claudeChildCall", () => {
     expect(said("Bash", { command: "npm test", description: "Test" })).toEqual(["bash", { command: "npm test" }]);
     expect(said("Grep", { pattern: "x", path: "src" })).toEqual(["grep", { pattern: "x", path: "src" }]);
     expect(said("Glob", { pattern: "*.ts" })).toEqual(["find", { pattern: "*.ts" }]);
+    expect(said("mcp__loom__ask_user", { questions: [{ header: "Colour" }] })).toEqual(["AskUserQuestion", { questions: [{ header: "Colour" }] }]);
   });
 
   it.each([
@@ -98,6 +99,14 @@ describe("claudeChildResult", () => {
     expect(read(failed("Edit", { file_path: "a" }, "no match"))).toMatchObject({ isError: true, content: [{ text: "no match" }] });
     expect(read({ ...pre("Edit", { file_path: "a" }), hook_event_name: "PostToolUse", tool_response: { success: false } })).toMatchObject({ isError: true });
     expect(read({ ...pre("Edit", { file_path: "a" }), hook_event_name: "PostToolUse", tool_response: { filePath: "a" } })).toMatchObject({ isError: false });
+  });
+
+  it("reads the parts of a server's answer as the text they are, and any other answer as it stands", () => {
+    const said = (tool: string, input: object, tool_response: unknown) => value(claudeChildResult({ ...pre(tool, input), hook_event_name: "PostToolUse", tool_response }));
+    expect(said("mcp__loom__ask_user", { questions: [] }, [{ type: "text", text: "Colour: Teal" }, { type: "text", text: "Parts: Api" }]))
+      .toMatchObject({ toolName: "AskUserQuestion", content: [{ text: "Colour: Teal\nParts: Api" }], isError: false });
+    expect(said("Read", { file_path: "a" }, { file: "a" }).content).toEqual([{ type: "text", text: '{"file":"a"}' }]);
+    expect(said("Read", { file_path: "a" }, "plain").content).toEqual([{ type: "text", text: "plain" }]);
   });
 
   it("refuses a result of a call it would have refused", () => {

@@ -36,13 +36,16 @@ function judgedObstacle(work: JudgedWork, backend: CliBackend | undefined): stri
   return backend === "agy" ? agyWorkObstacle(work, process.env) : null;
 }
 
+/** Why the backend at `place` cannot do `task` on this machine now, or null when it can. */
+export function cliTaskRefusal(task: CliTask, place: CliPlace | null): string | null {
+  const request = cliRequestOf(task, place);
+  if (request.kind === "refused") return request.reason;
+  return request.kind === "judged" ? judgedObstacle(request.work, place?.backend) : null;
+}
+
 const PORT: CliWorkerPort = Object.freeze({
   signedIn: (provider) => isCliBackend(provider) && isCliSignedIn(provider, process.env),
-  refusal: (task, place) => {
-    const request = cliRequestOf(task, place ?? null);
-    if (request.kind === "refused") return request.reason;
-    return request.kind === "judged" ? judgedObstacle(request.work, place?.backend) : null;
-  },
+  refusal: (task, place) => cliTaskRefusal(task, place ?? null),
   usualRefusal: usualCliRefusal,
   run: (request) => runCliWorker(request),
 });

@@ -2,8 +2,9 @@
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { claudeDialect, claudeToolsFor } from "../engine/src/core/claude-child-tools";
+import { CLAUDE_QUESTION_SERVER, CLAUDE_QUESTION_TOOL, claudeDialect, claudeToolsFor } from "../engine/src/core/claude-child-tools";
 import { WORK_ALLOWS, type JudgedWork } from "../engine/src/core/cli-backend";
+import { CLI_QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { claudeCouldNotRun, claudeRunOf, parseClaudeLine } from "../engine/src/core/claude-worker-stream";
 import { restoreSpilledOutput } from "../engine/src/handlers/post-tool-use/record-evidence";
 import { cliProgram } from "../engine/src/utils/cli-login";
@@ -11,6 +12,7 @@ import { commonClaudeArgs, type ClaudeRunArguments } from "./claude-worker";
 import { HOOK_SECONDS } from "./cli-child-bridge";
 import { childEnvironment, type CliChildProgram, type CliChildVerdict } from "./cli-child-program";
 import type { CliProcessEnd } from "./cli-process";
+import { questionServer, USER_MAY_TAKE_SECONDS } from "./question-desk";
 
 /** The most `claude` can show its model of what a command prints. Above its limit the model gets a preview of 2 KB. */
 const MOST_SHOWN_CHARS = 128_000;
@@ -38,8 +40,15 @@ const claudeChildArgs = ({ settingsFile, project, work, ...run }: ClaudeRunArgum
   "--setting-sources", "",
   "--settings", settingsFile,
   "--tools", claudeToolsFor(work).join(","),
-  "--allowedTools", claudeToolsFor(work).join(","),
+  "--allowedTools", [...claudeToolsFor(work), ...(WORK_ALLOWS[work].asks ? [CLAUDE_QUESTION_TOOL] : [])].join(","),
 ]);
+
+/** Gives `claude` the server that asks the user, from a file in the run's own folder. */
+function questionArgs(directory: string): readonly string[] {
+  const serversFile = join(directory, "servers.json");
+  writeFileSync(serversFile, JSON.stringify({ mcpServers: { [CLAUDE_QUESTION_SERVER]: questionServer(directory, CLI_QUESTION_TOOL) } }));
+  return ["--mcp-config", serversFile];
+}
 
 function verdictOf(end: CliProcessEnd): CliChildVerdict {
   if (end.spawnError !== null) return { kind: "unable", reason: `claude could not be started: ${end.spawnError}` };
@@ -57,9 +66,13 @@ export const CLAUDE_CHILD: CliChildProgram = Object.freeze({
     writeFileSync(settingsFile, JSON.stringify(claudeChildSettings(work, hookCommand)), { mode: 0o600 });
     return {
       command: cliProgram("claude", process.env),
-      args: claudeChildArgs({ model, effort, systemPromptFile, settingsFile, project, work }),
+      args: [...claudeChildArgs({ model, effort, systemPromptFile, settingsFile, project, work }), ...(WORK_ALLOWS[work].asks ? questionArgs(directory) : [])],
       // Each command starts in the folder of the run, as Pi's does.
-      env: { ...childEnvironment(), CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1" },
+      env: {
+        ...childEnvironment(), CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1",
+        // The user's own setup may give the tools of a server less.
+        ...(WORK_ALLOWS[work].asks ? { MCP_TOOL_TIMEOUT: String(USER_MAY_TAKE_SECONDS * 1000) } : {}),
+      },
       input: prompt,
     };
   },
