@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 225 docs incl. **196 ADRs** (index test-enforced) | — |
+| `docs/` | 226 docs incl. **197 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -340,6 +340,9 @@ the State File through the old contract). Design, verified in source:
   scope, like their variable spellings. An output still reaches guarded state through the
   text it completes (`.claude/stat$(printf e)`, `$(cat f)/state`) and the text its body
   spells (`$(echo .loom)`) (ADR-0148).
+- **Brace expansion** is read one word at a time, as bash does it (`braceWords`), so a script full of object
+  literals is not refused for its size, and a group inside a function body or a group command is expanded:
+  `{ rm -rf .claude/sta{te,x}; }` names the state directory (ADR-0199).
 - **Substitutions** (`$(…)`, backticks, `<(…)`, `>(…)`) are extracted and recursively
   judged depth-capped, then replaced by placeholders that preserve guarded-token
   status; unbalanced substitution syntax fails closed. A substitution's output is a
@@ -1363,7 +1366,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (196 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (197 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.

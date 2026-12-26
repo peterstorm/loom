@@ -305,9 +305,7 @@ const soleHelperInvocation = (chain: readonly PlacedSegment[]): chain is readonl
  * backtick, backslash or substitution output. Bash never expands a pattern
  * inside quotes, and the engine parses its own arguments and hands none to a
  * shell, so such a word is the literal it spells: `--remove-file 'scripts/*'`
- * is the entry `scripts/*`, judged like the plain `--remove-file scripts/x`,
- * and a forty-way quoted brace list no longer exhausts brace expansion and
- * fails the whole line closed. Every other reading is unchanged: an unquoted
+ * is the entry `scripts/*`, judged like the plain `--remove-file scripts/x`. Every other reading is unchanged: an unquoted
  * glob, a quoted pattern handed to any other command (`bash -c`, `find -path`,
  * a Git pathspec, each of which expands it itself) or piped on from the
  * helper, a substitution, and a literal guarded spelling

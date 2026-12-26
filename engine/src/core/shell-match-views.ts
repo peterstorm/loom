@@ -30,9 +30,18 @@ export function collapseVariants(text: string): readonly string[] | null {
   return normalizeShellVariants(text, 0, MAX_PARAMETER_VIEWS);
 }
 
-/** Product of brace-group sizes above which a braced line is deemed
- *  unparseable (fail closed). 8 two-option groups = 256 views. */
+/** How many spellings the brace groups of one WORD may multiply to before its
+ *  reading fails closed. 8 two-option groups in one word = 256. */
 const MAX_BRACE_VIEWS = 256;
+
+/** What a word costs to match, in characters. */
+const WORD_COST = 32;
+
+/** How many characters the words of one text may be spelled out in, all told, before its reading fails closed: a guard
+ *  still reading when its hook is ended has refused nothing. */
+const MAX_SPELLED_CHARACTERS = 32_000_000;
+
+const ANY_NUMBER = "[-0-9]*";
 
 /** Options of a `{…}` sequence body (`a..c`, `1..3`, `3..1`, `a..y..4`,
  *  `10..1..-3`), or null when the body is not a sequence. Covers the forms
@@ -42,10 +51,9 @@ const MAX_BRACE_VIEWS = 256;
  *  MAGNITUDE is used, and a zero step means a full step-1 enumeration
  *  (verified against real bash). A body whose endpoints mix alpha and
  *  numeric types, or carry any other shape, is literal in bash and returns
- *  null. Numeric step-1 ranges whose enumeration would exceed
- *  MAX_BRACE_VIEWS return null so the caller's bound (expandBraces → null →
- *  fail closed) still engages instead of materializing unbounded views. */
-function sequenceOptions(content: string): string[] | null {
+ *  null. A range of more than MAX_BRACE_VIEWS numbers is the one option
+ *  ANY_NUMBER, a glob that matches each of them. */
+function sequenceOptions(content: string): readonly string[] | null {
   const seq = content.match(/^([A-Za-z]|[+-]?\d+)\.\.([A-Za-z]|[+-]?\d+)(?:\.\.([+-]?\d+))?$/);
   if (seq === null) return null;
   const first = seq[1], second = seq[2], stepText = seq[3];
@@ -89,66 +97,222 @@ function sequenceOptions(content: string): string[] | null {
   };
   for (let c = a; direction > 0 ? c <= b : c >= b; c += direction * magnitude) {
     out.push(render(c));
-    if (out.length > MAX_BRACE_VIEWS) return null;
+    if (out.length > MAX_BRACE_VIEWS) return [ANY_NUMBER];
   }
   return out;
 }
 
-interface BraceGroup { readonly start: number; readonly end: number; readonly options: readonly string[]; }
+/**
+ * Every text a piece of a line can expand to, by what may still join it to its
+ * neighbours. A text without a blank (`solid`) joins on both sides. Any other
+ * joins with the word before its first blank (`heads`) and the one after its
+ * last (`tails`); a word between two blanks is whole, and is found at once.
+ */
+type Fragments = Readonly<{ solid: ReadonlySet<string>; heads: ReadonlySet<string>; tails: ReadonlySet<string> }>;
 
-/** First EXPANDABLE `{…}` group in text (has a top-level comma, or is a
- *  sequence), depth-aware so nested braces don't split early. A brace with no
- *  matching close, or a `{…}` with neither comma nor sequence, is literal in
- *  bash and skipped. */
-function firstBraceGroup(text: string): BraceGroup | null {
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] !== "{") continue;
-    let depth = 1, j = i + 1;
-    const commas: number[] = [];
-    for (; j < text.length; j++) {
-      const c = text[j];
-      if (c === "{") depth++;
-      else if (c === "}") { if (--depth === 0) break; }
-      else if (c === "," && depth === 1) commas.push(j);
+const NONE: ReadonlySet<string> = new Set();
+const solidly = (...texts: readonly string[]): Fragments => ({ solid: new Set(texts), heads: NONE, tails: NONE });
+const NOTHING_WRITTEN = solidly("");
+const BLANK_WRITTEN: Fragments = { solid: NONE, heads: new Set([""]), tails: new Set([""]) };
+
+/** The reading of one text: its marks and groups, where words may begin, the words found, and how much may still be spelled out. */
+type Reading = {
+  readonly text: string;
+  readonly marks: RegExp;
+  readonly groups: ReadonlyMap<number, BraceGroup>;
+  readonly starts: Set<number>;
+  readonly words: Set<string>;
+  charactersLeft: number;
+};
+
+/** All of the `parts`, or null when spelling them out is more than the reading has left. */
+function spelled(reading: Reading, parts: readonly Fragments[]): Fragments | null {
+  const of = (kind: keyof Fragments): ReadonlySet<string> => {
+    const texts = parts.flatMap((part) => [...part[kind]]);
+    reading.charactersLeft -= texts.reduce((total, text) => total + text.length + WORD_COST, 0);
+    return new Set(texts);
+  };
+  const all = { solid: of("solid"), heads: of("heads"), tails: of("tails") };
+  return reading.charactersLeft < 0 ? null : all;
+}
+
+/** Each of `a` followed by each of `b`, or null when choices on both sides multiply past the bound. */
+function eachThenEach(a: ReadonlySet<string>, b: ReadonlySet<string>): ReadonlySet<string> | null {
+  if (a.size > 1 && b.size > 1 && a.size * b.size > MAX_BRACE_VIEWS) return null;
+  return new Set([...a].flatMap((left) => [...b].map((right) => left + right)));
+}
+
+/** `a` followed by `b`; the words this completes are found. Null past either bound. */
+function joined(reading: Reading, a: Fragments, b: Fragments): Fragments | null {
+  const solid = eachThenEach(a.solid, b.solid);
+  const heads = eachThenEach(a.solid, b.heads);
+  const tails = eachThenEach(a.tails, b.solid);
+  const completed = eachThenEach(a.tails, b.heads);
+  if (solid === null || heads === null || tails === null || completed === null) return null;
+  for (const word of completed) reading.words.add(word);
+  return spelled(reading, [
+    { solid, heads, tails },
+    { solid: NONE, heads: a.heads, tails: b.tails },
+  ]);
+}
+
+/** A brace group of a text: the `}` that ends it, and what it counts through when it is a sequence. */
+type BraceGroup = Readonly<{ close: number; sequence: readonly string[] | null }>;
+
+/**
+ * The brace groups of `text`, by where each starts. bash ends a group at the
+ * first `}` of its own level that has a separator of that level before it: a
+ * comma, or a `..` with something after it. A `}` before those is text
+ * (`{x},te}` is `x}` and `te`). A `{` is text when no such `}` follows, or when
+ * what it opens has no comma and is no sequence (`{a..{b,c}}` is `{a..b}` and
+ * `{a..c}`). Nothing before a `{` decides any of this, so the text is read from
+ * its end, and each position knows what follows it on its own level.
+ */
+function braceGroups(text: string): ReadonlyMap<number, BraceGroup> {
+  const balanced = new Map<number, number>();
+  const open: number[] = [];
+  for (const { index, 0: brace } of text.matchAll(/[{}]/g)) {
+    if (brace === "{") {
+      open.push(index);
+      continue;
     }
-    if (depth !== 0) continue; // unbalanced from here: this `{` is literal
-    const end = j;
-    if (commas.length > 0) {
-      const options: string[] = [];
-      let prev = i + 1;
-      for (const cpos of commas) { options.push(text.slice(prev, cpos)); prev = cpos + 1; }
-      options.push(text.slice(prev, end));
-      return { start: i, end, options };
-    }
-    const seq = sequenceOptions(text.slice(i + 1, end));
-    if (seq) return { start: i, end, options: seq };
-    i = end; // non-expandable group: resume scanning after its close
+    const start = open.pop();
+    if (start !== undefined) balanced.set(start, index);
   }
-  return null;
+  const groups = new Map<number, BraceGroup>();
+  const none = text.length;
+  const comma = new Int32Array(none + 1).fill(none);
+  const separator = new Int32Array(none + 1).fill(none);
+  const close = new Int32Array(none + 1).fill(none);
+  const at = (next: Int32Array, index: number): number => next[index] ?? none;
+  for (let index = none - 1; index >= 0; index--) {
+    const mark = text[index];
+    // The next position of this level is past the whole of a `{…}`; after a `{` that nothing balances there is none.
+    const next = mark === "{" ? (balanced.get(index) ?? none - 1) + 1 : index + 1;
+    const isRange = mark === "." && text[index + 1] === "." && text[index + 2] !== "}";
+    comma[index] = mark === "," ? index : at(comma, next);
+    separator[index] = mark === "," || isRange ? index : at(separator, next);
+    close[index] = mark === "}" ? index : at(close, next);
+    if (mark !== "{") continue;
+    const end = at(close, at(separator, index + 1));
+    if (end === none) continue;
+    const isList = at(comma, index + 1) < end;
+    const sequence = isList ? null : sequenceOptions(text.slice(index + 1, end));
+    if (isList || sequence !== null) groups.set(index, { close: end, sequence });
+  }
+  return groups;
+}
+
+/** A comma group being read: where it starts and ends, what stands before it, and the options read so far. */
+type OpenGroup = { readonly start: number; readonly close: number; readonly before: Fragments; readonly options: Fragments[] };
+
+/** What a word is read by: the marks of brace expansion, and the blanks that end a word. */
+const MARKS_AND_BLANKS = /[{},]|\s+/g;
+/** The same where a blank is one more character of the word. */
+const MARKS = /[{},]/g;
+
+/**
+ * Finds the words of the text that begins at `start`, up to the first blank
+ * that no group holds. A blank inside a group is one that was quoted: it ends
+ * the option's word there. False past either bound.
+ */
+function readWord(reading: Reading, start: number): boolean {
+  const { text, groups, starts } = reading;
+  const open: OpenGroup[] = [];
+  let here = NOTHING_WRITTEN;
+  let written = start;
+  let freshFrom = start;
+  const readTo = (end: number): Fragments | null => joined(reading, here, solidly(text.slice(written, end)));
+  const marks = new RegExp(reading.marks);
+  marks.lastIndex = start;
+  for (const { index, 0: mark } of text.matchAll(marks)) {
+    const outer = open.at(-1);
+    const group = groups.get(index);
+    if (group !== undefined) {
+      if (outer !== undefined && group.close >= outer.close) {
+        // To bash this `{` is text of the outer group, unless a word began since that opened.
+        if (freshFrom > outer.start) starts.add(freshFrom);
+        continue;
+      }
+      const before = readTo(index);
+      if (before === null) return false;
+      if (group.sequence === null) {
+        open.push({ start: index, close: group.close, before, options: [] });
+        here = NOTHING_WRITTEN;
+        written = index + 1;
+        continue;
+      }
+      const counted = joined(reading, before, solidly(...group.sequence));
+      if (counted === null) return false;
+      here = counted;
+      written = group.close + 1;
+    } else if (/\s/.test(mark)) {
+      const last = readTo(index);
+      freshFrom = index + mark.length;
+      if (outer === undefined) {
+        starts.add(freshFrom);
+        return ended(reading, last);
+      }
+      const cut = last && joined(reading, last, BLANK_WRITTEN);
+      if (cut === null) return false;
+      here = cut;
+      written = freshFrom;
+    } else {
+      // bash reads a `{}` that begins a word as text, whatever follows it: no guarded name spans it.
+      if (mark === "}" && text[index - 1] === "{") freshFrom = index + 1;
+      // A comma of a deeper level stands in a deeper group, so a comma met here is this group's.
+      if (outer === undefined || (mark !== "," && index !== outer.close)) continue;
+      const option = readTo(index);
+      if (option === null) return false;
+      outer.options.push(option);
+      here = NOTHING_WRITTEN;
+      written = index + 1;
+      if (mark === ",") continue;
+      open.pop();
+      const options = spelled(reading, outer.options);
+      const chosen = options && joined(reading, outer.before, options);
+      if (chosen === null) return false;
+      here = chosen;
+    }
+  }
+  return ended(reading, readTo(text.length));
+}
+
+/** The words of `last`, which nothing follows, are found. False when it could not be read. */
+function ended(reading: Reading, last: Fragments | null): boolean {
+  if (last === null) return false;
+  for (const words of [last.solid, last.heads, last.tails]) for (const word of words) reading.words.add(word);
+  return true;
 }
 
 /**
- * Bounded bash brace expansion of a matching view — expands comma groups
- * (`st{a,a}te` → [`state`]) and sequences (`{a..c}`) into every alternative so
- * a guarded literal fragmented across brace syntax reassembles in at least one
- * view. Reveal-monotonic: every produced string is one bash could form.
- * Returns null when the view count would exceed MAX_BRACE_VIEWS — an unbounded
- * expansion on a guarded-shaped line is nobody's real command; the caller
- * fails closed.
+ * Every word bash brace expansion can make of `text`: comma groups
+ * (`st{a,a}te` → `state`), sequences (`{a..c}`) and the groups nested in
+ * either, or in braces that are no group themselves (`{ rm sta{te,x}; }`,
+ * `{a{b,c}d}` → `{abd}` `{acd}`). bash expands each word by itself, so the
+ * choices of two words never multiply: the words are found without spelling out
+ * the text in every combination. A view no longer shows which blanks were
+ * quoted, so both readings are made: a group may hold a blank, and after a
+ * blank a word may begin whose groups owe nothing to the braces before it
+ * (`{x sta{b},te}` holds `state`). Null past either bound: the caller fails closed.
  */
-export function expandBraces(text: string): string[] | null {
-  const results: string[] = [];
-  const stack: string[] = [text];
-  for (let cur = stack.pop(); cur !== undefined; cur = stack.pop()) {
-    // `cur` has left the stack: it still counts toward the bound.
-    if (results.length + stack.length + 1 > MAX_BRACE_VIEWS) return null;
-    const group = firstBraceGroup(cur);
-    if (group === null) { results.push(cur); continue; }
-    for (const opt of group.options) {
-      stack.push(cur.slice(0, group.start) + opt + cur.slice(group.end + 1));
-    }
-  }
-  return results;
+function braceWords(text: string, marks: RegExp): ReadonlySet<string> | null {
+  const reading: Reading = {
+    text, marks, groups: braceGroups(text), starts: new Set([0]), words: new Set(), charactersLeft: MAX_SPELLED_CHARACTERS,
+  };
+  // A Set hands out what is added to it while it is walked.
+  for (const start of reading.starts) if (!readWord(reading, start)) return null;
+  return reading.words;
+}
+
+/**
+ * Every text bash brace expansion can make of one word (`braceWords`), so a
+ * guarded literal fragmented across brace syntax reassembles in at least one.
+ * Null past either bound.
+ */
+export function expandBraces(word: string): string[] | null {
+  const expanded = braceWords(word, MARKS);
+  return expanded && [...expanded];
 }
 
 /** `[c]` matches exactly `c`; reveal it in the matching view. Multi-char
@@ -514,12 +678,14 @@ const globTokens = (view: string): readonly string[] =>
  * Does the text reference a guarded path under EVERY bash word-expansion that
  * can reassemble a guarded literal (quote collapse, substitution-to-empty,
  * brace expansion, single-char class reveal) or reach a guarded directory via a
- * residual glob? Reveal-monotonic and fail-closed: an unbounded brace expansion
- * counts as a reference. This is the front gate and chain/segment scope
- * predicate. THREE substitution base views are tested — substitutions LITERAL
- * (surfaces a guarded token inside a body), substitutions EMPTY (surfaces a
- * literal fragmented across an empty-output `$(…)`/backtick, which joins the
- * fragments bash-side), and substitutions WILDCARD (surfaces a literal
+ * residual glob? Reveal-monotonic and fail-closed: a word of unbounded brace
+ * expansion counts as a reference. A guarded name holds no blank, so each view
+ * is judged by its words (`braceWords`, ADR-0199); where a configured directory
+ * does hold one, the view is judged as the one text it is. This is the front
+ * gate and chain/segment scope predicate. THREE substitution base views are
+ * tested — substitutions LITERAL (surfaces a guarded token inside a body),
+ * substitutions EMPTY (surfaces a literal fragmented across an empty-output
+ * `$(…)`/backtick, which joins the fragments bash-side), and substitutions WILDCARD (surfaces a literal
  * COMPLETED by a nonempty substitution output — `.claude/stat$(printf e)` →
  * `.claude/state`, caught as the glob `.claude/stat*` reaching the guarded
  * dir). All three are additive: a reference under any one blocks.
@@ -543,10 +709,11 @@ export function referencesPattern(
   ];
   if (variantGroups.some((group) => group === null)) return true;
   const bases = [...new Set(variantGroups.flatMap((group) => group ?? []))];
+  const marks = dirs.some((dir) => dir.some((segment) => /\s/.test(segment))) ? MARKS : MARKS_AND_BLANKS;
   for (const base of bases) {
-    const views = expandBraces(base);
-    if (views === null) return true;
-    for (const raw of views) {
+    const words = braceWords(base, marks);
+    if (words === null) return true;
+    for (const raw of words) {
       // Bash collapses a run of `/` in a path to one (`/tmp//claude-subagents`
       // → `/tmp/claude-subagents`); reveal it so a doubled slash can't hide the
       // guarded dir literal. Reveal-monotonic — only ever joins path parts.

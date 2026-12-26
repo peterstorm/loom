@@ -81,6 +81,22 @@ const decisionKinds = (command: string) => {
 };
 
 /**
+ * A group inside braces that are no group is expanded (ADR-0199). These golden commands moved from allow to block; the
+ * same command with the group's guarded option spelled out was always blocked.
+ */
+describe("a brace group inside a function body or a group command", () => {
+  it.each([
+    "f() { tee >(pi .claude/{state,x}); }",
+    "{ read T < /tmp/claude-sub[e]; source $T; for f in .claude/{state,x} ${IFS:-/audits/run-1/verdicts.json}; do gh pr view 1 $f; done; }",
+    "{ sh -c 'bun cli.ts helper set-phase .claude/{state,x}/repo/forge.sh' & PWD=$(cat f); } || ( cd - )",
+  ])("judges %j as its spelled-out path", (command) => {
+    expect(GOLDEN.some((entry) => entry.command === command)).toBe(true);
+    expect(guardDecisions(command).state.kind).toBe("block");
+    expect(guardDecisions(command.replace(".claude/{state,x}", ".claude/state")).state.kind).toBe("block");
+  });
+});
+
+/**
  * loom#286 item 1: a substitution's output is a tagged word part, so the words
  * its placeholders were once spelled with (`__subst__`, `known_heredoc_text`)
  * are literal text like any other. These four golden commands are the only
