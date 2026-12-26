@@ -1,6 +1,6 @@
 /**
- * A `claude` or `agy` in the place of a Pi implementer (ADR-0184, ADR-0186), end to
- * end but for the model. What must hold for both is said once, for each of them: a real parent hands out the Task with its worktree and write grant, the
+ * A `claude` or `agy` in the place of a Pi implementer (ADR-0184, ADR-0186) or of a
+ * Pi child that reads (ADR-0192), end to end but for the model. What must hold for both is said once, for each of them: a real parent hands out the Task with its worktree and write grant, the
  * real extension judges the stand-in's calls, and the parent settles its run.
  */
 import { execFileSync } from "node:child_process";
@@ -77,7 +77,7 @@ afterEach(() => restore());
 let backend: CliBackend;
 const work = (calls: readonly FakeCall[], more: { signal?: AbortSignal } = {}): Promise<CliChildEnd> => {
   writeFileSync(at("calls"), JSON.stringify(calls));
-  return runCliChild({ backend, task: task.task, systemPrompt: SYSTEM_PROMPT, model: "a-model", effort: "high", cwd: task.cwd!, limits: CLI_CHILD_LIMITS[backend], onLine: () => "answering", ...more });
+  return runCliChild({ backend, work: "implement", task: task.task, systemPrompt: SYSTEM_PROMPT, model: "a-model", effort: "high", cwd: task.cwd!, limits: CLI_CHILD_LIMITS[backend], onLine: () => "answering", ...more });
 };
 const port = (signal?: AbortSignal, onStep: (step: CliStep) => void = () => undefined) =>
   runCliWorker({ backend, agent: task.agent, tools: null, task: task.task, model: "a-model", thinking: "high", systemPrompt: SYSTEM_PROMPT, cwd: task.cwd!, signal, onStep });
@@ -224,6 +224,58 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi implementer", (program) => 
   });
 });
 
+describe.each(CLI_BACKENDS)("%s in the place of a Pi child that reads and runs commands", (program) => {
+  beforeEach(() => { backend = program; });
+  const read = (calls: readonly FakeCall[]) => {
+    writeFileSync(at("calls"), JSON.stringify(calls));
+    return runCliWorker({ backend, agent: "code-reviewer", tools: ["read", "bash"], task: "Review src/one.ts.", model: "a-model", thinking: "high",
+      systemPrompt: "You review.\n<!-- LOOM_PI_AGENT_ID:code-reviewer -->", cwd: root, signal: undefined, onStep: () => undefined });
+  };
+
+  it("works in the project itself, and hands back what each command printed", async () => {
+    const result = await read([running("cat src/one.ts"), running("pwd")]);
+    expect(result).toMatchObject({ outcome: "success", evidence: `${program}-transcript`, answer: "All done.", backendFailed: false, outage: null });
+    const printed = (result.messages as { role: string; content: { text: string }[] }[]).filter(({ role }) => role === "toolResult").map(({ content }) => content[0]!.text.trim());
+    expect(printed).toEqual(["one", root]);
+  });
+
+  it("is given no tool to write with, and may not use one all the same", async () => {
+    const result = await read([{ does: "write", path: join(root, "src/one.ts"), content: "changed\n" }]);
+    expect(result.outcome).toBe("success");
+    expect(readFileSync(join(root, "src/one.ts"), "utf8")).toBe("one\n");
+    expect(heard()).toContain("this Agent only reads");
+    const { args, instructions } = logged();
+    expect([...args, instructions].join(" ")).not.toMatch(/\bEdit\b|\bWrite\b|edit_file|write_file\b(?=\s*\n\s*-)/);
+  });
+
+  it("proves of a long output only what the model was shown of it", async () => {
+    const { messages } = await read([running("seq 1 40000")]);
+    expect(JSON.stringify(messages)).toContain("\\n2\\n3\\n");
+    expect(JSON.stringify(messages)).not.toContain("\\n20000\\n20001\\n");
+  });
+
+  it.each([
+    ["goes to no other backend once it has run a command, which may have changed something", "limited"],
+    ["says why the program failed also when the process that judges it dies after that", "limited unheard"],
+  ] as const)("%s", async (_what, wrong) => {
+    expect(await read([{ ...running("true"), wrong }])).toMatchObject({ outcome: "failed", messages: null, backendFailed: false, outage: { reason: "rate limited" }, errorMessage: expect.stringMatching(/rate_limit|too many requests/) });
+  });
+
+  it.each([
+    ["the model does not exist", { FAKE_CHILD_BREAKS: "no-model" }],
+    ["it breaks before it begins", { FAKE_CHILD_BREAKS: "crash" }],
+  ])("leaves the task to the next backend when %s, and the backend to tasks with another model", async (_what, env) => {
+    const undo = applyEnvOverlayUntilRestored(env);
+    try {
+      expect(await read([])).toMatchObject({ outcome: "failed", messages: null, backendFailed: true, outage: null });
+    } finally { undo(); }
+  });
+
+  it("does not blame the backend when a call cannot be vouched for", async () => {
+    expect(await read([{ ...running("true"), wrong: "unasked" }])).toMatchObject({ outcome: "failed", messages: null, backendFailed: false, errorMessage: expect.stringContaining("did not judge") });
+  });
+});
+
 describe("claude's own setup", () => {
   it("turns off no hook of ours, and names no source of the user's or the project's", async () => {
     backend = "claude";
@@ -235,6 +287,22 @@ describe("claude's own setup", () => {
     expect(optionOf("--add-dir")).toBe(root);
     // Named, and empty: neither the user's hooks and permissions nor the project's.
     expect(optionOf("--setting-sources")).toBe("");
+  });
+
+  it("lets one that reads in an attempt's worktree read the project that belongs to", async () => {
+    backend = "claude";
+    writeFileSync(at("calls"), JSON.stringify([running("pwd")]));
+    const { messages } = await runCliWorker({ backend, agent: "scout", tools: ["bash"], task: "Look.", model: "a-model", thinking: "high", systemPrompt: SYSTEM_PROMPT, cwd: task.cwd!, signal: undefined, onStep: () => undefined });
+    expect(optionOf("--add-dir")).toBe(root);
+    expect(JSON.stringify(messages)).toContain(task.cwd!);
+  });
+
+  it("shows one that reads as much of an output as it can, since what it was not shown it has not read", async () => {
+    backend = "claude";
+    writeFileSync(at("calls"), JSON.stringify([running("seq 1 12000")]));
+    const { messages } = await runCliWorker({ backend, agent: "scout", tools: ["bash"], task: "Look.", model: "a-model", thinking: "high", systemPrompt: SYSTEM_PROMPT, cwd: root, signal: undefined, onStep: () => undefined });
+    expect(logged().settings).toMatchObject({ bashOutputMaxChars: 128_000 });
+    expect(JSON.stringify(messages)).toContain("\\n11999\\n12000\\n");
   });
 });
 
@@ -248,7 +316,7 @@ describe("agy's own setup", () => {
     expect(log.args).not.toContain("--dangerously-skip-permissions");
     expect(log.args).toContain("--no-server");
     expect(optionOf("--add-dir")).toContain("loom-cli-child-");
-    expect(optionOf("--agent")).toMatch(/^loom-implementer-[0-9a-f-]{36}$/);
+    expect(optionOf("--agent")).toMatch(/^loom-agent-[0-9a-f-]{36}$/);
     expect(log.instructions).toContain("You implement.");
     expect(log.instructions).toContain("inheritCustomizations: false");
     expect(log.outerBashEnv).toBe(join(PACKAGE, "hooks/scripts/plain-shell.sh"));
@@ -266,6 +334,16 @@ describe("agy's own setup", () => {
     const texts = report.kind === "messages" ? report.messages.map((message) => JSON.stringify(message)).join("\n") : report.reason;
     expect(texts).toContain("\\n2000\\n2001\\n");
     expect(texts).toContain("Command exited with code 5");
+  });
+
+  it("gives the commands of one that reads no terminal either, though nothing confines them", async () => {
+    writeFileSync(at("calls"), "[]");
+    const undo = applyEnvOverlayUntilRestored({ BASH_ENV: "/home/me/env.sh" });
+    try {
+      await runCliWorker({ backend, agent: "scout", tools: ["bash"], task: "Look.", model: "a-model", thinking: "high", systemPrompt: SYSTEM_PROMPT, cwd: root, signal: undefined, onStep: () => undefined });
+    } finally { undo(); }
+    expect(logged().bashEnv).toBe(join(PACKAGE, "hooks/scripts/plain-shell.sh"));
+    expect(logged().keys).toContain("LOOM_PLAIN_OUTER_BASH_ENV");
   });
 
   it("says so when the file of such an output does not hold it", async () => {

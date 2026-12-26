@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { cliChildReportLine, parseCliChildJob, parseCliChildReport, type CliChildReport } from "../../src/core/cli-child-report";
 import { value } from "../fixtures/parse-result";
 
-const JOB = { backend: "agy", task: "T1", systemPrompt: "s", model: "opus", effort: "high", cwd: "/repo", directory: "/tmp/x" };
+const JOB = { backend: "agy", work: "read", task: "T1", systemPrompt: "s", model: "opus", effort: "high", cwd: "/repo", directory: "/tmp/x" };
 
 describe("the job", () => {
   it("is the same after its way over the process's input", () => {
@@ -16,6 +16,10 @@ describe("the job", () => {
 
   it("is refused for a program Loom does not know", () => {
     expect(parseCliChildJob({ ...JOB, backend: "pi" })).toMatchObject({ ok: false });
+  });
+
+  it("is refused for work Loom does not know, which would else run with some tools", () => {
+    expect(parseCliChildJob({ ...JOB, work: "write" })).toMatchObject({ ok: false });
   });
 
   it("is refused when it is no object", () => {

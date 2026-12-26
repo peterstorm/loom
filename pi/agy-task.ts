@@ -19,7 +19,7 @@ import {
   AGY_WORKER_PLUGIN_NAME,
   AGY_WORKER_SEARCH_TOOL,
 } from "../engine/src/core/agy-worker-receipt";
-import { heldOutage, type CliOutage, type CliStep } from "../engine/src/core/cli-backend";
+import { heldOutage, type CliOutage, type CliStep, type JudgedWork } from "../engine/src/core/cli-backend";
 import { abortedCliWorkerResult, cliWorkerResult, type CliWorkerEnd, type CliWorkerResult } from "../engine/src/core/worker-result";
 import { cliProgram, programPath } from "../engine/src/utils/cli-login";
 import { agyLineShows, agyStepOf, agyWorkerResult, globalAgyRefusal, promptArgument, runAgyWorker, type AgyProgress, type AgyWorkerResult } from "./agy-worker";
@@ -29,7 +29,7 @@ import { withAgyWorkerWorkspace, type AgyWorkspace } from "./agy-workspace";
 import { isUnable, judgedEnd, runCliChild } from "./cli-child";
 import { cliEnvironment, runCliProcess } from "./cli-process";
 import { cliWorkerBriefText, deliverCliWorkerBrief, type CliWorkerBrief } from "./cli-worker-brief";
-import type { CliTaskRun } from "./cli-worker";
+import { isGrantSpent, type AnsweringTaskRun, type CliTaskRun, type JudgedTaskRun } from "./cli-task-run";
 
 /** Deny rules win over allow rules, so MCP is allowed for the worker's own server and otherwise left unanswered, which headless `agy` refuses. */
 export const READ_ONLY_AGY_SETTINGS = Object.freeze({
@@ -143,20 +143,28 @@ function copyTurn(): Promise<void> {
 export const withLeftover = (result: CliWorkerResult, leftover: string): CliWorkerResult =>
   Object.freeze({ ...result, stderr: [result.stderr.trimEnd(), `The worker's copy of the repository was left behind: ${leftover}`].filter((part) => part !== "").join("\n") });
 
-const CHILD_TOOL_NOTE = "Your tools are read_file, edit_file, write_file and run_command, and nothing else: where these instructions name read, edit, write or bash, use those, " +
-  "and where they name grep, find or ls, run a command. Give every tool absolute paths. Each command starts at the root of this worktree, with no terminal and nothing to read from. " +
-  "One that takes long goes on in the background, and you are told when it ends: wait for that before you build on it or finish. You cannot start subagents or daemons, or type into a running command.";
+const COMMAND_NOTE = "with no terminal and nothing to read from. One that takes long goes on in the background, and you are told when it ends: " +
+  "wait for that before you build on it or finish. You cannot start subagents or daemons, or type into a running command.";
+
+const JUDGED_TOOL_NOTE: Readonly<Record<JudgedWork, string>> = Object.freeze({
+  implement: "Your tools are read_file, edit_file, write_file and run_command, and nothing else: where these instructions name read, edit, write or bash, use those, " +
+    `and where they name grep, find or ls, run a command. Give every tool absolute paths. Each command starts at the root of this worktree, ${COMMAND_NOTE}`,
+  read: "Your tools are read_file and run_command, and nothing else: where these instructions name read or bash, use those, " +
+    `and where they name grep, find or ls, run a command. Give every tool absolute paths. Each command starts in the folder you were started in, ${COMMAND_NOTE} ` +
+    "What a command prints is cut in the middle above about 10 KB, and what was cut counts as not read. So give each command that reads a Context Packet `--limit 4096`, " +
+    "also with `--diff`, and go on from its `nextOffset` until that is null. You change no file.",
+});
 
 /**
- * The write grant is spent when the run starts, so whatever goes wrong then, this
- * task goes to no other backend. Its retry is a new task: an `agy` that never got
- * to work counts as out for a while, or every retry would come here again.
+ * A task whose calls are judged. The retry of an implementer is a new task, which
+ * would come here again, so an `agy` that never got to work counts as out for a while. A
+ * reader's task goes on at once, and another model may well work here.
  */
-async function runImplementer({ model, effort, systemPrompt, task, cwd, limits, signal, onStep }: CliTaskRun): Promise<CliWorkerResult> {
+async function runJudged({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: JudgedTaskRun): Promise<CliWorkerResult> {
   const showStep = stepReader(onStep, (text) => text);
   const ended = await runCliChild({
-    backend: "agy", task, model, effort, limits,
-    systemPrompt: [systemPrompt.trim(), CHILD_TOOL_NOTE].filter((part) => part !== "").join("\n\n"),
+    backend: "agy", work: request.work, task, model, effort, limits,
+    systemPrompt: [systemPrompt.trim(), JUDGED_TOOL_NOTE[request.work]].filter((part) => part !== "").join("\n\n"),
     cwd: realpathSync.native(cwd),
     onLine: (line) => {
       const { shows, progress } = agyLineShows(line);
@@ -171,7 +179,8 @@ async function runImplementer({ model, effort, systemPrompt, task, cwd, limits, 
   if (said.kind === "failed" && signal?.aborted) return abortedCliWorkerResult("agy", model);
   return cliWorkerResult({
     backend: "agy", end: judgedEnd(ended, said, result.reported && result.outcome === "failed"), model: result.model ?? model, usage: result.usage, stderr: result.stderr,
-    outage: outage ?? (isUnable(ended) ? heldOutage("could not start", Date.now()) : null),
+    outage: outage ?? (isUnable(ended) && isGrantSpent(request) ? heldOutage("could not start", Date.now()) : null),
+    backendFailed: outage !== null || isUnable(ended),
   });
 }
 
@@ -179,10 +188,11 @@ export async function runAgyTask(taskRun: CliTaskRun): Promise<CliWorkerResult> 
   // Asked before the run was given to `agy` too; the files can have come since.
   const refusal = globalAgyRefusal(process.env);
   if (refusal !== null) throw new Error(refusal);
-  return taskRun.request.kind === "implementer" ? runImplementer(taskRun) : runReader(taskRun);
+  const { request } = taskRun;
+  return request.kind === "judged" ? runJudged({ ...taskRun, request }) : runReader({ ...taskRun, request });
 }
 
-async function runReader({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: CliTaskRun): Promise<CliWorkerResult> {
+async function runReader({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: AnsweringTaskRun): Promise<CliWorkerResult> {
   const node = nodeProgram();
   await copyTurn();
   if (signal?.aborted) return abortedCliWorkerResult("agy", model);

@@ -1,6 +1,6 @@
 /**
  * The paths an operator declares cannot affect a completion check
- * (`unaffectedBy` in the verification manifest, ADR-0192). Each entry is a
+ * (`unaffectedBy` in the verification manifest, ADR-0194). Each entry is a
  * repository-relative path, which names itself and everything beneath it, or
  * `*.<suffix>`, which names every path that ends so. Pure.
  */

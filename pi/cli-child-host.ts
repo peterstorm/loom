@@ -8,13 +8,15 @@
 
 import { readFileSync } from "node:fs";
 import type { CliBackend } from "../engine/src/core/cli-backend";
+import { isWritingCall } from "../engine/src/core/cli-child-dialect";
 import { childMessages } from "../engine/src/core/cli-child-record";
 import { cliChildReportLine, parseCliChildJob, type CliChildJob, type CliChildReport } from "../engine/src/core/cli-child-report";
 import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
 import { describeCause } from "../engine/src/utils/describe-cause";
+import { resolveCanonicalGitRepositoryRoot } from "../engine/src/utils/workspace-digest";
 import { AGY_CHILD } from "./agy-child-program";
 import { CLAUDE_CHILD } from "./claude-child-program";
-import { openCliChildBridge } from "./cli-child-bridge";
+import { openCliChildBridge, type ChildJudge } from "./cli-child-bridge";
 import type { CliChildProgram } from "./cli-child-program";
 import { openCliChildSession } from "./cli-child-session";
 import { runCliProcess, type CliLimits, type CliLineShows } from "./cli-process";
@@ -37,18 +39,30 @@ function passingOn(lineShows: CliChildProgram["lineShows"]): (line: string) => C
   };
 }
 
+/** The project `root` belongs to; for work that writes null outside an attempt's own worktree. */
+function projectOf(root: string, work: CliChildJob["work"]): string | null {
+  const project = projectOfAgentWorktree(root);
+  if (project !== null || work === "implement") return project;
+  const repository = resolveCanonicalGitRepositoryRoot(root);
+  return repository.ok ? repository.value : root;
+}
+
+/** `judge` for a program that was given no tool to write with. */
+const readingOnly = (judge: ChildJudge): ChildJudge =>
+  Object.freeze({ ...judge, before: async (call) => isWritingCall(call) ? "this Agent only reads" : judge.before(call) });
+
 async function runJob(job: CliChildJob): Promise<CliChildReport> {
-  const { backend, task, systemPrompt, cwd, directory } = job;
+  const { backend, work, task, systemPrompt, cwd, directory } = job;
   process.chdir(cwd);
   const root = process.cwd();
-  const project = projectOfAgentWorktree(root);
+  const project = projectOf(root, work);
   if (project === null) return { kind: "fault", reason: `${backend} writes only in an attempt's own worktree, and ${root} is none` };
   const { dialect: dialectIn, launch, lineShows, verdict } = PROGRAMS[backend];
   const dialect = dialectIn(root);
   const asked = `Task: ${task}`;
   const session = await openCliChildSession({ cwd: root, prompt: asked, systemPrompt });
   try {
-    const bridge = await openCliChildBridge(session.judge, dialect, directory);
+    const bridge = await openCliChildBridge(work === "read" ? readingOnly(session.judge) : session.judge, dialect, directory);
     try {
       const prompt = [asked, ...session.notes].join("\n\n");
       const end = await runCliProcess({
@@ -58,7 +72,7 @@ async function runJob(job: CliChildJob): Promise<CliChildReport> {
       process.stderr.write(end.stderr);
       const ended = verdict(end);
       if (ended.kind !== "finished") return ended;
-      const messages = childMessages(backend, dialect.turns(end.stdout), bridge.record());
+      const messages = childMessages({ program: backend, work }, dialect.turns(end.stdout), bridge.record());
       return messages.ok ? { kind: "messages", messages: messages.value } : { kind: "fault", reason: messages.error };
     } finally {
       await bridge.close();

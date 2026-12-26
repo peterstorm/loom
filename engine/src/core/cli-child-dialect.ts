@@ -51,13 +51,16 @@ export type HookReport =
 
 /** `tool` and `input` are the program's own. */
 export type Said = Readonly<{ kind: "text"; text: string }> | Readonly<{ kind: "call"; id: string; tool: string; input: UnknownRecord }>;
-/** `text` is what the model reads, a long output cut short; `told` is what the hook must have been told; `ran` is whether the call ran, going by this alone. */
+/** `text` is what the model reads, a long output cut short, and a command's in Pi's words where the program frames it in its own; `told` is what the hook must have been told; `ran` is whether the call ran, going by this alone. */
 export type Returned = Readonly<{ id: string; text: string; told: string; ran: boolean }>;
 
 /** A piece of the conversation, as the stream shows it. */
 export type ChildTurn =
   | Readonly<{ kind: "assistant"; said: readonly Said[] }>
   | Readonly<{ kind: "returned"; results: readonly Returned[] }>;
+
+/** Whether a call is one of the tools only an implementer has. */
+export const isWritingCall = ({ toolName }: PiChildCall): boolean => toolName === "edit" || toolName === "write";
 
 export type ChildDialect = Readonly<{
   program: CliBackend;

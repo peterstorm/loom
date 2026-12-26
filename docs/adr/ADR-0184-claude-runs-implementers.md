@@ -1,7 +1,8 @@
 # ADR-0184: `claude` runs implementers
 
 ## Status
-Accepted (2026-12-26). Amended by [ADR-0186](ADR-0186-agy-runs-implementers.md), which adds `agy`. Amends [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md), which sends only work that an
+Accepted (2026-12-26). Amended by [ADR-0186](ADR-0186-agy-runs-implementers.md), which adds `agy`, and by
+[ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md), which judges reviewers the same way. Amends [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md), which sends only work that an
 answer settles to a CLI backend.
 
 ## Context

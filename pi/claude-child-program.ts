@@ -2,7 +2,8 @@
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CLAUDE_CHILD_TOOLS, claudeDialect } from "../engine/src/core/claude-child-tools";
+import { claudeDialect, claudeToolsFor } from "../engine/src/core/claude-child-tools";
+import type { JudgedWork } from "../engine/src/core/cli-backend";
 import { claudeCouldNotRun, claudeRunOf, parseClaudeLine } from "../engine/src/core/claude-worker-stream";
 import { restoreSpilledOutput } from "../engine/src/handlers/post-tool-use/record-evidence";
 import { cliProgram } from "../engine/src/utils/cli-login";
@@ -11,24 +12,30 @@ import { HOOK_SECONDS } from "./cli-child-bridge";
 import { childEnvironment, type CliChildProgram, type CliChildVerdict } from "./cli-child-program";
 import type { CliProcessEnd } from "./cli-process";
 
-/** The hooks, as `claude --settings` takes them. */
-function claudeHookSettings(command: string): Readonly<Record<string, unknown>> {
+/** The most `claude` can show its model of what a command prints. Above its limit the model gets a preview of 2 KB. */
+const MOST_SHOWN_CHARS = 128_000;
+
+/** The settings of a run, with the hooks. A reader is shown as much as `claude` can show, since it has read nothing else. */
+function claudeChildSettings(work: JudgedWork, command: string): Readonly<Record<string, unknown>> {
   const everyCall = Object.freeze([Object.freeze({ hooks: Object.freeze([Object.freeze({ type: "command", command, timeout: HOOK_SECONDS })]) })]);
-  return Object.freeze({ hooks: Object.freeze({ PreToolUse: everyCall, PostToolUse: everyCall, PostToolUseFailure: everyCall }) });
+  return Object.freeze({
+    hooks: Object.freeze({ PreToolUse: everyCall, PostToolUse: everyCall, PostToolUseFailure: everyCall }),
+    ...(work === "read" ? { bashOutputMaxChars: MOST_SHOWN_CHARS } : {}),
+  });
 }
 
 /**
- * The arguments of a run that writes. `--safe-mode` would turn off our own hooks
+ * The arguments of a judged run. `--safe-mode` would turn off our own hooks
  * too, so the setup of the user and the project is left out by naming no source of it.
  * `project` is there to be read, as a Pi child can: `claude` would let its tools write there too, and Loom's guard refuses that.
  */
-const claudeChildArgs = ({ settingsFile, project, ...run }: ClaudeRunArguments & Readonly<{ settingsFile: string; project: string }>): readonly string[] => Object.freeze([
+const claudeChildArgs = ({ settingsFile, project, work, ...run }: ClaudeRunArguments & Readonly<{ settingsFile: string; project: string; work: JudgedWork }>): readonly string[] => Object.freeze([
   ...commonClaudeArgs(run),
   "--add-dir", project,
   "--setting-sources", "",
   "--settings", settingsFile,
-  "--tools", CLAUDE_CHILD_TOOLS.join(","),
-  "--allowedTools", CLAUDE_CHILD_TOOLS.join(","),
+  "--tools", claudeToolsFor(work).join(","),
+  "--allowedTools", claudeToolsFor(work).join(","),
 ]);
 
 function verdictOf(end: CliProcessEnd): CliChildVerdict {
@@ -41,14 +48,14 @@ function verdictOf(end: CliProcessEnd): CliChildVerdict {
 
 export const CLAUDE_CHILD: CliChildProgram = Object.freeze({
   dialect: (root) => claudeDialect(root, restoreSpilledOutput),
-  launch: ({ job: { model, effort, systemPrompt, directory }, project, prompt, hookCommand }) => {
+  launch: ({ job: { work, model, effort, systemPrompt, directory }, project, prompt, hookCommand }) => {
     const [systemPromptFile, settingsFile] = [join(directory, "system-prompt.md"), join(directory, "settings.json")];
     writeFileSync(systemPromptFile, systemPrompt, { mode: 0o600 });
-    writeFileSync(settingsFile, JSON.stringify(claudeHookSettings(hookCommand)), { mode: 0o600 });
+    writeFileSync(settingsFile, JSON.stringify(claudeChildSettings(work, hookCommand)), { mode: 0o600 });
     return {
       command: cliProgram("claude", process.env),
-      args: claudeChildArgs({ model, effort, systemPromptFile, settingsFile, project }),
-      // Each command starts at the root of the worktree, as Pi's does.
+      args: claudeChildArgs({ model, effort, systemPromptFile, settingsFile, project, work }),
+      // Each command starts in the folder of the run, as Pi's does.
       env: { ...childEnvironment(), CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1" },
       input: prompt,
     };

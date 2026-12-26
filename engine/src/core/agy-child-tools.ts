@@ -12,6 +12,7 @@
 
 import { match } from "ts-pattern";
 import type { BashToolOutcome } from "../machine/harness-tool-call-types";
+import type { JudgedWork } from "./cli-backend";
 import {
   addedTo, bashSaid, toldEnd,
   type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildCall, type PiChildResult, type Returned, type Said,
@@ -19,8 +20,11 @@ import {
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { isRecord, type UnknownRecord } from "./plain-record";
 
-/** The tools an implementing `agy` declares. It adds `manage_task` by itself, for commands in the background. */
+/** The tools a judged `agy` declares. It adds `manage_task` by itself, for commands in the background. */
 export const AGY_CHILD_TOOLS = Object.freeze(["read_file", "edit_file", "write_file", "run_command"] as const);
+/** The tools it declares for its work. */
+export const agyToolsFor = (work: JudgedWork): readonly (typeof AGY_CHILD_TOOLS)[number][] =>
+  work === "implement" ? AGY_CHILD_TOOLS : AGY_CHILD_TOOLS.filter((tool) => tool !== "edit_file" && tool !== "write_file");
 const JUDGED_TOOLS = Object.freeze([...AGY_CHILD_TOOLS, "manage_task"] as const);
 type AgyChildTool = (typeof JUDGED_TOOLS)[number];
 
@@ -188,11 +192,18 @@ function callIn(id: string, tool: string, parameters: UnknownRecord): Said {
     : { kind: "call", id, tool, input: parameters });
 }
 
+/** A result as its model got it, a command's in Pi's words. What `agy` cut out of the middle stays out. */
+function shownIn(tool: string, result: string, step: UnknownRecord): string {
+  const shown = agySpill(result, textOf(step.conversation_id), Number(step.step_index))?.preview ?? result;
+  return tool === "run_command" ? bashSaid(commandOutcome(shown), "agy").text : shown;
+}
+
 /** How one step ended, or null while it runs. */
-function returnedIn(id: string, tool: string, state: unknown, info: UnknownRecord): Returned | null {
+function returnedIn(id: string, tool: string, step: UnknownRecord, info: UnknownRecord): Returned | null {
+  const { state } = step;
   if (state === "DONE") {
-    const text = textOf(info.output);
-    return Object.freeze({ id, text, told: toldOf(tool, null, text), ran: true });
+    const output = textOf(info.output);
+    return Object.freeze({ id, text: shownIn(tool, output, step), told: toldOf(tool, null, output), ran: true });
   }
   if (state !== "ERROR") return null;
   const text = isRecord(info.error) ? textOf(info.error.message) : "";
@@ -225,7 +236,7 @@ export function agyTurns(stdout: string): readonly ChildTurn[] {
     }
     if (step.step_type !== "tool" || over.has(id)) return [];
     const [tool, info] = [textOf(step.tool_name), isRecord(step.tool_info) ? step.tool_info : {}];
-    const returned = returnedIn(id, tool, step.state, info);
+    const returned = returnedIn(id, tool, step, info);
     const made = begun.has(id) ? [] : [assistant(callIn(id, tool, isRecord(info.parameters) ? info.parameters : {}))];
     begun.add(id);
     if (returned === null) return made;

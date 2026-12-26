@@ -1,4 +1,4 @@
-/** Runs an implementing task on the operator's own `claude` or `agy`, judged as a Pi child is (imperative shell over `pi/cli-child-host.ts`). ADR-0184, ADR-0186. */
+/** Runs a task on the operator's own `claude` or `agy`, judged as a Pi child is (imperative shell over `pi/cli-child-host.ts`). ADR-0184, ADR-0186, ADR-0192. */
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +22,7 @@ const limitsWith = (silenceMs: number): CliLimits => Object.freeze({ firstAnswer
  */
 export const CLI_CHILD_LIMITS: Readonly<Record<CliBackend, CliLimits>> = Object.freeze({ agy: limitsWith(3_600_000), claude: limitsWith(1_200_000) });
 
-/** `cwd` is the attempt's own worktree. */
+/** `cwd` is the attempt's own worktree, or for work that only reads where a Pi child would run. */
 export type CliChildRequest = Omit<CliChildJob, "directory"> & Readonly<{
   limits: CliLimits;
   signal?: AbortSignal;
@@ -34,7 +34,7 @@ export type CliChildRequest = Omit<CliChildJob, "directory"> & Readonly<{
 export type CliChildEnd = Readonly<{ end: CliProcessEnd; report: CliChildReport }>;
 
 export async function runCliChild(request: CliChildRequest): Promise<CliChildEnd> {
-  if (projectOfAgentWorktree(request.cwd) === null) throw new Error(`${request.backend} writes only in an attempt's own worktree, and ${request.cwd} is none`);
+  if (request.work === "implement" && projectOfAgentWorktree(request.cwd) === null) throw new Error(`${request.backend} writes only in an attempt's own worktree, and ${request.cwd} is none`);
   const directory = mkdtempSync(join(tmpdir(), "loom-cli-child-"));
   try {
     return await runHost(request, directory);
@@ -72,7 +72,7 @@ async function runHost({ limits, signal, onLine, ...job }: CliChildRequest, dire
 export const isUnable = ({ end, report }: CliChildEnd): boolean => report.kind === "unable" && end.stopped === null;
 
 /**
- * How an implementer's run ended. `said` is what the program's own stream tells,
+ * How a judged run ended. `said` is what the program's own stream tells,
  * and `failedItself` whether that is a failure in the program's own words. The run
  * counts only with the transcript Loom vouches for.
  */

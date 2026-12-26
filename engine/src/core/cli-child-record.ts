@@ -10,7 +10,7 @@
  * nobody was waiting for spoils it for good.
  */
 
-import type { CliBackend } from "./cli-backend";
+import type { CliBackend, JudgedWork } from "./cli-backend";
 import type { ChildTurn, PiChildCall, PiChildResult, Returned, Said } from "./cli-child-dialect";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import type { UnknownRecord } from "./plain-record";
@@ -69,12 +69,19 @@ const callPart = ({ toolName, toolCallId, input }: PiChildCall): MessagePart =>
 const unjudgedPart = ({ id, tool, input }: Extract<Said, { kind: "call" }>): MessagePart =>
   Object.freeze({ type: "toolCall", id, name: tool, arguments: tool === "Bash" && typeof input.command !== "string" ? { ...input, command: "" } : input });
 
-/** The result settlement reads for one call: the hook's when there is one, since the stream does not hold a long output whole. */
-function resultOf(program: CliBackend, judged: JudgedCall | undefined, tool: string, { id, text, told, ran }: Returned): DomainResult<PiChildMessage, string> {
+const asText = (text: string): PiChildResult["content"] => Object.freeze([Object.freeze({ type: "text", text })]);
+
+/**
+ * The result settlement reads for one call. An implementer's output proves a test
+ * run, so it is the hook's, which holds a long one whole. An Agent that reads proves
+ * what its model was shown, and only the stream has that: the hook of `claude`
+ * holds far more of a long output than the model got.
+ */
+function resultOf({ program, work }: JudgedRun, judged: JudgedCall | undefined, tool: string, { id, text, told, ran }: Returned): DomainResult<PiChildMessage, string> {
   if (judged?.kind === "allowed" && judged.ended !== null) {
     if (told !== judged.ended.told) return failure(`what a ${tool} call came to was reported to Loom otherwise than ${program} says`);
     const { toolName, content, isError } = judged.ended.result;
-    return success(Object.freeze({ role: "toolResult", toolCallId: id, toolName, content, isError }));
+    return success(Object.freeze({ role: "toolResult", toolCallId: id, toolName, content: work === "read" ? asText(text) : content, isError }));
   }
   if (ran) {
     if (judged === undefined) return failure(`a ${tool} call ran that Loom did not judge`);
@@ -82,12 +89,16 @@ function resultOf(program: CliBackend, judged: JudgedCall | undefined, tool: str
   }
   return success(Object.freeze({
     role: "toolResult", toolCallId: id, toolName: judged?.call.toolName ?? tool,
-    content: Object.freeze([Object.freeze({ type: "text", text })]), isError: true,
+    content: asText(text), isError: true,
   }));
 }
 
+/** Which program ran, and for what. */
+export type JudgedRun = Readonly<{ program: CliBackend; work: JudgedWork }>;
+
 /** A finished run as Pi messages, or why the two witnesses do not agree on it. */
-export function childMessages(program: CliBackend, turns: readonly ChildTurn[], { calls, fault }: ChildRecord): DomainResult<readonly PiChildMessage[], string> {
+export function childMessages(run: JudgedRun, turns: readonly ChildTurn[], { calls, fault }: ChildRecord): DomainResult<readonly PiChildMessage[], string> {
+  const { program } = run;
   if (fault !== null) return failure(fault);
   const messages: PiChildMessage[] = [];
   const made = new Map<string, string>();
@@ -104,7 +115,7 @@ export function childMessages(program: CliBackend, turns: readonly ChildTurn[], 
       continue;
     }
     for (const returned of turn.results) {
-      const result = resultOf(program, calls.get(returned.id), made.get(returned.id) ?? "unnamed", returned);
+      const result = resultOf(run, calls.get(returned.id), made.get(returned.id) ?? "unnamed", returned);
       if (!result.ok) return failure(result.error);
       messages.push(result.value);
       returnedIds.add(returned.id);

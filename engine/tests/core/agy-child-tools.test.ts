@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { AGY_CHILD_TOOLS, agyChildCall, agyChildResult, agyDialect, agySpill, agyTurns } from "../../src/core/agy-child-tools";
+import { AGY_CHILD_TOOLS, agyChildCall, agyChildResult, agyDialect, agySpill, agyToolsFor, agyTurns } from "../../src/core/agy-child-tools";
 import type { ChildTurn, PiChildResult } from "../../src/core/cli-child-dialect";
 import { childMessages, EMPTY_CHILD_RECORD, withJudgement, withResult, type ChildRecord } from "../../src/core/cli-child-record";
 import { piToolCall } from "../../src/core/harness-tool-call";
@@ -19,6 +19,12 @@ const FILE = `/home/me/.gemini/antigravity-cli/brain/${CONVERSATION}/.system_gen
 const cutShort = (whole: string, kept: number, path = FILE): string =>
   `The tool's output was truncated due to being too long. You can find the full output in a file at file://${path}.\n\nHere is a preview with the middle of the output truncated:\n` +
   `${whole.slice(0, kept)}\n<truncated ${whole.length - 2 * kept} of ${whole.length} bytes from the middle of the output>\n${whole.slice(-kept)}`;
+
+it("gives the tools that write to an implementer alone", () => {
+  expect(agyToolsFor("implement")).toEqual(AGY_CHILD_TOOLS);
+  expect(agyToolsFor("read")).toEqual(AGY_CHILD_TOOLS.filter((tool) => !/edit|write/.test(tool)));
+  expect(agyToolsFor("read")).toContain("run_command");
+});
 
 describe("agyChildCall", () => {
   it("says each call as Pi's own tool would", () => {
@@ -135,13 +141,13 @@ describe("agyTurns", () => {
       JSON.stringify({ event: "init" }), "no json", "[]",
       step(0, "DONE", { step_type: "user_input" }),
       tool(2, "ACTIVE", "run_command", info), tool(2, "ACTIVE", "run_command", info),
-      tool(2, "DONE", "run_command", { ...info, output: "x" }), tool(2, "DONE", "run_command", { ...info, output: "other" }),
+      tool(2, "DONE", "run_command", { ...info, output: "Command exited with code 0.\n\nCommand output:\nx\r\n" }), tool(2, "DONE", "run_command", { ...info, output: "other" }),
       step(4, "ACTIVE", { step_type: "agent_response", text_delta: "All " }), step(4, "DONE", { step_type: "agent_response", text_delta: "done." }),
       step(6, "DONE", { step_type: "agent_response" }),
     ];
     expect(agyTurns(lines.join("\n"))).toEqual([
       { kind: "assistant", said: [{ kind: "call", id: `${CONVERSATION}-2`, tool: "bash", input: { command: "npm test" } }] },
-      { kind: "returned", results: [expect.objectContaining({ id: `${CONVERSATION}-2`, text: "x", ran: true })] },
+      { kind: "returned", results: [expect.objectContaining({ id: `${CONVERSATION}-2`, text: "x\n", ran: true })] },
       { kind: "assistant", said: [{ kind: "text", text: "All done." }] },
     ]);
   });
@@ -162,7 +168,7 @@ describe("what the hook was told and what the stream shows", () => {
     const said: PiChildResult = note === "" ? result : { ...result, content: [...result.content, { type: "text", text: note }] };
     return withResult(record, said, answer(said).told);
   }, EMPTY_CHILD_RECORD);
-  const agree = (turns: readonly ChildTurn[], payloads: readonly object[], note?: string) => childMessages("agy", turns, judged(payloads, note)).ok;
+  const agree = (turns: readonly ChildTurn[], payloads: readonly object[], note?: string) => childMessages({ program: "agy", work: "implement" }, turns, judged(payloads, note)).ok;
   const [edited, command] = [{ Path: "/repo/a.ts" }, { CommandLine: "npm test" }];
   const text = "Command exited with code 0.\n\nCommand output:\n5 pass\r\n";
 
@@ -171,6 +177,13 @@ describe("what the hook was told and what the stream shows", () => {
     expect(agree(shown(text), [pre("run_command", command), ran(text)])).toBe(true);
     expect(agree(shown(`${text}\n\na note`), [pre("run_command", command), ran(text)], "a note")).toBe(true);
     expect(agree(shown(text), [pre("run_command", command), ran(text)], "a note")).toBe(false);
+  });
+
+  it("keep what agy cut out of a long output from counting as shown", () => {
+    const whole = `Command exited with code 0.\n\nCommand output:\n${"a".repeat(50)}MIDDLE${"z".repeat(50)}`;
+    const [turn] = agyTurns(tool(4, "DONE", "run_command", { parameters: command, output: cutShort(whole, 50) })).slice(-1);
+    const shown = turn?.kind === "returned" ? turn.results[0]!.text : "";
+    expect(shown).toMatch(/^a+\n<truncated \d+ of \d+ bytes from the middle of the output>\nz+$/);
   });
 
   it("agree on a file tool that failed only when both name the same failure", () => {

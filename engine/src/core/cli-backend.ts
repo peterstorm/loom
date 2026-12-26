@@ -3,17 +3,18 @@
  * than a Pi child: Google's `agy` and Anthropic's `claude`, each signed in to
  * the operator's subscription and run headless (functional core: no I/O, no clock).
  *
- * A routing target names one by its provider (`agy/…`, `claude/…`). With
- * read-only tools such a worker returns a final answer and no Pi transcript, so it
- * can do only the work that needs nothing else; an implementer's calls are judged
- * one by one (`core/cli-child-record.ts`). That rule lives here, once: Loom's route gate asks it
+ * A routing target names one by its provider (`agy/…`, `claude/…`). A worker
+ * whose calls nobody judges returns a final answer and no Pi transcript, so it can
+ * do only the work that needs nothing else. An implementer's calls, and those of an
+ * Agent that runs commands to read, are judged one by one
+ * (`core/cli-child-record.ts`). That rule lives here, once: Loom's route gate asks it
  * for the request it is about to issue ({@link issuedCliRefusal}), and the
  * launch port asks it for the task about to start (`core/cli-worker-request.ts`),
  * so the launcher holds no copy of it.
  */
 
 import { MAX_OUTAGE_MS } from "./backend-availability";
-import type { LoomAgentName } from "./model-profiles";
+import { resolveAgentPolicy, type LoomAgentName } from "./model-profiles";
 
 export const CLI_BACKENDS = Object.freeze(["agy", "claude"] as const);
 export type CliBackend = (typeof CLI_BACKENDS)[number];
@@ -22,20 +23,30 @@ export const isCliBackend = (provider: string): provider is CliBackend =>
   (CLI_BACKENDS as readonly string[]).includes(provider);
 
 /**
- * The roles whose issued request is settled by the final answer alone. Every
- * other issued role owes proof of what it read, or a call of an emission tool,
- * and neither program can give Loom that.
+ * What a program does whose every call Loom's extension judges, and which so
+ * returns a transcript: an implementer's work, or that of an Agent that reads and
+ * runs commands.
  */
+export const JUDGED_WORK = Object.freeze(["implement", "read"] as const);
+export type JudgedWork = (typeof JUDGED_WORK)[number];
+
+/** The roles whose issued request is settled by the final answer alone. */
 export const CLI_ANSWER_ROLES = Object.freeze(["review-verifier-agent", "security-verifier-agent"] as const satisfies readonly LoomAgentName[]);
 export type CliAnswerRole = (typeof CLI_ANSWER_ROLES)[number];
 
 export const isCliAnswerRole = (agent: string): agent is CliAnswerRole => (CLI_ANSWER_ROLES as readonly string[]).includes(agent);
 
 /** Why no CLI backend can do a request issued to a role that an answer does not settle. */
-export const answerIsNotEnough = (role: string): string => `it returns only a final answer, and ${role} must also prove what it read or wrote`;
+const answerIsNotEnough = (role: string): string => `it returns only a final answer, and ${role} must also prove what it read or wrote`;
+
+/** Whether a request issued to `agent` is settled by its answer and by what its commands printed, which a judged run proves. */
+function isCliReaderRole(agent: string): boolean {
+  const policy = resolveAgentPolicy(agent);
+  return policy.ok && (policy.value.kind.kind === "reviewer" || policy.value.kind.kind === "spec-check");
+}
 
 /** Why no CLI backend can do a request issued to `agent`, or null when they can. */
-export const issuedCliRefusal = (agent: string): string | null => isCliAnswerRole(agent) ? null : answerIsNotEnough(agent);
+export const issuedCliRefusal = (agent: string): string | null => isCliAnswerRole(agent) || isCliReaderRole(agent) ? null : answerIsNotEnough(agent);
 
 /** The thinking levels a routing target may name. */
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";

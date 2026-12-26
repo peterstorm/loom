@@ -81,7 +81,7 @@ export type VerificationManifestCheck = Readonly<{
   cwd: RepositoryRelativePath;
   timeoutMs: CompletionTimeoutMs;
   report: ReportPolicy;
-  /** Schema 2: the paths that cannot affect the check (ADR-0192). */
+  /** Schema 2: the paths that cannot affect the check (ADR-0194). */
   unaffectedBy?: ProjectWaveCompletionCheck["unaffectedBy"];
 }>;
 
