@@ -1,6 +1,4 @@
 /** The Branch Review of a working directory (loom#425): Git's change set and bytes, against what the ledger says was read. */
-import { lstatSync } from "node:fs";
-import { join } from "node:path";
 import { isBranchReview, judgeBranchReview, type BranchReviewRecord, type BranchReviewVerdict, type PlacedReview, type Recorded } from "../../../core/branch-review";
 import { planFixReview, planFullReview, type FileSize, type FixReviewTrial, type NextReview, type ReviewPlan } from "../../../core/branch-review-plan";
 import { failure, success, type DomainResult } from "../../../core/orchestration-contract/identity";
@@ -13,19 +11,20 @@ import type { DerivedChangedPaths } from "./changed-paths";
 import { prepareFixReviewStart } from "./fix-review-start";
 import { gitAt, observeBranch } from "./observed-branch";
 import type { FixReviewStartInput } from "./registration";
-import { frozenScopeDiff, frozenScopeFiles, standaloneReadCoverageStart } from "./standalone-requests";
+import { frozenScopeDiff, frozenScopeFile, standaloneReadCoverageStart } from "./standalone-requests";
 
 /**
  * What each file of `scope` adds to a review of `changed`, by the readers and
- * the read obligation `start` itself uses. A file they throw on is one `start`
- * throws on too, so it is named with that cause and the others are still judged.
+ * the read obligation `start` itself uses. A file they refuse is one `start`
+ * refuses too, so it is named with that cause and the others are still judged.
  */
 function sizesOf(root: CanonicalRepositoryRoot, kind: StandaloneReviewKind, changed: DerivedChangedPaths, scope: readonly string[]): readonly FileSize[] {
   const obligation = standaloneReadCoverageStart(kind, changed, scope);
   return scope.map((path): FileSize => {
     try {
-      if (lstatSync(join(root, path), { throwIfNoEntry: false })?.isSymbolicLink() === true) return { kind: "unreadable", path, why: "it is a symlink" };
-      const diff = frozenScopeDiff(frozenScopeFiles([path], root), obligation, changed.authority.head_revision, gitAt(root));
+      const file = frozenScopeFile(path, obligation, root, gitAt(root));
+      if (!file.ok) return { kind: "unreadable", path, why: file.error };
+      const diff = frozenScopeDiff([file.value], obligation, changed.authority.head_revision, gitAt(root));
       return { kind: "readable", path, units: obligatedUnits(diff) };
     } catch (cause) {
       return { kind: "unreadable", path, why: describeCause(cause) };

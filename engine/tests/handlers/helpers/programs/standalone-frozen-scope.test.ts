@@ -4,13 +4,16 @@
  * diff each reviewer must read taken from those same bytes against the
  * baseline's.
  */
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { frozenSourceFile } from "../../../../src/core/frozen-source-file";
-import { frozenScopeDiff, frozenScopeFiles } from "../../../../src/handlers/helpers/programs/standalone-requests";
+import { REVIEWER_PROTOCOL_V6 } from "../../../../src/core/reviewer-contract";
+import { classifyScope } from "../../../../src/core/scope-classification";
+import { frozenScopeDiff, frozenScopeFiles, standalonePackets } from "../../../../src/handlers/helpers/programs/standalone-requests";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
-import { committedRepository, gitResult } from "../../../fixtures/git-repository";
+import { committedRepository, git, gitResult, headOf } from "../../../fixtures/git-repository";
 
 const BINARY = Uint8Array.from([0xff, 0xfe, 0x00]);
 const previousCwd = process.cwd();
@@ -26,6 +29,9 @@ afterEach(() => {
   rmSync(repository, { recursive: true, force: true });
 });
 
+/** A review of what changed since HEAD; `whole` names the scoped files that did not. */
+const since = (...whole: readonly string[]) => ({ obligation: "baseline-diff", baselineRevision: headOf(repository), whole }) as const;
+
 describe("the frozen scope of a standalone review", () => {
   it("holds each file's exact worktree bytes, and a file that does not exist as absent", () => {
     rmSync("gone.ts");
@@ -36,7 +42,33 @@ describe("the frozen scope of a standalone review", () => {
 
   it("freezes nothing when a path cannot be read as a file, rather than calling it absent", () => {
     mkdirSync("directory");
-    expect(() => frozenScopeFiles(["same.ts", "directory"])).toThrow();
+    symlinkSync("same.ts", "link.ts");
+    symlinkSync(".", "around");
+    execFileSync("mkfifo", ["pipe"]);
+    expect(() => frozenScopeFiles(["same.ts", "directory"])).toThrow("no review can read directory: it is a directory");
+    expect(() => frozenScopeFiles(["directory"], since("directory"))).toThrow("no review can read directory: it is a directory");
+    expect(() => frozenScopeFiles(["directory"], { obligation: "whole-document" })).toThrow("it is a directory");
+    expect(() => frozenScopeFiles(["link.ts"], since())).toThrow("no review can read link.ts: it is a symlink");
+    expect(() => frozenScopeFiles(["pipe"], since())).toThrow("no review can read pipe: it is not a regular file");
+    expect(() => frozenScopeFiles(["around/same.ts"], since())).toThrow("no review can read around/same.ts: ");
+  });
+
+  it("holds a changed file as absent once a directory has its place, or its directory's place went to a file", () => {
+    rmSync("gone.ts");
+    mkdirSync("gone.ts");
+    writeFileSync("gone.ts/inner.ts", "two\n");
+    expect(frozenScopeFiles(["gone.ts", "same.ts/inner.ts"], since())).toEqual([frozenSourceFile("gone.ts", null), frozenSourceFile("same.ts/inner.ts", null)]);
+    const scope = ["gone.ts", "same.ts"];
+    const packets = standalonePackets("review-1", classifyScope("code", scope, new Set(), 0), scope, headOf(repository), REVIEWER_PROTOCOL_V6, since());
+    expect(packets.scopeSafety).toEqual([{ path: "gone.ts", status: "absent" }, { path: "same.ts", status: "safe" }]);
+    expect(packets.frozenDiff?.files.map(({ path, kind }) => [path, kind])).toEqual([["gone.ts", "text-diff"], ["same.ts", "no-diff"]]);
+  });
+
+  it("refuses a submodule that took a file's place", () => {
+    rmSync("gone.ts");
+    mkdirSync("gone.ts");
+    git(repository, ["update-index", "--cacheinfo", `160000,${"a".repeat(40)},gone.ts`]);
+    expect(() => frozenScopeFiles(["gone.ts"], since())).toThrow("no review can read gone.ts: it is a submodule");
   });
 
   it("obliges the change from the baseline's bytes, text or binary, and nothing for a file it left alone", () => {

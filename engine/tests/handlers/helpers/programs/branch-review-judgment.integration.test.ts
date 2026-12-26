@@ -2,7 +2,7 @@
 import { rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { all, ask, branch, commit, fixReview, FULL, inputs, large, LOST_ROW, review, start, useBranchReviews } from "../../../fixtures/branch-reviews";
+import { all, ask, branch, commit, diffOf, fixReview, FULL, inputs, large, LOST_ROW, review, useBranchReviews } from "../../../fixtures/branch-reviews";
 import { write } from "../../../fixtures/git-repository";
 
 useBranchReviews();
@@ -14,16 +14,29 @@ describe.sequential("the plan of a branch's next review", { timeout: 60_000 }, (
     expect(await ask(root)).toEqual({ kind: "passthrough", text: expect.stringContaining("Branch Review: reviewed. 2 changed files") });
   });
 
-  it("names the files of a directory whose place a file took, which no review can start on, and still plans the others", async () => {
+  it.each([
+    ["a file takes a directory's place", "src", "src", [["src", "text-diff"], ["src/kept.ts", "text-diff"], ["src/pay.ts", "text-diff"]]],
+    ["a directory takes a file's place", "src/pay.ts", "src/pay.ts/index.ts",
+      [["src/pay.ts", "text-diff"], ["src/pay.ts/index.ts", "text-diff"], ["src/refund.ts", "text-diff"]]],
+  ])("asks for a review that starts and vouches when %s", async (_swap, removed, written, diff) => {
     const root = branch();
+    rmSync(join(root, removed), { recursive: true });
+    write(root, written, "export const swapped = 1;\n");
+    commit(root, "a swap");
+    expect((await ask(root)).text).toContain(`start standalone-review with ${JSON.stringify({ kind: "all", files: null, dryRun: false })}`);
+    expect(diffOf(await review(root, "round-1", FULL))).toEqual(diff);
+    expect(await ask(root)).toMatchObject({ kind: "passthrough", text: expect.stringContaining("Branch Review: reviewed. 3 changed files") });
+  });
+
+  it("asks for a Fix Review of a swap made after the review", async () => {
+    const root = branch();
+    const first = await review(root, "round-1", FULL, [LOST_ROW]);
     rmSync(join(root, "src"), { recursive: true });
     write(root, "src", "one file\n");
-    write(root, "other.ts", "export const other = 1;\n");
     commit(root, "a directory becomes a file");
-    expect((await start(root, "refused", FULL)).result).toMatchObject({ kind: "error" });
-    const owed = await ask(root);
-    expect(owed).toMatchObject({ kind: "block", text: expect.stringMatching(/No review can read src \(.*src\/kept\.ts \(.*src\/pay\.ts \(/) });
-    expect(inputs(owed.text)).toEqual([all("other.ts")]);
+    expect((await ask(root)).text).toContain(`Run a Fix Review: start standalone-review with ${JSON.stringify(fixReview(first.publication))}`);
+    await review(root, "round-2", fixReview(first.publication));
+    expect(await ask(root)).toMatchObject({ kind: "passthrough" });
   });
 
   it("names a symlink as one no review can read, and still plans the others, a deleted file among them", async () => {

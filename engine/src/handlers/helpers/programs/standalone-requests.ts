@@ -5,6 +5,7 @@
  * result publication check.
  */
 import { createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { match } from 'ts-pattern';
 import { reproveStandaloneSuccessorReviewerContext } from '../../../core/standalone-successor-reviewer';
@@ -28,48 +29,61 @@ import { PLAN_DESIGN_LENS_SECTION } from '../../../core/plan-design-review';
 import { type FrozenStandaloneReviewAuthority } from '../../../core/standalone-review-model';
 import { safeIoCause } from '../../../core/safe-io-cause';
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ByteSection, type ContextPacket } from '../../../core/context-packets';
+import { failure, success, type DomainResult } from '../../../core/orchestration-contract/identity';
 import { exactUtf8, frozenSourceFile, type FrozenSourceFile } from '../../../core/frozen-source-file';
 import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from '../../../core/standalone-frozen-source';
 import { standaloneRequestProtocol, type StandaloneReviewerProtocolDescriptor } from '../../../core/reviewer-contract';
 import type { StandaloneDoneState } from '../../../core/standalone-review';
 import { spawnGit, type GitSpawn } from '../../../utils/git-execution-policy';
 import { readRunBytesNoFollow } from '../../../utils/no-follow-fs';
+import { readRepositoryLeafNoFollow } from '../../../orchestration/repository-leaf';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import type { RegisteredReviewProgram } from './registration';
 import { durablePublicationDigest, durableRefutationRequests, type DurableRequestRecovery } from './durable-requests';
 import { publishReviewInitialBatch } from './request-publication';
 import { freezeDiff, STANDALONE_FROZEN_DIFF_SECTION, type FrozenDiff, type FrozenDiffSide } from '../../../core/standalone-read-coverage';
 import { changedPathUnion } from '../../../core/scope-classification';
-import { baselineBlob, reviewBaseline, type DerivedChangedPaths } from './changed-paths';
+import { baselineBlob, isSubmodule, reviewBaseline, type DerivedChangedPaths } from './changed-paths';
 import type { ProgramParse } from './program-result';
 
-export function safeScope(scope: readonly string[]): readonly Readonly<{ path: string; status: "safe" | "absent" }>[] {
-  return Object.freeze(scope.map((path) => {
-    try {
-      readRunBytesNoFollow(path);
-      return Object.freeze({ path, status: "safe" as const });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return Object.freeze({ path, status: "absent" as const });
-      throw error;
-    }
-  }));
-}
+/** What the review's authority records of each frozen file: read, or absent. */
+export const scopeSafetyOf = (files: readonly Readonly<{ path: string; kind: string }>[]): readonly Readonly<{ path: string; status: "safe" | "absent" }>[] =>
+  Object.freeze(files.map(({ path, kind }) => Object.freeze({ path, status: kind === "absent" ? "absent" : "safe" })));
 
 export function standaloneRequestId(runId: string, role: string, attempt: 1 | 2): string {
   return `request:${createHash("sha256").update(`${runId}\u0000${role}\u0000${attempt}`).digest("hex")}`;
 }
 
+/** Whether `start` obliges `path`'s change: Git listed the path as changed, so it names a file or a submodule, never a plain directory. */
+const isChanged = (start: StandaloneReadCoverageStart | undefined, path: string): boolean =>
+  start?.obligation === "baseline-diff" && !start.whole.includes(path);
+
+/**
+ * One scoped file as a review freezes it, read beneath `root` (the working
+ * directory when empty), or why no review can read it, phrased to follow the
+ * path. A changed path that is now a plain directory holds no file any more,
+ * so it is absent (loom#502). A directory the operator named is refused, and
+ * so is a submodule: neither has bytes a reviewer could be shown.
+ */
+export function frozenScopeFile(path: string, start?: StandaloneReadCoverageStart, root = "", spawn: GitSpawn = spawnGit): DomainResult<FrozenSourceFile, string> {
+  const leaf = readRepositoryLeafNoFollow(root, path);
+  if (!leaf.ok) return leaf;
+  if (leaf.value.kind === "file") return success(frozenSourceFile(path, leaf.value.bytes));
+  if (leaf.value.kind === "absent") return success(frozenSourceFile(path, null));
+  const held = lstatSync(join(root, path));
+  if (held.isSymbolicLink()) return failure("it is a symlink");
+  if (!held.isDirectory()) return failure("it is not a regular file");
+  if (!isChanged(start, path)) return failure("it is a directory");
+  return isSubmodule(path, spawn) ? failure("it is a submodule") : success(frozenSourceFile(path, null));
+}
+
 /** The scope as frozen at start: the exact worktree bytes both the
- *  frozen-source section and the frozen diff derive from. The files are read
- *  beneath `root`, by default the working directory. */
-export function frozenScopeFiles(scope: readonly string[], root = ""): readonly FrozenSourceFile[] {
+ *  frozen-source section and the frozen diff derive from. */
+export function frozenScopeFiles(scope: readonly string[], start?: StandaloneReadCoverageStart): readonly FrozenSourceFile[] {
   return Object.freeze(scope.map((path) => {
-    try {
-      return frozenSourceFile(path, readRunBytesNoFollow(join(root, path)));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return frozenSourceFile(path, null);
-      throw error;
-    }
+    const file = frozenScopeFile(path, start);
+    if (!file.ok) throw new Error(`no review can read ${path}: ${file.error}`);
+    return file.value;
   }));
 }
 
@@ -176,10 +190,12 @@ export function standalonePackets(
   packets: readonly ContextPacket[];
   /** The frozen read obligation, present exactly when read coverage was requested. */
   frozenDiff: FrozenDiff | null;
+  /** Read, or absent: each file of the scope as it was frozen. */
+  scopeSafety: ReturnType<typeof scopeSafetyOf>;
 }> {
   const reviewers = selectStandaloneReviewers(reviewMetadata);
   const profile = standaloneReviewProfile(reviewMetadata.requestedKinds);
-  const files = frozenScopeFiles(scope);
+  const files = frozenScopeFiles(scope, readCoverage);
   const sourceSection = frozenSourceSection(files, headRevision);
   const frozenDiff = readCoverage === undefined ? null : frozenScopeDiff(files, readCoverage, headRevision);
   const diffSection = frozenDiff === null ? null : encodeByteSection(STANDALONE_FROZEN_DIFF_SECTION, JSON.stringify(frozenDiff));
@@ -215,7 +231,7 @@ export function standalonePackets(
     // asserted by a cast (type-design-analyzer-1).
     return Object.freeze({ attempts: Object.freeze([buildAttempt(1), buildAttempt(2)] as const) });
   });
-  return Object.freeze({ contexts: Object.freeze(contexts), packets: Object.freeze(packets), frozenDiff });
+  return Object.freeze({ contexts: Object.freeze(contexts), packets: Object.freeze(packets), frozenDiff, scopeSafety: scopeSafetyOf(files) });
 }
 
 export function readPublishedStandaloneResult(handle: RunDirHandle, state: StandaloneDoneState, maximumBytes?: number): ProgramParse<StandaloneDoneState> {

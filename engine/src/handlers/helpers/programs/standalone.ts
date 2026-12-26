@@ -38,7 +38,7 @@ import { readRunBytesNoFollow, writeRunBytesExclusiveNoFollow } from '../../../u
 import { captureKey } from '../../../core/harness-capture';
 import { type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { standaloneReviewerProtocolResolver, readRegisteredStandaloneAuthority } from './reviewer-protocol-resolution';
-import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, safeScope, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart, type ReviewLens } from './standalone-requests';
+import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, scopeSafetyOf, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart, type ReviewLens } from './standalone-requests';
 import { deriveChangedPaths, gitText, metadata, type DerivedChangedPaths } from './changed-paths';
 import type { PreparedFixReview } from './fix-review-start';
 import type { PreparedContractReview } from './contract-review';
@@ -117,7 +117,7 @@ export async function prepareStandaloneSuccessorFacadeStart(runsRoot: string, ru
     if (!lineage.ok) return lineage;
     const prepared = prepareFreshStandaloneReview({ runId: destination.value.runId, explicitScope: input.files,
       changedPaths: changed.authority, successor: lineage.value.prepared, reviewerContexts: lineage.value.contexts,
-      scopeSafety: lineage.value.prepared.snapshot.map(row => ({ path: row.path, status: row.kind === "absent" ? "absent" : "safe" })),
+      scopeSafety: scopeSafetyOf(lineage.value.prepared.snapshot),
       reviewMetadata: preparationMetadata(reviewMetadata) });
     if (!prepared.ok) return { ok: false as const, message: prepared.error.errors.join("; ") };
     const registration: RegisteredStandaloneSuccessorProgram = Object.freeze({ schemaVersion: 3, kind: "standalone-review",
@@ -224,7 +224,7 @@ async function startFreshReview(
       ...(named === null ? {} : { explicitScope: scope }),
       changedPaths: changed.authority,
       reviewMetadata: preparationMetadata(reviewMetadata),
-      scopeSafety: safeScope(scope),
+      scopeSafety: packetSet.scopeSafety,
       reviewerContexts: packetSet.contexts,
     });
     if (!prepared.ok) return failed(prepared.error.errors.join("; "));

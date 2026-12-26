@@ -320,8 +320,9 @@ Fix Review would be refused, for its size or its foundation, the answer says why
 and asks for a full review instead. A change too
 large for one full review is split into full reviews of the owed files, one input
 per line, each for a run of its own; parts already read are not asked for again.
-A file whose own diff is over the budget, and a symlink, can be read by no
-review: the answer names it and why. Such a branch reads as reviewed only once
+A file whose own diff is over the budget, a symlink and a submodule can be read by
+no review: the answer names it and why. A file whose place a directory took is a
+deleted file, and so is each file of a directory whose place a file took. Such a branch reads as reviewed only once
 the change to that file is smaller or gone; merging it unread is the operator's
 decision. A Fix Review's input looks like this:
 
@@ -369,8 +370,8 @@ decision. A Fix Review's input looks like this:
 What it does not see: a Wave Gate's review, so a branch built by `/loom` reads as
 unreviewed. A review whose head is the branch point read uncommitted work, perhaps
 of another branch cut there, so it counts only while the change still holds bytes
-it read. A review refuses to start on a symlink, so a branch that adds or changes
-one never reads as reviewed. Without a main branch to compare with, as in a
+it read. A review refuses to start on a symlink or a submodule, so a branch that
+adds or changes one never reads as reviewed. Without a main branch to compare with, as in a
 shallow clone, the answer is undecided (exit 1). After history is rewritten, a
 critical is forgotten once its file's bytes change at all, or when it is in a file
 the branch does not change; the review of the new bytes is not told of it. Records

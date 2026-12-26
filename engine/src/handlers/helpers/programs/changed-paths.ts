@@ -398,11 +398,11 @@ const TREE_ENTRY = /^[0-7]{6} ([a-z]+) ([0-9a-f]+)\t([^\0]*)\0$/;
 
 /**
  * The exact bytes of `path` in `revision`, or null when the revision has no
- * such path (the file is new in this change). The read-coverage frozen diff
+ * file there (the file is new in this change, or took a directory's place). The read-coverage frozen diff
  * (ADR-0022) takes its base side from here. Absence is the plumbing answer an
  * `ls-tree` of the exact path gives by listing nothing — never a match on
  * Git's localized stderr text. Every other outcome (an invalid revision, a
- * path that names a tree or submodule, an unreadable object) throws with
+ * path that names a submodule, an unreadable object) throws with
  * attribution, so an unreadable base can never become an "added file" diff.
  * Both probes go through the module's `spawnProbe`/`observeGitProbe` seam.
  */
@@ -414,8 +414,15 @@ export function baselineBlob(revision: string, path: string, spawn: GitSpawn = s
   if (type === undefined || blobId === undefined || listedPath !== path) {
     throw new Error(`git ls-tree listed an unexpected entry for ${object}`);
   }
+  if (type === "tree") return null;
   if (type !== "blob") throw new Error(`${object} is a ${type}, not a file`);
   return blobBytesProbe(spawn, blobId, object);
+}
+
+/** Whether the index holds a submodule at `path`: a directory in the worktree, and a commit in Git. */
+export function isSubmodule(path: string, spawn: GitSpawn = spawnGit): boolean {
+  return pathsProbe(spawn, ["ls-files", "--stage", "-z", "--", `:(literal)${path}`], "legitimate")
+    .some((entry) => entry.startsWith("160000 ") && entry.endsWith(`\t${path}`));
 }
 
 /** The sha256 of `path` at `revision`, or null where there is no file or no revision. */

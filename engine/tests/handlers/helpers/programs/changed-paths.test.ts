@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withEnvOverlaySync } from "../../../fixtures/env-overlay";
 import { git, write } from "../../../fixtures/git-repository";
-import { baselineBlob } from "../../../../src/handlers/helpers/programs/changed-paths";
+import { baselineBlob, isSubmodule } from "../../../../src/handlers/helpers/programs/changed-paths";
 
 describe("baselineBlob reads absence from plumbing, not localized stderr", () => {
   const originalCwd = process.cwd();
@@ -46,9 +46,18 @@ describe("baselineBlob reads absence from plumbing, not localized stderr", () =>
     });
   });
 
-  it("throws for a tree path and for an unknown revision instead of reporting an added file", () => {
+  it("returns null for a path that named a directory, which held no file of that name", () => {
     repository();
-    expect(() => baselineBlob("HEAD", "dir")).toThrow("HEAD:dir is a tree, not a file");
+    expect(baselineBlob("HEAD", "dir")).toBeNull();
+  });
+
+  it("throws for a submodule and for an unknown revision instead of reporting an added file", () => {
+    const dir = repository();
+    expect(isSubmodule("dir")).toBe(false);
+    git(dir, ["update-index", "--add", "--cacheinfo", `160000,${"a".repeat(40)},linked`]);
+    git(dir, ["commit", "-q", "-m", "a submodule"]);
+    expect([isSubmodule("linked"), isSubmodule("a.txt"), isSubmodule("missing")]).toEqual([true, false, false]);
+    expect(() => baselineBlob("HEAD", "linked")).toThrow("HEAD:linked is a commit, not a file");
     expect(() => baselineBlob("0".repeat(40), "a.txt")).toThrow();
   });
 });
