@@ -162,7 +162,7 @@ describe("helper review-backends", () => {
 
   it("says so where no review is kept, and writes nothing", async () => {
     const { main } = repository();
-    expect((await helper("--repo", main)).out).toBe(`No review is kept in ${main} or its worktrees.\n\nruns read: 0\n`);
+    expect(await helper("--repo", main)).toEqual({ result: { kind: "passthrough" }, out: `No review is kept in ${main} or its worktrees.\n\nruns read: 0\n` });
     expect(existsSync(join(main, ".claude"))).toBe(false);
   });
 
