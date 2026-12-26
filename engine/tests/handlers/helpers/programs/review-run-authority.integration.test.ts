@@ -1,5 +1,6 @@
 /** What a review run's own records say of its answers (ADR-0195), over a real Wave Gate and over bare registrations. */
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { BASE_WAVE_REVIEW_AGENTS } from "../../../../src/core/agent-catalog-projections";
 import { parseRegisteredFacadeProgram } from "../../../../src/handlers/helpers/programs/registration";
@@ -68,7 +69,7 @@ describe("the authority of a Wave Gate's reviews", () => {
   }, 60_000);
 
   it("says why a registration that is no Wave Gate's cannot be read", async () => {
-    expect(readReviewRunAuthority(await runOf("run.bad", { kind: "wave-gate" }))).toMatchObject({ ok: false, error: expect.stringContaining("registration") });
+    expect(readReviewRunAuthority(await runOf("run.bad", { kind: "wave-gate" }))).toEqual({ ok: false, error: "reviewer registration version must be own data" });
   });
 });
 
@@ -91,6 +92,9 @@ describe("the authority of any other run", () => {
 
   it("says why a checkpoint cannot be read", async () => {
     expect(readReviewRunAuthority(await runOf("run.torn", { kind: "standalone-review" }, "{torn"))).toMatchObject({ ok: false, error: expect.stringContaining("JSON") });
+    const blocked = await runOf("run.blocked", { kind: "standalone-review" });
+    mkdirSync(join(blocked.runDirectory, "checkpoint.json"));
+    expect(readReviewRunAuthority(blocked)).toMatchObject({ ok: false, error: expect.stringContaining("checkpoint is unreadable") });
     expect(readReviewRunAuthority(await runOf("run.odd", { kind: "standalone-review" }, "{}"))).toEqual({ ok: false, error: "its checkpoint is not a standalone review's" });
   });
 });

@@ -144,11 +144,8 @@ export type ModelReviews = Readonly<{ model: string | null; counts: ReviewCounts
 type Tallied = Readonly<{ model: string | null; role: string; counts: ReviewCounts }>;
 
 const NONE: ReviewCounts = Object.freeze({ accepted: 0, refused: 0, failed: 0, criticals: 0, survived: 0, refuted: 0, unverified: 0, advisories: 0 });
-const total = (all: readonly Tallied[]): ReviewCounts => Object.freeze(all.reduce<ReviewCounts>((sum, { counts }) => ({
-  accepted: sum.accepted + counts.accepted, refused: sum.refused + counts.refused, failed: sum.failed + counts.failed, criticals: sum.criticals + counts.criticals,
-  survived: sum.survived + counts.survived, refuted: sum.refuted + counts.refuted,
-  unverified: sum.unverified + counts.unverified, advisories: sum.advisories + counts.advisories,
-}), NONE));
+const total = (all: readonly Tallied[]): ReviewCounts => Object.freeze(COUNTS.reduce<ReviewCounts>((sums, count) =>
+  ({ ...sums, [count]: all.reduce((sum, { counts }) => sum + counts[count], 0) }), NONE));
 
 const modelOf = (backend: AttemptBackend | null): string | null =>
   backend?.kind === "known" ? `${backend.model.provider}/${backend.model.model}` : null;

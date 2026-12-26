@@ -16,6 +16,8 @@ import type { ReviewRunAuthority } from '../../../orchestration/run-reviews';
 import { parseRegisteredFacadeProgram } from './registration';
 import { issuedWaveProtocol } from './wave-review-context';
 
+const NOTHING_DECIDED: ReviewRunAuthority = Object.freeze({ admission: () => "undecided", carriedFrom: Object.freeze([]) });
+
 function waveAdmission(protocol: IssuedWaveReviewerProtocol, answer: Uint8Array): ReviewAdmission {
   if (resolveIssuedTaskReviewFindings(protocol, answer).kind === "bound-findings") return "admitted";
   // Of an archived v1 answer that this decoder refuses, the Task as it stood then decided.
@@ -41,8 +43,6 @@ function standaloneAuthority(checkpoint: unknown): DomainResult<ReviewRunAuthori
     ? failure("its checkpoint is not a standalone review's")
     : success({ admission: ({ requestId }) => admissions(requestId), carriedFrom: [] });
 }
-
-const NOTHING_DECIDED: ReviewRunAuthority = Object.freeze({ admission: () => "undecided", carriedFrom: Object.freeze([]) });
 
 /** The authority of `handle`'s reviews, or why it cannot be read. A run of another program has none to judge. */
 export function readReviewRunAuthority(handle: RunDirHandle): DomainResult<ReviewRunAuthority, string> {
