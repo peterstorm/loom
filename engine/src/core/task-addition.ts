@@ -34,7 +34,7 @@
  * Pure: the shell supplies the locked graph and proves quiescence.
  */
 
-import { isAttesting, leaveAttestation } from "./attestation-mode";
+import { leaveAttestation, leftAttestations, type LeftAttestation } from "./attestation-mode";
 import { redWindowPolicy, redWindowTaskIds } from "./acceptance-contract";
 import { deferralsTargeting } from "./advisory-disposition";
 import { isFlagToken } from "./cli-flag-token";
@@ -101,7 +101,7 @@ export type AddTaskRefusal = Refusal<
 
 export type AddTask =
   /** The Task was appended: persist `graph`, which appends `edit`. `leftAttestation` are the waiting Tasks that were armed for attestation. */
-  | Readonly<{ kind: "added"; graph: TaskGraph; edit: TaskAddedEdit; task: Task; leftAttestation: readonly string[] }>
+  | Readonly<{ kind: "added"; graph: TaskGraph; edit: TaskAddedEdit; task: Task; leftAttestation: readonly LeftAttestation[] }>
   /** This exact Task was already added and has not been dispatched: nothing to write. */
   | Readonly<{ kind: "already-added"; edit: TaskAddedEdit }>;
 
@@ -338,8 +338,7 @@ const joinsRedWindow = (graph: TaskGraph, joining: Readonly<{ id: string; wave: 
  * I6 era is the graph's, and a Task whose files are all test files owes the
  * tests-only Proof of a Test-File Task (ADR-0144), as a populated one does.
  */
-function addedTaskOf(graph: TaskGraph, request: AddTaskRequest, taskId: TaskId, wave: number): Task {
-  const scope = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
+function addedTaskOf(graph: TaskGraph, scope: RedThenGreenScope, request: AddTaskRequest, taskId: TaskId, wave: number): Task {
   return pendingAuthoredTask(
     {
       id: taskId,
@@ -449,10 +448,11 @@ export function addTask(graph: TaskGraph, request: AddTaskRequest): DomainResult
   if (gap !== undefined) return refuse("coupled-set-split", `${describeCoupledSetGap(gap)}; name every member`);
 
   const retired = retireUnownedWaveReviewAuthority(graph, wave, abandonedRunId);
-  const task = addedTaskOf(retired, request, taskId, wave);
   const scope = redThenGreenScope(retired.verification_manifest, retired.acceptance_contracts ?? []);
-  const waits = ({ id }: Task): boolean => request.dependents.some((dependent) => dependent === id);
-  let tasks: readonly Task[] = [...retired.tasks.map((candidate) => (waits(candidate) ? leaveAttestation(candidate, scope) : candidate)), task];
+  const task = addedTaskOf(retired, scope, request, taskId, wave);
+  const exits = retired.tasks.map((candidate) =>
+    request.dependents.some((id) => id === candidate.id) ? leaveAttestation(candidate, scope) : { task: candidate, left: null });
+  let tasks: readonly Task[] = [...exits.map((exit) => exit.task), task];
   for (const id of request.dependents) {
     // The wait relation includes legacy Forward Fix holds, which dispatch enforces too.
     const cycle = cycleClosedBy(waitRelation({ tasks, forward_fix_history: retired.forward_fix_history }), id, taskId);
@@ -465,7 +465,7 @@ export function addTask(graph: TaskGraph, request: AddTaskRequest): DomainResult
     kind: "added" as const,
     task,
     edit: edit.value,
-    leftAttestation: freeze(retired.tasks.filter((candidate) => waits(candidate) && isAttesting(candidate)).map(({ id }) => id)),
+    leftAttestation: leftAttestations(exits),
     graph: freeze({
       ...retired,
       tasks: roster,

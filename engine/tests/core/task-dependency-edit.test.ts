@@ -166,7 +166,7 @@ describe("addDependency of a Task armed for attestation (ADR-0188)", () => {
       depends_on: ["T25"], proof: byId(state, "T12").proof, verification_policy: byId(state, "T12").verification_policy, implementation_attestation: undefined,
     });
     expect(byId(edited, "T28")).toEqual(byId(state, "T28"));
-    expect(addDependency(armed(state, "T12"), request("T12", ["T25"]))).toMatchObject({ ok: true, value: { leftAttestation: ["T12"] } });
+    expect(addDependency(armed(state, "T12"), request("T12", ["T25"]))).toMatchObject({ ok: true, value: { leftAttestation: [{ taskId: "T12", policy: "restored" }] } });
   });
 
   it("leaves an armed Task armed when only another Task gains an edge, and names nobody", () => {

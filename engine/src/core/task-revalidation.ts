@@ -11,7 +11,7 @@
  * over a live gate, so the transition has nothing left to refuse.
  */
 
-import { isAttesting, outsideAttestation } from "./attestation-mode";
+import { leaveAttestation } from "./attestation-mode";
 import { distillTasksReopenedWith, isDistillTask } from "./distill-task";
 import { nonEmpty, type DomainResult, type NonEmpty, type OrchestrationRunId } from "./orchestration-contract";
 import type { Phase } from "./phases";
@@ -41,8 +41,8 @@ import type { ReopenedTaskIds, Task, TaskGraph } from "../types";
  * An attested Task leaves attestation mode here. Every revalidation exists
  * because the Task's bytes may change, and an attestation dispatch forbids any
  * change, so keeping the mode would make the reopened Task unfixable. It gets
- * back the policy `attest` replaced (`outsideAttestation`, ADR-0188) and a
- * fresh pending Proof under it, with its agent's normal declared-artifact
+ * back the policy `attest` replaced and a fresh pending Proof under it
+ * (`leaveAttestation`, ADR-0188), with its agent's normal declared-artifact
  * expectation.
  *
  * A scoped reopening, tests-only (ADR-0093) or comments-only (ADR-0149),
@@ -61,13 +61,12 @@ export function returnToRevalidation(
 ): Task {
   // The exits from attestation mode and from the scope a scoped Task Reopening
   // (task-reopening) enters.
-  const { reopen_scope: scoped, reopen_baseline: _baseline, ...unscoped } = outsideAttestation(task);
+  const { reopen_scope: scoped, reopen_baseline: _baseline, ...unscoped } = leaveAttestation(task, scope).task;
   const returned: Task = reopenScope === undefined ? unscoped : { ...unscoped, reopen_scope: reopenScope };
-  const rederive = reopenScope !== undefined || isAttesting(task) || scoped !== undefined ||
-    isReopenScopedProof(task.proof.obligations);
-  // Derived without the attestation and reopening this return ends, so a
-  // Test-File Task leaves either for its own Proof; a new scope wins.
-  const proof = rederive ? pendingProofUnder(returned, scope) : task.proof;
+  const rederive = reopenScope !== undefined || scoped !== undefined || isReopenScopedProof(task.proof.obligations);
+  // Derived without the reopening this return ends, so a Test-File Task leaves
+  // it for its own Proof; a new scope wins.
+  const proof = rederive ? pendingProofUnder(returned, scope) : returned.proof;
   return {
     ...returned,
     // The cleared acceptance stays as the Review Basis (ADR-0094).

@@ -14,7 +14,7 @@
  * Pure: the shell proves quiescence and commits under the lock.
  */
 
-import { isAttesting, leaveAttestation } from "./attestation-mode";
+import { leaveAttestation, leftAttestations, type LeftAttestation } from "./attestation-mode";
 import { isFlagToken } from "./cli-flag-token";
 import { isDistillTask } from "./distill-task";
 import type { DomainResult } from "./orchestration-contract";
@@ -51,8 +51,8 @@ export type AddDependencyRefusal = Readonly<{
 }>;
 
 export type AddDependency =
-  /** `leftAttestation` holds the Task when it was armed for attestation, and nothing otherwise. */
-  | Readonly<{ kind: "added"; graph: TaskGraph; audit: DependencyAddedEdit; leftAttestation: readonly TaskId[] }>
+  /** `leftAttestation` names the Task when it was armed for attestation, and is empty otherwise. */
+  | Readonly<{ kind: "added"; graph: TaskGraph; audit: DependencyAddedEdit; leftAttestation: readonly LeftAttestation[] }>
   | Readonly<{ kind: "unchanged"; taskId: TaskId }>;
 
 const freeze = Object.freeze;
@@ -119,8 +119,8 @@ export function addDependency(graph: TaskGraph, request: AddDependencyRequest): 
   if (task.wave !== wave) return refuse("not-active-wave", `${task.id} is in Wave ${task.wave}, not the active Wave ${wave}`);
   if (task.status !== "pending") return refuse("not-pending", `${task.id} is ${task.status}; only a pending Task gains a dependency (reopen it first)`);
   if (isDistillTask(task)) return refuse("distill-task", `${task.id} is a Distill Task; the engine orders it after every other Task of its Wave`);
-  const waiting = leaveAttestation(task, redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []));
-  let tasks: readonly Task[] = graph.tasks.map((candidate) => (candidate.id === task.id ? waiting : candidate));
+  const exit = leaveAttestation(task, redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []));
+  let tasks: readonly Task[] = graph.tasks.map((candidate) => (candidate.id === task.id ? exit.task : candidate));
   for (const id of added) {
     const dependency = tasks.find((candidate) => candidate.id === id);
     if (dependency === undefined) return refuse("unknown-task", `${id} is not in the TaskGraph`);
@@ -143,7 +143,7 @@ export function addDependency(graph: TaskGraph, request: AddDependencyRequest): 
       kind: "added" as const,
       graph: freeze({ ...graph, tasks: freeze(tasks), wave_plan_edits: freeze([...(graph.wave_plan_edits ?? []), audit.value]) }),
       audit: audit.value,
-      leftAttestation: freeze(isAttesting(task) ? [request.taskId] : []),
+      leftAttestation: leftAttestations([exit]),
     }),
   });
 }

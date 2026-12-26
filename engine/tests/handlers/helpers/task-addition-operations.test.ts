@@ -15,6 +15,7 @@ import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../../src/han
 import { parseTaskGraph } from "../../../src/state-file-wire";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { value } from "../../fixtures/parse-result";
+import { printedBy } from "../../fixtures/printed";
 import { sealedWaveGraph, waveTask, withTask } from "../../fixtures/sealed-wave";
 import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import type { TaskGraph } from "../../../src/types";
@@ -76,15 +77,9 @@ describe("add-task shell", () => {
 
   it("takes a waiting Task armed for attestation out of the mode and says so", async () => {
     const statePath = installState(withTask(sealedWaveGraph(), "T3", (task) => value(armImplementationAttestation(task, { executing: false })).task));
-    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-    let printed: string;
-    try {
-      expect(await createAddTaskOperation(quiescentActivity)([...ARGS])).toEqual({ kind: "allow" });
-      printed = stdout.mock.calls.map(([chunk]) => String(chunk)).join("");
-    } finally {
-      stdout.mockRestore();
-    }
-    expect(printed).toContain("T3 now waits for it. Dispatch it from helper orchestration brief.\nT3 left attestation mode and owes a normal attempt");
+    const { result, printed } = await printedBy(() => createAddTaskOperation(quiescentActivity)([...ARGS]));
+    expect(result).toEqual({ kind: "allow" });
+    expect(printed).toContain("T3 now waits for it. Dispatch it from helper orchestration brief.\nLeft attestation mode: T3. The verification policy attest replaced is back");
     expect(value(loaded(statePath)).tasks.find(({ id }) => id === "T3")?.implementation_attestation).toBeUndefined();
   });
 

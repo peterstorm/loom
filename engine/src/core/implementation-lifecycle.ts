@@ -10,7 +10,7 @@ import {
   deriveImplementationRetryDisposition,
   type ImplementationRetryDisposition,
 } from "./implementation-retry";
-import { enterAttestation, isAttesting, leaveAttestation } from "./attestation-mode";
+import { enterAttestation, isAttesting, leaveAttestation, type LeftAttestation } from "./attestation-mode";
 import type { RedThenGreenScope } from "./proof-obligations";
 import { taskRolePolicy } from "./distill-task";
 import { canonicalJson } from "./review-packet";
@@ -159,8 +159,8 @@ export type EscalationRemediationCommand = Readonly<{
   task: Task;
   plan: RemediationPlan;
   receipt: EscalationRemediatedSettlementReceipt;
-  /** Whether the escalated Task was armed for attestation, which the remediation ended. */
-  leftAttestation: boolean;
+  /** What ending attestation mode did, or null when the escalated Task was not armed. */
+  leftAttestation: LeftAttestation | null;
 }>;
 
 /**
@@ -196,11 +196,12 @@ export function remediateImplementationEscalation(
       errors: Object.freeze([...receipt.error.errors]),
     });
   }
+  const exit = leaveAttestation(task, input.scope);
   return Object.freeze({
     ok: true,
     value: Object.freeze({
       task: Object.freeze({
-        ...leaveAttestation(task, input.scope),
+        ...exit.task,
         implementation_attempt_history: Object.freeze([
           ...(task.implementation_attempt_history ?? []),
           receipt.value,
@@ -208,7 +209,7 @@ export function remediateImplementationEscalation(
       }),
       plan: plan.value,
       receipt: receipt.value,
-      leftAttestation: isAttesting(task),
+      leftAttestation: exit.left,
     }),
   });
 }

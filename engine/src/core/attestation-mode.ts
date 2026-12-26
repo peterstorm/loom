@@ -26,7 +26,7 @@ const ATTESTATION_VERIFICATION_POLICY: VerificationPolicy = Object.freeze({
 
 export const isAttesting = (task: Pick<Task, "implementation_attestation">): boolean => task.implementation_attestation === true;
 
-/** The Task in attestation mode, the policy it had recorded, with the attested Proof its next attempt owes. */
+/** The Task in attestation mode, with the policy it replaced recorded on it, and the attested Proof its next attempt owes. */
 export function enterAttestation(task: Task): Readonly<{ task: Task; proof: PendingTaskProof }> {
   const proof = derivePendingTaskProof({
     verificationPolicy: ATTESTATION_VERIFICATION_POLICY,
@@ -49,34 +49,49 @@ export function enterAttestation(task: Task): Readonly<{ task: Task; proof: Pend
 }
 
 /**
- * The Task's fields outside attestation mode: the flag and the record gone,
- * and the policy `attest` replaced back in force. Its Proof is still the
- * attested one, so a caller derives a fresh one. A Task armed by an engine
- * that recorded no policy keeps the attestation's: what it replaced is lost.
- * A Task outside the mode is returned as it is.
+ * The policy `task` is judged under once it is outside attestation mode: the
+ * one `attest` replaced, or the Task's own when it is in no such mode. A Task
+ * armed by an engine that recorded none keeps the attestation's: what it
+ * replaced is lost.
  */
-export function outsideAttestation(task: Task): Task {
-  if (!isAttesting(task)) return task;
-  const { implementation_attestation: _ended, attestation_replaced_policy: replaced, ...rest } = task;
-  return replaced === undefined ? rest : { ...rest, verification_policy: replaced };
-}
+export const policyOutsideAttestation = (task: Task): VerificationPolicy =>
+  taskVerificationPolicy(task.attestation_replaced_policy === undefined ? task : { verification_policy: task.attestation_replaced_policy });
+
+/** A Task that left attestation mode, and whether the policy `attest` replaced is back or was never recorded. */
+export type LeftAttestation = Readonly<{ taskId: string; policy: "restored" | "unrecorded" }>;
+
+/** The Task outside attestation mode, and what leaving it did: null for a Task that was not in it, which is returned as it is. */
+export type AttestationExit = Readonly<{ task: Task; left: LeftAttestation | null }>;
 
 /**
- * An armed Task back as one that owes a normal attempt: outside attestation
- * mode, pending under a fresh Proof its own policy derives, and awaiting
+ * An armed Task back as one that owes a normal attempt: pending under
+ * `policyOutsideAttestation` and the fresh Proof it derives, and awaiting
  * revalidation, so no evidence of the attesting attempts is carried into it.
- * Its attempt history and the retry it is owed stay. A Task outside the mode
- * is returned as it is.
+ * Its attempt history and the retry it is owed stay.
  */
-export function leaveAttestation(task: Task, scope: RedThenGreenScope): Task {
-  if (!isAttesting(task)) return task;
-  const left = outsideAttestation(task);
-  return Object.freeze({ ...left, status: "pending", proof: pendingProofUnder(left, scope), revalidation_required: true });
+export function leaveAttestation(task: Task, scope: RedThenGreenScope): AttestationExit {
+  if (!isAttesting(task)) return Object.freeze({ task, left: null });
+  const { implementation_attestation: _ended, attestation_replaced_policy: replaced, ...rest } = task;
+  const outside: Task = { ...rest, verification_policy: serializeVerificationPolicy(policyOutsideAttestation(task)) };
+  return Object.freeze({
+    task: Object.freeze({ ...outside, status: "pending", proof: pendingProofUnder(outside, scope), revalidation_required: true }),
+    left: Object.freeze({ taskId: task.id, policy: replaced === undefined ? "unrecorded" : "restored" }),
+  });
 }
 
-/** What an operator reads of the Tasks an operation took out of attestation mode, as one sentence line, or nothing. */
-export const leftAttestationNote = (taskIds: readonly string[]): string => taskIds.length === 0
-  ? ""
-  : `${taskIds.join(", ")} left attestation mode and ${taskIds.length === 1 ? "owes" : "owe"} a normal attempt under the ` +
-    "verification policy attest had replaced. If the files already carry the finished work when that attempt is due, " +
-    "arm attest again instead of dispatching it.\n";
+/** What leaving did to each Task an operation took out of the mode. */
+export const leftAttestations = (exits: readonly AttestationExit[]): readonly LeftAttestation[] =>
+  Object.freeze(exits.flatMap(({ left }) => (left === null ? [] : [left])));
+
+/** One operator line per kind of exit: which Tasks left the mode, and what each owes now. Nothing when none did. */
+export function leftAttestationNote(left: readonly LeftAttestation[]): string {
+  const named = (policy: LeftAttestation["policy"]) => left.filter((exit) => exit.policy === policy).map(({ taskId }) => taskId);
+  const restored = named("restored");
+  const unrecorded = named("unrecorded");
+  return [
+    ...(restored.length === 0 ? [] : [`Left attestation mode: ${restored.join(", ")}. The verification policy attest replaced is back, and a normal ` +
+      "attempt is owed under it. If the files already carry the finished work when that attempt is due, arm attest again instead.\n"]),
+    ...(unrecorded.length === 0 ? [] : [`Left attestation mode: ${unrecorded.join(", ")}. The engine that armed it did not record the verification ` +
+      "policy it replaced, so new tests stay waived and no red-then-green order is owed. Check by hand that the next attempt brings the tests its change needs.\n"]),
+  ].join("");
+}

@@ -2122,7 +2122,8 @@ const STORED_TASK_FIELDS: Readonly<Partial<Record<string, true>>> = Object.freez
   repository_baseline: true, reserved_at: true, issued_review_packets: true,
   artifact_baseline_recovered_from: true, recovered_artifact_writes: true, start_sha: true, failure_reason: true,
   retry_count: true, implementation_retry_protocol: true, implementation_retry_history_start: true,
-  implementation_retry_predecessor_receipt_id: true, implementation_attestation: true, attestation_replaced_policy: true, reopen_scope: true,
+  implementation_retry_predecessor_receipt_id: true, implementation_attestation: true, reopen_scope: true,
+  attestation_replaced_policy: true,
   reopen_baseline: true, implementation_attempt_history: true, skeleton_outcomes: true, status: true, proof: true,
   revalidation_required: true,
 } as const satisfies { readonly [Field in keyof Task]-?: true });

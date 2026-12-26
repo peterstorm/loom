@@ -1,7 +1,8 @@
 /**
- * The pending Proof a Task owes as it stands: the one derivation every return
- * of a Task to a fresh attempt uses (a revalidation, the end of attestation
- * mode, an escalation that ends a reopen scope, the red-window waiver). Pure.
+ * The pending Proof a Task owes as it stands, shared by a revalidation that
+ * re-derives it, the end of attestation mode, an escalation that ends a reopen
+ * scope and the red-window waiver. `rescope-task` and `rescope-reopening`
+ * derive their own over the files and scope they are writing. Pure.
  */
 
 import {

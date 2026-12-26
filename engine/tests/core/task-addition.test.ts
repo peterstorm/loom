@@ -400,7 +400,7 @@ describe("addTask refuses what would break the plan", () => {
     const arm = (candidate: Task): Task => value(armImplementationAttestation(candidate, { executing: false })).task;
     const graph = withTask(withTask(sealed(), "T3", arm), "T4", arm);
     const outcome = added(graph);
-    expect(outcome.leftAttestation).toEqual(["T3"]);
+    expect(outcome.leftAttestation).toEqual([{ taskId: "T3", policy: "restored" }]);
     expect(byId(outcome.graph, "T3")).toMatchObject({
       depends_on: ["T5"], proof: byId(sealed(), "T3").proof, implementation_attempt_history: byId(sealed(), "T3").implementation_attempt_history,
     });

@@ -5,7 +5,7 @@
  */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { armImplementationAttestation } from "../../../src/core/implementation-lifecycle";
 import { createAddDependencyOperation } from "../../../src/handlers/helpers/add-dependency";
 import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestration-operations";
@@ -16,6 +16,7 @@ import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { i6PlanTask } from "../../fixtures/i6-plan-task";
 import { i6RunnerManifest } from "../../fixtures/i6-runner-manifest";
 import { value } from "../../fixtures/parse-result";
+import { printedBy } from "../../fixtures/printed";
 import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import { protectedGraphFixture } from "../../fixtures/task-lifecycle";
 
@@ -78,17 +79,13 @@ describe("add-dependency shell", () => {
 
   it("takes a Task armed for attestation out of the mode and says so, and says nothing of any other", async () => {
     const reported = async (statePath: string): Promise<string> => {
-      const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-      try {
-        expect(await createAddDependencyOperation(quiescentActivity)([...ARGS])).toEqual({ kind: "allow" });
-        expect(written(statePath).tasks.find(({ id }) => id === "T2")).not.toHaveProperty("implementation_attestation");
-        return stdout.mock.calls.map(([chunk]) => String(chunk)).join("");
-      } finally {
-        stdout.mockRestore();
-      }
+      const { result, printed } = await printedBy(() => createAddDependencyOperation(quiescentActivity)([...ARGS]));
+      expect(result).toEqual({ kind: "allow" });
+      expect(written(statePath).tasks.find(({ id }) => id === "T2")).not.toHaveProperty("implementation_attestation");
+      return printed;
     };
     expect(await reported(installState((task) => value(armImplementationAttestation(task, { executing: false })).task)))
-      .toContain("until that Task settles.\nT2 left attestation mode and owes a normal attempt");
+      .toContain("until that Task settles.\nLeft attestation mode: T2. The verification policy attest replaced is back");
     expect(await reported(installState())).toMatch(/until that Task settles\.\n$/);
   });
 

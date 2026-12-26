@@ -105,7 +105,7 @@ export async function remediateOperation(args: readonly string[]): Promise<HookR
   }
 
   reportRemediation({ taskId, terminalReceiptId, remediationReceiptId, observedAt, reason }, endedScope);
-  process.stdout.write(leftAttestationNote(leftAttestation ? [taskId] : []));
+  process.stdout.write(leftAttestationNote(leftAttestation === null ? [] : [leftAttestation]));
   return { kind: "allow" };
 }
 

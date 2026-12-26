@@ -11,7 +11,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { remediateOperation } from "../../../src/handlers/helpers/remediate-implementation-escalation";
 import { remediateImplementationEscalation } from "../../../src/core/implementation-lifecycle";
 import { deriveImplementationRetryDisposition } from "../../../src/core/implementation-retry";
@@ -23,7 +23,9 @@ import { parseTaskGraph } from "../../../src/state-manager";
 import type { Task } from "../../../src/types";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 import { redThenGreenScope } from "../../../src/core/proof-obligations";
+import { i6RunnerManifest } from "../../fixtures/i6-runner-manifest";
 import { value } from "../../fixtures/parse-result";
+import { printedBy } from "../../fixtures/printed";
 import { reserveLiveAttempt } from "../../fixtures/task-lifecycle";
 
 
@@ -42,7 +44,7 @@ afterEach(() => {
   for (const path of cleanup.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-const installState = (taskFields: Record<string, unknown>): string | null => {
+const installState = (taskFields: Record<string, unknown>, manifest: unknown = preI6DefaultVerificationManifest()): string | null => {
   previousLoomStatePath = process.env.LOOM_STATE_PATH;
   const root = canonicalTempDir("loom-remediate-escalation-");
   cleanup.push(root);
@@ -50,7 +52,7 @@ const installState = (taskFields: Record<string, unknown>): string | null => {
   mkdirSync(join(root, ".claude", "state"), { recursive: true });
   const graph = {
     current_phase: "execute",
-    verification_manifest: preI6DefaultVerificationManifest(),
+    verification_manifest: manifest,
     phase_artifacts: {},
     skipped_phases: [],
     plan_title: "Remediation plan",
@@ -116,28 +118,34 @@ describe("orchestration remediate consumes the escalation recovery", () => {
     expect(task.implementation_attempt_history?.slice(0, 2)).toEqual(beforeGraph.tasks[0]?.implementation_attempt_history);
   });
 
-  it("ends attestation mode, so the fresh attempt may change the bytes and owes the Task's own Proof", async () => {
-    const lineage = implementationEscalatedTaskFields();
-    const policy = { regression: { kind: "required" }, new_tests: { kind: "required" } };
+  const WAIVED = { regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } };
+  const OWED = { regression: { kind: "required" }, new_tests: { kind: "required" } };
+  /** T1 armed for attestation and escalated under the I6 manifest, and what `remediate` prints and leaves of it. */
+  const remediatedArmed = async (armed: Record<string, unknown>) => {
     const terminalReceiptId = requireReceipt(installState({
-      ...lineage,
-      implementation_attestation: true,
-      attestation_replaced_policy: policy,
-      verification_policy: { regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } },
-    }));
-    const written: string[] = [];
-    const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => { written.push(String(chunk)); return true; });
-    try {
-      expect(await remediateOperation(["--task", "T1", "--receipt", terminalReceiptId, "--reason", "the regression is real"])).toEqual({ kind: "allow" });
-    } finally {
-      stdout.mockRestore();
-    }
-    expect(written.join("")).toContain("T1 left attestation mode and owes a normal attempt");
-    const reparsed = value(parseTaskGraph(JSON.parse(readFileSync(statePath, "utf-8"))));
-    const [task] = reparsed.tasks;
-    expect(task).toMatchObject({ verification_policy: policy, status: "pending" });
+      ...implementationEscalatedTaskFields(), file_list: ["src/a.ts", "src/a.test.ts"], implementation_attestation: true, verification_policy: WAIVED, ...armed,
+    }, i6RunnerManifest()));
+    const { result, printed } = await printedBy(() => remediateOperation(["--task", "T1", "--receipt", terminalReceiptId, "--reason", "the regression is real"]));
+    expect(result).toEqual({ kind: "allow" });
+    const [task] = value(parseTaskGraph(JSON.parse(readFileSync(statePath, "utf-8")))).tasks;
+    expect(task).toMatchObject({ status: "pending", revalidation_required: true });
     expect(task?.implementation_attestation).toBeUndefined();
-    expect(task?.proof.obligations.map(({ kind }) => kind)).toEqual(["task-completed", "regression-test-pass", "new-tests"]);
+    return { printed, policy: task?.verification_policy, owes: task?.proof.obligations.map(({ kind }) => kind) };
+  };
+
+  it("ends attestation mode, so the fresh attempt may change the bytes and owes the Task's own Proof, the I6 order included", async () => {
+    const { printed, policy, owes } = await remediatedArmed({ attestation_replaced_policy: OWED });
+    expect(printed).toContain("Left attestation mode: T1. The verification policy attest replaced is back");
+    expect(policy).toEqual(OWED);
+    expect(owes).toEqual(expect.arrayContaining(["regression-test-pass", "new-tests", "red-then-green", "declared-artifact-changed"]));
+  });
+
+  it("tells the operator that new tests stay waived when the engine that armed the Task recorded no policy", async () => {
+    const { printed, policy, owes } = await remediatedArmed({});
+    expect(printed).toContain("so new tests stay waived and no red-then-green order is owed");
+    expect(printed).not.toContain("is back");
+    expect(policy).toEqual(WAIVED);
+    expect(owes).not.toContain("red-then-green");
   });
 
   it("refuses a repeat after the reset without touching state", async () => {
