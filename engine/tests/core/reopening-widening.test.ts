@@ -96,6 +96,8 @@ describe("rescopePendingReopening --needs implementation", () => {
     expect(transition.kind).toBe("retry-required");
     const before = byId(state, "T1");
     expect(before.reopen_baseline).toBeDefined();
+    // The attempt wrote its test and nothing else.
+    expect(before.files_modified).toEqual([TEST]);
 
     const outcome = widened(state);
     expect(outcome).toMatchObject({ ended: "tests-only", owed: [...new Set(kinds(outcome.graph))], start: { kind: "judged", changedFiles: [] } });

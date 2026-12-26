@@ -12,6 +12,7 @@ import {
   buildTaskLocalByteObservation,
   NO_ENGINE_SKELETONS,
   settleObservedImplementation,
+  type ImplementationSettlementApplicationResult,
   type IncomingImplementationEvidence,
   type TaskLocalByteObservation,
 } from "../../src/core/implementation-application";
@@ -38,7 +39,7 @@ import { parseTaskGraph } from "../../src/state-file-wire";
 import { NEW_TEST_EVIDENCE_NOT_WRITTEN, type Task, type TaskGraph } from "../../src/types";
 import { i6PlanTask } from "./i6-plan-task";
 import { i6RunnerManifest } from "./i6-runner-manifest";
-import { value } from "./parse-result";
+import { narrowed, value } from "./parse-result";
 import { protectedGraphFixture, satisfiedProof, shownRedThenGreen, trustedPassEvidence } from "./task-lifecycle";
 
 export const IMPL = "src/order.ts";
@@ -181,13 +182,17 @@ export function observedAttemptBytes(state: TaskGraph, before: Bytes, after: Byt
     proofBaseline: t1.artifact_baseline,
     currentProofScope: snapshotOf(after),
     ...(t1.reopen_baseline === undefined ? {} : { reopenScope: { baseline: t1.reopen_baseline, current: snapshotOf(after) } }),
-    parserModifiedPaths: FILES.filter((file) => before[file] !== after[file]),
+    // The bytes alone say what the attempt changed.
+    parserModifiedPaths: [],
     priorAttributedPaths: [],
     repositoryChangedPaths: [],
     siblingOwnedPaths: [],
     engineSkeletons: NO_ENGINE_SKELETONS,
   });
 }
+
+const isApplied = (result: ImplementationSettlementApplicationResult): result is Extract<ImplementationSettlementApplicationResult, { kind: "applied" }> =>
+  result.kind === "applied";
 
 /** T1's attempt `semanticAttempt` registered over `before` in `state` and settled at `after`: complete, passing and writing no new test unless `evidence` says otherwise. */
 export function attemptedReopening(
@@ -199,7 +204,7 @@ export function attemptedReopening(
 ) {
   const attempt = attemptAuthority(state, semanticAttempt, before);
   const live = registeredAttempt(state, attempt, before);
-  const result = settleObservedImplementation(
+  return narrowed("an applied settlement", settleObservedImplementation(
     live, attempt, `2026-12-13T00:05:0${attempt.semanticAttempt}.000Z` as never,
     {
       taskCompleted: true, contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" }, newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN,
@@ -207,17 +212,14 @@ export function attemptedReopening(
     },
     TRUSTED_LEDGER_ONLY_POLICY,
     observedAttemptBytes(live, before, after),
-  );
-  if (result.kind !== "applied") throw new Error(`expected an applied settlement, got ${result.kind}`);
-  return result;
+  ), isApplied);
 }
 
 /** `state` with T1's terminal escalation `receiptId` remediated, as `helper orchestration remediate` writes it. */
 export function remediatedEscalation(state: TaskGraph, receiptId: string): TaskGraph {
-  const command = remediateImplementationEscalation(byId(state, "T1"), {
+  const { task: remediated } = value(remediateImplementationEscalation(byId(state, "T1"), {
     executing: false, terminalReceiptId: receiptId, observedAt: "2026-12-13T00:09:00.000Z",
     scope: redThenGreenScope(state.verification_manifest, []),
-  });
-  if (!command.ok) throw new Error(`expected a remediation, got ${command.error.kind}`);
-  return { ...state, tasks: state.tasks.map((task) => task.id === "T1" ? command.value.task : task) };
+  }));
+  return { ...state, tasks: state.tasks.map((task) => task.id === "T1" ? remediated : task) };
 }
