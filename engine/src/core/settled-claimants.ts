@@ -16,7 +16,7 @@
 import { match } from "ts-pattern";
 import type { Task, TaskGraph } from "../types";
 import type { AcceptanceContract, AcceptanceFailure } from "./acceptance-contract";
-import { testcaseAnchors } from "./acceptance-contract/anchor-rule";
+import { decidedAnchors } from "./acceptance-contract/gate";
 import { claims } from "./acceptance-contract/tasks";
 import { repairByAddedTask, repairInWave } from "./file-repair";
 import type { NonEmpty } from "./orchestration-contract/identity";
@@ -35,7 +35,8 @@ export function settledTasks(graph: Pick<TaskGraph, "tasks" | "wave_gate_history
 /** One settled Task's files as one revised contract judges them. */
 export type SettledScope = Readonly<{
   task: Task;
-  scope: Extract<ConformanceScope, { kind: "owed" }> & Readonly<{ contracts: readonly [AcceptanceContract] }>;
+  /** What the Task owes that contract, the only one `scope.contracts` holds. */
+  scope: Extract<ConformanceScope, { kind: "owed" }>;
 }>;
 
 /** Every settled Task that owes a `revised` contract conformance, once for each such contract. */
@@ -43,7 +44,7 @@ export function settledScopes(graph: TaskGraph): readonly SettledScope[] {
   const revised = (graph.acceptance_contracts ?? []).filter(({ freeze }) => freeze.state === "revised");
   return revised.flatMap((contract) => settledTasks(graph).flatMap((task): readonly SettledScope[] => {
     const scope = conformanceScope(graph, task, [contract]);
-    return scope.kind === "not-owed" ? [] : [Object.freeze({ task, scope: Object.freeze({ ...scope, contracts: Object.freeze([contract] as const) }) })];
+    return scope.kind === "not-owed" ? [] : [Object.freeze({ task, scope })];
   }));
 }
 
@@ -76,19 +77,38 @@ export type SettledConformance =
   | Readonly<{ kind: "breached"; lines: NonEmpty<string> }>
   | Readonly<{ kind: "unobservable"; reason: string }>;
 
+const breachedProblem = (lines: NonEmpty<string>): string =>
+  `code of completed Waves breaks a contract revised since, so the revision cannot be frozen:\n${lines.map((line) => `  - ${line}`).join("\n")}`;
+
+const unobservableProblem = (reason: string): string =>
+  `the files completed Waves settled could not be judged against the revised contracts: ${reason}`;
+
 /** Why the revised contracts cannot be frozen yet, or null when `found` is clear. */
 export const settledConformanceProblem = (found: SettledConformance): string | null =>
   match(found)
     .with({ kind: "clear" }, () => null)
-    .with({ kind: "breached" }, ({ lines }) =>
-      `code of completed Waves breaks a contract revised since, so the revision cannot be frozen:\n${lines.map((line) => `  - ${line}`).join("\n")}`)
-    .with({ kind: "unobservable" }, ({ reason }) => `the files completed Waves settled could not be judged against the revised contracts: ${reason}`)
+    .with({ kind: "breached" }, ({ lines }) => breachedProblem(lines))
+    .with({ kind: "unobservable" }, ({ reason }) => unobservableProblem(reason))
     .exhaustive();
 
-/** The anchors the failing testcases of `failure` decide. */
-const failingAnchors = (contract: AcceptanceContract, failure: Extract<AcceptanceFailure, { kind: "acceptance-not-green" }>): readonly string[] =>
-  failure.testcases.flatMap(({ file, name }) =>
-    testcaseAnchors(name, contract.acceptance.find(({ path }) => path === file)?.anchors ?? []));
+/** How a verdict that is not clear blocks the completion suite of a live Wave Gate run. */
+export type SettledSuiteBlock = Readonly<{ category: "artifact" | "infrastructure"; message: string }>;
+
+/** What `found` blocks a suite with, and what the live run asks of the operator before the cause can be repaired. Null when clear. */
+export const settledSuiteBlock = (found: SettledConformance): SettledSuiteBlock | null =>
+  match(found)
+    .returnType<SettledSuiteBlock | null>()
+    .with({ kind: "clear" }, () => null)
+    .with({ kind: "breached" }, ({ lines }) => Object.freeze({
+      category: "artifact",
+      message: `${breachedProblem(lines)}\nAbandon this Wave Gate run first; no command above is accepted while it is live.`,
+    }))
+    .with({ kind: "unobservable" }, ({ reason }) => Object.freeze({
+      category: "infrastructure",
+      message: `${unobservableProblem(reason)}\nResume this Wave Gate run once they can be judged. If a contract's own file is the cause, ` +
+        "abandon the run first: `helper revise-contract` is refused while it is live.",
+    }))
+    .exhaustive();
 
 /** How the current Wave changes what `task` settled. */
 function claimantRepair(graph: TaskGraph, task: Task): string {
@@ -108,7 +128,7 @@ export function settledClaimantLines(graph: TaskGraph, failures: readonly Accept
   return failures.flatMap((failure) => {
     const contract = (graph.acceptance_contracts ?? []).find(({ id }) => id === failure.contract);
     if (failure.kind !== "acceptance-not-green" || contract === undefined) return [];
-    const anchors = failingAnchors(contract, failure);
+    const anchors = failure.testcases.flatMap((testcase) => decidedAnchors(contract.acceptance, testcase));
     return settledTasks(graph).filter((task) => claims(contract, task, anchors)).map((task) =>
       `${contract.id}: ${task.id} claimed it in completed Wave ${task.wave}. Abandon this Wave Gate run, then ${claimantRepair(graph, task)}`);
   });
