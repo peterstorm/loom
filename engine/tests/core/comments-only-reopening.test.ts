@@ -53,10 +53,13 @@ import {
   type ReopeningRescopeRefusal,
   type ReopeningRescopeRequest,
 } from "../../src/core/reopening-rescope";
+import { parseProblemReportFlags } from "../../src/core/problem-report";
+import { reportFromLiveAttempt } from "../../src/core/problem-report-state";
 import { retroFacts } from "../../src/core/retro-facts";
 import { renderWaveDigest } from "../../src/core/retro-status";
 import { commentFingerprint, type CommentFingerprint } from "../../src/core/reviewed-file";
 import { WAVE_REVIEWER_PROTOCOL_V4 } from "../../src/core/reviewer-contract";
+import { parseTaskId } from "../../src/core/task-id";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
 import {
   parseTaskReopeningArgs,
@@ -271,10 +274,18 @@ describe("reopenImplementedTasks --needs comments", () => {
     expect(appendix).toContain("`implementation-changes-beyond-comments`");
     expect(appendix).toContain("2. your tests pass, by your final verification run (regression).");
     expect(appendix).toContain("No red-then-green order and no new test is owed");
-    // An attempt that changes nothing settles, so the report is what says that the Finding needs more.
-    expect(appendix).toContain("send a `scope-need` Problem Report that says so, and stop");
+
     expect(appendix).toContain(`- \`${IMPL}\` (comments only)`);
     expect(appendix).toContain(`Test files (yours to change):\n- \`${TEST}\``);
+  });
+
+  it("asks for a Problem Report the engine accepts for the scope's own file: an attempt that changes nothing settles without one", () => {
+    const state = committed(graph());
+    const appendix = commentsOnlyDispatchAppendix(SCOPE, { kind: "regression-test-pass" }, []);
+    const kind = /send a `([a-z-]+)` Problem Report/.exec(appendix)?.[1] ?? "none named";
+    const report = value(parseProblemReportFlags({ kind, file: IMPL, statement: "the total itself is wrong", line: undefined, testcase: undefined }));
+    const live = registered(state, authority(state, 1, REVIEWED), REVIEWED);
+    expect(reportFromLiveAttempt(live, value(parseTaskId("T1")), report)).toMatchObject({ ok: true, value: { report: { file: IMPL } } });
   });
 
   it("names how each kind of implementation file may change", () => {

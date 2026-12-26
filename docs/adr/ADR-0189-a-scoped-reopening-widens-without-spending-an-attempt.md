@@ -62,7 +62,8 @@ its own (ADR-0151).
 - **Who is told.** A judged retry under a scope is reported with the exact widening command, by the settlement report
   both harnesses print (`wideningNote`). The dispatch of each scope tells the implementer to stop and say so when the
   Finding needs more, and a tests-only one to leave the failing test in place. A comments-only attempt that changes
-  nothing settles, so its dispatch asks for a `scope-need` Problem Report instead, which the settlement prints. `reopen-task` repeated with
+  nothing settles, so its dispatch asks for a `bug` Problem Report instead, which the settlement prints and the operator
+  answers before the Wave Gate. `reopen-task` repeated with
   `--needs implementation` on a scoped Task names the operation.
 - **Retro facts** count widenings apart (`widenedReopenings`), per Task and per Wave.
 

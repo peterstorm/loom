@@ -343,6 +343,25 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/attestation-exit-repair.xml"
       }
+    },
+    {
+      "id": "project:comments-escape-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/comments-only-reopening.test.ts",
+        "tests/core/problem-report-state.test.ts",
+        "--outputFile=../.loom/completion-reports/comments-escape-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/comments-escape-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

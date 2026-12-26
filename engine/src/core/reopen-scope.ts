@@ -510,7 +510,7 @@ export function commentsOnlyDispatchAppendix(scope: CommentsOnlyScope, passProof
     "No red-then-green order and no new test is owed: a comment edit changes no behaviour, so edit the comment directly, with no red run first, " +
       "and do not write a test that asserts comment text. A failure kind an attempt before this scope recorded (such as " +
       "`red-then-green-unproven`) is not this attempt's to satisfy: only the two proofs above settle it, and no baseline restore is owed. " +
-      "Your test files may change. If the Finding cannot be closed by editing comments, send a `scope-need` Problem Report that says so, and stop: " +
+      "Your test files may change. If the Finding cannot be closed by editing comments, send a `bug` Problem Report naming the file whose code must change, and stop: " +
       "an attempt that changes nothing can settle, so only that report shows that the Finding still needs a full re-implementation.",
     "",
     "Implementation files (comments only):",

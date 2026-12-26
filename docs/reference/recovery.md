@@ -223,7 +223,7 @@ A test the scoped attempt left failing is the red: the retry runs it before its 
 
 Its refusals are those of the other re-scopes, and `not-scoped` for a Task that carries no scope, whose next attempt is a full implementation already. A Task with an escalated lineage is refused as `lineage-not-dispatchable` and is remediated instead; the escalation has ended its scope.
 
-A comments-only attempt that changes nothing can settle `implemented`, and then there is nothing left to widen. Its brief therefore asks for a `scope-need` Problem Report when a comment cannot close the Finding. Answer it by reopening the Task with `--needs implementation`. After a widening the reopening can be narrowed again, for example to a refactor. Repeating the command changes nothing.
+A comments-only attempt that changes nothing can settle `implemented`, and then there is nothing left to widen. Its brief therefore asks for a `bug` Problem Report naming the file whose code must change when a comment cannot close the Finding (a `scope-need` report names a file outside the Task's list, and is refused for one in it). Answer it by reopening the Task with `--needs implementation`. After a widening the reopening can be narrowed again, for example to a refactor. Repeating the command changes nothing.
 
 ## Answering a Problem Report
 
