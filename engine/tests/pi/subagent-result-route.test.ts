@@ -168,6 +168,9 @@ describe("answer-only agy result evidence", () => {
     expect(resultEvidenceCapabilityOf({ evidence: "agy-result" })).toBe("agy-result");
     expect(resultEvidenceCapabilityOf({ backend: "agy" })).toBe("agy-result");
     expect(resultEvidenceCapabilityOf({ backend: "claude" })).toBe("claude-result");
+    expect(resultEvidenceCapabilityOf({ backend: "claude", evidence: "claude-transcript" })).toBe("claude-transcript");
+    expect(resultEvidenceCapabilityOf({ backend: "claude", evidence: "pi-transcript" })).toBe("claude-result");
+    expect(resultEvidenceCapabilityOf({ backend: "agy", evidence: "claude-transcript" })).toBe("agy-result");
   });
 
   it("settles answer-only roles without a run binding and refuses transcript-dependent appliers", () => {
