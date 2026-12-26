@@ -47,7 +47,7 @@ describe("the frozen scope of a standalone review", () => {
     symlinkSync(".", "around");
     execFileSync("mkfifo", ["pipe"]);
     expect(() => frozenScopeFiles(["same.ts", "directory"])).toThrow("no review can read directory: it is a directory");
-    expect(() => frozenScopeFiles(["directory"], since("directory"))).toThrow("no review can read directory: it is a directory");
+    expect(() => frozenScopeFiles(["directory"], since())).toThrow("no review can read directory: it is a directory");
     expect(() => frozenScopeFiles(["directory"], { obligation: "whole-document" })).toThrow("it is a directory");
     expect(() => frozenScopeFiles(["link.ts"], since())).toThrow("no review can read link.ts: it is a symlink");
     expect(() => frozenScopeFiles(["pipe"], since())).toThrow("no review can read pipe: it is not a regular file");

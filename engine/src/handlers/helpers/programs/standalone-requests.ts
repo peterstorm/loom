@@ -5,7 +5,6 @@
  * result publication check.
  */
 import { createHash } from 'node:crypto';
-import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { match } from 'ts-pattern';
 import { reproveStandaloneSuccessorReviewerContext } from '../../../core/standalone-successor-reviewer';
@@ -23,7 +22,7 @@ import {
 } from '../../../core/orchestration-contract';
 import { serializeAdjudicatedStandaloneReview } from '../../../core/standalone-review-records';
 import {
-  selectStandaloneReviewers, standaloneReviewProfile, type StandaloneReviewKind, type StandaloneReviewMetadata, type StandaloneReviewProfile, type StandaloneReviewerRole,
+  selectStandaloneReviewers, standaloneReviewProfile, type StandaloneReviewKind, type StandaloneReviewMetadata, type StandaloneReviewProfile, type StandaloneReviewerRole, type StandaloneScopeSafety,
 } from '../../../core/standalone-review-scope';
 import { PLAN_DESIGN_LENS_SECTION } from '../../../core/plan-design-review';
 import { type FrozenStandaloneReviewAuthority } from '../../../core/standalone-review-model';
@@ -36,6 +35,7 @@ import { standaloneRequestProtocol, type StandaloneReviewerProtocolDescriptor } 
 import type { StandaloneDoneState } from '../../../core/standalone-review';
 import { spawnGit, type GitSpawn } from '../../../utils/git-execution-policy';
 import { readRunBytesNoFollow } from '../../../utils/no-follow-fs';
+import type { CanonicalRepositoryRoot } from '../../../utils/workspace-digest';
 import { readRepositoryLeafNoFollow } from '../../../orchestration/repository-leaf';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import type { RegisteredReviewProgram } from './registration';
@@ -43,38 +43,44 @@ import { durablePublicationDigest, durableRefutationRequests, type DurableReques
 import { publishReviewInitialBatch } from './request-publication';
 import { freezeDiff, STANDALONE_FROZEN_DIFF_SECTION, type FrozenDiff, type FrozenDiffSide } from '../../../core/standalone-read-coverage';
 import { changedPathUnion } from '../../../core/scope-classification';
-import { baselineBlob, isSubmodule, reviewBaseline, type DerivedChangedPaths } from './changed-paths';
+import { baselineBlob, isFileDeletedSince, isSubmodule, reviewBaseline, type DerivedChangedPaths } from './changed-paths';
+import { gitAt } from './observed-branch';
 import type { ProgramParse } from './program-result';
 
+type FrozenScopeSafety = readonly Readonly<{ path: string; status: StandaloneScopeSafety["status"] }>[];
 /** What the review's authority records of each frozen file: read, or absent. */
-export const scopeSafetyOf = (files: readonly Readonly<{ path: string; kind: string }>[]): readonly Readonly<{ path: string; status: "safe" | "absent" }>[] =>
+const scopeSafetyOf = (files: readonly FrozenSourceFile[]): FrozenScopeSafety =>
   Object.freeze(files.map(({ path, kind }) => Object.freeze({ path, status: kind === "absent" ? "absent" : "safe" })));
 
 export function standaloneRequestId(runId: string, role: string, attempt: 1 | 2): string {
   return `request:${createHash("sha256").update(`${runId}\u0000${role}\u0000${attempt}`).digest("hex")}`;
 }
 
-/** Whether `start` obliges `path`'s change: Git listed the path as changed, so it names a file or a submodule, never a plain directory. */
-const isChanged = (start: StandaloneReadCoverageStart | undefined, path: string): boolean =>
-  start?.obligation === "baseline-diff" && !start.whole.includes(path);
+/** A directory at `path` as a review freezes it: the deletion of the file it replaced since the baseline, or why it is not one. */
+function replacedFile(path: string, start: StandaloneReadCoverageStart | undefined, spawn: GitSpawn): DomainResult<FrozenSourceFile, string> {
+  if (isSubmodule(path, spawn)) return failure("it is a submodule");
+  return start?.obligation === "baseline-diff" && isFileDeletedSince(start.baselineRevision, path, spawn)
+    ? success(frozenSourceFile(path, null))
+    : failure("it is a directory");
+}
 
 /**
- * One scoped file as a review freezes it, read beneath `root` (the working
- * directory when empty), or why no review can read it, phrased to follow the
- * path. A changed path that is now a plain directory holds no file any more,
- * so it is absent (loom#502). A directory the operator named is refused, and
- * so is a submodule: neither has bytes a reviewer could be shown.
+ * One scoped file as a review freezes it, or why no review can read it,
+ * phrased to follow the path. It is read beneath `root`, by default the
+ * working directory. A directory that took a deleted file's place holds that
+ * file no more, so the file is absent (loom#502). Any other directory is
+ * refused, and so is a submodule: they would show a reviewer nothing.
  */
-export function frozenScopeFile(path: string, start?: StandaloneReadCoverageStart, root = "", spawn: GitSpawn = spawnGit): DomainResult<FrozenSourceFile, string> {
-  const leaf = readRepositoryLeafNoFollow(root, path);
+export function frozenScopeFile(path: string, start?: StandaloneReadCoverageStart, root?: CanonicalRepositoryRoot): DomainResult<FrozenSourceFile, string> {
+  const leaf = readRepositoryLeafNoFollow(root ?? "", path);
   if (!leaf.ok) return leaf;
-  if (leaf.value.kind === "file") return success(frozenSourceFile(path, leaf.value.bytes));
-  if (leaf.value.kind === "absent") return success(frozenSourceFile(path, null));
-  const held = lstatSync(join(root, path));
-  if (held.isSymbolicLink()) return failure("it is a symlink");
-  if (!held.isDirectory()) return failure("it is not a regular file");
-  if (!isChanged(start, path)) return failure("it is a directory");
-  return isSubmodule(path, spawn) ? failure("it is a submodule") : success(frozenSourceFile(path, null));
+  return match(leaf.value)
+    .with({ kind: "file" }, ({ bytes }) => success(frozenSourceFile(path, bytes)))
+    .with({ kind: "absent" }, () => success(frozenSourceFile(path, null)))
+    .with({ holds: "directory" }, () => replacedFile(path, start, root === undefined ? spawnGit : gitAt(root)))
+    .with({ holds: "symlink" }, () => failure("it is a symlink"))
+    .with({ holds: "other" }, () => failure("it is not a regular file"))
+    .exhaustive();
 }
 
 /** The scope as frozen at start: the exact worktree bytes both the
@@ -191,7 +197,7 @@ export function standalonePackets(
   /** The frozen read obligation, present exactly when read coverage was requested. */
   frozenDiff: FrozenDiff | null;
   /** Read, or absent: each file of the scope as it was frozen. */
-  scopeSafety: ReturnType<typeof scopeSafetyOf>;
+  scopeSafety: FrozenScopeSafety;
 }> {
   const reviewers = selectStandaloneReviewers(reviewMetadata);
   const profile = standaloneReviewProfile(reviewMetadata.requestedKinds);

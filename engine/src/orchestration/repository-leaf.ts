@@ -5,7 +5,7 @@
  * following no link at any component.
  */
 
-import { lstatSync } from "node:fs";
+import { lstatSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import type { DomainResult } from "../core/orchestration-contract";
 import { readRunBytesNoFollow } from "../utils/no-follow-fs";
@@ -14,11 +14,16 @@ import { describeCause } from "../utils/describe-cause";
 /** What one repository path holds, read without following any link. */
 export type RepositoryLeaf =
   | Readonly<{ kind: "absent" }>
-  | Readonly<{ kind: "not-a-regular-file" }>
+  | Readonly<{ kind: "not-a-regular-file"; holds: "symlink" | "directory" | "other" }>
   | Readonly<{ kind: "file"; bytes: Buffer }>;
 
 const ABSENT_LEAF: RepositoryLeaf = Object.freeze({ kind: "absent" });
-const NOT_REGULAR: RepositoryLeaf = Object.freeze({ kind: "not-a-regular-file" });
+
+/** What a leaf that is no regular file holds instead. */
+function notRegular(held: Stats): RepositoryLeaf {
+  if (held.isSymbolicLink()) return Object.freeze({ kind: "not-a-regular-file", holds: "symlink" });
+  return Object.freeze({ kind: "not-a-regular-file", holds: held.isDirectory() ? "directory" : "other" });
+}
 
 /**
  * Read the leaf at `path` under the resolved repository root: absent when
@@ -29,7 +34,8 @@ const NOT_REGULAR: RepositoryLeaf = Object.freeze({ kind: "not-a-regular-file" }
 export function readRepositoryLeafNoFollow(realRoot: string, path: string): DomainResult<RepositoryLeaf, string> {
   const absolute = join(realRoot, path);
   try {
-    if (!lstatSync(absolute).isFile()) return { ok: true, value: NOT_REGULAR };
+    const held = lstatSync(absolute);
+    if (!held.isFile()) return { ok: true, value: notRegular(held) };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code;
     return code === "ENOENT" || code === "ENOTDIR"

@@ -425,6 +425,14 @@ export function isSubmodule(path: string, spawn: GitSpawn = spawnGit): boolean {
     .some((entry) => entry.startsWith("160000 ") && entry.endsWith(`\t${path}`));
 }
 
+/** Whether a file at exactly `path` was deleted since `revision`, in a commit or not yet committed. A submodule that took a file's place is a change of type, not a deletion. */
+export function isFileDeletedSince(revision: string, path: string, spawn: GitSpawn = spawnGit): boolean {
+  const only = ["--name-only", "--diff-filter=D", "--no-renames", "-z"];
+  const here = ["--", `:(literal)${path}`];
+  return [["diff", ...only, "HEAD", ...here], ["log", "-m", "--format=", ...only, `${revision}..HEAD`, ...here]]
+    .some((args) => pathsProbe(spawn, args, "legitimate").includes(path));
+}
+
 /** The sha256 of `path` at `revision`, or null where there is no file or no revision. */
 export function bytesAt(revision: string | null, path: string, spawn: GitSpawn = spawnGit): FileBytes {
   const blob = revision === null ? null : baselineBlob(revision, path, spawn);

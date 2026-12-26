@@ -448,7 +448,7 @@ describe("which implementation files changed beyond comments", () => {
   it("fingerprints a repository leaf as the review classifier reads it", () => {
     expect(leafCommentFingerprint(IMPL, { kind: "file", bytes: Buffer.from(LUA) })).toEqual(fingerprint(IMPL, LUA));
     expect(leafCommentFingerprint(IMPL, { kind: "absent" })).toEqual({ kind: "absent" });
-    expect(leafCommentFingerprint(IMPL, { kind: "not-a-regular-file" })).toEqual({ kind: "not-a-file" });
+    expect(leafCommentFingerprint(IMPL, { kind: "not-a-regular-file", holds: "directory" })).toEqual({ kind: "not-a-file" });
   });
 });
 

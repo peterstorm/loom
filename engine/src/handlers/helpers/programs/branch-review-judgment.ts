@@ -22,7 +22,7 @@ function sizesOf(root: CanonicalRepositoryRoot, kind: StandaloneReviewKind, chan
   const obligation = standaloneReadCoverageStart(kind, changed, scope);
   return scope.map((path): FileSize => {
     try {
-      const file = frozenScopeFile(path, obligation, root, gitAt(root));
+      const file = frozenScopeFile(path, obligation, root);
       if (!file.ok) return { kind: "unreadable", path, why: file.error };
       const diff = frozenScopeDiff([file.value], obligation, changed.authority.head_revision, gitAt(root));
       return { kind: "readable", path, units: obligatedUnits(diff) };
