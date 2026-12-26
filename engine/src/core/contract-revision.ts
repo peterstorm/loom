@@ -8,8 +8,10 @@
  * stamped, the roster is cleared so the next Wave Gate re-records it green, and
  * the current Wave's claimants that already implemented against the old bytes
  * return to revalidation, with that Wave's settled Distill Task when any
- * claimant does (ADR-0068 §7). A claimant in a completed Wave is verified scope —
- * that Wave must be reopened first, never silently re-judged.
+ * claimant does (ADR-0068 §7). A claimant in a completed Wave stays completed: the
+ * next Wave Gate judges it by the new bytes before it freezes them, and the
+ * current Wave repairs what fails (ADR-0197, `settled-claimants.ts`). So once
+ * the last Wave has completed, a revision is refused.
  *
  * Its Wave precondition (execute Phase, no live gate, no implementation
  * reservation or active attempt) is the one Task Reopening shares,
@@ -49,6 +51,7 @@ import {
 import { canonicalStructuralEquals, type DomainResult } from "./orchestration-contract";
 import { renderSourceSyntaxProblem, sourceSyntaxProblem, type SourceSyntaxProblem } from "./owner-verification/source-syntax";
 import { normalizePlanPath } from "./plan-path-match";
+import { settledTasks } from "./settled-claimants";
 import type { LeftPreparedName, SkeletonProblem } from "./skeleton/problems";
 import { installSkeletonRecords } from "./skeleton/records";
 import { renderSkeletonRevisionLines } from "./skeleton/status";
@@ -76,7 +79,7 @@ export type ContractRevisionRefusalKind =
   | "live-wave-gate"
   | "not-frozen"
   | "contract-wave-open"
-  | "claimant-completed"
+  | "no-open-wave"
   | "unreadable-path"
   | "observation-stale"
   | "unchanged"
@@ -132,6 +135,8 @@ export type RevisedContract = Readonly<{
   graph: TaskGraph;
   contract: string;
   revision: ContractRevision;
+  /** The claimants in completed Waves, which the next Wave Gate judges by the new bytes. */
+  settledClaimantIds: readonly string[];
   /** The paths of the refreshed skeletons. */
   refreshed: readonly string[];
   /** The paths whose records are now flagged `stale: { revision }`; status
@@ -253,13 +258,12 @@ export function reviseAcceptanceContract(
     return refuse("contract-wave-open", `${contract.id}'s contract Wave ${writtenIn ?? "?"} has not completed; ` +
       "finish it before revising what it froze");
   }
-  const claimants = contractClaimants(contract, graph.tasks);
-  const settled = claimants.filter((task) => completedWaves.has(task.wave));
-  if (settled.length > 0) {
-    return refuse("claimant-completed", `${contract.id} has claimants in completed Waves, verified against the frozen bytes: ` +
-      `${settled.map(({ id, wave: settledWave }) => `${id} (Wave ${settledWave})`).join(", ")}; ` +
-      "reopen that Wave first (helper reopen-completed-wave)");
+  // Only the last Wave stays current once completed, and it cannot be reopened.
+  if (completedWaves.has(wave)) {
+    return refuse("no-open-wave", `Contract Revision refused: Wave ${wave}, the last one, has completed, so no Wave Gate is left to judge ` +
+      `${contract.id}'s new bytes and no Task can repair what they break. Correct the contract in a new run`);
   }
+  const claimants = contractClaimants(contract, graph.tasks);
   const observed = frozenPathDigests(contract, observations);
   if (!observed.ok) {
     // A path the shell never observed means the contracts changed between its
@@ -320,6 +324,7 @@ export function reviseAcceptanceContract(
       graph: revisedGraph,
       contract: contract.id,
       revision,
+      settledClaimantIds: Object.freeze(contractClaimants(contract, settledTasks(graph)).map(({ id }) => id)),
       refreshed: settledPaths(skeletons, "refreshed"),
       staleSkeletons: flaggedStalePaths(graph.skeletons ?? [], skeletons),
       bindingProblems: skeletons.bindingProblems,
@@ -328,18 +333,20 @@ export function reviseAcceptanceContract(
   });
 }
 
-/** The outcome an operator reads: the revision, then the skeleton lines
+/** The outcome an operator reads: the revision, the completed claimants it judges again, then the skeleton lines
  *  `renderSkeletonRevisionLines` owns — one per refreshed skeleton, stale
  *  skeleton, binding problem and prepared name left behind. */
 export function revisionOutcomeMessage(
-  { contract, revision, refreshed, staleSkeletons, bindingProblems, leftovers }:
-    Pick<RevisedContract, "contract" | "revision" | "refreshed" | "staleSkeletons" | "bindingProblems" | "leftovers">,
+  { contract, revision, settledClaimantIds, refreshed, staleSkeletons, bindingProblems, leftovers }: Omit<RevisedContract, "graph">,
 ): string {
   const revalidated = revision.revalidatedTaskIds.length === 0
     ? "no implemented claimant needed revalidation"
     : `${revision.revalidatedTaskIds.join(", ")} returned to revalidation`;
   return [
     `${contract} revision ${revision.revision} recorded; ${revalidated}. The next Wave Gate re-records its acceptance roster green.`,
+    ...(settledClaimantIds.length === 0 ? [] : [
+      `${settledClaimantIds.join(", ")} claimed it in completed Waves, which stay closed: that gate judges their acceptance tests and files by the new bytes.`,
+    ]),
     ...renderSkeletonRevisionLines({ refreshed, stale: staleSkeletons, bindingProblems, leftovers }),
     "",
   ].join("\n");

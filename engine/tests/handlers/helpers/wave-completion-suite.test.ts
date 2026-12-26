@@ -47,7 +47,7 @@ import {
   type Task,
   type TaskGraph,
 } from "../../../src/types";
-import { manifestedGraphFixture, satisfiedProof, waveGateAbandonmentFixture } from "../../fixtures/task-lifecycle";
+import { completedWaveGateFixture, manifestedGraphFixture, satisfiedProof, taskFixture, waveGateAbandonmentFixture } from "../../fixtures/task-lifecycle";
 import { contentDigest } from "../../fixtures/acceptance-fixtures";
 
 const roots: string[] = [];
@@ -1112,6 +1112,80 @@ describe("modern Wave completion suite shell", () => {
       expect(commitCompletion(successor).acceptance_contracts?.[0]?.freeze).toEqual({
         ...contractFreeze("claimant-wave"),
         paths: [{ path: ACCEPTANCE_FILE, sha256: contentDigest(fixedSource) }],
+      });
+    });
+
+    describe("a contract revised after a claimant's Wave completed (ADR-0197)", () => {
+      const EARLY = "src/early.ts";
+      const TYPES = "src/payload-types.ts";
+      const TYPES_SOURCE = 'export type Payload = Readonly<{ kind: "won" }> | Readonly<{ kind: "lost" }>;\n';
+
+      const settledTask = (id: string, settled: Pick<Task, "file_list" | "spec_anchors"> & Readonly<{ proof: ReturnType<typeof satisfiedProof> }>): Task =>
+        taskFixture({ id, description: id, agent: "code-implementer-agent", wave: 1, depends_on: [], status: "completed", review_status: "passed", ...settled });
+
+      /** Wave 1 also settled T0, the claimant of AS-003 over `early`; CT-1 was revised since, and now declares a types file. */
+      async function settledClaimant(mode: string, early: string): Promise<Fixture> {
+        const f = contractFixture(mode, "after-revision");
+        write(f.root, TYPES, TYPES_SOURCE);
+        write(f.root, EARLY, early);
+        const paths = [{ path: TYPES, sha256: contentDigest(TYPES_SOURCE) }, { path: ACCEPTANCE_FILE, sha256: ACCEPTANCE_DIGEST }] as const;
+        await f.manager.update((graph) => ({
+          ...graph,
+          tasks: [
+            settledTask("T1", { file_list: [TYPES, ACCEPTANCE_FILE], proof: satisfiedProof([TYPES, ACCEPTANCE_FILE], "not-owed") }),
+            settledTask("T0", { file_list: [EARLY], proof: satisfiedProof([EARLY], ERA), spec_anchors: ["AS-003"] }),
+            ...graph.tasks.filter(({ id }) => id !== "T1"),
+          ],
+          export_bindings: [],
+          wave_gate_history: [completedWaveGateFixture({ runId: "run.wave-1", wave: 1 })],
+          acceptance_contracts: [{
+            ...CONTRACT, types: { kind: "file", path: TYPES }, acceptance: [{ path: ACCEPTANCE_FILE, anchors: ["AS-001", "AS-002", "AS-003"] }], freeze: { state: "revised", paths },
+            revisions: [{ revision: 1, reason: "a variant was missing", previous: [{ path: TYPES, sha256: contentDigest("old") }, paths[1]], paths, revalidatedTaskIds: [] }],
+          }],
+        }));
+        return f;
+      }
+
+      it("runs no check while a settled file breaks the revised types, and names the Task that may change it", async () => {
+        const f = await settledClaimant("junit:AS-001=pass,AS-002=fail,AS-003=pass", 'export type Payload = Readonly<{ kind: "won" }>;\n');
+        const result = await ensure(f);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, error: { diagnostic: { categories: ["artifact"], checkIds: [] } } });
+        if (result.ok) return;
+        expect(result.error.diagnostic.message).toContain("code of completed Waves breaks a contract revised since, so the revision cannot be frozen:\n  - CT-1: src/early.ts:");
+        expect(result.error.diagnostic.message).toMatch(/\nAbandon this Wave Gate run first; no command above is accepted while it is live\.$/u);
+        expect(result.error.diagnostic.message).toContain(`(settled by T0 in Wave 1): helper orchestration add-task --sealed-file '${EARLY}'`);
+      });
+
+      it("blocks as infrastructure, and asks for no repair, when the settled files cannot be judged", async () => {
+        const f = await settledClaimant("junit:AS-001=pass,AS-002=fail,AS-003=pass", "export const early = 1;\n");
+        const unreadable = "export type Payload = {{{\n";
+        write(f.root, TYPES, unreadable);
+        await f.manager.update((graph) => ({
+          ...graph,
+          acceptance_contracts: graph.acceptance_contracts?.map((entry): AcceptanceContract => {
+            const paths = [{ path: TYPES, sha256: contentDigest(unreadable) }, { path: ACCEPTANCE_FILE, sha256: ACCEPTANCE_DIGEST }] as const;
+            return { ...entry, freeze: { state: "revised", paths }, revisions: entry.revisions.map((revision) => ({ ...revision, paths })) };
+          }),
+        }));
+        const result = await ensure(f);
+        expect(result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["infrastructure"], message: expect.stringContaining("could not be judged") } } });
+        expect(result.ok ? "" : result.error.diagnostic.message).not.toContain("Abandon");
+      });
+
+      it("accepts the suite once the settled file conforms and its acceptance test passes", async () => {
+        const f = await settledClaimant("junit:AS-001=pass,AS-002=fail,AS-003=pass", 'export type { Payload } from "./payload-types";\n');
+        const result = await ensure(f);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, value: { disposition: "installed" } });
+      });
+
+      it("names the settled claimant of an acceptance test that fails against the new bytes, when run and when replayed", async () => {
+        const f = await settledClaimant("junit:AS-001=pass,AS-002=fail,AS-003=fail", "export const early = 1;\n");
+        const named = `CT-1: T0 claimed it in completed Wave 1. Abandon this Wave Gate run, then change the file that is wrong: ${EARLY}: helper orchestration add-task --sealed-file '${EARLY}'`;
+        for (const attempt of ["run", "replayed"]) {
+          const result = await ensure(f);
+          expect(result.ok, attempt).toBe(false);
+          expect(result.ok ? "" : result.error.diagnostic.message).toContain(named);
+        }
       });
     });
 

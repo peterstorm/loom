@@ -649,7 +649,7 @@ The helper hashes the frozen paths as they are now, then commits under the TaskG
 - a Wave Gate is live — abandon it with `helper orchestration abandon` first; an abandoned tombstone is accepted and retired;
 - the contract is still `awaiting-red`: its contract Task owns the files until its Wave Gate observes them red;
 - the contract Wave has not completed;
-- any Task claiming a covered Requirement sits in a completed Wave — that Wave was verified against the old bytes, so reopen it first ([`helper reopen-completed-wave`](reference/recovery.md#completed-wave-has-post-review-workspace-integrity-loss));
+- the last Wave has completed (`no-open-wave`): no gate is left to judge the new bytes, so correct the contract in a new run;
 - a frozen path is missing or unreadable (the refusal names the read error, e.g. a symlink the no-follow read refuses), or the bytes did not change;
 - a file the revision changes does not parse (`does-not-parse`), with the line and what the parser met. TypeScript, JavaScript and Java files are read; another language is not checked. A JavaScript file with type annotations passes, since Flow projects write them. The Java grammar can refuse what `javac` accepts (`import module`, a raw line separator in a string, a `\u` escape in a name); write that place another way;
 - the revised acceptance files, read with their support modules, do not name every declared runtime seam (`runtime-seam-bypassed`). A contract that still owes a deferred seam check may defer again ([Runtime seams](#runtime-seams-when-the-engine-checks-them));
@@ -664,6 +664,13 @@ On success, one locked write:
 - retires the current Wave's review and suite authority (`active_wave_completion_suite`, review runs, the Wave's spec-check) and resets its `tests_passed` and `reviews_complete` — and its `impl_complete` too when any claimant was returned to revalidation.
 
 The next Wave Gate judges the contract green against the new bytes and re-records its roster, which freezes it again.
+
+**Claimants in completed Waves.** Those Waves stay closed, and their Tasks stay `completed`. What they settled is judged by the new bytes instead ([ADR-0197](adr/ADR-0197-a-revised-contract-judges-what-completed-waves-settled.md)):
+
+- their acceptance tests are due, so the next gate runs them. A failure names each completed Task that claimed the test and the command that changes each of its files;
+- the production files of each completed Task that claims the contract, or lists a file bound to it, must conform to the new types file, by the rules a settlement uses. While one does not, `start wave-gate` and the completion suite refuse with `code of completed Waves breaks a contract revised since`. The revision prints the same lines as soon as it is recorded.
+
+Repair each named file in the current Wave with the printed command, usually `helper orchestration add-task --sealed-file '<path>' …`. The refusal ends when the file conforms; there is nothing to mark as done. Add that Task before you dispatch the Wave's other Tasks: until the code is repaired, the project's tests may fail for all of them.
 
 Before that locked write, the helper also settles the contract's engine-written **Skeletons** (below). It re-resolves the contract's **Export Bindings** against the revised types file, then, for each recorded skeleton of the contract:
 

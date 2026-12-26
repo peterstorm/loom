@@ -151,11 +151,13 @@ reviews are byte-identical to what they were.
 6. **Contract Revision** is the one way to change frozen bytes: the operator
    edits them and runs `helper revise-contract --contract CT-n --reason "…"`.
    It is refused while a Wave Gate is live, before the freeze, before the
-   contract Wave completes, while implementation is reserved, and while any
-   claimant sits in a completed Wave (reopen that Wave first). It re-stamps
-   the bytes, clears the roster so the next gate re-records it green, appends
-   an audited revision, returns the current Wave's implemented claimants to
-   revalidation, and retires the current Wave's review and suite authority.
+   contract Wave completes, while implementation is reserved, and once the last
+   Wave has completed. It re-stamps the bytes, clears the roster so the next
+   gate re-records it green, appends an audited revision, returns the current
+   Wave's implemented claimants to revalidation, and retires the current
+   Wave's review and suite authority.
+   Completed Waves stay closed: the next gate judges what they settled by the
+   new bytes, and the current Wave repairs what fails (ADR-0197).
 
 ## What the engine does with export bindings
 
