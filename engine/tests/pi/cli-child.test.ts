@@ -255,7 +255,7 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi child that reads and runs c
   });
 
   it("goes to no other backend once it has run a command, which may have changed something", async () => {
-    expect(await read([{ ...running("true"), wrong: "limited" }])).toMatchObject({ outcome: "failed", messages: null, backendFailed: false, outage: { reason: expect.any(String) } });
+    expect(await read([{ ...running("true"), wrong: "limited" }])).toMatchObject({ outcome: "failed", messages: null, backendFailed: false, outage: { reason: "rate limited" }, errorMessage: expect.stringMatching(/rate_limit|too many requests/) });
   });
 
   it.each([

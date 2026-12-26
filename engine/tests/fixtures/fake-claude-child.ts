@@ -72,7 +72,7 @@ for (const { wrong, ...asked_ } of JSON.parse(readFileSync(process.env.FAKE_CHIL
   back(ended.error ?? shownOf(ended.tool_response.stdout ?? "written"), ended.error !== undefined, ended.tool_response);
   if (wrong === "dies") process.kill(process.pid, "SIGKILL");
   if (wrong === "limited") {
-    emit({ type: "result", subtype: "success", is_error: true, api_error_status: 429, result: "Too many requests.", usage: {} });
+    emit({ type: "result", subtype: "success", is_error: true, api_error: "rate_limit", usage: {} });
     process.exit(1);
   }
 }
