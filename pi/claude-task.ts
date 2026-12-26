@@ -95,9 +95,9 @@ async function runJudged({ request, model, effort, systemPrompt, task, cwd, limi
     ...(signal === undefined ? {} : { signal }),
   });
   const result: ClaudeWorkerResult = { run: claudeRunOf(ended.end.stdout), end: ended.end };
-  const { outage, backendFailed, ...said } = reported(result, model);
+  const { outage, ...said } = reported(result, model);
   return cliWorkerResult({
-    ...said, end: judgedEnd(ended, claudeEnd(result), result.run.end?.failed === true), backendFailed: backendFailed || isUnable(ended),
+    ...said, end: judgedEnd(ended, claudeEnd(result), result.run.end?.failed === true),
     outage: outage ?? (isUnable(ended) && isGrantSpent(request) ? heldOutage("could not start", Date.now()) : null),
   });
 }

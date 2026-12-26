@@ -286,6 +286,14 @@ describe("claude's own setup", () => {
     expect(optionOf("--setting-sources")).toBe("");
   });
 
+  it("lets one that reads in an attempt's worktree read the project that belongs to", async () => {
+    backend = "claude";
+    writeFileSync(at("calls"), JSON.stringify([running("pwd")]));
+    const { messages } = await runCliWorker({ backend, agent: "scout", tools: ["bash"], task: "Look.", model: "a-model", thinking: "high", systemPrompt: SYSTEM_PROMPT, cwd: task.cwd!, signal: undefined, onStep: () => undefined });
+    expect(optionOf("--add-dir")).toBe(root);
+    expect(JSON.stringify(messages)).toContain(task.cwd!);
+  });
+
   it("shows one that reads as much of an output as it can, since what it was not shown it has not read", async () => {
     backend = "claude";
     writeFileSync(at("calls"), JSON.stringify([running("seq 1 12000")]));
