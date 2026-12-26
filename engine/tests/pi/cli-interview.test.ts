@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CLI_CHILD_LIMITS, runCliChild } from "../../../pi/cli-child";
 import type { DialogRelay } from "../../../pi/cli-interview";
 import type { ExtensionUiRequest } from "../../../pi/interactive-rpc";
 import { registerInteractiveSubagentTool, runInteractiveSubagent, type InteractiveAgentProgress } from "../../../pi/interactive-subagent";
@@ -101,6 +102,20 @@ describe.each(CLI_BACKENDS)("an interview on %s", (backend) => {
     expect(phase().phase_artifacts.specify).toBe(SPEC);
   });
 
+  it("waits for the user past the time in which it may be silent, and leaves no desk open", async () => {
+    writeFileSync(at("calls"), JSON.stringify([{ does: "ask", questions: [COLOUR] }]));
+    const sockets = () => process.getActiveResourcesInfo().filter((name) => name === "PipeWrap").length;
+    const before = sockets();
+    const { end, report } = await runCliChild({
+      backend, work: "interview", task: "Ask.", systemPrompt: "You ask.\n<!-- LOOM_PI_AGENT_ID:specify-agent -->", model: "m", effort: "high", cwd: root,
+      limits: { ...CLI_CHILD_LIMITS[backend], silenceMs: 4_000 }, onLine: () => "answering",
+      dialogs: () => ({ select: async (_title, options) => { expect(sockets()).toBeGreaterThan(before); await new Promise((next) => setTimeout(next, 5_000)); return options[0]; }, input: async () => undefined }),
+    });
+    expect([end.stopped, report.kind]).toEqual([null, "messages"]);
+    expect(JSON.stringify(report)).toContain("Colour: Red");
+    await vi.waitFor(() => expect(sockets()).toBe(before));
+  });
+
   it("goes on when the user cancels, and is told so", async () => {
     const result = await interview(backend, [{ does: "ask", questions: [COLOUR] }, document()], async (request) => "id" in request ? { type: "extension_ui_response", id: request.id, cancelled: true } : null);
     expect(result.exitCode).toBe(0);
@@ -132,7 +147,8 @@ describe.each(CLI_BACKENDS)("an interview on %s", (backend) => {
 
   it("is told of the tool it asks with, by the name it has there, and to wait a week for it", async () => {
     await interview(backend, [document()], never);
-    const { args, instructions, settings, waitsSeconds } = JSON.parse(readFileSync(at("log"), "utf8")) as { args: string[]; instructions?: string; settings: unknown; waitsSeconds: number };
+    const { args, instructions, settings, waitsSeconds, offered } = JSON.parse(readFileSync(at("log"), "utf8")) as { args: string[]; instructions?: string; settings: unknown; waitsSeconds: number; offered?: string[] };
+    if (backend === "agy") expect(offered).toEqual(["ask_user"]);
     expect(waitsSeconds).toBe(604_800);
     const told = instructions ?? args.join(" ");
     expect(settings).toBeDefined();

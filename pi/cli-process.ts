@@ -146,7 +146,7 @@ type RunGuard = Readonly<{
 }>;
 
 const NEVER_WAITED = (): number => 0;
-/** The shortest pause before a limit is looked at again that the user's thinking put off. */
+/** The shortest pause before a limit that has not passed yet is looked at again. */
 const LOOK_AGAIN_MS = 250;
 
 /** Calls `expire` once `limitMs` have passed in which the program did not wait for the user, unless it is cancelled first. */
@@ -154,7 +154,6 @@ function countDown(limitMs: number, waitedMs: () => number, expire: () => void):
   const [began, waitedBefore] = [performance.now(), waitedMs()];
   const look = (): void => {
     const waited = waitedMs() - waitedBefore;
-    if (waited === 0) return expire();
     const left = limitMs - (performance.now() - began - waited);
     if (left <= 0) return expire();
     timer = setTimeout(look, Math.max(left, LOOK_AGAIN_MS));

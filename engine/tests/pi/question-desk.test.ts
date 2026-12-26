@@ -82,6 +82,21 @@ describe("asking the user from a CLI program", () => {
     expect(await program().ask(1, [COLOUR, { ...COLOUR, header: "Again" }])).toEqual(said("Colour: Teal\nAgain: Teal"));
   });
 
+  it("shows what each option means, where that is said, and which ones are ticked", async () => {
+    const shown: string[][] = [];
+    const choices = [0, 0, 1, -1];
+    await open(() => ({ select: async (_title, options) => { shown.push(options); return options.at(choices[shown.length - 1]!); }, input: async () => undefined }));
+    const rows = (red: string, teal: string) => [`[${red}] 1. Red — warm`, `[${teal}] 2. Teal`, "Type a different answer…", "Done selecting"];
+    expect(await program().ask(1, [{ ...COLOUR, multiSelect: true }])).toEqual(said("Colour: Teal"));
+    expect(shown).toEqual([rows(" ", " "), rows("x", " "), rows(" ", " "), rows(" ", "x")]);
+  });
+
+  it.each([["closes the list", undefined], ["gives a choice that is not in it", "other"]])("counts a multiple choice as cancelled when the dialog %s", async (_what, given) => {
+    let asked = 0;
+    await open(() => ({ select: async (_title, options) => (asked += 1) === 1 ? given : options.at(-1), input: async () => undefined }));
+    expect(await program().ask(1, [{ ...COLOUR, multiSelect: true }])).toEqual(said("Colour: user cancelled"));
+  });
+
   it("says that the user cancelled, which is an answer", async () => {
     await open(picks(() => undefined));
     expect(await program().ask(1, [COLOUR, COLOUR])).toEqual(said("Colour: user cancelled"));

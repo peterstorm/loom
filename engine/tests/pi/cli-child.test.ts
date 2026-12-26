@@ -74,7 +74,7 @@ const heard = () => existsSync(at("heard")) ? readFileSync(at("heard"), "utf8") 
 const evidence = () => fsSessionRegistry.readEvidence(parseSessionId(PARENT)!);
 const writing = (path: string, content = "one, done\n"): FakeCall => ({ does: "write", path: join(task.cwd!, path), content });
 const running = (command: string): FakeCall => ({ does: "run", command });
-type Logged = Readonly<{ args: string[]; prompt: string; shell: string; bashEnv: string | null; outerBashEnv: string | null; instructions: string; settings: unknown; keys: string[] }>;
+type Logged = Readonly<{ args: string[]; prompt: string; shell: string; bashEnv: string | null; outerBashEnv: string | null; instructions: string; settings: unknown; keys: string[]; offered?: string[] }>;
 const logged = () => JSON.parse(readFileSync(at("log"), "utf8")) as Logged;
 const optionOf = (name: string): string | undefined => { const { args } = logged(); return args[args.indexOf(name) + 1]; };
 
@@ -324,8 +324,9 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi child that writes its phase
     expect(existsSync(at("ran"))).toBe(false);
     expect(heard()).toContain("this Agent runs no commands");
     expect(readFileSync(join(root, DOCUMENT), "utf8")).toBe("# Brainstorm\n");
-    const { args, instructions } = logged();
+    const { args, instructions, offered } = logged();
     expect([...args, instructions].join(" ")).not.toMatch(/\bBash\b|run_command/);
+    if (backend === "agy") expect(offered).toEqual(["search", "list_files"]);
   });
 });
 

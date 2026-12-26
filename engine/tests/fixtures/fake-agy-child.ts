@@ -28,7 +28,10 @@ const plugin = join(option("--add-dir"), ".agents/plugins", agent);
 const hooks = JSON.parse(readFileSync(join(plugin, "hooks.json"), "utf8"))[agent];
 const emit = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 const prompt = JSON.parse(readFileSync(0, "utf8")).message.content;
-if (process.env.FAKE_CHILD_LOG) writeFileSync(process.env.FAKE_CHILD_LOG, JSON.stringify({ args, prompt, settings, instructions: readFileSync(join(plugin, "agents", agent + ".md"), "utf8"), shell: process.env.SHELL, bashEnv: process.env.BASH_ENV ?? null, outerBashEnv: process.env.LOOM_OUTER_BASH_ENV ?? null, keys: Object.keys(process.env), waitsSeconds: JSON.parse(readFileSync(join(plugin, "mcp_config.json"), "utf8")).mcpServers.user?.timeoutSeconds }));
+const servers = () => JSON.parse(readFileSync(join(plugin, "mcp_config.json"), "utf8")).mcpServers;
+if (process.env.FAKE_CHILD_LOG) writeFileSync(process.env.FAKE_CHILD_LOG, JSON.stringify({ args, prompt, settings, instructions: readFileSync(join(plugin, "agents", agent + ".md"), "utf8"), shell: process.env.SHELL, bashEnv: process.env.BASH_ENV ?? null, outerBashEnv: process.env.LOOM_OUTER_BASH_ENV ?? null, keys: Object.keys(process.env), waitsSeconds: servers().user?.timeoutSeconds,
+  // agy puts any other tool of a server behind a search of its own.
+  offered: Object.values(servers()).flatMap(({ tools }) => Object.keys(tools).filter((tool) => tools[tool].eager)) }));
 const conversation = "c0c0a0a0-0000-4000-8000-000000000001";
 const hook = (event, payload) => {
   const run = spawnSync("sh", ["-c", hooks[event][0].hooks[0].command], { input: JSON.stringify({ hookEventName: event, conversationId: conversation, ...payload }), encoding: "utf8" });
@@ -56,7 +59,6 @@ const cutShort = (step, whole) => {
     whole.slice(0, 4000) + "\\n<truncated " + (whole.length - 8000) + " of " + whole.length + " bytes from the middle of the output>\\n" + whole.slice(-4000);
 };
 ${SERVER_CLIENT}
-const servers = () => JSON.parse(readFileSync(join(plugin, "mcp_config.json"), "utf8")).mcpServers;
 const perform = async (step, name, args) => {
   if (name.endsWith("_search")) return (await callServer(servers().loom, "search", args)).text;
   if (name.endsWith("_ask_user")) return callServer(servers().user, "ask_user", args);

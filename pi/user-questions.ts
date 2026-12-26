@@ -95,13 +95,12 @@ async function askMultiple(question: Question, dialogs: QuestionDialogs): Promis
   while (true) {
     const options = question.options.map((option, index) => displayOption(option, index, selected.has(index)));
     const choice = await dialogs.select(titleOf(question), [...options, OTHER, DONE]);
-    if (choice === undefined) return cancelled(question);
     if (choice === DONE) return answered(question, chosen());
     if (choice === OTHER) {
       const custom = await dialogs.input(titleOf(question), "Type an additional answer");
       return custom === undefined ? cancelled(question) : answered(question, [...chosen(), custom]);
     }
-    const index = options.indexOf(choice);
+    const index = options.findIndex((option) => option === choice);
     if (index < 0) return cancelled(question);
     if (!selected.delete(index)) selected.add(index);
   }
