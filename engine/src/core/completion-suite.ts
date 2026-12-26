@@ -189,9 +189,24 @@ export type CompletionCheckResult = Readonly<{
   reusedFrom?: OrchestrationRunId;
 }>;
 
-/** Whether a process ran to its end and exited 0. */
-export const isCleanExit = (outcome: CompletionProcessOutcome): outcome is Extract<CompletionProcessOutcome, Readonly<{ kind: "observed" }>> =>
-  outcome.kind === "observed" && outcome.exitCode === 0 && !outcome.timedOut && outcome.signal === null;
+/** The report of a check that passed: none was required, or it was produced. */
+export type PassingReport = Extract<CompletionReportOutcome, Readonly<{ kind: "not-required" | "produced" }>>;
+
+/** A process that ran to its end, exited 0 and left the report its policy asks for. */
+export type CleanPass = Readonly<{ kind: "observed"; exitCode: 0; timedOut: false; signal: null; report: PassingReport }>;
+
+export const isPassingReport = (report: CompletionReportOutcome): report is PassingReport =>
+  report.kind === "not-required" || report.kind === "produced";
+
+export const isCleanPass = (outcome: CompletionProcessOutcome): outcome is CleanPass =>
+  outcome.kind === "observed" && outcome.exitCode === 0 && !outcome.timedOut && outcome.signal === null && isPassingReport(outcome.report);
+
+/** A project check whose operator declared what cannot affect it: the only kind an earlier pass may answer (ADR-0191). */
+export type ReusableCheck = Extract<AuthorizedWaveCompletionCheck, Readonly<{ kind: "project-command" }>> &
+  Readonly<{ unaffectedBy: NonEmpty<UnaffectedPath> }>;
+
+export const isReusableCheck = (check: AuthorizedWaveCompletionCheck): check is ReusableCheck =>
+  check.kind === "project-command" && check.unaffectedBy !== undefined;
 
 export type AuthorizedWaveCompletionSuite = Readonly<{
   kind: "authorized-wave-completion-suite";
@@ -231,6 +246,8 @@ export type CompletionAuthorityFailure =
   | Readonly<{ kind: "missing-check-results"; checkIds: NonEmpty<CompletionCheckId> }>
   | Readonly<{ kind: "surplus-check-results"; checkIds: NonEmpty<CompletionCheckId> }>
   | Readonly<{ kind: "duplicate-check-results"; checkIds: NonEmpty<CompletionCheckId> }>
+  /** A result says an earlier pass answered a check the suite must run. */
+  | Readonly<{ kind: "unauthorized-reuse"; checkId: CompletionCheckId }>
   | Readonly<{ kind: "wrong-check-scope"; checkId: CompletionCheckId; actualScope: CompletionScope }>
   | Readonly<{
       kind: "report-policy-mismatch";
@@ -1009,7 +1026,7 @@ function parseCheckResult(raw: unknown, path: string): Parsed<CompletionCheckRes
   const outcome = parseOutcome(record.value.outcome, `${path}.outcome`);
   const reusedFrom = isReused ? parseRunId(record.value.reusedFrom, `${path}.reusedFrom`) : null;
   const errors = [checkId, outcome, reusedFrom].flatMap((result) => result === null || result.ok ? [] : result.error.errors);
-  if (isReused && outcome.ok && !isCleanExit(outcome.value)) errors.push(`${path}.reusedFrom is recorded only on a clean pass`);
+  if (isReused && outcome.ok && !isCleanPass(outcome.value)) errors.push(`${path}.reusedFrom is recorded only on a clean pass`);
   if (record.value.scope !== "task" && record.value.scope !== "wave") {
     errors.push(`${path}.scope must be task or wave`);
   }
@@ -1497,7 +1514,7 @@ type RosterJudgement =
   | Readonly<{ kind: "rejected"; failures: NonEmpty<CompletionAuthorityFailure> }>;
 
 /** The result's roster against the authorized roster: missing, surplus,
- *  duplicate, wrong-scope or mispoliced checks. The authorized roster is
+ *  duplicate, wrong-scope, mispoliced or wrongly reused checks. The authorized roster is
  *  non-empty, so a result with no checks is missing every one of them. */
 function judgeRoster(
   authority: AuthorizedWaveCompletionSuite,
@@ -1535,6 +1552,7 @@ function rosterAuthorityFailures(
     const expected = expectedById.get(check.checkId);
     if (expected === undefined) continue;
     if (check.scope !== "wave") failures.push(freeze({ kind: "wrong-check-scope", checkId: check.checkId, actualScope: check.scope }));
+    if (check.reusedFrom !== undefined && !isReusableCheck(expected)) failures.push(freeze({ kind: "unauthorized-reuse", checkId: check.checkId }));
     if (check.outcome.kind !== "observed") continue;
     const expectedReport = expected.reportPolicy;
     const actualReport = check.outcome.report;

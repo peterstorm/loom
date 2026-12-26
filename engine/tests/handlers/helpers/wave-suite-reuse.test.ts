@@ -10,11 +10,14 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { sha256Bytes } from "../../../src/core/digest";
 import { redThenGreenEra } from "../../../src/core/proof-obligations";
+import type { AcceptanceContract } from "../../../src/core/acceptance-contract";
+import type { PassingReport } from "../../../src/core/completion-suite";
 import { ensureWaveCompletionSuite, type RunCompletionCheck } from "../../../src/handlers/helpers/wave-completion-suite";
 import { createRunDirectory, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
 import { StateManager } from "../../../src/state-manager";
 import { parseNewTestEvidence, type TaskGraph } from "../../../src/types";
 import { parseArtifactDigest } from "../../../src/core/orchestration-contract";
+import { contentDigest } from "../../fixtures/acceptance-fixtures";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { frozenDocument } from "../../fixtures/manifest-documents";
 import { present, value } from "../../fixtures/parse-result";
@@ -35,9 +38,24 @@ const manifestOf = (slow: object) => frozenDocument({ checks: [
 ] });
 const DECLARED = manifestOf({ unaffectedBy: ["docs"] });
 
+const ACCEPTANCE_FILE = "docs/payload.acceptance.test.ts";
+const ACCEPTANCE_SOURCE = "it('AS-001: decides AS-001', () => {});\n";
+/** A contract whose acceptance file lies where the slow check declares nothing can affect it. */
+const contractFrozenOver = (source: string): AcceptanceContract => ({
+  schemaVersion: 1, id: "CT-1", title: "Payload", statement: "One valid call wins.", contractTask: "T1",
+  types: { kind: "none", reason: "no shared surface" }, acceptance: [{ path: ACCEPTANCE_FILE, anchors: ["AS-001"] }],
+  supportedDomain: null, revisions: [],
+  freeze: {
+    state: "frozen", wave: 1, paths: [{ path: ACCEPTANCE_FILE, sha256: contentDigest(source) }],
+    roster: [{ file: ACCEPTANCE_FILE, name: "payload > AS-001: decides AS-001", anchors: ["AS-001"] }],
+  },
+});
+const FROZEN = contractFrozenOver(ACCEPTANCE_SOURCE);
+const junit = (testcase: string, errors = 0) => `<testsuites><testsuite name="s" tests="1" failures="0" errors="${errors}">${testcase}</testsuite></testsuites>`;
+
 type Repository = Readonly<{ root: string; manager: StateManager; write: (path: string, text: string) => void }>;
 
-function repository(manifest = DECLARED): Repository {
+function repository(manifest = DECLARED, contract?: AcceptanceContract): Repository {
   const root = canonicalTempDir("loom-suite-reuse-");
   roots.push(root);
   const write = (path: string, text: string) => {
@@ -48,15 +66,28 @@ function repository(manifest = DECLARED): Repository {
   write(".gitignore", ".loom/completion-reports/\n");
   write("source.ts", "export const value = 1;\n");
   write("docs/guide.md", "one\n");
+  if (contract !== undefined) write(ACCEPTANCE_FILE, ACCEPTANCE_SOURCE);
+  const era = redThenGreenEra(manifest);
+  const contracted = contract !== undefined;
+  const wave = contracted ? 2 : 1;
   const graph: TaskGraph = {
-    current_phase: "execute", current_wave: 1, phase_artifacts: {}, skipped_phases: [], spec_file: null, plan_file: null,
-    tasks: [{
-      id: "T1", description: "run the suite", agent: "code-implementer-agent", wave: 1, status: "implemented",
-      proof: satisfiedProof([], redThenGreenEra(manifest)), depends_on: [], test_result: { verdict: "trusted-pass" },
-      new_test_observation: parseNewTestEvidence(true, "fixture new-test evidence"),
-      review_status: "pending", critical_findings: [], advisory_findings: [],
-    }],
+    current_phase: "execute", current_wave: wave, phase_artifacts: {}, skipped_phases: [], spec_file: null, plan_file: null,
+    tasks: [
+      ...(contracted ? [{
+        id: "T1", description: "write the contract", agent: "code-implementer-agent", wave: 1, status: "completed" as const,
+        proof: satisfiedProof([ACCEPTANCE_FILE], "not-owed"), depends_on: [], file_list: [ACCEPTANCE_FILE],
+        review_status: "passed" as const, critical_findings: [], advisory_findings: [],
+      }] : []),
+      {
+        id: `T${wave}`, description: "run the suite", agent: "code-implementer-agent", wave, status: "implemented",
+        proof: satisfiedProof([], era), depends_on: contracted ? ["T1"] : [], test_result: { verdict: "trusted-pass" },
+        ...(contracted ? { spec_anchors: ["AS-001"] } : {}),
+        new_test_observation: parseNewTestEvidence(true, "fixture new-test evidence"),
+        review_status: "pending", critical_findings: [], advisory_findings: [],
+      },
+    ],
     wave_gates: {}, verification_manifest: manifest,
+    ...(contracted ? { acceptance_contracts: [contract] } : {}),
   };
   write(".claude/state/active_task_graph.json", JSON.stringify(graph));
   const statePath = join(root, ".claude/state/active_task_graph.json");
@@ -69,36 +100,48 @@ async function gate({ root, manager }: Repository, runId: string): Promise<RunDi
   const runsRoot = join(root, ".claude/reviews/wave-gate-runs");
   mkdirSync(runsRoot, { recursive: true });
   await manager.update(({ active_wave_completion_suite: _receipt, ...graph }) =>
-    ({ ...graph, active_wave_gate: activeWaveGateFixture({ runId, wave: 1, authorityDigest: AUTHORITY, revision: 0, runsRoot }) }));
+    ({ ...graph, active_wave_gate: activeWaveGateFixture({ runId, wave: present("the Wave", graph.current_wave), authorityDigest: AUTHORITY, revision: 0, runsRoot }) }));
   return value(createRunDirectory(runsRoot, runId));
 }
 
-type Exits = Readonly<Record<string, number>>;
+/** What the fake runner does: each check's exit code, the reports it writes, and what else happens while it runs. */
+type Process = Readonly<{ exits?: Readonly<Record<string, number>>; report?: string; duringRun?: () => void }>;
 /** One suite over the repository in run `runId`: what it ran, what it answered, and what it left recorded. */
-async function suite(repo: Repository, runId: string, exits: Exits = {}, report = "<testsuites/>", duringRun: () => void = () => {}) {
+async function suite(repo: Repository, runId: string, { exits = {}, report = "<testsuites/>", duringRun = () => {} }: Process = {}) {
   const ran: string[] = [];
+  const written = ({ reportPolicy }: Parameters<RunCompletionCheck>[0]): PassingReport => {
+    if (reportPolicy.kind === "not-required") return { kind: "not-required" };
+    repo.write(reportPolicy.path, report);
+    const bytes = new TextEncoder().encode(report);
+    return { kind: "produced", path: reportPolicy.path, digest: value(parseArtifactDigest(sha256Bytes(bytes))), byteLength: bytes.byteLength };
+  };
   const runCompletionCheck: RunCompletionCheck = async (check) => {
     ran.push(check.checkId);
     duringRun();
-    const required = check.reportPolicy.kind === "required-file" ? check.reportPolicy.path : null;
-    if (required !== null) repo.write(required, report);
-    const bytes = new TextEncoder().encode(report);
+    const outcome = { kind: "observed" as const, exitCode: exits[check.checkId] ?? 0, timedOut: false, signal: null, report: written(check) };
     return { ok: true, value: {
-      checkResult: { checkId: check.checkId, scope: "wave", outcome: {
-        kind: "observed", exitCode: exits[check.checkId] ?? 0, timedOut: false, signal: null,
-        report: required === null || check.reportPolicy.kind !== "required-file"
-          ? { kind: "not-required" }
-          : { kind: "produced", path: check.reportPolicy.path, digest: value(parseArtifactDigest(sha256Bytes(bytes))), byteLength: bytes.byteLength },
-      } },
+      checkResult: { checkId: check.checkId, scope: "wave", outcome },
       diagnostics: { stdoutTail: "", stderrTail: "", stdoutTruncated: false, stderrTruncated: false },
     } };
   };
+  const handle = await gate(repo, runId);
+  const before = manifestedGraphFixture(repo.manager.load());
+  const wave = present("the Wave", before.current_wave);
   const result = await ensureWaveCompletionSuite({
-    handle: await gate(repo, runId), manager: repo.manager, graph: manifestedGraphFixture(repo.manager.load()),
-    registration: { input: { wave: 1 }, taskIds: ["T1"], authorityDigest: AUTHORITY }, runCompletionCheck,
+    handle, manager: repo.manager, graph: before, registration: { input: { wave }, taskIds: [`T${wave}`], authorityDigest: AUTHORITY }, runCompletionCheck,
   });
   const graph = repo.manager.load();
-  return { ran, result, passes: graph.completion_check_passes, slow: graph.active_wave_completion_suite?.checks.find(({ checkId }) => checkId === "project:slow") };
+  const receipt = graph.active_wave_completion_suite;
+  return { ran, result, passes: graph.completion_check_passes, receipt, slow: receipt?.checks.find(({ checkId }) => checkId === "project:slow") };
+}
+
+/** Rewrite the State File behind the suite's back, as a second writer would. */
+function rewrite({ manager }: Repository, change: (graph: TaskGraph) => object): void {
+  const path = manager.getPath();
+  const changed = change(manager.load());
+  chmodSync(path, 0o644);
+  writeFileSync(path, JSON.stringify(changed));
+  chmodSync(path, 0o444);
 }
 
 const BOTH = ["project:plain", "project:slow"];
@@ -136,12 +179,12 @@ describe("a completion check answered from its last clean pass", () => {
 
   it("keeps its pass when another check rejects the suite, and loses it when it is rejected itself", async () => {
     const repo = repository();
-    const rejected = await suite(repo, "run.first", { "project:plain": 1 });
+    const rejected = await suite(repo, "run.first", { exits: { "project:plain": 1 } });
     expect(rejected.result).toMatchObject({ ok: false, error: { diagnostic: { checkIds: ["project:plain"] } } });
     expect((await suite(repo, "run.second")).ran).toEqual(["project:plain"]);
 
     repo.write("source.ts", "export const value = 2;\n");
-    const failed = await suite(repo, "run.third", { "project:slow": 1 });
+    const failed = await suite(repo, "run.third", { exits: { "project:slow": 1 } });
     expect(failed.result).toMatchObject({ ok: false });
     expect(failed.passes).toBeUndefined();
     expect((await suite(repo, "run.fourth")).ran).toEqual(BOTH);
@@ -149,7 +192,7 @@ describe("a completion check answered from its last clean pass", () => {
 
   it("records nothing from a suite whose workspace changed while it ran", async () => {
     const repo = repository();
-    const drifted = await suite(repo, "run.first", {}, "<testsuites/>", () => repo.write("source.ts", "export const value = 3;\n"));
+    const drifted = await suite(repo, "run.first", { duringRun: () => repo.write("source.ts", "export const value = 3;\n") });
     expect(drifted.result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["workspace"] } } });
     expect(drifted.passes).toBeUndefined();
   });
@@ -166,12 +209,9 @@ describe("a completion check answered from its last clean pass", () => {
   });
 
   it("does not load a State File whose recorded passes are malformed", () => {
-    const { root, manager } = repository();
-    const path = join(root, ".claude/state/active_task_graph.json");
-    const graph = manager.load();
-    chmodSync(path, 0o644);
-    writeFileSync(path, JSON.stringify({ ...graph, completion_check_passes: [1] }));
-    expect(() => manager.load()).toThrow("completion_check_passes[0]");
+    const repo = repository();
+    rewrite(repo, (graph) => ({ ...graph, completion_check_passes: [1] }));
+    expect(() => repo.manager.load()).toThrow("completion_check_passes[0]");
   });
 
   it("runs every time, and is never recorded, without a declaration", async () => {
@@ -182,20 +222,70 @@ describe("a completion check answered from its last clean pass", () => {
     expect((await suite(repo, "run.second")).ran).toEqual(BOTH);
   });
 
+  const anotherGate = (graph: TaskGraph) => ({ ...graph, active_wave_gate: { ...present("the gate", graph.active_wave_gate), revision: 1 } });
+  const NOT_RECORDED = "the passes of the completion checks were not recorded: ";
   it.each([
-    ["the pass, when a check declares what cannot affect it", DECLARED, "changed before the check passes were recorded"],
+    ["the pass, when a check declares what cannot affect it", DECLARED, `${NOT_RECORDED}protected Wave registration`],
     ["the receipt alone, when none does", manifestOf({}), "changed before receipt installation"],
   ])("under another gate than the one that ran it, blocks on recording %s", async (_label, manifest, message) => {
     const repo = repository(manifest);
-    const replace = () => {
-      const path = repo.manager.getPath();
-      const { active_wave_gate, ...graph } = repo.manager.load();
-      chmodSync(path, 0o644);
-      writeFileSync(path, JSON.stringify({ ...graph, active_wave_gate: { ...present("the gate", active_wave_gate), revision: 1 } }));
-      chmodSync(path, 0o444);
-    };
-    const { result, passes } = await suite(repo, "run.first", {}, "<testsuites/>", replace);
+    const { result, passes } = await suite(repo, "run.first", { duringRun: () => rewrite(repo, anotherGate) });
     expect(result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["state"], message: expect.stringContaining(message) } } });
     expect(passes).toBeUndefined();
+  });
+
+  it("names what rejected the suite before a pass it could not record", async () => {
+    const repo = repository();
+    const { result, passes } = await suite(repo, "run.first", { exits: { "project:plain": 1 }, duringRun: () => rewrite(repo, anotherGate) });
+    expect(result).toMatchObject({ ok: false, error: { diagnostic: {
+      categories: ["semantic", "state"], checkIds: ["project:plain"],
+      message: expect.stringMatching(/^Wave completion suite rejected: non-zero-exit\n.*were not recorded: protected Wave registration/u),
+    } } });
+    expect(passes).toBeUndefined();
+  });
+
+  it("does not overwrite what another suite recorded meanwhile", async () => {
+    const repo = repository();
+    const { passes } = await suite(repo, "run.first");
+    repo.write("source.ts", "export const value = 2;\n");
+    const newer = present("the recorded passes", passes).map((pass) => ({ ...pass, inputDigest: "0".repeat(64) }));
+    const second = await suite(repo, "run.second", { duringRun: () => rewrite(repo, (graph) => ({ ...graph, completion_check_passes: newer })) });
+    expect(second.result).toMatchObject({ ok: false, error: { diagnostic: { message: `${NOT_RECORDED}another suite recorded passes meanwhile` } } });
+    expect(second.passes).toEqual(newer);
+  });
+
+  it("is run again when its report held a class-level error, though it exited 0", async () => {
+    const repo = repository();
+    const report = junit('<testcase name="" classname="com.acme.ReaderIT"><error message="no container" type="Launch">trace</error></testcase>', 1);
+    expect((await suite(repo, "run.first", { report })).passes).toBeUndefined();
+    expect((await suite(repo, "run.second")).ran).toEqual(BOTH);
+  });
+});
+
+describe("a reused check under an Acceptance Contract", () => {
+  const GREEN = junit(`<testcase classname="${ACCEPTANCE_FILE}" name="payload &gt; AS-001: decides AS-001"/>`);
+
+  it("is judged for acceptance again, from the report the earlier run wrote", async () => {
+    const repo = repository(DECLARED, FROZEN);
+    const first = await suite(repo, "run.first", { report: GREEN });
+    expect(first.result).toMatchObject({ ok: true });
+    repo.write("docs/guide.md", "two\n");
+    const second = await suite(repo, "run.second", { report: GREEN });
+    expect(second.result).toMatchObject({ ok: true });
+    expect(second.ran).toEqual(["project:plain"]);
+    expect(second.slow).toMatchObject({ reusedFrom: "run.first" });
+    expect(second.receipt?.acceptance?.facts).toEqual(first.receipt?.acceptance?.facts);
+    expect(second.receipt?.acceptance?.facts).toHaveLength(1);
+  });
+
+  it("is run again when the acceptance file changed, although its operator declared the path", async () => {
+    const repo = repository(DECLARED, FROZEN);
+    await suite(repo, "run.first", { report: GREEN });
+    const revised = `${ACCEPTANCE_SOURCE}// revised\n`;
+    repo.write(ACCEPTANCE_FILE, revised);
+    rewrite(repo, (graph) => ({ ...graph, acceptance_contracts: [contractFrozenOver(revised)] }));
+    const second = await suite(repo, "run.second", { report: GREEN });
+    expect(second.result).toMatchObject({ ok: true });
+    expect(second.ran).toEqual(BOTH);
   });
 });

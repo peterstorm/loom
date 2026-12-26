@@ -42,7 +42,11 @@ documentation file can be test input. Guessing wrong here would accept a Wave on
   report, a rejected acceptance. The next run looks at those afresh, so a repaired environment is seen.
 - **Acceptance files always count.** The files of an Acceptance Contract are part of every check's input, whatever its
   operator declared.
-- **The engine's own checks always run.** The full-tier lint and owner verification declare nothing.
+- **The engine's own checks always run.** The full-tier lint and owner verification declare nothing. A result that says a
+  check was reused is refused (`unauthorized-reuse`) when that check declares nothing, so replay and receipts hold the
+  same rule as the run.
+- **A pass that cannot be recorded blocks the gate, after the reason the suite was rejected.** Another suite's newer
+  record is never overwritten.
 
 ## Consequences
 - A round that changed only declared paths repeats the lint and the undeclared checks, not the slow one.

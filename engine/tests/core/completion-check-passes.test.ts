@@ -1,16 +1,15 @@
 /**
  * Which completion checks a suite answers from an earlier run (ADR-0191): when
- * a recorded pass stands, what a suite leaves recorded, and the stored form.
+ * a recorded pass still answers its check, what a suite leaves recorded, and the stored form.
  */
 
 import { describe, expect, it } from "vitest";
 import {
+  answeredResults,
   parseCompletionCheckPasses,
   passesAfter,
   pathsLeftOut,
   reusableChecks,
-  reusedResult,
-  standingPass,
   type CheckInput,
   type JudgedSuite,
 } from "../../src/core/completion-check-passes";
@@ -75,31 +74,45 @@ describe("which checks can be reused, and what they read", () => {
   });
 });
 
-describe("standingPass", () => {
-  it("answers a check whose command and input are what they were", () => {
-    expect(standingPass(BOTH, slow)).toMatchObject({ checkId: "project:slow", runId: RUN, report: PRODUCED });
-    expect(standingPass([], slow)).toBeNull();
-  });
-  it("does not answer other input, another command or another check", () => {
-    expect(standingPass(BOTH, { ...slow, inputDigest: digestOf("0") })).toBeNull();
-    const changed = present("the changed check", reusableChecks(suiteOf({ args: ["run", "test"] }))[1]);
-    expect(standingPass(BOTH, { ...slow, check: changed })).toBeNull();
-    expect(standingPass(BOTH.slice(0, 1), slow)).toBeNull();
-  });
-  it("becomes a clean result that names the run that earned it and that the suite accepts", () => {
-    const reused = reusedResult(present("the slow pass", BOTH[1]));
-    expect(value(parseCompletionCheckResult(reused))).toEqual(reused);
-    expect(reused).toEqual(passed("project:slow", PRODUCED, { reusedFrom: RUN }));
+describe("answeredResults: the checks a suite need not run", () => {
+  const REPORTS: ReadonlyMap<string, string> = new Map([[REPORT, digestOf("f")]]);
+  const answered = (inputs: readonly CheckInput[], reports = REPORTS, passes = BOTH) => answeredResults(passes, inputs, reports).map(({ checkId }) => checkId);
+
+  it("answers a check whose command, input and report are what they were, as a clean result naming the run that earned it", () => {
+    const results = answeredResults(BOTH, [quiet, slow], REPORTS);
+    expect(results).toEqual([passed("project:quiet", undefined, { reusedFrom: RUN }), passed("project:slow", PRODUCED, { reusedFrom: RUN })]);
     const green = greenCompletionSuiteResult(SUITE, { digest: digestOf("f"), byteLength: 3 });
-    const checks = (green.checks as CompletionCheckResult[]).map((check) => check.checkId === "project:slow" ? reused : check);
-    expect(evaluateAsRecorded(SUITE, { ...green, checks })).toMatchObject({ kind: "accepted", receipt: { checks: expect.arrayContaining([reused]) } });
+    const checks = (green.checks as CompletionCheckResult[]).map((check) => results.find(({ checkId }) => checkId === check.checkId) ?? check);
+    expect(evaluateAsRecorded(SUITE, { ...green, checks })).toMatchObject({ kind: "accepted", receipt: { checks: expect.arrayContaining([...results]) } });
   });
+  it.each<[string, () => readonly string[]]>([
+    ["other input", () => answered([{ ...slow, inputDigest: digestOf("0") }])],
+    ["another command", () => answered([{ ...slow, check: present("the changed check", reusableChecks(suiteOf({ args: ["run", "test"] }))[1]) }])],
+    ["another report on disk", () => answered([slow], new Map([[REPORT, digestOf("0")]]))],
+    ["no report on disk", () => answered([slow], new Map())],
+    ["no recorded pass", () => answered([slow], REPORTS, BOTH.slice(0, 1))],
+    ["a check the suite does not ask about", () => answered([], REPORTS)],
+  ])("does not answer %s", (_label, results) => {
+    expect(results()).toEqual([]);
+  });
+
   it.each([
-    ["a failed run", { outcome: { kind: "observed", exitCode: 1, timedOut: false, signal: null, report: { kind: "not-required" } }, reusedFrom: RUN }, "reusedFrom is recorded only on a clean pass"],
-    ["no run id", { reusedFrom: "" }, "reusedFrom"],
-  ])("a result reused from %s does not parse", (_label, overrides, error) => {
-    const parsed = parseCompletionCheckResult({ ...passed("project:slow", PRODUCED), ...overrides });
-    expect(parsed.ok ? "" : parsed.error.errors.join("; ")).toContain(error);
+    ["a failed run", { exitCode: 1 }],
+    ["a run without its report", { report: { kind: "missing", path: REPORT } }],
+  ])("a result reused from %s does not parse", (_label, outcome) => {
+    const clean = passed("project:slow", PRODUCED, { reusedFrom: RUN });
+    const parsed = parseCompletionCheckResult({ ...clean, outcome: { ...clean.outcome, ...outcome } });
+    expect(parsed.ok ? "" : parsed.error.errors.join("; ")).toBe("result.reusedFrom is recorded only on a clean pass");
+  });
+  it("a result reused from no run id does not parse", () => {
+    expect(parseCompletionCheckResult({ ...passed("project:slow", PRODUCED), reusedFrom: "" })).toMatchObject({ ok: false });
+  });
+  it.each(["loom:full-tier-lint", "project:plain"])("is refused by the suite for %s, which declares nothing", (checkId) => {
+    const green = greenCompletionSuiteResult(SUITE, { digest: digestOf("f"), byteLength: 3 });
+    const checks = (green.checks as CompletionCheckResult[]).map((check) => check.checkId === checkId ? { ...check, reusedFrom: RUN } : check);
+    expect(evaluateAsRecorded(SUITE, { ...green, checks })).toEqual({
+      kind: "rejected", cause: "authority", authorityFailures: [{ kind: "unauthorized-reuse", checkId }],
+    });
   });
 });
 

@@ -2,47 +2,41 @@
  * Which completion checks a suite may answer from an earlier run (ADR-0191,
  * loom#256). A check is reusable when the operator declared the paths that
  * cannot affect it (`unaffectedBy`). Its pass then stands for as long as the
- * check itself and every other path of the workspace are what they were.
+ * check itself, every other path of the workspace and the report it left on
+ * disk are what they were.
  *
  * Only a clean pass is ever recorded, and a suite that rejects a check forgets
  * its pass, so a rejection is always looked at afresh by the next run. Pure:
- * the shell observes the input digests, runs what does not stand and stores
- * what this module says holds afterwards.
+ * the shell observes the digests, runs what does not stand and stores what this
+ * module says holds afterwards.
  */
 
 import {
   completionCheckDigest,
-  isCleanExit,
+  isCleanPass,
+  isPassingReport,
+  isReusableCheck,
   parseCompletionCheckId,
   parseCompletionReportOutcome,
   rejectionFailures,
-  type AuthorizedWaveCompletionCheck,
   type AuthorizedWaveCompletionSuite,
   type ClassLevelErrorFailure,
   type CompletionCheckId,
   type CompletionCheckResult,
-  type CompletionReportOutcome,
   type CompletionSuiteEvaluation,
+  type PassingReport,
   type RejectedCompletionSuite,
+  type ReusableCheck,
 } from "./completion-suite";
 import {
   parseArtifactDigest,
   parseOrchestrationRunId,
   type ArtifactDigest,
   type DomainResult,
-  type NonEmpty,
   type OrchestrationRunId,
 } from "./orchestration-contract";
 import { exactRecordErrors, parseExactRecord } from "./plain-record";
-import { isUnaffectedBy, type UnaffectedPath } from "./unaffected-paths";
-
-type ProjectCheck = Extract<AuthorizedWaveCompletionCheck, Readonly<{ kind: "project-command" }>>;
-
-/** A project check whose operator declared what cannot affect it. */
-export type ReusableCheck = ProjectCheck & Readonly<{ unaffectedBy: NonEmpty<UnaffectedPath> }>;
-
-/** The report of a check that passed: none was required, or it was produced. */
-type PassingReport = Extract<CompletionReportOutcome, Readonly<{ kind: "not-required" | "produced" }>>;
+import { isUnaffectedBy } from "./unaffected-paths";
 
 /** One check's last clean pass, and what it was a pass of. */
 export type CompletionCheckPass = Readonly<{
@@ -61,40 +55,39 @@ export type CheckInput = Readonly<{ check: ReusableCheck; inputDigest: ArtifactD
 
 const freeze = Object.freeze;
 
-const isReusable = (check: AuthorizedWaveCompletionCheck): check is ReusableCheck =>
-  check.kind === "project-command" && check.unaffectedBy !== undefined;
-
 /** The suite's checks a recorded pass may answer. */
-export const reusableChecks = (suite: AuthorizedWaveCompletionSuite): readonly ReusableCheck[] => suite.checks.filter(isReusable);
+export const reusableChecks = (suite: AuthorizedWaveCompletionSuite): readonly ReusableCheck[] => suite.checks.filter(isReusableCheck);
 
 /**
  * Which paths `check`'s input digest leaves out: those its operator declared,
- * but never one of `alwaysRead`, the files the Wave's Acceptance Contracts are
- * judged by.
+ * but never one of `alwaysRead`, the frozen files of the TaskGraph's Acceptance
+ * Contracts.
  */
 export function pathsLeftOut(check: ReusableCheck, alwaysRead: readonly string[]): (path: string) => boolean {
   const read = new Set(alwaysRead);
   return (path) => !read.has(path) && isUnaffectedBy(check.unaffectedBy, path);
 }
 
-/** The recorded pass that still answers `input`'s check, or null. */
-export function standingPass(passes: readonly CompletionCheckPass[], { check, inputDigest }: CheckInput): CompletionCheckPass | null {
-  return passes.find((pass) =>
-    pass.checkId === check.checkId && pass.inputDigest === inputDigest && pass.checkDigest === completionCheckDigest(check)) ?? null;
-}
+/** The digests of the reports now on disk, by path. A report that is gone or cannot be read has none. */
+export type ReportDigests = ReadonlyMap<string, string>;
 
-/** The check result a standing pass gives a suite, naming the run that earned it. */
-export const reusedResult = ({ checkId, runId, report }: CompletionCheckPass): CompletionCheckResult => freeze({
+/** The check result a pass gives a later suite, naming the run that earned it. */
+const reusedResult = ({ checkId, runId, report }: CompletionCheckPass): CompletionCheckResult => freeze({
   checkId,
   scope: "wave",
   outcome: freeze({ kind: "observed", exitCode: 0, timedOut: false, signal: null, report }),
   reusedFrom: runId,
 });
 
-/** The report of a clean pass, or null for any other result. */
-function passingReport({ outcome }: CompletionCheckResult): PassingReport | null {
-  if (!isCleanExit(outcome)) return null;
-  return outcome.report.kind === "not-required" || outcome.report.kind === "produced" ? outcome.report : null;
+/** The results of the checks in `inputs` whose recorded pass still stands: the suite need not run them. */
+export function answeredResults(
+  passes: readonly CompletionCheckPass[],
+  inputs: readonly CheckInput[],
+  reports: ReportDigests,
+): readonly CompletionCheckResult[] {
+  return freeze(passes.filter(({ checkId, checkDigest, inputDigest, report }) =>
+    inputs.some((input) => input.check.checkId === checkId && input.inputDigest === inputDigest && completionCheckDigest(input.check) === checkDigest) &&
+    (report.kind === "not-required" || reports.get(report.path) === report.digest)).map(reusedResult));
 }
 
 /** What one executed suite says about its reusable checks. */
@@ -132,9 +125,9 @@ export function passesAfter(suite: JudgedSuite): readonly CompletionCheckPass[] 
   return freeze(suite.inputs.flatMap(({ check, inputDigest }): CompletionCheckPass[] => {
     const result = suite.results.find(({ checkId }) => checkId === check.checkId);
     if (result === undefined) return [];
-    const report = passingReport(result);
-    if (report === null || isHeldAgainst(suite, check.checkId, report)) return [];
-    return [freeze({ checkId: check.checkId, checkDigest: completionCheckDigest(check), inputDigest, runId: result.reusedFrom ?? suite.runId, report })];
+    const { outcome, reusedFrom } = result;
+    if (!isCleanPass(outcome) || isHeldAgainst(suite, check.checkId, outcome.report)) return [];
+    return [freeze({ checkId: check.checkId, checkDigest: completionCheckDigest(check), inputDigest, runId: reusedFrom ?? suite.runId, report: outcome.report })];
   }));
 }
 
@@ -153,7 +146,7 @@ function parsePass(raw: unknown, path: string): DomainResult<CompletionCheckPass
   if (!runId.ok) return fail(`${path}.runId: ${runId.error.message}`);
   const report = parseCompletionReportOutcome(record.value.report, `${path}.report`);
   if (!report.ok) return fail(report.error.errors.join("; "));
-  if (report.value.kind !== "not-required" && report.value.kind !== "produced") return fail(`${path}.report is not the report of a pass`);
+  if (!isPassingReport(report.value)) return fail(`${path}.report is not the report of a pass`);
   return freeze({ ok: true as const, value: freeze({
     checkId: checkId.value, checkDigest: checkDigest.value, inputDigest: inputDigest.value, runId: runId.value, report: report.value,
   }) });
