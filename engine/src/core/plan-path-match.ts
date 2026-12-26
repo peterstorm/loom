@@ -18,6 +18,10 @@ export function samePlanPath(a: string, b: string): boolean {
   return normalizePlanPath(a) === normalizePlanPath(b);
 }
 
+/** Does `paths` name `file`, whichever way either is spelled? */
+export const listsFile = (paths: readonly string[] | undefined, file: string): boolean =>
+  (paths ?? []).some((listed) => samePlanPath(listed, file));
+
 /** Whether a normalized plan path stays inside the repository: relative, with
  *  no `..` segment, so `join(root, path)` cannot leave the root. */
 export function isRepoRelativePlanPath(p: string): boolean {

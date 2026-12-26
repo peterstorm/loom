@@ -23,7 +23,7 @@
 import { isFlagToken } from "./cli-flag-token";
 import { taskRolePolicy } from "./distill-task";
 import { nonEmpty, type DomainResult } from "./orchestration-contract";
-import { samePlanPath } from "./plan-path-match";
+import { listsFile, samePlanPath } from "./plan-path-match";
 import { parseReviewPath } from "./review-packet";
 import { applyExportChange, parseIdentifier, type ExportChangeProblem } from "./skeleton/bindings";
 import type { ExportBinding, ExportBindingChange, Identifier } from "./skeleton/types";
@@ -182,8 +182,6 @@ function reopenableCurrentWave(graph: TaskGraph): DomainResult<number, ExportBin
     : refuse(reopenable.error.kind, waveReopeningRefusalMessage(reopenable.error, "amending an export binding", "amend it"));
 }
 
-const listsPath = (task: Task, path: string): boolean => (task.file_list ?? []).some((listed) => samePlanPath(listed, path));
-
 /** Why the Task cannot take the amendment now, or null: its own lifecycle, its role, the contract, the path's other holders. */
 function taskRefusal(
   graph: TaskGraph,
@@ -210,7 +208,7 @@ function taskRefusal(
       "binding, so correct the plan and re-populate before the contract Wave freezes");
   }
   const settled = graph.tasks.find((other) =>
-    other.id !== task.id && listsPath(other, binding.path) && taskRolePolicy(other).holdsSkeletons &&
+    other.id !== task.id && listsFile(other.file_list, binding.path) && taskRolePolicy(other).holdsSkeletons &&
     (other.status === "implemented" || other.status === "completed"));
   return settled === undefined
     ? null
@@ -250,7 +248,7 @@ export function amendExportBinding(
   if (!currentWave.ok) return currentWave;
   const task = graph.tasks.find(({ id }) => id === request.taskId);
   if (task === undefined) return refuse("unknown-task", `${request.taskId} is not in the TaskGraph`);
-  if (!listsPath(task, request.path)) {
+  if (!listsFile(task.file_list, request.path)) {
     return refuse("not-held", `${request.path} is not in ${task.id}'s file_list; amend the binding through the Task that implements it`);
   }
   const stamp = graph.export_bindings;

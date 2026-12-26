@@ -28,6 +28,7 @@ import { AGENT_CATALOG, type LoomAgentName } from "./model-profiles";
 import { canonicalRecord, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import type { TaskAdvisoryObligations } from "./advisory-disposition";
 import { advisoryPlace, routedDeferralLine } from "./advisory-lines";
+import { handedReportLine } from "./problem-report-holds";
 import type { ParsedSpec } from "./parse-spec";
 import { problemReportSection } from "./problem-report-brief";
 import { predecessorOutputErrorMessage, predecessorOutputs, renderPredecessorOutputs } from "./predecessor-output";
@@ -1452,25 +1453,27 @@ export const IMPLEMENTATION_BRIEF_OPERATOR_NOTE = "LOOM_OPERATOR_NOTE";
 export const MAX_OPERATOR_NOTES = 8;
 export const MAX_OPERATOR_NOTE_LENGTH = 500;
 
-/** Literal substituted for `{deferred_advisories}` when no advisory is routed to the Task. */
-export const NO_DEFERRED_ADVISORIES = "None — no advisory is deferred to this Task or recorded fixed on it.";
+/** Literal substituted for `{deferred_advisories}` when nothing is routed to the Task. */
+export const NO_DEFERRED_ADVISORIES = "None — no advisory is deferred to this Task or recorded fixed on it, and no Problem Report is handed to it.";
 
 /**
  * The `{deferred_advisories}` section (ADR-0131): each advisory an earlier
  * Wave deferred to this Task, with where it came from and why, then each of
- * the Task's own advisories the operator recorded `fixed`. A reviewer of this
- * Task reads the same deferrals in its decided-advisories section.
+ * the Task's own advisories the operator recorded `fixed`, then each open
+ * Problem Report handed to it (ADR-0193). Its reviewers read the same
+ * deferrals in their decided-advisories section, and the reports the Task was
+ * to repair, open or answered `fixed` (`reportsToJudge`).
  */
 export function renderTaskAdvisories(advisories: TaskAdvisoryObligations): string {
   const deferred = advisories.deferred.map(routedDeferralLine);
   const fixed = advisories.fixed.map(({ identity, file, line, claim, reason }) =>
     `- ${identity}, ${advisoryPlace(file, line)}: ${claim}\n  Recorded fixed: ${reason}`);
-  if (deferred.length === 0 && fixed.length === 0) return NO_DEFERRED_ADVISORIES;
-  return [
-    ...(deferred.length === 0 ? [] : ["Deferred to this Task:", ...deferred]),
-    ...(deferred.length > 0 && fixed.length > 0 ? [""] : []),
-    ...(fixed.length === 0 ? [] : ["Recorded fixed on this Task, still open until a reviewer judges it resolved:", ...fixed]),
-  ].join("\n");
+  const groups = [
+    ["Deferred to this Task:", deferred],
+    ["Recorded fixed on this Task, still open until a reviewer judges it resolved:", fixed],
+    ["Problem Reports of other agents, handed to this Task to repair:", advisories.reports.map(handedReportLine)],
+  ] as const;
+  return groups.flatMap(([heading, lines]) => lines.length === 0 ? [] : [[heading, ...lines].join("\n")]).join("\n\n") || NO_DEFERRED_ADVISORIES;
 }
 
 /** Literal substituted for `{operator_note}` when the marker carries no note. */

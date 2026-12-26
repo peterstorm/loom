@@ -39,7 +39,7 @@ import type { InvariantId } from "./core/invariant-id";
 import type { TaskId } from "./core/task-id";
 import type { TypeReshape } from "./core/type-reshapes";
 import type { AdvisoryDisposition } from "./core/advisory-disposition-shape";
-import type { ProblemReportAnswer, ProblemReportRecord } from "./core/problem-report-record";
+import type { ProblemReportAnswer, ProblemReportHandover, ProblemReportRecord } from "./core/problem-report-record";
 import type { ProjectRelativePath } from "./core/phase-artifact-paths";
 // The G2 values (AD-4) are owned by their dependency-free leaf, which imports
 // nothing from this file, so the canonical Task and TaskGraph declare them.
@@ -1727,6 +1727,10 @@ export interface TaskGraph {
    *  Kept by a Task's reset and by re-population, so a record may name a Task
    *  the roster no longer holds. */
   readonly problem_reports?: readonly ProblemReportRecord[];
+  /** The Tasks the operator handed open Problem Reports to
+   *  (`orchestration hand-report`, ADR-0193), append-only: the latest one of a
+   *  report stands. Re-population drops them with the Tasks they named. */
+  readonly problem_report_handovers?: readonly ProblemReportHandover[];
   /** The operator's one answer to each answered Problem Report
    *  (`orchestration answer-report`), append-only. Kept as the reports are. */
   readonly problem_report_answers?: readonly ProblemReportAnswer[];

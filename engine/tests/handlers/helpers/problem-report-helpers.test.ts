@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attestedBashPorts, runGuardSubagentAuthority } from "../../../src/handlers/pre-tool-use/guard-subagent-authority";
 import type { CallerWriteMode } from "../../../src/core/block-direct-edits";
 import { answerReportOperation } from "../../../src/handlers/helpers/answer-report";
+import { handReportOperation } from "../../../src/handlers/helpers/hand-report";
 import { parseSingleValueFlags } from "../../../src/handlers/helpers/cli-args";
 import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestration-operations";
 import reportProblem from "../../../src/handlers/helpers/report-problem";
@@ -160,6 +161,50 @@ describe("helper orchestration answer-report", () => {
     const before = stateBytes();
     expect(await answerReportOperation(args)).toMatchObject({ kind: "error", message: expect.stringContaining(message) });
     expect(stateBytes()).toBe(before);
+  });
+});
+
+describe("helper orchestration hand-report", () => {
+  const { id } = recordOf(BUG);
+  const HAND = ["--report", id, "--task", "T2", "--reason", "T2 owns the ledger"];
+  beforeEach(() => {
+    rmSync(statePath, { force: true });
+    const t2 = taskFixture({ id: "T2", description: "later", agent: "code-implementer-agent", wave: 2, depends_on: [], file_list: [BUG.file] });
+    const graph = liveGraph();
+    writeStateFile(root, JSON.stringify({ ...graph, tasks: [...graph.tasks, t2], problem_reports: [recordOf(BUG)] }));
+  });
+
+  it("is parent-only and takes flags, like its siblings", () => {
+    expect(ORCHESTRATION_OPERATIONS["hand-report"]).toMatchObject({ input: "flags", subagent: "parent-only" });
+  });
+
+  it("appends the handover once while another Task is implemented; a repeat writes nothing", async () => {
+    expect(await handReportOperation(HAND)).toEqual({ kind: "allow" });
+    expect(JSON.parse(printed[0] ?? "")).toEqual({ schemaVersion: 1, reportId: id, taskId: "T2", reason: "T2 owns the ledger" });
+    expect(printed.join("")).toContain(`${id} is handed to T2: its brief and its reviewers carry it`);
+    const after = stateBytes();
+    expect(protectedGraphFixture(JSON.parse(after)).problem_report_handovers).toEqual([{ schemaVersion: 1, reportId: id, taskId: "T2", reason: "T2 owns the ledger" }]);
+    expect(await handReportOperation(HAND)).toEqual({ kind: "allow" });
+    expect(printed.join("")).toContain(`${id} is already handed to T2; nothing changed.`);
+    expect(stateBytes()).toBe(after);
+  });
+
+  it.each<[string, readonly string[], string]>([
+    ["no reason", HAND.slice(0, 4), "--reason"],
+    ["a malformed Task id", [...HAND.slice(0, 3), "two", ...HAND.slice(4)], "hand-report: "],
+    ["a blank reason", [...HAND.slice(0, 5), " "], "reason must be non-empty text"],
+    ["a Task being implemented", [...HAND.slice(0, 3), "T1", ...HAND.slice(4)], "T1 is being implemented"],
+  ])("refuses %s without writing", async (_label, args, message) => {
+    const before = stateBytes();
+    expect(await handReportOperation(args)).toMatchObject({ kind: "error", message: expect.stringContaining(message) });
+    expect(stateBytes()).toBe(before);
+  });
+
+  it("refuses without a TaskGraph, and says that a State File it cannot read was not changed", async () => {
+    rmSync(statePath, { force: true });
+    expect(await handReportOperation(HAND)).toMatchObject({ kind: "error", message: expect.stringContaining("No task graph at") });
+    writeStateFile(root, "{");
+    expect(await handReportOperation(HAND)).toMatchObject({ kind: "error", message: expect.stringContaining("the State File was not changed: ") });
   });
 });
 

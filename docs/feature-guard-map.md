@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 222 docs incl. **193 ADRs** (index test-enforced) | — |
+| `docs/` | 223 docs incl. **194 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -740,6 +740,9 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   with its recovery and its command until the operator runs `helper orchestration answer-report`. A repeat adds
   nothing while the report is open, dismissed or filed; a later attempt that repeats one answered `fixed` opens it
   again, shown with the fix that did not hold.
+  `helper orchestration hand-report` hands an open one to a pending Task that lists its file: it then holds that Task's
+  Wave instead. It is in the Task's brief while it is open, and in its reviewers' packets unless it is handed on, dismissed
+  or filed (`core/problem-report-holds.ts`, ADR-0193). `withdraw-task` refuses such a Task.
   Only the bare command is recorded; any other form is refused before it runs. A ledger that could not be read, and a
   report made for another Task or attempt, are said in the settlement message.
   **Residual:** an agent that reports only in prose is not heard, and an attempt whose ledger no settlement read
@@ -1303,7 +1306,7 @@ per-mechanism *why it works* and *what remains*.
 | 44 | Agent stages a red or green over bytes it puts back (loom#323) | Run Scope on every engine run: live attempts' scope bytes snapshotted before and after the runner (ADR-0127) | An attesting attempt counts only runs over its attempt baseline; an I6 red counts only over pre-implementation bytes | A change made and undone while the runner runs; agent-command graphs record no Run Scope |
 | 45 | A comment fix cannot satisfy I6, and a tests-only reopening forbids it | Reopen scope `comments`, measured from the Review Basis; `rescope-reopening` recovers a stuck full reopening (ADR-0149) | Comment-only change proven per file by the ADR-0094 classifier; a code change fails by name; attempt history kept | No Review Basis or unreadable basis run ⇒ refused; files no lexer reads must stay byte-identical |
 | 46 | A behaviour-preserving fix cannot show I6's red, so it fakes one or is attested (loom#380) | Reopen scope `refactor`: a green baseline before the first implementation write, held in flight; `rescope-reopening --needs refactor` recovers a stuck full reopening (ADR-0151) | I6's own epoch reading, green rule and byte binding, inverted; a red suite turned green fails as no baseline | A Task with no test file of its own cannot be scoped; a retry's green runs over the previous attempt's bytes |
-| 47 | A bug or a scope need is reported only in a final message, and lost (loom#331) | Problem Reports: a typed receipt, a ledger fact, a protected record, one operator answer (ADR-0178) | The Wave Gate cannot start while a report of its Wave is open, and status names each with its command | An agent that says it only in prose is not heard |
+| 47 | A bug or a scope need is reported only in a final message, and lost (loom#331) | Problem Reports: a typed receipt, a ledger fact, a protected record, one operator answer (ADR-0178) | The Wave Gate cannot start while an open report holds its Wave, and status names each with its command | An agent that says it only in prose is not heard |
 | 48 | A reviewer's cited place does not exist, or its dissent is dropped unread (loom#331) | Reviewer Protocol v6: typed citations checked at admission (ADR-0182) | A citation the frozen bytes refute refuses the payload and reaches the retry; retirement reads the type, not the prose | A place outside the scope, an `unanchored` source and a requirement ID without an issued list are checked by form only; successor reviews (v3) keep free text |
 
 ---
@@ -1359,7 +1362,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (193 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (194 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1755,6 +1758,10 @@ proof-boundary-observation.ts — compact record of TaskGraph proof state ·
 proof-obligations.ts — what a Task must discharge to become implemented ·
 problem-report.ts — a Problem Report's content, its one parser, and the receipt `helper report-problem` prints (loom#331, ADR-0178) ·
 authority-digest.ts — the digest that identifies one implementation attempt, and its parser (ADR-0178) ·
+problem-report-holds.ts — which reports are open, which Wave's gate each holds, and what a Task handed one reads (ADR-0193) ·
+problem-report-handover.ts — handing an open report to the pending Task that repairs it, or why it cannot be (ADR-0193) ·
+rescope-offer.ts — the `rescope-task` command that gives a Task files it does not list (ADR-0193) ·
+deferral-scope.ts — the files deferred advisories name that their Task does not list, as status shows them (ADR-0193) ·
 problem-report-brief.ts — what an implementation brief says of Problem Reports: the command, when to use it, what is none (ADR-0178) ·
 problem-report-collection.ts — how a settlement copies its attempt's reports from the ledger into the graph (ADR-0178) ·
 problem-report-record.ts — the stored report and its answer: the derived id and the State File parsers (ADR-0178) ·
@@ -1917,7 +1924,7 @@ pinning-test-scan (the repository's tests that reference each declared file), re
 
 **handlers/helpers/** — the façades: orchestration (status/brief/inspect/start/resume/
 restart/… plus the audited mutations add-task, withdraw-task, add-dependency,
-rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revision, adopt-engine-run-tests, adopt-red-window-waivers, refresh-skeletons, answer-report), programs/ (37
+rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revision, adopt-engine-run-tests, adopt-red-window-waivers, refresh-skeletons, answer-report, hand-report), programs/ (37
 per-program drivers), security-audit, populate-task-graph, wave-gate-observers,
 complete-orchestration, accept-plan-design-review, mutation-check,
 store-*-findings, validate-task-graph, decompose-admission, population-authority, write-verification-manifest, run-tests, report-problem,
