@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withEnvOverlaySync } from "../../../fixtures/env-overlay";
-import { git, write } from "../../../fixtures/git-repository";
-import { baselineBlob } from "../../../../src/handlers/helpers/programs/changed-paths";
+import { git, headOf, write } from "../../../fixtures/git-repository";
+import { baselineBlob, isFileDeletedSince, isSubmodule } from "../../../../src/handlers/helpers/programs/changed-paths";
 
 describe("baselineBlob reads absence from plumbing, not localized stderr", () => {
   const originalCwd = process.cwd();
@@ -46,9 +46,39 @@ describe("baselineBlob reads absence from plumbing, not localized stderr", () =>
     });
   });
 
-  it("throws for a tree path and for an unknown revision instead of reporting an added file", () => {
+  it("returns null for a path that named a directory, which held no file of that name", () => {
     repository();
-    expect(() => baselineBlob("HEAD", "dir")).toThrow("HEAD:dir is a tree, not a file");
+    expect(baselineBlob("HEAD", "dir")).toBeNull();
+  });
+
+  it("tells a file deleted since a revision, committed or not, from a directory and from a change of type", () => {
+    const dir = repository();
+    const base = headOf(dir);
+    write(dir, "added.txt", "added\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-q", "-m", "add"]);
+    const added = headOf(dir);
+    for (const path of ["added.txt", "a.txt"]) {
+      git(dir, ["rm", "-q", path]);
+      write(dir, `${path}/index.txt`, "added\n");
+    }
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-q", "-m", "files become directories"]);
+    rmSync(join(dir, "empty.txt"));
+    git(dir, ["update-index", "--cacheinfo", `160000,${"a".repeat(40)},dir/b.txt`]);
+    const deleted = (since: string) => ["a.txt", "added.txt", "empty.txt", "dir", "dir/b.txt", "added.txt/index.txt"].filter((path) => isFileDeletedSince(since, path));
+    expect(deleted(base)).toEqual(["a.txt", "added.txt", "empty.txt"]);
+    expect(deleted(added)).toEqual(["a.txt", "added.txt", "empty.txt"]);
+    expect(deleted("HEAD")).toEqual(["empty.txt"]);
+  });
+
+  it("throws for a submodule and for an unknown revision instead of reporting an added file", () => {
+    const dir = repository();
+    git(dir, ["update-index", "--add", "--cacheinfo", `160000,${"a".repeat(40)},linked`]);
+    git(dir, ["update-index", "--add", "--cacheinfo", `160000,${"a".repeat(40)},dir/nested`]);
+    git(dir, ["commit", "-q", "-m", "two submodules"]);
+    expect(["linked", "dir/nested", "dir", "a.txt", "missing"].map((path) => isSubmodule(path))).toEqual([true, true, false, false, false]);
+    expect(() => baselineBlob("HEAD", "linked")).toThrow("HEAD:linked is a commit, not a file");
     expect(() => baselineBlob("0".repeat(40), "a.txt")).toThrow();
   });
 });

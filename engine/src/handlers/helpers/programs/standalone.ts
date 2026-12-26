@@ -38,7 +38,7 @@ import { readRunBytesNoFollow, writeRunBytesExclusiveNoFollow } from '../../../u
 import { captureKey } from '../../../core/harness-capture';
 import { type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { standaloneReviewerProtocolResolver, readRegisteredStandaloneAuthority } from './reviewer-protocol-resolution';
-import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, safeScope, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart, type ReviewLens } from './standalone-requests';
+import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart, type ReviewLens } from './standalone-requests';
 import { deriveChangedPaths, gitText, metadata, type DerivedChangedPaths } from './changed-paths';
 import type { PreparedFixReview } from './fix-review-start';
 import type { PreparedContractReview } from './contract-review';
@@ -224,7 +224,7 @@ async function startFreshReview(
       ...(named === null ? {} : { explicitScope: scope }),
       changedPaths: changed.authority,
       reviewMetadata: preparationMetadata(reviewMetadata),
-      scopeSafety: safeScope(scope),
+      scopeSafety: packetSet.scopeSafety,
       reviewerContexts: packetSet.contexts,
     });
     if (!prepared.ok) return failed(prepared.error.errors.join("; "));
