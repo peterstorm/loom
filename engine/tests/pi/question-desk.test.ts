@@ -176,6 +176,16 @@ describe("asking the user from a CLI program", () => {
     desk = null;
   });
 
+  it("closes the dialog on the signal of the run, whether or not the program has gone yet", async () => {
+    const { state, dialogs } = held();
+    const stop = new AbortController();
+    desk = await openQuestionDesk(dir, dialogs, stop.signal);
+    program().send({ id: 1, method: "tools/call", params: { name: "ask_user", arguments: { questions: [COLOUR] } } });
+    await waitUntil(() => state.opened === 1);
+    stop.abort();
+    await waitUntil(() => state.closed === 1);
+  });
+
   it("answers what is no JSON at all", async () => {
     await open(picks((options) => options[0]));
     const text = await new Promise<string>((resolve) => {

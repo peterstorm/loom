@@ -49,6 +49,9 @@ function childToolOf(name: unknown): AgyChildTool | null {
   return BUILT_IN_TOOLS.find((tool) => tool === name) ?? SERVER_TOOLS.find((tool) => tool === (searching ?? asking)) ?? null;
 }
 
+/** Whether `agy` asks the user when it calls `name`. */
+export const isAgyQuestion = (name: string): boolean => childToolOf(name) === CLI_QUESTION_TOOL;
+
 const named = (toolName: string, input: UnknownRecord): DomainResult<PiChildAct, string> => success(Object.freeze({ toolName, input: Object.freeze(input) }));
 
 const list = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [];

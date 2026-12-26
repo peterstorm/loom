@@ -41,7 +41,7 @@ export async function runCliChild(request: CliChildRequest): Promise<CliChildEnd
   const directory = mkdtempSync(join(tmpdir(), "loom-cli-child-"));
   try {
     if (request.dialogs === undefined) return await runHost(request, directory);
-    const desk = await openQuestionDesk(directory, request.dialogs);
+    const desk = await openQuestionDesk(directory, request.dialogs, request.signal);
     try {
       return await runHost(request, directory, desk.waitedMs);
     } finally {

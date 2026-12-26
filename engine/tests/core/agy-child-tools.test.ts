@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { AGY_AGENT_PREFIX, AGY_CHILD_TOOLS, AGY_QUESTION_SERVER, AGY_SEARCH_SERVER, agyChildCall, agyChildResult, agyDialect, agySpill, agyToolsFor, agyTurns } from "../../src/core/agy-child-tools";
+import { AGY_AGENT_PREFIX, AGY_CHILD_TOOLS, AGY_QUESTION_SERVER, AGY_SEARCH_SERVER, agyChildCall, agyChildResult, agyDialect, agySpill, agyToolsFor, agyTurns, isAgyQuestion } from "../../src/core/agy-child-tools";
 import { CLI_QUESTION_TOOL, type ChildTurn, type PiChildResult } from "../../src/core/cli-child-dialect";
 import { childMessages, EMPTY_CHILD_RECORD, withJudgement, withResult, type ChildRecord } from "../../src/core/cli-child-record";
 import { piToolCall } from "../../src/core/harness-tool-call";
@@ -26,6 +26,10 @@ const ASKING = `mcp_loom-${CONVERSATION}_user_ask_user`;
 it("keeps the names of our servers' tools within the 64 characters agy declares", () => {
   expect([AGY_AGENT_PREFIX, AGY_SEARCH_SERVER, AGY_QUESTION_SERVER, CLI_QUESTION_TOOL]).toEqual(["loom-", "loom", "user", "ask_user"]);
   for (const name of [`${SEARCHING}list_files`, ASKING]) expect(name.length).toBeLessThanOrEqual(64);
+});
+
+it("knows a question to the user by its whole name", () => {
+  expect([ASKING, "ask_user", `${SEARCHING}ask_user`, `${SEARCHING}search`, "run_command"].filter(isAgyQuestion)).toEqual([ASKING]);
 });
 
 it("gives each work the tools to write or to run commands only when it may", () => {

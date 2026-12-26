@@ -353,9 +353,14 @@ describe("the port", () => {
     expect(port.refusal(implementer, { backend: "agy", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("your own global customizations");
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
     expect(port.refusal(scout, { backend: "agy", cwd: "/repo" })).toContain("your own global customizations");
+    // A look that fails says so of that backend, and leaves the others alone.
+    rmSync(own, { recursive: true });
+    const agents = join(process.env.HOME!, ".agents");
+    writeFileSync(agents, "");
+    expect(port.refusal(implementer, { backend: "agy", cwd: "/repo/.pi/worktrees/agent-1" })).toMatch(/^whether agy can run here could not be checked: .*ENOTDIR/);
+    rmSync(agents);
     // Without commands agy needs node to search; found out by the run, its permission would be spent.
     const comparing = { agent: "plan-alignment-agent", tools: ["read", "write"], task: writeGrantMarker("a".repeat(64)) };
-    rmSync(own, { recursive: true });
     expect(port.refusal(comparing, { backend: "agy", cwd: "/repo" })).toBeNull();
     const onlyBun = join(process.env.HOME!, "only-bun");
     mkdirSync(onlyBun);

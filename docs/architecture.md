@@ -97,7 +97,7 @@ Three details the table does not show:
 
 ### Pi
 
-`pi/extension.ts` is the Pi registration shell. It maps Pi's `tool_call`, `tool_result`, Agent lifecycle and resource discovery events to the same core decisions, and owns the per-process session state those handlers share. Because a Pi subagent is a separate process, the adapter adds three things Claude Code does not need: one-time write grants for children, a binding from Pi's native batch-item identity to the engine's request identity, and a recorder that writes a child's tool calls into the parent's evidence ledger. Interactive phase Agents run as RPC children whose dialogs are relayed to the parent TUI.
+`pi/extension.ts` is the Pi registration shell. It maps Pi's `tool_call`, `tool_result`, Agent lifecycle and resource discovery events to the same core decisions, and owns the per-process session state those handlers share. Because a Pi subagent is a separate process, the adapter adds three things Claude Code does not need: one-time write grants for children, a binding from Pi's native batch-item identity to the engine's request identity, and a recorder that writes a child's tool calls into the parent's evidence ledger. Interactive phase Agents run as RPC children, or on `claude` or `agy`; either way their questions are relayed to the parent TUI.
 
 The module inventory and the contributor checklist are in [Pi adapter](pi-adapter.md); installation and operation are in [Using Loom with Pi](pi-usage.md).
 

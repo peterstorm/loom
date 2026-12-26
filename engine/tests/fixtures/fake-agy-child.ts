@@ -28,7 +28,7 @@ const plugin = join(option("--add-dir"), ".agents/plugins", agent);
 const hooks = JSON.parse(readFileSync(join(plugin, "hooks.json"), "utf8"))[agent];
 const emit = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 const prompt = JSON.parse(readFileSync(0, "utf8")).message.content;
-if (process.env.FAKE_CHILD_LOG) writeFileSync(process.env.FAKE_CHILD_LOG, JSON.stringify({ args, prompt, settings, instructions: readFileSync(join(plugin, "agents", agent + ".md"), "utf8"), shell: process.env.SHELL, bashEnv: process.env.BASH_ENV ?? null, outerBashEnv: process.env.LOOM_OUTER_BASH_ENV ?? null, keys: Object.keys(process.env) }));
+if (process.env.FAKE_CHILD_LOG) writeFileSync(process.env.FAKE_CHILD_LOG, JSON.stringify({ args, prompt, settings, instructions: readFileSync(join(plugin, "agents", agent + ".md"), "utf8"), shell: process.env.SHELL, bashEnv: process.env.BASH_ENV ?? null, outerBashEnv: process.env.LOOM_OUTER_BASH_ENV ?? null, keys: Object.keys(process.env), waitsSeconds: JSON.parse(readFileSync(join(plugin, "mcp_config.json"), "utf8")).mcpServers.user?.timeoutSeconds }));
 const conversation = "c0c0a0a0-0000-4000-8000-000000000001";
 const hook = (event, payload) => {
   const run = spawnSync("sh", ["-c", hooks[event][0].hooks[0].command], { input: JSON.stringify({ hookEventName: event, conversationId: conversation, ...payload }), encoding: "utf8" });

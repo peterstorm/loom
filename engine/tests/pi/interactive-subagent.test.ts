@@ -380,9 +380,9 @@ setInterval(() => {}, 1000);
     });
   });
 
-  it("ends a child that will not end itself when the session shuts down", async () => {
+  it("ends a child that will not end itself when the session shuts down, and waits for nothing it left running", async () => {
     const piAgentDir = prepareAgentDir();
-    const stubborn = `process.on("SIGTERM", () => {}); process.stdout.write(JSON.stringify({ type: "extension_ui_request", id: "q", method: "input", title: "Open" }) + "\\n"); setInterval(() => {}, 1000)`;
+    const stubborn = `process.on("SIGTERM", () => {}); require("node:child_process").spawn("sleep", ["12"], { stdio: ["ignore", "inherit", "inherit"] }); process.stdout.write(JSON.stringify({ type: "extension_ui_request", id: "q", method: "input", title: "Open" }) + "\\n"); setInterval(() => {}, 1000)`;
     let shutDown: (() => Promise<void>) | undefined;
     let execute: ((...args: unknown[]) => Promise<{ details: unknown }>) | undefined;
     let child: ReturnType<typeof spawn> | undefined;
@@ -403,8 +403,10 @@ setInterval(() => {}, 1000);
       });
     });
     await asked;
+    const began = performance.now();
     await shutDown!();
     expect(child!.signalCode).toBe("SIGKILL");
+    expect(performance.now() - began).toBeLessThan(6_000);
   });
 
   it("fails instead of falling back to PATH when the active Pi entry point disappears", async () => {

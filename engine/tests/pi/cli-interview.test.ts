@@ -3,10 +3,8 @@
  * the model: a real parent issues the write grant, the route sends the Agent to the
  * program, its questions come out of the parent's relay, and the parent ends the phase.
  */
-import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DialogRelay } from "../../../pi/cli-interview";
 import type { ExtensionUiRequest } from "../../../pi/interactive-rpc";
@@ -15,28 +13,15 @@ import { CLI_BACKENDS, type CliBackend } from "../../src/core/cli-backend";
 import { parseModelRoutingConfig } from "../../src/core/model-routing";
 import { NO_SESSION_BACKENDS } from "../../src/core/session-backends";
 import { backendOutagePath } from "../../src/utils/backend-observation";
-import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { applyEnvOverlayUntilRestored } from "../fixtures/env-overlay";
-import { writeFakeAgyChild } from "../fixtures/fake-agy-child";
-import { writeFakeClaudeChild } from "../fixtures/fake-claude-child";
 import type { FakeCall } from "../fixtures/fake-cli-child";
 import { piProcess, type FakePi } from "../fixtures/fake-pi";
-import { fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory";
 import { committedRepository, write } from "../fixtures/git-repository";
+import { installCliPrograms, PACKAGE } from "../fixtures/installed-cli-programs";
 import { value } from "../fixtures/parse-result";
 import { graphFixture } from "../fixtures/task-lifecycle";
 
-const PACKAGE = fileURLToPath(new URL("../../../", import.meta.url));
-const temp = canonicalTempDir("loom-cli-interview-");
-const piAgentDir = join(temp, "pi-agent");
-mkdirSync(join(temp, "home"));
-execFileSync("bash", [join(PACKAGE, "scripts/sync-pi-agents.sh")], {
-  cwd: PACKAGE, env: { ...process.env, PI_CODING_AGENT_DIR: piAgentDir, HOME: join(temp, "home"), PI_PROVIDER: "", PI_MODEL: "" },
-});
-cpSync(join(fixturePiAgentDirectory(), "models.json"), join(piAgentDir, "models.json"));
-mkdirSync(join(temp, "bin"));
-writeFakeClaudeChild(join(temp, "bin"));
-writeFakeAgyChild(join(temp, "bin"));
+const { temp, piAgentDir, env } = installCliPrograms("loom-cli-interview-");
 
 const SPEC_DIR = ".claude/specs/2026-12-26-an-idea";
 const SPEC = `${SPEC_DIR}/spec.md`;
@@ -60,9 +45,7 @@ beforeEach(async () => {
     ...graphFixture([]), current_phase: "specify", phase_artifacts: { brainstorm: `${SPEC_DIR}/brainstorm.md` }, skipped_phases: [], spec_file: null, plan_file: null, spec_dir: SPEC_DIR,
   }));
   restore = applyEnvOverlayUntilRestored({
-    LOOM_STATE_PATH: undefined, LOOM_ORCHESTRATION_RUNS_ROOT: undefined, LOOM_ORCHESTRATION_RUN_DIR: undefined,
-    PI_CODING_AGENT_DIR: piAgentDir, LOOM_SUBAGENT_DIR: at("subagents"), PATH: `${join(temp, "bin")}:${process.env.PATH}`, HOME: join(temp, "home"), CLAUDE_BIN: undefined, AGY_BIN: undefined,
-    FAKE_CHILD_BREAKS: undefined, FAKE_CHILD_CALLS: at("calls"), FAKE_CHILD_HEARD: at("heard"), FAKE_CHILD_LOG: at("log"), MCP_TOOL_TIMEOUT: "1",
+    ...env, LOOM_SUBAGENT_DIR: at("subagents"), FAKE_CHILD_CALLS: at("calls"), FAKE_CHILD_HEARD: at("heard"), FAKE_CHILD_LOG: at("log"), MCP_TOOL_TIMEOUT: "1",
   });
   pi = piProcess();
   task = { agent: "specify-agent", task: `Use the specify skill. Ask the user, then write ${SPEC}.` };
@@ -110,7 +93,7 @@ describe.each(CLI_BACKENDS)("an interview on %s", (backend) => {
     ]);
     expect(new Set(shown.map((request) => "id" in request ? request.id : "")).size).toBe(3);
     expect(JSON.stringify(result.messages)).toContain("Colour: Teal\\nColour: Ochre");
-    expect(progress.at(-1)).toMatchObject({ status: "running", agent: "specify-agent", messages: expect.arrayContaining([{ role: "assistant", content: [expect.objectContaining({ type: "toolCall", name: "write" })] }]) });
+    expect(progress.at(-1)).toMatchObject({ status: "running", agent: "specify-agent", messages: ["AskUserQuestion", "write"].map((name) => ({ role: "assistant", content: [{ type: "toolCall", name }] })) });
 
     await pi.emit("tool_result", { toolName: "loom_interactive_subagent", toolCallId: "call-1", content: [], details: { results: [result] } }, session());
     expect(readFileSync(join(root, SPEC), "utf8")).toBe("# Spec\n");
@@ -147,9 +130,10 @@ describe.each(CLI_BACKENDS)("an interview on %s", (backend) => {
     await expect(interview(backend, [], never, { task: "Ask, then write." })).rejects.toThrow("a Pi child was started");
   });
 
-  it("is told of the tool it asks with, by the name it has there", async () => {
+  it("is told of the tool it asks with, by the name it has there, and to wait a week for it", async () => {
     await interview(backend, [document()], never);
-    const { args, instructions, settings } = JSON.parse(readFileSync(at("log"), "utf8")) as { args: string[]; instructions?: string; settings: unknown };
+    const { args, instructions, settings, waitsSeconds } = JSON.parse(readFileSync(at("log"), "utf8")) as { args: string[]; instructions?: string; settings: unknown; waitsSeconds: number };
+    expect(waitsSeconds).toBe(604_800);
     const told = instructions ?? args.join(" ");
     expect(settings).toBeDefined();
     expect(told).toContain("ask_user");
@@ -184,7 +168,7 @@ describe("the tool that starts an interview", () => {
     const result = await registered().execute("call-1", task, undefined, ({ content }) => updates.push(content[0]!.text), context({ select: async (_title: string, options: string[]) => options[0] }));
     expect(result.content).toEqual([{ type: "text", text: "All done." }]);
     expect(result.details.results).toMatchObject([{ backend: "claude", exitCode: 0 }]);
-    expect(updates.at(-1)).toMatch(/^specify-agent runs on claude\/claude-opus-5-6:high \(.+\)…$/);
+    expect(updates).toEqual(["waits for your answer", "write"].map((step) => `specify-agent runs on claude/claude-opus-5-6:high (${step})…`));
   });
 
   it("ends the program, and its open question, when the session shuts down", async () => {

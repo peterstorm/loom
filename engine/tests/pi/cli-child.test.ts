@@ -3,11 +3,9 @@
  * Pi child that reads (ADR-0192), end to end but for the model. What must hold for both is said once, for each of them: a real parent hands out the Task with its worktree and write grant, the
  * real extension judges the stand-in's calls, and the parent settles its run.
  */
-import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { agyLineShows } from "../../../pi/agy-worker";
 import { CLI_CHILD_LIMITS, isUnable, runCliChild, type CliChildEnd } from "../../../pi/cli-child";
@@ -15,30 +13,17 @@ import { runCliWorker } from "../../../pi/cli-worker";
 import { CLI_BACKENDS, type CliBackend, type CliStep } from "../../src/core/cli-backend";
 import { fsSessionRegistry, parseSessionId } from "../../src/machine";
 import { programPath } from "../../src/utils/cli-login";
-import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { armedTask } from "../fixtures/claude-implementation-attempt";
 import { applyEnvOverlayUntilRestored } from "../fixtures/env-overlay";
 import { piProcess, type FakePi } from "../fixtures/fake-pi";
-import { writeFakeAgyChild } from "../fixtures/fake-agy-child";
-import { writeFakeClaudeChild } from "../fixtures/fake-claude-child";
 import type { FakeCall } from "../fixtures/fake-cli-child";
-import { fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory";
 import { committedRepository, write } from "../fixtures/git-repository";
+import { installCliPrograms, PACKAGE } from "../fixtures/installed-cli-programs";
 import { frozenDocument } from "../fixtures/manifest-documents";
 import { AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
 import { graphFixture } from "../fixtures/task-lifecycle";
 
-const PACKAGE = fileURLToPath(new URL("../../../", import.meta.url));
-const temp = canonicalTempDir("loom-cli-child-test-");
-const piAgentDir = join(temp, "pi-agent");
-mkdirSync(join(temp, "home"));
-execFileSync("bash", [join(PACKAGE, "scripts/sync-pi-agents.sh")], {
-  cwd: PACKAGE, env: { ...process.env, PI_CODING_AGENT_DIR: piAgentDir, HOME: join(temp, "home"), PI_PROVIDER: "", PI_MODEL: "" },
-});
-cpSync(join(fixturePiAgentDirectory(), "models.json"), join(piAgentDir, "models.json"));
-mkdirSync(join(temp, "bin"));
-writeFakeClaudeChild(join(temp, "bin"));
-writeFakeAgyChild(join(temp, "bin"));
+const { temp, env } = installCliPrograms("loom-cli-child-test-");
 
 const PARENT = "019fca39-f989-7510-8e62-50dadbcae001";
 const parent = () => ({ cwd: root, sessionManager: { getSessionId: () => PARENT } });
@@ -64,10 +49,8 @@ beforeEach(async () => {
     verification_manifest: frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] }, affectedRunner: AFFECTED_RUNNER, taskMutationCheck: "off" }),
   }));
   restore = applyEnvOverlayUntilRestored({
-    LOOM_STATE_PATH: undefined, LOOM_ORCHESTRATION_RUNS_ROOT: undefined, LOOM_ORCHESTRATION_RUN_DIR: undefined,
-    PI_CODING_AGENT_DIR: piAgentDir, LOOM_SUBAGENT_DIR: at("subagents"), PATH: `${join(temp, "bin")}:${process.env.PATH}`,
-    FAKE_CHILD_BREAKS: undefined, FAKE_CHILD_CALLS: at("calls"), FAKE_CHILD_HEARD: at("heard"), FAKE_CHILD_LOG: at("log"), ANTHROPIC_API_KEY: "billed", GEMINI_API_KEY: "billed",
-    HOME: join(temp, "home"), CLAUDE_BIN: undefined, AGY_BIN: undefined,
+    ...env, LOOM_SUBAGENT_DIR: at("subagents"),
+    FAKE_CHILD_CALLS: at("calls"), FAKE_CHILD_HEARD: at("heard"), FAKE_CHILD_LOG: at("log"), ANTHROPIC_API_KEY: "billed", GEMINI_API_KEY: "billed",
   });
   pi = piProcess();
   task = { agent: "code-implementer-agent", task: "Task ID: T1\nUse the code-implementer skill. Implement and test." };

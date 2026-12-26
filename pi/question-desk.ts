@@ -58,8 +58,8 @@ async function replyTo(raw: unknown, dialogs: QuestionDialogs): Promise<DeskRepl
   return answers.ok ? { text: answerText(answers.value), isError: false } : { text: answers.error, isError: true };
 }
 
-/** Opens the desk for the run whose own folder is `directory`. It asks one call at a time: there is one user. */
-export async function openQuestionDesk(directory: string, dialogsUntil: DialogsUntil): Promise<QuestionDesk> {
+/** Opens the desk for the run whose own folder is `directory`, until `signal`. It asks one call at a time: there is one user. */
+export async function openQuestionDesk(directory: string, dialogsUntil: DialogsUntil, signal?: AbortSignal): Promise<QuestionDesk> {
   const clock = waitingClock();
   const closing = new AbortController();
   let turn: Promise<unknown> = Promise.resolve();
@@ -67,7 +67,7 @@ export async function openQuestionDesk(directory: string, dialogsUntil: DialogsU
     // Also when the program gives up on its call, or ends: then nobody would read the answer.
     const gone = new AbortController();
     response.once("close", () => gone.abort());
-    const until = AbortSignal.any([gone.signal, closing.signal]);
+    const until = AbortSignal.any([gone.signal, closing.signal, ...(signal === undefined ? [] : [signal])]);
     const answer = async (): Promise<DeskReply> => {
       const raw = await questionsIn(request);
       return until.aborted ? { text: "nobody waits for this answer any more", isError: true } : replyTo(raw, dialogsUntil(until));

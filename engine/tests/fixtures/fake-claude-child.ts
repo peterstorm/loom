@@ -21,7 +21,7 @@ const { hooks } = settings;
 const shownOf = (text) => text.length <= (settings.bashOutputMaxChars ?? 30_000) ? text : "<persisted-output>\\nOutput too large. Preview:\\n" + text.slice(0, 2_000);
 const emit = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 const prompt = readFileSync(0, "utf8");
-if (process.env.FAKE_CHILD_LOG) writeFileSync(process.env.FAKE_CHILD_LOG, JSON.stringify({ args, prompt, settings, shell: process.env.SHELL, bashEnv: process.env.BASH_ENV ?? null, keys: Object.keys(process.env) }));
+if (process.env.FAKE_CHILD_LOG) writeFileSync(process.env.FAKE_CHILD_LOG, JSON.stringify({ args, prompt, settings, shell: process.env.SHELL, bashEnv: process.env.BASH_ENV ?? null, keys: Object.keys(process.env), waitsSeconds: Number(process.env.MCP_TOOL_TIMEOUT) / 1000 }));
 const hook = (event, payload) => {
   const run = spawnSync("sh", ["-c", hooks[event][0].hooks[0].command], { input: JSON.stringify({ hook_event_name: event, cwd: process.cwd(), ...payload }), encoding: "utf8" });
   if (run.stderr || run.stdout) appendFileSync(process.env.FAKE_CHILD_HEARD, event + ": " + run.stderr + run.stdout + "\\n");

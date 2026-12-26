@@ -71,7 +71,7 @@ export type ChildTurn =
 
 /** Pi's tool that asks the user, which is also what a question of a CLI program is judged as. */
 export const QUESTION_TOOL = "AskUserQuestion";
-/** Its name on the server a CLI program gets it from. `agy` leaves out a tool whose whole name is longer than 64 characters, and puts 47 before it. */
+/** Its name on the server a CLI program gets it from. `agy` leaves out a tool whose whole name is longer than 64 characters, and puts 51 before it. */
 export const CLI_QUESTION_TOOL = "ask_user";
 
 const isWriting = ({ toolName }: PiChildAct): boolean => toolName === "edit" || toolName === "write";

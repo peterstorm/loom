@@ -23,6 +23,7 @@ import { byCliBackend, isCliBackend, type CliBackend } from "../engine/src/core/
 import { EMPTY_WORKER_USAGE, type CliWorkerResult } from "../engine/src/core/worker-result";
 import { buildPiRoutingContext } from "../engine/src/utils/model-routing-context";
 import { childAgentEnvironment } from "./subagent-process";
+import { QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { runCliInterview, type DialogRelay } from "./cli-interview";
 import { cliTaskRefusal } from "./cli-worker-port";
 import { piAgentDefinitionPath } from "../engine/src/core/pi-agent-directory";
@@ -381,6 +382,8 @@ async function runInPi(
   let aborted = false;
   let protocolFailure: string | null = null;
   let forcedKill: NodeJS.Timeout | undefined;
+  let pipeTimer: NodeJS.Timeout | undefined;
+  const graceMs = dependencies.stopGraceMs ?? 5000;
   const decoder = new StrictLfJsonlDecoder();
   const observedUiRequestIds = new Set<string>();
   const childLifetime = new AbortController();
@@ -389,7 +392,7 @@ async function runInPi(
     child.kill("SIGTERM");
     forcedKill ??= setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    }, dependencies.stopGraceMs ?? 5000);
+    }, graceMs);
   };
 
   const currentSnapshot = (): InteractiveAgentSnapshot => Object.freeze({
@@ -492,6 +495,8 @@ async function runInPi(
     }).catch(failProtocol);
   });
   child.once("close", () => childLifetime.abort());
+  // What the child left running may hold its pipes open for ever; the run is over all the same.
+  child.once("exit", () => { pipeTimer = setTimeout(() => [child.stdout, child.stderr].forEach((pipe) => pipe.destroy()), graceMs); });
   child.stdout.on("error", failProtocol);
   child.stdin.on("error", failProtocol);
   child.stderr.on("error", failProtocol);
@@ -544,7 +549,8 @@ async function runInPi(
     return currentResult(protocolFailure === null && settled && !aborted ? 0 : Math.max(1, exitCode));
   } finally {
     clearTimeout(runtimeTimeout);
-    if (forcedKill !== undefined) clearTimeout(forcedKill);
+    clearTimeout(forcedKill);
+    clearTimeout(pipeTimer);
     input.signal?.removeEventListener("abort", abort);
     const cleanupErrors: string[] = [];
     try {
@@ -569,7 +575,8 @@ function progressText({ agent, requestedModel, messages }: InteractiveAgentProgr
   if (said !== "") return said;
   const last = messages.at(-1);
   const call = isRecord(last) && Array.isArray(last.content) ? last.content.find((part) => isRecord(part) && part.type === "toolCall") : undefined;
-  return `${agent} runs on ${requestedModel}${isRecord(call) && typeof call.name === "string" ? ` (${call.name})` : ""}…`;
+  const step = !isRecord(call) || typeof call.name !== "string" ? "" : call.name === QUESTION_TOOL ? " (waits for your answer)" : ` (${call.name})`;
+  return `${agent} runs on ${requestedModel}${step}…`;
 }
 
 const subagentDetails = (result: InteractiveAgentProgress | InteractiveAgentResult) => Object.freeze({

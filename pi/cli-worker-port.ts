@@ -13,6 +13,7 @@ import { cliRequestOf, usualCliRefusal, type CliPlace, type CliTask } from "../e
 import { isRecord } from "../engine/src/core/plain-record";
 import type { CliWorkerResult } from "../engine/src/core/worker-result";
 import { isCliSignedIn, programPath } from "../engine/src/utils/cli-login";
+import { describeCause } from "../engine/src/utils/describe-cause";
 import { agyWorkObstacle } from "./agy-child-program";
 import { runCliWorker, type CliWorkerRequest } from "./cli-worker";
 import type { PiSubagentLaunchEventBus } from "./emission-launch-bridge";
@@ -40,7 +41,13 @@ function judgedObstacle(work: JudgedWork, backend: CliBackend | undefined): stri
 export function cliTaskRefusal(task: CliTask, place: CliPlace | null): string | null {
   const request = cliRequestOf(task, place);
   if (request.kind === "refused") return request.reason;
-  return request.kind === "judged" ? judgedObstacle(request.work, place?.backend) : null;
+  if (request.kind !== "judged") return null;
+  try {
+    return judgedObstacle(request.work, place?.backend);
+  } catch (cause) {
+    // It says this of one backend; the caller may be about to use another.
+    return `whether ${place?.backend ?? "a CLI backend"} can run here could not be checked: ${describeCause(cause)}`;
+  }
 }
 
 const PORT: CliWorkerPort = Object.freeze({

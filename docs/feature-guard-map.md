@@ -1106,8 +1106,8 @@ records receipts; on resume an already-receipted effect is **reconciled, not rer
   evidence and says so on stderr; `reserved-results.ts` treats a short return as
   missing, never as success.
 - **Session shutdown** releases every capability a session still holds.
-- **Interactive phase agents** run as RPC children with relayed dialogs; no
-  `ctx.ui.custom()` inside RPC children (documented limit).
+- **Interactive phase agents** run as RPC children, or on a CLI program (ADR-0198), with relayed dialogs; no
+  `ctx.ui.custom()` there (documented limit).
 
 ### 4.15 The linter
 
