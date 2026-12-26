@@ -43,7 +43,7 @@ import { parsePinningWaivers, type PinningWaiver } from "./pinning-tests";
 import { isRecord } from "./plain-record";
 import { DOC_SUFFIXES, reviewedFileClass } from "./reviewed-file";
 import { parseRemovedSymbols, type NamedRemoval } from "./removals";
-import { parseReshapedTypes, type TypeReshape } from "./type-reshapes";
+import { parseReshapedTypes, type Reshape } from "./type-reshapes";
 import type { AuthoredTask } from "./task-graph-population";
 import { parseTaskId } from "./task-id";
 import {
@@ -137,7 +137,7 @@ export type DecomposeTask = AuthoredTask & Readonly<{
   plan_obligations: readonly PlanObligationRef[];
   pinning_waivers: readonly PinningWaiver[];
   removed_symbols: readonly NamedRemoval[];
-  reshaped_types: readonly TypeReshape[];
+  reshaped_types: readonly Reshape[];
 }>;
 
 /** The typed decompose input: what TaskGraph Population reads of an admitted payload. */

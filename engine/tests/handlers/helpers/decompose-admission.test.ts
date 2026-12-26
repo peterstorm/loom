@@ -187,6 +187,25 @@ describe("admitDecomposition", () => {
     });
   });
 
+  it("refuses a new required dependency of a constructor function whose test helper the Task does not own (#530)", () => {
+    const { plan, authority } = repository(MODEL_FREE, {
+      "src/t1.ts": "export const Review = { new: () => ({}) };\n",
+      "tests/helpers/review.ts": "import { Review } from \"../../src/t1\";\nexport const review = () => Review.new();\n",
+      "docs/review.md": "Review.new builds one\n",
+    });
+    const entry = { function: "Review.new", path: "src/t1.ts", waivers: [] };
+    const reshaping = { depends_on: [], reshaped_types: [entry] };
+
+    expect(admit(singleTaskPayload(plan, reshaping), authority)).toEqual({
+      kind: "refused",
+      defects: [expect.stringMatching(/^Task T1 changes how to call 'Review\.new' in 'src\/t1\.ts'.*: tests\/helpers\/review\.ts\. Add each/u)],
+    });
+    const admission = admit(singleTaskPayload(plan, { ...reshaping, file_list: ["src/t1.ts", "tests/helpers/review.ts"] }), authority);
+    expect(admission).toMatchObject({ kind: "admitted", decompose: { tasks: [{ reshaped_types: [entry] }] } });
+    const waived = { ...entry, waivers: [{ path: "tests/helpers/review.ts", reason: "the dependency has a default there" }] };
+    expect(admit(singleTaskPayload(plan, { ...reshaping, reshaped_types: [waived] }), authority).kind).toBe("admitted");
+  });
+
   it("reads no source file for a roster that removes and reshapes nothing", () => {
     const { plan, authority } = repository(MODEL_FREE, { "src/generated.ts": "x".repeat(4 * 1024 * 1024 + 1) });
     expect(admit(singleTaskPayload(plan), authority).kind).toBe("admitted");

@@ -25,10 +25,10 @@
  * test file is no longer one its runs must pass once settlement sees it gone.
  * A removed path's declaration goes with it.
  *
- * `--waive-file` waives a file for every type the Task reshapes (ADR-0168):
- * the answer to a start refused over a file the change cannot break
- * (`reshape-start.ts`). A Task that no longer lists a type's defining file no
- * longer reshapes that type, and one that takes a waived file no longer waives
+ * `--waive-file` waives a file for every type and function the Task reshapes
+ * (ADR-0168): the answer to a start refused over a file the change cannot
+ * break (`reshape-start.ts`). A Task that no longer lists the defining file of
+ * one no longer reshapes it, and one that takes a waived file no longer waives
  * it (`rescopedReshapes`).
  *
  * `--may-change-file` marks a path of the resulting file list a May-Change
@@ -64,7 +64,7 @@ import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectatio
 import { parseTaskId, type TaskId } from "./task-id";
 import { reopenableWave, waveReopeningRefusalMessage } from "./task-revalidation";
 import { renderTaskScopeProblem, taskTestFileProblem } from "./task-scope-rules";
-import { rescopedReshapes, reshapedTypes, reshapedTypesField, waives, type TypeReshape } from "./type-reshapes";
+import { rescopedReshapes, reshapedTypes, reshapedTypesField, waives, type Reshape } from "./type-reshapes";
 import { taskVerificationPolicy } from "./verification-policy";
 import { parsePlanEditReason, taskRescopedEdit } from "./wave-plan-edit";
 import type { Task, TaskGraph, TaskRescopedEdit } from "../types";
@@ -84,7 +84,7 @@ export type TaskRescopeRequest = Readonly<{
   remove: readonly string[];
   /** Paths to declare as Declared Deletions (ADR-0134); each must be in the resulting file list. */
   delete: readonly string[];
-  /** Files to waive for every type the Task reshapes (ADR-0168); none may be in the resulting file list. */
+  /** Files to waive for every type and function the Task reshapes (ADR-0168); none may be in the resulting file list. */
   waive: readonly string[];
   /** Paths to declare May-Change Files (ADR-0174); each must be in the resulting file list. */
   mayChange: readonly string[];
@@ -115,7 +115,7 @@ export type TaskRescopeRefusal = Readonly<{
     | "path-not-removable"
     /** A `--delete-file` path the resulting file list does not hold (ADR-0134). */
     | "path-not-deletable"
-    /** A `--waive-file` path of a Task that reshapes no type, or one the resulting file list holds (ADR-0168). */
+    /** A `--waive-file` path of a Task that reshapes no type or function, or one the resulting file list holds (ADR-0168). */
     | "path-not-waivable"
     /** A `--may-change-file` path outside the resulting file list or declared deleted, or a file list left with no file that must change (ADR-0174). */
     | "path-not-may-change"
@@ -140,8 +140,8 @@ export type TaskRescope =
     kind: "rescoped";
     graph: TaskGraph;
     audit: TaskRescopedEdit;
-    /** The declarations that left with their defining files: no later start judges those types for this Task. */
-    droppedReshapes: readonly TypeReshape[];
+    /** The declarations that left with their defining files: no later start judges them for this Task. */
+    droppedReshapes: readonly Reshape[];
   }>
   | Readonly<{ kind: "unchanged"; taskId: TaskId }>;
 
@@ -370,7 +370,7 @@ type RescopedFiles = Readonly<{
   fileList: readonly string[];
   deleted: readonly string[];
   mayChange: readonly string[];
-  reshapes: readonly TypeReshape[];
+  reshapes: readonly Reshape[];
 }>;
 
 /**
@@ -570,7 +570,7 @@ export function rescopeTask(
   }
   const reshapes = rescopedReshapes(declaredReshapes, fileList, { paths: waiving, reason: request.reason });
   if (waiving.length > 0 && reshapes.length === 0) {
-    return refuse("path-not-waivable", `${task.id} reshapes no type, so it has no waiver to record`);
+    return refuse("path-not-waivable", `${task.id} reshapes no type or function, so it has no waiver to record`);
   }
   const held = waiving.filter((path) => fileList.includes(path));
   if (held.length > 0) {

@@ -58,7 +58,7 @@ describe("starting a Task that reshapes a type", () => {
   it("is refused when the repository cannot be read, naming why", () => {
     const root = canonicalTempDir("loom-reshape-start-none-");
     roots.push(root);
-    expect(reshapeStartRefusal(join(root, "absent"), graph, { taskIds: ["T1"], reclaims: new Map() })).toMatch(/^the repository cannot be read for the types T1 reshape: ./u);
+    expect(reshapeStartRefusal(join(root, "absent"), graph, { taskIds: ["T1"], reclaims: new Map() })).toMatch(/^the repository cannot be read for the types and functions T1 reshape: ./u);
   });
 
   it("reads no repository when no Task it starts reshapes a type", () => {

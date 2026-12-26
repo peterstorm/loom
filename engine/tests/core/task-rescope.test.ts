@@ -739,6 +739,15 @@ describe("rescopeTask: --waive-file answers a start refused for a reshaped type 
     expect(byId(committed(reshaping, waiving("T2", "--add-file", "src/b.ts")), "T2").reshaped_types).toEqual([kind, shape]);
   });
 
+  it("waives for, keeps and drops a function as it does a type (loom#530)", () => {
+    const charge = { function: "Shape.of", path: "src/shape.ts", waivers: [] };
+    const mixed = graph({}, [task("T2", 1, FILES, { reshaped_types: [kind, charge] })]);
+    expect(byId(committed(mixed, waiving("T2", "--waive-file", "src/b.ts")), "T2").reshaped_types?.[1])
+      .toEqual({ ...charge, waivers: [{ path: "src/b.ts", reason: "only logs it" }] });
+    expect(decided(mixed, waiving("T2", "--remove-file", "src/shape.ts"))).toMatchObject({ droppedReshapes: [charge] });
+    expect(byId(committed(mixed, waiving("T2", "--remove-file", "src/t2.ts")), "T2").reshaped_types).toEqual([charge]);
+  });
+
   const single = graph({}, [task("T2", 1, FILES, { reshaped_types: [kind] })]);
 
   it("reshapes nothing once its only type's file leaves it, and says which type it dropped", () => {
@@ -755,7 +764,7 @@ describe("rescopeTask: --waive-file answers a start refused for a reshaped type 
   });
 
   it.each<[string, TaskRescopeRequest, string]>([
-    ["a Task that reshapes no type", waiving("T1", "--waive-file", "src/b.ts"), "T1 reshapes no type, so it has no waiver to record"],
+    ["a Task that reshapes no type", waiving("T1", "--waive-file", "src/b.ts"), "T1 reshapes no type or function, so it has no waiver to record"],
     ["a file the Task holds", waiving("T2", "--waive-file", "src/t2.test.ts"), "src/t2.test.ts is in T2's file_list already"],
     ["files the Task holds", waiving("T2", "--waive-file", "src/t2.test.ts", "--waive-file", "src/shape.ts"), "src/t2.test.ts, src/shape.ts are in"],
   ])("refuses to waive for %s", (_label, req, message) => {
@@ -764,7 +773,7 @@ describe("rescopeTask: --waive-file answers a start refused for a reshaped type 
 
   it("refuses to waive for a type the same edit takes off the Task", () => {
     expect(refusal(single, waiving("T2", "--remove-file", "src/t2.ts", "--waive-file", "src/b.ts")))
-      .toMatchObject({ kind: "path-not-waivable", message: "T2 reshapes no type, so it has no waiver to record" });
+      .toMatchObject({ kind: "path-not-waivable", message: "T2 reshapes no type or function, so it has no waiver to record" });
   });
 });
 
@@ -775,17 +784,19 @@ describe("the State File load admits a stored reshaped_types only as population 
   })));
 
   it.each<[string, unknown, string]>([
-    ["an empty list", [], "reshaped_types is omitted, not empty, when the Task reshapes no type"],
+    ["an empty list", [], "reshaped_types is omitted, not empty, when the Task reshapes no type or function"],
+    ["a function that is none", [{ function: "a b", path: "src/t2.ts", waivers: [] }], "reshaped_types[0].function must be the function's name"],
     ["a type outside file_list", [{ ...entry, path: "src/else.ts" }], "reshaped_types[0].path 'src/else.ts' is not in this Task's file_list"],
     ["an unknown change", [{ ...entry, change: "rename" }], "reshaped_types[0].change must be one of"],
   ])("refuses %s", (_label, raw, problem) => {
     expect(loaded(raw)).toMatchObject({ ok: false, error: expect.stringContaining(problem) });
   });
 
-  it("keeps a declaration, and reads an absent field as none", () => {
-    const stored = loaded([entry]);
+  it("keeps a type's and a function's declaration as written, and reads an absent field as none", () => {
+    const calling = { function: "Kind.of", path: "src/t2.ts", waivers: [{ path: "src/a.ts", reason: "passes it on" }] };
+    const stored = loaded([entry, calling]);
     if (!stored.ok) throw new Error(stored.error);
-    expect(byId(stored.value, "T2").reshaped_types).toEqual([entry]);
+    expect(byId(stored.value, "T2").reshaped_types).toEqual([entry, calling]);
     const absent = loaded(undefined);
     if (!absent.ok) throw new Error(absent.error);
     expect("reshaped_types" in byId(absent.value, "T2")).toBe(false);

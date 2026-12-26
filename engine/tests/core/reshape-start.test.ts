@@ -87,6 +87,15 @@ describe("what a first attempt may start over", () => {
     expect(refusals(graphOf(moved), { [KIND]: "", "src/early.ts": SWITCH })).toHaveLength(1);
   });
 
+  it("not one where an earlier Wave wrote a caller of a function whose signature the Task changes, unless it waives it (loom#530)", () => {
+    const reshaping = (waivers: TypeReshape["waivers"]) => i6PlanTask("T3", 2, [KIND, "src/kind.test.ts"], { reshaped_types: [{ function: "Kind.of", path: KIND, waivers }] });
+    const files = { [KIND]: "export const of = 1", "src/early.test.ts": "Kind.of(1)" };
+    expect(refusals(graphOf(reshaping([])), files)).toEqual([
+      expect.stringMatching(/^T3 changes how to call 'Kind\.of' in 'src\/kind\.ts', and src\/early\.test\.ts may call it the old way\. .*--add-sealed-file 'src\/early\.test\.ts'/u),
+    ]);
+    expect(refusals(graphOf(reshaping([{ path: "src/early.test.ts", reason: "r" }])), files)).toBeNull();
+  });
+
   it("names a file two reshapes break once in the command", () => {
     const both = { ...T3, reshaped_types: [kind(), kind({ change: "construction" })] } as Task;
     const [message] = refusals(graphOf(both), { "src/free.ts": SWITCH }) ?? [];

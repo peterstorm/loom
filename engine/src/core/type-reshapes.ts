@@ -1,6 +1,7 @@
 /**
- * Type Reshapes: a type whose shape a Task changes travels with the files that
- * depend on that shape (loom#375, ADR-0168).
+ * Type Reshapes: a type whose shape a Task changes, or a function whose
+ * callers it makes change, travels with the files that depend on it (loom#375,
+ * loom#530, ADR-0168).
  *
  * A Task that adds a case to a sealed type, a component to a record or a
  * method to an interface takes nothing out of the repository, so no Removal
@@ -9,9 +10,13 @@
  * tests compile together one such file fails every run of the Wave
  * (alert-bridge website monitors: six Tasks, most of 24 plan edits).
  *
- * A Task declares each in `reshaped_types`, `{type, path, change, waivers}`.
- * What depends on the shape is a file of the defining file's Reference Family
- * that spells the type as a whole identifier and, by `change`:
+ * A function is the same: a required parameter, a new parameter order, another
+ * return type or error mode breaks callers of a name that stays.
+ *
+ * A Task declares each in `reshaped_types`: a type as `{type, path, change,
+ * waivers}`, a function as `{function, path, waivers}`. What depends on a
+ * type's shape is a file of the defining file's Reference Family that spells
+ * the type as a whole identifier and, by `change`:
  *
  * - `case` (a sealed type, enum or union gains a case): also spells a
  *   construct that may have to cover every case (`COVERS_CASES`);
@@ -23,6 +28,11 @@
  *   every spelling, since a lambda or an object literal implements a type it
  *   only annotates.
  *
+ * What depends on a function is every file of that family that spells its name,
+ * and its owner too for an owned name (`Review.new`). A use is not told from a
+ * mention: a function is also passed on as a value, imported, or called without
+ * parentheses, so a file that only mentions it is waived.
+ *
  * Every one is in the Task's own `file_list`, declared deleted by a Task of
  * its Wave or an earlier one, or waived with a reason. A Task it depends on
  * answers nothing here, unlike for a Removal: a caller can stop using a name
@@ -31,7 +41,9 @@
  * The rule is judged at decompose admission (`reshapeProblems`) and again
  * before the Task's first attempt (`reshape-start.ts`), since earlier Waves
  * write files admission could not see. The reading is lexical: a file that
- * never spells the type (a switch over a value a call returned) is missed.
+ * never spells the type (a switch over a value a call returned) is missed, and
+ * so is one that binds a function's owner under another name (`const R =
+ * require("./review")`, or a method called on an instance).
  *
  * Pure module: no I/O, no clock, no randomness.
  */
@@ -62,64 +74,125 @@ export type ShapeChange = (typeof SHAPE_CHANGES)[number];
 /** A type a Task reshapes in its defining file `path`, with the references it waives. */
 export type TypeReshape = Readonly<{ type: string; path: string; change: ShapeChange; waivers: readonly ReferenceWaiver[] }>;
 
+/**
+ * A function, method or constructor function whose callers a Task makes
+ * change, in its defining file `path`, with the references it waives.
+ * `function` is its name as callers spell it: one identifier, or an owner and
+ * a name joined by `.` or `::`.
+ */
+export type FunctionReshape = Readonly<{ function: string; path: string; waivers: readonly ReferenceWaiver[] }>;
+
+/** One `reshaped_types` entry, stored as declared: the `function` key tells the two apart. */
+export type Reshape = TypeReshape | FunctionReshape;
+
 export type ReshapedTypesParse =
-  | Readonly<{ ok: true; value: readonly TypeReshape[] }>
+  | Readonly<{ ok: true; value: readonly Reshape[] }>
   | Readonly<{ ok: false; errors: NonEmpty<string> }>;
 
-const KEYS = ["type", "path", "change", "waivers"] as const;
-const ENTRY_SHAPE = "{type, path, change, waivers}";
+type ReshapeParse = Readonly<{ ok: true; value: Reshape }> | Readonly<{ ok: false; errors: readonly string[] }>;
+
+const TYPE_KEYS = ["type", "path", "change", "waivers"] as const;
+const FUNCTION_KEYS = ["function", "path", "waivers"] as const;
+const ENTRY_SHAPES = "{type, path, change, waivers} or {function, path, waivers}";
 
 const isShapeChange = (value: unknown): value is ShapeChange => (SHAPE_CHANGES as readonly unknown[]).includes(value);
 
-/** One entry of `reshaped_types`, or every reason it is not one. */
-function parseReshape(entry: unknown, at: string, fileList: readonly string[]): Readonly<{ ok: true; value: TypeReshape }> | Readonly<{ ok: false; errors: readonly string[] }> {
-  if (!isRecord(entry)) return { ok: false, errors: [`${at} must be an object ${ENTRY_SHAPE}, got ${JSON.stringify(entry)}`] };
-  const surplus = surplusKeyOf(entry, KEYS);
+/** The identifiers a reshaped name is made of: its owner, when it has one, then the name itself. */
+const partsOf = (name: string): readonly string[] => name.split(/\.|::/u);
+
+/** Whether `value` names a function as callers spell it: an identifier, or an owner's and its own. */
+const isFunctionName = (value: unknown): value is string =>
+  typeof value === "string" && partsOf(value).length <= 2 && partsOf(value).every(isIdentifier);
+
+/** The defining file and waivers of an entry that reshapes a `noun`, with every reason either is refused. */
+function parsePathAndWaivers(entry: Readonly<Record<string, unknown>>, at: string, fileList: readonly string[], noun: "type" | "function") {
+  const path = parseReviewPath(entry.path, `${at}.path`);
+  const { waivers, errors: waiverErrors } = parseWaivers(entry.waivers, at, { path: path.ok ? path.value : "", role: `the file that defines the ${noun}` });
+  if (!path.ok) return { path: null, pathErrors: nonEmpty(path.errors) ?? [`${at}.path is not a repository path`], waivers, waiverErrors };
+  const pathErrors = fileList.includes(path.value)
+    ? []
+    : [`${at}.path '${path.value}' is not in this Task's file_list; a Task reshapes a ${noun} only in a file it declares`];
+  return { path: path.value, pathErrors, waivers, waiverErrors };
+}
+
+function parseTypeReshape(entry: Readonly<Record<string, unknown>>, at: string, fileList: readonly string[]): ReshapeParse {
+  const surplus = surplusKeyOf(entry, TYPE_KEYS);
   if (surplus !== undefined) return { ok: false, errors: [`${at} carries exactly type, path, change and waivers; found '${surplus}'`] };
   const { type, change } = entry;
-  const path = parseReviewPath(entry.path, `${at}.path`);
-  const waivers = parseWaivers(entry.waivers, at, { path: path.ok ? path.value : "", role: "the file that defines the type" });
+  const { path, pathErrors, waivers, waiverErrors } = parsePathAndWaivers(entry, at, fileList, "type");
   const errors = [
     ...(isIdentifier(type) ? [] : [`${at}.type must be one identifier (the type's name as other files spell it), got ${JSON.stringify(type)}`]),
-    ...(path.ok ? [] : nonEmpty(path.errors) ?? [`${at}.path is not a repository path`]),
-    ...(path.ok && !fileList.includes(path.value)
-      ? [`${at}.path '${path.value}' is not in this Task's file_list; a Task reshapes a type only in a file it declares`]
-      : []),
+    ...pathErrors,
     ...(isShapeChange(change) ? [] : [`${at}.change must be one of ${SHAPE_CHANGES.join(", ")}, got ${JSON.stringify(change)}`]),
-    ...waivers.errors,
+    ...waiverErrors,
   ];
-  return errors.length === 0 && isIdentifier(type) && path.ok && isShapeChange(change)
-    ? { ok: true, value: Object.freeze({ type, path: path.value, change, waivers: waivers.waivers }) }
+  return errors.length === 0 && isIdentifier(type) && path !== null && isShapeChange(change)
+    ? { ok: true, value: Object.freeze({ type, path, change, waivers }) }
     : { ok: false, errors };
 }
 
-const sameReshape = (left: TypeReshape, right: TypeReshape): boolean =>
-  left.type === right.type && left.path === right.path && left.change === right.change;
+function parseFunctionReshape(entry: Readonly<Record<string, unknown>>, at: string, fileList: readonly string[]): ReshapeParse {
+  const surplus = surplusKeyOf(entry, FUNCTION_KEYS);
+  if (surplus !== undefined) return { ok: false, errors: [`${at} carries exactly function, path and waivers; found '${surplus}'`] };
+  const name = entry.function;
+  const { path, pathErrors, waivers, waiverErrors } = parsePathAndWaivers(entry, at, fileList, "function");
+  const errors = [
+    ...(isFunctionName(name)
+      ? []
+      : [`${at}.function must be the function's name as callers spell it, one identifier or an owner and a name joined by '.' or '::', got ${JSON.stringify(name)}`]),
+    ...pathErrors,
+    ...waiverErrors,
+  ];
+  return errors.length === 0 && isFunctionName(name) && path !== null
+    ? { ok: true, value: Object.freeze({ function: name, path, waivers }) }
+    : { ok: false, errors };
+}
+
+/** One entry of `reshaped_types`, or every reason it is not one. */
+function parseReshape(entry: unknown, at: string, fileList: readonly string[]): ReshapeParse {
+  if (!isRecord(entry)) return { ok: false, errors: [`${at} must be an object ${ENTRY_SHAPES}, got ${JSON.stringify(entry)}`] };
+  return "function" in entry ? parseFunctionReshape(entry, at, fileList) : parseTypeReshape(entry, at, fileList);
+}
+
+/** The type or function a reshape names, as its entry spells it. */
+export const reshapedName = (reshape: Reshape): string => ("function" in reshape ? reshape.function : reshape.type);
+
+/** What a reshape alters: a type's shape by its `change`, or how to call a function. */
+const changeOf = (reshape: Reshape): ShapeChange | "call" => ("function" in reshape ? "call" : reshape.change);
+
+/** Whether two entries declare one change; `Dir.glob` and `Dir::glob` name one function. */
+const sameReshape = (left: Reshape, right: Reshape): boolean =>
+  changeOf(left) === changeOf(right) && left.path === right.path
+    && partsOf(reshapedName(left)).join(".") === partsOf(reshapedName(right)).join(".");
 
 /**
  * Parse a Task's `reshaped_types`: required (an omission is refused, never
- * read as none), each entry exactly `{type, path, change, waivers}` with
- * `path` one of the Task's own declared files, and no change of one type
- * twice. Every error names the Task through `label`.
+ * read as none), each entry exactly `{type, path, change, waivers}` or
+ * `{function, path, waivers}` with `path` one of the Task's own declared
+ * files, and no change of one type or function twice. Every error names the
+ * Task through `label`.
  */
 export function parseReshapedTypes(raw: unknown, label: string, fileList: readonly string[]): ReshapedTypesParse {
   if (raw === undefined) {
-    return { ok: false, errors: nonEmptyOf(`${label}: missing required 'reshaped_types' (use [] when the Task changes no existing type's shape)`) };
+    return {
+      ok: false,
+      errors: nonEmptyOf(`${label}: missing required 'reshaped_types' (use [] when the Task changes no existing type's shape and breaks no existing function's callers)`),
+    };
   }
-  if (!Array.isArray(raw)) return { ok: false, errors: nonEmptyOf(`${label}: 'reshaped_types' must be an array of ${ENTRY_SHAPE}`) };
+  if (!Array.isArray(raw)) return { ok: false, errors: nonEmptyOf(`${label}: 'reshaped_types' must be an array of ${ENTRY_SHAPES}`) };
   const entries = (raw as readonly unknown[]).map((entry, index) => parseReshape(entry, `${label}: reshaped_types[${index}]`, fileList));
   const reshapes = entries.flatMap((entry) => (entry.ok ? [entry.value] : []));
   const defects = nonEmpty([
     ...entries.flatMap((entry) => (entry.ok ? [] : entry.errors)),
     ...reshapes
       .filter((reshape, index) => reshapes.findIndex((earlier) => sameReshape(earlier, reshape)) < index)
-      .map(({ type, path, change }) => `${label}: reshaped_types repeats the ${change} change of '${type}' in '${path}'`),
+      .map((reshape) => `${label}: reshaped_types repeats the ${changeOf(reshape)} change of '${reshapedName(reshape)}' in '${reshape.path}'`),
   ]);
   return defects === null ? { ok: true, value: Object.freeze(reshapes) } : { ok: false, errors: defects };
 }
 
 export type StoredReshapedTypesParse =
-  | Readonly<{ ok: true; value: NonEmpty<TypeReshape> | undefined }>
+  | Readonly<{ ok: true; value: NonEmpty<Reshape> | undefined }>
   | Readonly<{ ok: false; error: string }>;
 
 /** Parse a stored Task's `reshaped_types`: absent is none; present, a non-empty list of what `parseReshapedTypes` admits. */
@@ -129,33 +202,33 @@ export function parseStoredReshapedTypes(raw: unknown, fileList: readonly string
   if (!parsed.ok) return { ok: false, error: parsed.errors.join("; ") };
   const reshapes = nonEmpty([...parsed.value]);
   return reshapes === null
-    ? { ok: false, error: `${label}: reshaped_types is omitted, not empty, when the Task reshapes no type` }
+    ? { ok: false, error: `${label}: reshaped_types is omitted, not empty, when the Task reshapes no type or function` }
     : { ok: true, value: Object.freeze(reshapes) };
 }
 
-/** The types a Task reshapes; none when it carries no `reshaped_types`. */
-export const reshapedTypes = (task: Readonly<{ reshaped_types?: readonly TypeReshape[] }>): readonly TypeReshape[] => task.reshaped_types ?? [];
+/** What a Task reshapes; nothing when it carries no `reshaped_types`. */
+export const reshapedTypes = (task: Readonly<{ reshaped_types?: readonly Reshape[] }>): readonly Reshape[] => task.reshaped_types ?? [];
 
 /** The `reshaped_types` field a Task record carries: the reshapes when there are any, nothing otherwise. */
-export const reshapedTypesField = (reshapes: readonly TypeReshape[]): Readonly<{ reshaped_types?: NonEmpty<TypeReshape> }> => {
+export const reshapedTypesField = (reshapes: readonly Reshape[]): Readonly<{ reshaped_types?: NonEmpty<Reshape> }> => {
   const present = nonEmpty([...reshapes]);
   return present === null ? {} : { reshaped_types: Object.freeze(present) };
 };
 
 /** Whether `reshape` waives the file `path`. */
-export const waives = (reshape: TypeReshape, path: string): boolean => reshape.waivers.some((waiver) => waiver.path === path);
+export const waives = (reshape: Reshape, path: string): boolean => reshape.waivers.some((waiver) => waiver.path === path);
 
 /**
  * `reshapes` for a Task that now lists `fileList` and waives `paths` for each
- * type: a type whose defining file it no longer lists is gone, a waiver
+ * of them: one whose defining file it no longer lists is gone, a waiver
  * already there keeps its own reason, and no file it lists is waived, since
  * holding a file answers for it.
  */
 export const rescopedReshapes = (
-  reshapes: readonly TypeReshape[],
+  reshapes: readonly Reshape[],
   fileList: readonly string[],
   { paths, reason }: Readonly<{ paths: readonly string[]; reason: string }>,
-): readonly TypeReshape[] =>
+): readonly Reshape[] =>
   reshapes.filter(({ path }) => fileList.includes(path)).map((reshape) => {
     const fresh = paths.filter((path) => !waives(reshape, path)).map((path) => Object.freeze({ path, reason }));
     return Object.freeze({ ...reshape, waivers: Object.freeze([...reshape.waivers, ...fresh].filter(({ path }) => !fileList.includes(path))) });
@@ -183,14 +256,22 @@ function constructsOnJvm(text: string, type: string): boolean {
   ].some((pattern) => new RegExp(pattern, "u").test(text));
 }
 
-/** Whether a file of the defining file's family depends on what `change` alters in the type. */
-function dependsOnShape(text: string, { type, path, change }: TypeReshape): boolean {
-  return spellsSymbol(text, type) && match(change)
+/** Whether a file of the defining file's family depends on what `reshape` alters: it spells every part of the name and, for a type, meets its `change`. */
+function dependsOnReshape(text: string, reshape: Reshape): boolean {
+  const name = reshapedName(reshape);
+  return partsOf(name).every((part) => spellsSymbol(text, part)) && match(changeOf(reshape))
     .with("case", () => COVERS_CASES.test(text))
-    .with("construction", () => referenceFamilyOf(path) !== "jvm" || constructsOnJvm(text, type))
-    .with("implementation", () => true)
+    .with("construction", () => referenceFamilyOf(reshape.path) !== "jvm" || constructsOnJvm(text, name))
+    .with("implementation", "call", () => true)
     .exhaustive();
 }
+
+/**
+ * The name the defining file must spell. An owned name's owner is left out: a
+ * module file need not spell what its callers bind it to (Lua's `function
+ * M.new`, called as `Review.new`).
+ */
+const declaredName = (reshape: Reshape): string => reshapedName(reshape).replace(/^.*[.:]/u, "");
 
 /** What the rule reads of one Task. */
 export type ReshapeTaskView = Readonly<{
@@ -198,11 +279,11 @@ export type ReshapeTaskView = Readonly<{
   wave: number;
   fileList: readonly string[];
   deletedFiles: readonly string[];
-  reshapes: readonly TypeReshape[];
+  reshapes: readonly Reshape[];
 }>;
 
-export type ReshapeProblem = Readonly<{ taskId: string; reshape: TypeReshape }> & (
-  | Readonly<{ kind: "defining-file-absent" | "defining-file-deleted" | "type-not-in-defining-file" }>
+export type ReshapeProblem = Readonly<{ taskId: string; reshape: Reshape }> & (
+  | Readonly<{ kind: "defining-file-absent" | "defining-file-deleted" | "name-not-in-defining-file" }>
   | Readonly<{ kind: "references-out-of-scope"; wave: number; references: NonEmpty<string> }>
   | Readonly<{ kind: WaiverDefect["kind"]; waived: string }>
 );
@@ -212,20 +293,20 @@ const scopeOf = (holder: ReshapeTaskView, roster: readonly ReshapeTaskView[]): R
   new Set([...holder.fileList, ...deletedByWave(roster.flatMap(({ wave, deletedFiles }) => deletedFiles.map((path) => ({ path, wave }))), holder.wave)]);
 
 /** The other files that depend on what `reshape` changes, against `scope` and the reshape's waivers. */
-const judgeDependents = (reshape: TypeReshape, scope: ReadonlySet<string>, texts: ReadonlyMap<string, string>) =>
-  judgeReferences(familyReferences(texts, reshape.path, (text) => dependsOnShape(text, reshape)), scope, reshape.waivers);
+const judgeDependents = (reshape: Reshape, scope: ReadonlySet<string>, texts: ReadonlyMap<string, string>) =>
+  judgeReferences(familyReferences(texts, reshape.path, (text) => dependsOnReshape(text, reshape)), scope, reshape.waivers);
 
 /** One reshape's problems: its declaration, then the files it leaves broken, then its waivers. */
 function problemsOf(
   { id: taskId, wave, deletedFiles }: ReshapeTaskView,
-  reshape: TypeReshape,
+  reshape: Reshape,
   scope: ReadonlySet<string>,
   texts: ReadonlyMap<string, string>,
 ): readonly ReshapeProblem[] {
   if (deletedFiles.includes(reshape.path)) return [{ kind: "defining-file-deleted", taskId, reshape }];
   const defining = texts.get(reshape.path);
   if (defining === undefined) return [{ kind: "defining-file-absent", taskId, reshape }];
-  if (!spellsSymbol(defining, reshape.type)) return [{ kind: "type-not-in-defining-file", taskId, reshape }];
+  if (!spellsSymbol(defining, declaredName(reshape))) return [{ kind: "name-not-in-defining-file", taskId, reshape }];
   const { unreached, defects } = judgeDependents(reshape, scope, texts);
   return [
     ...(unreached === null ? [] : [{ kind: "references-out-of-scope" as const, taskId, wave, reshape, references: unreached }]),
@@ -234,9 +315,9 @@ function problemsOf(
 }
 
 /**
- * Every Type Reshape problem of a roster, in roster order, then declared
- * order, then waiver order. Empty means every reshaped type is where its Task
- * says, and every file that depends on its changed shape is in that Task's
+ * Every reshape problem of a roster, in roster order, then declared order,
+ * then waiver order. Empty means every reshaped type and function is where its
+ * Task says, and every file that depends on the change is in that Task's
  * `file_list`, deleted by its Wave, or waived.
  */
 export function reshapeProblems(roster: readonly ReshapeTaskView[], sources: RemovalSources): readonly ReshapeProblem[] {
@@ -247,14 +328,14 @@ export function reshapeProblems(roster: readonly ReshapeTaskView[], sources: Rem
   }));
 }
 
-/** A reshaped type and the files that depend on its change which its Task neither holds nor waives. */
-export type UnansweredReshape = Readonly<{ reshape: TypeReshape; references: NonEmpty<string> }>;
+/** A reshape and the files that depend on its change which its Task neither holds nor waives. */
+export type UnansweredReshape = Readonly<{ reshape: Reshape; references: NonEmpty<string> }>;
 
 /**
  * What `holder` leaves unanswered in the repository as it is now. Only the
- * files count: a type that moved since its declaration is still spelled by the
+ * files count: a name that moved since its declaration is still spelled by the
  * files that depend on it, and a waiver that answers nothing breaks nobody. A
- * type an earlier Wave renamed is spelled by none, so nothing is found for it.
+ * name an earlier Wave renamed is spelled by none, so nothing is found for it.
  */
 export function unansweredReshapes(holder: ReshapeTaskView, roster: readonly ReshapeTaskView[], sources: RemovalSources): readonly UnansweredReshape[] {
   const texts = textsInScope(sources);
@@ -266,47 +347,53 @@ export function unansweredReshapes(holder: ReshapeTaskView, roster: readonly Res
 }
 
 /** What a reshape does and what the files that depend on it may owe, as a refusal says it. */
-export const describeUnanswered = ({ reshape: { type, path, change }, references }: UnansweredReshape): string =>
-  `${describeChange(change)} '${type}' in '${path}', and ${references.join(", ")} ${describeDependence(change)}`;
+export const describeUnanswered = ({ reshape, references }: UnansweredReshape): string =>
+  `${describeChange(reshape)}, and ${references.join(", ")} ${describeDependence(reshape)}`;
 
-/** What the change does to the type, as a refusal says it. */
-const describeChange = (change: ShapeChange): string =>
-  match(change)
+/** What the change does to the type or function and where, as a refusal says it. */
+const describeChange = (reshape: Reshape): string => {
+  const verb = match(changeOf(reshape))
     .with("case", () => "adds a case to")
     .with("construction", () => "changes how to construct")
     .with("implementation", () => "adds a required member to")
+    .with("call", () => "changes how to call")
     .exhaustive();
+  return `${verb} '${reshapedName(reshape)}' in '${reshape.path}'`;
+};
 
-/** What a file does that makes it depend on the changed shape. */
-const describeDependence = (change: ShapeChange): string =>
-  match(change)
+/** What a file does that makes it depend on the change. */
+const describeDependence = (reshape: Reshape): string =>
+  match(changeOf(reshape))
     .with("case", () => "may have to cover the new case")
     .with("construction", () => "may construct it the old way")
     .with("implementation", () => "may implement it without the new member")
+    .with("call", () => "may call it the old way")
     .exhaustive();
 
 /** One problem in the operator's and decompose agent's words, naming the remedy. */
 export function renderReshapeProblem(problem: ReshapeProblem): string {
-  const { taskId, reshape: { type, path, change } } = problem;
+  const { taskId, reshape } = problem;
+  const { path } = reshape;
+  const name = reshapedName(reshape);
+  const { noun, form } = "function" in reshape ? { noun: "function", form: "signature" } : { noun: "type", form: "shape" };
+  const changing = `Task ${taskId} ${describeChange(reshape)}`;
   const waiving = `Task ${taskId} waives`;
   return match(problem)
     .with({ kind: "defining-file-absent" }, () =>
-      `Task ${taskId} ${describeChange(change)} '${type}' in '${path}', but '${path}' does not exist; reshaped_types names a type ` +
-        "the repository already holds, so name the file that defines it, or drop the entry for a type this Task creates")
+      `${changing}, but '${path}' does not exist; reshaped_types names a ${noun} the repository already holds, so name the file ` +
+        `that defines it, or drop the entry for a ${noun} this Task creates`)
     .with({ kind: "defining-file-deleted" }, () =>
-      `Task ${taskId} ${describeChange(change)} '${type}' in '${path}', but deletes '${path}' too; drop one, or, for a type that ` +
-        "moves, declare the deletion alone")
-    .with({ kind: "type-not-in-defining-file" }, () =>
-      `Task ${taskId} ${describeChange(change)} '${type}' in '${path}', but '${path}' does not spell '${type}'; name the type as ` +
-        "other files spell it and the file that defines it")
+      `${changing}, but deletes '${path}' too; drop one, or, for a ${noun} that moves, declare the deletion alone`)
+    .with({ kind: "name-not-in-defining-file" }, () =>
+      `${changing}, but '${path}' does not spell '${declaredName(reshape)}'; name the ${noun} as other files spell it and the file that defines it`)
     .with({ kind: "references-out-of-scope" }, ({ wave, references }) =>
-      `Task ${taskId} ${describeChange(change)} '${type}' in '${path}', and these files, in neither ${taskId}'s file_list nor the ` +
-        `deleted_files of a Task of Wave ${wave} or earlier, ${describeDependence(change)}: ${references.join(", ")}. Add each to ` +
-        `${taskId}'s file_list (a Task it depends on cannot fit a shape that does not exist yet), or, for a file the change cannot ` +
-        `break, waive it in that reshaped_types entry's waivers as {"path":"<file>","reason":"<why it still compiles and stays correct>"}`)
+      `${changing}, and these files, in neither ${taskId}'s file_list nor the deleted_files of a Task of Wave ${wave} or earlier, ` +
+        `${describeDependence(reshape)}: ${references.join(", ")}. Add each to ${taskId}'s file_list (a Task it depends on cannot ` +
+        `fit a ${form} that does not exist yet), or, for a file the change cannot break, waive it in that reshaped_types entry's ` +
+        `waivers as {"path":"<file>","reason":"<why it still compiles and stays correct>"}`)
     .with({ kind: "waiver-not-referencing" }, ({ waived }) =>
-      `${waiving} '${waived}' for '${type}', but '${waived}' does not depend on that change of '${type}' (or does not exist); remove the waiver`)
+      `${waiving} '${waived}' for '${name}', but '${waived}' does not depend on that change of '${name}' (or does not exist); remove the waiver`)
     .with({ kind: "waiver-moot" }, ({ waived }) =>
-      `${waiving} '${waived}' for '${type}', but '${waived}' is already in ${taskId}'s scope; remove the waiver`)
+      `${waiving} '${waived}' for '${name}', but '${waived}' is already in ${taskId}'s scope; remove the waiver`)
     .exhaustive();
 }

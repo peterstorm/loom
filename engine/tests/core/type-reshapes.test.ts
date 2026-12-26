@@ -1,10 +1,12 @@
-/** A reshaped type travels with the files that depend on its shape (loom#375, ADR-0168). */
+/** A reshaped type or function travels with the files that depend on it (loom#375, loom#530, ADR-0168). */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   parseReshapedTypes,
   renderReshapeProblem,
   reshapeProblems,
+  type FunctionReshape,
+  type Reshape,
   type ReshapeTaskView,
   type ShapeChange,
   type TypeReshape,
@@ -16,15 +18,20 @@ const TYPES = "src/types.ts";
 const reshape = (type: string, path: string, change: ShapeChange, waived: readonly string[] = []): TypeReshape =>
   ({ type, path, change, waivers: waived.map((waivedPath) => ({ path: waivedPath, reason: "it has a default arm" })) });
 
-const holding = (reshapes: readonly TypeReshape[], over: Partial<ReshapeTaskView> = {}): ReshapeTaskView =>
+const calling = (name: string, path: string, waived: readonly string[] = []): FunctionReshape =>
+  ({ function: name, path, waivers: waived.map((waivedPath) => ({ path: waivedPath, reason: "it only names it in a comment" })) });
+
+const holding = (reshapes: readonly Reshape[], over: Partial<ReshapeTaskView> = {}): ReshapeTaskView =>
   ({ id: "T2", wave: 2, fileList: reshapes.map(({ path }) => path), deletedFiles: [], reshapes, ...over });
 
 const problems = (roster: readonly ReshapeTaskView[], files: Readonly<Record<string, string>>) =>
   reshapeProblems(roster, { scope: { kind: "every-text-file" }, texts: new Map(Object.entries(files)) });
 
-/** The files one change of a type leaves broken when its Task owns only the defining file. */
+/** The files one reshape leaves broken when its Task owns only the defining file. */
+const brokenBy = (declared: Reshape, files: Readonly<Record<string, string>>): readonly string[] =>
+  problems([holding([declared])], files).flatMap((problem) => (problem.kind === "references-out-of-scope" ? problem.references : []));
 const broken = (change: ShapeChange, type: string, path: string, files: Readonly<Record<string, string>>): readonly string[] =>
-  problems([holding([reshape(type, path, change)])], files).flatMap((problem) => (problem.kind === "references-out-of-scope" ? problem.references : []));
+  brokenBy(reshape(type, path, change), files);
 
 describe("what depends on a type's shape", () => {
   it.each([
@@ -81,7 +88,42 @@ describe("what depends on a type's shape", () => {
   });
 });
 
+describe("what depends on a function", () => {
+  it.each([
+    ["chargeCard(order)"], ["orders.map(chargeCard)"], ["import { chargeCard } from './charge'"], ["// chargeCard retries"],
+  ])("a file of its family, tests included, that spells it: %s", (use) => {
+    expect(brokenBy(calling("chargeCard", "src/charge.ts"), {
+      "src/charge.ts": "export function chargeCard() {}",
+      "src/order.ts": use,
+      "test/helpers/orders.tsx": use,
+      "src/other.ts": "chargeCards(); rechargeCard(); charge.card();",
+      "src/Charge.java": use,
+      "docs/charge.md": use,
+    })).toEqual(["src/order.ts", "test/helpers/orders.tsx"]);
+  });
+
+  it.each([["Review.new"], ["Review::new"]])("%s: one that spells both the owner and the name", (name) => {
+    expect(brokenBy(calling(name, "lua/review.lua"), {
+      "lua/review.lua": "local M = {} function M.new(deps) end return M",
+      "tests/helper.lua": "local Review = require('review') return Review.new()",
+      "lua/apart.lua": "Review.open(Session.new())",
+      "lua/owner.lua": "Review.open()",
+      "lua/name.lua": "Session.new()",
+      "lua/alias.lua": "local R = require('review') R.new()",
+    })).toEqual(["lua/apart.lua", "tests/helper.lua"]);
+  });
+});
+
 describe("who answers a reshape", () => {
+  it("of a function: the Task's own file_list, its Wave's deletions or a waiver, and no earlier Task's file_list", () => {
+    const files = { "src/charge.ts": "export function chargeCard() {}", "a.ts": "chargeCard()", "b.ts": "chargeCard()", "c.ts": "// chargeCard" };
+    const holder = holding([calling("chargeCard", "src/charge.ts", ["c.ts"])], { fileList: ["src/charge.ts", "a.ts"] });
+    const other = (wave: number, deletedFiles: readonly string[]): ReshapeTaskView => ({ id: "T9", wave, fileList: ["b.ts"], deletedFiles, reshapes: [] });
+    expect(problems([holder, other(2, ["b.ts"])], files)).toEqual([]);
+    expect(problems([holder, other(3, ["b.ts"])], files)).toMatchObject([{ kind: "references-out-of-scope", taskId: "T2", wave: 2, references: ["b.ts"] }]);
+    expect(problems([other(1, []), holder], files)).toMatchObject([{ kind: "references-out-of-scope", references: ["b.ts"] }]);
+  });
+
   const files = { [KIND]: "enum RoundKind {}", "src/main/A.java": "switch (RoundKind.PING) {}", "src/main/B.java": "switch (RoundKind.PING) {}" };
   const both = ["src/main/A.java", "src/main/B.java"];
 
@@ -163,7 +205,31 @@ describe("a declaration that does not hold", () => {
     const [message] = said([holding([reshape("Round", TYPES, change)])], { [TYPES]: "type Round = {}", "b.ts": "switch(x as Round){}", "a.ts": "switch(x as Round){}" });
     expect(message).toContain(`Task T2 ${does} 'Round' in 'src/types.ts'`);
     expect(message).toContain(`a Task of Wave 2 or earlier, ${depends}: a.ts, b.ts. Add each to T2's file_list`);
+    expect(message).toContain("(a Task it depends on cannot fit a shape that does not exist yet)");
     expect(message).toContain(`waive it in that reshaped_types entry's waivers`);
+  });
+
+  it("says function of a function, in every problem", () => {
+    const declared = calling("Charge.card", "src/charge.ts", ["gone.ts", "held.ts"]);
+    const does = "Task T2 changes how to call 'Charge.card' in 'src/charge.ts'";
+    expect(said([holding([declared])], {})).toEqual([
+      `${does}, but 'src/charge.ts' does not exist; reshaped_types names a function the repository already holds, so name the file that defines it, or drop the entry for a function this Task creates`,
+    ]);
+    expect(said([holding([declared], { deletedFiles: ["src/charge.ts"] })], { "src/charge.ts": "card" })).toEqual([
+      `${does}, but deletes 'src/charge.ts' too; drop one, or, for a function that moves, declare the deletion alone`,
+    ]);
+    expect(said([holding([declared])], { "src/charge.ts": "class Charge { cards() {} }" })).toEqual([
+      `${does}, but 'src/charge.ts' does not spell 'card'; name the function as other files spell it and the file that defines it`,
+    ]);
+    expect(said([holding([declared], { fileList: ["src/charge.ts", "held.ts"] })], {
+      "src/charge.ts": "export const card = 1", "held.ts": "Charge.card()", "a.ts": "Charge.card()",
+    })).toEqual([
+      `${does}, and these files, in neither T2's file_list nor the deleted_files of a Task of Wave 2 or earlier, may call it the old way: a.ts. ` +
+        "Add each to T2's file_list (a Task it depends on cannot fit a signature that does not exist yet), or, for a file the change cannot break, " +
+        "waive it in that reshaped_types entry's waivers as {\"path\":\"<file>\",\"reason\":\"<why it still compiles and stays correct>\"}",
+      "Task T2 waives 'gone.ts' for 'Charge.card', but 'gone.ts' does not depend on that change of 'Charge.card' (or does not exist); remove the waiver",
+      "Task T2 waives 'held.ts' for 'Charge.card', but 'held.ts' is already in T2's scope; remove the waiver",
+    ]);
   });
 });
 
@@ -178,9 +244,9 @@ describe("parseReshapedTypes", () => {
   });
 
   it.each<[string, unknown, string]>([
-    ["omitted", undefined, "Task T2: missing required 'reshaped_types' (use [] when the Task changes no existing type's shape)"],
-    ["no list", {}, "Task T2: 'reshaped_types' must be an array of {type, path, change, waivers}"],
-    ["no object", ["RoundKind"], "Task T2: reshaped_types[0] must be an object {type, path, change, waivers}, got \"RoundKind\""],
+    ["omitted", undefined, "Task T2: missing required 'reshaped_types' (use [] when the Task changes no existing type's shape and breaks no existing function's callers)"],
+    ["no list", {}, "Task T2: 'reshaped_types' must be an array of {type, path, change, waivers} or {function, path, waivers}"],
+    ["no object", ["RoundKind"], "Task T2: reshaped_types[0] must be an object {type, path, change, waivers} or {function, path, waivers}, got \"RoundKind\""],
     ["another key", [{ ...entry, symbol: "x" }], "Task T2: reshaped_types[0] carries exactly type, path, change and waivers; found 'symbol'"],
     ["no identifier", [{ ...entry, type: "Round Kind" }], "Task T2: reshaped_types[0].type must be one identifier (the type's name as other files spell it), got \"Round Kind\""],
     ["another change", [{ ...entry, change: "rename" }], "Task T2: reshaped_types[0].change must be one of case, construction, implementation, got \"rename\""],
@@ -197,5 +263,51 @@ describe("parseReshapedTypes", () => {
     expect(parsed.ok ? [] : parsed.errors).toEqual([
       expect.stringContaining(".type"), expect.stringContaining(".path"), expect.stringContaining(".change"), expect.stringContaining(".waivers"),
     ]);
+  });
+});
+
+describe("parseReshapedTypes: a function", () => {
+  const PATH = "src/charge.ts";
+  const entry = { function: "chargeCard", path: PATH, waivers: [] };
+  const parse = (raw: unknown) => parseReshapedTypes(raw, "Task T2", [PATH]);
+
+  it.each([["chargeCard"], ["Review.new"], ["Dir::glob"], ["$q._run"]])("reads %s as declared", (name) => {
+    const waivers = [{ path: "src/a.ts", reason: "only a comment names it" }];
+    expect(parse([{ ...entry, function: name, waivers }])).toEqual({ ok: true, value: [{ function: name, path: PATH, waivers }] });
+  });
+
+  it("reads it beside a type of the same name, and one name under two owners", () => {
+    const both = [{ type: "chargeCard", path: PATH, change: "construction", waivers: [] }, entry, { ...entry, function: "A.run" }, { ...entry, function: "B.run" }, { ...entry, function: "Arun" }];
+    expect(parse(both)).toEqual({ ok: true, value: both });
+  });
+
+  it.each([[7], [""], ["charge card"], ["a.b.c"], ["a::b.c"], [".new"], ["Review."], ["Review:new"], ["Review:::new"], ["new Review"], ["chargeCard()"]])(
+    "refuses the name %j", (name) => {
+      expect(parse([{ ...entry, function: name }])).toEqual({
+        ok: false,
+        errors: [`Task T2: reshaped_types[0].function must be the function's name as callers spell it, one identifier or an owner and a name joined by '.' or '::', got ${JSON.stringify(name)}`],
+      });
+    });
+
+  it.each<[string, unknown, string]>([
+    ["a type's change", [{ ...entry, change: "construction" }], "Task T2: reshaped_types[0] carries exactly function, path and waivers; found 'change'"],
+    ["a type too", [{ ...entry, type: "Charge" }], "Task T2: reshaped_types[0] carries exactly function, path and waivers; found 'type'"],
+    ["another Task's file", [{ ...entry, path: "src/b.ts" }], "Task T2: reshaped_types[0].path 'src/b.ts' is not in this Task's file_list; a Task reshapes a function only in a file it declares"],
+    ["no waivers", [{ function: "chargeCard", path: PATH }], "Task T2: reshaped_types[0].waivers must be an array of {path, reason} (use [] when no reference is waived)"],
+    ["its own file waived", [{ ...entry, waivers: [{ path: PATH, reason: "r" }] }], `Task T2: reshaped_types[0].waivers[0].path '${PATH}' is the file that defines the function; it is in the Task's own file_list, so remove the waiver`],
+    ["a repeat", [entry, entry], `Task T2: reshaped_types repeats the call change of 'chargeCard' in '${PATH}'`],
+    ["a repeat in the other spelling", [{ ...entry, function: "Dir.glob" }, { ...entry, function: "Dir::glob" }], `Task T2: reshaped_types repeats the call change of 'Dir::glob' in '${PATH}'`],
+  ])("refuses %s", (_what, raw, error) => {
+    expect(parse(raw)).toEqual({ ok: false, errors: [error] });
+  });
+
+  it("names every defect of one entry, a path that is none among them", () => {
+    const parsed = parse([{ function: null, path: "../x", waivers: null }]);
+    expect(parsed.ok ? [] : parsed.errors).toEqual([expect.stringContaining(".function"), expect.stringContaining(".path"), expect.stringContaining(".waivers")]);
+  });
+
+  it("reads one function in two files as two", () => {
+    const two = [entry, { ...entry, path: "src/b.ts" }];
+    expect(parseReshapedTypes(two, "Task T2", [PATH, "src/b.ts"])).toEqual({ ok: true, value: two });
   });
 });
