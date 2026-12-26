@@ -22,6 +22,9 @@ const socketIn = (directory: string): string => join(directory, "ask");
 /** How long a program is told to wait for one answer: a week, since it needs some limit and the user has none. */
 export const USER_MAY_TAKE_SECONDS = 7 * 24 * 3_600;
 
+/** How often the server says that it still waits: a program may give up on a tool that is silent for long. */
+const PROGRESS_MS = 20_000;
+
 /** What the program reads as the tool's result. */
 type DeskReply = Readonly<{ text: string; isError: boolean }>;
 
@@ -61,16 +64,16 @@ async function replyTo(raw: unknown, dialogs: QuestionDialogs): Promise<DeskRepl
 /** Opens the desk for the run whose own folder is `directory`, until `signal`. It asks one call at a time: there is one user. */
 export async function openQuestionDesk(directory: string, dialogsUntil: DialogsUntil, signal?: AbortSignal): Promise<QuestionDesk> {
   const clock = waitingClock();
-  const closing = new AbortController();
   let turn: Promise<unknown> = Promise.resolve();
   const server = createServer((request, response) => {
-    // Also when the program gives up on its call, or ends: then nobody would read the answer.
+    // When the program gives up on its call or ends, and when the desk closes: then nobody would read the answer.
     const gone = new AbortController();
     response.once("close", () => gone.abort());
-    const until = AbortSignal.any([gone.signal, closing.signal, ...(signal === undefined ? [] : [signal])]);
+    const until = signal === undefined ? gone.signal : AbortSignal.any([gone.signal, signal]);
     const answer = async (): Promise<DeskReply> => {
       const raw = await questionsIn(request);
-      return until.aborted ? { text: "nobody waits for this answer any more", isError: true } : replyTo(raw, dialogsUntil(until));
+      until.throwIfAborted();
+      return replyTo(raw, dialogsUntil(until));
     };
     clock.begin();
     turn = turn.then(answer)
@@ -81,10 +84,7 @@ export async function openQuestionDesk(directory: string, dialogsUntil: DialogsU
   await new Promise<void>((resolve, reject) => { server.once("error", reject).listen(socketIn(directory), resolve); });
   return Object.freeze({
     waitedMs: clock.elapsed,
-    close: async () => {
-      closing.abort();
-      await new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
-    },
+    close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
   });
 }
 
@@ -96,8 +96,8 @@ export type ServerCommand = Readonly<{ command: string; args: readonly string[] 
  * with one tool called `toolName`. Not started where the program works: bun would
  * run what a configuration file there names.
  */
-export function questionServer(directory: string, toolName: string): ServerCommand {
+export function questionServer(directory: string, toolName: string, progressMs = PROGRESS_MS): ServerCommand {
   const toolFile = join(directory, "question-tool.json");
   writeFileSync(toolFile, JSON.stringify({ name: toolName, description: QUESTION_TOOL_DESCRIPTION, inputSchema: UserQuestionsSchema }));
-  return Object.freeze({ command: "sh", args: Object.freeze(["-c", `cd / && exec ${[process.execPath, SERVER, socketIn(directory), toolFile].map(quoteShellArgument).join(" ")}`]) });
+  return Object.freeze({ command: "sh", args: Object.freeze(["-c", `cd / && exec ${[process.execPath, SERVER, socketIn(directory), toolFile, String(progressMs)].map(quoteShellArgument).join(" ")}`]) });
 }

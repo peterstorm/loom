@@ -42,7 +42,7 @@ Loom gives the program.** It is a judged run that writes its phase's document, a
 
 ## Consequences
 - `/backends only claude` and `/backends only gemini` cover all of planning.
-- `claude` 2.1.354 waits as long as `MCP_TOOL_TIMEOUT` says. `agy` 1.6.1 gives up on a server's tool after 3 minutes, unless
+- `claude` 2.1.354 waits as long as `MCP_TOOL_TIMEOUT` says; it waited 40 minutes for an answer and used it. `agy` 1.6.1 gives up on a server's tool after 3 minutes, unless
   `timeoutSeconds` in the server's configuration says otherwise. With it `agy` waited 4 minutes for an answer and used it.
 - `agy` finds the tool by itself, and does not start when an Agent's `tools:` names it. Its server is called `user`, so that
   the whole name stays within the 64 characters `agy` allows.

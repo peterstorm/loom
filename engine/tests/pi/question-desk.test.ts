@@ -1,6 +1,6 @@
 /** The desk where a CLI program's questions reach the user, asked through the server the program starts. */
 import { spawn } from "node:child_process";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -24,13 +24,13 @@ const COLOUR = { header: "Colour", question: "Which?", options: [{ label: "Red",
 const open = async (dialogs: DialogsUntil): Promise<void> => { desk = await openQuestionDesk(dir, dialogs); };
 const picks = (answer: (options: string[]) => string | undefined): DialogsUntil => () => ({ select: async (_title, options) => answer(options), input: async () => "typed" });
 const waitUntil = async (holds: () => boolean): Promise<void> => {
-  for (let turn = 0; turn < 200 && !holds(); turn += 1) await new Promise((next) => setTimeout(next, 10));
+  for (let turn = 0; turn < 1_000 && !holds(); turn += 1) await new Promise((next) => setTimeout(next, 10));
   expect(holds()).toBe(true);
 };
 
 /** The server as a program starts it, in the folder it works in. */
-function program() {
-  const { command, args } = questionServer(dir, "ask_user");
+function program(progressMs?: number) {
+  const { command, args } = questionServer(dir, "ask_user", progressMs);
   const server = spawn(command, args, { cwd: dir, stdio: ["pipe", "pipe", "pipe"] });
   const replies: Reply[] = [];
   let partial = "";
@@ -97,6 +97,19 @@ describe("asking the user from a CLI program", () => {
     expect(await program().ask(1, [{ ...COLOUR, multiSelect: true }])).toEqual(said("Colour: user cancelled"));
   });
 
+  it("reads a call that arrives in pieces, cut inside a letter too", async () => {
+    let title = "";
+    await open(() => ({ select: async (asked, options) => { title = asked; expect(options[0]).toBe("[ ] 1. Red — warm"); return options[0]; }, input: async () => undefined }));
+    const { server, answerTo } = program();
+    const bytes = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask_user", arguments: { questions: [{ ...COLOUR, question: "Rød?" }] } } })}\n`);
+    const cut = bytes.indexOf(0xc3) + 1;
+    server.stdin.write(bytes.subarray(0, cut));
+    await new Promise((next) => setTimeout(next, 300));
+    server.stdin.write(bytes.subarray(cut));
+    expect((await answerTo(1)).result).toEqual(said("Colour: Red"));
+    expect(title).toBe("Colour: Rød?");
+  });
+
   it("says that the user cancelled, which is an answer", async () => {
     await open(picks(() => undefined));
     expect(await program().ask(1, [COLOUR, COLOUR])).toEqual(said("Colour: user cancelled"));
@@ -125,18 +138,25 @@ describe("asking the user from a CLI program", () => {
     const waiting: (() => void)[] = [];
     await open(() => ({ select: (title, options) => new Promise((resolve) => { shown.push(title); waiting.push(() => resolve(options[0])); }), input: async () => undefined }));
     const { ask } = program();
+    expect(desk!.waitedMs()).toBe(0);
+    const asked = performance.now();
     const both = Promise.all([ask(1, [{ ...COLOUR, header: "One" }]), ask(2, [{ ...COLOUR, header: "Two" }])]);
     await waitUntil(() => shown.length === 1);
-    const before = desk!.waitedMs();
+    const [opened, before] = [performance.now(), desk!.waitedMs()];
+    expect(before).toBeLessThanOrEqual(opened - asked);
     await new Promise((next) => setTimeout(next, 80));
     expect(desk!.waitedMs() - before).toBeGreaterThanOrEqual(70);
     expect(shown).toHaveLength(1);
     waiting[0]!();
     await waitUntil(() => shown.length === 2);
+    await new Promise((next) => setTimeout(next, 80));
     waiting[1]!();
     expect(await both).toEqual(shown.map((title) => said(`${title.split(":")[0]}: Red`)));
     await waitUntil(() => { const now = desk!.waitedMs(); return desk!.waitedMs() === now; });
     const after = desk!.waitedMs();
+    // Both, one after the other, and neither twice.
+    expect(after - before).toBeGreaterThanOrEqual(150);
+    expect(after - before).toBeLessThanOrEqual(performance.now() - opened);
     await new Promise((next) => setTimeout(next, 40));
     expect(desk!.waitedMs()).toBe(after);
   });
@@ -164,12 +184,33 @@ describe("asking the user from a CLI program", () => {
     expect(replies.map(({ id }) => id)).toEqual([]);
   });
 
+  it("says that it still waits, to a program that asked for that, until the answer is there", async () => {
+    let choose: (() => void) | undefined;
+    await open(() => ({ select: (_title, options) => new Promise((resolve) => { choose = () => resolve(options[0]); }), input: async () => undefined }));
+    const { send, replies, answerTo } = program(20);
+    const call = (id: number, more: object) => send({ id, method: "tools/call", params: { name: "ask_user", arguments: { questions: [COLOUR] }, ...more } });
+    call(1, { _meta: { progressToken: "t" } });
+    await waitUntil(() => replies.length >= 3);
+    expect(replies.slice(0, 3)).toMatchObject([1, 2, 3].map((progress) => ({ method: "notifications/progress", params: { progressToken: "t", progress, message: "waiting for the user" } })));
+    choose!();
+    await answerTo(1);
+    const said = replies.length;
+    choose = undefined;
+    call(2, {});
+    await waitUntil(() => choose !== undefined);
+    await new Promise((next) => setTimeout(next, 80));
+    expect(replies.length).toBe(said);
+  });
+
   it("opens no dialog for a call that was cancelled while it waited for its turn", async () => {
     const { state, dialogs } = held();
     await open(dialogs);
     const { send } = program();
-    for (const id of [1, 2]) send({ id, method: "tools/call", params: { name: "ask_user", arguments: { questions: [COLOUR] } } });
+    const call = (id: number) => send({ id, method: "tools/call", params: { name: "ask_user", arguments: { questions: [COLOUR] } } });
+    call(1);
     await waitUntil(() => state.opened === 1);
+    call(2);
+    await new Promise((next) => setTimeout(next, 50));
     send({ method: "notifications/cancelled", params: { requestId: 2 } });
     await new Promise((next) => setTimeout(next, 50));
     send({ method: "notifications/cancelled", params: { requestId: 1 } });
@@ -199,6 +240,13 @@ describe("asking the user from a CLI program", () => {
     await waitUntil(() => state.opened === 1);
     stop.abort();
     await waitUntil(() => state.closed === 1);
+  });
+
+  it("reports an answer that breaks off, as from a session that dies", async () => {
+    const broken = createServer((_request, response) => { response.end("{"); });
+    await new Promise<void>((resolve) => { broken.listen(join(dir, "ask"), resolve); });
+    ending.push(() => broken.close());
+    expect(await program().ask(1, [COLOUR])).toEqual(said(expect.stringContaining("The user could not be asked: ") as unknown as string, true));
   });
 
   it("answers what is no JSON at all", async () => {

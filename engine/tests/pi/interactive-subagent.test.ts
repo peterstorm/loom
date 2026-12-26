@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { expectedPiAgentDefinition } from "../../src/utils/render-pi-agent";
 import { LOCAL_PI_MODEL_ARGUMENT } from "../fixtures/local-pi-binding";
 import type { ExtensionUiResponse } from "../../../pi/interactive-rpc";

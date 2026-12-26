@@ -10,10 +10,8 @@
 import { readFileSync } from "node:fs";
 import { request } from "node:http";
 
-const [, , socketPath, toolFile] = process.argv;
+const [, , socketPath, toolFile, progressMs] = process.argv;
 const tool = JSON.parse(readFileSync(toolFile, "utf8"));
-/** A program may give up on a tool that says nothing for long, and the user may take long. */
-const PROGRESS_MS = 20_000;
 
 const say = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 
@@ -43,7 +41,7 @@ async function ask({ id, params }) {
   let progress = 0;
   const waiting = token === undefined ? undefined : setInterval(() => {
     say({ method: "notifications/progress", params: { progressToken: token, progress: (progress += 1), message: "waiting for the user" } });
-  }, PROGRESS_MS);
+  }, Number(progressMs));
   const { text, isError } = await atTheDesk(id, params.arguments);
   clearInterval(waiting);
   // The program that cancelled its call hears no more of it.
