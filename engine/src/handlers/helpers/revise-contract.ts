@@ -18,22 +18,22 @@
  * Before any write the acceptance runner is asked whether the revised tests
  * load (`probeRevision`, ADR-0185). Tests that cannot load over their own
  * contract's stubs refuse the revision; an answer Loom cannot read is a notice.
+ * That may take minutes, so the revision is admitted again afterwards.
  */
 
 import { dirname, resolve } from "node:path";
-import type { HookHandler } from "../../types";
+import type { HookHandler, TaskGraph } from "../../types";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
-import { parseContractRevisionArgs, reviseAcceptanceContract, revisionOutcomeMessage } from "../../core/contract-revision";
+import { parseContractRevisionArgs, reviseAcceptanceContract, revisionOutcomeMessage, type ContractRevisionRequest } from "../../core/contract-revision";
 import type { FrozenPathObservations } from "../../core/acceptance-contract";
-import { canonicalStructuralEquals } from "../../core/orchestration-contract";
-import type { RevisionCollection } from "../../core/revision-collection";
+import { canonicalStructuralEquals, type DomainResult } from "../../core/orchestration-contract";
 import { observeAcceptanceContracts } from "../../orchestration/frozen-path-observation";
-import { probeRevision, type ProbeRevision } from "../../orchestration/revision-collection-probe";
+import { probeRevision, type ProbeRevision, type RevisionProbe } from "../../orchestration/revision-collection-probe";
 import { refreshRevisedSkeletons } from "../../orchestration/skeleton-revision";
 import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 import { describeCause } from "../../utils/describe-cause";
-import { resolveCanonicalGitRepositoryRoot } from "../../utils/workspace-digest";
+import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../utils/workspace-digest";
 
 const OPERATION = "Contract Revision";
 
@@ -41,8 +41,32 @@ const OPERATION = "Contract Revision";
 const digestsOf = (observations: FrozenPathObservations): readonly string[] =>
   [...observations].map(([path, seen]) => `${path}\0${seen.kind === "digest" ? seen.sha256 : seen.kind}`);
 
+/** A revision that may be recorded: the graph it was judged against and the bytes it would stamp. */
+type AdmittedRevision = Readonly<{ graph: TaskGraph; observations: FrozenPathObservations }>;
+
+/**
+ * Whether the revision may be recorded now. Observed before the lock, like the
+ * Wave Gate's stamp: the locked transform reads no mutable bytes, and refuses as
+ * stale if the contracts under the lock name a path this observation never read.
+ * The support modules beside the frozen paths answer the runtime-seam check (ADR-0109).
+ */
+function admitRevision(
+  manager: StateManager,
+  statePath: string,
+  root: CanonicalRepositoryRoot,
+  request: ContractRevisionRequest,
+  subagentActive: SubagentActivity,
+): DomainResult<AdmittedRevision, string> {
+  const refusal = subagentActiveRefusal(subagentActive, statePath, OPERATION);
+  if (refusal !== null) return { ok: false, error: refusal };
+  const graph = manager.load();
+  const observations = observeAcceptanceContracts(root, graph.acceptance_contracts ?? []);
+  const admissible = reviseAcceptanceContract(graph, request, observations);
+  return admissible.ok ? { ok: true, value: { graph, observations } } : { ok: false, error: admissible.error.message };
+}
+
 /** Why the tried bytes may not be recorded: their tests cannot load, or they are no longer the bytes that were tried. */
-function triedRefusal(contract: string, collection: RevisionCollection, before: FrozenPathObservations, after: FrozenPathObservations): string | null {
+function triedRefusal(contract: string, { collection }: RevisionProbe, before: FrozenPathObservations, after: FrozenPathObservations): string | null {
   if (collection.kind === "broken") {
     return `Contract Revision refused, nothing is recorded: ${contract}'s revised acceptance tests cannot be run, ` +
       `even over the stubs its types describe: ${collection.faults.join("; ")}`;
@@ -52,7 +76,7 @@ function triedRefusal(contract: string, collection: RevisionCollection, before: 
     : `Contract Revision refused: ${contract}'s files changed while its tests were tried; run it again`;
 }
 
-const collectionNotice = (contract: string, collection: RevisionCollection): string =>
+const collectionNotice = (contract: string, { collection }: RevisionProbe): string =>
   collection.kind === "untold"
     ? `Loom could not tell whether ${contract}'s revised acceptance tests load: ${collection.reason}. Run them yourself before a Task works against them.\n`
     : "";
@@ -68,8 +92,6 @@ export function createReviseContractHandler(
     const statePath = taskGraphPath();
     const manager = StateManager.fromPath(statePath);
     if (manager === null) return { kind: "error", message: `No task graph at ${statePath}` };
-    const refusal = subagentActiveRefusal(subagentActive, statePath, OPERATION);
-    if (refusal !== null) return { kind: "error", message: refusal };
     const repository = resolveCanonicalGitRepositoryRoot(dirname(resolve(manager.getPath())));
     if (!repository.ok) {
       const reason = "message" in repository.error ? repository.error.message : repository.error.kind;
@@ -77,21 +99,19 @@ export function createReviseContractHandler(
     }
 
     try {
-      // Observed before the lock, like the Wave Gate's stamp: the locked
-      // transform reads no mutable bytes, and refuses as stale if the contracts
-      // under the lock name a path this observation never read. The support
-      // modules beside the frozen paths answer the runtime-seam check (ADR-0109).
-      const loaded = manager.load();
-      const observations = observeAcceptanceContracts(repository.value, loaded.acceptance_contracts ?? []);
-      // A refused revision must not touch a skeleton: decide admissibility
-      // first, then write, then commit under the lock (which decides again).
-      const admissible = reviseAcceptanceContract(loaded, request.value, observations);
-      if (!admissible.ok) return { kind: "error", message: admissible.error.message };
-      const collection = await probe(repository.value, loaded, request.value.contract);
-      const after = observeAcceptanceContracts(repository.value, loaded.acceptance_contracts ?? []);
-      const unfit = triedRefusal(request.value.contract, collection, observations, after);
+      // A refused revision must not touch a skeleton: admit it, try its tests,
+      // admit it again, then write, then commit under the lock (which decides again).
+      const admit = () => admitRevision(manager, statePath, repository.value, request.value, subagentActive);
+      const tried = admit();
+      if (!tried.ok) return { kind: "error", message: tried.error };
+      const seen = await probe(repository.value, tried.value.graph, request.value.contract);
+      if (seen.leftover !== null) process.stderr.write(`${seen.leftover}. Remove it yourself.\n`);
+      const admitted = admit();
+      if (!admitted.ok) return { kind: "error", message: admitted.error };
+      const { graph, observations } = admitted.value;
+      const unfit = triedRefusal(request.value.contract, seen, tried.value.observations, observations);
       if (unfit !== null) return { kind: "error", message: unfit };
-      const skeletons = refreshRevisedSkeletons(repository.value, loaded, request.value.contract);
+      const skeletons = refreshRevisedSkeletons(repository.value, graph, request.value.contract);
       if (!skeletons.ok) {
         return { kind: "error", message: `Contract Revision cannot refresh ${request.value.contract}'s skeletons: ${skeletons.error}` };
       }
@@ -101,7 +121,7 @@ export function createReviseContractHandler(
         if (!revised.ok) throw new Error(revised.error.message);
         return { state: revised.value.graph, value: revised.value };
       });
-      process.stderr.write(revisionOutcomeMessage(outcome) + collectionNotice(outcome.contract, collection));
+      process.stderr.write(revisionOutcomeMessage(outcome) + collectionNotice(outcome.contract, seen));
       return { kind: "passthrough" };
     } catch (error) {
       return { kind: "error", message: describeCause(error) };

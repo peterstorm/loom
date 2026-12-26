@@ -35,17 +35,23 @@ isolated copy, and refuses tests that cannot load over their own contract's stub
    contract's tests are taken out of the copy and other tests of the repository are run. A report now shows that the
    contract's tests were the cause, and the refusal carries the end of the runner's output.
 
-**Everything else is a notice after the revision is recorded**: no `acceptanceRunner`, no engine stubs (a contract without a
-types file or without export bindings), a binding the revised types do not resolve, a timeout, a report that leaves an
-acceptance file out, or a runner that stays silent without the contract's tests too. A class that loaded and failed in its
-setup counts as loaded.
+**What the runner, the copy or the stubs leave open is a notice after the revision is recorded**: no `acceptanceRunner`, no
+engine stubs (a contract without a types file or without export bindings), a binding the revised types do not resolve, a
+timeout, an acceptance file that both reports leave out, or a runner that stays silent without the contract's tests too.
+The notice keeps what the first run showed. A class that loaded and failed in its setup counts as loaded.
 
-The frozen files are read again after the runs. When they changed meanwhile, the revision is refused.
+An error of the engine itself is not such a notice: nothing is recorded. A copy that cannot be removed changes no answer;
+the helper names it.
+
+The runs can take minutes. So the revision is admitted again after them, before any write: no subagent may be active, the
+contract must still be revisable, and the frozen files must hold the bytes that were tried.
 
 ## Consequences
 - A revision costs one run of the contract's tests, and up to three when they do not load.
 - Loading is all that is checked. Vitest and Bun strip types, so a type error in a TypeScript test still passes; run the
   type checker yourself.
+- Bun leaves a file it could not load out of its report, and writes none when it could load no file. So a Bun project is
+  refused when none of the contract's files load, and gets a notice, with the end of Bun's output, when only some do not.
 - A types file that does not compile in a language compiled as a whole leaves the runner silent in every try, so it is a
   notice.
 - A bound file may export more than its binding says. If a test needs such an export through another module, and also

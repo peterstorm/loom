@@ -1,7 +1,7 @@
 /** What a revised contract's runs show, and what follows from them (loom#376, ADR-0185). The runs are driven in tests/orchestration/revision-collection-probe.test.ts. */
 import { describe, expect, it } from "vitest";
 import type { MatrixTestRun } from "../../src/core/owner-verification/types";
-import { observeRevisionCollection, readLoadRun, type LoadRun, type StubbedTries } from "../../src/core/revision-collection";
+import { observeRevisionCollection, readLoadRun, stubsToStage, type ControlRun, type LoadRun, type StubbedRun, type StubbedTry } from "../../src/core/revision-collection";
 import { parseRunRoot } from "../../src/core/report-run-root";
 import { value } from "../fixtures/parse-result";
 
@@ -29,8 +29,8 @@ describe("readLoadRun", () => {
     expect(read(reported(testcase(A, "", '<error type="Docker"/>'), testcase(B, "two")))).toEqual({ kind: "loaded" });
   });
 
-  it("cannot tell of a file the report leaves out", () => {
-    expect(read(reported(testcase(A, "one")))).toEqual({ kind: "unread", reason: `the runner's report says nothing of ${B}` });
+  it("names a file the report leaves out, with how the output ends", () => {
+    expect(read(reported(testcase(A, "one")))).toEqual({ kind: "left-out", files: [B], ends: ["stderr ends: error: ';' expected"] });
   });
 
   it("keeps how a silent runner's output ends, unless something stopped the runner", () => {
@@ -42,22 +42,31 @@ describe("readLoadRun", () => {
   });
 });
 
+describe("stubsToStage", () => {
+  it("picks the files the engine wrote and the missing ones, and leaves a file someone else wrote", () => {
+    const stubs = ["src/written.ts", "src/absent.ts", "src/legacy.ts"].map((path) => ({ path }));
+    expect(stubsToStage(stubs, ["./src/written.ts"], ["src/written.ts", "src/legacy.ts"]).map(({ path }) => path)).toEqual(["src/written.ts", "src/absent.ts"]);
+    expect(stubsToStage(stubs, [], stubs.map(({ path }) => path))).toEqual([]);
+  });
+});
+
 describe("observeRevisionCollection", () => {
   const LOADED: LoadRun = { kind: "loaded" };
   const UNREAD: LoadRun = { kind: "unread", reason: "the runner did not finish in time" };
   const BROKEN: LoadRun = { kind: "not-loaded", files: [{ file: A, exception: "Error: x is not a function" }, { file: B, exception: "Error: y" }] };
-  const SILENT: LoadRun = { kind: "no-report", ends: ["stderr ends: cannot find symbol"] };
-  const never = () => Promise.reject(new Error("this try was not needed"));
-  const staged = (run: LoadRun, control: () => Promise<string | null> = never): StubbedTries => ({ kind: "staged", run: async () => run, control });
-  const observe = (today: LoadRun, stubbed: StubbedTries) => observeRevisionCollection(async () => today, stubbed);
-  const UNNEEDED: StubbedTries = { kind: "staged", run: never, control: never };
+  const SILENT = { kind: "no-report", ends: ["stderr ends: cannot find symbol"] } as const;
+  const LEFT_OUT: LoadRun = { kind: "left-out", files: [B], ends: ["stderr ends: error: x is not defined"] };
+  const staged = (run: StubbedRun): StubbedTry => ({ kind: "staged", run: async () => run });
+  const silentOver = (control: ControlRun) => staged({ ...SILENT, control: async () => control });
+  const observe = (today: LoadRun, stubbed: StubbedTry) => observeRevisionCollection(async () => today, stubbed);
+  const UNNEEDED: StubbedTry = { kind: "staged", run: () => Promise.reject(new Error("this try was not needed")) };
 
   it("asks no more once the tests load, or once nothing can be told", async () => {
     expect(await observe(LOADED, UNNEEDED)).toEqual({ kind: "loads" });
     expect(await observe(UNREAD, UNNEEDED)).toEqual({ kind: "untold", reason: "the runner did not finish in time" });
   });
 
-  it.each([["does not load", BROKEN], ["leaves the runner silent", SILENT]])("accepts tests that load over their stubs when the repository %s", async (_, today) => {
+  it.each<[string, LoadRun]>([["does not load", BROKEN], ["leaves the runner silent", SILENT], ["leaves one out of the report", LEFT_OUT]])("accepts tests that load over their stubs when the repository %s", async (_, today) => {
     expect(await observe(today, staged(LOADED))).toEqual({ kind: "loads" });
   });
 
@@ -66,14 +75,24 @@ describe("observeRevisionCollection", () => {
   });
 
   it("blames the tests for the runner's silence only when it reports without them", async () => {
-    expect(await observe(BROKEN, staged(SILENT, async () => null))).toEqual({ kind: "broken",
+    expect(await observe(BROKEN, silentOver({ kind: "read", named: ["tests/c.test.ts"], unmatched: 0 }))).toEqual({ kind: "broken",
       faults: ["the runner ends without a report; stderr ends: cannot find symbol, and with one once its acceptance tests are taken away"] });
-    expect(await observe(SILENT, staged(SILENT, async () => "the runner wrote no report"))).toEqual({ kind: "untold",
-      reason: "the runner ends without a report; stderr ends: cannot find symbol, and without its acceptance tests the runner wrote no report" });
   });
 
-  it("cannot tell when the stubbed run cannot be read, or there are no stubs to try", async () => {
-    expect(await observe(BROKEN, staged(UNREAD))).toEqual({ kind: "untold", reason: "the runner did not finish in time" });
+  it.each<[string, ControlRun]>([
+    ["the runner wrote no report", { kind: "unread", reason: "the runner wrote no report" }],
+    ["the runner names no other test either", { kind: "read", named: [], unmatched: 3 }],
+    ["the repository holds no other test to show that the runner works", { kind: "no-controls" }],
+  ])("does not blame them when %s without them", async (why, control) => {
+    expect(await observe(SILENT, silentOver(control))).toEqual({ kind: "untold",
+      reason: `the runner ends without a report; stderr ends: cannot find symbol, and without its acceptance tests ${why}` });
+  });
+
+  it("cannot tell when the stubbed run settles nothing or there are no stubs to try, and keeps what the first run showed", async () => {
+    const first = `'${A}' does not load: Error: x is not a function; '${B}' does not load: Error: y. That may be its claimants' code, and `;
+    expect(await observe(BROKEN, staged(UNREAD))).toEqual({ kind: "untold", reason: `${first}the try over stubs told nothing: the runner did not finish in time` });
+    expect(await observe(BROKEN, staged(LEFT_OUT))).toEqual({ kind: "untold",
+      reason: `${first}over stubs the runner's report says nothing of ${B}; stderr ends: error: x is not defined` });
     for (const [today, words] of [[BROKEN, "Error: x is not a function"], [SILENT, "cannot find symbol"]] as const) {
       const seen = await observe(today, { kind: "unavailable", reason: "the contract has no types file" });
       expect(seen).toEqual({ kind: "untold", reason: expect.stringContaining(words) });

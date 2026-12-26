@@ -4,15 +4,15 @@
  * is, and over the stubs the revised types describe.
  */
 import { execFileSync } from "node:child_process";
-import { renameSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { probeRevision } from "../../src/orchestration/revision-collection-probe";
 import type { TaskGraph } from "../../src/types";
 import { parseCanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { LOADING_ACCEPTANCE_RUNNER, LOADING_RUNNER } from "../fixtures/loading-runner";
 import { value } from "../fixtures/parse-result";
-import { canonicalSkeletonOf, cleanupSkeletonRepos, PATHS, seededRecord, skeletonRepo, TS_CONTRACT, TS_TYPES_TEXT } from "../fixtures/skeleton-repo";
+import { canonicalSkeletonOf, cleanupSkeletonRepos, JAVA_CONTRACT, PATHS, seededRecord, skeletonRepo, TS_CONTRACT, TS_TYPES_TEXT } from "../fixtures/skeleton-repo";
 import { protectedGraphFixture } from "../fixtures/task-lifecycle";
 import { mutationManifest } from "../fixtures/task-mutation";
 
@@ -22,8 +22,8 @@ const imports = (names: string, from: string) => `import { ${names} } from "${fr
 const PRICE_ONLY = 'export const priceOrder = () => ({ cents: 0 });\n';
 
 /** The skeleton fixture with the loading runner; its claimant has written `priceOrder` and not yet `parseOrder`. */
-function revised(test: string, files: Readonly<Record<string, string>> = {}) {
-  const repo = skeletonRepo({ skeletons: [seededRecord(PATHS.tsPricing, canonicalSkeletonOf(PATHS.tsPricing))] });
+function revised(test: string, files: Readonly<Record<string, string>> = {}, stubbed: readonly string[] = [PATHS.tsPricing]) {
+  const repo = skeletonRepo({ skeletons: stubbed.map((path) => seededRecord(path, canonicalSkeletonOf(path))) });
   const contents = { "loading-runner.mjs": LOADING_RUNNER, [PATHS.tsPricing]: PRICE_ONLY, "tests/audit.acceptance.test.ts": "export {};\n",
     "tests/order/existing.test.ts": "export {};\n", [TS_CONTRACT.acceptance]: test, ...files };
   for (const [path, text] of Object.entries(contents)) repo.write(path, text);
@@ -32,9 +32,16 @@ function revised(test: string, files: Readonly<Record<string, string>> = {}) {
 
 const RUNNER = mutationManifest({ acceptanceRunner: LOADING_ACCEPTANCE_RUNNER });
 
-function probe(repo: ReturnType<typeof revised>, contract: string = TS_CONTRACT.id, manifest = RUNNER) {
+function probeWhole(repo: ReturnType<typeof revised>, contract: string = TS_CONTRACT.id, manifest = RUNNER) {
   const graph: TaskGraph = { ...protectedGraphFixture(repo.rawState()), verification_manifest: manifest };
   return probeRevision(value(parseCanonicalRepositoryRoot(repo.root)), graph, contract);
+}
+
+/** The answer alone, of a probe that left nothing behind. */
+async function probe(...asked: Parameters<typeof probeWhole>) {
+  const { collection, leftover } = await probeWhole(...asked);
+  expect(leftover).toBeNull();
+  return collection;
 }
 
 const git = (root: string, ...args: readonly string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
@@ -71,6 +78,36 @@ describe("probeRevision", { timeout: 60_000 }, () => {
       .toEqual({ kind: "untold", reason: expect.stringContaining("without its acceptance tests the runner wrote no report") });
   });
 
+  it("does not blame the tests for a build's silence when no other test shows that the runner works", async () => {
+    const test = imports("refundOrder", "../src/order/pricing");
+    const alone = revised(test, { whole: "" });
+    alone.remove("tests/order/existing.test.ts");
+    expect(await probe(alone)).toEqual({ kind: "untold", reason: expect.stringContaining("the repository holds no other test") });
+    expect(await probe(revised(test, { whole: "", nameless: "" }))).toEqual({ kind: "untold", reason: expect.stringContaining("the runner names no other test either") });
+  });
+
+  it("keeps a refusal when the copy cannot be removed, and says where the copy is", async () => {
+    const repo = revised(imports("refundOrder", "../src/order/pricing"), { stuck: "" });
+    const { collection, leftover } = await probeWhole(repo);
+    const copy = /removing (\S+) failed/.exec(leftover ?? "")?.[1] ?? "";
+    try {
+      expect(collection).toMatchObject({ kind: "broken", faults: [expect.stringContaining("refundOrder is not exported")] });
+      expect(leftover).toContain("the isolated copy could not be removed");
+      expect(existsSync(join(copy, "locked/in"))).toBe(true);
+    } finally {
+      if (copy !== "") {
+        chmodSync(join(copy, "locked"), 0o700);
+        rmSync(copy, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("cannot tell when every bound file is someone else's", async () => {
+    const theirs = { [PATHS.tsQuotes]: "export {};\n", [PATHS.tsLegacy]: "export {};\n" };
+    expect(await probe(revised(imports("parseOrder", "../src/order/pricing"), theirs, []))).toEqual({ kind: "untold",
+      reason: expect.stringContaining("Loom cannot try it over stubs: the engine wrote no stub for it") });
+  });
+
   it("cannot tell without a runner, without the contract's stubs, or when a binding does not resolve", async () => {
     const test = imports("refundOrder", "../src/order/pricing");
     const reasonOf = async (...asked: Parameters<typeof probe>) => {
@@ -86,10 +123,12 @@ describe("probeRevision", { timeout: 60_000 }, () => {
   });
 
   it("cannot tell when a stub would be written through a link", async () => {
-    const repo = revised(imports("parseOrder", "../src/order/pricing"));
-    repo.remove("tests/order/existing.test.ts");
-    renameSync(join(repo.root, "src/order"), join(repo.root, "src/real"));
-    symlinkSync("real", join(repo.root, "src/order"));
-    expect(await probe(repo)).toMatchObject({ kind: "untold" });
+    // The Java stubs have a directory of their own: linking it leaves the types file readable.
+    const repo = revised("", { [JAVA_CONTRACT.acceptance]: imports("gone", "./nowhere") });
+    const directory = dirname(PATHS.javaPricing);
+    renameSync(join(repo.root, directory), join(repo.root, "real-pricing"));
+    symlinkSync(join(repo.root, "real-pricing"), join(repo.root, directory));
+    expect(await probe(repo, JAVA_CONTRACT.id)).toEqual({ kind: "untold", reason: expect.stringContaining(`${directory}, above ${PATHS.javaPricing}, is a symbolic link`) });
+    expect(repo.read("real-pricing/Pricing.java")).toBeNull();
   });
 });
