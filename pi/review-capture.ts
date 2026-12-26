@@ -29,6 +29,7 @@ import {
 import type { SessionRunBinding } from "../engine/src/orchestration/session-run-bindings";
 import type { FinalPayload } from "../engine/src/core/harness-capture";
 import { isAnswerOnly, type WorkerMessages } from "../engine/src/core/worker-result";
+import { piAttemptBackend } from "../engine/src/core/attempt-backend";
 import { observeEmissionCalls } from "../engine/src/core/emission-observation";
 import { selectCanonicalPayload } from "../engine/src/core/emission-ingestion";
 import { issueEmissionBinding, type IssuedEmissionBindingOf } from "../engine/src/core/emission-tool";
@@ -312,13 +313,14 @@ export function piToolOutputs(messages: unknown): readonly string[] {
  * Capture one request-bound result of a worker Pi hosts. Both workers' answers
  * cross the same authenticated request path. A CLI worker's messages hold only
  * its final answer, so its read coverage is recorded as unobservable: an empty
- * list of tool outputs would claim that it read nothing.
+ * list of tool outputs would claim that it read nothing. `model` is the one the
+ * launcher started it with (ADR-0195).
  */
 export async function capturePiSubagentResult(
   toolCallId: unknown,
   resultIndex: number,
   agentType: string,
-  { evidence, messages }: WorkerMessages,
+  { evidence, messages, model }: WorkerMessages & Readonly<{ model?: unknown }>,
   runBinding: SessionRunBinding | null = null,
   observationRefusal: TerminalCaptureRefusal | null = null,
 ): Promise<CaptureOutcome> {
@@ -356,6 +358,7 @@ export async function capturePiSubagentResult(
     nativeId: piSpawnRosterId(toolCallId, resultIndex, agentType),
     observe,
     ...(isAnswerOnly(evidence) ? {} : { observeToolOutputs: () => piToolOutputs(messages) }),
+    observeBackend: () => piAttemptBackend(model, messages),
   });
   const audit = captureAuditLine("loom(pi): capture-orchestration-result", outcome);
   if (audit !== null) process.stderr.write(audit);

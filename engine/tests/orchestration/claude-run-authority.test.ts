@@ -1,16 +1,18 @@
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { standalonePayload } from "../fixtures/cited-review";
 import { authorityMarkedPrompt as markedPrompt, canonicalTaskIdentity } from "../fixtures/issued-task-identity";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
+import { claudeAttemptBackend } from "../../src/core/attempt-backend";
 import { parseAttemptSpawn } from "../../src/core/request-attempt";
 import { buildContextPacket, encodeByteSection } from "../../src/orchestration/context-packets";
+import { readAttemptBackend } from "../../src/orchestration/attempt-backend-store";
 import { openRunDirectory } from "../../src/orchestration/run-directory-handle";
 import { ORCHESTRATION_RUNS_SUFFIX, registerSessionRunBinding } from "../../src/orchestration/session-run-bindings";
-import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
+import { captureHarnessResult, captureUnavailable, RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
 import {
   claudeDuplicateSpawnRefusal,
   resolveClaudeSpawnRun,
@@ -133,7 +135,7 @@ function handbackTranscript(name: string, prompt: string, payload: string): stri
   const path = join(base, `${name}.jsonl`);
   writeFileSync(path, [
     { type: "user", sessionId: SESSION, message: { role: "user", content: prompt } },
-    { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: "SubagentHandback", input: { message: payload } }] } },
+    { type: "assistant", message: { role: "assistant", model: "claude-sonnet-5-6", content: [{ type: "tool_use", id: "toolu_1", name: "SubagentHandback", input: { message: payload } }] } },
     { type: "user", message: { role: "user", content: [{ tool_use_id: "toolu_1", type: "tool_result", content: [{ type: "text", text: "{\"success\":true}" }] }] } },
   ].map((line) => JSON.stringify(line)).join("\n") + "\n");
   return path;
@@ -152,6 +154,12 @@ function capturedText(run: StagedRun, request: AgentRequestAuthority): string {
   const bytes = opened.value.readTranscriptBytes(request);
   if (!bytes.ok) throw new Error(bytes.error.message);
   return Buffer.from(bytes.value).toString("utf8");
+}
+
+function backendOf(run: StagedRun, request: AgentRequestAuthority) {
+  const opened = openRunDirectory(run.runsRoot, run.runDirectory);
+  if (!opened.ok) throw new Error(opened.error.message);
+  return readAttemptBackend(opened.value, request);
 }
 
 const context = (overrides: Partial<ClaudeRunContext> = {}): ClaudeRunContext => ({
@@ -312,6 +320,62 @@ describe("Claude SubagentStop capture through the session run binding", () => {
     const result = await captureOrchestrationResult(stop("agent-alpha", handbackTranscript("alpha", prompt, payload)), []);
 
     expect(result).toEqual({ kind: "passthrough" });
+    expect(capturedText(run, run.requests[0]!)).toBe(payload);
+    expect(backendOf(run, run.requests[0]!)).toEqual({ kind: "known", model: { provider: "anthropic", model: "claude-sonnet-5-6" } });
+  });
+
+  it("records which model gave an answer it refuses", async () => {
+    const run = await stagedRun("refused", ["request:alpha:1"]);
+    await bind(run);
+    const prompt = issuedPrompt(run.requests[0]!);
+    expect(await recordClaudeSpawnCorrelation(spawnPayload(prompt, "agent-alpha"), bindingDirectory)).toEqual({ kind: "allow" });
+
+    await captureOrchestrationResult(stop("agent-alpha", handbackTranscript("alpha", prompt, "")), []);
+
+    expect(backendOf(run, run.requests[0]!)).toEqual({ kind: "known", model: { provider: "anthropic", model: "claude-sonnet-5-6" } });
+  });
+
+  it("records nobody for a result it could not read, and then the model of the answer it could", async () => {
+    const run = await stagedRun("unread", ["request:alpha:1"]);
+    await bind(run);
+    const prompt = issuedPrompt(run.requests[0]!);
+    expect(await recordClaudeSpawnCorrelation(spawnPayload(prompt, "agent-alpha"), bindingDirectory)).toEqual({ kind: "allow" });
+    const delivery = { harness: "claude", runsRoot: run.runsRoot, runDirectory: run.runDirectory, nativeId: "agent-alpha" } as const;
+
+    expect(await captureHarnessResult({ ...delivery, observe: () => captureUnavailable("transcript-read", "not written yet"),
+      observeBackend: () => claudeAttemptBackend([]) })).toMatchObject({ kind: "retriable-failure" });
+    expect(backendOf(run, run.requests[0]!)).toBeNull();
+    await captureOrchestrationResult(stop("agent-alpha", handbackTranscript("alpha", prompt, payload)), []);
+
+    expect(capturedText(run, run.requests[0]!)).toBe(payload);
+    expect(backendOf(run, run.requests[0]!)).toEqual({ kind: "known", model: { provider: "anthropic", model: "claude-sonnet-5-6" } });
+  });
+
+  it("captures the answer of an adapter that cannot tell the model, and records nobody", async () => {
+    const run = await stagedRun("untold", ["request:alpha:1"]);
+    await bind(run);
+    expect(await recordClaudeSpawnCorrelation(spawnPayload(issuedPrompt(run.requests[0]!), "agent-alpha"), bindingDirectory)).toEqual({ kind: "allow" });
+
+    expect(await captureHarnessResult({ harness: "claude", runsRoot: run.runsRoot, runDirectory: run.runDirectory, nativeId: "agent-alpha",
+      candidates: [{ origin: "content[0].text", text: payload }] })).toMatchObject({ kind: "captured" });
+    expect(backendOf(run, run.requests[0]!)).toBeNull();
+  });
+
+  it("captures an answer whose model it cannot record, and says so", async () => {
+    const run = await stagedRun("unrecorded", ["request:alpha:1"]);
+    await bind(run);
+    const prompt = issuedPrompt(run.requests[0]!);
+    expect(await recordClaudeSpawnCorrelation(spawnPayload(prompt, "agent-alpha"), bindingDirectory)).toEqual({ kind: "allow" });
+    mkdirSync(join(run.runDirectory, "artifacts"), { recursive: true });
+    writeFileSync(join(run.runDirectory, "artifacts", "attempt-backends"), "a file where the records go");
+    const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      await captureOrchestrationResult(stop("agent-alpha", handbackTranscript("alpha", prompt, payload)), []);
+      expect(said.mock.calls.map(([text]) => String(text))).toContainEqual(expect.stringContaining("which model answered request:alpha:1 was not recorded: "));
+    } finally {
+      said.mockRestore();
+    }
+
     expect(capturedText(run, run.requests[0]!)).toBe(payload);
   });
 
