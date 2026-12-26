@@ -3,7 +3,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cliEnvironment, runCliProcess, type CliProcessRequest } from "../../../pi/cli-process";
+import { cliEnvironment, planEnvironment, runCliProcess, type CliProcessRequest } from "../../../pi/cli-process";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
 const CLI_PROCESS = fileURLToPath(new URL("../../../pi/cli-process.ts", import.meta.url));
@@ -79,6 +79,13 @@ describe("running a CLI worker's process", () => {
     expect((await ended).stopped).toBe("aborted");
     const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
     await waitUntil(() => !isAlive(pid));
+  });
+
+  it("gives a program that has work of its own to end longer than any other before it is killed", async () => {
+    const stop = new AbortController();
+    const script = `process.on("SIGTERM", () => setTimeout(() => { console.log("ended its own"); process.exit(0); }, 2500)); console.log("up"); setInterval(() => {}, 1000)`;
+    const end = await run(script, { signal: stop.signal, endsItsOwn: true, onLine: (line) => { if (line === "up") stop.abort(); return "answering"; } });
+    expect(end).toMatchObject({ stopped: "aborted", exitCode: 0, stdout: "up\nended its own\n" });
   });
 
   it("ends with the program, though something that left its group still holds the output open", async () => {
@@ -196,5 +203,6 @@ describe.skipIf(process.platform === "win32")("the parent process", () => {
 it("keeps the parent session, its harness and any other account out of the worker's environment", () => {
   const env = { PATH: "/bin", HOME: "/h", PI_CODING_AGENT: "1", LOOM_RUN_DIR: "/r", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", ANTHROPIC_API_KEY: "k", ANTHROPIC_BASE_URL: "u", CLAUDE_CONFIG_DIR: "/c", PIP_INDEX: "i",
     GEMINI_API_KEY: "k", GOOGLE_API_KEY: "k", GOOGLE_APPLICATION_CREDENTIALS: "/k", GOOGLE_GENAI_USE_VERTEXAI: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+  expect(Object.keys(planEnvironment(env)).filter((name) => !(name in cliEnvironment(env))).every((name) => /^(?:PI_|LOOM_)/.test(name))).toBe(true);
   expect(Object.keys(cliEnvironment(env))).toEqual(["PATH", "HOME", "CLAUDE_CONFIG_DIR", "PIP_INDEX", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]);
 });

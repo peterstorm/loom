@@ -1652,6 +1652,9 @@ changed-files.ts — the one derivation of a Task's changed files at stop (INV-7
 claude-record-kind.ts — the one classification of a Claude transcript record ·
 claude-transcript-integrity.ts — anti-corruption boundary for Claude JSONL transcripts ·
 claude-transcript-projection.ts — everything the engine reads out of one transcript ·
+claude-child-record.ts — whether the hooks and the stream of a writing `claude` agree on what it did, and that as Pi messages (ADR-0184) ·
+claude-child-report.ts — what passes between Pi and the process that judges a writing `claude` (ADR-0184) ·
+claude-child-tools.ts — the tool calls of a writing `claude` in the words of Pi's events (ADR-0184) ·
 claude-worker-stream.ts — what a headless `claude` run prints, and when it says the backend is out (ADR-0183) ·
 cli-backend.ts — the two CLI backends, the issued roles they can settle, their efforts and outages (ADR-0183) ·
 cited-source.ts — the files a request's findings are about, and whether a worker is shown them (ADR-0183) ·
@@ -1907,7 +1910,9 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 extension.ts (registration shell, about 780 ln); CLI backends (ADR-0183: cli-worker-port,
 cli-worker, cli-worker-brief, cli-process — the port the `subagent` launcher runs them through;
 claude-task, claude-worker; agy-task, agy-worker, agy-worker-boundary, agy-worker-search.mjs,
-agy-worker-receipt, agy-workspace — isolated worktree, read-only launch and fail-closed hook receipt); spawn machinery (spawn-{claims,
+agy-worker-receipt, agy-workspace — isolated worktree, read-only launch and fail-closed hook receipt;
+ADR-0184: claude-child, claude-child-host — the process in which a `claude` stands in for a Pi implementer,
+claude-child-session — this extension in Pi's own runner, claude-child-bridge, claude-hook.mjs — each call judged by it); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, marker-expansion, preparation, reservation},
 reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission

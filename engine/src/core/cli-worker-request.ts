@@ -7,10 +7,15 @@
  * the runner asks it again before it starts one. For an issued request it also
  * names the schema the program holds the final answer to: a real worker once put
  * a correct verdict in a code fence, and the run refused it (loom#438).
+ *
+ * Work that writes goes to `claude` alone, and only into an attempt's own
+ * worktree: there Loom's extension judges each call (ADR-0184), and what a run
+ * leaves behind that does not count is thrown away with the folder.
  */
 
 import { match } from "ts-pattern";
-import { answerIsNotEnough, isCliAnswerRole, type CliAnswerRole } from "./cli-backend";
+import { answerIsNotEnough, isCliAnswerRole, type CliAnswerRole, type CliBackend } from "./cli-backend";
+import { projectOfAgentWorktree } from "./engine-owned-paths";
 import { parseEmissionDescriptor } from "./issued-emission-capability";
 import { resolveAgentPolicy, type AgentPolicy } from "./model-profiles";
 import type { ContextDigest } from "./orchestration-contract";
@@ -28,9 +33,13 @@ export type IssuedCliTaskIdentity = Extract<ReturnType<typeof parseIssuedTaskIde
 /** The Agent and task a launch is about to start; `tools` is what its definition declares, null when it declares none. */
 export type CliTask = Readonly<{ agent: string; tools: readonly string[] | null; task: string }>;
 
-/** A task a CLI worker can do as it stands, an issued one whose answer must fit `answerSchema`, or why it can do neither. */
+/** The backend a task would run on, and the folder it would work in. */
+export type CliPlace = Readonly<{ backend: CliBackend; cwd: string }>;
+
+/** A task a CLI worker can do as it stands, an implementer's, an issued one whose answer must fit `answerSchema`, or why it can do none of them. */
 export type CliRequest =
   | Readonly<{ kind: "plain" }>
+  | Readonly<{ kind: "implementer" }>
   | Readonly<{ kind: "issued"; identity: IssuedCliTaskIdentity; answerSchema: string }>
   | Readonly<{ kind: "refused"; reason: string }>;
 
@@ -39,22 +48,30 @@ const READ_ONLY_PI_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find",
 
 const refused = (reason: string): CliRequest => Object.freeze({ kind: "refused", reason });
 
-/** Why a Loom Agent's own settlement needs more than an answer, or null when it does not. */
-const settlementRefusal = ({ agent, kind }: AgentPolicy): string | null =>
+/** Why an implementer cannot run in this place, or null when it can. */
+function implementerRefusal(agent: string, place: CliPlace | null): string | null {
+  if (place?.backend !== "claude") return `${agent} writes code, which needs a Pi child`;
+  return projectOfAgentWorktree(place.cwd) === null ? `${agent} writes code, which claude does only in an attempt's own worktree` : null;
+}
+
+/** Why a Loom Agent's own settlement needs more than this place can give, or null when it does not. */
+const settlementRefusal = ({ agent, kind }: AgentPolicy, place: CliPlace | null): string | null =>
   match(kind)
-    .with({ kind: "impl" }, () => `${agent} writes code, which needs a Pi child`)
+    .with({ kind: "impl" }, () => implementerRefusal(agent, place))
     .with({ kind: "phase" }, ({ phase }) => phase === "decompose" ? null : `${agent} writes its phase's document, which needs a Pi child`)
     .with({ kind: "arch-panel" }, { kind: "reviewer" }, { kind: "review-verifier" }, { kind: "spec-check" },
       { kind: "security-verdict" }, { kind: "utility" }, () => null)
     .exhaustive();
 
-export function cliRequestOf({ agent, tools, task }: CliTask): CliRequest {
+/** What the task asks of the backend at `place`; without a place, of whichever CLI backend it may come to. */
+export function cliRequestOf({ agent, tools, task }: CliTask, place: CliPlace | null): CliRequest {
   const policy = resolveAgentPolicy(agent);
   if (policy.ok) {
-    const settlement = settlementRefusal(policy.value);
+    const settlement = settlementRefusal(policy.value, place);
     if (settlement !== null) return refused(settlement);
   }
   if (parseEmissionDescriptor(task).kind !== "absent") return refused("this request is answered through a Pi tool");
+  if (policy.ok && policy.value.kind.kind === "impl") return Object.freeze({ kind: "implementer" });
   const identity = parseIssuedTaskIdentity(task);
   if (identity.kind === "malformed") return refused(identity.reason);
   if (identity.kind !== "unbound") {

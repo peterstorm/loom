@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { cliRequestOf, type CliTask } from "../../src/core/cli-worker-request";
+import { cliRequestOf, type CliPlace, type CliTask } from "../../src/core/cli-worker-request";
 import { AGENT_CATALOG } from "../../src/core/model-profiles";
 import { REFUTATION_VERDICT_SCHEMA_V1 } from "../../src/core/review-panel";
 import { VERIFICATION_RESULT_JSON_SCHEMA } from "../../src/core/security-verification";
@@ -18,9 +18,9 @@ const installedTools = (agent: string): readonly string[] | null => {
   return line === undefined || line === "" ? null : line.split(",").map((tool) => tool.trim());
 };
 
-const judge = (task: Partial<CliTask>) => cliRequestOf({ agent: "scout", tools: READ_ONLY, task: "Look around.", ...task });
-const refusalOf = (task: Partial<CliTask>): string | null => {
-  const request = judge(task);
+const judge = (task: Partial<CliTask>, place: CliPlace | null = null) => cliRequestOf({ agent: "scout", tools: READ_ONLY, task: "Look around.", ...task }, place);
+const refusalOf = (task: Partial<CliTask>, place: CliPlace | null = null): string | null => {
+  const request = judge(task, place);
   return request.kind === "refused" ? request.reason : null;
 };
 
@@ -43,6 +43,27 @@ describe("a task with no issued request", () => {
   it("is refused for an Agent whose settlement reads what it wrote, whatever tools it names", () => {
     expect(refusalOf({ agent: "code-implementer-agent" })).toContain("writes code");
     expect(refusalOf({ agent: "loom:architecture-agent" })).toContain("writes its phase's document");
+  });
+});
+
+describe("an implementer", () => {
+  const WORKTREE = "/repo/.pi/worktrees/agent-1";
+  const implementers = Object.entries(AGENT_CATALOG).filter(([, { kind }]) => kind.kind === "impl").map(([agent]) => agent);
+
+  it("runs on claude in its attempt's own worktree, and nowhere else", () => {
+    expect(implementers).toContain("code-implementer-agent");
+    for (const agent of implementers) {
+      const task = { agent, tools: installedTools(agent) };
+      expect(judge(task, { backend: "claude", cwd: WORKTREE })).toEqual({ kind: "implementer" });
+      expect(refusalOf(task, { backend: "claude", cwd: "/repo" })).toContain("only in an attempt's own worktree");
+      for (const place of [null, { backend: "agy", cwd: WORKTREE } as const]) expect(refusalOf(task, place)).toContain("needs a Pi child");
+    }
+  });
+
+  it("gains no other Agent anything: a worktree changes the answer for implementers alone", () => {
+    for (const agent of Object.keys(AGENT_CATALOG).filter((name) => !implementers.includes(name)))
+      for (const backend of ["agy", "claude"] as const) expect(judge({ agent, tools: installedTools(agent) }, { backend, cwd: WORKTREE })).toEqual(judge({ agent, tools: installedTools(agent) }));
+    expect(refusalOf({ agent: "worker", tools: ["read", "edit"] }, { backend: "claude", cwd: WORKTREE })).toContain("may use edit");
   });
 });
 
