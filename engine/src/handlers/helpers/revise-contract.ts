@@ -19,6 +19,10 @@
  * load (`probeRevision`, ADR-0185). Tests that cannot load over their own
  * contract's stubs refuse the revision; an answer Loom cannot read is a notice.
  * That may take minutes, so the revision is admitted again afterwards.
+ *
+ * Once recorded, the files completed Waves settled are judged against the new
+ * types (ADR-0196). One that no longer conforms is named with its repair; it
+ * does not undo the revision, and the Wave Gate holds until it is repaired.
  */
 
 import { dirname, resolve } from "node:path";
@@ -32,6 +36,7 @@ import { canonicalStructuralEquals, type DomainResult } from "../../core/orchest
 import { observeAcceptanceContracts } from "../../orchestration/frozen-path-observation";
 import { probeRevision, type ProbeRevision, type RevisionProbe } from "../../orchestration/revision-collection-probe";
 import { refreshRevisedSkeletons } from "../../orchestration/skeleton-revision";
+import { settledConformanceRefusal } from "../../orchestration/settled-conformance-observation";
 import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 import { describeCause } from "../../utils/describe-cause";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../utils/workspace-digest";
@@ -82,6 +87,12 @@ const collectionNotice = (contract: string, { collection }: RevisionProbe): stri
     ? `Loom could not tell whether ${contract}'s revised acceptance tests load: ${collection.reason}. Run them yourself before a Task works against them.\n`
     : "";
 
+/** What the current Wave must repair before its gate can freeze the revision, or nothing. */
+function settledNotice(root: CanonicalRepositoryRoot, graph: TaskGraph): string {
+  const refusal = settledConformanceRefusal(root, graph);
+  return refusal === null ? "" : `The next Wave Gate cannot start yet: ${refusal}\n`;
+}
+
 export function createReviseContractHandler(
   subagentActive: SubagentActivity = graphSubagentActivity,
   probe: ProbeRevision = probeRevision,
@@ -123,7 +134,7 @@ export function createReviseContractHandler(
         const state = revised.value.graph;
         return { state, value: { outcome: revised.value, exits: attestationExitNote(locked.tasks, state.tasks) } };
       });
-      process.stderr.write(revisionOutcomeMessage(outcome) + exits + collectionNotice(outcome.contract, seen));
+      process.stderr.write(revisionOutcomeMessage(outcome) + exits + collectionNotice(outcome.contract, seen) + settledNotice(repository.value, outcome.graph));
       return { kind: "passthrough" };
     } catch (error) {
       return { kind: "error", message: describeCause(error) };

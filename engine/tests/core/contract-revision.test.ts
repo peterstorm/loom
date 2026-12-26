@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   parseContractRevisionArgs,
   reviseAcceptanceContract,
+  revisionOutcomeMessage,
   type ContractRevisionRefusal,
 } from "../../src/core/contract-revision";
 import {
@@ -215,8 +216,8 @@ describe("reviseAcceptanceContract", () => {
     expect(refusal(populated({ wave_gate_history: [] }))).toMatchObject({ kind: "contract-wave-open" });
   });
 
-  it("refuses when a claimant sits in a completed Wave, naming the Wave to reopen", () => {
-    const graph = populated({
+  it("revises a contract whose claimant sits in a completed Wave: that Task stays completed and is named (ADR-0196)", () => {
+    const before = populated({
       current_wave: 3,
       tasks: [
         task("T1", 1, "completed", [], [TYPES, ACCEPTANCE]),
@@ -229,10 +230,20 @@ describe("reviseAcceptanceContract", () => {
         completedWaveGateFixture({ runId: "run.wave-2", wave: 2 }),
       ],
     });
-    expect(refusal(graph)).toMatchObject({
-      kind: "claimant-completed",
-      message: expect.stringContaining("T2 (Wave 2)"),
-    });
+    const outcome = revised(before);
+    expect(outcome.settledClaimantIds).toEqual(["T2"]);
+    expect(outcome.revision.revalidatedTaskIds).toEqual([]);
+    expect(outcome.graph.tasks).toEqual(before.tasks);
+    expect(outcome.graph.wave_gate_history).toEqual(before.wave_gate_history);
+    expect(revisionOutcomeMessage(outcome)).toBe(
+      "CT-1 revision 1 recorded; no implemented claimant needed revalidation. The next Wave Gate re-records its acceptance roster green.\n" +
+      "T2 claimed it in completed Waves, which stay closed: that gate judges their acceptance tests and files by the new bytes.\n");
+    // Its testcase is due at the current Wave's gate, so the new bytes are run against it.
+    expect(acceptanceExpectation(outcome.graph.acceptance_contracts!, outcome.graph.tasks, 3).contracts[0]).toMatchObject({ phase: "green", roster: null });
+  });
+
+  it("names no completed claimant when every claimant is in the current Wave or later", () => {
+    expect(revised(populated()).settledClaimantIds).toEqual([]);
   });
 
   it("refuses when a frozen path cannot be read", () => {

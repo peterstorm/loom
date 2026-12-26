@@ -7,6 +7,7 @@
  */
 import { realpathSync } from 'node:fs';
 import { REVIEWER_PROTOCOL_V6 } from '../../../core/reviewer-contract';
+import { settledConformanceRefusal } from '../../../orchestration/settled-conformance-observation';
 import { openRunDirectory, parseRunDirectoryReference, type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { admitWaveGateRegistration, successionPredecessorOf } from '../../../core/wave-gate-registration';
 import { TASK_GRAPH_PATH } from '../../../config';
@@ -144,8 +145,9 @@ function reviewRolesOf(
 /**
  * What the gate's own completion would refuse in this Wave's code, judged
  * before a Run Directory is claimed: full-tier lint, then the runtime-seam
- * check over the repository's current bytes (ADR-0140). On a pass, the seam
- * deferrals the completion would record.
+ * check over the repository's current bytes (ADR-0140), then what completed
+ * Waves settled against the contracts revised since (ADR-0196). On a pass, the
+ * seam deferrals the completion would record.
  */
 function preflightWaveCode(graph: TaskGraph, wave: number, waveTasks: readonly Task[]): DomainResult<readonly string[], string> {
   const lint = runFullTierWaveLint(waveTasks);
@@ -153,7 +155,9 @@ function preflightWaveCode(graph: TaskGraph, wave: number, waveTasks: readonly T
     return { ok: false, error: `wave ${wave} fails full-tier lint before its Wave Gate can start: ${"message" in lint ? lint.message : lint.kind}` };
   }
   const seams = preflightWaveGateRuntimeSeams(graph, wave, process.cwd());
-  return seams.kind === "refused" ? { ok: false, error: seams.message } : { ok: true, value: seams.deferrals };
+  if (seams.kind === "refused") return { ok: false, error: seams.message };
+  const settled = settledConformanceRefusal(process.cwd(), graph);
+  return settled === null ? { ok: true, value: seams.deferrals } : { ok: false, error: `wave ${wave} cannot start its Wave Gate: ${settled}` };
 }
 
 /**
@@ -163,8 +167,9 @@ function preflightWaveCode(graph: TaskGraph, wave: number, waveTasks: readonly T
  * the locked install would refuse (an active gate already owning the Wave, a
  * completed Wave, a mismatched abandoned successor), unmet start prerequisites
  * (executing Tasks, implementation proof, test evidence, new tests), a graph
- * without a frozen Verification Manifest, full-tier lint, and a runtime-seam
- * check the gate's completion would refuse (ADR-0140). Every one of these
+ * without a frozen Verification Manifest, full-tier lint, a runtime-seam
+ * check the gate's completion would refuse (ADR-0140), and settled code that
+ * breaks a contract revised since (ADR-0196). Every one of these
  * used to surface only after registration, leaving a run to abandon.
  *
  * It also plans the start's Successor Carry from the same snapshot, so the
