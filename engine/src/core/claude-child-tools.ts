@@ -71,10 +71,10 @@ export function claudeChildCall(raw: unknown, root: string): DomainResult<PiChil
 }
 
 /** `claude` takes exit 2 for a refusal of a call that has not run, and for the failure of one that has. */
-export const refusingHook = (reason: string): HookAnswer => Object.freeze({ exit: 2, stdout: "", stderr: reason });
+const refusingHook = (reason: string): HookAnswer => Object.freeze({ exit: 2, stdout: "", stderr: reason });
 
 /** What the extension made of a result, for the model: Pi rewrites the result itself, `claude` can only be told beside it. */
-export function claudeResultAnswer(event: "PostToolUse" | "PostToolUseFailure", own: PiChildResult, judged: PiChildResult): HookAnswer {
+function claudeResultAnswer(event: "PostToolUse" | "PostToolUseFailure", own: PiChildResult, judged: PiChildResult): HookAnswer {
   const added = addedTo(own, judged);
   if (judged.isError && !own.isError) return refusingHook(added || "Loom reports this call as failed");
   return added === "" ? SILENT_HOOK

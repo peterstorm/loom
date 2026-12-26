@@ -21,7 +21,7 @@ import type { CliProcessEnd } from "./cli-process";
 
 const PLAIN_SHELL = fileURLToPath(new URL("../hooks/scripts/plain-shell.sh", import.meta.url));
 
-export const AGY_CHILD_SETTINGS = Object.freeze({
+const AGY_CHILD_SETTINGS = Object.freeze({
   permissions: Object.freeze({ allow: Object.freeze([]), deny: Object.freeze(["read_url(*)", "execute_url(*)", "download_url(*)"]) }),
   agentMode: "",
   toolPermission: "request-review",

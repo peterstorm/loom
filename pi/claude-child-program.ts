@@ -12,7 +12,7 @@ import { childEnvironment, type CliChildProgram, type CliChildVerdict } from "./
 import type { CliProcessEnd } from "./cli-process";
 
 /** The hooks, as `claude --settings` takes them. */
-export function claudeHookSettings(command: string): Readonly<Record<string, unknown>> {
+function claudeHookSettings(command: string): Readonly<Record<string, unknown>> {
   const everyCall = Object.freeze([Object.freeze({ hooks: Object.freeze([Object.freeze({ type: "command", command, timeout: HOOK_SECONDS })]) })]);
   return Object.freeze({ hooks: Object.freeze({ PreToolUse: everyCall, PostToolUse: everyCall, PostToolUseFailure: everyCall }) });
 }

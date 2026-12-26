@@ -90,7 +90,7 @@ export function agyChildCall(payload: UnknownRecord): DomainResult<PiChildCall, 
 // ─── A command's result ───────────────────────────────────────────────────
 
 /** A result too long to be told whole: the file that holds it, and the text that stands in for it. */
-export type AgySpill = Readonly<{ path: string; preview: string }>;
+type AgySpill = Readonly<{ path: string; preview: string }>;
 
 const SPILLED = /^The tool's output was truncated due to being too long\. You can find the full output in a file at file:\/\/(\/[^\n]+)\.\n\nHere is a preview with the middle of the output truncated:\n/u;
 
@@ -116,7 +116,7 @@ function commandOutcome(result: string): BashToolOutcome {
 }
 
 /** Reads the file of a spilled result, or gives null when it cannot be read. */
-export type ReadSpill = (path: string) => string | null;
+type ReadSpill = (path: string) => string | null;
 
 const CUT = /\n<truncated \d+ of (\d+) bytes from the middle of the output>\n\n/u;
 
