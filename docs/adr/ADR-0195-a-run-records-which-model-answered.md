@@ -35,7 +35,7 @@ not known.** It is `artifacts/attempt-backends/<request id>/<digest of the child
   the capture goes on, since a finished review is worth more than the name of its author.
 - **What answered goes before what was asked for.** The last answer that names a model decides, and the launched route only
   where no answer names one. The transcript of a CLI program names none, so there it is the route as the operator chose it,
-  also when that is an alias such as `claude/sonnet`. It is also the route for a child that ended before it said anything;
+  also when that is an alias of the newest model of a family. It is also the route for a child that ended before it said anything;
   the rejection of its attempt says so. A name that does not hold a provider and a model is not recorded as one.
 - **A run made before this says nothing,** and is shown as not recorded. It is not filled in from the request.
 

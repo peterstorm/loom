@@ -11,15 +11,15 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 import { match } from "ts-pattern";
-import { z } from "zod";
 import type { AttemptBackend } from "./attempt-backend";
 import { oneLine } from "./json-escaped-bytes";
 import { nonEmpty } from "./orchestration-contract/identity";
 import { compareStrings } from "./ordering";
+import { isRecord } from "./plain-record";
 import { readRejectedAttemptFindings } from "./rejected-attempt-findings";
 import {
-  countRefutationVotes, defaultRefutationThreshold, parseRefutationVerdict, parseWaveFindingId, REVIEW_LENSES,
-  type LensJudgement, type WaveFindingId,
+  countRefutationVotes, defaultRefutationThreshold, parseRefutationVerdict, parseReviewLens, parseWaveFindingId,
+  type LensJudgement, type ReviewLens, type WaveFindingId,
 } from "./review-panel";
 
 /** A critical as its reviewer filed it: the claim, and where it points. */
@@ -34,17 +34,17 @@ export type ReviewAttemptOutcome =
 /** What Loom decided about a captured answer, or that it has not, or that this can no longer be told. */
 export type ReviewAdmission = "admitted" | "refused" | "undecided";
 
-const standaloneDecisionsSchema = z.object({
-  accepted: z.array(z.object({ requestId: z.string() })),
-  failed: z.object({ requestId: z.string() }).optional(),
-});
+const requestIdOf = (raw: unknown): unknown => isRecord(raw) ? raw.requestId : undefined;
 
 /** What the checkpoint of a standalone review decided about each request, or null when `raw` is no such checkpoint. */
 export function standaloneAdmissions(raw: unknown): ((requestId: string) => ReviewAdmission) | null {
-  const decided = standaloneDecisionsSchema.safeParse(raw).data;
-  if (decided === undefined) return null;
-  const accepted = new Set(decided.accepted.map(({ requestId }) => requestId));
-  return (requestId) => accepted.has(requestId) ? "admitted" : decided.failed?.requestId === requestId ? "refused" : "undecided";
+  if (!isRecord(raw) || !Array.isArray(raw.accepted)) return null;
+  const accepted = new Set((raw.accepted as readonly unknown[]).map(requestIdOf));
+  const failed = requestIdOf(raw.failed);
+  return (requestId) => {
+    if (accepted.has(requestId)) return "admitted";
+    return requestId === failed ? "refused" : "undecided";
+  };
 }
 
 export type ReviewAttempt = Readonly<{ role: string; backend: AttemptBackend | null; outcome: ReviewAttemptOutcome }>;
@@ -76,34 +76,35 @@ export function capturedOutcome(answer: Uint8Array, admission: ReviewAdmission, 
 
 // ─── What the panels said ─────────────────────────────────────────────────
 
-const panelBriefSchema = z.object({
-  panelRunId: z.string().optional(),
-  lens: z.enum(REVIEW_LENSES),
-  findings: z.array(z.object({
-    id: z.custom<WaveFindingId>((id) => parseWaveFindingId(id) !== null),
-    agent: z.string(), claim: z.string(), file: z.string().nullable(), line: z.number().nullable(),
-  })).readonly(),
-});
-type PanelBrief = Readonly<z.infer<typeof panelBriefSchema>>;
+type BriefedCritical = FiledCritical & Readonly<{ id: WaveFindingId; role: string }>;
+type PanelBrief = Readonly<{ panel: string; lens: ReviewLens; criticals: readonly BriefedCritical[] }>;
 
-/** One verifier request: the brief its packet held, as JSON, and the answer the run kept, if any. */
-export type VerifierBallot = Readonly<{ brief: string; answer: string | null }>;
+/** One verifier request: the brief its packet held, and the answer the run kept, if any. */
+export type VerifierBallot = Readonly<{ brief: unknown; answer: string | null }>;
 
-/** The brief `text` holds, or undefined when it holds none. */
-function parsePanelBrief(text: string): PanelBrief | undefined {
-  try {
-    return panelBriefSchema.safeParse(JSON.parse(text)).data;
-  } catch {
-    return undefined;
-  }
+function parseBriefedCritical(raw: unknown): BriefedCritical | null {
+  if (!isRecord(raw)) return null;
+  const { agent, claim, file, line } = raw;
+  const id = parseWaveFindingId(raw.id);
+  return id !== null && typeof agent === "string" && typeof claim === "string" &&
+      (file === null || typeof file === "string") && (line === null || typeof line === "number")
+    ? Object.freeze({ id, role: agent, claim, file, line })
+    : null;
 }
 
-/** The verifiers of one panel are given the same Findings under the same panel run. */
-const panelOf = ({ panelRunId, findings }: PanelBrief): string => JSON.stringify([panelRunId, findings]);
+function parsePanelBrief(raw: unknown): PanelBrief | null {
+  if (!isRecord(raw) || !Array.isArray(raw.findings)) return null;
+  const lens = parseReviewLens(raw.lens);
+  const findings = (raw.findings as readonly unknown[]).map(parseBriefedCritical);
+  const criticals = findings.flatMap((critical) => critical === null ? [] : [critical]);
+  if (lens === null || criticals.length < findings.length) return null;
+  // The verifiers of one panel are given the same Findings under the same panel run.
+  return Object.freeze({ panel: JSON.stringify([raw.panelRunId, criticals]), lens, criticals });
+}
 
 /** What one panel said of each critical, or nothing while a lens of it has no valid verdict. */
 function panelVerdicts(verifiers: readonly Readonly<{ brief: PanelBrief; answer: string | null }>[]): readonly VerifiedCritical[] {
-  const criticals = verifiers[0]?.brief.findings ?? [];
+  const criticals = verifiers[0]?.brief.criticals ?? [];
   const lenses = [...new Set(verifiers.map(({ brief }) => brief.lens))];
   const verdicts = lenses.flatMap((lens) => {
     const valid = verifiers.flatMap(({ brief, answer }) => {
@@ -114,11 +115,11 @@ function panelVerdicts(verifiers: readonly Readonly<{ brief: PanelBrief; answer:
     return valid === undefined ? [] : [{ lens, entries: valid }];
   });
   if (verdicts.length !== lenses.length) return [];
-  return criticals.map(({ id, agent, claim, file, line }) => {
+  return criticals.map(({ id, role, claim, file, line }) => {
     const judgements = verdicts.flatMap(({ lens, entries }): readonly LensJudgement[] =>
       entries.filter(({ findingId }) => findingId === id).map((entry) => ({ lens, entry })));
     const { survives } = countRefutationVotes(judgements, defaultRefutationThreshold(lenses.length));
-    return Object.freeze({ role: agent, claim, file, line, survived: survives });
+    return Object.freeze({ role, claim, file, line, survived: survives });
   });
 }
 
@@ -126,10 +127,10 @@ function panelVerdicts(verifiers: readonly Readonly<{ brief: PanelBrief; answer:
 export function verifiedCriticals(ballots: readonly VerifierBallot[]): readonly VerifiedCritical[] {
   const read = ballots.flatMap(({ brief, answer }) => {
     const parsed = parsePanelBrief(brief);
-    return parsed === undefined ? [] : [{ brief: parsed, answer }];
+    return parsed === null ? [] : [{ brief: parsed, answer }];
   });
-  return Object.freeze([...new Set(read.map(({ brief }) => panelOf(brief)))]
-    .flatMap((panel) => panelVerdicts(read.filter(({ brief }) => panelOf(brief) === panel))));
+  return Object.freeze([...new Set(read.map(({ brief }) => brief.panel))]
+    .flatMap((panel) => panelVerdicts(read.filter(({ brief }) => brief.panel === panel))));
 }
 
 // ─── The comparison ───────────────────────────────────────────────────────

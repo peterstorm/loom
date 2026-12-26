@@ -44,7 +44,11 @@ describe("standaloneAdmissions", () => {
     expect(standaloneAdmissions({ kind: "done", accepted: [] })?.("r:1")).toBe("undecided");
   });
 
-  it.each([[null], [{}], [{ accepted: ["r:1"] }], [{ accepted: [], failed: {} }]])("reads no other document: %j", (raw) => {
+  it("takes a malformed entry for no decision", () => {
+    expect(standaloneAdmissions({ accepted: ["r:1", {}], failed: "r:1" })?.("r:1")).toBe("undecided");
+  });
+
+  it.each([[null], [{}], [{ accepted: "r:1" }]])("reads no other document: %j", (raw) => {
     expect(standaloneAdmissions(raw)).toBeNull();
   });
 });
@@ -52,7 +56,7 @@ describe("standaloneAdmissions", () => {
 const CRITICALS = [{ id: "T1:code-reviewer-1", agent: "code-reviewer", ...at("one") }, { id: "T1:code-reviewer-2", agent: "code-reviewer", ...at("two", null, null) }];
 type Vote = "refuted" | "upheld" | "uncertain";
 const ballot = (lens: string, votes: readonly Vote[] | null, panelRunId = "panel-1", findings = CRITICALS): VerifierBallot => ({
-  brief: JSON.stringify({ panelRunId, lens, findings, attempt: 1 }),
+  brief: { panelRunId, lens, findings, attempt: 1 },
   answer: votes === null ? null : JSON.stringify({ criterion: lens, verdicts: votes.map((verdict, index) => ({ finding_id: findings[index]!.id, verdict, reasoning: "because" })) }),
 });
 
@@ -77,13 +81,20 @@ describe("verifiedCriticals", () => {
       .toEqual([true, true, false, false]);
   });
 
-  it.each([
-    ["no JSON", "{"], ["no findings", JSON.stringify({ lens: "intent" })], ["an unknown lens", JSON.stringify({ lens: "taste", findings: CRITICALS })],
-    ["a finding without a claim", JSON.stringify({ lens: "intent", findings: [{ id: "T1:a-1", agent: "a", file: null, line: null }] })],
-    ["a finding with a malformed id", JSON.stringify({ lens: "intent", findings: [{ id: "a", agent: "a", ...at("c") }] })],
-  ])("reads nothing from a brief with %s", (_case, brief) => {
-    const answer = JSON.stringify({ criterion: "intent", verdicts: [{ finding_id: "a", verdict: "upheld", reasoning: "because" }] });
-    expect(verifiedCriticals([{ brief, answer }])).toEqual([]);
+  const briefed = { id: "T1:a-1", agent: "a", ...at("c") };
+  const upheld = JSON.stringify({ criterion: "intent", verdicts: [{ finding_id: "T1:a-1", verdict: "upheld", reasoning: "because" }] });
+
+  it("reads a brief whose critical names no place", () => {
+    expect(verifiedCriticals([{ brief: { lens: "intent", findings: [{ ...briefed, file: null, line: null }] }, answer: upheld }])).toHaveLength(1);
+  });
+
+  it.each<[string, unknown]>([
+    ["that is no record", null], ["without findings", { lens: "intent" }], ["of an unknown lens", { lens: "taste", findings: [briefed] }],
+    ["whose finding is no record", { lens: "intent", findings: [briefed, null] }],
+    ...([["id", "a"], ["agent", null], ["claim", null], ["file", 1], ["line", "1"]] as const).map(([field, wrong]): [string, unknown] =>
+      [`whose finding has a malformed ${field}`, { lens: "intent", findings: [{ ...briefed, [field]: wrong }] }]),
+  ])("reads nothing from a brief %s", (_case, brief) => {
+    expect(verifiedCriticals([{ brief, answer: upheld }])).toEqual([]);
   });
 });
 

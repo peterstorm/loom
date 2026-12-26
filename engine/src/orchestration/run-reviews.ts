@@ -44,8 +44,9 @@ function readBallot(run: ReviewRun, request: AgentRequestAuthority): DomainResul
   if (!attempt.ok) return attempt;
   const answer = attempt.value.kind === "captured" ? run.readTranscriptBytes(request) : null;
   if (answer?.ok === false) return answer;
-  const decoder = new TextDecoder();
-  return success({ brief: decoder.decode(Uint8Array.from(brief.bytes)), answer: answer === null ? null : decoder.decode(answer.value) });
+  // The packet is stored under its digest, so a brief in it is as it was written.
+  const parsed: unknown = JSON.parse(Buffer.from(brief.bytes).toString("utf8"));
+  return success({ brief: parsed, answer: answer === null ? null : Buffer.from(answer.value).toString("utf8") });
 }
 
 /** What `read` makes of each request in order, less its nulls, or the first failure. */
