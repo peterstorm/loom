@@ -13,7 +13,8 @@
  */
 import { canonicalStructuralEquals, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import type { StandalonePreviousSnapshot } from "./standalone-lineage-contract";
-import type { PredecessorArchivePurpose, PredecessorArchiveRecord } from "./predecessor-archive";
+import type { ContextPacketPurpose } from "./context-packet-projection";
+import type { PredecessorArchiveRecord } from "./predecessor-archive";
 
 export const PREDECESSOR_TRAVERSAL_LIMITS = Object.freeze({ runs: 64, bytes: 64 * 1024 * 1024 });
 
@@ -89,7 +90,7 @@ export function predecessorContextLabel(role: string, attempt: number): string {
  * published reference tells the reader how to reach the original source.
  */
 export function predecessorFrozenSourceText(record: PredecessorArchiveRecord, frozenSources: readonly Uint8Array[],
-  snapshot: StandalonePreviousSnapshot, label: string, purpose: PredecessorArchivePurpose): string {
+  snapshot: StandalonePreviousSnapshot, label: string, purpose: ContextPacketPurpose): string {
   if (record.encoding === "gzip-base64") {
     return frozenSources.length === 1 ? Buffer.from(frozenSources[0]).toString("utf8")
       : JSON.stringify({ kind: "historical-unknown", snapshot });

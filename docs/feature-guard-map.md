@@ -1678,6 +1678,7 @@ completion-check-passes.ts — which completion checks a suite may answer from a
 completion-suite.ts — pure completion-suite kernel (frozen checks, digest, receipts) ·
 context-packet-projection.ts — read-model projection of a packet's sections (expected identity supplied by delivery) ·
 context-read-refusal.ts — whose fault a refused packet read is, and what the agent is told (ADR-0187) ·
+context-reader-arguments.ts — the command lines of the two packet readers (ADR-0187) ·
 context-packets.ts — immutable, byte-aware context packets ·
 contract-revision.ts — the one operator path that changes a frozen contract ·
 settled-claimants.ts — what completed Waves settled that a revised contract judges again, and its repair (ADR-0197) ·

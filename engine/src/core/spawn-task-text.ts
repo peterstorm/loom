@@ -372,12 +372,13 @@ const readObligationLines = (obligation: FrozenDiff | null): string => obligatio
  * The exact per-version reviewer delivery bootstrap. The command names its
  * packet by path alone: the file name is the digest, which covers the request,
  * role and Skill (ADR-0187). A reviewer types it anew for every page, so what
- * the digest already proves is not spelled out beside it.
+ * the digest already proves is not spelled out beside it. The path comes last:
+ * the reader takes everything after a whole path for what the reviewer appended.
  */
 function reviewerDeliveryBootstrap(facts: SpawnTaskFacts, delivery: ReviewerDelivery): string {
   const purpose: readonly string[] = delivery.version === 3 ? ["--purpose", "standalone-successor"] : [];
-  const command = ["bun", contextPacketReaderPath(facts.packageRoot), "--packet", contextPath(facts),
-    ...purpose].map(shellQuote).join(" ");
+  const command = ["bun", contextPacketReaderPath(facts.packageRoot), ...purpose,
+    "--packet", contextPath(facts)].map(shellQuote).join(" ");
   const reader = `LOOM_CONTEXT_READ_COMMAND: ${command}\n` +
     "Run that exact command using Claude Bash or Pi bash FIRST, then append --section LABEL or --file EXACT_SOURCE_PATH and --offset N --limit 4096 to page through the indexed context. Do not dump raw packet byte arrays. Copy the command character by character each time. A failed command says what was wrong: copy it again, or correct what you appended, and go on. Only when it says that the packet itself cannot be read, or an exact copy still fails, is the context unavailable: stop, never infer a protocol from payload. This read-only projection checks supplied identity/integrity; independent publication was proved by engine delivery, not by the helper.\n";
   return reader + match(delivery)

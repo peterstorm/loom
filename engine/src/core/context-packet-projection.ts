@@ -1,130 +1,41 @@
 /** Read-model only. Expected identity is supplied by delivery, not independent publication proof. */
 import { match } from "ts-pattern";
 import { parseContextPacket, parseStandaloneReviewerContextPacketV3, type ContextPacket, type ContextPacketError, type StandaloneReviewerContextPacketV3 } from "./context-packets";
-import { boundDiagnosticMessage, boundedThrownCause } from "./orchestration-contract";
+import { boundDiagnosticMessage, boundedThrownCause, type DomainResult } from "./orchestration-contract";
 import { STANDALONE_FROZEN_SOURCE_SECTION } from "./standalone-frozen-source";
 import { parseWaveFrozenSource, WAVE_FROZEN_SOURCE_SECTION } from "./wave-frozen-source";
 import { FROZEN_DIFF_PAGE_UNITS, STANDALONE_FROZEN_DIFF_SECTION, frozenDiffPage, parseFrozenDiff } from "./standalone-read-coverage";
-import { isFlagToken } from "./cli-flag-token";
-import { digestMismatch, namedPacket, refuseRead, type ContextRead, type ContextReadFault, type NamedPacket } from "./context-read-refusal";
+import { digestMismatch, refuseRead, type ContextRead, type ExpectedDigest } from "./context-read-refusal";
 
-type ProjectedPacket = ContextPacket | StandaloneReviewerContextPacketV3;
+/** A Context Packet of either decoder, as a page is shown of it. */
+export type ProjectedPacket = ContextPacket | StandaloneReviewerContextPacketV3;
 
-type Selection = Readonly<{ offset: number; limit: number }> & (
+/** Which decoder reads a packet: explicit wherever a packet is named, never guessed. */
+export type ContextPacketPurpose = "v1-v2" | "standalone-successor";
+export const isContextPacketPurpose = (raw: unknown): raw is ContextPacketPurpose => raw === "v1-v2" || raw === "standalone-successor";
+
+/** What one page shows: the section index, a section, a source file or a file's frozen diff, from an offset. */
+export type ContextPageSelection = Readonly<{ offset: number; limit: number }> & (
   | Readonly<{ kind: "index" }>
   | Readonly<{ kind: "section"; label: string }>
   | Readonly<{ kind: "file"; path: string }>
   | Readonly<{ kind: "diff"; path: string }>
 );
 /**
- * One projection request. The packet's digest covers its request, role and
+ * The packet a command names. The packet's digest covers its request, role and
  * Skill, so the digest is the expected identity; a command issued before
  * ADR-0187 names the other three as well, and each one named must agree.
  */
-export type ContextProjectionInput = NamedPacket & Readonly<{
-  requestId?: string; role?: string; requiredSkill?: string; selection: Selection;
-  purpose?: "standalone-successor";
+export type ExpectedPacket = Readonly<{
+  expected: ExpectedDigest; requestId?: string; role?: string; requiredSkill?: string;
+  purpose: ContextPacketPurpose;
 }>;
 
-/**
- * Every flag of the projection grammar, by the part of the command it belongs
- * to: the issued command, or what the agent appends. The archive flags are
- * split off before (`parsePredecessorArchiveArguments`).
- */
-const READER_FLAGS: ReadonlyMap<string, ContextReadFault> = new Map<string, ContextReadFault>([
-  ...["--packet", "--request", "--digest", "--role", "--skill", "--purpose"].map((flag) => [flag, "command"] as const),
-  ...["--section", "--file", "--diff", "--offset", "--limit"].map((flag) => [flag, "selection"] as const),
-]);
+/** One projection request: a named packet, and the page of it to show. */
+export type ContextProjectionInput = ExpectedPacket & Readonly<{ selection: ContextPageSelection }>;
 
-/** Pair each flag with its value; the refusal names the first token that does not fit. */
-function readerFields(args: readonly string[]): ContextRead<ReadonlyMap<string, string>> {
-  const fields = new Map<string, string>();
-  let last: ContextReadFault = "command";
-  for (let i = 0; i < args.length; i += 2) {
-    const key = args[i];
-    const value = args[i + 1];
-    const part = READER_FLAGS.get(key);
-    if (part === undefined && isFlagToken(key)) {
-      // The issued command is whole once it has named its packet: an unknown flag after that was appended to it.
-      return refuseRead(fields.has("--packet") ? "selection" : "command",
-        `the reader has no flag ${key}, only ${[...READER_FLAGS.keys()].join(", ")}`);
-    }
-    if (part === undefined) {
-      // A stray word was split off the argument before it, and shares its fault.
-      return refuseRead(last, `"${key}" stands where a flag belongs; a space or line break may have split the argument before it`);
-    }
-    if (fields.has(key)) return refuseRead(part, `reader argument ${key} is given twice`);
-    if (value === undefined || value.length === 0) return refuseRead(part, `reader argument ${key} has no value`);
-    // A mis-sequenced invocation is refused here with its actual cause instead
-    // of silently consuming the intended value and failing later with an
-    // unrelated refusal.
-    if (isFlagToken(value)) return refuseRead(part, `reader argument ${key} requires a value; ${value} looks like another flag`);
-    fields.set(key, value);
-    last = part;
-  }
-  return { ok: true, value: fields };
-}
-
-/** Closed CLI grammar; offsets are UTF-16 text units, index offsets are section entries. */
-export function parseContextProjectionArguments(args: readonly string[]): ContextRead<ContextProjectionInput> {
-  const parsed = readerFields(args);
-  if (!parsed.ok) return parsed;
-  const fields = parsed.value;
-  const packet = namedPacket(fields.get("--packet"), fields.get("--digest"));
-  if (!packet.ok) return packet;
-  const selection = parseSelection(fields);
-  if (!selection.ok) return selection;
-  const purpose = fields.get("--purpose");
-  if (purpose !== undefined && purpose !== "standalone-successor") return refuseRead("command", `--purpose ${purpose} is not a reader purpose`);
-  return { ok: true, value: { ...packet.value, requestId: fields.get("--request"), role: fields.get("--role"),
-    requiredSkill: fields.get("--skill"), selection: selection.value, purpose } };
-}
-
-function parseSelection(fields: ReadonlyMap<string, string>): ContextRead<Selection> {
-  const optionalInteger = (key: string, fallback: number) => {
-    const raw = fields.get(key);
-    if (raw === undefined) return fallback;
-    return /^(0|[1-9][0-9]*)$/.test(raw) ? Number(raw) : NaN;
-  };
-  const label = fields.get("--section"), file = fields.get("--file"), diff = fields.get("--diff");
-  if ([label, file, diff].filter((selected) => selected !== undefined).length > 1) return refuseRead("selection", "select a section OR a source file OR a frozen diff");
-  // Frozen diff pages are larger so a full read stays practical (ADR-0022);
-  // every other selection keeps its unchanged 4096-unit page.
-  const maximum = diff === undefined ? 4096 : FROZEN_DIFF_PAGE_UNITS;
-  const offset = optionalInteger("--offset", 0), limit = optionalInteger("--limit", maximum);
-  if (!Number.isSafeInteger(offset) || !(limit >= 1 && limit <= maximum)) return refuseRead("selection", `offset must be nonnegative; limit must be 1..${maximum}`);
-  if (diff !== undefined) return { ok: true, value: { kind: "diff", path: diff, offset, limit } };
-  if (file !== undefined) return { ok: true, value: { kind: "file", path: file, offset, limit } };
-  if (label !== undefined) return { ok: true, value: { kind: "section", label, offset, limit } };
-  return { ok: true, value: { kind: "index", offset, limit } };
-}
-
-/** The whole-section reader's request (`scripts/read-context-section.ts`): one named packet, one label. */
-export type ContextSectionReadInput = NamedPacket & Readonly<{ label: string }>;
-
-/**
- * The whole-section reader's CLI grammar, beside the projection reader's so
- * both reader grammars have one owner and share `isFlagToken` (the CLI
- * value-is-a-flag rule of core/cli-flag-token). `--packet` and `--section`
- * are required and `--digest` is optional; each is read at its first
- * occurrence, and a missing, empty or flag-token value is absent. Which
- * packet is named is `namedPacket`'s to say, as for the projection reader.
- * Duplicate handling deliberately differs from the projection reader's (first
- * occurrence wins here; a duplicate is refused there): the two grammars share
- * the value-is-a-flag rule, not one argument policy.
- */
-export function parseContextSectionArguments(args: readonly string[]): ContextRead<ContextSectionReadInput> {
-  const flag = (name: string): string | undefined => {
-    const index = args.indexOf(name);
-    const value = index < 0 ? undefined : args[index + 1];
-    return value === undefined || value.length === 0 || isFlagToken(value) ? undefined : value;
-  };
-  const packet = namedPacket(flag("--packet"), flag("--digest"));
-  if (!packet.ok) return packet;
-  const label = flag("--section");
-  return label === undefined ? refuseRead("selection", "--section has no value")
-    : { ok: true, value: Object.freeze({ ...packet.value, label }) };
-}
+/** The whole-section reader's request: one expected packet, one label. */
+export type ContextSectionReadInput = Readonly<{ expected: ExpectedDigest; label: string }>;
 
 const sectionsOf = (packet: ProjectedPacket): ProjectedPacket["fixedContext"] => [...packet.fixedContext, ...packet.variableContext];
 
@@ -136,7 +47,7 @@ export function contextSectionText(raw: unknown, input: ContextSectionReadInput)
   const parsed = parseContextPacket(raw);
   if (!parsed.ok) return refuseRead("packet", integrityFailure(parsed.error));
   const packet = parsed.value;
-  const mismatch = digestMismatch(packet.digest, input);
+  const mismatch = digestMismatch(packet.digest, input.expected);
   if (mismatch !== null) return mismatch;
   const section = sectionsOf(packet).find((entry) => entry.label === input.label);
   if (section === undefined) return refuseRead("selection", `the packet has no section ${input.label}`);
@@ -157,7 +68,7 @@ function utf8Text(bytes: Iterable<number>): string | null {
 const record = (raw: unknown): raw is Record<string, unknown> => typeof raw === "object" && raw !== null && !Array.isArray(raw);
 
 /** Run one decode step; a throw is re-raised as a bounded Error naming the
- *  step, so `projectContextPacket`'s outer catch reports WHICH step failed. */
+ *  step, so `contextPacketPage`'s outer catch reports WHICH step failed. */
 function attributed<T>(operation: string, message: string, step: () => T): T {
   try {
     return step();
@@ -236,14 +147,14 @@ function diffPage(packet: ProjectedPacket, path: string, offset: number, limit: 
   return page.ok ? { ok: true, value: page.value } : refuseRead("selection", `${path}: ${page.error}`);
 }
 
-function textPage(text: string, selection: Selection): ContextRead<unknown> {
+function textPage(text: string, selection: ContextPageSelection): ContextRead<unknown> {
   if (selection.offset > text.length) return refuseRead("selection", `offset ${selection.offset} is past the end of the selected text (${text.length} units)`);
   const end = Math.min(text.length, selection.offset + selection.limit);
   return { ok: true, value: { offset: selection.offset, nextOffset: end < text.length ? end : null,
     totalUnits: text.length, text: text.slice(selection.offset, end) } };
 }
 
-function projectionSubject(selection: Selection): string {
+function projectionSubject(selection: ContextPageSelection): string {
   switch (selection.kind) {
     case "file": return `source file ${selection.path}`;
     case "diff": return `frozen diff of ${selection.path}`;
@@ -252,7 +163,7 @@ function projectionSubject(selection: Selection): string {
   }
 }
 
-function project(packet: ProjectedPacket, selection: Selection): ContextRead<unknown> {
+function project(packet: ProjectedPacket, selection: ContextPageSelection): ContextRead<unknown> {
   return match(selection)
     .with({ kind: "index" }, ({ offset, limit }) => {
       const sections = sectionsOf(packet);
@@ -276,26 +187,33 @@ function project(packet: ProjectedPacket, selection: Selection): ContextRead<unk
 const integrityFailure = (error: ContextPacketError): string =>
   `packet integrity or supported contract check failed (${boundDiagnosticMessage(error.field)}: ${boundDiagnosticMessage(error.message)})`;
 
-/**
- * The packet as the decoder the command's purpose selects reads it. A decoder
- * is never guessed: a sound packet of the other decoder is refused, and that is
- * the command's fault, while bytes neither reads are the packet's.
- */
-function decodedPacket(raw: unknown, purpose: ContextProjectionInput["purpose"]): ContextRead<ProjectedPacket> {
-  const successor = purpose === "standalone-successor";
-  const parsed = successor ? parseStandaloneReviewerContextPacketV3(raw) : parseContextPacket(raw);
+const DECODERS: Readonly<Record<ContextPacketPurpose, (raw: unknown) => DomainResult<ProjectedPacket, ContextPacketError>>> = Object.freeze({
+  "v1-v2": parseContextPacket,
+  "standalone-successor": parseStandaloneReviewerContextPacketV3,
+});
+
+/** Why a decoder did not read a packet: the packet is sound but the other decoder's, or neither reads it. */
+export type UndecodedPacket =
+  | Readonly<{ kind: "other-purpose"; needed: ContextPacketPurpose }>
+  | Readonly<{ kind: "damaged"; message: string }>;
+
+/** The packet as the decoder of `purpose` reads it. What the caller named wrongly, if anything, is the caller's to say. */
+export function decodeContextPacket(raw: unknown, purpose: ContextPacketPurpose): DomainResult<ProjectedPacket, UndecodedPacket> {
+  const parsed = DECODERS[purpose](raw);
   if (parsed.ok) return parsed;
-  if (successor && parseContextPacket(raw).ok) {
-    return refuseRead("command", "this is not a successor packet, and the purpose standalone-successor reads only those");
-  }
-  if (!successor && parseStandaloneReviewerContextPacketV3(raw).ok) {
-    return refuseRead("command", "this is a successor packet, which is read only with the purpose standalone-successor");
-  }
-  return refuseRead("packet", integrityFailure(parsed.error));
+  const other = purpose === "v1-v2" ? "standalone-successor" : "v1-v2";
+  return { ok: false, error: DECODERS[other](raw).ok
+    ? Object.freeze({ kind: "other-purpose", needed: other })
+    : Object.freeze({ kind: "damaged", message: integrityFailure(parsed.error) }) };
 }
 
+const OTHER_PURPOSE: Readonly<Record<ContextPacketPurpose, string>> = Object.freeze({
+  "v1-v2": "this is not a successor packet, and the purpose standalone-successor reads only those",
+  "standalone-successor": "this is a successor packet, which is read only with the purpose standalone-successor",
+});
+
 /** The issued flags beside the digest that disagree with the packet; one that is not named is covered by the digest. */
-function identityMismatch(packet: ProjectedPacket, input: ContextProjectionInput): readonly string[] {
+function identityMismatch(packet: ProjectedPacket, input: ExpectedPacket): readonly string[] {
   const { requestId = packet.requestId, role = packet.role, requiredSkill = packet.requiredSkill } = input;
   return [
     ...(packet.requestId === requestId ? [] : ["request"]),
@@ -304,17 +222,31 @@ function identityMismatch(packet: ProjectedPacket, input: ContextProjectionInput
   ];
 }
 
-/** Rehash exact sections and match every supplied identity field, then expose only a bounded read-model. */
-export function projectContextPacket(raw: unknown, input: ContextProjectionInput): ContextRead<unknown> {
-  const decoded = decodedPacket(raw, input.purpose);
-  if (!decoded.ok) return decoded;
+/** The packet at the path of a command, rehashed and proven to be the one the command names. */
+export function namedContextPacket(raw: unknown, input: ExpectedPacket): ContextRead<ProjectedPacket> {
+  const decoded = decodeContextPacket(raw, input.purpose);
+  if (!decoded.ok) {
+    return decoded.error.kind === "damaged" ? refuseRead("packet", decoded.error.message)
+      : refuseRead("command", OTHER_PURPOSE[decoded.error.needed]);
+  }
   const packet = decoded.value;
-  const mismatch = digestMismatch(packet.digest, input);
+  const mismatch = digestMismatch(packet.digest, input.expected);
   if (mismatch !== null) return mismatch;
   const differing = identityMismatch(packet, input);
-  if (differing.length > 0) return refuseRead("command", `the packet at --packet has another ${differing.join(", ")} than the command names`);
+  return differing.length === 0 ? { ok: true, value: packet }
+    : refuseRead("command", `the packet at --packet has another ${differing.join(", ")} than the command names`);
+}
+
+/** One bounded page of the packet a command names. */
+export function projectContextPacket(raw: unknown, input: ContextProjectionInput): ContextRead<unknown> {
+  const packet = namedContextPacket(raw, input);
+  return packet.ok ? contextPacketPage(packet.value, input.selection) : packet;
+}
+
+/** One bounded page of a decoded packet: a read-model, never the packet's own bytes. */
+export function contextPacketPage(packet: ProjectedPacket, selection: ContextPageSelection): ContextRead<unknown> {
   try {
-    return project(packet, input.selection);
+    return project(packet, selection);
   } catch (thrown) {
     // The refusal stays fail-closed, but it is now attributable: the bounded
     // cause names the operation that threw (each throwing site above names
@@ -323,7 +255,7 @@ export function projectContextPacket(raw: unknown, input: ContextProjectionInput
     // as a section decode problem.
     const cause = boundedThrownCause(thrown, "context projection");
     return refuseRead("packet",
-      `${projectionSubject(input.selection)} cannot be decoded safely as text data (${cause.name}: ${cause.message})`,
+      `${projectionSubject(selection)} cannot be decoded safely as text data (${cause.name}: ${cause.message})`,
     );
   }
 }

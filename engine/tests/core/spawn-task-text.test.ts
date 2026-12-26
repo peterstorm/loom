@@ -104,7 +104,8 @@ describe("renderSpawnTaskText", () => {
     expect(v1).toContain(`Load the archived role instructions at ${JSON.stringify(archived.rolePath)}`);
     expect(v1).toContain("This is an issued schema-1 reviewer request.");
     const v3 = renderSpawnTaskText(facts({ reviewer: { version: 3 } }));
-    expect(v3).toContain("'--purpose' 'standalone-successor'");
+    // The packet's path ends the command, so what the reader finds after it was appended (loom#511).
+    expect(v3).toContain(`LOOM_CONTEXT_READ_COMMAND: 'bun' '${contextPacketReaderPath("/pkg")}' '--purpose' 'standalone-successor' '--packet' '/run/dir/contexts/${DIGEST}.json'\n`);
     expect(v3).toContain("This is an explicitly issued standalone successor v3 request.");
     // The one roster wording the wire contract and the retry also carry (issue #185).
     expect(v3).toContain(STANDALONE_SUCCESSOR_ROSTER_RULE);
