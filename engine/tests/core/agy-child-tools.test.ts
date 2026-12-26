@@ -195,7 +195,7 @@ describe("what the hook was told and what the stream shows", () => {
 describe("agyDialect", () => {
   it("knows no other event, and answers a failed call the extension faults", () => {
     const dialect = agyDialect(() => null);
-    for (const payload of [null, {}, { hookEventName: "Stop" }]) expect(dialect.read(payload)).toMatchObject({ kind: "unknown" });
+    for (const payload of [null, {}, { hookEventName: "Stop" }]) expect(dialect.read(payload)).toEqual({ kind: "unknown", reason: expect.stringContaining("Loom knows no hook event") });
     const report = dialect.read(post("edit_file", { Path: "/a" }, "Made 1 replacement"));
     if (report.kind !== "after") throw new Error("no report");
     const { result, answer } = value(report.ended);
