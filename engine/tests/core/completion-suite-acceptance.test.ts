@@ -145,6 +145,16 @@ describe("evaluateWaveCompletionSuite — acceptance at the Wave Gate", () => {
     });
   });
 
+  it("lists another check's non-zero exit before the acceptance finding", () => {
+    const notRed = result(0, [testcase("payload > AS-003: one call wins", "passed")]);
+    const checks = notRed.checks.map((check) => check.checkId === "loom:full-tier-lint" ? { ...check, outcome: { ...check.outcome, exitCode: 1 } } : check);
+    const evaluation = evaluateWaveCompletionSuite(authority, { ...notRed, checks }, RED_EXPECTATION);
+    expect(evaluation.kind === "rejected" && evaluation.cause === "semantic" ? evaluation.semanticFailures : []).toEqual([
+      { kind: "non-zero-exit", checkId: "loom:full-tier-lint", exitCode: 1 },
+      { kind: "acceptance-rejected", checkId: "project:verify", failures: [expect.objectContaining({ kind: "acceptance-not-red", contract: "CT-1" })] },
+    ]);
+  });
+
   it("keeps the non-zero exit when a failure leaves the acceptance files", () => {
     const evaluation = evaluateWaveCompletionSuite(authority, result(1, [...RED, testcase("breaks", "failed", "tests/core/other.test.ts")]), RED_EXPECTATION);
     expect(evaluation).toMatchObject({ kind: "rejected", semanticFailures: [{ kind: "non-zero-exit", checkId: "project:verify" }] });

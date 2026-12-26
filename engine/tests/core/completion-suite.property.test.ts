@@ -490,6 +490,12 @@ describe("canonical exact Wave suite authority", () => {
     }).ok).toBe(false);
   });
 
+  it("names each repeated check id once, in check-id order", () => {
+    const [a, b] = [projectCheck("project:a"), projectCheck("project:b")];
+    const parsed = completionSuiteDigest([b, lintCheck, b, a, b, a]);
+    expect(parsed.ok ? [] : parsed.error.errors).toEqual(["checks repeats check ids: project:a, project:b"]);
+  });
+
   it("rehydrates only when the canonical suite digest still matches", () => {
     const authority = authorityFor([lintCheck, projectCheck("project:test")]);
     expect(parseAuthorizedWaveCompletionSuite(JSON.parse(JSON.stringify(authority))).ok).toBe(true);

@@ -15,6 +15,7 @@ import {
 } from "../../src/core/completion-check-passes";
 import {
   createAuthorizedWaveCompletionSuite,
+  parseAcceptedWaveCompletionReceipt,
   parseCompletionCheckId,
   parseCompletionCheckResult,
   type CompletionCheckResult,
@@ -97,6 +98,20 @@ describe("answeredResults: the checks a suite need not run", () => {
     const green = greenCompletionSuiteResult(SUITE, { digest: digestOf("f"), byteLength: 3 });
     const checks = (green.checks as CompletionCheckResult[]).map((check) => results.find(({ checkId }) => checkId === check.checkId) ?? check);
     expect(evaluateAsRecorded(SUITE, { ...green, checks })).toMatchObject({ kind: "accepted", receipt: { checks: expect.arrayContaining([...results]) } });
+  });
+  it("keeps the run a reused answer names in the accepted receipt, whose parsed checks are all frozen", () => {
+    const green = greenCompletionSuiteResult(SUITE, { digest: digestOf("f"), byteLength: 3 });
+    const checks = (green.checks as CompletionCheckResult[]).map((check) => check.checkId === "project:slow" ? { ...check, reusedFrom: RUN } : check);
+    const evaluated = evaluateAsRecorded(SUITE, { ...green, checks });
+    if (evaluated.kind !== "accepted") throw new Error("the suite was rejected");
+    const receipt = value(parseAcceptedWaveCompletionReceipt(JSON.parse(JSON.stringify(evaluated.receipt))));
+    expect(receipt).toEqual(evaluated.receipt);
+    expect(receipt.checks.map((check) => [check.checkId, "reusedFrom" in check && check.reusedFrom, Object.isFrozen(check), Object.isFrozen(check.outcome)])).toEqual([
+      ["loom:full-tier-lint", false, true, true],
+      ["project:plain", false, true, true],
+      ["project:quiet", false, true, true],
+      ["project:slow", RUN, true, true],
+    ]);
   });
   it.each<[string, () => readonly string[]]>([
     ["other input", () => answered([{ ...slow, inputDigest: digestOf("0") }])],
