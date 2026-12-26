@@ -12,7 +12,7 @@
  * how to go on when that was right: mark those files, then attest where the
  * attempts share a tree, or dispatch again where each has its own (ADR-0174).
  *
- * A scoped reopening whose attempt owes a retry is told how to widen it, for
+ * A scoped reopening whose judged attempt owes a retry is told how to widen it, for
  * when the work showed that the Finding needs a change the scope forbids
  * (ADR-0189).
  *
@@ -136,8 +136,10 @@ function redBaselineRemedy(taskId: string, state: AppliedSettlement["state"], ju
 }
 
 /** How to widen the scoped reopening Task `taskId` still carries, or null when it carries none. */
-const wideningRemedy = (taskId: string, state: AppliedSettlement["state"]): string | null =>
-  state.tasks.filter(({ id }) => id === taskId).map(wideningNote).at(0) ?? null;
+function wideningRemedy(taskId: string, state: AppliedSettlement["state"]): string | null {
+  const task = state.tasks.find(({ id }) => id === taskId);
+  return task === undefined ? null : wideningNote(task);
+}
 
 /**
  * The next step after `transition` settled Task `taskId`'s attempt, or null

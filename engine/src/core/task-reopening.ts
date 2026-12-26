@@ -160,7 +160,8 @@ const parseNeeds = (raw: string): ReopenNeeds | undefined => REOPEN_NEEDS.find((
  * Review Basis from its Run Directory, and refused beside any other needs.
  * Shared with `rescope-reopening`'s parse.
  */
-export function needsRequest(needs: ReopenNeeds, runsRoot: string | undefined): DomainResult<ReopeningNeedsRequest, string> {
+export function needsRequest<N extends Exclude<ReopenNeeds, "comments">>(needs: N | "comments", runsRoot: string | undefined): DomainResult<
+  Readonly<{ needs: "comments"; runsRoot: string }> | Readonly<{ needs: N; runsRoot?: never }>, string> {
   if (needs === "comments") {
     return runsRoot === undefined
       ? freeze({ ok: false as const, error: "--needs comments reads the Review Basis from its Run Directory, so name the Wave Gate runs root with --runs-root" })

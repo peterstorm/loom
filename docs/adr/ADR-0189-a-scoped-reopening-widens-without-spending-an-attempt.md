@@ -57,10 +57,12 @@ its own (ADR-0151).
   attempt changed implementation files against its scope, a test of that change starts green. The I6 repair cannot
   help: it returns files to the Task's first baseline, not to the reopening's. So the operation names the files its
   last judged attempt left changed and says what a red then takes: a test that fails against the changed code, or,
-  where attempts share the main tree, undoing the change before the dispatch.
+  where attempts share the main tree, undoing the change before the dispatch. When the last attempt was not judged under
+  the scope, it says that such a change is not on record (`WideningStart`).
 - **Who is told.** A judged retry under a scope is reported with the exact widening command, by the settlement report
   both harnesses print (`wideningNote`). The dispatch of each scope tells the implementer to stop and say so when the
-  Finding needs more, and a tests-only one to leave the failing test in place. `reopen-task` repeated with
+  Finding needs more, and a tests-only one to leave the failing test in place. A comments-only attempt that changes
+  nothing settles, so its dispatch asks for a `scope-need` Problem Report instead, which the settlement prints. `reopen-task` repeated with
   `--needs implementation` on a scoped Task names the operation.
 - **Retro facts** count widenings apart (`widenedReopenings`), per Task and per Wave.
 

@@ -133,7 +133,7 @@ import {
   type ReopenProofScope,
   type RecordedReopenNeeds,
 } from "./core/reopen-scope";
-import { isScopeGrant, scopeStepsOf, unpairedScopeGrant } from "./core/reopen-scope-standing";
+import { latestScopeOf, unpairedScopeGrant } from "./core/reopen-scope-standing";
 import { reopenedFindingName } from "./core/reopening-findings";
 import { parseDispositionCount } from "./core/disposition-count";
 import { classifyTaskFiles } from "./core/test-file-classification";
@@ -1348,7 +1348,8 @@ const PENDING_REOPENING_RESCOPE_FIELDS = ["schemaVersion", "kind", "wave", "task
  * granted scope ends with the Task pending only by an escalation of that
  * reopening's own lineage, so each such re-grant pairs with one
  * (`unpairedScopeGrant`, the rule `rescope-reopening` applies, ADR-0159).
- * The operation answers a repeat whose scope is in force without writing.
+ * The operation answers a repeat of the latest re-scope, while what it did
+ * still stands, without writing.
  */
 function parsePendingReopeningRescope(
   raw: unknown,
@@ -1380,7 +1381,7 @@ function parsePendingReopeningRescope(
   }
   const reason = parseBoundedReason(record.reason, label);
   if (!reason.ok) return reason;
-  if (needs === "implementation" && !isScopeGrant(scopeStepsOf(audit, reopening.value, taskId.value, earlier).at(-1))) {
+  if (needs === "implementation" && latestScopeOf(audit, reopening.value, taskId.value, earlier).kind !== "granted") {
     return parseErr(`${label} widens ${taskId.value}'s reopening ${reopening.value}, which had granted it no scope to end`);
   }
   const parsed: PendingReopeningRescopeAudit = Object.freeze({
@@ -3004,7 +3005,7 @@ function scopeLinkError(
   rescopes: readonly PendingReopeningRescopeAudit[],
   manifest: FrozenVerificationManifest | undefined,
 ): string | null {
-  if (scopeStepsOf(audit, reopenProofScopeReopening(claimed), parsed.id, rescopes).at(-1) === "implementation") {
+  if (latestScopeOf(audit, reopenProofScopeReopening(claimed), parsed.id, rescopes).kind === "widened") {
     return " names a reopening that was widened to a full re-implementation for this Task, which ended the scope";
   }
   if (claimed.testsOnly !== undefined) return testsOnlyLinkError(parsed, claimed.testsOnly, audit, rescopes, manifest);
@@ -3020,7 +3021,8 @@ function backsScope(
   taskId: string,
   rescopes: readonly PendingReopeningRescopeAudit[],
 ): boolean {
-  return scopeStepsOf(audit, reopening, taskId, rescopes).at(-1) === needs;
+  const latest = latestScopeOf(audit, reopening, taskId, rescopes);
+  return latest.kind === "granted" && latest.needs === needs;
 }
 
 /** A refactor scope's backing and classification check (ADR-0151), as a suffix of its label, or null. */

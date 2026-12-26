@@ -25,17 +25,19 @@
  * audit stays too, and `reopening_rescope_history` records the re-scope, so
  * the State File can prove the scope against both.
  *
- * It refuses unless the Wave can be reopened (no live gate, no reservation),
- * the Task is pending in the active Wave under the Wave's latest reopening
- * naming it, that reopening is a full re-implementation as it stands
- * (`reopenScopeStanding`: it granted no scope, or every scope it granted
- * ended by an escalation of its own lineage), its lineage still derives a
- * dispatch (an escalation was remediated), and the Task can
- * take the named scope at all: `commentsOnlyTargetScope`,
- * which includes no implementation file already changed beyond comments
- * since the Review Basis, or `refactorTargetScope`. Idempotent: a re-scope
- * already recorded with the same reason and needs, whose scope the Task
- * still carries, writes nothing.
+ * Every re-scope refuses unless the Wave can be reopened (no live gate, no
+ * reservation), and the Task is pending in the active Wave, arms no
+ * attestation and has a lineage that still derives a dispatch (an escalation
+ * was remediated). A widening also needs a scope in force. A narrowing needs
+ * the Wave's latest reopening naming the Task to be a full re-implementation
+ * as it stands (`reopenScopeStanding`: it granted no scope, or every scope it
+ * granted was widened or ended by an escalation of its own lineage), and a
+ * Task that can take the named scope at all: `commentsOnlyTargetScope`, which
+ * includes no implementation file already changed beyond comments since the
+ * Review Basis, or `refactorTargetScope`. Idempotent: the latest re-scope,
+ * asked for again with the same reason and needs while what it did still
+ * stands (the Task carries the narrowed scope, or none after a widening),
+ * writes nothing.
  *
  * The printed form of the command, for the operator hints that name it, is
  * built here beside its parser (`reopeningRescopeCommand`), so status and
@@ -46,7 +48,7 @@
  * quiescence.
  */
 
-import { match, P } from "ts-pattern";
+import { match } from "ts-pattern";
 import { isFlagToken } from "./cli-flag-token";
 import {
   commentsOnlyTargetScope,
@@ -54,7 +56,7 @@ import {
   type CommentsOnlyRefusalKind,
 } from "./comments-only-reopening";
 import type { DomainResult } from "./orchestration-contract";
-import { derivePendingTaskProof, redThenGreenScope, taskRedThenGreenEra } from "./proof-obligations";
+import { derivePendingTaskProof, redThenGreenScope, taskRedThenGreenEra, type ProofObligation } from "./proof-obligations";
 import { refactorTargetScope, type RefactorRefusalKind } from "./refactor-reopening";
 import {
   reopenProofScope,
@@ -66,13 +68,14 @@ import {
   type RescopedReopenNeeds,
   type RescopeNeeds,
 } from "./reopen-scope";
-import { withoutReopenScope } from "./reopen-scope-end";
+import { pendingWithoutScope, type PendingTask } from "./reopen-scope-end";
 import { reopenScopeStanding, type EndedScopeHint } from "./reopen-scope-standing";
 import { quoteShellArgument } from "./shell-quoting";
 import { parseTaskId, type TaskId } from "./task-id";
 import { deriveTaskImplementationDispatch } from "./task-implementation-dispatch";
 import { MAX_TASK_REOPENING_REASON_LENGTH, needsRequest } from "./task-reopening";
 import { reopenableWave, waveReopeningRefusalMessage, type WaveReopeningRefusal } from "./task-revalidation";
+import { isolatesAttempts } from "./verification-manifest";
 import { taskVerificationPolicy } from "./verification-policy";
 import type { PendingReopeningRescopeAudit, Task, TaskGraph } from "../types";
 
@@ -123,16 +126,35 @@ export type ReopeningRescopeRefusalKind =
 
 export type ReopeningRescopeRefusal = Readonly<{ kind: ReopeningRescopeRefusalKind; message: string }>;
 
+/**
+ * What a widened Task's next attempt starts from. A test of a change already
+ * made starts green, so it shows no red.
+ * - `unattempted`: no attempt of this lineage has settled;
+ * - `judged`: its last attempt was judged under the scope and left
+ *   `changedFiles` of the scope's implementation files changed;
+ * - `unrecorded`: its last attempt was not judged under the scope (it was
+ *   blocked, was the agent's own fault, or ran before the scope), so what the
+ *   attempts changed is not on record.
+ */
+export type WideningStart =
+  | Readonly<{ kind: "unattempted" }>
+  | Readonly<{ kind: "judged"; changedFiles: readonly string[] }>
+  | Readonly<{ kind: "unrecorded" }>;
+
+export type Widening = Readonly<{
+  kind: "widened";
+  graph: TaskGraph;
+  audit: PendingReopeningRescopeAudit;
+  ended: ReopenScopeKind;
+  owed: readonly ProofObligation["kind"][];
+  start: WideningStart;
+}>;
+
 export type ReopeningRescope =
   /** The Task now carries the scope and its pending Proof: persist `graph`, which appends `audit`. */
   | Readonly<{ kind: "rescoped"; graph: TaskGraph; audit: PendingReopeningRescopeAudit; scope: RescopedScope }>
-  /**
-   * The Task's scope ended and it owes the Proof its policy derives: persist
-   * `graph`, which appends `audit`. `changedFiles` are the scope's
-   * implementation files its last judged attempt left changed: a test of such
-   * a change starts green, so it shows the next attempt no red.
-   */
-  | Readonly<{ kind: "widened"; graph: TaskGraph; audit: PendingReopeningRescopeAudit; ended: ReopenScopeKind; changedFiles: readonly string[] }>
+  /** The Task's `ended` scope is gone and it owes `owed`, the Proof its policy derives: persist `graph`, which appends `audit`. */
+  | Widening
   /** This exact re-scope already committed and still stands: nothing to write. */
   | Readonly<{ kind: "already-rescoped"; audit: PendingReopeningRescopeAudit }>;
 
@@ -179,7 +201,7 @@ export function parseReopeningRescopeArgs(args: readonly string[]): DomainResult
     return fail("--needs must be comments or refactor, to narrow a pending reopening, or implementation, to widen a scoped one" +
       (rawNeeds === undefined ? "" : `, not '${rawNeeds}'`));
   }
-  const scoped = rescopeNeedsRequest(needs, values.get("--runs-root"));
+  const scoped = needsRequest(needs, values.get("--runs-root"));
   if (!scoped.ok) return fail(scoped.error);
   const reason = values.get("--reason")?.trim();
   if (reason === undefined || reason.length === 0) return fail(`--reason must say why the Finding needs ${needs === "comments" ? "comments only" : FIX[needs]}`);
@@ -193,18 +215,6 @@ const FIX: Readonly<Record<RescopeNeeds, string>> = freeze({
   refactor: "a refactor",
   implementation: "an implementation change",
 });
-
-/** `--needs` with its `--runs-root`, by Task Reopening's one rule (`needsRequest`), narrowed to the re-scopable needs. */
-function rescopeNeedsRequest(
-  needs: RescopeNeeds,
-  runsRoot: string | undefined,
-): DomainResult<RescopeNeedsRequest, string> {
-  const scoped = needsRequest(needs, runsRoot);
-  if (!scoped.ok) return scoped;
-  const request = scoped.value;
-  if (request.needs === "comments") return freeze({ ok: true as const, value: freeze({ needs: "comments" as const, runsRoot: request.runsRoot }) });
-  return freeze({ ok: true as const, value: freeze({ needs: needs === "implementation" ? "implementation" as const : "refactor" as const }) });
-}
 
 /** What a printed re-scope names: a request, or one whose task id and operands are the operator's to fill in. */
 type PrintedRescope = Readonly<{ wave: number; taskId: string; reason: string }> & RescopeNeedsRequest;
@@ -245,6 +255,27 @@ export function wideningNote(task: Pick<Task, "id" | "wave" | "reopen_scope">): 
   });
   return `${task.id}'s retry is under the same ${reopenScopeKind(task.reopen_scope)} reopening. If the attempt showed that the Finding needs ` +
     `an implementation change the scope forbids, widen it before dispatching, which spends no attempt: ${widening}`;
+}
+
+const CONTINUED_RED = " It runs a failing test before its first implementation write: the one an earlier attempt left failing, or a new one.";
+
+/** Where a widened Task's next attempt gets its red from (I6), and what a change already made means for it. */
+const wideningRed = (start: WideningStart, isolated: boolean): string => match(start)
+  .with({ kind: "unattempted" }, () => " It runs a failing test before its first implementation write.")
+  .with({ kind: "judged" }, ({ changedFiles }) => `${CONTINUED_RED}${changedFiles.length === 0
+    ? ""
+    : ` Its last attempt already changed ${changedFiles.join(", ")}, so a test of that change starts green and shows no red: have the next ` +
+      `attempt add a test that fails against the changed code${isolated ? "" : ", or undo that change before you dispatch"}.`}`)
+  .with({ kind: "unrecorded" }, () => `${CONTINUED_RED} Whether earlier attempts changed the implementation is not on record: check before you ` +
+    "dispatch, because a test of a change already made starts green and shows no red.")
+  .exhaustive();
+
+/** What the operator is told of a committed widening: what the next attempt may change, owes and starts from. */
+export function wideningReport({ graph, audit: { wave, taskId, reopening }, ended, owed, start }: Widening): string {
+  const red = owed.includes("red-then-green") ? wideningRed(start, isolatesAttempts(graph.verification_manifest)) : "";
+  return `Wave ${wave}: ${taskId}'s ${ended} reopening ${reopening} is widened to a full re-implementation. Its next attempt may change ` +
+    `every file of its file list and owes ${owed.join(", ")}.${red} Its attempt history, failure and owed retry are kept. ` +
+    `Run helper orchestration brief --task ${taskId} to dispatch it.`;
 }
 
 /**
@@ -294,8 +325,6 @@ function repeatedRescope(graph: TaskGraph, request: ReopeningRescopeRequest): Pe
     audit.wave === request.wave && audit.taskId === request.taskId && audit.reopening === standing.reopening);
   return latest?.needs === request.needs && latest.reason === request.reason ? latest : undefined;
 }
-
-type PendingTask = Extract<Task, Readonly<{ status: "pending" }>>;
 
 /** `task` as the pending, unattested Task of `wave` any re-scope to `needs` starts from, or why it is not one. */
 function pendingTaskOf(task: Task, wave: number, needs: RescopeNeeds): DomainResult<PendingTask, ReopeningRescopeRefusal> {
@@ -368,12 +397,23 @@ function rescopedScope(
     : refactorTargetScope(graph, task, reopening, fallback);
 }
 
-/** The scope's implementation files `task`'s last judged attempt left changed, as its Proof records them. */
-const changedScopeFiles = ({ proof }: PendingTask): readonly string[] => proof.results.flatMap((result) => match(result)
-  .with({ state: "failed", failure: { kind: P.union("implementation-files-changed", "implementation-changes-beyond-comments") } },
-    ({ failure }) => failure.artifacts)
-  .with({ state: "satisfied", evidence: { kind: "implementation-changed" } }, ({ evidence }) => evidence.changed)
-  .otherwise(() => []));
+type ProofResult = PendingTask["proof"]["results"][number];
+
+/** How a Proof under each scope records the implementation files its attempt left changed: the files, or none when `result` records no such change. */
+const CHANGED_FILES: Readonly<Record<ReopenScopeKind, (result: ProofResult) => readonly string[]>> = freeze({
+  "tests-only": (result) => result.state === "failed" && result.failure.kind === "implementation-files-changed" ? result.failure.artifacts : [],
+  "comments-only": (result) => result.state === "failed" && result.failure.kind === "implementation-changes-beyond-comments" ? result.failure.artifacts : [],
+  refactor: (result) => result.state === "satisfied" && result.evidence.kind === "implementation-changed" ? result.evidence.changed : [],
+});
+
+/** What the attempt after `task`'s widening starts from, by its receipts and the Proof the ended scope left it. */
+function wideningStart({ proof, implementation_attempt_history: history = [] }: PendingTask, ended: ReopenScopeKind): WideningStart {
+  const last = history.at(-1)?.transition;
+  if (last === undefined || last === "implemented") return { kind: "unattempted" };
+  return last === "retry-required" && proof.state === "failed"
+    ? { kind: "judged", changedFiles: proof.results.flatMap(CHANGED_FILES[ended]) }
+    : { kind: "unrecorded" };
+}
 
 /** `graph` with `task` re-scoped as `rescoped` and the re-scope recorded by `audit`. */
 const recordedRescope = (graph: TaskGraph, rescoped: Task, audit: PendingReopeningRescopeAudit): TaskGraph => freeze({
@@ -388,22 +428,25 @@ const rescopeAudit = ({ wave, taskId, needs, reason }: ReopeningRescopeRequest, 
 
 /** Widen `task`'s scoped reopening to a full re-implementation (ADR-0189), or refuse a Task with no scope in force. */
 function widenedReopening(graph: TaskGraph, task: PendingTask, request: ReopeningRescopeRequest): DomainResult<ReopeningRescope, ReopeningRescopeRefusal> {
-  const standing = reopenScopeStanding(graph, task);
-  if (standing.kind !== "in-force") {
-    return refuse("not-scoped", `${task.id} carries no reopen scope to widen: its next attempt is a full implementation already`);
-  }
+  // First: an escalated Task has no scope either, and its operator must hear of the remediation it awaits.
   const stuck = lineageRefusal(graph, task);
   if (stuck !== null) return stuck;
-  const audit = rescopeAudit(request, standing.reopening);
-  const widened = withoutReopenScope(task, redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []));
+  const scope = task.reopen_scope;
+  if (scope === undefined) {
+    return refuse("not-scoped", `${task.id} carries no reopen scope to widen: its next attempt is a full implementation already`);
+  }
+  const audit = rescopeAudit(request, scope.reopening);
+  const ended = reopenScopeKind(scope);
+  const widened = pendingWithoutScope(task, redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []));
   return freeze({
     ok: true as const,
     value: freeze({
       kind: "widened" as const,
       graph: recordedRescope(graph, widened, audit),
       audit,
-      ended: reopenScopeKind(standing.scope),
-      changedFiles: changedScopeFiles(task),
+      ended,
+      owed: [...new Set(widened.proof.obligations.map(({ kind }) => kind))],
+      start: wideningStart(task, ended),
     }),
   });
 }

@@ -6,8 +6,11 @@
  * widening, and what operators are told.
  */
 import { describe, expect, it } from "vitest";
-import { redThenGreenDuty, type IncomingImplementationEvidence } from "../../src/core/implementation-application";
+import { environmentFault } from "../../src/core/attempt-fault";
+import { redThenGreenDuty, settleAttemptFault, type IncomingImplementationEvidence } from "../../src/core/implementation-application";
 import { redThenGreenScope } from "../../src/core/proof-obligations";
+import { judgeRedThenGreen } from "../../src/core/red-then-green";
+import type { TestFileResult } from "../../src/core/red-then-green-types";
 import { REOPEN_NEEDS } from "../../src/core/reopen-scope";
 import { withoutReopenScope } from "../../src/core/reopen-scope-end";
 import { endedScopeHint, reopenScopeStanding } from "../../src/core/reopen-scope-standing";
@@ -15,20 +18,29 @@ import {
   parseReopeningRescopeArgs,
   rescopePendingReopening,
   wideningNote,
+  wideningReport,
   type ReopeningRescope,
   type ReopeningRescopeRefusal,
 } from "../../src/core/reopening-rescope";
 import { retroFacts } from "../../src/core/retro-facts";
 import { renderWaveDigest } from "../../src/core/retro-status";
+import { parseRunScope } from "../../src/core/run-scope";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
+import { engineRunTestEvidence, POPULATION_ADOPTION, testEvidencePolicyOf } from "../../src/core/test-evidence-authority";
+import { classifyDeclaredTaskFiles } from "../../src/core/test-file-classification";
+import type { Evidence } from "../../src/machine/types";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import { parseNewTestEvidence, type TaskGraph } from "../../src/types";
+import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { value } from "../fixtures/parse-result";
+import { failing, passing, report } from "../fixtures/red-then-green-status-fixtures";
 import {
+  attemptAuthority,
   attemptedReopening,
   byId,
   IMPL,
   remediatedEscalation,
+  registeredAttempt,
   REOPENED,
   reopeningGraph,
   reopeningOperations,
@@ -86,7 +98,8 @@ describe("rescopePendingReopening --needs implementation", () => {
     expect(before.reopen_baseline).toBeDefined();
 
     const outcome = widened(state);
-    expect(outcome).toMatchObject({ ended: "tests-only", changedFiles: [] });
+    expect(outcome).toMatchObject({ ended: "tests-only", owed: [...new Set(kinds(outcome.graph))], start: { kind: "judged", changedFiles: [] } });
+    expect(wideningReport(outcome)).toContain("It runs a failing test before its first implementation write: the one an earlier attempt left failing, or a new one. Its attempt history");
     expect(outcome.audit).toEqual({
       schemaVersion: 1, kind: "pending-reopening-rescoped", wave: 1, taskId: "T1", reopening: 0, needs: "implementation", reason: REASON,
     });
@@ -123,18 +136,62 @@ describe("rescopePendingReopening --needs implementation", () => {
   });
 
   it("widens a reopening not yet attempted, whose first attempt is then a full one", () => {
-    const { graph, changedFiles } = widened(reopenedFor("refactor"));
-    expect(changedFiles).toEqual([]);
+    const outcome = widened(reopenedFor("refactor"));
+    const { graph } = outcome;
+    expect(outcome.start).toEqual({ kind: "unattempted" });
+    expect(wideningReport(outcome)).toContain("It runs a failing test before its first implementation write. Its attempt history");
     expect(deriveTaskImplementationDispatch(byId(graph, "T1"), undefined))
       .toMatchObject({ kind: "dispatch", dispatch: { kind: "initial-implementation", promptAppendix: null } });
     expectLoads(graph);
   });
 
   it("names the implementation files the scoped attempt left changed", () => {
-    expect(widened(attemptedReopening(reopenedFor("tests"), 1, REOPENED, FIXED).state)).toMatchObject({ ended: "tests-only", changedFiles: [IMPL] });
+    expect(widened(attemptedReopening(reopenedFor("tests"), 1, REOPENED, FIXED).state)).toMatchObject({ ended: "tests-only", start: { kind: "judged", changedFiles: [IMPL] } });
     const greenMissing = { greenBaseline: { kind: "unproven", gap: { kind: "green-missing", untrustedOnly: false } } } as const;
     expect(widened(attemptedReopening(reopenedFor("refactor"), 1, REOPENED, FIXED, greenMissing).state))
-      .toMatchObject({ ended: "refactor", changedFiles: [IMPL] });
+      .toMatchObject({ ended: "refactor", start: { kind: "judged", changedFiles: [IMPL] } });
+  });
+
+  it("says so when what the last attempt changed was not judged under the scope", () => {
+    const unproven = attemptedReopening(reopenedFor("implementation"), 1, REOPENED, FIXED);
+    expect(unproven.transition.kind).toBe("retry-required");
+    const outcome = widened(narrowed(unproven.state));
+    expect(outcome.start).toEqual({ kind: "unrecorded" });
+    expect(wideningReport(outcome)).toContain("Whether earlier attempts changed the implementation is not on record: check before you dispatch");
+    // A blocked attempt keeps the Proof of the judged one before it, which says nothing of what the blocked one wrote.
+    const { state } = failingTestLeft();
+    const authority = attemptAuthority(state, 2, WITH_TEST);
+    const blocked = settleAttemptFault(
+      registeredAttempt(state, authority, WITH_TEST), authority, "2026-12-13T00:05:02.000Z" as never,
+      environmentFault("byte-observation-unavailable", "EACCES"), { kind: "read", events: [] },
+    );
+    if (blocked.kind !== "applied") throw new Error(`expected a settled block, got ${blocked.kind}`);
+    expect(blocked.transition.kind).toBe("infrastructure-blocked");
+    expect(widened(blocked.state).start).toEqual({ kind: "unrecorded" });
+  });
+
+  it("takes the test the scoped attempt left failing as the retry's red, by the judge settlement uses (ADR-0127)", () => {
+    const { graph } = widened(failingTestLeft().state);
+    const live = byId(registeredAttempt(graph, attemptAuthority(graph, 2, WITH_TEST), WITH_TEST), "T1");
+    const mode = value(engineRunTestEvidence(i6RunnerManifest(), POPULATION_ADOPTION));
+    const duty = redThenGreenDuty(live, graph.verification_manifest);
+    if (duty.kind !== "owed") throw new Error(`expected the order owed, got ${duty.kind}`);
+    const run = (impl: string, result: TestFileResult): Evidence => ({
+      kind: "TestRun", command: "run-tests", exit: result.failed, report: report([result]),
+      origin: {
+        kind: "engine-run", repositoryRoot: "/repo", manifestDigest: i6RunnerManifest().manifestDigest,
+        scope: parseRunScope({ kind: "steady", artifacts: [{ artifact: IMPL, snapshot: { kind: "sha256", digest: impl.repeat(64) } }] }),
+      },
+    });
+    const judged = (...events: readonly Evidence[]) =>
+      judgeRedThenGreen(events, classifyDeclaredTaskFiles(live, duty.testFiles), "/repo", false, testEvidencePolicyOf(mode, "/repo", live));
+    const write: Evidence = { kind: "FileWrite", path: IMPL, via: "tool" };
+    // The retry writes no test: attempt 1's fails over the bytes the retry began with, then passes over the fix.
+    const shown = judged(run("1", failing(TEST)), write, run("4", passing(TEST)));
+    expect(shown.kind).toBe("shown");
+    expect(judged(write, run("4", passing(TEST)))).toMatchObject({ kind: "unproven", gap: { kind: "red-missing" } });
+    const settled = attemptedReopening(graph, 2, WITH_TEST, FIXED, { redThenGreen: shown, newTests: parseNewTestEvidence(true, "1 new test") });
+    expect(settled.transition.kind).toBe("implemented");
   });
 
   it("answers a repeat without a write, also after the full attempt failed, and refuses another reason", () => {
@@ -191,6 +248,10 @@ describe("rescopePendingReopening --needs implementation", () => {
     return { ...state, tasks: state.tasks.map((task) => task.id === "T1" ? { ...task, implementation_retry_protocol: undefined } : task) };
   };
   const escalatedTests = () => attemptedReopening(failingTestLeft().state, 2, WITH_TEST, WITH_TEST, FAILING).state;
+  const remediatedTests = () => {
+    const state = escalatedTests();
+    return remediatedEscalation(state, byId(state, "T1").implementation_attempt_history?.at(-1)?.receiptId ?? "");
+  };
   const neverReopened = (): TaskGraph => {
     const { reopening_rescope_history: _none, task_reopening_history: _gone, ...state } = widened(reopenedFor("tests")).graph;
     return state;
@@ -199,7 +260,8 @@ describe("rescopePendingReopening --needs implementation", () => {
     ["an implemented Task", () => reopeningGraph(), "not-pending", "reopen-task --needs implementation"],
     ["a full reopening", () => reopenedFor("implementation"), "not-scoped", "carries no reopen scope to widen"],
     ["a pending Task no reopening named", neverReopened, "not-scoped", "a full implementation already"],
-    ["a scope an escalation ended", escalatedTests, "not-scoped", "a full implementation already"],
+    ["a scope an escalation ended, naming the remediation it awaits", escalatedTests, "lineage-not-dispatchable", "remediate it first"],
+    ["a scope an escalation ended, once remediated", remediatedTests, "not-scoped", "a full implementation already"],
     ["a scoped Task whose lineage derives no dispatch", inconsistentRetry, "lineage-not-dispatchable", "invalid-retry"],
   ])("refuses %s, changing nothing", (_name, build, kind, detail) => {
     const state = build();

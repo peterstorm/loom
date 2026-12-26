@@ -139,7 +139,7 @@ describe("rescope-reopening: what it refuses without touching state", () => {
       expect(first.report).toContain(
         "Wave 1: T1's tests-only reopening 0 is widened to a full re-implementation. Its next attempt may change every file of its file list and owes ",
       );
-      expect(first.report).toMatch(/owes [^.]*new-tests[^.]*red-then-green[^.]*\. A test the last attempt left failing is its red/);
+      expect(first.report).toMatch(/owes [^.]*new-tests[^.]*red-then-green[^.]*\. It runs a failing test before its first implementation write\. Its attempt history/);
       expect(first.report).not.toContain("starts green");
       const parsed = value(parseTaskGraph(JSON.parse(first.stored)));
       expect(byId(parsed, "T1").reopen_scope).toBeUndefined();
@@ -160,7 +160,7 @@ describe("rescope-reopening: what it refuses without touching state", () => {
 
     it("says what a red takes once the scoped attempt changed the implementation, by where that change lives", async () => {
       const changed = (state: TaskGraph) => attemptedReopening(state, 1, REOPENED, { ...REOPENED, [IMPL]: "4" }).state;
-      const started = "Its last judged attempt already changed src/order.ts, so a test of that change starts green and shows no red: " +
+      const started = "Its last attempt already changed src/order.ts, so a test of that change starts green and shows no red: " +
         "have the next attempt add a test that fails against the changed code";
       expect((await widenedTwice(changed(reopened()))).first.report).toContain(`${started}, or undo that change before you dispatch.`);
       const isolated = operatorManifest({ schemaVersion: 2, attemptWorktrees: { use: "on", ignoredFiles: [] } });

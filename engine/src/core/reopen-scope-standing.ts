@@ -74,8 +74,9 @@ export type UnpairedScopeGrant = Readonly<{ reopening: number; needs: RecordedRe
  * - `full`: the reopening granted no scope, or the operator widened the last
  *   one it granted, so the Task is a full re-implementation;
  * - `in-force`: the Task carries a scope;
- * - `ended-by-escalation`: every granted scope ended, each paired with an
- *   escalation of the reopening's own lineage; `needs` is the last granted;
+ * - `ended-by-escalation`: every granted scope ended, each that no widening
+ *   ended paired with an escalation of the reopening's own lineage; `needs` is
+ *   the last granted;
  * - `unaccounted`: the Task carries no scope, yet its reopening's lineage
  *   holds fewer escalations than the scopes it was granted.
  */
@@ -102,7 +103,7 @@ function latestReopeningOf(
 }
 
 /** What reopening `reopening` (whose audit is `audit`) did to `taskId`'s scope, in order: each scope it granted, and `implementation` for each widening. */
-export function scopeStepsOf(
+function scopeStepsOf(
   audit: Pick<TaskReopeningAudit, "needs">,
   reopening: number,
   taskId: string,
@@ -116,7 +117,22 @@ export function scopeStepsOf(
 }
 
 /** Whether a step of `scopeStepsOf` granted a scope: a widening ends one instead. */
-export const isScopeGrant = (step: ReopenNeeds | undefined): step is RecordedReopenNeeds => step !== undefined && step !== "implementation";
+const isScopeGrant = (step: ReopenNeeds | undefined): step is RecordedReopenNeeds => step !== undefined && step !== "implementation";
+
+/** What the last step of a reopening left a Task's scope as: never scoped, granted, or widened to a full re-implementation (ADR-0189). */
+export type LatestScope = Readonly<{ kind: "none" }> | Readonly<{ kind: "granted"; needs: RecordedReopenNeeds }> | Readonly<{ kind: "widened" }>;
+
+/** The scope reopening `reopening` (whose audit is `audit`) last gave `taskId`, by its own needs or a re-scope; whether an attempt has ended it since is `reopenScopeStanding`'s. */
+export function latestScopeOf(
+  audit: Pick<TaskReopeningAudit, "needs">,
+  reopening: number,
+  taskId: string,
+  rescopes: readonly PendingReopeningRescopeAudit[],
+): LatestScope {
+  const step = scopeStepsOf(audit, reopening, taskId, rescopes).at(-1);
+  if (step === undefined) return { kind: "none" };
+  return isScopeGrant(step) ? { kind: "granted", needs: step } : { kind: "widened" };
+}
 
 /** The grants of `steps` no widening ended, in order: each but one still in force ended by an escalation. */
 const unwidenedGrants = (steps: readonly ReopenNeeds[]): readonly RecordedReopenNeeds[] =>
@@ -178,10 +194,10 @@ export function reopenScopeStanding(graph: ReopenScopeGraph, task: ReopenScopeTa
   if (task.reopen_scope !== undefined) return { kind: "in-force", reopening: task.reopen_scope.reopening, scope: task.reopen_scope };
   const latest = latestReopeningOf(graph.task_reopening_history ?? [], task.wave, task.id);
   if (latest === null) return { kind: "not-reopened" };
-  const needs = scopeStepsOf(latest.audit, latest.index, task.id, graph.reopening_rescope_history ?? []).at(-1);
-  if (!isScopeGrant(needs)) return { kind: "full", reopening: latest.index };
+  const scope = latestScopeOf(latest.audit, latest.index, task.id, graph.reopening_rescope_history ?? []);
+  if (scope.kind !== "granted") return { kind: "full", reopening: latest.index };
   const unpaired = unpairedScopeGrant(graph, task, "every-grant");
-  return unpaired === null ? { kind: "ended-by-escalation", reopening: latest.index, needs } : { kind: "unaccounted", ...unpaired };
+  return unpaired === null ? { kind: "ended-by-escalation", reopening: latest.index, needs: scope.needs } : { kind: "unaccounted", ...unpaired };
 }
 
 /**

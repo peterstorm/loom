@@ -11,22 +11,25 @@ import type { RedThenGreenScope } from "./proof-obligations";
 import { pendingProofUnder } from "./task-pending-proof";
 import type { Task } from "../types";
 
+export type PendingTask = Extract<Task, Readonly<{ status: "pending" }>>;
+
 /**
- * `task` without its reopen scope, or `task` itself when it carries none. A
- * Task still pending gets a fresh pending Proof derived from its policy, era
- * and files, so it owes I6 unless it is a Test-File Task: its next attempt is
- * a full re-implementation. A Test-File Task instead gets its Test-File Task
- * Proof (ADR-0144), which is not a reopening's: it names no reopening and owes
- * no `implementation-files-unchanged`. Its receipts keep what failed.
+ * Pending `task` without its reopen scope: its next attempt is a full
+ * re-implementation. It gets a fresh pending Proof derived from its policy,
+ * era and files, so it owes I6 unless it is a Test-File Task. A Test-File Task
+ * instead gets its Test-File Task Proof (ADR-0144), which is not a
+ * reopening's: it names no reopening and owes no
+ * `implementation-files-unchanged`. Its receipts keep what failed.
  */
+export function pendingWithoutScope(task: PendingTask, scope: RedThenGreenScope) {
+  const { reopen_scope: _ended, reopen_baseline: _endedBaseline, ...rest } = task;
+  return { ...rest, status: "pending" as const, proof: pendingProofUnder(rest, scope), revalidation_required: true as const };
+}
+
+/** `task` once its scoped lineage settled: without its reopen scope, or `task` itself when it carries none. */
 export function withoutReopenScope(task: Task, scope: RedThenGreenScope): Task {
   if (task.reopen_scope === undefined) return task;
+  if (task.status === "pending") return pendingWithoutScope(task, scope);
   const { reopen_scope: _ended, reopen_baseline: _endedBaseline, ...rest } = task;
-  if (task.status !== "pending") return rest;
-  return {
-    ...rest,
-    status: "pending",
-    proof: pendingProofUnder(rest, scope),
-    revalidation_required: true,
-  };
+  return rest;
 }

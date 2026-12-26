@@ -20,11 +20,11 @@ import { observeTaskGraphProjectBoundary } from "../../config";
 import {
   parseReopeningRescopeArgs,
   rescopePendingReopening,
+  wideningReport,
   type ReopeningRescope,
   type ReopeningRescopeRefusal,
 } from "../../core/reopening-rescope";
 import type { RescopeNeeds } from "../../core/reopen-scope";
-import { isolatesAttempts } from "../../core/verification-manifest";
 import type { HookResult } from "../../types";
 import { resolveBaseDirectory } from "../../utils/no-follow-fs";
 import { observeCommentScope } from "./comment-scope-observation";
@@ -40,35 +40,12 @@ class RescopeRefused extends Error {
   }
 }
 
-type Widening = Extract<ReopeningRescope, { kind: "widened" }>;
-
 const RESCOPED_TO: Readonly<Record<RescopeNeeds, string>> = Object.freeze({
   comments: "comments only", refactor: "a refactor", implementation: "a full re-implementation",
 });
 
-/** Where a widened Task's next attempt gets its red from, or nothing when it owes none: a change already made has no red of its own left to show. */
-function wideningRed({ graph, changedFiles }: Widening, owed: readonly string[]): string {
-  if (!owed.includes("red-then-green")) return "";
-  const red = " A test the last attempt left failing is its red: it runs that test before its first implementation write.";
-  if (changedFiles.length === 0) return red;
-  const undo = isolatesAttempts(graph.verification_manifest) ? "" : ", or undo that change before you dispatch";
-  return `${red} Its last judged attempt already changed ${changedFiles.join(", ")}, so a test of that change starts green and shows no red: ` +
-    `have the next attempt add a test that fails against the changed code${undo}.`;
-}
-
-/** A committed widening: what the next attempt may change and owes. */
-function wideningMessage(widening: Widening): string {
-  const { wave, taskId, reopening } = widening.audit;
-  const obligations = widening.graph.tasks.flatMap(({ id, proof }) => id === taskId ? proof?.obligations ?? [] : []);
-  const owed = [...new Set(obligations.map(({ kind }) => kind))];
-  return `Wave ${wave}: ${taskId}'s ${widening.ended} reopening ${reopening} is widened to a full re-implementation. Its next attempt may change ` +
-    `every file of its file list and owes ${owed.join(", ")}.${wideningRed(widening, owed)} Its attempt history, failure and owed retry are kept. ` +
-    "Run helper orchestration brief " +
-    `--task ${taskId} to dispatch it.\n`;
-}
-
 function outcomeMessage(outcome: ReopeningRescope): string {
-  if (outcome.kind === "widened") return wideningMessage(outcome);
+  if (outcome.kind === "widened") return `${wideningReport(outcome)}\n`;
   const { wave, taskId, reopening, needs } = outcome.audit;
   const scopeName = RESCOPED_TO[needs];
   if (outcome.kind === "already-rescoped") {

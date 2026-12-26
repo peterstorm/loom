@@ -271,6 +271,8 @@ describe("reopenImplementedTasks --needs comments", () => {
     expect(appendix).toContain("`implementation-changes-beyond-comments`");
     expect(appendix).toContain("2. your tests pass, by your final verification run (regression).");
     expect(appendix).toContain("No red-then-green order and no new test is owed");
+    // An attempt that changes nothing settles, so the report is what says that the Finding needs more.
+    expect(appendix).toContain("send a `scope-need` Problem Report that says so, and stop");
     expect(appendix).toContain(`- \`${IMPL}\` (comments only)`);
     expect(appendix).toContain(`Test files (yours to change):\n- \`${TEST}\``);
   });
@@ -561,6 +563,17 @@ describe("a comments-only attempt from reopening to settlement", () => {
     const reverted = settle(registered(retry.state, second, after), second,
       observedBytes(registered(retry.state, second, after), after, { ...REVIEWED, [IMPL]: HEADER_FIX }));
     expect(reverted.transition.kind).toBe("implemented");
+  });
+
+  it("widens after a code change, naming the file the attempt left changed (ADR-0189)", () => {
+    const { state } = settledAt({ ...REVIEWED, [IMPL]: CODE_EDIT });
+    const widening = value(parseReopeningRescopeArgs(["--wave", "1", "--task", "T1", "--needs", "implementation", "--reason", "the total is wrong"]));
+    const outcome = value(rescopePendingReopening(state, widening, undefined));
+    expect(outcome).toMatchObject({ kind: "widened", ended: "comments-only", start: { kind: "judged", changedFiles: [IMPL] } });
+    if (outcome.kind !== "widened") return;
+    expect(byId(outcome.graph, "T1").reopen_scope).toBeUndefined();
+    expect(kinds(byId(outcome.graph, "T1"))).toContain("red-then-green");
+    expectLoads(outcome.graph);
   });
 
   it("fails failing tests and keeps the scope", () => {
