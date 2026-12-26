@@ -12,9 +12,11 @@ import { frozenSourceFile } from "../../../../src/core/frozen-source-file";
 import { REVIEWER_PROTOCOL_V6 } from "../../../../src/core/reviewer-contract";
 import { classifyScope } from "../../../../src/core/scope-classification";
 import { deriveChangedPaths } from "../../../../src/handlers/helpers/programs/changed-paths";
-import { frozenScopeDiff, frozenScopeFiles, standalonePackets, standaloneReadCoverageStart } from "../../../../src/handlers/helpers/programs/standalone-requests";
+import { frozenScopeDiff, frozenScopeFile, frozenScopeFiles, standalonePackets, standaloneReadCoverageStart } from "../../../../src/handlers/helpers/programs/standalone-requests";
+import { parseCanonicalRepositoryRoot } from "../../../../src/utils/workspace-digest";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
 import { committedRepository, git, gitResult, headOf } from "../../../fixtures/git-repository";
+import { value } from "../../../fixtures/parse-result";
 
 const BINARY = Uint8Array.from([0xff, 0xfe, 0x00]);
 const previousCwd = process.cwd();
@@ -70,6 +72,8 @@ describe("the frozen scope of a standalone review", () => {
     mkdirSync("gone.ts");
     git(repository, ["update-index", "--cacheinfo", `160000,${"a".repeat(40)},gone.ts`]);
     expect(() => frozenScopeFiles(["gone.ts"], since())).toThrow("no review can read gone.ts: it is a submodule");
+    process.chdir(previousCwd);
+    expect(frozenScopeFile("gone.ts", since(), value(parseCanonicalRepositoryRoot(repository)))).toEqual({ ok: false, error: "it is a submodule" });
   });
 
   it("obliges a change against its baseline with the untouched files whole, and a plan design review's documents whole", () => {
