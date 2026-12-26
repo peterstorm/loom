@@ -117,9 +117,10 @@ describe("helper reconcile-implementation-proof", () => {
   });
 
   it("reads no baseline of such a Task: an attestation whose failed attempt left none does not stop the reconcile", () => {
-    const run = reconcile(unproven({ ...FAILED, implementation_attestation: true }), ISOLATED);
-    expect(run.stderr).toContain(LINES.notInstalled);
-    expect(run.proof).toBe("failed");
+    const policy = { regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } } as const;
+    // Without a stored Proof the State File derives the one an attestation owes.
+    const run = reconcile(unproven({ ...FAILED, implementation_attestation: true, new_tests_required: undefined, verification_policy: policy, proof: undefined }), ISOLATED);
+    expect(run.stderr).toContain("proof=pending, left to its attempt: its last attempt was not implemented");
   });
 
   it("refuses a recovery packet for such a Task instead of dropping it, and changes nothing", () => {
