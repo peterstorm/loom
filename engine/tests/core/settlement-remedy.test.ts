@@ -22,7 +22,10 @@ import {
   type AppliedSettlement,
   type SettledTransition,
 } from "../../src/core/settlement-remedy";
+import { wideningNote } from "../../src/core/reopening-rescope";
+import type { TaskGraph } from "../../src/types";
 import { frozenDocument } from "../fixtures/manifest-documents";
+import { attemptedReopening, byId, REOPENED, reopeningGraph, reopeningOperations, reopenRequest } from "../fixtures/scoped-reopening";
 import type { DistillBaselineObservation } from "../../src/core/distill-baseline";
 import type { NonEmpty } from "../../src/core/orchestration-contract";
 import { DISTILL_VERIFICATION_POLICY } from "../../src/core/verification-policy";
@@ -77,6 +80,17 @@ describe("settlementRemedy", () => {
   it("names nothing after an implemented settlement or a judged retry: the lineage simply goes on", () => {
     expect(settlementRemedy("T1", settle([], 1, 1, completed(true, 1)))).toBeNull();
     expect(settlementRemedy("T1", settle([], 1, 2, completed(false, 2)))).toBeNull();
+  });
+
+  it("tells a judged retry under a reopen scope how to widen it, and a full one nothing (ADR-0189)", () => {
+    const scoped = reopeningOperations(reopenRequest("tests", ["T1"], "a Finding")).committed(reopeningGraph());
+    const settledAs = (state: TaskGraph, semanticAttempt: 1 | 2 = 1) => attemptedReopening(state, semanticAttempt, REOPENED, REOPENED);
+    const retry = settledAs(scoped);
+    const note = wideningNote(byId(retry.state, "T1"));
+    expect(note).toContain("--needs 'implementation'");
+    expect(remedyApplied("T1", { ...applied(retry.transition), state: retry.state })).toBe(note);
+    const escalation = settledAs(retry.state, 2);
+    expect(remedyApplied("T1", { ...applied(escalation.transition), state: escalation.state })).not.toContain("rescope-reopening");
   });
 
   it("names the remedy of a judged retry that records attestation drift: the lineage projection escalates it", () => {

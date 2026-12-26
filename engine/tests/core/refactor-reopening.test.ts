@@ -20,21 +20,12 @@ import fc from "fast-check";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { DeclaredArtifactBaseline } from "../../src/core/artifact-baseline";
 import type { GreenBaselineObservation } from "../../src/core/green-baseline";
 import {
-  buildTaskLocalByteObservation,
   environmentBlockDetail,
-  NO_ENGINE_SKELETONS,
   redThenGreenDuty,
-  settleObservedImplementation,
-  type TaskLocalByteObservation,
 } from "../../src/core/implementation-application";
-import { armImplementationAttestation, remediateImplementationEscalation } from "../../src/core/implementation-lifecycle";
-import {
-  createImplementationAttemptAuthority,
-  type ImplementationAttemptAuthority,
-} from "../../src/core/implementation-completion";
+import { armImplementationAttestation } from "../../src/core/implementation-lifecycle";
 import {
   deriveProofObligations,
   evaluateProofObligations,
@@ -85,7 +76,7 @@ import { attemptOnlySettlement, reconcileTaskFromStoredEvidence } from "../../sr
 import { remediateOperation } from "../../src/handlers/helpers/remediate-implementation-escalation";
 import { AGENT_COMMAND_ORIGIN, type Evidence } from "../../src/machine/types";
 import { parseStoredTask, parseTaskGraph } from "../../src/state-file-wire";
-import { NEW_TEST_EVIDENCE_NOT_WRITTEN, parseNewTestEvidence, type Task, type TaskGraph, type TaskTestResult } from "../../src/types";
+import { parseNewTestEvidence, type Task, type TaskGraph, type TaskTestResult } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { contract, surface } from "../fixtures/contract-status-fixtures";
 import { renderI6Brief } from "../fixtures/i6-brief";
@@ -94,21 +85,29 @@ import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { value } from "../fixtures/parse-result";
 import { preI6Graph, preI6Implemented } from "../fixtures/pre-i6-graph";
 import {
+  attemptAuthority as authority,
+  attemptedReopening,
   byId,
   expectScopedRoundTrip,
   FILES,
   IMPL,
   implemented,
   NEW_TESTS_WAIVED,
+  observedAttemptBytes as observedBytes,
   parseWithStoredTask,
+  registeredAttempt as registered,
+  remediatedEscalation as remediated,
+  REOPENED,
   reopeningGraph,
   reopeningOperations,
   reopenRequest,
   roundTrip,
   satisfiedUnder,
+  snapshotOf as snapshot,
   stateDocument,
   storedScopeOf,
   TEST,
+  type Bytes,
 } from "../fixtures/scoped-reopening";
 import { distillTaskFixture, fileOf } from "../fixtures/task-lifecycle";
 
@@ -470,73 +469,11 @@ describe("the State File proves a refactor Task", () => {
 
 // --- The attempt lifecycle: registration, settlement, the end of the scope ---
 
-type Bytes = Readonly<Record<string, string>>;
-const REOPENED: Bytes = { [IMPL]: "1", [TEST]: "2" };
 const REFACTORED: Bytes = { ...REOPENED, [IMPL]: "3" };
-const snapshot = (bytes: Bytes): readonly DeclaredArtifactBaseline[] =>
-  FILES.map((artifact) => ({ artifact, snapshot: { kind: "sha256" as const, digest: (bytes[artifact] ?? "0").repeat(64) } }));
 
-function authority(state: TaskGraph, semanticAttempt: 1 | 2, before: Bytes): ImplementationAttemptAuthority {
-  return value(createImplementationAttemptAuthority({
-    taskId: "T1", wave: 1, semanticAttempt, reservationId:
-      `refactor-${semanticAttempt}-${state.task_reopening_history?.length ?? 0}-${byId(state, "T1").implementation_attempt_history?.length ?? 0}`,
-    headSha: "a".repeat(40), reservedAt: `2026-12-13T00:00:0${semanticAttempt}.000Z`,
-    taskScopeBaseline: snapshot(before), dirtySetBaseline: [],
-  }));
-}
-
-/** `state` with T1's attempt registered over `before`, as registration writes it. */
-function registered(state: TaskGraph, attempt: ImplementationAttemptAuthority, before: Bytes): TaskGraph {
-  return {
-    ...state,
-    executing_tasks: ["T1"],
-    tasks: state.tasks.map((task) => task.id !== "T1" ? task : {
-      ...registerTaskExecutionBaseline(task, attempt.headSha, snapshot(before), snapshot(before), []),
-      active_implementation_attempt: attempt,
-      implementation_retry_protocol: 2,
-      implementation_retry_history_start: 0,
-      reserved_at: attempt.reservedAt,
-    }),
-  };
-}
-
-/** What the shell observes of T1's registered attempt, which left the files at `after`. */
-function observedBytes(state: TaskGraph, before: Bytes, after: Bytes): TaskLocalByteObservation {
-  const t1 = byId(state, "T1");
-  return buildTaskLocalByteObservation({
-    attemptBaseline: snapshot(before),
-    currentAttemptScope: snapshot(after),
-    proofBaseline: t1.artifact_baseline,
-    currentProofScope: snapshot(after),
-    ...(t1.reopen_baseline === undefined ? {} : { reopenScope: { baseline: t1.reopen_baseline, current: snapshot(after) } }),
-    parserModifiedPaths: FILES.filter((file) => before[file] !== after[file]),
-    priorAttributedPaths: [],
-    repositoryChangedPaths: [],
-    siblingOwnedPaths: [],
-    engineSkeletons: NO_ENGINE_SKELETONS,
-  });
-}
-
-function settle(state: TaskGraph, attempt: ImplementationAttemptAuthority, bytes: TaskLocalByteObservation, greenBaseline?: GreenBaselineObservation) {
-  const result = settleObservedImplementation(
-    state, attempt, `2026-12-13T00:05:0${attempt.semanticAttempt}.000Z` as never,
-    {
-      taskCompleted: true, contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" }, newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN,
-      testResult: { verdict: "trusted-pass" }, ...(greenBaseline === undefined ? {} : { greenBaseline }),
-    },
-    TRUSTED_LEDGER_ONLY_POLICY,
-    bytes,
-  );
-  if (result.kind !== "applied") throw new Error(`expected an applied settlement, got ${result.kind}`);
-  return result;
-}
-
-/** T1's attempt `semanticAttempt` registered over `before` in `state` and settled at `after` under `greenBaseline`. */
-function attempted(state: TaskGraph, semanticAttempt: 1 | 2, before: Bytes, after: Bytes, greenBaseline?: GreenBaselineObservation) {
-  const attempt = authority(state, semanticAttempt, before);
-  const live = registered(state, attempt, before);
-  return settle(live, attempt, observedBytes(live, before, after), greenBaseline);
-}
+/** T1's attempt `semanticAttempt` over `before` in `state`, settled at `after` under `greenBaseline`. */
+const attempted = (state: TaskGraph, semanticAttempt: 1 | 2, before: Bytes, after: Bytes, greenBaseline?: GreenBaselineObservation) =>
+  attemptedReopening(state, semanticAttempt, before, after, greenBaseline === undefined ? {} : { greenBaseline });
 
 describe("a refactor attempt from reopening to settlement", () => {
   it("captures the reopen baseline at the first registration and keeps it on later ones", () => {
@@ -710,7 +647,7 @@ describe("parseReopeningRescopeArgs --needs refactor", () => {
 
   it.each([
     [["--wave", "1", "--task", "T1", "--needs", "refactor", "--runs-root", "r", "--reason", "x"], "--runs-root is read only with --needs comments"],
-    [["--wave", "1", "--task", "T1", "--needs", "tests", "--reason", "x"], "--needs must be comments or refactor"],
+    [["--wave", "1", "--task", "T1", "--needs", "tests", "--reason", "x"], "--needs must be comments or refactor, to narrow a pending reopening, or implementation, to widen a scoped one, not 'tests'"],
     [["--wave", "1", "--task", "T1", "--needs", "refactor", "--reason", " "], "--reason must say why the Finding needs a refactor"],
   ] as const)("refuses %j", (args, problem) => {
     expect(parseReopeningRescopeArgs(args)).toMatchObject({ ok: false, error: expect.stringContaining(problem) });
@@ -787,15 +724,6 @@ function escalatedFrom(state: TaskGraph): Readonly<{ state: TaskGraph; receiptId
   const escalated = attempted(retry.state, 2, REOPENED, REOPENED, SHOWN);
   if (escalated.transition.kind !== "escalation-required") throw new Error(`expected an escalation, got ${escalated.transition.kind}`);
   return { state: escalated.state, receiptId: escalated.transition.receipt.receiptId };
-}
-
-/** `state` with T1's terminal escalation `receiptId` remediated, as `helper orchestration remediate` writes it. */
-function remediated(state: TaskGraph, receiptId: string): TaskGraph {
-  const command = remediateImplementationEscalation(byId(state, "T1"), {
-    executing: false, terminalReceiptId: receiptId, observedAt: "2026-12-13T00:09:00.000Z",
-  });
-  if (!command.ok) throw new Error(`expected a remediation, got ${command.error.kind}`);
-  return { ...state, tasks: state.tasks.map((task) => task.id === "T1" ? command.value.task : task) };
 }
 
 /** A refactor reopening whose scope ended by escalation, remediated: the fresh attempt is a full re-implementation. */
@@ -1009,7 +937,7 @@ describe("the State File proves a refactor re-scope", () => {
     expect(parseTaskGraph({ ...raw, reopening_rescope_history: raw.reopening_rescope_history.map((audit) => ({ ...audit, needs: "comments" })) }))
       .toMatchObject({ ok: false, error: expect.stringContaining("nor was re-scoped to a refactor for this Task") });
     expect(parseTaskGraph({ ...raw, reopening_rescope_history: raw.reopening_rescope_history.map((audit) => ({ ...audit, needs: "tests" })) }))
-      .toMatchObject({ ok: false, error: expect.stringContaining('needs must be "comments" or "refactor"') });
+      .toMatchObject({ ok: false, error: expect.stringContaining('needs must be "implementation", "comments" or "refactor"') });
   });
 });
 

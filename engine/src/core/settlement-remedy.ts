@@ -12,6 +12,10 @@
  * how to go on when that was right: mark those files, then attest where the
  * attempts share a tree, or dispatch again where each has its own (ADR-0174).
  *
+ * A scoped reopening whose attempt owes a retry is told how to widen it, for
+ * when the work showed that the Finding needs a change the scope forbids
+ * (ADR-0189).
+ *
  * A distill pass that started from red code is told whose files fail and how
  * to reopen the Task whose code is wrong (ADR-0177).
  *
@@ -35,6 +39,7 @@ import { samePlanPath } from "./plan-path-match";
 import type { CollectedReports } from "./problem-report-collection";
 import { settledReportsNotice, type ProblemReportLog } from "./problem-report-state";
 import { isAttestationDriftFailureKind } from "./proof-obligations";
+import { wideningNote } from "./reopening-rescope";
 import { quoteShellArgument } from "./shell-quoting";
 import { isolatesAttempts } from "./verification-manifest";
 
@@ -130,6 +135,10 @@ function redBaselineRemedy(taskId: string, state: AppliedSettlement["state"], ju
     `once it is implemented, dispatch ${taskId} again`;
 }
 
+/** How to widen the scoped reopening Task `taskId` still carries, or null when it carries none. */
+const wideningRemedy = (taskId: string, state: AppliedSettlement["state"]): string | null =>
+  state.tasks.filter(({ id }) => id === taskId).map(wideningNote).at(0) ?? null;
+
 /**
  * The next step after `transition` settled Task `taskId`'s attempt, or null
  * when the lineage simply goes on (implemented, or a judged retry whose
@@ -137,7 +146,8 @@ function redBaselineRemedy(taskId: string, state: AppliedSettlement["state"], ju
  * attestation drift is terminal (the lineage projection escalates it), so it
  * names the remedy like every other escalation. A judged failure that is only
  * about files left as they were names their remedy too, and so does a distill
- * pass over a red baseline, after the remediation when it escalated.
+ * pass over a red baseline, after the remediation when it escalated. A judged
+ * retry under a reopen scope names its widening; an escalation ended the scope.
  */
 function outcomeRemedy(taskId: string, { state, transition }: AppliedSettlement): string | null {
   const escalated = ({ receipt }: SettledTransition): string =>
@@ -148,7 +158,7 @@ function outcomeRemedy(taskId: string, { state, transition }: AppliedSettlement)
   return match(transition)
     .with({ kind: "implemented" }, () => null)
     .with({ kind: "retry-required", basis: "judged" }, (retry) =>
-      retry.receipt.failureKinds.some(isAttestationDriftFailureKind) ? escalated(retry) : judgedRemedy(retry))
+      retry.receipt.failureKinds.some(isAttestationDriftFailureKind) ? escalated(retry) : judgedRemedy(retry) ?? wideningRemedy(taskId, state))
     .with({ kind: "retry-required", basis: "agent-fault" }, () =>
       `the agent's own fault consumed semantic attempt 1 of ${taskId}; its retry's appendix names the fault`)
     .with({ kind: "escalation-required", basis: "judged" }, (escalation) => {

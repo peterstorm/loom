@@ -272,7 +272,9 @@ function repeatOutcome(
   const recorded = reopeningNeedsOf(repeated);
   if (recorded !== request.needs) {
     return refuse("needs-conflict", `${repeated.reopenedTaskIds.join(", ")} already await the reopening that named ` +
-      `--needs ${recorded}; a reopening names one scope, so let that attempt settle (or escalate) before reopening for ${request.needs}`);
+      `--needs ${recorded}; a reopening names one scope, so ${request.needs === "implementation"
+        ? "widen a pending Task's with helper orchestration rescope-reopening --needs implementation"
+        : `let that attempt settle (or escalate) before reopening for ${request.needs}`}`);
   }
   const requested = namedFindings(request.grounds);
   if (!sameReopenedFindings(repeated.findings ?? [], requested)) {

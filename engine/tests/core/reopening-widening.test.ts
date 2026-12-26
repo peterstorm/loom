@@ -1,0 +1,247 @@
+/**
+ * A scoped reopening widens to a full re-implementation (ADR-0189, loom#395):
+ * `rescope-reopening --needs implementation` ends the scope in force, keeps
+ * the attempts and the owed retry, and records why. Pinned here: the decision
+ * and its refusals, the retry it leaves, what the State File accepts of a
+ * widening, and what operators are told.
+ */
+import { describe, expect, it } from "vitest";
+import { redThenGreenDuty, type IncomingImplementationEvidence } from "../../src/core/implementation-application";
+import { REOPEN_NEEDS } from "../../src/core/reopen-scope";
+import { endedScopeHint, reopenScopeStanding } from "../../src/core/reopen-scope-standing";
+import {
+  parseReopeningRescopeArgs,
+  rescopePendingReopening,
+  wideningNote,
+  type ReopeningRescope,
+  type ReopeningRescopeRefusal,
+} from "../../src/core/reopening-rescope";
+import { retroFacts } from "../../src/core/retro-facts";
+import { renderWaveDigest } from "../../src/core/retro-status";
+import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
+import { parseTaskGraph } from "../../src/state-file-wire";
+import { parseNewTestEvidence, type TaskGraph } from "../../src/types";
+import { value } from "../fixtures/parse-result";
+import {
+  attemptedReopening,
+  byId,
+  IMPL,
+  remediatedEscalation,
+  REOPENED,
+  reopeningGraph,
+  reopeningOperations,
+  reopenRequest,
+  roundTrip,
+  stateDocument,
+  TEST,
+} from "../fixtures/scoped-reopening";
+import { shownRedThenGreen } from "../fixtures/task-lifecycle";
+
+const REASON = "a duplicate provide is never refused";
+const { committed, refusal } = reopeningOperations(reopenRequest("tests", ["T1"], "cover the duplicate provide"));
+const reopenedFor = (needs: string): TaskGraph => committed(reopeningGraph(), reopenRequest(needs, ["T1"], "cover the duplicate provide"));
+const requestOf = (needs: string, reason = REASON, wave = 1, task = "T1") =>
+  value(parseReopeningRescopeArgs(["--wave", String(wave), "--task", task, "--needs", needs, "--reason", reason]));
+const WIDEN = requestOf("implementation");
+
+const rescoped = (state: TaskGraph, request = WIDEN): ReopeningRescope => {
+  const result = rescopePendingReopening(state, request, undefined);
+  if (!result.ok) throw new Error(`expected a re-scope, got ${result.error.kind}: ${result.error.message}`);
+  return result.value;
+};
+const widened = (state: TaskGraph, request = WIDEN) => {
+  const outcome = rescoped(state, request);
+  if (outcome.kind !== "widened") throw new Error(`expected a widening, got ${outcome.kind}`);
+  return outcome;
+};
+const narrowed = (state: TaskGraph): TaskGraph => {
+  const outcome = rescoped(state, requestOf("refactor"));
+  if (outcome.kind !== "rescoped") throw new Error(`expected a narrowing, got ${outcome.kind}`);
+  return outcome.graph;
+};
+const refused = (state: TaskGraph, request = WIDEN): ReopeningRescopeRefusal => {
+  const result = rescopePendingReopening(state, request, undefined);
+  if (result.ok) throw new Error(`expected a refusal, got ${result.value.kind}`);
+  return result.error;
+};
+const expectLoads = (state: TaskGraph): void => {
+  const parsed = roundTrip(state);
+  expect(parsed.ok, parsed.ok ? "" : parsed.error).toBe(true);
+};
+const kinds = (state: TaskGraph): readonly string[] => (byId(state, "T1").proof?.obligations ?? []).map(({ kind }) => kind);
+
+const WITH_TEST = { ...REOPENED, [TEST]: "3" };
+const FIXED = { ...WITH_TEST, [IMPL]: "4" };
+const FAILING: Partial<IncomingImplementationEvidence> = { testResult: { verdict: "trusted-fail" } };
+/** T1 reopened for tests only; its attempt left a test that fails on the code as it is. */
+const failingTestLeft = () => attemptedReopening(reopenedFor("tests"), 1, REOPENED, WITH_TEST, FAILING);
+
+describe("rescopePendingReopening --needs implementation", () => {
+  it("ends the scope a tests-only attempt outgrew, keeping its attempt, failure and owed retry", () => {
+    const { state, transition } = failingTestLeft();
+    expect(transition.kind).toBe("retry-required");
+    const before = byId(state, "T1");
+    expect(before.reopen_baseline).toBeDefined();
+
+    const outcome = widened(state);
+    expect(outcome).toMatchObject({ ended: "tests-only", changedFiles: [] });
+    expect(outcome.audit).toEqual({
+      schemaVersion: 1, kind: "pending-reopening-rescoped", wave: 1, taskId: "T1", reopening: 0, needs: "implementation", reason: REASON,
+    });
+    const after = byId(outcome.graph, "T1");
+    expect(after).not.toHaveProperty("reopen_scope");
+    expect(after).not.toHaveProperty("reopen_baseline");
+    expect(after).toMatchObject({
+      status: "pending", revalidation_required: true, retry_count: 1, failure_reason: before.failure_reason,
+      implementation_attempt_history: before.implementation_attempt_history,
+    });
+    expect(kinds(outcome.graph)).toEqual(expect.arrayContaining(["new-tests", "red-then-green"]));
+    expect(kinds(outcome.graph)).not.toContain("implementation-files-unchanged");
+    expect(redThenGreenDuty(after, outcome.graph.verification_manifest).kind).toBe("owed");
+    expect(byId(outcome.graph, "T2")).toEqual(byId(state, "T2"));
+    expect(reopenScopeStanding(outcome.graph, after)).toEqual({ kind: "full", reopening: 0 });
+    expectLoads(outcome.graph);
+
+    const derivation = deriveTaskImplementationDispatch(after, undefined);
+    if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
+    expect(derivation.dispatch.kind).toBe("retry-implementation");
+    expect(derivation.dispatch.promptAppendix).not.toContain("Tests-only reopening");
+  });
+
+  it("lets the retry settle by the fix, under the red-then-green the policy owes", () => {
+    const { graph } = widened(failingTestLeft().state);
+    const evidence = {
+      redThenGreen: shownRedThenGreen(IMPL),
+      newTests: parseNewTestEvidence(true, "1 new test"),
+    };
+    const done = attemptedReopening(graph, 2, WITH_TEST, FIXED, evidence);
+    expect(done.transition.kind).toBe("implemented");
+    expect(byId(done.state, "T1").status).toBe("implemented");
+    expectLoads(done.state);
+  });
+
+  it("widens a reopening not yet attempted, whose first attempt is then a full one", () => {
+    const { graph, changedFiles } = widened(reopenedFor("refactor"));
+    expect(changedFiles).toEqual([]);
+    expect(deriveTaskImplementationDispatch(byId(graph, "T1"), undefined))
+      .toMatchObject({ kind: "dispatch", dispatch: { kind: "initial-implementation", promptAppendix: null } });
+    expectLoads(graph);
+  });
+
+  it("names the implementation files the scoped attempt left changed", () => {
+    expect(widened(attemptedReopening(reopenedFor("tests"), 1, REOPENED, FIXED).state)).toMatchObject({ ended: "tests-only", changedFiles: [IMPL] });
+    const greenMissing = { greenBaseline: { kind: "unproven", gap: { kind: "green-missing", untrustedOnly: false } } } as const;
+    expect(widened(attemptedReopening(reopenedFor("refactor"), 1, REOPENED, FIXED, greenMissing).state))
+      .toMatchObject({ ended: "refactor", changedFiles: [IMPL] });
+  });
+
+  it("answers a repeat without a write, also after the full attempt failed, and refuses another reason", () => {
+    const outcome = widened(failingTestLeft().state);
+    expect(rescoped(outcome.graph)).toEqual({ kind: "already-rescoped", audit: outcome.audit });
+    expect(refused(outcome.graph, requestOf("implementation", "another reason"))).toMatchObject({ kind: "not-scoped" });
+    const escalated = attemptedReopening(outcome.graph, 2, WITH_TEST, WITH_TEST, FAILING);
+    expect(escalated.transition.kind).toBe("escalation-required");
+    expect(rescoped(escalated.state)).toEqual({ kind: "already-rescoped", audit: outcome.audit });
+  });
+
+  it("frees the reopening for another scope with no escalation between, and widens that one too", () => {
+    const refactor = narrowed(widened(reopenedFor("tests")).graph);
+    expect(byId(refactor, "T1").reopen_scope).toMatchObject({ needs: "refactor", reopening: 0 });
+    expectLoads(refactor);
+    // The first widening is no longer the last word, so the same request widens again instead of answering a repeat.
+    const again = widened(refactor);
+    expect(again.graph.reopening_rescope_history?.map(({ needs }) => needs)).toEqual(["implementation", "refactor", "implementation"]);
+    expectLoads(again.graph);
+  });
+
+  it("gives an escalated full attempt no scope to restore", () => {
+    const escalated = attemptedReopening(widened(failingTestLeft().state).graph, 2, WITH_TEST, WITH_TEST, FAILING);
+    const t1 = byId(escalated.state, "T1");
+    expect(endedScopeHint(reopenScopeStanding(escalated.state, t1), t1)).toBeNull();
+    const receiptId = escalated.transition.receipt.receiptId;
+    expect(byId(narrowed(remediatedEscalation(escalated.state, receiptId)), "T1").reopen_scope).toMatchObject({ needs: "refactor" });
+  });
+
+  const inconsistentRetry = (): TaskGraph => {
+    const { state } = failingTestLeft();
+    return { ...state, tasks: state.tasks.map((task) => task.id === "T1" ? { ...task, implementation_retry_protocol: undefined } : task) };
+  };
+  const escalatedTests = () => attemptedReopening(failingTestLeft().state, 2, WITH_TEST, WITH_TEST, FAILING).state;
+  const neverReopened = (): TaskGraph => {
+    const { reopening_rescope_history: _none, task_reopening_history: _gone, ...state } = widened(reopenedFor("tests")).graph;
+    return state;
+  };
+  it.each<[string, () => TaskGraph, ReopeningRescopeRefusal["kind"], string]>([
+    ["an implemented Task", () => reopeningGraph(), "not-pending", "reopen-task --needs implementation"],
+    ["a full reopening", () => reopenedFor("implementation"), "not-scoped", "carries no reopen scope to widen"],
+    ["a pending Task no reopening named", neverReopened, "not-scoped", "a full implementation already"],
+    ["a scope an escalation ended", escalatedTests, "not-scoped", "a full implementation already"],
+    ["a scoped Task whose lineage derives no dispatch", inconsistentRetry, "lineage-not-dispatchable", "invalid-retry"],
+  ])("refuses %s, changing nothing", (_name, build, kind, detail) => {
+    const state = build();
+    const before = JSON.stringify(state);
+    expect(refused(state)).toMatchObject({ kind, message: expect.stringContaining(detail) });
+    expect(JSON.stringify(state)).toBe(before);
+  });
+
+  it("refuses another Wave and an unknown Task", () => {
+    expect(refused(reopenedFor("tests"), requestOf("implementation", REASON, 2))).toMatchObject({ kind: "wrong-wave" });
+    expect(refused(reopenedFor("tests"), requestOf("implementation", REASON, 1, "T9"))).toMatchObject({ kind: "unknown-task" });
+  });
+});
+
+describe("the State File proves a widening", () => {
+  const audit = widened(reopenedFor("tests")).audit;
+  const withRescopes = (state: TaskGraph, rescopes: readonly unknown[]) => parseTaskGraph({ ...stateDocument(state), reopening_rescope_history: rescopes });
+
+  it("refuses one of a reopening that had granted no scope", () => {
+    expect(withRescopes(reopenedFor("implementation"), [audit]))
+      .toMatchObject({ ok: false, error: expect.stringContaining("widens T1's reopening 0, which had granted it no scope to end") });
+  });
+
+  it("refuses a second one with no scope granted between", () => {
+    expect(withRescopes(widened(reopenedFor("tests")).graph, [audit, audit]))
+      .toMatchObject({ ok: false, error: expect.stringContaining("had granted it no scope to end") });
+  });
+
+  it.each(["tests", "refactor"])("refuses a %s scope the Task still carries after it", (needs) => {
+    expect(withRescopes(reopenedFor(needs), [audit]))
+      .toMatchObject({ ok: false, error: expect.stringContaining("was widened to a full re-implementation for this Task, which ended the scope") });
+  });
+
+  it("refuses a scope a later narrowing replaced", () => {
+    expect(withRescopes(reopenedFor("tests"), [audit, { ...audit, needs: "refactor" }]))
+      .toMatchObject({ ok: false, error: expect.stringContaining('did not record needs "tests"') });
+  });
+});
+
+describe("what operators are told of a widening", () => {
+  it("prints the command that widens a scoped Task, which its parser reads back; nothing without a scope", () => {
+    const note = wideningNote(byId(failingTestLeft().state, "T1"));
+    expect(note).toBe(
+      "T1's retry is under the same tests-only reopening. If the attempt showed that the Finding needs an implementation change the scope " +
+        "forbids, widen it before dispatching, which spends no attempt: helper orchestration rescope-reopening --wave '1' --task 'T1' " +
+        "--needs 'implementation' --reason '<what the implementation must change>'",
+    );
+    expect(wideningNote(byId(reopenedFor("implementation"), "T1"))).toBeNull();
+  });
+
+  it("is what a repeated reopening for the implementation is pointed to; other needs wait for the attempt", () => {
+    const conflicts = REOPEN_NEEDS.filter((needs) => needs === "implementation" || needs === "refactor")
+      .map((needs) => refusal(reopenedFor("tests"), reopenRequest(needs, ["T1"], "again")).message);
+    expect(conflicts[0]).toContain("widen a pending Task's with helper orchestration rescope-reopening --needs implementation");
+    expect(conflicts[1]).toContain("let that attempt settle (or escalate) before reopening for refactor");
+  });
+
+  it("is named by a narrowing refused for the scope in force", () => {
+    expect(refused(reopenedFor("tests"), requestOf("refactor"))).toMatchObject({ kind: "already-scoped", message: expect.stringContaining("or widen it with --needs implementation") });
+  });
+
+  it("is counted apart by the retro facts", () => {
+    const [wave] = retroFacts(widened(reopenedFor("tests")).graph).waves;
+    expect(wave).toMatchObject({ taskReopenings: 1, testsOnlyReopenings: 1, refactorReopenings: 0, widenedReopenings: 1 });
+    expect(wave?.tasks.find(({ taskId }) => taskId === "T1")).toMatchObject({ widenedReopenings: 1 });
+    if (wave === undefined) throw new Error("expected a Wave");
+    expect(renderWaveDigest(wave)).toContain("1 reopening widened");
+  });
+});

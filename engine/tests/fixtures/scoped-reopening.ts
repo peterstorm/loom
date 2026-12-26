@@ -2,11 +2,27 @@
  * The Wave the scoped-reopening suites reopen (ADR-0093, ADR-0151): Wave 1
  * current under an I6-era manifest, T1 and T2 implemented with a satisfied
  * I6 Proof, no Wave Gate registered. Also the reopening operations over it,
- * and the State File helpers that read a reopened graph back or edit one
- * stored Task before it is parsed.
+ * one attempt at T1 from registration to settlement, and the State File
+ * helpers that read a reopened graph back or edit one stored Task before it
+ * is parsed.
  */
 import { expect } from "vitest";
-import { evaluateTaskProof, type SatisfiedTaskProof } from "../../src/core/proof-obligations";
+import type { DeclaredArtifactBaseline } from "../../src/core/artifact-baseline";
+import {
+  buildTaskLocalByteObservation,
+  NO_ENGINE_SKELETONS,
+  settleObservedImplementation,
+  type IncomingImplementationEvidence,
+  type TaskLocalByteObservation,
+} from "../../src/core/implementation-application";
+import { createImplementationAttemptAuthority, type ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
+import { remediateImplementationEscalation } from "../../src/core/implementation-lifecycle";
+import {
+  evaluateTaskProof,
+  NO_CONTRACT_TASK_OBSERVATION,
+  TRUSTED_LEDGER_ONLY_POLICY,
+  type SatisfiedTaskProof,
+} from "../../src/core/proof-obligations";
 import {
   parseTaskReopeningArgs,
   reopenImplementedTasks,
@@ -14,10 +30,11 @@ import {
   type TaskReopeningRefusal,
   type TaskReopeningRequest,
 } from "../../src/core/task-reopening";
+import { registerTaskExecutionBaseline } from "../../src/core/validate-task-execution";
 import { parseVerificationPolicy, type StoredVerificationPolicy } from "../../src/core/verification-policy";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import { parseTaskGraph } from "../../src/state-file-wire";
-import type { Task, TaskGraph } from "../../src/types";
+import { NEW_TEST_EVIDENCE_NOT_WRITTEN, type Task, type TaskGraph } from "../../src/types";
 import { i6PlanTask } from "./i6-plan-task";
 import { i6RunnerManifest } from "./i6-runner-manifest";
 import { value } from "./parse-result";
@@ -120,3 +137,85 @@ export function parseWithStoredTask(state: TaskGraph, id: string, edit: (task: R
 
 /** A stored Task's `reopen_scope`, as its document holds it. */
 export const storedScopeOf = (task: Record<string, unknown>) => task.reopen_scope as Record<string, unknown>;
+
+// --- One attempt at T1, from registration to settlement ---
+
+/** T1's files, each by the one character its fixture digest repeats. */
+export type Bytes = Readonly<Record<string, string>>;
+/** The bytes T1's files hold when it is reopened. */
+export const REOPENED: Bytes = { [IMPL]: "1", [TEST]: "2" };
+export const snapshotOf = (bytes: Bytes): readonly DeclaredArtifactBaseline[] =>
+  FILES.map((artifact) => ({ artifact, snapshot: { kind: "sha256" as const, digest: (bytes[artifact] ?? "0").repeat(64) } }));
+
+export function attemptAuthority(state: TaskGraph, semanticAttempt: 1 | 2, before: Bytes): ImplementationAttemptAuthority {
+  return value(createImplementationAttemptAuthority({
+    taskId: "T1", wave: 1, semanticAttempt, reservationId:
+      `scoped-${semanticAttempt}-${state.task_reopening_history?.length ?? 0}-${byId(state, "T1").implementation_attempt_history?.length ?? 0}`,
+    headSha: "a".repeat(40), reservedAt: `2026-12-13T00:00:0${semanticAttempt}.000Z`,
+    taskScopeBaseline: snapshotOf(before), dirtySetBaseline: [],
+  }));
+}
+
+/** `state` with T1's attempt registered over `before`, as registration writes it. */
+export function registeredAttempt(state: TaskGraph, attempt: ImplementationAttemptAuthority, before: Bytes): TaskGraph {
+  return {
+    ...state,
+    executing_tasks: ["T1"],
+    tasks: state.tasks.map((task) => task.id !== "T1" ? task : {
+      ...registerTaskExecutionBaseline(task, attempt.headSha, snapshotOf(before), snapshotOf(before), []),
+      active_implementation_attempt: attempt,
+      implementation_retry_protocol: 2,
+      implementation_retry_history_start: 0,
+      reserved_at: attempt.reservedAt,
+    }),
+  };
+}
+
+/** What the shell observes of T1's registered attempt, which left the files at `after`. */
+export function observedAttemptBytes(state: TaskGraph, before: Bytes, after: Bytes): TaskLocalByteObservation {
+  const t1 = byId(state, "T1");
+  return buildTaskLocalByteObservation({
+    attemptBaseline: snapshotOf(before),
+    currentAttemptScope: snapshotOf(after),
+    proofBaseline: t1.artifact_baseline,
+    currentProofScope: snapshotOf(after),
+    ...(t1.reopen_baseline === undefined ? {} : { reopenScope: { baseline: t1.reopen_baseline, current: snapshotOf(after) } }),
+    parserModifiedPaths: FILES.filter((file) => before[file] !== after[file]),
+    priorAttributedPaths: [],
+    repositoryChangedPaths: [],
+    siblingOwnedPaths: [],
+    engineSkeletons: NO_ENGINE_SKELETONS,
+  });
+}
+
+/** T1's attempt `semanticAttempt` registered over `before` in `state` and settled at `after`: complete, passing and writing no new test unless `evidence` says otherwise. */
+export function attemptedReopening(
+  state: TaskGraph,
+  semanticAttempt: 1 | 2,
+  before: Bytes,
+  after: Bytes,
+  evidence: Partial<IncomingImplementationEvidence> = {},
+) {
+  const attempt = attemptAuthority(state, semanticAttempt, before);
+  const live = registeredAttempt(state, attempt, before);
+  const result = settleObservedImplementation(
+    live, attempt, `2026-12-13T00:05:0${attempt.semanticAttempt}.000Z` as never,
+    {
+      taskCompleted: true, contractTask: NO_CONTRACT_TASK_OBSERVATION, changedFileLint: { kind: "clean" }, newTests: NEW_TEST_EVIDENCE_NOT_WRITTEN,
+      testResult: { verdict: "trusted-pass" }, ...evidence,
+    },
+    TRUSTED_LEDGER_ONLY_POLICY,
+    observedAttemptBytes(live, before, after),
+  );
+  if (result.kind !== "applied") throw new Error(`expected an applied settlement, got ${result.kind}`);
+  return result;
+}
+
+/** `state` with T1's terminal escalation `receiptId` remediated, as `helper orchestration remediate` writes it. */
+export function remediatedEscalation(state: TaskGraph, receiptId: string): TaskGraph {
+  const command = remediateImplementationEscalation(byId(state, "T1"), {
+    executing: false, terminalReceiptId: receiptId, observedAt: "2026-12-13T00:09:00.000Z",
+  });
+  if (!command.ok) throw new Error(`expected a remediation, got ${command.error.kind}`);
+  return { ...state, tasks: state.tasks.map((task) => task.id === "T1" ? command.value.task : task) };
+}

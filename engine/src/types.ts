@@ -16,7 +16,7 @@ import type {
 import type { ImplementationAttemptContext } from "./core/implementation-retry";
 import type { StoredVerificationPolicy } from "./core/verification-policy";
 import type { DeclaredArtifactBaseline } from "./core/artifact-baseline";
-import type { RecordedReopenNeeds, ReopenScope, RescopedReopenNeeds } from "./core/reopen-scope";
+import type { RecordedReopenNeeds, ReopenScope, RescopeNeeds } from "./core/reopen-scope";
 import type { IssuedReviewPacketRegistration } from "./core/review-packet";
 import type {
   AcceptedWaveCompletionReceipt,
@@ -887,18 +887,20 @@ export type TaskReopeningAudit = Readonly<{
  * full re-implementation (its reopening granted no scope, or the scope it
  * granted ended by escalation, ADR-0159), that the operator re-scoped to
  * comments only (ADR-0149) or to a refactor (ADR-0151) (`helper orchestration
- * rescope-reopening`). It names the reopening it narrows by its position in
- * `task_reopening_history`, which stays as it was: the reopening happened, and
- * this audit is what lets the Task's scoped `reopen_scope` cite it. */
+ * rescope-reopening`), or one still scoped that the operator widened to a full
+ * re-implementation (ADR-0189). It names the reopening it re-scopes by its
+ * position in `task_reopening_history`, which stays as it was: the reopening
+ * happened, and this audit is what lets the Task's scoped `reopen_scope` cite
+ * it, or accounts for the scope a widening ended. */
 export type PendingReopeningRescopeAudit = Readonly<{
   schemaVersion: 1;
   kind: "pending-reopening-rescoped";
   wave: number;
   taskId: TaskId;
-  /** The `task_reopening_history` position of the reopening narrowed. */
+  /** The `task_reopening_history` position of the reopening re-scoped. */
   reopening: number;
-  /** The scope the pending reopening was narrowed to. */
-  needs: RescopedReopenNeeds;
+  /** The scope the pending reopening was narrowed to; `implementation` ended the scope in force. */
+  needs: RescopeNeeds;
   /** The operator's non-blank reason, at most 512 characters. */
   reason: string;
 }>;
