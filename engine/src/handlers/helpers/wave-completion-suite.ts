@@ -60,6 +60,15 @@ import {
   type RejectedCompletionSuite,
   type WaveCompletionSuiteResult,
 } from "../../core/completion-suite";
+import {
+  passesAfter,
+  pathsLeftOut,
+  reusableChecks,
+  reusedResult,
+  standingPass,
+  type CheckInput,
+  type CompletionCheckPass,
+} from "../../core/completion-check-passes";
 import { parseManifestedTaskGraph, type ManifestedTaskGraph } from "../../core/manifested-task-graph";
 import { canonicalStructuralEquals } from "../../core/orchestration-contract";
 import {
@@ -76,9 +85,11 @@ import type {
 } from "../../types";
 import {
   observeWorkspaceDigest,
+  observeWorkspaceContents,
   resolveCanonicalGitRepositoryRoot,
   workspaceFailureMessage,
   type CanonicalRepositoryRoot,
+  type WorkspaceContents,
 } from "../../utils/workspace-digest";
 import { describeCause } from "../../utils/describe-cause";
 import { runFullTierWaveLint } from "./lint-wave-gate";
@@ -629,14 +640,55 @@ async function clearStaleReceipt(
   });
 }
 
+/** What each reusable check of the suite reads now (ADR-0191), from the very observation the suite is authorized for. */
+function checkInputs({ graph, digestWithout }: SuiteContext, authorized: AuthorizedWaveCompletionSuite): readonly CheckInput[] {
+  const contractFiles = frozenPathsToObserve(graph.acceptance_contracts ?? []);
+  return freezeArray(reusableChecks(authorized).map((check): CheckInput => freeze({ check, inputDigest: digestWithout(pathsLeftOut(check, contractFiles)) })));
+}
+
+/** The results recorded passes give without a run: only while the report a pass names is still on disk as the check wrote it. */
+function standingResults(graph: TaskGraph, root: CanonicalRepositoryRoot, inputs: readonly CheckInput[]): readonly CompletionCheckResult[] {
+  return inputs.flatMap((input) => {
+    const pass = standingPass(graph.completion_check_passes ?? [], input);
+    if (pass === null) return [];
+    const result = reusedResult(pass);
+    return readBackReports(root, [result]).every(({ read }) => read.ok) ? [result] : [];
+  });
+}
+
+/** Replace the recorded passes, for the suite and manifest they were judged under; null on success, else why not. */
+async function recordPasses({ manager, graph }: SuiteContext, passes: readonly CompletionCheckPass[]): Promise<string | null> {
+  if (canonicalStructuralEquals(graph.completion_check_passes ?? [], passes)) return null;
+  try {
+    await manager.update((locked) => {
+      if (!canonicalStructuralEquals(locked.active_wave_gate, graph.active_wave_gate) ||
+          !canonicalStructuralEquals(locked.verification_manifest, graph.verification_manifest)) {
+        throw new Error("protected Wave registration or verification manifest changed before the check passes were recorded");
+      }
+      const { completion_check_passes: _replaced, ...others } = locked;
+      return passes.length === 0 ? others : { ...others, completion_check_passes: passes };
+    });
+    return null;
+  } catch (cause) {
+    return describeCause(cause);
+  }
+}
+
+/** Run each check, except one that `standing` already answers. */
 async function executeProjectChecks(
   checks: readonly ProjectCommandCheck[],
+  standing: readonly CompletionCheckResult[],
   repositoryRoot: CanonicalRepositoryRoot,
   runCompletionCheck: RunCompletionCheck,
 ): Promise<Readonly<{ ok: true; results: readonly CompletionCheckResult[] }> |
   Readonly<{ ok: false; checkId: CompletionCheckId; message: string }>> {
   const results: CompletionCheckResult[] = [];
   for (const check of checks) {
+    const reused = standing.find(({ checkId }) => checkId === check.checkId);
+    if (reused !== undefined) {
+      results.push(reused);
+      continue;
+    }
     const execution = await runCompletionCheck(check, repositoryRoot);
     if (!execution.ok) {
       return {
@@ -836,6 +888,7 @@ type ProvenSuiteInputs = Readonly<{
   graph: ManifestedTaskGraph;
   repositoryRoot: CanonicalRepositoryRoot;
   before: ObservedWorkspace;
+  digestWithout: WorkspaceContents["digestWithout"];
   expectation: AcceptanceExpectation;
   runCompletionCheck: RunCompletionCheck;
   runOwnerVerification: RunOwnerVerification;
@@ -868,10 +921,12 @@ export async function ensureWaveCompletionSuite(
     return blocked(current, ["authority"], [], activeProblem);
   }
 
-  const before = observeCurrentWaveWorkspace(graph, repositoryRoot);
-  if (before.kind === "unavailable") {
-    return blocked(before, ["workspace"], [], `current Wave workspace unavailable: ${before.reason}`);
+  const observed = observeWorkspaceContents(repositoryRoot, { completionReportPaths: completionReportPaths(graph) });
+  if (!observed.ok) {
+    const reason = workspaceFailureMessage(observed.error);
+    return blocked(freeze({ kind: "unavailable", reason }), ["workspace"], [], `current Wave workspace unavailable: ${reason}`);
   }
+  const before: ObservedWorkspace = freeze({ kind: "observed", workspaceDigest: observed.value.digest });
   // `exactActiveAuthorityProblem` proved the registration names this Wave.
   const wave = registration.input.wave;
   if (wave === null) return blocked(before, ["authority"], [], "Wave Gate registration names no Wave");
@@ -894,7 +949,7 @@ export async function ensureWaveCompletionSuite(
   }
 
   return runAuthorizedSuite({
-    handle, manager, graph, repositoryRoot, before, expectation,
+    handle, manager, graph, repositoryRoot, before, digestWithout: observed.value.digestWithout, expectation,
     runCompletionCheck: input.runCompletionCheck ?? productionRunCompletionCheck,
     runOwnerVerification: input.runOwnerVerification ?? productionRunOwnerVerification,
   });
@@ -938,20 +993,28 @@ async function runAuthorizedSuite(proven: ProvenSuiteInputs): Promise<EnsureWave
  * The suite's checks, run outside the protected-state lock, the result they
  * observed, and the class-level errors their reports hold (ADR-0111).
  */
-type ExecutedSuite = Readonly<{ result: WaveCompletionSuiteResult; lintRefusal: string | null; classLevel: readonly ClassLevelErrorFailure[] }>;
+type ExecutedSuite = Readonly<{
+  result: WaveCompletionSuiteResult;
+  lintRefusal: string | null;
+  classLevel: readonly ClassLevelErrorFailure[];
+  inputs: readonly CheckInput[];
+}>;
 
 /**
  * Run every authorized check against an unchanged workspace: the reserved
- * lint, the project checks, and the owner check when the suite authorizes it.
+ * lint, the project checks a recorded pass does not answer (ADR-0191), and the
+ * owner check when the suite authorizes it.
  */
 async function runSuiteChecks(
   context: SuiteContext,
   authorized: AuthorizedWaveCompletionSuite,
 ): Promise<DomainResult<ExecutedSuite, EnsureWaveCompletionSuiteResult>> {
   const { graph, repositoryRoot, before, expectation, wave } = context;
+  const inputs = checkInputs(context, authorized);
   const lint = observedLintResult(graph, wave, repositoryRoot);
   const projectChecks = authorized.checks.filter((check): check is ProjectCommandCheck => check.kind === "project-command");
-  const projectResults = await executeProjectChecks(projectChecks, repositoryRoot, context.runCompletionCheck);
+  const projectResults = await executeProjectChecks(
+    projectChecks, standingResults(graph, repositoryRoot, inputs), repositoryRoot, context.runCompletionCheck);
   if (!projectResults.ok) {
     return freeze({ ok: false, error: blocked(
       before,
@@ -979,7 +1042,9 @@ async function runSuiteChecks(
     ...(owner === null ? {} : { ownerVerification: owner.observation }),
   });
   if (!parsedResult.ok) return freeze({ ok: false, error: blocked(before, ["authority"], [], parsedResult.error.errors.join("; ")) });
-  return freeze({ ok: true, value: freeze({ result: parsedResult.value, lintRefusal: lint.refusal, classLevel: observeClassLevelErrors(reports) }) });
+  return freeze({ ok: true, value: freeze({
+    result: parsedResult.value, lintRefusal: lint.refusal, classLevel: observeClassLevelErrors(reports), inputs,
+  }) });
 }
 
 /**
@@ -1020,7 +1085,9 @@ async function publishResult(handle: RunDirHandle, relativePath: string, bytes: 
  * evidence persists, and a retry at the same workspace runs the check again.
  * A rejection beside a report's class-level errors is infrastructure
  * (`withClassLevelErrors`): it is never published, so `resume` runs the suite
- * again once the class's environment is fixed (ADR-0111).
+ * again once the class's environment is fixed (ADR-0111). The checks that
+ * passed cleanly are recorded either way, so the next suite need not repeat
+ * one that nothing changed since could affect (ADR-0191).
  */
 async function executeSuite(
   context: SuiteContext,
@@ -1029,8 +1096,10 @@ async function executeSuite(
   const { handle, manager, graph, repositoryRoot, before, expectation } = context;
   const executed = await runSuiteChecks(context, authorized);
   if (!executed.ok) return executed.error;
-  const { result, lintRefusal, classLevel } = executed.value;
+  const { result, lintRefusal, classLevel, inputs } = executed.value;
   const evaluation = evaluateWaveCompletionSuite(authorized, result, expectation);
+  const unrecorded = await recordPasses(context, passesAfter({ runId: authorized.runId, inputs, results: result.checks, evaluation, classLevel }));
+  if (unrecorded !== null) return blocked(before, ["state"], [], unrecorded);
   if (evaluation.kind === "rejected") {
     return rejectSuite(context, authorized, withClassLevelErrors(evaluation, classLevel), result, lintRefusal);
   }

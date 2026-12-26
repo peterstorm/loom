@@ -242,6 +242,7 @@ import {
   waveOwnerDuty,
   type OwnerCheckAuthority,
 } from "./core/owner-verification/obligations";
+import { parseCompletionCheckPasses } from "./core/completion-check-passes";
 import { aliasClassClashes, aliasCollisions, parseContractId, parseIdentifier } from "./core/skeleton/bindings";
 import { skeletonLanguageOf } from "./core/skeleton/language";
 import type {
@@ -3854,7 +3855,8 @@ function parseTaskGraphWaveGates(obj: Record<string, unknown>): ParseResult<Read
 }
 
 /** The Wave Gate authority's wire fields: registrations, review epoch and the active Wave's completion suite. */
-type TaskGraphAuthority = Pick<TaskGraph, "active_wave_gate" | "wave_gate_history" | "wave_review_epoch" | "active_wave_completion_suite">;
+type TaskGraphAuthority = Pick<TaskGraph,
+  "active_wave_gate" | "wave_gate_history" | "wave_review_epoch" | "active_wave_completion_suite" | "completion_check_passes">;
 
 function parseVerificationManifestField(raw: unknown): ParseResult<FrozenVerificationManifest | undefined> {
   if (raw === undefined) return parseOk(undefined);
@@ -4048,10 +4050,13 @@ function parseTaskGraphAuthorityFields(
     stamped,
   );
   if (!activeWaveCompletionSuite.ok) return parseErr(activeWaveCompletionSuite.error);
+  const passes = obj.completion_check_passes === undefined ? parseOk(undefined) : parseCompletionCheckPasses(obj.completion_check_passes);
+  if (!passes.ok) return parseErr(passes.error);
   return parseOk({
     ...registrations.value,
     ...present("wave_review_epoch", waveReviewEpoch.value),
     ...present("active_wave_completion_suite", activeWaveCompletionSuite.value),
+    ...present("completion_check_passes", passes.value),
   });
 }
 
@@ -4791,6 +4796,7 @@ const STORED_TASK_GRAPH_FIELDS: ReadonlySet<string> = new Set(Object.keys({
   wave_gates: true, github_issue: true, github_repo: true, spec_check: true, wave_review_epoch: true,
   verification_manifest: true, test_evidence: true, engine_revision: true, wave_plan_edits: true,
   retro_records: true, advisory_dispositions: true, problem_reports: true, problem_report_answers: true,
+  completion_check_passes: true,
   active_wave_completion_suite: true, active_wave_gate: true,
   wave_gate_history: true, wave_reopening_history: true, task_reopening_history: true, reopening_rescope_history: true,
   forward_fix_history: true,

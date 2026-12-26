@@ -18,6 +18,7 @@ import type { StoredVerificationPolicy } from "./core/verification-policy";
 import type { DeclaredArtifactBaseline } from "./core/artifact-baseline";
 import type { RecordedReopenNeeds, ReopenScope, RescopeNeeds } from "./core/reopen-scope";
 import type { IssuedReviewPacketRegistration } from "./core/review-packet";
+import type { CompletionCheckPass } from "./core/completion-check-passes";
 import type {
   AcceptedWaveCompletionReceipt,
   CompletionCheckId,
@@ -1729,6 +1730,10 @@ export interface TaskGraph {
   /** The operator's one answer to each answered Problem Report
    *  (`orchestration answer-report`), append-only. Kept as the reports are. */
   readonly problem_report_answers?: readonly ProblemReportAnswer[];
+  /** The last clean pass of each completion check whose operator declared what
+   *  cannot affect it, kept across Wave Gate runs so a later suite need not
+   *  run it again (ADR-0191). Dropped by re-population. */
+  readonly completion_check_passes?: readonly CompletionCheckPass[];
   /** Accepted quiescent-Wave result bound to the exact active registration. */
   readonly active_wave_completion_suite?: AcceptedWaveCompletionReceipt;
   /** Parser-proven protected registration; absent until a Wave Gate is explicitly registered. */
