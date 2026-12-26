@@ -3,6 +3,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { parseContextReaderArguments, parseContextSectionArguments } from "../../src/core/context-reader-arguments";
+import { FROZEN_DIFF_PAGE_UNITS } from "../../src/core/standalone-read-coverage";
 import { refusal, value } from "../fixtures/parse-result";
 
 const DIGEST = "d".repeat(64);
@@ -62,6 +63,17 @@ describe("whose fault a mistyped command is", () => {
     ["an offset too large to count", [...issued, "--offset", "9007199254740992"], "selection", PAGE],
   ] as const)("%s", (_name, args, fault, message) => {
     expect(refused(...args)).toEqual({ fault, message });
+  });
+});
+
+describe("the page a command selects", () => {
+  it.each([
+    ["the index", [], { kind: "index", offset: 0, limit: 4096 }],
+    ["a section", ["--section", "notes"], { kind: "section", label: "notes", offset: 0, limit: 4096 }],
+    ["a source file from an offset", ["--file", "a.ts", "--offset", "10", "--limit", "20"], { kind: "file", path: "a.ts", offset: 10, limit: 20 }],
+    ["a frozen diff, whose page is larger", ["--diff", "a.ts"], { kind: "diff", path: "a.ts", offset: 0, limit: FROZEN_DIFF_PAGE_UNITS }],
+  ])("is %s", (_name, args, selection) => {
+    expect(value(parseContextReaderArguments(["--packet", pathOf(DIGEST), ...args])).selection).toEqual(selection);
   });
 });
 
