@@ -17,7 +17,7 @@ import { readStoredCredential } from "./pi-auth-store";
 import { readSecretJsonFile } from "./secret-json-file";
 import { parseConfigValueReference, templateVariables } from "../core/pi-config-value";
 import { isCliBackend } from "../core/cli-backend";
-import type { ModelRef } from "../core/model-routing";
+import type { ModelRef } from "../core/model-reference";
 import { isCliSignedIn } from "./cli-login";
 import {
   decideRouteReachability,

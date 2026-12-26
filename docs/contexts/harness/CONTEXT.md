@@ -18,6 +18,14 @@ _Avoid_: Model alias, Sonnet equivalent, current model, implicit model fallback
 The provider and model a Pi child actually runs on: its Agent's LLM Profile binding after the spawn-boundary routing policy for the observed parent. A stored request on a route the catalog no longer issues is on a retired route: its run is restarted, never resumed.
 _Avoid_: Declared binding (that is the profile's binding before routing), frozen binding, current route
 
+**Kind of Work**:
+What a Pi child is started for: explore, plan, implement, review or verify. Every Agent of the catalog has one, and the operator sets backends by it.
+_Avoid_: Workload (the routing config's word for how a child is started), role, phase
+
+**Backend Choice**:
+The backends the operator chose for one session, for everything, for a kind of work or for one Agent, and those switched off. It layers on the routing config and ends with the session.
+_Avoid_: Preference, override, routing rule (that is the config's)
+
 **Served-Model Evidence**:
 What a route's model-list answer proves about the model: listed (the server's list was read) or unverified (the server answered but its list could not be read). Unverified routes are admitted and reported, never silently treated as confirmed.
 _Avoid_: Model check passed, reachable (alone — reachability does not confirm the model)

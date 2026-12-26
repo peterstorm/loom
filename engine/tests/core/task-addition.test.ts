@@ -33,7 +33,7 @@ import { deriveTaskImplementationDispatch } from "../../src/core/task-implementa
 import { parseTaskGraph } from "../../src/state-file-wire";
 import type { Task, TaskGraph } from "../../src/types";
 import { BUG, decisionOf, recordOf } from "../fixtures/problem-report";
-import { handoverOf } from "../fixtures/problem-report-handover";
+import { handoverOf } from "../fixtures/report-handover";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { implementationEscalatedLineage } from "../fixtures/implementation-escalation";

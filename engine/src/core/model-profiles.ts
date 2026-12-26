@@ -419,6 +419,40 @@ export type AgentPolicy<Agent extends string = string> = Readonly<{
   requiredSkill: string | null;
 }>;
 
+/** The kinds of work a child is started for: the rows the operator sets backends for. */
+export const WORK_KINDS = Object.freeze(["explore", "plan", "implement", "review", "verify"] as const);
+export type WorkKind = (typeof WORK_KINDS)[number];
+
+export const isWorkKind = (value: unknown): value is WorkKind => (WORK_KINDS as readonly unknown[]).includes(value);
+
+/**
+ * The kind of work an Agent is started for, which `/backends` sets backends by.
+ * A kind that covers several works tells them apart by the Agent's profile.
+ * A `switch`, for the audited reviewer runtime loads this module without packages.
+ */
+export function workKindOf({ kind, profile }: Pick<AgentPolicy, "kind" | "profile">): WorkKind {
+  switch (kind.kind) {
+    case "phase":
+    case "arch-panel":
+      return "plan";
+    case "impl":
+      return "implement";
+    case "reviewer":
+    case "spec-check":
+      return "review";
+    case "review-verifier":
+      return "verify";
+    case "security-verdict":
+      return profile === "refutation" ? "verify" : "review";
+    case "utility":
+      return profile === "panel-design" ? "plan" : "review";
+    default: {
+      const unknownKind: never = kind;
+      return unknownKind;
+    }
+  }
+}
+
 type AgentTransport = "headless" | "interactive-rpc";
 
 type AgentTraits = Readonly<{

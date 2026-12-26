@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CLI_BACKENDS } from "../../src/core/cli-backend";
-import { cliRequestOf, type CliPlace, type CliTask } from "../../src/core/cli-worker-request";
+import { cliRequestOf, usualCliRefusal, type CliPlace, type CliTask } from "../../src/core/cli-worker-request";
 import { AGENT_CATALOG } from "../../src/core/model-profiles";
 import { REFUTATION_VERDICT_SCHEMA_V1 } from "../../src/core/review-panel";
 import { VERIFICATION_RESULT_JSON_SCHEMA } from "../../src/core/security-verification";
@@ -44,6 +44,24 @@ describe("a task with no issued request", () => {
   it("is refused for an Agent whose settlement reads what it wrote, whatever tools it names", () => {
     expect(refusalOf({ agent: "code-implementer-agent" })).toContain("writes code");
     expect(refusalOf({ agent: "loom:architecture-agent" })).toContain("writes its phase's document");
+  });
+});
+
+describe("what a backend can usually do for an Agent", () => {
+  it("is open to exactly these installed Loom Agents: those that write code, plan by reading alone, or answer an issued request", () => {
+    for (const backend of CLI_BACKENDS) {
+      const open = Object.keys(AGENT_CATALOG).filter((agent) => usualCliRefusal({ agent, tools: installedTools(agent) }, backend) === null);
+      expect(open.sort()).toEqual([
+        "adr-writer-agent", "code-implementer-agent", "decompose-agent", "distill-agent", "frontend-agent", "java-test-agent",
+        "review-verifier-agent", "security-agent", "security-verifier-agent", "ts-test-agent",
+      ]);
+    }
+  });
+
+  it("says why not, by the work or by the tools", () => {
+    expect(usualCliRefusal({ agent: "code-reviewer", tools: ["read"] }, "claude")).toBe("it returns only a final answer, and code-reviewer must also prove what it read or wrote");
+    expect(usualCliRefusal({ agent: "scout", tools: ["read", "bash"] }, "agy")).toBe("scout may use bash, and this backend only reads");
+    expect(usualCliRefusal({ agent: "planner", tools: READ_ONLY }, "agy")).toBeNull();
   });
 });
 

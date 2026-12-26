@@ -180,6 +180,7 @@ describe("helper orchestration hand-report", () => {
 
   it("appends the handover once while another Task is implemented; a repeat writes nothing", async () => {
     expect(await handReportOperation(HAND)).toEqual({ kind: "allow" });
+    expect(JSON.parse(printed[0] ?? "")).toEqual({ schemaVersion: 1, reportId: id, taskId: "T2", reason: "T2 owns the ledger" });
     expect(printed.join("")).toContain(`${id} is handed to T2: its brief and its reviewers carry it`);
     const after = stateBytes();
     expect(protectedGraphFixture(JSON.parse(after)).problem_report_handovers).toEqual([{ schemaVersion: 1, reportId: id, taskId: "T2", reason: "T2 owns the ledger" }]);

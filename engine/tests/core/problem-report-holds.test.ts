@@ -16,7 +16,7 @@ import { parseTaskGraph } from "../../src/state-file-wire";
 import type { Task, TaskGraph } from "../../src/types";
 import { present, refusal, value } from "../fixtures/parse-result";
 import { BUG, decisionOf, recordOf, reportingAttempt, SCOPE_NEED } from "../fixtures/problem-report";
-import { handoverOf } from "../fixtures/problem-report-handover";
+import { handoverOf } from "../fixtures/report-handover";
 import { distillTaskFixture, graphFixture, taskFixture, type TaskFixtureInput } from "../fixtures/task-lifecycle";
 
 const task = (id: string, wave: number, files: readonly string[], overrides: Partial<TaskFixtureInput> = {}): Task => taskFixture({

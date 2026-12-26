@@ -1,5 +1,5 @@
 /**
- * A completion check answered from its last clean pass (ADR-0191), through the
+ * A completion check answered from its last clean pass (ADR-0192), through the
  * real suite shell: a real repository, State File and Run Directories, and a
  * fake process runner that counts what ran.
  */

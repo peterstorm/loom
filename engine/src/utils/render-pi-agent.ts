@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parseDeclaredSkills } from "../core/agent-skills";
 import { observePathPresence } from "./path-presence";
 import { renderPiAgentResource, type PreloadedSkill } from "../core/harness-resources";
-import { lowerModelProfile, resolveAgentProfile } from "../core/model-profiles";
+import { lowerModelProfile, resolveAgentPolicy, resolveAgentProfile, workKindOf } from "../core/model-profiles";
 import { resolveAgentDefinitionBinding, type EffectivePiBinding, type PiRoutingContext } from "../core/model-routing";
 
 function skillPath(packageRoot: string, skill: string): string | null {
@@ -37,7 +37,9 @@ function renderWithExactModel(
   packageRoot: string,
   exactModel: string,
 ): string {
-  const result = renderPiAgentResource(sourceAgent, exactModel, packageRoot, preloadedSkills(sourceAgent, packageRoot));
+  const policy = resolveAgentPolicy(agent);
+  if (!policy.ok) throw new Error(policy.error.message);
+  const result = renderPiAgentResource(sourceAgent, exactModel, packageRoot, preloadedSkills(sourceAgent, packageRoot), workKindOf(policy.value));
   // The core returns the refusal; this shell is where an unrenderable agent
   // becomes fatal, alongside the sibling throws already here.
   if (!result.ok) throw new Error(result.error.message);

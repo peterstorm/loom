@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { MAX_OUTAGE_MS, NO_SESSION_BACKENDS, parseBackendOutages, parseSessionBackends } from "../../src/core/backend-availability";
+import { MAX_OUTAGE_MS, parseBackendOutages } from "../../src/core/backend-availability";
 
 const NOW = 1_000_000;
 const file = (outages: unknown, schemaVersion: unknown = 1): string => JSON.stringify({ schemaVersion, outages });
@@ -43,22 +43,5 @@ describe("parseBackendOutages", () => {
     fc.assert(fc.property(fc.oneof(fc.string(), fc.json()), (raw) => {
       expect(() => parseBackendOutages(raw, NOW)).not.toThrow();
     }));
-  });
-});
-
-describe("parseSessionBackends", () => {
-  it("reads the choice the launcher wrote", () => {
-    expect(parseSessionBackends(JSON.stringify({ first: "parent", off: ["local"] }))).toEqual({ first: "parent", off: ["local"] });
-  });
-
-  it.each([
-    ["an unset variable", undefined],
-    ["an empty one", ""],
-    ["text that is not JSON", "parent"],
-    ["a missing field", JSON.stringify({ first: "parent" })],
-    ["an unknown field", JSON.stringify({ first: null, off: [], only: "x" })],
-    ["a list of non-names", JSON.stringify({ first: null, off: [1] })],
-  ])("is no choice for %s", (_label, raw) => {
-    expect(parseSessionBackends(raw)).toEqual(NO_SESSION_BACKENDS);
   });
 });

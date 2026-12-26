@@ -38,8 +38,7 @@ export type HandedTo = Readonly<{ task: Task; handover: ProblemReportHandover }>
 /** The Task `record` is handed to, or null when it is handed to none. */
 export function handedTo(graph: ProblemReportLog & Pick<TaskGraph, "tasks">, record: ProblemReportRecord): HandedTo | null {
   const handover = standingHandover(graph, record);
-  const task = graph.tasks.find(({ id }) => id === handover?.taskId);
-  return handover === undefined || task === undefined ? null : Object.freeze({ task, handover });
+  return graph.tasks.flatMap((task) => handover !== undefined && task.id === handover.taskId ? [Object.freeze({ task, handover })] : []).at(0) ?? null;
 }
 
 /** The open reports that hold Wave `wave`'s gate. */

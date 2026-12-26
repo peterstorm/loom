@@ -8,15 +8,16 @@ import { describe, expect, it } from "vitest";
 import contract from "../fixtures/routing-contract.json";
 import type { BackendOutage } from "../../src/core/backend-availability";
 import { issuedCliRefusal } from "../../src/core/cli-backend";
-import { resolveAgentProfile } from "../../src/core/model-profiles";
+import { resolveAgentPolicy, workKindOf } from "../../src/core/model-profiles";
+import { parseSessionBackends, NO_SESSION_BACKENDS, type SessionBackends } from "../../src/core/session-backends";
 import {
   parseModelRef,
   parseModelRoutingConfig,
   resolveAgentLaunchBinding,
-  type ModelRef,
   type ModelRoutingConfig,
   type ServedModels,
 } from "../../src/core/model-routing";
+import type { ModelRef } from "../../src/core/model-reference";
 
 const ref = (raw: string): ModelRef => {
   const parsed = parseModelRef(raw);
@@ -40,16 +41,26 @@ const servedModels = (served: Readonly<Record<string, string | null>>): ServedMo
 const present = <T>(record: Readonly<Record<string, T | undefined>>): Readonly<Record<string, T>> =>
   Object.fromEntries(Object.entries(record).flatMap(([key, value]) => value === undefined ? [] : [[key, value]]));
 
-const expectCatalogProfile = (agent: string, profile: string): void => {
-  const catalog = resolveAgentProfile(agent);
-  expect(catalog.ok && catalog.value.id).toBe(profile);
+/** What the launcher is told of an Agent by its definition, and Loom knows from its catalog. */
+const expectCatalogEntry = (agent: string, profile: string, work: string): void => {
+  const catalog = resolveAgentPolicy(agent);
+  if (!catalog.ok) throw new Error(catalog.error.message);
+  expect({ profile: catalog.value.profile, work: workKindOf(catalog.value) }).toEqual({ profile, work });
+};
+
+/** A case's choice as it stands in the session variable; null is none made. */
+const sessionOf = (choice: object | null): SessionBackends => {
+  if (choice === null) return NO_SESSION_BACKENDS;
+  const session = parseSessionBackends(JSON.stringify(choice));
+  expect(session).not.toBe(NO_SESSION_BACKENDS);
+  return session;
 };
 
 describe("the routing contract shared with Pi's subagent launcher", () => {
   const config = policyOf(contract.policy);
 
-  it.each(contract.cases)("$name", ({ parent, agent, profile, route }) => {
-    expectCatalogProfile(agent, profile);
+  it.each(contract.cases)("$name", ({ parent, agent, profile, work, route }) => {
+    expectCatalogEntry(agent, profile, work);
     const launch = resolveAgentLaunchBinding(agent, { config, parentRef: ref(parent), served: servedModels(contract.served) });
     if (!launch.ok) throw new Error(launch.error.message);
     expect(`${launch.value.effective.provider}/${launch.value.effective.model}`).toBe(route);
@@ -58,15 +69,15 @@ describe("the routing contract shared with Pi's subagent launcher", () => {
   describe("firstAvailable", () => {
     const fallback = policyOf(contract.fallback.policy);
 
-    it.each(contract.fallback.cases)("$name", ({ parent, agent, profile, served, logins, outages, session, cliRefusal, route, skipped }) => {
-      expectCatalogProfile(agent, profile);
+    it.each(contract.fallback.cases)("$name", ({ parent, agent, profile, work, served, logins, outages, session, cliRefusal, route, skipped }) => {
+      expectCatalogEntry(agent, profile, work);
       // Loom knows the refusal itself; the launcher is given it.
       expect(issuedCliRefusal(agent) === null).toBe(cliRefusal === null);
       const launch = resolveAgentLaunchBinding(agent, {
         config: fallback,
         parentRef: ref(parent),
         served: servedModels(served),
-        backends: { logins: present<boolean>(logins), outages: present<BackendOutage>(outages), session },
+        backends: { logins: present<boolean>(logins), outages: present<BackendOutage>(outages), session: sessionOf(session) },
       });
       expect(launch.ok
         ? { route: `${launch.value.effective.provider}/${launch.value.effective.model}` }
