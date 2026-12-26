@@ -89,7 +89,7 @@ The orchestrating operator wrote these notes through the engine's `LOOM_OPERATOR
 
 {deferred_advisories}
 
-The engine routed these advisories here from the TaskGraph's recorded decisions (ADR-0131). Address each deferred one within this Task's file list; each one recorded fixed on this Task is the fix this attempt owes. Your Wave's reviewers are told about every one and judge whether it was resolved. If one cannot be addressed within your files, say so in your report rather than widening the file list.
+The engine routed these advisories here from the TaskGraph's recorded decisions (ADR-0131). Address each deferred one within this Task's file list; each one recorded fixed on this Task is the fix this attempt owes. Your Wave's reviewers are told about every one and judge whether it was resolved. A Problem Report handed to this Task (ADR-0193) is a problem another agent found in a file this Task lists: check that it is real, and repair it. If one cannot be addressed within your files, say so in your report rather than widening the file list.
 
 ## Your Task
 

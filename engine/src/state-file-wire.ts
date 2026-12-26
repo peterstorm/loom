@@ -171,11 +171,14 @@ import { parsePhaseArtifactRelocation } from "./core/phase-artifact-relocation";
 import { parseAdvisoryDispositions } from "./core/advisory-disposition-wire";
 import {
   parseProblemReportAnswer,
+  parseProblemReportHandover,
   parseProblemReportRecord,
   unfixedRepeatError,
   type ProblemReportAnswer,
+  type ProblemReportHandover,
   type ProblemReportRecord,
 } from "./core/problem-report-record";
+import { strandedReportError } from "./core/problem-report-holds";
 import { dependencyCycles } from "./core/task-dependencies";
 import {
   amendmentHistoryError,
@@ -4066,23 +4069,41 @@ type TaskGraphHistory = Pick<TaskGraph,
   | "wave_reopening_history" | "task_reopening_history" | "reopening_rescope_history" | "forward_fix_history" | "forward_fix_withdrawals"
   | "retro_records" | "advisory_dispositions" | "orphaned_wave_gate_history" | "spec_trace_wave_gate_retirements"
   | "retired_wave_review_runs" | "spec_trace_amendments" | "spec_amendments" | "wave_plan_edits"
-  | "phase_artifact_relocations" | "problem_reports" | "problem_report_answers"
+  | "phase_artifact_relocations" | "problem_reports" | "problem_report_handovers" | "problem_report_answers"
 >;
 
 /**
- * The Problem Reports and their answers (ADR-0178). No roster check: a report
- * outlives its Task, so it may name one a re-population or a withdrawal removed.
+ * The Problem Reports, their handovers and their answers (ADR-0178, ADR-0193).
+ * No roster check on a report: it outlives its Task, so it may name one a
+ * re-population or a withdrawal removed. The Task an open report is handed to
+ * must be on the roster, because that Task's Wave gate is what the report holds.
  */
-function parseProblemReportLogs(obj: Record<string, unknown>): ParseResult<Pick<TaskGraph, "problem_reports" | "problem_report_answers">> {
+function parseProblemReportLogs(
+  obj: Record<string, unknown>,
+  tasks: readonly ParsedTask[],
+): ParseResult<Pick<TaskGraph, "problem_reports" | "problem_report_handovers" | "problem_report_answers">> {
   const records = parseOptionalLog<ProblemReportRecord>(obj.problem_reports, "problem_reports",
     (entry, label, earlier) => labelled(label, parseProblemReportRecord(entry, earlier)));
   if (!records.ok) return records;
+  const handovers = parseOptionalLog<ProblemReportHandover>(obj.problem_report_handovers, "problem_report_handovers",
+    (entry, label) => labelled(label, parseProblemReportHandover(entry, records.value ?? [])));
+  if (!handovers.ok) return handovers;
   const answers = parseOptionalLog<ProblemReportAnswer>(obj.problem_report_answers, "problem_report_answers",
     (entry, label, earlier) => labelled(label, parseProblemReportAnswer(entry, earlier, records.value ?? [])));
   if (!answers.ok) return answers;
   const repeat = unfixedRepeatError(records.value ?? [], answers.value ?? []);
   if (repeat !== null) return parseErr(repeat);
-  return parseOk({ ...present("problem_reports", records.value), ...present("problem_report_answers", answers.value) });
+  const stranded = strandedReportError({
+    problem_reports: records.value,
+    problem_report_handovers: handovers.value,
+    problem_report_answers: answers.value,
+  }, tasks.map(({ id }) => id));
+  if (stranded !== null) return parseErr(stranded);
+  return parseOk({
+    ...present("problem_reports", records.value),
+    ...present("problem_report_handovers", handovers.value),
+    ...present("problem_report_answers", answers.value),
+  });
 }
 
 function activeWaveGateRetirementConflict(
@@ -4149,7 +4170,7 @@ function parseTaskGraphLinkedHistory(
   if (!audits.ok) return audits;
   const retirements = parseTaskGraphRetirementLogs(obj, authority, tasks);
   if (!retirements.ok) return retirements;
-  const problemReports = parseProblemReportLogs(obj);
+  const problemReports = parseProblemReportLogs(obj, tasks);
   if (!problemReports.ok) return problemReports;
   const scopeLink = reopenScopeLinkError(
     tasks,
@@ -4797,6 +4818,7 @@ const STORED_TASK_GRAPH_FIELDS: ReadonlySet<string> = new Set(Object.keys({
   wave_gates: true, github_issue: true, github_repo: true, spec_check: true, wave_review_epoch: true,
   verification_manifest: true, test_evidence: true, engine_revision: true, wave_plan_edits: true,
   retro_records: true, advisory_dispositions: true, problem_reports: true, problem_report_answers: true,
+  problem_report_handovers: true,
   completion_check_passes: true,
   active_wave_completion_suite: true, active_wave_gate: true,
   wave_gate_history: true, wave_reopening_history: true, task_reopening_history: true, reopening_rescope_history: true,

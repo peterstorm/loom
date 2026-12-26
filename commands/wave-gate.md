@@ -161,6 +161,8 @@ still needs:
   this Wave, record it `deferred` or `dismissed` instead.
 - A deferral written before typed targets (free text) closes nothing; record
   it again with a typed target.
+- A deferral does not bring its file. Before you dispatch the Tasks of the next
+  Wave, run each `rescope-task` command status prints under `deferralScope`.
 - An advisory an earlier Wave deferred to a Task of this Wave is issued again
   here, with its source and reason. Its target Task's brief and reviewers
   carried it. It closes only on a decision recorded in this Wave: `dismissed`

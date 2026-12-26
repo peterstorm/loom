@@ -1,9 +1,10 @@
 /**
- * The Problem Reports of a TaskGraph (ADR-0178): whether one can be made,
- * which are open, what answers one, which hold a Wave Gate, and how status and
- * a settlement show them.
+ * The Problem Reports of a TaskGraph (ADR-0178): whether one can be made, what
+ * answers one, what repairs one, and how the Wave Gate, status and a settlement
+ * show them. Which are open and which Wave each holds is
+ * `problem-report-holds.ts`.
  *
- * A report is open until the operator answers it. Both lists it reads are
+ * A report is open until the operator answers it. The lists it reads are
  * append-only: nothing here removes a report or changes an answer.
  *
  * Pure.
@@ -16,20 +17,17 @@ import { dispatchHoldOf } from "./dispatch-holds";
 import { isDistillTask } from "./distill-task";
 import type { ImplementationAuthorityDigest } from "./implementation-completion";
 import { failure, isNonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
-import { samePlanPath } from "./plan-path-match";
 import { problemReportPlace, type ProblemReport, type ReportedProblem } from "./problem-report";
 import type { CollectedReports } from "./problem-report-collection";
+import { listsFile } from "./plan-path-match";
+import { repairObstacle } from "./problem-report-handover";
+import { handedTo, openProblemReports, reportsHolding, type ProblemReportLog } from "./problem-report-holds";
 import { problemKeyOf, type ProblemReportAnswer, type ProblemReportDecision, type ProblemReportRecord } from "./problem-report-record";
+import { offeredCommand, rescopeOffer } from "./rescope-offer";
 import { quoteShellArgument } from "./shell-quoting";
 import type { TaskId } from "./task-id";
 import { deriveTaskImplementationDispatch } from "./task-implementation-dispatch";
-import { pathAdmission, RESCOPE_FLAGS, rescopableTask } from "./task-rescope";
-
-/** The two append-only lists of a TaskGraph. */
-export type ProblemReportLog = Pick<TaskGraph, "problem_reports" | "problem_report_answers">;
-
-/** Does `paths` name `file`, whichever way either is spelled? */
-const listsFile = (paths: readonly string[] | undefined, file: string): boolean => (paths ?? []).some((listed) => samePlanPath(listed, file));
+import { pathAdmission } from "./task-rescope";
 
 // --- Making one ---
 
@@ -61,12 +59,6 @@ export function reportFromLiveAttempt(
   if (attempt === undefined) return failure(`${taskId} has no live implementation attempt; only the agent of one reports a problem`);
   const misplaced = misplacedReport(graph, task.file_list ?? [], report);
   return misplaced === null ? success(Object.freeze({ taskId, attempt: attempt.authorityDigest, report })) : failure(misplaced);
-}
-
-/** Every report no answer names, oldest first. */
-export function openProblemReports({ problem_reports: records = [], problem_report_answers: answers = [] }: ProblemReportLog): readonly ProblemReportRecord[] {
-  const answered = new Set<string>(answers.map(({ reportId }) => reportId));
-  return Object.freeze(records.filter(({ id }) => !answered.has(id)));
 }
 
 // --- The answer ---
@@ -157,42 +149,39 @@ const repairByAddedTask = (graph: TaskGraph, wave: number, file: string): string
 
 /**
  * How `file` gets changed when the reporting Task cannot: by the Task of the
- * current Wave that lists it, else by an added one. A Task of a later Wave can
- * only be briefed once its Wave is current. A Distill Task lists its Wave's
+ * current Wave that lists it, else by the Task of a later Wave that does, which
+ * is handed the report, or now by an added one. A Distill Task lists its Wave's
  * files and owns none.
  */
-function repairOf(graph: TaskGraph, wave: number, file: string): string {
+function repairOf(graph: TaskGraph, wave: number, reportId: string, file: string): string {
   const owners = graph.tasks.filter((task) => !isDistillTask(task) && listsFile(task.file_list, file));
   const owner = owners.find((task) => task.wave === wave && task.status !== "completed");
   if (owner !== undefined) return repairByOwner(graph, owner, file);
   const later = owners.find((task) => task.wave > wave);
-  return (later === undefined ? "" : `${later.id} of Wave ${later.wave} lists the file and can be briefed only once that Wave is current; to change it now: `) +
-    repairByAddedTask(graph, wave, file);
-}
-
-/** The re-scope that gives the reporting Task the `file` it needs, or null when the Task or the path is not admitted to one. */
-function rescopeOf(graph: TaskGraph, taskId: TaskId, file: string): string | null {
-  const reporter = graph.tasks.find(({ id }) => id === taskId);
-  if (reporter === undefined || !rescopableTask(graph, reporter).ok) return null;
-  const admission = pathAdmission(graph, reporter, file);
-  if (admission.kind === "barred") return null;
-  const flag = admission.kind === "sealed" ? RESCOPE_FLAGS.sealed : RESCOPE_FLAGS.plain;
-  return `helper orchestration rescope-task --task ${taskId} ${flag} ${quoteShellArgument(file)} --reason '<why>'`;
+  const now = repairByAddedTask(graph, wave, file);
+  return later === undefined ? now : `${later.id} of Wave ${later.wave} lists the file; to leave it to that Task: ` +
+    `helper orchestration hand-report --report ${reportId} --task ${later.id} --reason '<why it can wait>'; to change it now: ${now}`;
 }
 
 /**
  * The operation that repairs the file a report names (ADR-0178). A file an
  * Acceptance Freeze covers changes only through a Contract Revision, whatever
- * the report's kind. A Task that may still be re-scoped can take the file it
- * needs, unless another Task of its Wave lists it; every other file is changed
- * by the Task that owns it, or by an added one.
+ * the report's kind. Else a pending Task the report is handed to repairs it,
+ * once it may (ADR-0193). Else a Task that may still be re-scoped can take the
+ * file it needs, unless another Task of its Wave lists it; every other file is
+ * changed by the Task that owns it, or by an added one.
  */
-export function problemReportRecovery(graph: TaskGraph, { taskId, wave, report: { kind, file } }: ProblemReportRecord): string {
+export function problemReportRecovery(graph: TaskGraph, record: ProblemReportRecord): string {
+  const { id, taskId, wave, report: { kind, file } } = record;
   const contract = (graph.acceptance_contracts ?? []).find((candidate) =>
     candidate.freeze.state !== "awaiting-red" && listsFile(frozenPaths(candidate), file));
   if (contract !== undefined) return `correct the frozen file, then: helper revise-contract --contract ${contract.id} --reason '<why>'`;
-  const rescope = kind === "scope-need" ? rescopeOf(graph, taskId, file) : null;
-  return rescope ?? repairOf(graph, graph.current_wave ?? wave, file);
+  const handed = handedTo(graph, record);
+  if (handed?.task.status === "pending") {
+    return repairObstacle(graph, handed.task, file) ?? `${handed.task.id}'s brief carries it; answer it once ${handed.task.id} is implemented`;
+  }
+  const offer = kind === "scope-need" ? rescopeOffer(graph, taskId, [file]) : null;
+  return offer?.kind === "addable" ? offeredCommand(offer) : repairOf(graph, graph.current_wave ?? wave, id, file);
 }
 
 /** What a settlement adds to its message for the open reports `attempt` added, or null when it added none. */
@@ -218,17 +207,39 @@ const unrecordedReportsNotice = (reports: CollectedReports): string | null =>
 export const settledReportsNotice = (log: ProblemReportLog, attempt: ImplementationAuthorityDigest, reports: CollectedReports): string | null =>
   [newProblemReportsNotice(log, attempt), unrecordedReportsNotice(reports)].filter((notice) => notice !== null).join(". ") || null;
 
-/** Why Wave `wave`'s gate may not start: its open reports, each with its command. Null when it has none. */
-export function openProblemReportsReason(log: ProblemReportLog, wave: number): string | null {
-  const open = openProblemReports(log).filter((record) => record.wave === wave);
+/** The Task an open report is handed to, whose Wave's gate it holds. */
+type ShownHandover = Readonly<{ taskId: TaskId; wave: number; reason: string }>;
+
+/** Where `record` is handed to, or null when it holds its own Wave. */
+function shownHandover(graph: ProblemReportLog & Pick<TaskGraph, "tasks">, record: ProblemReportRecord): ShownHandover | null {
+  const handed = handedTo(graph, record);
+  return handed === null ? null : Object.freeze({ taskId: handed.handover.taskId, wave: handed.task.wave, reason: handed.handover.reason });
+}
+
+const describeHandover = (handed: ShownHandover | null): string =>
+  handed === null ? "" : ` (handed to ${handed.taskId} of Wave ${handed.wave}: ${handed.reason})`;
+
+/** Why Wave `wave`'s gate may not start: the open reports that hold it, each with its command. Null when none does. */
+export function openProblemReportsReason(log: ProblemReportLog & Pick<TaskGraph, "tasks">, wave: number): string | null {
+  const open = reportsHolding(log, wave);
   return open.length === 0 ? null : [
     `FAILED: Wave ${wave} has ${open.length} open Problem Report(s). Act on each, then answer it:`,
-    ...open.flatMap((record) => [`  ${describeReport(record, earlierFix(log, record))}`, `    answer: ${answerCommand(record)} ${OTHER_ANSWERS}`]),
+    ...open.flatMap((record) => [`  ${describeReport(record, earlierFix(log, record))}${describeHandover(shownHandover(log, record))}`, `    answer: ${answerCommand(record)} ${OTHER_ANSWERS}`]),
   ].join("\n");
 }
 
-/** One open report as status shows it. `fixedBefore` is the reason of the `fixed` answer the problem came back after, null when it is new. */
-export type ShownProblemReport = ProblemReportRecord & Readonly<{ fixedBefore: string | null; recovery: string; answerCommand: string }>;
+/**
+ * One open report as status shows it. `fixedBefore` is the reason of the
+ * `fixed` answer the problem came back after, null when it is new. `handedTo`
+ * is the Task it is handed to, whose Wave's gate it holds, null when it holds
+ * its own Wave's.
+ */
+export type ShownProblemReport = ProblemReportRecord & Readonly<{
+  fixedBefore: string | null;
+  handedTo: ShownHandover | null;
+  recovery: string;
+  answerCommand: string;
+}>;
 
 export type ProblemReportsStatus =
   | Readonly<{ kind: "not-observed"; reason: string }>
@@ -242,7 +253,7 @@ export function problemReportsStatus(
   if (!parsed.ok) return Object.freeze({ kind: "not-observed", reason: `the TaskGraph did not parse: ${parsed.error.slice(0, 300)}` });
   const graph = parsed.value;
   const reports = openProblemReports(graph).map((record): ShownProblemReport =>
-    Object.freeze({ ...record, fixedBefore: earlierFix(graph, record), recovery: problemReportRecovery(graph, record), answerCommand: answerCommand(record) }));
+    Object.freeze({ ...record, fixedBefore: earlierFix(graph, record), handedTo: shownHandover(graph, record), recovery: problemReportRecovery(graph, record), answerCommand: answerCommand(record) }));
   return isNonEmpty(reports) ? Object.freeze({ kind: "open", reports }) : Object.freeze({ kind: "none-open" });
 }
 
@@ -252,9 +263,9 @@ export const renderProblemReports = (status: ProblemReportsStatus): readonly str
     .with({ kind: "not-observed" }, ({ reason }) => [`- problemReports: not observed (${reason})`])
     .with({ kind: "none-open" }, () => ["- problemReports: none open"])
     .with({ kind: "open" }, ({ reports }) => [
-      "- problemReports (each holds its Wave's gate until answered):",
+      "- problemReports (each holds a Wave's gate until answered: its own, or that of the Task it is handed to):",
       ...reports.flatMap((shown) => [
-        `  - Wave ${shown.wave}, ${describeReport(shown, shown.fixedBefore)}`,
+        `  - Wave ${shown.wave}, ${describeReport(shown, shown.fixedBefore)}${describeHandover(shown.handedTo)}`,
         `    recover: ${shown.recovery}`,
         `    answer: ${shown.answerCommand} ${OTHER_ANSWERS}`,
       ]),

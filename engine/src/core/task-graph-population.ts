@@ -777,6 +777,7 @@ export function populateTaskGraph(
     wave_plan_edits: _staleWavePlanEdits,
     retro_records: _staleRetroRecords,
     advisory_dispositions: _staleAdvisoryDispositions,
+    problem_report_handovers: _staleProblemReportHandovers,
     spec_index_observation: _staleSpecIndexObservation,
     proof_boundary_observation: _staleProofBoundaryObservation,
     acceptance_contracts: _staleAcceptanceContracts,

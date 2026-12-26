@@ -12,9 +12,9 @@ import { deriveLoomStatusFromParsedGraph, renderLoomStatusHuman, renderLoomStatu
 import { problemReportPlace, type ProblemReport } from "../../src/core/problem-report";
 import type { ProblemReportDecision } from "../../src/core/problem-report-record";
 import type { LedgerObservation } from "../../src/core/red-then-green-types";
+import { openProblemReports } from "../../src/core/problem-report-holds";
 import {
   answerProblemReport,
-  openProblemReports,
   openProblemReportsReason,
   problemReportRecovery,
   problemReportsStatus,
@@ -244,9 +244,10 @@ describe("problemReportRecovery", () => {
     expect(recovery(tasks, BUG, { executing_tasks: ["T2"] })).toBe(`T2 lists the file and has no dispatch owed now; once status owes it: ${brief}`);
   });
 
-  it("adds a Task for a file only a later Wave's Task lists, which no brief reaches yet", () => {
+  it("offers to hand the report to a later Wave's Task that lists the file, or to add a Task that changes it now", () => {
     expect(recovery([task("T1", []), task("T2", ["src/ledger.ts"], { wave: 2 })], BUG))
-      .toBe(`T2 of Wave 2 lists the file and can be briefed only once that Wave is current; to change it now: ${ADD}`);
+      .toBe(`T2 of Wave 2 lists the file; to leave it to that Task: helper orchestration hand-report --report ${recordOf(BUG).id} --task T2 ` +
+        `--reason '<why it can wait>'; to change it now: ${ADD}`);
   });
 
   it("adds a Task for a file no Task owns, sealed when a completed Wave's Task does", () => {

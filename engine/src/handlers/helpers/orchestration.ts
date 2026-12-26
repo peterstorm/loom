@@ -34,6 +34,7 @@
  *                               --reason <text>
  *   helper orchestration rescope-task --task <task-id> [--add-file <path>]... [--add-sealed-file <path>]... [--remove-file <path>]...
  *                               --reason <text>
+ *   helper orchestration hand-report --report <report-id> --task <task-id> --reason <text>
  *   helper orchestration answer-report --report <report-id> --as fixed|dismissed|filed --reason <text>
  *                               [--reference <issue id or https URL>]
  *   helper orchestration add-dependency --task <task-id> --on <task-id> [--on <task-id>]... --reason <text>
@@ -250,6 +251,7 @@ import { rescopeTaskOperation } from "./rescope-task";
 import { rescopeReopeningOperation } from "./rescope-reopening";
 import { addDependencyOperation } from "./add-dependency";
 import { answerReportOperation } from "./answer-report";
+import { handReportOperation } from "./hand-report";
 import { amendExportBindingOperation } from "./amend-export-binding";
 import { relocatePhaseArtifactsOperation } from "./relocate-phase-artifacts";
 import { adoptEngineRunTestsOperation } from "./adopt-engine-run-tests";
@@ -293,6 +295,9 @@ const OPERATOR_OPERATIONS_USAGE: readonly string[] = [
   "          (adds files to, or removes files from, a pending Task of the active Wave or a later one, such as a new-tests Task with no test file;",
   "          a path a completed Wave sealed joins only through --add-sealed-file; a package manifest and its lockfile stay on one Task;",
   "          keeps every population check, extends its population baseline from its start_sha, re-derives its Proof; audited and idempotent)",
+  "  hand-report --report <report id> --task <task-id> --reason <text>",
+  "          (hands an open Problem Report to a pending Task that lists its file; that Task's Wave gate then waits for the answer;",
+  "          the latest handover stands; the same one again changes nothing)",
   "  answer-report --report <report id> --as fixed|dismissed|filed --reason <text> [--reference <issue id or https URL>]",
   "          (answers a Problem Report an implementation agent made, which status lists and which holds its Wave's gate until then;",
   "          filed needs --reference; the same answer again changes nothing, a different one is refused)",
@@ -2166,6 +2171,7 @@ const TASK_GRAPH_OPERATIONS = Object.freeze({
   "rescope-task": rescopeTaskOperation,
   "rescope-reopening": rescopeReopeningOperation,
   "answer-report": answerReportOperation,
+  "hand-report": handReportOperation,
   "add-dependency": addDependencyOperation,
   "amend-export-binding": amendExportBindingOperation,
   "relocate-phase-artifacts": relocatePhaseArtifactsOperation,
