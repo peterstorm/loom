@@ -1,4 +1,5 @@
-import { derivePendingTaskProof, TRUSTED_LEDGER_ONLY_POLICY } from "../../src/core/proof-obligations";
+import { enterAttestation } from "../../src/core/attestation-mode";
+import { derivePendingTaskProof, evaluateProofObligations, TRUSTED_LEDGER_ONLY_POLICY } from "../../src/core/proof-obligations";
 import {
   createImplementationAttemptAuthority,
   observedByteScope,
@@ -6,7 +7,8 @@ import {
   type ImplementationAttemptSettlementReceipt,
 } from "../../src/core/implementation-completion";
 import { labelledValue } from "./parse-result";
-import { observedEvidence } from "./task-lifecycle";
+import type { Task } from "../../src/types";
+import { observedEvidence, trustedPassEvidence } from "./task-lifecycle";
 
 /**
  * The real settlement receipt of one failed semantic implementation attempt
@@ -53,4 +55,18 @@ export function semanticAttemptReceipt(
   }, observedByteScope([]));
   if (!result.ok || result.value.kind === "ignored") throw new Error("implementation settlement fixture failed");
   return result.value.receipt;
+}
+
+/**
+ * `task` settled while armed for attestation, as this engine leaves it
+ * (`recorded`), or one before it recorded the policy `attest` replaces.
+ */
+export function settledByAttestation(task: Task, status: "implemented" | "completed", replacedPolicy: "recorded" | "unrecorded"): Task {
+  const { task: armed, proof } = enterAttestation(task);
+  const { attestation_replaced_policy: replaced, ...rest } = armed;
+  const evaluated = evaluateProofObligations(proof.obligations, trustedPassEvidence([]));
+  return {
+    ...rest, status, proof: evaluated,
+    ...(replacedPolicy === "recorded" ? { attestation_replaced_policy: replaced } : {}),
+  } as Task;
 }

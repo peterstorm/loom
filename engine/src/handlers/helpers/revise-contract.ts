@@ -25,6 +25,7 @@ import { dirname, resolve } from "node:path";
 import type { HookHandler, TaskGraph } from "../../types";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
+import { attestationExitNote } from "../../core/attestation-mode";
 import { parseContractRevisionArgs, reviseAcceptanceContract, revisionOutcomeMessage, type ContractRevisionRequest } from "../../core/contract-revision";
 import type { FrozenPathObservations } from "../../core/acceptance-contract";
 import { canonicalStructuralEquals, type DomainResult } from "../../core/orchestration-contract";
@@ -115,13 +116,14 @@ export function createReviseContractHandler(
       if (!skeletons.ok) {
         return { kind: "error", message: `Contract Revision cannot refresh ${request.value.contract}'s skeletons: ${skeletons.error}` };
       }
-      const outcome = await manager.updateAndReturn((locked) => {
+      const { outcome, exits } = await manager.updateAndReturn((locked) => {
         assertQuiescentUnderLock(subagentActive, statePath, OPERATION);
         const revised = reviseAcceptanceContract(locked, request.value, observations, skeletons.value);
         if (!revised.ok) throw new Error(revised.error.message);
-        return { state: revised.value.graph, value: revised.value };
+        const state = revised.value.graph;
+        return { state, value: { outcome: revised.value, exits: attestationExitNote(locked.tasks, state.tasks) } };
       });
-      process.stderr.write(revisionOutcomeMessage(outcome) + collectionNotice(outcome.contract, seen));
+      process.stderr.write(revisionOutcomeMessage(outcome) + exits + collectionNotice(outcome.contract, seen));
       return { kind: "passthrough" };
     } catch (error) {
       return { kind: "error", message: describeCause(error) };

@@ -624,6 +624,7 @@ export const JOINED_TASK_FIELDS = Object.freeze({
   implementation_retry_history_start: "absent",
   implementation_retry_predecessor_receipt_id: "absent",
   implementation_attestation: "absent",
+  attestation_replaced_policy: "absent",
   reopen_scope: "absent",
   reopen_baseline: "absent",
   implementation_attempt_history: "empty",

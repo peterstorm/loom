@@ -10,19 +10,11 @@ import {
   deriveImplementationRetryDisposition,
   type ImplementationRetryDisposition,
 } from "./implementation-retry";
-import { derivePendingTaskProof, type PendingTaskProof } from "./proof-obligations";
+import { enterAttestation, isAttesting, leaveAttestation } from "./attestation-mode";
+import type { RedThenGreenScope } from "./proof-obligations";
 import { taskRolePolicy } from "./distill-task";
 import { canonicalJson } from "./review-packet";
 import { sha256Hex } from "./digest";
-import {
-  serializeVerificationPolicy,
-  type VerificationPolicy,
-} from "./verification-policy";
-
-const ATTESTATION_VERIFICATION_POLICY: VerificationPolicy = Object.freeze({
-  regression: Object.freeze({ kind: "required" }),
-  newTests: Object.freeze({ kind: "waived", reason: "existing-tests-sufficient" }),
-});
 
 export type AttestationPlan = Readonly<{
   taskId: string;
@@ -43,7 +35,6 @@ export type ImplementationLifecycleError =
   | Readonly<{ kind: "terminal-escalation"; taskId: string }>
   | Readonly<{ kind: "already-attested"; taskId: string }>
   | Readonly<{ kind: "distill-task-not-attestable"; taskId: string }>
-  /** A tests-only reopening is in force (ADR-0093): it owes changed test files, attestation owes none. */
   /** A Task under a reopen scope, tests-only (ADR-0093) or comments-only (ADR-0149). */
   | Readonly<{ kind: "tests-only-not-attestable"; taskId: string }>
   | Readonly<{ kind: "proof-already-satisfied"; taskId: string }>
@@ -64,31 +55,6 @@ type LifecycleResult<T> =
 
 const lifecycleFailure = (error: ImplementationLifecycleError): Readonly<{ ok: false; error: ImplementationLifecycleError }> =>
   Object.freeze({ ok: false, error: Object.freeze(error) });
-
-const attestedProofFor = (task: Task): PendingTaskProof =>
-  derivePendingTaskProof({
-    verificationPolicy: ATTESTATION_VERIFICATION_POLICY,
-    declaredArtifacts: task.file_list ?? [],
-    declaredArtifactExpectation: "attested",
-  });
-
-/**
- * The Task in attestation mode. Its exit is `returnToRevalidation`
- * (task-revalidation), which every reopening uses: it clears the flag and
- * derives a fresh pending Proof, so a change to what this mode sets must be
- * mirrored there.
- */
-function attestedTask(task: Task, proof: PendingTaskProof): Task {
-  return Object.freeze({
-    ...task,
-    status: "pending",
-    implementation_attestation: true,
-    verification_policy: serializeVerificationPolicy(ATTESTATION_VERIFICATION_POLICY),
-    new_tests_required: undefined,
-    proof,
-    revalidation_required: undefined,
-  });
-}
 
 /** Pure aggregate command: eligibility, rewritten Task and audit plan are one result. */
 export function armImplementationAttestation(
@@ -113,14 +79,13 @@ export function armImplementationAttestation(
   if (disposition.kind === "escalated") {
     return lifecycleFailure({ kind: "terminal-escalation", taskId: task.id });
   }
-  if (task.implementation_attestation === true) {
+  if (isAttesting(task)) {
     return lifecycleFailure({ kind: "already-attested", taskId: task.id });
   }
   if (task.proof.state === "satisfied") {
     return lifecycleFailure({ kind: "proof-already-satisfied", taskId: task.id });
   }
-  const proof = attestedProofFor(task);
-  const rewritten = attestedTask(task, proof);
+  const { task: rewritten, proof } = enterAttestation(task);
   const context = deriveImplementationAttestationContext(rewritten);
   if (!context.ok) {
     return lifecycleFailure({ kind: "attestation-context-invalid", taskId: task.id, detail: context.error });
@@ -195,10 +160,16 @@ export type EscalationRemediationCommand = Readonly<{
   receipt: EscalationRemediatedSettlementReceipt;
 }>;
 
-/** Pure aggregate command: terminal eligibility, exact receipt and updated Task are inseparable. */
+/**
+ * Pure aggregate command: terminal eligibility, exact receipt and updated Task
+ * are inseparable. An armed Task leaves attestation mode (ADR-0188), as an
+ * escalation ends a reopen scope: an attestation that escalated did not prove
+ * the bytes, and an attempt that may change nothing cannot repair them.
+ * `scope` is the graph's, from which the Task's fresh Proof is derived.
+ */
 export function remediateImplementationEscalation(
   task: Task,
-  input: Readonly<{ executing: boolean; terminalReceiptId: string; observedAt: string }>,
+  input: Readonly<{ executing: boolean; terminalReceiptId: string; observedAt: string; scope: RedThenGreenScope }>,
 ): LifecycleResult<EscalationRemediationCommand> {
   const plan = escalationRemediationPlan(task, input);
   if (!plan.ok) return plan;
@@ -226,7 +197,7 @@ export function remediateImplementationEscalation(
     ok: true,
     value: Object.freeze({
       task: Object.freeze({
-        ...task,
+        ...leaveAttestation(task, input.scope),
         implementation_attempt_history: Object.freeze([
           ...(task.implementation_attempt_history ?? []),
           receipt.value,

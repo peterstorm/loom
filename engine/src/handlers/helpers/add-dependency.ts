@@ -7,6 +7,7 @@
  */
 
 import { taskGraphPath } from "../../config";
+import { attestationExitNote } from "../../core/attestation-mode";
 import { addDependency, parseAddDependencyArgs, type AddDependency } from "../../core/task-dependency-edit";
 import { StateManager } from "../../state-manager";
 import type { HookResult } from "../../types";
@@ -34,14 +35,15 @@ export function createAddDependencyOperation(
     const refusal = subagentActiveRefusal(subagentActive, statePath, OPERATION);
     if (refusal !== null) return { kind: "error", message: `add-dependency: ${refusal}` };
     try {
-      const outcome = await manager.updateAndReturn((locked) => {
+      const { outcome, exits } = await manager.updateAndReturn((locked) => {
         assertQuiescentUnderLock(subagentActive, statePath, OPERATION);
         const decided = addDependency(locked, request.value);
         if (!decided.ok) throw new Error(decided.error.message);
-        return { state: decided.value.kind === "added" ? decided.value.graph : locked, value: decided.value };
+        const state = decided.value.kind === "added" ? decided.value.graph : locked;
+        return { state, value: { outcome: decided.value, exits: attestationExitNote(locked.tasks, state.tasks) } };
       });
       if (outcome.kind === "added") process.stdout.write(`${JSON.stringify(outcome.audit, null, 2)}\n`);
-      process.stdout.write(outcomeMessage(outcome));
+      process.stdout.write(outcomeMessage(outcome) + exits);
       return { kind: "allow" };
     } catch (error) {
       return { kind: "error", message: `add-dependency refused without changing state: ${describeCause(error)}` };

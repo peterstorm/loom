@@ -1,7 +1,9 @@
 # ADR-0081: The active Wave's plan is edited by audited operations
 
 ## Status
-Accepted (2026-11-17). Implements loom#199, Cause 2 (first part).
+Accepted (2026-11-17). Implements loom#199, Cause 2 (first part). Amended by
+[ADR-0188](ADR-0188-a-task-leaves-attestation-with-the-policy-it-entered-with.md): a Task armed for attestation
+gains an edge too, and leaves attestation mode.
 
 ## Context
 Once a TaskGraph is populated, the operator could change the active Wave's plan in only two ways.

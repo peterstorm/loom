@@ -7,9 +7,8 @@
  * Pure.
  */
 
-import { derivePendingTaskProof, taskRedThenGreenEra, testFileTaskFiles, type RedThenGreenScope } from "./proof-obligations";
-import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectation";
-import { taskVerificationPolicy } from "./verification-policy";
+import type { RedThenGreenScope } from "./proof-obligations";
+import { pendingProofUnder } from "./task-pending-proof";
 import type { Task } from "../types";
 
 /**
@@ -27,12 +26,7 @@ export function withoutReopenScope(task: Task, scope: RedThenGreenScope): Task {
   return {
     ...rest,
     status: "pending",
-    proof: derivePendingTaskProof({
-      verificationPolicy: taskVerificationPolicy(task),
-      declaredArtifacts: task.file_list ?? [],
-      ...taskArtifactScope(rest, testFileTaskFiles(scope, declaredTaskFiles(rest))),
-      redThenGreen: taskRedThenGreenEra(scope, task.id),
-    }),
+    proof: pendingProofUnder(rest, scope),
     revalidation_required: true,
   };
 }

@@ -12,6 +12,7 @@
  */
 
 import { observeTaskGraphProjectBoundary, taskGraphPath } from "../../config";
+import { attestationExitNote } from "../../core/attestation-mode";
 import { NO_COMMENT_SCOPE_OBSERVATIONS } from "../../core/comments-only-reopening";
 import { resolveBaseDirectory } from "../../utils/no-follow-fs";
 import { observeCommentScopes } from "./comment-scope-observation";
@@ -68,7 +69,7 @@ export function createReopenTaskOperation(
     const refusal = subagentActiveRefusal(subagentActive, statePath, OPERATION);
     if (refusal !== null) return { kind: "error", message: `reopen-task: ${refusal}` };
     try {
-      const outcome = await manager.updateAndReturn((locked) => {
+      const { outcome, exits } = await manager.updateAndReturn((locked) => {
         assertQuiescentUnderLock(subagentActive, statePath, OPERATION);
         const observed = request.value.needs === "comments"
           ? observeCommentScopes(
@@ -80,10 +81,11 @@ export function createReopenTaskOperation(
           : NO_COMMENT_SCOPE_OBSERVATIONS;
         const decided = reopenImplementedTasks(locked, request.value, observed);
         if (!decided.ok) throw new Error(decided.error.message);
-        return { state: decided.value.kind === "reopened" ? decided.value.graph : locked, value: decided.value };
+        const state = decided.value.kind === "reopened" ? decided.value.graph : locked;
+        return { state, value: { outcome: decided.value, exits: attestationExitNote(locked.tasks, state.tasks) } };
       });
       process.stdout.write(`${JSON.stringify(outcome.audit, null, 2)}\n`);
-      process.stdout.write(outcomeMessage(outcome));
+      process.stdout.write(outcomeMessage(outcome) + exits);
       return { kind: "allow" };
     } catch (error) {
       return {
