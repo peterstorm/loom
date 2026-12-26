@@ -7,7 +7,7 @@
  */
 
 import { taskGraphPath } from "../../config";
-import { leftAttestationNote } from "../../core/attestation-mode";
+import { attestationExitNote } from "../../core/attestation-mode";
 import { addDependency, parseAddDependencyArgs, type AddDependency } from "../../core/task-dependency-edit";
 import { StateManager } from "../../state-manager";
 import type { HookResult } from "../../types";
@@ -19,8 +19,7 @@ const OPERATION = "dependency edit";
 function outcomeMessage(outcome: AddDependency): string {
   if (outcome.kind === "unchanged") return `${outcome.taskId} already depends on every named Task; nothing changed.\n`;
   const { taskId, dependsOn } = outcome.audit;
-  return `${taskId} now depends on ${dependsOn.join(", ")}; status withholds it until ${dependsOn.length === 1 ? "that Task settles" : "they settle"}.\n` +
-    leftAttestationNote(outcome.leftAttestation);
+  return `${taskId} now depends on ${dependsOn.join(", ")}; status withholds it until ${dependsOn.length === 1 ? "that Task settles" : "they settle"}.\n`;
 }
 
 /** The operation over an injected subagent probe; production uses the ledger. */
@@ -36,14 +35,15 @@ export function createAddDependencyOperation(
     const refusal = subagentActiveRefusal(subagentActive, statePath, OPERATION);
     if (refusal !== null) return { kind: "error", message: `add-dependency: ${refusal}` };
     try {
-      const outcome = await manager.updateAndReturn((locked) => {
+      const { outcome, exits } = await manager.updateAndReturn((locked) => {
         assertQuiescentUnderLock(subagentActive, statePath, OPERATION);
         const decided = addDependency(locked, request.value);
         if (!decided.ok) throw new Error(decided.error.message);
-        return { state: decided.value.kind === "added" ? decided.value.graph : locked, value: decided.value };
+        const state = decided.value.kind === "added" ? decided.value.graph : locked;
+        return { state, value: { outcome: decided.value, exits: attestationExitNote(locked.tasks, state.tasks) } };
       });
       if (outcome.kind === "added") process.stdout.write(`${JSON.stringify(outcome.audit, null, 2)}\n`);
-      process.stdout.write(outcomeMessage(outcome));
+      process.stdout.write(outcomeMessage(outcome) + exits);
       return { kind: "allow" };
     } catch (error) {
       return { kind: "error", message: `add-dependency refused without changing state: ${describeCause(error)}` };

@@ -400,14 +400,12 @@ describe("addTask refuses what would break the plan", () => {
     const arm = (candidate: Task): Task => value(armImplementationAttestation(candidate, { executing: false })).task;
     const graph = withTask(withTask(sealed(), "T3", arm), "T4", arm);
     const outcome = added(graph);
-    expect(outcome.leftAttestation).toEqual([{ taskId: "T3", policy: "restored" }]);
     expect(byId(outcome.graph, "T3")).toMatchObject({
       depends_on: ["T5"], proof: byId(sealed(), "T3").proof, implementation_attempt_history: byId(sealed(), "T3").implementation_attempt_history,
     });
     expect(byId(outcome.graph, "T3").implementation_attestation).toBeUndefined();
     expect(byId(outcome.graph, "T4")).toEqual(byId(graph, "T4"));
     expect(loads(outcome.graph)).toMatchObject({ ok: true });
-    expect(added(sealed()).leftAttestation).toEqual([]);
   });
 
   it("refuses a Task that owes I6 but lists no test file, and admits it with one", () => {

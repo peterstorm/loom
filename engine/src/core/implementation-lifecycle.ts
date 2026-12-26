@@ -10,7 +10,7 @@ import {
   deriveImplementationRetryDisposition,
   type ImplementationRetryDisposition,
 } from "./implementation-retry";
-import { enterAttestation, isAttesting, leaveAttestation, type LeftAttestation } from "./attestation-mode";
+import { enterAttestation, isAttesting, leaveAttestation } from "./attestation-mode";
 import type { RedThenGreenScope } from "./proof-obligations";
 import { taskRolePolicy } from "./distill-task";
 import { canonicalJson } from "./review-packet";
@@ -35,7 +35,6 @@ export type ImplementationLifecycleError =
   | Readonly<{ kind: "terminal-escalation"; taskId: string }>
   | Readonly<{ kind: "already-attested"; taskId: string }>
   | Readonly<{ kind: "distill-task-not-attestable"; taskId: string }>
-  /** A tests-only reopening is in force (ADR-0093): it owes changed test files, attestation owes none. */
   /** A Task under a reopen scope, tests-only (ADR-0093) or comments-only (ADR-0149). */
   | Readonly<{ kind: "tests-only-not-attestable"; taskId: string }>
   | Readonly<{ kind: "proof-already-satisfied"; taskId: string }>
@@ -159,8 +158,6 @@ export type EscalationRemediationCommand = Readonly<{
   task: Task;
   plan: RemediationPlan;
   receipt: EscalationRemediatedSettlementReceipt;
-  /** What ending attestation mode did, or null when the escalated Task was not armed. */
-  leftAttestation: LeftAttestation | null;
 }>;
 
 /**
@@ -196,12 +193,11 @@ export function remediateImplementationEscalation(
       errors: Object.freeze([...receipt.error.errors]),
     });
   }
-  const exit = leaveAttestation(task, input.scope);
   return Object.freeze({
     ok: true,
     value: Object.freeze({
       task: Object.freeze({
-        ...exit.task,
+        ...leaveAttestation(task, input.scope),
         implementation_attempt_history: Object.freeze([
           ...(task.implementation_attempt_history ?? []),
           receipt.value,
@@ -209,7 +205,6 @@ export function remediateImplementationEscalation(
       }),
       plan: plan.value,
       receipt: receipt.value,
-      leftAttestation: exit.left,
     }),
   });
 }

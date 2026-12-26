@@ -10,3 +10,7 @@ export async function printedBy<T>(run: () => Promise<T>): Promise<Readonly<{ re
     stdout.mockRestore();
   }
 }
+
+/** What an operation that ends `taskId`'s attestation mode tells the operator, by whether the replaced policy was recorded. */
+export const RESTORED_NOTE = (taskId: string): string => `Left attestation mode: ${taskId}. The verification policy attest replaced is back.`;
+export const UNRECORDED_NOTE = (taskId: string): string => `Left attestation mode: ${taskId}. The engine that armed it did not record the verification policy it replaced, so new tests stay waived`;

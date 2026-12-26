@@ -61,7 +61,7 @@ export function returnToRevalidation(
 ): Task {
   // The exits from attestation mode and from the scope a scoped Task Reopening
   // (task-reopening) enters.
-  const { reopen_scope: scoped, reopen_baseline: _baseline, ...unscoped } = leaveAttestation(task, scope).task;
+  const { reopen_scope: scoped, reopen_baseline: _baseline, ...unscoped } = leaveAttestation(task, scope);
   const returned: Task = reopenScope === undefined ? unscoped : { ...unscoped, reopen_scope: reopenScope };
   const rederive = reopenScope !== undefined || scoped !== undefined || isReopenScopedProof(task.proof.obligations);
   // Derived without the reopening this return ends, so a Test-File Task leaves

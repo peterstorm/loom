@@ -34,7 +34,7 @@
  * Pure: the shell supplies the locked graph and proves quiescence.
  */
 
-import { leaveAttestation, leftAttestations, type LeftAttestation } from "./attestation-mode";
+import { leaveAttestation } from "./attestation-mode";
 import { redWindowPolicy, redWindowTaskIds } from "./acceptance-contract";
 import { deferralsTargeting } from "./advisory-disposition";
 import { isFlagToken } from "./cli-flag-token";
@@ -100,8 +100,8 @@ export type AddTaskRefusal = Refusal<
 >;
 
 export type AddTask =
-  /** The Task was appended: persist `graph`, which appends `edit`. `leftAttestation` are the waiting Tasks that were armed for attestation. */
-  | Readonly<{ kind: "added"; graph: TaskGraph; edit: TaskAddedEdit; task: Task; leftAttestation: readonly LeftAttestation[] }>
+  /** The Task was appended: persist `graph`, which appends `edit`. */
+  | Readonly<{ kind: "added"; graph: TaskGraph; edit: TaskAddedEdit; task: Task }>
   /** This exact Task was already added and has not been dispatched: nothing to write. */
   | Readonly<{ kind: "already-added"; edit: TaskAddedEdit }>;
 
@@ -450,9 +450,8 @@ export function addTask(graph: TaskGraph, request: AddTaskRequest): DomainResult
   const retired = retireUnownedWaveReviewAuthority(graph, wave, abandonedRunId);
   const scope = redThenGreenScope(retired.verification_manifest, retired.acceptance_contracts ?? []);
   const task = addedTaskOf(retired, scope, request, taskId, wave);
-  const exits = retired.tasks.map((candidate) =>
-    request.dependents.some((id) => id === candidate.id) ? leaveAttestation(candidate, scope) : { task: candidate, left: null });
-  let tasks: readonly Task[] = [...exits.map((exit) => exit.task), task];
+  const waits = ({ id }: Task): boolean => request.dependents.some((dependent) => dependent === id);
+  let tasks: readonly Task[] = [...retired.tasks.map((candidate) => (waits(candidate) ? leaveAttestation(candidate, scope) : candidate)), task];
   for (const id of request.dependents) {
     // The wait relation includes legacy Forward Fix holds, which dispatch enforces too.
     const cycle = cycleClosedBy(waitRelation({ tasks, forward_fix_history: retired.forward_fix_history }), id, taskId);
@@ -465,7 +464,6 @@ export function addTask(graph: TaskGraph, request: AddTaskRequest): DomainResult
     kind: "added" as const,
     task,
     edit: edit.value,
-    leftAttestation: leftAttestations(exits),
     graph: freeze({
       ...retired,
       tasks: roster,

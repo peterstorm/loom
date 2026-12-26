@@ -25,7 +25,6 @@ import {
   type TaskLocalByteObservation,
 } from "../../src/core/implementation-application";
 import { createImplementationAttemptAuthority, type ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
-import { enterAttestation } from "../../src/core/attestation-mode";
 import { armImplementationAttestation, remediateImplementationEscalation } from "../../src/core/implementation-lifecycle";
 import {
   commentsOnlyScopeOfProof,
@@ -82,6 +81,7 @@ import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { contract, surface } from "../fixtures/contract-status-fixtures";
 import { renderI6Brief } from "../fixtures/i6-brief";
+import { settledByAttestation } from "../fixtures/implementation-settlement";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { preI6Graph, preI6Implemented } from "../fixtures/pre-i6-graph";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
@@ -329,10 +329,7 @@ describe("reopenImplementedTasks --needs comments", () => {
       "T1", "comments-only-no-implementation-files", "--needs tests"],
     ["a waived regression with no test file to run", () => graph([reviewed("T1", [IMPL], WAIVED)]), () => new Map([["T1", observation(REVIEWED, REVIEWED, [IMPL])]]),
       "T1", "comments-only-no-test-files", "no passing run"],
-    ["a waived regression that attest replaced, with no test file to run", () => {
-      const { task, proof } = enterAttestation(reviewed("T1", [IMPL], WAIVED));
-      return graph([{ ...task, status: "implemented", proof: evaluateProofObligations(proof.obligations, trustedPassEvidence([])) } as Task]);
-    }, () => new Map([["T1", observation(REVIEWED, REVIEWED, [IMPL])]]), "T1", "comments-only-no-test-files", "no passing run"],
+    ["a waived regression that attest replaced, with no test file to run", () => graph([settledByAttestation(reviewed("T1", [IMPL], WAIVED), "implemented", "recorded")]), () => new Map([["T1", observation(REVIEWED, REVIEWED, [IMPL])]]), "T1", "comments-only-no-test-files", "no passing run"],
     ["a TaskGraph frozen before the Test-File Classification", () => preI6Graph([preI6Implemented("T1")]), () => observed(),
       "T1", "comments-only-unclassified", "Test-File Classification"],
     ["a Distill Task", () => preI6Graph([

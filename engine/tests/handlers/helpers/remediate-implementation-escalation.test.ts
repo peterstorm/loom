@@ -25,7 +25,7 @@ import { preI6DefaultVerificationManifest } from "../../../src/core/verification
 import { redThenGreenScope } from "../../../src/core/proof-obligations";
 import { i6RunnerManifest } from "../../fixtures/i6-runner-manifest";
 import { value } from "../../fixtures/parse-result";
-import { printedBy } from "../../fixtures/printed";
+import { printedBy, RESTORED_NOTE, UNRECORDED_NOTE } from "../../fixtures/printed";
 import { reserveLiveAttempt } from "../../fixtures/task-lifecycle";
 
 
@@ -135,14 +135,14 @@ describe("orchestration remediate consumes the escalation recovery", () => {
 
   it("ends attestation mode, so the fresh attempt may change the bytes and owes the Task's own Proof, the I6 order included", async () => {
     const { printed, policy, owes } = await remediatedArmed({ attestation_replaced_policy: OWED });
-    expect(printed).toContain("Left attestation mode: T1. The verification policy attest replaced is back");
+    expect(printed).toContain(RESTORED_NOTE("T1"));
     expect(policy).toEqual(OWED);
     expect(owes).toEqual(expect.arrayContaining(["regression-test-pass", "new-tests", "red-then-green", "declared-artifact-changed"]));
   });
 
   it("tells the operator that new tests stay waived when the engine that armed the Task recorded no policy", async () => {
     const { printed, policy, owes } = await remediatedArmed({});
-    expect(printed).toContain("so new tests stay waived and no red-then-green order is owed");
+    expect(printed).toContain(UNRECORDED_NOTE("T1"));
     expect(printed).not.toContain("is back");
     expect(policy).toEqual(WAIVED);
     expect(owes).not.toContain("red-then-green");

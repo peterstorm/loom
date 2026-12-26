@@ -31,8 +31,8 @@ order for any Task.
   attesting attempt is not carried into the next one.
 - **What ends the mode:** `add-task --before` and `add-dependency` for the Task that gains the edge, `remediate` for an
   escalated armed Task, and, as before, every return to revalidation (`reopen-task`, a Contract Revision,
-  `reopen-completed-wave`). The first three print which Task left the mode,
-  and whether its policy came back.
+  `reopen-completed-wave`). Each prints which Task left the mode and
+  whether its policy came back, read from the Tasks before and after it.
 - **The State File** accepts the record only on a Task in the mode, and only a policy such a Task could carry. A Task that
   an older engine armed has no record; it keeps the attestation's policy when it leaves, because what it replaced is lost, and the
   operator is told that its new tests stay waived.

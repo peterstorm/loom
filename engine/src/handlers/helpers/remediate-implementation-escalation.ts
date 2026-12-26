@@ -26,7 +26,7 @@
  * ends attestation mode the same way, and the output says so (ADR-0188).
  */
 
-import { leftAttestationNote } from "../../core/attestation-mode";
+import { attestationExitNote } from "../../core/attestation-mode";
 import { remediateImplementationEscalation } from "../../core/implementation-lifecycle";
 import { redThenGreenScope } from "../../core/proof-obligations";
 import { endedScopeHint, reopenScopeStanding, type EndedScopeHint } from "../../core/reopen-scope-standing";
@@ -74,9 +74,9 @@ export async function remediateOperation(args: readonly string[]): Promise<HookR
   let observedAt;
   let remediationReceiptId;
   let endedScope;
-  let leftAttestation;
+  let exits;
   try {
-    ({ observedAt, remediationReceiptId, endedScope, leftAttestation } = await manager.updateAndReturn((state) => {
+    ({ observedAt, remediationReceiptId, endedScope, exits } = await manager.updateAndReturn((state) => {
       const task = state.tasks.find((candidate) => candidate.id === taskId);
       if (task === undefined) throw new Error(`no Task ${taskId} in the active task graph`);
       const observedAt = new Date().toISOString();
@@ -96,7 +96,7 @@ export async function remediateOperation(args: readonly string[]): Promise<HookR
           observedAt,
           remediationReceiptId: command.value.receipt.receiptId,
           endedScope: endedScopeHint(reopenScopeStanding(state, command.value.task), command.value.task),
-          leftAttestation: command.value.leftAttestation,
+          exits: attestationExitNote([task], [command.value.task]),
         },
       };
     }));
@@ -105,7 +105,7 @@ export async function remediateOperation(args: readonly string[]): Promise<HookR
   }
 
   reportRemediation({ taskId, terminalReceiptId, remediationReceiptId, observedAt, reason }, endedScope);
-  process.stdout.write(leftAttestationNote(leftAttestation === null ? [] : [leftAttestation]));
+  process.stdout.write(exits);
   return { kind: "allow" };
 }
 

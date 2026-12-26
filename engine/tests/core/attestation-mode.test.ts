@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { enterAttestation, isAttesting, leaveAttestation, leftAttestationNote, leftAttestations, policyOutsideAttestation } from "../../src/core/attestation-mode";
+import { attestationExitNote, enterAttestation, isAttesting, leaveAttestation, policyOutsideAttestation } from "../../src/core/attestation-mode";
 import { redThenGreenScope } from "../../src/core/proof-obligations";
 import { pendingProofUnder } from "../../src/core/task-pending-proof";
 import {
@@ -17,6 +17,7 @@ import {
 } from "../../src/core/verification-policy";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import type { Task } from "../../src/types";
+import { RESTORED_NOTE, UNRECORDED_NOTE } from "../fixtures/printed";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { sealedWaveGraph, withTask } from "../fixtures/sealed-wave";
@@ -57,17 +58,16 @@ describe("entering and leaving attestation mode", () => {
     fc.assert(fc.property(policies, (policy) => {
       const before = pending(policy);
       const armed = enterAttestation(before).task;
-      const { task, left } = leaveAttestation(armed, SCOPE);
+      const task = leaveAttestation(armed, SCOPE);
       expect(task.verification_policy).toEqual(policy);
       expect(task.proof).toEqual(before.proof);
-      expect(left).toEqual({ taskId: "T4", policy: "restored" });
       expect(policyOutsideAttestation(armed)).toEqual(taskVerificationPolicy(before));
     }), { numRuns: 30 });
   });
 
   it("returns every other field as it was, awaiting revalidation, with nothing of the mode left", () => {
     const before = { ...pending(), depends_on: ["T3"], failure_reason: "an earlier attempt failed" } as Task;
-    const { revalidation_required, ...rest } = leaveAttestation(enterAttestation(before).task, SCOPE).task;
+    const { revalidation_required, ...rest } = leaveAttestation(enterAttestation(before).task, SCOPE);
     expect(revalidation_required).toBe(true);
     expect(JSON.parse(JSON.stringify(rest))).toEqual(JSON.parse(JSON.stringify(before)));
   });
@@ -77,13 +77,12 @@ describe("entering and leaving attestation mode", () => {
     const legacy = { ...untyped, new_tests_required: true } as Task;
     const { task } = enterAttestation(legacy);
     expect(task.new_tests_required).toBeUndefined();
-    expect(leaveAttestation(task, SCOPE).task.verification_policy).toEqual({ regression: { kind: "required" }, new_tests: { kind: "required" } });
+    expect(leaveAttestation(task, SCOPE).verification_policy).toEqual({ regression: { kind: "required" }, new_tests: { kind: "required" } });
   });
 
-  it("keeps the attestation's policy on a Task armed before the record, and says that what it replaced is lost", () => {
+  it("keeps the attestation's policy on a Task armed before the record: what it replaced is lost", () => {
     const { attestation_replaced_policy: _lost, ...unrecorded } = enterAttestation(pending()).task;
-    const { task, left } = leaveAttestation(unrecorded as Task, SCOPE);
-    expect(left).toEqual({ taskId: "T4", policy: "unrecorded" });
+    const task = leaveAttestation(unrecorded as Task, SCOPE);
     expect(task.verification_policy).toEqual(ATTESTATION_POLICY);
     expect(isAttesting(task)).toBe(false);
     expect(task.proof.obligations.map(({ kind }) => kind)).toContain("declared-artifact-changed");
@@ -91,7 +90,7 @@ describe("entering and leaving attestation mode", () => {
 
   it("returns a Task outside the mode as it is", () => {
     const task = pending();
-    expect(leaveAttestation(task, SCOPE)).toEqual({ task, left: null });
+    expect(leaveAttestation(task, SCOPE)).toBe(task);
     expect(policyOutsideAttestation(task)).toEqual(taskVerificationPolicy(task));
     expect(isAttesting(task)).toBe(false);
   });
@@ -139,27 +138,28 @@ describe("the State File", () => {
   });
 });
 
-describe("what an operator is told", () => {
+describe("attestationExitNote", () => {
   const armed = enterAttestation(pending()).task;
-  const { attestation_replaced_policy: _lost, ...unrecorded } = armed;
-  const note = (...tasks: readonly Task[]) => leftAttestationNote(leftAttestations(tasks.map((task) => leaveAttestation(task, SCOPE))));
-  const RESTORED = "Left attestation mode: T4. The verification policy attest replaced is back";
-  const UNRECORDED = "so new tests stay waived and no red-then-green order is owed";
+  const { attestation_replaced_policy: _lost, ...rest } = armed;
+  const unrecorded = rest as Task;
+  const left = (task: Task): Task => leaveAttestation(task, SCOPE);
 
-  it("says nothing of a Task that was not in the mode", () => {
-    expect(note(pending())).toBe("");
+  it("says nothing of a Task that was never armed, or that is still armed", () => {
+    expect(attestationExitNote([pending()], [pending()])).toBe("");
+    expect(attestationExitNote([pending()], [armed])).toBe("");
+    expect(attestationExitNote([armed, unrecorded], [armed, unrecorded])).toBe("");
   });
 
   it("says the replaced policy is back only when it was recorded", () => {
-    expect(note(armed)).toContain(RESTORED);
-    expect(note(armed)).not.toContain(UNRECORDED);
-    expect(note(unrecorded as Task)).toContain("Left attestation mode: T4. The engine that armed it did not record");
-    expect(note(unrecorded as Task)).toContain(UNRECORDED);
-    expect(note(unrecorded as Task)).not.toContain("is back");
+    expect(attestationExitNote([armed], [left(armed)])).toContain(RESTORED_NOTE("T4"));
+    expect(attestationExitNote([armed], [left(armed)])).not.toContain("stay waived");
+    expect(attestationExitNote([unrecorded], [left(unrecorded)])).toContain(UNRECORDED_NOTE("T4"));
+    expect(attestationExitNote([unrecorded], [left(unrecorded)])).not.toContain("is back");
   });
 
-  it("gives each kind of exit its own line, naming all its Tasks", () => {
-    const lines = note(armed, { ...armed, id: "T5" }, { ...unrecorded, id: "T6" } as Task).trimEnd().split("\n");
-    expect(lines).toEqual([expect.stringContaining("mode: T4, T5. The verification policy"), expect.stringContaining("mode: T6. The engine")]);
+  it("gives each kind of exit its own line, naming only the Tasks that left", () => {
+    const before = [armed, { ...armed, id: "T5" }, { ...unrecorded, id: "T6" }, { ...armed, id: "T7" }] as readonly Task[];
+    const lines = attestationExitNote(before, before.map((task) => (task.id === "T7" ? task : left(task)))).trimEnd().split("\n");
+    expect(lines).toEqual([expect.stringContaining(RESTORED_NOTE("T4, T5")), expect.stringContaining(UNRECORDED_NOTE("T6"))]);
   });
 });

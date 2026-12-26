@@ -158,7 +158,7 @@ describe("addDependency", () => {
 });
 
 describe("addDependency of a Task armed for attestation (ADR-0188)", () => {
-  it("gives the waiting Task back the policy and Proof it owed before it was armed, and names it", () => {
+  it("gives the waiting Task back the policy and Proof it owed before it was armed", () => {
     const state = graph();
     const edited = committed(armed(state, "T12"), request("T12", ["T25"]));
     const { depends_on, proof, verification_policy, implementation_attestation } = byId(edited, "T12");
@@ -166,12 +166,10 @@ describe("addDependency of a Task armed for attestation (ADR-0188)", () => {
       depends_on: ["T25"], proof: byId(state, "T12").proof, verification_policy: byId(state, "T12").verification_policy, implementation_attestation: undefined,
     });
     expect(byId(edited, "T28")).toEqual(byId(state, "T28"));
-    expect(addDependency(armed(state, "T12"), request("T12", ["T25"]))).toMatchObject({ ok: true, value: { leftAttestation: [{ taskId: "T12", policy: "restored" }] } });
   });
 
-  it("leaves an armed Task armed when only another Task gains an edge, and names nobody", () => {
+  it("leaves an armed Task armed when only another Task gains an edge", () => {
     const state = armed(graph(), "T28");
-    expect(addDependency(state, request("T12", ["T25"]))).toMatchObject({ ok: true, value: { leftAttestation: [] } });
     expect(byId(committed(state, request("T12", ["T25"])), "T28")).toEqual(byId(state, "T28"));
   });
 });

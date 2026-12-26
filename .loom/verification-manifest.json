@@ -332,6 +332,9 @@
         "tests/core/attestation-mode.test.ts",
         "tests/core/comments-only-reopening.test.ts",
         "tests/handlers/helpers/remediate-implementation-escalation.test.ts",
+        "tests/handlers/helpers/reopen-task.test.ts",
+        "tests/handlers/helpers/revise-contract.test.ts",
+        "tests/handlers/reopen-completed-wave.test.ts",
         "--outputFile=../.loom/completion-reports/attestation-exit-repair.xml"
       ],
       "cwd": "engine",
