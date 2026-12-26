@@ -19,8 +19,13 @@ import {
 } from "../engine/src/core/model-routing";
 import { isRoutedPiThinkingLevel, type RoutedPiThinkingLevel } from "../engine/src/core/model-reference";
 import { lowerModelProfile, resolveAgentPolicy, resolveModelProfile } from "../engine/src/core/model-profiles";
+import { byCliBackend, isCliBackend, type CliBackend } from "../engine/src/core/cli-backend";
+import { EMPTY_WORKER_USAGE, type CliWorkerResult } from "../engine/src/core/worker-result";
 import { buildPiRoutingContext } from "../engine/src/utils/model-routing-context";
 import { childAgentEnvironment } from "./subagent-process";
+import { QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
+import { runCliInterview, type DialogRelay } from "./cli-interview";
+import { cliTaskRefusal } from "./cli-worker-port";
 import { piAgentDefinitionPath } from "../engine/src/core/pi-agent-directory";
 import { validatePiAgentDefinitionFile } from "../engine/src/utils/render-pi-agent";
 import {
@@ -66,7 +71,7 @@ type InteractiveAgentSnapshot = Readonly<{
   model?: string;
   stopReason?: string;
   errorMessage?: string;
-}>;
+}> & Partial<Pick<CliWorkerResult, "backend" | "evidence" | "outcome">>;
 
 export type InteractiveAgentProgress = InteractiveAgentSnapshot & Readonly<{
   status: "running";
@@ -78,7 +83,8 @@ export type InteractiveAgentResult = InteractiveAgentSnapshot & Readonly<{
 }>;
 
 type InteractiveAgentDefinition = Readonly<{
-  tools: readonly string[];
+  /** What the definition declares, null when it declares none and so has every tool. */
+  declaredTools: readonly string[] | null;
   systemPrompt: string;
 }>;
 
@@ -94,8 +100,8 @@ type SpawnRpcChild = (
 
 export type InteractiveSubagentDependencies = Readonly<{
   spawnChild?: SpawnRpcChild;
-  onChildStarted?: (child: ChildProcessWithoutNullStreams) => void;
-  onChildSettled?: (child: ChildProcessWithoutNullStreams) => void;
+  /** How long a child that is asked to end gets before it is killed. */
+  stopGraceMs?: number;
 }>;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -122,12 +128,15 @@ function loadInteractiveAgentDefinition(path: string): InteractiveAgentDefinitio
   const declaredTools = typeof parsed.frontmatter.tools === "string"
     ? parsed.frontmatter.tools.split(",").map((tool) => tool.trim()).filter(Boolean)
     : [];
-  const tools = declaredTools.length > 0 ? declaredTools : ["read", "bash", "edit", "write"];
   return Object.freeze({
-    tools: Object.freeze([...new Set([...tools, "AskUserQuestion"])]),
+    declaredTools: declaredTools.length > 0 ? Object.freeze(declaredTools) : null,
     systemPrompt: parsed.body,
   });
 }
+
+/** The tools of a Pi child with this definition: the ones it declares or Pi's own, and the one that asks. */
+const piToolsOf = ({ declaredTools }: InteractiveAgentDefinition): readonly string[] =>
+  [...new Set([...(declaredTools ?? ["read", "bash", "edit", "write"]), "AskUserQuestion"])];
 
 function piInvocation(args: readonly string[]): Readonly<{ command: string; args: readonly string[] }> {
   const currentScript = process.argv[1];
@@ -212,28 +221,6 @@ const defaultSpawn: SpawnRpcChild = (command, args, cwd, env) => spawn(command, 
   stdio: ["pipe", "pipe", "pipe"],
 });
 
-export async function stopInteractiveChild(
-  child: ChildProcessWithoutNullStreams,
-  graceMs = 5000,
-): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  await new Promise<void>((resolveStopped) => {
-    let completed = false;
-    const finish = (): void => {
-      if (completed) return;
-      completed = true;
-      clearTimeout(force);
-      resolveStopped();
-    };
-    const force = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-      finish();
-    }, graceMs);
-    child.once("close", finish);
-    child.kill("SIGTERM");
-  });
-}
-
 function usageFromMessage(message: Record<string, unknown>): Readonly<{
   input: number;
   output: number;
@@ -255,20 +242,28 @@ function usageFromMessage(message: Record<string, unknown>): Readonly<{
   });
 }
 
-export async function runInteractiveSubagent(
-  input: Readonly<{
-    agent: string;
-    task: string;
-    cwd: string;
-    packageRoot: string;
-    piAgentDir: string;
-    signal?: AbortSignal;
-    routing?: Readonly<{ context: PiRoutingContext; parentThinking?: RoutedPiThinkingLevel }>;
-    onUpdate?: (result: InteractiveAgentProgress) => void;
-    relay: (request: ExtensionUiRequest, signal: AbortSignal) => Promise<ExtensionUiResponse | null>;
-  }>,
-  dependencies: InteractiveSubagentDependencies = {},
-): Promise<InteractiveAgentResult> {
+type InteractiveSubagentInput = Readonly<{
+  agent: string;
+  task: string;
+  cwd: string;
+  packageRoot: string;
+  piAgentDir: string;
+  signal?: AbortSignal;
+  routing?: Readonly<{ context: PiRoutingContext; parentThinking?: RoutedPiThinkingLevel }>;
+  onUpdate?: (result: InteractiveAgentProgress) => void;
+  relay: DialogRelay;
+}>;
+
+/** What is known of a child before it starts: its definition, and the model it runs on. */
+type InteractiveLaunch = Readonly<{
+  definition: InteractiveAgentDefinition;
+  effective: EffectivePiBinding;
+  requestedModel: string;
+  routing: InteractiveRoutingAudit;
+}>;
+
+/** Reads the Agent and chooses its model; throws when either cannot be done. */
+function interactiveLaunchOf(input: InteractiveSubagentInput): InteractiveLaunch {
   const agentPath = piAgentDefinitionPath(input.piAgentDir, input.agent);
   const validation = validatePiAgentDefinitionFile(
     agentPath,
@@ -295,7 +290,10 @@ export async function runInteractiveSubagent(
     declared,
     parent,
     input.routing?.context ?? NO_ROUTING,
-    { ...agentRoutingWorkload(policy.value), cliRefusal: "an interactive subagent is a Pi session" },
+    {
+      ...agentRoutingWorkload(policy.value),
+      cliRefusals: byCliBackend((backend) => cliTaskRefusal({ agent: input.agent, tools: definition.declaredTools, task: input.task }, { backend, cwd: input.cwd, hasUser: true })),
+    },
   );
   if (!resolved.ok) throw new Error(`Cannot route interactive Pi Agent: ${resolved.error.message}`);
   const effective = resolved.value;
@@ -306,6 +304,48 @@ export async function runInteractiveSubagent(
     declared: declaredModel,
     effective: requestedModel,
   });
+  return Object.freeze({ definition, effective, requestedModel, routing });
+}
+
+/** Runs the Agent where its route says, and shows its questions through `input.relay`. */
+export async function runInteractiveSubagent(
+  input: InteractiveSubagentInput,
+  dependencies: InteractiveSubagentDependencies = {},
+): Promise<InteractiveAgentResult> {
+  const launch = interactiveLaunchOf(input);
+  const { provider } = launch.effective;
+  return isCliBackend(provider) ? runOnCli(input, launch, provider) : runInPi(input, launch, dependencies);
+}
+
+async function runOnCli(
+  { agent, task, cwd, piAgentDir, signal, onUpdate, relay }: InteractiveSubagentInput,
+  { definition, effective, requestedModel, routing }: InteractiveLaunch,
+  backend: CliBackend,
+): Promise<InteractiveAgentResult> {
+  const known = { agent, agentSource: "user", task, requestedModel, routing } as const;
+  const steps: unknown[] = [];
+  const result = await runCliInterview({
+    backend, agent, task, cwd, signal,
+    tools: definition.declaredTools, systemPrompt: definition.systemPrompt, model: effective.model, thinking: effective.thinking,
+    onStep: ({ name, args }) => {
+      steps.push(Object.freeze({ role: "assistant", content: Object.freeze([Object.freeze({ type: "toolCall", id: `step-${steps.length + 1}`, name, arguments: args })]) }));
+      onUpdate?.(Object.freeze({ ...known, status: "running", messages: Object.freeze([...steps]), stderr: "", usage: EMPTY_WORKER_USAGE }));
+    },
+  }, relay, piAgentDir);
+  const { evidence, outcome, exitCode, stopReason, messages, model, usage, stderr, errorMessage } = result;
+  return Object.freeze({
+    ...known, status: "completed", backend, evidence, outcome, exitCode, stopReason, usage, stderr,
+    messages: messages ?? [],
+    ...(model === null ? {} : { model }),
+    ...(errorMessage === null ? {} : { errorMessage }),
+  });
+}
+
+async function runInPi(
+  input: InteractiveSubagentInput,
+  { definition, requestedModel, routing }: InteractiveLaunch,
+  dependencies: InteractiveSubagentDependencies,
+): Promise<InteractiveAgentResult> {
   const promptDir = await mkdtemp(join(tmpdir(), "loom-pi-interactive-"));
   const promptPath = join(promptDir, "agent.md");
   await writeFile(promptPath, definition.systemPrompt, { encoding: "utf8", mode: 0o600 });
@@ -317,7 +357,7 @@ export async function runInteractiveSubagent(
     "--extension", join(input.packageRoot, "pi", "extension.ts"),
     "--extension", join(input.packageRoot, "pi", "ask-user-question.ts"),
     "--model", requestedModel,
-    "--tools", definition.tools.join(","),
+    "--tools", piToolsOf(definition).join(","),
     "--append-system-prompt", promptPath,
   ];
   let child: ChildProcessWithoutNullStreams;
@@ -325,7 +365,6 @@ export async function runInteractiveSubagent(
     const invocation = piInvocation(args);
     child = (dependencies.spawnChild ?? defaultSpawn)(invocation.command, invocation.args, input.cwd,
       childAgentEnvironment(process.env));
-    dependencies.onChildStarted?.(child);
   } catch (error) {
     await rm(promptDir, { recursive: true, force: true });
     throw error;
@@ -343,6 +382,8 @@ export async function runInteractiveSubagent(
   let aborted = false;
   let protocolFailure: string | null = null;
   let forcedKill: NodeJS.Timeout | undefined;
+  let pipeTimer: NodeJS.Timeout | undefined;
+  const graceMs = dependencies.stopGraceMs ?? 5000;
   const decoder = new StrictLfJsonlDecoder();
   const observedUiRequestIds = new Set<string>();
   const childLifetime = new AbortController();
@@ -351,7 +392,7 @@ export async function runInteractiveSubagent(
     child.kill("SIGTERM");
     forcedKill ??= setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    }, 5000);
+    }, graceMs);
   };
 
   const currentSnapshot = (): InteractiveAgentSnapshot => Object.freeze({
@@ -454,6 +495,8 @@ export async function runInteractiveSubagent(
     }).catch(failProtocol);
   });
   child.once("close", () => childLifetime.abort());
+  // What the child left running may hold its pipes open for ever; the run is over all the same.
+  child.once("exit", () => { pipeTimer = setTimeout(() => [child.stdout, child.stderr].forEach((pipe) => pipe.destroy()), graceMs); });
   child.stdout.on("error", failProtocol);
   child.stdin.on("error", failProtocol);
   child.stderr.on("error", failProtocol);
@@ -506,18 +549,14 @@ export async function runInteractiveSubagent(
     return currentResult(protocolFailure === null && settled && !aborted ? 0 : Math.max(1, exitCode));
   } finally {
     clearTimeout(runtimeTimeout);
-    if (forcedKill !== undefined) clearTimeout(forcedKill);
+    clearTimeout(forcedKill);
+    clearTimeout(pipeTimer);
     input.signal?.removeEventListener("abort", abort);
     const cleanupErrors: string[] = [];
     try {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     } catch (error) {
       cleanupErrors.push(`kill child: ${errorText(error)}`);
-    }
-    try {
-      dependencies.onChildSettled?.(child);
-    } catch (error) {
-      cleanupErrors.push(`notify child settlement: ${errorText(error)}`);
     }
     try {
       await rm(promptDir, { recursive: true, force: true });
@@ -528,6 +567,16 @@ export async function runInteractiveSubagent(
       process.stderr.write(`loom(pi): interactive subagent cleanup failed: ${cleanupErrors.join("; ")}\n`);
     }
   }
+}
+
+/** What the user sees while the Agent works: its last words, or else where it runs and what it does. */
+function progressText({ agent, requestedModel, messages }: InteractiveAgentProgress): string {
+  const said = textOfLastAssistant(messages);
+  if (said !== "") return said;
+  const last = messages.at(-1);
+  const call = isRecord(last) && Array.isArray(last.content) ? last.content.find((part) => isRecord(part) && part.type === "toolCall") : undefined;
+  const step = !isRecord(call) || typeof call.name !== "string" ? "" : call.name === QUESTION_TOOL ? " (waits for your answer)" : ` (${call.name})`;
+  return `${agent} runs on ${requestedModel}${step}…`;
 }
 
 const subagentDetails = (result: InteractiveAgentProgress | InteractiveAgentResult) => Object.freeze({
@@ -543,15 +592,16 @@ export function registerInteractiveSubagentTool(
   piAgentDir: string,
   dependencies: InteractiveSubagentDependencies = {},
 ): void {
-  const activeChildren = new Set<ChildProcessWithoutNullStreams>();
+  const running = new Map<AbortController, Promise<unknown>>();
   pi.on("session_shutdown", async () => {
-    await Promise.all([...activeChildren].map((child) => stopInteractiveChild(child)));
+    running.forEach((_run, stop) => stop.abort());
+    await Promise.allSettled(running.values());
   });
 
   pi.registerTool({
     name: LOOM_INTERACTIVE_SUBAGENT_TOOL,
     label: "Loom Interactive Subagent",
-    description: "Run one interactive Loom phase agent in a Pi RPC child and relay its questions to the parent TUI.",
+    description: "Run one interactive Loom phase agent on the model or program its route names, and show its questions in the parent TUI.",
     promptSnippet: "Run a Loom phase agent that must ask the user questions",
     promptGuidelines: [
       "Use loom_interactive_subagent instead of subagent for specify-agent, clarify-agent, architecture-agent, and arch-interviewer-agent when they must question the user.",
@@ -573,33 +623,26 @@ export function registerInteractiveSubagentTool(
         throw new Error(`Cannot route interactive Pi Agent: ${builtRouting.configError}`);
       }
       const parentThinking = isRoutedPiThinkingLevel(ctx.thinkingLevel) ? ctx.thinkingLevel : undefined;
-      const result = await runInteractiveSubagent({
+      const stop = new AbortController();
+      const run = runInteractiveSubagent({
         agent: params.agent,
         task: params.task,
         cwd: resolve(ctx.cwd, params.cwd ?? ctx.cwd),
         packageRoot,
         piAgentDir,
-        signal,
+        signal: signal === undefined ? stop.signal : AbortSignal.any([signal, stop.signal]),
         routing: Object.freeze({
           context: builtRouting.context,
           ...(parentThinking === undefined ? {} : { parentThinking }),
         }),
         relay: (request, childSignal) => relayExtensionUiRequest(request, ctx, childSignal),
         onUpdate: onUpdate === undefined ? undefined : (partial) => onUpdate({
-          content: [{ type: "text", text: textOfLastAssistant(partial.messages) || "Interactive phase agent running…" }],
+          content: [{ type: "text", text: progressText(partial) }],
           details: subagentDetails(partial),
         }),
-      }, {
-        ...dependencies,
-        onChildStarted: (child) => {
-          activeChildren.add(child);
-          dependencies.onChildStarted?.(child);
-        },
-        onChildSettled: (child) => {
-          activeChildren.delete(child);
-          dependencies.onChildSettled?.(child);
-        },
-      });
+      }, dependencies);
+      running.set(stop, run);
+      const result = await run.finally(() => running.delete(stop));
       const output = textOfLastAssistant(result.messages) || result.errorMessage || "(no output)";
       return {
         content: [{ type: "text", text: output }],

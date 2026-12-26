@@ -52,7 +52,7 @@ const qwenRef: ModelRef = { provider: "desktop-vllm", model: "qwen3.8-27b" };
 const codexRef: ModelRef = { provider: "openai-codex", model: "gpt-5.6-sol" };
 
 /** The child the resolver tests route when the rule under test names none. */
-const REVIEWER: RoutingWorkload = { workload: "subagent", profile: "general-review", agent: "code-reviewer", work: "review", cliRefusal: null };
+const REVIEWER: RoutingWorkload = { workload: "subagent", profile: "general-review", agent: "code-reviewer", work: "review", cliRefusals: { agy: null, claude: null } };
 
 /** The routed binding for a ref-only parent; a routing refusal fails the test. */
 function routed(
@@ -304,7 +304,7 @@ describe("resolveEffectivePiBinding", () => {
       profile: "general-review",
       agent: "code-reviewer",
       work: "review",
-      cliRefusal: null,
+      cliRefusals: { agy: null, claude: null },
     }).model).toBe("glm-5.3-flash-exl3-k4-vision-mtp");
   });
 
@@ -517,7 +517,7 @@ describe("served routing targets", () => {
 
     it("lets a more specific rule keep the parent instead of the served target", () => {
       const parent: EffectivePiBinding = { ...codexRef, thinking: "high" };
-      expect(fromParent(declared, parent, servedConfig, { workload: "subagent", profile: "none", agent: "worker", work: "implement", cliRefusal: null }, warmind)).toEqual(parent);
+      expect(fromParent(declared, parent, servedConfig, { workload: "subagent", profile: "none", agent: "worker", work: "implement", cliRefusals: { agy: null, claude: null } }, warmind)).toEqual(parent);
     });
 
     it("needs no probe for a parent whose deciding rule names no served target", () => {
@@ -590,7 +590,7 @@ describe("served routing targets", () => {
 describe("a CLI backend that cannot do the child's work", () => {
   const REFUSAL = "it may write";
   /** Every backend is signed in, so only what the child may do decides. */
-  const route = (target: object, cliRefusal: string | null) => resolveEffectivePiBinding(declared, {
+  const route = (target: object, claude: string | null, agy = claude) => resolveEffectivePiBinding(declared, {
     config: parse({
       schemaVersion: 1, defaultClass: "cloud", modelClasses: { local: ["desktop-vllm/*"] },
       targets: {
@@ -603,12 +603,13 @@ describe("a CLI backend that cannot do the child's work", () => {
     parentRef: codexRef,
     served: {},
     backends: { ...NO_BACKEND_OBSERVATION, logins: { claude: true, agy: true, "openai-codex": true } },
-  }, { ...REVIEWER, cliRefusal });
+  }, { ...REVIEWER, cliRefusals: { claude, agy } });
 
   it("is passed over in a list, which no other backend is", () => {
     const list = { firstAvailable: ["claude", "gemini", "parent"] };
     expect(route(list, null)).toMatchObject({ ok: true, value: { provider: "claude", model: "claude-opus-5-6" } });
     expect(route(list, REFUSAL)).toMatchObject({ ok: true, value: codexRef });
+    expect(route(list, REFUSAL, null)).toMatchObject({ ok: true, value: { provider: "agy" } });
   });
 
   it("is named with its reason when the list holds nothing else", () => {

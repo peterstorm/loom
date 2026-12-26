@@ -50,6 +50,33 @@ describe("running a CLI worker's process", () => {
     expect((await run(`setInterval(() => console.log("a"), 20)`, { limits: { ...AMPLE, totalMs: 500 } })).stopped).toBe("deadline");
   });
 
+  it("leaves no timer behind, whichever limit ended the run", async () => {
+    const timers = () => process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;
+    const stopped = async () => (await run("setTimeout(() => {}, 60_000)", { limits: { ...AMPLE, firstAnswerMs: 300 } })).stopped;
+    expect(await stopped()).toBe("unanswered");
+    const afterOne = timers();
+    expect(await stopped()).toBe("unanswered");
+    expect(timers()).toBe(afterOne);
+  });
+
+  it("lets one go on that answered in time and never fell silent for long", async () => {
+    const talking = `let n = 0; const t = setInterval(() => { console.log(n); if ((n += 1) === 30) clearInterval(t); }, 100)`;
+    const end = await run(talking, { limits: { ...AMPLE, firstAnswerMs: 2_000, silenceMs: 2_000 } });
+    expect([end.stopped, end.stdout.split("\n").length]).toEqual([null, 31]);
+  });
+
+  it("counts no time in which it waits for the user against any limit, and goes on counting after it", async () => {
+    const began = performance.now();
+    // It waits from 100 ms on, for `waitMs`.
+    const waitedMs = (waitMs: number) => () => Math.max(0, Math.min(performance.now() - began - 100, waitMs));
+    const quiet = `console.log("a"); setTimeout(() => console.log("b"), 900); setTimeout(() => {}, 1000)`;
+    const limits = { ...AMPLE, silenceMs: 400, totalMs: 700 };
+    const [held, shorter] = await Promise.all([run(quiet, { limits, waitedMs: waitedMs(60_000) }), run(quiet, { limits, waitedMs: waitedMs(100) })]);
+    expect([held.stopped, held.exitCode, held.stdout]).toEqual([null, 0, "a\nb\n"]);
+    // Which of the two comes first is up to how busy the machine is.
+    expect(["silent", "deadline"]).toContain(shorter.stopped);
+  });
+
   it("ends one that gave its result and stays, which is no failure", async () => {
     const script = `console.log("result"); setInterval(() => {}, 1000)`;
     const end = await run(script, { onLine: () => "finished", limits: { ...AMPLE, finishMs: 200 } });

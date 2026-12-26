@@ -6,6 +6,7 @@ Accepted (2026-12-26). Amends [ADR-0184](ADR-0184-claude-runs-implementers.md),
 [ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md), which keep a phase that writes its
 document on a Pi model, and [ADR-0046](ADR-0046-the-direct-edit-guard-protects-only-the-orchestrated-repository.md), whose
 guard leaves alone what is outside the repository, for these programs.
+Amended by [ADR-0198](ADR-0198-agy-and-claude-interview-the-user.md) (2026-12-26): an Agent that asks the user runs there too.
 
 ## Context
 An operator could send code, reviews and looking around to Claude or Gemini with `/backends`, but of planning only the Agents

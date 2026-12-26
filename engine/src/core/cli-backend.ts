@@ -26,17 +26,23 @@ export const isCliBackend = (provider: string): provider is CliBackend =>
  * What a program does whose every call Loom's extension judges, and which so
  * returns a transcript: an implementer's work, that of an Agent that reads and
  * runs commands, or a document written with a write grant, by an Agent that has
- * commands or by one that has only files to go by.
+ * commands or by one that has only files to go by. An interview is a document whose
+ * Agent asks the user first.
  */
-export const JUDGED_WORK = Object.freeze(["implement", "read", "document", "document-from-files"] as const);
+export const JUDGED_WORK = Object.freeze(["implement", "read", "document", "document-from-files", "interview"] as const);
 export type JudgedWork = (typeof JUDGED_WORK)[number];
 
+/** Something known of each program. */
+export type ByCliBackend<T> = Readonly<Record<CliBackend, T>>;
+export const byCliBackend = <T>(of: (backend: CliBackend) => T): ByCliBackend<T> => Object.freeze({ agy: of("agy"), claude: of("claude") });
+
 /** What each work may do beside reading files. A work that writes holds a write grant, which is good for one run. */
-export const WORK_ALLOWS: Readonly<Record<JudgedWork, Readonly<{ writes: boolean; commands: boolean }>>> = Object.freeze({
-  implement: Object.freeze({ writes: true, commands: true }),
-  read: Object.freeze({ writes: false, commands: true }),
-  document: Object.freeze({ writes: true, commands: true }),
-  "document-from-files": Object.freeze({ writes: true, commands: false }),
+export const WORK_ALLOWS: Readonly<Record<JudgedWork, Readonly<{ writes: boolean; commands: boolean; asks: boolean }>>> = Object.freeze({
+  implement: Object.freeze({ writes: true, commands: true, asks: false }),
+  read: Object.freeze({ writes: false, commands: true, asks: false }),
+  document: Object.freeze({ writes: true, commands: true, asks: false }),
+  "document-from-files": Object.freeze({ writes: true, commands: false, asks: false }),
+  interview: Object.freeze({ writes: true, commands: true, asks: true }),
 });
 
 /** The roles whose issued request is settled by the final answer alone. */

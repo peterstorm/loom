@@ -1800,7 +1800,7 @@
     "pi/extension.ts::<anonymous>",
     "pi/extension.ts::default",
     "pi/interactive-subagent.ts::registerInteractiveSubagentTool",
-    "pi/interactive-subagent.ts::runInteractiveSubagent",
+    "pi/interactive-subagent.ts::runInPi",
     "pi/review-run-authority.ts::recordPiSpawnCorrelators",
     "pi/spawn-lifecycle.ts::reserveFromLedger",
     "pi/spawn-reservation.ts::recoverPiSpawnReservation",

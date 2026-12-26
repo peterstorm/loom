@@ -10,7 +10,9 @@
  */
 
 import { match } from "ts-pattern";
+import { CLAUDE_QUESTION_TOOL } from "./claude-child-tools";
 import { heldOutage, outageUntil, type CliOutage, type CliStep } from "./cli-backend";
+import { QUESTION_TOOL } from "./cli-child-dialect";
 import { isRecord, type UnknownRecord } from "./plain-record";
 import type { WorkerUsage } from "./worker-result";
 
@@ -72,6 +74,7 @@ const stepOf = (name: string, input: UnknownRecord): CliStep =>
     .with("Edit", () => ({ name: "edit", args: { path: input.file_path } }))
     .with("Write", () => ({ name: "write", args: { path: input.file_path, content: input.content } }))
     .with("Bash", () => ({ name: "bash", args: { command: input.command } }))
+    .with(CLAUDE_QUESTION_TOOL, () => ({ name: QUESTION_TOOL, args: { questions: input.questions } }))
     .otherwise(() => ({ name, args: input }));
 
 /** The tool through which `claude` hands over a schema-bound answer; it is the answer, not a step. */

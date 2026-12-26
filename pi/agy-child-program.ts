@@ -12,8 +12,9 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AGY_AGENT_PREFIX, AGY_SEARCH_SERVER, agyDialect, agyToolsFor } from "../engine/src/core/agy-child-tools";
+import { AGY_AGENT_PREFIX, AGY_QUESTION_SERVER, AGY_SEARCH_SERVER, agyDialect, agyToolsFor } from "../engine/src/core/agy-child-tools";
 import { WORK_ALLOWS, type JudgedWork } from "../engine/src/core/cli-backend";
+import { CLI_QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
 import { foreignPaths } from "../engine/src/orchestration/foreign-paths";
 import { cliProgram, programPath } from "../engine/src/utils/cli-login";
@@ -22,6 +23,7 @@ import { agyLineShows, agyWorkerResult, globalAgyRefusal, PRINT_TIMEOUT, promptA
 import { HOOK_SECONDS } from "./cli-child-bridge";
 import { childEnvironment, type CliChildProgram, type CliChildSetup, type CliChildVerdict } from "./cli-child-program";
 import type { CliProcessEnd } from "./cli-process";
+import { questionServer, USER_MAY_TAKE_SECONDS, type ServerCommand } from "./question-desk";
 
 const SEARCH_SERVER = fileURLToPath(new URL("./agy-worker-search.mjs", import.meta.url));
 const PLAIN_SHELL = fileURLToPath(new URL("../hooks/scripts/plain-shell.sh", import.meta.url));
@@ -70,12 +72,15 @@ const NEEDS_NODE = "without commands agy searches with a server of Loom's that n
 export const agyWorkObstacle = (work: JudgedWork, env: NodeJS.ProcessEnv): string | null =>
   !WORK_ALLOWS[work].commands && programPath("node", env) === null ? NEEDS_NODE : globalAgyRefusal(env);
 
+/** A server of the plugin. `eager` declares a tool to the model by name. */
+type PluginServer = ServerCommand & Readonly<{ tools: Readonly<Record<string, Readonly<{ eager: true }>>>; timeoutSeconds?: number }>;
+
 /**
- * Gives `plugin` the server that searches `project` for an `agy` without commands,
- * which has no other way to search. It is a copy, since the server takes the folder two
- * levels above itself for the plugin and leaves it out. `eager` declares a tool to the model by name.
+ * The server that searches `project` for an `agy` without commands,
+ * which has no other way to search. `plugin` gets a copy, since the server takes the folder two
+ * levels above itself for the plugin and leaves it out.
  */
-function installSearch(plugin: string, project: string): void {
+function installSearch(plugin: string, project: string): PluginServer {
   const node = programPath("node", process.env);
   if (node === null) throw new Error(NEEDS_NODE);
   const server = join(plugin, "scripts", "search.mjs");
@@ -83,19 +88,28 @@ function installSearch(plugin: string, project: string): void {
   copyFileSync(SEARCH_SERVER, server);
   const leftOut = join(plugin, "left-out.json");
   writeFileSync(leftOut, JSON.stringify(foreignPaths(project)));
-  writeFileSync(join(plugin, "mcp_config.json"), JSON.stringify({
-    mcpServers: { [AGY_SEARCH_SERVER]: { command: node, args: [server, project, leftOut], tools: { search: { eager: true }, list_files: { eager: true } } } },
-  }));
+  return { command: node, args: [server, project, leftOut], tools: { search: { eager: true }, list_files: { eager: true } } };
 }
 
+/** The servers an `agy` needs for its work, for what it has no tool of its own. */
+const serversFor = (plugin: string, { work, directory }: CliChildSetup["job"], project: string): Readonly<Record<string, PluginServer>> => ({
+  ...(WORK_ALLOWS[work].commands ? {} : { [AGY_SEARCH_SERVER]: installSearch(plugin, project) }),
+  ...(WORK_ALLOWS[work].asks ? { [AGY_QUESTION_SERVER]: {
+    ...questionServer(directory, CLI_QUESTION_TOOL), tools: { [CLI_QUESTION_TOOL]: { eager: true } },
+    // By itself it gives up on a call after 3 minutes, also on one that reports progress.
+    timeoutSeconds: USER_MAY_TAKE_SECONDS,
+  } } : {}),
+});
+
 /** Writes the plugin into the run's own folder and gives the folder `agy` finds it in. */
-function installPlugin({ job: { directory, work }, project, hookCommand }: Pick<CliChildSetup, "job" | "project" | "hookCommand">, name: string, instructions: string): string {
+function installPlugin({ job, project, hookCommand }: Pick<CliChildSetup, "job" | "project" | "hookCommand">, name: string, instructions: string): string {
+  const { directory, work } = job;
   const home = join(directory, "plugin-home");
   const plugin = join(home, ".agents", "plugins", name);
   mkdirSync(join(plugin, "agents"), { recursive: true });
   writeFileSync(join(plugin, "plugin.json"), JSON.stringify(manifestOf(name)));
   writeFileSync(join(plugin, "hooks.json"), JSON.stringify(hooksOf(name, hookCommand)));
-  if (!WORK_ALLOWS[work].commands) installSearch(plugin, project);
+  writeFileSync(join(plugin, "mcp_config.json"), JSON.stringify({ mcpServers: serversFor(plugin, job, project) }));
   writeFileSync(join(plugin, "agents", `${name}.md`), agentOf(name, work, instructions), { mode: 0o600 });
   return home;
 }

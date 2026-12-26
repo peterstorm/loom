@@ -27,7 +27,7 @@ Two prose implementations that look alike are not shared behaviour. Shared behav
 | SessionStart | extension session hooks | cleanup/resume helpers |
 | `${CLAUDE_PLUGIN_ROOT}` | rendered absolute package root | `pi/resources.ts` |
 | in-process child | separate Pi process | Pi write grants and native correlators |
-| `AskUserQuestion` in child | `loom_interactive_subagent` RPC relay | Interactive Phase Transport + exact UI request ids |
+| `AskUserQuestion` in child | `loom_interactive_subagent` relay, over RPC or from a CLI program | Interactive Phase Transport + exact UI request ids |
 | `.claude/state/` | `.pi/state/` | `StateManager`, harness-aware config |
 | `.claude/linter/rules/` | the same `.claude/linter/rules/` (`.pi/linter/rules/` only in a project without it) | one harness-independent rules directory (`projectRulesLayout`) |
 
@@ -79,7 +79,8 @@ A root containing characters that cannot be interpolated safely into the shared 
 | Emission launch and readiness | `emission-launch-bridge.ts`, `emission-readiness-sequence.ts`, `emission-readiness-gate.ts` (pure), `emission-readiness-protocol.ts`, `emission-readiness.ts`, `emission-tool.ts` |
 | Keep the routing environment equal to the session's live model | `session-model-env.ts` |
 | Release everything a session still holds at shutdown | `session-shutdown.ts` |
-| Interactive phase Agents | `interactive-subagent.ts`, `interactive-rpc.ts`, `ask-user-question.ts` |
+| Interactive phase Agents | `interactive-subagent.ts`, `interactive-rpc.ts`, `ask-user-question.ts`, `user-questions.ts` |
+| The same Agents on `claude` or `agy` | `cli-interview.ts`, `question-desk.ts`, `question-server.mjs` |
 
 Before Pi dispatches a batch, `pi/spawn-lifecycle.ts` reserves everything it needs and records each reservation in a claims ledger. `pi/spawn-claims.ts` decides how to roll that ledger back (pure); `pi/spawn-claim-shell.ts` performs the releases. Settlement and session shutdown release through the same ledger, so a refused spawn, a finished batch and a closed session cannot leave a capability behind in different ways.
 
@@ -220,6 +221,8 @@ The normal `subagent` transport refuses the four interactive roles and names `lo
 - Completion requires `agent_settled`; process exit alone cannot mint a successful result.
 
 **`AskUserQuestion` in the child** supports one to four questions per call: single-select options with descriptions and previews, a custom free-text answer, multi-select through deterministic option toggles with an explicit Done action, and sequential batches that keep the Agent's context. The tool returns semantic option labels to the Agent, not the rendered label, description and preview string. It supports Pi's standard dialogs; `ctx.ui.custom()` components do not work inside an RPC child.
+
+**On `claude` or `agy`** the Agent is a judged run (`pi/cli-interview.ts`) and not an RPC child. The program starts `pi/question-server.mjs`, whose one tool passes each call over a socket in the run's own folder to `pi/question-desk.ts` in the parent. The desk checks and asks the questions with the same code as the Pi tool (`pi/user-questions.ts`), through the same relay. The time in which a question is open counts toward no limit of the run. See [ADR-0198](adr/ADR-0198-agy-and-claude-interview-the-user.md).
 
 Tests cover the strict RPC parser over arbitrary UTF-8 chunk boundaries, the request-id-preserving relay, same-child-turn completion through a real fake RPC subprocess, refusal of a stale generated Agent, single, multiple, custom and cancelled answers, and refusal of each role on the wrong transport.
 

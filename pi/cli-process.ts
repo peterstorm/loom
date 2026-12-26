@@ -49,6 +49,8 @@ export type CliProcessRequest = Readonly<{
   input?: string;
   signal?: AbortSignal;
   limits: CliLimits;
+  /** How long the program has waited for the user so far, in milliseconds. No limit counts that time. */
+  waitedMs?: () => number;
   /** Keep the program in this process's own group, for whoever ends this process to end both. */
   sharesGroup?: boolean;
   /** The program has work outside its group that only it can end: it is asked to and gets the time, also when this process ends first. */
@@ -143,11 +145,28 @@ type RunGuard = Readonly<{
   release: () => CliStop | null;
 }>;
 
+const NEVER_WAITED = (): number => 0;
+/** The shortest pause before a limit that has not passed yet is looked at again. */
+const LOOK_AGAIN_MS = 250;
+
+/** Calls `expire` once `limitMs` have passed in which the program did not wait for the user, unless it is cancelled first. */
+function countDown(limitMs: number, waitedMs: () => number, expire: () => void): () => void {
+  const [began, waitedBefore] = [performance.now(), waitedMs()];
+  const look = (): void => {
+    const waited = waitedMs() - waitedBefore;
+    const left = limitMs - (performance.now() - began - waited);
+    if (left <= 0) return expire();
+    timer = setTimeout(look, Math.max(left, LOOK_AGAIN_MS));
+  };
+  let timer = setTimeout(look, limitMs);
+  return () => clearTimeout(timer);
+}
+
 /** Stops the process on the caller's abort and at each limit, once: a request first, then by force. */
-function guardRun(child: ChildProcess, { signal, limits, endsItsOwn = false }: CliProcessRequest): RunGuard {
+function guardRun(child: ChildProcess, { signal, limits, waitedMs = NEVER_WAITED, endsItsOwn }: CliProcessRequest): RunGuard {
   let stopped: CliStop | "finished" | null = null;
   let killTimer: NodeJS.Timeout | undefined;
-  let quietTimer: NodeJS.Timeout | undefined;
+  let stopQuiet = (): void => undefined;
   const stop = (reason: CliStop | "finished"): void => {
     if (stopped !== null) return;
     stopped = reason;
@@ -155,18 +174,19 @@ function guardRun(child: ChildProcess, { signal, limits, endsItsOwn = false }: C
     killTimer = setTimeout(() => signalGroup(child, "SIGKILL"), endsItsOwn ? OWN_END_GRACE_MS : KILL_GRACE_MS);
   };
   const onAbort = (): void => stop("aborted");
-  const firstAnswer = setTimeout(() => stop("unanswered"), limits.firstAnswerMs);
-  const deadline = setTimeout(() => stop("deadline"), limits.totalMs);
+  const stopFirstAnswer = countDown(limits.firstAnswerMs, waitedMs, () => stop("unanswered"));
+  const stopDeadline = countDown(limits.totalMs, waitedMs, () => stop("deadline"));
   signal?.addEventListener("abort", onAbort, { once: true });
   return Object.freeze({
     heard: (shown) => {
       if (shown === "nothing") return;
-      clearTimeout(firstAnswer);
-      clearTimeout(quietTimer);
-      quietTimer = shown === "finished" ? setTimeout(() => stop("finished"), limits.finishMs) : setTimeout(() => stop("silent"), limits.silenceMs);
+      stopFirstAnswer();
+      stopQuiet();
+      stopQuiet = shown === "finished" ? countDown(limits.finishMs, waitedMs, () => stop("finished")) : countDown(limits.silenceMs, waitedMs, () => stop("silent"));
     },
     release: () => {
-      for (const timer of [killTimer, quietTimer, firstAnswer, deadline]) clearTimeout(timer);
+      clearTimeout(killTimer);
+      for (const stopCounting of [stopQuiet, stopFirstAnswer, stopDeadline]) stopCounting();
       signal?.removeEventListener("abort", onAbort);
       return stopped === "finished" ? null : stopped;
     },

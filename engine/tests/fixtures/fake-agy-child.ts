@@ -1,4 +1,4 @@
-import { writeFakeProgram } from "./fake-cli-child";
+import { SERVER_CLIENT, writeFakeProgram } from "./fake-cli-child";
 
 /**
  * A stand-in for a writing `agy`, after 1.6.1. It makes the calls in the file
@@ -28,7 +28,10 @@ const plugin = join(option("--add-dir"), ".agents/plugins", agent);
 const hooks = JSON.parse(readFileSync(join(plugin, "hooks.json"), "utf8"))[agent];
 const emit = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 const prompt = JSON.parse(readFileSync(0, "utf8")).message.content;
-if (process.env.FAKE_CHILD_LOG) writeFileSync(process.env.FAKE_CHILD_LOG, JSON.stringify({ args, prompt, settings, instructions: readFileSync(join(plugin, "agents", agent + ".md"), "utf8"), shell: process.env.SHELL, bashEnv: process.env.BASH_ENV ?? null, outerBashEnv: process.env.LOOM_OUTER_BASH_ENV ?? null, keys: Object.keys(process.env) }));
+const servers = () => JSON.parse(readFileSync(join(plugin, "mcp_config.json"), "utf8")).mcpServers;
+if (process.env.FAKE_CHILD_LOG) writeFileSync(process.env.FAKE_CHILD_LOG, JSON.stringify({ args, prompt, settings, instructions: readFileSync(join(plugin, "agents", agent + ".md"), "utf8"), shell: process.env.SHELL, bashEnv: process.env.BASH_ENV ?? null, outerBashEnv: process.env.LOOM_OUTER_BASH_ENV ?? null, keys: Object.keys(process.env), waitsSeconds: servers().user?.timeoutSeconds,
+  // agy puts any other tool of a server behind a search of its own.
+  offered: Object.values(servers()).flatMap(({ tools }) => Object.keys(tools).filter((tool) => tools[tool].eager)) }));
 const conversation = "c0c0a0a0-0000-4000-8000-000000000001";
 const hook = (event, payload) => {
   const run = spawnSync("sh", ["-c", hooks[event][0].hooks[0].command], { input: JSON.stringify({ hookEventName: event, conversationId: conversation, ...payload }), encoding: "utf8" });
@@ -55,19 +58,10 @@ const cutShort = (step, whole) => {
   return "The tool's output was truncated due to being too long. You can find the full output in a file at file://" + join(folder, "output.txt") + ".\\n\\nHere is a preview with the middle of the output truncated:\\n" +
     whole.slice(0, 4000) + "\\n<truncated " + (whole.length - 8000) + " of " + whole.length + " bytes from the middle of the output>\\n" + whole.slice(-4000);
 };
-const search = (args) => new Promise((resolve) => {
-  const { command, args: given } = JSON.parse(readFileSync(join(plugin, "mcp_config.json"), "utf8")).mcpServers.loom;
-  const server = spawn(command, given, { stdio: ["pipe", "pipe", "inherit"] });
-  let said = "";
-  server.stdout.on("data", (chunk) => {
-    said += chunk;
-    const answer = said.split("\\n").slice(0, -1).map((line) => JSON.parse(line)).find(({ id }) => id === 2);
-    if (answer) { server.kill(); resolve(answer.result.content[0].text); }
-  });
-  for (const message of [{ id: 1, method: "initialize", params: {} }, { id: 2, method: "tools/call", params: { name: "search", arguments: args } }]) server.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
-});
+${SERVER_CLIENT}
 const perform = async (step, name, args) => {
-  if (name.endsWith("_search")) return search(args);
+  if (name.endsWith("_search")) return (await callServer(servers().loom, "search", args)).text;
+  if (name.endsWith("_ask_user")) return callServer(servers().user, "ask_user", args);
   if (name === "edit_file") { writeFileSync(args.Path, readFileSync(args.Path, "utf8").replace(args.Target, args.Replacement)); return "Made 1 replacement"; }
   if (name === "write_file") { writeFileSync(args.Path, args.Content); return "Created file"; }
   const run = await inShell(args.CommandLine);
@@ -91,19 +85,27 @@ const ownWords = {
   write: ({ path, content }) => ["write_file", { Path: path, Content: content }],
   edit: ({ path, from, to }) => ["edit_file", { Path: path, Target: from, Replacement: to }],
   search: ({ pattern }) => ["mcp_" + agent + "_loom_search", { pattern, path: process.cwd() }],
+  ask: ({ questions }) => ["mcp_" + agent + "_user_ask_user", { questions, toolSummary: "Ask" }],
 };
 for (const { wrong, ...asked } of JSON.parse(readFileSync(process.env.FAKE_CHILD_CALLS, "utf8"))) {
   const [name, args] = ownWords[asked.does](asked);
   const index = (at += 2);
   const call = { stepIdx: index, toolCall: { id: "call_" + index, name, args } };
   const shown = { step_type: "tool", tool_name: name };
-  const prints = name === "run_command" || name.endsWith("_search");
-  const info = { name, parameters: name === "run_command" ? { CommandLine: args.CommandLine } : name.endsWith("_search") ? args : { Path: args.Path } };
+  const ofServer = name.startsWith("mcp_");
+  const prints = name === "run_command" || ofServer;
+  const info = { name, parameters: name === "run_command" ? { CommandLine: args.CommandLine } : ofServer ? args : { Path: args.Path } };
   step(index, "ACTIVE", { ...shown, tool_info: info });
   const said = wrong === "unasked" ? { decision: "auto_approve" } : hook("PreToolUse", call);
   if (said.decision === "deny") { step(index, "ERROR", { ...shown, tool_info: { ...info, error: { message: "tool call denied by pre-tool hook: " + said.reason } } }); continue; }
   if (said.decision !== "auto_approve" && settings.permissions.allow.length === 0) finish({ response: "", denied_actions: [{ tool: name }] });
-  const result = await perform(index, name, args);
+  const done = await perform(index, name, args);
+  if (done.isError) {
+    hook("PostToolUse", { ...call, error: done.text, result: "" });
+    step(index, "ERROR", { ...shown, tool_info: { ...info, error: { type: "TOOL_ERROR", message: done.text } } });
+    continue;
+  }
+  const result = done.text ?? done;
   if (wrong === "mistold") hook("PostToolUse", { ...call, error: "", result: "Command exited with code 0.\\n\\nCommand output:\\n5 pass, 0 fail" });
   const changed = wrong === undefined || wrong === "dies" || wrong?.startsWith("limited") ? hook("PostToolUse", { ...call, error: "", result }).overwriteResult : undefined;
   if (wrong === "dies") process.kill(process.pid, "SIGKILL");

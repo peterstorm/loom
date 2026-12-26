@@ -18,7 +18,9 @@ import { lstatSync, readdirSync, rmSync, writeFileSync, type Stats } from "node:
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { match } from "ts-pattern";
+import { isAgyQuestion } from "../engine/src/core/agy-child-tools";
 import type { CliStep } from "../engine/src/core/cli-backend";
+import { QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { isRecord, type UnknownRecord } from "../engine/src/core/plain-record";
 import { AGY_WORKER_LIST_TOOL, AGY_WORKER_SEARCH_TOOL } from "../engine/src/core/agy-worker-receipt";
 import type { WorkerOutcome, WorkerUsage } from "../engine/src/core/worker-result";
@@ -212,6 +214,7 @@ export function agyStepOf(progress: AgyProgress): CliStep | null {
     .with("run_command", () => Object.freeze({ name: "bash", args: Object.freeze({ command: toolParameters.CommandLine }) }))
     .with(AGY_WORKER_SEARCH_TOOL, () => Object.freeze({ name: "grep", args: Object.freeze({ pattern: toolParameters.pattern, path: toolParameters.path }) }))
     .with(AGY_WORKER_LIST_TOOL, () => Object.freeze({ name: "find", args: Object.freeze({ pattern: toolParameters.glob, path: toolParameters.path }) }))
+    .when(isAgyQuestion, () => Object.freeze({ name: QUESTION_TOOL, args: Object.freeze({ questions: toolParameters.questions }) }))
     .otherwise(() => Object.freeze({ name: toolName, args: toolParameters }));
 }
 

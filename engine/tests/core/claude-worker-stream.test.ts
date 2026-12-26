@@ -37,6 +37,11 @@ describe("a recorded run", () => {
     const steps = recorded.flatMap((line) => { const parsed = parseClaudeLine(line); return parsed?.kind === "assistant" ? parsed.steps : []; });
     expect(steps.map(({ name, args }) => [name, args.path])).toEqual([["read", "/repo/clamp.ts"], ["read", "/etc/hostname"]]);
   });
+
+  it("shows a question to the user under the name of Pi's tool", () => {
+    const line = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__loom__ask_user", input: { questions: [], more: 1 } }] } });
+    expect(parseClaudeLine(line)).toMatchObject({ steps: [{ name: "AskUserQuestion", args: { questions: [] } }] });
+  });
 });
 
 describe("what a run reports", () => {

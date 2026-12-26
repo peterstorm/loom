@@ -10,6 +10,7 @@ describe("outsideWork", () => {
     });
     for (const writing of ["edit", "write"]) expect(refused(writing)).toEqual([["read", "this Agent only reads"]]);
     expect(refused("bash")).toEqual([["document-from-files", "this Agent runs no commands"]]);
+    expect(refused("AskUserQuestion")).toEqual(JUDGED_WORK.filter((work) => work !== "interview").map((work) => [work, "this Agent asks the user nothing"]));
     for (const looking of ["read", "grep", "find"]) expect(refused(looking)).toEqual([]);
   });
 });

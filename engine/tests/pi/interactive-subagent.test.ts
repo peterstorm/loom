@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { expectedPiAgentDefinition } from "../../src/utils/render-pi-agent";
 import { LOCAL_PI_MODEL_ARGUMENT } from "../fixtures/local-pi-binding";
 import type { ExtensionUiResponse } from "../../../pi/interactive-rpc";
@@ -10,7 +10,6 @@ import {
   registerInteractiveSubagentTool,
   relayExtensionUiRequest,
   runInteractiveSubagent,
-  stopInteractiveChild,
 } from "../../../pi/interactive-subagent";
 
 const ROOT = join(import.meta.dirname, "../../..");
@@ -381,42 +380,33 @@ setInterval(() => {}, 1000);
     });
   });
 
-  it("escalates a shutdown-resistant child to SIGKILL", async () => {
-    const child = spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{}); process.stdout.write('ready'); setInterval(()=>{},1000)"], {
-      cwd: ROOT, shell: false, stdio: ["pipe", "pipe", "pipe"],
-    });
-    const closed = new Promise<NodeJS.Signals | null>((resolveClosed) => {
-      child.once("close", (_code, signal) => resolveClosed(signal));
-    });
-    await new Promise<void>((resolveReady) => child.stdout.once("data", () => resolveReady()));
-    await stopInteractiveChild(child, 20);
-    await expect(closed).resolves.toBe("SIGKILL");
-  });
-
-  it("reports cleanup failure without replacing a successful child result", async () => {
+  it("ends a child that will not end itself when the session shuts down, and waits for nothing it left running", async () => {
     const piAgentDir = prepareAgentDir();
-    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    try {
-      const result = await runInteractiveSubagent({
-        agent: "arch-interviewer-agent",
-        task: "Ask and return",
-        cwd: ROOT,
-        packageRoot: ROOT,
-        piAgentDir,
-        relay: async (request) => ({ type: "extension_ui_response", id: request.id, value: "Typed" }),
-      }, {
-        spawnChild: () => spawn(process.execPath, ["-e", fakeRpcChildScript], {
-          cwd: ROOT, shell: false, stdio: ["pipe", "pipe", "pipe"],
-        }),
-        onChildSettled: () => { throw new Error("cleanup hook failed"); },
+    const stubborn = `process.on("SIGTERM", () => {}); require("node:child_process").spawn("sleep", ["12"], { stdio: ["ignore", "inherit", "inherit"] }); process.stdout.write(JSON.stringify({ type: "extension_ui_request", id: "q", method: "input", title: "Open" }) + "\\n"); setInterval(() => {}, 1000)`;
+    let shutDown: (() => Promise<void>) | undefined;
+    let execute: ((...args: unknown[]) => Promise<{ details: unknown }>) | undefined;
+    let child: ReturnType<typeof spawn> | undefined;
+    registerInteractiveSubagentTool({
+      on: (_event: string, handler: () => Promise<void>) => { shutDown = handler; },
+      registerTool: (tool: { execute: typeof execute }) => { execute = tool.execute; },
+    } as never, ROOT, piAgentDir, {
+      stopGraceMs: 20,
+      spawnChild: () => {
+        const started = spawn(process.execPath, ["-e", stubborn], { cwd: ROOT, shell: false, stdio: ["pipe", "pipe", "pipe"] });
+        child = started;
+        return started;
+      },
+    });
+    const asked = new Promise<void>((resolveAsked) => {
+      void execute!("tool-1", { agent: "arch-interviewer-agent", task: "interview" }, undefined, undefined, {
+        hasUI: true, cwd: ROOT, ui: { input: () => new Promise((resolveInput) => { resolveAsked(); setTimeout(resolveInput, 0); }) },
       });
-
-      expect(result.exitCode).toBe(0);
-      expect(stderr.mock.calls.map(([text]) => String(text)).join(""))
-        .toContain("notify child settlement: cleanup hook failed");
-    } finally {
-      stderr.mockRestore();
-    }
+    });
+    await asked;
+    const began = performance.now();
+    await shutDown!();
+    expect(child!.signalCode).toBe("SIGKILL");
+    expect(performance.now() - began).toBeLessThan(6_000);
   });
 
   it("fails instead of falling back to PATH when the active Pi entry point disappears", async () => {

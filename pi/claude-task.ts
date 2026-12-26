@@ -3,25 +3,30 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CLAUDE_QUESTION_TOOL } from "../engine/src/core/claude-child-tools";
 import { CLAUDE_SHARE_VARIABLE, claudeCouldNotRun, claudeFailure, claudeRunOf, claudeSpent, parseClaudeLine, parseClaudeShare } from "../engine/src/core/claude-worker-stream";
 import { heldOutage, type JudgedWork } from "../engine/src/core/cli-backend";
+import { QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { cliWorkerResult, EMPTY_WORKER_USAGE, type CliWorkerEnd, type CliWorkerResult, type CliWorkerRun } from "../engine/src/core/worker-result";
 import { resolveCanonicalGitRepositoryRoot } from "../engine/src/utils/workspace-digest";
 import { runClaudeWorker, type ClaudeWorkerResult } from "./claude-worker";
 import { isUnable, judgedEnd, runCliChild } from "./cli-child";
 import type { CliLineShows, CliStop } from "./cli-process";
 import { cliWorkerBriefText, deliverCliWorkerBrief } from "./cli-worker-brief";
-import { isGrantSpent, type AnsweringTaskRun, type CliTaskRun, type JudgedTaskRun } from "./cli-task-run";
+import { isGrantSpent, QUESTION_NOTE, type AnsweringTaskRun, type CliTaskRun, type JudgedTaskRun } from "./cli-task-run";
 
 const TOOL_NOTE = "Your tools are Read, Grep and Glob, and nothing else: where these instructions name read, grep, find, ls or a shell command, " +
   "use those instead. You cannot write files, run commands, use the network or start subagents.";
 
 const DOCUMENT_NOTE = "You may write only below the folders your task names for its document; a write anywhere else is refused. You cannot start subagents.";
 
+const AUTHOR_NOTE = "Where these instructions name read, grep, find, ls, edit, write or bash, use those. " +
+  "Each command starts in the folder you were started in and runs in the foreground. " +
+  `Read opens files of this project; print any other with a command. ${DOCUMENT_NOTE}`;
+
 const JUDGED_TOOL_NOTE: Readonly<Record<JudgedWork, string>> = Object.freeze({
-  document: "Your tools are Read, Grep, Glob, Edit, Write and Bash, and nothing else: where these instructions name read, grep, find, ls, edit, write or bash, use those. " +
-    "Each command starts in the folder you were started in and runs in the foreground. " +
-    `Read opens files of this project; print any other with a command. ${DOCUMENT_NOTE}`,
+  document: `Your tools are Read, Grep, Glob, Edit, Write and Bash, and nothing else. ${AUTHOR_NOTE}`,
+  interview: `Your tools are Read, Grep, Glob, Edit, Write, Bash and ${CLAUDE_QUESTION_TOOL}, and nothing else. Where these instructions name ${QUESTION_TOOL}, use ${CLAUDE_QUESTION_TOOL}: ${QUESTION_NOTE} ${AUTHOR_NOTE}`,
   "document-from-files": "Your tools are Read, Grep, Glob, Edit and Write, and nothing else: where these instructions name read, grep, find, ls, edit or write, use those. " +
     `They open files of this project alone, and you run no commands. ${DOCUMENT_NOTE}`,
   implement: "Your tools are Read, Grep, Glob, Edit, Write and Bash, and nothing else: where these instructions name read, grep, find, ls, edit, write " +
@@ -85,10 +90,10 @@ const reported = ({ run, end }: ClaudeWorkerResult, model: string): Pick<CliWork
  * would come here again, so a `claude` that never got to work counts as out for a while. A
  * reader's task goes on at once, and another model may well work here.
  */
-async function runJudged({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: JudgedTaskRun): Promise<CliWorkerResult> {
+async function runJudged({ request, model, effort, systemPrompt, task, cwd, limits, signal, dialogs, onStep }: JudgedTaskRun): Promise<CliWorkerResult> {
   let began = false;
   const ended = await runCliChild({
-    backend: "claude", work: request.work, task, model, effort, limits,
+    backend: "claude", work: request.work, task, model, effort, limits, ...(dialogs === undefined ? {} : { dialogs }),
     systemPrompt: withToolNote(systemPrompt, JUDGED_TOOL_NOTE[request.work]),
     cwd: realpathSync.native(cwd),
     onLine: (raw): CliLineShows => {

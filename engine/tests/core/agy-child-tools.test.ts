@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { AGY_AGENT_PREFIX, AGY_CHILD_TOOLS, AGY_SEARCH_SERVER, agyChildCall, agyChildResult, agyDialect, agySpill, agyToolsFor, agyTurns } from "../../src/core/agy-child-tools";
-import type { ChildTurn, PiChildResult } from "../../src/core/cli-child-dialect";
+import { AGY_AGENT_PREFIX, AGY_CHILD_TOOLS, AGY_QUESTION_SERVER, AGY_SEARCH_SERVER, agyChildCall, agyChildResult, agyDialect, agySpill, agyToolsFor, agyTurns, isAgyQuestion } from "../../src/core/agy-child-tools";
+import { CLI_QUESTION_TOOL, type ChildTurn, type PiChildResult } from "../../src/core/cli-child-dialect";
 import { childMessages, EMPTY_CHILD_RECORD, withJudgement, withResult, type ChildRecord } from "../../src/core/cli-child-record";
 import { piToolCall } from "../../src/core/harness-tool-call";
 import { value } from "../fixtures/parse-result";
@@ -21,15 +21,20 @@ const cutShort = (whole: string, kept: number, path = FILE): string =>
   `${whole.slice(0, kept)}\n<truncated ${whole.length - 2 * kept} of ${whole.length} bytes from the middle of the output>\n${whole.slice(-kept)}`;
 
 const SEARCHING = `mcp_loom-${CONVERSATION}_loom_`;
+const ASKING = `mcp_loom-${CONVERSATION}_user_ask_user`;
 
-it("keeps the names of its search tools within the 64 characters agy declares", () => {
-  expect(AGY_AGENT_PREFIX + AGY_SEARCH_SERVER).toBe("loom-loom");
-  expect(`${SEARCHING}list_files`.length).toBeLessThanOrEqual(64);
+it("keeps the names of our servers' tools within the 64 characters agy declares", () => {
+  expect([AGY_AGENT_PREFIX, AGY_SEARCH_SERVER, AGY_QUESTION_SERVER, CLI_QUESTION_TOOL]).toEqual(["loom-", "loom", "user", "ask_user"]);
+  for (const name of [`${SEARCHING}list_files`, ASKING]) expect(name.length).toBeLessThanOrEqual(64);
+});
+
+it("knows a question to the user by its whole name", () => {
+  expect([ASKING, "ask_user", `${SEARCHING}ask_user`, `${SEARCHING}search`, "run_command"].filter(isAgyQuestion)).toEqual([ASKING]);
 });
 
 it("gives each work the tools to write or to run commands only when it may", () => {
   expect(agyToolsFor("implement")).toEqual(AGY_CHILD_TOOLS);
-  expect(agyToolsFor("document")).toEqual(AGY_CHILD_TOOLS);
+  for (const work of ["document", "interview"] as const) expect(agyToolsFor(work)).toEqual(AGY_CHILD_TOOLS);
   expect(agyToolsFor("document-from-files")).toEqual(["read_file", "edit_file", "write_file"]);
   expect(agyToolsFor("read")).toEqual(AGY_CHILD_TOOLS.filter((tool) => !/edit|write/.test(tool)));
   expect(agyToolsFor("read")).toContain("run_command");
@@ -50,12 +55,15 @@ describe("agyChildCall", () => {
     expect(said("run_command", { CommandLine: "npm test", WaitMsBeforeAsync: 500, toolSummary: "Test" })).toEqual(["bash", { command: "npm test" }]);
     expect(said("manage_task", { Action: "status", TaskId: "1" })).toEqual(["manage_task", { action: "status", task: "1" }]);
     expect(said(`${SEARCHING}search`, { pattern: "x", path: "/repo/src", glob: "*.ts" })).toEqual(["grep", { pattern: "x", path: "/repo/src", glob: "*.ts" }]);
+    expect(said(ASKING, { questions: [{ header: "Colour" }], toolSummary: "Ask" })).toEqual(["AskUserQuestion", { questions: [{ header: "Colour" }] }]);
     expect(said(`${SEARCHING}list_files`, { glob: "*.md", path: "/repo" })).toEqual(["find", { pattern: "*.md", path: "/repo" }]);
   });
 
   it.each([
     ["a tool this child has not", pre("search_web", {}), "search_web is not among the tools of this child"],
     ["a name every object has", pre("constructor", {}), "constructor is not among the tools of this child"],
+    ["a question to the server that searches", pre(`${SEARCHING}ask_user`, {}), "_loom_ask_user is not among the tools of this child"],
+    ["a search by the server that asks", pre(ASKING.replace("ask_user", "search"), { pattern: "x" }), "_user_search is not among the tools of this child"],
     ["a call without a name", pre(undefined as unknown as string, {}), "a tool without a name"],
     ["a list that holds a tool's name", pre([`${SEARCHING}search`] as unknown as string, { pattern: "x" }), "a tool without a name"],
     ["a search that is not Loom's own", pre("search", { pattern: "x" }), "search is not among the tools of this child"],
