@@ -960,8 +960,10 @@ describe("shouldBlockDirectEdit — a caller that may write only what it was gra
   it("writes there, and nowhere outside the guarded area either", () => {
     expect(writes(`${SPECS}/a.md`, scoped).kind).toBe("allow");
     expect(writes("/repo/.pi/worktrees/agent-1/src/x.ts", inTree).kind).toBe("allow");
-    for (const target of ["/home/me/.claude/settings.json", "/scratch/x.md", "/repo/src/x.ts", "/repo/.claude/retro/a.md"])
+    for (const target of ["/home/me/.claude/settings.json", "/scratch/x.md", "/repo/src/x.ts", "/repo/.claude/retros/a.md"])
       for (const ports of [scoped, inTree]) expect(writes(target, ports).kind).toBe("block");
+    // What no orchestration is concerned with, another caller may write beside its grant.
+    for (const target of ["/scratch/x.md", "/repo/.claude/retros/a.md"]) expect(writes(target, { ...scoped, reach: "guarded-area" }).kind).toBe("allow");
   });
 
   it("is still confined when the graph is gone, and writes nothing on a grant that names no place", () => {
