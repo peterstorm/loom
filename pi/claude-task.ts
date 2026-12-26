@@ -1,15 +1,15 @@
-/** One subagent task on the operator's own `claude` program: read-only (`pi/claude-worker.ts`), or an implementer's (`pi/claude-child.ts`). Imperative shell. */
+/** One subagent task on the operator's own `claude` program: read-only (`pi/claude-worker.ts`), or an implementer's (`pi/cli-child.ts`). Imperative shell. */
 
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLAUDE_SHARE_VARIABLE, claudeCouldNotRun, claudeFailure, claudeSpent, parseClaudeShare } from "../engine/src/core/claude-worker-stream";
+import { CLAUDE_SHARE_VARIABLE, claudeCouldNotRun, claudeFailure, claudeRunOf, claudeSpent, parseClaudeLine, parseClaudeShare } from "../engine/src/core/claude-worker-stream";
 import { heldOutage } from "../engine/src/core/cli-backend";
 import { cliWorkerResult, EMPTY_WORKER_USAGE, type CliWorkerEnd, type CliWorkerResult, type CliWorkerRun } from "../engine/src/core/worker-result";
 import { resolveCanonicalGitRepositoryRoot } from "../engine/src/utils/workspace-digest";
-import { runClaudeChild, type ClaudeChildEnd } from "./claude-child";
 import { runClaudeWorker, type ClaudeWorkerResult } from "./claude-worker";
-import type { CliStop } from "./cli-process";
+import { isUnable, judgedEnd, runCliChild } from "./cli-child";
+import type { CliLineShows, CliStop } from "./cli-process";
 import { cliWorkerBriefText, deliverCliWorkerBrief } from "./cli-worker-brief";
 import type { CliTaskRun } from "./cli-worker";
 
@@ -43,17 +43,6 @@ export function claudeEnd({ run, end }: ClaudeWorkerResult): CliWorkerEnd {
   return failed(`claude ended without a result (exit ${end.exitCode ?? end.exitSignal}): ${lastLine(end.stderr)}`);
 }
 
-/** How an implementer's run ended. It counts only with the transcript Loom vouches for. */
-export function claudeChildEnd({ run, end, report }: ClaudeChildEnd): CliWorkerEnd {
-  const said = claudeEnd({ run, end });
-  // The process that judges the run can end it before `claude` says anything, and then knows why.
-  if (report.kind !== "messages" && end.stopped === null && run.end?.failed !== true) return Object.freeze({ kind: "failed", outcome: "failed", error: report.reason });
-  if (said.kind !== "answered") return said;
-  return report.kind === "messages"
-    ? Object.freeze({ kind: "worked", answer: said.answer, messages: report.messages })
-    : Object.freeze({ kind: "failed", outcome: "failed", error: report.reason });
-}
-
 /** What the run says about the program: whether that is why there is no answer, and whether it should get more work. */
 function backendAfter({ run, end }: ClaudeWorkerResult, share: number, now: number): Pick<CliWorkerRun, "outage" | "backendFailed"> {
   const failure = claudeFailure(run, now) ?? (end.stopped === "unanswered" ? heldOutage("not answering", now) : null);
@@ -85,17 +74,26 @@ const reported = ({ run, end }: ClaudeWorkerResult, model: string): Pick<CliWork
  * to work counts as out for a while, or every retry would come here again.
  */
 async function runImplementer({ model, effort, systemPrompt, task, cwd, limits, signal, onStep }: CliTaskRun): Promise<CliWorkerResult> {
-  const ended = await runClaudeChild({
-    task, model, effort, limits, onStep,
+  let began = false;
+  const ended = await runCliChild({
+    backend: "claude", task, model, effort, limits,
     systemPrompt: withToolNote(systemPrompt, CHILD_TOOL_NOTE),
     cwd: realpathSync.native(cwd),
+    onLine: (raw): CliLineShows => {
+      const line = parseClaudeLine(raw);
+      if (line?.kind === "assistant") {
+        began = true;
+        line.steps.forEach(onStep);
+      }
+      return began ? "answering" : "nothing";
+    },
     ...(signal === undefined ? {} : { signal }),
   });
-  const { outage, ...said } = reported(ended, model);
-  const isUnable = ended.report.kind === "unable" && ended.end.stopped === null;
+  const result: ClaudeWorkerResult = { run: claudeRunOf(ended.end.stdout), end: ended.end };
+  const { outage, ...said } = reported(result, model);
   return cliWorkerResult({
-    ...said, end: claudeChildEnd(ended), backendFailed: false,
-    outage: outage ?? (isUnable ? heldOutage("could not start", Date.now()) : null),
+    ...said, end: judgedEnd(ended, claudeEnd(result), result.run.end?.failed === true), backendFailed: false,
+    outage: outage ?? (isUnable(ended) ? heldOutage("could not start", Date.now()) : null),
   });
 }
 

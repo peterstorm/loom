@@ -8,10 +8,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AGY_WORKER_RECEIPT_FILE, AGY_WORKER_RECEIPT_MAX_BYTES } from "../../src/core/agy-worker-receipt";
 import type { CliStep } from "../../src/core/cli-backend";
 import { cliWorkerResult } from "../../src/core/worker-result";
-import { agyWorkerResult } from "../../../pi/agy-worker";
+import { agyWorkerResult, promptArgument } from "../../../pi/agy-worker";
 import { AGY_WORKER_RECEIPT_DIR_ENV } from "../../../pi/agy-worker-boundary";
 import { AGY_WORKER_RECEIPT_FAILURE_PREFIX, runAgyWorkerWithReceipt } from "../../../pi/agy-worker-receipt";
-import { promptArgument, withLeftover } from "../../../pi/agy-task";
+import { withLeftover } from "../../../pi/agy-task";
 import { CLI_LIMITS } from "../../../pi/cli-process";
 import { runCliWorker, type CliWorkerRequest } from "../../../pi/cli-worker";
 import { LOOM_CLI_WORKER_CHANNEL, registerCliWorkerPort, type CliWorkerPort } from "../../../pi/cli-worker-port";
@@ -262,10 +262,10 @@ describe("a task on agy", () => {
     expect(await agy("error")).toMatchObject({ outcome: "failed", errorMessage: "agent failed", outage: { reason: "usage limit reached", until: Date.parse(reset) }, backendFailed: true });
   });
 
-  it("reports an error with quota left, and a denied action, as the task's failure, but not a run without a result", async () => {
+  it("reports an error with quota left, and a denied action, as the task's failure, but not a run without a result or one the model never began", async () => {
     expect(await agy("error")).toMatchObject({ outcome: "failed", outage: null, backendFailed: false });
     expect(await agy("soft-denied")).toMatchObject({ outcome: "soft-denied", outage: null });
-    expect(await agy("empty")).toMatchObject({ outcome: "failed", outage: null, backendFailed: true });
+    for (const mode of ["empty", "broken"]) expect(await agy(mode)).toMatchObject({ outcome: "failed", outage: null, backendFailed: true });
   });
 
   it("does not start beside the operator's own global hooks, or in a folder whose customizations are linked elsewhere", async () => {
@@ -341,6 +341,12 @@ describe("the port", () => {
     expect(port.refusal({ agent: "scout", tools: ["bash"], task: "x" })).toContain("may use bash");
     const implementer = { agent: "code-implementer-agent", tools: null, task: "x" };
     expect(port.refusal(implementer)).toContain("needs a Pi child");
+    for (const backend of ["agy", "claude"] as const) expect(port.refusal(implementer, { backend, cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
+    // Found out by the run, it would have cost the Task its attempt.
+    const own = join(process.env.HOME!, ".gemini");
+    mkdirSync(own);
+    writeFileSync(join(own, "GEMINI.md"), "Be brief.");
+    expect(port.refusal(implementer, { backend: "agy", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("your own global customizations");
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
     env.setEnv("PATH", "/nowhere");
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("needs bun");

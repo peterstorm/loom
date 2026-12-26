@@ -10,7 +10,7 @@ import { join } from "node:path";
  * prints `FAKE_AGY_USAGE`, or a quota with plenty left, or never ends with `FAKE_AGY_USAGE_HANGS`; `FAKE_AGY_RECEIPT_MODE` chooses the simulated hook
  * receipt (`valid`, `missing`, `bad-json`, `bad-token`, `missing-start`,
  * `missing-stop`, `hook-error`, `denied-tool`, `disallowed-tool`).
- * `bad-model` and `bad-flag` refuse to start as 1.6.1 does, `crash` ends after the model began,
+ * `bad-model` and `bad-flag` refuse to start as 1.6.1 does, `broken` reports its `error` before the model began, `crash` ends after the model began,
  * `hang-after-result` and `exit-badly` go wrong after the answer, and `unrecorded-tool` streams a
  * call its receipt lacks.
  * `FAKE_AGY_LOG` receives `{ args, cwd, hasHooks, pluginNames, hasAgents,
@@ -148,7 +148,8 @@ if (ANSWERING.includes(mode)) {
     conversation_id: "conv-timeout", status: "ERROR", error: "timed out", finished_reason: "print_timeout"
   } });
   process.exitCode = 3;
-} else if (mode === "error") {
+} else if (mode === "error" || mode === "broken") {
+  if (mode === "error") emit({ event: "step_update", step_update: { step_index: 1, step_type: "agent_response", state: "ACTIVE", text_delta: "working" } });
   emit({ event: "result", result: { conversation_id: "conv-error", status: "ERROR", error: "agent failed" } });
   process.exitCode = 1;
 } else if (mode === "bad-model") {
