@@ -212,7 +212,9 @@ describe("a completion check answered from its last clean pass", () => {
   ])("is run after all when a check that ran beside it %s its report", async (_label, overtake) => {
     const repo = repository();
     await suite(repo, "run.first");
-    const second = await suite(repo, "run.second", { duringRun: (checkId) => { if (checkId === "project:plain") overtake(repo); } });
+    // The late run may write another report than the one the answer rested on, and still runs once.
+    const report = '<testsuites time="2"/>';
+    const second = await suite(repo, "run.second", { report, duringRun: (checkId) => { if (checkId === "project:plain") overtake(repo); } });
     expect(second.result).toMatchObject({ ok: true, value: { disposition: "installed" } });
     expect(second.ran).toEqual(BOTH);
     expect(second.slow).not.toHaveProperty("reusedFrom");
