@@ -1459,9 +1459,10 @@ export const NO_DEFERRED_ADVISORIES = "None — no advisory is deferred to this 
 /**
  * The `{deferred_advisories}` section (ADR-0131): each advisory an earlier
  * Wave deferred to this Task, with where it came from and why, then each of
- * the Task's own advisories the operator recorded `fixed`, then each Problem
- * Report handed to it (ADR-0193). A reviewer of this Task reads the same
- * deferrals and reports in its decided-advisories section.
+ * the Task's own advisories the operator recorded `fixed`, then each open
+ * Problem Report handed to it (ADR-0193). Its reviewers read the same
+ * deferrals in their decided-advisories section, and the reports the Task was
+ * to repair, open or answered `fixed` (`reportsToJudge`).
  */
 export function renderTaskAdvisories(advisories: TaskAdvisoryObligations): string {
   const deferred = advisories.deferred.map(routedDeferralLine);

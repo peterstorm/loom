@@ -173,12 +173,12 @@ import {
   parseProblemReportAnswer,
   parseProblemReportHandover,
   parseProblemReportRecord,
-  strandedReportError,
   unfixedRepeatError,
   type ProblemReportAnswer,
   type ProblemReportHandover,
   type ProblemReportRecord,
 } from "./core/problem-report-record";
+import { strandedReportError } from "./core/problem-report-holds";
 import { dependencyCycles } from "./core/task-dependencies";
 import {
   amendmentHistoryError,
@@ -4076,7 +4076,7 @@ type TaskGraphHistory = Pick<TaskGraph,
  * The Problem Reports, their handovers and their answers (ADR-0178, ADR-0193).
  * No roster check on a report: it outlives its Task, so it may name one a
  * re-population or a withdrawal removed. The Task an open report is handed to
- * must be on it, for its Wave's gate is what the report holds.
+ * must be on the roster, because that Task's Wave gate is what the report holds.
  */
 function parseProblemReportLogs(
   obj: Record<string, unknown>,
@@ -4093,7 +4093,11 @@ function parseProblemReportLogs(
   if (!answers.ok) return answers;
   const repeat = unfixedRepeatError(records.value ?? [], answers.value ?? []);
   if (repeat !== null) return parseErr(repeat);
-  const stranded = strandedReportError(handovers.value ?? [], answers.value ?? [], tasks.map(({ id }) => id));
+  const stranded = strandedReportError({
+    problem_reports: records.value,
+    problem_report_handovers: handovers.value,
+    problem_report_answers: answers.value,
+  }, tasks.map(({ id }) => id));
   if (stranded !== null) return parseErr(stranded);
   return parseOk({
     ...present("problem_reports", records.value),

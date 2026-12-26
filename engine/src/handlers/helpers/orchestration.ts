@@ -295,6 +295,8 @@ const OPERATOR_OPERATIONS_USAGE: readonly string[] = [
   "          a path a completed Wave sealed joins only through --add-sealed-file; a package manifest and its lockfile stay on one Task;",
   "          keeps every population check, extends its population baseline from its start_sha, re-derives its Proof; audited and idempotent)",
   "  hand-report --report <report id> --task <task-id> --reason <text>",
+  "          (hands an open Problem Report to a pending Task that lists its file; that Task's Wave gate then waits for the answer;",
+  "          the latest handover stands; the same one again changes nothing)",
   "  answer-report --report <report id> --as fixed|dismissed|filed --reason <text> [--reference <issue id or https URL>]",
   "          (answers a Problem Report an implementation agent made, which status lists and which holds its Wave's gate until then;",
   "          filed needs --reference; the same answer again changes nothing, a different one is refused)",

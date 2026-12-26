@@ -12,15 +12,11 @@
  */
 
 import type { Task, TaskGraph } from "../types";
-import { samePlanPath } from "./plan-path-match";
 import { problemReportPlace } from "./problem-report";
 import type { ProblemReportHandover, ProblemReportRecord } from "./problem-report-record";
 
 /** The three append-only lists of a TaskGraph that say what was reported, handed on and answered. */
 export type ProblemReportLog = Pick<TaskGraph, "problem_reports" | "problem_report_handovers" | "problem_report_answers">;
-
-/** Does `paths` name `file`, whichever way either is spelled? */
-export const listsFile = (paths: readonly string[] | undefined, file: string): boolean => (paths ?? []).some((listed) => samePlanPath(listed, file));
 
 /** Every report no answer names, oldest first. */
 export function openProblemReports({ problem_reports: records = [], problem_report_answers: answers = [] }: ProblemReportLog): readonly ProblemReportRecord[] {
@@ -47,6 +43,17 @@ export function handedTo(graph: ProblemReportLog & Pick<TaskGraph, "tasks">, rec
 export const reportsHolding = (graph: ProblemReportLog & Pick<TaskGraph, "tasks">, wave: number): readonly ProblemReportRecord[] =>
   openProblemReports(graph).filter((record) => (handedTo(graph, record)?.task.wave ?? record.wave) === wave);
 
+/**
+ * Why an open report would hold no gate, or null: its standing handover names a
+ * Task that is not on the roster `taskIds`. A handover that was replaced, or
+ * whose report is answered, may name a Task withdrawn since.
+ */
+export function strandedReportError(log: ProblemReportLog, taskIds: readonly string[]): string | null {
+  const stranded = openProblemReports(log).flatMap((record) => standingHandover(log, record) ?? []).find(({ taskId }) => !taskIds.includes(taskId));
+  return stranded === undefined ? null
+    : `problem_report_handovers hands open report ${stranded.reportId} to ${stranded.taskId}, which is no Task of the TaskGraph`;
+}
+
 // --- What the Task's agent and its reviewers read ---
 
 /** A report handed to one Task, and why. */
@@ -60,13 +67,22 @@ export const openReportsHandedTo = (graph: ProblemReportLog & Pick<TaskGraph, "t
   }));
 
 /**
- * Every report ever handed to Task `taskId`, answered or not: what its
- * reviewers' packets carry. Only a pending Task is handed one, and handovers
- * only grow, so a packet of a review in flight reads the same each time.
+ * The reports Task `taskId` was to repair: what its reviewers' packets carry.
+ * They are the ones handed to it last, less those the operator answered
+ * `dismissed` or `filed`, which are no longer its to repair.
+ *
+ * A packet of a review in flight reads the same each time. The Wave Gate
+ * starts once every report that holds the Wave is answered or handed on, an
+ * answer is final, and a Task under review is not pending, so none is handed
+ * to it.
  */
-export const reportsEverHandedTo = (log: ProblemReportLog, taskId: string): readonly HandedReport[] =>
-  Object.freeze((log.problem_report_handovers ?? []).filter((handover) => handover.taskId === taskId).flatMap(({ reportId, reason }) =>
-    (log.problem_reports ?? []).filter(({ id }) => id === reportId).map((record) => Object.freeze({ record, reason }))));
+export function reportsToJudge(log: ProblemReportLog, taskId: string): readonly HandedReport[] {
+  const elsewhere = new Set<string>((log.problem_report_answers ?? []).filter(({ answer }) => answer !== "fixed").map(({ reportId }) => reportId));
+  return Object.freeze((log.problem_reports ?? []).filter(({ id }) => !elsewhere.has(id)).flatMap((record) => {
+    const standing = standingHandover(log, record);
+    return standing?.taskId === taskId ? [Object.freeze({ record, reason: standing.reason })] : [];
+  }));
+}
 
 /** One handed report, as the Task's brief and its reviewers read it. */
 export const handedReportLine = ({ record: { id, taskId, wave, report }, reason }: HandedReport): string =>

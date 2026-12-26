@@ -138,7 +138,7 @@ export function parseProblemReportRecord(raw: unknown, earlier: readonly Problem
   return earlier.some(({ id }) => id === record.id) ? parseErr(`repeats report ${record.id}`) : parseOk(record);
 }
 
-/** One stored handover: it names a recorded report. Which Task it may name is `strandedReportError`'s to judge, over all three lists. */
+/** One stored handover: it names a recorded report. Which Task it may name is `strandedReportError`'s to judge, in `problem-report-holds.ts`. */
 export function parseProblemReportHandover(raw: unknown, records: readonly ProblemReportRecord[]): LineParseResult<ProblemReportHandover> {
   if (!isRecord(raw) || !hasExactKeys(raw, HANDOVER_FIELDS)) return parseErr(`must have exactly ${HANDOVER_FIELDS.join(", ")}`);
   if (raw.schemaVersion !== 1) return parseErr("has an unsupported schemaVersion");
@@ -146,24 +146,6 @@ export function parseProblemReportHandover(raw: unknown, records: readonly Probl
   if (record === undefined) return parseErr("reportId names no entry of problem_reports");
   const decision = parseHandoverDecision({ taskId: raw.taskId, reason: raw.reason });
   return decision.ok ? parseOk(Object.freeze({ schemaVersion: 1, reportId: record.id, ...decision.value })) : decision;
-}
-
-/**
- * Why an unanswered report has no gate to hold, or null: its standing handover
- * names a Task that is not on the roster `taskIds`. A handover that was
- * replaced, or whose report is answered, may name a Task withdrawn since.
- */
-export function strandedReportError(
-  handovers: readonly ProblemReportHandover[],
-  answers: readonly ProblemReportAnswer[],
-  taskIds: readonly string[],
-): string | null {
-  const stranded = handovers.find(({ reportId, taskId }, index) =>
-    !taskIds.includes(taskId) &&
-    !answers.some((answer) => answer.reportId === reportId) &&
-    handovers.findLastIndex((later) => later.reportId === reportId) === index);
-  return stranded === undefined ? null
-    : `problem_report_handovers hands open report ${stranded.reportId} to ${stranded.taskId}, which is no Task of the TaskGraph`;
 }
 
 /** One stored answer: it names a recorded report no earlier answer names. */

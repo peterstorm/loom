@@ -1,6 +1,6 @@
 /**
  * Every recovery status prints for a Problem Report (ADR-0178) is a command
- * that works now: its words, read as a shell reads them, are accepted by the
+ * that works, now or once what it says it waits for is done: its words, read as a shell reads them, are accepted by the
  * argument parser of the operation it names, carry the file it is about, and
  * the operation itself admits them in the graph they were printed for.
  */
@@ -21,6 +21,8 @@ import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestr
 import type { Task, TaskGraph } from "../../../src/types";
 import { value } from "../../fixtures/parse-result";
 import { BUG, CONTRACT_WRONG, recordOf, reportingAttempt, reportOf, SCOPE_NEED } from "../../fixtures/problem-report";
+import { handoverOf } from "../../fixtures/report-handover";
+import { shellArguments } from "../../fixtures/shell-arguments";
 import { frozenContract } from "../../fixtures/stop-check-plan-fixtures";
 import { completedWaveGateFixture, graphFixture, taskFixture } from "../../fixtures/task-lifecycle";
 
@@ -32,11 +34,6 @@ const inFirstWave = (tasks: readonly Task[]): TaskGraph => graphFixture(tasks);
 /** A graph whose second Wave is current: the first is completed, so what its Tasks list is sealed. */
 const inSecondWave = (tasks: readonly Task[]): TaskGraph =>
   ({ ...graphFixture(tasks), current_wave: 2, wave_gate_history: [completedWaveGateFixture({ runId: "run.wave-1", wave: 1 })] });
-
-/** The argument words a shell passes for `text`, whose only quoting is single quotes and backslashes. */
-const shellArguments = (text: string): readonly string[] =>
-  (text.match(/(?:'[^']*'|\\.|[^\s'\\])+/gu) ?? []).map((word) =>
-    word.replace(/'([^']*)'|\\(.)/gu, (_part, quoted?: string, escaped?: string) => quoted ?? escaped ?? ""));
 
 /** The words after `helper` of the command in the recovery of `report`, made by T1 in the current Wave. */
 function recoveryWords(graph: TaskGraph, report: ProblemReport): readonly string[] {
@@ -140,8 +137,11 @@ describe("the recovery of a Problem Report is a command its operation accepts an
       id: "CT-1", types: "src/ledger-types.ts", files: [{ path: CONTRACT_WRONG.file, anchors: ["AS-001"] }],
       roster: [{ file: CONTRACT_WRONG.file, name: "AS-001: rejects", anchors: ["AS-001"] }],
     });
-    const [helper, ...args] = recoveryWords({ ...inFirstWave([task("T1", "pending", [])]), acceptance_contracts: [contract] }, CONTRACT_WRONG);
+    const graph = { ...inFirstWave([task("T1", "pending", []), task("T5", "pending", [CONTRACT_WRONG.file], 2)]), acceptance_contracts: [contract] };
+    const [helper, ...args] = recoveryWords(graph, CONTRACT_WRONG);
     expect(helper).toBe("revise-contract");
+    // A frozen file changes only through a revision, so a handover does not change its recovery.
+    expect(recoveryWords({ ...graph, problem_report_handovers: [handoverOf(recordOf(CONTRACT_WRONG), "T5")] }, CONTRACT_WRONG)).toEqual([helper, ...args]);
     expect(KNOWN_HANDLERS.helper).toContain(helper);
     expect(value(parseContractRevisionArgs(args))).toMatchObject({ contract: "CT-1" });
   });

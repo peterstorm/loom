@@ -19,9 +19,11 @@ import type { ImplementationAuthorityDigest } from "./implementation-completion"
 import { failure, isNonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 import { problemReportPlace, type ProblemReport, type ReportedProblem } from "./problem-report";
 import type { CollectedReports } from "./problem-report-collection";
-import { handedTo, listsFile, openProblemReports, reportsHolding, type ProblemReportLog } from "./problem-report-holds";
+import { listsFile } from "./plan-path-match";
+import { repairObstacle } from "./problem-report-handover";
+import { handedTo, openProblemReports, reportsHolding, type ProblemReportLog } from "./problem-report-holds";
 import { problemKeyOf, type ProblemReportAnswer, type ProblemReportDecision, type ProblemReportRecord } from "./problem-report-record";
-import { rescopeOffer } from "./rescope-offer";
+import { offeredCommand, rescopeOffer } from "./rescope-offer";
 import { quoteShellArgument } from "./shell-quoting";
 import type { TaskId } from "./task-id";
 import { deriveTaskImplementationDispatch } from "./task-implementation-dispatch";
@@ -164,10 +166,10 @@ function repairOf(graph: TaskGraph, wave: number, reportId: string, file: string
 /**
  * The operation that repairs the file a report names (ADR-0178). A file an
  * Acceptance Freeze covers changes only through a Contract Revision, whatever
- * the report's kind. A Task that may still be re-scoped can take the file it
- * needs, unless another Task of its Wave lists it; every other file is changed
- * by the Task that owns it, or by an added one. A pending Task the report is
- * handed to repairs it (ADR-0193).
+ * the report's kind. Else a pending Task the report is handed to repairs it,
+ * once it may (ADR-0193). Else a Task that may still be re-scoped can take the
+ * file it needs, unless another Task of its Wave lists it; every other file is
+ * changed by the Task that owns it, or by an added one.
  */
 export function problemReportRecovery(graph: TaskGraph, record: ProblemReportRecord): string {
   const { id, taskId, wave, report: { kind, file } } = record;
@@ -175,9 +177,11 @@ export function problemReportRecovery(graph: TaskGraph, record: ProblemReportRec
     candidate.freeze.state !== "awaiting-red" && listsFile(frozenPaths(candidate), file));
   if (contract !== undefined) return `correct the frozen file, then: helper revise-contract --contract ${contract.id} --reason '<why>'`;
   const handed = handedTo(graph, record);
-  if (handed?.task.status === "pending") return `${handed.task.id}'s brief carries it; answer it once ${handed.task.id} is implemented`;
-  const rescope = kind === "scope-need" ? rescopeOffer(graph, taskId, [file]).command : null;
-  return rescope ?? repairOf(graph, graph.current_wave ?? wave, id, file);
+  if (handed?.task.status === "pending") {
+    return repairObstacle(graph, handed.task, file) ?? `${handed.task.id}'s brief carries it; answer it once ${handed.task.id} is implemented`;
+  }
+  const offer = kind === "scope-need" ? rescopeOffer(graph, taskId, [file]) : null;
+  return offer?.kind === "addable" ? offeredCommand(offer) : repairOf(graph, graph.current_wave ?? wave, id, file);
 }
 
 /** What a settlement adds to its message for the open reports `attempt` added, or null when it added none. */
@@ -259,7 +263,7 @@ export const renderProblemReports = (status: ProblemReportsStatus): readonly str
     .with({ kind: "not-observed" }, ({ reason }) => [`- problemReports: not observed (${reason})`])
     .with({ kind: "none-open" }, () => ["- problemReports: none open"])
     .with({ kind: "open" }, ({ reports }) => [
-      "- problemReports (each holds its Wave's gate until answered):",
+      "- problemReports (each holds a Wave's gate until answered: its own, or that of the Task it is handed to):",
       ...reports.flatMap((shown) => [
         `  - Wave ${shown.wave}, ${describeReport(shown, shown.fixedBefore)}${describeHandover(shown.handedTo)}`,
         `    recover: ${shown.recovery}`,

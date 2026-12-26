@@ -281,7 +281,7 @@ What closes an advisory for approval:
 - `deferred` (with a typed target) and `dismissed` close it.
 - `fixed` closes nothing. The advisory stays open until a reviewer judges it resolved (a spec-check HIGH, until a later spec-check of the Wave stops reporting it). Reopen the Task: its brief lists every advisory recorded `fixed` on it. If the fix will not happen in this Wave, record it `deferred` or `dismissed` instead.
 - A version 1 deferral (free-text target, written before ADR-0131) closes nothing; record it again with a typed target.
-- A deferral names a Task and does not bring its file. When the Task's Wave is current, status lists under `deferralScope` the files it does not list yet, with one `rescope-task` command for all of them. Run it before you dispatch the Task.
+- A deferral names a Task and does not bring its file. When the Task's Wave is current, status lists under `deferralScope` the files it does not list yet, with one `rescope-task` command for those that can be added and the reason for each other file. Run it before you dispatch the Task. A command marked "refused for now" says what it waits for.
 - A deferral an earlier Wave routed to a Task of this Wave is issued again here, with its source and reason. Its target Task's brief and every reviewer packet of that Task carried it. It closes only on a decision recorded in this Wave: `dismissed`, naming what resolved it, or `deferred` again.
 
 In a later review round the default changes ([ADR-0190](../adr/ADR-0190-a-later-wave-gate-round-defers-its-advisories.md)). Once a reopening of this Wave named a Finding and a fresh Wave Gate followed, and while the Wave has no open critical, advisories default to `deferred`:

@@ -340,12 +340,12 @@ function removeRefusal(graph: TaskGraph, path: string): string | null {
   return bound === undefined ? null : `${path} is bound to ${bound.contract} by the plan's export bindings; re-plan the binding first`;
 }
 
-/** The precondition refusals shared with Task reopening, in this operation's words. */
-function waveRefusal(graph: TaskGraph): DomainResult<never, TaskRescopeRefusal> | null {
+/** Why no Task can be re-scoped now, whichever it is, or null: the preconditions shared with Task reopening, in this operation's words. */
+export function waveRefusal(graph: TaskGraph): TaskRescopeRefusal | null {
   const reopenable = reopenableWave(graph);
   return reopenable.ok
     ? null
-    : refuse(reopenable.error.kind, waveReopeningRefusalMessage(reopenable.error, "re-scoping a Task", "re-scope"));
+    : freeze({ kind: reopenable.error.kind, message: waveReopeningRefusalMessage(reopenable.error, "re-scoping a Task", "re-scope") });
 }
 
 /**
@@ -493,7 +493,8 @@ function rescopedReopenScope(
  * `task` as one a re-scope may edit, whatever the paths, or why it is none:
  * it is pending, its Wave is not completed, and no engine-derived scope,
  * attestation or reopening baseline fixes its file list. A Problem Report's
- * recovery asks here too (ADR-0178), so it never prints a refused re-scope.
+ * recovery asks here too (ADR-0178), so it offers no re-scope the Task's own
+ * state refuses.
  */
 export function rescopableTask(graph: TaskGraph, task: Task): DomainResult<PendingTask, TaskRescopeRefusal> {
   if (task.status !== "pending") return refuse("not-pending", `${task.id} is ${task.status}; only a pending Task is re-scoped (reopen it first)`);
@@ -532,7 +533,7 @@ export function rescopeTask(
   observed: ObservedBaselines | null,
 ): DomainResult<TaskRescope, TaskRescopeRefusal> {
   const blocked = waveRefusal(graph);
-  if (blocked !== null) return blocked;
+  if (blocked !== null) return freeze({ ok: false as const, error: blocked });
   const task = graph.tasks.find(({ id }) => id === request.taskId);
   if (task === undefined) return refuse("unknown-task", `${request.taskId} is not in the TaskGraph`);
   const unknown = unknownRemovals(graph, task, request);

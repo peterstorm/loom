@@ -23,7 +23,7 @@ import {
 import { AFTER_RUN_TARGET } from "./advisory-disposition-wire";
 import type { AdvisoryDisposition } from "./advisory-disposition-shape";
 import { advisoryPlace, routedDeferralLine } from "./advisory-lines";
-import { handedReportLine, reportsEverHandedTo, type ProblemReportLog } from "./problem-report-holds";
+import { handedReportLine, reportsToJudge, type ProblemReportLog } from "./problem-report-holds";
 import type { Task, TaskGraph } from "../types";
 
 /** The packet section label. */
@@ -56,11 +56,11 @@ const ownClaim = (advisory: OwnAdvisory): string =>
     .exhaustive();
 
 /**
- * The section text for `task`, or null when no decision concerns it: its own
+ * The section text for `task`, or null when it has none of these: its own
  * advisories with a standing deferral or dismissal, then the advisories an
  * earlier Wave deferred to it. An advisory a reopening was for is issued as a
  * prior Finding instead (ADR-0176), so it is not listed as decided. Then the
- * Problem Reports handed to it (ADR-0193).
+ * Problem Reports it was to repair (ADR-0193).
  */
 export function renderDecidedAdvisories(
   graph: Pick<TaskGraph, "tasks"> & DecisionRecords & ProblemReportLog,
@@ -77,7 +77,7 @@ export function renderDecidedAdvisories(
   const routed = inboundDeferrals(view, task.wave)
     .filter(({ targetTaskId }) => targetTaskId === task.id)
     .map(routedDeferralLine);
-  const handed = reportsEverHandedTo(graph, task.id).map(handedReportLine);
+  const handed = reportsToJudge(graph, task.id).map(handedReportLine);
   if (decided.length === 0 && routed.length === 0 && handed.length === 0) return null;
   return [
     `Decided advisories for Task ${task.id} (ADR-0131). The operator recorded these decisions on the TaskGraph.`,

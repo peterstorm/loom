@@ -741,8 +741,8 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   nothing while the report is open, dismissed or filed; a later attempt that repeats one answered `fixed` opens it
   again, shown with the fix that did not hold.
   `helper orchestration hand-report` hands an open one to a pending Task that lists its file: it then holds that Task's
-  Wave instead, and is in the Task's brief and its reviewers' packets until it is answered (`core/problem-report-holds.ts`,
-  ADR-0193). `withdraw-task` refuses such a Task.
+  Wave instead. It is in the Task's brief while it is open, and in its reviewers' packets unless it is handed on, dismissed
+  or filed (`core/problem-report-holds.ts`, ADR-0193). `withdraw-task` refuses such a Task.
   Only the bare command is recorded; any other form is refused before it runs. A ledger that could not be read, and a
   report made for another Task or attempt, are said in the settlement message.
   **Residual:** an agent that reports only in prose is not heard, and an attempt whose ledger no settlement read
@@ -1306,7 +1306,7 @@ per-mechanism *why it works* and *what remains*.
 | 44 | Agent stages a red or green over bytes it puts back (loom#323) | Run Scope on every engine run: live attempts' scope bytes snapshotted before and after the runner (ADR-0127) | An attesting attempt counts only runs over its attempt baseline; an I6 red counts only over pre-implementation bytes | A change made and undone while the runner runs; agent-command graphs record no Run Scope |
 | 45 | A comment fix cannot satisfy I6, and a tests-only reopening forbids it | Reopen scope `comments`, measured from the Review Basis; `rescope-reopening` recovers a stuck full reopening (ADR-0149) | Comment-only change proven per file by the ADR-0094 classifier; a code change fails by name; attempt history kept | No Review Basis or unreadable basis run ⇒ refused; files no lexer reads must stay byte-identical |
 | 46 | A behaviour-preserving fix cannot show I6's red, so it fakes one or is attested (loom#380) | Reopen scope `refactor`: a green baseline before the first implementation write, held in flight; `rescope-reopening --needs refactor` recovers a stuck full reopening (ADR-0151) | I6's own epoch reading, green rule and byte binding, inverted; a red suite turned green fails as no baseline | A Task with no test file of its own cannot be scoped; a retry's green runs over the previous attempt's bytes |
-| 47 | A bug or a scope need is reported only in a final message, and lost (loom#331) | Problem Reports: a typed receipt, a ledger fact, a protected record, one operator answer (ADR-0178) | The Wave Gate cannot start while a report of its Wave is open, and status names each with its command | An agent that says it only in prose is not heard |
+| 47 | A bug or a scope need is reported only in a final message, and lost (loom#331) | Problem Reports: a typed receipt, a ledger fact, a protected record, one operator answer (ADR-0178) | The Wave Gate cannot start while an open report holds its Wave, and status names each with its command | An agent that says it only in prose is not heard |
 | 48 | A reviewer's cited place does not exist, or its dissent is dropped unread (loom#331) | Reviewer Protocol v6: typed citations checked at admission (ADR-0182) | A citation the frozen bytes refute refuses the payload and reaches the retry; retirement reads the type, not the prose | A place outside the scope, an `unanchored` source and a requirement ID without an issued list are checked by form only; successor reviews (v3) keep free text |
 
 ---
@@ -1353,7 +1353,7 @@ roster-provability checks.
 
 - **About 1040 executed test files** (326k lines of TS under `engine/tests/`,
   fixtures and helpers included) — most under `engine/tests/`
-  (by directory, about: core 430, handlers 220, pi 65, linter 45, orchestration 62,
+  (by directory, about: core 480, handlers 220, pi 65, linter 45, orchestration 62,
   utils 40, machine 35, acceptance 20, security 20, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
