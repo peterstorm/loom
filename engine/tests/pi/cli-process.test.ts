@@ -50,6 +50,12 @@ describe("running a CLI worker's process", () => {
     expect((await run(`setInterval(() => console.log("a"), 20)`, { limits: { ...AMPLE, totalMs: 500 } })).stopped).toBe("deadline");
   });
 
+  it("lets one go on that answered in time and never fell silent for long", async () => {
+    const talking = `let n = 0; const t = setInterval(() => { console.log(n); if ((n += 1) === 6) clearInterval(t); }, 200)`;
+    const end = await run(talking, { limits: { ...AMPLE, firstAnswerMs: 900, silenceMs: 900 } });
+    expect([end.stopped, end.stdout]).toEqual([null, "0\n1\n2\n3\n4\n5\n"]);
+  });
+
   it("counts no time in which it waits for the user against any limit, and goes on counting after it", async () => {
     const began = performance.now();
     // It waits from 100 ms on, for `waitMs`.

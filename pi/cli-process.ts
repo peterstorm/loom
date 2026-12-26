@@ -163,7 +163,7 @@ function countDown(limitMs: number, waitedMs: () => number, expire: () => void):
 }
 
 /** Stops the process on the caller's abort and at each limit, once: a request first, then by force. */
-function guardRun(child: ChildProcess, { signal, limits, waitedMs = NEVER_WAITED, endsItsOwn = false }: CliProcessRequest): RunGuard {
+function guardRun(child: ChildProcess, { signal, limits, waitedMs = NEVER_WAITED, endsItsOwn }: CliProcessRequest): RunGuard {
   let stopped: CliStop | "finished" | null = null;
   let killTimer: NodeJS.Timeout | undefined;
   let stopQuiet = (): void => undefined;

@@ -3,7 +3,7 @@
  * the model: a real parent issues the write grant, the route sends the Agent to the
  * program, its questions come out of the parent's relay, and the parent ends the phase.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLI_CHILD_LIMITS, runCliChild } from "../../../pi/cli-child";
@@ -94,6 +94,7 @@ describe.each(CLI_BACKENDS)("an interview on %s", (backend) => {
     ]);
     expect(new Set(shown.map((request) => "id" in request ? request.id : "")).size).toBe(3);
     expect(JSON.stringify(result.messages)).toContain("Colour: Teal\\nColour: Ochre");
+    expect(existsSync(backendOutagePath(piAgentDir))).toBe(false);
     expect(progress.at(-1)).toMatchObject({ status: "running", agent: "specify-agent", messages: ["AskUserQuestion", "write"].map((name) => ({ role: "assistant", content: [{ type: "toolCall", name }] })) });
 
     await pi.emit("tool_result", { toolName: "loom_interactive_subagent", toolCallId: "call-1", content: [], details: { results: [result] } }, session());
@@ -116,8 +117,8 @@ describe.each(CLI_BACKENDS)("an interview on %s", (backend) => {
     await vi.waitFor(() => expect(sockets()).toBe(before));
   });
 
-  it("goes on when the user cancels, and is told so", async () => {
-    const result = await interview(backend, [{ does: "ask", questions: [COLOUR] }, document()], async (request) => "id" in request ? { type: "extension_ui_response", id: request.id, cancelled: true } : null);
+  it.each([["cancels", { cancelled: true }], ["gives no answer", null]] as const)("goes on when the user %s, and is told so", async (_what, answer) => {
+    const result = await interview(backend, [{ does: "ask", questions: [COLOUR] }, document()], async (request) => answer === null || !("id" in request) ? null : { type: "extension_ui_response", id: request.id, ...answer });
     expect(result.exitCode).toBe(0);
     expect(JSON.stringify(result.messages)).toContain("Colour: user cancelled");
   });
@@ -212,7 +213,7 @@ describe("the tool that starts an interview", () => {
       expect(JSON.parse(readFileSync(outages, "utf8"))).toMatchObject({ outages: { claude: { reason: "rate limited" } } });
       await expect(started()).rejects.toThrow("rate limited");
     } finally {
-      writeFileSync(outages, "{}");
+      rmSync(outages);
     }
   });
 
