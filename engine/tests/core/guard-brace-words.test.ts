@@ -10,11 +10,13 @@ import { execFileSync } from "node:child_process";
 import { posix } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { expandBraces, readingBudget, referencesPattern, wordViews } from "../../src/core/shell-match-views";
-import { guardDecisions } from "../fixtures/guard-differential/verdicts";
+import { guardScope, guardStateFileDecision } from "../../src/core/guard-state-file";
+import { expandBraces, readingBudget, referencesPattern, wordViews, type ReadingBudget } from "../../src/core/shell-match-views";
+import { literalFields } from "../../src/core/shell-word-parts";
+import { LOCATIONS } from "../fixtures/guard-differential/verdicts";
 import { MODERN_BASH } from "../fixtures/modern-bash";
 
-const stateDecision = (command: string): string => guardDecisions(command).state.kind;
+const stateDecision = (command: string): string => guardStateFileDecision(command, LOCATIONS).kind;
 
 /** The words bash makes of each text, from one shell. */
 const bashWords = (texts: readonly string[]): readonly (readonly string[])[] =>
@@ -23,8 +25,8 @@ const bashWords = (texts: readonly string[]): readonly (readonly string[])[] =>
     .split("\u0002").slice(0, texts.length)
     .map((words) => words.split("\u0001").slice(0, -1));
 
-const names = (text: string, name: string, dirs: readonly (readonly string[])[] = []): boolean =>
-  referencesPattern(text, new RegExp(name.replace(/\./g, "\\.")), dirs, "explicit-only", readingBudget());
+const names = (text: string, name: string, dirs: readonly (readonly string[])[] = [], budget: ReadingBudget = readingBudget()): boolean =>
+  referencesPattern(text, new RegExp(name.replace(/\./g, "\\.")), dirs, "explicit-only", budget);
 
 describe.skipIf(MODERN_BASH === null)("what bash makes of braces, the guard finds", () => {
   const PIECE = fc.constantFrom("{", "{", "{", "}", "}", ",", ",", "a", "b", "c", "..", "1", "3", " ", " ",
@@ -92,6 +94,7 @@ describe("a group inside braces that are no group is expanded", () => {
     ["a sequence inside a command group", "{ rm -rf .claude/stat{d..f}; }"],
     ["a group in a group", "rm -rf .{clau{de/sta{te,x},y},z}"],
     ["a closing brace that bash reads as text", "rm -rf .claude/sta{x},te}"],
+    ["dots before a closing brace that is text", "rm -rf .claude/sta{x..},te}"],
     ["an open brace of an earlier word", "rm -rf {x .claude/sta{b},te}"],
     ["the same, around a quoted blank", "rm -rf {x .claude/sta{'a b'},te}"],
     ["a {} that begins the word", "rm -rf {}/../.claude/sta{},te/a}"],
@@ -100,7 +103,21 @@ describe("a group inside braces that are no group is expanded", () => {
     ["a bracket class whose comma stands in a command group", "{ rm -rf .claude/s[t,x]ate; }"],
     ["the same in a function body", "f() { rm -rf .loo[m,]; }; f"],
     ["a parent segment that folds a comma away", "{ rm -rf .claude/a,b/../state; }"],
-    ["the same, its dots from a group", "{ rm -rf .claude/a,b/{.,x}./state; }"],
+    ["the same, its last dot after a group", "{ rm -rf .claude/a,b/{.,x}./state; }"],
+    ["the same, its last dot in a group", "{ rm -rf .claude/a,b/.{.,x}/state; }"],
+    ["the same, both dots in a group", "{ rm -rf .claude/a,b/{..,x}/state; }"],
+    ["a parent segment over a comma of a plain word", "rm -rf .claude/a,b/../state"],
+    ["the same over a quoted metacharacter", "rm -rf .claude/a';'b/../state"],
+    ["the same after a metacharacter", "ls;rm -rf .claude/a,b/../state"],
+    ["a bracket class with a comma at the start of a name", "rm -rf [.,x]loom/../.claude/[r-t,x]tate"],
+    ["the same without a parent segment", "rm -rf .claude/[s,x]tate"],
+    ["a parent segment after a metacharacter that an earlier brace seems to hold", "{x;rm${IFS}-rf${IFS}.claude/a,b/../sta{b},te}"],
+    ["a bracket class that a brace after the word seems to divide", "rm -rf .claude/s[{t,x]ate }"],
+    ["the same after a metacharacter", "f() { rm -rf .claude/s[{t,x]ate;}; f"],
+    ["the same with a quoted metacharacter in the class", "f() { rm -rf .claude/s[{t,';'x]ate;}; f"],
+    ["a parent segment that a brace after the word seems to divide", "rm -rf .claude/{a/b,c/../../state }"],
+    ["a bracket class with a metacharacter", "rm -rf .claude/s[';'t]ate"],
+    ["a group on either side of a comma in a dense word", `rm -rf ${"{a,b},".repeat(12)}x/../.claude/sta{te,x}`],
   ])("blocks %s", (_label, command) => {
     expect(stateDecision(command)).toBe("block");
   });
@@ -143,6 +160,25 @@ describe("other spellings of a guarded name in one word", () => {
   });
 });
 
+describe("a parent segment with nothing to fold stays", () => {
+  const LOOM = [[".loom"]];
+
+  it.each(["rm ../.l*", "rm ../../.l*", "rm /../.l*", "rm x/../../.l*"])("%s names no directory here", (command) => {
+    expect(names(command, "guarded", LOOM)).toBe(false);
+  });
+
+  it.each(["rm x/../.l*", "rm ./x/../.l*", "rm x/y/../../.l*", "rm .//x/.//../.l*"])("%s names it once folded", (command) => {
+    expect(names(command, "guarded", LOOM)).toBe(true);
+  });
+});
+
+describe("a path is read as written and folded", () => {
+  it("names what it passes through, and what it reaches", () => {
+    expect(names("rm -rf .claude/state/../../x", ".claude/state")).toBe(true);
+    expect(names("rm -rf x/../tmp/./run", "/tmp/run")).toBe(true);
+  });
+});
+
 describe("the groups of separate words do not multiply", () => {
   const SIMULATION = `
 const lamps = [{ id: 'hall', level: 40 }, { id: 'desk', level: 70 }, { id: 'porch', level: 10 }];
@@ -151,14 +187,22 @@ const cases = [{ evening: true, away: false }, { evening: false, away: false }, 
 for (const mode of cases) { const next = lamps.map((lamp) => step(lamp, mode)); console.log({ mode, next }); }
 `;
 
-  it.each([
+  it.each<[string, string]>([
     ["an inline script full of object literals", `node -e "${SIMULATION}"`],
     ["a script of many functions", `node -e "${Array.from({ length: 30 }, (_, index) => `function f${index}() { g({ a: 0, b: 2 }); }`).join(" ")}"`],
     ["the same script from a here-document", `node - <<'EOF'${SIMULATION}EOF`],
+    ["minified code", `node -e '${"function f(){g({a:0,b:2},{c:1,d:2})};".repeat(30)}'`],
+    ["an array of objects without a blank", `curl -d '${JSON.stringify(Array.from({ length: 40 }, (_, id) => ({ id, tags: [1, 2], meta: {}, on: true })))}' localhost`],
+    ["a sed script whose comma stands before a pattern", "sed 's,.*/,,' names.txt > bases.txt"],
+    ["a sed script whose comma stands after a pattern", "sed -i -E 's/(.*, function)/\\1/' names.txt"],
     // A word that begins at a blank in one object reads on through the next ones, outside the braces that hold them all.
     ["a report of many findings as one line of JSON", `echo '${JSON.stringify({
       findings: Array.from({ length: 12 }, (_, line) => ({ severity: "advisory", file: "src/a.ts", line, claim: "reads f(a) twice", reason: "Say it once." })),
     })}' > report.json`],
+    ...["write it as ctx({ panel = { kind = \"file\" }, path = \"a\" }), as in m[a,b] and x[0].", "it reads args[0]", "and so on..."]
+      .map((reason): [string, string] => [`the same where a finding ends in ${reason}`, `echo '${JSON.stringify({
+        findings: Array.from({ length: 12 }, (_, line) => ({ severity: "advisory", file: "src/a.ts", line, claim: "m[a,b] is read twice", reason })),
+      })}' > report.json`]),
     ["many brace lists, each in its own word", `cp ${Array.from({ length: 40 }, (_, index) => `src/{a,b,c}${index}.ts`).join(" ")} dist/`],
   ])("allows %s", (_label, command) => {
     expect(stateDecision(command)).toBe("allow");
@@ -174,31 +218,60 @@ describe("a reading past its bounds fails closed", () => {
   it("one word reads up to 256 spellings and no more", () => {
     expect(expandBraces("{a,b}".repeat(8))).toHaveLength(256);
     expect(expandBraces("{a,b}".repeat(9))).toBeNull();
+    expect(expandBraces("s[t,x]ate b")).toEqual(["s[t,x]ate b"]);
     expect(names("rm {a,b}".repeat(9), "guarded")).toBe(false);
+    expect(names(`rm ${"{a,b},".repeat(9)}`, "guarded")).toBe(false);
     expect(names(`rm ${"{a,b}".repeat(9)}`, "guarded")).toBe(true);
   });
 
   const pairs = (count: number): string => Array.from({ length: count }, (_, index) => `w${index}{1..16}{1..16}`).join(" ");
 
-  it("a text whose words are too many to read counts as a reference", () => {
-    expect(names(pairs(20), "guarded")).toBe(false);
-    expect(names(pairs(40_000), "guarded")).toBe(true);
+  it("a text whose words are too many for the budget counts as a reference", () => {
+    const spentOn = (text: string): number => {
+      const budget = { charactersLeft: 100_000_000 };
+      expect(names(text, "guarded", [], budget)).toBe(false);
+      return 100_000_000 - budget.charactersLeft;
+    };
+    for (const text of ["a line of plain words", "cp {a,b}{c,d} {e f,g}", pairs(3)]) {
+      expect(names(text, "guarded", [], { charactersLeft: spentOn(text) }), text).toBe(false);
+      expect(names(text, "guarded", [], { charactersLeft: spentOn(text) - 1 }), text).toBe(true);
+    }
   });
 
-  it("every text of one decision spends from one budget", () => {
-    const budget = readingBudget();
-    const found = (text: string): boolean => referencesPattern(text, /guarded/, [], "explicit-only", budget);
-    expect(found(pairs(20))).toBe(false);
-    const { charactersLeft } = budget;
-    expect(found(pairs(20))).toBe(false);
-    expect(budget.charactersLeft).toBeLessThan(charactersLeft);
-    expect(found(pairs(40_000))).toBe(true);
-    expect(found("ls")).toBe(true);
+  it("all that one decision asks spends from one budget", () => {
+    const budget = { charactersLeft: 100_000_000 };
+    const scope = guardScope(literalFields(LOCATIONS), "explicit-only", budget);
+    expect(scope.guardedState(pairs(3))).toBe(false);
+    const spent = 100_000_000 - budget.charactersLeft;
+    expect(scope.protectedDir(pairs(3))).toBe(false);
+    expect(budget.charactersLeft).toBe(100_000_000 - 2 * spent);
+    budget.charactersLeft = 0;
+    expect(scope.guardedState("ls")).toBe(true);
+    expect(scope.protectedDir("ls")).toBe(true);
   });
 
-  it("optional parameters do not multiply the reading past the budget", () => {
-    const optional = Array.from({ length: 7 }, (_, index) => `${"$"}{v${index}+a}`).join(" ");
-    expect(stateDecision(`rm -rf .claude/state; echo ${optional} ${pairs(600)}`)).toBe("block");
+  it("a text is read once for each of its three substitution views, and twice when it holds a brace", () => {
+    const spentOn = (text: string): number => {
+      const budget = { charactersLeft: 1_000_000 };
+      expect(names(text, "guarded", [], budget)).toBe(false);
+      return 1_000_000 - budget.charactersLeft;
+    };
+    const plain = spentOn("x".repeat(10_000));
+    expect(plain).toBeGreaterThan(3 * 4 * 10_000);
+    expect(plain).toBeLessThan(5 * 4 * 10_000);
+    expect(spentOn(`'{'${"x".repeat(10_000)}`)).toBeGreaterThan(1.9 * plain);
+  });
+
+  it("one long list is no product", () => {
+    expect(names(`cp src/{${Array.from({ length: 1_000 }, (_, index) => `f${index}`).join(",")}}.ts dist`, "guarded")).toBe(false);
+  });
+
+  const optional = (count: number): string => Array.from({ length: count }, (_, index) => `${"$"}{v${index}+a}`).join(" ");
+
+  it("optional parameters fail closed past their own bound, and past what the budget affords", () => {
+    expect(names(`echo ${optional(8)}`, "guarded")).toBe(false);
+    expect(names(`echo ${optional(9)}`, "guarded")).toBe(true);
+    expect(names(`echo ${optional(8)}`, "guarded", [], { charactersLeft: 50_000 })).toBe(true);
   });
 
   it("a long path of parent segments is folded in one pass", () => {
@@ -221,6 +294,7 @@ describe("a guarded directory whose name holds a blank", () => {
   it("is found by the text that spells it, and by a group that completes it", () => {
     expect(names("rm -rf 'my plans/state'", "my plans/state", DIRS)).toBe(true);
     expect(names("rm -rf 'my plans'/sta{te,x}", "my plans/state", DIRS)).toBe(true);
+    expect(names("rm -rf 'my plans'/sta{'{',te}", "my plans/state", DIRS)).toBe(true);
     expect(names("rm -rf 'my plan'/sta{te,x}", "my plans/state", DIRS)).toBe(false);
   });
 });

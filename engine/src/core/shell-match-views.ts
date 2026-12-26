@@ -31,19 +31,18 @@ export function collapseVariants(text: string): readonly string[] | null {
 }
 
 /**
- * What stands in a view for a character that brace expansion reads, where it
- * was quoted: bash takes it for text (`sta{'{',te}` is `sta{` and `state`), and a
- * quoted blank ends no word (`s[' 't]ate` is one class). Code units of the reserved block that no word tag uses, so no text a guard reads
- * can spell one (`literalText`).
+ * What stands in a view for a character that brace expansion reads, or that ends
+ * a word, where it was quoted: bash takes it for text (`sta{'{',te}` is `sta{`
+ * and `state`, and `s[' 't]ate` is one class). Code units of the reserved block
+ * that no word tag uses, so no text a guard reads can spell one (`literalText`).
  */
-const QUOTED_MARKS: ReadonlyMap<string, string> = new Map([
-  ["{", "\uFDE0"], ["}", "\uFDE1"], [",", "\uFDE2"], [" ", "\uFDE3"], ["\t", "\uFDE4"], ["\n", "\uFDE5"],
-]);
+const QUOTED_MARKS: ReadonlyMap<string, string> =
+  new Map([..."{}, \t\n;&|()<>"].map((character, index) => [character, String.fromCharCode(0xfde0 + index)]));
 const UNQUOTED_MARKS: ReadonlyMap<string, string> = new Map([...QUOTED_MARKS].map(([character, mark]) => [mark, character]));
 
 const marked = (character: string): string => QUOTED_MARKS.get(character) ?? character;
 const unmarked = (view: string): string =>
-  view.replace(/[\uFDE0-\uFDE5]/g, (mark) => UNQUOTED_MARKS.get(mark) ?? mark);
+  view.replace(/[\uFDE0-\uFDEC]/g, (mark) => UNQUOTED_MARKS.get(mark) ?? mark);
 
 /**
  * The variants of `text` (`collapseVariants`) read twice: with a quoted character
@@ -225,30 +224,60 @@ function braceGroups(text: string): ReadonlyMap<number, BraceGroup> {
   return groups;
 }
 
-/** The reading of one text: its groups, where words may begin, the words found, and what it may still spend. */
+/** The reading of one text: its groups, where the parts of its words begin, the words found, and what it may still spend. */
 type Reading = Readonly<{
   text: string;
-  marks: RegExp;
   groups: ReadonlyMap<number, BraceGroup>;
   starts: Set<number>;
   words: Set<string>;
   budget: ReadingBudget;
 }>;
 
-/** A comma group being read: where it starts and ends, what stands before it, and the options read so far. */
-type OpenGroup = Readonly<{ start: number; close: number; before: Fragments; options: Fragments[] }>;
+/** A comma group being read: the `}` that ends it, what stands before it, and the options read so far. */
+type OpenGroup = Readonly<{ close: number; before: Fragments; options: Fragments[] }>;
 
-/** A word being read: the groups open at this point, what the innermost option (or the word) can be so far, how far the
- *  text is read, and where within the open groups another word may have begun. */
-type WordReading = { readonly open: OpenGroup[]; here: Fragments; readTo: number; readonly begun: number[] };
+/** A word being read: the groups open at this point, what the innermost option (or the word) can be so far, and how far the text is read. */
+type WordReading = { readonly open: OpenGroup[]; here: Fragments; readTo: number };
 
-/** What a word is read by: the marks of brace expansion, what may end one word and begin another, and what lets a name
- *  reach over a comma: a bracket class (`s[t,x]ate`) and a parent segment (`a,b/../state`), its dots in one group or two. */
-const MARKS_IN_A_LINE = /[{},;&|()<>[]|\s+|\.(?=[.{])|(?<=[{,}])\./g;
-/** The same where the whole text is one word. */
-const MARKS_IN_A_WORD = /[{},]/g;
-const WORD_ENDS = /^[;&|()<>\s]/;
-const REACHES_OVER_A_COMMA = /^[[.]/;
+/**
+ * How far a word is read. bash ends a word at a blank or a metacharacter. A
+ * guarded name holds neither those nor a comma, so a name lies within the
+ * `part` between two of them, and the groups on either side need not multiply.
+ * A `whole` word is read up to the blank, for the few names that reach over
+ * such a character (`WORDS_READ_WHOLE`), and a `text` is one word to its end.
+ */
+type Extent = "part" | "whole" | "text";
+
+/** The marks of brace expansion, and what ends a word or a part of one. */
+const MARKS = /[{},;&|()<>]|\s+/g;
+const PART_END = /[,;&|()<>\s]/;
+const BEGINS_BLANK = /^\s/;
+
+/**
+ * What lets a name reach over a comma or a metacharacter: a bracket class that
+ * holds one beside more of a name (`s[t,x]ate`, but not the array of
+ * `{"a":[1,2]}`), and a parent segment that folds one away (`a,b/../state`),
+ * whose dots groups may offer one by one. Beside those, what a word begins after.
+ */
+const WORDS_READ_WHOLE = /(?<=[^\s/:=(])\[(?=[^\]\s]*[,;&|()<>])|\[(?=[^\]\s]*[,;&|()<>][^\]\s]*\][^\s,;:)}\]])|(?<=[/{,}])\.{1,2}(?=[/{,}])|[;&|()<>]|\s+/g;
+
+/** The word that begins at a place, as far as bash reads it where nothing in it is quoted. */
+const WORD_FROM = /[^;&|()<>\s]*/y;
+
+/** Where the words begin that must be read whole: after the blank before each such place, and after the metacharacter. */
+function wordsReadWhole(text: string): ReadonlySet<number> {
+  const starts = new Set<number>();
+  let [afterBlank, afterBreak] = [0, 0];
+  for (const { index, 0: mark } of text.matchAll(WORDS_READ_WHOLE)) {
+    if (!PART_END.test(mark)) {
+      starts.add(afterBlank).add(afterBreak);
+      continue;
+    }
+    afterBreak = index + mark.length;
+    if (BEGINS_BLANK.test(mark)) afterBlank = afterBreak;
+  }
+  return starts;
+}
 
 /** `word` goes on with `next`; the words this completes are found. False past either bound. */
 function append({ budget, words }: Reading, word: WordReading, next: Fragments): boolean {
@@ -275,7 +304,7 @@ function appendText(reading: Reading, word: WordReading, end: number, next: numb
 function readGroup(reading: Reading, word: WordReading, index: number, { close, sequence }: BraceGroup): boolean {
   if (!appendText(reading, word, index, sequence === null ? index + 1 : close + 1)) return false;
   if (sequence !== null) return append(reading, word, solidly(...sequence));
-  word.open.push({ start: index, close, before: word.here, options: [] });
+  word.open.push({ close, before: word.here, options: [] });
   word.here = NOTHING_WRITTEN;
   return true;
 }
@@ -299,41 +328,34 @@ function endWord(reading: Reading, word: WordReading, index: number): boolean {
   return true;
 }
 
-/** Within `outer` a word is met that the braces before it may hide: it is read by itself too, from each place it may have begun. */
-function readApart({ starts }: Reading, word: WordReading, outer: OpenGroup): void {
-  const first = word.begun.findLastIndex((place) => place < outer.start) + 1;
-  for (const place of word.begun.splice(first)) starts.add(place);
-}
-
 /**
- * Finds what the word that begins at `start` can be, up to the first blank that
- * no group holds. A blank inside a group is one that was quoted: it ends the
- * option's word there. False past either bound.
+ * Finds what the word that begins at `start` can be, as far as its `extent`. A
+ * blank or a metacharacter inside a group was quoted, or the group is none and a
+ * word begins after it, so both are read: the group goes on, and a part begins.
+ * So after a `{}`, which bash reads as text where it begins a word. False past
+ * either bound.
  */
-function readWord(reading: Reading, start: number): boolean {
-  const { text, groups } = reading;
-  const word: WordReading = { open: [], here: NOTHING_WRITTEN, readTo: start, begun: [] };
-  const marks = new RegExp(reading.marks);
+function readWord(reading: Reading, start: number, extent: Extent): boolean {
+  const { text, groups, starts } = reading;
+  const word: WordReading = { open: [], here: NOTHING_WRITTEN, readTo: start };
+  const marks = new RegExp(MARKS);
   marks.lastIndex = start;
   for (const { index, 0: mark } of text.matchAll(marks)) {
     const outer = word.open.at(-1);
     const after = index + mark.length;
-    const isBlank = /^\s/.test(mark);
-    if (outer === undefined && isBlank) {
-      reading.starts.add(after);
-      return endWord(reading, word, index);
+    const isBlank = extent !== "text" && BEGINS_BLANK.test(mark);
+    if (outer === undefined && (isBlank || (extent === "part" && index > start && PART_END.test(mark)))) {
+      // A part keeps the comma on either side of it: `.*` in `s,.*,x,` is no word, and no guarded name.
+      starts.add(isBlank ? after : index);
+      return endWord(reading, word, mark === "," ? after : index);
     }
-    // What ends a word inside a group was quoted, or the group is none and a word begins here. So after a `{}`, which
-    // bash reads as text where it begins a word.
-    if (outer !== undefined && (WORD_ENDS.test(mark) || (mark === "}" && text[index - 1] === "{"))) word.begun.push(after);
+    const isEmptyBraces = mark === "}" && text[index - 1] === "{";
+    if (outer !== undefined && mark !== "," && (isEmptyBraces || PART_END.test(mark))) starts.add(after);
     const group = groups.get(index);
-    // To bash, a group that would end outside the one it stands in is text of that one.
-    const isHidden = outer !== undefined && group !== undefined && group.close >= outer.close;
     let readable = true;
-    if (outer !== undefined && (isHidden || REACHES_OVER_A_COMMA.test(mark))) {
-      readApart(reading, word, outer);
-    } else if (group !== undefined) {
-      readable = readGroup(reading, word, index, group);
+    if (group !== undefined) {
+      // To bash, a group that would end outside the one it stands in is text of that one.
+      if (outer === undefined || group.close < outer.close) readable = readGroup(reading, word, index, group);
     } else if (isBlank) {
       readable = appendText(reading, word, index, after) && append(reading, word, BLANK_WRITTEN);
     } else if (outer !== undefined && (mark === "," || index === outer.close)) {
@@ -351,16 +373,25 @@ function readWord(reading: Reading, start: number): boolean {
  * either, or in braces that are no group themselves (`{ rm sta{te,x}; }`,
  * `{a{b,c}d}` → `{abd}` `{acd}`). bash expands each word by itself, so the
  * choices of two words never multiply: the words are found without spelling out
- * the text in every combination. A view no longer shows what was quoted, so both
- * readings of a blank or a metacharacter are made: a group may hold it, and a
- * word may begin after it that owes nothing to the braces before it
- * (`{x sta{b},te}` holds `state`). Null past either bound: the caller fails
- * closed.
+ * the text in every combination, and a word in the parts a name can lie in
+ * (`Extent`). A view no longer shows what was quoted, so a part also begins
+ * inside what looks like a group: `{x sta{b},te}` holds `state`. And a word read
+ * whole is also cut where it ends before its groups are looked for, as a `}`
+ * after that ends none of them: `s[{t,x]ate }` holds one class. Null past either
+ * bound: the caller fails closed.
  */
-function braceWords(text: string, marks: RegExp, budget: ReadingBudget): ReadonlySet<string> | null {
-  const reading: Reading = { text, marks, groups: braceGroups(text), starts: new Set([0]), words: new Set(), budget };
+function braceWords(text: string, budget: ReadingBudget, asOneWord = false): ReadonlySet<string> | null {
+  const reading: Reading = { text, groups: braceGroups(text), starts: new Set([0]), words: new Set(), budget };
   // A Set hands out what is added to it while it is walked.
-  for (const start of reading.starts) if (!readWord(reading, start)) return null;
+  for (const start of reading.starts) if (!readWord(reading, start, asOneWord ? "text" : "part")) return null;
+  if (asOneWord) return reading.words;
+  for (const start of wordsReadWhole(text)) {
+    const ending = new RegExp(WORD_FROM);
+    ending.lastIndex = start;
+    const alone = braceWords(ending.exec(text)?.[0] ?? "", budget, true);
+    if (alone === null || !readWord(reading, start, "whole")) return null;
+    for (const word of alone) reading.words.add(word);
+  }
   return reading.words;
 }
 
@@ -370,7 +401,7 @@ function braceWords(text: string, marks: RegExp, budget: ReadingBudget): Readonl
  * Null past either bound.
  */
 export function expandBraces(word: string): string[] | null {
-  const expanded = braceWords(word, MARKS_IN_A_WORD, readingBudget());
+  const expanded = braceWords(word, readingBudget(), true);
   return expanded && [...expanded];
 }
 
@@ -416,7 +447,7 @@ export function wordViews(word: string): readonly string[] | null {
   if (variants === null) return null;
   const views = new Set<string>();
   for (const variant of variants) {
-    const expanded = braceWords(variant, MARKS_IN_A_WORD, budget);
+    const expanded = braceWords(variant, budget, true);
     if (expanded === null) return null;
     for (const view of expanded) views.add(unmarked(view));
   }
@@ -768,10 +799,11 @@ function wordReferences(
  * can reassemble a guarded literal (quote collapse, substitution-to-empty,
  * brace expansion, single-char class reveal) or reach a guarded directory via a
  * residual glob? Reveal-monotonic and fail-closed: a word of unbounded brace
- * expansion, or a `budget` that is spent, counts as a reference. A guarded name holds no blank, so each view
- * is judged by its words (`braceWords`, ADR-0199); where a configured directory
- * does hold one, the view is judged as the one text it is. This is the front
- * gate and chain/segment scope predicate. THREE substitution base views are
+ * expansion, or a `budget` that is spent, counts as a reference. A guarded name
+ * holds nothing that ends a word, so each view is judged by its words
+ * (`braceWords`, ADR-0199); where a configured directory does hold such a
+ * character, the view is judged as one word. This is the front gate and
+ * chain/segment scope predicate. THREE substitution base views are
  * tested — substitutions LITERAL (surfaces a guarded token inside a body),
  * substitutions EMPTY (surfaces a literal fragmented across an empty-output
  * `$(…)`/backtick, which joins the fragments bash-side), and substitutions WILDCARD (surfaces a literal
@@ -792,19 +824,16 @@ export function referencesPattern(
   // unbounded parameter view set fails closed, exactly like brace expansion.
   const variantGroups = [text, renderSubstitutions(found, BLANK), renderSubstitutions(found, WILDCARD)]
     .map((base) => quotedBothWays(base, budget));
-  const marks = dirs.some((dir) => dir.some((segment) => /\s/.test(segment))) ? MARKS_IN_A_WORD : MARKS_IN_A_LINE;
-  const judged = new Set<string>();
+  const asOneWord = dirs.some((dir) => dir.some((segment) => PART_END.test(segment)));
+  // The views share most of their words, and each is matched once.
+  const words = new Set<string>();
   for (const group of variantGroups) {
     if (group === null) return true;
     for (const base of group) {
-      const words = braceWords(base, marks, budget);
-      if (words === null) return true;
-      for (const word of words) {
-        if (judged.has(word)) continue;
-        judged.add(word);
-        if (wordReferences(word, pattern, dirs, policy)) return true;
-      }
+      const found = braceWords(base, budget, asOneWord);
+      if (found === null) return true;
+      for (const word of found) words.add(asOneWord ? unmarked(word) : word);
     }
   }
-  return false;
+  return [...words].some((word) => wordReferences(word, pattern, dirs, policy));
 }

@@ -25,8 +25,7 @@ That was wrong in both directions.
 2. **Read an inline program's quoted text without brace expansion.**
    - Cons: a view no longer shows quotes, and `bash -c 'rm -rf .claude/sta{te,x}'` must stay blocked. The hole stays.
 3. **Read the words of a view, each by itself, as bash does (chosen).**
-   - Pros: the choices of two words never multiply, and nothing is left out. No guarded name holds a blank, so each lies within
-     one word.
+   - Pros: the choices of two words never multiply. No guarded name holds a blank, so each lies within one word.
    - Cons: a view no longer shows which blanks were quoted, so both readings are needed.
 
 ## Decision
@@ -36,29 +35,32 @@ That was wrong in both directions.
   before it, and an earlier `}` is text. A `{` that opens neither a list nor a sequence is text, and the groups after it are
   read as if it were not there. Only what follows a `{` decides this.
 - **What was quoted is read both ways.** A view no longer shows quotes, and the text may be another shell's program. So a view
-  with braces or a bracket is made twice: once as before, and once with each quoted brace, comma and blank marked as the text
-  it is to this shell. The word normalizer writes the mark, since it alone knows the quotes.
-- **A word may begin inside what looks like a group:** after a blank, after a metacharacter, and after a `{}`, which bash reads
-  as text where it begins a word. Such a word is read by itself too when the braces before it may hide what it names: when
-  they take the `}` of a group in it, or cut it at a comma that a bracket class or a parent segment reaches over. Reading every
-  such word would refuse a line of JSON: a word that begins in one object runs on through the objects after it.
+  with braces or a bracket is made twice: once as before, and once with each quoted brace, comma, blank and metacharacter
+  marked as the text it is to this shell. The word normalizer writes the mark, since it alone knows the quotes.
+- **A word is read in the parts a name can lie in.** A guarded name holds no comma and no metacharacter either, so a word is cut
+  there too, outside its groups. Without that, one line of JSON is one word whose objects multiply. A part keeps the comma it
+  was cut at, so `.*,` in a pattern does not become the glob `.*`.
+- **A few names reach over such a character:** through a bracket class that holds it, or a parent segment that folds it away. A
+  word with either is read whole as well, up to its blank, and once more cut where it ends before its groups are looked for:
+  in `s[{t,x]ate }` the `}` belongs to another word, so the `{` is text.
+- **A part may begin inside what looks like a group:** after a blank, after a metacharacter, and after a `{}`, which bash reads
+  as text where it begins a word. Its groups owe nothing to the braces before it.
 - **A range too long to count through is the glob `[-0-9]*`**, which matches every number in it.
-- **Two bounds fail closed.** The choices of groups in one word may multiply to 256. And one decision may spell out 128 million
+- **Two bounds fail closed.** The choices of groups in one part may multiply to 256. And one decision may spell out 128 million
   characters over all the texts it reads, a budget that every view spends from, so that neither brace groups nor optional
   parameters can keep the guard reading until its hook is ended.
-- **A configured directory whose name holds a blank** is matched against the text as one word, as before.
+- **A configured directory whose name holds a blank, a comma or a metacharacter** is matched against the text as one word.
 
 Three spellings near this one were open as well, and are read now: the backslash that a letter sequence passes, a bracket class
 that holds a `[`, and a path with many parent segments, which took a time that grew with the square of its length.
 
 ## Consequences
-- Allowed now: a script, or a list of paths, whose groups stand in separate words. On 88,444 real command lines the change
-  freed 230, each refused for the size of its expansion alone. It refused one that was allowed, which spells a guarded path in
-  nested braces. The heaviest spent a ninth of the budget.
+- Allowed now: a script, or a list of paths, whose groups stand in separate words. On 176,887 real command lines the change
+  freed 483, each refused for the size of its expansion alone. It refused one that was allowed, which spells a guarded path in
+  nested braces. The heaviest spent less than a third of the budget.
 - Blocked now: a guarded name completed by a group inside braces that are no group, by a group that ends at a later `}` or
   holds a quoted brace, or by a group that an earlier word's `{` took the end from.
-- Refused: one word whose groups multiply past 256, such as a script written without a single blank. A few of these were
-  allowed before, where braces that are no group hid the groups in them. None of 176,887 real command lines is one.
+- Refused: a part whose groups multiply past 256. None of those lines holds one.
 - `rescope-task --remove-file` with unquoted globs over unguarded paths is allowed: the reason it was refused was the size of
   its lists.
 - The guard differential golden moved on 13 commands. 9 went from allow to block, each with `.claude/{state,x}` in a function
