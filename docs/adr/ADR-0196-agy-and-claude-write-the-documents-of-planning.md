@@ -4,7 +4,8 @@
 Accepted (2026-12-26). Amends [ADR-0184](ADR-0184-claude-runs-implementers.md),
 [ADR-0186](ADR-0186-agy-runs-implementers.md) and
 [ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md), which keep a phase that writes its
-document on a Pi model.
+document on a Pi model, and [ADR-0046](ADR-0046-the-direct-edit-guard-protects-only-the-orchestrated-repository.md), whose
+guard leaves alone what is outside the repository, for these programs.
 
 ## Context
 An operator could send code, reviews and looking around to Claude or Gemini with `/backends`, but of planning only the Agents
@@ -31,12 +32,16 @@ holds a write grant.** These are `brainstorm-agent`, `arch-designer-agent` and `
 
 - **Who writes documents is asked of the policy that issues the grants,** not listed again. An Agent added there is open here.
 - **Without a grant it is refused.** Nothing would confine what it writes. `/backends` judges it as if it had one.
-- **It works where a Pi child would,** in the project itself. Its edits are confined to the grant's folders. Its commands are
-  guarded and not confined, as in Pi.
+- **It works where a Pi child would,** in the project itself. Its commands are guarded and not confined, as in Pi.
+- **An edit or a write lands where the grant says, or nowhere.** For Pi and Claude Code the guard also lets a write through
+  that is outside the repository, such as a scratch file, since no orchestration is concerned with it. That is not a
+  permission, and `claude` would have taken it for one and written the user's own settings. So for a judged program the
+  guard judges every write: a document must be in the grant's folders, and an implementer's file in its worktree.
 - **It gets what its definition gives it.** `plan-alignment-agent` has no `bash`, so it gets no commands, and one made all
   the same is refused. `agy` 1.6.1 searches only by running commands, so there it gets the search server of the read-only
   worker. That server now leaves out what git ignores and other checkouts, since it searches a project people work in.
-- **The grant is spent when the run starts,** so a run that fails goes to no other backend, as for an implementer.
+- **The grant is spent when the run starts,** so a run that fails goes to no other backend, as for an implementer. What can be
+  known before is said before: without `node`, which the search server needs, `agy` is passed over for that Agent.
 - **`claude` may write past its own rule only what Loom has allowed.** `claude` 2.1.354 holds back every write below
   `.claude/`. No allow rule and no `PreToolUse` answer changes that. In the mode `default` it asks a `PermissionRequest`
   hook, so a run that writes uses that mode. The hook grants an edit or a write that Loom has allowed with the same input and
@@ -50,5 +55,7 @@ holds a write grant.** These are `brainstorm-agent`, `arch-designer-agent` and `
   commands and without. Its try at the settings file beside it was refused each time, and Loom moved on to the next phase.
 - `agy` leaves out a tool whose name is longer than 64 characters, without an error. It puts the plugin's name before a
   server's tool, so the random name Loom gives each run has a short start.
+- An implementer on these programs can no longer write a scratch file with its edit tools. A command still can.
+- `/backends` now shows `arch-judge-agent` as able to run there, as it already was.
 - A full stop or colon after a path in a prompt was read as part of the path, and the grant then named a folder that is not
   there. This is fixed for Pi children as well.

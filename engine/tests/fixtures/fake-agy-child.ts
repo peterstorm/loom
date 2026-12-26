@@ -68,6 +68,7 @@ const search = (args) => new Promise((resolve) => {
 });
 const perform = async (step, name, args) => {
   if (name.endsWith("_search")) return search(args);
+  if (name === "edit_file") { writeFileSync(args.Path, readFileSync(args.Path, "utf8").replace(args.Target, args.Replacement)); return "Made 1 replacement"; }
   if (name === "write_file") { writeFileSync(args.Path, args.Content); return "Created file"; }
   const run = await inShell(args.CommandLine);
   return cutShort(step, "Command exited with code " + run.status + ".\\n\\n" + (run.output === "" ? "No output from the command." : "Command output:\\n" + run.output));
@@ -88,6 +89,7 @@ const ownWords = {
   run: ({ command }) => ["run_command", { CommandLine: command, WaitMsBeforeAsync: 5000 }],
   daemon: ({ command }) => ["run_command", { CommandLine: command, WaitMsBeforeAsync: 0, IsDaemon: true }],
   write: ({ path, content }) => ["write_file", { Path: path, Content: content }],
+  edit: ({ path, from, to }) => ["edit_file", { Path: path, Target: from, Replacement: to }],
   search: ({ pattern }) => ["mcp_" + agent + "_loom_search", { pattern, path: process.cwd() }],
 };
 for (const { wrong, ...asked } of JSON.parse(readFileSync(process.env.FAKE_CHILD_CALLS, "utf8"))) {

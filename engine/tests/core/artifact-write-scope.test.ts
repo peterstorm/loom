@@ -59,6 +59,7 @@ describe("artifact write-scope derivation — role policy", () => {
     // The mark that ends the sentence is none of the path; a way up still counts for nothing.
     for (const mark of [".", ":", "...", ""]) expect(deriveArtifactWriteScope("brainstorm-agent", `Write .claude/specs/run/brainstorm.md${mark}`)).toEqual([".claude/specs/run"]);
     expect(deriveArtifactWriteScope("brainstorm-agent", "Work in .claude/specs/run/. Then stop.")).toEqual([".claude/specs/run"]);
+    for (const mark of [".", ""]) expect(deriveArtifactWriteScope("brainstorm-agent", `Work in .claude/specs/run-1.2${mark}`)).toEqual([".claude/specs/run-1.2"]);
     expect(deriveArtifactWriteScope("arch-designer-agent", "Look in .claude/specs/run/..")).toBeNull();
     expect(deriveArtifactWriteScope("architecture-agent", "Write the plan.")).toEqual(ARCHITECTURE_ROOTS);
   });

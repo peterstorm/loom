@@ -2,12 +2,14 @@
  * One subagent task on each CLI backend, through the port the launcher uses.
  * The programs are stand-ins that print what the real ones were seen to print.
  */
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AGY_WORKER_RECEIPT_FILE, AGY_WORKER_RECEIPT_MAX_BYTES } from "../../src/core/agy-worker-receipt";
 import type { CliStep } from "../../src/core/cli-backend";
+import { writeGrantMarker } from "../../src/core/pi-write-grant-marker";
 import { cliWorkerResult } from "../../src/core/worker-result";
+import { programPath } from "../../src/utils/cli-login";
 import { agyWorkerResult, promptArgument } from "../../../pi/agy-worker";
 import { AGY_WORKER_RECEIPT_DIR_ENV } from "../../../pi/agy-worker-boundary";
 import { AGY_WORKER_RECEIPT_FAILURE_PREFIX, runAgyWorkerWithReceipt } from "../../../pi/agy-worker-receipt";
@@ -56,7 +58,7 @@ const optionOf = (args: readonly string[], name: string): string | undefined => 
 describe("a task on either backend", () => {
   it.each(["agy", "claude"] as const)("is refused by %s before anything starts when it needs more than reading", async (backend) => {
     const result = await runCliWorker(request({ backend, tools: ["read", "edit"] }));
-    expect(result).toMatchObject({ backend, outcome: "failed", answer: null, outage: null, backendFailed: false, errorMessage: `${backend} cannot run this task: scout may use edit, and only an implementer writes on this backend` });
+    expect(result).toMatchObject({ backend, outcome: "failed", answer: null, outage: null, backendFailed: false, errorMessage: `${backend} cannot run this task: scout may use edit, and only a Loom Agent that is given a permission writes on this backend` });
     expect(existsSync(log)).toBe(false);
   });
 
@@ -351,6 +353,16 @@ describe("the port", () => {
     expect(port.refusal(implementer, { backend: "agy", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("your own global customizations");
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
     expect(port.refusal(scout, { backend: "agy", cwd: "/repo" })).toContain("your own global customizations");
+    // Without commands agy needs node to search; found out by the run, its permission would be spent.
+    const comparing = { agent: "plan-alignment-agent", tools: ["read", "write"], task: writeGrantMarker("a".repeat(64)) };
+    rmSync(own, { recursive: true });
+    expect(port.refusal(comparing, { backend: "agy", cwd: "/repo" })).toBeNull();
+    const onlyBun = join(process.env.HOME!, "only-bun");
+    mkdirSync(onlyBun);
+    symlinkSync(programPath("bun", process.env)!, join(onlyBun, "bun"));
+    env.setEnv("PATH", onlyBun);
+    expect(port.refusal(comparing, { backend: "agy", cwd: "/repo" })).toContain("needs node");
+    expect([port.refusal(comparing, { backend: "claude", cwd: "/repo" }), port.refusal(scout, { backend: "agy", cwd: "/repo" })]).toEqual([null, null]);
     env.setEnv("PATH", "/nowhere");
     expect([port.refusal(scout), port.refusal(scout, { backend: "claude", cwd: "/repo" })]).toEqual([expect.stringContaining("needs bun"), expect.stringContaining("needs bun")]);
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("needs bun");

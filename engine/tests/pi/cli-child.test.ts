@@ -4,16 +4,17 @@
  * real extension judges the stand-in's calls, and the parent settles its run.
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { agyLineShows } from "../../../pi/agy-worker";
-import { CLI_CHILD_LIMITS, runCliChild, type CliChildEnd } from "../../../pi/cli-child";
+import { CLI_CHILD_LIMITS, isUnable, runCliChild, type CliChildEnd } from "../../../pi/cli-child";
 import { runCliWorker } from "../../../pi/cli-worker";
 import { CLI_BACKENDS, type CliBackend, type CliStep } from "../../src/core/cli-backend";
 import { fsSessionRegistry, parseSessionId } from "../../src/machine";
+import { programPath } from "../../src/utils/cli-login";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { armedTask } from "../fixtures/claude-implementation-attempt";
 import { applyEnvOverlayUntilRestored } from "../fixtures/env-overlay";
@@ -149,12 +150,14 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi implementer", (program) => 
 
   it("is refused what a Pi child is refused, and told why", async () => {
     const outside: FakeCall = { does: "write", path: join(root, "src/two.ts"), content: "x" };
+    const scratch: FakeCall = { does: "write", path: at("scratch.md"), content: "x" };
     const daemon: FakeCall = { does: "daemon", command: "true" };
-    const ended = await work([outside, running(`echo '{}' > ${join(root, ".pi/state/active_task_graph.json")}`), daemon]);
+    const ended = await work([outside, scratch, running(`echo '{}' > ${join(root, ".pi/state/active_task_graph.json")}`), daemon]);
     expect(ended.report.kind).toBe("messages");
     expect(readFileSync(join(root, "src/two.ts"), "utf8")).toBe("two\n");
     expect(savedTask()["id"]).toBe("T1");
-    expect(heard().match(/PreToolUse: /g)).toHaveLength(3);
+    expect(existsSync(at("scratch.md"))).toBe(false);
+    expect(heard().match(/PreToolUse: /g)).toHaveLength(4);
     expect(heard()).toContain("works in its own worktree");
     expect(heard()).toContain("cannot be judged: run ");
   });
@@ -306,21 +309,25 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi child that writes its phase
   const phase = () => (JSON.parse(readFileSync(join(root, ".pi/state/active_task_graph.json"), "utf8")) as { current_phase: string; phase_artifacts: Record<string, string> });
 
   it("writes it in the project itself, below .claude/, and its transcript ends the phase", async () => {
-    const { messages, ...result } = await author([running("true"), document()]);
+    const { messages, ...result } = await author([running("true"), document(), { does: "edit", path: join(root, DOCUMENT), from: "Brainstorm", to: "Ideas" }]);
     expect(result).toMatchObject({ outcome: "success", evidence: `${program}-transcript`, answer: "All done.", backendFailed: false, outage: null });
-    expect(readFileSync(join(root, DOCUMENT), "utf8")).toBe("# Brainstorm\n");
+    expect(readFileSync(join(root, DOCUMENT), "utf8")).toBe("# Ideas\n");
 
     const { evidence: proves, outcome, exitCode, stopReason } = result;
     await pi.emit("tool_result", { toolName: "subagent", toolCallId: "call-2", content: [], details: { results: [{ ...brainstorm, backend, evidence: proves, outcome, exitCode, stopReason, messages }] } }, session);
     expect(phase()).toMatchObject({ current_phase: "specify", phase_artifacts: { brainstorm: DOCUMENT } });
   });
 
-  it("is refused every other place, also below .claude/, and told where it may write", async () => {
+  it("is refused every other place, below .claude/ and outside the project too, and told where it may write", async () => {
     write(root, ".claude/settings.json", "{}\n");
-    await author([document("src/one.ts"), document(".claude/settings.json"), document(".claude/plans/plan.md")]);
+    mkdirSync(at("elsewhere/.claude"), { recursive: true });
+    const outside = [at("elsewhere/notes.md"), at("elsewhere/.claude/settings.json")];
+    await author([document("src/one.ts"), document(".claude/settings.json"), document(".claude/plans/plan.md"),
+      ...outside.map((path): FakeCall => ({ does: "write", path, content: "x" }))]);
+    expect(outside.filter((path) => existsSync(path))).toEqual([]);
     expect(["src/one.ts", ".claude/settings.json"].map((path) => readFileSync(join(root, path), "utf8"))).toEqual(["one\n", "{}\n"]);
     expect(existsSync(join(root, ".claude/plans/plan.md"))).toBe(false);
-    expect(heard().match(/PreToolUse: /g)).toHaveLength(3);
+    expect(heard().match(/PreToolUse: .*outside the granted artifact scope/g)).toHaveLength(5);
   });
 
   it("is started once: its permission is spent then, and no other backend could use it", async () => {
@@ -371,6 +378,17 @@ describe("claude's own setup", () => {
 
 describe("agy's own setup", () => {
   beforeEach(() => { backend = "agy"; });
+
+  it("is counted as out for a while when it cannot be set up, so that a retry goes elsewhere", async () => {
+    const bin = at("no-node");
+    mkdirSync(bin);
+    for (const name of ["bun", "bash", "git", "sh"]) symlinkSync(programPath(name, process.env)!, join(bin, name));
+    const undo = applyEnvOverlayUntilRestored({ PATH: `${join(temp, "bin")}:${bin}` });
+    try {
+      const end = await runCliChild({ backend, work: "document-from-files", task: "Compare them.", systemPrompt: "You compare.", model: "a-model", effort: "high", cwd: root, limits: CLI_CHILD_LIMITS.agy, onLine: () => "answering" });
+      expect([isUnable(end), end.report]).toEqual([true, { kind: "unable", reason: expect.stringContaining("needs node") }]);
+    } finally { undo(); }
+  });
 
   it("searches with Loom's server when it has no commands, in the whole project and nowhere else", async () => {
     writeFileSync(at("calls"), JSON.stringify([{ does: "search", pattern: "^(one|two)$" }]));

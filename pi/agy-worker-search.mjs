@@ -24,6 +24,8 @@ const MAX_MATCHES = 200;
 const MAX_LINE = 400;
 const LIMITS = Object.freeze({ files: 50_000, fileBytes: 2_000_000 });
 const CALL_DEADLINE_MS = 20_000;
+/** Of one question to git. A call asks two for each repository it walks. */
+const GIT_DEADLINE_MS = 5_000;
 /** `.git` is a file in a linked worktree. */
 const SKIPPED = new Set([".git", "node_modules"]);
 /** What Loom itself put beside the repository's files: the worker is given its path and must not take it for one of them. */
@@ -58,28 +60,41 @@ export function insideRoot(root, path) {
   return real;
 }
 
-/** The NUL-ended words git prints about `root`; none where there is no git. */
+/** The NUL-ended words git prints about `root`: none where there is no repository, and null when it cannot say. */
 function gitWords(root, ...args) {
   // A repository can name a program to run as its file monitor.
-  const { status, stdout } = spawnSync("git", ["-c", "core.fsmonitor=false", "-C", root, ...args], { encoding: "utf8", maxBuffer: 1e8, stdio: ["ignore", "pipe", "ignore"] });
-  return status === 0 ? stdout.split("\0").filter((word) => word !== "") : [];
+  const { status, stdout, stderr } = spawnSync("git", ["-c", "core.fsmonitor=false", "-C", root, ...args],
+    { encoding: "utf8", maxBuffer: 1e8, timeout: GIT_DEADLINE_MS, env: { ...process.env, LC_ALL: "C" }, stdio: ["ignore", "pipe", "pipe"] });
+  if (status === 0) return stdout.split("\0").filter((word) => word !== "");
+  return stderr?.includes("not a git repository") ? [] : null;
 }
 
-/** What is below `root` and no part of the project: what git ignores, a folder as a whole, and its other checkouts, where other Agents work. */
+/** What is below `root` and no part of the project: what git ignores, a folder as a whole, and its other checkouts, where other Agents work. Null when git cannot say. */
 function notOfTheProject(root) {
-  const checkouts = gitWords(root, "worktree", "list", "--porcelain", "-z").flatMap((word) => word.startsWith("worktree ") ? [word.slice("worktree ".length)] : []);
+  const checkouts = gitWords(root, "worktree", "list", "--porcelain", "-z");
   const ignored = gitWords(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory");
-  return new Set([...checkouts, ...ignored].map((path) => resolve(root, path)));
+  if (checkouts === null || ignored === null) return null;
+  const others = checkouts.flatMap((word) => word.startsWith("worktree ") ? [word.slice("worktree ".length)] : []);
+  return [...others, ...ignored].map((path) => resolve(root, path));
 }
 
-/** The regular files at or below `start`, in name order and without what is no part of the project, and whether there are more than `limit`. A `start` that is none itself was asked for by name. */
+/** The regular files at or below `start`, in name order and without what is no part of the project, whether there are more than `limit`, and whether git could tell what to leave out. A `start` that is none itself was asked for by name. */
 function filesBelow(root, start, limit) {
-  if (lstatSync(start).isFile()) return { files: [start], more: false };
-  const foreign = notOfTheProject(root);
+  if (lstatSync(start).isFile()) return { files: [start], more: false, told: true };
+  const foreign = new Set();
+  let told = true;
+  const leaveOut = (repository) => {
+    const paths = notOfTheProject(repository);
+    if (paths === null) told = false;
+    else for (const path of paths) foreign.add(path);
+  };
+  leaveOut(root);
   const files = [];
   let more = false;
   const walk = (directory) => {
     const entries = readdirSync(directory, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+    // A submodule ignores files of its own.
+    if (directory !== root && entries.some(({ name }) => name === ".git")) leaveOut(directory);
     for (const entry of entries) {
       if (more) return;
       const path = join(directory, entry.name);
@@ -89,18 +104,21 @@ function filesBelow(root, start, limit) {
     }
   };
   walk(start);
-  return { files, more };
+  return { files, more, told };
 }
 
 const slashed = (root, path) => relative(root, path).split(sep).join("/");
 
-/** The files the call's `path` and `glob` select, by absolute path, and what the answer must say it did not look at. */
+/** The files the call's `path` and `glob` select, by absolute path, and what the answer must say about where it looked. */
 function selected(root, { path, glob }, limit) {
-  const { files, more } = filesBelow(root, insideRoot(root, path), limit);
+  const { files, more, told } = filesBelow(root, insideRoot(root, path), limit);
   const pattern = glob === undefined || glob === "" ? null : globPattern(String(glob));
   return {
     files: pattern === null ? files : files.filter((file) => pattern.test(slashed(root, file))),
-    unseen: more ? [`(only the first ${limit} files were looked at; give a narrower path)`] : [],
+    unseen: [
+      ...(more ? [`(only the first ${limit} files were looked at; give a narrower path)`] : []),
+      ...(told ? [] : ["(git could not say what it ignores here, so such files are among these)"]),
+    ],
   };
 }
 

@@ -17,7 +17,7 @@ import { WORK_ALLOWS, type JudgedWork } from "../engine/src/core/cli-backend";
 import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
 import { cliProgram, programPath } from "../engine/src/utils/cli-login";
 import { describeCause } from "../engine/src/utils/describe-cause";
-import { agyLineShows, agyWorkerResult, PRINT_TIMEOUT, promptArgument } from "./agy-worker";
+import { agyLineShows, agyWorkerResult, globalAgyRefusal, PRINT_TIMEOUT, promptArgument } from "./agy-worker";
 import { HOOK_SECONDS } from "./cli-child-bridge";
 import { childEnvironment, type CliChildProgram, type CliChildSetup, type CliChildVerdict } from "./cli-child-program";
 import type { CliProcessEnd } from "./cli-process";
@@ -63,6 +63,12 @@ const agentOf = (name: string, work: JudgedWork, instructions: string): string =
   "",
 ].join("\n");
 
+const NEEDS_NODE = "without commands agy searches with a server of Loom's that needs node, and there is none in PATH";
+
+/** Why `agy` cannot do `work` on this machine now, or null when it can. */
+export const agyWorkObstacle = (work: JudgedWork, env: NodeJS.ProcessEnv): string | null =>
+  !WORK_ALLOWS[work].commands && programPath("node", env) === null ? NEEDS_NODE : globalAgyRefusal(env);
+
 /**
  * Gives `plugin` the server that searches `project` for an `agy` without commands,
  * which has no other way to search. It is a copy, since the server takes the folder two
@@ -70,7 +76,7 @@ const agentOf = (name: string, work: JudgedWork, instructions: string): string =
  */
 function installSearch(plugin: string, project: string): void {
   const node = programPath("node", process.env);
-  if (node === null) throw new Error("agy without commands searches with a server of Loom's that runs on node, and there is none in PATH");
+  if (node === null) throw new Error(NEEDS_NODE);
   const server = join(plugin, "scripts", "search.mjs");
   mkdirSync(dirname(server));
   copyFileSync(SEARCH_SERVER, server);

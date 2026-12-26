@@ -44,6 +44,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   SESSION_ROSTER,
   shouldBlockDirectEdit,
+  type DirectEditReach,
   unresolvedTargets,
   type EditSite,
   type EditTargets,
@@ -271,6 +272,8 @@ export default function (
   startupSweepSource: PiStartupSweepSource = productionPiStartupSweeps,
   qualifyIssuedRoute: PiIssuedReviewRouteQualifier = qualifyPiIssuedReviewRequest,
   observeCheckout: PiCheckoutObserver = observePackageCheckout,
+  /** Pi's own children may also write what no orchestration is concerned with (ADR-0046). */
+  reach: DirectEditReach = "guarded-area",
 ) {
   assertAnchoredFilesystemPlatformSupported();
   // Resolved when the factory starts, not at module import: the Pi session
@@ -415,6 +418,7 @@ export default function (
           // dirs; implementation authority is bound at spawn.
           {
             caller: SESSION_ROSTER,
+            reach,
             locateEdit: () => piEditSite(safeSessionId, event.input, ctx.cwd),
             grantScope: () => grantWriteScope(granted?.scopeDirs, granted?.grantCwd, ctx.cwd),
             attemptTree: () => grantAttemptTree(granted),

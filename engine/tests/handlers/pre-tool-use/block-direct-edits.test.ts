@@ -28,6 +28,7 @@ import {
   type ActiveRosterEntry,
   type ActiveRosterProbe,
   type ArtifactWriteRequest,
+  type AttemptWriteTree,
   type DirectEditCaller,
   type DirectEditPorts,
   type EditSite,
@@ -945,6 +946,27 @@ describe("protected Loom directories stay guarded wherever they lie (code-review
       const placed = editPlacement({ kind: "resolved", roots: [repoRoot], protectedRoots: [protectedRoot] }, resolvedTargets(target));
       expect(placed.kind).toBe("inside");
     }));
+  });
+});
+
+describe("shouldBlockDirectEdit — a caller that may write only what it was granted", () => {
+  const holder = roster(entry("pi-grant-abcdef0123456789"));
+  const SPECS = "/repo/.claude/specs/run";
+  const writes = (target: string, ports: Partial<DirectEditPorts>, armed: () => boolean = orchestrating) => shouldBlockDirectEdit(
+    "write", sNoActive, armed, holder, { caller: SESSION_ROSTER, reach: "granted", locateEdit: () => ({ repository: resolvedRepository("/repo"), targets: resolvedTargets(target) }), ...ports });
+  const scoped = { grantScope: (): WriteGrantScope => ({ kind: "resolved", dirs: [SPECS] }) };
+  const inTree = { attemptTree: (): AttemptWriteTree => ({ kind: "resolved", worktree: "/repo/.pi/worktrees/agent-1", mainTree: "/repo" }) };
+
+  it("writes there, and nowhere outside the guarded area either", () => {
+    expect(writes(`${SPECS}/a.md`, scoped).kind).toBe("allow");
+    expect(writes("/repo/.pi/worktrees/agent-1/src/x.ts", inTree).kind).toBe("allow");
+    for (const target of ["/home/me/.claude/settings.json", "/scratch/x.md", "/repo/src/x.ts", "/repo/.claude/retro/a.md"])
+      for (const ports of [scoped, inTree]) expect(writes(target, ports).kind).toBe("block");
+  });
+
+  it("is still confined when the graph is gone, and writes nothing on a grant that names no place", () => {
+    expect(writes("/scratch/x.md", scoped, () => false).kind).toBe("block");
+    expect(writes(`${SPECS}/a.md`, {})).toMatchObject({ kind: "block", message: expect.stringContaining("says where it may write") });
   });
 });
 

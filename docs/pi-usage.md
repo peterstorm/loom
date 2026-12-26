@@ -251,7 +251,7 @@ A diagnostic beginning `cannot check Pi route reachability:` means the gate coul
 | --- | --- |
 | `is not installed or not signed in` | run `agy` or `claude` once in a terminal and sign in. `AGY_BIN` and `CLAUDE_BIN` name a program that is not on `PATH` |
 | `writes code, which claude does only in an attempt's own worktree`, or the same of `agy` | turn `attemptWorktrees` on in the project's verification manifest, or use a Pi model |
-| `needs bun, and there is none in PATH` | install `bun`, or start Pi with it on `PATH` |
+| `needs bun, and there is none in PATH`, or the same of `node` | install it, or start Pi with it on `PATH` |
 | `could not start` | a judged `claude` or `agy` ended before it worked; that run's error says why, often a model name your plan does not have |
 | `asks the user questions, which needs a Pi session` | nothing: that child needs a Pi model |
 | `holds no permission of a Loom run to write one` | start that Agent through Loom, which gives its task the permission |

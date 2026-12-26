@@ -98,6 +98,23 @@ describe("the search server", () => {
     expect(found({ path: "src/b.log" })).toEqual(["src/b.log"]);
   });
 
+  it("asks a repository within the repository what that one ignores", () => {
+    const repo = join(root, "repo");
+    mkdirSync(join(repo, "module"), { recursive: true });
+    committedRepository(repo, { "src/a.ts": "limit\n" });
+    committedRepository(join(repo, "module"), { ".gitignore": "out/\n", "m.ts": "limit\n" });
+    put(repo, "module/out/built.ts", "limit\n");
+    expect(listFiles(repo, { glob: "*.ts" }, { files: 50, fileBytes: 50 }).split("\n")).toEqual([join(repo, "module/m.ts"), join(repo, "src/a.ts")]);
+  });
+
+  it("says so when git cannot tell what it ignores", () => {
+    const repo = join(root, "repo");
+    mkdirSync(repo);
+    committedRepository(repo, { ".gitignore": "out/\n", "src/a.ts": "limit\n" });
+    writeFileSync(join(repo, ".git/config"), "[broken\n");
+    expect(listFiles(repo, { glob: "*.ts" }, { files: 50, fileBytes: 50 }).split("\n")).toEqual([join(repo, "src/a.ts"), "(git could not say what it ignores here, so such files are among these)"]);
+  });
+
   it("refuses to look outside its folder, by path or by link", () => {
     for (const path of ["..", "/etc", outside, "linked", "src/link.ts"]) {
       expect(call("list_files", { path })).toEqual({ text: `${path} is outside the worktree`, isError: true });

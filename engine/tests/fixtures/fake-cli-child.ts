@@ -5,6 +5,7 @@ import { join } from "node:path";
 export type FakeCall = (
   | Readonly<{ does: "run" | "daemon"; command: string }>
   | Readonly<{ does: "write"; path: string; content: string }>
+  | Readonly<{ does: "edit"; path: string; from: string; to: string }>
   /** Only `agy`'s, through the server its plugin brings. */
   | Readonly<{ does: "search"; pattern: string }>
 ) & Readonly<{

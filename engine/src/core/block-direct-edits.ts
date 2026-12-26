@@ -26,6 +26,11 @@
  * (`editPlacement`). The shell resolves every side (`EditSite`); anything it
  * cannot resolve stays guarded.
  *
+ * A judged CLI program (ADR-0196) is held to more, by `reach: "granted"`: each of its
+ * writes, wherever it lands, must be inside the worktree or the folders its grant
+ * names. There "allowed" has to mean "permitted", since `claude` is told to write
+ * past its own rules on the strength of it.
+ *
  * On Claude Code an implementation role is not by itself a write grant: the
  * Agent's exact Implementation Attempt is bound lazily (`core/implementation-
  * binding`), and only a `bound` Agent admits. The named caller carries that
@@ -340,11 +345,15 @@ function confineToAttemptTree(tree: AttemptWriteTree, targets: EditTargets): Hoo
     : { kind: "block", message: `BLOCKED: this Task works in its own worktree ${tree.worktree}, and ${escaped} is not a file of it.${inOwnTree(tree, escaped)}` };
 }
 
+/** Which writes the guard judges: those into the area it guards, or every one, of a caller that may write only what it was granted. */
+export type DirectEditReach = "guarded-area" | "granted";
+
 /**
  * The harness-specific inputs of one decision. Only `caller` is required: every
  * other one is optional because only some harnesses can supply it.
  *
  * - `caller` — whose authority the write is judged by.
+ * - `reach` — which writes are judged, those into the guarded area when omitted.
  * - `locateEdit` — the write's `EditSite`, placed here by `editPlacement`.
  *   Consulted lazily, at most once — only for an armed file tool with a
  *   parseable session id — because resolving the orchestrated repository
@@ -361,6 +370,7 @@ function confineToAttemptTree(tree: AttemptWriteTree, targets: EditTargets): Hoo
  */
 export type DirectEditPorts = Readonly<{
   caller: DirectEditCaller;
+  reach?: DirectEditReach;
   locateEdit?: (() => EditSite) | undefined;
   grantScope?: (() => WriteGrantScope | undefined) | undefined;
   /** The calling attempt's worktree; `undefined` for one that works in the main tree, and for a caller with no attempt. */
@@ -407,9 +417,10 @@ export function shouldBlockDirectEdit(
   sessionId: string,
   taskGraphExists: () => boolean,
   readActiveRoster: ActiveRosterProbe,
-  { caller, locateEdit, grantScope, callerWriteMode, attemptTree }: DirectEditPorts,
+  { caller, reach = "guarded-area", locateEdit, grantScope, callerWriteMode, attemptTree }: DirectEditPorts,
 ): HookResult {
-  if (!taskGraphExists()) return { kind: "allow" };
+  const isConfined = reach === "granted";
+  if (!isConfined && !taskGraphExists()) return { kind: "allow" };
   if (!FILE_TOOLS.has(toolName)) return { kind: "allow" };
 
   // Session ids come from hook input and name files under SUBAGENT_DIR —
@@ -428,12 +439,12 @@ export function shouldBlockDirectEdit(
   // Loom directory is not this guard's concern; every admission below, and a
   // scoped grant's confinement, govern writes INSIDE them.
   const site = locateEdit?.() ?? UNPLACED_SITE;
-  if (editPlacement(site.repository, site.targets).kind === "outside") return { kind: "allow" };
+  if (!isConfined && editPlacement(site.repository, site.targets).kind === "outside") return { kind: "allow" };
   // A retrospective is prose about the run, written while the run is still
   // live (completion refuses until one is recorded, ADR-0083): a write whose
   // every resolved target is a Markdown file directly in the repository's
   // retro directory is admitted. Unresolved sites stay guarded.
-  if (retroDocumentWrite(site)) return { kind: "allow" };
+  if (!isConfined && retroDocumentWrite(site)) return { kind: "allow" };
 
   const admission = admitInsideWrite(readActiveRoster(parsed) ?? [], caller);
   if (admission.kind !== "allow") return admission;
@@ -444,8 +455,12 @@ export function shouldBlockDirectEdit(
   const inTree = tree === undefined ? admission : confineToAttemptTree(tree, site.targets);
   if (inTree.kind !== "allow") return inTree;
   const scope = grantScope?.();
-  return scope === undefined ? inTree : confineToGrantScope(scope, site.targets);
+  if (scope !== undefined) return confineToGrantScope(scope, site.targets);
+  return isConfined && tree === undefined ? UNPLACED_GRANT_REFUSED : inTree;
 }
+
+/** A confined caller whose grant names neither a worktree nor a folder. */
+const UNPLACED_GRANT_REFUSED: HookResult = Object.freeze({ kind: "block", message: "BLOCKED: nothing this Agent was granted says where it may write; refusing the edit." });
 
 /** No admission matched: no roster, a read-only role, or a caller that may write nothing. */
 const DIRECT_EDIT_REFUSED: HookResult = Object.freeze({

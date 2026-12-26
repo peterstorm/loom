@@ -5,7 +5,7 @@ import { writeFakeProgram } from "./fake-cli-child";
  * `FAKE_CHILD_CALLS` names: asks the PreToolUse hook of its `--settings`, runs
  * the command or writes the file, tells the hook how it ended, and prints the
  * stream the real one prints. Hook feedback goes to the file `FAKE_CHILD_HEARD` names.
- * It holds back a write below `.claude/` until the PermissionRequest hook grants it, and refuses it by itself in the mode `dontAsk`.
+ * It holds back an edit or a write below `.claude/` and one outside its folders until the PermissionRequest hook grants it, and refuses it by itself in the mode `dontAsk`.
  * Like the real one it runs a command in a session of its own, and ends it when it is
  * asked to end itself, which takes a while: 2.1.354 needed 1.8 seconds.
  * `FAKE_CHILD_BREAKS` ends it before it works: `no-model` as the real one says it, `crash` without a word.
@@ -40,7 +40,7 @@ const inShell = (command) => new Promise((resolve) => {
 });
 const perform = async (tool, input) => {
   if (tool !== "Bash") {
-    if (tool === "Write") writeFileSync(input.file_path, input.content);
+    writeFileSync(input.file_path, tool === "Write" ? input.content : readFileSync(input.file_path, "utf8").replace(input.old_string, input.new_string));
     return { tool_response: { filePath: input.file_path } };
   }
   const run = await inShell(input.command);
@@ -57,6 +57,7 @@ const ownWords = {
   run: ({ command }) => ["Bash", { command }],
   daemon: ({ command }) => ["Bash", { command, run_in_background: true }],
   write: ({ path, content }) => ["Write", { file_path: path, content }],
+  edit: ({ path, from, to }) => ["Edit", { file_path: path, old_string: from, new_string: to }],
 };
 let at = 0;
 for (const { wrong, ...asked_ } of JSON.parse(readFileSync(process.env.FAKE_CHILD_CALLS, "utf8"))) {
@@ -67,7 +68,7 @@ for (const { wrong, ...asked_ } of JSON.parse(readFileSync(process.env.FAKE_CHIL
   const asked = wrong === "unasked" ? { status: 0 } : hook("PreToolUse", call);
   const back = (content, is_error, response) => emit({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error }] }, tool_use_result: response ?? "Error: " + content });
   if (asked.status === 2) { back("hook error: " + asked.stderr, true); continue; }
-  if (tool === "Write" && input.file_path.includes("/.claude/")) {
+  if (tool !== "Bash" && (input.file_path.includes("/.claude/") || ![process.cwd(), option("--add-dir")].some((folder) => input.file_path.startsWith(folder + "/")))) {
     const said = option("--permission-mode") === "default" ? hook("PermissionRequest", { tool_name: tool, tool_input: input }).stdout : "";
     if (said === "" || JSON.parse(said).hookSpecificOutput.decision.behavior !== "allow") { back(input.file_path + " is a sensitive file.", true); continue; }
   }
