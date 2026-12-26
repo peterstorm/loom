@@ -50,7 +50,7 @@ const at = (name: string) => join(temp, `${name}-${count}`);
 beforeEach(async () => {
   root = join(temp, `project-${count += 1}`);
   mkdirSync(root);
-  committedRepository(root, { ".gitignore": ".pi/state/\n", "src/one.ts": "one\n", "src/two.ts": "two\n" });
+  committedRepository(root, { ".gitignore": ".pi/state/\n.loom/completion-reports/\n", "src/one.ts": "one\n", "src/two.ts": "two\n" });
   const document = at("plan.md");
   writeFileSync(document, "# Plan\n");
   write(root, ".pi/state/active_task_graph.json", JSON.stringify({
