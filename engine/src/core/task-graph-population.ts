@@ -758,6 +758,7 @@ export function populateTaskGraph(
     waves.map((wave) => [String(wave), newWaveGate()] as const),
   ));
   const {
+    completion_check_passes: _staleCompletionCheckPasses,
     active_wave_completion_suite: _staleCompletionSuite,
     active_wave_gate: _staleActiveWaveGate,
     wave_review_epoch: _staleWaveReviewEpoch,

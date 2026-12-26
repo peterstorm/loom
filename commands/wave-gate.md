@@ -51,7 +51,9 @@ test result, Findings, owner map or contract surface), or that hold no
 acceptance. A Task carries even when a sibling changed. `start` names each
 reviewed Task it reviews in full, and why, in one `wave-gate-start-not-carried`
 JSON line on stderr. Add `--fresh-review` to `start` to carry nothing and
-review every Task in full. The completion suite and spec-check always re-run,
+review every Task in full. The completion suite and spec-check always re-run
+(a check whose manifest entry declares `unaffectedBy` may be answered from its
+last clean pass, ADR-0194),
 and carried Findings reach this run's Refutation Panel and advisory decision.
 
 A Task that does not carry but holds a Review Basis (its last accepted review,
