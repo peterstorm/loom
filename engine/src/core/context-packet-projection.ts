@@ -108,10 +108,10 @@ export type ContextSectionReadInput = NamedPacket & Readonly<{ label: string }>;
  * value-is-a-flag rule of core/cli-flag-token). `--packet` and `--section`
  * are required and `--digest` is optional; each is read at its first
  * occurrence, and a missing, empty or flag-token value is absent. Which
- * packet is named is `namedPacket`'s to say, as for the projection reader. Duplicate handling deliberately differs from
- * the projection reader's (first occurrence wins here; a duplicate is refused
- * there): the two grammars share the value-is-a-flag rule, not one argument
- * policy.
+ * packet is named is `namedPacket`'s to say, as for the projection reader.
+ * Duplicate handling deliberately differs from the projection reader's (first
+ * occurrence wins here; a duplicate is refused there): the two grammars share
+ * the value-is-a-flag rule, not one argument policy.
  */
 export function parseContextSectionArguments(args: readonly string[]): ContextRead<ContextSectionReadInput> {
   const flag = (name: string): string | undefined => {
