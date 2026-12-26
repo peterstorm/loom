@@ -32,6 +32,9 @@ function revised(test: string, files: Readonly<Record<string, string>> = {}, stu
 
 const RUNNER = mutationManifest({ acceptanceRunner: LOADING_ACCEPTANCE_RUNNER });
 
+/** The same runner in a manifest from before projects named their test files. */
+const { testFiles: _unnamed, ...UNCLASSIFIED } = RUNNER;
+
 function probeWhole(repo: ReturnType<typeof revised>, contract: string = TS_CONTRACT.id, manifest = RUNNER) {
   const graph: TaskGraph = { ...protectedGraphFixture(repo.rawState()), verification_manifest: manifest };
   return probeRevision(value(parseCanonicalRepositoryRoot(repo.root)), graph, contract);
@@ -120,6 +123,25 @@ describe("probeRevision", { timeout: 60_000 }, () => {
     const unresolved = await reasonOf(revised(test, { [TS_CONTRACT.types]: TS_TYPES_TEXT.replaceAll("ParseOrderFn", "ReadOrderFn") }));
     expect(unresolved).toContain("Loom cannot try it over stubs: ");
     expect(unresolved).toContain("ParseOrderFn");
+    const untyped = revised(test);
+    untyped.remove(TS_CONTRACT.types);
+    expect(await reasonOf(untyped)).toContain(`Loom cannot try it over stubs: the frozen types file ${TS_CONTRACT.types} cannot be read`);
+  });
+
+  it("cannot tell when the runner cannot name the tests, or Git cannot list the repository", async () => {
+    const repo = revised(imports("priceOrder", "../src/order/pricing"));
+    const elsewhere = mutationManifest({ acceptanceRunner: { ...LOADING_ACCEPTANCE_RUNNER, cwd: "src" } });
+    expect(await probe(repo, TS_CONTRACT.id, elsewhere)).toEqual({ kind: "untold",
+      reason: expect.stringContaining(`the runner could not run: acceptanceRunner.cwd src does not contain ${TS_CONTRACT.acceptance}`) });
+    repo.write(".git/index", "not an index");
+    expect(await probe(repo)).toEqual({ kind: "untold", reason: expect.stringContaining("cannot list the repository's files") });
+  });
+
+  it("takes for its control only what the project calls a test, and the engine's default names when it says nothing", async () => {
+    const test = imports("refundOrder", "../src/order/pricing");
+    const specs = mutationManifest({ acceptanceRunner: LOADING_ACCEPTANCE_RUNNER, testFileSuffixes: [".spec.ts"] });
+    expect(await probe(revised(test, { whole: "" }), TS_CONTRACT.id, specs)).toEqual({ kind: "untold", reason: expect.stringContaining("holds no other test") });
+    expect(await probe(revised(test, { whole: "" }), TS_CONTRACT.id, UNCLASSIFIED)).toMatchObject({ kind: "broken" });
   });
 
   it("cannot tell when a stub would be written through a link", async () => {
