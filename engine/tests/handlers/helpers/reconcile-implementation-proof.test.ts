@@ -614,7 +614,7 @@ describe("reconcileTaskFromStoredEvidence", () => {
     );
     const refused = withLint(failedTask(), failing);
     expect(refused).toMatchObject({ status: "pending", proof: { state: "failed", failures: [{ kind: "changed-files-fail-lint", findings: [finding] }] } });
-    expect(reconciledTaskLine(refused)).toContain(`changed-files-fail-lint:1 finding(s), first ${finding}`);
+    expect(reconciledTaskLine(refused, {})).toContain(`changed-files-fail-lint:1 finding(s), first ${finding}`);
     expect(withLint(refused, failing).proof).toEqual(refused.proof);
     expect(withLint(refused, { kind: "clean" }).proof.state).toBe("satisfied");
   });

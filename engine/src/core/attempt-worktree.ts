@@ -44,6 +44,17 @@ export function latestAttemptOf(graph: Pick<TaskGraph, "verification_manifest">,
     : { attempt: settled.authorityDigest, reachable: !isolatesAttempts(graph.verification_manifest) || settled.transition === "implemented" };
 }
 
+/**
+ * Why the main tree does not hold the code of the Task's latest attempt: it is
+ * `running` in a worktree of its own, or it settled `not-installed`. Null when
+ * the main tree holds it, or the Task was never attempted.
+ */
+export function outsideMainTree(graph: Pick<TaskGraph, "verification_manifest">, task: Task): "running" | "not-installed" | null {
+  if (!isolatesAttempts(graph.verification_manifest)) return null;
+  if (task.active_implementation_attempt !== undefined) return "running";
+  return latestAttemptOf(graph, task)?.reachable === false ? "not-installed" : null;
+}
+
 const BASE_REFS = "refs/loom/attempt/";
 
 /** The ref that keeps an attempt's base. */
