@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { AGY_CHILD_TOOLS, agyChildCall, agyChildResult, agyDialect, agySpill, agyToolsFor, agyTurns } from "../../src/core/agy-child-tools";
+import { AGY_AGENT_PREFIX, AGY_CHILD_TOOLS, AGY_SEARCH_SERVER, agyChildCall, agyChildResult, agyDialect, agySpill, agyToolsFor, agyTurns } from "../../src/core/agy-child-tools";
 import type { ChildTurn, PiChildResult } from "../../src/core/cli-child-dialect";
 import { childMessages, EMPTY_CHILD_RECORD, withJudgement, withResult, type ChildRecord } from "../../src/core/cli-child-record";
 import { piToolCall } from "../../src/core/harness-tool-call";
@@ -20,8 +20,17 @@ const cutShort = (whole: string, kept: number, path = FILE): string =>
   `The tool's output was truncated due to being too long. You can find the full output in a file at file://${path}.\n\nHere is a preview with the middle of the output truncated:\n` +
   `${whole.slice(0, kept)}\n<truncated ${whole.length - 2 * kept} of ${whole.length} bytes from the middle of the output>\n${whole.slice(-kept)}`;
 
-it("gives the tools that write to an implementer alone", () => {
+const SEARCHING = `mcp_loom-${CONVERSATION}_loom_`;
+
+it("keeps the names of its search tools within the 64 characters agy declares", () => {
+  expect(AGY_AGENT_PREFIX + AGY_SEARCH_SERVER).toBe("loom-loom");
+  expect(`${SEARCHING}list_files`.length).toBeLessThanOrEqual(64);
+});
+
+it("gives each work the tools to write or to run commands only when it may", () => {
   expect(agyToolsFor("implement")).toEqual(AGY_CHILD_TOOLS);
+  expect(agyToolsFor("document")).toEqual(AGY_CHILD_TOOLS);
+  expect(agyToolsFor("document-from-files")).toEqual(["read_file", "edit_file", "write_file"]);
   expect(agyToolsFor("read")).toEqual(AGY_CHILD_TOOLS.filter((tool) => !/edit|write/.test(tool)));
   expect(agyToolsFor("read")).toContain("run_command");
 });
@@ -40,12 +49,18 @@ describe("agyChildCall", () => {
       .toEqual(["edit", { path: "/repo/a.ts", edits: [{ oldText: "x", newText: "y" }, { oldText: "v", newText: "w" }] }]);
     expect(said("run_command", { CommandLine: "npm test", WaitMsBeforeAsync: 500, toolSummary: "Test" })).toEqual(["bash", { command: "npm test" }]);
     expect(said("manage_task", { Action: "status", TaskId: "1" })).toEqual(["manage_task", { action: "status", task: "1" }]);
+    expect(said(`${SEARCHING}search`, { pattern: "x", path: "/repo/src", glob: "*.ts" })).toEqual(["grep", { pattern: "x", path: "/repo/src", glob: "*.ts" }]);
+    expect(said(`${SEARCHING}list_files`, { glob: "*.md", path: "/repo" })).toEqual(["find", { pattern: "*.md", path: "/repo" }]);
   });
 
   it.each([
     ["a tool this child has not", pre("search_web", {}), "search_web is not among the tools of this child"],
     ["a name every object has", pre("constructor", {}), "constructor is not among the tools of this child"],
     ["a call without a name", pre(undefined as unknown as string, {}), "a tool without a name"],
+    ["a list that holds a tool's name", pre([`${SEARCHING}search`] as unknown as string, { pattern: "x" }), "a tool without a name"],
+    ["a search that is not Loom's own", pre("search", { pattern: "x" }), "search is not among the tools of this child"],
+    ["a server of another plugin", pre("mcp_theirs_loom_search", { pattern: "x" }), "mcp_theirs_loom_search is not among the tools"],
+    ["another tool of Loom's server", pre(`${SEARCHING}delete`, {}), "_delete is not among the tools"],
     ["no call", { hookEventName: "PreToolUse" }, "names no call"],
     ["a command nobody waits for", pre("run_command", { CommandLine: "npm start", IsDaemon: true }), "run the command without IsDaemon"],
     ["what is typed into a command", pre("manage_task", { Action: "send_input", TaskId: "1", Input: "rm x" }), "cannot be judged"],

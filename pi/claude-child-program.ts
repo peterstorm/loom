@@ -3,7 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeDialect, claudeToolsFor } from "../engine/src/core/claude-child-tools";
-import type { JudgedWork } from "../engine/src/core/cli-backend";
+import { WORK_ALLOWS, type JudgedWork } from "../engine/src/core/cli-backend";
 import { claudeCouldNotRun, claudeRunOf, parseClaudeLine } from "../engine/src/core/claude-worker-stream";
 import { restoreSpilledOutput } from "../engine/src/handlers/post-tool-use/record-evidence";
 import { cliProgram } from "../engine/src/utils/cli-login";
@@ -19,7 +19,7 @@ const MOST_SHOWN_CHARS = 128_000;
 function claudeChildSettings(work: JudgedWork, command: string): Readonly<Record<string, unknown>> {
   const everyCall = Object.freeze([Object.freeze({ hooks: Object.freeze([Object.freeze({ type: "command", command, timeout: HOOK_SECONDS })]) })]);
   return Object.freeze({
-    hooks: Object.freeze({ PreToolUse: everyCall, PostToolUse: everyCall, PostToolUseFailure: everyCall }),
+    hooks: Object.freeze({ PreToolUse: everyCall, PostToolUse: everyCall, PostToolUseFailure: everyCall, PermissionRequest: everyCall }),
     ...(work === "read" ? { bashOutputMaxChars: MOST_SHOWN_CHARS } : {}),
   });
 }
@@ -27,10 +27,13 @@ function claudeChildSettings(work: JudgedWork, command: string): Readonly<Record
 /**
  * The arguments of a judged run. `--safe-mode` would turn off our own hooks
  * too, so the setup of the user and the project is left out by naming no source of it.
+ * `claude` holds back every write below `.claude/`. A work that writes runs in the mode in
+ * which it then asks, and our hook answers; nobody else is there to be asked. In the other mode it refuses by itself.
  * `project` is there to be read, as a Pi child can: `claude` would let its tools write there too, and Loom's guard refuses that.
  */
 const claudeChildArgs = ({ settingsFile, project, work, ...run }: ClaudeRunArguments & Readonly<{ settingsFile: string; project: string; work: JudgedWork }>): readonly string[] => Object.freeze([
   ...commonClaudeArgs(run),
+  "--permission-mode", WORK_ALLOWS[work].writes ? "default" : "dontAsk",
   "--add-dir", project,
   "--setting-sources", "",
   "--settings", settingsFile,

@@ -5,9 +5,9 @@
  *
  * A routing target names one by its provider (`agy/…`, `claude/…`). A worker
  * whose calls nobody judges returns a final answer and no Pi transcript, so it can
- * do only the work that needs nothing else. An implementer's calls, and those of an
- * Agent that runs commands to read, are judged one by one
- * (`core/cli-child-record.ts`). That rule lives here, once: Loom's route gate asks it
+ * do only the work that needs nothing else. The calls of an implementer, of an Agent
+ * that writes its phase's document, and of one that runs commands to read, are judged
+ * one by one (`core/cli-child-record.ts`). That rule lives here, once: Loom's route gate asks it
  * for the request it is about to issue ({@link issuedCliRefusal}), and the
  * launch port asks it for the task about to start (`core/cli-worker-request.ts`),
  * so the launcher holds no copy of it.
@@ -24,11 +24,20 @@ export const isCliBackend = (provider: string): provider is CliBackend =>
 
 /**
  * What a program does whose every call Loom's extension judges, and which so
- * returns a transcript: an implementer's work, or that of an Agent that reads and
- * runs commands.
+ * returns a transcript: an implementer's work, that of an Agent that reads and
+ * runs commands, or a document written with a write grant, by an Agent that has
+ * commands or by one that has only files to go by.
  */
-export const JUDGED_WORK = Object.freeze(["implement", "read"] as const);
+export const JUDGED_WORK = Object.freeze(["implement", "read", "document", "document-from-files"] as const);
 export type JudgedWork = (typeof JUDGED_WORK)[number];
+
+/** What each work may do beside reading files. A work that writes holds a write grant, which is good for one run. */
+export const WORK_ALLOWS: Readonly<Record<JudgedWork, Readonly<{ writes: boolean; commands: boolean }>>> = Object.freeze({
+  implement: Object.freeze({ writes: true, commands: true }),
+  read: Object.freeze({ writes: false, commands: true }),
+  document: Object.freeze({ writes: true, commands: true }),
+  "document-from-files": Object.freeze({ writes: true, commands: false }),
+});
 
 /** The roles whose issued request is settled by the final answer alone. */
 export const CLI_ANSWER_ROLES = Object.freeze(["review-verifier-agent", "security-verifier-agent"] as const satisfies readonly LoomAgentName[]);

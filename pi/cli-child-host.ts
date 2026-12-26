@@ -8,10 +8,11 @@
 
 import { readFileSync } from "node:fs";
 import type { CliBackend } from "../engine/src/core/cli-backend";
-import { isWritingCall } from "../engine/src/core/cli-child-dialect";
+import { outsideWork } from "../engine/src/core/cli-child-dialect";
 import { childMessages } from "../engine/src/core/cli-child-record";
 import { cliChildReportLine, parseCliChildJob, type CliChildJob, type CliChildReport } from "../engine/src/core/cli-child-report";
 import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
+import { failure, success, type DomainResult } from "../engine/src/core/orchestration-contract/identity";
 import { describeCause } from "../engine/src/utils/describe-cause";
 import { resolveCanonicalGitRepositoryRoot } from "../engine/src/utils/workspace-digest";
 import { AGY_CHILD } from "./agy-child-program";
@@ -39,7 +40,7 @@ function passingOn(lineShows: CliChildProgram["lineShows"]): (line: string) => C
   };
 }
 
-/** The project `root` belongs to; for work that writes null outside an attempt's own worktree. */
+/** The project `root` belongs to; for an implementer null outside an attempt's own worktree. */
 function projectOf(root: string, work: CliChildJob["work"]): string | null {
   const project = projectOfAgentWorktree(root);
   if (project !== null || work === "implement") return project;
@@ -47,9 +48,18 @@ function projectOf(root: string, work: CliChildJob["work"]): string | null {
   return repository.ok ? repository.value : root;
 }
 
-/** `judge` for a program that was given no tool to write with. */
-const readingOnly = (judge: ChildJudge): ChildJudge =>
-  Object.freeze({ ...judge, before: async (call) => isWritingCall(call) ? "this Agent only reads" : judge.before(call) });
+/** `judge`, which hears of no call that is outside the work. */
+const within = (work: CliChildJob["work"], judge: ChildJudge): ChildJudge =>
+  Object.freeze({ ...judge, before: async (call) => outsideWork(call, work) ?? judge.before(call) });
+
+/** What cannot even be set up is the program's failure, so that a retry goes elsewhere. */
+function launchable<T>(launch: () => T): DomainResult<T, string> {
+  try {
+    return success(launch());
+  } catch (cause) {
+    return failure(describeCause(cause));
+  }
+}
 
 async function runJob(job: CliChildJob): Promise<CliChildReport> {
   const { backend, work, task, systemPrompt, cwd, directory } = job;
@@ -62,11 +72,13 @@ async function runJob(job: CliChildJob): Promise<CliChildReport> {
   const asked = `Task: ${task}`;
   const session = await openCliChildSession({ cwd: root, prompt: asked, systemPrompt });
   try {
-    const bridge = await openCliChildBridge(work === "read" ? readingOnly(session.judge) : session.judge, dialect, directory);
+    const bridge = await openCliChildBridge(within(work, session.judge), dialect, directory);
     try {
       const prompt = [asked, ...session.notes].join("\n\n");
+      const launched = launchable(() => launch({ job, root, project, prompt, hookCommand: bridge.hookCommand }));
+      if (!launched.ok) return { kind: "unable", reason: launched.error };
       const end = await runCliProcess({
-        ...launch({ job, root, project, prompt, hookCommand: bridge.hookCommand }),
+        ...launched.value,
         cwd: root, limits: LIMITS, sharesGroup: true, onLine: passingOn(lineShows),
       });
       process.stderr.write(end.stderr);

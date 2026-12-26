@@ -10,8 +10,8 @@
  */
 
 import { match } from "ts-pattern";
-import type { JudgedWork } from "./cli-backend";
-import { addedTo, bashSaid, SILENT_HOOK, toldEnd, type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildCall, type PiChildResult, type Returned, type Said } from "./cli-child-dialect";
+import { WORK_ALLOWS, type JudgedWork } from "./cli-backend";
+import { addedTo, bashSaid, SILENT_HOOK, toldEnd, type AskedPermission, type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildAct, type PiChildCall, type PiChildResult, type Returned, type Said } from "./cli-child-dialect";
 import { claudeBashOutcome, claudeToolResult, isClaudeToolFailure, type ClaudeToolPayload } from "./harness-tool-call";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { isRecord, type UnknownRecord } from "./plain-record";
@@ -21,19 +21,19 @@ export const CLAUDE_CHILD_TOOLS = Object.freeze(["Read", "Grep", "Glob", "Edit",
 export type ClaudeChildTool = (typeof CLAUDE_CHILD_TOOLS)[number];
 
 /** The tools it is given for its work. */
-export const claudeToolsFor = (work: JudgedWork): readonly ClaudeChildTool[] =>
-  work === "implement" ? CLAUDE_CHILD_TOOLS : CLAUDE_CHILD_TOOLS.filter((tool) => tool !== "Edit" && tool !== "Write");
+export function claudeToolsFor(work: JudgedWork): readonly ClaudeChildTool[] {
+  const { writes, commands } = WORK_ALLOWS[work];
+  return CLAUDE_CHILD_TOOLS.filter((tool) => tool === "Bash" ? commands : writes || (tool !== "Edit" && tool !== "Write"));
+}
 
 const isChildTool = (name: string): name is ClaudeChildTool => (CLAUDE_CHILD_TOOLS as readonly string[]).includes(name);
 
-type NamedInput = Readonly<{ toolName: string; input: UnknownRecord }>;
-
-const named = (toolName: string, input: UnknownRecord): DomainResult<NamedInput, string> => success(Object.freeze({ toolName, input: Object.freeze(input) }));
+const named = (toolName: string, input: UnknownRecord): DomainResult<PiChildAct, string> => success(Object.freeze({ toolName, input: Object.freeze(input) }));
 
 /** The call's input as Pi's tool takes it, or why it is none that can be judged. */
-function piInputOf(tool: ClaudeChildTool, input: UnknownRecord): DomainResult<NamedInput, string> {
+function piInputOf(tool: ClaudeChildTool, input: UnknownRecord): DomainResult<PiChildAct, string> {
   const path = typeof input.file_path === "string" && input.file_path !== "" ? input.file_path : null;
-  const onFile = (toolName: string, rest: UnknownRecord): DomainResult<NamedInput, string> =>
+  const onFile = (toolName: string, rest: UnknownRecord): DomainResult<PiChildAct, string> =>
     path === null ? failure(`${tool} names no file`) : named(toolName, { path, ...rest });
   return match(tool)
     .with("Read", () => onFile("read", { offset: input.offset, limit: input.limit }))
@@ -50,20 +50,28 @@ function piInputOf(tool: ClaudeChildTool, input: UnknownRecord): DomainResult<Na
     .exhaustive();
 }
 
-type ReadCall = NamedInput & Readonly<{ tool: ClaudeChildTool; toolCallId: string; payload: ClaudeToolPayload }>;
+type ReadAct = PiChildAct & Readonly<{ tool: ClaudeChildTool }>;
+
+/** What every payload says of the call. */
+function readAct({ tool_name: tool, tool_input: input }: UnknownRecord): DomainResult<ReadAct, string> {
+  if (typeof tool !== "string" || !isChildTool(tool)) return failure(`${typeof tool === "string" ? tool : "a tool without a name"} is not among the tools of this child`);
+  if (!isRecord(input)) return failure(`the ${tool} call has no input`);
+  const act = piInputOf(tool, input);
+  return act.ok ? success(Object.freeze({ ...act.value, tool })) : failure(act.error);
+}
+
+type ReadCall = ReadAct & Readonly<{ toolCallId: string; payload: ClaudeToolPayload }>;
 
 /** What both kinds of payload say of the call itself. */
 function readCall(raw: unknown): DomainResult<ReadCall, string> {
   if (!isRecord(raw)) return failure("the hook payload is no object");
-  const { tool_name: tool, tool_use_id: toolCallId, tool_input: input, cwd } = raw;
-  if (typeof tool !== "string" || !isChildTool(tool)) return failure(`${typeof tool === "string" ? tool : "a tool without a name"} is not among the tools of this child`);
+  const act = readAct(raw);
+  if (!act.ok) return failure(act.error);
+  const { tool } = act.value;
+  const { tool_use_id: toolCallId, cwd } = raw;
   if (typeof toolCallId !== "string" || toolCallId === "") return failure(`the ${tool} call has no id`);
   if (typeof cwd !== "string" || cwd === "") return failure(`the ${tool} call names no directory`);
-  if (!isRecord(input)) return failure(`the ${tool} call has no input`);
-  const translated = piInputOf(tool, input);
-  return translated.ok
-    ? success(Object.freeze({ ...translated.value, tool, toolCallId, payload: { ...raw, tool_name: tool, cwd } }))
-    : failure(translated.error);
+  return success(Object.freeze({ ...act.value, toolCallId, payload: { ...raw, tool_name: tool, cwd } }));
 }
 
 /** A call about to run in `root`, or why it may not. Every guard and record reads a relative path against the root, so nothing may run elsewhere. */
@@ -165,6 +173,21 @@ export function parseClaudeTurn(line: string): ChildTurn | null {
 
 // ─── The dialect ──────────────────────────────────────────────────────────
 
+/** `claude` reads a decision on a permission only from the output; exit 2 means nothing to it here. */
+const permissionAnswer = (granted: boolean): HookAnswer => Object.freeze({
+  exit: 0, stderr: "",
+  stdout: JSON.stringify({ hookSpecificOutput: {
+    hookEventName: "PermissionRequest",
+    decision: granted ? { behavior: "allow" } : { behavior: "deny", message: "Loom gives no permission beyond the writes it has allowed" },
+  } }),
+});
+
+/** `claude` holds back a write below `.claude/`, where Loom's documents are, and asks for it. */
+function askedIn(payload: UnknownRecord): DomainResult<AskedPermission, string> {
+  const act = readAct(payload);
+  return act.ok ? success(Object.freeze({ act: { toolName: act.value.toolName, input: act.value.input }, answer: permissionAnswer })) : failure(act.error);
+}
+
 /** A finished call, from either of the two events that end one. The stream repeats what the hook was told, whatever the hook answered. */
 function endedIn(event: "PostToolUse" | "PostToolUseFailure", payload: UnknownRecord, restore: RestoreOutput): DomainResult<EndedCall, string> {
   const result = claudeChildResult(payload, restore);
@@ -180,6 +203,7 @@ export const claudeDialect = (root: string, restore: RestoreOutput): ChildDialec
   read: (payload) => {
     const event = isRecord(payload) ? payload.hook_event_name : undefined;
     if (event === "PreToolUse") return { kind: "before", call: claudeChildCall(payload, root) };
+    if (isRecord(payload) && event === "PermissionRequest") return { kind: "permission", asked: askedIn(payload) };
     if (isRecord(payload) && (event === "PostToolUse" || event === "PostToolUseFailure")) return { kind: "after", ended: endedIn(event, payload, restore) };
     return { kind: "unknown", reason: `Loom knows no hook event ${String(event)}` };
   },

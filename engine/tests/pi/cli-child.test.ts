@@ -4,16 +4,17 @@
  * real extension judges the stand-in's calls, and the parent settles its run.
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { agyLineShows } from "../../../pi/agy-worker";
-import { CLI_CHILD_LIMITS, runCliChild, type CliChildEnd } from "../../../pi/cli-child";
+import { CLI_CHILD_LIMITS, isUnable, runCliChild, type CliChildEnd } from "../../../pi/cli-child";
 import { runCliWorker } from "../../../pi/cli-worker";
 import { CLI_BACKENDS, type CliBackend, type CliStep } from "../../src/core/cli-backend";
 import { fsSessionRegistry, parseSessionId } from "../../src/machine";
+import { programPath } from "../../src/utils/cli-login";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { armedTask } from "../fixtures/claude-implementation-attempt";
 import { applyEnvOverlayUntilRestored } from "../fixtures/env-overlay";
@@ -149,12 +150,14 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi implementer", (program) => 
 
   it("is refused what a Pi child is refused, and told why", async () => {
     const outside: FakeCall = { does: "write", path: join(root, "src/two.ts"), content: "x" };
+    const scratch: FakeCall = { does: "write", path: at("scratch.md"), content: "x" };
     const daemon: FakeCall = { does: "daemon", command: "true" };
-    const ended = await work([outside, running(`echo '{}' > ${join(root, ".pi/state/active_task_graph.json")}`), daemon]);
+    const ended = await work([outside, scratch, running(`echo '{}' > ${join(root, ".pi/state/active_task_graph.json")}`), daemon]);
     expect(ended.report.kind).toBe("messages");
     expect(readFileSync(join(root, "src/two.ts"), "utf8")).toBe("two\n");
     expect(savedTask()["id"]).toBe("T1");
-    expect(heard().match(/PreToolUse: /g)).toHaveLength(3);
+    expect(existsSync(at("scratch.md"))).toBe(false);
+    expect(heard().match(/PreToolUse: /g)).toHaveLength(4);
     expect(heard()).toContain("works in its own worktree");
     expect(heard()).toContain("cannot be judged: run ");
   });
@@ -276,6 +279,73 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi child that reads and runs c
   });
 });
 
+describe.each(CLI_BACKENDS)("%s in the place of a Pi child that writes its phase's document", (program) => {
+  const SPEC_DIR = ".claude/specs/run";
+  const DOCUMENT = `${SPEC_DIR}/brainstorm.md`;
+  const session = { cwd: "", sessionManager: { getSessionId: () => "019fca39-f989-7510-8e62-50dadbcae002" } };
+  let brainstorm: { agent: string; task: string };
+
+  beforeEach(async () => {
+    backend = program;
+    session.cwd = root;
+    mkdirSync(join(root, SPEC_DIR), { recursive: true });
+    // The outer parent guards the graph of its Task; this is another run.
+    rmSync(join(root, ".pi/state/active_task_graph.json"));
+    write(root, ".pi/state/active_task_graph.json", JSON.stringify({
+      ...graphFixture([]), current_phase: "init", phase_artifacts: {}, skipped_phases: [], spec_file: null, plan_file: null, spec_dir: SPEC_DIR,
+    }));
+    pi = piProcess();
+    brainstorm = { agent: "brainstorm-agent", task: `Use the brainstorming skill. Explore the idea. Write ${DOCUMENT}.` };
+    expect(await pi.emit("tool_call", { toolName: "subagent", toolCallId: "call-2", input: { tasks: [brainstorm], agentScope: "user" } }, session)).toEqual([undefined]);
+  });
+
+  const author = (calls: readonly FakeCall[], tools: readonly string[] | null = null) => {
+    writeFileSync(at("calls"), JSON.stringify(calls));
+    return runCliWorker({ backend, agent: "brainstorm-agent", tools, task: brainstorm.task, model: "a-model", thinking: "high",
+      systemPrompt: "You explore.\n<!-- LOOM_PI_AGENT_ID:brainstorm-agent -->", cwd: root, signal: undefined, onStep: () => undefined });
+  };
+  const document = (path = DOCUMENT): FakeCall => ({ does: "write", path: join(root, path), content: "# Brainstorm\n" });
+
+  const phase = () => (JSON.parse(readFileSync(join(root, ".pi/state/active_task_graph.json"), "utf8")) as { current_phase: string; phase_artifacts: Record<string, string> });
+
+  it("writes it in the project itself, below .claude/, and its transcript ends the phase", async () => {
+    const { messages, ...result } = await author([running("true"), document(), { does: "edit", path: join(root, DOCUMENT), from: "Brainstorm", to: "Ideas" }]);
+    expect(result).toMatchObject({ outcome: "success", evidence: `${program}-transcript`, answer: "All done.", backendFailed: false, outage: null });
+    expect(readFileSync(join(root, DOCUMENT), "utf8")).toBe("# Ideas\n");
+
+    const { evidence: proves, outcome, exitCode, stopReason } = result;
+    await pi.emit("tool_result", { toolName: "subagent", toolCallId: "call-2", content: [], details: { results: [{ ...brainstorm, backend, evidence: proves, outcome, exitCode, stopReason, messages }] } }, session);
+    expect(phase()).toMatchObject({ current_phase: "specify", phase_artifacts: { brainstorm: DOCUMENT } });
+  });
+
+  it("is refused every other place, below .claude/ and outside the project too, and told where it may write", async () => {
+    write(root, ".claude/settings.json", "{}\n");
+    mkdirSync(at("elsewhere/.claude"), { recursive: true });
+    const outside = [at("elsewhere/notes.md"), at("elsewhere/.claude/settings.json")];
+    await author([document("src/one.ts"), document(".claude/settings.json"), document(".claude/plans/plan.md"),
+      ...outside.map((path): FakeCall => ({ does: "write", path, content: "x" }))]);
+    expect(outside.filter((path) => existsSync(path))).toEqual([]);
+    expect(["src/one.ts", ".claude/settings.json"].map((path) => readFileSync(join(root, path), "utf8"))).toEqual(["one\n", "{}\n"]);
+    expect(existsSync(join(root, ".claude/plans/plan.md"))).toBe(false);
+    expect(heard().match(/PreToolUse: .*outside the granted artifact scope/g)).toHaveLength(5);
+  });
+
+  it("is started once: its permission is spent then, and no other backend could use it", async () => {
+    await author([]);
+    expect(await author([])).toMatchObject({ outcome: "failed", messages: null, backendFailed: false, outage: null, errorMessage: expect.stringContaining("write grant rejected") });
+  });
+
+  it("is given no commands when its Agent has none, and may not run one all the same", async () => {
+    const result = await author([running(`touch ${at("ran")}`), document()], ["read", "grep", "find", "write", "edit"]);
+    expect(result.outcome).toBe("success");
+    expect(existsSync(at("ran"))).toBe(false);
+    expect(heard()).toContain("this Agent runs no commands");
+    expect(readFileSync(join(root, DOCUMENT), "utf8")).toBe("# Brainstorm\n");
+    const { args, instructions } = logged();
+    expect([...args, instructions].join(" ")).not.toMatch(/\bBash\b|run_command/);
+  });
+});
+
 describe("claude's own setup", () => {
   it("turns off no hook of ours, and names no source of the user's or the project's", async () => {
     backend = "claude";
@@ -309,6 +379,31 @@ describe("claude's own setup", () => {
 describe("agy's own setup", () => {
   beforeEach(() => { backend = "agy"; });
 
+  it("is counted as out for a while when it cannot be set up, so that a retry goes elsewhere", async () => {
+    const bin = at("no-node");
+    mkdirSync(bin);
+    for (const name of ["bun", "bash", "git", "sh"]) symlinkSync(programPath(name, process.env)!, join(bin, name));
+    const undo = applyEnvOverlayUntilRestored({ PATH: `${join(temp, "bin")}:${bin}` });
+    try {
+      const end = await runCliChild({ backend, work: "document-from-files", task: "Compare them.", systemPrompt: "You compare.", model: "a-model", effort: "high", cwd: root, limits: CLI_CHILD_LIMITS.agy, onLine: () => "answering" });
+      expect([isUnable(end), end.report]).toEqual([true, { kind: "unable", reason: expect.stringContaining("needs node") }]);
+    } finally { undo(); }
+  });
+
+  it("searches with Loom's server when it has no commands, in the whole project and nowhere else", async () => {
+    // The Task of the outer parent has a worktree here, with the same files.
+    expect(task.cwd).toContain(join(root, ".pi/worktrees"));
+    write(root, ".gitignore", "built/\n");
+    write(root, "built/one.ts", "one\n");
+    writeFileSync(at("calls"), JSON.stringify([{ does: "search", pattern: "^(one|two)$" }]));
+    const end = await runCliChild({ backend, work: "document-from-files", task: "Compare them.", systemPrompt: "You compare.\n<!-- LOOM_PI_AGENT_ID:plan-alignment-agent -->", model: "a-model", effort: "high", cwd: root, limits: CLI_CHILD_LIMITS.agy, onLine: () => "answering" });
+    const found = end.report.kind === "messages" ? JSON.stringify(end.report.messages) : end.report.reason;
+    expect(found).toContain('"name":"grep"');
+    for (const [file, text] of [["src/one.ts", "one"], ["src/two.ts", "two"]] as const) expect(found).toContain(`${join(root, file)}:1: ${text}`);
+    for (const foreign of [".pi/worktrees", "built/one.ts"]) expect(found).not.toContain(join(root, foreign));
+    expect(logged().instructions).toContain("commandExecutionPolicy: off");
+  });
+
   it("allows nothing by itself, brings its hooks from outside the worktree, and gives commands no terminal", async () => {
     await work([]);
     const log = logged();
@@ -316,7 +411,7 @@ describe("agy's own setup", () => {
     expect(log.args).not.toContain("--dangerously-skip-permissions");
     expect(log.args).toContain("--no-server");
     expect(optionOf("--add-dir")).toContain("loom-cli-child-");
-    expect(optionOf("--agent")).toMatch(/^loom-agent-[0-9a-f-]{36}$/);
+    expect(optionOf("--agent")).toMatch(/^loom-[0-9a-f-]{36}$/);
     expect(log.instructions).toContain("You implement.");
     expect(log.instructions).toContain("inheritCustomizations: false");
     expect(log.outerBashEnv).toBe(join(PACKAGE, "hooks/scripts/plain-shell.sh"));

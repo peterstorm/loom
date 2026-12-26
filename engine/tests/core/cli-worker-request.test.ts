@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { writeGrantMarker } from "../../src/core/pi-write-grant-marker";
 import { CLI_BACKENDS } from "../../src/core/cli-backend";
 import { cliRequestOf, usualCliRefusal, type CliPlace, type CliTask } from "../../src/core/cli-worker-request";
 import { AGENT_CATALOG } from "../../src/core/model-profiles";
@@ -37,8 +38,8 @@ describe("a task with no issued request", () => {
   });
 
   it("is refused when the Agent may do more, or names no tools and so has them all", () => {
-    expect(refusalOf({ tools: ["read", "bash", "edit"] })).toBe("scout may use edit, and only an implementer writes on this backend");
-    for (const tools of [null, []]) expect(refusalOf({ tools })).toBe("scout may use every tool, and only an implementer writes on this backend");
+    expect(refusalOf({ tools: ["read", "bash", "edit"] })).toBe("scout may use edit, and only a Loom Agent that is given a permission writes on this backend");
+    for (const tools of [null, []]) expect(refusalOf({ tools })).toBe("scout may use every tool, and only a Loom Agent that is given a permission writes on this backend");
   });
 
   it("is open to exactly the installed Loom Agents that have no tool to write with", () => {
@@ -51,19 +52,18 @@ describe("a task with no issued request", () => {
     ]);
   });
 
-  it("is refused for an Agent whose settlement reads what it wrote, whatever tools it names", () => {
+  it("is refused for an implementer, whatever tools it names", () => {
     expect(refusalOf({ agent: "code-implementer-agent" })).toContain("writes code");
-    expect(refusalOf({ agent: "loom:architecture-agent" })).toContain("writes its phase's document");
   });
 });
 
 describe("what a backend can usually do for an Agent", () => {
-  it("is open to exactly these installed Loom Agents: those that write code, plan by reading alone, review, or answer an issued request", () => {
+  it("is open to exactly these installed Loom Agents: those that write code, plan without asking the user, review, or answer an issued request", () => {
     for (const backend of CLI_BACKENDS) {
       const open = Object.keys(AGENT_CATALOG).filter((agent) => usualCliRefusal({ agent, tools: installedTools(agent) }, backend) === null);
       expect(open.sort()).toEqual([
-        "adr-writer-agent", "architecture-tech-lead", "code-implementer-agent", "code-reviewer", "code-simplifier", "comment-analyzer", "decompose-agent",
-        "distill-agent", "frontend-agent", "java-test-agent", "pr-test-analyzer", "review-verifier-agent", "security-agent", "security-verifier-agent",
+        "adr-writer-agent", "arch-designer-agent", "arch-judge-agent", "architecture-tech-lead", "brainstorm-agent", "code-implementer-agent", "code-reviewer", "code-simplifier", "comment-analyzer", "decompose-agent",
+        "distill-agent", "frontend-agent", "java-test-agent", "plan-alignment-agent", "pr-test-analyzer", "review-verifier-agent", "security-agent", "security-verifier-agent",
         "silent-failure-hunter", "spec-check-invoker", "ts-test-agent", "type-design-analyzer",
       ]);
     }
@@ -71,8 +71,35 @@ describe("what a backend can usually do for an Agent", () => {
 
   it("says why not, by the work or by the tools", () => {
     expect(usualCliRefusal({ agent: "security-hunter-agent", tools: ["read"] }, "claude")).toBe("it returns only a final answer, and security-hunter-agent must also prove what it read or wrote");
-    expect(usualCliRefusal({ agent: "worker", tools: ["read", "write"] }, "agy")).toBe("worker may use write, and only an implementer writes on this backend");
+    expect(usualCliRefusal({ agent: "worker", tools: ["read", "write"] }, "agy")).toBe("worker may use write, and only a Loom Agent that is given a permission writes on this backend");
     for (const tools of [READ_ONLY, [...READ_ONLY, "bash"]]) expect(usualCliRefusal({ agent: "scout", tools }, "agy")).toBeNull();
+  });
+});
+
+describe("an Agent that writes a document", () => {
+  const GRANTED = `Write it down.\n${writeGrantMarker("a".repeat(64))}`;
+  const asked = (agent: string, task = GRANTED) => ({ agent, tools: installedTools(agent), task });
+  const PLACES = [null, { backend: "agy", cwd: "/repo" }, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" }] as const;
+
+  it("runs on either program wherever it is to work, with commands only if its own definition has them", () => {
+    for (const place of PLACES) {
+      expect(judge(asked("brainstorm-agent"), place)).toEqual({ kind: "judged", work: "document" });
+      expect(judge({ ...asked("arch-designer-agent"), agent: "loom:arch-designer-agent" }, place)).toEqual({ kind: "judged", work: "document" });
+      expect(judge(asked("plan-alignment-agent"), place)).toEqual({ kind: "judged", work: "document-from-files" });
+    }
+  });
+
+  it("is refused without a permission in its task, which is what confines it", () => {
+    for (const agent of ["brainstorm-agent", "arch-designer-agent", "plan-alignment-agent"])
+      expect(refusalOf(asked(agent, "Write it down."))).toBe(`${agent} writes a document, and this task holds no permission of a Loom run to write one`);
+  });
+
+  it("is refused when it interviews the user, with a permission too", () => {
+    for (const agent of ["specify-agent", "clarify-agent", "architecture-agent", "arch-interviewer-agent"]) {
+      const reason = `${agent} asks the user questions, which needs a Pi session`;
+      expect(refusalOf(asked(agent))).toBe(reason);
+      expect(usualCliRefusal({ agent, tools: installedTools(agent) }, "claude")).toBe(reason);
+    }
   });
 });
 

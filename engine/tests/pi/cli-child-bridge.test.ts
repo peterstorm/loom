@@ -49,6 +49,18 @@ describe("the bridge", () => {
     expect(seen).toMatchObject([{ toolName: "bash", toolCallId: "a", isError: false }]);
   });
 
+  it("grants what claude itself holds back only for a write the judge has allowed", async () => {
+    const say = await open({ ...ALLOW, before: async ({ input }) => String(input["path"]).includes("/specs/") ? null : "not your folder" });
+    const write = (event: string, path: string) => ({ hook_event_name: event, tool_name: "Write", tool_input: { file_path: path, content: "x" }, cwd: "/repo", ...(event === "PreToolUse" ? { tool_use_id: path } : {}) });
+    const behavior = async (path: string) => JSON.parse((await say(write("PermissionRequest", path))).stdout).hookSpecificOutput.decision.behavior;
+    const [ours, theirs] = ["/repo/.claude/specs/a.md", "/repo/.claude/settings.json"];
+    expect(await behavior(ours)).toBe("deny");
+    await say(write("PreToolUse", ours));
+    expect((await say(write("PreToolUse", theirs))).code).toBe(2);
+    expect([await behavior(ours), await behavior(theirs)]).toEqual(["allow", "deny"]);
+    expect(await say({ hook_event_name: "PermissionRequest", tool_name: "WebFetch", tool_input: {} })).toMatchObject({ code: 2, stderr: expect.stringContaining("not among the tools") });
+  });
+
   it("refuses with the judge's reason", async () => {
     const say = await open({ ...ALLOW, before: async () => "not your file" });
     expect(await say(pre("a"))).toEqual({ code: 2, stdout: "", stderr: "not your file" });
