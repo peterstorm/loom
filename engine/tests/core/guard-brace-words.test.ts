@@ -190,6 +190,7 @@ describe("braces that bash 5.2 drops and bash 5.3 keeps", () => {
     ["around a deeper group", "rm -rf .claude/sta{te/x..y{,}}"],
     ["that begins the name", "rm -rf .clau{de/state/x..y{,}}"],
     ["around a quoted comma", "rm -rf .l{oom/a..'b,'}"],
+    ["around a quoted comma and a quoted brace", "rm -rf .l{oom/a..'b,{'}"],
   ])("blocks a name %s", (_label, command) => {
     expect(stateDecision(command)).toBe("block");
   });

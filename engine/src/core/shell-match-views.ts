@@ -381,12 +381,12 @@ function endWord(reading: Reading, word: WordReading, index: number): boolean {
 
 /**
  * Does the `{` at `index` begin a `{}` that bash takes for text? So it does where
- * it begins to read: at the start of a word, and of what follows a group. After
- * a comma only a part begins. A view cannot tell it from `{''}`, which is no such
- * text, so a word with one is read both ways.
+ * it begins to read: at the start of a word, and of what follows a group. A view
+ * cannot tell it from `{''}`, which is no such text, so a word with one is read
+ * both ways.
  */
 const isEmptyBraces = ({ text }: Reading, word: WordReading, index: number): boolean =>
-  index === word.readTo && text[index - 1] !== "," && text.startsWith("{}", index);
+  index === word.readTo && text.startsWith("{}", index);
 
 /**
  * Finds what the word that begins at `start` can be, as far as its `extent`. A

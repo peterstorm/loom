@@ -48,8 +48,8 @@ That was wrong in both directions.
 - **A bracket class is bash's:** a `]` that comes first is a member, `[[:alpha:]]` is read as any character, and a quoted `!`,
   `^`, `-` or `]` is itself.
 - **A part may begin inside what looks like a group:** after a blank or a metacharacter. Its groups owe nothing to the braces
-  before it. A `{}` is text where bash begins to read, at the start of a word and after a group. A view shows `{''}` the same way, and
-  that is no such text, so a word with one is read both ways.
+  before it. A `{}` is text where bash begins to read, at the start of a word and after a group. A view shows `{''}` the same
+  way, and that is no such text, so a word with one is read both ways.
 - **Where versions of bash differ, both are read.** bash 5.2 drops the braces of `sta{te/..{,}}`, which holds a `..` and a comma
   that is quoted or of a deeper level. bash 5.3 keeps them.
 - **A range too long to count through is the glob `[-0-9]*`**, which matches every number in it.
