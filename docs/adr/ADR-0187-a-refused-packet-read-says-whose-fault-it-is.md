@@ -35,7 +35,8 @@ unavailable, or answered with no findings. The read obligation caught both, at t
 5. *(Amended 2026-12-26, loom#511.)* **The packet's path ends the issued command.** `--purpose` stands before `--packet`. A word
    or flag the reader does not know is the command's fault until a whole packet path has been read, and the selection's after
    it. Before, a stray word after the whole command asked for a new copy, and a misspelled `--purpose` counted as the agent's
-   own addition.
+   own addition. A command issued before this amendment has flags after its path; it is still read, but a word split off one of
+   those flags is taken for an addition.
 6. *(Amended 2026-12-26, loom#511.)* **A wrong `--archive-purpose` is named as such.** An inline predecessor of the other
    decoder says which purpose reads it, as a reference already did. A reference that names the wrong purpose for its own packet
    is the packet's fault, because no purpose the agent could append reads it.

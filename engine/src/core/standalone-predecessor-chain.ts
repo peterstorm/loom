@@ -13,7 +13,7 @@
  */
 import { canonicalStructuralEquals, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import type { StandalonePreviousSnapshot } from "./standalone-lineage-contract";
-import type { ContextPacketPurpose } from "./context-packet-projection";
+import type { ContextPacketPurpose } from "./context-packet-decoder";
 import type { PredecessorArchiveRecord } from "./predecessor-archive";
 
 export const PREDECESSOR_TRAVERSAL_LIMITS = Object.freeze({ runs: 64, bytes: 64 * 1024 * 1024 });

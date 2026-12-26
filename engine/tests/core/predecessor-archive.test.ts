@@ -200,7 +200,7 @@ describe("projectArchivedPredecessor: the reader's whole --archive path", () => 
   const refusedWith = (outcome: ReturnType<typeof read>): ContextReadRefusal => refusal(outcome.result);
 
   it.each([["a published packet reference", reference()], ["an earlier inline gzip archive", gzipArchive()]])(
-    "expands %s to the predecessor packet's own projection under its retained identity", (_name, retained) => {
+    "expands %s to the predecessor packet's own projection", (_name, retained) => {
       expect(value(read(retained).result)).toMatchObject({ schemaVersion: 2, requestId: predecessor.requestId,
         digest: predecessor.digest, role: ROLE, requiredSkill: "review", sections: expect.arrayContaining([expect.objectContaining({ label: "prior-notes" })]) });
     });
@@ -261,7 +261,7 @@ describe("projectArchivedPredecessor: the reader's whole --archive path", () => 
     expect(refusedWith(read(retained))).toEqual({ fault: "packet", message });
   });
 
-  it("refuses a verified predecessor whose bytes are not an issued packet of its retained identity", () => {
+  it("refuses a verified predecessor whose bytes are not an issued packet", () => {
     const forged = bytesOf(JSON.stringify({ requestId: predecessor.requestId, digest: predecessor.digest, role: ROLE, requiredSkill: "review" }));
     expect(refusedWith(read(JSON.stringify(referenceRecord(forged, PREDECESSOR_PATH)), { files: new Map([[PREDECESSOR_PATH, forged]]) })))
       .toMatchObject({ fault: "packet", message: expect.stringMatching(/^packet integrity or supported contract check failed/) });

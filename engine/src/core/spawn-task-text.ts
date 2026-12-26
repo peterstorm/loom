@@ -373,7 +373,8 @@ const readObligationLines = (obligation: FrozenDiff | null): string => obligatio
  * packet by path alone: the file name is the digest, which covers the request,
  * role and Skill (ADR-0187). A reviewer types it anew for every page, so what
  * the digest already proves is not spelled out beside it. The path comes last:
- * the reader takes everything after a whole path for what the reviewer appended.
+ * a word or flag the reader does not know, found after a whole path, is taken for
+ * something the reviewer appended.
  */
 function reviewerDeliveryBootstrap(facts: SpawnTaskFacts, delivery: ReviewerDelivery): string {
   const purpose: readonly string[] = delivery.version === 3 ? ["--purpose", "standalone-successor"] : [];

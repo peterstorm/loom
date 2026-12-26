@@ -29,7 +29,7 @@ import { serializeStandaloneReviewAuthority } from "../../../core/standalone-rev
 import { STANDALONE_LINEAGE_LIMITS, type StandalonePreviousSnapshot } from "../../../core/standalone-lineage-contract";
 import { admitFrozenPredecessorArchive, publishedPacketReference, serializePublishedPacketReference,
   type PredecessorArchiveRecord } from "../../../core/predecessor-archive";
-import type { ContextPacketPurpose } from "../../../core/context-packet-projection";
+import type { ContextPacketPurpose } from "../../../core/context-packet-decoder";
 import { admitAnchoredRunAuthority, chargePredecessorBytes, enterPredecessorRun, predecessorAttemptRoster, predecessorContextLabel,
   predecessorFrozenSourceText, predecessorReadBound, predecessorTraversal, resumeAfterChildWalk,
   type PredecessorTraversal } from "../../../core/standalone-predecessor-chain";

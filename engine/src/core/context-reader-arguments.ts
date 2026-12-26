@@ -6,9 +6,8 @@
  * `core/cli-flag-token`. Pure: text in, one parsed request out.
  */
 import { isFlagToken } from "./cli-flag-token";
-import {
-  isContextPacketPurpose, type ContextPageSelection, type ContextProjectionInput, type ContextSectionReadInput,
-} from "./context-packet-projection";
+import { isContextPacketPurpose } from "./context-packet-decoder";
+import type { ContextPageSelection, ContextProjectionInput, ContextSectionReadInput } from "./context-packet-projection";
 import { namedPacket, refuseRead, type CommandPart, type ContextRead } from "./context-read-refusal";
 import type { PredecessorArchiveRead } from "./predecessor-archive";
 import { FROZEN_DIFF_PAGE_UNITS } from "./standalone-read-coverage";
@@ -34,6 +33,7 @@ function readerFields(args: readonly string[]): ContextRead<Fields> {
     const part = READER_FLAGS.get(key);
     if (part === undefined) {
       // The packet's path ends the issued command: what does not fit after a whole one was appended to it.
+      // A command issued before loom#511 has flags after its path, and a word split off those is taken for an addition.
       return refuseRead(packetOf(fields).ok ? "selection" : "command", isFlagToken(key)
         ? `the reader has no flag ${key}, only ${[...READER_FLAGS.keys()].join(", ")}`
         : `"${key}" stands where a flag belongs; a space or line break may have split the argument before it`);
@@ -99,7 +99,8 @@ function parseArchive(fields: Fields): ContextRead<PredecessorArchiveRead | null
  * and `--digest` is optional; each is read at its first occurrence, and one
  * that is given without a usable value is refused. Duplicate handling
  * deliberately differs from the paged reader's (first occurrence wins here; a
- * duplicate is refused there).
+ * duplicate is refused there), and so does what it does not know: a flag or
+ * word it does not look for is ignored here, a misspelled `--digest` included.
  */
 export function parseContextSectionArguments(args: readonly string[]): ContextRead<ContextSectionReadInput & Readonly<{ path: string }>> {
   const flag = (name: string): string | undefined => {

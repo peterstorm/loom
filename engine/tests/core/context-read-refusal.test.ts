@@ -192,6 +192,11 @@ describe("whose fault a refused packet is", () => {
       expect(value(file("a.ts"))).toMatchObject({ text: "text" });
       expect(refusal(file("b.bin"))).toMatchObject({ fault: "selection", message: expect.stringContaining("no text to show") });
     });
+
+    it("is not called damaged by the whole-section reader, which cannot read it", () => {
+      expect(refusal(contextSectionText(successor, { expected: { from: "flag", digest: successor.digest }, label: "notes" })))
+        .toEqual({ fault: "packet", message: "it is a successor packet, which only the paged reader reads" });
+    });
   });
 
   describe("read whole", () => {

@@ -26,10 +26,8 @@
  */
 import { gunzipSync } from "node:zlib";
 import { match } from "ts-pattern";
-import {
-  contextPacketPage, decodeContextPacket, isContextPacketPurpose, namedContextPacket,
-  type ContextPacketPurpose, type ContextProjectionInput, type ProjectedPacket,
-} from "./context-packet-projection";
+import { decodeContextPacket, isContextPacketPurpose, type ContextPacketPurpose, type DecodedContextPacket } from "./context-packet-decoder";
+import { contextPacketPage, namedContextPacket, type ContextProjectionInput } from "./context-packet-projection";
 import { withStoredSectionBytes, type SectionBlobLookup } from "./context-packets";
 import { refuseRead, type ContextRead } from "./context-read-refusal";
 import { sha256Bytes } from "./digest";
@@ -267,7 +265,7 @@ function predecessorRecord(expanded: ExpandedPredecessor, verified: Uint8Array):
 
 /** The retained predecessor packet, as the decoder of the selected purpose reads its record. */
 function decodedPredecessor(record: unknown, encoding: PredecessorArchiveRecord["encoding"],
-  purpose: ContextPacketPurpose): ContextRead<ProjectedPacket> {
+  purpose: ContextPacketPurpose): ContextRead<DecodedContextPacket> {
   const decoded = decodeContextPacket(record, purpose);
   if (decoded.ok) return decoded;
   if (decoded.error.kind === "damaged") return archiveRefused(decoded.error.message);
