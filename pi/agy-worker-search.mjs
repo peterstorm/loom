@@ -23,6 +23,7 @@ const MAX_MATCHES = 200;
 const MAX_LINE = 400;
 const LIMITS = Object.freeze({ files: 50_000, fileBytes: 2_000_000 });
 const CALL_DEADLINE_MS = 20_000;
+const NOTHING_LEFT_OUT = Object.freeze({ ok: true, value: [] });
 /** `.git` is a file in a linked worktree. */
 const SKIPPED = new Set([".git", "node_modules"]);
 /** What Loom itself put beside the repository's files: the worker is given its path and must not take it for one of them. */
@@ -80,19 +81,19 @@ const slashed = (root, path) => relative(root, path).split(sep).join("/");
 
 /** The files the call's `path` and `glob` select, by absolute path, and what the answer must say about where it looked. */
 function selected(root, { path, glob }, limit, leftOut) {
-  const { files, more } = filesBelow(insideRoot(root, path), new Set(leftOut), limit);
+  const { files, more } = filesBelow(insideRoot(root, path), new Set(leftOut.ok ? leftOut.value : []), limit);
   const pattern = glob === undefined || glob === "" ? null : globPattern(String(glob));
   return {
     files: pattern === null ? files : files.filter((file) => pattern.test(slashed(root, file))),
     unseen: [
       ...(more ? [`(only the first ${limit} files were looked at; give a narrower path)`] : []),
-      ...(leftOut === null ? ["(git could not say what it ignores here, so such files are among these)"] : []),
+      ...(leftOut.ok ? [] : [`(git could not say what it ignores here, so such files are among these: ${leftOut.error})`]),
     ],
   };
 }
 
-/** `leftOut` holds the absolute paths that are no part of the project, or is null when nobody could tell them. */
-export function listFiles(root, args, limits = LIMITS, leftOut = []) {
+/** `leftOut` holds the absolute paths that are no part of the project, or why nobody could tell them. */
+export function listFiles(root, args, limits = LIMITS, leftOut = NOTHING_LEFT_OUT) {
   const { files, unseen } = selected(root, args, limits.files, leftOut);
   const rest = files.length - MAX_LISTED;
   return [
@@ -102,7 +103,7 @@ export function listFiles(root, args, limits = LIMITS, leftOut = []) {
   ].join("\n");
 }
 
-export function search(root, args, limits = LIMITS, leftOut = []) {
+export function search(root, args, limits = LIMITS, leftOut = NOTHING_LEFT_OUT) {
   if (typeof args.pattern !== "string" || args.pattern === "") throw new Error("pattern must be a regular expression");
   const pattern = new RegExp(args.pattern, args.ignore_case === true ? "iu" : "u");
   const { files, unseen } = selected(root, args, limits.files, leftOut);
@@ -189,7 +190,7 @@ async function answer(root, leftOut, { id, method, params }) {
 
 /** `leftOutFile` holds `leftOut` as JSON; a worktree made for the worker has nothing in it to leave out. Answers until its input closes; a call still running then ends by its deadline, and the process with it. */
 function serve(root, leftOutFile) {
-  const leftOut = leftOutFile === undefined ? [] : JSON.parse(readFileSync(leftOutFile, "utf8"));
+  const leftOut = leftOutFile === undefined ? NOTHING_LEFT_OUT : JSON.parse(readFileSync(leftOutFile, "utf8"));
   let partial = "";
   process.stdin.setEncoding("utf8").on("data", (chunk) => {
     const lines = (partial + chunk).split("\n");

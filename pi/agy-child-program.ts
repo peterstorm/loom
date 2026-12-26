@@ -81,10 +81,8 @@ function installSearch(plugin: string, project: string): void {
   const server = join(plugin, "scripts", "search.mjs");
   mkdirSync(dirname(server));
   copyFileSync(SEARCH_SERVER, server);
-  const foreign = foreignPaths(project);
-  if (!foreign.ok) process.stderr.write(`loom(cli child): the search also covers what git ignores: ${foreign.error}\n`);
   const leftOut = join(plugin, "left-out.json");
-  writeFileSync(leftOut, JSON.stringify(foreign.ok ? foreign.value : null));
+  writeFileSync(leftOut, JSON.stringify(foreignPaths(project)));
   writeFileSync(join(plugin, "mcp_config.json"), JSON.stringify({
     mcpServers: { [AGY_SEARCH_SERVER]: { command: node, args: [server, project, leftOut], tools: { search: { eager: true }, list_files: { eager: true } } } },
   }));

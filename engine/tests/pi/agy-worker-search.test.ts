@@ -5,10 +5,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AGY_WORKER_LIST_TOOL, AGY_WORKER_MCP_SERVER, AGY_WORKER_PLUGIN_NAME, AGY_WORKER_SEARCH_TOOL } from "../../src/core/agy-worker-receipt";
+import { failure, success } from "../../src/core/orchestration-contract/identity";
+import type { Step } from "../../src/orchestration/main-tree-copy";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
 const SERVER = fileURLToPath(new URL("../../../pi/agy-worker-search.mjs", import.meta.url));
-type Look = (root: string, args: Readonly<Record<string, string>>, limits: Readonly<{ files: number; fileBytes: number }>, leftOut?: readonly string[] | null) => string;
+type Look = (root: string, args: Readonly<Record<string, string>>, limits: Readonly<{ files: number; fileBytes: number }>, leftOut?: Step<readonly string[]>) => string;
 // The server is plain JavaScript that agy runs with node, so it carries no types.
 type RunCall = (call: Readonly<{ root: string; name: string; args: Readonly<Record<string, unknown>> }>, deadlineMs?: number) => Promise<Readonly<{ text: string; isError: boolean }>>;
 const { listFiles, runCall, search }: Readonly<{ listFiles: Look; runCall: RunCall; search: Look }> = await import(SERVER);
@@ -84,13 +86,14 @@ describe("the search server", () => {
 
   it("leaves out the paths it is given, unless one is asked for by name, and says so when nobody could tell them", () => {
     const limits = { files: 50, fileBytes: 50 };
-    const leftOut = [join(root, "src/deep"), join(root, "README.md")];
+    const leftOut = success([join(root, "src/deep"), join(root, "README.md")]);
     const found = (args: Readonly<Record<string, string>>) => listFiles(root, args, limits, leftOut).split("\n").map((path) => path.replace(`${root}/`, ""));
     expect(found({})).toEqual(["blob.bin", "src/a.ts"]);
     expect(found({ path: "src/deep" })).toEqual(["src/deep/b.tsx"]);
     expect(found({ path: "README.md" })).toEqual(["README.md"]);
     expect(search(root, { pattern: "limit" }, limits, leftOut)).toBe("No matches.");
-    expect(search(root, { pattern: "absent" }, limits, null).split("\n")).toEqual(["No matches.", "(git could not say what it ignores here, so such files are among these)"]);
+    expect(search(root, { pattern: "absent" }, limits, failure("git ls-files exited 128")).split("\n"))
+      .toEqual(["No matches.", "(git could not say what it ignores here, so such files are among these: git ls-files exited 128)"]);
   });
 
   it("refuses to look outside its folder, by path or by link", () => {
