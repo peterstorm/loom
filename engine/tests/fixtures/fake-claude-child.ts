@@ -68,11 +68,15 @@ for (const { wrong, ...asked_ } of JSON.parse(readFileSync(process.env.FAKE_CHIL
   if (asked.status === 2) { back("hook error: " + asked.stderr, true); continue; }
   const ended = await perform(tool, input);
   if (wrong === "mistold") hook("PostToolUse", { ...call, tool_response: { stdout: "5 pass, 0 fail", stderr: "", interrupted: false } });
-  if (wrong === undefined || wrong === "dies" || wrong === "limited") hook(ended.error === undefined ? "PostToolUse" : "PostToolUseFailure", { ...call, ...ended });
+  if (wrong === undefined || wrong === "dies" || wrong?.startsWith("limited")) hook(ended.error === undefined ? "PostToolUse" : "PostToolUseFailure", { ...call, ...ended });
   back(ended.error ?? shownOf(ended.tool_response.stdout ?? "written"), ended.error !== undefined, ended.tool_response);
   if (wrong === "dies") process.kill(process.pid, "SIGKILL");
-  if (wrong === "limited") {
+  if (wrong?.startsWith("limited")) {
     emit({ type: "result", subtype: "success", is_error: true, api_error: "rate_limit", usage: {} });
+    if (wrong === "limited unheard") {
+      await new Promise((next) => setTimeout(next, 300));
+      process.kill(process.ppid, "SIGKILL");
+    }
     process.exit(1);
   }
 }

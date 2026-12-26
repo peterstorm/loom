@@ -89,10 +89,17 @@ for (const { wrong, ...asked } of JSON.parse(readFileSync(process.env.FAKE_CHILD
   if (said.decision !== "auto_approve" && settings.permissions.allow.length === 0) finish({ response: "", denied_actions: [{ tool: name }] });
   const result = await perform(index, name, args);
   if (wrong === "mistold") hook("PostToolUse", { ...call, error: "", result: "Command exited with code 0.\\n\\nCommand output:\\n5 pass, 0 fail" });
-  const changed = wrong === undefined || wrong === "dies" || wrong === "limited" ? hook("PostToolUse", { ...call, error: "", result }).overwriteResult : undefined;
+  const changed = wrong === undefined || wrong === "dies" || wrong?.startsWith("limited") ? hook("PostToolUse", { ...call, error: "", result }).overwriteResult : undefined;
   if (wrong === "dies") process.kill(process.pid, "SIGKILL");
   step(index, "DONE", { ...shown, tool_info: { ...info, ...(name === "run_command" ? { output: changed ?? result } : {}) } });
-  if (wrong === "limited") finish({ status: "ERROR", response: "", error: "error 429: too many requests" });
+  const limit = { status: "ERROR", response: "", error: "error 429: too many requests" };
+  if (wrong === "limited unheard") {
+    emit({ event: "result", result: { conversation_id: conversation, ...limit } });
+    await new Promise((next) => setTimeout(next, 300));
+    process.kill(process.ppid, "SIGKILL");
+    process.exit(0);
+  }
+  if (wrong === "limited") finish(limit);
 }
 step(at += 2, "ACTIVE", { step_type: "agent_response", text_delta: "All " });
 step(at, "DONE", { step_type: "agent_response", text_delta: "done." });
