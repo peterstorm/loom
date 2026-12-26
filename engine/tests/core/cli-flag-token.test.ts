@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { isFlagToken } from "../../src/core/cli-flag-token";
 import { argumentValue } from "../../src/handlers/helpers/cli-args";
-import { parseContextProjectionArguments, parseContextSectionArguments } from "../../src/core/context-packet-projection";
+import { parseContextReaderArguments, parseContextSectionArguments } from "../../src/core/context-reader-arguments";
 
 /** Tokens that exercise both sides of the rule: free strings, and flag-shaped ones. */
 const tokens = fc.oneof(fc.string({ minLength: 1 }), fc.string().map((tail) => `--${tail}`), fc.constantFrom("-", "-x", "--", "---"));
@@ -25,7 +25,7 @@ describe("the CLI value-is-a-flag rule", () => {
       expect(argumentValue(["--run", token], "--run")).toBe(flag ? null : token);
       const section = parseContextSectionArguments(["--packet", "/abs/packet.json", "--digest", "d", "--section", token]);
       expect(section.ok).toBe(!flag);
-      const projection = parseContextProjectionArguments(["--packet", "/abs/packet.json", "--request", "r", "--digest", "d",
+      const projection = parseContextReaderArguments(["--packet", "/abs/packet.json", "--request", "r", "--digest", "d",
         "--role", "role", "--skill", "skill", "--section", token]);
       expect(projection.ok ? "accepted" : projection.error.message).toBe(flag
         ? `reader argument --section requires a value; ${token} looks like another flag`
