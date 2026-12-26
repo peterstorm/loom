@@ -74,9 +74,9 @@ const reported = ({ run, end }: ClaudeWorkerResult, model: string): Pick<CliWork
 });
 
 /**
- * An implementer's write grant is spent when the run starts, so whatever goes wrong
- * then, that task goes to no other backend. Its retry is a new task: a `claude` that
- * never got to work counts as out for a while, or every retry would come here again.
+ * A task whose calls are judged. The retry of an implementer is a new task, which
+ * would come here again, so a `claude` that never got to work counts as out for a while. A
+ * reader's task goes on at once, and another model may well work here.
  */
 async function runJudged({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: JudgedTaskRun): Promise<CliWorkerResult> {
   let began = false;
@@ -97,8 +97,8 @@ async function runJudged({ request, model, effort, systemPrompt, task, cwd, limi
   const result: ClaudeWorkerResult = { run: claudeRunOf(ended.end.stdout), end: ended.end };
   const { outage, backendFailed, ...said } = reported(result, model);
   return cliWorkerResult({
-    ...said, end: judgedEnd(ended, claudeEnd(result), result.run.end?.failed === true), backendFailed: !isGrantSpent(request) && (backendFailed || isUnable(ended)),
-    outage: outage ?? (isUnable(ended) ? heldOutage("could not start", Date.now()) : null),
+    ...said, end: judgedEnd(ended, claudeEnd(result), result.run.end?.failed === true), backendFailed: backendFailed || isUnable(ended),
+    outage: outage ?? (isUnable(ended) && isGrantSpent(request) ? heldOutage("could not start", Date.now()) : null),
   });
 }
 

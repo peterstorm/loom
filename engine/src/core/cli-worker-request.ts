@@ -67,14 +67,15 @@ const settlementRefusal = ({ agent, kind }: AgentPolicy, place: CliPlace | null)
       { kind: "security-verdict" }, { kind: "utility" }, () => null)
     .exhaustive();
 
-/** A task judged by the tools of its Agent alone. `mustProve` is one whose answer does not settle it. */
+/** A task judged by the tools of its Agent alone. `mustProve` is one whose answer does not settle it: what its commands print does. */
 function requestByTools(agent: string, tools: readonly string[] | null, mustProve: boolean): CliRequest {
   // An Agent that names no tools has all of them.
   if (tools === null || tools.length === 0) return refused(`${agent} may use every tool, and only an implementer writes on this backend`);
   const other = tools.map((tool) => tool.toLowerCase()).filter((tool) => !READ_ONLY_PI_TOOLS.has(tool));
   const writing = other.filter((tool) => tool !== COMMAND_PI_TOOL);
   if (writing.length > 0) return refused(`${agent} may use ${writing.join(", ")}, and only an implementer writes on this backend`);
-  return Object.freeze(other.length > 0 || mustProve ? { kind: "judged", work: "read" } : { kind: "plain" });
+  if (other.length > 0) return Object.freeze({ kind: "judged", work: "read" });
+  return mustProve ? refused(`${agent} must prove what it read, and may run no command that would`) : Object.freeze({ kind: "plain" });
 }
 
 /** What the task asks of the backend at `place`; without a place, of whichever CLI backend it may come to. */

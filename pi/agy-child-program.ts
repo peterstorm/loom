@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agyDialect, agyToolsFor } from "../engine/src/core/agy-child-tools";
 import type { JudgedWork } from "../engine/src/core/cli-backend";
+import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
 import { cliProgram } from "../engine/src/utils/cli-login";
 import { describeCause } from "../engine/src/utils/describe-cause";
 import { agyLineShows, agyWorkerResult, PRINT_TIMEOUT, promptArgument } from "./agy-worker";
@@ -87,6 +88,17 @@ function readSpill(path: string, isWhole: (text: string) => boolean): string | n
   }
 }
 
+/**
+ * `env` with a shell that gives no command a terminal, where a pager would wait for
+ * a key. In an attempt's worktree the file that confines the command is read first,
+ * and reads this one; anywhere else bash reads this one itself.
+ */
+function withPlainShell(env: ReturnType<typeof childEnvironment>, root: string): ReturnType<typeof childEnvironment> {
+  const place = projectOfAgentWorktree(root) === null ? "BASH_ENV" : "LOOM_OUTER_BASH_ENV";
+  const replaced = env[place];
+  return { ...env, [place]: PLAIN_SHELL, ...(replaced === undefined ? {} : { LOOM_PLAIN_OUTER_BASH_ENV: replaced }) };
+}
+
 function verdictOf(end: CliProcessEnd): CliChildVerdict {
   const { outcome, error, blame } = agyWorkerResult(end);
   if (outcome === "success") return { kind: "finished" };
@@ -95,14 +107,13 @@ function verdictOf(end: CliProcessEnd): CliChildVerdict {
 }
 
 export const AGY_CHILD: CliChildProgram = Object.freeze({
-  dialect: (_root, work) => agyDialect(work === "read" ? () => null : readSpill),
-  launch: ({ job, prompt, hookCommand }) => {
+  dialect: () => agyDialect(readSpill),
+  launch: ({ job, root, prompt, hookCommand }) => {
     const { model, effort, systemPrompt, directory } = job;
     const agent = `loom-agent-${randomUUID()}`;
     const home = installPlugin(job, agent, promptArgument(systemPrompt, directory), hookCommand);
     const settingsFile = join(directory, "settings.json");
     writeFileSync(settingsFile, JSON.stringify(AGY_CHILD_SETTINGS), { mode: 0o600 });
-    const env = childEnvironment();
     return {
       command: cliProgram("agy", process.env),
       // The task holds a permission to write, and every user of the machine can read the arguments.
@@ -112,7 +123,7 @@ export const AGY_CHILD: CliChildProgram = Object.freeze({
         // Another agy's server would run the commands with that one's environment, so without what confines them.
         "--no-server", "--add-dir", home,
       ],
-      env: { ...env, LOOM_OUTER_BASH_ENV: PLAIN_SHELL, ...(env.LOOM_OUTER_BASH_ENV === undefined ? {} : { LOOM_PLAIN_OUTER_BASH_ENV: env.LOOM_OUTER_BASH_ENV }) },
+      env: withPlainShell(childEnvironment(), root),
       input: `${JSON.stringify({ event: "user", message: { content: promptArgument(prompt, directory) } })}\n`,
     };
   },

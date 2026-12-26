@@ -107,15 +107,17 @@ describe("an issued request", () => {
       .toMatchObject({ kind: "issued", identity: { contextDigest: DIGEST }, answerSchema: VERIFICATION_RESULT_JSON_SCHEMA });
   });
 
-  it("is judged call by call for a reviewer, also one that needs no command, since its answer alone does not settle it", () => {
-    for (const tools of [["bash", "read"], ["read"]]) expect(judge({ agent: "code-reviewer", tools, task: ISSUED })).toEqual({ kind: "judged", work: "read" });
+  it("is judged call by call for a reviewer, since its answer alone does not settle it", () => {
+    expect(judge({ agent: "code-reviewer", tools: ["bash", "read"], task: ISSUED })).toEqual({ kind: "judged", work: "read" });
     expect(judge({ agent: "loom:spec-check-invoker", tools: ["bash"], task: ISSUED })).toEqual({ kind: "judged", work: "read" });
   });
 
-  it("is refused for every other role, for an emission, for a reviewer that may write and for a broken identity", () => {
+  it("is refused for every other role, for an emission, for a reviewer that may write or run nothing and for a broken identity", () => {
     expect(refusalOf({ agent: "security-hunter-agent", tools: ["bash"], task: ISSUED })).toContain("security-hunter-agent must also prove what it read");
     expect(refusalOf({ agent: "scout", task: ISSUED })).toContain("scout must also prove");
     expect(refusalOf({ agent: "code-reviewer", tools: ["bash", "edit"], task: ISSUED })).toContain("may use edit");
+    // It gets no command it was not given, and without one nothing shows what it read.
+    expect(refusalOf({ agent: "code-reviewer", tools: ["read"], task: ISSUED })).toBe("code-reviewer must prove what it read, and may run no command that would");
     expect(refusalOf({ agent: "code-reviewer", tools: ["bash"], task: `${ISSUED}LOOM_EMISSION_DESCRIPTOR: broken\n` })).toBe("this request is answered through a Pi tool");
     expect(refusalOf({ agent: "review-verifier-agent", task: `${ISSUED}LOOM_EMISSION_DESCRIPTOR: broken\n` })).toBe("this request is answered through a Pi tool");
     expect(refusalOf({ agent: "review-verifier-agent", task: ISSUED.split("\n")[0]! })).toContain("incomplete or contradictory");

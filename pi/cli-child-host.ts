@@ -58,7 +58,7 @@ async function runJob(job: CliChildJob): Promise<CliChildReport> {
   const project = projectOf(root, work);
   if (project === null) return { kind: "fault", reason: `${backend} writes only in an attempt's own worktree, and ${root} is none` };
   const { dialect: dialectIn, launch, lineShows, verdict } = PROGRAMS[backend];
-  const dialect = dialectIn(root, work);
+  const dialect = dialectIn(root);
   const asked = `Task: ${task}`;
   const session = await openCliChildSession({ cwd: root, prompt: asked, systemPrompt });
   try {
@@ -72,7 +72,7 @@ async function runJob(job: CliChildJob): Promise<CliChildReport> {
       process.stderr.write(end.stderr);
       const ended = verdict(end);
       if (ended.kind !== "finished") return ended;
-      const messages = childMessages(backend, dialect.turns(end.stdout), bridge.record());
+      const messages = childMessages({ program: backend, work }, dialect.turns(end.stdout), bridge.record());
       return messages.ok ? { kind: "messages", messages: messages.value } : { kind: "fault", reason: messages.error };
     } finally {
       await bridge.close();

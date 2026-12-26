@@ -12,10 +12,16 @@ import { HOOK_SECONDS } from "./cli-child-bridge";
 import { childEnvironment, type CliChildProgram, type CliChildVerdict } from "./cli-child-program";
 import type { CliProcessEnd } from "./cli-process";
 
-/** The hooks, as `claude --settings` takes them. */
-function claudeHookSettings(command: string): Readonly<Record<string, unknown>> {
+/** The most `claude` can show its model of what a command prints. Above its limit the model gets a preview of 2 KB. */
+const MOST_SHOWN_CHARS = 128_000;
+
+/** The settings of a run, with the hooks. A reader is shown as much as `claude` can show, since it has read nothing else. */
+function claudeChildSettings(work: JudgedWork, command: string): Readonly<Record<string, unknown>> {
   const everyCall = Object.freeze([Object.freeze({ hooks: Object.freeze([Object.freeze({ type: "command", command, timeout: HOOK_SECONDS })]) })]);
-  return Object.freeze({ hooks: Object.freeze({ PreToolUse: everyCall, PostToolUse: everyCall, PostToolUseFailure: everyCall }) });
+  return Object.freeze({
+    hooks: Object.freeze({ PreToolUse: everyCall, PostToolUse: everyCall, PostToolUseFailure: everyCall }),
+    ...(work === "read" ? { bashOutputMaxChars: MOST_SHOWN_CHARS } : {}),
+  });
 }
 
 /**
@@ -41,16 +47,16 @@ function verdictOf(end: CliProcessEnd): CliChildVerdict {
 }
 
 export const CLAUDE_CHILD: CliChildProgram = Object.freeze({
-  dialect: (root, work) => claudeDialect(root, work === "read" ? (shown) => shown : restoreSpilledOutput),
+  dialect: (root) => claudeDialect(root, restoreSpilledOutput),
   launch: ({ job: { work, model, effort, systemPrompt, directory }, project, prompt, hookCommand }) => {
     const [systemPromptFile, settingsFile] = [join(directory, "system-prompt.md"), join(directory, "settings.json")];
     writeFileSync(systemPromptFile, systemPrompt, { mode: 0o600 });
-    writeFileSync(settingsFile, JSON.stringify(claudeHookSettings(hookCommand)), { mode: 0o600 });
+    writeFileSync(settingsFile, JSON.stringify(claudeChildSettings(work, hookCommand)), { mode: 0o600 });
     return {
       command: cliProgram("claude", process.env),
       args: claudeChildArgs({ model, effort, systemPromptFile, settingsFile, project, work }),
-      // Each command starts in the folder of the run, as Pi's does. A reader is shown as much of a command's output as `claude` can show.
-      env: { ...childEnvironment(), CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1", ...(work === "read" ? { BASH_MAX_OUTPUT_LENGTH: "150000" } : {}) },
+      // Each command starts in the folder of the run, as Pi's does.
+      env: { ...childEnvironment(), CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1" },
       input: prompt,
     };
   },

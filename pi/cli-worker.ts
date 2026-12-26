@@ -51,9 +51,18 @@ export async function runCliWorker(
   const request = cliRequestOf({ agent, tools, task }, { backend, cwd });
   if (request.kind === "refused") return failed(`${backend} cannot run this task: ${request.reason}`, false);
   if (signal?.aborted) return abortedCliWorkerResult(backend, model);
+  let ranCommand = false;
+  const passOn = advisory(onStep);
+  const watch = (step: CliStep): void => {
+    ranCommand ||= step.name === "bash";
+    passOn(step);
+  };
+  // As for a Pi child, a judged task goes to no other backend once a command may have changed something, or its write grant is spent.
+  const mayStartOver = (): boolean => request.kind !== "judged" || (!ranCommand && !isGrantSpent(request));
   try {
-    return await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits: limits ?? defaultLimits(request, backend), signal, onStep: advisory(onStep) });
+    const result = await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits: limits ?? defaultLimits(request, backend), signal, onStep: watch });
+    return Object.freeze({ ...result, backendFailed: result.backendFailed && mayStartOver() });
   } catch (cause) {
-    return failed(cause instanceof Error ? cause.message : String(cause), !isGrantSpent(request));
+    return failed(cause instanceof Error ? cause.message : String(cause), mayStartOver());
   }
 }

@@ -6,8 +6,8 @@ export type FakeCall = (
   | Readonly<{ does: "run" | "daemon"; command: string }>
   | Readonly<{ does: "write"; path: string; content: string }>
 ) & Readonly<{
-  /** `unasked`: runs it without a hook, as when a hook cannot start. `untold`: does not say how it ended. `mistold`: the hook hears of another end. `dies`: ends itself after it. */
-  wrong?: "unasked" | "untold" | "mistold" | "dies";
+  /** `unasked`: runs it without a hook, as when a hook cannot start. `untold`: does not say how it ended. `mistold`: the hook hears of another end. `dies`: ends itself after it. `limited`: the provider gives it no more after it. */
+  wrong?: "unasked" | "untold" | "mistold" | "dies" | "limited";
 }>;
 
 /** Write `script` as the program `name` into `dir`, to be put on the PATH. */

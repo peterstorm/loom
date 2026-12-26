@@ -156,9 +156,9 @@ const JUDGED_TOOL_NOTE: Readonly<Record<JudgedWork, string>> = Object.freeze({
 });
 
 /**
- * An implementer's write grant is spent when the run starts, so whatever goes wrong
- * then, that task goes to no other backend. Its retry is a new task: an `agy` that
- * never got to work counts as out for a while, or every retry would come here again.
+ * A task whose calls are judged. The retry of an implementer is a new task, which
+ * would come here again, so an `agy` that never got to work counts as out for a while. A
+ * reader's task goes on at once, and another model may well work here.
  */
 async function runJudged({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: JudgedTaskRun): Promise<CliWorkerResult> {
   const showStep = stepReader(onStep, (text) => text);
@@ -179,8 +179,8 @@ async function runJudged({ request, model, effort, systemPrompt, task, cwd, limi
   if (said.kind === "failed" && signal?.aborted) return abortedCliWorkerResult("agy", model);
   return cliWorkerResult({
     backend: "agy", end: judgedEnd(ended, said, result.reported && result.outcome === "failed"), model: result.model ?? model, usage: result.usage, stderr: result.stderr,
-    outage: outage ?? (isUnable(ended) ? heldOutage("could not start", Date.now()) : null),
-    backendFailed: !isGrantSpent(request) && (outage !== null || isUnable(ended)),
+    outage: outage ?? (isUnable(ended) && isGrantSpent(request) ? heldOutage("could not start", Date.now()) : null),
+    backendFailed: outage !== null || isUnable(ended),
   });
 }
 

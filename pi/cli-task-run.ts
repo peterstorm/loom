@@ -24,5 +24,5 @@ export type JudgedTaskRun = CliTaskRun<JudgedRequest>;
 /** A task done by reading, of which only the answer comes back. */
 export type AnsweringTaskRun = CliTaskRun<Exclude<RunnableRequest, JudgedRequest>>;
 
-/** Whether the task holds a permission to write that is good for one run, so that no other backend could do it any more. */
+/** Whether the task holds a permission to write that is good for one run. Its retry is a new task. */
 export const isGrantSpent = (request: RunnableRequest): boolean => request.kind === "judged" && request.work === "implement";

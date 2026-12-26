@@ -4,7 +4,6 @@
  * are `pi/claude-child-program.ts` and `pi/agy-child-program.ts`.
  */
 
-import type { JudgedWork } from "../engine/src/core/cli-backend";
 import type { ChildDialect } from "../engine/src/core/cli-child-dialect";
 import type { CliChildJob } from "../engine/src/core/cli-child-report";
 import { programPath } from "../engine/src/utils/cli-login";
@@ -27,12 +26,8 @@ export type CliChildSetup = Readonly<{
 export type CliChildVerdict = Readonly<{ kind: "finished" }> | Readonly<{ kind: "unable" | "fault"; reason: string }>;
 
 export type CliChildProgram = Readonly<{
-  /**
-   * Its hooks and stream; the calls are to run in `root`. A long result the program
-   * cut short is put back whole for an implementer, whose tests it proves. For work
-   * that reads it stays as the model saw it, since it proves what was read.
-   */
-  dialect: (root: string, work: JudgedWork) => ChildDialect;
+  /** Its hooks and stream; the calls are to run in `root`. */
+  dialect: (root: string) => ChildDialect;
   /** How it is started, once its files are written. */
   launch: (setup: CliChildSetup) => Pick<CliProcessRequest, "command" | "args" | "env"> & Readonly<{ input: string }>;
   lineShows: (line: string) => CliLineShows;

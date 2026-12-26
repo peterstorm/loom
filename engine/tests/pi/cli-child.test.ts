@@ -248,13 +248,23 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi child that reads and runs c
     expect([...args, instructions].join(" ")).not.toMatch(/\bEdit\b|\bWrite\b|edit_file|write_file\b(?=\s*\n\s*-)/);
   });
 
+  it("proves of a long output only what the model was shown of it", async () => {
+    const { messages } = await read([running("seq 1 40000")]);
+    expect(JSON.stringify(messages)).toContain("\\n2\\n3\\n");
+    expect(JSON.stringify(messages)).not.toContain("\\n20000\\n20001\\n");
+  });
+
+  it("goes to no other backend once it has run a command, which may have changed something", async () => {
+    expect(await read([{ ...running("true"), wrong: "limited" }])).toMatchObject({ outcome: "failed", messages: null, backendFailed: false, outage: { reason: expect.any(String) } });
+  });
+
   it.each([
     ["the model does not exist", { FAKE_CHILD_BREAKS: "no-model" }],
     ["it breaks before it begins", { FAKE_CHILD_BREAKS: "crash" }],
-  ])("leaves the task to the next backend when %s: it holds no grant that is spent", async (_what, env) => {
+  ])("leaves the task to the next backend when %s, and the backend to tasks with another model", async (_what, env) => {
     const undo = applyEnvOverlayUntilRestored(env);
     try {
-      expect(await read([])).toMatchObject({ outcome: "failed", messages: null, backendFailed: true, outage: { reason: "could not start" } });
+      expect(await read([])).toMatchObject({ outcome: "failed", messages: null, backendFailed: true, outage: null });
     } finally { undo(); }
   });
 
@@ -274,6 +284,14 @@ describe("claude's own setup", () => {
     expect(optionOf("--add-dir")).toBe(root);
     // Named, and empty: neither the user's hooks and permissions nor the project's.
     expect(optionOf("--setting-sources")).toBe("");
+  });
+
+  it("shows one that reads as much of an output as it can, since what it was not shown it has not read", async () => {
+    backend = "claude";
+    writeFileSync(at("calls"), JSON.stringify([running("seq 1 12000")]));
+    const { messages } = await runCliWorker({ backend, agent: "scout", tools: ["bash"], task: "Look.", model: "a-model", thinking: "high", systemPrompt: SYSTEM_PROMPT, cwd: root, signal: undefined, onStep: () => undefined });
+    expect(logged().settings).toMatchObject({ bashOutputMaxChars: 128_000 });
+    expect(JSON.stringify(messages)).toContain("\\n11999\\n12000\\n");
   });
 });
 
@@ -307,11 +325,14 @@ describe("agy's own setup", () => {
     expect(texts).toContain("Command exited with code 5");
   });
 
-  it("does not put back what was cut for one that reads: the model never saw it, so it was not read", async () => {
-    writeFileSync(at("calls"), JSON.stringify([running("seq 1 4000")]));
-    const { messages } = await runCliWorker({ backend, agent: "scout", tools: ["bash"], task: "Look.", model: "a-model", thinking: "high", systemPrompt: SYSTEM_PROMPT, cwd: root, signal: undefined, onStep: () => undefined });
-    expect(JSON.stringify(messages)).toContain("<truncated");
-    expect(JSON.stringify(messages)).not.toContain("\\n2000\\n2001\\n");
+  it("gives the commands of one that reads no terminal either, though nothing confines them", async () => {
+    writeFileSync(at("calls"), "[]");
+    const undo = applyEnvOverlayUntilRestored({ BASH_ENV: "/home/me/env.sh" });
+    try {
+      await runCliWorker({ backend, agent: "scout", tools: ["bash"], task: "Look.", model: "a-model", thinking: "high", systemPrompt: SYSTEM_PROMPT, cwd: root, signal: undefined, onStep: () => undefined });
+    } finally { undo(); }
+    expect(logged().bashEnv).toBe(join(PACKAGE, "hooks/scripts/plain-shell.sh"));
+    expect(logged().keys).toContain("LOOM_PLAIN_OUTER_BASH_ENV");
   });
 
   it("says so when the file of such an output does not hold it", async () => {

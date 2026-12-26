@@ -30,12 +30,21 @@ issued request of a reviewer or of the spec check.**
 - **It works where a Pi child would,** in the project itself or in a worktree, and not in a copy. As for a Pi reviewer,
   its commands are guarded there and not confined.
 - **It gets no tool that writes,** and a call of one is refused also when a program makes it all the same.
-- **What was cut counts as not read.** Both programs shorten a long output. For an implementer Loom restores it, since it
-  proves what a test run printed. For an Agent that reads it stays as the model saw it, so a page cut short earns no
-  coverage and the retry names it. `claude` is asked to show 150,000 characters. `agy` 1.6.1 cuts above about 10 KB, which
-  is less than one page of a packet, so it is told to ask for pages of 4,096 units.
-- **Another backend may follow.** No write grant is spent, so when the program is what failed, the task goes to the next
-  backend in the list, as for a child that only reads. A run whose two witnesses disagree is the task's failure.
+- **What the model was not shown counts as not read.** Both programs shorten a long output. An implementer's proves what a
+  test run printed, so Loom takes the hook's result and puts back what was cut. An Agent that reads proves what its model
+  saw, so its result is the text the stream says the model got. The hook cannot tell that: for an output of 60,013
+  characters `claude` 2.1.354 gave the hook 30,000 and the model a preview of 2,245, and with the limit of its
+  environment raised the hook got all of it and the model still the preview. A page cut short earns no coverage, and the retry names it.
+- **Each is asked for as much as it can show.** The setting `bashOutputMaxChars` lets `claude` show its model 128,000
+  characters. `agy` 1.6.1 cuts above about 10 KB, which is less than one page of a packet, so it is told to ask for pages of
+  4,096 units.
+- **No command gets a terminal.** `agy` runs commands in one, where `git log` would wait for a key. ADR-0186 takes it away
+  through the file that confines a worktree. Nothing is confined in the project, so there bash reads that script itself.
+- **Another backend may follow until a command has run,** as for a Pi child, since a command may have changed something.
+  After that the failure is returned, and what Loom issued it issues again. A run whose two witnesses disagree is the task's
+  failure. A program that never got to work, as with a model it does not know, is not held against its other models.
+- **It gets no command it was not given.** An issued reviewer whose Agent has no `bash` is refused: nothing would show what
+  it read.
 - **The answer is text.** A request rendered for a Pi model that answers through a tool is still refused here. Loom renders
   the request for the route it chose, so this happens only when the route changed in between.
 - **Still on Pi models:** the hunters and the critic of a security audit when their request is issued, a phase that writes
@@ -44,6 +53,6 @@ issued request of a reviewer or of the spec check.**
 ## Consequences
 - `/backends review only claude` reviews on Claude, and a review by a second vendor's model is a row away.
 - On `claude` 2.1.354 with Sonnet and on `agy` 1.6.1 with Gemini, one issued review each of a diff of 73,701 units was
-  admitted with full coverage and found the one planted defect. `claude` took 39 seconds and `agy` 90.
+  admitted with full coverage and found the one planted defect. `claude` took 29 and 39 seconds in two runs, `agy` 90 and 191.
 - `agy` needs about twice as many calls for the same packet.
 - `claude` opens only files of the project with its own tool. It prints the rule files of Loom with a command.
