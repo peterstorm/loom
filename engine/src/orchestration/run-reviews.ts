@@ -19,7 +19,7 @@ export type ReviewRunAuthority = Readonly<{
 
 const isReview = ({ program, role }: AgentRequestAuthority): boolean =>
   (program === "standalone-review" || program === "wave-gate") && role !== "spec-check-invoker";
-const isBallot = ({ program, role }: AgentRequestAuthority): boolean => program === "refutation-panel" && role === "review-verifier-agent";
+const isBallot = ({ program }: AgentRequestAuthority): boolean => program === "refutation-panel";
 const isPanelBrief = ({ label }: Readonly<{ label: string }>): boolean => label === "refutation-authority" || label === "wave-refutation-authority";
 
 /** One reviewer attempt, or null while nothing can be said of its answer. */
