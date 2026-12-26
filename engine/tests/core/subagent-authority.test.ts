@@ -85,6 +85,10 @@ const verdict = (command: string, ctx?: SubagentAuthorityContext): string => {
   return decision.kind === "allow" ? "allow" : decision.refusal.rule;
 };
 
+/** A here-document `reader` takes `code` from. */
+const heredoc = (reader: string, code: string): string => `${reader} <<'EOF'\n${code}\nEOF`;
+const python = (code: string): string => heredoc("python3 -", code);
+
 describe("helper operations — the split is derived from each table's subagent trait", () => {
   it.each(Object.entries(SECURITY_AUDIT_OPERATIONS))("security-audit %s", (operation, traits) => {
     expect(verdict(`loom helper security-audit ${operation} --out ${R}`))
@@ -513,6 +517,7 @@ describe("known gaps (documented bypass classes, allowed by design)", () => {
     ["an ancestor pattern a program hands to a shell", 'watch "rm -rf /tm*"'],
     ["an ancestor pattern code builds at runtime", "python3 -c 'import glob; glob.glob(\"/\" + \"t*\")'"],
     ["an ancestor pattern a renamed import expands", "python3 -c 'from glob import glob as g; g(\"/t*\")'"],
+    ["an ancestor pattern held in a name that shares an argument with a literal one", "node -e 'const p = \"/t*\"; fg(p || \"*.md\").then(rm)'"],
     ["an ancestor an extended group names", "node -e 'globSync(\"/@(tmp|var)\").forEach(rm)'"],
     ["an ancestor pattern Bun's Glob object expands", "bun -e 'for (const p of new Glob(\"t*\").scanSync(\"/\")) rm(\"/\" + p)'"],
     // A substitution's output is matched as one path segment, in code as in a word (ADR-0113).
@@ -1748,7 +1753,6 @@ describe("decideProtectedPathWrite: the protected-path judgment as its own entry
  * claims over generated code.)
  */
 describe("text the shell never globs, and code it never runs as shell (#378, #315)", () => {
-  const python = (code: string): string => `python3 - <<'EOF'\n${code}\nEOF`;
 
   it.each([
     ["a Javadoc opener in a quoted sed script", "sed -i '1i /** doc */' src/Foo.java"],
@@ -1855,8 +1859,6 @@ describe("text the shell never globs, and code it never runs as shell (#378, #31
  * judged as the globbed word it is; every other `*` in code stays text.
  */
 describe("a pattern a program's own call expands reaches as the shell's glob does (#418)", () => {
-  const heredoc = (reader: string, code: string): string => `${reader} <<'EOF'\n${code}\nEOF`;
-  const python = (code: string): string => heredoc("python3 -", code);
   const WRITE = "authority-path-write";
 
   it.each([
@@ -1881,6 +1883,18 @@ describe("a pattern a program's own call expands reaches as the shell's glob doe
     ["Path.rglob", "python3 -c \"from pathlib import Path; [rmtree(p) for p in Path('/').rglob('*')]\""],
     ["Path.glob, whose `*` matches a leading dot", python("for p in Path('/home/v').glob('*'): rmtree(p)")],
     ["a pattern held in a name", python("pat = '/t*'\nfor p in glob.glob(pat): rmtree(p)")],
+    ["a brace pattern held in a name, in Node", heredoc("node -", "const p = '/{tmp,var}';\nglobSync(p).forEach(rm)")],
+    ["a brace pattern held in a name, in Ruby", heredoc("ruby", "p = '/{tmp,var}'\nFileUtils.rm_rf(Dir[p])")],
+    ["a pattern held in a name beside an ignore option", heredoc("node -", "const p = '/t*';\nglobSync(p, { ignore: '*.md' }).forEach(rm)")],
+    ["a pattern held in a name beside a deep ignore option", heredoc("node -", "const p = '/t*';\nglobSync(p, { ignore: '**/node_modules/**' }).forEach(rm)")],
+    ["a name in an array beside an ignored pattern", heredoc("node -", "const p = '/t*';\nfg([p, '!*.md']).then(rm)")],
+    ["a name in an array beside a pattern", heredoc("node -", "const p = '/t*';\nglobSync([p, '*.md']).forEach(rm)")],
+    ["a spread name in an array beside a pattern", heredoc("node -", "const ps = ['/t*'];\nfg([...ps, '!*.md']).then(rm)")],
+    ["a name beside a pattern in Ruby's Dir[]", heredoc("ruby", "p = '/t*'\nFileUtils.rm_rf(Dir[p, \"*.md\"])")],
+    ["a name in the array of Ruby's Dir.glob", heredoc("ruby", "p = '/t*'\nFileUtils.rm_rf(Dir.glob([p, \"*.md\"]))")],
+    ["`.` as path object after a chdir", python("os.chdir('/')\nfor p in Path('.').glob('t*'): rmtree(p)")],
+    ["an empty path object after a chdir", python("os.chdir('/')\nfor p in Path('').glob('t*'): rmtree(p)")],
+    ["a relative path object after a chdir", python("os.chdir('/')\nfor p in Path('tmp').rglob('x'): rmtree(p)")],
     ["Node fs.globSync, -e", "node -e 'fs.globSync(\"/t*\").forEach((p) => fs.rmSync(p, { recursive: true }))'"],
     ["Node fs.glob", heredoc("node -", "fs.glob('/t*', (e, found) => found.forEach(rm))")],
     ["Node fs.promises.glob", heredoc("node -", "for await (const p of fs.promises.glob('/t*')) rm(p)")],
@@ -1928,6 +1942,8 @@ describe("a pattern a program's own call expands reaches as the shell's glob doe
       ["Ruby Dir[]", "ruby -e 'puts Dir[\"*\"]'"],
       ["another dot directory under `**`", python("print(glob.glob('**/.github/*.yml', recursive=True))")],
       ["a pattern held in a name", python("pat = '*'\nprint(glob.glob(pat))")],
+      ["many directories, each read", python(`print(glob.glob('*.c', x=[${Array.from({ length: 40 }, (_, index) => `'d${index}'`).join(", ")}]))`)],
+      ["a brace literal beside a computed call", "node -e 'const s = \"{a,b}\"; console.log(globSync(p), s)'"],
     ])("allows: %s", (_name, command) => {
       expect(verdict(command, dottedRun)).toBe("allow");
     });
@@ -1944,9 +1960,16 @@ describe("a pattern a program's own call expands reaches as the shell's glob doe
       ["the same in Node", "node -e 'rm(globSync(\"**/.claude/*\"))'"],
       ["`**` before a dot wildcard", "node -e 'rm(globSync(\"**/.*\"))'"],
       ["`**` before a group naming it", "node -e 'rm(globSync(\"**/{src,.claude}/*\"))'"],
+      ["more directories than are read", python(`rm(glob.glob('.c*', x=[${Array.from({ length: 70 }, (_, index) => `'d${index}'`).join(", ")}]))`)],
       ["`**` from above the repository", python("rm(glob.glob('/**/.claude/*', recursive=True))")],
     ])("refuses: %s", (_name, command) => {
       expect(verdict(command, dottedRun)).toBe(WRITE);
+    });
+  });
+
+  it("names the pattern the call expands in the refusal", () => {
+    expect(refusalOf(python("for p in glob.glob('/t*'): rmtree(p)"))).toEqual({
+      rule: "authority-path-write", segment: "python3 - <<'EOF'", path: "/t*",
     });
   });
 

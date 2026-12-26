@@ -1056,7 +1056,7 @@ function segmentTouches(segment: string, scope: PathScope, judged: ReadonlySet<s
   const words = segmentWords(segment).filter((word) => !judged.has(unquote(word)));
   const roles = wordRoles(words, scope.shell.inertNames);
   for (const [index, word] of words.entries()) {
-    const touched = wordTouches(word, scope, roles[index] ?? "reaches", "shell-word");
+    const touched = wordTouches(word, scope, roles[index] ?? "reaches", "globbed-word");
     if (touched !== null) return touched;
   }
   const text = words.join(" ");
@@ -1076,7 +1076,7 @@ function codeTouches(code: string, scope: PathScope): string | null {
   }
   for (const { word, leadingDot } of scope.mode === "typed" ? expandedPatterns(code) : []) {
     // The call decides whether its wildcards match a leading dot, not the shell's options.
-    const touched = wordTouches(word, { ...scope, policy: leadingDot }, "reaches", "shell-word");
+    const touched = wordTouches(word, { ...scope, policy: leadingDot }, "reaches", "globbed-word");
     if (touched !== null) return touched;
   }
   return textNamesRoot(code, scope);
@@ -1913,7 +1913,7 @@ function judgeSegment(
   if (runsProblemReport(head, args, scope.mode)) return { kind: "refused", refusal: { rule: "composed-problem-report", segment } };
 
   const redirectTouch = redirectTargets(segment)
-    .map((target) => wordTouches(target, scope, "reaches", "shell-word"))
+    .map((target) => wordTouches(target, scope, "reaches", "globbed-word"))
     .find((touched) => touched !== null) ?? null;
   // A typed line that may rebind a command name (`hash -p /bin/rm cat`, an
   // alias, a function, `PATH`, a loader variable) may run anything under a

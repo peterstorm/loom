@@ -23,18 +23,18 @@ describe("each piece of a shell word says how the shell expands it", () => {
     ["a fused short option's value is embedded", "-o/x*", embedded("/x*")],
     ["a piece a quoted argument separates is embedded", "'rm -rf /x*'", embedded("/x*")],
   ])("%s", (_label, word, piece) => {
-    expect(wordPieces(word, "shell-word")).toContainEqual(piece);
+    expect(wordPieces(word, "globbed-word")).toContainEqual(piece);
   });
 
   it("a text that is both a globbed and an embedded piece stays globbed", () => {
     // `/x` is the `NAME=` value (globbed) and a piece the `=` separates (embedded).
-    const pieces = wordPieces("NAME=/x", "shell-word") ?? [];
+    const pieces = wordPieces("NAME=/x", "globbed-word") ?? [];
     expect(pieces.filter((piece) => piece.text === "/x")).toEqual([globbed("/x")]);
   });
 
   it("a word whose views are unbounded has no pieces the guard can judge", () => {
     const braces = Array.from({ length: 17 }, (_, index) => `{a${index},b${index}}`).join("");
-    expect(wordPieces(braces, "shell-word")).toBeNull();
+    expect(wordPieces(braces, "globbed-word")).toBeNull();
   });
 });
 
@@ -70,7 +70,7 @@ describe("origin decides how far a piece reaches, never which text may name a pa
   it("every text a token of code yields, the same word in a shell command yields too", () => {
     fc.assert(
       fc.property(WORD, (word) => {
-        const shell = wordPieces(word, "shell-word");
+        const shell = wordPieces(word, "globbed-word");
         const code = wordPieces(word, "code");
         if (shell === null) return;
         expect(code).not.toBeNull();
