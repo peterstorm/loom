@@ -28,9 +28,11 @@ import { gunzipSync } from "node:zlib";
 import { match } from "ts-pattern";
 import { projectContextPacket, type ContextProjectionInput } from "./context-packet-projection";
 import { parseStandaloneReviewerContextPacketV3, withStoredSectionBytes, type SectionBlobLookup } from "./context-packets";
+import { refuseRead, type ContextRead } from "./context-read-refusal";
 import { sha256Bytes } from "./digest";
 import { parseArtifactDigest, type ArtifactDigest, type DomainResult } from "./orchestration-contract";
 import { hasExactPlainKeys, isRecord } from "./plain-record";
+import { safeIoCause } from "./safe-io-cause";
 
 /** How the reader must decode the retained predecessor packet — explicit, never guessed. */
 export type PredecessorArchivePurpose = "v1-v2" | "standalone-successor";
@@ -186,24 +188,27 @@ export type PredecessorArchiveSelection = Readonly<{ kind: "none" }> | Predecess
 /**
  * Split reader arguments into the projection's own arguments and the archive
  * selection. `--archive` and `--archive-purpose` come together exactly once
- * each, or not at all.
+ * each, or not at all. A regular flag without a value stays regular: the
+ * projection's grammar refuses it, in the order the command was typed.
  */
 export function parsePredecessorArchiveArguments(args: readonly string[]):
-  DomainResult<Readonly<{ regular: readonly string[]; selection: PredecessorArchiveSelection }>, string> {
+  ContextRead<Readonly<{ regular: readonly string[]; selection: PredecessorArchiveSelection }>> {
   const regular: string[] = [];
   const archive = new Map<string, string>();
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index], value = args[index + 1];
-    if (value === undefined) return { ok: false, error: "missing reader argument" };
-    if (key === "--archive" || key === "--archive-purpose") {
-      if (archive.has(key)) return { ok: false, error: "duplicate archive selection" };
-      archive.set(key, value);
-    } else regular.push(key, value);
+    if (key !== "--archive" && key !== "--archive-purpose") {
+      regular.push(...args.slice(index, index + 2));
+      continue;
+    }
+    if (value === undefined) return refuseRead("selection", `${key} has no value`);
+    if (archive.has(key)) return refuseRead("selection", `${key} is given twice`);
+    archive.set(key, value);
   }
   if (archive.size === 0) return { ok: true, value: { regular, selection: { kind: "none" } } };
   const label = archive.get("--archive"), purpose = archive.get("--archive-purpose");
   if (label === undefined || !isPurpose(purpose)) {
-    return { ok: false, error: "archive requires exact label and explicit --archive-purpose v1-v2 or standalone-successor" };
+    return refuseRead("selection", "archive requires exact label and explicit --archive-purpose v1-v2 or standalone-successor");
   }
   return { ok: true, value: { regular, selection: { kind: "archive", label, purpose } } };
 }
@@ -230,30 +235,19 @@ export type PublishedPacketFile = Readonly<{
  */
 export type ResolvePublishedPacket = (reference: PublishedPacketReference) => DomainResult<PublishedPacketFile, string>;
 
-/**
- * Why an archive read is refused. `decoder-failed` carries a decoder's own
- * thrown error (fatal UTF-8, JSON, gunzip), so a shell that surfaces only the
- * error class keeps reporting the decoder's class; every other refusal is
- * `refused`. Neither grants authority.
- */
-export type ArchivedPredecessorRefusal = Readonly<
-  | { kind: "refused"; message: string }
-  | { kind: "decoder-failed"; message: string; cause: unknown }
->;
+/** A retained archive that cannot be used: the packet's fault, never the command's. */
+const archiveRefused = (message: string) => refuseRead("packet", message);
+/** The same for a decoder's own throw (fatal UTF-8, JSON, gunzip), of which only the error class is named. */
+const decoderFailed = (message: string, cause: unknown) => archiveRefused(`${message} (${safeIoCause(cause)})`);
+const fromRecordRefusal = (refusal: PredecessorArchiveRefusal) => refusal.kind === "expansion-failed"
+  ? decoderFailed(refusal.message, refusal.cause) : archiveRefused(refusal.message);
 
-type ArchiveRead<T> = DomainResult<T, ArchivedPredecessorRefusal>;
-const archiveRefused = <T>(message: string): ArchiveRead<T> => ({ ok: false, error: { kind: "refused", message } });
-const fromRecordRefusal = <T>(refusal: PredecessorArchiveRefusal): ArchiveRead<T> => ({ ok: false,
-  error: refusal.kind === "expansion-failed"
-    ? { kind: "decoder-failed", message: refusal.message, cause: refusal.cause }
-    : { kind: "refused", message: refusal.message } });
-
-/** Exact bytes as fatal UTF-8 JSON; a decoder's own throw is retained as the cause. */
-function decodeJsonBytes(bytes: Uint8Array, subject: string): ArchiveRead<unknown> {
+/** Exact bytes as fatal UTF-8 JSON. */
+function decodeJsonBytes(bytes: Uint8Array, subject: string): ContextRead<unknown> {
   try {
     return { ok: true, value: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown };
   } catch (cause) {
-    return { ok: false, error: { kind: "decoder-failed", message: `${subject} is not UTF-8 JSON`, cause } };
+    return decoderFailed(`${subject} is not UTF-8 JSON`, cause);
   }
 }
 
@@ -268,10 +262,10 @@ type ExpandedPredecessor =
   | Readonly<{ encoding: "gzip-base64"; bytes: Uint8Array }>;
 
 function expandRetainedEncoding(retained: PredecessorArchiveRecord, purpose: PredecessorArchivePurpose,
-  resolveReference: ResolvePublishedPacket): ArchiveRead<ExpandedPredecessor> {
+  resolveReference: ResolvePublishedPacket): ContextRead<ExpandedPredecessor> {
   if (retained.encoding === "published-packet-reference") {
     // Decode purpose is explicit on both sides and must agree, never guessed.
-    if (retained.purpose !== purpose) return archiveRefused("invalid explicit predecessor reference");
+    if (retained.purpose !== purpose) return refuseRead("selection", `this predecessor is read with --archive-purpose ${retained.purpose}`);
     // The reference pins the predecessor's packet FILE bytes; its sections
     // resolve from the predecessor run's own blob store.
     const predecessor = resolveReference(retained);
@@ -289,7 +283,7 @@ function expandRetainedEncoding(retained: PredecessorArchiveRecord, purpose: Pre
  * blob lookup (each restored section is re-hashed by the packet parser). An
  * inline archive's bytes are decoded as they are, exactly as issued.
  */
-function predecessorRecord(expanded: ExpandedPredecessor, verified: Uint8Array): ArchiveRead<unknown> {
+function predecessorRecord(expanded: ExpandedPredecessor, verified: Uint8Array): ContextRead<unknown> {
   if (expanded.encoding === "gzip-base64") return decodeJsonBytes(verified, "expanded predecessor archive");
   const decoded = decodeJsonBytes(verified, "published predecessor packet");
   if (!decoded.ok) return decoded;
@@ -303,7 +297,7 @@ const ARCHIVED_IDENTITY = ["requestId", "digest", "role", "requiredSkill"] as co
 type ArchivedIdentity = Readonly<Record<(typeof ARCHIVED_IDENTITY)[number], string>>;
 
 /** The identity fields of an archived predecessor packet, as the strings the projection binds. */
-function archivedIdentity(prior: unknown): ArchiveRead<ArchivedIdentity> {
+function archivedIdentity(prior: unknown): ContextRead<ArchivedIdentity> {
   const field = (key: string): unknown => typeof prior === "object" && prior !== null ? (prior as Record<string, unknown>)[key] : undefined;
   const missing = ARCHIVED_IDENTITY.find((key) => typeof field(key) !== "string");
   if (missing !== undefined) return archiveRefused(`archived predecessor packet lacks a string ${missing}`);
@@ -325,25 +319,21 @@ function archivedIdentity(prior: unknown): ArchiveRead<ArchivedIdentity> {
  * port. Only then is the predecessor projected, under the identity it
  * retains: that identity is DATA inside the independently selected outer
  * section, never authority for issuance or capture, and the predecessor's
- * decode purpose is the explicit selection's. Refusal order is fixed: outer
- * purpose, outer identity (naming the outer projection's own refusal), outer
- * contract, label, record decode, record shape, expansion, byte identity,
+ * decode purpose is the explicit selection's. Refusal order is fixed: the outer
+ * projection's own refusal, outer purpose, outer contract, label, record decode, record shape, expansion, byte identity,
  * predecessor record decode and section restore, retained identity,
  * predecessor projection.
  */
 export function projectArchivedPredecessor(outer: unknown, input: ContextProjectionInput,
   selection: PredecessorArchiveRead,
-  archive: Readonly<{ bounds: PredecessorArchiveBounds; resolveReference: ResolvePublishedPacket }>): ArchiveRead<unknown> {
-  const notSuccessor = "archive requires exact successor packet identity";
-  if (input.purpose !== "standalone-successor") return archiveRefused(notSuccessor);
+  archive: Readonly<{ bounds: PredecessorArchiveBounds; resolveReference: ResolvePublishedPacket }>): ContextRead<unknown> {
   const outerIndex = projectContextPacket(outer, { ...input, selection: { kind: "index", offset: 0, limit: 32 } });
-  // The outer projection's own refusal (integrity, digest or identity
-  // mismatch) is named, so an operator can tell which check failed.
-  if (!outerIndex.ok) return archiveRefused(`${notSuccessor}: ${outerIndex.error}`);
+  if (!outerIndex.ok) return outerIndex;
+  if (input.purpose !== "standalone-successor") return refuseRead("selection", "only a successor packet retains predecessors, and this packet is not one");
   const packet = parseStandaloneReviewerContextPacketV3(outer);
   if (!packet.ok) return archiveRefused(packet.error.message);
   const section = packet.value.variableContext.find((row) => row.label === selection.label && row.label.startsWith("predecessor-context:"));
-  if (section === undefined) return archiveRefused("archive label is absent");
+  if (section === undefined) return refuseRead("selection", `the packet retains no predecessor ${selection.label}`);
   const decoded = decodeJsonBytes(Uint8Array.from(section.bytes), "retained predecessor archive");
   if (!decoded.ok) return decoded;
   const retained = parsePredecessorArchiveRecord(decoded.value, archive.bounds);
@@ -358,5 +348,7 @@ export function projectArchivedPredecessor(outer: unknown, input: ContextProject
   if (!identity.ok) return identity;
   const projected = projectContextPacket(prior.value, { ...input, ...identity.value,
     purpose: selection.purpose === "standalone-successor" ? "standalone-successor" : undefined });
-  return projected.ok ? projected : archiveRefused(projected.error);
+  // The predecessor's identity is its own, so the one thing the agent can have
+  // got wrong is what it appended: the archive's purpose or the selection.
+  return projected.ok || projected.error.fault === "packet" ? projected : refuseRead("selection", projected.error.message);
 }

@@ -27,7 +27,7 @@ describe("the CLI value-is-a-flag rule", () => {
       expect(section.ok).toBe(!flag);
       const projection = parseContextProjectionArguments(["--packet", "/abs/packet.json", "--request", "r", "--digest", "d",
         "--role", "role", "--skill", "skill", "--section", token]);
-      expect(projection.ok ? "accepted" : projection.error).toBe(flag
+      expect(projection.ok ? "accepted" : projection.error.message).toBe(flag
         ? `reader argument --section requires a value; ${token} looks like another flag`
         : "accepted");
     }));

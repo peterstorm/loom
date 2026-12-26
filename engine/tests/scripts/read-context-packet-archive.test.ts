@@ -4,7 +4,7 @@
  * expansion rules (`projectArchivedPredecessor`, with a plain in-memory
  * published-packet port) are unit-tested in tests/core/predecessor-archive.test.ts;
  * these pin the shell's wiring — the real stored-packet adapter, every refusal
- * exits 1 with no stdout naming exactly its cause class, and the success
+ * exits 1 with no stdout naming whose fault it is, and the success
  * projection is the retained predecessor packet's own index.
  */
 import { afterAll, describe, expect, it } from "vitest";
@@ -13,6 +13,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { buildReviewerContextPacket, buildStandaloneReviewerContextPacketV3, encodeByteSection, type ByteSection } from "../../src/core/context-packets";
+import type { ContextReadFault } from "../../src/core/context-read-refusal";
 import { sha256Bytes } from "../../src/core/digest";
 import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import { parseRequestId, type RequestId } from "../../src/core/orchestration-contract";
@@ -54,12 +55,12 @@ function successorRetaining(retained: string): string[] {
 
 const read = (args: readonly string[]) => spawnSync("bun", [SCRIPT, ...args], { encoding: "utf8" });
 const archive = (purpose = "v1-v2", label = LABEL) => ["--archive", label, "--archive-purpose", purpose];
-/** Exit 1, no stdout, and the bounded stderr naming exactly the refusal's cause class. */
-const refused = (args: readonly string[], causeClass = "Error") => {
+/** Exit 1, no stdout, and one line of stderr naming whose fault the refusal is. */
+const refused = (args: readonly string[], fault: ContextReadFault) => {
   const result = read(args);
   expect(result.status, result.stdout).toBe(1);
   expect(result.stdout).toBe("");
-  expect(result.stderr).toMatch(new RegExp(`^Context Packet read failed \\(${causeClass}\\): .* No authority granted\\.\\n$`));
+  expect(result.stderr).toMatch(new RegExp(`^Context Packet read failed \\(${fault}\\): .* No authority granted\\.\\n$`));
   return result.stderr;
 };
 
@@ -87,33 +88,33 @@ describe("read-context-packet --archive", { timeout: 60_000 }, () => {
     ["an absent label", archive("v1-v2", `${LABEL}:attempt-2`)],
     ["a label outside the predecessor namespace", archive("v1-v2", "notes")],
   ])("refuses %s", (_name, extra) => {
-    refused([...successorRetaining(reference()), ...extra]);
+    refused([...successorRetaining(reference()), ...extra], "selection");
   });
 
   // The record-level refusal rules are pinned at their seam
   // (projectArchivedPredecessor in tests/core/predecessor-archive.test.ts).
-  // Here: one refusal per surfaced cause class, plus the production
+  // Here: what a decoder's own error class adds to the line, plus the production
   // published-packet adapter's own file bound (a reference shorter than its
   // file is refused by the bounded read itself).
   it.each([
-    ["an unsupported encoding", reference({ encoding: "zstd" }), "Error"],
-    ["a reference whose length differs", reference({ byteLength: predecessorBytes.length - 1 }), "Error"],
-    ["a gzip archive declaring fewer bytes than it expands to", gzipArchive({ byteLength: predecessorBytes.length - 1 }), "RangeError"],
-    ["a retained record that is not JSON", "not json", "SyntaxError"],
-  ])("refuses %s", (_name, retained, causeClass) => {
-    refused([...successorRetaining(retained), ...archive()], causeClass);
+    ["an unsupported encoding", reference({ encoding: "zstd" }), "unsupported predecessor encoding"],
+    ["a reference whose length differs", reference({ byteLength: predecessorBytes.length - 1 }), "unreadable"],
+    ["a gzip archive declaring fewer bytes than it expands to", gzipArchive({ byteLength: predecessorBytes.length - 1 }), "(RangeError)"],
+    ["a retained record that is not JSON", "not json", "(SyntaxError)"],
+  ])("refuses %s", (_name, retained, cause) => {
+    expect(refused([...successorRetaining(retained), ...archive()], "packet")).toContain(cause);
   });
 
   it("refuses an archive selected against a packet read without the successor purpose", () => {
     const flags = successorRetaining(reference());
-    refused([...flags.slice(0, -2), ...archive()]);
+    refused([...flags.slice(0, -2), ...archive()], "command");
   });
 
   it("refuses retained bytes changed after issuance", () => {
     const flags = successorRetaining(reference());
     writeFileSync(predecessorPath, Buffer.concat([predecessorBytes.subarray(0, -1), Buffer.from(" ")]));
     try {
-      refused([...flags, ...archive()]);
+      refused([...flags, ...archive()], "packet");
     } finally {
       writeFileSync(predecessorPath, predecessorBytes);
     }

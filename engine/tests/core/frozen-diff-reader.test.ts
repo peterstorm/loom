@@ -31,10 +31,10 @@ const DIFF = freezeDiff({ baseRevision: "base", headRevision: "head", files: [
 
 const EMPTY_SOURCE = value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, renderStandaloneFrozenSource("head", [])));
 
-function fixture() {
+function fixture(frozen = DIFF) {
   const root = canonicalTempDir("loom-diff-reader-");
   roots.push(root);
-  const diff = value(encodeByteSection(STANDALONE_FROZEN_DIFF_SECTION, JSON.stringify(DIFF)));
+  const diff = value(encodeByteSection(STANDALONE_FROZEN_DIFF_SECTION, JSON.stringify(frozen)));
   const packet = value(buildReviewerContextPacket({ requestId: value(parseRequestId("request:diff-reader")), role: "code-reviewer",
     requiredSkill: "none", fixedContext: [EMPTY_SOURCE, diff], variableContext: [] }, REVIEWER_PROTOCOL_V2));
   const path = join(root, "packet.json");
@@ -82,6 +82,18 @@ describe("frozen diff reader pages", () => {
     expect(run([...args, "--diff", "src/big.ts", "--file", "src/big.ts"]).status).toBe(1);
     // Other selections keep their unchanged 4096-unit page.
     expect(run([...args, "--section", "standalone-frozen-source", "--limit", "4097"]).status).toBe(1);
+  });
+
+  it("tells a page too large to print to ask for less, and a smaller page of the same text is read", () => {
+    const controls = freezeDiff({ baseRevision: DIFF.baseRevision, headRevision: DIFF.headRevision, files: [
+      { path: "src/controls.txt", base: { kind: "absent" }, head: { kind: "text", text: "\u0001".repeat(FROZEN_DIFF_PAGE_UNITS) } }] });
+    const { args } = fixture(controls);
+    const refused = run([...args, "--diff", "src/controls.txt"]);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("failed (selection): the page exceeds the output bound");
+    expect(refused.stderr).toContain("--limit");
+    const smaller = run([...args, "--diff", "src/controls.txt", "--limit", "4096"]);
+    expect(smaller.status, smaller.stderr).toBe(0);
   });
 
   it("indexes the frozen diff section without rendering its text", () => {
