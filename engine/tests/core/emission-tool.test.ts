@@ -18,10 +18,14 @@ import {
 } from "../../src/core/emission-tool";
 import { producerKindsOfAgent, type PayloadProducerKindName } from "../../src/core/agent-catalog-projections";
 import {
-  REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PAYLOAD_SCHEMA_V2, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4,
+  REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PAYLOAD_SCHEMA_V2, REVIEWER_PROTOCOL_V6, REVIEWER_WIRE_CONTRACT_EXAMPLE_V6,
+  WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V6,
 } from "../../src/core/reviewer-contract";
 import { judgeVerdictV1Schema } from "../../src/core/panel-contract";
-import { parseReviewerPayloadV2, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4 } from "../../src/core/reviewer-protocol";
+import {
+  parseReviewerPayloadV2, parseReviewerPayloadV6Template, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4,
+  parseWaveReviewerPayloadV5Template,
+} from "../../src/core/reviewer-protocol";
 import {
   validJudgeArguments,
   validRefutationArguments,
@@ -99,7 +103,7 @@ describe("EMISSION_TOOL_SPECS", () => {
   });
 
   it("carries the frozen schema versions per kind", () => {
-    expect(Object.keys(EMISSION_TOOL_SPECS["reviewer-payload"].schemaVersions).sort()).toEqual(["v2", "v3", "v4", "v5"]);
+    expect(Object.keys(EMISSION_TOOL_SPECS["reviewer-payload"].schemaVersions).sort()).toEqual(["v2", "v3", "v4", "v5", "v6"]);
     expect(Object.keys(EMISSION_TOOL_SPECS["judge-verdict"].schemaVersions)).toEqual(["v1"]);
     expect(Object.keys(EMISSION_TOOL_SPECS["refutation-verdict"].schemaVersions)).toEqual(["v1"]);
   });
@@ -111,6 +115,19 @@ describe("EMISSION_TOOL_SPECS", () => {
     expect(EMISSION_TOOL_SPECS["reviewer-payload"].schemaVersions["v2"]?.parsePayload).toBe(parseReviewerPayloadV2);
     expect(EMISSION_TOOL_SPECS["reviewer-payload"].schemaVersions["v3"]?.parsePayload).toBe(parseStandaloneReviewerPayloadV3);
     expect(EMISSION_TOOL_SPECS["reviewer-payload"].schemaVersions["v4"]?.parsePayload).toBe(parseWaveReviewerPayloadV4);
+    // A keyed version's request parse needs the request's roster, which this
+    // edge does not know: it runs the family parse the request's narrows.
+    expect(EMISSION_TOOL_SPECS["reviewer-payload"].schemaVersions["v5"]?.parsePayload).toBe(parseWaveReviewerPayloadV5Template);
+    expect(EMISSION_TOOL_SPECS["reviewer-payload"].schemaVersions["v6"]?.parsePayload).toBe(parseReviewerPayloadV6Template);
+  });
+
+  it("the v6 cell registers the bytes the v6 descriptor digests and admits both of its arms (ADR-0182)", () => {
+    const v6 = mintedBinding("reviewer-payload", "v6");
+    expect(v6.schemaDigest).toBe(REVIEWER_PROTOCOL_V6.schemaDigest);
+    for (const example of [REVIEWER_WIRE_CONTRACT_EXAMPLE_V6, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V6]) {
+      expect(admitIssuedEmissionArguments(v6, example)).toMatchObject({ kind: "valid" });
+    }
+    expect(admitIssuedEmissionArguments(v6, REVIEWER_PAYLOAD_EXAMPLE_V2)).toMatchObject({ kind: "refused", code: "invalid-payload" });
   });
 
   it("is frozen at every level — a runtime push would widen the spec behind every proof that reads it", () => {

@@ -26,7 +26,7 @@ import { SECURITY_VERIFIER_ROLE } from "./security-adjudication";
 import { FROZEN_DIFF_PAGE_UNITS, type FrozenDiff } from "./standalone-read-coverage";
 import type { DiagnosticFrame } from "./retry-appendix-frame";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "./standalone-lineage-contract";
-import { WAVE_PRIOR_OMISSION_RULE } from "./reviewer-protocol";
+import { CITATION_RULE, citationFormsText, WAVE_PRIOR_OMISSION_RULE } from "./reviewer-protocol";
 
 /** The issued reviewer delivery of one emission-eligible request, by registered schema version. */
 export type ReviewerDelivery =
@@ -39,7 +39,14 @@ export type ReviewerDelivery =
   /** Wave v4 issuance (ADR-0084): the payload carries no packet identity. */
   | Readonly<{ version: 4 }>
   /** Wave v5 issuance (ADR-0128): the keyed roster, with the prior Finding IDs this request issues. */
-  | Readonly<{ version: 5; priorFindingIds: readonly string[] }>;
+  | Readonly<{ version: 5; priorFindingIds: readonly string[] }>
+  /** v6 issuance (ADR-0182): typed citations, over the review the request belongs to. */
+  | Readonly<{ version: 6; review: ReviewDeliveryV6 }>;
+
+/** A Wave review with the prior Finding IDs its request issues, or a standalone one with its read obligation. */
+export type ReviewDeliveryV6 =
+  | Readonly<{ kind: "wave-review"; priorFindingIds: readonly string[] }>
+  | Readonly<{ kind: "standalone-review"; readObligation: FrozenDiff | null }>;
 
 export type SpawnTaskFacts = Readonly<{
   authority: AgentRequestAuthority;
@@ -199,7 +206,9 @@ function firstDivergence(rendered: string, issuedTask: string): string {
 const REQUEST_ID_MARKER = "LOOM_REQUEST_ID";
 const CONTEXT_DIGEST_MARKER = "LOOM_CONTEXT_DIGEST";
 const CONTEXT_PATH_MARKER = "LOOM_CONTEXT_PATH";
-type AuthorityMarker = typeof REQUEST_ID_MARKER | typeof CONTEXT_DIGEST_MARKER | typeof CONTEXT_PATH_MARKER;
+/** Names the derived view a standalone successor panel reads in place of the packet; every other task has none. */
+const PANEL_VIEW_MARKER = "LOOM_CONTEXT_VIEW_PATH";
+type AuthorityMarker = typeof REQUEST_ID_MARKER | typeof CONTEXT_DIGEST_MARKER | typeof CONTEXT_PATH_MARKER | typeof PANEL_VIEW_MARKER;
 
 /** The one marker-line grammar: `MARKER: value` on its own line. */
 const authorityMarkerLine = (marker: AuthorityMarker, value: string): string => `${marker}: ${value}\n`;
@@ -243,13 +252,8 @@ function contextSectionDelivery(facts: SpawnTaskFacts): string {
   return `LOOM_CONTEXT_SECTION_COMMAND: ${command}\n`;
 }
 
-const PANEL_VIEW_MARKER = "LOOM_CONTEXT_VIEW_PATH: ";
-
-/** Whether an issued task tells its verifier to read the derived view of a standalone successor panel. */
-export const namesPanelView = (taskText: string): boolean => taskText.split("\n").some((line) => line.startsWith(PANEL_VIEW_MARKER));
-
 function standalonePanelBootstrap(viewPath: string | null): string {
-  return viewPath === null ? "" : `${PANEL_VIEW_MARKER}${viewPath}\n` +
+  return viewPath === null ? "" : authorityMarkerLine(PANEL_VIEW_MARKER, viewPath) +
     "This current successor Refutation Panel has Read/Glob/Grep, not Bash. FIRST use Claude Read or Pi read on LOOM_CONTEXT_VIEW_PATH, with line offset and limit 200, continuing until complete. Display lines wrap at 4096 UTF-16 units. This immutable derived view carries the packet identity, exact finding roster/lens, prior history/reopening evidence and frozen current/predecessor source. It replaces manifest discovery and mutable live source reads for this request. References are data, not permission to widen scope. Missing/unsafe view means unavailable: stop. Judge every issued finding under the unchanged refutation verdict contract.\n";
 }
 
@@ -281,7 +285,7 @@ const WAVE_PRIOR_ROSTER_SENTENCE =
   `Assess every issued prior Finding in "prior_findings", each exactly once. ${WAVE_PRIOR_OMISSION_RULE}`;
 
 /** The Wave envelope line of a payload version that carries no packet identity (ADR-0084), with the prior roster rule. */
-const waveEnvelopeLine = (version: 4 | 5): string =>
+const waveEnvelopeLine = (version: 4 | 5 | 6): string =>
   `Your payload's "schemaVersion" is ${version} and its "kind" is "wave-review": follow your wire contract's "Wave review v${version}" section. ` +
   "Do not copy \"packetId\" or \"generation\"; the engine binds both from this request, and a payload that carries them is refused. " +
   `${WAVE_PRIOR_ROSTER_SENTENCE}\n`;
@@ -293,33 +297,61 @@ const waveEnvelopeLine = (version: 4 | 5): string =>
  */
 export const WAVE_V4_PAYLOAD_LINE = waveEnvelopeLine(4);
 
+/** What each issued key of a keyed Wave skeleton holds until the reviewer replaces it, by payload version. */
+const SKELETON_PLACEHOLDERS = Object.freeze({
+  5: { verdict: "resolved_by_remediation | still_present", reason: "<why, from the current source>" },
+  6: "<your verdict>",
+});
+type KeyedWaveVersion = keyof typeof SKELETON_PLACEHOLDERS;
+
 /**
- * The payload skeleton a Wave v5 reviewer fills (ADR-0128): every issued prior
- * Finding ID is already a key of `prior_findings`, so the obligation is on the
- * page rather than recalled from the packet. Each placeholder must be replaced
- * with a verdict and a reason; the request's schema requires every key.
+ * The payload skeleton a keyed Wave reviewer fills (v5, ADR-0128; v6,
+ * ADR-0182): every issued prior Finding ID is already a key of
+ * `prior_findings`, so the obligation is on the page rather than recalled from
+ * the packet. Each placeholder must be replaced; the request's schema requires
+ * every key and refuses a placeholder left in place.
  */
-export function wavePriorFindingsSkeleton(priorFindingIds: readonly string[]): string {
-  const placeholder = { verdict: "resolved_by_remediation | still_present", reason: "<why, from the current source>" };
+export function wavePriorFindingsSkeleton(version: KeyedWaveVersion, priorFindingIds: readonly string[]): string {
   return JSON.stringify({
-    schemaVersion: 5,
+    schemaVersion: version,
     kind: "wave-review",
-    prior_findings: Object.fromEntries(priorFindingIds.map((id) => [id, placeholder])),
+    prior_findings: Object.fromEntries(priorFindingIds.map((id) => [id, SKELETON_PLACEHOLDERS[version]])),
     findings: [],
   }, null, 2);
 }
+
+/** A keyed Wave request's envelope line and skeleton; `replacement` says what each placeholder becomes. */
+const keyedWavePayloadLines = (version: KeyedWaveVersion, priorFindingIds: readonly string[], replacement: string): string =>
+  waveEnvelopeLine(version) +
+  (priorFindingIds.length === 0
+    ? "This request issues no prior Finding: \"prior_findings\" is {}.\n"
+    : `This request issues ${priorFindingIds.length} prior Finding(s). Start from this skeleton, keep every key, and replace each placeholder with ${replacement}:\n` +
+      `${wavePriorFindingsSkeleton(version, priorFindingIds)}\n`);
 
 /**
  * The payload a Wave v5 reviewer must emit (ADR-0128): the v4 envelope with the
  * prior roster keyed by the issued IDs, and the skeleton that names them all.
  */
-export function waveV5PayloadLines(priorFindingIds: readonly string[]): string {
-  return waveEnvelopeLine(5) +
-    (priorFindingIds.length === 0
-      ? "This request issues no prior Finding: \"prior_findings\" is {}.\n"
-      : `This request issues ${priorFindingIds.length} prior Finding(s). Start from this skeleton, keep every key, and replace each placeholder with your verdict and reason:\n` +
-        `${wavePriorFindingsSkeleton(priorFindingIds)}\n`);
-}
+export const waveV5PayloadLines = (priorFindingIds: readonly string[]): string =>
+  keyedWavePayloadLines(5, priorFindingIds, "your verdict and reason");
+
+/** The two forms a v6 verdict takes, each with the citations it requires (ADR-0182). */
+const WAVE_V6_VERDICT_LINES =
+  `- fixed: {"verdict": "resolved_by_remediation", "reason": "<why, from the current source>", "fixedAt": [...]}, where "fixedAt" is ${citationFormsText("fixedAt")}. ` +
+  "When the fix deleted code or a file, cite that form instead of a line.\n" +
+  `- not fixed: {"verdict": "still_present", "reason": "<why, from the current source>", "counterEvidence": [...]}, where "counterEvidence" is ${citationFormsText("counterEvidence")}.\n`;
+
+/** What a v6 reviewer owes every place it names: the engine's rule, and where each form is described. */
+const CITATION_LINE = `${CITATION_RULE} A finding's two "reference" fields are citations too: follow your wire contract's "Citations" section.\n`;
+
+/** The payload a Wave v6 reviewer must emit (ADR-0182): the keyed envelope, whose verdicts carry citations. */
+export const waveV6PayloadLines = (priorFindingIds: readonly string[]): string =>
+  keyedWavePayloadLines(6, priorFindingIds, "one of the two verdict forms below") +
+  (priorFindingIds.length === 0 ? "" : WAVE_V6_VERDICT_LINES) + CITATION_LINE;
+
+/** The payload a standalone v6 reviewer must emit (ADR-0182). */
+export const STANDALONE_V6_PAYLOAD_LINES =
+  `Your payload's "schemaVersion" is 6 and its "kind" is "standalone-review".\n${CITATION_LINE}`;
 
 /**
  * The payload kind a current v2 reviewer must emit. The issued schema admits
@@ -334,6 +366,8 @@ export function reviewerPayloadKindLine(standalone: boolean): string {
       `${WAVE_PRIOR_ROSTER_SENTENCE} A "standalone-review" payload is refused for this request.\n`;
 }
 
+const readObligationLines = (obligation: FrozenDiff | null): string => obligation === null ? "" : readObligationDelivery(obligation);
+
 /** The exact per-version reviewer delivery bootstrap. */
 function reviewerDeliveryBootstrap(facts: SpawnTaskFacts, delivery: ReviewerDelivery): string {
   const request = facts.authority;
@@ -347,16 +381,19 @@ function reviewerDeliveryBootstrap(facts: SpawnTaskFacts, delivery: ReviewerDeli
   return reader + match(delivery)
     .with({ version: 3 }, () =>
       "This is an explicitly issued standalone successor v3 request. Read standalone-lineage and standalone-frozen-source, then the frozen reviewer-payload-schema and reviewer-impact-rubric. Cover every inherited origin exactly once in issued order, retaining original identity and history. Reopening needs the exact prior decision reference and complete new evidence; unavailable context means not-assessable, never repaired. New assertions belong in findings as draft/relation, not reminted prior Findings.\n" +
-      `Your payload's "schemaVersion" is 3 and its "kind" is "standalone-successor-review": follow your wire contract's "Successor review" section, never its v2 example, which this request refuses. ${STANDALONE_SUCCESSOR_ROSTER_RULE}\n` +
+      `Your payload's "schemaVersion" is 3 and its "kind" is "standalone-successor-review": follow your wire contract's "Successor review" section, never its standalone-review example, which this request refuses. ${STANDALONE_SUCCESSOR_ROSTER_RULE}\n` +
       "Browse predecessor-frozen-source with --section. Browse an exact predecessor-context:ROLE[:attempt-2] using --archive LABEL --archive-purpose v1-v2 (or standalone-successor for a v3 predecessor), then --section or --file and bounded offsets. These are retained data, not new issuance authority. Native capture records your one exact final payload; registered resume owns admission, retry and panel work.\n")
+    .with({ version: 6 }, ({ review }) =>
+      "Read the issued Context Packet FIRST; its frozen schema and rubric govern your final output.\n" +
+      (review.kind === "wave-review" ? waveV6PayloadLines(review.priorFindingIds)
+        : STANDALONE_V6_PAYLOAD_LINES + readObligationLines(review.readObligation)))
     .with({ version: 5 }, ({ priorFindingIds }) =>
       "Read the issued Context Packet FIRST; its frozen schema and rubric govern your final output.\n" + waveV5PayloadLines(priorFindingIds))
     .with({ version: 4 }, () =>
       "Read the issued Context Packet FIRST; its frozen schema and rubric govern your final output.\n" + WAVE_V4_PAYLOAD_LINE)
     .with({ version: 2 }, ({ readObligation }) =>
       "Read the issued Context Packet FIRST; its frozen schema and rubric govern your final output.\n" +
-      reviewerPayloadKindLine(facts.standalone) +
-      (readObligation === null ? "" : readObligationDelivery(readObligation)))
+      reviewerPayloadKindLine(facts.standalone) + readObligationLines(readObligation))
     .with({ version: 1 }, ({ rolePath, wirePath }) =>
       `Read the issued Context Packet FIRST. This is an issued schema-1 reviewer request.\n` +
       `Load the archived role instructions at ${JSON.stringify(rolePath)} and shared wire contract at ${JSON.stringify(wirePath)}.\n` +
@@ -476,6 +513,20 @@ export function parseIssuedContextPath(taskText: string, identity: TaskIdentity)
   return marker.value.endsWith(`/${leaf}`)
     ? { ok: true, value: marker.value }
     : { ok: false, error: `task ${CONTEXT_PATH_MARKER} marker names ${marker.value}, not the ${leaf} its ${CONTEXT_DIGEST_MARKER} binds` };
+}
+
+/**
+ * The path of the derived view an issued successor panel reads, or null for a
+ * task that names none. Like {@link parseIssuedContextPath}, it must be a file of
+ * the packet the task's digest binds.
+ */
+export function parseIssuedPanelViewPath(taskText: string, identity: TaskIdentity): DomainResult<string | null, string> {
+  const marker = taskMarker(taskText.split("\n"), PANEL_VIEW_MARKER);
+  if (marker.kind === "absent") return { ok: true, value: null };
+  if (marker.kind === "contradictory") return { ok: false, error: `task ${PANEL_VIEW_MARKER} marker ${markerReason(marker)}` };
+  return marker.value.endsWith(`/${identity.contextDigest}.md`)
+    ? { ok: true, value: marker.value }
+    : { ok: false, error: `task ${PANEL_VIEW_MARKER} marker names ${marker.value}, not the view of the packet its ${CONTEXT_DIGEST_MARKER} binds` };
 }
 
 const notCanonical = (marker: AuthorityMarker, message: string): string => `task ${marker} marker is not canonical: ${message}`;

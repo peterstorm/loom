@@ -1,25 +1,33 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createAgyTestEnv } from "../fixtures/agy-test-env";
 import { writeFakeAgy } from "../fixtures/fake-agy";
 import {
-  buildAgyArgs,
-  defaultTimeoutMs,
+  agyStepOf,
+  agyWorkerArgs,
+  agyWorkerResult,
   findGlobalAgyHookEntries,
   findWorkspaceHookEntries,
-  normalizeAgyOutput,
-  parseDurationMs,
   runAgyWorker,
   stripWorkspaceAgentHooks,
   type AgyProgress,
+  type AgyWorkerRequest,
 } from "../../../pi/agy-worker";
 import {
   AGY_WORKER_RECEIPT_DIR_ENV,
   AGY_WORKER_RECEIPT_TOKEN_ENV,
 } from "../../../pi/agy-worker-boundary";
+import { CLI_LIMITS, type CliProcessEnd } from "../../../pi/cli-process";
 
 const env = createAgyTestEnv();
+
+/** A process that ended by itself, having printed `events`. */
+const ended = (events: readonly unknown[], over: Partial<CliProcessEnd> = {}): CliProcessEnd => ({
+  stdout: events.map((event) => typeof event === "string" ? event : JSON.stringify(event)).join("\n"),
+  stderr: "", exitCode: 0, exitSignal: null, spawnError: null, stopped: null, ...over,
+});
+const resultEvent = (result: Record<string, unknown>) => ({ event: "result", result });
 
 const tempDir = (): string => env.tempDir();
 const setTestEnv = (key: string, value: string | undefined): void => env.setEnv(key, value);
@@ -27,203 +35,84 @@ const setTestEnv = (key: string, value: string | undefined): void => env.setEnv(
 afterEach(() => env.cleanup());
 
 describe("agy worker pure parsing", () => {
-  it("parses agy duration strings and derives outer deadlines", () => {
-    expect(parseDurationMs("45s")).toBe(45_000);
-    expect(parseDurationMs("1.5m")).toBe(90_000);
-    expect(parseDurationMs("2h")).toBe(7_200_000);
-    expect(parseDurationMs("250ms")).toBe(250);
-    expect(parseDurationMs("0s")).toBe(0);
-    expect(parseDurationMs("soon")).toBeNull();
-    expect(defaultTimeoutMs("60s")).toBe(75_000);
-    expect(defaultTimeoutMs("0s")).toBe(600_000);
-    expect(defaultTimeoutMs("invalid")).toBe(150_000);
-  });
-
-  it("builds the pinned stream-json headless worker command", () => {
-    const defaults = buildAgyArgs({ prompt: "do it" });
-    expect(defaults).toEqual([
+  it("builds a command that is sandboxed and never skips permissions", () => {
+    const request = { prompt: "do it", model: "gemini-test", effort: "medium", agent: "loom-agy-readonly", settingsPath: "/tmp/settings.json" };
+    const common = [
       "-p", "do it",
       "--output-format", "stream-json",
-      "--print-timeout", "60s",
-      "--model", "gemini-4-hydrogen-low",
-      "--effort", "low",
-      "--dangerously-skip-permissions",
-      "--disable-slash-commands",
-    ]);
-
-    const custom = buildAgyArgs({
-      prompt: "custom",
-      model: "gemini-test",
-      effort: "medium",
-      agent: "loom-agy-readonly",
-      printTimeout: "5s",
-      schema: "{}",
-      settingsPath: "/tmp/agy-worker-settings.json",
-      skipPermissions: false,
-      disableSlashCommands: false,
-      sandbox: true,
-      extraArgs: ["--add-dir", "/tmp"],
-    });
-    expect(custom).toEqual([
-      "-p", "custom",
-      "--output-format", "stream-json",
-      "--print-timeout", "5s",
+      "--print-timeout", "0s",
       "--model", "gemini-test",
       "--effort", "medium",
       "--agent", "loom-agy-readonly",
-      "--settings", "/tmp/agy-worker-settings.json",
-      "--json-schema", "{}",
-      "--sandbox",
-      "--add-dir", "/tmp",
-    ]);
+      "--settings", "/tmp/settings.json",
+    ];
+    expect(agyWorkerArgs({ ...request, schema: null })).toEqual([...common, "--disable-slash-commands", "--sandbox"]);
+    expect(agyWorkerArgs({ ...request, schema: "{}" })).toEqual([...common, "--json-schema", "{}", "--disable-slash-commands", "--sandbox"]);
   });
 
-  it("normalizes a stream-json success with progress, usage and structured output", () => {
-    const stdout = [
-      JSON.stringify({ event: "init", conversation_id: "conv-1", init: { model: "gemini-4-hydrogen-low" } }),
-      JSON.stringify({
-        event: "step_update",
-        step_update: {
-          conversation_id: "conv-1",
-          step_index: 1,
-          step_type: "tool",
-          state: "DONE",
-          tool_name: "run_command",
-          duration_seconds: 0.5,
-          subagent_info: {
-            subagents: [{ type_name: "reviewer", role: "code-review", conversation_id: "child-1" }],
-          },
-        },
+  it("reads a success: the last result, the model, the usage and the structured answer", () => {
+    const result = agyWorkerResult(ended([
+      { event: "init", conversation_id: "conv-0", init: { model: "gemini-4-hydrogen-low" } },
+      "not json", "[]", "",
+      resultEvent({ status: "ERROR", error: "an earlier try" }),
+      resultEvent({
+        conversation_id: "conv-1", status: "SUCCESS", response: "OK", duration_seconds: 2, num_turns: 3, structured_output: { answer: 42 },
+        usage: { input_tokens: 10, output_tokens: 4, thinking_tokens: 2, cache_read_tokens: 6, total_tokens: 14 },
       }),
-      "not json",
-      JSON.stringify({
-        event: "step_update",
-        step_update: { conversation_id: "conv-1", step_index: 2, step_type: "agent_response", state: "DONE", text_delta: "done" },
-      }),
-      JSON.stringify({
-        event: "result",
-        result: {
-          conversation_id: "conv-1",
-          status: "SUCCESS",
-          response: "OK",
-          duration_seconds: 2,
-          num_turns: 3,
-          usage: {
-            input_tokens: 10,
-            output_tokens: 4,
-            thinking_tokens: 2,
-            cache_read_tokens: 6,
-            total_tokens: 14,
-          },
-          structured_output: { answer: 42 },
-        },
-      }),
-    ].join("\n");
-
-    const result = normalizeAgyOutput({ outputFormat: "stream-json", stdout, exitCode: 0 });
-    expect(result.backend).toBe("agy");
-    expect(result.outcome).toBe("success");
-    expect(result.ok).toBe(true);
-    expect(result.status).toBe("SUCCESS");
-    expect(result.model).toBe("gemini-4-hydrogen-low");
-    expect(result.conversationId).toBe("conv-1");
-    expect(result.response).toBe("OK");
-    expect(result.structuredOutput).toEqual({ answer: 42 });
-    expect(result.usage).toEqual({
-      inputTokens: 10,
-      outputTokens: 4,
-      thinkingTokens: 2,
-      cacheReadTokens: 6,
-      totalTokens: 14,
-    });
-    expect(result.durationSeconds).toBe(2);
-    expect(result.numTurns).toBe(3);
-    expect(result.deniedActions).toBeNull();
-    expect(result.malformedLines).toHaveLength(1);
-    expect(result.malformedLines[0]?.line).toBe(3);
-    expect(result.progress.map((entry) => entry.kind)).toEqual(["init", "step", "step", "result"]);
-    expect(result.progress[1]).toMatchObject({
-      kind: "step",
-      toolName: "run_command",
-      durationSeconds: 0.5,
-      subagents: [{ typeName: "reviewer", role: "code-review", conversationId: "child-1" }],
+    ]));
+    expect(result).toEqual({
+      outcome: "success", model: "gemini-4-hydrogen-low", conversationId: "conv-1", response: "OK", structuredOutput: { answer: 42 },
+      usage: { input: 10, output: 4, cacheRead: 6, cacheWrite: 0, cost: 0, contextTokens: 14, turns: 3 },
+      error: null, tools: [], reported: true, blame: null, stderr: "",
     });
   });
 
-  it("classifies headless soft-denial as failure even though agy exits 0", () => {
-    const stdout = JSON.stringify({
-      event: "result",
-      result: {
-        conversation_id: "conv-denied",
-        status: "SUCCESS",
-        response: "",
-        denied_actions: [{ action: "command", display_name: "Bash" }],
-      },
-    });
-    const result = normalizeAgyOutput({ stdout, exitCode: 0 });
-    expect(result.outcome).toBe("soft_denied");
-    expect(result.ok).toBe(false);
-    expect(result.deniedActions).toHaveLength(1);
-    expect(result.response).toBe("");
+  it("falls back to what each event alone says about the model and the conversation", () => {
+    expect(agyWorkerResult(ended([resultEvent({ status: "SUCCESS", response: "x", model: "m" })]))).toMatchObject({ model: "m", conversationId: null, structuredOutput: null });
+    expect(agyWorkerResult(ended([{ event: "init", conversation_id: "conv-0" }]))).toMatchObject({ model: null, conversationId: "conv-0", usage: { input: 0, turns: 0 } });
   });
 
-  it("classifies print_timeout and outer timeout as timeout", () => {
-    const printTimeout = normalizeAgyOutput({
-      stdout: JSON.stringify({
-        event: "result",
-        result: { status: "ERROR", error: "timed out", finished_reason: "print_timeout" },
-      }),
-      exitCode: 3,
-    });
-    expect(printTimeout.outcome).toBe("timeout");
-    expect(printTimeout.finishedReason).toBe("print_timeout");
-    expect(printTimeout.error).toBe("timed out");
-
-    const outer = normalizeAgyOutput({
-      stdout: JSON.stringify({
-        event: "result",
-        result: { status: "SUCCESS", response: "late" },
-      }),
-      exitCode: null,
-      timedOut: true,
-    });
-    expect(outer.outcome).toBe("timeout");
-    expect(outer.timedOut).toBe(true);
-    expect(outer.error).toBe("agy worker exceeded outer timeout");
+  it("counts an answer that arrived, however the program ended after it", () => {
+    const answer = resultEvent({ status: "SUCCESS", response: "X" });
+    for (const over of [{ exitCode: 1 }, { exitCode: null, exitSignal: "SIGTERM" as const }, { exitCode: null, stopped: "deadline" as const }]) {
+      expect(agyWorkerResult(ended([answer], over))).toMatchObject({ outcome: "success", response: "X", error: null, blame: null });
+    }
   });
 
-  it("classifies malformed, missing and non-success outputs as errors", () => {
-    const missing = normalizeAgyOutput({ stdout: JSON.stringify({ event: "init" }), exitCode: 0 });
-    expect(missing.outcome).toBe("error");
-    expect(missing.error).toContain("no result event");
-
-    const spawnError = normalizeAgyOutput({ spawnError: "spawn agy ENOENT" });
-    expect(spawnError.outcome).toBe("error");
-    expect(spawnError.error).toBe("spawn agy ENOENT");
-
-    const nonzero = normalizeAgyOutput({
-      stdout: JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "X" } }),
-      exitCode: 1,
-    });
-    expect(nonzero.outcome).toBe("error");
-    expect(nonzero.ok).toBe(false);
-    expect(nonzero.error).toBe("agy exited with code 1");
-
-    const jsonBad = normalizeAgyOutput({ outputFormat: "json", stdout: "not json", exitCode: 0 });
-    expect(jsonBad.outcome).toBe("error");
-    expect(jsonBad.error).toContain("invalid JSON stdout");
+  it("tells each call it reported once, by its tool", () => {
+    const call = (step_index: number, tool_name: string, state: string) => ({ event: "step_update", step_update: { step_index, step_type: "tool", state, tool_name } });
+    expect(agyWorkerResult(ended([
+      call(1, "read_file", "ACTIVE"), call(1, "read_file", "DONE"), call(2, "read_file", "ERROR"), { event: "step_update", step_update: { step_index: 3, step_type: "agent_response" } }, call(4, "finish", "DONE"),
+    ])).tools).toEqual(["read_file", "read_file", "finish"]);
   });
 
-  it("normalizes json output without progress events", () => {
-    const result = normalizeAgyOutput({
-      outputFormat: "json",
-      stdout: JSON.stringify({ status: "SUCCESS", response: "JSON_OK", conversation_id: "conv-json" }),
-      exitCode: 0,
-    });
-    expect(result.outcome).toBe("success");
-    expect(result.ok).toBe(true);
-    expect(result.response).toBe("JSON_OK");
-    expect(result.progress).toEqual([]);
+  it.each<[string, readonly unknown[], Partial<CliProcessEnd>, string, string, "silence" | "program" | "run"]>([
+    ["a denial, though agy exits 0", [resultEvent({ status: "SUCCESS", response: "", denied_actions: [{ action: "command" }] })], {}, "soft-denied", "agy soft-denied one or more tool calls", "run"],
+    ["agy's own time limit", [resultEvent({ status: "ERROR", error: "timed out", finished_reason: "print_timeout" })], { exitCode: 3 }, "timed-out", "timed out", "run"],
+    ["agy's own time limit, unexplained", [resultEvent({ status: "ERROR", finished_reason: "print_timeout" })], { exitCode: 3 }, "timed-out", "agy finished with print_timeout", "run"],
+    ["our limit", [{ event: "init" }], { exitCode: null, stopped: "deadline" }, "timed-out", "agy worker exceeded outer timeout", "run"],
+    ["silence from the start", [resultEvent({ status: "ERROR", error: "x" })], { exitCode: null, stopped: "unanswered" }, "timed-out", "agy gave no answer in time", "silence"],
+    ["an abort, whatever came before it", [resultEvent({ status: "SUCCESS", response: "late" })], { stopped: "aborted" }, "aborted", "agy worker aborted", "run"],
+    ["an end before the model began", [{ event: "init" }], { exitCode: 2, stderr: "flags provided but not defined: -x\nUsage of agy:\n" }, "failed", "agy ended without a result event (exit 2): flags provided but not defined: -x", "program"],
+    ["an end after it began", [{ event: "step_update", step_update: { step_type: "agent_response" } }], { exitCode: null, exitSignal: "SIGSEGV" }, "failed", "agy ended without a result event (exit SIGSEGV): ", "run"],
+    ["a model it does not have", [resultEvent({ status: "ERROR", error: "invalid model selection (--model x)" })], { exitCode: 1 }, "failed", "invalid model selection (--model x)", "program"],
+    ["a program that is not there", [], { exitCode: null, spawnError: "spawn agy ENOENT" }, "failed", "spawn agy ENOENT", "program"],
+    ["an error without a word that exits badly", [resultEvent({ status: "ERROR" })], { exitCode: 1 }, "failed", "agy exited with code 1", "run"],
+    ["agy's own error", [resultEvent({ status: "ERROR", error: "agent failed" })], { exitCode: 1 }, "failed", "agent failed", "run"],
+    ["another status", [resultEvent({ status: "PAUSED" })], {}, "failed", "agy returned status PAUSED", "run"],
+    ["no status", [resultEvent({ error: "" })], {}, "failed", "agy returned status none", "run"],
+  ])("tells %s", (_name, events, over, outcome, error, blame) => {
+    expect(agyWorkerResult(ended(events, over))).toMatchObject({ outcome, error, blame });
+  });
+
+  it("shows a tool call once it starts, in Pi's words", () => {
+    const step = (over: Partial<Extract<AgyProgress, { kind: "step" }>>): AgyProgress =>
+      ({ kind: "step", stepIndex: 1, stepType: "tool", state: "ACTIVE", toolName: "read_file", toolParameters: { Path: "/a" }, ...over });
+    expect(agyStepOf(step({}))).toEqual({ name: "read", args: { path: "/a" } });
+    expect(agyStepOf(step({ toolName: "other", toolParameters: { x: 1 } }))).toEqual({ name: "other", args: { x: 1 } });
+    for (const none of [step({ toolName: "finish" }), step({ state: "DONE" }), step({ stepType: "agent_response" }), step({ toolName: null }), { kind: "result" } as const]) {
+      expect(agyStepOf(none)).toBeNull();
+    }
   });
 
   it("finds untrusted workspace hook and plugin entries without following policy", () => {
@@ -357,120 +246,50 @@ describe("agy workspace customization stripping", () => {
 });
 
 describe("agy worker shell", () => {
-  it("spawns agy, streams progress and normalizes the result", async () => {
+  const run = (mode: string, over: Partial<AgyWorkerRequest> = {}) => {
     const dir = tempDir();
-    const fake = writeFakeAgy(dir);
-    const log = join(dir, "agy-args.json");
-    const settingsPath = join(dir, "settings.json");
-    writeFileSync(settingsPath, "{}");
-    setTestEnv("FAKE_AGY_MODE", "success");
+    setTestEnv("FAKE_AGY_MODE", mode);
+    return runAgyWorker({
+      agyBin: writeFakeAgy(dir), prompt: "do the thing", cwd: dir, model: "gemini-test", effort: "low", agent: "loom-agy-readonly",
+      settingsPath: join(dir, "settings.json"), schema: null, extraEnv: {}, limits: CLI_LIMITS, onProgress: () => undefined, ...over,
+    });
+  };
+
+  it("spawns agy in the folder, tells its progress and reads the result", async () => {
+    const cwd = tempDir();
+    const log = join(cwd, "agy-args.json");
     setTestEnv("FAKE_AGY_LOG", log);
-
     const updates: AgyProgress[] = [];
-    const result = await runAgyWorker({
-      agyBin: fake,
-      prompt: "do the thing",
-      cwd: dir,
-      model: "gemini-test",
-      effort: "medium",
-      printTimeout: "5s",
-      schema: "{\"type\":\"object\"}",
-      settingsPath,
-      timeoutMs: 5_000,
-      onProgress: (progress) => updates.push(progress),
-    });
-
-    expect(result.outcome).toBe("success");
-    expect(result.ok).toBe(true);
-    expect(result.response).toBe("AGY_TOOL_OK\n");
-    expect(result.progress.map((entry) => entry.kind)).toEqual(["init", "step", "result"]);
-    expect(updates.map((entry) => entry.kind)).toEqual(["init", "step", "result"]);
-
-    const logged: unknown = JSON.parse(readFileSync(log, "utf8"));
-    expect(logged).toMatchObject({
-      cwd: realpathSync(dir),
-      args: expect.arrayContaining([
-        "do the thing",
-        "--model", "gemini-test",
-        "--effort", "medium",
-        "--print-timeout", "5s",
-        "--settings", settingsPath,
-        "--json-schema", "{\"type\":\"object\"}",
-      ]),
-    });
+    const result = await run("success", { cwd, onProgress: (progress) => updates.push(progress) });
+    expect(result).toMatchObject({ outcome: "success", response: "AGY_TOOL_OK\n" });
+    expect(updates.map((entry) => entry.kind)).toEqual(["step", "result"]);
+    expect(JSON.parse(readFileSync(log, "utf8"))).toMatchObject({ cwd, args: expect.arrayContaining(["do the thing", "gemini-test"]) });
   });
 
   it("merges extraEnv into the agy child environment without exposing the token in argv", async () => {
-    const dir = tempDir();
-    const fake = writeFakeAgy(dir);
-    const log = join(dir, "agy-env.json");
-    const receiptDir = tempDir();
-    const token = "a".repeat(64);
-    setTestEnv("FAKE_AGY_MODE", "success");
+    const log = join(tempDir(), "agy-env.json");
     setTestEnv("FAKE_AGY_LOG", log);
-
-    const result = await runAgyWorker({
-      agyBin: fake,
-      prompt: "env task",
-      cwd: dir,
-      extraEnv: {
-        [AGY_WORKER_RECEIPT_DIR_ENV]: receiptDir,
-        [AGY_WORKER_RECEIPT_TOKEN_ENV]: token,
-      },
-    });
-    expect(result.ok).toBe(true);
-    const logged = JSON.parse(readFileSync(log, "utf8")) as {
-      hasReceiptDir: boolean;
-      hasReceiptToken: boolean;
-      receiptTokenInArgs: boolean;
-    };
-    expect(logged).toMatchObject({
-      hasReceiptDir: true,
-      hasReceiptToken: true,
-      receiptTokenInArgs: false,
-    });
+    const result = await run("success", { extraEnv: { [AGY_WORKER_RECEIPT_DIR_ENV]: tempDir(), [AGY_WORKER_RECEIPT_TOKEN_ENV]: "a".repeat(64) } });
+    expect(result.outcome).toBe("success");
+    expect(JSON.parse(readFileSync(log, "utf8"))).toMatchObject({ hasReceiptDir: true, hasReceiptToken: true, receiptTokenInArgs: false });
   });
 
   it("surfaces soft-denied agy output from a real spawned process", async () => {
-    const dir = tempDir();
-    const fake = writeFakeAgy(dir);
-    setTestEnv("FAKE_AGY_MODE", "soft-denied");
-    const result = await runAgyWorker({ agyBin: fake, prompt: "deny", cwd: dir });
-    expect(result.outcome).toBe("soft_denied");
-    expect(result.ok).toBe(false);
-    expect(result.deniedActions).toHaveLength(1);
-    expect(result.stderr).toContain("jetski: no output produced");
+    expect(await run("soft-denied")).toMatchObject({ outcome: "soft-denied", stderr: expect.stringContaining("jetski: no output produced") });
   });
 
   it("kills a hung worker at the outer deadline and reports timeout", async () => {
-    const dir = tempDir();
-    const fake = writeFakeAgy(dir);
-    setTestEnv("FAKE_AGY_MODE", "sleep");
-    const result = await runAgyWorker({ agyBin: fake, prompt: "sleep", cwd: dir, timeoutMs: 150 });
-    expect(result.outcome).toBe("timeout");
-    expect(result.timedOut).toBe(true);
-    expect(result.error).toBe("agy worker exceeded outer timeout");
+    expect(await run("sleep", { limits: { ...CLI_LIMITS, totalMs: 150 } })).toMatchObject({ outcome: "timed-out", blame: "run", error: "agy worker exceeded outer timeout" });
   });
 
   it("reports spawn failures as errors without throwing", async () => {
-    const dir = tempDir();
-    const result = await runAgyWorker({ agyBin: join(dir, "missing-agy"), prompt: "x", cwd: dir });
-    expect(result.outcome).toBe("error");
-    expect(result.ok).toBe(false);
-    expect(result.error).toContain("ENOENT");
+    expect(await run("success", { agyBin: join(tempDir(), "missing-agy") })).toMatchObject({ outcome: "failed", error: expect.stringContaining("ENOENT"), stderr: expect.stringContaining("ENOENT") });
   });
 
   it("refuses to spawn when the caller signal is already aborted", async () => {
-    const dir = tempDir();
-    const fake = writeFakeAgy(dir);
-    const log = join(dir, "never-written.json");
+    const log = join(tempDir(), "never-written.json");
     setTestEnv("FAKE_AGY_LOG", log);
-    const controller = new AbortController();
-    controller.abort();
-    const result = await runAgyWorker({ agyBin: fake, prompt: "x", cwd: dir, signal: controller.signal });
-    expect(result.outcome).toBe("error");
-    expect(result.error).toBe("agy worker aborted");
-    expect(result.progress).toEqual([]);
-    expect(() => readFileSync(log)).toThrow();
+    expect(await run("success", { signal: AbortSignal.abort() })).toMatchObject({ outcome: "aborted", error: "agy worker aborted" });
+    expect(existsSync(log)).toBe(false);
   });
 });

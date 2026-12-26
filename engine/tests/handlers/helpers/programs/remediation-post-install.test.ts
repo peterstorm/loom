@@ -1,6 +1,7 @@
 import { captureReviewedTranscript } from "../../../fixtures/read-coverage";
 import { spawnSync } from "node:child_process";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
+import { standalonePayload } from "../../../fixtures/cited-review";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,7 +61,7 @@ async function completedReviewFixture() {
   };
   const source = openRunDirectory(runsRoot, sourceRun);
   if (!source.ok) throw new Error(source.error.message);
-  const transcript = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+  const transcript = standalonePayload();
   for (const { authority } of action.requests) {
     const captured = await captureReviewedTranscript(source.value, authority, [...Buffer.from(transcript)]);
     if (!captured.ok) throw new Error(captured.error.message);

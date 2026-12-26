@@ -219,16 +219,24 @@ export type BriefFinding = Readonly<{
   agent: string;
 }> & (LegacyDraftFinding | CurrentDraftFinding);
 
-function projectCurrentFinding(taskId: string, finding: Extract<Finding, { protocolVersion: 2 }>): BriefFinding {
+/** A brief Finding of the current reviewer protocols, whose draft is kept as exact data. */
+export type CurrentBriefFinding = Extract<BriefFinding, { protocolVersion: CurrentDraftFinding["protocolVersion"] }>;
+
+/** A stored Finding of the current reviewer protocols. */
+type CurrentFinding = Extract<Finding, { protocolVersion: CurrentDraftFinding["protocolVersion"] }>;
+
+function projectCurrentFinding(taskId: string, finding: CurrentFinding): CurrentBriefFinding {
   const { id: _id, agent, review_generation: _generation, review_packet_id: _packet, ...draft } = finding;
   return Object.freeze({ ...draft, id: waveFindingId(taskId, finding), taskId, agent });
 }
 
 /** Shared current projection; callers retain their distinct historical entry points. */
+export function projectFindingForPanel(taskId: string, finding: CurrentFinding): CurrentBriefFinding;
+export function projectFindingForPanel(taskId: string, finding: Finding): BriefFinding;
 export function projectFindingForPanel(taskId: string, finding: Finding): BriefFinding {
-  if (finding.protocolVersion === 2) {
+  if (finding.protocolVersion !== undefined) {
     const [copy] = parseStoredFindings([finding]);
-    if (copy === undefined || copy.protocolVersion !== 2) {
+    if (copy?.protocolVersion === undefined) {
       throw new Error("current panel projection requires a valid Finding");
     }
     return projectCurrentFinding(taskId, copy);
@@ -309,10 +317,10 @@ export function buildStandaloneFindingBrief(source: {
   return buildFindingBrief(1, [{ id: STANDALONE_REVIEW_SUBJECT, wave: 1, findings: source.findings }]);
 }
 
-/** Exact current entry parser shared by artifact and persistent authority readers. */
+/** Exact current entry parser shared by artifact and persistent authority readers. The stored-Finding parse decides which versions exist. */
 export function parseCurrentBriefFinding(raw: unknown): ParseResult<BriefFinding> {
   try {
-    if (!isRecord(raw) || raw.protocolVersion !== 2 ||
+    if (!isRecord(raw) || raw.protocolVersion === undefined ||
         Object.keys(raw).some((key) => ![
           "protocolVersion", "id", "taskId", "agent", "severity", "file", "line", "claim", "basis", "reason",
         ].includes(key))) return fail(["current Finding must be an exact versioned data record"]);
@@ -323,9 +331,9 @@ export function parseCurrentBriefFinding(raw: unknown): ParseResult<BriefFinding
     }
     const { taskId: _task, id: _id, ...draft } = raw;
     const [finding] = parseStoredFindings([{ ...draft, id: id.slice(taskId.length + 1) }]);
-    return finding?.protocolVersion === 2
-      ? ok(projectCurrentFinding(taskId, finding))
-      : fail(["current Finding draft or nested basis is malformed"]);
+    return finding?.protocolVersion === undefined
+      ? fail(["current Finding draft or nested basis is malformed"])
+      : ok(projectCurrentFinding(taskId, finding));
   } catch {
     return fail(["current Finding could not be safely inspected"]);
   }

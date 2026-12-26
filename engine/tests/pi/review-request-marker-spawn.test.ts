@@ -28,6 +28,7 @@ import { startStandaloneFacade } from "../../src/handlers/helpers/programs/stand
 import { createRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { readPiRouteGateFacts, resolveEmissionEnvironment } from "../../src/utils/emission-environment";
 import { expectedPiAgentDefinition } from "../../src/utils/render-pi-agent";
+import { EMPTY_TREE } from "../fixtures/facade-parent";
 import { httpRouteProbe } from "../../src/utils/route-endpoint";
 import loomPiExtension from "../../../pi/extension";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -78,6 +79,7 @@ async function emitToPiParent(handle: RunDirHandle, action: FacadeAction, bindin
     probe: httpRouteProbe(),
     output: { stdout: (text) => { stdout.push(text); }, stderr: () => {} },
     reviewRequestExpanders: REVIEW_REQUEST_EXPANDING_HARNESSES,
+    observeTree: EMPTY_TREE,
   };
   expect(await emitRunAction(handle, action, emission)).toEqual({ kind: "allow" });
   const printed: unknown = JSON.parse(stdout.join(""));

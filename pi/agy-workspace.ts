@@ -6,10 +6,10 @@
  * workspace hook, plugin, MCP, agent, rule, skill, workflow and prompt entries
  * are stripped from that disposable copy before the worker starts. The caller's
  * workspace is never mutated, and the worktree is removed whatever the worker
- * does.
+ * does. One that cannot be removed does not cost the worker's answer.
  */
 
-import { mkdirSync, realpathSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { RepositoryRelativePath } from "../engine/src/core/completion-suite";
 import { parseReviewPath } from "../engine/src/core/review-packet";
@@ -31,11 +31,13 @@ function resolveRunnerCwd(root: string, canonicalWorkspace: string, workspace: s
   return parsed.value;
 }
 
-function stripCustomizationsAlong(worktreeRoot: string, workerCwd: string): void {
+/** Strip every folder from `workerCwd` up to the root, and name what was taken, relative to the root. */
+function stripCustomizationsAlong(worktreeRoot: string, workerCwd: string): readonly string[] {
+  const removed: string[] = [];
   let directory = workerCwd;
   for (;;) {
-    stripWorkspaceAgentHooks(directory);
-    if (directory === worktreeRoot) return;
+    for (const entry of stripWorkspaceAgentHooks(directory)) removed.push(relative(worktreeRoot, join(directory, entry)).split(sep).join("/"));
+    if (directory === worktreeRoot) return Object.freeze(removed);
     const parent = dirname(directory);
     if (parent === directory || (parent !== worktreeRoot && !parent.startsWith(`${worktreeRoot}${sep}`))) {
       throw new Error(`refusing to strip agent hooks outside worktree: ${workerCwd}`);
@@ -44,10 +46,30 @@ function stripCustomizationsAlong(worktreeRoot: string, workerCwd: string): void
   }
 }
 
+/**
+ * Let every folder of the copy be emptied, following no link: one that nobody
+ * may write to in the operator's tree is copied like that, and would stay.
+ */
+function openFolders(directory: string): void {
+  chmodSync(directory, 0o700);
+  for (const entry of readdirSync(directory, { withFileTypes: true })) if (entry.isDirectory()) openFolders(join(directory, entry.name));
+}
+
+/** The disposable copy a worker runs in. */
+export type AgyWorkspace = Readonly<{
+  workerCwd: string;
+  worktreeRoot: string;
+  /** The files and folders of the repository that were left out of it, by their path below the root. */
+  stripped: readonly string[];
+}>;
+
+/** What `use` gave, and why the copy is still there when it could not be removed afterwards. */
+export type AgyWorkspaceUse<T> = Readonly<{ value: T; leftover: string | null }>;
+
 export async function withAgyWorkerWorkspace<T>(
   workspace: string,
-  use: (workerCwd: string, worktreeRoot: string) => Promise<T>,
-): Promise<T> {
+  use: (copy: AgyWorkspace) => Promise<T>,
+): Promise<AgyWorkspaceUse<T>> {
   const requested = resolve(workspace);
   let canonicalWorkspace: string;
   try {
@@ -59,15 +81,25 @@ export async function withAgyWorkerWorkspace<T>(
   const root = resolveCanonicalGitRepositoryRoot(canonicalWorkspace);
   if (!root.ok) throw workspaceError(workspace, describeWorkspaceFailure(root.error));
   const runnerCwd = resolveRunnerCwd(root.value, canonicalWorkspace, workspace);
+  const used: T[] = [];
   const isolated = await withIsolatedWorktree(
     { repositoryRoot: root.value, runnerCwd },
     async (worktreeRoot) => {
       const workerCwd = runnerCwd === "." ? worktreeRoot : join(worktreeRoot, ...runnerCwd.split("/"));
-      mkdirSync(workerCwd, { recursive: true });
-      stripCustomizationsAlong(worktreeRoot, workerCwd);
-      return await use(workerCwd, worktreeRoot);
+      try {
+        mkdirSync(workerCwd, { recursive: true });
+        const stripped = stripCustomizationsAlong(worktreeRoot, workerCwd);
+        used.push(await use(Object.freeze({ workerCwd, worktreeRoot, stripped })));
+      } finally {
+        try {
+          openFolders(worktreeRoot);
+        } catch {
+          // The removal that follows says what it could not take away.
+        }
+      }
     },
   );
-  if (!isolated.ok) throw workspaceError(workspace, isolated.error.detail);
-  return isolated.value;
+  // A failure after `use` gave its value is the removal's alone.
+  if (used.length === 0) throw workspaceError(workspace, isolated.ok ? "the worker gave no result" : isolated.error.detail);
+  return Object.freeze({ value: used[0], leftover: isolated.ok ? null : isolated.error.detail });
 }

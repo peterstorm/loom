@@ -79,7 +79,7 @@ printed and never retyped. Send one entry of its `spawnChunks` per message
 Claude Code and Pi capture each reviewer's final
 bytes themselves. On another harness, hand them to the engine with
 `helper orchestration submit`
-([standalone review: read coverage](../../docs/standalone-review.md#read-coverage-reviewer-protocol-v4)).
+([standalone review: read coverage](../../docs/standalone-review.md#read-coverage)).
 Then resume until `done`:
 
 ```bash
@@ -107,6 +107,10 @@ report its reason and read the refused attempts' transcripts. Tell the user what
 you found, and never call the review clean while one is unchecked.
 One that holds is fixed like any defect you find: name it in the plan's text,
 not as a Finding of the result.
+
+An action may also carry `treeChanges`: files that changed while its reviewers
+were out. Settle each one as `/review-pr` step 4 says before you edit or stage
+anything, so that a file a reviewer left never enters the fix.
 
 Take counts and Finding details from the engine's inspection, never from
 arithmetic of your own:

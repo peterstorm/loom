@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { standalonePayload } from "../fixtures/cited-review";
 import { authorityMarkedPrompt as markedPrompt, canonicalTaskIdentity } from "../fixtures/issued-task-identity";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
 import { parseAttemptSpawn } from "../../src/core/request-attempt";
@@ -299,7 +300,7 @@ describe("Claude PostToolUse spawn correlation through the session run binding",
 });
 
 describe("Claude SubagentStop capture through the session run binding", () => {
-  const payload = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+  const payload = standalonePayload();
 
   it("captures into the bound run whose correlator records the agent", async () => {
     const run = await stagedRun("capture", ["request:alpha:1"]);

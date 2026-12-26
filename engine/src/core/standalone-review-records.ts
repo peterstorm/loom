@@ -209,7 +209,7 @@ export function renderStandaloneReviewSummary(result: AdjudicatedStandaloneRevie
     ...rows.map(({ disposition, finding }) =>
       `| ${disposition} | ${summaryData(finding.id)} | ${summaryData(finding.agent)} | ${finding.severity} | ${summaryData({ file: finding.file, line: finding.line })} | ${summaryData(finding.claim)} |`),
     "",
-    ...rows.flatMap(({ finding }) => finding.protocolVersion !== 2 ? [] : [
+    ...rows.flatMap(({ finding }) => finding.protocolVersion === undefined ? [] : [
       `${summaryData(finding.id)} detail: ${summaryData(finding.severity === "critical"
         ? { basis: finding.basis } : { reason: finding.reason, basis: finding.basis })}`,
     ]),

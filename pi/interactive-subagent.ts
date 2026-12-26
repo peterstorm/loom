@@ -299,7 +299,7 @@ export async function runInteractiveSubagent(
     declared,
     parent,
     input.routing?.context ?? NO_ROUTING,
-    agentRoutingWorkload(policy.value),
+    { ...agentRoutingWorkload(policy.value), cliRefusal: "an interactive subagent is a Pi session" },
   );
   if (!resolved.ok) throw new Error(`Cannot route interactive Pi Agent: ${resolved.error.message}`);
   const effective = resolved.value;

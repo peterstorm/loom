@@ -260,7 +260,7 @@ function reviewPath(raw: unknown, path: string, code: DefectFamilyFailureCode): 
 }
 
 function cloneFinding(finding: Finding): Finding {
-  if (finding.protocolVersion === 2) {
+  if (finding.protocolVersion !== undefined) {
     const [copy] = parseStoredFindings([finding]);
     if (copy === undefined) throw new Error("source inventory requires valid current Finding authority");
     return copy;

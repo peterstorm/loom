@@ -23,7 +23,7 @@ import { REVIEWER_PAYLOAD_LIMITS } from "./reviewer-contract";
 import { looseObjects } from "./broken-json-reader";
 import { findingsEntryDraft, parseBoundedReviewerJson } from "./reviewer-protocol";
 import { isRecord } from "./plain-record";
-import { escapedByteLength, escapedPrefix } from "./json-escaped-bytes";
+import { escapedByteLength, escapedWithin, oneLine } from "./json-escaped-bytes";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 
 /** Where a refused attempt's finding points: a file, and its line when one was stated. A line without a file is no location. */
@@ -183,14 +183,6 @@ export function unansweredFindings(refused: Uint8Array, admitted: Uint8Array): U
   return unread ? Object.freeze({ kind: "unread", unreadable }) : null;
 }
 
-/** `text` cut to `budget` escaped bytes, ending in an ellipsis when it was cut. */
-function within(text: string, budget: number): string {
-  return escapedByteLength(text) <= budget ? text : `${escapedPrefix(text, budget - escapedByteLength("…"))}…`;
-}
-
-/** `text` on one line: control characters and runs of whitespace become one space. */
-export const oneLine = (text: string): string => text.replace(/[\p{Cc}\p{Cf}\p{Cs}\s]+/gu, " ").trim();
-
 /** One line of display text, its length capped. */
 function displayText(text: string): string {
   const flat = oneLine(text);
@@ -229,7 +221,7 @@ export function rejectedAttemptFindingsNote(findings: RejectedAttemptFindings): 
   if (findings.kind === "listed") return findingsList(findings, REJECTED_ATTEMPT_NOTE_BYTES);
   const list = findingsList(findings, REJECTED_ATTEMPT_NOTE_BYTES - QUOTED_TEXT_BYTES);
   const budget = REJECTED_ATTEMPT_NOTE_BYTES - [list, TEXT_NOTE_HEADER, TEXT_NOTE_TAIL].reduce((used, part) => used + escapedByteLength(part), 0);
-  return `${list}${TEXT_NOTE_HEADER}${within(findings.text, budget)}${TEXT_NOTE_TAIL}`;
+  return `${list}${TEXT_NOTE_HEADER}${escapedWithin(findings.text, budget)}${TEXT_NOTE_TAIL}`;
 }
 
 /**
@@ -263,12 +255,13 @@ function findingsList(findings: RejectedAttemptFindings, budget: number): string
 
 /** A diagnostic followed by its note, the diagnostic cut to {@link REFUSAL_DIAGNOSTIC_BYTES} when a note follows. */
 function withNote(diagnostic: string, note: string): string {
-  return note === "" ? diagnostic : `${within(diagnostic, REFUSAL_DIAGNOSTIC_BYTES)}${note}`;
+  return note === "" ? diagnostic : `${escapedWithin(diagnostic, REFUSAL_DIAGNOSTIC_BYTES)}${note}`;
 }
 
 /**
  * The issued reviewer protocol a refusal answers to: archived v1, current v2
- * (standalone review, and Wave review decoded as v2 or v4), or successor v3.
+ * (every standalone and Wave review whose packet is a schema-2 one, v2 to v6),
+ * or successor v3.
  */
 export type RefusalProtocolVersion = 1 | 2 | 3;
 

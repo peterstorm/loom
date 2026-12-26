@@ -2,6 +2,7 @@
 import { match } from "ts-pattern";
 import { parseContextPacket, parseStandaloneReviewerContextPacketV3, type ContextPacket, type StandaloneReviewerContextPacketV3 } from "./context-packets";
 import { boundDiagnosticMessage, boundedThrownCause, type DomainResult } from "./orchestration-contract";
+import { STANDALONE_FROZEN_SOURCE_SECTION } from "./standalone-frozen-source";
 import { parseWaveFrozenSource, WAVE_FROZEN_SOURCE_SECTION } from "./wave-frozen-source";
 import { FROZEN_DIFF_PAGE_UNITS, STANDALONE_FROZEN_DIFF_SECTION, frozenDiffPage, parseFrozenDiff } from "./standalone-read-coverage";
 import { isFlagToken } from "./cli-flag-token";
@@ -104,7 +105,7 @@ function attributed<T>(operation: string, message: string, step: () => T): T {
 
 function fileText(packet: ProjectedPacket, path: string): DomainResult<string, string> {
   const sections = [...packet.fixedContext, ...packet.variableContext].filter(({ label }) =>
-    label === "standalone-frozen-source" || label === WAVE_FROZEN_SOURCE_SECTION);
+    label === STANDALONE_FROZEN_SOURCE_SECTION || label === WAVE_FROZEN_SOURCE_SECTION);
   if (sections.length === 0) return failed("packet has no frozen source; use the section index for its supplied context");
   if (sections.length !== 1) return failed("packet has ambiguous frozen source sections");
   const section = sections[0];

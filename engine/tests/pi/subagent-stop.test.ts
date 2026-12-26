@@ -26,7 +26,6 @@ import {
 } from "../fixtures/held-spawn-batch";
 import { fsSessionRegistry } from "../../src/machine";
 import { dispatchPiSubagentStop, issuedGrantTokens, type PiSubagentStopPorts } from "../../../pi/subagent-stop";
-import { LOOM_AGY_WORKER_TOOL } from "../../../pi/agy-worker-tool";
 import { createPiParentSessions, type PiSpawnReservation } from "../../../pi/spawn-reservation";
 import { createTrustedReviewWitnesses } from "../../../pi/trusted-review-witness";
 import { piDurableClaimReleasePorts } from "../../../pi/spawn-claim-shell";
@@ -105,14 +104,14 @@ describe("dispatchPiSubagentStop — the reservation is owned before it is settl
   });
 });
 
-describe("dispatchPiSubagentStop — a loom_agy_worker single-result envelope", () => {
+describe("dispatchPiSubagentStop — a CLI backend's result in the subagent envelope", () => {
   it("settles the agy result shape through the same stop path and releases the reservation", async () => {
     const { parentSessions, ports } = await ownerHolding(reservationNaming(owner));
     const spy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       const response = await dispatchPiSubagentStop(
         {
-          toolName: LOOM_AGY_WORKER_TOOL,
+          toolName: "subagent",
           toolCallId,
           input: { agent: "code-reviewer", task: "Review the change" },
           content: [],

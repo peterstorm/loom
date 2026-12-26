@@ -32,6 +32,7 @@ import {
   type PolicyError,
 } from "./model-profiles";
 import { NO_BACKEND_OBSERVATION, type BackendObservation } from "./backend-availability";
+import { isCliBackend, issuedCliRefusal } from "./cli-backend";
 import { describeServedModelUnknown, type ServedModelUnknownCause } from "./served-model-cause";
 
 /** A parsed `provider/model` reference, as a value object (not a raw string). */
@@ -75,6 +76,8 @@ export type RoutingWorkload = Readonly<{
   workload: string;
   profile: string;
   agent: string;
+  /** Why no CLI backend (`core/cli-backend.ts`) can do this work, or null when they can. */
+  cliRefusal: string | null;
 }>;
 
 export type RoutedPiThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -180,6 +183,8 @@ export type RoutingPolicyError =
       cause: ServedModelUnknownCause;
       message: string;
     }>
+  /** The rule names one CLI backend, and that program cannot do this child's work. */
+  | Readonly<{ kind: "backend-unfit"; ruleId: string; target: string; provider: string; message: string }>
   /** Every backend of a `firstAvailable` list was skipped; `skipped` says why, in the order tried. */
   | Readonly<{
       kind: "no-backend-available";
@@ -671,13 +676,19 @@ function singleTargetBinding(
   }));
 }
 
+/** Why `provider` can never take this child's work, or null when it can: only a CLI backend is limited so. */
+const unfitReason = (provider: string, { cliRefusal }: RoutingWorkload): string | null => isCliBackend(provider) ? cliRefusal : null;
+
 /** Why `provider` cannot take a launch of `model` now, or null when it can. */
 function unavailableReason(
   { provider, model }: ModelRef,
   config: ModelRoutingConfig,
   served: ServedModels,
   { logins, outages }: BackendObservation,
+  workload: RoutingWorkload,
 ): string | null {
+  const unfit = unfitReason(provider, workload);
+  if (unfit !== null) return unfit;
   const outage = Object.hasOwn(outages, provider) ? outages[provider] : undefined;
   if (outage !== undefined) return `${outage.reason} (tried again after ${new Date(outage.until).toISOString()})`;
   if (isServedProvider(config, provider)) {
@@ -686,7 +697,8 @@ function unavailableReason(
     if (observed.kind === "unknown") return describeServedModelUnknown(provider, observed.cause);
     return observed.ref.model === model ? null : `${provider} serves ${observed.ref.model} now, not ${model}`;
   }
-  return Object.hasOwn(logins, provider) && logins[provider] ? null : `Pi has no saved login for provider '${provider}'`;
+  if (Object.hasOwn(logins, provider) && logins[provider]) return null;
+  return isCliBackend(provider) ? `${provider} is not installed or not signed in` : `Pi has no saved login for provider '${provider}'`;
 }
 
 /**
@@ -702,6 +714,7 @@ function firstAvailableBinding(
   config: ModelRoutingConfig,
   served: ServedModels,
   backends: BackendObservation,
+  workload: RoutingWorkload,
 ): RoutingPolicyResult<EffectivePiBinding> {
   const { first, off } = backends.session;
   const ordered = [...entries.filter((entry) => entry.name === first), ...entries.filter((entry) => entry.name !== first)];
@@ -719,7 +732,7 @@ function firstAvailableBinding(
         : bound.error.message);
       continue;
     }
-    const reason = unavailableReason(bound.value, config, served, backends);
+    const reason = unavailableReason(bound.value, config, served, backends, workload);
     if (reason === null) return bound;
     skip(entry, reason);
   }
@@ -803,17 +816,30 @@ export function resolveEffectivePiBindingFromParent(
   if (rule.use.kind === "parent") return ok(Object.freeze({ ...parent }));
   if (rule.use.kind === "declared") return ok(declaredEffective);
   const target = config.targets[rule.use.target];
-  return target.kind === "first-available"
-    ? firstAvailableBinding(rule.id, rule.use.target, target.entries, parent, config, routing.served, routing.backends ?? NO_BACKEND_OBSERVATION)
-    : singleTargetBinding(rule.id, rule.use.target, target, parent, routing.served);
+  if (target.kind === "first-available") {
+    return firstAvailableBinding(rule.id, rule.use.target, target.entries, parent, config, routing.served, routing.backends ?? NO_BACKEND_OBSERVATION, workload);
+  }
+  const unfit = unfitReason(target.provider, workload);
+  if (unfit === null) return singleTargetBinding(rule.id, rule.use.target, target, parent, routing.served);
+  return err({
+    kind: "backend-unfit",
+    ruleId: rule.id,
+    target: rule.use.target,
+    provider: target.provider,
+    message: `routing rule ${rule.id} sends agent ${workload.agent} to ${target.provider}, which cannot do its work: ${unfit}`,
+  });
 }
 
 /** The workload Pi's `subagent` launcher routes every spawned child under. */
 const SUBAGENT_WORKLOAD = "subagent";
 
-/** The workload the launcher matches rules against for a Loom Agent: its bare catalog name and its profile. */
+/**
+ * The workload the launcher matches rules against for a Loom Agent: its bare
+ * catalog name and its profile. Loom routes a launch only for work it issues, so
+ * `cliRefusal` is the answer for an issued request.
+ */
 export const agentRoutingWorkload = ({ agent, profile }: AgentPolicy): RoutingWorkload =>
-  Object.freeze({ workload: SUBAGENT_WORKLOAD, profile, agent });
+  Object.freeze({ workload: SUBAGENT_WORKLOAD, profile, agent, cliRefusal: issuedCliRefusal(agent) });
 
 /** One Agent's launch under a routing context: its catalog binding and the binding Pi actually launches. */
 export type AgentLaunchBinding = Readonly<{ declared: PiBinding; effective: EffectivePiBinding }>;
@@ -844,16 +870,18 @@ export function resolveAgentLaunchBinding(agent: unknown, routing: PiRoutingCont
 
 /**
  * The binding `agent`'s generated Pi definition holds, which `render-pi` and
- * the generated-agent validator share: its launch binding, except where a
- * `firstAvailable` list decides that. A list's route changes whenever a backend
- * goes down or comes back, so a definition that held it would soon be refused as
- * stale. It keeps the declared binding, and the launcher passes the route itself.
+ * the generated-agent validator share: its launch binding, except where only the
+ * launch can tell. A `firstAvailable` list's route changes whenever a backend goes
+ * down or comes back, so a definition that held it would soon be refused as stale.
+ * A CLI backend is no model of Pi's, and whether it fits depends on the task. Both
+ * keep the declared binding, and the launcher passes the route itself.
  */
 export function resolveAgentDefinitionBinding(agent: unknown, routing: PiRoutingContext): LaunchBindingResult {
   const { config } = routing;
   if (config === null) return resolveAgentLaunchBinding(agent, routing);
+  const settledAtLaunch = (target: RoutingTarget): boolean => target.kind === "first-available" || isCliBackend(target.provider);
   const rules = config.rules.map((rule): RoutingRule =>
-    rule.use.kind === "named" && config.targets[rule.use.target].kind === "first-available"
+    rule.use.kind === "named" && settledAtLaunch(config.targets[rule.use.target])
       ? Object.freeze({ ...rule, use: Object.freeze({ kind: "declared" as const }) })
       : rule);
   return resolveAgentLaunchBinding(agent, { ...routing, config: { ...config, rules } });

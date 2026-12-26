@@ -16,7 +16,9 @@ import { z } from "zod";
 import { readStoredCredential } from "./pi-auth-store";
 import { readSecretJsonFile } from "./secret-json-file";
 import { parseConfigValueReference, templateVariables } from "../core/pi-config-value";
+import { isCliBackend } from "../core/cli-backend";
 import type { ModelRef } from "../core/model-routing";
+import { isCliSignedIn } from "./cli-login";
 import {
   decideRouteReachability,
   distinctRoutes,
@@ -97,9 +99,15 @@ export type SavedLoginLookup = Readonly<{ ok: true; saved: boolean }> | Readonly
 /**
  * Whether Pi holds a saved login for `provider`: a credential `auth.json` stores
  * or a key `models.json` declares. Neither is resolved or sent. A key read from
- * the environment is not a saved login, here or in the subagent launcher.
+ * the environment is not a saved login, here or in the subagent launcher. A CLI
+ * backend keeps its own login, which Pi does not know of.
  */
-export function readSavedLogin(agentDir: string, provider: string): SavedLoginLookup {
+export function readSavedLogin(
+  agentDir: string,
+  provider: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): SavedLoginLookup {
+  if (isCliBackend(provider)) return { ok: true, saved: isCliSignedIn(provider, env) };
   const stored = readStoredCredential(agentDir, provider);
   if (!stored.ok) return stored;
   if (stored.credential !== null) return { ok: true, saved: true };

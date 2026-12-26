@@ -607,6 +607,20 @@ export function verificationBriefText(input: Readonly<{
   }));
 }
 
+const briefAuditSchema = z.object({ audit: z.object({ target: z.string().min(1), commit: z.string().min(1) }) });
+
+/** The audited repository and revision a brief section's text names: the source its verifier must be able to read. */
+export function parseBriefAudit(text: string): DomainResult<BriefAudit, string> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return failure("the verification brief is not one JSON object");
+  }
+  const parsed = parseWire(briefAuditSchema, raw);
+  return parsed.ok ? success(parsed.value.audit) : failure(describeViolations(parsed.error));
+}
+
 // --- The verifier's result (D2) and per-brief admission ---
 
 const describeViolations = (violations: readonly VerdictViolation[]): string =>

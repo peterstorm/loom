@@ -270,12 +270,15 @@ export type EngineRevisionPin =
   | Readonly<{ schemaVersion: 1; kind: "self-hosted" }>;
 export type {
   AcceptedReviewAuthority,
+  CitedDraftFinding,
+  CitedPriorFindingAssessment,
   CurrentAcceptedReviewAuthority,
   CurrentDraftFinding,
   CurrentReviewRun,
   CurrentReviewRunEvidence,
   CurrentReviewRunSlotAuthority,
   DraftFinding,
+  EngineCompletedAssessment,
   Finding,
   FindingIdentity,
   FindingResolution,
@@ -303,6 +306,7 @@ export type {
   ReviewRunSlotAuthority,
   SlotBoundReviewRunEvidence,
   UnboundReviewRunEvidence,
+  UncitedDraftFinding,
 } from "./core/findings-shape";
 
 export interface RecoveredArtifactWriteEvidence {

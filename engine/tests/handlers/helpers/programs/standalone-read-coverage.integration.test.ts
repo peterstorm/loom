@@ -18,6 +18,7 @@ import {
 import { capturePiSubagentResult } from "../../../../../pi/review-capture";
 import { piSpawnRosterId } from "../../../../../pi/tool-input";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
+import { standalonePayload } from "../../../fixtures/cited-review";
 import { git } from "../../../fixtures/git-repository";
 import { disposeFixturePiSessions, fixturePiEnvironment, withFixturePiSession as inDirectory } from "../../../fixtures/pi-session";
 import { captureReviewedTranscript, frozenDiffReaderPages } from "../../../fixtures/read-coverage";
@@ -29,7 +30,7 @@ import { value } from "../../../fixtures/parse-result";
  * submission and admission treat the observation.
  */
 const cli = fileURLToPath(new URL("../../../../src/cli.ts", import.meta.url));
-const EMPTY = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+const EMPTY = standalonePayload();
 const roots: string[] = [];
 afterEach(() => {
   disposeFixturePiSessions();
@@ -147,8 +148,8 @@ describe("standalone read obligation", () => {
   it("names a coverage-refused attempt's findings in its retry, after the coverage problem (ADR-0110)", async () => {
     const root = repository({ "src/a.ts": ["a\n", "b\n"] });
     const { handle, requests } = await start(root, "run.unobservable-findings", ["src/a.ts"]);
-    const reported = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [
-      { severity: "advisory", file: "src/a.ts", line: 1, claim: "the kept advisory", reason: "clearer" }] });
+    const reported = standalonePayload([
+      { severity: "advisory", file: "src/a.ts", line: 1, claim: "the kept advisory", reason: "clearer" }]);
     for (const [index, { authority }] of requests.entries()) {
       value(await handle.recordHarnessCorrelator({ schemaVersion: 1, harness: "claude", nativeId: `native-${index}`,
         requestId: authority.requestId, role: authority.role, attempt: authority.attempt }));

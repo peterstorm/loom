@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PI_SUBAGENT_ENV } from "../../../pi/subagent-process";
 import { piGrantedAgentId } from "../../../pi/write-grant";
+import { isRecord } from "../../src/core/plain-record";
 import { parseReportSummary } from "../../src/core/structured-test-report";
 import type { VerificationPolicy } from "../../src/core/verification-policy";
 import { epochOf, fsSessionRegistry, parseAgentType, parseSessionId } from "../../src/machine";
@@ -84,12 +85,18 @@ function plan(
 
 type Item = { agent: string; task: string; cwd?: string };
 const item = (id: string): Item => ({ agent: "code-implementer-agent", task: `Task ID: ${id}\nUse the code-implementer skill. Implement and test.` });
-const session = (id: string, cwd: string = root) => ({ cwd, sessionManager: { getSessionId: () => id } });
+/** A headless session. What the extension tells its user without asking for a UI first, such as a TaskGraph it cannot resume, fails the case in its own words (loom#484). */
+const session = (id: string, cwd: string = root) => ({
+  cwd, sessionManager: { getSessionId: () => id }, hasUI: false,
+  ui: { notify: (message: string): never => { throw new Error(`the extension told its user: ${message}`); } },
+});
 const PARENT = "019fca39-f989-7510-8e62-50dadbcae001";
 const CHILD = "019fca39-f989-7510-8e62-50dadbcae002";
 
-const dispatch = (pi: FakePi, toolCallId: string, tasks: Item[]) =>
-  pi.emit("tool_call", { toolName: "subagent", toolCallId, input: { tasks, agentScope: "user" } }, session(PARENT));
+/** What each handler answers a tool call with. A refusal is given as its reason, because a failed comparison of the whole answer prints "…(1)" for it (loom#484). */
+const answers = (given: readonly unknown[]) => given.map((answer) => isRecord(answer) && answer["block"] === true ? `refused: ${String(answer["reason"])}` : answer);
+const dispatch = async (pi: FakePi, toolCallId: string, tasks: Item[]) =>
+  answers(await pi.emit("tool_call", { toolName: "subagent", toolCallId, input: { tasks, agentScope: "user" } }, session(PARENT)));
 const finish = (pi: FakePi, toolCallId: string, tasks: readonly Item[], exitCode = 0) => pi.emit("tool_result", {
   toolName: "subagent", toolCallId, content: [],
   details: { results: tasks.map(({ agent, task }) => ({ agent, task, exitCode, messages: [{ role: "assistant", content: [{ type: "text", text: "Task completed" }] }] })) },
@@ -169,10 +176,10 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     expect(await dispatch(pi, "call-1", tasks)).toEqual([undefined]);
     const child = session(CHILD, tasks[0]!.cwd);
     await pi.emit("before_agent_start", { prompt: `Task: ${tasks[0]!.task}`, systemPrompt: "<!-- LOOM_PI_AGENT_ID:code-implementer-agent -->" }, child);
-    const edit = (path: string) => pi.emit("tool_call", { toolName: "write", toolCallId: "w", input: { path, content: "x" } }, child);
+    const edit = async (path: string) => answers(await pi.emit("tool_call", { toolName: "write", toolCallId: "w", input: { path, content: "x" } }, child));
 
     expect(await edit("src/one.ts")).toEqual([undefined]);
-    expect(await edit(join(root, "src/one.ts"))).toEqual([{ block: true, reason: expect.stringContaining("works in its own worktree") }]);
+    expect(await edit(join(root, "src/one.ts"))).toEqual([expect.stringMatching(/^refused: .*works in its own worktree/su)]);
     await pi.emit("session_shutdown", {}, child);
     await finish(pi, "call-1", tasks, 1);
   });
@@ -214,7 +221,7 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     plan("on", { T1: ["src/one.ts"], T2: ["gen"] });
     write(root, "gen/made.txt", "ignored as a whole\n");
     const tasks: Item[] = [{ ...item("T1"), cwd: "." }, item("T2")];
-    expect(await dispatch(piProcess(), "call-1", tasks)).toEqual([{ block: true, reason: expect.stringContaining("the worktree of Task T2 is not ready: Git ignores the declared directory gen") }]);
+    expect(await dispatch(piProcess(), "call-1", tasks)).toEqual([expect.stringMatching(/^refused: .*the worktree of Task T2 is not ready: Git ignores the declared directory gen/su)]);
     expect(worktrees()).toEqual([]);
     expect(existsSync(join(root, ".pi", "worktrees"))).toBe(true);
     expect(tasks.map((entry) => [entry.cwd, "cwd" in entry])).toEqual([[".", true], [undefined, false]]);
@@ -228,7 +235,7 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     const tasks: Item[] = [{ ...item("T1"), cwd: "." }, item("T2")];
     const second = { command: ["-C", root, ...NO_HOOKS, "worktree", "add"], script: `[ -e ${seen} ] && exit 1\n: > ${seen}` };
     await withGitShim(join(temp, `bin-${count}`), second, async () =>
-      expect(await dispatch(piProcess(), "call-1", tasks)).toEqual([{ block: true, reason: expect.stringContaining("git worktree") }]));
+      expect(await dispatch(piProcess(), "call-1", tasks)).toEqual([expect.stringMatching(/^refused: .*git worktree/su)]));
     expect(existsSync(seen)).toBe(true);
     expect(worktrees()).toEqual([]);
     expect(tasks.map((entry) => [entry.cwd, "cwd" in entry])).toEqual([[".", true], [undefined, false]]);
@@ -243,7 +250,7 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     const switched = { command: ["-C", root, ...NO_HOOKS, "worktree", "add"], script: `cp -f ${sharing} ${statePath()}` };
     const tasks = [item("T1")];
     await withGitShim(join(temp, `bin-${count}`), switched, async () =>
-      expect(await dispatch(piProcess(), "call-1", tasks)).toEqual([{ block: true, reason: expect.stringContaining("no longer gives attempts worktrees") }]));
+      expect(await dispatch(piProcess(), "call-1", tasks)).toEqual([expect.stringMatching(/^refused: .*no longer gives attempts worktrees/su)]));
     expect([worktrees(), "cwd" in tasks[0]!, savedTask("T1")?.["active_implementation_attempt"]]).toEqual([[], false, undefined]);
   });
 
@@ -275,7 +282,7 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     const input = { ...item("T1"), cwd: "src", agentScope: "user" };
     const subagent = (event: "tool_call" | "tool_result", more: object) =>
       pi.emit(event, { toolName: "subagent", toolCallId: "call-1", input, ...more }, session(PARENT));
-    expect(await subagent("tool_call", {})).toEqual([undefined]);
+    expect(answers(await subagent("tool_call", {}))).toEqual([undefined]);
     expect(worktrees()).toEqual([input.cwd]);
     write(input.cwd, "src/one.ts", "one, done\n");
     await subagent("tool_result", { content: [], details: { results: [{ agent: input.agent, task: input.task, exitCode: 0, messages: [{ role: "assistant", content: [{ type: "text", text: "Task completed" }] }] }] } });
