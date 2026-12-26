@@ -7,7 +7,9 @@
  */
 import { describe, expect, it } from "vitest";
 import { redThenGreenDuty, type IncomingImplementationEvidence } from "../../src/core/implementation-application";
+import { redThenGreenScope } from "../../src/core/proof-obligations";
 import { REOPEN_NEEDS } from "../../src/core/reopen-scope";
+import { withoutReopenScope } from "../../src/core/reopen-scope-end";
 import { endedScopeHint, reopenScopeStanding } from "../../src/core/reopen-scope-standing";
 import {
   parseReopeningRescopeArgs,
@@ -142,6 +144,28 @@ describe("rescopePendingReopening --needs implementation", () => {
     const escalated = attemptedReopening(outcome.graph, 2, WITH_TEST, WITH_TEST, FAILING);
     expect(escalated.transition.kind).toBe("escalation-required");
     expect(rescoped(escalated.state)).toEqual({ kind: "already-rescoped", audit: outcome.audit });
+  });
+
+  it("answers a repeat with the Task's own audit when a sibling was widened for the same reason", () => {
+    const both = committed(reopeningGraph(), reopenRequest("tests", ["T1", "T2"], "cover the duplicate provide"));
+    const first = widened(both);
+    const second = widened(first.graph, requestOf("implementation", REASON, 1, "T2"));
+    expect(rescoped(second.graph)).toEqual({ kind: "already-rescoped", audit: first.audit });
+  });
+
+  it("restores a scope an escalation ended for the reason first given, which is no repeat", () => {
+    const failed = attemptedReopening(narrowed(reopenedFor("implementation")), 1, REOPENED, WITH_TEST, FAILING);
+    const escalated = attemptedReopening(failed.state, 2, WITH_TEST, WITH_TEST, FAILING);
+    expect(escalated.transition.kind).toBe("escalation-required");
+    const again = narrowed(remediatedEscalation(escalated.state, escalated.transition.receipt.receiptId));
+    expect(again.reopening_rescope_history?.map(({ needs, reason }) => [needs, reason])).toEqual([["refactor", REASON], ["refactor", REASON]]);
+  });
+
+  it("leaves a Task that carries no scope exactly as it is", () => {
+    const { verification_manifest, tasks } = reopenedFor("implementation");
+    const [unscoped] = tasks;
+    if (unscoped === undefined) throw new Error("expected a Task");
+    expect(withoutReopenScope(unscoped, redThenGreenScope(verification_manifest, []))).toBe(unscoped);
   });
 
   it("frees the reopening for another scope with no escalation between, and widens that one too", () => {
