@@ -21,7 +21,7 @@ import { buildFindingBrief } from "./review-panel";
 import { parseWaveRetryDiagnosticSection } from "./reviewer-retry";
 import { settleSpecCheck } from "./spec-check";
 import { deriveWaveAdvisoryDecisionRequest } from "./wave-gate-preparation";
-import { advisoryDefault } from "./advisory-fix-round";
+import { advisoryDefault, deferredBecause } from "./advisory-fix-round";
 import { advisoryDecisionTasks, openAdvisories, type OpenAdvisoryReason } from "./advisory-disposition";
 import type { RegisteredWaveGateProgram } from "./wave-gate-program";
 import { runIssuance } from "./wave-review-carry-plan";
@@ -61,8 +61,8 @@ export function waveAdvisoryApprovalRefusal(graph: TaskGraph, registration: Regi
       "decide each with helper orchestration disposition, then approve:",
     ...open.map(({ advisory, reason }) => `  - ${advisory.identity}: ${OPEN_REASON_REMEDY[reason]}`),
     ...(standard.kind === "decide-each" ? [] : [
-      `This is review round ${standard.round} of Wave ${wave} and no critical is open, so advisories default to deferred: ` +
-        'record all that are open with "remaining", or fix one with the operator\'s quoted word in "instruction".',
+      `Note: ${deferredBecause(standard)}: record all that the operator has not ordered fixed with "remaining", ` +
+        'or fix one with the operator\'s quoted word in "instruction".',
     ]),
   ].join("\n");
 }

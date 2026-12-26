@@ -43,7 +43,7 @@ const fail = (error: string) => freeze({ ok: false as const, error });
 const succeed = <T>(value: T) => freeze({ ok: true as const, value });
 
 /** Operator text: a trimmed, non-blank string of at most `max` characters. */
-function dispositionText(raw: unknown, label: string, max = MAX_DISPOSITION_TEXT_LENGTH): DomainResult<string, string> {
+export function dispositionText(raw: unknown, label: string, max = MAX_DISPOSITION_TEXT_LENGTH): DomainResult<string, string> {
   if (typeof raw !== "string") return fail(`${label} must be a string`);
   if (raw.trim().length === 0) return fail(`${label} must not be blank`);
   if (raw.trim() !== raw) return fail(`${label} must not start or end with whitespace`);

@@ -37,14 +37,17 @@ Gate had no such rule.
   still this round's own work, so a round's Tasks may be reopened one command at a time.
 - **The default.** With at least one spent round and no critical open in the Wave (its Tasks' and its spec-check's),
   advisories default to `deferred`. With a critical open the Wave owes another round anyway, and advisories are decided
-  freely.
+  freely. A round's first reopening clears the spec-check, so its audit records that the spec-check held a critical
+  (`specCheckCritical`), and the rest of the round stays free.
 - **A fix needs the operator's word.** Against that default, `helper orchestration disposition` refuses `fixed` without an
-  `instruction`: the operator's explicit word, quoted, kept on the record. A `fixed` of an earlier round is spent, so an
-  advisory whose fix a reviewer did not accept needs the word again.
+  `instruction`: the operator's explicit word, quoted, kept on the record. A `fixed` an earlier round acted on is spent, and one
+  that quotes nobody does not stand (`fixStands`), so an advisory whose fix a reviewer did not accept needs the word
+  again. The Task's brief asks only for the fixes that stand.
 - **`reopen-task` holds the same line.** Naming an advisory with `--finding` is refused (`advisory-fix-unrecorded`)
-  unless this round recorded it `fixed`. A critical, and a reopening for no Finding, are not asked.
+  unless such a `fixed` stands. A critical, and a reopening for no Finding, are not asked.
 - **The rest in one entry.** `"remaining":{"decision":"deferred","reason":"…"}` defers every advisory still open that the
-  request does not name. The engine chooses each target: the first pending Task of a later Wave whose `file_list` holds
+  request does not name. A fix the operator ordered in this round is kept, though it stays open until a reviewer resolves
+  it. The engine chooses each target: the first pending Task of a later Wave whose `file_list` holds
   the advisory's file, else `after-run`. It writes one ordinary record per advisory. In a round without the default it is
   refused (`no-default`): there each advisory is the operator's to decide.
 - **Approval** still needs a closing decision on every advisory. In a later round its refusal adds what they default to
@@ -56,7 +59,9 @@ Gate had no such rule.
 - Deferred advisories are not lost. They reach the owning Task's brief and reviewers (ADR-0131), or the deferral export.
 - The engine cannot see what the operator said. As in ADR-0160, the quote makes the claim checkable; it does not prove it.
 - A round whose fix went only through an added repair Task, or whose run another operation retired before the first
-  reopening, is not counted apart. The count can only be too low, which leaves the operator deciding as before.
+  reopening, is not counted apart, so the operator may keep deciding freely for one round longer.
+- A gate that stops before its reviews in a later round counts as a round when the reopening after it names a Finding.
+  The default is the same; only a fix ordered before it needs the word again.
 - The rule reads the TaskGraph only, so it is the same under Claude Code, Pi and agy.
-- A State File with an `instruction` is refused by an engine from before this decision. A TaskGraph runs on its pinned
+- A State File with an `instruction` or a `specCheckCritical` is refused by an engine from before this decision. A TaskGraph runs on its pinned
   engine (ADR-0115), so this matters only when a run is moved to an older engine.

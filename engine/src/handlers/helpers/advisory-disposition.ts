@@ -10,7 +10,6 @@
 
 import { taskGraphPath } from "../../config";
 import {
-  dispositionEntries,
   dispositionWorkspaceTasks,
   parseDispositionInput,
   recordAdvisoryDispositions,
@@ -44,15 +43,10 @@ export function createAdvisoryDispositionOperation(
     let outcome: DispositionOutcome;
     try {
       const graph = manager.load();
-      const requested = dispositionEntries(graph, request.value);
-      if (!requested.ok) throw new Error(requested.error.message);
-      const workspaces = observe(dispositionWorkspaceTasks(graph, requested.value));
+      const workspaces = observe(dispositionWorkspaceTasks(graph, request.value));
       outcome = await manager.updateAndReturn((locked) => {
         assertQuiescentUnderLock(subagentActive, statePath, OPERATION);
-        // Read again: what is open, and so what `remaining` defers, may have moved.
-        const entries = dispositionEntries(locked, request.value);
-        if (!entries.ok) throw new Error(entries.error.message);
-        const decided = recordAdvisoryDispositions(locked, entries.value, workspaces);
+        const decided = recordAdvisoryDispositions(locked, request.value, workspaces);
         if (!decided.ok) throw new Error(decided.error.message);
         return { state: decided.value.graph, value: decided.value };
       });

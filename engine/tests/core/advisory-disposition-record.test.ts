@@ -44,7 +44,7 @@ describe("recordAdvisoryDispositions: the pure operation", () => {
   const LINES = "one\ntwo\nthree";
   const workspaces = [observe("T1", { "src/t1.ts": LINES }), observe("T2", { "src/t2.ts": "b" })];
   const entries = (...list: readonly Record<string, unknown>[]) =>
-    value(parseDispositionInput(JSON.stringify({ dispositions: list.map((entry) => ({ reason: "decided", ...entry })) }))).named;
+    value(parseDispositionInput(JSON.stringify({ dispositions: list.map((entry) => ({ reason: "decided", ...entry })) })));
   const run = (graph: TaskGraph, ...list: readonly Record<string, unknown>[]) => recordAdvisoryDispositions(graph, entries(...list), workspaces);
 
   it("appends one typed record per advisory, anchored to the region observed now; a fix carries no anchor", () => {

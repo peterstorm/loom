@@ -169,7 +169,7 @@ describe("standingDispositions: a reopening for an advisory ends the deferral or
   });
 
   it("records the same decision again instead of answering that nothing changed", () => {
-    const entries = value(parseDispositionInput(JSON.stringify({ dispositions: [{ finding: "T1:code-reviewer-1", decision: "dismissed", reason: "not worth it" }] }))).named;
+    const entries = value(parseDispositionInput(JSON.stringify({ dispositions: [{ finding: "T1:code-reviewer-1", decision: "dismissed", reason: "not worth it" }] })));
     const workspaces = [observe("T1", { "src/t1.ts": "line one" })];
     const first = value(recordAdvisoryDispositions(twoWaves(), entries, workspaces));
     expect(value(recordAdvisoryDispositions(first.graph, entries, workspaces)).unchanged).toEqual(["T1:code-reviewer-1"]);
@@ -302,7 +302,7 @@ describe("waveAdvisoryApprovalRefusal: approval needs a closing decision on ever
       for (const identity of every) expect(refusal).toContain(`${identity}: no disposition`);
       const dismissed = value(recordAdvisoryDispositions(graph, value(parseDispositionInput(JSON.stringify({
         dispositions: every.map((advisory) => ({ finding: advisory, decision: "dismissed", reason: "not worth it" })),
-      }))).named, workspaces));
+      }))), workspaces));
       expect(waveAdvisoryApprovalRefusal(dismissed.graph, registration(1, []))).toBeNull();
     }));
   });

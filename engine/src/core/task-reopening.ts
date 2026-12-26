@@ -46,7 +46,7 @@ import { isFlagToken } from "./cli-flag-token";
 import { declaredAsGone } from "./declared-deletions";
 import { dispositionCountOf } from "./disposition-count";
 import { isDistillTask } from "./distill-task";
-import { advisoryDefault, fixedSince } from "./advisory-fix-round";
+import { advisoryDefault, deferredBecause, fixStands } from "./advisory-fix-round";
 import { nonEmpty, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import {
   commentsOnlyTargetScope,
@@ -77,6 +77,7 @@ import {
   type ReopenScopes,
   type WaveReopeningRefusal,
 } from "./task-revalidation";
+import { waveHasBlockCause } from "./wave-gate-model";
 import type { ReopenedFinding, Task, TaskGraph, TaskReopeningAudit } from "../types";
 
 /** The longest reason a reopening records; it is an audit line, not a document. */
@@ -322,7 +323,7 @@ function waveRefusal(reopenable: ReopenableWave, request: TaskReopeningRequest):
 /**
  * The refusal for a reopening that would fix an advisory against its default,
  * or null. In a later review round advisories default to `deferred`
- * (ADR-0190), and only a `fixed` recorded in this round, which quotes the
+ * (ADR-0190), and only a `fixed` that stands (`fixStands`), which quotes the
  * operator, says otherwise. A critical is never deferred.
  */
 function unrecordedFixRefusal(graph: TaskGraph, wave: number, named: readonly ReopenedFinding[]): DomainResult<never, TaskReopeningRefusal> | null {
@@ -331,9 +332,9 @@ function unrecordedFixRefusal(graph: TaskGraph, wave: number, named: readonly Re
   const severityOf = ({ taskId, findingId }: ReopenedFinding) =>
     graph.tasks.find(({ id }) => id === taskId)?.findings?.find(({ id }) => id === findingId)?.severity;
   const unrecorded = named.filter((finding) =>
-    severityOf(finding) === "advisory" && !fixedSince(graph, reopenedFindingName(finding), standard.decidedFrom));
-  return unrecorded.length === 0 ? null : refuse("advisory-fix-unrecorded", `this is review round ${standard.round} of Wave ${wave} and no critical is open, ` +
-    `so advisories default to deferred, and ${findingNames(unrecorded)} ${unrecorded.length === 1 ? "has" : "have"} no fixed decision of this round; ` +
+    severityOf(finding) === "advisory" && !fixStands(graph, standard, reopenedFindingName(finding)));
+  return unrecorded.length === 0 ? null : refuse("advisory-fix-unrecorded", `${deferredBecause(standard)}, ` +
+    `and ${findingNames(unrecorded)} ${unrecorded.length === 1 ? "has" : "have"} no fixed decision of this round that quotes the operator; ` +
     "defer each one, or record it fixed with the operator's quoted word (helper orchestration disposition) and reopen again");
 }
 
@@ -501,6 +502,7 @@ export function reopenImplementedTasks(
   if (reopenedIds === null) return refuse("unknown-task", `${request.taskIds[0]} is not a Task of this TaskGraph`);
   const named = nonEmpty(findings.value);
   const dispositionsSeen = dispositionCountOf(graph.advisory_dispositions);
+  const specCheckCritical = waveHasBlockCause([], graph.spec_check, request.wave);
   const audit: TaskReopeningAudit = freeze({
     schemaVersion: 1,
     kind: "implemented-tasks-reopened",
@@ -510,6 +512,7 @@ export function reopenImplementedTasks(
     abandonedRunId: reopenable.value.abandonedRunId,
     ...(request.needs === "implementation" ? {} : { needs: request.needs }),
     ...(named === null ? {} : { findings: named, ...(dispositionsSeen === null ? {} : { dispositionsSeen }) }),
+    ...(specCheckCritical ? { specCheckCritical } : {}),
   });
   return freeze({
     ok: true as const,

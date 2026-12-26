@@ -14,9 +14,9 @@
  */
 
 import { match } from "ts-pattern";
-import { standingDispositions, waveAdvisories, type WaveAdvisory } from "./advisory-disposition";
-import { AFTER_RUN_TARGET, advisoryDisposition } from "./advisory-disposition-wire";
-import { advisoryDefault, fixedSince, remainingDeferrals, type AdvisoryDefault } from "./advisory-fix-round";
+import { openAdvisories, standingDispositions, waveAdvisories, type WaveAdvisory } from "./advisory-disposition";
+import { AFTER_RUN_TARGET, advisoryDisposition, dispositionText } from "./advisory-disposition-wire";
+import { advisoryDefault, deferredBecause, fixStands, type AdvisoryDefault } from "./advisory-fix-round";
 import { dispositionAnchor } from "./advisory-anchor";
 import type { AdvisoryDisposition, DeferralTarget } from "./advisory-disposition-shape";
 import type { DomainResult } from "./orchestration-contract";
@@ -45,8 +45,8 @@ export type DispositionEntry = Readonly<{
 export type DispositionRequest = Readonly<{
   /** The advisories decided by name. */
   named: readonly DispositionEntry[];
-  /** The reason every other open advisory is deferred with (ADR-0190), or null when the request leaves them open. */
-  remaining: Readonly<{ reason: unknown }> | null;
+  /** The reason every advisory the operator has not decided is deferred with (ADR-0190), or null when the request leaves them open. */
+  remaining: Readonly<{ reason: string }> | null;
 }>;
 
 export type DispositionRefusal = Readonly<{
@@ -93,6 +93,8 @@ export function parseDispositionInput(stdin: string): DomainResult<DispositionRe
   if (remaining !== undefined && (!isRecord(remaining) || !hasExactKeys(remaining, ["decision", "reason"]) || remaining.decision !== "deferred")) {
     return fail('remaining must be exactly {"decision":"deferred","reason":"<why>"}');
   }
+  const reason = remaining === undefined ? null : dispositionText(remaining.reason, "remaining.reason");
+  if (reason !== null && !reason.ok) return fail(reason.error);
   const list: unknown = raw.dispositions;
   if (!Array.isArray(list) || (list.length === 0 && remaining === undefined)) return fail("dispositions must be a non-empty array");
   const items: readonly unknown[] = list;
@@ -116,25 +118,34 @@ export function parseDispositionInput(stdin: string): DomainResult<DispositionRe
   }
   return freeze({
     ok: true as const,
-    value: freeze({ named: freeze(entries), remaining: remaining === undefined ? null : freeze({ reason: remaining.reason }) }),
+    value: freeze({ named: freeze(entries), remaining: reason === null ? null : freeze({ reason: reason.value }) }),
   });
 }
 
 /**
- * The decisions `request` makes on `graph`: its named ones, then a deferral of
- * every other open advisory when it says so. That is refused where advisories
- * have no default: there the operator decides each one.
+ * The target the default gives `advisory`: the first pending Task of a later
+ * Wave whose `file_list` holds the file it names, else past the run. A legacy
+ * claim and a spec-check HIGH name no file.
  */
-export function dispositionEntries(graph: TaskGraph, request: DispositionRequest): DomainResult<readonly DispositionEntry[], DispositionRefusal> {
-  const { named, remaining } = request;
-  const wave = graph.current_wave;
-  if (remaining === null || wave === undefined) return freeze({ ok: true as const, value: named });
-  if (advisoryDefault(graph, wave).kind === "decide-each") {
-    return refuse("no-default", `remaining defers what is open only in a later review round with no open critical; Wave ${wave} is not in one, so decide each advisory by name`);
-  }
-  const rest = remainingDeferrals(graph, wave, new Set(named.map(({ identity }) => identity))).map(({ identity, target }): DispositionEntry =>
-    freeze({ identity, decision: "deferred", reason: remaining.reason, target: target.kind === "task" ? target.taskId : target.kind }));
-  return freeze({ ok: true as const, value: freeze([...named, ...rest]) });
+function defaultTarget(graph: Pick<TaskGraph, "tasks">, wave: number, { file }: WaveAdvisory): string {
+  const owners = file === null ? [] : graph.tasks
+    .filter((task) => task.wave > wave && task.status === "pending" && (task.file_list ?? []).includes(file))
+    .sort((left, right) => left.wave - right.wave);
+  return owners[0]?.id ?? AFTER_RUN_TARGET;
+}
+
+/**
+ * The decisions `request` makes in Wave `wave`: its named ones, then, when it
+ * says so, a deferral of every advisory still open. One the operator ordered
+ * fixed in this round is decided, though open until a reviewer resolves it,
+ * and stays so.
+ */
+function requestedEntries(graph: TaskGraph, wave: number, { named, remaining }: DispositionRequest): readonly DispositionEntry[] {
+  if (remaining === null) return named;
+  const standard = advisoryDefault(graph, wave);
+  const decided = (identity: string) => named.some((entry) => entry.identity === identity) || fixStands(graph, standard, identity);
+  return freeze([...named, ...openAdvisories(graph, wave).filter(({ advisory }) => !decided(advisory.identity)).map(({ advisory }): DispositionEntry =>
+    freeze({ identity: advisory.identity, decision: "deferred", reason: remaining.reason, target: defaultTarget(graph, wave, advisory) }))]);
 }
 
 /** The Task whose reviewed bytes anchor a decision, and the Finding the anchor covers. */
@@ -160,9 +171,10 @@ const anchorSource = (advisory: WaveAdvisory): AnchorSource | null =>
  * each named Finding, including the source Task of a deferral routed to the
  * active Wave. The shell observes exactly these before the lock.
  */
-export function dispositionWorkspaceTasks(graph: TaskGraph, entries: readonly DispositionEntry[]): readonly Task[] {
+export function dispositionWorkspaceTasks(graph: TaskGraph, request: DispositionRequest): readonly Task[] {
   const wave = graph.current_wave;
   if (wave === undefined) return freeze([]);
+  const entries = requestedEntries(graph, wave, request);
   const named: ReadonlySet<string> = new Set<string>(waveAdvisories(graph, wave)
     .filter(({ identity }) => entries.some((entry) => entry.identity === identity))
     .flatMap((advisory) => {
@@ -213,19 +225,24 @@ function unroutableDecision(advisory: WaveAdvisory, entry: DispositionEntry): Do
   return null;
 }
 
+/** The refusal for `remaining` where the operator decides each advisory. */
+const noDefault = (wave: number): DomainResult<never, DispositionRefusal> =>
+  refuse("no-default", `remaining defers what is open only in a later review round with no open critical; Wave ${wave} is not in one, so decide each advisory by name`);
+
 /**
  * The refusal for a `fixed` that lacks the operator's word where advisories
  * default to `deferred` (ADR-0190), or null.
  */
-function owedInstruction(standard: AdvisoryDefault, wave: number, entry: DispositionEntry): DomainResult<never, DispositionRefusal> | null {
+function owedInstruction(standard: AdvisoryDefault, entry: DispositionEntry): DomainResult<never, DispositionRefusal> | null {
   if (standard.kind === "decide-each" || entry.decision !== "fixed" || entry.instruction !== undefined) return null;
-  return refuse("instruction-owed", `${entry.identity}: this is review round ${standard.round} of Wave ${wave} and no critical is open, so advisories ` +
-    'default to deferred; defer or dismiss it, or quote the operator\'s explicit word to fix it in "instruction"');
+  return refuse("instruction-owed", `${entry.identity}: ${deferredBecause(standard)}; ` +
+    'defer or dismiss it, or quote the operator\'s explicit word to fix it in "instruction"');
 }
 
 /**
- * Append one record per entry whose standing decision differs, or refuse the
- * whole request: outside the execute phase; for an advisory the active Wave's
+ * Append one record per decision of `request` (`requestedEntries`) whose standing decision differs, or refuse the
+ * whole request: outside the execute phase; for `remaining` where advisories
+ * have no default, so the operator decides each one; for an advisory the active Wave's
  * decision request would not issue (`waveAdvisories`: the set approval
  * counts); for a deferral whose target is not a pending Task of a later Wave
  * or `after-run`; for a decision the engine could not carry out
@@ -238,7 +255,7 @@ function owedInstruction(standard: AdvisoryDefault, wave: number, entry: Disposi
  */
 export function recordAdvisoryDispositions(
   graph: TaskGraph,
-  entries: readonly DispositionEntry[],
+  request: DispositionRequest,
   workspaces: readonly ReviewedWorkspaceObservation[],
 ): DomainResult<DispositionOutcome, DispositionRefusal> {
   const wave = graph.current_wave;
@@ -248,14 +265,15 @@ export function recordAdvisoryDispositions(
   const advisories = waveAdvisories(graph, wave);
   const standing = standingDispositions(graph).latest;
   const standard = advisoryDefault(graph, wave);
+  if (request.remaining !== null && standard.kind === "decide-each") return noDefault(wave);
   const recorded: AdvisoryDisposition[] = [];
   const unchanged: string[] = [];
-  for (const entry of entries) {
+  for (const entry of requestedEntries(graph, wave, request)) {
     const advisory = advisories.find(({ identity }) => identity === entry.identity);
     if (advisory === undefined) {
       return refuse("unknown-advisory", `${entry.identity} is not an advisory the active Wave ${wave}'s gate decides`);
     }
-    const refused = unroutableDecision(advisory, entry) ?? owedInstruction(standard, wave, entry);
+    const refused = unroutableDecision(advisory, entry) ?? owedInstruction(standard, entry);
     if (refused !== null) return refused;
     const target = entry.decision === "deferred" ? resolveTarget(graph, wave, entry.target) : freeze({ ok: true as const, value: entry.target });
     if (!target.ok) return refuse(target.error.kind, `${advisory.identity}: ${target.error.message}`);
@@ -273,7 +291,7 @@ export function recordAdvisoryDispositions(
     if (!built.ok) return refuse("invalid-disposition", `${advisory.identity}: ${built.error}`);
     const previous = standing.get(advisory.identity);
     // An earlier round's `fixed` is spent: the same words decide it anew.
-    const spent = built.value.decision === "fixed" && standard.kind === "deferred" && !fixedSince(graph, advisory.identity, standard.decidedFrom);
+    const spent = built.value.decision === "fixed" && !fixStands(graph, standard, advisory.identity);
     if (previous !== undefined && !spent && JSON.stringify(previous) === JSON.stringify(built.value)) {
       unchanged.push(advisory.identity);
       continue;

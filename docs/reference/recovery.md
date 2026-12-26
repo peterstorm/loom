@@ -282,8 +282,8 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration disposition <<'JSON'
 JSON
 ```
 
-- `fixed` is refused without `instruction`: the user's explicit word for that advisory, quoted, at most 500 characters. A `fixed` recorded in an earlier round does not count. `reopen-task --finding` refuses an advisory this round did not record `fixed` (`advisory-fix-unrecorded`).
-- `remaining` defers every open advisory the request does not name, with one reason. The engine picks each target: the first pending Task of a later Wave whose `file_list` holds the advisory's file, else `after-run`. It is refused in any other round, where each advisory is decided by name.
+- `fixed` is refused without `instruction`: the user's explicit word for that advisory, quoted, at most 500 characters. A `fixed` that an earlier round acted on, or that has no `instruction`, does not count, and the Task's brief no longer asks for it. `reopen-task --finding` refuses an advisory without a `fixed` that counts (`advisory-fix-unrecorded`).
+- `remaining` defers every open advisory the request does not name, with one reason. It keeps a fix the user ordered in this round, which stays open until a reviewer resolves it. The engine picks each target: the first pending Task of a later Wave whose `file_list` holds the advisory's file, else `after-run`. It is refused in any other round, where each advisory is decided by name.
 
 A deferral routed to a Task binds it: `withdraw-task` refuses the Task until the deferral is decided again, and `complete-orchestration` writes the deferrals still standing past the run (`after-run`, and version 1 free-text ones) to `deferred_advisories-<issue>-<stamp>.md` beside the archived graph.
 

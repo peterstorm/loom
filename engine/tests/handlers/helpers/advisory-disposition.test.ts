@@ -138,11 +138,10 @@ describe("disposition shell", () => {
     expect(seen).toEqual(["T1"]);
   });
 
-  it("refuses to defer the rest in the first review round, before observing anything", async () => {
+  it("refuses to defer the rest in the first review round, without writing", async () => {
     const statePath = installState();
     const before = readFileSync(statePath, "utf8");
-    const unread: ReviewedWorkspaceObserver = () => { throw new Error("nothing is observed"); };
-    expect(await createAdvisoryDispositionOperation(quiescentActivity, unread)(REMAINING)).toMatchObject({
+    expect(await createAdvisoryDispositionOperation(quiescentActivity, observer("v1"))(REMAINING)).toMatchObject({
       kind: "error", message: expect.stringContaining("decide each advisory by name"),
     });
     expect(readFileSync(statePath, "utf8")).toBe(before);

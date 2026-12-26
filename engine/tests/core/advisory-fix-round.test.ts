@@ -5,10 +5,9 @@
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { openAdvisories, waveAdvisories } from "../../src/core/advisory-disposition";
-import { dispositionEntries, parseDispositionInput, recordAdvisoryDispositions, type DispositionEntry } from "../../src/core/advisory-disposition-record";
-import { specCheckHighIdentity } from "../../src/core/advisory-disposition-wire";
-import { advisoryDefault, defaultDeferralTarget, fixedSince, remainingDeferrals } from "../../src/core/advisory-fix-round";
+import { openAdvisories, taskAdvisoryObligations } from "../../src/core/advisory-disposition";
+import { dispositionWorkspaceTasks, parseDispositionInput, recordAdvisoryDispositions, type DispositionEntry } from "../../src/core/advisory-disposition-record";
+import { advisoryDefault, fixStands, type AdvisoryDefault } from "../../src/core/advisory-fix-round";
 import { nonEmpty, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
 import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import { capturedSpecCheck } from "../../src/core/spec-check";
@@ -16,7 +15,9 @@ import { parseTaskId } from "../../src/core/task-id";
 import { reopenedTaskIds } from "../../src/core/task-revalidation";
 import { waveAdvisoryApprovalRefusal } from "../../src/core/wave-gate-membership";
 import type { Finding, TaskGraph, TaskReopeningAudit } from "../../src/types";
-import { ADVISORY, DIGEST, ELSEWHERE, SPEC_HIGH, deferredTo, fixed, observe, task } from "../fixtures/advisory-disposition";
+import type { AdvisoryDisposition } from "../../src/core/advisory-disposition-shape";
+import { ADVISORY, DIGEST, ELSEWHERE, LEGACY, SPEC_HIGH, deferredTo, disposition, fixed, observe, task } from "../fixtures/advisory-disposition";
+import { storedDisposition } from "../fixtures/stored-disposition";
 import { dispositionCount } from "../fixtures/disposition-count";
 import { findingFixture } from "../fixtures/finding";
 import { refusal, value } from "../fixtures/parse-result";
@@ -64,6 +65,9 @@ describe("advisoryDefault: the round a Wave is in, read from its reopenings", ()
     ["a critical of another Wave", later({ tasks: [task("T1", [ADVISORY]), task("T2", [findingFixture("code-reviewer-3", "critical")], { wave: 2 })] }), 2],
     ["only blank critical claims", later({ tasks: [task("T1", undefined, { critical_findings: [" "] })] }), 2],
     ["an open spec-check critical", later({ spec_check: capturedSpecCheck({ wave: 1, runAt: "t", criticalFindings: ["FR-1 missing"], highFindings: [] }) }), null],
+    ["a spec-check critical this round's first reopening cleared",
+      wave({ task_reopening_history: [...FIRST_ROUND, { ...reopening("run.second", []), specCheckCritical: true }] }), null],
+    ["a spec-check critical an earlier round had", later({ task_reopening_history: [{ ...reopening("run.first", [ADVISORY]), specCheckCritical: true }] }), 2],
     ["another Wave's spec-check critical", later({ spec_check: capturedSpecCheck({ wave: 2, runAt: "t", criticalFindings: ["FR-1 missing"], highFindings: [] }) }), 2],
     ["a spec-check without criticals", later({ spec_check: capturedSpecCheck({ wave: 1, runAt: "t", criticalFindings: [], highFindings: [SPEC_HIGH] }) }), 2],
   ])("%s", (_label, graph, round) => {
@@ -94,59 +98,43 @@ describe("advisoryDefault: the round a Wave is in, read from its reopenings", ()
   });
 });
 
-describe("fixedSince: a `fixed` of this round", () => {
-  const records = [fixed(), deferredTo("T4"), fixed()];
-  it.each<[string, number, number, boolean]>([
-    ["recorded after the position", 3, 2, true],
-    ["recorded before it", 1, 1, false],
-    ["decided again as deferred", 2, 0, false],
-    ["never recorded", 0, 0, false],
-  ])("%s", (_label, length, from, expected) => {
-    expect(fixedSince({ advisory_dispositions: records.slice(0, length) }, "T1:code-reviewer-1", from)).toBe(expected);
+const WORD = "yes, fix that one too";
+const ordered = (advisory?: unknown) => disposition({ ...(advisory === undefined ? {} : { advisory }), decision: "fixed", target: null, anchor: null, instruction: WORD });
+
+describe("fixStands: whether an advisory's fix still counts", () => {
+  const FROM_ONE: AdvisoryDefault = { kind: "deferred", wave: 1, round: 2, decidedFrom: 1 };
+  it.each<[string, AdvisoryDefault, readonly AdvisoryDisposition[], boolean]>([
+    ["any fix where the operator decides each", { kind: "decide-each" }, [fixed()], true],
+    ["no fix where it was deferred since", { kind: "decide-each" }, [fixed(), deferredTo("T4")], false],
+    ["a fix of this round that quotes the operator", FROM_ONE, [fixed(), ordered()], true],
+    ["one an earlier round acted on", FROM_ONE, [ordered()], false],
+    ["one that quotes nobody", FROM_ONE, [fixed(), fixed()], false],
+    ["one deferred since", FROM_ONE, [fixed(), ordered(), deferredTo("T4")], false],
+    ["another advisory's", FROM_ONE, [fixed(), ordered({ kind: "finding", taskId: "T1", findingId: "code-reviewer-2" })], false],
+    ["a version 1 fix", FROM_ONE, [fixed(), storedDisposition({ ...LEGACY, decision: "fixed", target: null, anchor: null })], false],
+  ])("%s", (_label, standard, records, expected) => {
+    expect(fixStands({ advisory_dispositions: records }, standard, "T1:code-reviewer-1")).toBe(expected);
   });
-  it("reads only the named advisory, and a graph without records", () => {
-    expect(fixedSince({ advisory_dispositions: records }, "T1:code-reviewer-2", 0)).toBe(false);
-    expect(fixedSince({}, "T1:code-reviewer-1", 0)).toBe(false);
+  it("is no for a graph without records", () => {
+    expect(fixStands({}, { kind: "decide-each" }, "T1:code-reviewer-1")).toBe(false);
   });
 });
 
-describe("the default's target: the Task that owns the file, else past the run", () => {
-  const targetOf = (graph: TaskGraph, identity: string) =>
-    waveAdvisories(graph, 1).filter((advisory) => advisory.identity === identity).map((advisory) => defaultDeferralTarget(graph, 1, advisory));
-
-  it("takes the earliest later Wave's pending owner, whatever the Task order", () => {
-    expect(targetOf(wave(), "T1:code-reviewer-2")).toEqual([{ kind: "task", taskId: "T4" }]);
-    // T5 owns src/t1.ts in Wave 2 but has settled, so the next pending owner takes it.
-    expect(targetOf(wave(), "T1:code-reviewer-1")).toEqual([{ kind: "task", taskId: "T3" }]);
-  });
-
-  it("goes past the run for a file no later Task owns, a legacy claim and a spec-check HIGH", () => {
-    const alone = wave({ tasks: [task("T1", [ADVISORY]), task("T2", [], { status: "pending", file_list: ["src/t1.ts"] })] });
-    expect(targetOf(alone, "T1:code-reviewer-1")).toEqual([{ kind: "after-run" }]);
-    const legacy = wave({ tasks: [task("T1", undefined, { advisory_findings: ["old claim"] }), task("T4", [], { wave: 2, status: "pending", file_list: undefined })] });
-    expect(targetOf(legacy, "T1:legacy-advisory-1")).toEqual([{ kind: "after-run" }]);
-    const spec = wave({ spec_check: capturedSpecCheck({ wave: 1, runAt: "t", criticalFindings: [], highFindings: [SPEC_HIGH] }) });
-    expect(targetOf(spec, specCheckHighIdentity(SPEC_HIGH))).toEqual([{ kind: "after-run" }]);
-  });
-
-  it("leaves out what is closed and what the request decides by name", () => {
-    expect(remainingDeferrals(later(), 1, new Set()).map(({ identity }) => identity)).toEqual(["T1:code-reviewer-1", "T1:code-reviewer-2"]);
-    expect(remainingDeferrals(later({ advisory_dispositions: [deferredTo("T4")] }), 1, new Set())).toEqual([
-      { identity: "T1:code-reviewer-2", target: { kind: "task", taskId: "T4" } },
-    ]);
-    expect(remainingDeferrals(later(), 1, new Set(["T1:code-reviewer-1", "T1:code-reviewer-2"]))).toEqual([]);
+describe("the brief of a Task in a later round", () => {
+  const obligations = (graph: TaskGraph) => taskAdvisoryObligations(graph, graph.tasks[0]!).fixed.map(({ identity }) => identity);
+  it("leaves out a fix an earlier round spent, and carries one the operator ordered in this round", () => {
+    const history = [reopening("run.first", [ADVISORY], 1)];
+    expect(obligations(wave({ task_reopening_history: history, advisory_dispositions: [fixed()] }))).toEqual(["T1:code-reviewer-1"]);
+    expect(obligations(later({ task_reopening_history: history, advisory_dispositions: [fixed()] }))).toEqual([]);
+    expect(obligations(later({ task_reopening_history: history, advisory_dispositions: [fixed(), ordered()] }))).toEqual(["T1:code-reviewer-1"]);
   });
 });
 
 const REMAINING = { decision: "deferred", reason: "round 2: comment wording" };
 const parse = (input: unknown) => parseDispositionInput(JSON.stringify(input));
 const workspaces = [observe("T1", { "src/t1.ts": "one\ntwo" })];
-const operate = (graph: TaskGraph, input: unknown) => {
-  const entries = dispositionEntries(graph, value(parse(input)));
-  return entries.ok ? recordAdvisoryDispositions(graph, entries.value, workspaces) : entries;
-};
+const operate = (graph: TaskGraph, input: unknown) => recordAdvisoryDispositions(graph, value(parse(input)), workspaces);
 const fix = (extra: Partial<DispositionEntry> = {}) => ({ dispositions: [{ finding: "T1:code-reviewer-1", decision: "fixed", reason: "a real bug", ...extra }] });
-const WORD = "yes, fix that one too";
 
 describe("the disposition operation in a later round", () => {
   it("records a fix freely in the first round, and only with the operator's word in a later one", () => {
@@ -185,8 +173,41 @@ describe("the disposition operation in a later round", () => {
     const all = value(operate(later(), { dispositions: [], remaining: REMAINING })).graph;
     expect(openAdvisories(all, 1)).toEqual([]);
     expect(value(operate(all, { dispositions: [], remaining: REMAINING }))).toMatchObject({ recorded: [], unchanged: [] });
-    const elsewhere = { ...later(), tasks: [task("T1", [ADVISORY])] };
-    expect(value(operate(elsewhere, { dispositions: [], remaining: REMAINING })).recorded).toMatchObject([{ target: { kind: "after-run" } }]);
+  });
+
+  it("sends each to the first pending Task of a later Wave that lists its file, whatever the Task order, else past the run", () => {
+    const targets = (graph: TaskGraph) => value(operate(graph, { dispositions: [], remaining: REMAINING })).recorded.map(({ target }) => target);
+    // T5 owns src/t1.ts in Wave 2 but has settled, so T3 takes it.
+    expect(targets(later())).toEqual([{ kind: "task", taskId: "T3" }, { kind: "task", taskId: "T4" }]);
+    const sameWave = task("T2", [], { status: "pending", file_list: ["src/t1.ts"] });
+    expect(targets(later({ tasks: [task("T1", [ADVISORY]), sameWave] }))).toEqual([{ kind: "after-run" }]);
+    const listless = task("T4", [], { wave: 2, status: "pending", file_list: undefined });
+    expect(targets(later({ tasks: [task("T1", undefined, { advisory_findings: ["old claim"] }), listless] }))).toEqual([{ kind: "after-run" }]);
+  });
+
+  it("closes a deferral an earlier Wave routed here and a spec-check HIGH as well", () => {
+    const graph: TaskGraph = {
+      ...later({ task_reopening_history: [reopening("run.first", [ELSEWHERE], 1, 2)], advisory_dispositions: [deferredTo("T4")] }),
+      current_wave: 2,
+      active_wave_gate: activeWaveGateFixture({ runId: "run.wave-2-second", wave: 2, authorityDigest: "a".repeat(64), revision: 1 }),
+      spec_check: capturedSpecCheck({ wave: 2, runAt: "t", criticalFindings: [], highFindings: [SPEC_HIGH] }),
+    };
+    expect(dispositionWorkspaceTasks(graph, value(parse({ dispositions: [], remaining: REMAINING }))).map(({ id }) => id)).toEqual(["T1"]);
+    const outcome = value(operate(graph, { dispositions: [], remaining: REMAINING }));
+    expect(outcome.recorded).toMatchObject([
+      { wave: 2, advisory: { kind: "finding", taskId: "T1" }, target: { kind: "task", taskId: "T3" } },
+      { wave: 2, advisory: { kind: "spec-check-high", claim: SPEC_HIGH }, target: { kind: "after-run" }, anchor: null },
+    ]);
+    expect(openAdvisories(outcome.graph, 2)).toEqual([]);
+  });
+
+  it("leaves a fix the operator ordered in this round standing, and defers one an earlier round spent", () => {
+    const once = value(operate(later(), fix({ instruction: WORD }))).graph;
+    const rest = value(operate(once, { dispositions: [], remaining: REMAINING }));
+    expect(rest.recorded.map((record) => record.schemaVersion === 2 && record.advisory)).toEqual([{ kind: "finding", taskId: "T1", findingId: "code-reviewer-2" }]);
+    expect(openAdvisories(rest.graph, 1)).toMatchObject([{ reason: "fixed-unresolved" }]);
+    const next = { ...once, task_reopening_history: [...FIRST_ROUND, reopening("run.second", [ADVISORY], 1)] };
+    expect(value(operate(next, { dispositions: [], remaining: REMAINING })).recorded).toHaveLength(2);
   });
 
   it("refuses to defer the rest where every advisory is the operator's to decide", () => {
@@ -200,6 +221,7 @@ describe("the disposition operation in a later round", () => {
     ["a default that is no deferral", { dispositions: [], remaining: { ...REMAINING, decision: "dismissed" } }],
     ["a default naming its own target", { dispositions: [], remaining: { ...REMAINING, target: "T4" } }],
     ["a default without a reason", { dispositions: [], remaining: { decision: "deferred" } }],
+    ["a default with a blank reason", { dispositions: [], remaining: { ...REMAINING, reason: " " } }],
     ["a default that is no object", { dispositions: [], remaining: "deferred" }],
     ["a default without the named list", { remaining: REMAINING }],
     ["input that is no object", null],
@@ -221,7 +243,7 @@ describe("approval in a later round", () => {
   it("says what the open advisories default to, and says nothing of it in the first round", () => {
     const refused = waveAdvisoryApprovalRefusal(later(), registration);
     expect(refused).toContain("T1:code-reviewer-1: no disposition");
-    expect(refused).toContain("This is review round 2 of Wave 1 and no critical is open, so advisories default to deferred");
+    expect(refused).toContain("this is review round 2 of Wave 1 and no critical is open, so advisories default to deferred");
     expect(waveAdvisoryApprovalRefusal(wave({ active_wave_gate: GATE }), registration)).not.toContain("default to deferred");
   });
 });

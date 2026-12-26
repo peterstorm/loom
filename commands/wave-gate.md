@@ -170,7 +170,8 @@ another round, and each round finds new remarks on the last one's fixes. So
 once a reopening of this Wave named a Finding and a fresh gate followed, and
 while the Wave has no open critical, record what is open as deferred with one
 `remaining` entry. The engine sends each advisory to the first pending Task of a
-later Wave that lists its file, else `after-run`. Tell the operator which
+later Wave that lists its file, else `after-run`, and keeps a fix ordered in
+this round. Tell the operator which
 advisories that defers, and name any you think is a real defect. Fix one only
 when they say so, and quote their words in its `instruction`:
 
@@ -182,7 +183,7 @@ JSON
 ```
 
 `fixed` without an `instruction` is refused in such a round, and so is
-`reopen-task --finding` for an advisory this round did not record `fixed`.
+`reopen-task --finding` for an advisory with no such `fixed` of this round.
 Never write an `instruction` the operator did not give. In the first round, and
 while a critical is open, decide each advisory by name as above; `remaining` is
 refused there.
