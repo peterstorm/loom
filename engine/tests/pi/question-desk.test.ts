@@ -140,18 +140,20 @@ describe("asking the user from a CLI program", () => {
     const { ask } = program();
     expect(desk!.waitedMs()).toBe(0);
     const asked = performance.now();
-    const both = Promise.all([ask(1, [{ ...COLOUR, header: "One" }]), ask(2, [{ ...COLOUR, header: "Two" }])]);
+    const one = ask(1, [{ ...COLOUR, header: "One" }]);
     await waitUntil(() => shown.length === 1);
     const [opened, before] = [performance.now(), desk!.waitedMs()];
     expect(before).toBeLessThanOrEqual(opened - asked);
     await new Promise((next) => setTimeout(next, 80));
     expect(desk!.waitedMs() - before).toBeGreaterThanOrEqual(70);
+    const two = ask(2, [{ ...COLOUR, header: "Two" }]);
+    await new Promise((next) => setTimeout(next, 80));
     expect(shown).toHaveLength(1);
     waiting[0]!();
     await waitUntil(() => shown.length === 2);
     await new Promise((next) => setTimeout(next, 80));
     waiting[1]!();
-    expect(await both).toEqual(shown.map((title) => said(`${title.split(":")[0]}: Red`)));
+    expect(await Promise.all([one, two])).toEqual([said("One: Red"), said("Two: Red")]);
     await waitUntil(() => { const now = desk!.waitedMs(); return desk!.waitedMs() === now; });
     const after = desk!.waitedMs();
     // Both, one after the other, and neither twice.
