@@ -28,7 +28,7 @@ import { gunzipSync } from "node:zlib";
 import { match } from "ts-pattern";
 import { projectContextPacket, type ContextProjectionInput } from "./context-packet-projection";
 import { parseStandaloneReviewerContextPacketV3, withStoredSectionBytes, type SectionBlobLookup } from "./context-packets";
-import { refuseRead, type ContextReadRefusal } from "./context-read-refusal";
+import { refuseRead, type ContextRead } from "./context-read-refusal";
 import { sha256Bytes } from "./digest";
 import { parseArtifactDigest, type ArtifactDigest, type DomainResult } from "./orchestration-contract";
 import { hasExactPlainKeys, isRecord } from "./plain-record";
@@ -192,7 +192,7 @@ export type PredecessorArchiveSelection = Readonly<{ kind: "none" }> | Predecess
  * projection's grammar refuses it, in the order the command was typed.
  */
 export function parsePredecessorArchiveArguments(args: readonly string[]):
-  ArchiveRead<Readonly<{ regular: readonly string[]; selection: PredecessorArchiveSelection }>> {
+  ContextRead<Readonly<{ regular: readonly string[]; selection: PredecessorArchiveSelection }>> {
   const regular: string[] = [];
   const archive = new Map<string, string>();
   for (let index = 0; index < args.length; index += 2) {
@@ -235,7 +235,6 @@ export type PublishedPacketFile = Readonly<{
  */
 export type ResolvePublishedPacket = (reference: PublishedPacketReference) => DomainResult<PublishedPacketFile, string>;
 
-type ArchiveRead<T> = DomainResult<T, ContextReadRefusal>;
 /** A retained archive that cannot be used: the packet's fault, never the command's. */
 const archiveRefused = (message: string) => refuseRead("packet", message);
 /** The same for a decoder's own throw (fatal UTF-8, JSON, gunzip), of which only the error class is named. */
@@ -244,7 +243,7 @@ const fromRecordRefusal = (refusal: PredecessorArchiveRefusal) => refusal.kind =
   ? decoderFailed(refusal.message, refusal.cause) : archiveRefused(refusal.message);
 
 /** Exact bytes as fatal UTF-8 JSON. */
-function decodeJsonBytes(bytes: Uint8Array, subject: string): ArchiveRead<unknown> {
+function decodeJsonBytes(bytes: Uint8Array, subject: string): ContextRead<unknown> {
   try {
     return { ok: true, value: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown };
   } catch (cause) {
@@ -263,7 +262,7 @@ type ExpandedPredecessor =
   | Readonly<{ encoding: "gzip-base64"; bytes: Uint8Array }>;
 
 function expandRetainedEncoding(retained: PredecessorArchiveRecord, purpose: PredecessorArchivePurpose,
-  resolveReference: ResolvePublishedPacket): ArchiveRead<ExpandedPredecessor> {
+  resolveReference: ResolvePublishedPacket): ContextRead<ExpandedPredecessor> {
   if (retained.encoding === "published-packet-reference") {
     // Decode purpose is explicit on both sides and must agree, never guessed.
     if (retained.purpose !== purpose) return refuseRead("selection", `this predecessor is read with --archive-purpose ${retained.purpose}`);
@@ -284,7 +283,7 @@ function expandRetainedEncoding(retained: PredecessorArchiveRecord, purpose: Pre
  * blob lookup (each restored section is re-hashed by the packet parser). An
  * inline archive's bytes are decoded as they are, exactly as issued.
  */
-function predecessorRecord(expanded: ExpandedPredecessor, verified: Uint8Array): ArchiveRead<unknown> {
+function predecessorRecord(expanded: ExpandedPredecessor, verified: Uint8Array): ContextRead<unknown> {
   if (expanded.encoding === "gzip-base64") return decodeJsonBytes(verified, "expanded predecessor archive");
   const decoded = decodeJsonBytes(verified, "published predecessor packet");
   if (!decoded.ok) return decoded;
@@ -298,7 +297,7 @@ const ARCHIVED_IDENTITY = ["requestId", "digest", "role", "requiredSkill"] as co
 type ArchivedIdentity = Readonly<Record<(typeof ARCHIVED_IDENTITY)[number], string>>;
 
 /** The identity fields of an archived predecessor packet, as the strings the projection binds. */
-function archivedIdentity(prior: unknown): ArchiveRead<ArchivedIdentity> {
+function archivedIdentity(prior: unknown): ContextRead<ArchivedIdentity> {
   const field = (key: string): unknown => typeof prior === "object" && prior !== null ? (prior as Record<string, unknown>)[key] : undefined;
   const missing = ARCHIVED_IDENTITY.find((key) => typeof field(key) !== "string");
   if (missing !== undefined) return archiveRefused(`archived predecessor packet lacks a string ${missing}`);
@@ -327,7 +326,7 @@ function archivedIdentity(prior: unknown): ArchiveRead<ArchivedIdentity> {
  */
 export function projectArchivedPredecessor(outer: unknown, input: ContextProjectionInput,
   selection: PredecessorArchiveRead,
-  archive: Readonly<{ bounds: PredecessorArchiveBounds; resolveReference: ResolvePublishedPacket }>): ArchiveRead<unknown> {
+  archive: Readonly<{ bounds: PredecessorArchiveBounds; resolveReference: ResolvePublishedPacket }>): ContextRead<unknown> {
   const outerIndex = projectContextPacket(outer, { ...input, selection: { kind: "index", offset: 0, limit: 32 } });
   if (!outerIndex.ok) return outerIndex;
   if (input.purpose !== "standalone-successor") return refuseRead("selection", "only a successor packet retains predecessors, and this packet is not one");

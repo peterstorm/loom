@@ -213,7 +213,7 @@ describe("projectArchivedPredecessor: the reader's whole --archive path", () => 
     const packet = value(buildStandaloneReviewerContextPacketV3({ requestId: requestId("successor"), role: ROLE,
       requiredSkill: "review", fixedContext: [], variableContext: [section(LABEL, retained)] }));
     const input: ContextProjectionInput = { path: "/runs/successor/contexts/successor.json", requestId: packet.requestId,
-      digest: packet.digest, role: ROLE, requiredSkill: "review", selection: { kind: "index", offset: 0, limit: 32 },
+      digest: packet.digest, digestFrom: "flag", role: ROLE, requiredSkill: "review", selection: { kind: "index", offset: 0, limit: 32 },
       purpose: "standalone-successor" };
     return { outer: stored(packet), input };
   }
@@ -260,7 +260,7 @@ describe("projectArchivedPredecessor: the reader's whole --archive path", () => 
     ["an outer packet read without the successor purpose", reference(), { input: { purpose: undefined } },
       "this is a successor packet, which is read only with the purpose standalone-successor", "command"],
     ["an outer packet that differs from the expected identity", reference(), { input: { digest: "0".repeat(64) } },
-      "the packet at --packet has another digest than the command names", "command"],
+      "the packet at --packet does not have the digest that --digest names", "command"],
     ["an absent label", reference(), { label: `${LABEL}:attempt-2` }, `the packet retains no predecessor ${LABEL}:attempt-2`, "selection"],
     ["a label outside the predecessor namespace", reference(), { label: "notes" }, "the packet retains no predecessor notes", "selection"],
     ["an unsupported encoding", reference({ encoding: "zstd" }), {}, "unsupported predecessor encoding"],

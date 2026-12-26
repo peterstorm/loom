@@ -11,11 +11,13 @@ import { frozenSourceFile } from "../../src/core/frozen-source-file";
 import { parseRequestId } from "../../src/core/orchestration-contract";
 import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import { sha256Bytes } from "../../src/core/digest";
+import { freezeDiff, STANDALONE_FROZEN_DIFF_SECTION } from "../../src/core/standalone-read-coverage";
 import { renderStandaloneFrozenSource, renderSuccessorFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
 import { WAVE_FROZEN_SOURCE_SECTION } from "../../src/core/wave-frozen-source";
 import { refusal, value } from "../fixtures/parse-result";
 
 const DIGEST = "d".repeat(64);
+const FLAGS = "only --packet, --request, --digest, --role, --skill, --purpose, --section, --file, --diff, --offset, --limit";
 const pathOf = (digest: string) => `/run/contexts/${digest}.json`;
 
 describe("the line a refused read prints", () => {
@@ -42,8 +44,8 @@ describe("the line a refused read prints", () => {
 
 describe("the packet a command names", () => {
   it("is the one its file name spells, and an issued --digest decides when it is given", () => {
-    expect(value(namedPacket(pathOf(DIGEST), undefined))).toEqual({ path: pathOf(DIGEST), digest: DIGEST });
-    expect(value(namedPacket("/p.json", "e"))).toEqual({ path: "/p.json", digest: "e" });
+    expect(value(namedPacket(pathOf(DIGEST), undefined))).toEqual({ path: pathOf(DIGEST), digest: DIGEST, digestFrom: "file-name" });
+    expect(value(namedPacket("/p.json", "e"))).toEqual({ path: "/p.json", digest: "e", digestFrom: "flag" });
   });
 
   it.each([
@@ -53,6 +55,8 @@ describe("the packet a command names", () => {
       `--packet must end in the packet's 64-character digest and ".json", not "${DIGEST.slice(2)}.json" (67 characters)`],
     ["a path cut before its extension", `/run/contexts/${DIGEST}`,
       `--packet must end in the packet's 64-character digest and ".json", not "${DIGEST}" (64 characters)`],
+    ["a digest with another extension", `/run/contexts/${DIGEST}.text`,
+      `--packet must end in the packet's 64-character digest and ".json", not "${DIGEST}.text" (69 characters)`],
   ])("refuses %s as the command's fault", (_name, path, message) => {
     expect(refusal(namedPacket(path, undefined))).toEqual({ fault: "command", message });
   });
@@ -72,9 +76,10 @@ describe("whose fault a mistyped command is", () => {
   const refused = (...args: readonly string[]) => refusal(parseContextProjectionArguments(args));
 
   it("reads the short command an issued task carries", () => {
-    expect(value(parseContextProjectionArguments(issued))).toEqual({ path: pathOf(DIGEST), digest: DIGEST,
+    expect(value(parseContextProjectionArguments(issued))).toEqual({ path: pathOf(DIGEST), digest: DIGEST, digestFrom: "file-name",
       selection: { kind: "index", offset: 0, limit: 4096 } });
-    expect(value(parseContextSectionArguments([...issued, "--section", "brief"]))).toEqual({ path: pathOf(DIGEST), digest: DIGEST, label: "brief" });
+    expect(value(parseContextSectionArguments([...issued, "--section", "brief"]))).toEqual({ path: pathOf(DIGEST), digest: DIGEST,
+      digestFrom: "file-name", label: "brief" });
     expect(value(parseContextProjectionArguments([...issued, "--purpose", "standalone-successor", "--file", "a.ts"])))
       .toMatchObject({ purpose: "standalone-successor", selection: { kind: "file", path: "a.ts" } });
   });
@@ -84,7 +89,9 @@ describe("whose fault a mistyped command is", () => {
       `"texts/${DIGEST}.json" stands where a flag belongs; a space or line break may have split the argument before it`],
     ["a space inside an appended path", [...issued, "--file", "my", "file.ts"], "selection",
       '"file.ts" stands where a flag belongs; a space or line break may have split the argument before it'],
-    ["a flag the reader does not have", [...issued, "--sections", "x"], "selection", "the reader has no flag --sections"],
+    ["a misspelled flag of the copied part", ["--paket", pathOf(DIGEST)], "command", `the reader has no flag --paket, ${FLAGS}`],
+    ["a flag the reader does not have, after an appended one", [...issued, "--offset", "0", "--sections", "x"], "selection",
+      `the reader has no flag --sections, ${FLAGS}`],
     ["the packet named twice", [...issued, ...issued], "command", "reader argument --packet is given twice"],
     ["an offset given twice", [...issued, "--offset", "0", "--offset", "1"], "selection", "reader argument --offset is given twice"],
     ["a flag with no value", ["--packet"], "command", "reader argument --packet has no value"],
@@ -113,9 +120,14 @@ describe("whose fault a refused packet is", () => {
     expect(value(project(packet))).toMatchObject({ requestId, role: "code-reviewer", requiredSkill: "none" });
   });
 
+  it("a file that holds another packet than its name says is the packet's fault; a --digest that disagrees is the command's", () => {
+    expect(refusal(projectContextPacket(packet, input(DIGEST)))).toEqual({ fault: "packet",
+      message: "the file holds another packet than the one its name says" });
+    expect(refusal(project(packet, "--digest", DIGEST))).toEqual({ fault: "command",
+      message: "the packet at --packet does not have the digest that --digest names" });
+  });
+
   it("names every issued identity flag that disagrees", () => {
-    expect(refusal(projectContextPacket(packet, input(DIGEST)))).toEqual({ fault: "command",
-      message: "the packet at --packet has another digest than the command names" });
     expect(refusal(project(packet, "--request", "r", "--role", "x", "--skill", "y")).message)
       .toBe("the packet at --packet has another request, role, skill than the command names");
     expect(project(packet, "--request", requestId, "--role", "code-reviewer", "--skill", "none").ok).toBe(true);
@@ -135,6 +147,24 @@ describe("whose fault a refused packet is", () => {
   it("a file of a packet without frozen source is the selection's", () => {
     expect(refusal(project(packetOf(section("notes", "n")), "--file", "a.ts"))).toEqual({ fault: "selection",
       message: "the packet has no frozen source; run the command without --file for the sections it has" });
+  });
+
+  describe("a frozen diff", () => {
+    const diff = freezeDiff({ baseRevision: "a".repeat(40), headRevision: "b".repeat(40), files: [
+      { path: "a.ts", base: { kind: "absent" }, head: { kind: "text", text: "one\n" } }] });
+    const withDiff = (text: string) => packetOf(section(STANDALONE_FROZEN_DIFF_SECTION, text));
+    const sound = withDiff(JSON.stringify(diff));
+
+    it("is paged by its path, and a wrong path or offset is the selection's", () => {
+      expect(value(project(sound, "--diff", "a.ts"))).toMatchObject({ kind: "loom-frozen-diff-page", path: "a.ts", nextOffset: null });
+      expect(refusal(project(sound, "--diff", "b.ts"))).toEqual({ fault: "selection", message: "b.ts: path is not in this packet's frozen diff" });
+      expect(refusal(project(sound, "--diff", "a.ts", "--offset", "9999"))).toEqual({ fault: "selection", message: "a.ts: offset is outside the diff text" });
+    });
+
+    it("that is damaged is the packet's", () => {
+      expect(refusal(project(withDiff("{}"), "--diff", "a.ts"))).toMatchObject({ fault: "packet" });
+      expect(refusal(project(withDiff("torn"), "--diff", "a.ts"))).toMatchObject({ fault: "packet", message: expect.stringContaining("frozen diff of a.ts") });
+    });
   });
 
   it("a page that ends exactly at the text's end is read", () => {
@@ -168,6 +198,12 @@ describe("whose fault a refused packet is", () => {
         message: "this is not a successor packet, and the purpose standalone-successor reads only those" });
     });
 
+    it("that is damaged is the packet's fault whichever purpose the command gives", () => {
+      const damaged = { ...successor, schemaVersion: 99 };
+      expect(refusal(project(damaged))).toMatchObject({ fault: "packet" });
+      expect(refusal(project(damaged, "--purpose", "standalone-successor"))).toMatchObject({ fault: "packet" });
+    });
+
     it("shows a file that is text, and says of one that is not that it has none", () => {
       const file = (path: string) => project(successor, "--purpose", "standalone-successor", "--file", path);
       expect(value(file("a.ts"))).toMatchObject({ text: "text" });
@@ -176,15 +212,16 @@ describe("whose fault a refused packet is", () => {
   });
 
   describe("read whole", () => {
-    const whole = (raw: unknown, digest: string, label: string) => contextSectionText(raw, { path: pathOf(digest), digest, label });
+    const whole = (raw: unknown, digest: string, label: string) =>
+      contextSectionText(raw, { path: pathOf(digest), digest, digestFrom: "file-name", label });
 
     it("is the section's exact text", () => {
       expect(value(whole(packet, packet.digest, "notes"))).toBe("four");
     });
 
     it("says whose fault a refusal is", () => {
-      expect(refusal(whole(packet, DIGEST, "notes"))).toEqual({ fault: "command",
-        message: "the packet at --packet does not have the digest the command names" });
+      expect(refusal(whole(packet, DIGEST, "notes"))).toEqual({ fault: "packet",
+        message: "the file holds another packet than the one its name says" });
       expect(refusal(whole(packet, packet.digest, "x"))).toEqual({ fault: "selection", message: "the packet has no section x" });
       expect(refusal(whole({}, DIGEST, "notes"))).toMatchObject({ fault: "packet" });
       const bytes = [0xff, 0xfe];
@@ -198,8 +235,10 @@ describe("whose fault a refused packet is", () => {
     it("bounds what is printed whole, to the byte", () => {
       const bound = 4 * 1024 * 1024;
       const sized = (length: number) => { const p = packetOf(section("big", "a".repeat(length))); return whole(p, p.digest, "big"); };
-      expect(value(sized(bound)).length).toBe(bound);
-      expect(refusal(sized(bound + 1))).toEqual({ fault: "packet", message: "section big exceeds the whole-section output bound" });
+      // Only the verdicts are compared: a failure that printed the section would outgrow any report.
+      expect(sized(bound).ok).toBe(true);
+      const over = sized(bound + 1);
+      expect(over.ok ? "read" : over.error).toEqual({ fault: "packet", message: "section big exceeds the whole-section output bound" });
     }, 30_000);
   });
 });

@@ -29,12 +29,14 @@ unavailable, or answered with no findings. The read obligation caught both, at t
 2. **A command issued earlier still works.** It names the request, digest, role and Skill as well, and each must agree.
 3. **A refusal carries one fault.** `command`: the copied part is wrong, so copy it again. The refusal names the first part of
    the path that does not exist, the word a stray space split off, or the digest that is not whole. `selection`: what the agent
-   appended is wrong, so correct it. `packet`: the packet itself cannot be read, so report the context as unavailable and stop.
+   appended is wrong, so correct it. `packet`: the packet itself cannot be read, or its file holds another packet than its name
+   says, so report the context as unavailable and stop.
 4. **The task says the same.** The context is unavailable only when the refusal says `packet`, or an exact copy still fails.
 
 ## Consequences
 - A refused read grants nothing, as before. It is one line on stderr. A quoted argument loses its line breaks, so no argument
   can make a refusal look like a page that was read.
-- A refusal may quote the agent's own argument, and the packet parser's bounded diagnostic. Both were already visible to it.
+- A refusal may quote the agent's own argument, the packet parser's bounded diagnostic, and the bounded error of a file that
+  cannot be read. The reader runs with the agent's own rights, so none of it is new to the agent.
 - The issued task text changes. A task issued by an older engine is not the text a newer one renders, so a review that is out
   when Loom is updated is dispatched again, as after every change of that text.

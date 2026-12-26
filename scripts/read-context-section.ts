@@ -13,12 +13,11 @@
  * `core/context-packet-projection`.
  */
 import { contextSectionText, parseContextSectionArguments } from "../engine/src/core/context-packet-projection";
-import type { ContextReadRefusal } from "../engine/src/core/context-read-refusal";
-import type { DomainResult } from "../engine/src/core/orchestration-contract";
+import type { ContextRead } from "../engine/src/core/context-read-refusal";
 import { printReaderOutput, readCommandPacket, readerOutput } from "../engine/src/orchestration/context-reader-command";
 import { CONTEXT_PACKET_BOUNDS } from "../engine/src/orchestration/stored-context-packets";
 
-function read(args: readonly string[]): DomainResult<string, ContextReadRefusal> {
+function read(args: readonly string[]): ContextRead<string> {
   const input = parseContextSectionArguments(args);
   if (!input.ok) return input;
   const packet = readCommandPacket(input.value.path, CONTEXT_PACKET_BOUNDS);

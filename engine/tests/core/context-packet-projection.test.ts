@@ -186,6 +186,9 @@ describe("read-only packet command", () => {
       expect(result.stdout).toBe("");
       expect(result.stderr).toContain("Context Packet read failed");
     }
+    // A mistyped path is the command's fault, through the script too (loom#508).
+    expect(run(replace("--packet", join(f.root, "contxts", "packet.json"))).stderr)
+      .toContain(`failed (command): --packet names nothing: there is no "contxts" in ${f.root}.`);
     const corrupt = JSON.parse(f.bytes);
     corrupt.fixedContext[0].bytes[0] ^= 1;
     writeFileSync(f.path, JSON.stringify(corrupt));
@@ -353,7 +356,7 @@ describe("whole-section reader arguments", () => {
   const args = ["--packet", "/run/contexts/p.json", "--digest", "a".repeat(64), "--section", "wave-review-authority"];
 
   it("reads each flag's value in any order, at its first occurrence", () => {
-    const expected = { ok: true, value: { path: "/run/contexts/p.json", digest: "a".repeat(64), label: "wave-review-authority" } };
+    const expected = { ok: true, value: { path: "/run/contexts/p.json", digest: "a".repeat(64), digestFrom: "flag", label: "wave-review-authority" } };
     expect(parseContextSectionArguments(args)).toEqual(expected);
     expect(parseContextSectionArguments([...args.slice(4), ...args.slice(0, 4)])).toEqual(expected);
     expect(parseContextSectionArguments([...args, "--section", "other"])).toEqual(expected);

@@ -4,7 +4,7 @@
  * for every page, so most refusals are its own typing mistakes: it must be
  * told so, or it reports a readable packet as unavailable and stops.
  *
- * Every refusal grants nothing. Pure: the script reads and prints.
+ * Every refusal grants nothing. Pure: `orchestration/context-reader-command` reads and prints.
  */
 import { boundDiagnosticMessage, parseContextDigest, type ContextDigest, type DomainResult } from "./orchestration-contract";
 
@@ -14,6 +14,9 @@ import { boundDiagnosticMessage, parseContextDigest, type ContextDigest, type Do
  */
 export type ContextReadFault = "command" | "selection" | "packet";
 export type ContextReadRefusal = Readonly<{ fault: ContextReadFault; message: string }>;
+
+/** What a packet read gives: the value, or whose fault its refusal is. */
+export type ContextRead<T> = DomainResult<T, ContextReadRefusal>;
 
 export const refuseRead = (fault: ContextReadFault, message: string): Readonly<{ ok: false; error: ContextReadRefusal }> =>
   Object.freeze({ ok: false, error: Object.freeze({ fault, message }) });
@@ -34,23 +37,35 @@ export function contextReadRefusalLine(subject: string, { fault, message }: Cont
   return `${subject} failed (${fault}): ${oneLine}. ${ADVICE[fault]} No authority granted.\n`;
 }
 
-/** The packet file a command names, and the digest that packet must prove. */
-export type NamedPacket = Readonly<{ path: string; digest: string }>;
+/** The packet file a command names, the digest that packet must prove, and where the command says it. */
+export type NamedPacket = Readonly<{ path: string; digest: string; digestFrom: "file-name" | "flag" }>;
 
 /**
  * The packet a command names. A Run Directory stores a packet under its own
  * digest, so the path alone says which packet is expected; a command issued
  * before ADR-0186 also spells the digest out, and that spelling then decides.
  */
-export function namedPacket(path: string | undefined, digest: string | undefined): DomainResult<NamedPacket, ContextReadRefusal> {
+export function namedPacket(path: string | undefined, digest: string | undefined): ContextRead<NamedPacket> {
   if (path === undefined) return refuseRead("command", "--packet has no value");
   if (!path.startsWith("/")) return refuseRead("command", `--packet must be an absolute path, not "${path}"`);
-  if (digest !== undefined) return { ok: true, value: Object.freeze({ path, digest }) };
+  if (digest !== undefined) return { ok: true, value: Object.freeze({ path, digest, digestFrom: "flag" }) };
   const leaf = path.slice(path.lastIndexOf("/") + 1);
   const named = packetFileDigest(leaf);
   return named === null
     ? refuseRead("command", `--packet must end in the packet's 64-character digest and ".json", not "${leaf}" (${leaf.length} characters)`)
-    : { ok: true, value: Object.freeze({ path, digest: named }) };
+    : { ok: true, value: Object.freeze({ path, digest: named, digestFrom: "file-name" }) };
+}
+
+/**
+ * The refusal of a sound packet with another digest than the command names, or
+ * null. A file that holds another packet than its own name says is damage in
+ * the Run Directory; no copy of the command repairs that.
+ */
+export function digestMismatch(packetDigest: string, { digest, digestFrom }: NamedPacket): ContextReadRefusal | null {
+  if (packetDigest === digest) return null;
+  return (digestFrom === "file-name"
+    ? refuseRead("packet", "the file holds another packet than the one its name says")
+    : refuseRead("command", "the packet at --packet does not have the digest that --digest names")).error;
 }
 
 function packetFileDigest(leaf: string): ContextDigest | null {

@@ -11,9 +11,8 @@
  * the packet is at fault.
  */
 import { parseContextProjectionArguments, projectContextPacket } from "../engine/src/core/context-packet-projection";
-import { refuseRead, type ContextReadRefusal } from "../engine/src/core/context-read-refusal";
+import { refuseRead, type ContextRead } from "../engine/src/core/context-read-refusal";
 import { parsePredecessorArchiveArguments, projectArchivedPredecessor, type ResolvePublishedPacket } from "../engine/src/core/predecessor-archive";
-import type { DomainResult } from "../engine/src/core/orchestration-contract";
 import { printReaderOutput, readCommandPacket, readerOutput } from "../engine/src/orchestration/context-reader-command";
 import { CONTEXT_PACKET_MAX_BYTES, openStoredContextPacketFile } from "../engine/src/orchestration/stored-context-packets";
 
@@ -26,7 +25,7 @@ const OUTPUT_BOUND = 48 * 1024;
 const resolveReference: ResolvePublishedPacket = (reference) =>
   openStoredContextPacketFile(reference.path, { file: reference.byteLength, section: CONTEXT_PACKET_MAX_BYTES });
 
-function read(args: readonly string[]): DomainResult<string, ContextReadRefusal> {
+function read(args: readonly string[]): ContextRead<string> {
   const split = parsePredecessorArchiveArguments(args);
   if (!split.ok) return split;
   const { regular, selection } = split.value;
