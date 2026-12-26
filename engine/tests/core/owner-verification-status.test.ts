@@ -266,7 +266,7 @@ describe("#135: the readiness rejection and its remedies are one value", () => {
     const result = persistedOwnerResult([ledgerVerdict({ kind: "covered" }, verifiedRun({ killed: 1, timedOut: 0, invalid: 0, survivors: [], unmutated: 0 }))]);
     if (result.kind !== "observed") throw new Error("fixture result must be observed");
     const failing = { kind: "observed" as const, result: { ...result.result, checks: result.result.checks.map((check, index) =>
-      index === 0 ? { checkId: check.checkId, scope: check.scope, outcome: { ...check.outcome, exitCode: 1 } } : check) } };
+      index === 0 ? { ...check, outcome: { ...check.outcome, exitCode: 1 } } : check) } };
     const evaluation = evaluateWaveCompletionSuite(authority, failing.result, emptyAcceptanceExpectation(1));
     if (evaluation.kind !== "rejected") throw new Error("a failing lint check must reject");
     expect(ownerVerificationFindingLines(evaluation)).toEqual([]);

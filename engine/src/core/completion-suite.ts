@@ -192,7 +192,6 @@ export type ExecutedCheckResult = Readonly<{
   checkId: CompletionCheckId;
   scope: CompletionScope;
   outcome: CompletionProcessOutcome;
-  reusedFrom?: undefined;
 }>;
 
 /** An earlier clean pass that answered the check in the suite's place (ADR-0194). */
@@ -219,9 +218,10 @@ export type ReusableCheck = Extract<AuthorizedWaveCompletionCheck, Readonly<{ ki
 export const isReusableCheck = (check: AuthorizedWaveCompletionCheck): check is ReusableCheck =>
   check.kind === "project-command" && check.unaffectedBy !== undefined;
 
-/** Whether `result` may answer `check`: a reused result only where an earlier pass may. */
+/** False only for a reused result of a check that declares no `unaffectedBy`, which no earlier pass may answer.
+ *  It compares neither check ids nor digests. */
 export const isReuseAllowed = (check: AuthorizedWaveCompletionCheck, result: CompletionCheckResult): boolean =>
-  result.reusedFrom === undefined || isReusableCheck(check);
+  !("reusedFrom" in result) || isReusableCheck(check);
 
 export type AuthorizedWaveCompletionSuite = Readonly<{
   kind: "authorized-wave-completion-suite";
@@ -1285,7 +1285,7 @@ export function parseAcceptedWaveCompletionReceipt(raw: unknown): Parsed<Accepte
     if (ownerError !== null) return failure([ownerError]);
     const { resultDigest, ...authority } = envelope.value;
     const body = freeze({ kind: "accepted-wave-completion-suite" as const, ...authority });
-    const expectedDigest = receiptDigestOf(body);
+    const expectedDigest = digest(body);
     return resultDigest === expectedDigest
       ? success(freeze({ ...body, resultDigest: expectedDigest }))
       : failure(["acceptedReceipt.resultDigest does not match its canonical receipt"]);
@@ -1389,14 +1389,8 @@ function acceptedReceipt(
     checks,
     ...optionalObservations(result.acceptance, result.ownerVerification),
   });
-  return freeze({ ...body, resultDigest: receiptDigestOf(body) });
+  return freeze({ ...body, resultDigest: digest(body) });
 }
-
-/** The digest that seals a receipt's body. An executed result has no `reusedFrom` key, never an undefined one, which is no JSON. */
-const receiptDigestOf = (body: Omit<AcceptedWaveCompletionReceipt, "resultDigest">): ArtifactDigest => digest({
-  ...body,
-  checks: body.checks.map(({ reusedFrom, ...check }) => reusedFrom === undefined ? check : { ...check, reusedFrom }),
-});
 
 export type OwnerVerificationCheck = Extract<AuthorizedWaveCompletionCheck, { readonly kind: "engine-owner-verification" }>;
 

@@ -10,7 +10,6 @@ import {
   overtakenChecks,
   parseCompletionCheckPasses,
   passesAfter,
-  reusedResults,
   type CheckInput,
   type JudgedSuite,
 } from "../../src/core/completion-check-passes";
@@ -116,10 +115,7 @@ describe("answeredResults: the checks a suite need not run", () => {
     ["was replaced", new Map([[REPORT, digestOf("0")]]), ["project:slow"]],
     ["was removed", new Map(), ["project:slow"]],
   ])("once the other checks ran, an answer whose report %s", (_label, reports, overtaken) => {
-    const executed = passed("project:plain", { ...PRODUCED, path: ".loom/completion-reports/plain.xml" });
-    const reused = reusedResults([executed, ...answeredResults(BOTH, [quiet, slow], REPORTS)]);
-    expect(reused.map(({ checkId }) => checkId)).toEqual(["project:quiet", "project:slow"]);
-    expect(overtakenChecks(reused, reports)).toEqual(overtaken);
+    expect(overtakenChecks(answeredResults(BOTH, [quiet, slow], REPORTS), reports)).toEqual(overtaken);
   });
 
   it.each([

@@ -101,10 +101,6 @@ export function answeredResults(
     isAsWritten(report, reports)).map(reusedResult));
 }
 
-/** The reused results among `results`. */
-export const reusedResults = (results: readonly CompletionCheckResult[]): readonly ReusedCheckResult[] =>
-  results.filter((result): result is ReusedCheckResult => result.reusedFrom !== undefined);
-
 /**
  * The checks whose reused result no longer holds, because a check the suite ran
  * meanwhile replaced or removed the report: the suite must run them after all.
@@ -147,9 +143,10 @@ export function passesAfter(suite: JudgedSuite): readonly CompletionCheckPass[] 
   return freeze(suite.inputs.flatMap(({ check, inputDigest }): CompletionCheckPass[] => {
     const result = suite.results.find(({ checkId }) => checkId === check.checkId);
     if (result === undefined) return [];
-    const { outcome, reusedFrom } = result;
+    const { outcome } = result;
+    const runId = "reusedFrom" in result ? result.reusedFrom : suite.runId;
     if (!isCleanPass(outcome) || isHeldAgainst(suite, check.checkId, outcome.report)) return [];
-    return [freeze({ checkId: check.checkId, checkDigest: completionCheckDigest(check), inputDigest, runId: reusedFrom ?? suite.runId, report: outcome.report })];
+    return [freeze({ checkId: check.checkId, checkDigest: completionCheckDigest(check), inputDigest, runId, report: outcome.report })];
   }));
 }
 

@@ -54,8 +54,8 @@ documentation file can be test input. Guessing wrong here would accept a Wave on
 ## Consequences
 - A round that changed only declared paths repeats the lint and the undeclared checks, not the slow one.
 - A pass says nothing about what is outside the workspace digest: ignored files, installed packages, a database. That
-  was already so for a receipt reused within one run; it now spans runs. To run a check again, change something it reads
-  or delete its report.
+  was already so for a receipt reused within one run; it now spans runs. To run a check again, change something it reads.
+  Deleting the report a check must write also works, the next time a suite executes; a replayed result does not look at it.
 - Every input digest comes from the observation the suite is authorized for, so no digest can describe other bytes than
   the ones the suite judges, and the workspace is not read again.
 - The rule lives in the engine's completion suite, so it is the same under Claude Code, Pi and agy.

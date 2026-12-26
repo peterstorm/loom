@@ -170,6 +170,24 @@ describe("a completion check answered from its last clean pass", () => {
     expect(third.passes).toMatchObject([{ checkId: "project:slow", runId: "run.third" }]);
   });
 
+  it("is not run again by a later Wave's gate either", async () => {
+    const repo = repository();
+    await suite(repo, "run.wave-1");
+    rewrite(repo, ({ active_wave_gate: _gate, active_wave_completion_suite: _receipt, ...graph }) => {
+      const task = present("the Wave 1 Task", graph.tasks[0]);
+      return { ...graph, current_wave: 2, tasks: [
+        { ...task, status: "completed", review_status: "passed" },
+        { ...task, id: "T2", wave: 2, depends_on: ["T1"] },
+      ] };
+    });
+    repo.write("docs/guide.md", "two\n");
+    const second = await suite(repo, "run.wave-2");
+    expect(second.result).toMatchObject({ ok: true });
+    expect(second.ran).toEqual(["project:plain"]);
+    expect(second.receipt).toMatchObject({ wave: 2 });
+    expect(second.slow).toMatchObject({ reusedFrom: "run.wave-1" });
+  });
+
   it("needs no report on disk when its policy asks for none", async () => {
     const repo = repository(manifestOf({ unaffectedBy: ["docs"], report: { kind: "not-required" } }));
     await suite(repo, "run.first");
@@ -216,7 +234,7 @@ describe("a completion check answered from its last clean pass", () => {
     } });
     expect(second.ran).toEqual(["project:plain", "project:slow", "project:other"]);
     expect(second.receipt?.checks.map(({ checkId }) => checkId)).toEqual(["loom:full-tier-lint", "project:other", "project:plain", "project:slow"]);
-    expect(second.receipt?.checks.filter(({ reusedFrom }) => reusedFrom !== undefined)).toEqual([]);
+    expect(second.receipt?.checks.filter((check) => "reusedFrom" in check)).toEqual([]);
   });
 
   it("blocks the suite, and keeps the recorded pass, when it must run after all and cannot", async () => {

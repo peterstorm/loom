@@ -69,7 +69,6 @@ import {
   checkInputs,
   overtakenChecks,
   passesAfter,
-  reusedResults,
   type CheckInput,
   type CompletionCheckPass,
   type ReportDigests,
@@ -711,6 +710,7 @@ async function executeProjectChecks(
 ): Promise<Readonly<{ ok: true; results: readonly CompletionCheckResult[] }> |
   Readonly<{ ok: false; checkId: CompletionCheckId; message: string }>> {
   const results = new Map<CompletionCheckId, CompletionCheckResult>(answered.map((reused) => [reused.checkId, reused]));
+  let standing = answered;
   let due = checks.filter(({ checkId }) => !results.has(checkId));
   while (due.length > 0) {
     for (const check of due) {
@@ -724,8 +724,8 @@ async function executeProjectChecks(
       }
       results.set(check.checkId, execution.value.checkResult);
     }
-    const reused = reusedResults([...results.values()]);
-    const overtaken = overtakenChecks(reused, reportsOnDisk(repositoryRoot, reused.map(({ outcome }) => outcome.report)));
+    const overtaken = overtakenChecks(standing, reportsOnDisk(repositoryRoot, standing.map(({ outcome }) => outcome.report)));
+    standing = standing.filter(({ checkId }) => !overtaken.includes(checkId));
     due = checks.filter(({ checkId }) => overtaken.includes(checkId));
   }
   return { ok: true, results: freezeArray(checks.flatMap(({ checkId }) => results.get(checkId) ?? [])) };
