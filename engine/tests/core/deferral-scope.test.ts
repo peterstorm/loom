@@ -63,6 +63,13 @@ describe("deferralScopeGaps", () => {
     expect(renderDeferralScope(deferralScopeStatus({ ok: true, value: gated }))).toContainEqual(expect.stringMatching(/^ {4}add: .* \(refused for now: .*run\.gate.*\)$/u));
   });
 
+  it("waits for exactly what refuses the printed command when it is run too soon", () => {
+    const [gap] = deferralScopeGaps(gated);
+    if (gap?.offer.kind !== "addable") throw new Error("the fixture's gap can be closed");
+    const early = rescopeTask(gated, value(parseTaskRescopeArgs(printedOperationArgs(gap.offer.command, "rescope-task"))), null);
+    expect(early).toEqual({ ok: false, error: { kind: "live-wave-gate", message: gap.offer.waitsFor } });
+  });
+
   it.each<[string, TaskGraph]>([
     ["the Task lists every file", graph({ file_list: ["src/t2.ts"] }, { advisory_dispositions: FINDINGS.slice(4).map((finding) => deferred(finding, "T2")) })],
     ["the Task is implemented", graph({ status: "implemented" })],
