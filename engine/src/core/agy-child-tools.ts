@@ -37,14 +37,14 @@ export const AGY_AGENT_PREFIX = "loom-";
 /** `agy` calls a server's tool `mcp_<plugin>_<server>_<tool>`. */
 const SEARCH_TOOL_NAME = new RegExp(`^mcp_${AGY_AGENT_PREFIX}[0-9a-f-]+_${AGY_SEARCH_SERVER}_(${SEARCH_TOOLS.join("|")})$`, "u");
 
-const JUDGED_TOOLS = Object.freeze([...AGY_CHILD_TOOLS, ...SEARCH_TOOLS, "manage_task"] as const);
-type AgyChildTool = (typeof JUDGED_TOOLS)[number];
+const BUILT_IN_TOOLS = Object.freeze([...AGY_CHILD_TOOLS, "manage_task"] as const);
+type AgyChildTool = (typeof BUILT_IN_TOOLS)[number] | (typeof SEARCH_TOOLS)[number];
 
 /** The tool of ours that `agy` calls `name`, or null for any other. A search tool is known only by its full name. */
 function childToolOf(name: unknown): AgyChildTool | null {
   if (typeof name !== "string") return null;
   const searching = SEARCH_TOOL_NAME.exec(name)?.[1];
-  return JUDGED_TOOLS.find((tool) => tool === (searching ?? name) && (searching !== undefined || !(SEARCH_TOOLS as readonly string[]).includes(tool))) ?? null;
+  return BUILT_IN_TOOLS.find((tool) => tool === name) ?? SEARCH_TOOLS.find((tool) => tool === searching) ?? null;
 }
 
 const named = (toolName: string, input: UnknownRecord): DomainResult<PiChildAct, string> => success(Object.freeze({ toolName, input: Object.freeze(input) }));
