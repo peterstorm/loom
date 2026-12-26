@@ -3,83 +3,107 @@
  * attempts were accepted, and what a Refutation Panel left of the criticals it
  * filed. A reading of finished evidence; nothing is decided by it.
  *
- * A critical is credited to a reviewer only when exactly one accepted answer of
- * its role in the run filed that claim. Where two did, and where no panel
- * finished over it, it counts as unverified: a guess would favour a model.
+ * A panel's vote is credited to the answer that filed the critical: one of the
+ * panel's own run or, when a Wave Gate carried the review in, of the run it was
+ * carried from. Where two answers of a role filed the same critical, and where
+ * no panel finished over it, it counts as unverified: a guess would favour a model.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
 import { match } from "ts-pattern";
+import { z } from "zod";
 import type { AttemptBackend } from "./attempt-backend";
 import { oneLine } from "./json-escaped-bytes";
 import { nonEmpty } from "./orchestration-contract/identity";
 import { compareStrings } from "./ordering";
-import { isRecord } from "./plain-record";
 import { readRejectedAttemptFindings } from "./rejected-attempt-findings";
 import {
-  countRefutationVotes, defaultRefutationThreshold, parseRefutationVerdict, parseReviewLens, parseWaveFindingId,
-  type LensJudgement, type ReviewLens, type WaveFindingId,
+  countRefutationVotes, defaultRefutationThreshold, parseRefutationVerdict, parseWaveFindingId, REVIEW_LENSES,
+  type LensJudgement, type WaveFindingId,
 } from "./review-panel";
 
-/** What became of one attempt of a reviewer. */
+/** A critical as its reviewer filed it: the claim, and where it points. */
+export type FiledCritical = Readonly<{ claim: string; file: string | null; line: number | null }>;
+
+/** What became of one attempt of a reviewer. `failed` is a child that ended without a result, so nothing was judged. */
 export type ReviewAttemptOutcome =
+  | Readonly<{ kind: "failed" }>
   | Readonly<{ kind: "refused" }>
-  | Readonly<{ kind: "accepted"; criticals: readonly string[]; advisories: number }>;
+  | Readonly<{ kind: "accepted"; criticals: readonly FiledCritical[]; advisories: number }>;
+
+/** What Loom decided about a captured answer, or that it has not, or that this can no longer be told. */
+export type ReviewAdmission = "admitted" | "refused" | "undecided";
+
+const standaloneDecisionsSchema = z.object({
+  accepted: z.array(z.object({ requestId: z.string() })),
+  failed: z.object({ requestId: z.string() }).optional(),
+});
+
+/** What the checkpoint of a standalone review decided about each request, or null when `raw` is no such checkpoint. */
+export function standaloneAdmissions(raw: unknown): ((requestId: string) => ReviewAdmission) | null {
+  const decided = standaloneDecisionsSchema.safeParse(raw).data;
+  if (decided === undefined) return null;
+  const accepted = new Set(decided.accepted.map(({ requestId }) => requestId));
+  return (requestId) => accepted.has(requestId) ? "admitted" : decided.failed?.requestId === requestId ? "refused" : "undecided";
+}
 
 export type ReviewAttempt = Readonly<{ role: string; backend: AttemptBackend | null; outcome: ReviewAttemptOutcome }>;
 
 /** A critical a finished panel voted on. */
-export type VerifiedCritical = Readonly<{ role: string; claim: string; survived: boolean }>;
+export type VerifiedCritical = FiledCritical & Readonly<{ role: string; survived: boolean }>;
 
-/** One run: its reviewers' attempts, and what its panels said. */
-export type RunReviews = Readonly<{ attempts: readonly ReviewAttempt[]; verified: readonly VerifiedCritical[] }>;
+/** One run: its reviewers' attempts, what its panels said, and the runs it carried reviews from, oldest first. */
+export type RunReviews = Readonly<{
+  runId: string;
+  carriedFrom: readonly string[];
+  attempts: readonly ReviewAttempt[];
+  verified: readonly VerifiedCritical[];
+}>;
 
 /**
- * The outcome of a captured answer, or null when none can be told yet. An answer
- * its slot asked again for was refused, and so was a last one without a findings
- * list. A first one without a list is still open, or older than those lists.
+ * The outcome of a captured answer, or null when none can be told. An answer its
+ * slot asked again for was refused, whatever can still be asked about it. An
+ * admitted one without a findings list is older than those lists.
  */
-export function capturedOutcome(answer: Uint8Array, attempt: 1 | 2, retried: boolean): ReviewAttemptOutcome | null {
-  if (retried) return Object.freeze({ kind: "refused" });
+export function capturedOutcome(answer: Uint8Array, admission: ReviewAdmission, retried: boolean): ReviewAttemptOutcome | null {
+  if (retried || admission === "refused") return Object.freeze({ kind: "refused" });
   const { kind, readable } = readRejectedAttemptFindings(answer);
-  if (kind === "guessed") return attempt === 2 ? Object.freeze({ kind: "refused" }) : null;
-  const criticals = readable.filter(({ severity }) => severity === "critical").map(({ claim }) => claim);
+  if (admission === "undecided" || kind === "guessed") return null;
+  const criticals = readable.filter(({ severity }) => severity === "critical")
+    .map(({ claim, location }): FiledCritical => Object.freeze({ claim, file: location?.file ?? null, line: location?.line ?? null }));
   return Object.freeze({ kind: "accepted", criticals: Object.freeze(criticals), advisories: readable.length - criticals.length });
 }
 
 // ─── What the panels said ─────────────────────────────────────────────────
 
-type BriefedCritical = Readonly<{ id: WaveFindingId; role: string; claim: string }>;
-type PanelBrief = Readonly<{ panel: string; lens: ReviewLens; criticals: readonly BriefedCritical[] }>;
+const panelBriefSchema = z.object({
+  panelRunId: z.string().optional(),
+  lens: z.enum(REVIEW_LENSES),
+  findings: z.array(z.object({
+    id: z.custom<WaveFindingId>((id) => parseWaveFindingId(id) !== null),
+    agent: z.string(), claim: z.string(), file: z.string().nullable(), line: z.number().nullable(),
+  })).readonly(),
+});
+type PanelBrief = Readonly<z.infer<typeof panelBriefSchema>>;
 
 /** One verifier request: the brief its packet held, as JSON, and the answer the run kept, if any. */
 export type VerifierBallot = Readonly<{ brief: string; answer: string | null }>;
 
-function parseBriefedCritical(raw: unknown): BriefedCritical | null {
-  if (!isRecord(raw) || typeof raw.agent !== "string" || typeof raw.claim !== "string") return null;
-  const id = parseWaveFindingId(raw.id);
-  return id === null ? null : Object.freeze({ id, role: raw.agent, claim: raw.claim });
+/** The brief `text` holds, or undefined when it holds none. */
+function parsePanelBrief(text: string): PanelBrief | undefined {
+  try {
+    return panelBriefSchema.safeParse(JSON.parse(text)).data;
+  } catch {
+    return undefined;
+  }
 }
 
-function parsePanelBrief(text: string): PanelBrief | null {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (!isRecord(raw) || !Array.isArray(raw.findings)) return null;
-  const findings = raw.findings as readonly unknown[];
-  const lens = parseReviewLens(raw.lens);
-  const criticals = findings.flatMap((finding) => parseBriefedCritical(finding) ?? []);
-  if (lens === null || criticals.length !== findings.length) return null;
-  // The verifiers of one panel are given the same Findings under the same panel run.
-  return Object.freeze({ panel: JSON.stringify([raw.panelRunId ?? raw.runId, criticals]), lens, criticals });
-}
+/** The verifiers of one panel are given the same Findings under the same panel run. */
+const panelOf = ({ panelRunId, findings }: PanelBrief): string => JSON.stringify([panelRunId, findings]);
 
 /** What one panel said of each critical, or nothing while a lens of it has no valid verdict. */
 function panelVerdicts(verifiers: readonly Readonly<{ brief: PanelBrief; answer: string | null }>[]): readonly VerifiedCritical[] {
-  const criticals = verifiers[0]?.brief.criticals ?? [];
+  const criticals = verifiers[0]?.brief.findings ?? [];
   const lenses = [...new Set(verifiers.map(({ brief }) => brief.lens))];
   const verdicts = lenses.flatMap((lens) => {
     const valid = verifiers.flatMap(({ brief, answer }) => {
@@ -90,11 +114,11 @@ function panelVerdicts(verifiers: readonly Readonly<{ brief: PanelBrief; answer:
     return valid === undefined ? [] : [{ lens, entries: valid }];
   });
   if (verdicts.length !== lenses.length) return [];
-  return criticals.map(({ id, role, claim }) => {
+  return criticals.map(({ id, agent, claim, file, line }) => {
     const judgements = verdicts.flatMap(({ lens, entries }): readonly LensJudgement[] =>
       entries.filter(({ findingId }) => findingId === id).map((entry) => ({ lens, entry })));
     const { survives } = countRefutationVotes(judgements, defaultRefutationThreshold(lenses.length));
-    return Object.freeze({ role, claim, survived: survives });
+    return Object.freeze({ role: agent, claim, file, line, survived: survives });
   });
 }
 
@@ -102,15 +126,15 @@ function panelVerdicts(verifiers: readonly Readonly<{ brief: PanelBrief; answer:
 export function verifiedCriticals(ballots: readonly VerifierBallot[]): readonly VerifiedCritical[] {
   const read = ballots.flatMap(({ brief, answer }) => {
     const parsed = parsePanelBrief(brief);
-    return parsed === null ? [] : [{ brief: parsed, answer }];
+    return parsed === undefined ? [] : [{ brief: parsed, answer }];
   });
-  return Object.freeze([...new Set(read.map(({ brief }) => brief.panel))]
-    .flatMap((panel) => panelVerdicts(read.filter(({ brief }) => brief.panel === panel))));
+  return Object.freeze([...new Set(read.map(({ brief }) => panelOf(brief)))]
+    .flatMap((panel) => panelVerdicts(read.filter(({ brief }) => panelOf(brief) === panel))));
 }
 
 // ─── The comparison ───────────────────────────────────────────────────────
 
-const COUNTS = ["accepted", "refused", "criticals", "survived", "refuted", "unverified", "advisories"] as const;
+const COUNTS = ["accepted", "refused", "failed", "criticals", "survived", "refuted", "unverified", "advisories"] as const;
 export type ReviewCounts = Readonly<Record<(typeof COUNTS)[number], number>>;
 
 /** One model's reviews, and the same per role. `model` is null for every review whose model the run does not name. */
@@ -118,9 +142,9 @@ export type ModelReviews = Readonly<{ model: string | null; counts: ReviewCounts
 
 type Tallied = Readonly<{ model: string | null; role: string; counts: ReviewCounts }>;
 
-const NONE: ReviewCounts = Object.freeze({ accepted: 0, refused: 0, criticals: 0, survived: 0, refuted: 0, unverified: 0, advisories: 0 });
+const NONE: ReviewCounts = Object.freeze({ accepted: 0, refused: 0, failed: 0, criticals: 0, survived: 0, refuted: 0, unverified: 0, advisories: 0 });
 const total = (all: readonly Tallied[]): ReviewCounts => Object.freeze(all.reduce<ReviewCounts>((sum, { counts }) => ({
-  accepted: sum.accepted + counts.accepted, refused: sum.refused + counts.refused, criticals: sum.criticals + counts.criticals,
+  accepted: sum.accepted + counts.accepted, refused: sum.refused + counts.refused, failed: sum.failed + counts.failed, criticals: sum.criticals + counts.criticals,
   survived: sum.survived + counts.survived, refuted: sum.refuted + counts.refuted,
   unverified: sum.unverified + counts.unverified, advisories: sum.advisories + counts.advisories,
 }), NONE));
@@ -128,34 +152,47 @@ const total = (all: readonly Tallied[]): ReviewCounts => Object.freeze(all.reduc
 const modelOf = (backend: AttemptBackend | null): string | null =>
   backend?.kind === "known" ? `${backend.model.provider}/${backend.model.model}` : null;
 
-/** The claims of `outcome`, each once, spelled so that a reviewer's and a panel's copy of one compare equal. */
-const claimsOf = (outcome: ReviewAttemptOutcome): readonly string[] =>
-  outcome.kind === "accepted" ? [...new Set(outcome.criticals.map(oneLine))] : [];
+/** One spelling per critical, so that a reviewer's and a panel's copy of it compare equal. */
+const criticalKey = ({ claim, file, line }: FiledCritical): string => JSON.stringify([oneLine(claim), file, line]);
 
-function tallyRun({ attempts, verified }: RunReviews): readonly Tallied[] {
-  return attempts.map(({ role, backend, outcome }) => {
-    const counts = match(outcome)
-      .with({ kind: "refused" }, () => ({ ...NONE, refused: 1 }))
-      .with({ kind: "accepted" }, ({ advisories }) => {
-        const claims = claimsOf(outcome);
-        const peers = attempts.filter((other) => other.role === role && other.outcome !== outcome).flatMap((other) => claimsOf(other.outcome));
-        const votes = claims.flatMap((claim) => {
-          const said = verified.filter((critical) => critical.role === role && oneLine(critical.claim) === claim);
-          // A refuted critical is retired, so an earlier panel's vote for it no longer stands.
-          return peers.includes(claim) || said.length === 0 ? [] : [said.every(({ survived }) => survived)];
-        });
-        const survived = votes.filter(Boolean).length;
-        return { accepted: 1, refused: 0, criticals: claims.length, survived, refuted: votes.length - survived,
-          unverified: claims.length - votes.length, advisories };
-      })
-      .exhaustive();
-    return Object.freeze({ model: modelOf(backend), role, counts });
+/** The criticals of `outcome`, each once. */
+const filedKeys = (outcome: ReviewAttemptOutcome): readonly string[] =>
+  outcome.kind === "accepted" ? [...new Set(outcome.criticals.map(criticalKey))] : [];
+
+type CreditedVote = Readonly<{ attempt: ReviewAttempt; key: string; survived: boolean }>;
+
+/** What the panels of `run` said, each vote with the one answer that filed its critical: of this run, else of the nearest it carried from. */
+function creditedVotes(run: RunReviews, runs: readonly RunReviews[]): readonly CreditedVote[] {
+  const chain = [run, ...[...run.carriedFrom].reverse().flatMap((runId) => runs.filter((other) => other.runId === runId))];
+  return run.verified.flatMap(({ role, survived, ...critical }) => {
+    const key = criticalKey(critical);
+    const filed = chain.map(({ attempts }) => attempts.filter((attempt) => attempt.role === role && filedKeys(attempt.outcome).includes(key)))
+      .find((attempts) => attempts.length > 0) ?? [];
+    return filed.length === 1 ? filed.map((attempt) => ({ attempt, key, survived })) : [];
   });
+}
+
+function tallyAttempt(attempt: ReviewAttempt, votes: readonly CreditedVote[]): Tallied {
+  const { role, backend, outcome } = attempt;
+  const counts = match(outcome)
+    .with({ kind: "failed" }, () => ({ ...NONE, failed: 1 }))
+    .with({ kind: "refused" }, () => ({ ...NONE, refused: 1 }))
+    .with({ kind: "accepted" }, ({ advisories }) => {
+      const keys = filedKeys(outcome);
+      const own = votes.filter((vote) => vote.attempt === attempt);
+      const voted = [...new Set(own.map(({ key }) => key))];
+      // A refuted critical is retired, so an earlier panel's vote for it no longer stands.
+      const survived = voted.filter((key) => own.every((vote) => vote.key !== key || vote.survived)).length;
+      return { ...NONE, accepted: 1, criticals: keys.length, survived, refuted: voted.length - survived, unverified: keys.length - voted.length, advisories };
+    })
+    .exhaustive();
+  return Object.freeze({ model: modelOf(backend), role, counts });
 }
 
 /** The reviews of `runs` by model: the one with most accepted reviews first, the ones of no known model last. */
 export function compareReviews(runs: readonly RunReviews[]): readonly ModelReviews[] {
-  const tallied = runs.flatMap(tallyRun);
+  const votes = runs.flatMap((run) => creditedVotes(run, runs));
+  const tallied = runs.flatMap(({ attempts }) => attempts.map((attempt) => tallyAttempt(attempt, votes)));
   return Object.freeze([...new Set(tallied.map(({ model }) => model))].map((model): ModelReviews => {
     const own = tallied.filter((entry) => entry.model === model);
     const roles = [...new Set(own.map(({ role }) => role))].sort(compareStrings)
@@ -165,6 +202,11 @@ export function compareReviews(runs: readonly RunReviews[]): readonly ModelRevie
     Number(one.model === null) - Number(other.model === null) || other.counts.accepted - one.counts.accepted ||
     compareStrings(one.model ?? "", other.model ?? "")));
 }
+
+const LEGEND = [
+  "refused: Loom did not accept the answer. failed: the child ended without one.",
+  "survived, refuted: what a refutation panel said of the criticals. unverified: no panel finished over them, or two answers of one role filed the same.",
+] as const;
 
 /** The comparison as a table, or null when there is nothing to compare. */
 export function renderReviewComparison(models: readonly ModelReviews[]): string | null {
@@ -176,5 +218,5 @@ export function renderReviewComparison(models: readonly ModelReviews[]): string 
   ];
   const width = (column: number): number => Math.max(...rows.map((row) => row[column]?.length ?? 0));
   const table = rows.map((row) => row.map((cell, column) => column === 0 ? cell.padEnd(width(column)) : cell.padStart(width(column))).join("  "));
-  return [...table, "", "survived, refuted: what a refutation panel said of the criticals. unverified: no panel finished over them."].join("\n");
+  return [...table, "", ...LEGEND].join("\n");
 }

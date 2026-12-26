@@ -273,6 +273,19 @@ describe("deriveRunInspection — event tail", () => {
   });
 });
 
+describe("the backend of a slot", () => {
+  it("is not named while the slot is still to be answered, though a withdrawn child left a record", () => {
+    const backend = { kind: "known", model: { provider: "claude", model: "sonnet" } } as const;
+    const { slots } = deriveRunInspection(observation({
+      requests: observed<readonly AgentRequestAuthority[]>([request("slot-1", "code-reviewer"), request("slot-2", "comment-analyzer")]),
+      capturedAttempts: observed<ReadonlySet<CaptureKey>>(new Set([captureKey("slot-2", 1)])),
+      backends: new Map([["request:slot-1:1", backend], ["request:slot-2:1", backend]]),
+    }));
+
+    expect(slots).toMatchObject({ value: [{ capture: "awaited", backend: null }, { capture: "captured", backend }] });
+  });
+});
+
 describe("run inspection renderers", () => {
   const inspection = deriveRunInspection(observation({
     requests: observed<readonly AgentRequestAuthority[]>([

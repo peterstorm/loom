@@ -245,7 +245,8 @@ function inspectSlots(
         attempt: request.attempt,
         capture,
         diagnostic: capture === "rejected" ? diagnostic : null,
-        backend: backends.get(request.requestId) ?? null,
+        // A withdrawn child may have left a record, but the attempt is still to be answered.
+        backend: capture === "awaited" ? null : backends.get(request.requestId) ?? null,
       });
     }));
 }

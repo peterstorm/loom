@@ -37,6 +37,7 @@ import {
   hasStandaloneReviewContext,
 } from "../engine/src/core/review-output";
 import { isRecord } from "../engine/src/core/plain-record";
+import { CHILD_FAILED_REASON } from "../engine/src/core/request-attempt";
 import { observeTaskGraphProjectBoundary } from "../engine/src/config";
 import { observeSharedCodeRoot } from "../engine/src/attempt-workspace";
 import { observeAttemptCodeRoot } from "../engine/src/orchestration/attempt-code-root";
@@ -962,7 +963,7 @@ async function processPiResult(
     durableRunBinding,
     resultFailed && runBound
       ? terminalCaptureRefusal(
-          "agent-failed",
+          CHILD_FAILED_REASON,
           `${agentType} exited without a successful result (${piSubagentFailureSignals(result)})`,
         )
       : null,

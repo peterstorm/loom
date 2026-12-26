@@ -19,6 +19,7 @@ import { registeredWorktrees } from "../../orchestration/main-tree-copy";
 import { openRegisteredRunDirectory } from "../../orchestration/run-directory-handle";
 import { readRunReviews } from "../../orchestration/run-reviews";
 import { hasFlag, parseSingleValueFlags } from "./cli-args";
+import { readReviewRunAuthority } from "./programs/review-run-authority";
 
 export const REVIEW_BACKENDS_USAGE = "Usage: helper review-backends [--repo <directory>] [--json]";
 
@@ -49,7 +50,10 @@ function readRun({ runsRoot, run }: RunLocation): ReadRun {
   try {
     if (isCopy(run)) return { kind: "copy" };
     const handle = openRegisteredRunDirectory(runsRoot, run);
-    const reviews = handle.ok ? readRunReviews(handle.value) : handle;
+    if (!handle.ok) return { kind: "unread", run, reason: handle.error.message };
+    const authority = readReviewRunAuthority(handle.value);
+    if (!authority.ok) return { kind: "unread", run, reason: authority.error };
+    const reviews = readRunReviews(handle.value, authority.value);
     return reviews.ok ? { kind: "read", reviews: reviews.value } : { kind: "unread", run, reason: reviews.error.message };
   } catch (thrown) {
     return { kind: "unread", run, reason: boundedThrownCause(thrown, "run").message };

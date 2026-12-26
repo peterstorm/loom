@@ -62,13 +62,14 @@ It reads every run in the `reviews` folder of `.claude` and `.pi` in each worktr
 | Column | Counts |
 |---|---|
 | `accepted` | answers Loom accepted |
-| `refused` | attempts that failed, or whose answer had to be asked for again |
+| `refused` | answers Loom did not accept, on a first or a last attempt |
+| `failed` | attempts whose child ended without an answer: it failed, was stopped, or could not start |
 | `criticals` | criticals in the accepted answers |
-| `survived`, `refuted` | what a finished Refutation Panel said of them |
+| `survived`, `refuted` | what a finished Refutation Panel said of them, also one of a later Wave Gate that carried the review |
 | `unverified` | criticals no panel finished over, or that two answers of one reviewer role filed alike |
 | `advisories` | advisories in the accepted answers |
 
-`not recorded` is every review made before Loom recorded its model, or whose harness named none. The models did not review the same changes, so compare them over many reviews. Runs of a removed worktree are gone, and a copy of a run made elsewhere is counted and not read. A run that cannot be read is named with the reason. It is a pure read. See [ADR-0195](../adr/ADR-0195-a-run-records-which-model-answered.md).
+`not recorded` is every review made before Loom recorded its model, or whose harness named none. The models did not review the same changes, so compare them over many reviews. An answer nobody decided about, as in a review that was abandoned, is not counted. Runs of a removed worktree are gone, and a copy of a run made elsewhere is counted and not read. A run that cannot be read is named with the reason. It is a pure read. See [ADR-0195](../adr/ADR-0195-a-run-records-which-model-answered.md).
 
 ## Where does each Acceptance Contract stand?
 

@@ -13,7 +13,7 @@ The launcher knows. A Pi child's messages name their provider and model, the res
 launched on, and a Claude Code transcript names the model of each answer. Loom dropped all three.
 
 ## Options Considered
-1. **A small record beside the evidence, one per child that answered (chosen).**
+1. **A small record beside the evidence, one per child whose result was read (chosen).**
    - Pros: written where the result is matched to its request, so both harnesses share it, and a refused answer has one too.
    - Cons: one more file per attempt.
 2. **A field on the Request Attempt Claim.**
@@ -28,21 +28,29 @@ not known.** It is `artifacts/attempt-backends/<request id>/<digest of the child
 
 - **It belongs to the child, not to the attempt.** A child whose capture failed for a passing reason withdraws, and the next
   one may run on another backend. The record is read through the child the attempt names, so neither gets the other's work.
-- **It is written before anything is decided about the answer.** A model whose answers are refused must be seen to have
-  given them.
+- **It is written once the result was read, and before anything is decided about it.** A model whose answers are refused must
+  be seen to have given them. A result that could not be read is not recorded: its child may deliver it again, and only the
+  first record of a child is kept.
 - **It is a note, not evidence.** No gate, admission or retry reads it. When it cannot be written, that is said on stderr and
   the capture goes on, since a finished review is worth more than the name of its author.
 - **What answered goes before what was asked for.** The last answer that names a model decides, and the launched route only
-  where no answer names one. A name that does not hold a provider and a model is not recorded as one.
+  where no answer names one. The transcript of a CLI program names none, so there it is the route as the operator chose it,
+  also when that is an alias such as `claude/sonnet`. It is also the route for a child that ended before it said anything;
+  the rejection of its attempt says so. A name that does not hold a provider and a model is not recorded as one.
 - **A run made before this says nothing,** and is shown as not recorded. It is not filled in from the request.
 
 `helper orchestration inspect` shows the backend of each slot. `helper review-backends` compares the reviews of a repository
-over the runs in all its worktrees: per model and role, how many answers were accepted and refused, and how many of its
-criticals a Refutation Panel let stand.
+over the runs in all its worktrees: per model and role, how many answers were accepted and refused, how many children ended
+without one, and how many of its criticals a Refutation Panel let stand.
 
+- **What Loom decided about an answer is asked, never guessed from how it reads.** A standalone review's checkpoint names the
+  requests it accepted and the one that ended it. A Wave Gate that is done accepted the last answer of every slot. An answer
+  of a gate that is not done is put to its own admission again. An answer nobody decided about is not counted.
 - **The panel's own rule counts the votes.** A panel counts only when each of its lenses gave a valid verdict.
-- **A critical is credited only when one accepted answer of that role filed it.** Otherwise it is unverified, as is one no
-  panel finished over. A guess would favour a model.
+- **A vote is credited to the answer that filed the critical, by claim and place.** That is an answer of the panel's own run
+  or, where a restart or a succession carried the review in, of the nearest run it was carried from.
+- **Where two accepted answers of one role filed the same critical, nobody is credited.** It is unverified, as is one no panel
+  finished over. A guess would favour a model.
 
 ## Consequences
 - `/backends review` can be chosen on what a model's reviews were worth here.

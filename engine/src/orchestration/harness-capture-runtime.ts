@@ -850,9 +850,10 @@ async function releaseEndedAttempt(
 
 /**
  * Record who answered, before anything is decided about the answer, so a refused
- * one says so too. It is a note and no evidence: when it cannot be kept, that is
- * said on stderr and the capture goes on, for losing a finished review over it
- * would cost the review.
+ * one says so too. A result that could not be read is not noted: the child may
+ * deliver it again, and only the first note of a child is kept. It is a note and
+ * no evidence: when it cannot be kept, that is said on stderr and the capture
+ * goes on, for losing a finished review over it would cost the review.
  */
 async function noteAttemptBackend({ observeBackend }: CaptureHarnessInput, { handle, request, child }: CorrelatedRequest): Promise<void> {
   if (observeBackend === undefined) return;
@@ -869,8 +870,8 @@ async function captureCorrelatedResult(args: CaptureHarnessInput, correlated: Co
   const observation = args.observe === undefined
     ? captureCandidates(args.candidates)
     : args.observe();
-  await noteAttemptBackend(args, correlated);
   if (observation.kind === "unavailable") return retriableFailure(observation.reason, observation.message);
+  await noteAttemptBackend(args, correlated);
   if (observation.kind === "terminal-refusal") {
     return terminalizeCaptureRejection(handle, request, observation);
   }

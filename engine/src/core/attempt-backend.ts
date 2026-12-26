@@ -44,19 +44,15 @@ function launchedModel(launched: unknown): AttemptBackend | null {
   return slash > 0 && slash < exact.length - 1 ? known(exact.slice(0, slash), exact.slice(slash + 1)) : null;
 }
 
-/** The last element of `values` that `read` can read. */
-function lastRead<T>(values: readonly unknown[], read: (value: unknown) => T | null): T | null {
-  for (let index = values.length - 1; index >= 0; index -= 1) {
-    const found = read(values[index]);
-    if (found !== null) return found;
-  }
-  return null;
-}
+/** The last element of `values` that `read` can read, if any. */
+const lastRead = <T>(values: readonly unknown[], read: (value: unknown) => T | null): T | undefined =>
+  values.flatMap((value) => read(value) ?? []).at(-1);
 
 /**
  * The backend of a worker Pi launched. Its last answer names the model when Pi's
  * own child wrote it. The transcript of a CLI program names none, so there it is
- * the one it was `launched` with.
+ * the one it was `launched` with, and so it is for a child that ended before it
+ * said anything; the rejection of that attempt tells such a child apart.
  */
 export function piAttemptBackend(launched: unknown, messages: unknown): AttemptBackend {
   const answered = lastRead(Array.isArray(messages) ? messages as readonly unknown[] : [], (message) =>
