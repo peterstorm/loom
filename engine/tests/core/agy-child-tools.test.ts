@@ -57,6 +57,7 @@ describe("agyChildCall", () => {
     ["a tool this child has not", pre("search_web", {}), "search_web is not among the tools of this child"],
     ["a name every object has", pre("constructor", {}), "constructor is not among the tools of this child"],
     ["a call without a name", pre(undefined as unknown as string, {}), "a tool without a name"],
+    ["a list that holds a tool's name", pre([`${SEARCHING}search`] as unknown as string, { pattern: "x" }), "a tool without a name"],
     ["a search that is not Loom's own", pre("search", { pattern: "x" }), "search is not among the tools of this child"],
     ["a server of another plugin", pre("mcp_theirs_loom_search", { pattern: "x" }), "mcp_theirs_loom_search is not among the tools"],
     ["another tool of Loom's server", pre(`${SEARCHING}delete`, {}), "_delete is not among the tools"],

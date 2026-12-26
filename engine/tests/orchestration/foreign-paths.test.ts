@@ -48,6 +48,7 @@ describe("foreignPaths", () => {
 
   it("names nothing where there is no repository, and says so when git cannot tell", () => {
     expect(foreignPaths(root)).toEqual({ ok: true, value: [] });
+    expect(foreignPaths(join(root, "gone"))).toMatchObject({ ok: false, error: expect.stringContaining("ENOENT") });
     committedRepository(root, { "a.ts": "a\n" });
     writeFileSync(join(root, ".git/index"), "broken");
     expect(foreignPaths(root)).toMatchObject({ ok: false, error: expect.stringContaining("git ls-files") });
