@@ -2,7 +2,7 @@
  * `agy` as a program that stands in for a Pi child (adapter of
  * `pi/cli-child-program.ts`). ADR-0186. Measured on `agy` 1.6.1.
  *
- * It works in the worktree itself, and its agent and hooks come from a plugin in
+ * It works in the folder of the run itself, and its agent and hooks come from a plugin in
  * the run's own folder. The settings allow nothing: a call runs because the hook
  * said so, and one whose hook failed ends the run. The agent has a name nobody
  * can guess, so that a repository cannot bring another of that name.
@@ -12,10 +12,12 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AGY_CHILD_TOOLS, agyDialect } from "../engine/src/core/agy-child-tools";
+import { agyDialect, agyToolsFor } from "../engine/src/core/agy-child-tools";
+import type { JudgedWork } from "../engine/src/core/cli-backend";
 import { cliProgram } from "../engine/src/utils/cli-login";
 import { describeCause } from "../engine/src/utils/describe-cause";
 import { agyLineShows, agyWorkerResult, PRINT_TIMEOUT, promptArgument } from "./agy-worker";
+import type { CliChildJob } from "../engine/src/core/cli-child-report";
 import { HOOK_SECONDS } from "./cli-child-bridge";
 import { childEnvironment, type CliChildProgram, type CliChildVerdict } from "./cli-child-program";
 import type { CliProcessEnd } from "./cli-process";
@@ -31,7 +33,7 @@ const AGY_CHILD_SETTINGS = Object.freeze({
 
 const manifestOf = (name: string) => ({
   $schema: "https://antigravity.google/schemas/v1/plugin.json",
-  name, displayName: "Loom Implementer", version: "0.0.1", description: "The judged tools of a Loom implementer.",
+  name, displayName: "Loom Agent", version: "0.0.1", description: "The judged tools of a Loom Agent.",
 });
 
 function hooksOf(name: string, command: string) {
@@ -39,12 +41,12 @@ function hooksOf(name: string, command: string) {
   return { [name]: { enabled: true, PreToolUse: everyCall, PostToolUse: everyCall } };
 }
 
-const agentOf = (name: string, instructions: string): string => [
+const agentOf = (name: string, work: JudgedWork, instructions: string): string => [
   "---",
   `name: ${name}`,
-  "description: Loom implementer",
+  "description: Loom Agent",
   "tools:",
-  ...AGY_CHILD_TOOLS.map((tool) => `  - ${tool}`),
+  ...agyToolsFor(work).map((tool) => `  - ${tool}`),
   "excludeDefaultComponents: true",
   "mainAgent: true",
   "subagent: false",
@@ -61,13 +63,13 @@ const agentOf = (name: string, instructions: string): string => [
 ].join("\n");
 
 /** Writes the plugin into `directory` and gives the folder `agy` finds it in. */
-function installPlugin(directory: string, name: string, instructions: string, hookCommand: string): string {
+function installPlugin({ directory, work }: Pick<CliChildJob, "directory" | "work">, name: string, instructions: string, hookCommand: string): string {
   const home = join(directory, "plugin-home");
   const plugin = join(home, ".agents", "plugins", name);
   mkdirSync(join(plugin, "agents"), { recursive: true });
   writeFileSync(join(plugin, "plugin.json"), JSON.stringify(manifestOf(name)));
   writeFileSync(join(plugin, "hooks.json"), JSON.stringify(hooksOf(name, hookCommand)));
-  writeFileSync(join(plugin, "agents", `${name}.md`), agentOf(name, instructions), { mode: 0o600 });
+  writeFileSync(join(plugin, "agents", `${name}.md`), agentOf(name, work, instructions), { mode: 0o600 });
   return home;
 }
 
@@ -93,10 +95,11 @@ function verdictOf(end: CliProcessEnd): CliChildVerdict {
 }
 
 export const AGY_CHILD: CliChildProgram = Object.freeze({
-  dialect: () => agyDialect(readSpill),
-  launch: ({ job: { model, effort, systemPrompt, directory }, prompt, hookCommand }) => {
-    const agent = `loom-implementer-${randomUUID()}`;
-    const home = installPlugin(directory, agent, promptArgument(systemPrompt, directory), hookCommand);
+  dialect: (_root, work) => agyDialect(work === "read" ? () => null : readSpill),
+  launch: ({ job, prompt, hookCommand }) => {
+    const { model, effort, systemPrompt, directory } = job;
+    const agent = `loom-agent-${randomUUID()}`;
+    const home = installPlugin(job, agent, promptArgument(systemPrompt, directory), hookCommand);
     const settingsFile = join(directory, "settings.json");
     writeFileSync(settingsFile, JSON.stringify(AGY_CHILD_SETTINGS), { mode: 0o600 });
     const env = childEnvironment();

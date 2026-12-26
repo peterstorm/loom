@@ -8,12 +8,13 @@
  */
 
 import { cliEffort, type CliBackend, type CliStep } from "../engine/src/core/cli-backend";
-import { cliRequestOf, type CliRequest, type CliTask } from "../engine/src/core/cli-worker-request";
+import { cliRequestOf, type CliTask } from "../engine/src/core/cli-worker-request";
 import { abortedCliWorkerResult, cliWorkerResult, type CliWorkerResult } from "../engine/src/core/worker-result";
 import { runAgyTask } from "./agy-task";
 import { runClaudeTask } from "./claude-task";
 import { CLI_CHILD_LIMITS } from "./cli-child";
 import { CLI_LIMITS, type CliLimits } from "./cli-process";
+import { isGrantSpent, type CliTaskRun } from "./cli-task-run";
 
 export type CliWorkerRequest = CliTask & Readonly<{
   backend: CliBackend;
@@ -21,19 +22,6 @@ export type CliWorkerRequest = CliTask & Readonly<{
   thinking: string | undefined;
   systemPrompt: string;
   cwd: string;
-  signal: AbortSignal | undefined;
-  onStep: (step: CliStep) => void;
-}>;
-
-/** A request that was judged and may run, with what a backend needs to run it. */
-export type CliTaskRun = Readonly<{
-  request: Exclude<CliRequest, { kind: "refused" }>;
-  model: string;
-  effort: string;
-  systemPrompt: string;
-  task: string;
-  cwd: string;
-  limits: CliLimits;
   signal: AbortSignal | undefined;
   onStep: (step: CliStep) => void;
 }>;
@@ -52,7 +40,7 @@ const advisory = (onStep: (step: CliStep) => void) => (step: CliStep): void => {
   }
 };
 
-const defaultLimits = (request: CliTaskRun["request"]): CliLimits => request.kind === "implementer" ? CLI_CHILD_LIMITS[request.backend] : CLI_LIMITS;
+const defaultLimits = (request: CliTaskRun["request"], backend: CliBackend): CliLimits => request.kind === "judged" ? CLI_CHILD_LIMITS[backend] : CLI_LIMITS;
 
 export async function runCliWorker(
   { backend, agent, tools, task, model, thinking, systemPrompt, cwd, signal, onStep }: CliWorkerRequest,
@@ -64,8 +52,8 @@ export async function runCliWorker(
   if (request.kind === "refused") return failed(`${backend} cannot run this task: ${request.reason}`, false);
   if (signal?.aborted) return abortedCliWorkerResult(backend, model);
   try {
-    return await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits: limits ?? defaultLimits(request), signal, onStep: advisory(onStep) });
+    return await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits: limits ?? defaultLimits(request, backend), signal, onStep: advisory(onStep) });
   } catch (cause) {
-    return failed(cause instanceof Error ? cause.message : String(cause), request.kind !== "implementer");
+    return failed(cause instanceof Error ? cause.message : String(cause), !isGrantSpent(request));
   }
 }

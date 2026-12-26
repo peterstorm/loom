@@ -31,14 +31,24 @@ describe("a task with no issued request", () => {
     expect(judge({ tools: ["Read", "LS"] })).toEqual({ kind: "plain" });
   });
 
-  it("is refused when the Agent may do more, or names no tools and so has them all", () => {
-    expect(refusalOf({ tools: ["read", "bash", "edit"] })).toBe("scout may use bash, edit, and this backend only reads");
-    for (const tools of [null, []]) expect(refusalOf({ tools })).toBe("scout may use every tool, and this backend only reads");
+  it("is judged call by call when the Agent runs commands too, wherever it is to work", () => {
+    for (const place of [null, { backend: "agy", cwd: "/repo" }, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" }] as const)
+      expect(judge({ tools: ["read", "Bash"] }, place)).toEqual({ kind: "judged", work: "read" });
   });
 
-  it("is open to exactly these installed Loom Agents", () => {
-    const open = Object.keys(AGENT_CATALOG).filter((agent) => refusalOf({ agent, tools: installedTools(agent) }) === null);
-    expect(open.sort()).toEqual(["arch-judge-agent", "decompose-agent", "review-verifier-agent", "security-critic-agent"]);
+  it("is refused when the Agent may do more, or names no tools and so has them all", () => {
+    expect(refusalOf({ tools: ["read", "bash", "edit"] })).toBe("scout may use edit, and only an implementer writes on this backend");
+    for (const tools of [null, []]) expect(refusalOf({ tools })).toBe("scout may use every tool, and only an implementer writes on this backend");
+  });
+
+  it("is open to exactly the installed Loom Agents that have no tool to write with", () => {
+    const kindOf = (agent: string) => judge({ agent, tools: installedTools(agent) }).kind;
+    const all = Object.keys(AGENT_CATALOG);
+    expect(all.filter((agent) => kindOf(agent) === "plain").sort()).toEqual(["arch-judge-agent", "decompose-agent", "review-verifier-agent", "security-critic-agent"]);
+    expect(all.filter((agent) => kindOf(agent) === "judged").sort()).toEqual([
+      "architecture-tech-lead", "code-reviewer", "code-simplifier", "comment-analyzer", "pr-test-analyzer", "security-hunter-agent", "security-verifier-agent",
+      "silent-failure-hunter", "spec-check-invoker", "type-design-analyzer",
+    ]);
   });
 
   it("is refused for an Agent whose settlement reads what it wrote, whatever tools it names", () => {
@@ -48,20 +58,21 @@ describe("a task with no issued request", () => {
 });
 
 describe("what a backend can usually do for an Agent", () => {
-  it("is open to exactly these installed Loom Agents: those that write code, plan by reading alone, or answer an issued request", () => {
+  it("is open to exactly these installed Loom Agents: those that write code, plan by reading alone, review, or answer an issued request", () => {
     for (const backend of CLI_BACKENDS) {
       const open = Object.keys(AGENT_CATALOG).filter((agent) => usualCliRefusal({ agent, tools: installedTools(agent) }, backend) === null);
       expect(open.sort()).toEqual([
-        "adr-writer-agent", "code-implementer-agent", "decompose-agent", "distill-agent", "frontend-agent", "java-test-agent",
-        "review-verifier-agent", "security-agent", "security-verifier-agent", "ts-test-agent",
+        "adr-writer-agent", "architecture-tech-lead", "code-implementer-agent", "code-reviewer", "code-simplifier", "comment-analyzer", "decompose-agent",
+        "distill-agent", "frontend-agent", "java-test-agent", "pr-test-analyzer", "review-verifier-agent", "security-agent", "security-verifier-agent",
+        "silent-failure-hunter", "spec-check-invoker", "ts-test-agent", "type-design-analyzer",
       ]);
     }
   });
 
   it("says why not, by the work or by the tools", () => {
-    expect(usualCliRefusal({ agent: "code-reviewer", tools: ["read"] }, "claude")).toBe("it returns only a final answer, and code-reviewer must also prove what it read or wrote");
-    expect(usualCliRefusal({ agent: "scout", tools: ["read", "bash"] }, "agy")).toBe("scout may use bash, and this backend only reads");
-    expect(usualCliRefusal({ agent: "planner", tools: READ_ONLY }, "agy")).toBeNull();
+    expect(usualCliRefusal({ agent: "security-hunter-agent", tools: ["read"] }, "claude")).toBe("it returns only a final answer, and security-hunter-agent must also prove what it read or wrote");
+    expect(usualCliRefusal({ agent: "worker", tools: ["read", "write"] }, "agy")).toBe("worker may use write, and only an implementer writes on this backend");
+    for (const tools of [READ_ONLY, [...READ_ONLY, "bash"]]) expect(usualCliRefusal({ agent: "scout", tools }, "agy")).toBeNull();
   });
 });
 
@@ -74,7 +85,7 @@ describe("an implementer", () => {
     for (const agent of implementers) {
       const task = { agent, tools: installedTools(agent) };
       for (const backend of CLI_BACKENDS) {
-        expect(judge(task, { backend, cwd: WORKTREE })).toEqual({ kind: "implementer", backend });
+        expect(judge(task, { backend, cwd: WORKTREE })).toEqual({ kind: "judged", work: "implement" });
         expect(refusalOf(task, { backend, cwd: "/repo" })).toContain(`${backend} does only in an attempt's own worktree`);
       }
       expect(refusalOf(task)).toContain("needs a Pi child");
@@ -96,9 +107,16 @@ describe("an issued request", () => {
       .toMatchObject({ kind: "issued", identity: { contextDigest: DIGEST }, answerSchema: VERIFICATION_RESULT_JSON_SCHEMA });
   });
 
-  it("is refused for every other role, for an emission and for a broken identity", () => {
-    expect(refusalOf({ agent: "code-reviewer", task: ISSUED })).toContain("code-reviewer must also prove what it read");
+  it("is judged call by call for a reviewer, also one that needs no command, since its answer alone does not settle it", () => {
+    for (const tools of [["bash", "read"], ["read"]]) expect(judge({ agent: "code-reviewer", tools, task: ISSUED })).toEqual({ kind: "judged", work: "read" });
+    expect(judge({ agent: "loom:spec-check-invoker", tools: ["bash"], task: ISSUED })).toEqual({ kind: "judged", work: "read" });
+  });
+
+  it("is refused for every other role, for an emission, for a reviewer that may write and for a broken identity", () => {
+    expect(refusalOf({ agent: "security-hunter-agent", tools: ["bash"], task: ISSUED })).toContain("security-hunter-agent must also prove what it read");
     expect(refusalOf({ agent: "scout", task: ISSUED })).toContain("scout must also prove");
+    expect(refusalOf({ agent: "code-reviewer", tools: ["bash", "edit"], task: ISSUED })).toContain("may use edit");
+    expect(refusalOf({ agent: "code-reviewer", tools: ["bash"], task: `${ISSUED}LOOM_EMISSION_DESCRIPTOR: broken\n` })).toBe("this request is answered through a Pi tool");
     expect(refusalOf({ agent: "review-verifier-agent", task: `${ISSUED}LOOM_EMISSION_DESCRIPTOR: broken\n` })).toBe("this request is answered through a Pi tool");
     expect(refusalOf({ agent: "review-verifier-agent", task: ISSUED.split("\n")[0]! })).toContain("incomplete or contradictory");
   });

@@ -4,6 +4,7 @@
  * are `pi/claude-child-program.ts` and `pi/agy-child-program.ts`.
  */
 
+import type { JudgedWork } from "../engine/src/core/cli-backend";
 import type { ChildDialect } from "../engine/src/core/cli-child-dialect";
 import type { CliChildJob } from "../engine/src/core/cli-child-report";
 import { programPath } from "../engine/src/utils/cli-login";
@@ -12,9 +13,9 @@ import { planEnvironment, type CliLineShows, type CliProcessEnd, type CliProcess
 export type CliChildSetup = Readonly<{
   /** Its `directory` takes the files the program needs. */
   job: CliChildJob;
-  /** The worktree the program works in. */
+  /** Where the program works: an attempt's worktree, or for one that only reads where a Pi child would. */
   root: string;
-  /** The project that worktree belongs to. */
+  /** The project that folder belongs to. */
   project: string;
   /** What the program is asked, with all the extension tells the child. */
   prompt: string;
@@ -26,8 +27,12 @@ export type CliChildSetup = Readonly<{
 export type CliChildVerdict = Readonly<{ kind: "finished" }> | Readonly<{ kind: "unable" | "fault"; reason: string }>;
 
 export type CliChildProgram = Readonly<{
-  /** Its hooks and stream; the calls are to run in `root`. */
-  dialect: (root: string) => ChildDialect;
+  /**
+   * Its hooks and stream; the calls are to run in `root`. A long result the program
+   * cut short is put back whole for an implementer, whose tests it proves. For work
+   * that reads it stays as the model saw it, since it proves what was read.
+   */
+  dialect: (root: string, work: JudgedWork) => ChildDialect;
   /** How it is started, once its files are written. */
   launch: (setup: CliChildSetup) => Pick<CliProcessRequest, "command" | "args" | "env"> & Readonly<{ input: string }>;
   lineShows: (line: string) => CliLineShows;

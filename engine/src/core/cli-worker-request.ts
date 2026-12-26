@@ -10,11 +10,12 @@
  *
  * Work that writes goes only into an attempt's own worktree: there Loom's
  * extension judges each call (ADR-0184, ADR-0186), and what a run leaves behind
- * that does not count is thrown away with the folder.
+ * that does not count is thrown away with the folder. An Agent that runs commands
+ * to read is judged the same way where a Pi child would work (ADR-0192).
  */
 
 import { match } from "ts-pattern";
-import { answerIsNotEnough, isCliAnswerRole, issuedCliRefusal, type CliAnswerRole, type CliBackend } from "./cli-backend";
+import { isCliAnswerRole, issuedCliRefusal, type CliAnswerRole, type CliBackend, type JudgedWork } from "./cli-backend";
 import { projectOfAgentWorktree } from "./engine-owned-paths";
 import { parseEmissionDescriptor } from "./issued-emission-capability";
 import { resolveAgentPolicy, type AgentPolicy } from "./model-profiles";
@@ -36,15 +37,18 @@ export type CliTask = Readonly<{ agent: string; tools: readonly string[] | null;
 /** The backend a task would run on, and the folder it would work in; null is the best one for it, an attempt's own worktree. */
 export type CliPlace = Readonly<{ backend: CliBackend; cwd: string | null }>;
 
-/** A task a CLI worker can do as it stands, an implementer's, an issued one whose answer must fit `answerSchema`, or why it can do none of them. */
+/** A task a CLI worker can do as it stands, one it can do while each call is judged, an issued one whose answer must fit `answerSchema`, or why it can do none of them. */
 export type CliRequest =
   | Readonly<{ kind: "plain" }>
-  | Readonly<{ kind: "implementer"; backend: CliBackend }>
+  | Readonly<{ kind: "judged"; work: JudgedWork }>
   | Readonly<{ kind: "issued"; identity: IssuedCliTaskIdentity; answerSchema: string }>
   | Readonly<{ kind: "refused"; reason: string }>;
 
 /** Pi's tools that change nothing and that both programs have a counterpart for. */
 const READ_ONLY_PI_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls"]);
+
+/** What an Agent may have besides, once each of its calls is judged. */
+const COMMAND_PI_TOOL = "bash";
 
 const refused = (reason: string): CliRequest => Object.freeze({ kind: "refused", reason });
 
@@ -63,6 +67,16 @@ const settlementRefusal = ({ agent, kind }: AgentPolicy, place: CliPlace | null)
       { kind: "security-verdict" }, { kind: "utility" }, () => null)
     .exhaustive();
 
+/** A task judged by the tools of its Agent alone. `mustProve` is one whose answer does not settle it. */
+function requestByTools(agent: string, tools: readonly string[] | null, mustProve: boolean): CliRequest {
+  // An Agent that names no tools has all of them.
+  if (tools === null || tools.length === 0) return refused(`${agent} may use every tool, and only an implementer writes on this backend`);
+  const other = tools.map((tool) => tool.toLowerCase()).filter((tool) => !READ_ONLY_PI_TOOLS.has(tool));
+  const writing = other.filter((tool) => tool !== COMMAND_PI_TOOL);
+  if (writing.length > 0) return refused(`${agent} may use ${writing.join(", ")}, and only an implementer writes on this backend`);
+  return Object.freeze(other.length > 0 || mustProve ? { kind: "judged", work: "read" } : { kind: "plain" });
+}
+
 /** What the task asks of the backend at `place`; without a place, of whichever CLI backend it may come to. */
 export function cliRequestOf({ agent, tools, task }: CliTask, place: CliPlace | null): CliRequest {
   const policy = resolveAgentPolicy(agent);
@@ -71,18 +85,16 @@ export function cliRequestOf({ agent, tools, task }: CliTask, place: CliPlace | 
     if (settlement !== null) return refused(settlement);
   }
   if (parseEmissionDescriptor(task).kind !== "absent") return refused("this request is answered through a Pi tool");
-  if (place !== null && policy.ok && policy.value.kind.kind === "impl") return Object.freeze({ kind: "implementer", backend: place.backend });
+  if (place !== null && policy.ok && policy.value.kind.kind === "impl") return Object.freeze({ kind: "judged", work: "implement" });
   const identity = parseIssuedTaskIdentity(task);
   if (identity.kind === "malformed") return refused(identity.reason);
   if (identity.kind !== "unbound") {
     const role = policy.ok ? policy.value.agent : agent;
-    if (!isCliAnswerRole(role)) return refused(answerIsNotEnough(role));
-    return Object.freeze({ kind: "issued", identity, answerSchema: ANSWER_SCHEMAS[role] });
+    if (isCliAnswerRole(role)) return Object.freeze({ kind: "issued", identity, answerSchema: ANSWER_SCHEMAS[role] });
+    const unfit = issuedCliRefusal(role);
+    if (unfit !== null) return refused(unfit);
   }
-  // An Agent that names no tools has all of them.
-  if (tools === null || tools.length === 0) return refused(`${agent} may use every tool, and this backend only reads`);
-  const other = tools.filter((tool) => !READ_ONLY_PI_TOOLS.has(tool.toLowerCase()));
-  return other.length === 0 ? Object.freeze({ kind: "plain" }) : refused(`${agent} may use ${other.join(", ")}, and this backend only reads`);
+  return requestByTools(agent, tools, identity.kind !== "unbound");
 }
 
 /**

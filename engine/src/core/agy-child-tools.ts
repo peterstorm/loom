@@ -12,6 +12,7 @@
 
 import { match } from "ts-pattern";
 import type { BashToolOutcome } from "../machine/harness-tool-call-types";
+import type { JudgedWork } from "./cli-backend";
 import {
   addedTo, bashSaid, toldEnd,
   type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildCall, type PiChildResult, type Returned, type Said,
@@ -19,8 +20,11 @@ import {
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { isRecord, type UnknownRecord } from "./plain-record";
 
-/** The tools an implementing `agy` declares. It adds `manage_task` by itself, for commands in the background. */
+/** The tools a judged `agy` declares. It adds `manage_task` by itself, for commands in the background. */
 export const AGY_CHILD_TOOLS = Object.freeze(["read_file", "edit_file", "write_file", "run_command"] as const);
+/** The tools it declares for its work. */
+export const agyToolsFor = (work: JudgedWork): readonly (typeof AGY_CHILD_TOOLS)[number][] =>
+  work === "implement" ? AGY_CHILD_TOOLS : AGY_CHILD_TOOLS.filter((tool) => tool !== "edit_file" && tool !== "write_file");
 const JUDGED_TOOLS = Object.freeze([...AGY_CHILD_TOOLS, "manage_task"] as const);
 type AgyChildTool = (typeof JUDGED_TOOLS)[number];
 

@@ -59,6 +59,9 @@ export type ChildTurn =
   | Readonly<{ kind: "assistant"; said: readonly Said[] }>
   | Readonly<{ kind: "returned"; results: readonly Returned[] }>;
 
+/** Whether a call is one of the tools only an implementer has. */
+export const isWritingCall = ({ toolName }: PiChildCall): boolean => toolName === "edit" || toolName === "write";
+
 export type ChildDialect = Readonly<{
   program: CliBackend;
   read: (payload: unknown) => HookReport;

@@ -19,9 +19,11 @@ describe("the CLI backends", () => {
     expect([...CLI_BACKENDS, "openai-codex", "anthropic", "", "toString"].filter(isCliBackend)).toEqual(["agy", "claude"]);
   });
 
-  it("settle an issued request only for the roles that owe nothing but an answer", () => {
-    expect(Object.keys(AGENT_CATALOG).filter((agent) => issuedCliRefusal(agent) === null).sort()).toEqual([...CLI_ANSWER_ROLES].sort());
-    expect(issuedCliRefusal("code-reviewer")).toBe("it returns only a final answer, and code-reviewer must also prove what it read or wrote");
+  it("settle an issued request for the roles that owe nothing but an answer, and for reviewers, whose commands prove what they read", () => {
+    const reading = Object.entries(AGENT_CATALOG).filter(([, { kind }]) => kind.kind === "reviewer" || kind.kind === "spec-check").map(([agent]) => agent);
+    expect(Object.keys(AGENT_CATALOG).filter((agent) => issuedCliRefusal(agent) === null).sort()).toEqual([...CLI_ANSWER_ROLES, ...reading].sort());
+    expect(reading).toContain("code-reviewer");
+    expect(issuedCliRefusal("security-hunter-agent")).toBe("it returns only a final answer, and security-hunter-agent must also prove what it read or wrote");
   });
 
   it("take the nearest effort each program accepts", () => {
