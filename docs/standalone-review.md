@@ -313,9 +313,11 @@ named in that review's `files`: a named file the change left alone is
 shown whole, so its reviewers must read it. A finished review that read an unread
 file but is of a kind that does not count is named, with the kinds that do.
 
-The answer prints the start input of every review it asks for, ready to paste, and
-never one that `start` refuses for its size ([read coverage](#read-coverage-reviewer-protocol-v4)).
-A fix too large for one Fix Review is read by a full review instead. A change too
+The answer prints the start input of every review it asks for, ready to paste. It
+takes a Fix Review through the preflight `start` runs, and measures every review's
+files as `start` does ([read coverage](#read-coverage)). When a
+Fix Review would be refused, for its size or its foundation, the answer says why
+and asks for a full review instead. A change too
 large for one full review is split into full reviews of the owed files, one input
 per line, each for a run of its own; parts already read are not asked for again.
 A file whose own diff is over the budget, and a symlink, can be read by no
@@ -338,9 +340,9 @@ decision. A Fix Review's input looks like this:
   merge of the default branch brought in are left out. Each critical's file is in
   scope too, even when the change left it alone; such a file is shown whole, as
   if added, because its diff is empty. The engine derives the scope; the input
-  cannot name files. Up to the read-coverage budget there is no upper size: a
-  large feature committed after a review is read by these two reviewers alone, so
-  run a full review instead.
+  cannot name files. The read-coverage budget is the only size limit: a large
+  feature that still fits it is read by these two reviewers alone, so run a full
+  review instead.
 - **Reviewers.** `code-reviewer` and `silent-failure-hunter`, whatever the fix
   touches. Their packets carry a `fix-review-lens` section: the criticals the
   change had to repair, and the instruction to report criticals only.

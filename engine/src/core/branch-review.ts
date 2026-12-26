@@ -15,7 +15,7 @@
  */
 import { match } from "ts-pattern";
 import { z } from "zod/v4";
-import { describePlan, type FullReviewOwed, type NextReview, type ReviewPlan } from "./branch-review-plan";
+import { describePlan, fullReviewOf, type FullReviewOwed, type NextReview, type ReviewPlan } from "./branch-review-plan";
 import { parseGitSha, type GitSha } from "./git-sha";
 import { SHA256_HEX, failure, mapNonEmpty, nonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 import { FIX_REVIEW_SOURCE_LIMIT, type FileBytes } from "./fix-review";
@@ -126,7 +126,7 @@ export type StandingCriticals = Readonly<{ runId: string; survivingCriticals: nu
 /** A finished review that read an unread file as it is now, of a kind that does not vouch for code. */
 export type UncountedReview = Readonly<{ runId: string; reviewKind: StandaloneReviewKind }>;
 
-/** `Next` is what is owed as judged, or the reviews to start once its files were measured. */
+/** `Next` is what is owed as judged, or the reviews to start once that was tried. */
 export type BranchReviewVerdict<Next = NextReview> =
   | Readonly<{ kind: "unchanged" }>
   | Readonly<{ kind: "reviewed"; paths: number; runs: readonly string[] }>
@@ -246,11 +246,8 @@ function nextReview({ head, standing, lost, unread, fullReview }: Owed, vouching
   if (first.changedAfter.size === 0 && first.record.headRevision !== head) return fullReview;
   const named = [first, ...rest.filter(({ record }) => record.headRevision === first.record.headRevision)];
   if (named.length > FIX_REVIEW_SOURCE_LIMIT || named.some(({ runExists }) => !runExists)) return fullReview;
-  const criticalFiles = new Set(named.flatMap(({ record }) => record.survivingCriticals.flatMap(({ file }) => file === null ? [] : [file])));
-  return {
-    kind: "fix-review", since: mapNonEmpty([first, ...named.slice(1)], ({ record }) => record.publication), reviewedHead: first.record.headRevision,
-    changed: [...first.changedAfter], alsoRead: [...criticalFiles].filter((path) => !first.changedAfter.has(path)), otherwise: fullReview,
-  };
+  return { kind: "fix-review", since: mapNonEmpty([first, ...named.slice(1)], ({ record }) => record.publication),
+    repair: first.changedAfter.size === 0 ? "to-come" : "made", otherwise: fullReview };
 }
 
 /** The reviews that read an unread file as it is, and do not count because of their kind. */
@@ -275,13 +272,12 @@ export function judgeBranchReview(changed: readonly ChangedFile[], { head, place
   const lost = [...elsewhere].sort(inRunOrder)
     .map((review) => ({ review, criticals: condemned(review, changed, [...placed, ...elsewhere]) }))
     .filter(({ criticals }) => criticals.length > 0);
-  const counted = [...open, ...lost].map(({ review, criticals }) => ({ runId: review.record.publication.runId, survivingCriticals: criticals.length }));
+  const unansweredIn = [...open, ...lost];
+  const counted = unansweredIn.map(({ review, criticals }) => ({ runId: review.record.publication.runId, survivingCriticals: criticals.length }));
   const unread = nonEmpty(unreadPaths(changed, vouching));
-  const changedPaths = changed.map(({ path }) => path);
-  const owed = [...new Set([...(unread ?? []), ...[...open, ...lost].flatMap(({ criticals }) => criticals.flat())])];
-  const alsoRead = owed.filter((path) => !changedPaths.includes(path)).sort(compareStrings);
+  const owed = [...new Set([...(unread ?? []), ...unansweredIn.flatMap(({ criticals }) => criticals.flat())])].sort(compareStrings);
   const next = nextReview({ head, standing: open.map(({ review }) => review), lost: lost.length > 0, unread: unread ?? [],
-    fullReview: { kind: "full-review", changed: changedPaths, alsoRead, owed } }, vouching);
+    fullReview: fullReviewOf(changed.map(({ path }) => path), owed) }, vouching);
   if (unread !== null) return Object.freeze({ kind: "unread", paths: unread, standing: counted, uncounted: uncountedReviews(reviews, changed, unread), next });
   const standing = nonEmpty(counted);
   if (standing !== null) return Object.freeze({ kind: "criticals-stand", reviews: standing, next });

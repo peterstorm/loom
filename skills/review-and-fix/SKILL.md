@@ -480,7 +480,7 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper branch-review
   criticals are in, with two reviewers, and asks for criticals alone. Then ask
   again.
 - **Exit 2, a full review is owed**: no earlier review can vouch for the rest of
-  the change, or the fix is too large for a Fix Review. Run Phase 1 again with the
+  the change, or a Fix Review cannot start, and the answer says why. Run Phase 1 again with the
   printed input. When the answer prints several, the change is too large for one
   review: start each unchanged, in a fresh run of its own.
 - **Exit 2, no review can read a file**: make the change to it smaller or take it

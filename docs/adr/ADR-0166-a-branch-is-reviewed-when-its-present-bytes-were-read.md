@@ -35,8 +35,10 @@ repair. Whether a second round was needed, and whether a round was the first, re
 - **It may not vouch for what nobody read.** `start` refuses when the branch had already changed one of the changed files
   before the reviewed head and no recorded review read it there.
 - **The answer asks only for reviews that can start.** *(Added 2026-12-25, loom#492.)* A review over the read-coverage
-  budget (ADR-0022) is refused at start, so `branch-review` measures the files as `start` does. A fix over the budget is
-  read by a full review, and a change over it by several full reviews of the owed files. Splitting a Fix Review itself was
+  budget (ADR-0022) is refused at start, and so is a Fix Review that would rest on a change nobody read. So
+  `branch-review` runs a Fix Review's own preflight and measures the files as `start` does, sharing its code: a second
+  copy of those rules would drift. A fix that cannot be read alone is read by a full review, and a change over the
+  budget by several full reviews of the owed files. Splitting a Fix Review itself was
   rejected: it needs a second input shape, and a change that large deserves more than two reviewers. A file no review can
   read is named, never waved through: accepting a recorded file unread would loosen a required check, which is the
   operator's to decide.

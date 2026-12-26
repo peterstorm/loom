@@ -1,7 +1,8 @@
 /**
  * The Fix Review and `helper branch-review` end to end (loom#425): a branch is
  * reviewed, fixed, and asked again. What a completed program leaves in the
- * ledger is tested in `programs/branch-review-record.integration.test.ts`.
+ * ledger is tested in `programs/branch-review-record.integration.test.ts`, and
+ * how one answer is measured in `programs/branch-review-judgment.integration.test.ts`.
  */
 import { chmodSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ import { readFixRoundConvergence } from "../../../src/handlers/helpers/programs/
 import { parseRegistration } from "../../../src/handlers/helpers/programs/registration";
 import { spawnGit } from "../../../src/utils/git-execution-policy";
 import {
-  ask, at, branch, commit, diffOf, disposeFrom, fixReview, FULL, IDENTITY, orchestrate, review, scopeOf, start, temp, useBranchReviews, type Scripted,
+  all, ask, at, branch, commit, diffOf, disposeFrom, fixReview, FULL, IDENTITY, inputs, large, LOST_ROW, orchestrate, review, scopeOf, start, temp, useBranchReviews,
 } from "../../fixtures/branch-reviews";
 import { standalonePayload } from "../../fixtures/cited-review";
 import { git, gitResult, write } from "../../fixtures/git-repository";
@@ -21,8 +22,6 @@ import { withFixturePiSession as inDirectory } from "../../fixtures/pi-session";
 import { readCoverageSubmitArgs } from "../../fixtures/read-coverage";
 
 useBranchReviews();
-
-const LOST_ROW: Scripted = { severity: "critical", file: "src/pay.ts", line: 1, claim: "pay loses a row" };
 
 describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000 }, () => {
   it("wants a full review, then a Fix Review of the fix alone, and is reviewed after it", async () => {
@@ -57,21 +56,18 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
   it("splits a fix no one review can read, and is reviewed after exactly the reviews it printed", async () => {
     const root = branch();
     const first = await review(root, "round-1", FULL, [LOST_ROW]);
-    /** About `units` of diff, in lines a page holds whole. */
-    const large = (units: number, of: string): string => `// ${of.repeat(97)}\n`.repeat(units / 102);
     write(root, "src/pay.ts", "export const pay = () => 3;\n");
     for (const name of ["a", "b", "c"]) write(root, `src/${name}.ts`, large(90_000, name));
     write(root, "src/golden.json", large(250_000, "g"));
     commit(root, "a fix, and much more");
     expect((await start(root, "refused", fixReview(first.publication))).result).toMatchObject({ kind: "error", message: expect.stringContaining("read-coverage budget") });
-    const inputs = (text: string): readonly unknown[] => text.split("\n").filter((line) => line.startsWith("start standalone-review with "))
-      .map((line) => JSON.parse(line.slice(line.indexOf("{"))));
 
     const owed = await ask(root);
     expect(owed).toMatchObject({ kind: "block", text: expect.stringMatching(/No review can read src\/golden\.json \(its own diff is 2\d{5} units\)/) });
-    expect(inputs(owed.text)).toEqual([
-      { kind: "all", files: ["src/a.ts", "src/b.ts"], dryRun: false }, { kind: "all", files: ["src/c.ts", "src/pay.ts"], dryRun: false },
-    ]);
+    expect(owed.text).toContain("A Fix Review cannot start: no review can read src/golden.json");
+    expect(inputs(owed.text)).toEqual([all("src/a.ts", "src/b.ts"), all("src/c.ts", "src/pay.ts")]);
+    // Measured from the repository's root, wherever in it the command runs.
+    expect((await ask(join(root, "src"))).text).toBe(owed.text);
 
     rmSync(join(root, "src/golden.json"));
     commit(root, "leave the recorded file out");
@@ -80,15 +76,54 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     await review(root, "part-1", one);
     // The part that was read is not asked for again.
     expect(inputs((await ask(root)).text)).toEqual([two]);
-    await review(root, "part-2", two);
+    const last = await review(root, "part-2", two);
+    expect(await ask(root)).toMatchObject({ kind: "passthrough" });
+
+    // A small fix of the large branch is a Fix Review again: it is measured from the head that was read.
+    write(root, "src/pay.ts", "export const pay = () => 4;\n");
+    commit(root, "a small fix");
+    const fix = await ask(root);
+    expect(fix.text).toContain("Run a Fix Review: start");
+    await review(root, "fix-1", JSON.parse(fix.text.slice(fix.text.indexOf("{"))));
+    expect(await ask(root)).toMatchObject({ kind: "passthrough" });
+    expect(scopeOf(last.handle)).toEqual(["src/c.ts", "src/pay.ts"]);
+  });
+
+  it("asks for the full reviews in its place when nobody read what a Fix Review would rest on", async () => {
+    const root = branch();
+    for (const name of ["a", "b", "c"]) write(root, `src/${name}.ts`, large(90_000, name));
+    commit(root, "a large change");
+    const parts = [all("src/a.ts", "src/b.ts"), all("src/c.ts", "src/pay.ts", "src/refund.ts")];
+    expect(inputs((await ask(root)).text)).toEqual(parts);
+    const first = await review(root, "part-1", parts[0]);
+    // Every file still unread changes again before anyone read it.
+    write(root, "src/c.ts", large(91_000, "c"));
+    write(root, "src/pay.ts", "export const pay = () => 3;\n");
+    write(root, "src/refund.ts", "export const refund = () => 5;\n");
+    commit(root, "change the rest again");
+    const owed = await ask(root);
+    const refused = await start(root, "refused", fixReview(first.publication));
+    expect(refused.result).toMatchObject({ kind: "error", message: expect.stringContaining("already changed src/c.ts, src/pay.ts, src/refund.ts by then") });
+    expect(owed.text).toContain("A Fix Review cannot start: a Fix Review reads only what changed since");
+    expect(inputs(owed.text)).toEqual([parts[1]]);
+    await review(root, "part-2", parts[1]);
     expect(await ask(root)).toMatchObject({ kind: "passthrough" });
   });
 
-  it("measures from the repository's root, wherever in it the command runs", async () => {
+  it("measures an owed file the change left alone by its whole text", async () => {
     const root = branch();
+    git(root, ["checkout", "-q", "main"]);
+    write(root, "src/kept.ts", large(130_000, "k"));
+    commit(root, "main grows a file");
+    git(root, ["checkout", "-q", "feature"]);
+    git(root, [...IDENTITY, "merge", "-q", "--no-edit", "main"]);
     await review(root, "round-1", FULL);
-    write(root, "src/pay.ts", "export const pay = () => 3;\n");
-    expect((await ask(join(root, "src"))).text).toBe((await ask(root)).text);
+    await review(root, "named", { kind: "code", files: ["src/kept.ts"], dryRun: false }, [{ ...LOST_ROW, file: "src/kept.ts" }]);
+    write(root, "src/refund.ts", large(130_000, "r"));
+    commit(root, "a large repair elsewhere");
+    const owed = await ask(root);
+    expect(owed.text).toContain("A Fix Review cannot start: it would read more than the 240000 units one review can.");
+    expect(inputs(owed.text)).toEqual([all("src/refund.ts"), all("src/kept.ts")]);
   });
 
   it("stays unreviewed when the Fix Review finds that the fix broke something, until that is fixed and read", async () => {
