@@ -88,6 +88,13 @@ describe("agyChildResult", () => {
     expect(outcome(payload)).not.toMatchObject({ kind: "exited", exit: 0 });
   });
 
+  it("is not read, and says why, for a call that could not be judged either", () => {
+    const unread = { ok: false, error: "write_file takes one absolute Path" };
+    const payload = post("write_file", { Path: "a.ts" }, "Created file");
+    expect(agyChildResult(payload)).toEqual(unread);
+    expect(agyDialect(() => null).read(payload)).toEqual({ kind: "after", ended: unread });
+  });
+
   it("marks a file tool's failure, and nothing else, as one", () => {
     expect(value(agyChildResult(post("edit_file", { Path: "/a" }, "", "target content not found")))).toMatchObject({ isError: true, content: [{ text: "target content not found" }] });
     expect(value(agyChildResult(post("edit_file", { Path: "/a" }, "Made 1 replacement")))).toMatchObject({ isError: false });
