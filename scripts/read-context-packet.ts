@@ -2,48 +2,48 @@
 /**
  * Read-only projection. No Run handle, publication, mutable source or execution authority.
  *
- * The shell only parses arguments, reads the outer packet file and prints the
+ * The shell only reads the packet file the arguments name and prints the
  * bounded projection: the projection is `core/context-packet-projection`, and
  * the whole `--archive` path (predecessor expansion and its trust rules) is
  * `projectArchivedPredecessor` in `core/predecessor-archive`, with the stored
- * packet reader injected as its one published-packet port.
+ * packet reader injected as its one published-packet port. A refusal is
+ * `core/context-read-refusal`'s: it says whether the command, the selection or
+ * the packet is at fault.
  */
 import { parseContextProjectionArguments, projectContextPacket } from "../engine/src/core/context-packet-projection";
-import { parsePredecessorArchiveArguments, projectArchivedPredecessor, type ArchivedPredecessorRefusal,
-  type ResolvePublishedPacket } from "../engine/src/core/predecessor-archive";
+import { refuseRead, type ContextReadRefusal } from "../engine/src/core/context-read-refusal";
+import { parsePredecessorArchiveArguments, projectArchivedPredecessor, type ResolvePublishedPacket } from "../engine/src/core/predecessor-archive";
 import type { DomainResult } from "../engine/src/core/orchestration-contract";
-import { safeIoCause } from "../engine/src/core/safe-io-cause";
-import { CONTEXT_PACKET_MAX_BYTES, openStoredContextPacketFile, readStoredContextPacketFile } from "../engine/src/orchestration/stored-context-packets";
+import { printReaderOutput, readCommandPacket, readerOutput } from "../engine/src/orchestration/context-reader-command";
+import { CONTEXT_PACKET_MAX_BYTES, openStoredContextPacketFile } from "../engine/src/orchestration/stored-context-packets";
 
 // A retained archive expands to at most one stored Context Packet, whichever encoding retained it.
 const ARCHIVE_BOUNDS = { expandedBytes: CONTEXT_PACKET_MAX_BYTES, encodedBytes: CONTEXT_PACKET_MAX_BYTES };
+const OUTPUT_BOUND = 48 * 1024;
 
 /** The production published-packet port: the exact file bytes, bounded by the
  *  reference's own length, and its run's blob lookup — never a decoded record. */
 const resolveReference: ResolvePublishedPacket = (reference) =>
   openStoredContextPacketFile(reference.path, { file: reference.byteLength, section: CONTEXT_PACKET_MAX_BYTES });
 
-/** Shell boundary: a refusal becomes the thrown cause (a decoder's own error keeps its class). */
-function orThrow<T>(result: DomainResult<T, string | ArchivedPredecessorRefusal>): T {
-  if (result.ok) return result.value;
-  const refusal = result.error;
-  if (typeof refusal === "string") throw Error(refusal);
-  throw refusal.kind === "decoder-failed" ? refusal.cause : Error(refusal.message);
+function read(args: readonly string[]): DomainResult<string, ContextReadRefusal> {
+  const split = parsePredecessorArchiveArguments(args);
+  if (!split.ok) return split;
+  const { regular, selection } = split.value;
+  const input = parseContextProjectionArguments(regular);
+  if (!input.ok) return input;
+  // Existing reader ceiling is not a reviewer response or whole-Run budget.
+  const ceiling = input.value.purpose === "standalone-successor" ? CONTEXT_PACKET_MAX_BYTES : 128 * 1024 * 1024;
+  const packet = readCommandPacket(input.value.path, { file: ceiling, section: ceiling });
+  if (!packet.ok) return packet;
+  const projected = selection.kind === "none"
+    ? projectContextPacket(packet.value, input.value)
+    : projectArchivedPredecessor(packet.value, input.value, selection, { bounds: ARCHIVE_BOUNDS, resolveReference });
+  if (!projected.ok) return projected;
+  const output = JSON.stringify(projected.value);
+  return Buffer.byteLength(output) > OUTPUT_BOUND
+    ? refuseRead("selection", `the page exceeds the output bound of ${OUTPUT_BOUND} bytes; ask for less with --limit`)
+    : { ok: true, value: output };
 }
 
-try {
-  const { regular, selection } = orThrow(parsePredecessorArchiveArguments(process.argv.slice(2)));
-  const input = orThrow(parseContextProjectionArguments(regular));
-  // Existing reader ceiling is not a reviewer response or whole-Run budget.
-  const ceiling = input.purpose === "standalone-successor" ? CONTEXT_PACKET_MAX_BYTES : 128 * 1024 * 1024;
-  const { record } = orThrow(readStoredContextPacketFile(input.path, { file: ceiling, section: ceiling }));
-  const projected = orThrow(selection.kind === "none"
-    ? projectContextPacket(record, input)
-    : projectArchivedPredecessor(record, input, selection, { bounds: ARCHIVE_BOUNDS, resolveReference }));
-  const output = JSON.stringify(projected);
-  if (Buffer.byteLength(output) > 48 * 1024) throw Error("projection exceeds output bound");
-  process.stdout.write(output + "\n");
-} catch (cause) {
-  process.stderr.write(`Context Packet read failed (${safeIoCause(cause)}): unavailable/unsafe file, invalid packet or expected identity, or invalid selection/page. No authority granted.\n`);
-  process.exitCode = 1;
-}
+printReaderOutput(readerOutput("Context Packet read", () => read(process.argv.slice(2))));

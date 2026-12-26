@@ -198,3 +198,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md) | `agy` and `claude` run read-only subagents | Accepted (2026-12-25) | amends ADR-0180 |
 | [ADR-0184](ADR-0184-claude-runs-implementers.md) | `claude` runs implementers | Accepted (2026-12-26) | amends ADR-0183 |
 | [ADR-0185](ADR-0185-a-contract-revision-records-only-tests-that-load.md) | A Contract Revision records only tests that load | Accepted (2026-12-26) | closes loom#376; adds to ADR-0057 |
+| [ADR-0186](ADR-0186-a-refused-packet-read-says-whose-fault-it-is.md) | A refused packet read says whose fault it is | Accepted (2026-12-26) | closes loom#508; amends ADR-0022 |

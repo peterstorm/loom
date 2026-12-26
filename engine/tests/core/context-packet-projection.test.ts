@@ -133,7 +133,7 @@ describe("read-only packet command", () => {
       ]));
       const projected = projectContextPacket(packet, input);
       expect(projected.ok, `mutation ${index} must refuse`).toBe(false);
-      if (!projected.ok) expect(projected.error).toMatch(/duplicate path|differs from its digest or length/);
+      if (!projected.ok) expect(projected.error.message).toMatch(/duplicate path|differs from its digest or length/);
     }
   });
 
@@ -221,9 +221,9 @@ describe("read-only packet command", () => {
     const indexRefusal = projectContextPacket(v1, value(parseContextProjectionArguments(fileArgs)));
     expect(indexRefusal.ok).toBe(false);
     if (!indexRefusal.ok) {
-      expect(indexRefusal.error).toContain("source file src/a.ts cannot be decoded safely as text data");
-      expect(indexRefusal.error).toContain("frozen source index could not be parsed");
-      expect(indexRefusal.error).not.toContain("selected section");
+      expect(indexRefusal.error.message).toContain("source file src/a.ts cannot be decoded safely as text data");
+      expect(indexRefusal.error.message).toContain("frozen source index could not be parsed");
+      expect(indexRefusal.error.message).not.toContain("selected section");
     }
 
     // Malformed base64 payload in a binary source file: the base64 decode
@@ -240,8 +240,8 @@ describe("read-only packet command", () => {
     ])));
     expect(base64Refusal).toMatchObject({ ok: false });
     if (!base64Refusal.ok) {
-      expect(base64Refusal.error).toContain("base64 payload");
-      expect(base64Refusal.error).toContain("source file src/bad.ts");
+      expect(base64Refusal.error.message).toContain("base64 payload");
+      expect(base64Refusal.error.message).toContain("source file src/bad.ts");
     }
 
     // Section bytes that are not valid UTF-8: the fatal text decode reaches
@@ -269,8 +269,8 @@ describe("read-only packet command", () => {
     ])));
     expect(sectionRefusal).toMatchObject({ ok: false });
     if (!sectionRefusal.ok) {
-      expect(sectionRefusal.error).toContain("selected section hostile-utf8 cannot be decoded safely as text data (");
-      expect(sectionRefusal.error).toContain("The encoded data was not valid");
+      expect(sectionRefusal.error.message).toContain("selected section hostile-utf8 cannot be decoded safely as text data (");
+      expect(sectionRefusal.error.message).toContain("The encoded data was not valid");
     }
 
     // The same hostile bytes as the frozen-source INDEX: the UTF-8 decode of
@@ -286,8 +286,8 @@ describe("read-only packet command", () => {
     ])));
     expect(utf8IndexRefusal).toMatchObject({ ok: false });
     if (!utf8IndexRefusal.ok) {
-      expect(utf8IndexRefusal.error).toContain("source file src/a.ts cannot be decoded safely as text data (");
-      expect(utf8IndexRefusal.error).toContain("frozen source index could not be decoded as UTF-8");
+      expect(utf8IndexRefusal.error.message).toContain("source file src/a.ts cannot be decoded safely as text data (");
+      expect(utf8IndexRefusal.error.message).toContain("frozen source index could not be decoded as UTF-8");
     }
   });
 
@@ -302,7 +302,7 @@ describe("read-only packet command", () => {
     const refused = projectContextPacket(corrupt, value(parseContextProjectionArguments(f.args)));
     expect(refused.ok).toBe(false);
     if (!refused.ok) {
-      expect(refused.error).toContain("packet integrity or supported contract check failed " +
+      expect(refused.error.message).toContain("packet integrity or supported contract check failed " +
         "(fixedContext[0].digest: a context section digest must cover its exact bytes)");
     }
   });
@@ -319,9 +319,9 @@ describe("read-only packet command", () => {
     const refused = projectContextPacket(hostile, value(parseContextProjectionArguments(args)));
     expect(refused.ok).toBe(false);
     if (!refused.ok) {
-      expect(refused.error.startsWith("packet integrity or supported contract check failed (packet.")).toBe(true);
-      expect(refused.error).toContain("…[truncated]");
-      expect(refused.error).not.toContain(hostileKey);
+      expect(refused.error.message.startsWith("packet integrity or supported contract check failed (packet.")).toBe(true);
+      expect(refused.error.message).toContain("…[truncated]");
+      expect(refused.error.message).not.toContain(hostileKey);
     }
   });
 
@@ -334,7 +334,7 @@ describe("read-only packet command", () => {
     for (const extra of [["--file", "--offset"], ["--file", "--offset", "123"], ["--offset", "--limit", "4096"]]) {
       const refused = parseContextProjectionArguments([...args, ...extra]);
       expect(refused).toMatchObject({ ok: false });
-      if (!refused.ok) expect(refused.error).toContain("looks like another flag");
+      if (!refused.ok) expect(refused.error.message).toContain("looks like another flag");
     }
   });
 
@@ -360,9 +360,9 @@ describe("whole-section reader arguments", () => {
   });
 
   it("refuses an absent, empty or flag-shaped value, and a relative packet path", () => {
-    expect(parseContextSectionArguments(args.slice(2))).toEqual({ ok: false, error: "--packet requires a value" });
-    expect(parseContextSectionArguments(["--packet", "/p.json", "--digest", "", "--section", "s"])).toEqual({ ok: false, error: "--digest requires a value" });
-    expect(parseContextSectionArguments(["--packet", "/p.json", "--digest", "d", "--section", "--packet"])).toEqual({ ok: false, error: "--section requires a value" });
-    expect(parseContextSectionArguments(["--packet", "contexts/p.json", "--digest", "d", "--section", "s"])).toEqual({ ok: false, error: "--packet must be an absolute path" });
+    expect(parseContextSectionArguments(args.slice(2))).toEqual({ ok: false, error: { fault: "command", message: "--packet has no value" } });
+    expect(parseContextSectionArguments(["--packet", "/p.json", "--digest", "", "--section", "s"])).toMatchObject({ ok: false, error: { fault: "command" } });
+    expect(parseContextSectionArguments(["--packet", "/p.json", "--digest", "d", "--section", "--packet"])).toEqual({ ok: false, error: { fault: "selection", message: "--section has no value" } });
+    expect(parseContextSectionArguments(["--packet", "contexts/p.json", "--digest", "d", "--section", "s"])).toEqual({ ok: false, error: { fault: "command", message: '--packet must be an absolute path, not "contexts/p.json"' } });
   });
 });

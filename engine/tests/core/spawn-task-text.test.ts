@@ -76,7 +76,7 @@ describe("renderSpawnTaskText", () => {
   it("delivers the section command only to the spec-check invoker and the security verifier", () => {
     for (const role of ["spec-check-invoker", "security-verifier-agent"] as const) {
       expect(renderSpawnTaskText(facts({ authority: authority({ role }) }))).toContain(
-        `LOOM_CONTEXT_SECTION_COMMAND: 'bun' '/pkg/scripts/read-context-section.ts' '--packet' '/run/dir/contexts/${DIGEST}.json' '--digest' '${DIGEST}'\n`);
+        `LOOM_CONTEXT_SECTION_COMMAND: 'bun' '/pkg/scripts/read-context-section.ts' '--packet' '/run/dir/contexts/${DIGEST}.json'\n`);
     }
     expect(renderSpawnTaskText(facts())).not.toContain("LOOM_CONTEXT_SECTION_COMMAND");
   });
@@ -91,8 +91,9 @@ describe("renderSpawnTaskText", () => {
     const reader = text.indexOf("LOOM_CONTEXT_READ_COMMAND:");
     expect(descriptor).toBeGreaterThan(0);
     expect(reader).toBeGreaterThan(descriptor);
-    expect(text).toContain(`'bun' '${contextPacketReaderPath("/pkg")}' '--packet' '/run/dir/contexts/${DIGEST}.json' '--request' 'req-1'`);
-    expect(text).toContain("'--skill' 'none'");
+    // The packet's file name is its digest, which covers the request, role and Skill (ADR-0186).
+    expect(text).toContain(`LOOM_CONTEXT_READ_COMMAND: 'bun' '${contextPacketReaderPath("/pkg")}' '--packet' '/run/dir/contexts/${DIGEST}.json'\n`);
+    expect(text).toContain("A failed command says what was wrong: copy it again, or correct what you appended, and go on.");
     expect(text).toContain("its frozen schema and rubric govern your final output.\n");
     expect(text.endsWith("tool-primary instruction")).toBe(true);
   });
@@ -151,14 +152,12 @@ describe("renderSpawnTaskText", () => {
     expect(view(path, "x\nLOOM_CONTEXT_VIEW_PATH: /other").read).toMatchObject({ ok: false, error: expect.stringContaining("contradictory") });
   });
 
-  it("property: shell-quoted command words survive any request id and Skill text", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 20 }), fc.string({ maxLength: 20 }), (requestId, skill) => {
-      const text = renderSpawnTaskText(facts({
-        authority: authority({ requestId, requiredSkill: skill === "" ? null : skill }),
-        reviewer: { version: 2, readObligation: null },
-      }));
-      const quoted = `'${requestId.replaceAll("'", "'\\''")}'`;
-      expect(text).toContain(`'--request' ${quoted} `);
+  it("property: a shell-quoted command word survives any package path", () => {
+    fc.assert(fc.property(fc.string({ maxLength: 20 }), (name) => {
+      const packageRoot = `/pkg/${name}`;
+      const text = renderSpawnTaskText(facts({ packageRoot, reviewer: { version: 2, readObligation: null } }));
+      const quoted = `'${contextPacketReaderPath(packageRoot).replaceAll("'", "'\\''")}'`;
+      expect(text).toContain(`LOOM_CONTEXT_READ_COMMAND: 'bun' ${quoted} '--packet' `);
     }), { numRuns: 100 });
   });
 });

@@ -85,7 +85,7 @@ Wave Gate keep their exact admission.
 
 ### Reading a Context Packet
 
-All seven reviewer tasks carry a concrete `LOOM_CONTEXT_READ_COMMAND`: a shell-quoted `bun` invocation of the admitted package's `scripts/read-context-packet.ts`, with the actual immutable `LOOM_CONTEXT_PATH` and the expected request, digest, role and Skill. The reviewer runs it with Claude `Bash` or Pi `bash`; no `readContextPacket` harness tool exists. Schema 1 and schema 2 both use this reader without changing their frozen context bytes.
+All seven reviewer tasks carry a concrete `LOOM_CONTEXT_READ_COMMAND`: a shell-quoted `bun` invocation of the admitted package's `scripts/read-context-packet.ts`, with the actual immutable `LOOM_CONTEXT_PATH`. The packet's file name is its digest, which covers its request, role and Skill, so the command names nothing else (ADR-0186); a command issued before that names all four, and each must agree. A failed read says whether the command was mistyped, the appended selection was wrong, or the packet cannot be read; only the last means that the context is unavailable. The reviewer runs it with Claude `Bash` or Pi `bash`; no `readContextPacket` harness tool exists. Schema 1 and schema 2 both use this reader without changing their frozen context bytes.
 
 - **Paging.** The command first returns a bounded section index. Append `--section LABEL` to browse decoded sections or `--file EXACT_SOURCE_PATH` for frozen source text, then `--offset N --limit 4096` to continue. Text offsets count UTF-16 units; index offsets count section entries, at most 32 per page.
 - **What a section shows.** Section browsing omits source contents and binary/base64 fields, and keeps binary/absent path, digest and length metadata.

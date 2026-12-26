@@ -4,7 +4,7 @@ Only explicitly registered standalone successor v3 uses this protocol. Independe
 
 ## Reviewer delivery
 
-Execute the exact `LOOM_CONTEXT_READ_COMMAND` in the issued task using Claude Bash or Pi bash. It calls `scripts/read-context-packet.ts` with the actual packet path, request, digest, role, skill, and explicit `--purpose standalone-successor`.
+Execute the exact `LOOM_CONTEXT_READ_COMMAND` in the issued task using Claude Bash or Pi bash. It calls `scripts/read-context-packet.ts` with the actual packet path, whose file name is the packet's digest, and explicit `--purpose standalone-successor`.
 
 The first response is a bounded section index. Append:
 

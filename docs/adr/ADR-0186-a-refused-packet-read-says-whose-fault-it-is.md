@@ -1,0 +1,40 @@
+# ADR-0186: A refused packet read says whose fault it is
+
+## Status
+Accepted (2026-12-26). Closes loom#508. Amends the reader of
+[ADR-0022](ADR-0022-engine-observed-standalone-read-coverage.md): the command is shorter and its refusals are typed.
+What counts as read is unchanged.
+
+## Context
+A reviewer reads its Context Packet page by page, and types the reader command anew for every page. The command was about
+600 characters: two paths, the request, the digest twice, the role and the Skill. In a live review on Pi, four of five
+reviewers mistyped it at least once.
+
+Every refusal printed the same text, which named the packet, the identity and the page together. The task added that a failed
+command means the context is unavailable. So a reviewer that had lost two characters of a digest reported a readable packet as
+unavailable, or answered with no findings. The read obligation caught both, at the price of a second attempt each.
+
+## Options Considered
+1. **Only print a better error.** The command stays as easy to mistype.
+2. **Print several pages for each call.** Fewer copies, but a page is sized to the harness's output limit.
+3. **Let a command name its packet by a short alias.** The alias needs a place that maps it, which an agent's shell could
+   change.
+4. **Name the packet by path alone, and say whose fault a refusal is (chosen).**
+
+## Decision
+1. **The issued command names one thing: the packet's path.** A Run Directory stores a packet under its own digest, and that
+   digest covers the packet's request, role and Skill. The reader takes the expected digest from the file name and refuses a
+   packet that does not prove it. A successor's command still carries `--purpose standalone-successor`, because a decoder is
+   never guessed. The whole-section command loses its `--digest` in the same way.
+2. **A command issued earlier still works.** It names the request, digest, role and Skill as well, and each must agree.
+3. **A refusal carries one fault.** `command`: the copied part is wrong, so copy it again. The refusal names the first part of
+   the path that does not exist, the word a stray space split off, or the digest that is not whole. `selection`: what the agent
+   appended is wrong, so correct it. `packet`: the packet itself cannot be read, so report the context as unavailable and stop.
+4. **The task says the same.** The context is unavailable only when the refusal says `packet`, or an exact copy still fails.
+
+## Consequences
+- A refused read grants nothing, as before. It is one line on stderr. A quoted argument loses its line breaks, so no argument
+  can make a refusal look like a page that was read.
+- A refusal may quote the agent's own argument, and the packet parser's bounded diagnostic. Both were already visible to it.
+- The issued task text changes. A task issued by an older engine is not the text a newer one renders, so a review that is out
+  when Loom is updated is dispatched again, as after every change of that text.
