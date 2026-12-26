@@ -3,11 +3,8 @@ import { CLI_BACKENDS } from "../../src/core/cli-backend";
 import {
   cliWorkerResult,
   EMPTY_WORKER_USAGE,
-  CLAUDE_TRANSCRIPT,
   isAnswerOnly,
-  isEvidenceOf,
   WORKER_BACKENDS,
-  WORKER_EVIDENCE,
   WORKER_EVIDENCE_CAPABILITIES,
   WORKER_OUTCOMES,
   type CliWorkerEnd,
@@ -17,26 +14,14 @@ describe("evidence", () => {
   it("is a transcript for Pi and only an answer for every CLI backend", () => {
     expect(WORKER_BACKENDS.filter((backend) => isAnswerOnly(WORKER_EVIDENCE_CAPABILITIES[backend]))).toEqual([...CLI_BACKENDS]);
   });
-
-  it("is a transcript for a claude whose calls were judged, and only claude can say so", () => {
-    expect(WORKER_EVIDENCE.filter((evidence) => !isAnswerOnly(evidence))).toEqual(["pi-transcript", CLAUDE_TRANSCRIPT]);
-    expect(WORKER_BACKENDS.map((backend) => WORKER_EVIDENCE.filter((evidence) => isEvidenceOf(backend, evidence))))
-      .toEqual([["pi-transcript"], ["agy-result"], ["claude-result", CLAUDE_TRANSCRIPT]]);
-  });
 });
 
 describe("the result of a CLI worker", () => {
   it("carries the answer when there is one", () => {
     expect(cliWorkerResult({ backend: "claude", end: { kind: "answered", answer: "done" } })).toEqual({
-      backend: "claude", evidence: "claude-result", outcome: "success", exitCode: 0, stopReason: "stop", answer: "done", messages: null,
+      backend: "claude", evidence: "claude-result", outcome: "success", exitCode: 0, stopReason: "stop", answer: "done",
       errorMessage: null, model: null, usage: EMPTY_WORKER_USAGE, stderr: "", outage: null, backendFailed: false,
     });
-  });
-
-  it("carries the transcript of work done, under the evidence that names it", () => {
-    const messages = [{ role: "assistant", content: [] }];
-    expect(cliWorkerResult({ backend: "claude", end: { kind: "worked", answer: "done", messages } }))
-      .toMatchObject({ evidence: CLAUDE_TRANSCRIPT, outcome: "success", exitCode: 0, answer: "done", messages });
   });
 
   it("blames the backend only for a run it ended: never for one that answered or that the parent aborted", () => {
@@ -50,7 +35,7 @@ describe("the result of a CLI worker", () => {
     for (const outcome of WORKER_OUTCOMES) {
       if (outcome === "success") continue;
       const result = cliWorkerResult({ backend: "agy", end: { kind: "failed", outcome, error: "why" } });
-      expect(result).toMatchObject({ outcome, answer: null, messages: null, evidence: "agy-result", errorMessage: "why", stopReason: outcome === "aborted" ? "aborted" : "error" });
+      expect(result).toMatchObject({ outcome, answer: null, errorMessage: "why", stopReason: outcome === "aborted" ? "aborted" : "error" });
       expect(result.exitCode).toBe(outcome === "timed-out" ? 124 : 1);
     }
   });

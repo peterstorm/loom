@@ -69,9 +69,6 @@ export const createPiChildWriteGrants = (): PiChildWriteGrants => Object.freeze(
   rejectedSessions: new Set<string>(),
 });
 
-/** The type of the message that tells a child its write grant was rejected. */
-export const WRITE_GRANT_ERROR = "loom-write-grant-error";
-
 const PI_AGENT_ID_MARKER = /<!-- LOOM_PI_AGENT_ID:([a-z0-9-]+) -->/g;
 const PI_WRITE_GRANT_MARKER = /<!-- LOOM_PI_WRITE_GRANT:[0-9a-f]{64} -->/;
 
@@ -209,7 +206,7 @@ async function rejectChildWriteGrant(
     cleanupFailureSuffix(cleanupErrors);
   ports.writeStderr(message + "\n");
   return {
-    message: { customType: WRITE_GRANT_ERROR, content: message, display: false },
+    message: { customType: "loom-write-grant-error", content: message, display: false },
   };
 }
 

@@ -149,7 +149,7 @@ const unrestoredCause = (read: PersistedOutputRead): string =>
  * says why on stderr: the call then mints no engine-run TestRun, and the
  * agent's next run of the same files is the remedy.
  */
-export function restoreSpilledOutput(payload: ClaudeToolPayload, read: ReadPersistedOutput = readPersistedOutputFile): ClaudeToolPayload {
+function restoreSpilledOutput(payload: ClaudeToolPayload, read: ReadPersistedOutput): ClaudeToolPayload {
   const spill = persistedBashOutput(payload);
   if (spill === null) return payload;
   const found = read(spill);

@@ -44,56 +44,40 @@ export type CliProcessRequest = Readonly<{
   command: string;
   args: readonly string[];
   cwd: string;
-  env: Environment;
+  env: Readonly<Record<string, string | undefined>>;
   /** Written to the program's input, which is closed after it. */
   input?: string;
   signal?: AbortSignal;
   limits: CliLimits;
-  /** Keep the program in this process's own group, for whoever ends this process to end both. */
-  sharesGroup?: boolean;
-  /** The program has work outside its group that only it can end: it is asked to and gets the time, also when this process ends first. */
-  endsItsOwn?: boolean;
   /** One complete line of output. */
   onLine: (line: string) => CliLineShows;
 }>;
 
 /** How long a process group gets to end itself before it is killed. */
 const KILL_GRACE_MS = 2_000;
-/** The same for one that has work of its own to end first. */
-const OWN_END_GRACE_MS = 10_000;
 
 function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   try {
-    if (child.pid !== undefined && process.platform !== "win32") {
-      process.kill(-child.pid, signal);
-      return;
-    }
+    if (child.pid !== undefined && process.platform !== "win32") process.kill(-child.pid, signal);
+    else child.kill(signal);
   } catch {
-    // The group is gone already, or the program is in ours and leads none.
+    // The group is gone already.
   }
-  child.kill(signal);
 }
 
-type Environment = Readonly<Record<string, string | undefined>>;
-
-const without = (env: Environment, names: RegExp): Environment =>
-  Object.freeze(Object.fromEntries(Object.entries(env).filter(([name]) => !names.test(name))));
-
 /**
- * The environment of a `claude` that stands in for a Pi child: the child's own,
- * which its commands need, without the Claude session around it and without any
- * key that could be billed in place of the operator's plan. What the operator
- * told `claude` not to do still holds.
+ * The environment a CLI worker starts in: the parent's, without what belongs to
+ * the session that starts it, and without any key that could be billed in place
+ * of the operator's plan. What the operator told `claude` not to do still holds.
  */
-export const planEnvironment = (env: Environment): Environment =>
-  without(env, /^(?:CLAUDE_CODE_(?!DISABLE_)|CLAUDECODE$|ANTHROPIC_|GEMINI_API_KEY$|GOOGLE_API_KEY$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_GENAI_)/);
-
-/** The environment of a worker that only answers: also without what belongs to the Pi session that starts it. */
-export const cliEnvironment = (env: Environment): Environment => without(planEnvironment(env), /^(?:PI_|LOOM_)/);
+export function cliEnvironment(env: Readonly<Record<string, string | undefined>>): Readonly<Record<string, string | undefined>> {
+  return Object.freeze(Object.fromEntries(Object.entries(env).filter(([name]) =>
+    !/^(?:PI_|LOOM_|CLAUDE_CODE_(?!DISABLE_)|CLAUDECODE$|ANTHROPIC_|GEMINI_API_KEY$|GOOGLE_API_KEY$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_GENAI_)/.test(name))));
+}
 
 /** The running workers. Pi stops them itself when it shuts down; one it had no time for must not run on, on the operator's plan, with nobody to stop it. */
-const running = new Map<ChildProcess, NodeJS.Signals>();
-const killRunning = (): void => running.forEach((lastSignal, child) => signalGroup(child, lastSignal));
+const running = new Set<ChildProcess>();
+const killRunning = (): void => running.forEach((child) => signalGroup(child, "SIGKILL"));
 
 /** Workers a Ctrl-C ended. Pi may live on, and must not take that for a program that failed and start the task again elsewhere. */
 const interrupted = new WeakSet<ChildProcess>();
@@ -106,7 +90,7 @@ const interrupted = new WeakSet<ChildProcess>();
  * ends Pi only when no listener but its own is left.
  */
 function onInterrupt(): void {
-  running.forEach((_lastSignal, child) => interrupted.add(child));
+  running.forEach((child) => interrupted.add(child));
   killRunning();
   process.off("SIGINT", onInterrupt);
   if (process.listenerCount("SIGINT") === 0) process.kill(process.pid, "SIGINT");
@@ -117,13 +101,13 @@ function stopListeningWhenIdle(): void {
 }
 
 /** Listens before the program starts: a Ctrl-C between the two would end Pi and leave the program running. */
-function startWorker<Child extends ChildProcess>(lastSignal: NodeJS.Signals, start: () => Child): Child {
+function startWorker<Child extends ChildProcess>(start: () => Child): Child {
   if (running.size === 0) process.on("exit", killRunning);
   // First in line, and again after a Ctrl-C that Pi survived while a worker was still ending.
   process.off("SIGINT", onInterrupt).prependListener("SIGINT", onInterrupt);
   try {
     const child = start();
-    running.set(child, lastSignal);
+    running.add(child);
     return child;
   } finally {
     // Nothing runs when `start` threw, and a listener left behind would take Ctrl-C from Pi.
@@ -144,7 +128,7 @@ type RunGuard = Readonly<{
 }>;
 
 /** Stops the process on the caller's abort and at each limit, once: a request first, then by force. */
-function guardRun(child: ChildProcess, { signal, limits, endsItsOwn = false }: CliProcessRequest): RunGuard {
+function guardRun(child: ChildProcess, { signal, limits }: CliProcessRequest): RunGuard {
   let stopped: CliStop | "finished" | null = null;
   let killTimer: NodeJS.Timeout | undefined;
   let quietTimer: NodeJS.Timeout | undefined;
@@ -152,7 +136,7 @@ function guardRun(child: ChildProcess, { signal, limits, endsItsOwn = false }: C
     if (stopped !== null) return;
     stopped = reason;
     signalGroup(child, "SIGTERM");
-    killTimer = setTimeout(() => signalGroup(child, "SIGKILL"), endsItsOwn ? OWN_END_GRACE_MS : KILL_GRACE_MS);
+    killTimer = setTimeout(() => signalGroup(child, "SIGKILL"), KILL_GRACE_MS);
   };
   const onAbort = (): void => stop("aborted");
   const firstAnswer = setTimeout(() => stop("unanswered"), limits.firstAnswerMs);
@@ -196,8 +180,8 @@ export function runCliProcess(request: CliProcessRequest): Promise<CliProcessEnd
     return Promise.resolve(Object.freeze({ stdout: "", stderr: "", exitCode: null, exitSignal: null, spawnError: null, stopped: "aborted" }));
   }
   return new Promise((resolve) => {
-    const { command, args, cwd, env, input = "", sharesGroup = false, endsItsOwn = false } = request;
-    const child = startWorker(endsItsOwn ? "SIGTERM" : "SIGKILL", () => spawn(command, [...args], { cwd, env: { ...env }, stdio: ["pipe", "pipe", "pipe"], detached: !sharesGroup && process.platform !== "win32" }));
+    const { command, args, cwd, env, input = "" } = request;
+    const child = startWorker(() => spawn(command, [...args], { cwd, env: { ...env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" }));
     const guard = guardRun(child, request);
     let stdout = "";
     let stderr = "";

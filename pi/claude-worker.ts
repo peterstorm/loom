@@ -19,7 +19,6 @@ import {
   withClaudeLine,
   type ClaudeRun,
 } from "../engine/src/core/claude-worker-stream";
-import { CLAUDE_CHILD_TOOLS } from "../engine/src/core/claude-child-tools";
 import type { CliStep } from "../engine/src/core/cli-backend";
 import { isRecord } from "../engine/src/core/plain-record";
 import { cliProgram } from "../engine/src/utils/cli-login";
@@ -41,20 +40,7 @@ export type ClaudeWorkerRequest = Readonly<{
 
 export type ClaudeWorkerResult = Readonly<{ run: ClaudeRun; end: CliProcessEnd }>;
 
-type ClaudeRunArguments = Readonly<{ model: string; effort: string; systemPromptFile: string }>;
-type ClaudeArguments = ClaudeRunArguments & Pick<ClaudeWorkerRequest, "schema" | "readable">;
-
-/** What every run of ours gets: one answer, no login or setup but the operator's own, and nobody to ask. */
-const commonArgs = ({ model, effort, systemPromptFile }: ClaudeRunArguments): readonly string[] => [
-  "-p",
-  "--output-format", "stream-json", "--verbose",
-  "--model", model,
-  "--effort", effort,
-  "--restricted", "--strict-mcp-config", "--disable-slash-commands",
-  "--permission-mode", "dontAsk", "--permission-prompts", "none",
-  "--no-session-persistence",
-  "--append-system-prompt-file", systemPromptFile,
-];
+type ClaudeArguments = Pick<ClaudeWorkerRequest, "model" | "effort" | "schema" | "readable"> & Readonly<{ systemPromptFile: string }>;
 
 /** `schema` without the line that names its dialect: `claude` 2.1.354 looks that up, does not find it, and refuses to start. */
 function schemaArgument(schema: string): string {
@@ -63,26 +49,18 @@ function schemaArgument(schema: string): string {
 }
 
 /** The program's arguments; the prompt is not among them, since it goes to its input. */
-export const claudeWorkerArgs = ({ schema, readable, ...run }: ClaudeArguments): readonly string[] => Object.freeze([
-  ...commonArgs(run),
-  "--safe-mode",
+export const claudeWorkerArgs = ({ model, effort, schema, readable, systemPromptFile }: ClaudeArguments): readonly string[] => Object.freeze([
+  "-p",
+  "--output-format", "stream-json", "--verbose",
+  "--model", model,
+  "--effort", effort,
+  "--safe-mode", "--restricted", "--strict-mcp-config", "--disable-slash-commands",
   "--tools", "Read,Grep,Glob",
+  "--permission-mode", "dontAsk", "--permission-prompts", "none",
+  "--no-session-persistence",
+  "--append-system-prompt-file", systemPromptFile,
   ...readable.flatMap((folder) => ["--add-dir", folder]),
   ...(schema === null ? [] : ["--json-schema", schemaArgument(schema)]),
-]);
-
-/**
- * The arguments of a run that writes. `--safe-mode` would turn off our own hooks
- * too, so the setup of the user and the project is left out by naming no source of it.
- * `project` is there to be read, as a Pi child can: `claude` would let its tools write there too, and Loom's guard refuses that.
- */
-export const claudeChildArgs = ({ settingsFile, project, ...run }: ClaudeRunArguments & Readonly<{ settingsFile: string; project: string }>): readonly string[] => Object.freeze([
-  ...commonArgs(run),
-  "--add-dir", project,
-  "--setting-sources", "",
-  "--settings", settingsFile,
-  "--tools", CLAUDE_CHILD_TOOLS.join(","),
-  "--allowedTools", CLAUDE_CHILD_TOOLS.join(","),
 ]);
 
 export async function runClaudeWorker(request: ClaudeWorkerRequest): Promise<ClaudeWorkerResult> {

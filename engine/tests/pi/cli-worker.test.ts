@@ -139,11 +139,6 @@ describe("a task on claude", () => {
     expect(steps.map(({ name }) => name)).toEqual(["read", "read"]);
   });
 
-  it("sends an implementer whose run cannot even be set up to no other backend: its write grant is good for one", async () => {
-    const cwd = join(env.tempDir(), ".pi/worktrees/agent-gone");
-    expect(await claude("success", { agent: "code-implementer-agent", cwd })).toMatchObject({ outcome: "failed", errorMessage: expect.stringContaining("ENOENT"), outage: null, backendFailed: false });
-  });
-
   it("reports a missing login as the backend's outage", async () => {
     expect(await claude("no-login")).toMatchObject({ outcome: "failed", errorMessage: "Not logged in · Please run /login", outage: { reason: "login refused" }, backendFailed: true });
   });
@@ -339,11 +334,6 @@ describe("the port", () => {
     const port = connect(events)!;
     expect(port.refusal({ agent: "scout", tools: ["read"], task: "x" })).toBeNull();
     expect(port.refusal({ agent: "scout", tools: ["bash"], task: "x" })).toContain("may use bash");
-    const implementer = { agent: "code-implementer-agent", tools: null, task: "x" };
-    expect(port.refusal(implementer)).toContain("needs a Pi child");
-    expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
-    env.setEnv("PATH", "/nowhere");
-    expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("needs bun");
     expect(["agy", "claude", "openai-codex"].map(port.signedIn)).toEqual([false, false, false]);
     env.setEnv("FAKE_CLAUDE_MODE", "text");
     expect((await port.run(request({ backend: "claude" }))).answer).toBe("CLAUDE_OK");

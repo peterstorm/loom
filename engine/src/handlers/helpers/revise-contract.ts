@@ -14,6 +14,10 @@
  * spawn's stage two re-resolves the stamped types and blocks on it (AS-051).
  * Writes precede the locked update: a refused update leaves refreshed bytes
  * that content-addressed recognition adopts.
+ *
+ * Before any write the acceptance runner is asked whether the revised tests
+ * load (`probeRevision`, ADR-0184). Tests that cannot load over their own
+ * contract's stubs refuse the revision; an answer Loom cannot read is a notice.
  */
 
 import { dirname, resolve } from "node:path";
@@ -21,7 +25,11 @@ import type { HookHandler } from "../../types";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
 import { parseContractRevisionArgs, reviseAcceptanceContract, revisionOutcomeMessage } from "../../core/contract-revision";
+import type { FrozenPathObservations } from "../../core/acceptance-contract";
+import { canonicalStructuralEquals } from "../../core/orchestration-contract";
+import type { RevisionCollection } from "../../core/revision-collection";
 import { observeAcceptanceContracts } from "../../orchestration/frozen-path-observation";
+import { probeRevision, type ProbeRevision } from "../../orchestration/revision-collection-probe";
 import { refreshRevisedSkeletons } from "../../orchestration/skeleton-revision";
 import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 import { describeCause } from "../../utils/describe-cause";
@@ -29,7 +37,30 @@ import { resolveCanonicalGitRepositoryRoot } from "../../utils/workspace-digest"
 
 const OPERATION = "Contract Revision";
 
-export function createReviseContractHandler(subagentActive: SubagentActivity = graphSubagentActivity): HookHandler {
+/** The digests a revision would stamp, compared around the run that tried those bytes. */
+const digestsOf = (observations: FrozenPathObservations): readonly string[] =>
+  [...observations].map(([path, seen]) => `${path}\0${seen.kind === "digest" ? seen.sha256 : seen.kind}`);
+
+/** Why the tried bytes may not be recorded: their tests cannot load, or they are no longer the bytes that were tried. */
+function triedRefusal(contract: string, collection: RevisionCollection, before: FrozenPathObservations, after: FrozenPathObservations): string | null {
+  if (collection.kind === "broken") {
+    return `Contract Revision refused, nothing is recorded: ${contract}'s revised acceptance tests cannot be run, ` +
+      `even over the stubs its types describe: ${collection.faults.join("; ")}`;
+  }
+  return canonicalStructuralEquals(digestsOf(before), digestsOf(after))
+    ? null
+    : `Contract Revision refused: ${contract}'s files changed while its tests were tried; run it again`;
+}
+
+const collectionNotice = (contract: string, collection: RevisionCollection): string =>
+  collection.kind === "untold"
+    ? `Loom could not tell whether ${contract}'s revised acceptance tests load: ${collection.reason}. Run them yourself before a Task works against them.\n`
+    : "";
+
+export function createReviseContractHandler(
+  subagentActive: SubagentActivity = graphSubagentActivity,
+  probe: ProbeRevision = probeRevision,
+): HookHandler {
   return async (_stdin, args) => {
     const request = parseContractRevisionArgs(args);
     if (!request.ok) return { kind: "error", message: request.error };
@@ -56,6 +87,10 @@ export function createReviseContractHandler(subagentActive: SubagentActivity = g
       // first, then write, then commit under the lock (which decides again).
       const admissible = reviseAcceptanceContract(loaded, request.value, observations);
       if (!admissible.ok) return { kind: "error", message: admissible.error.message };
+      const collection = await probe(repository.value, loaded, request.value.contract);
+      const after = observeAcceptanceContracts(repository.value, loaded.acceptance_contracts ?? []);
+      const unfit = triedRefusal(request.value.contract, collection, observations, after);
+      if (unfit !== null) return { kind: "error", message: unfit };
       const skeletons = refreshRevisedSkeletons(repository.value, loaded, request.value.contract);
       if (!skeletons.ok) {
         return { kind: "error", message: `Contract Revision cannot refresh ${request.value.contract}'s skeletons: ${skeletons.error}` };
@@ -66,7 +101,7 @@ export function createReviseContractHandler(subagentActive: SubagentActivity = g
         if (!revised.ok) throw new Error(revised.error.message);
         return { state: revised.value.graph, value: revised.value };
       });
-      process.stderr.write(revisionOutcomeMessage(outcome));
+      process.stderr.write(revisionOutcomeMessage(outcome) + collectionNotice(outcome.contract, collection));
       return { kind: "passthrough" };
     } catch (error) {
       return { kind: "error", message: describeCause(error) };

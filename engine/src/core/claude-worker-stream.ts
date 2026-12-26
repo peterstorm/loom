@@ -63,15 +63,12 @@ const records = (value: unknown): readonly UnknownRecord[] => {
   return items.filter(isRecord);
 };
 
-/** `claude`'s tools in the words of Pi's; any other tool is shown under its own name. */
+/** `claude`'s read tools in the words of Pi's; any other tool is shown under its own name. */
 const stepOf = (name: string, input: UnknownRecord): CliStep =>
   match(name)
     .with("Read", () => ({ name: "read", args: { path: input.file_path, offset: input.offset, limit: input.limit } }))
     .with("Grep", () => ({ name: "grep", args: { pattern: input.pattern, path: input.path } }))
     .with("Glob", () => ({ name: "find", args: { pattern: input.pattern, path: input.path } }))
-    .with("Edit", () => ({ name: "edit", args: { path: input.file_path } }))
-    .with("Write", () => ({ name: "write", args: { path: input.file_path, content: input.content } }))
-    .with("Bash", () => ({ name: "bash", args: { command: input.command } }))
     .otherwise(() => ({ name, args: input }));
 
 /** The tool through which `claude` hands over a schema-bound answer; it is the answer, not a step. */

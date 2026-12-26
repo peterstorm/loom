@@ -77,8 +77,7 @@ describe("parsePiSubagentResults", () => {
 
     const cases: readonly [Record<string, unknown>, string][] = [
       [{ backend: "gemini" }, "backend is \"gemini\""],
-      [{ evidence: "agy-transcript" }, "evidence is \"agy-transcript\""],
-      [{ backend: "agy", evidence: "claude-transcript" }, "does not match backend"],
+      [{ evidence: "claude-transcript" }, "evidence is \"claude-transcript\""],
       [{ outcome: "done" }, "outcome is \"done\""],
       [{ outcome: 7 }, "outcome is number"],
     ];

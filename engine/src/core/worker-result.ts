@@ -7,37 +7,24 @@
  * as a transcript would invite settlement to believe it observed evidence the
  * backend never produced. So a result names its evidence capability, and a
  * settlement rule that needs a transcript refuses one that is only an answer.
- * A `claude` whose every call Loom's extension judged returns a transcript
- * (ADR-0184), and says so by a capability of its own.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
 
-import { match } from "ts-pattern";
 import type { CliBackend, CliOutage } from "./cli-backend";
 
 export const WORKER_BACKENDS = Object.freeze(["pi", "agy", "claude"] as const);
 export type WorkerBackend = (typeof WORKER_BACKENDS)[number];
 
-/** What a result of each backend proves when it says nothing more. */
 export const WORKER_EVIDENCE_CAPABILITIES = Object.freeze({
   pi: "pi-transcript",
   agy: "agy-result",
   claude: "claude-result",
 } as const);
-/** The messages of a `claude` whose calls were judged as a Pi child's are (`core/claude-child-record.ts`). */
-export const CLAUDE_TRANSCRIPT = "claude-transcript";
-export type WorkerEvidenceCapability = (typeof WORKER_EVIDENCE_CAPABILITIES)[WorkerBackend] | typeof CLAUDE_TRANSCRIPT;
-
-export const WORKER_EVIDENCE: readonly WorkerEvidenceCapability[] = Object.freeze([...Object.values(WORKER_EVIDENCE_CAPABILITIES), CLAUDE_TRANSCRIPT]);
-
-/** Whether a result of `backend` can carry this evidence. */
-export const isEvidenceOf = (backend: WorkerBackend, evidence: WorkerEvidenceCapability): boolean =>
-  evidence === WORKER_EVIDENCE_CAPABILITIES[backend] || (backend === "claude" && evidence === CLAUDE_TRANSCRIPT);
+export type WorkerEvidenceCapability = (typeof WORKER_EVIDENCE_CAPABILITIES)[WorkerBackend];
 
 /** Whether a result with this evidence is a final answer and nothing more. */
-export const isAnswerOnly = (evidence: WorkerEvidenceCapability): boolean =>
-  evidence !== WORKER_EVIDENCE_CAPABILITIES.pi && evidence !== CLAUDE_TRANSCRIPT;
+export const isAnswerOnly = (evidence: WorkerEvidenceCapability): boolean => evidence !== WORKER_EVIDENCE_CAPABILITIES.pi;
 
 /** A finished worker's messages, with what they can prove. Neither means anything without the other. */
 export type WorkerMessages = Readonly<{ evidence: WorkerEvidenceCapability; messages: unknown }>;
@@ -71,22 +58,19 @@ export const EMPTY_WORKER_USAGE: WorkerUsage = Object.freeze({
   turns: 0,
 });
 
-/** How a CLI worker's run ended: with an answer, with work done and the transcript of it, or without either. */
+/** How a CLI worker's run ended: with an answer, or without one. */
 export type CliWorkerEnd =
   | Readonly<{ kind: "answered"; answer: string }>
-  | Readonly<{ kind: "worked"; answer: string; messages: readonly unknown[] }>
   | Readonly<{ kind: "failed"; outcome: Exclude<WorkerOutcome, "success">; error: string }>;
 
 /** What the launch port hands the launcher for one finished CLI worker. */
 export type CliWorkerResult = Readonly<{
   backend: CliBackend;
-  evidence: Exclude<WorkerEvidenceCapability, typeof WORKER_EVIDENCE_CAPABILITIES.pi>;
+  evidence: (typeof WORKER_EVIDENCE_CAPABILITIES)[CliBackend];
   outcome: WorkerOutcome;
   exitCode: number;
   stopReason: "stop" | "error" | "aborted";
   answer: string | null;
-  /** The transcript in Pi's messages, which `evidence` then names; null for a run that has only its answer. */
-  messages: readonly unknown[] | null;
   errorMessage: string | null;
   model: string | null;
   usage: WorkerUsage;
@@ -120,21 +104,16 @@ export function cliWorkerResult({ backend, end, model = null, usage = EMPTY_WORK
     backend, evidence: WORKER_EVIDENCE_CAPABILITIES[backend], model, usage, stderr, outage,
     backendFailed: backendFailed && end.kind === "failed" && end.outcome !== "aborted",
   };
-  const succeeded = { ...common, outcome: "success", exitCode: 0, stopReason: "stop", errorMessage: null } as const;
-  return match(end)
-    .returnType<CliWorkerResult>()
-    .with({ kind: "answered" }, ({ answer }) => Object.freeze({ ...succeeded, answer, messages: null }))
-    .with({ kind: "worked" }, ({ answer, messages }) => Object.freeze({ ...succeeded, evidence: CLAUDE_TRANSCRIPT, answer, messages }))
-    .with({ kind: "failed" }, ({ outcome, error }) => Object.freeze({
-      ...common,
-      outcome,
-      exitCode: FAILED_EXIT[outcome],
-      stopReason: outcome === "aborted" ? "aborted" : "error",
-      answer: null,
-      messages: null,
-      errorMessage: error,
-    }))
-    .exhaustive();
+  return Object.freeze(end.kind === "answered"
+    ? { ...common, outcome: "success", exitCode: 0, stopReason: "stop", answer: end.answer, errorMessage: null }
+    : {
+        ...common,
+        outcome: end.outcome,
+        exitCode: FAILED_EXIT[end.outcome],
+        stopReason: end.outcome === "aborted" ? "aborted" : "error",
+        answer: null,
+        errorMessage: end.error,
+      });
 }
 
 /** The result of a run the parent gave up on, also when its program never started. */

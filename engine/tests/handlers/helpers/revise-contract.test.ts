@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import reviseContract, { createReviseContractHandler } from "../../../src/handlers/helpers/revise-contract";
 import type { AcceptanceContract } from "../../../src/core/acceptance-contract";
 import { contentDigest } from "../../fixtures/acceptance-fixtures";
@@ -168,6 +168,58 @@ describe("revise-contract helper", () => {
       message: expect.stringContaining(`CT-1's revised '${ACCEPTANCE}' does not parse: 1:`),
     });
     expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
+  describe("asks whether the revised tests load before it writes (ADR-0184)", () => {
+    const edited = "it('AS-001: one call wins', () => expect(wins()).toEqual({ kind: 'won' }));\n";
+
+    it("refuses broken tests with the runner's words, and records nothing", async () => {
+      const { root, statePath } = fixture();
+      write(root, ACCEPTANCE, edited);
+      const before = readFileSync(statePath, "utf8");
+      const asked: string[] = [];
+      const result = await createReviseContractHandler(undefined, async (_root, _graph, contract) => {
+        asked.push(contract);
+        return { kind: "broken", faults: ["'a' does not load: Error: x", "'b' does not load: Error: y"] };
+      })("", ARGS);
+      expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("nothing is recorded: CT-1's revised acceptance tests cannot be run") });
+      expect(result).toMatchObject({ message: expect.stringContaining("'a' does not load: Error: x; 'b' does not load: Error: y") });
+      expect(asked).toEqual(["CT-1"]);
+      expect(readFileSync(statePath, "utf8")).toBe(before);
+    });
+
+    it.each([
+      ["says so when it could not tell", { kind: "untold", reason: "the runner did not finish in time" }, true],
+      ["says nothing when they load", { kind: "loads" }, false],
+    ] as const)("%s, and records the revision", async (_, answer, noticed) => {
+      const { root, statePath } = fixture();
+      write(root, ACCEPTANCE, edited);
+      const written = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      try {
+        expect((await createReviseContractHandler(undefined, async () => answer)("", ARGS)).kind).toBe("passthrough");
+        const said = written.mock.calls.map(([text]) => String(text)).join("");
+        expect(said).toContain("CT-1 revision 1 recorded");
+        expect(said.includes("could not tell whether CT-1's revised acceptance tests load: the runner did not finish in time")).toBe(noticed);
+      } finally {
+        written.mockRestore();
+      }
+      expect(new StateManager(statePath).load().acceptance_contracts?.[0]?.freeze.state).toBe("revised");
+    });
+
+    it("refuses when a frozen file changed while its tests were tried", async () => {
+      const { root, statePath } = fixture();
+      write(root, ACCEPTANCE, edited);
+      const before = readFileSync(statePath, "utf8");
+      const result = await createReviseContractHandler(undefined, async () => { write(root, ACCEPTANCE, `${edited}// later\n`); return { kind: "loads" }; })("", ARGS);
+      expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("CT-1's files changed while its tests were tried; run it again") });
+      expect(readFileSync(statePath, "utf8")).toBe(before);
+    });
+
+    it("asks nothing about a revision it refuses anyway", async () => {
+      fixture();
+      const result = await createReviseContractHandler(undefined, () => Promise.reject(new Error("asked")))("", ARGS);
+      expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("unchanged") });
+    });
   });
 
   it("refuses without writing while a project-bound subagent is active", async () => {

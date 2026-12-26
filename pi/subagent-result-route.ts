@@ -44,7 +44,6 @@ import { parseDecomposeAgentId, type DecomposeAgentId } from "../engine/src/core
 import {
   WORKER_EVIDENCE_CAPABILITIES,
   isAnswerOnly,
-  isEvidenceOf,
   type WorkerBackend,
   type WorkerEvidenceCapability,
 } from "../engine/src/core/worker-result";
@@ -214,13 +213,13 @@ export function piDecomposeAgentId(
 
 /** The evidence-capability marker a worker result carries. Pi-native results
  *  carry no marker and stay pi-transcript; a CLI backend's result is
- *  answer-only unless it carries a marker that backend can give. */
-export function resultEvidenceCapabilityOf({ backend, evidence }: Readonly<{
+ *  answer-only even when it omits the explicit marker. */
+export function resultEvidenceCapabilityOf({ backend = "pi", evidence }: Readonly<{
   backend?: WorkerBackend;
   evidence?: WorkerEvidenceCapability;
 }>): WorkerEvidenceCapability {
-  if (backend === undefined) return evidence ?? WORKER_EVIDENCE_CAPABILITIES.pi;
-  return evidence !== undefined && isEvidenceOf(backend, evidence) ? evidence : WORKER_EVIDENCE_CAPABILITIES[backend];
+  const produced = WORKER_EVIDENCE_CAPABILITIES[backend];
+  return isAnswerOnly(produced) ? produced : evidence ?? produced;
 }
 
 export type PiCapturedResultFacts = Readonly<{
