@@ -183,6 +183,21 @@ describe("evaluateWaveCompletionSuite — acceptance at the Wave Gate", () => {
     });
   });
 
+  it.each<[string, object, object]>([
+    ["a timeout", { timedOut: true }, { cause: "semantic", semanticFailures: [{ kind: "timed-out", checkId: "project:verify" }] }],
+    ["an unknown exit", { exitCode: null }, { cause: "infrastructure", infrastructureFailures: [{ kind: "incomplete-process-observation", checkId: "project:verify" }] }],
+  ])("excuses the non-zero exit of a RED run, but not %s, in the evaluator and in a receipt", (_label, fault, rejection) => {
+    const red = result(1, RED);
+    const checks = red.checks.map((check) => check.checkId === "project:verify" ? { ...check, outcome: { ...check.outcome, ...fault } } : check);
+    expect(evaluateWaveCompletionSuite(authority, { ...red, checks }, RED_EXPECTATION)).toMatchObject({ kind: "rejected", ...rejection });
+    const accepted = evaluateWaveCompletionSuite(authority, red, RED_EXPECTATION);
+    if (accepted.kind !== "accepted") throw new Error("fixture must be accepted");
+    expect(parseAcceptedWaveCompletionReceipt({ ...accepted.receipt, checks })).toMatchObject({
+      ok: false,
+      error: { errors: ["acceptedReceipt.checks check project:verify is not a successful completion result"] },
+    });
+  });
+
   it("refuses an accepted receipt whose non-zero exit its own acceptance does not excuse", () => {
     const evaluation = evaluateWaveCompletionSuite(authority, result(1, RED), RED_EXPECTATION);
     if (evaluation.kind !== "accepted") throw new Error("fixture must be accepted");

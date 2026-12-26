@@ -14,7 +14,6 @@ import {
   type JudgedSuite,
 } from "../../src/core/completion-check-passes";
 import {
-  checkAuthorityFailures,
   createAuthorizedWaveCompletionSuite,
   parseCompletionCheckId,
   parseCompletionCheckResult,
@@ -186,13 +185,37 @@ describe("a result the suite did not authorize", () => {
     expect(evaluateAsRecorded(SUITE, { ...green, checks })).toEqual({ kind: "rejected", cause: "authority", authorityFailures: [failure] });
   });
 
+  const authorityFailuresOf = (checks: readonly CompletionCheckResult[]) => {
+    const evaluated = evaluateAsRecorded(SUITE, { ...green, checks });
+    return evaluated.kind === "rejected" && evaluated.cause === "authority" ? evaluated.authorityFailures : [];
+  };
+  const wrongInAll = passed("project:plain", OTHER, { scope: "task", reusedFrom: EARLIER });
+  const FAULTS = [
+    { kind: "wrong-check-scope", checkId: "project:plain", actualScope: "task" },
+    { kind: "unauthorized-reuse", checkId: "project:plain" },
+    { kind: "report-policy-mismatch", checkId: "project:plain", expected: { kind: "not-required" }, actual: OTHER },
+  ];
   it("names the scope, then the reuse, then the report of a check wrong in all three", () => {
-    const plain = present("project:plain", SUITE.checks.find(({ checkId }) => checkId === "project:plain"));
-    const result = passed("project:plain", OTHER, { scope: "task", reusedFrom: EARLIER });
-    expect(checkAuthorityFailures(plain, result)).toEqual([
-      { kind: "wrong-check-scope", checkId: "project:plain", actualScope: "task" },
-      { kind: "unauthorized-reuse", checkId: "project:plain" },
-      { kind: "report-policy-mismatch", checkId: "project:plain", expected: { kind: "not-required" }, actual: OTHER },
+    expect(authorityFailuresOf(withCheck(wrongInAll))).toEqual(FAULTS);
+  });
+  it("names the missing, the surplus and the repeated checks before what is wrong with each check", () => {
+    const surplus = passed("project:surplus", undefined, { scope: "task" });
+    const withoutLint = withCheck(wrongInAll).filter(({ checkId }) => checkId !== "loom:full-tier-lint");
+    expect(authorityFailuresOf([...withoutLint, passed("project:quiet", undefined, { scope: "task" }), surplus])).toEqual([
+      { kind: "missing-check-results", checkIds: ["loom:full-tier-lint"] },
+      { kind: "surplus-check-results", checkIds: ["project:surplus"] },
+      { kind: "duplicate-check-results", checkIds: ["project:quiet"] },
+      ...FAULTS,
+      { kind: "wrong-check-scope", checkId: "project:quiet", actualScope: "task" },
+    ]);
+  });
+  it.each<[string, readonly CompletionCheckResult[], readonly object[]]>([
+    ["holds no check", [], []],
+    ["holds only surplus checks", [passed("project:other"), passed("project:other")],
+      [{ kind: "surplus-check-results", checkIds: ["project:other"] }, { kind: "duplicate-check-results", checkIds: ["project:other"] }]],
+  ])("misses every authorized check when it %s", (_label, checks, others) => {
+    expect(authorityFailuresOf(checks)).toEqual([
+      { kind: "missing-check-results", checkIds: ["loom:full-tier-lint", "project:plain", "project:quiet", "project:slow"] }, ...others,
     ]);
   });
 });
