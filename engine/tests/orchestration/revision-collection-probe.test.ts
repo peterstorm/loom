@@ -126,6 +126,9 @@ describe("probeRevision", { timeout: 60_000 }, () => {
     const untyped = revised(test);
     untyped.remove(TS_CONTRACT.types);
     expect(await reasonOf(untyped)).toContain(`Loom cannot try it over stubs: the frozen types file ${TS_CONTRACT.types} cannot be read`);
+    const testless = revised(test);
+    testless.remove(TS_CONTRACT.acceptance);
+    expect(await reasonOf(testless)).toMatch(new RegExp(`Loom cannot try it over stubs: .*${TS_CONTRACT.acceptance}`));
   });
 
   it("cannot tell when the runner cannot name the tests, or Git cannot list the repository", async () => {
