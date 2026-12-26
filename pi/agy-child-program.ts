@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { AGY_AGENT_PREFIX, AGY_SEARCH_SERVER, agyDialect, agyToolsFor } from "../engine/src/core/agy-child-tools";
 import { WORK_ALLOWS, type JudgedWork } from "../engine/src/core/cli-backend";
 import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
+import { foreignPaths } from "../engine/src/orchestration/foreign-paths";
 import { cliProgram, programPath } from "../engine/src/utils/cli-login";
 import { describeCause } from "../engine/src/utils/describe-cause";
 import { agyLineShows, agyWorkerResult, globalAgyRefusal, PRINT_TIMEOUT, promptArgument } from "./agy-worker";
@@ -80,8 +81,12 @@ function installSearch(plugin: string, project: string): void {
   const server = join(plugin, "scripts", "search.mjs");
   mkdirSync(dirname(server));
   copyFileSync(SEARCH_SERVER, server);
+  const foreign = foreignPaths(project);
+  if (!foreign.ok) process.stderr.write(`loom(cli child): the search also covers what git ignores: ${foreign.error}\n`);
+  const leftOut = join(plugin, "left-out.json");
+  writeFileSync(leftOut, JSON.stringify(foreign.ok ? foreign.value : null));
   writeFileSync(join(plugin, "mcp_config.json"), JSON.stringify({
-    mcpServers: { [AGY_SEARCH_SERVER]: { command: node, args: [server, project], tools: { search: { eager: true }, list_files: { eager: true } } } },
+    mcpServers: { [AGY_SEARCH_SERVER]: { command: node, args: [server, project, leftOut], tools: { search: { eager: true }, list_files: { eager: true } } } },
   }));
 }
 

@@ -13,7 +13,6 @@
  * pattern, and one that backtracks without end would hold the worker, and after
  * it this process, for good.
  */
-import { spawnSync } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -24,8 +23,6 @@ const MAX_MATCHES = 200;
 const MAX_LINE = 400;
 const LIMITS = Object.freeze({ files: 50_000, fileBytes: 2_000_000 });
 const CALL_DEADLINE_MS = 20_000;
-/** Of one question to git. A call asks two for each repository it walks. */
-const GIT_DEADLINE_MS = 5_000;
 /** `.git` is a file in a linked worktree. */
 const SKIPPED = new Set([".git", "node_modules"]);
 /** What Loom itself put beside the repository's files: the worker is given its path and must not take it for one of them. */
@@ -60,70 +57,43 @@ export function insideRoot(root, path) {
   return real;
 }
 
-/** The NUL-ended words git prints about `root`: none where there is no repository, and null when it cannot say. */
-function gitWords(root, ...args) {
-  // A repository can name a program to run as its file monitor.
-  const { status, stdout, stderr } = spawnSync("git", ["-c", "core.fsmonitor=false", "-C", root, ...args],
-    { encoding: "utf8", maxBuffer: 1e8, timeout: GIT_DEADLINE_MS, env: { ...process.env, LC_ALL: "C" }, stdio: ["ignore", "pipe", "pipe"] });
-  if (status === 0) return stdout.split("\0").filter((word) => word !== "");
-  return stderr?.includes("not a git repository") ? [] : null;
-}
-
-/** What is below `root` and no part of the project: what git ignores, a folder as a whole, and its other checkouts, where other Agents work. Null when git cannot say. */
-function notOfTheProject(root) {
-  const checkouts = gitWords(root, "worktree", "list", "--porcelain", "-z");
-  const ignored = gitWords(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory");
-  if (checkouts === null || ignored === null) return null;
-  const others = checkouts.flatMap((word) => word.startsWith("worktree ") ? [word.slice("worktree ".length)] : []);
-  return [...others, ...ignored].map((path) => resolve(root, path));
-}
-
-/** The regular files at or below `start`, in name order and without what is no part of the project, whether there are more than `limit`, and whether git could tell what to leave out. A `start` that is none itself was asked for by name. */
-function filesBelow(root, start, limit) {
-  if (lstatSync(start).isFile()) return { files: [start], more: false, told: true };
-  const foreign = new Set();
-  let told = true;
-  const leaveOut = (repository) => {
-    const paths = notOfTheProject(repository);
-    if (paths === null) told = false;
-    else for (const path of paths) foreign.add(path);
-  };
-  leaveOut(root);
+/** The regular files at or below `start`, in name order and without the paths `leftOut`, and whether there are more than `limit`. A `start` that is left out itself was asked for by name. */
+function filesBelow(start, leftOut, limit) {
+  if (lstatSync(start).isFile()) return { files: [start], more: false };
   const files = [];
   let more = false;
   const walk = (directory) => {
     const entries = readdirSync(directory, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
-    // A submodule ignores files of its own.
-    if (directory !== root && entries.some(({ name }) => name === ".git")) leaveOut(directory);
     for (const entry of entries) {
       if (more) return;
       const path = join(directory, entry.name);
-      if (LOOMS_OWN.test(entry.name) || SKIPPED.has(entry.name) || path === OWN_PLUGIN || foreign.has(path)) continue;
+      if (LOOMS_OWN.test(entry.name) || SKIPPED.has(entry.name) || path === OWN_PLUGIN || leftOut.has(path)) continue;
       if (entry.isDirectory()) walk(path);
       else if (entry.isFile()) { if (files.length === limit) more = true; else files.push(path); }
     }
   };
   walk(start);
-  return { files, more, told };
+  return { files, more };
 }
 
 const slashed = (root, path) => relative(root, path).split(sep).join("/");
 
 /** The files the call's `path` and `glob` select, by absolute path, and what the answer must say about where it looked. */
-function selected(root, { path, glob }, limit) {
-  const { files, more, told } = filesBelow(root, insideRoot(root, path), limit);
+function selected(root, { path, glob }, limit, leftOut) {
+  const { files, more } = filesBelow(insideRoot(root, path), new Set(leftOut), limit);
   const pattern = glob === undefined || glob === "" ? null : globPattern(String(glob));
   return {
     files: pattern === null ? files : files.filter((file) => pattern.test(slashed(root, file))),
     unseen: [
       ...(more ? [`(only the first ${limit} files were looked at; give a narrower path)`] : []),
-      ...(told ? [] : ["(git could not say what it ignores here, so such files are among these)"]),
+      ...(leftOut === null ? ["(git could not say what it ignores here, so such files are among these)"] : []),
     ],
   };
 }
 
-export function listFiles(root, args, limits = LIMITS) {
-  const { files, unseen } = selected(root, args, limits.files);
+/** `leftOut` holds the absolute paths that are no part of the project, or is null when nobody could tell them. */
+export function listFiles(root, args, limits = LIMITS, leftOut = []) {
+  const { files, unseen } = selected(root, args, limits.files, leftOut);
   const rest = files.length - MAX_LISTED;
   return [
     ...(files.length === 0 ? ["No files."] : files.slice(0, MAX_LISTED)),
@@ -132,10 +102,10 @@ export function listFiles(root, args, limits = LIMITS) {
   ].join("\n");
 }
 
-export function search(root, args, limits = LIMITS) {
+export function search(root, args, limits = LIMITS, leftOut = []) {
   if (typeof args.pattern !== "string" || args.pattern === "") throw new Error("pattern must be a regular expression");
   const pattern = new RegExp(args.pattern, args.ignore_case === true ? "iu" : "u");
-  const { files, unseen } = selected(root, args, limits.files);
+  const { files, unseen } = selected(root, args, limits.files, leftOut);
   const matches = [];
   let tooLarge = 0;
   for (const file of files) {
@@ -173,9 +143,9 @@ const TOOLS = {
 };
 
 /** What one tool call says, and whether that is an error. */
-function outcomeOf({ root, name, args }) {
+function outcomeOf({ root, name, args, leftOut }) {
   try {
-    return { text: TOOLS[name].run(root, args), isError: false };
+    return { text: TOOLS[name].run(root, args, LIMITS, leftOut), isError: false };
   } catch (error) {
     return { text: error instanceof Error ? error.message : String(error), isError: true };
   }
@@ -198,7 +168,7 @@ export function runCall(call, deadlineMs = CALL_DEADLINE_MS) {
 }
 
 /** The answer to one MCP message, or null for a notification. */
-async function answer(root, { id, method, params }) {
+async function answer(root, leftOut, { id, method, params }) {
   if (id === undefined) return null;
   const reply = (result) => ({ jsonrpc: "2.0", id, result });
   switch (method) {
@@ -209,7 +179,7 @@ async function answer(root, { id, method, params }) {
       return reply({ tools: Object.entries(TOOLS).map(([name, { description, inputSchema }]) => ({ name, description, inputSchema, annotations: { readOnlyHint: true } })) });
     case "tools/call": {
       const { text, isError } = Object.hasOwn(TOOLS, params?.name)
-        ? await runCall({ root, name: params.name, args: params.arguments ?? {} })
+        ? await runCall({ root, name: params.name, args: params.arguments ?? {}, leftOut })
         : { text: `Unknown tool ${params?.name}`, isError: true };
       return reply({ content: [{ type: "text", text }], ...(isError ? { isError } : {}) });
     }
@@ -217,15 +187,16 @@ async function answer(root, { id, method, params }) {
   }
 }
 
-/** Answers until its input closes; a call still running then ends by its deadline, and the process with it. */
-function serve(root) {
+/** `leftOutFile` holds `leftOut` as JSON; a worktree made for the worker has nothing in it to leave out. Answers until its input closes; a call still running then ends by its deadline, and the process with it. */
+function serve(root, leftOutFile) {
+  const leftOut = leftOutFile === undefined ? [] : JSON.parse(readFileSync(leftOutFile, "utf8"));
   let partial = "";
   process.stdin.setEncoding("utf8").on("data", (chunk) => {
     const lines = (partial + chunk).split("\n");
     partial = lines.pop();
     for (const line of lines) {
       if (line.trim() === "") continue;
-      void answer(root, JSON.parse(line)).then((reply) => {
+      void answer(root, leftOut, JSON.parse(line)).then((reply) => {
         if (reply !== null) process.stdout.write(`${JSON.stringify(reply)}\n`);
       });
     }
@@ -233,4 +204,4 @@ function serve(root) {
 }
 
 if (!isMainThread && workerData?.loomCall !== undefined) parentPort.postMessage(outcomeOf(workerData.loomCall));
-else if (isMainThread && process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) serve(realpathSync(process.argv[2]));
+else if (isMainThread && process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) serve(realpathSync(process.argv[2]), process.argv[3]);

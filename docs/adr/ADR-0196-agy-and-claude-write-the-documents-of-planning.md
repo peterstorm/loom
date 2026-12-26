@@ -39,7 +39,8 @@ holds a write grant.** These are `brainstorm-agent`, `arch-designer-agent` and `
   guard judges every write: a document must be in the grant's folders, and an implementer's file in its worktree.
 - **It gets what its definition gives it.** `plan-alignment-agent` has no `bash`, so it gets no commands, and one made all
   the same is refused. `agy` 1.6.1 searches only by running commands, so there it gets the search server of the read-only
-  worker. That server now leaves out what git ignores and other checkouts, since it searches a project people work in.
+  worker. Loom tells that server at the start what git ignores and where other checkouts are, and it leaves them out: this is
+  a project people work in, and not a clean copy.
 - **The grant is spent when the run starts,** so a run that fails goes to no other backend, as for an implementer. What can be
   known before is said before: without `node`, which the search server needs, `agy` is passed over for that Agent.
 - **`claude` may write past its own rule only what Loom has allowed.** `claude` 2.1.354 holds back every write below

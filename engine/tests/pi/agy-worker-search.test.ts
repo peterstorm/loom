@@ -6,10 +6,9 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AGY_WORKER_LIST_TOOL, AGY_WORKER_MCP_SERVER, AGY_WORKER_PLUGIN_NAME, AGY_WORKER_SEARCH_TOOL } from "../../src/core/agy-worker-receipt";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
-import { committedRepository, git } from "../fixtures/git-repository";
 
 const SERVER = fileURLToPath(new URL("../../../pi/agy-worker-search.mjs", import.meta.url));
-type Look = (root: string, args: Readonly<Record<string, string>>, limits: Readonly<{ files: number; fileBytes: number }>) => string;
+type Look = (root: string, args: Readonly<Record<string, string>>, limits: Readonly<{ files: number; fileBytes: number }>, leftOut?: readonly string[] | null) => string;
 // The server is plain JavaScript that agy runs with node, so it carries no types.
 type RunCall = (call: Readonly<{ root: string; name: string; args: Readonly<Record<string, unknown>> }>, deadlineMs?: number) => Promise<Readonly<{ text: string; isError: boolean }>>;
 const { listFiles, runCall, search }: Readonly<{ listFiles: Look; runCall: RunCall; search: Look }> = await import(SERVER);
@@ -83,36 +82,15 @@ describe("the search server", () => {
     expect(listed(args)).toEqual(expected);
   });
 
-  it("leaves out what git ignores and other checkouts, unless asked for by name, and shows a new file git does not know yet", () => {
-    const repo = join(root, "repo");
-    mkdirSync(repo);
-    committedRepository(repo, { ".gitignore": "out/\n*.log\n", "src/a.ts": "limit\n" });
-    put(repo, "kept.log", "limit\n");
-    git(repo, ["add", "-f", "kept.log"]);
-    git(repo, ["worktree", "add", "-q", "--detach", ".pi/worktrees/agent-1"]);
-    for (const path of ["out/a.ts", "src/b.log", "src/new.ts"]) put(repo, path, "limit\n");
-    const found = (args: object) => search(repo, { pattern: "limit", ...args }, { files: 50, fileBytes: 50 }).split("\n").map((line) => line.replace(`${repo}/`, "").split(":")[0]);
-    expect(found({})).toEqual(["kept.log", "src/a.ts", "src/new.ts"]);
-    expect(found({ path: "out" })).toEqual(["out/a.ts"]);
-    expect(found({ path: ".pi/worktrees/agent-1" })).toEqual([".pi/worktrees/agent-1/src/a.ts"]);
-    expect(found({ path: "src/b.log" })).toEqual(["src/b.log"]);
-  });
-
-  it("asks a repository within the repository what that one ignores", () => {
-    const repo = join(root, "repo");
-    mkdirSync(join(repo, "module"), { recursive: true });
-    committedRepository(repo, { "src/a.ts": "limit\n" });
-    committedRepository(join(repo, "module"), { ".gitignore": "out/\n", "m.ts": "limit\n" });
-    put(repo, "module/out/built.ts", "limit\n");
-    expect(listFiles(repo, { glob: "*.ts" }, { files: 50, fileBytes: 50 }).split("\n")).toEqual([join(repo, "module/m.ts"), join(repo, "src/a.ts")]);
-  });
-
-  it("says so when git cannot tell what it ignores", () => {
-    const repo = join(root, "repo");
-    mkdirSync(repo);
-    committedRepository(repo, { ".gitignore": "out/\n", "src/a.ts": "limit\n" });
-    writeFileSync(join(repo, ".git/config"), "[broken\n");
-    expect(listFiles(repo, { glob: "*.ts" }, { files: 50, fileBytes: 50 }).split("\n")).toEqual([join(repo, "src/a.ts"), "(git could not say what it ignores here, so such files are among these)"]);
+  it("leaves out the paths it is given, unless one is asked for by name, and says so when nobody could tell them", () => {
+    const limits = { files: 50, fileBytes: 50 };
+    const leftOut = [join(root, "src/deep"), join(root, "README.md")];
+    const found = (args: Readonly<Record<string, string>>) => listFiles(root, args, limits, leftOut).split("\n").map((path) => path.replace(`${root}/`, ""));
+    expect(found({})).toEqual(["blob.bin", "src/a.ts"]);
+    expect(found({ path: "src/deep" })).toEqual(["src/deep/b.tsx"]);
+    expect(found({ path: "README.md" })).toEqual(["README.md"]);
+    expect(search(root, { pattern: "limit" }, limits, leftOut)).toBe("No matches.");
+    expect(search(root, { pattern: "absent" }, limits, null).split("\n")).toEqual(["No matches.", "(git could not say what it ignores here, so such files are among these)"]);
   });
 
   it("refuses to look outside its folder, by path or by link", () => {

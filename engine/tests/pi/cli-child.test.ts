@@ -391,11 +391,16 @@ describe("agy's own setup", () => {
   });
 
   it("searches with Loom's server when it has no commands, in the whole project and nowhere else", async () => {
+    // The Task of the outer parent has a worktree here, with the same files.
+    expect(task.cwd).toContain(join(root, ".pi/worktrees"));
+    write(root, ".gitignore", "built/\n");
+    write(root, "built/one.ts", "one\n");
     writeFileSync(at("calls"), JSON.stringify([{ does: "search", pattern: "^(one|two)$" }]));
     const end = await runCliChild({ backend, work: "document-from-files", task: "Compare them.", systemPrompt: "You compare.\n<!-- LOOM_PI_AGENT_ID:plan-alignment-agent -->", model: "a-model", effort: "high", cwd: root, limits: CLI_CHILD_LIMITS.agy, onLine: () => "answering" });
     const found = end.report.kind === "messages" ? JSON.stringify(end.report.messages) : end.report.reason;
     expect(found).toContain('"name":"grep"');
     for (const [file, text] of [["src/one.ts", "one"], ["src/two.ts", "two"]] as const) expect(found).toContain(`${join(root, file)}:1: ${text}`);
+    for (const foreign of [".pi/worktrees", "built/one.ts"]) expect(found).not.toContain(join(root, foreign));
     expect(logged().instructions).toContain("commandExecutionPolicy: off");
   });
 
