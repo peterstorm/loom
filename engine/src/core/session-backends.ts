@@ -5,7 +5,7 @@
  *
  * The launcher writes the choice to a session variable, and both programs that
  * decide a child's route read it from there, so they choose from one list
- * (ADR-0190). A choice layers on the list the routing config gives a child: the
+ * (ADR-0191). A choice layers on the list the routing config gives a child: the
  * one for its Agent on the one for its kind of work, on the one for everything.
  */
 

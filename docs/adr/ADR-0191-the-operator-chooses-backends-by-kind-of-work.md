@@ -1,4 +1,4 @@
-# ADR-0190: The operator chooses backends by kind of work
+# ADR-0191: The operator chooses backends by kind of work
 
 ## Status
 Accepted (2026-12-26). Amends [ADR-0180](ADR-0180-a-routing-target-may-list-backends-to-try-in-order.md), whose session
@@ -36,8 +36,10 @@ the most specific first, on top of what the config gives it.**
 - **Below the rows** is the rule's own route. A rule that names a list gives that list. A rule with one route gives that
   route and then what this parent's lists hold, so a choice has something to fall back to. A rule that keeps the declared
   model gives nothing.
-- **Switching a backend off** takes it from every list, also where a row names it. It changes nothing for a child that has
-  no list to take it from.
+- **Switching a backend off** takes it from every list, also where a row names it. Naming its model is no way around that:
+  an entry is off when its own name is, when the exact model it launches is, or when it is a model the operator named and
+  that belongs to a backend that is off, which for `claude`, `agy` and a served provider is every model of it. A rule with
+  one route goes on to the lists when that very route is off. Any other switched-off backend changes nothing for it.
 - **No choice, no change.** Without a row or a switched-off entry, a route is exactly what the config gives.
 - **The carrier** is still `PI_BACKENDS_SESSION`: `{"off", "everything", "work", "agents"}`. Text of any other shape,
   the one of ADR-0180 included, is no choice.

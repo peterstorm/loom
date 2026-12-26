@@ -3,7 +3,7 @@
 ## Status
 Accepted (2026-12-25). Amends [ADR-0023](ADR-0023-pi-runs-local-only-and-releases-per-route.md): decisions 3 and 6 said
 there is no fallback route. There is still none that Loom picks by itself; the operator may now write one.
-Amended by [ADR-0190](ADR-0190-the-operator-chooses-backends-by-kind-of-work.md): the session's choice is set by kind of work and
+Amended by [ADR-0191](ADR-0191-the-operator-chooses-backends-by-kind-of-work.md): the session's choice is set by kind of work and
 by Agent, may name a backend the list does not hold, and applies to every rule.
 
 ## Context

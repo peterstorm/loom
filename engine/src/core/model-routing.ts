@@ -21,7 +21,7 @@
  * choice: a `firstAvailable` target lists the backends to try, in order, and
  * the first one the shell observed as available is the launch route
  * (ADR-0180), and what they choose for a session with `/backends` layers on
- * that list (ADR-0190).
+ * that list (ADR-0191).
  */
 
 import {
@@ -761,6 +761,50 @@ function unavailableReason(
 /** Who named the list a launch tries: a rule's target, or the operator's choice for this session. */
 type ListOrigin = Readonly<{ ruleId: string; target: string; list: string }>;
 
+/** What an entry launches under this parent, or why its served model is unknown. */
+const entryBinding = (
+  ruleId: string,
+  { name, use }: BackendEntry,
+  parent: EffectivePiBinding,
+  served: ServedModels,
+): RoutingPolicyResult<EffectivePiBinding> =>
+  use.kind === "parent" ? ok(Object.freeze({ ...parent })) : singleTargetBinding(ruleId, name, use, parent, served);
+
+const modelName = ({ provider, model }: ModelRef): string => `${provider}/${model}`;
+
+/** Whether switching off the backend `off` leaves no way to `model` by naming it: it is that backend's own. */
+function coversModel({ use }: TriedEntry, model: ModelRef, parent: ModelRef): boolean {
+  switch (use.kind) {
+    case "unlisted":
+      return false;
+    case "parent":
+      return modelName(parent) === modelName(model);
+    case "served":
+      return use.provider === model.provider;
+    case "exact":
+      return use.provider === model.provider && (use.model === model.model || isCliBackend(use.provider));
+    default: {
+      const unknownUse: never = use;
+      return unknownUse;
+    }
+  }
+}
+
+/**
+ * Why the session's switched-off names take an entry that launches `model`, or
+ * null when none does: the entry's own name, the exact model it launches, or,
+ * for a model the operator named, the backend that model belongs to.
+ */
+function switchedOffReason(entry: TriedEntry, model: ModelRef, off: readonly string[], config: ModelRoutingConfig, parent: ModelRef): string | null {
+  const launched = modelName(model);
+  const by = off.find((name) => name === entry.name || name === launched ||
+    (entry.name === launched && coversModel(chosenEntry(config, { kind: "named", name }), model, parent)));
+  if (by === undefined) return null;
+  return by === entry.name ? SWITCHED_OFF : `${SWITCHED_OFF}, as ${by}`;
+}
+
+const SWITCHED_OFF = "switched off for this session";
+
 /**
  * The first available backend of a list, or every reason there is none. An
  * entry the session has switched off is never used.
@@ -776,23 +820,25 @@ function firstAvailableBinding(
 ): RoutingPolicyResult<EffectivePiBinding> {
   const skipped: SkippedBackend[] = [];
   const skip = (entry: string, reason: string): void => { skipped.push(Object.freeze({ entry, reason })); };
+  const { off } = backends.session;
   for (const { name: entry, use } of entries) {
-    if (backends.session.off.includes(entry)) {
-      skip(entry, "switched off for this session");
+    if (off.includes(entry)) {
+      skip(entry, SWITCHED_OFF);
       continue;
     }
     if (use.kind === "unlisted") {
       skip(entry, "the routing config names no such backend");
       continue;
     }
-    const bound = use.kind === "parent" ? ok(Object.freeze({ ...parent })) : singleTargetBinding(ruleId, entry, use, parent, served);
+    const bound = entryBinding(ruleId, { name: entry, use }, parent, served);
     if (!bound.ok) {
       skip(entry, bound.error.kind === "served-model-unknown"
         ? describeServedModelUnknown(bound.error.provider, bound.error.cause)
         : bound.error.message);
       continue;
     }
-    const reason = unavailableReason(bound.value, config, served, backends, workload);
+    const reason = switchedOffReason({ name: entry, use }, bound.value, off, config, parent) ??
+      unavailableReason(bound.value, config, served, backends, workload);
     if (reason === null) return bound;
     skip(entry, reason);
   }
@@ -844,9 +890,9 @@ export function resolveEffectivePiBinding(
  *   the parent's, and a `firstAvailable` one as its first backend that
  *   `routing.backends` and `routing.served` show available (refused when none is).
  * - No matching rule → the declared binding.
- * - A choice the operator made with `/backends` for this child, or a backend
- *   they switched off, comes before all of that: its list is tried in place of
- *   the rule's route.
+ * - A choice the operator made with `/backends` for this child comes before all
+ *   of that: its list is tried in place of the rule's route. So it is when they
+ *   switched off the one route a rule has.
  */
 export function resolveEffectivePiBindingFromParent(
   declared: PiBinding,
@@ -878,7 +924,7 @@ export function resolveEffectivePiBindingFromParent(
   const backends = routing.backends ?? NO_BACKEND_OBSERVATION;
   const picks = picksFor(backends.session, workload);
   const ruled = rule === undefined ? [] : ruledEntries(rule, config, parent);
-  if (picks.length > 0 || (backends.session.off.length > 0 && ruled.length > 0)) {
+  if (picks.length > 0 || isOneRouteOff(rule, ruled, config, parent, routing)) {
     const origin = { ruleId: rule?.id ?? "none", target: "/backends", list: `/backends decides what agent ${workload.agent} may use` };
     const entries = layeredEntries<TriedEntry>(picks, ruled, (backend) => chosenEntry(config, backend));
     return firstAvailableBinding(origin, entries, parent, config, routing.served, backends, workload);
@@ -900,6 +946,21 @@ export function resolveEffectivePiBindingFromParent(
     provider: target.provider,
     message: `routing rule ${rule.id} sends agent ${workload.agent} to ${target.provider}, which cannot do its work: ${unfit}`,
   });
+}
+
+/** Whether a rule has one route, the first of its entries, and the operator switched that one off. A list skips such an entry by itself. */
+function isOneRouteOff(
+  rule: RoutingRule | undefined,
+  [own]: readonly BackendEntry[],
+  config: ModelRoutingConfig,
+  parent: EffectivePiBinding,
+  { served, backends = NO_BACKEND_OBSERVATION }: Pick<PiRoutingContext, "served" | "backends">,
+): boolean {
+  if (rule === undefined || own === undefined || listOf(rule, config).length > 0) return false;
+  const { off } = backends.session;
+  if (off.includes(own.name)) return true;
+  const bound = entryBinding(rule.id, own, parent, served);
+  return bound.ok && switchedOffReason(own, bound.value, off, config, parent) !== null;
 }
 
 /** The workload Pi's `subagent` launcher routes every spawned child under. */

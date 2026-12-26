@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 216 docs incl. **187 ADRs** (index test-enforced) | — |
+| `docs/` | 217 docs incl. **188 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1088,7 +1088,7 @@ records receipts; on resume an already-receipted effect is **reconciled, not rer
   parent spawns into a dead route; `served-model-probe.ts` observes what each routing
   target actually serves; `backend-availability.ts` and `backend-observation.ts` decide
   which backend of a `firstAvailable` list a child launches on; `session-backends.ts` reads
-  what the operator chose for the session, by kind of work and by Agent (ADR-0190).
+  what the operator chose for the session, by kind of work and by Agent (ADR-0191).
 - **Emission** (the Pi child-launch system): a model-**initiated** launch request is
   issued a capability; child readiness is a **launcher barrier, not a notification**
   (ADR-0014 — the launcher proves the child's readiness command exists and answers
@@ -1357,7 +1357,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (187 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (188 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1695,7 +1695,7 @@ distill-snapshot.ts — the bytes a Distill Task attempt's scope froze ·
 scope-tree.ts — declared paths as one Git tree ·
 attempt-installation.ts — which of an attempt's files reach the main tree ·
 backend-availability.ts — which backends a `firstAvailable` routing target may use (ADR-0180) ·
-session-backends.ts — the backends the operator chose for a session, by kind of work and by Agent, and how they layer on a list (ADR-0190) ·
+session-backends.ts — the backends the operator chose for a session, by kind of work and by Agent, and how they layer on a list (ADR-0191) ·
 model-reference.ts — a model by provider and id, and the thinking levels Pi runs one at ·
 attempt-worktree.ts — an attempt's name in Git's locks and refs, and what claiming or sweeping its worktree does ·
 distill-task.ts — the one engine-added Task a Wave carries (ADR-0068) ·
