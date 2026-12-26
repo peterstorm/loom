@@ -143,7 +143,7 @@ describe("the one forward walk", () => {
   it("names the model of each answer in order, and none a harness record replays", () => {
     const answer = (model?: string) => line({ type: "assistant", message: { role: "assistant", model, content: [] } });
     const replay = line({ type: "api-request-blob", hash: "h", message: { role: "assistant", model: "replayed", content: [] } });
-    expect(claudeAnswerModels(parseClaudeTranscript([prompt, "{torn", answer("one"), replay, "7", answer(), answer("two")]))).toEqual(["one", undefined, "two"]);
+    expect(claudeAnswerModels(parseClaudeTranscript([prompt, "{torn", answer("one"), replay, "7", "null", prompt, answer(), answer("two")]))).toEqual(["one", undefined, "two"]);
   });
 
   it("keeps an emission call complete when a harness record replays its tool result", () => {

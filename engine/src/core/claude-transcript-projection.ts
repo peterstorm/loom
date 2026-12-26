@@ -359,8 +359,8 @@ export function claudeToolOutputs(transcript: ClaudeTranscript): readonly string
 /** The model each assistant message of the conversation names, in order, as the harness wrote it (ADR-0195). */
 export function claudeAnswerModels({ lines }: ClaudeTranscript): readonly unknown[] {
   return lines.flatMap((line) => {
-    if (line.kind === "json-error" || !isRecord(line.value) || claudeRecordKind(line.value) === "harness") return [];
-    const { message } = line.value;
+    if (line.kind === "json-error" || claudeRecordKind(line.value) === "harness") return [];
+    const message = isRecord(line.value) ? line.value.message : undefined;
     return isRecord(message) && message.role === "assistant" ? [message.model] : [];
   });
 }

@@ -2,7 +2,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { attemptBackendPath, type AttemptBackend } from "../../src/core/attempt-backend";
+import { attemptBackendPath, serializeAttemptBackend, type AttemptBackend } from "../../src/core/attempt-backend";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
 import { parseAttemptSpawn, type AttemptSpawn } from "../../src/core/request-attempt";
 import { readAttemptBackend, recordAttemptBackend } from "../../src/orchestration/attempt-backend-store";
@@ -77,6 +77,10 @@ describe("the backend a run keeps of an attempt", () => {
     expect(readAttemptBackend(run.handle, run.request)).toMatchObject({ kind: "unknown", reason: expect.stringContaining("unreadable") });
     writeFileSync(path, "{}");
     expect(readAttemptBackend(run.handle, run.request)).toEqual({ kind: "unknown", reason: "the record of its backend is malformed" });
+    const garbled = Buffer.from(serializeAttemptBackend(run.request, ONE, { kind: "unknown", reason: "?" }));
+    garbled[garbled.lastIndexOf("?")] = 0xff;
+    writeFileSync(path, garbled);
+    expect(readAttemptBackend(run.handle, run.request)).toMatchObject({ kind: "unknown", reason: expect.stringContaining("unreadable") });
     writeFileSync(path, " ".repeat(20_000));
     expect(readAttemptBackend(run.handle, run.request)?.kind).toBe("unknown");
     expect(await recordAttemptBackend(run.handle, run.request, ONE, SONNET)).toEqual(expect.any(String));
@@ -92,6 +96,13 @@ describe("the backend a run keeps of an attempt", () => {
     } finally {
       chmodSync(artifacts, 0o700);
     }
+  });
+
+  it("says why an attempt cannot be read", async () => {
+    const { handle, request } = await reservedRun();
+    const unreadable = { ok: false, error: { kind: "invalid-run-directory", field: "requests", message: "the claim is torn" } } as const;
+    expect(readAttemptBackend({ readArtifactBytes: handle.readArtifactBytes, readRequestAttempt: () => unreadable }, request))
+      .toEqual({ kind: "unknown", reason: "the claim is torn" });
   });
 
   it("writes one small JSON document", async () => {
