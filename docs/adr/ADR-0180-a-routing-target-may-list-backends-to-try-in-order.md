@@ -3,6 +3,8 @@
 ## Status
 Accepted (2026-12-25). Amends [ADR-0023](ADR-0023-pi-runs-local-only-and-releases-per-route.md): decisions 3 and 6 said
 there is no fallback route. There is still none that Loom picks by itself; the operator may now write one.
+Amended by [ADR-0190](ADR-0190-the-operator-chooses-backends-by-kind-of-work.md): the session's choice is set by kind of work and
+by Agent, may name a backend the list does not hold, and applies to every rule.
 
 ## Context
 A Pi child launched on the one local server or not at all. When that server was down, every spawn was refused, also in a

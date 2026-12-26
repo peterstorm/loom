@@ -1087,7 +1087,8 @@ records receipts; on resume an already-receipted effect is **reconciled, not rer
   unreachable route, releases emission per route** (ADR-0023, ADR-0180): `route-reachability.ts` gates spawning before a
   parent spawns into a dead route; `served-model-probe.ts` observes what each routing
   target actually serves; `backend-availability.ts` and `backend-observation.ts` decide
-  which backend of a `firstAvailable` list a child launches on.
+  which backend of a `firstAvailable` list a child launches on; `session-backends.ts` reads
+  what the operator chose for the session, by kind of work and by Agent (ADR-0190).
 - **Emission** (the Pi child-launch system): a model-**initiated** launch request is
   issued a capability; child readiness is a **launcher barrier, not a notification**
   (ADR-0014 — the launcher proves the child's readiness command exists and answers
@@ -1694,6 +1695,8 @@ distill-snapshot.ts — the bytes a Distill Task attempt's scope froze ·
 scope-tree.ts — declared paths as one Git tree ·
 attempt-installation.ts — which of an attempt's files reach the main tree ·
 backend-availability.ts — which backends a `firstAvailable` routing target may use (ADR-0180) ·
+session-backends.ts — the backends the operator chose for a session, by kind of work and by Agent, and how they layer on a list (ADR-0190) ·
+model-reference.ts — a model by provider and id, and the thinking levels Pi runs one at ·
 attempt-worktree.ts — an attempt's name in Git's locks and refs, and what claiming or sweeping its worktree does ·
 distill-task.ts — the one engine-added Task a Wave carries (ADR-0068) ·
 emission-ingestion/observation/tool.ts — the emission vocabulary and frozen registry ·

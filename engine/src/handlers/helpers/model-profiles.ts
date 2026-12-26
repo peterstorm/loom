@@ -20,7 +20,8 @@ import {
   validateAgentPolicyCatalog,
   validateAgentPolicyFrontmatter,
 } from "../../core/model-profiles";
-import { parseModelRef, resolveAgentDefinitionBinding, type ModelRef } from "../../core/model-routing";
+import { parseModelRef, resolveAgentDefinitionBinding } from "../../core/model-routing";
+import type { ModelRef } from "../../core/model-reference";
 import { renderPiAgentDefinitionWithBinding } from "../../utils/render-pi-agent";
 import { activeAgentDir, buildPiRoutingContext } from "../../utils/model-routing-context";
 

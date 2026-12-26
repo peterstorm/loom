@@ -16,8 +16,8 @@ import {
   resolveEffectivePiBindingFromParent,
   type EffectivePiBinding,
   type PiRoutingContext,
-  type RoutedPiThinkingLevel,
 } from "../engine/src/core/model-routing";
+import { isRoutedPiThinkingLevel, type RoutedPiThinkingLevel } from "../engine/src/core/model-reference";
 import { lowerModelProfile, resolveAgentPolicy, resolveModelProfile } from "../engine/src/core/model-profiles";
 import { buildPiRoutingContext } from "../engine/src/utils/model-routing-context";
 import { childAgentEnvironment } from "./subagent-process";
@@ -105,10 +105,6 @@ const errorText = (error: unknown): string => error instanceof Error ? error.mes
 
 const formatBinding = (binding: EffectivePiBinding): string =>
   `${binding.provider}/${binding.model}:${binding.thinking}`;
-
-const isRoutedThinkingLevel = (value: unknown): value is RoutedPiThinkingLevel =>
-  value === "off" || value === "minimal" || value === "low" || value === "medium" ||
-  value === "high" || value === "xhigh" || value === "max";
 
 const textOfLastAssistant = (messages: readonly unknown[]): string => {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -576,7 +572,7 @@ export function registerInteractiveSubagentTool(
       if (builtRouting.configError !== null) {
         throw new Error(`Cannot route interactive Pi Agent: ${builtRouting.configError}`);
       }
-      const parentThinking = isRoutedThinkingLevel(ctx.thinkingLevel) ? ctx.thinkingLevel : undefined;
+      const parentThinking = isRoutedPiThinkingLevel(ctx.thinkingLevel) ? ctx.thinkingLevel : undefined;
       const result = await runInteractiveSubagent({
         agent: params.agent,
         task: params.task,

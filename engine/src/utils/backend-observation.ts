@@ -1,17 +1,13 @@
 /**
  * Imperative shell for `core/backend-availability.ts`: reads whether Pi holds a
- * saved login for each provider a `firstAvailable` list may use, the outages
- * the subagent launcher recorded, and the session's `/backends` choice.
+ * saved login for each provider a launch may use, and the outages the subagent
+ * launcher recorded.
  */
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  parseBackendOutages,
-  parseSessionBackends,
-  SESSION_BACKENDS_VARIABLE,
-  type BackendObservation,
-} from "../core/backend-availability";
+import { parseBackendOutages, type BackendObservation } from "../core/backend-availability";
+import type { SessionBackends } from "../core/session-backends";
 import { readSavedLogin } from "./route-endpoint";
 
 /** The launcher's outage file, under the Pi agent directory. */
@@ -33,16 +29,17 @@ function readOutageFile(agentDir: string): string | null {
   }
 }
 
-/** Observe the backends of `providers` at `now`. */
+/** Observe the backends of `providers` at `now`, beside the choice `session` holds. */
 export function observeBackends(
   providers: readonly string[],
   agentDir: string,
   env: Readonly<Record<string, string | undefined>>,
+  session: SessionBackends,
   now: number = Date.now(),
 ): BackendObservation {
   return Object.freeze({
     logins: Object.freeze(Object.fromEntries(providers.map((provider) => [provider, hasSavedLogin(agentDir, provider, env)]))),
     outages: parseBackendOutages(readOutageFile(agentDir), now),
-    session: parseSessionBackends(env[SESSION_BACKENDS_VARIABLE]),
+    session,
   });
 }
