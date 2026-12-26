@@ -1,0 +1,66 @@
+/**
+ * The reviews one Run Directory holds, read for a comparison of the models that
+ * did them (ADR-0195). The rules are `core/review-comparison.ts`. Read-only.
+ */
+import { capturedOutcome, verifiedCriticals, type ReviewAttempt, type RunReviews, type VerifierBallot } from "../core/review-comparison";
+import { success, type DomainResult } from "../core/orchestration-contract/identity";
+import type { AgentRequestAuthority } from "../core/orchestration-contract";
+import { readAttemptBackend } from "./attempt-backend-store";
+import type { RunDirectoryError, RunDirHandle } from "./run-directory-handle";
+
+type ReviewRun = Pick<RunDirHandle, "readIssuedRequests" | "readRequestAttempt" | "readTranscriptBytes" | "readArtifactBytes" | "readContext">;
+
+const isReview = ({ program, role }: AgentRequestAuthority): boolean =>
+  (program === "standalone-review" || program === "wave-gate") && role !== "spec-check-invoker";
+const isBallot = ({ program, role }: AgentRequestAuthority): boolean => program === "refutation-panel" && role === "review-verifier-agent";
+const isPanelBrief = ({ label }: Readonly<{ label: string }>): boolean => label === "refutation-authority" || label === "wave-refutation-authority";
+
+/** One reviewer attempt, or null while nothing can be said of its answer. */
+function readReview(run: ReviewRun, request: AgentRequestAuthority, retried: boolean): DomainResult<ReviewAttempt | null, RunDirectoryError> {
+  const attempt = run.readRequestAttempt(request);
+  if (!attempt.ok) return attempt;
+  if (attempt.value.kind !== "captured" && attempt.value.kind !== "rejected") return success(null);
+  const answer = attempt.value.kind === "captured" ? run.readTranscriptBytes(request) : null;
+  if (answer?.ok === false) return answer;
+  const outcome = answer === null ? { kind: "refused" } as const : capturedOutcome(answer.value, request.attempt, retried);
+  return success(outcome === null ? null : { role: request.role, backend: readAttemptBackend(run, request), outcome });
+}
+
+/** One verifier's brief and answer, or null for a packet without a brief. */
+function readBallot(run: ReviewRun, request: AgentRequestAuthority): DomainResult<VerifierBallot | null, RunDirectoryError> {
+  const packet = run.readContext(request.contextDigest);
+  if (!packet.ok) return packet;
+  const brief = packet.value.fixedContext.find(isPanelBrief);
+  if (brief === undefined) return success(null);
+  const attempt = run.readRequestAttempt(request);
+  if (!attempt.ok) return attempt;
+  const answer = attempt.value.kind === "captured" ? run.readTranscriptBytes(request) : null;
+  if (answer?.ok === false) return answer;
+  const decoder = new TextDecoder();
+  return success({ brief: decoder.decode(Uint8Array.from(brief.bytes)), answer: answer === null ? null : decoder.decode(answer.value) });
+}
+
+/** What `read` makes of each request in order, less its nulls, or the first failure. */
+function readEach<T>(requests: readonly AgentRequestAuthority[], read: (request: AgentRequestAuthority) => DomainResult<T | null, RunDirectoryError>): DomainResult<readonly T[], RunDirectoryError> {
+  const values: T[] = [];
+  for (const request of requests) {
+    const value = read(request);
+    if (!value.ok) return value;
+    if (value.value !== null) values.push(value.value);
+  }
+  return success(values);
+}
+
+/** The run's reviewer attempts and what its panels said of their criticals; both empty for a run without reviews. */
+export function readRunReviews(run: ReviewRun): DomainResult<RunReviews, RunDirectoryError> {
+  const issued = run.readIssuedRequests();
+  if (!issued.ok) return issued;
+  const requests = [...issued.value].sort((one, other) => one.attempt - other.attempt);
+  const attempts = readEach(requests.filter(isReview), (request) =>
+    readReview(run, request, requests.some(({ slotId, attempt }) => slotId === request.slotId && attempt > request.attempt)));
+  if (!attempts.ok) return attempts;
+  // A panel's packets are large, and without a critical there is nothing they could say.
+  const filed = attempts.value.some(({ outcome }) => outcome.kind === "accepted" && outcome.criticals.length > 0);
+  const ballots = readEach(filed ? requests.filter(isBallot) : [], (request) => readBallot(run, request));
+  return ballots.ok ? success({ attempts: attempts.value, verified: verifiedCriticals(ballots.value) }) : ballots;
+}

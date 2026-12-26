@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  claudeAnswerModels,
   claudeEmissionFrames,
   claudeEmissionScan,
   claudeFinalTurnHandedBack,
@@ -137,6 +138,12 @@ describe("the one forward walk", () => {
       ok: true,
       value: [{ origin: "transcript.line[10].block[0]", text: "Done." }],
     });
+  });
+
+  it("names the model of each answer in order, and none a harness record replays", () => {
+    const answer = (model?: string) => line({ type: "assistant", message: { role: "assistant", model, content: [] } });
+    const replay = line({ type: "api-request-blob", hash: "h", message: { role: "assistant", model: "replayed", content: [] } });
+    expect(claudeAnswerModels(parseClaudeTranscript([prompt, "{torn", answer("one"), replay, "7", answer(), answer("two")]))).toEqual(["one", undefined, "two"]);
   });
 
   it("keeps an emission call complete when a harness record replays its tool result", () => {

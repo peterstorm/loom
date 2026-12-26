@@ -58,6 +58,7 @@ import { canonicalRecord, parseEffectId, type AgentRequestAuthority, type Artifa
 import { sha256Hex } from "../core/digest";
 import { describeSupersededChild, judgeAttemptChild, parseAttemptSpawn, type AttemptSpawn } from "../core/request-attempt";
 import { canonicalJson, type JsonValue } from "../core/review-packet";
+import type { AttemptBackend } from "../core/attempt-backend";
 import { parseStandaloneReviewerProtocolV3 } from "../core/standalone-lineage-contract";
 import { verifyStandalonePanelView } from "./standalone-panel-context";
 import { openRegisteredRunDirectory, type AdmittedEmission, type RunDirHandle } from "./run-directory-handle";
@@ -66,6 +67,7 @@ import { SECURITY_VERIFICATION_PROGRAM } from "../core/orchestration-contract/pr
 import { canonicalAttestedRunDirectory, captureAttestationLookup, recordCaptureAttestation } from "./capture-attestation-store";
 import { CONTEXT_PACKET_MAX_BYTES } from "./stored-context-packets";
 import { recordReadCoverageObservation, registeredReadCoverage } from "./standalone-read-coverage-evidence";
+import { recordAttemptBackend } from "./attempt-backend-store";
 
 /**
  * Where a run directory is announced explicitly.
@@ -614,6 +616,11 @@ type CaptureHarnessInput = Readonly<{
    * unobservable attempt rather than inventing coverage.
    */
   observeToolOutputs?: () => readonly string[];
+  /**
+   * Which model answered (ADR-0195). Called once for a correlated result, after
+   * `observe`, whatever becomes of the answer. An adapter without it records nothing.
+   */
+  observeBackend?: () => AttemptBackend;
 }> & (
   | Readonly<{ observe: () => CaptureObservation; candidates?: never }>
   | Readonly<{ candidates: readonly FinalPayloadCandidate[]; observe?: never }>
@@ -841,6 +848,18 @@ async function releaseEndedAttempt(
     : retriableFailure(outcome.reason, `${outcome.message}; its ended child still claims the attempt: ${withdrawn.error.message}`);
 }
 
+/**
+ * Record who answered, before anything is decided about the answer, so a refused
+ * one says so too. It is a note and no evidence: when it cannot be kept, that is
+ * said on stderr and the capture goes on, for losing a finished review over it
+ * would cost the review.
+ */
+async function noteAttemptBackend({ observeBackend }: CaptureHarnessInput, { handle, request, child }: CorrelatedRequest): Promise<void> {
+  if (observeBackend === undefined) return;
+  const problem = await recordAttemptBackend(handle, request, child, observeBackend());
+  if (problem !== null) process.stderr.write(`[loom] which model answered ${request.requestId} was not recorded: ${problem}\n`);
+}
+
 async function captureCorrelatedResult(args: CaptureHarnessInput, correlated: CorrelatedRequest): Promise<CaptureOutcome> {
   const { handle, issued, identity, request, admittedEmission } = correlated;
 
@@ -850,6 +869,7 @@ async function captureCorrelatedResult(args: CaptureHarnessInput, correlated: Co
   const observation = args.observe === undefined
     ? captureCandidates(args.candidates)
     : args.observe();
+  await noteAttemptBackend(args, correlated);
   if (observation.kind === "unavailable") return retriableFailure(observation.reason, observation.message);
   if (observation.kind === "terminal-refusal") {
     return terminalizeCaptureRejection(handle, request, observation);

@@ -958,7 +958,7 @@ async function processPiResult(
     toolCallId,
     resultIndex,
     agentType,
-    { evidence, messages: result.messages },
+    { evidence, messages: result.messages, model: result.model },
     durableRunBinding,
     resultFailed && runBound
       ? terminalCaptureRefusal(

@@ -206,3 +206,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0191](ADR-0191-the-operator-chooses-backends-by-kind-of-work.md) | The operator chooses backends by kind of work | Accepted (2026-12-26) | amends ADR-0180 |
 | [ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md) | `agy` and `claude` run reviewers and Agents that run commands | Accepted (2026-12-26) | amends ADR-0183, ADR-0184, ADR-0186 |
 | [ADR-0194](ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md) | A completion check is not repeated for paths that cannot affect it | Accepted (2026-12-26) | second part of loom#256 |
+| [ADR-0195](ADR-0195-a-run-records-which-model-answered.md) | A run records which model answered each attempt | Accepted (2026-12-26) | follows ADR-0191, ADR-0192 |

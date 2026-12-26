@@ -15,6 +15,7 @@ These helpers print what the engine already knows. Use them before a mutating op
 | `helper orchestration inspect` | what state one run is in | [below](#inspecting-one-run) |
 | `helper contract-status` | where each Acceptance Contract stands | [below](#where-does-each-acceptance-contract-stand) |
 | `helper retro-facts [--wave <N>] [--graph <path>]` | the friction the run recorded, per Wave, and which Waves crossed a retro threshold, as JSON (ADR-0083) | [Operations](../operations.md#retrospectives) |
+| `helper review-backends [--repo <directory>] [--json]` | how the reviews of each model turned out, over every run kept in the repository's worktrees (ADR-0195) | [below](#which-model-reviews-best) |
 | `helper stop-check-plan --task <id>` | what the stop checks would run for a Task | [below](#what-will-the-stop-checks-run-at-a-tasks-stop) |
 | `helper red-then-green-status --task <id>` | where a Task stands on red-then-green (I6) | [below](#where-does-a-task-stand-on-i6) |
 | `scripts/ledger-epoch.ts` | the facts one attempt recorded | [below](#reading-an-attempts-ledger-epoch) |
@@ -37,7 +38,7 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
   --runs-root <root> --run <run-directory> [--json]
 ```
 
-It reports the registered program, the machine state read through that program’s own checkpoint shape, every issued slot with its attempt, capture status and the diagnostic that refused it, the event tail, and any abandonment marker. Facts it cannot read are reported as `unavailable` with the cause, never defaulted — so an unreadable checkpoint is distinguishable from a run that never wrote one. Prefer it over hand-reading `authority.json`, `program.json`, `checkpoint.json`, and `events/`. Like `status`, it stays available during a Pi runtime-revision skew, because it is exactly what diagnosing that skew needs.
+It reports the registered program, the machine state read through that program’s own checkpoint shape, every issued slot with its attempt, capture status, the model that answered it (where the run recorded one, ADR-0195) and the diagnostic that refused it, the event tail, and any abandonment marker. Facts it cannot read are reported as `unavailable` with the cause, never defaulted — so an unreadable checkpoint is distinguishable from a run that never wrote one. Prefer it over hand-reading `authority.json`, `program.json`, `checkpoint.json`, and `events/`. Like `status`, it stays available during a Pi runtime-revision skew, because it is exactly what diagnosing that skew needs.
 
 For standalone review, `inspect` calls `inspectStandaloneFacade`, re-proving
 independent registration, issued protocol, publication, checkpoint and actual
@@ -49,6 +50,25 @@ not `artifacts/result.json`. JSON inspection retains its existing shape; no
 summary artifact or model-authored arithmetic becomes authority.
 
 For a standalone review, `inspect` also takes `--lineage` (with the three `--disposition*` flags) and `--replay`; see [Immediate advisory publication](../standalone-review.md#immediate-advisory-publication) and [Native delivery, replay and remediation](../standalone-review.md#native-delivery-replay-and-remediation). Across a branch's review-and-fix passes, `inspect --runs-root <root> --convergence --round <run>...` reports whether the rounds still converge; see [Fix Round convergence](../standalone-review.md#fix-round-convergence).
+
+## Which model reviews best?
+
+```bash
+bun "$LOOM_DIR/engine/src/cli.ts" helper review-backends [--repo <directory>] [--json]
+```
+
+It reads every run in the `reviews` folder of `.claude` and `.pi` in each worktree of the repository (by default the one you are in) and prints a row per model and, under it, one per reviewer:
+
+| Column | Counts |
+|---|---|
+| `accepted` | answers Loom accepted |
+| `refused` | attempts that failed, or whose answer had to be asked for again |
+| `criticals` | criticals in the accepted answers |
+| `survived`, `refuted` | what a finished Refutation Panel said of them |
+| `unverified` | criticals no panel finished over, or that two answers of one reviewer role filed alike |
+| `advisories` | advisories in the accepted answers |
+
+`not recorded` is every review made before Loom recorded its model, or whose harness named none. The models did not review the same changes, so compare them over many reviews. Runs of a removed worktree are gone, and a copy of a run made elsewhere is counted and not read. A run that cannot be read is named with the reason. It is a pure read. See [ADR-0195](../adr/ADR-0195-a-run-records-which-model-answered.md).
 
 ## Where does each Acceptance Contract stand?
 

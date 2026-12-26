@@ -237,6 +237,7 @@ import {
 import { advisoryDecisionApproved, waveAdvisoryApprovalRefusal, waveGateDecisionMismatch } from "../../core/wave-gate-membership";
 import { advisoryDispositionOperation } from "./advisory-disposition";
 import { parseUserDecision } from "../../core/user-decision";
+import { readAttemptBackend } from "../../orchestration/attempt-backend-store";
 import { summaryWithUnanswered, withUnansweredFindings } from "../../orchestration/unanswered-findings";
 import { observeRepositoryTree, settleBatchTree, type ObserveTree } from "../../orchestration/batch-tree-store";
 import type { PrintedStep, TreeChangeReport } from "../../core/batch-tree";
@@ -967,6 +968,17 @@ function observeCaptureRejections(
   return observed(markers);
 }
 
+/** Who answered each issued request, for the ones the run says something of (ADR-0195). */
+function observeBackends(
+  handle: RunDirHandle,
+  requests: ReturnType<RunDirHandle["readIssuedRequests"]>,
+): RunInspectionObservation["backends"] {
+  return new Map((requests.ok ? requests.value : []).flatMap((request) => {
+    const backend = readAttemptBackend(handle, request);
+    return backend === null ? [] : [[request.requestId, backend] as const];
+  }));
+}
+
 async function observeStandaloneReview(
   handle: RunDirHandle,
   registration: RegisteredStandaloneProgram,
@@ -1036,6 +1048,7 @@ async function observeRun(handle: RunDirHandle): Promise<RunInspectionObservatio
     markerRejections,
     events: await observing<readonly InspectedEvent[]>(() => handle.readEvents(eventPolicy), "event log"),
     abandonment: factOf(handle.readAbandonment()),
+    backends: observeBackends(handle, requests),
   });
 }
 

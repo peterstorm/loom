@@ -8,6 +8,7 @@ import { authorityMarkedPrompt as markedPrompt, canonicalTaskIdentity } from "..
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
 import { parseAttemptSpawn } from "../../src/core/request-attempt";
 import { buildContextPacket, encodeByteSection } from "../../src/orchestration/context-packets";
+import { readAttemptBackend } from "../../src/orchestration/attempt-backend-store";
 import { openRunDirectory } from "../../src/orchestration/run-directory-handle";
 import { ORCHESTRATION_RUNS_SUFFIX, registerSessionRunBinding } from "../../src/orchestration/session-run-bindings";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
@@ -133,7 +134,7 @@ function handbackTranscript(name: string, prompt: string, payload: string): stri
   const path = join(base, `${name}.jsonl`);
   writeFileSync(path, [
     { type: "user", sessionId: SESSION, message: { role: "user", content: prompt } },
-    { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: "SubagentHandback", input: { message: payload } }] } },
+    { type: "assistant", message: { role: "assistant", model: "claude-sonnet-5-6", content: [{ type: "tool_use", id: "toolu_1", name: "SubagentHandback", input: { message: payload } }] } },
     { type: "user", message: { role: "user", content: [{ tool_use_id: "toolu_1", type: "tool_result", content: [{ type: "text", text: "{\"success\":true}" }] }] } },
   ].map((line) => JSON.stringify(line)).join("\n") + "\n");
   return path;
@@ -152,6 +153,12 @@ function capturedText(run: StagedRun, request: AgentRequestAuthority): string {
   const bytes = opened.value.readTranscriptBytes(request);
   if (!bytes.ok) throw new Error(bytes.error.message);
   return Buffer.from(bytes.value).toString("utf8");
+}
+
+function backendOf(run: StagedRun, request: AgentRequestAuthority) {
+  const opened = openRunDirectory(run.runsRoot, run.runDirectory);
+  if (!opened.ok) throw new Error(opened.error.message);
+  return readAttemptBackend(opened.value, request);
 }
 
 const context = (overrides: Partial<ClaudeRunContext> = {}): ClaudeRunContext => ({
@@ -313,6 +320,18 @@ describe("Claude SubagentStop capture through the session run binding", () => {
 
     expect(result).toEqual({ kind: "passthrough" });
     expect(capturedText(run, run.requests[0]!)).toBe(payload);
+    expect(backendOf(run, run.requests[0]!)).toEqual({ kind: "known", model: { provider: "anthropic", model: "claude-sonnet-5-6" } });
+  });
+
+  it("records which model gave an answer it refuses", async () => {
+    const run = await stagedRun("refused", ["request:alpha:1"]);
+    await bind(run);
+    const prompt = issuedPrompt(run.requests[0]!);
+    expect(await recordClaudeSpawnCorrelation(spawnPayload(prompt, "agent-alpha"), bindingDirectory)).toEqual({ kind: "allow" });
+
+    await captureOrchestrationResult(stop("agent-alpha", handbackTranscript("alpha", prompt, "")), []);
+
+    expect(backendOf(run, run.requests[0]!)).toEqual({ kind: "known", model: { provider: "anthropic", model: "claude-sonnet-5-6" } });
   });
 
   it("captures a foreground spawn whose stop precedes its PostToolUse, then agrees with that PostToolUse", async () => {

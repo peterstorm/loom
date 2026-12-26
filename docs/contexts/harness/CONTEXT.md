@@ -84,6 +84,10 @@ _Avoid_: Bound run (a run a session binding lists, whether or not it issued this
 The run directory's record of the last harness-native child that claimed an issued request attempt (`transcripts/<slot>/attempt-<n>.spawned`), taken atomically when that child's correlator is recorded, and standing `live` or `withdrawn`. Any other spawn of a live, captured or terminally rejected attempt is a **Duplicate Spawn**; the same child seen again is a re-observation. A child withdraws its claim only when it never received its task (a Pi spawn refused before dispatch) or ended with a retriable capture failure, so the request it leaves uncaptured can be spawned again. A withdrawn claim is kept, never erased, until the next spawn replaces it; from then on the withdrawn child is superseded and its result is never captured. Only the claim's child answers the attempt; a correlated child of an attempt with no claim predates claims and answers as before.
 _Avoid_: Spawn lock, reservation (the request's slot, which exists before any spawn), correlator (the native-id binding the claim travels with)
 
+**Attempt Backend**:
+The provider and model that answered an issued request attempt, as its harness reported them, or why they are not known. The run records it per child, before anything is decided about the answer, and reads it through the child the **Request Attempt Claim** names. It is a note for comparing models: no gate, admission or retry reads it.
+_Avoid_: Harness binding (the model the request was issued for), route (what a launch chose, which a fallback may leave)
+
 **Duplicate Spawn**:
 A spawn of an issued request attempt whose **Request Attempt Claim** is live, or whose attempt is captured or terminally rejected, by any child other than the one the attempt records: refused on both harnesses with the attempt's state and the child holding it. An attempt whose state cannot be read is refused the same way, since whether a spawn would duplicate it is unknown. A retry is never one: attempt 2 is its own request id.
 _Avoid_: Respawn, retry (a new attempt), double capture (only the claim's child is captured)
