@@ -351,6 +351,16 @@ describe("Claude SubagentStop capture through the session run binding", () => {
     expect(backendOf(run, run.requests[0]!)).toEqual({ kind: "known", model: { provider: "anthropic", model: "claude-sonnet-5-6" } });
   });
 
+  it("captures the answer of an adapter that cannot tell the model, and records nobody", async () => {
+    const run = await stagedRun("untold", ["request:alpha:1"]);
+    await bind(run);
+    expect(await recordClaudeSpawnCorrelation(spawnPayload(issuedPrompt(run.requests[0]!), "agent-alpha"), bindingDirectory)).toEqual({ kind: "allow" });
+
+    expect(await captureHarnessResult({ harness: "claude", runsRoot: run.runsRoot, runDirectory: run.runDirectory, nativeId: "agent-alpha",
+      candidates: [{ origin: "content[0].text", text: payload }] })).toMatchObject({ kind: "captured" });
+    expect(backendOf(run, run.requests[0]!)).toBeNull();
+  });
+
   it("captures an answer whose model it cannot record, and says so", async () => {
     const run = await stagedRun("unrecorded", ["request:alpha:1"]);
     await bind(run);
