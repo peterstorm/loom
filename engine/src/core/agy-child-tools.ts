@@ -12,10 +12,10 @@
 
 import { match } from "ts-pattern";
 import type { BashToolOutcome } from "../machine/harness-tool-call-types";
-import type { JudgedWork } from "./cli-backend";
+import { WORK_ALLOWS, type JudgedWork } from "./cli-backend";
 import {
   addedTo, bashSaid, toldEnd,
-  type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildCall, type PiChildResult, type Returned, type Said,
+  type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildAct, type PiChildCall, type PiChildResult, type Returned, type Said,
 } from "./cli-child-dialect";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { isRecord, type UnknownRecord } from "./plain-record";
@@ -23,16 +23,31 @@ import { isRecord, type UnknownRecord } from "./plain-record";
 /** The tools a judged `agy` declares. It adds `manage_task` by itself, for commands in the background. */
 export const AGY_CHILD_TOOLS = Object.freeze(["read_file", "edit_file", "write_file", "run_command"] as const);
 /** The tools it declares for its work. */
-export const agyToolsFor = (work: JudgedWork): readonly (typeof AGY_CHILD_TOOLS)[number][] =>
-  work === "implement" ? AGY_CHILD_TOOLS : AGY_CHILD_TOOLS.filter((tool) => tool !== "edit_file" && tool !== "write_file");
-const JUDGED_TOOLS = Object.freeze([...AGY_CHILD_TOOLS, "manage_task"] as const);
+export function agyToolsFor(work: JudgedWork): readonly (typeof AGY_CHILD_TOOLS)[number][] {
+  const { writes, commands } = WORK_ALLOWS[work];
+  return AGY_CHILD_TOOLS.filter((tool) => tool === "run_command" ? commands : writes || tool === "read_file");
+}
+
+/** What Loom's own search server offers an `agy` that has no commands, for it has no search of its own. */
+const SEARCH_TOOLS = Object.freeze(["search", "list_files"] as const);
+/** The server's name in the plugin. */
+export const AGY_SEARCH_SERVER = "loom";
+/** The start of the name an agent of ours has, and its plugin; what follows is random. `agy` leaves out a tool whose whole name is longer than 64 characters. */
+export const AGY_AGENT_PREFIX = "loom-";
+/** `agy` calls a server's tool `mcp_<plugin>_<server>_<tool>`. */
+const SEARCH_TOOL_NAME = new RegExp(`^mcp_${AGY_AGENT_PREFIX}[0-9a-f-]+_${AGY_SEARCH_SERVER}_(${SEARCH_TOOLS.join("|")})$`, "u");
+
+const JUDGED_TOOLS = Object.freeze([...AGY_CHILD_TOOLS, ...SEARCH_TOOLS, "manage_task"] as const);
 type AgyChildTool = (typeof JUDGED_TOOLS)[number];
 
-const isChildTool = (name: unknown): name is AgyChildTool => (JUDGED_TOOLS as readonly unknown[]).includes(name);
+/** The tool of ours that `agy` calls `name`, or null for any other. A search tool is known only by its full name. */
+function childToolOf(name: unknown): AgyChildTool | null {
+  if (typeof name !== "string") return null;
+  const searching = SEARCH_TOOL_NAME.exec(name)?.[1];
+  return JUDGED_TOOLS.find((tool) => tool === (searching ?? name) && (searching !== undefined || !(SEARCH_TOOLS as readonly string[]).includes(tool))) ?? null;
+}
 
-type NamedInput = Readonly<{ toolName: string; input: UnknownRecord }>;
-
-const named = (toolName: string, input: UnknownRecord): DomainResult<NamedInput, string> => success(Object.freeze({ toolName, input: Object.freeze(input) }));
+const named = (toolName: string, input: UnknownRecord): DomainResult<PiChildAct, string> => success(Object.freeze({ toolName, input: Object.freeze(input) }));
 
 const list = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [];
 
@@ -48,8 +63,8 @@ function linesIn({ StartLine: first, EndLine: last }: UnknownRecord): UnknownRec
 }
 
 /** The call's input as Pi's tool takes it, or why it is none that can be judged. */
-function piInputOf(tool: AgyChildTool, args: UnknownRecord): DomainResult<NamedInput, string> {
-  const onFile = (toolName: string, rest: UnknownRecord): DomainResult<NamedInput, string> =>
+function piInputOf(tool: AgyChildTool, args: UnknownRecord): DomainResult<PiChildAct, string> {
+  const onFile = (toolName: string, rest: UnknownRecord): DomainResult<PiChildAct, string> =>
     typeof args.Path === "string" && args.Path.startsWith("/") ? named(toolName, { path: args.Path, ...rest }) : failure(`${tool} takes one absolute Path`);
   return match(tool)
     .with("read_file", () => onFile("read", linesIn(args)))
@@ -61,6 +76,8 @@ function piInputOf(tool: AgyChildTool, args: UnknownRecord): DomainResult<NamedI
       if (args.IsDaemon === true) return failure("a daemon cannot be judged: run the command without IsDaemon");
       return named("bash", { command: args.CommandLine });
     })
+    .with("search", () => named("grep", { pattern: args.pattern, path: args.path, glob: args.glob }))
+    .with("list_files", () => named("find", { pattern: args.glob, path: args.path }))
     .with("manage_task", () => args.Action === "send_input"
       ? failure("what is typed into a running command cannot be judged: give the command its input when you start it")
       : named("manage_task", { action: args.Action, task: args.TaskId }))
@@ -69,13 +86,14 @@ function piInputOf(tool: AgyChildTool, args: UnknownRecord): DomainResult<NamedI
 
 const stepId = (conversation: string, step: number): string => `${conversation}-${step}`;
 
-type ReadCall = NamedInput & Readonly<{ tool: AgyChildTool; toolCallId: string }>;
+type ReadCall = PiChildAct & Readonly<{ tool: AgyChildTool; toolCallId: string }>;
 
 /** What both kinds of payload say of the call itself. */
 function readCall({ toolCall, conversationId, stepIdx }: UnknownRecord): DomainResult<ReadCall, string> {
   if (!isRecord(toolCall)) return failure("the hook payload names no call");
-  const { name: tool, args } = toolCall;
-  if (!isChildTool(tool)) return failure(`${typeof tool === "string" ? tool : "a tool without a name"} is not among the tools of this child`);
+  const { name, args } = toolCall;
+  const tool = childToolOf(name);
+  if (tool === null) return failure(`${typeof name === "string" ? name : "a tool without a name"} is not among the tools of this child`);
   if (typeof conversationId !== "string" || conversationId === "" || typeof stepIdx !== "number") return failure(`the ${tool} call names no step of a conversation`);
   const translated = piInputOf(tool, isRecord(args) ? args : {});
   return translated.ok
@@ -186,7 +204,8 @@ function endedIn(payload: UnknownRecord, readSpill: ReadSpill): DomainResult<End
 
 /** The call in one step, in Pi's words where it can be read, so that a file it names is seen also when nobody judged it. */
 function callIn(id: string, tool: string, parameters: UnknownRecord): Said {
-  const translated = isChildTool(tool) ? piInputOf(tool, parameters) : failure(tool);
+  const known = childToolOf(tool);
+  const translated = known === null ? failure(tool) : piInputOf(known, parameters);
   return Object.freeze(translated.ok
     ? { kind: "call", id, tool: translated.value.toolName, input: translated.value.input }
     : { kind: "call", id, tool, input: parameters });

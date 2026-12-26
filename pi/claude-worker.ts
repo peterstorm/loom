@@ -50,7 +50,7 @@ export const commonClaudeArgs = ({ model, effort, systemPromptFile }: ClaudeRunA
   "--model", model,
   "--effort", effort,
   "--restricted", "--strict-mcp-config", "--disable-slash-commands",
-  "--permission-mode", "dontAsk", "--permission-prompts", "none",
+  "--permission-prompts", "none",
   "--no-session-persistence",
   "--append-system-prompt-file", systemPromptFile,
 ];
@@ -64,6 +64,7 @@ function schemaArgument(schema: string): string {
 /** The program's arguments; the prompt is not among them, since it goes to its input. */
 export const claudeWorkerArgs = ({ schema, readable, ...run }: ClaudeArguments): readonly string[] => Object.freeze([
   ...commonClaudeArgs(run),
+  "--permission-mode", "dontAsk",
   "--safe-mode",
   "--tools", "Read,Grep,Glob",
   ...readable.flatMap((folder) => ["--add-dir", folder]),

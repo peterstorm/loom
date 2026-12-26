@@ -13,9 +13,34 @@ const bash = (tool_response: unknown, input: object = {}) =>
 const failed = (tool: string, input: object, error: string, is_interrupt = false) =>
   ({ ...pre(tool, input), hook_event_name: "PostToolUseFailure", error, is_interrupt });
 
-it("gives the tools that write to an implementer alone", () => {
+it("gives each work the tools to write or to run commands only when it may", () => {
   expect(claudeToolsFor("implement")).toEqual(CLAUDE_CHILD_TOOLS);
+  expect(claudeToolsFor("document")).toEqual(CLAUDE_CHILD_TOOLS);
   expect(claudeToolsFor("read")).toEqual(["Read", "Grep", "Glob", "Bash"]);
+  expect([...claudeToolsFor("document-from-files")].sort()).toEqual(["Edit", "Glob", "Grep", "Read", "Write"]);
+});
+
+describe("a permission claude asks for", () => {
+  const ask = (tool_name: unknown, tool_input: unknown) =>
+    claudeDialect(CWD, (output) => output).read({ hook_event_name: "PermissionRequest", tool_name, tool_input, cwd: CWD });
+
+  it("names what it is for as Pi's own tool would, and is answered in the output alone", () => {
+    const report = ask("Write", { file_path: "/repo/.claude/specs/a.md", content: "x" });
+    if (report.kind !== "permission") throw new Error(report.kind);
+    const { act, answer } = value(report.asked);
+    expect(act).toEqual({ toolName: "write", input: { path: "/repo/.claude/specs/a.md", content: "x" } });
+    const decided = (granted: boolean) => { const { exit, stderr, stdout } = answer(granted); return [exit, stderr, JSON.parse(stdout).hookSpecificOutput]; };
+    expect(decided(true)).toEqual([0, "", { hookEventName: "PermissionRequest", decision: { behavior: "allow" } }]);
+    expect(decided(false)).toEqual([0, "", { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: expect.stringContaining("no permission beyond") } }]);
+  });
+
+  it.each([
+    ["a tool this child has not", "WebFetch", { url: "x" }, "not among the tools"],
+    ["no input", "Write", null, "has no input"],
+    ["no tool", undefined, {}, "a tool without a name"],
+  ])("cannot be read with %s", (_what, tool, input, reason) => {
+    expect(ask(tool, input)).toMatchObject({ kind: "permission", asked: { ok: false, error: expect.stringContaining(reason) } });
+  });
 });
 
 describe("claudeChildCall", () => {

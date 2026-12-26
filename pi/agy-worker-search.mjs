@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 /**
- * The two search tools of a read-only `agy` worker, as an MCP server on
+ * The two search tools of an `agy` that runs no commands, as an MCP server on
  * standard input and output. `agy` 1.6 has none of its own left: it searches by
- * running shell commands, which a read-only worker must not do.
+ * running shell commands. A read-only worker must not do that, nor an Agent whose
+ * definition has no Bash.
  *
- * It is copied into the worker's disposable worktree and reads only below the
- * folder it is started with. Symbolic links are never followed, so a link in
+ * It is copied into the plugin of that `agy`: in the worker's disposable worktree, or
+ * outside the project an Agent works in. It reads only below the folder it is started with. Symbolic links are never followed, so a link in
  * the repository cannot lead it out.
  *
  * Each call runs in a thread of its own and has a deadline: the model writes the
  * pattern, and one that backtracks without end would hold the worker, and after
  * it this process, for good.
  */
+import { spawnSync } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -22,7 +24,8 @@ const MAX_MATCHES = 200;
 const MAX_LINE = 400;
 const LIMITS = Object.freeze({ files: 50_000, fileBytes: 2_000_000 });
 const CALL_DEADLINE_MS = 20_000;
-const SKIPPED_DIRECTORIES = new Set([".git", "node_modules"]);
+/** `.git` is a file in a linked worktree. */
+const SKIPPED = new Set([".git", "node_modules"]);
 /** What Loom itself put beside the repository's files: the worker is given its path and must not take it for one of them. */
 const LOOMS_OWN = /^\.loom-(?:brief|task)-/;
 /** The plugin this copy was installed with. It is Loom's, not the repository's, so the worker must not find it there. */
@@ -55,9 +58,24 @@ export function insideRoot(root, path) {
   return real;
 }
 
-/** The regular files at or below `start`, in name order, and whether there are more than `limit`. */
-function filesBelow(start, limit) {
+/** The NUL-ended words git prints about `root`; none where there is no git. */
+function gitWords(root, ...args) {
+  // A repository can name a program to run as its file monitor.
+  const { status, stdout } = spawnSync("git", ["-c", "core.fsmonitor=false", "-C", root, ...args], { encoding: "utf8", maxBuffer: 1e8, stdio: ["ignore", "pipe", "ignore"] });
+  return status === 0 ? stdout.split("\0").filter((word) => word !== "") : [];
+}
+
+/** What is below `root` and no part of the project: what git ignores, a folder as a whole, and its other checkouts, where other Agents work. */
+function notOfTheProject(root) {
+  const checkouts = gitWords(root, "worktree", "list", "--porcelain", "-z").flatMap((word) => word.startsWith("worktree ") ? [word.slice("worktree ".length)] : []);
+  const ignored = gitWords(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory");
+  return new Set([...checkouts, ...ignored].map((path) => resolve(root, path)));
+}
+
+/** The regular files at or below `start`, in name order and without what is no part of the project, and whether there are more than `limit`. A `start` that is none itself was asked for by name. */
+function filesBelow(root, start, limit) {
   if (lstatSync(start).isFile()) return { files: [start], more: false };
+  const foreign = notOfTheProject(root);
   const files = [];
   let more = false;
   const walk = (directory) => {
@@ -65,8 +83,8 @@ function filesBelow(start, limit) {
     for (const entry of entries) {
       if (more) return;
       const path = join(directory, entry.name);
-      if (LOOMS_OWN.test(entry.name)) continue;
-      if (entry.isDirectory()) { if (!SKIPPED_DIRECTORIES.has(entry.name) && path !== OWN_PLUGIN) walk(path); }
+      if (LOOMS_OWN.test(entry.name) || SKIPPED.has(entry.name) || path === OWN_PLUGIN || foreign.has(path)) continue;
+      if (entry.isDirectory()) walk(path);
       else if (entry.isFile()) { if (files.length === limit) more = true; else files.push(path); }
     }
   };
@@ -78,7 +96,7 @@ const slashed = (root, path) => relative(root, path).split(sep).join("/");
 
 /** The files the call's `path` and `glob` select, by absolute path, and what the answer must say it did not look at. */
 function selected(root, { path, glob }, limit) {
-  const { files, more } = filesBelow(insideRoot(root, path), limit);
+  const { files, more } = filesBelow(root, insideRoot(root, path), limit);
   const pattern = glob === undefined || glob === "" ? null : globPattern(String(glob));
   return {
     files: pattern === null ? files : files.filter((file) => pattern.test(slashed(root, file))),
@@ -126,14 +144,14 @@ const where = {
 const TOOLS = {
   search: {
     run: search,
-    description: "Search the text of the worktree's files, line by line, with a regular expression. Returns path:line: text. Links, binary files and everything in .git and node_modules are left out.",
+    description: "Search the text of the worktree's files, line by line, with a regular expression. Returns path:line: text. Links, binary files, what git ignores and everything in .git and node_modules are left out.",
     inputSchema: {
       type: "object",
       properties: { pattern: { type: "string", description: "JavaScript regular expression" }, ...where, ignore_case: { type: "boolean" } },
       required: ["pattern"],
     },
   },
-  list_files: { run: listFiles, description: "List the worktree's files, by absolute path. Links and everything in .git and node_modules are left out.", inputSchema: { type: "object", properties: where } },
+  list_files: { run: listFiles, description: "List the worktree's files, by absolute path. Links, what git ignores and everything in .git and node_modules are left out.", inputSchema: { type: "object", properties: where } },
 };
 
 /** What one tool call says, and whether that is an error. */

@@ -56,6 +56,10 @@ describe("artifact write-scope derivation — role policy", () => {
       "Output location: `.claude/specs/2026-08-12-foo/spec.md`",
     )).toEqual([".claude/specs/2026-08-12-foo"]);
     expect(deriveArtifactWriteScope("specify-agent", "Specify the feature.")).toEqual([".claude/specs"]);
+    // The mark that ends the sentence is none of the path; a way up still counts for nothing.
+    for (const mark of [".", ":", "...", ""]) expect(deriveArtifactWriteScope("brainstorm-agent", `Write .claude/specs/run/brainstorm.md${mark}`)).toEqual([".claude/specs/run"]);
+    expect(deriveArtifactWriteScope("brainstorm-agent", "Work in .claude/specs/run/. Then stop.")).toEqual([".claude/specs/run"]);
+    expect(deriveArtifactWriteScope("arch-designer-agent", "Look in .claude/specs/run/..")).toBeNull();
     expect(deriveArtifactWriteScope("architecture-agent", "Write the plan.")).toEqual(ARCHITECTURE_ROOTS);
   });
 
@@ -127,9 +131,9 @@ describe("artifact write-scope derivation — granularity filter", () => {
             tokens.map((t) => `path: ${t}`).join("\n"),
           );
           if (scope === null) return; // no token matched: nothing to check
-          // Every returned dir must be a member of the input token set.
+          // Every returned dir is where an input token leads: the token goes on below it, or ends there but for punctuation.
           for (const dir of scope) {
-            if (!tokens.some((t) => t === dir || t.startsWith(`${dir}/`))) throw new Error(`scope ${dir} not derived from input`);
+            if (!tokens.some((t) => t.startsWith(dir) && /^(?:\/.*|\.*)$/.test(t.slice(dir.length)))) throw new Error(`scope ${dir} not derived from input`);
           }
           // No strict-prefix pair survives the filter.
           for (const dir of scope) {

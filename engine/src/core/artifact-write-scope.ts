@@ -113,6 +113,8 @@ function scopeFromPathTokens(task: string): readonly string[] {
     // confinement into a non-guarded sibling. Legitimate artifact paths never
     // traverse upward, so drop any token that does before it becomes a scope.
     if (token.split("/").includes("..")) continue;
+    // "Write .claude/specs/run/spec.md." ends a sentence, not a name.
+    token = token.replace(/[.:]+$/, "");
     const lastSlash = token.lastIndexOf("/");
     const name = lastSlash === -1 ? token : token.slice(lastSlash + 1);
     if (name !== "" && !name.endsWith("/") && /\.[A-Za-z0-9]+$/.test(name)) {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { parseClaudeTurn } from "../../src/core/claude-child-tools";
 import { toldEnd, type ChildTurn, type PiChildCall, type PiChildResult } from "../../src/core/cli-child-dialect";
-import { childMessages, EMPTY_CHILD_RECORD, isUnjudged, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord, type JudgedRun } from "../../src/core/cli-child-record";
+import { childMessages, EMPTY_CHILD_RECORD, isUnjudged, mayWrite, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord, type JudgedRun } from "../../src/core/cli-child-record";
 import { parsePiMessages, piTranscriptToolCalls, piWriteTargets } from "../../../pi/transcript-adapter";
 import { value } from "../fixtures/parse-result";
 
@@ -27,6 +27,25 @@ describe("the record of judged calls", () => {
     expect(unexpectedResult(record, result("a", "ok", false, "true"))).toContain("not the bash call");
     expect(unexpectedResult(ended(record, "a"), result("a"))).toContain("ended already");
     expect(unexpectedResult(withJudgement(EMPTY_CHILD_RECORD, call("a"), "no"), result("a"))).toContain("was allowed");
+  });
+});
+
+describe("mayWrite", () => {
+  const act = (toolName: string, input: Record<string, unknown> = { path: "/repo/.claude/specs/a.md", content: "x" }) => ({ toolName, input });
+  const judged = (toolName: string, refusal: string | null = null) => withJudgement(EMPTY_CHILD_RECORD, { type: "tool_call", toolCallId: "w", ...act(toolName) }, refusal);
+
+  it("holds for a write that was allowed and has not ended, and for that write alone", () => {
+    for (const tool of ["write", "edit"]) expect(mayWrite(judged(tool), act(tool))).toBe(true);
+    expect(mayWrite(EMPTY_CHILD_RECORD, act("write"))).toBe(false);
+    expect(mayWrite(judged("write", "not there"), act("write"))).toBe(false);
+    expect(mayWrite(judged("write"), act("edit"))).toBe(false);
+    expect(mayWrite(judged("write"), act("write", { path: "/repo/.claude/settings.json", content: "x" }))).toBe(false);
+    const done = withResult(judged("write"), { type: "tool_result", toolCallId: "w", ...act("write"), content: [], isError: false, details: undefined }, toldEnd(false, ""));
+    expect(mayWrite(done, act("write"))).toBe(false);
+  });
+
+  it("holds for no command, even one that was allowed: nothing says what else it would do", () => {
+    expect(mayWrite(allowed("a"), act("bash", { command: "npm test" }))).toBe(false);
   });
 });
 

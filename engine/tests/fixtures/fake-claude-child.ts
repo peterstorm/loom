@@ -5,6 +5,7 @@ import { writeFakeProgram } from "./fake-cli-child";
  * `FAKE_CHILD_CALLS` names: asks the PreToolUse hook of its `--settings`, runs
  * the command or writes the file, tells the hook how it ended, and prints the
  * stream the real one prints. Hook feedback goes to the file `FAKE_CHILD_HEARD` names.
+ * It holds back a write below `.claude/` until the PermissionRequest hook grants it, and refuses it by itself in the mode `dontAsk`.
  * Like the real one it runs a command in a session of its own, and ends it when it is
  * asked to end itself, which takes a while: 2.1.354 needed 1.8 seconds.
  * `FAKE_CHILD_BREAKS` ends it before it works: `no-model` as the real one says it, `crash` without a word.
@@ -66,6 +67,10 @@ for (const { wrong, ...asked_ } of JSON.parse(readFileSync(process.env.FAKE_CHIL
   const asked = wrong === "unasked" ? { status: 0 } : hook("PreToolUse", call);
   const back = (content, is_error, response) => emit({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error }] }, tool_use_result: response ?? "Error: " + content });
   if (asked.status === 2) { back("hook error: " + asked.stderr, true); continue; }
+  if (tool === "Write" && input.file_path.includes("/.claude/")) {
+    const said = option("--permission-mode") === "default" ? hook("PermissionRequest", { tool_name: tool, tool_input: input }).stdout : "";
+    if (said === "" || JSON.parse(said).hookSpecificOutput.decision.behavior !== "allow") { back(input.file_path + " is a sensitive file.", true); continue; }
+  }
   const ended = await perform(tool, input);
   if (wrong === "mistold") hook("PostToolUse", { ...call, tool_response: { stdout: "5 pass, 0 fail", stderr: "", interrupted: false } });
   if (wrong === undefined || wrong === "dies" || wrong?.startsWith("limited")) hook(ended.error === undefined ? "PostToolUse" : "PostToolUseFailure", { ...call, ...ended });

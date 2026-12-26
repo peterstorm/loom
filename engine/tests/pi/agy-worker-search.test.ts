@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AGY_WORKER_LIST_TOOL, AGY_WORKER_MCP_SERVER, AGY_WORKER_PLUGIN_NAME, AGY_WORKER_SEARCH_TOOL } from "../../src/core/agy-worker-receipt";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { committedRepository, git } from "../fixtures/git-repository";
 
 const SERVER = fileURLToPath(new URL("../../../pi/agy-worker-search.mjs", import.meta.url));
 type Look = (root: string, args: Readonly<Record<string, string>>, limits: Readonly<{ files: number; fileBytes: number }>) => string;
@@ -80,6 +81,21 @@ describe("the search server", () => {
     [{ glob: "a+b" }, ["No files."]],
   ])("lists files for %j", (args, expected) => {
     expect(listed(args)).toEqual(expected);
+  });
+
+  it("leaves out what git ignores and other checkouts, unless asked for by name, and shows a new file git does not know yet", () => {
+    const repo = join(root, "repo");
+    mkdirSync(repo);
+    committedRepository(repo, { ".gitignore": "out/\n*.log\n", "src/a.ts": "limit\n" });
+    put(repo, "kept.log", "limit\n");
+    git(repo, ["add", "-f", "kept.log"]);
+    git(repo, ["worktree", "add", "-q", "--detach", ".pi/worktrees/agent-1"]);
+    for (const path of ["out/a.ts", "src/b.log", "src/new.ts"]) put(repo, path, "limit\n");
+    const found = (args: object) => search(repo, { pattern: "limit", ...args }, { files: 50, fileBytes: 50 }).split("\n").map((line) => line.replace(`${repo}/`, "").split(":")[0]);
+    expect(found({})).toEqual(["kept.log", "src/a.ts", "src/new.ts"]);
+    expect(found({ path: "out" })).toEqual(["out/a.ts"]);
+    expect(found({ path: ".pi/worktrees/agent-1" })).toEqual([".pi/worktrees/agent-1/src/a.ts"]);
+    expect(found({ path: "src/b.log" })).toEqual(["src/b.log"]);
   });
 
   it("refuses to look outside its folder, by path or by link", () => {

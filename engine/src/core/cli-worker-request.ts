@@ -11,15 +11,20 @@
  * Work that writes goes only into an attempt's own worktree: there Loom's
  * extension judges each call (ADR-0184, ADR-0186), and what a run leaves behind
  * that does not count is thrown away with the folder. An Agent that runs commands
- * to read is judged the same way where a Pi child would work (ADR-0192).
+ * to read is judged the same way where a Pi child would work (ADR-0192), and so is
+ * one that writes its phase's document, which its write grant confines to the
+ * folder of that document (ADR-0196).
  */
 
 import { match } from "ts-pattern";
+import { agentRequiresInteractiveTransport } from "./agent-catalog-projections";
+import { artifactWriteRoots } from "./artifact-write-scope";
 import { isCliAnswerRole, issuedCliRefusal, type CliAnswerRole, type CliBackend, type JudgedWork } from "./cli-backend";
 import { projectOfAgentWorktree } from "./engine-owned-paths";
 import { parseEmissionDescriptor } from "./issued-emission-capability";
-import { resolveAgentPolicy, type AgentPolicy } from "./model-profiles";
+import { resolveAgentPolicy, type AgentPolicy, type LoomAgentName } from "./model-profiles";
 import type { ContextDigest } from "./orchestration-contract";
+import { holdsWriteGrant } from "./pi-write-grant-marker";
 import { REFUTATION_VERDICT_SCHEMA_V1 } from "./review-panel";
 import { VERIFICATION_RESULT_JSON_SCHEMA } from "./security-verification";
 import { parseIssuedTaskIdentity } from "./spawn-task-text";
@@ -50,6 +55,11 @@ const READ_ONLY_PI_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find",
 /** What an Agent may have besides, once each of its calls is judged. */
 const COMMAND_PI_TOOL = "bash";
 
+/** An Agent that names no tools has all of them. */
+const hasEveryTool = (tools: readonly string[] | null): tools is null | readonly [] => tools === null || tools.length === 0;
+
+const mayRunCommands = (tools: readonly string[] | null): boolean => hasEveryTool(tools) || tools.some((tool) => tool.toLowerCase() === COMMAND_PI_TOOL);
+
 const refused = (reason: string): CliRequest => Object.freeze({ kind: "refused", reason });
 
 /** Why an implementer cannot run in this place, or null when it can. */
@@ -58,22 +68,34 @@ function implementerRefusal(agent: string, place: CliPlace | null): string | nul
   return place.cwd !== null && projectOfAgentWorktree(place.cwd) === null ? `${agent} writes code, which ${place.backend} does only in an attempt's own worktree` : null;
 }
 
-/** Why a Loom Agent's own settlement needs more than this place can give, or null when it does not. */
-const settlementRefusal = ({ agent, kind }: AgentPolicy, place: CliPlace | null): string | null =>
-  match(kind)
-    .with({ kind: "impl" }, () => implementerRefusal(agent, place))
-    .with({ kind: "phase" }, ({ phase }) => phase === "decompose" ? null : `${agent} writes its phase's document, which needs a Pi child`)
-    .with({ kind: "arch-panel" }, { kind: "reviewer" }, { kind: "review-verifier" }, { kind: "spec-check" },
-      { kind: "security-verdict" }, { kind: "utility" }, () => null)
-    .exhaustive();
+/** Whether what the Agent leaves behind is a document: a phase's, or a panel's. */
+const writesDocument = (agent: LoomAgentName): boolean => artifactWriteRoots(agent) !== null;
+
+/** Why no program can write this Agent's document, or null when one can. */
+const authorRefusal = (agent: LoomAgentName): string | null =>
+  agentRequiresInteractiveTransport(agent) ? `${agent} asks the user questions, which needs a Pi session` : null;
+
+/** Why a Loom Agent's own settlement needs more than this place and task can give, or null when it does not. */
+function settlementRefusal({ agent, kind }: AgentPolicy<LoomAgentName>, task: string, place: CliPlace | null): string | null {
+  if (kind.kind === "impl") return implementerRefusal(agent, place);
+  if (!writesDocument(agent)) return null;
+  // Without a grant nothing would confine what it writes.
+  return authorRefusal(agent) ?? (holdsWriteGrant(task) ? null : `${agent} writes a document, and this task holds no permission of a Loom run to write one`);
+}
+
+/** The judged work a Loom Agent is started for when it writes, or null for one that leaves nothing behind. */
+function writingWork({ agent, kind }: AgentPolicy<LoomAgentName>, tools: readonly string[] | null): JudgedWork | null {
+  if (kind.kind === "impl") return "implement";
+  if (!writesDocument(agent)) return null;
+  return mayRunCommands(tools) ? "document" : "document-from-files";
+}
 
 /** A task judged by the tools of its Agent alone. `mustProve` is one whose answer does not settle it: what its commands print does. */
 function requestByTools(agent: string, tools: readonly string[] | null, mustProve: boolean): CliRequest {
-  // An Agent that names no tools has all of them.
-  if (tools === null || tools.length === 0) return refused(`${agent} may use every tool, and only an implementer writes on this backend`);
+  if (hasEveryTool(tools)) return refused(`${agent} may use every tool, and only a Loom Agent that is given a permission writes on this backend`);
   const other = tools.map((tool) => tool.toLowerCase()).filter((tool) => !READ_ONLY_PI_TOOLS.has(tool));
   const writing = other.filter((tool) => tool !== COMMAND_PI_TOOL);
-  if (writing.length > 0) return refused(`${agent} may use ${writing.join(", ")}, and only an implementer writes on this backend`);
+  if (writing.length > 0) return refused(`${agent} may use ${writing.join(", ")}, and only a Loom Agent that is given a permission writes on this backend`);
   if (other.length > 0) return Object.freeze({ kind: "judged", work: "read" });
   return mustProve ? refused(`${agent} must prove what it read, and may run no command that would`) : Object.freeze({ kind: "plain" });
 }
@@ -82,11 +104,12 @@ function requestByTools(agent: string, tools: readonly string[] | null, mustProv
 export function cliRequestOf({ agent, tools, task }: CliTask, place: CliPlace | null): CliRequest {
   const policy = resolveAgentPolicy(agent);
   if (policy.ok) {
-    const settlement = settlementRefusal(policy.value, place);
+    const settlement = settlementRefusal(policy.value, task, place);
     if (settlement !== null) return refused(settlement);
   }
   if (parseEmissionDescriptor(task).kind !== "absent") return refused("this request is answered through a Pi tool");
-  if (place !== null && policy.ok && policy.value.kind.kind === "impl") return Object.freeze({ kind: "judged", work: "implement" });
+  const work = policy.ok ? writingWork(policy.value, tools) : null;
+  if (work !== null) return Object.freeze({ kind: "judged", work });
   const identity = parseIssuedTaskIdentity(task);
   if (identity.kind === "malformed") return refused(identity.reason);
   if (identity.kind !== "unbound") {
@@ -101,15 +124,17 @@ export function cliRequestOf({ agent, tools, task }: CliTask, place: CliPlace | 
 /**
  * Why `backend` can never do the work this Agent is there for, or null when it
  * can: what an operator is told who has yet to start a task. A Loom Agent whose
- * work is issued is judged as an issued request is, any other by its tools.
+ * work is issued is judged as an issued request is, one that writes a document as if it
+ * had its permission, and any other by its tools.
  */
 export function usualCliRefusal({ agent, tools }: Omit<CliTask, "task">, backend: CliBackend): string | null {
   const policy = resolveAgentPolicy(agent);
   const isIssued = policy.ok && match(policy.value.kind)
-    .with({ kind: "impl" }, { kind: "phase" }, { kind: "utility" }, () => false)
-    .with({ kind: "arch-panel" }, { kind: "reviewer" }, { kind: "review-verifier" }, { kind: "spec-check" }, { kind: "security-verdict" }, () => true)
+    .with({ kind: "impl" }, { kind: "phase" }, { kind: "arch-panel" }, { kind: "utility" }, () => false)
+    .with({ kind: "reviewer" }, { kind: "review-verifier" }, { kind: "spec-check" }, { kind: "security-verdict" }, () => true)
     .exhaustive();
   if (isIssued) return issuedCliRefusal(policy.value.agent);
+  if (policy.ok && writesDocument(policy.value.agent)) return authorRefusal(policy.value.agent);
   const request = cliRequestOf({ agent, tools, task: "" }, { backend, cwd: null });
   return request.kind === "refused" ? request.reason : null;
 }

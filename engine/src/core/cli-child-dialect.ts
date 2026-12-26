@@ -10,7 +10,7 @@
 
 import { match } from "ts-pattern";
 import type { BashToolOutcome } from "../machine/harness-tool-call-types";
-import type { CliBackend } from "./cli-backend";
+import { WORK_ALLOWS, type CliBackend, type JudgedWork } from "./cli-backend";
 import type { DomainResult } from "./orchestration-contract/identity";
 import type { UnknownRecord } from "./plain-record";
 
@@ -41,9 +41,19 @@ export type EndedCall = Readonly<{
   answer: (judged: PiChildResult) => Readonly<{ answer: HookAnswer; told: string }>;
 }>;
 
-/** One hook payload: a call that is about to run, one that has ended, or neither. */
+/** A tool of Pi and what it is called with, before a call of it has an id. */
+export type PiChildAct = Pick<PiChildCall, "toolName" | "input">;
+
+/**
+ * The program asks whether it may do what one of its own rules holds back. It
+ * names no call, so `act` has to tell which one it means.
+ */
+export type AskedPermission = Readonly<{ act: PiChildAct; answer: (granted: boolean) => HookAnswer }>;
+
+/** One hook payload: a call that is about to run, a permission asked for it, one that has ended, or none of them. */
 export type HookReport =
   | Readonly<{ kind: "before"; call: DomainResult<PiChildCall, string> }>
+  | Readonly<{ kind: "permission"; asked: DomainResult<AskedPermission, string> }>
   | Readonly<{ kind: "after"; ended: DomainResult<EndedCall, string> }>
   | Readonly<{ kind: "unknown"; reason: string }>;
 
@@ -59,8 +69,14 @@ export type ChildTurn =
   | Readonly<{ kind: "assistant"; said: readonly Said[] }>
   | Readonly<{ kind: "returned"; results: readonly Returned[] }>;
 
-/** Whether a call is one of the tools only an implementer has. */
-export const isWritingCall = ({ toolName }: PiChildCall): boolean => toolName === "edit" || toolName === "write";
+const isWriting = ({ toolName }: PiChildAct): boolean => toolName === "edit" || toolName === "write";
+
+/** Why a call is none of `work`, or null when it is. The program was given no tool for it, and may make it all the same. */
+export function outsideWork(call: PiChildCall, work: JudgedWork): string | null {
+  const { writes, commands } = WORK_ALLOWS[work];
+  if (isWriting(call) && !writes) return "this Agent only reads";
+  return call.toolName === "bash" && !commands ? "this Agent runs no commands" : null;
+}
 
 export type ChildDialect = Readonly<{
   program: CliBackend;

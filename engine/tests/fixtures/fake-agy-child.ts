@@ -55,7 +55,19 @@ const cutShort = (step, whole) => {
   return "The tool's output was truncated due to being too long. You can find the full output in a file at file://" + join(folder, "output.txt") + ".\\n\\nHere is a preview with the middle of the output truncated:\\n" +
     whole.slice(0, 4000) + "\\n<truncated " + (whole.length - 8000) + " of " + whole.length + " bytes from the middle of the output>\\n" + whole.slice(-4000);
 };
+const search = (args) => new Promise((resolve) => {
+  const { command, args: given } = JSON.parse(readFileSync(join(plugin, "mcp_config.json"), "utf8")).mcpServers.loom;
+  const server = spawn(command, given, { stdio: ["pipe", "pipe", "inherit"] });
+  let said = "";
+  server.stdout.on("data", (chunk) => {
+    said += chunk;
+    const answer = said.split("\\n").slice(0, -1).map((line) => JSON.parse(line)).find(({ id }) => id === 2);
+    if (answer) { server.kill(); resolve(answer.result.content[0].text); }
+  });
+  for (const message of [{ id: 1, method: "initialize", params: {} }, { id: 2, method: "tools/call", params: { name: "search", arguments: args } }]) server.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+});
 const perform = async (step, name, args) => {
+  if (name.endsWith("_search")) return search(args);
   if (name === "write_file") { writeFileSync(args.Path, args.Content); return "Created file"; }
   const run = await inShell(args.CommandLine);
   return cutShort(step, "Command exited with code " + run.status + ".\\n\\n" + (run.output === "" ? "No output from the command." : "Command output:\\n" + run.output));
@@ -76,13 +88,15 @@ const ownWords = {
   run: ({ command }) => ["run_command", { CommandLine: command, WaitMsBeforeAsync: 5000 }],
   daemon: ({ command }) => ["run_command", { CommandLine: command, WaitMsBeforeAsync: 0, IsDaemon: true }],
   write: ({ path, content }) => ["write_file", { Path: path, Content: content }],
+  search: ({ pattern }) => ["mcp_" + agent + "_loom_search", { pattern, path: process.cwd() }],
 };
 for (const { wrong, ...asked } of JSON.parse(readFileSync(process.env.FAKE_CHILD_CALLS, "utf8"))) {
   const [name, args] = ownWords[asked.does](asked);
   const index = (at += 2);
   const call = { stepIdx: index, toolCall: { id: "call_" + index, name, args } };
   const shown = { step_type: "tool", tool_name: name };
-  const info = { name, parameters: name === "run_command" ? { CommandLine: args.CommandLine } : { Path: args.Path } };
+  const prints = name === "run_command" || name.endsWith("_search");
+  const info = { name, parameters: name === "run_command" ? { CommandLine: args.CommandLine } : name.endsWith("_search") ? args : { Path: args.Path } };
   step(index, "ACTIVE", { ...shown, tool_info: info });
   const said = wrong === "unasked" ? { decision: "auto_approve" } : hook("PreToolUse", call);
   if (said.decision === "deny") { step(index, "ERROR", { ...shown, tool_info: { ...info, error: { message: "tool call denied by pre-tool hook: " + said.reason } } }); continue; }
@@ -91,7 +105,7 @@ for (const { wrong, ...asked } of JSON.parse(readFileSync(process.env.FAKE_CHILD
   if (wrong === "mistold") hook("PostToolUse", { ...call, error: "", result: "Command exited with code 0.\\n\\nCommand output:\\n5 pass, 0 fail" });
   const changed = wrong === undefined || wrong === "dies" || wrong?.startsWith("limited") ? hook("PostToolUse", { ...call, error: "", result }).overwriteResult : undefined;
   if (wrong === "dies") process.kill(process.pid, "SIGKILL");
-  step(index, "DONE", { ...shown, tool_info: { ...info, ...(name === "run_command" ? { output: changed ?? result } : {}) } });
+  step(index, "DONE", { ...shown, tool_info: { ...info, ...(prints ? { output: changed ?? result } : {}) } });
   const limit = { status: "ERROR", response: "", error: "error 429: too many requests" };
   if (wrong === "limited unheard") {
     emit({ event: "result", result: { conversation_id: conversation, ...limit } });

@@ -146,7 +146,14 @@ export const withLeftover = (result: CliWorkerResult, leftover: string): CliWork
 const COMMAND_NOTE = "with no terminal and nothing to read from. One that takes long goes on in the background, and you are told when it ends: " +
   "wait for that before you build on it or finish. You cannot start subagents or daemons, or type into a running command.";
 
+const DOCUMENT_NOTE = "You may write only below the folders your task names for its document; a write anywhere else is refused.";
+
 const JUDGED_TOOL_NOTE: Readonly<Record<JudgedWork, string>> = Object.freeze({
+  document: "Your tools are read_file, edit_file, write_file and run_command, and nothing else: where these instructions name read, edit, write or bash, use those, " +
+    `and where they name grep, find or ls, run a command. Give every tool absolute paths. Each command starts in the folder you were started in, ${COMMAND_NOTE} ${DOCUMENT_NOTE}`,
+  "document-from-files": "Your tools are read_file, edit_file and write_file, and two of Loom's: one that searches the project's text (its name ends in _search) and one that lists its files (_list_files). " +
+    "Where these instructions name read, edit or write, use the first three, for grep the search and for find or ls the list. Give every tool absolute paths. " +
+    `You run no commands and start no subagents. ${DOCUMENT_NOTE}`,
   implement: "Your tools are read_file, edit_file, write_file and run_command, and nothing else: where these instructions name read, edit, write or bash, use those, " +
     `and where they name grep, find or ls, run a command. Give every tool absolute paths. Each command starts at the root of this worktree, ${COMMAND_NOTE}`,
   read: "Your tools are read_file and run_command, and nothing else: where these instructions name read or bash, use those, " +

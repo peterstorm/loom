@@ -10,8 +10,9 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ChildDialect, EndedCall, HookAnswer, PiChildCall, PiChildResult } from "../engine/src/core/cli-child-dialect";
-import { EMPTY_CHILD_RECORD, isUnjudged, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord } from "../engine/src/core/cli-child-record";
+import { match } from "ts-pattern";
+import type { AskedPermission, ChildDialect, EndedCall, HookAnswer, PiChildCall, PiChildResult } from "../engine/src/core/cli-child-dialect";
+import { EMPTY_CHILD_RECORD, isUnjudged, mayWrite, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord } from "../engine/src/core/cli-child-record";
 import type { DomainResult } from "../engine/src/core/orchestration-contract/identity";
 import { quoteShellArgument } from "../engine/src/core/shell-quoting";
 import { describeCause } from "../engine/src/utils/describe-cause";
@@ -70,6 +71,9 @@ function judging(judge: ChildJudge, dialect: ChildDialect): Judging {
     return refusal === null ? dialect.allow : dialect.refuse(refusal);
   };
 
+  const permission = (asked: DomainResult<AskedPermission, string>): HookAnswer =>
+    asked.ok ? asked.value.answer(mayWrite(record, asked.value.act)) : dialect.refuse(asked.error);
+
   const after = async (ended: DomainResult<EndedCall, string>): Promise<HookAnswer> => {
     // Asked before the extension hears of it: a result nobody was waiting for must leave no evidence.
     const fault = ended.ok ? unexpectedResult(record, ended.value.result) : ended.error;
@@ -85,8 +89,12 @@ function judging(judge: ChildJudge, dialect: ChildDialect): Judging {
 
   const answerOne = async (payload: unknown): Promise<HookAnswer> => {
     const report = dialect.read(payload);
-    if (report.kind === "before") return before(report.call);
-    return report.kind === "after" ? after(report.ended) : dialect.refuse(report.reason);
+    return match(report)
+      .with({ kind: "before" }, ({ call }) => before(call))
+      .with({ kind: "permission" }, ({ asked }) => permission(asked))
+      .with({ kind: "after" }, ({ ended }) => after(ended))
+      .with({ kind: "unknown" }, ({ reason }) => dialect.refuse(reason))
+      .exhaustive();
   };
 
   let turn: Promise<unknown> = Promise.resolve();
