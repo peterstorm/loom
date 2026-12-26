@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseSessionBackends } from "../../src/core/session-backends";
 import fc from "fast-check";
 import {
   classifyModelRef,
@@ -10,11 +11,11 @@ import {
   providersToObserve,
   unmatchablePatternReason,
   type EffectivePiBinding,
-  type ModelRef,
   type ModelRoutingConfig,
   type RoutingWorkload,
   type ServedModels,
 } from "../../src/core/model-routing";
+import type { ModelRef } from "../../src/core/model-reference";
 import { NO_BACKEND_OBSERVATION } from "../../src/core/backend-availability";
 import { AGENT_POLICIES, type PiBinding } from "../../src/core/model-profiles";
 
@@ -51,7 +52,7 @@ const qwenRef: ModelRef = { provider: "desktop-vllm", model: "qwen3.8-27b" };
 const codexRef: ModelRef = { provider: "openai-codex", model: "gpt-5.6-sol" };
 
 /** The child the resolver tests route when the rule under test names none. */
-const REVIEWER: RoutingWorkload = { workload: "subagent", profile: "general-review", agent: "code-reviewer", cliRefusal: null };
+const REVIEWER: RoutingWorkload = { workload: "subagent", profile: "general-review", agent: "code-reviewer", work: "review", cliRefusal: null };
 
 /** The routed binding for a ref-only parent; a routing refusal fails the test. */
 function routed(
@@ -302,6 +303,7 @@ describe("resolveEffectivePiBinding", () => {
       workload: "subagent",
       profile: "general-review",
       agent: "code-reviewer",
+      work: "review",
       cliRefusal: null,
     }).model).toBe("glm-5.3-flash-exl3-k4-vision-mtp");
   });
@@ -472,6 +474,33 @@ describe("served routing targets", () => {
       expect(providersToObserve(config, codexRef)).toEqual({ served: ["desktop-vllm"], logins: ["agy", "openai-codex"] });
       expect(providersToObserve(config, qwenRef)).toEqual({ served: [], logins: [] });
     });
+
+    it("adds every chosen backend, and the single routes a choice may fall back to", () => {
+      const config = parse({
+        ...servedConfigRaw,
+        targets: {
+          local: { served: "desktop-vllm" },
+          gemini: { model: "agy/gemini-helium", thinkingLevel: "high" },
+          pinned: { model: "claude/opus", thinkingLevel: "high" },
+          list: { firstAvailable: ["gemini"] },
+        },
+        rules: [
+          { id: "cloud", when: { parentClass: "cloud" }, use: { kind: "parent" } },
+          { id: "cloud-worker", when: { parentClass: "cloud", agent: "worker" }, use: { kind: "named", target: "pinned" } },
+          { id: "cloud-scout", when: { parentClass: "cloud", agent: "scout" }, use: { kind: "declared" } },
+          { id: "local", when: { parentClass: "local" }, use: { kind: "named", target: "list" } },
+        ],
+      });
+      const choice = (over: object) => parseSessionBackends(JSON.stringify({ off: [], everything: null, work: {}, agents: {}, ...over }));
+      const row = (...backends: unknown[]) => ({ only: true, backends });
+      expect(providersToObserve(config, codexRef)).toEqual({ served: [], logins: [] });
+      expect(providersToObserve(config, codexRef, choice({ off: ["gemini"] }))).toEqual({ served: [], logins: ["claude", "openai-codex"] });
+      expect(providersToObserve(config, codexRef, choice({
+        everything: row("local", "missing", "list"),
+        work: { review: row("gemini") },
+        agents: { scout: row({ model: "github-copilot/gpt", thinkingLevel: "high" }, "parent") },
+      }))).toEqual({ served: ["desktop-vllm"], logins: ["agy", "claude", "github-copilot", "openai-codex"] });
+    });
   });
 
   describe("resolution", () => {
@@ -488,7 +517,7 @@ describe("served routing targets", () => {
 
     it("lets a more specific rule keep the parent instead of the served target", () => {
       const parent: EffectivePiBinding = { ...codexRef, thinking: "high" };
-      expect(fromParent(declared, parent, servedConfig, { workload: "subagent", profile: "none", agent: "worker", cliRefusal: null }, warmind)).toEqual(parent);
+      expect(fromParent(declared, parent, servedConfig, { workload: "subagent", profile: "none", agent: "worker", work: "implement", cliRefusal: null }, warmind)).toEqual(parent);
     });
 
     it("needs no probe for a parent whose deciding rule names no served target", () => {
@@ -593,6 +622,56 @@ describe("a CLI backend that cannot do the child's work", () => {
     const only = { model: "claude/claude-opus-5-6", thinkingLevel: "high" };
     expect(route(only, REFUSAL)).toMatchObject({ ok: false, error: { kind: "backend-unfit", provider: "claude", message: expect.stringContaining(REFUSAL) } });
     expect(route(only, null)).toMatchObject({ ok: true, value: { provider: "claude" } });
+  });
+});
+
+describe("a choice made with /backends", () => {
+  const config = parse({
+    schemaVersion: 1, defaultClass: "cloud", modelClasses: { local: ["desktop-vllm/*"] },
+    targets: { gemini: { model: "google/helium", thinkingLevel: "low" } },
+    rules: [{ id: "cloud-reviews", when: { parentClass: "cloud", agent: "comment-analyzer" }, use: { kind: "declared" } }],
+  });
+  const launch = (choice: object, workload: Partial<RoutingWorkload> = {}, parentRef: ModelRef | null = codexRef) => resolveEffectivePiBinding(declared, {
+    config, parentRef, served: {},
+    backends: { logins: { google: true, "openai-codex": true, "github-copilot": true }, outages: {}, session: parseSessionBackends(JSON.stringify({ off: [], everything: null, work: {}, agents: {}, ...choice })) },
+  }, { ...REVIEWER, ...workload });
+  const only = (...backends: unknown[]) => ({ everything: { only: true, backends } });
+
+  it("runs a model at the level chosen for it, a target at its own, and the parent at the session's", () => {
+    expect(launch(only({ model: "github-copilot/gpt", thinkingLevel: "xhigh" }))).toEqual({ ok: true, value: { provider: "github-copilot", model: "gpt", thinking: "xhigh" } });
+    expect(launch(only("gemini"))).toEqual({ ok: true, value: { provider: "google", model: "helium", thinking: "low" } });
+    expect(launch(only("parent"))).toEqual({ ok: true, value: { ...codexRef, thinking: declared.thinking } });
+  });
+
+  it("applies where no rule matches, and where a rule keeps the declared model", () => {
+    for (const agent of ["code-reviewer", "comment-analyzer"]) expect(launch(only("gemini"), { agent })).toMatchObject({ ok: true, value: { provider: "google" } });
+  });
+
+  it("switching a backend off leaves a child alone that has no list to take it from", () => {
+    for (const agent of ["code-reviewer", "comment-analyzer"]) expect(launch({ off: ["gemini"] }, { agent })).toMatchObject({ ok: true, value: { model: declared.model } });
+  });
+
+  it("switching off a name the config does not know takes no chosen model with it", () => {
+    const chosen = only({ model: "github-copilot/gpt", thinkingLevel: "high" });
+    expect(launch({ off: ["missing"], ...chosen })).toMatchObject({ ok: true, value: { provider: "github-copilot", model: "gpt" } });
+  });
+
+  it("needs a parent to route from", () => {
+    expect(launch(only("gemini"), {}, null)).toMatchObject({ ok: true, value: { model: declared.model } });
+  });
+
+  it("says that /backends decided, what was tried and why each could not be used", () => {
+    expect(launch({ off: ["parent"], ...only("missing", "parent", { model: "xai/grok", thinkingLevel: "high" }) })).toEqual({ ok: false, error: {
+      kind: "no-backend-available", ruleId: "none", target: "/backends",
+      skipped: [
+        { entry: "missing", reason: "the routing config names no such backend" },
+        { entry: "parent", reason: "switched off for this session" },
+        { entry: "xai/grok", reason: "Pi has no saved login for provider 'xai'" },
+      ],
+      message: "/backends decides what agent code-reviewer may use, and none of its backends is available: missing: the routing config names no such backend; " +
+        "parent: switched off for this session; xai/grok: Pi has no saved login for provider 'xai'",
+    } });
+    expect(launch(only("missing"), { agent: "comment-analyzer" })).toMatchObject({ ok: false, error: { ruleId: "cloud-reviews" } });
   });
 });
 

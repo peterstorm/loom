@@ -27,7 +27,7 @@
 
 import { match } from "ts-pattern";
 import { DESKTOP_VLLM_ROUTE, type LoomAgentName } from "./model-profiles";
-import type { ModelRef } from "./model-routing";
+import type { ModelRef } from "./model-reference";
 import { producerKindsOfAgent, type PayloadProducerKindName } from "./agent-catalog-projections";
 import type { PiSpawnItem } from "./pi-spawn-input";
 import {

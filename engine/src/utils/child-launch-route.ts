@@ -22,7 +22,8 @@
  * decides at its own boundary what a refusal means.
  */
 
-import { resolveAgentLaunchBinding, type LaunchBindingResult, type ModelRef } from "../core/model-routing";
+import { resolveAgentLaunchBinding, type LaunchBindingResult } from "../core/model-routing";
+import type { ModelRef } from "../core/model-reference";
 import { buildPiRoutingContext } from "./model-routing-context";
 
 /** The route a child launches on, or why it cannot be resolved (its profile, or its routing). */

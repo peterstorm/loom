@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { lowerAgentToolsForPi } from "./agent-tools";
 import { canonicalRecord, type DomainResult } from "./orchestration-contract";
+import type { WorkKind } from "./model-profiles";
 
 /**
  * Why a harness resource could not be rendered.
@@ -68,6 +69,7 @@ export function renderPiAgentResource(
   exactModel: string,
   packageRoot: string,
   skills: readonly PreloadedSkill[],
+  work: WorkKind,
 ): DomainResult<string, HarnessResourceError> {
   const tooled = lowerAgentToolsForPi(sourceAgent);
   if (!tooled.ok) return rejected(tooled.error.message);
@@ -77,7 +79,7 @@ export function renderPiAgentResource(
   if (!binding.ok) return binding;
   const withBinding = tooled.value.replace(
     modelLine,
-    `model: ${exactModel}\nloom-package-root: ${binding.value}`,
+    `model: ${exactModel}\nwork: ${work}\nloom-package-root: ${binding.value}`,
   );
   const preloaded = skills.map(({ name, content }) => [
     "",

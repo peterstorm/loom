@@ -17,7 +17,8 @@
 
 import { match } from "ts-pattern";
 import { piModelPattern, recordedProfileBindings, type PiBinding, type PolicyError, type RecordedLlmProfileId } from "./model-profiles";
-import { resolveAgentLaunchBinding, type EffectivePiBinding, type ModelRef, type PiRoutingContext, type RoutingPolicyError } from "./model-routing";
+import { resolveAgentLaunchBinding, type EffectivePiBinding, type PiRoutingContext, type RoutingPolicyError } from "./model-routing";
+import type { ModelRef } from "./model-reference";
 import type { AgentRequestAuthority } from "./orchestration-contract";
 import { samePiBinding } from "./orchestration-contract/roster";
 

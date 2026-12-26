@@ -9,7 +9,7 @@
  */
 
 import { isCliBackend, type CliBackend } from "../engine/src/core/cli-backend";
-import { cliRequestOf, type CliPlace, type CliTask } from "../engine/src/core/cli-worker-request";
+import { cliRequestOf, usualCliRefusal, type CliPlace, type CliTask } from "../engine/src/core/cli-worker-request";
 import { isRecord } from "../engine/src/core/plain-record";
 import type { CliWorkerResult } from "../engine/src/core/worker-result";
 import { isCliSignedIn, programPath } from "../engine/src/utils/cli-login";
@@ -24,6 +24,8 @@ export type CliWorkerPort = Readonly<{
   signedIn: (provider: string) => boolean;
   /** Why the backend cannot do this task there, or null when it can. A launcher that names no place gets the answer that holds for every one. */
   refusal: (task: CliTask, place?: CliPlace) => string | null;
+  /** Why the backend can never do what this Agent is there for, or null when it can, with the best place for it. */
+  usualRefusal: (agent: Omit<CliTask, "task">, backend: CliBackend) => string | null;
   /** Always resolves; a failure is a result. */
   run: (request: CliWorkerRequest) => Promise<CliWorkerResult>;
 }>;
@@ -41,6 +43,7 @@ const PORT: CliWorkerPort = Object.freeze({
     if (request.kind === "refused") return request.reason;
     return request.kind === "implementer" ? implementerObstacle(request.backend) : null;
   },
+  usualRefusal: usualCliRefusal,
   run: (request) => runCliWorker(request),
 });
 

@@ -14,7 +14,7 @@
  */
 
 import { match } from "ts-pattern";
-import { answerIsNotEnough, isCliAnswerRole, type CliAnswerRole, type CliBackend } from "./cli-backend";
+import { answerIsNotEnough, isCliAnswerRole, issuedCliRefusal, type CliAnswerRole, type CliBackend } from "./cli-backend";
 import { projectOfAgentWorktree } from "./engine-owned-paths";
 import { parseEmissionDescriptor } from "./issued-emission-capability";
 import { resolveAgentPolicy, type AgentPolicy } from "./model-profiles";
@@ -33,8 +33,8 @@ export type IssuedCliTaskIdentity = Extract<ReturnType<typeof parseIssuedTaskIde
 /** The Agent and task a launch is about to start; `tools` is what its definition declares, null when it declares none. */
 export type CliTask = Readonly<{ agent: string; tools: readonly string[] | null; task: string }>;
 
-/** The backend a task would run on, and the folder it would work in. */
-export type CliPlace = Readonly<{ backend: CliBackend; cwd: string }>;
+/** The backend a task would run on, and the folder it would work in; null is the best one for it, an attempt's own worktree. */
+export type CliPlace = Readonly<{ backend: CliBackend; cwd: string | null }>;
 
 /** A task a CLI worker can do as it stands, an implementer's, an issued one whose answer must fit `answerSchema`, or why it can do none of them. */
 export type CliRequest =
@@ -51,7 +51,7 @@ const refused = (reason: string): CliRequest => Object.freeze({ kind: "refused",
 /** Why an implementer cannot run in this place, or null when it can. */
 function implementerRefusal(agent: string, place: CliPlace | null): string | null {
   if (place === null) return `${agent} writes code, which needs a Pi child`;
-  return projectOfAgentWorktree(place.cwd) === null ? `${agent} writes code, which ${place.backend} does only in an attempt's own worktree` : null;
+  return place.cwd !== null && projectOfAgentWorktree(place.cwd) === null ? `${agent} writes code, which ${place.backend} does only in an attempt's own worktree` : null;
 }
 
 /** Why a Loom Agent's own settlement needs more than this place can give, or null when it does not. */
@@ -83,4 +83,20 @@ export function cliRequestOf({ agent, tools, task }: CliTask, place: CliPlace | 
   if (tools === null || tools.length === 0) return refused(`${agent} may use every tool, and this backend only reads`);
   const other = tools.filter((tool) => !READ_ONLY_PI_TOOLS.has(tool.toLowerCase()));
   return other.length === 0 ? Object.freeze({ kind: "plain" }) : refused(`${agent} may use ${other.join(", ")}, and this backend only reads`);
+}
+
+/**
+ * Why `backend` can never do the work this Agent is there for, or null when it
+ * can: what an operator is told who has yet to start a task. A Loom Agent whose
+ * work is issued is judged as an issued request is, any other by its tools.
+ */
+export function usualCliRefusal({ agent, tools }: Omit<CliTask, "task">, backend: CliBackend): string | null {
+  const policy = resolveAgentPolicy(agent);
+  const isIssued = policy.ok && match(policy.value.kind)
+    .with({ kind: "impl" }, { kind: "phase" }, { kind: "utility" }, () => false)
+    .with({ kind: "arch-panel" }, { kind: "reviewer" }, { kind: "review-verifier" }, { kind: "spec-check" }, { kind: "security-verdict" }, () => true)
+    .exhaustive();
+  if (isIssued) return issuedCliRefusal(policy.value.agent);
+  const request = cliRequestOf({ agent, tools, task: "" }, { backend, cwd: null });
+  return request.kind === "refused" ? request.reason : null;
 }
