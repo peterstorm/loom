@@ -171,7 +171,7 @@ import {
 } from "./shell-directory-moves";
 import { MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
-import { leadingDotPolicyOf, referencesPattern, staticSpelling, type LeadingDotPolicy } from "./shell-match-views";
+import { leadingDotPolicyOf, readingBudget, referencesPattern, staticSpelling, type LeadingDotPolicy } from "./shell-match-views";
 import { CONTINUE, lexShellQuotes, type ShellQuoteToken } from "./shell-quoting";
 
 /** The helpers whose own segment may write guarded state (never a protected
@@ -305,11 +305,11 @@ const soleHelperInvocation = (chain: readonly PlacedSegment[]): chain is readonl
  * backtick, backslash or substitution output. Bash never expands a pattern
  * inside quotes, and the engine parses its own arguments and hands none to a
  * shell, so such a word is the literal it spells: `--remove-file 'scripts/*'`
- * is the entry `scripts/*`, judged like the plain `--remove-file scripts/x`. Every other reading is unchanged: an unquoted
- * glob, a quoted pattern handed to any other command (`bash -c`, `find -path`,
- * a Git pathspec, each of which expands it itself) or piped on from the
- * helper, a substitution, and a literal guarded spelling
- * (`'.claude/state/x'`, still matched as written). Position preserving, one
+ * is the entry `scripts/*`, judged like the plain `--remove-file scripts/x`.
+ * Every other reading is unchanged: an unquoted glob, a quoted pattern handed to
+ * any other command (`bash -c`, `find -path`, a Git pathspec, each of which
+ * expands it itself) or piped on from the helper, a substitution, and a literal
+ * guarded spelling (`'.claude/state/x'`, still matched as written). Position preserving, one
  * code unit for one, so segment spans keep their offsets.
  */
 export function inertHelperPatterns(text: string): string {
@@ -379,10 +379,11 @@ export function guardScope(
   const protectedPattern = new RegExp(protectedDirs.map(escapeRegExp).join("|"));
   const guardedSegments = guardedDirs.map(toSegments);
   const protectedSegments = protectedDirs.map(toSegments);
+  const budget = readingBudget();
   const insideSubagentDir = wordParts(`${locations.subagentDir}/`);
   return {
-    guardedState: (text) => referencesPattern(text, statePattern, guardedSegments, policy),
-    protectedDir: (text) => referencesPattern(text, protectedPattern, protectedSegments, policy),
+    guardedState: (text) => referencesPattern(text, statePattern, guardedSegments, policy, budget),
+    protectedDir: (text) => referencesPattern(text, protectedPattern, protectedSegments, policy, budget),
     ancestorOfGuarded: (path) => guardedSegments.some((dir) => endsWithLeadingPart(toSegments(path), dir)),
     protectedPlaceholder: (output) => [...insideSubagentDir, output],
   };

@@ -33,23 +33,32 @@ That was wrong in both directions.
 **`braceWords` finds every word that brace expansion can make of a view, and each word is matched by itself.**
 
 - **Where a group ends is bash's rule.** It ends at the first `}` of its own level with a comma, or a `..`, of that level
-  before it. An earlier `}` is text (`{x},te}` is `x}` and `te`). A `{` that opens neither a list nor a sequence is text, and
-  the groups after it are read as if it were not there. Only what follows a `{` decides this.
-- **A blank is read both ways.** Within a group it may have been quoted, so the group goes on. A word may also begin after it,
-  whose groups owe nothing to the braces before it: `{x .claude/sta{b},te}` names `.claude/state`. A `{}` that begins a word is
-  text in bash, so a reading begins after that too.
+  before it, and an earlier `}` is text. A `{` that opens neither a list nor a sequence is text, and the groups after it are
+  read as if it were not there. Only what follows a `{` decides this.
+- **What was quoted is read both ways.** A view no longer shows quotes, and the text may be another shell's program. So a view
+  with braces or a bracket is made twice: once as before, and once with each quoted brace, comma and blank marked as the text
+  it is to this shell. The word normalizer writes the mark, since it alone knows the quotes.
+- **A word may begin inside what looks like a group:** after a blank, after a metacharacter, and after a `{}`, which bash reads
+  as text where it begins a word. Such a word is read by itself too when the braces before it may hide what it names: when
+  they take the `}` of a group in it, or cut it at a comma that a bracket class or a parent segment reaches over. Reading every
+  such word would refuse a line of JSON: a word that begins in one object runs on through the objects after it.
 - **A range too long to count through is the glob `[-0-9]*`**, which matches every number in it.
-- **Two bounds fail closed.** One word may have 256 spellings. One view may be spelled out in 32 million characters, a word
-  counting 32 more, so that a guard is never still reading when its hook is ended.
+- **Two bounds fail closed.** The choices of groups in one word may multiply to 256. And one decision may spell out 128 million
+  characters over all the texts it reads, a budget that every view spends from, so that neither brace groups nor optional
+  parameters can keep the guard reading until its hook is ended.
 - **A configured directory whose name holds a blank** is matched against the text as one word, as before.
 
+Three spellings near this one were open as well, and are read now: the backslash that a letter sequence passes, a bracket class
+that holds a `[`, and a path with many parent segments, which took a time that grew with the square of its length.
+
 ## Consequences
-- Allowed now: a script, or a list of paths, whose groups stand in separate words. On 44,222 real command lines the change
-  freed 127, each refused for the size of its expansion alone. One was newly refused, and it spells a guarded path in nested
-  braces. None of 176,887 met the new bounds.
-- Blocked now: a guarded name completed by a group inside braces that are no group, by a group that ends at a later `}`, or by
-  a group that an earlier word's `{` took the end from.
-- Still refused: one word with more than 256 spellings, such as a script written without a single blank.
+- Allowed now: a script, or a list of paths, whose groups stand in separate words. On 88,444 real command lines the change
+  freed 230, each refused for the size of its expansion alone. It refused one that was allowed, which spells a guarded path in
+  nested braces. The heaviest spent a ninth of the budget.
+- Blocked now: a guarded name completed by a group inside braces that are no group, by a group that ends at a later `}` or
+  holds a quoted brace, or by a group that an earlier word's `{` took the end from.
+- Refused: one word whose groups multiply past 256, such as a script written without a single blank. A few of these were
+  allowed before, where braces that are no group hid the groups in them. None of 176,887 real command lines is one.
 - `rescope-task --remove-file` with unquoted globs over unguarded paths is allowed: the reason it was refused was the size of
   its lists.
 - The guard differential golden moved on 13 commands. 9 went from allow to block, each with `.claude/{state,x}` in a function
