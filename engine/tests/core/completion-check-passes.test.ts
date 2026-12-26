@@ -14,6 +14,7 @@ import {
   type JudgedSuite,
 } from "../../src/core/completion-check-passes";
 import {
+  checkAuthorityFailures,
   createAuthorizedWaveCompletionSuite,
   parseCompletionCheckId,
   parseCompletionCheckResult,
@@ -22,7 +23,7 @@ import {
 } from "../../src/core/completion-suite";
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
 import { evaluateAsRecorded, greenCompletionSuiteResult } from "../fixtures/completion-suite-evaluation";
-import { narrowed, present, value } from "../fixtures/parse-result";
+import { present, value } from "../fixtures/parse-result";
 import type { AcceptanceContract } from "../../src/core/acceptance-contract";
 
 const digestOf = (letter: string) => value(parseArtifactDigest(letter.repeat(64)));
@@ -57,12 +58,11 @@ const passed = (checkId: string, report: object = { kind: "not-required" }, over
     checkId, scope: "wave", outcome: { kind: "observed", exitCode: 0, timedOut: false, signal: null, report }, ...overrides,
   }));
 const PRODUCED = { kind: "produced", path: REPORT, digest: digestOf("f"), byteLength: 3 };
-const ACCEPTED = narrowed("a green suite", evaluateAsRecorded(SUITE, greenCompletionSuiteResult(SUITE, { digest: digestOf("f"), byteLength: 3 })),
-  (evaluation): evaluation is Extract<CompletionSuiteEvaluation, { kind: "accepted" }> => evaluation.kind === "accepted");
+const GREEN_SUITE = evaluateAsRecorded(SUITE, greenCompletionSuiteResult(SUITE, { digest: digestOf("f"), byteLength: 3 }));
 
 const judged = (overrides: Partial<JudgedSuite> = {}): JudgedSuite => ({
   runId: RUN, inputs: [quiet, slow], results: [passed("project:quiet"), passed("project:slow", PRODUCED)],
-  evaluation: ACCEPTED, classLevel: [], ...overrides,
+  evaluation: GREEN_SUITE, classLevel: [], ...overrides,
 });
 const recorded = (suite: JudgedSuite) => passesAfter(suite).map(({ checkId }) => checkId);
 const BOTH = passesAfter(judged());
@@ -169,7 +169,38 @@ describe("answeredResults: the checks a suite need not run", () => {
   });
 });
 
+describe("a result the suite did not authorize", () => {
+  const OTHER = { ...PRODUCED, path: ".loom/completion-reports/other.xml" };
+  const green = greenCompletionSuiteResult(SUITE, { digest: digestOf("f"), byteLength: 3 });
+  const greenChecks = green.checks as CompletionCheckResult[];
+  const withCheck = (result: CompletionCheckResult) => greenChecks.map((check) => check.checkId === result.checkId ? result : check);
+
+  it.each<[string, readonly CompletionCheckResult[], object]>([
+    ["a check of Task scope", withCheck(passed("project:plain", undefined, { scope: "task" })),
+      { kind: "wrong-check-scope", checkId: "project:plain", actualScope: "task" }],
+    ["a surplus check besides the full roster", [...greenChecks, passed("project:surplus")],
+      { kind: "surplus-check-results", checkIds: ["project:surplus"] }],
+    ["a report at another path", withCheck(passed("project:slow", OTHER)),
+      { kind: "report-policy-mismatch", checkId: "project:slow", expected: SLOW.reportPolicy, actual: OTHER }],
+  ])("is rejected for %s, and for nothing else", (_label, checks, failure) => {
+    expect(evaluateAsRecorded(SUITE, { ...green, checks })).toEqual({ kind: "rejected", cause: "authority", authorityFailures: [failure] });
+  });
+
+  it("names the scope, then the reuse, then the report of a check wrong in all three", () => {
+    const plain = present("project:plain", SUITE.checks.find(({ checkId }) => checkId === "project:plain"));
+    const result = passed("project:plain", OTHER, { scope: "task", reusedFrom: EARLIER });
+    expect(checkAuthorityFailures(plain, result)).toEqual([
+      { kind: "wrong-check-scope", checkId: "project:plain", actualScope: "task" },
+      { kind: "unauthorized-reuse", checkId: "project:plain" },
+      { kind: "report-policy-mismatch", checkId: "project:plain", expected: { kind: "not-required" }, actual: OTHER },
+    ]);
+  });
+});
+
 describe("passesAfter: what a suite leaves recorded", () => {
+  it("takes a green suite as accepted", () => {
+    expect(GREEN_SUITE.kind).toBe("accepted");
+  });
   it("records each reusable check's clean pass, and keeps the run that earned a reused one", () => {
     expect(BOTH).toEqual([
       expect.objectContaining({ checkId: "project:quiet", inputDigest: digestOf("d"), runId: RUN, report: { kind: "not-required" } }),

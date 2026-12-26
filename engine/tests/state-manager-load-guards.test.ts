@@ -1000,6 +1000,36 @@ describe("parseTaskGraph protected completion authority", () => {
     }
   });
 
+  const ROSTER_CONFLICT = "active_wave_completion_suite checks must exactly match the verification_manifest roster";
+  const REPORT_CONFLICT = "active_wave_completion_suite check project:test is not one its manifest check authorizes: report-policy-mismatch";
+  const PASS = { kind: "observed", exitCode: 0, timedOut: false, signal: null };
+  const OTHER_REPORT = { kind: "produced", path: ".loom/completion-reports/other.json", digest: DIGEST("c"), byteLength: 1 };
+  const REPORT_PATH = ".loom/completion-reports/completion.json";
+  const UNSUCCESSFUL = "active_wave_completion_suite: acceptedReceipt.checks check project:test is not a successful completion result";
+  it.each<[string, boolean, (check: object) => readonly object[], string]>([
+    ["one check fewer", true, () => [], ROSTER_CONFLICT],
+    ["another check in its place", true, (check) => [{ ...check, checkId: "project:other" }], ROSTER_CONFLICT],
+    ["a required report left out", true, (check) => [{ ...check, outcome: { ...PASS, report: { kind: "not-required" } } }], REPORT_CONFLICT],
+    ["a report at another path", true, (check) => [{ ...check, outcome: { ...PASS, report: OTHER_REPORT } }], REPORT_CONFLICT],
+    ["a report none was asked for", false, (check) => [{ ...check, outcome: { ...PASS, report: OTHER_REPORT } }], REPORT_CONFLICT],
+    ["a check of Task scope", true, (check) => [{ ...check, scope: "task" }],
+      "active_wave_completion_suite: acceptedReceipt.checks check project:test must have wave scope"],
+    ["a check that never started", true, (check) => [{ ...check, outcome: { kind: "spawn-failed", message: "ENOENT" } }],
+      "active_wave_completion_suite: acceptedReceipt.checks check project:test must have an observed successful outcome"],
+    ["a missing report", true, (check) => [{ ...check, outcome: { ...PASS, report: { kind: "missing", path: REPORT_PATH } } }], UNSUCCESSFUL],
+    ["an unreadable report", true, (check) => [{ ...check, outcome: { ...PASS, report: { kind: "unreadable", path: REPORT_PATH, message: "EACCES" } } }], UNSUCCESSFUL],
+  ])("names the conflict of a receipt with %s", (_label, report, changed, message) => {
+    const manifest = operatorManifest(report);
+    const receipt = acceptedReceipt(manifest);
+    const checks = receipt.checks.flatMap((check) => check.checkId === "project:test" ? changed(check) : [check]);
+    expect(errorOf(graph({
+      current_wave: 1,
+      active_wave_gate: activeWaveGate(),
+      verification_manifest: manifest,
+      active_wave_completion_suite: recomputeReceipt({ ...receipt, checks }),
+    }))).toBe(message);
+  });
+
   describe("a check marked as answered from an earlier pass (ADR-0194)", () => {
     const projectCheck = (id: string) => ({
       id, scope: "wave", executable: "bun", args: ["test"], cwd: ".", timeoutMs: 60_000, report: { kind: "not-required" },
@@ -1030,7 +1060,7 @@ describe("parseTaskGraph protected completion authority", () => {
 
     it.each(["loom:full-tier-lint", "project:undeclared"])("refuses %s, which declares none", (checkId) => {
       expect(errorOf(graphReusing(checkId))).toBe(
-        `active_wave_completion_suite check ${checkId} is marked reused, but its manifest check declares no unaffectedBy`,
+        `active_wave_completion_suite check ${checkId} is not one its manifest check authorizes: unauthorized-reuse`,
       );
     });
   });

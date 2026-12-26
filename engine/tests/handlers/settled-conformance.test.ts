@@ -4,6 +4,8 @@
  * `revise-contract` says of it.
  */
 
+import { chmodSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import reviseContract from "../../src/handlers/helpers/revise-contract";
 import { settledConformanceProblem } from "../../src/core/settled-claimants";
@@ -139,6 +141,20 @@ describe("settled files under a revised contract", () => {
     const said = await revise(settledRepo(), `${TS_TYPES_TEXT}export type Unrelated = Readonly<{ a: 1 }>;\n`);
     expect(said).toContain("which stay closed");
     expect(said).not.toContain("cannot start yet");
+  });
+
+  it("finds every export a deleted settled file was bound to missing", async () => {
+    const repo = settledRepo();
+    await revise(repo, TYPES_WITH_CURRENCY);
+    repo.remove(PATHS.tsQuotes);
+    expect(problemIn(repo.root, graphOf(repo))).toContain(`CT-1: ${PATHS.tsQuotes}:\n  - quote: deleted`);
+  });
+
+  it("gives no verdict when a settled file is there but cannot be read", async () => {
+    const repo = settledRepo();
+    await revise(repo, TYPES_WITH_CURRENCY);
+    chmodSync(join(repo.root, PATHS.tsQuotes), 0o000);
+    expect(problemIn(repo.root, graphOf(repo))).toMatch(new RegExp(`could not be judged against the revised contracts: .*${PATHS.tsQuotes}.*cannot read it`, "u"));
   });
 
   it("refuses when the types file or the repository cannot be read, never passing", async () => {

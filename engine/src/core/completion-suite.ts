@@ -220,7 +220,7 @@ export const isReusableCheck = (check: AuthorizedWaveCompletionCheck): check is 
 
 /** False only for a reused result of a check that declares no `unaffectedBy`, which no earlier pass may answer.
  *  It compares neither check ids nor digests. */
-export const isReuseAllowed = (check: AuthorizedWaveCompletionCheck, result: CompletionCheckResult): boolean =>
+const isReuseAllowed = (check: AuthorizedWaveCompletionCheck, result: CompletionCheckResult): boolean =>
   !("reusedFrom" in result) || isReusableCheck(check);
 
 export type AuthorizedWaveCompletionSuite = Readonly<{
@@ -1573,21 +1573,39 @@ function rosterAuthorityFailures(
   if (duplicateIds !== null) failures.push(freeze({ kind: "duplicate-check-results", checkIds: duplicateIds }));
   for (const check of checks) {
     const expected = expectedById.get(check.checkId);
-    if (expected === undefined) continue;
-    if (check.scope !== "wave") failures.push(freeze({ kind: "wrong-check-scope", checkId: check.checkId, actualScope: check.scope }));
-    if (!isReuseAllowed(expected, check)) failures.push(freeze({ kind: "unauthorized-reuse", checkId: check.checkId }));
-    if (check.outcome.kind !== "observed") continue;
-    const expectedReport = expected.reportPolicy;
-    const actualReport = check.outcome.report;
-    const matchesPolicy = expectedReport.kind === "not-required"
-      ? actualReport.kind === "not-required"
-      : actualReport.kind !== "not-required" && actualReport.path === expectedReport.path;
-    if (!matchesPolicy) {
-      failures.push(freeze({ kind: "report-policy-mismatch", checkId: check.checkId, expected: expectedReport, actual: actualReport }));
-    }
+    if (expected !== undefined) failures.push(...checkAuthorityFailures(expected, check));
   }
   return failures;
 }
+
+/** What one check's result can contradict in the check that authorizes it. */
+export type CheckAuthorityFailure = Extract<CompletionAuthorityFailure, Readonly<{
+  kind: "wrong-check-scope" | "unauthorized-reuse" | "report-policy-mismatch";
+}>>;
+
+/**
+ * Why `result` is not one `expected` authorizes, the caller having matched
+ * their ids. A missing or unreadable report at the expected path is no
+ * contradiction here: it is a fact of the run, for the caller to judge.
+ */
+export function checkAuthorityFailures(
+  expected: AuthorizedWaveCompletionCheck,
+  result: CompletionCheckResult,
+): readonly CheckAuthorityFailure[] {
+  const { checkId, scope, outcome } = result;
+  const failures: CheckAuthorityFailure[] = [];
+  if (scope !== "wave") failures.push(freeze({ kind: "wrong-check-scope", checkId, actualScope: scope }));
+  if (!isReuseAllowed(expected, result)) failures.push(freeze({ kind: "unauthorized-reuse", checkId }));
+  if (outcome.kind === "observed" && !isReportOfPolicy(expected.reportPolicy, outcome.report)) {
+    failures.push(freeze({ kind: "report-policy-mismatch", checkId, expected: expected.reportPolicy, actual: outcome.report }));
+  }
+  return failures;
+}
+
+const isReportOfPolicy = (policy: ReportPolicy, report: CompletionReportOutcome): boolean =>
+  policy.kind === "not-required"
+    ? report.kind === "not-required"
+    : report.kind !== "not-required" && report.path === policy.path;
 
 /** The recorded observations against the authority that judges them: the acceptance expectation and facts, and the owner check. */
 function observationAuthorityFailures(

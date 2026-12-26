@@ -144,13 +144,13 @@ function reviewRolesOf(
 }
 
 /**
- * What the gate's own completion would refuse in this Wave's code, judged
- * before a Run Directory is claimed: full-tier lint, then the runtime-seam
- * check over the repository's current bytes (ADR-0140), then what completed
- * Waves settled against the contracts revised since (ADR-0197). On a pass, the
- * seam deferrals the completion would record.
+ * What the gate's own completion would refuse in the repository's code, judged
+ * before a Run Directory is claimed: full-tier lint of this Wave's files, then
+ * the runtime-seam check over the current bytes (ADR-0140), then the files of
+ * completed Waves against the contracts revised since (ADR-0197). On a pass,
+ * the seam deferrals the completion would record.
  */
-function preflightWaveCode(graph: TaskGraph, wave: number, waveTasks: readonly Task[]): DomainResult<readonly string[], string> {
+function preflightCode(graph: TaskGraph, wave: number, waveTasks: readonly Task[]): DomainResult<readonly string[], string> {
   const lint = runFullTierWaveLint(waveTasks);
   if (lint.kind !== "allow") {
     return { ok: false, error: `wave ${wave} fails full-tier lint before its Wave Gate can start: ${"message" in lint ? lint.message : lint.kind}` };
@@ -210,7 +210,7 @@ export function prepareWaveGateFacadeStart(
     }
     const manifested = parseManifestedTaskGraph(graph);
     if (!manifested.ok) return { ok: false, message: manifested.error };
-    const code = preflightWaveCode(graph, wave, waveTasks);
+    const code = preflightCode(graph, wave, waveTasks);
     if (!code.ok) return { ok: false, message: code.error };
     const { succession, notCarried } = successorCarryOf(graph, wave, taskIds, destination.value.runsRoot, options);
     const rosters = reviewRolesOf(graph, taskIds, destination.value.runsRoot, succession, options);
