@@ -168,6 +168,14 @@ describe("a completion check answered from its last clean pass", () => {
     expect(third.passes).toMatchObject([{ checkId: "project:slow", runId: "run.third" }]);
   });
 
+  it("needs no report on disk when its policy asks for none", async () => {
+    const repo = repository(manifestOf({ unaffectedBy: ["docs"], report: { kind: "not-required" } }));
+    await suite(repo, "run.first");
+    const second = await suite(repo, "run.second");
+    expect(second.ran).toEqual(["project:plain"]);
+    expect(second.slow).toMatchObject({ reusedFrom: "run.first", outcome: { report: { kind: "not-required" } } });
+  });
+
   it("is run again when its report is no longer the one it wrote", async () => {
     const repo = repository();
     await suite(repo, "run.first");
@@ -180,7 +188,9 @@ describe("a completion check answered from its last clean pass", () => {
   it("keeps its pass when another check rejects the suite, and loses it when it is rejected itself", async () => {
     const repo = repository();
     const rejected = await suite(repo, "run.first", { exits: { "project:plain": 1 } });
-    expect(rejected.result).toMatchObject({ ok: false, error: { diagnostic: { checkIds: ["project:plain"] } } });
+    expect(rejected.result).toMatchObject({ ok: false, error: { diagnostic: {
+      categories: ["semantic"], checkIds: ["project:plain"], message: "Wave completion suite rejected: non-zero-exit",
+    } } });
     expect((await suite(repo, "run.second")).ran).toEqual(["project:plain"]);
 
     repo.write("source.ts", "export const value = 2;\n");

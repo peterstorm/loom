@@ -150,6 +150,9 @@ export type EnsureWaveCompletionSuiteInput = Readonly<{
   runOwnerVerification?: RunOwnerVerification;
 }>;
 
+/** A suite that did not pass, with what blocked it. */
+type BlockedSuite = Extract<EnsureWaveCompletionSuiteResult, { readonly ok: false }>;
+
 type ObservedWorkspace = Extract<WaveWorkspaceObservation, { readonly kind: "observed" }>;
 
 const freeze = <const T extends object>(value: T): Readonly<T> => Object.freeze(value);
@@ -275,7 +278,7 @@ function blocked(
   categories: readonly WaveCompletionSuiteFailureCategory[],
   checkIds: readonly CompletionCheckId[],
   message: string,
-): EnsureWaveCompletionSuiteResult {
+): BlockedSuite {
   return freeze({
     ok: false,
     error: freeze({
@@ -660,8 +663,9 @@ function checkInputs({ graph, digestWithout }: SuiteContext, authorized: Authori
 function reportsOnDisk(root: CanonicalRepositoryRoot, passes: readonly CompletionCheckPass[]): ReportDigests {
   return new Map(passes.flatMap(({ report }): [string, string][] => {
     if (report.kind !== "produced") return [];
+    const path = join(root, report.path);
     try {
-      return [[report.path, sha256Bytes(Uint8Array.from(readRunBytesNoFollow(join(root, report.path))))]];
+      return [[report.path, sha256Bytes(Uint8Array.from(readRunBytesNoFollow(path)))]];
     } catch {
       return [];
     }
@@ -690,9 +694,9 @@ async function recordPasses({ manager, graph }: SuiteContext, passes: readonly C
 }
 
 /** A blocked suite whose passes could not be recorded either: what blocked it comes first. */
-function alsoUnrecorded(result: EnsureWaveCompletionSuiteResult, unrecorded: string | null): EnsureWaveCompletionSuiteResult {
-  if (result.ok || unrecorded === null) return result;
-  const { diagnostic: { categories, checkIds, message }, currentWaveWorkspace } = result.error;
+function alsoUnrecorded(rejected: BlockedSuite, unrecorded: string | null): BlockedSuite {
+  if (unrecorded === null) return rejected;
+  const { diagnostic: { categories, checkIds, message }, currentWaveWorkspace } = rejected.error;
   return blocked(currentWaveWorkspace, [...categories, "state"], checkIds, `${message}\n${unrecorded}`);
 }
 
@@ -1134,9 +1138,9 @@ async function rejectSuite(
   rejection: RejectedCompletionSuite,
   result: WaveCompletionSuiteResult,
   lintRefusal: string | null,
-): Promise<EnsureWaveCompletionSuiteResult> {
+): Promise<BlockedSuite> {
   const { handle, before } = context;
-  const blockedBy = (rejected: WaveCompletionSuiteDiagnostic): EnsureWaveCompletionSuiteResult =>
+  const blockedBy = (rejected: WaveCompletionSuiteDiagnostic): BlockedSuite =>
     blocked(before, rejected.categories, rejected.checkIds, rejected.message);
   const slot = publicationSlotOf(rejection);
   if (slot === "none") {
