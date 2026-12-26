@@ -2,8 +2,9 @@
  * Returning an attested Task to revalidation (a Task Reopening, a Contract
  * Revision or a reopened completed Wave) ends its attestation mode: the
  * reopening exists because its bytes must change, and an attested dispatch
- * forbids any change. The Task gets a fresh pending Proof with the normal
- * declared-artifact expectation under its current policy.
+ * forbids any change. The Task gets back the policy `attest` replaced and a
+ * fresh pending Proof under it, with the normal declared-artifact expectation
+ * (ADR-0188).
  */
 import { describe, expect, it } from "vitest";
 import { armImplementationAttestation } from "../../src/core/implementation-lifecycle";
@@ -47,25 +48,26 @@ describe("returnToRevalidation of an attested Task", () => {
     if (after.kind === "dispatch") expect(after.dispatch.promptAppendix ?? "").not.toContain("LOOM_IMPLEMENTATION_ATTESTATION_CONTEXT");
   });
 
-  it("derives exactly the agent's normal pending Proof under the Task's current policy", () => {
+  it("derives exactly the agent's normal pending Proof under the policy attest replaced", () => {
     const attested = attestedTask();
     const reopened = returnToRevalidation(attested, redThenGreenScope(undefined, []));
     expect(reopened.proof).toEqual(derivePendingTaskProof({
-      verificationPolicy: taskVerificationPolicy(attested),
+      verificationPolicy: taskVerificationPolicy(pendingTask()),
       declaredArtifacts: attested.file_list ?? [],
       declaredArtifactExpectation: taskArtifactExpectation({ agent: attested.agent }),
       redThenGreen: redThenGreenEra(undefined),
     }));
-    // Attestation's policy carries over: regression stays owed, new tests stay waived.
+    // The Task owed new tests before it was armed, so it owes them again.
+    expect(obligationKinds(attested)).not.toContain("new-tests");
     expect(obligationKinds(reopened)).toContain("regression-test-pass");
-    expect(obligationKinds(reopened)).not.toContain("new-tests");
+    expect(obligationKinds(reopened)).toContain("new-tests");
     expect(obligationKinds(reopened)).toContain("declared-artifact-changed");
   });
 
-  it("keeps the Task's current policy and marks it for revalidation at a new Review Generation", () => {
+  it("restores the policy attest replaced and marks the Task for revalidation at a new Review Generation", () => {
     const attested = attestedTask();
     const reopened = returnToRevalidation(attested, redThenGreenScope(undefined, []));
-    expect(taskVerificationPolicy(reopened)).toEqual(taskVerificationPolicy(attested));
+    expect(taskVerificationPolicy(reopened)).toEqual(taskVerificationPolicy(pendingTask()));
     expect(reopened).toMatchObject({ status: "pending", revalidation_required: true, review_generation: 1 });
     expect(reopened.proof?.state).toBe("pending");
   });

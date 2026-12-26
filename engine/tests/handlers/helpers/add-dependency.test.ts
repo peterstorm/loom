@@ -6,6 +6,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { armImplementationAttestation } from "../../../src/core/implementation-lifecycle";
 import { createAddDependencyOperation } from "../../../src/handlers/helpers/add-dependency";
 import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestration-operations";
 import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../../src/handler-routes";
@@ -14,6 +15,8 @@ import type { Task, TaskGraph } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { i6PlanTask } from "../../fixtures/i6-plan-task";
 import { i6RunnerManifest } from "../../fixtures/i6-runner-manifest";
+import { value } from "../../fixtures/parse-result";
+import { printedBy } from "../../fixtures/printed";
 import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import { protectedGraphFixture } from "../../fixtures/task-lifecycle";
 
@@ -26,7 +29,7 @@ afterEach(() => {
 });
 
 /** Wave 1 current with pending T1 and T2. */
-function installState(): string {
+function installState(change: (task: Task) => Task = (task) => task): string {
   previousStatePath = process.env.LOOM_STATE_PATH;
   const root = canonicalTempDir("loom-add-dependency-");
   cleanup.push(root);
@@ -43,7 +46,7 @@ function installState(): string {
     executing_tasks: [],
     verification_manifest: i6RunnerManifest(),
     wave_gates: { "1": newWaveGate() },
-    tasks: [i6PlanTask("T1", 1, ["src/t1.ts", "src/t1.test.ts"]), i6PlanTask("T2", 1, ["src/t2.ts", "src/t2.test.ts"])],
+    tasks: [i6PlanTask("T1", 1, ["src/t1.ts", "src/t1.test.ts"]), change(i6PlanTask("T2", 1, ["src/t2.ts", "src/t2.test.ts"]))],
   });
   writeFileSync(statePath, JSON.stringify(graph));
   process.env.LOOM_STATE_PATH = statePath;
@@ -72,6 +75,18 @@ describe("add-dependency shell", () => {
     const before = readFileSync(statePath, "utf8");
     expect(await createAddDependencyOperation(quiescentActivity)([...ARGS])).toEqual({ kind: "allow" });
     expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
+  it("takes a Task armed for attestation out of the mode and says so, and says nothing of any other", async () => {
+    const reported = async (statePath: string): Promise<string> => {
+      const { result, printed } = await printedBy(() => createAddDependencyOperation(quiescentActivity)([...ARGS]));
+      expect(result).toEqual({ kind: "allow" });
+      expect(written(statePath).tasks.find(({ id }) => id === "T2")).not.toHaveProperty("implementation_attestation");
+      return printed;
+    };
+    expect(await reported(installState((task) => value(armImplementationAttestation(task, { executing: false })).task)))
+      .toContain("until that Task settles.\nLeft attestation mode: T2. The verification policy attest replaced is back");
+    expect(await reported(installState())).toMatch(/until that Task settles\.\n$/);
   });
 
   it("refuses malformed arguments before reading any graph", async () => {

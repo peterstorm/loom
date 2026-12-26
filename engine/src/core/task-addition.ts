@@ -12,6 +12,8 @@
  * (`dispatch-holds.ts`). A cycle is refused at write time. A path a
  * completed Wave sealed joins only when named with `--sealed-file`; every
  * other path follows `rescope-task`'s admission rule (`pathAdmissionRefusal`).
+ * A waiting Task armed for attestation leaves the mode (ADR-0188): the new
+ * Task may change what the attestation would have judged.
  *
  * This replaces the Forward Fix (ADR-0077), which needed a held Task whose
  * attempt had already failed, at least one sealed path, and a hold rule of
@@ -32,25 +34,21 @@
  * Pure: the shell supplies the locked graph and proves quiescence.
  */
 
+import { leaveAttestation } from "./attestation-mode";
 import { redWindowPolicy, redWindowTaskIds } from "./acceptance-contract";
 import { deferralsTargeting } from "./advisory-disposition";
 import { isFlagToken } from "./cli-flag-token";
 import { coupledSetGaps, describeCoupledSetGap } from "./coupled-file-sets";
 import { isDistillTask } from "./distill-task";
 import { nonEmpty, type DomainResult, type NonEmpty } from "./orchestration-contract";
-import {
-  derivePendingTaskProof,
-  redThenGreenScope,
-  taskRedThenGreenEra,
-  testFileTaskFiles,
-  type RedThenGreenScope,
-} from "./proof-obligations";
+import { redThenGreenScope, type RedThenGreenScope } from "./proof-obligations";
 import { flagEntryRefusal, parseFileListEntry } from "./file-list-entry";
 import { waitRelation } from "./dispatch-holds";
-import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectation";
+import { declaredTaskFiles } from "./task-artifact-expectation";
 import { cycleClosedBy } from "./task-dependencies";
 import { isUntouchedJoinedTask, pendingAuthoredTask } from "./task-graph-population";
 import { parseTaskId, TASK_ID_PATTERN, type TaskId } from "./task-id";
+import { pendingProofUnder } from "./task-pending-proof";
 import { pathAdmissionRefusal } from "./task-rescope";
 import { reopenableWave, waveReopeningRefusalMessage, type ReopenableWave, type WaveReopeningRefusal } from "./task-revalidation";
 import { renderTaskScopeProblem, taskTestFileProblem } from "./task-scope-rules";
@@ -340,8 +338,7 @@ const joinsRedWindow = (graph: TaskGraph, joining: Readonly<{ id: string; wave: 
  * I6 era is the graph's, and a Task whose files are all test files owes the
  * tests-only Proof of a Test-File Task (ADR-0144), as a populated one does.
  */
-function addedTaskOf(graph: TaskGraph, request: AddTaskRequest, taskId: TaskId, wave: number): Task {
-  const scope = redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []);
+function addedTaskOf(graph: TaskGraph, scope: RedThenGreenScope, request: AddTaskRequest, taskId: TaskId, wave: number): Task {
   return pendingAuthoredTask(
     {
       id: taskId,
@@ -394,7 +391,7 @@ function dependencyRefusal(graph: TaskGraph, request: AddTaskRequest, wave: numb
   return null;
 }
 
-/** The first Task that may not wait for the new Task, or null: it must be a pending, authored, unattested Task of the Wave. */
+/** The first Task that may not wait for the new Task, or null: it must be a pending, authored Task of the Wave. */
 function dependentRefusal(graph: TaskGraph, request: AddTaskRequest, wave: number): DomainResult<never, AddTaskRefusal> | null {
   for (const id of request.dependents) {
     const dependent = graph.tasks.find((task) => task.id === id);
@@ -404,9 +401,6 @@ function dependentRefusal(graph: TaskGraph, request: AddTaskRequest, wave: numbe
       return refuse("illegal-dependent", `${id} is ${dependent.status}; only a pending Task can wait for the new Task (reopen it first)`);
     }
     if (isDistillTask(dependent)) return refuse("illegal-dependent", `${id} is a Distill Task; the engine orders it after every other Task of its Wave`);
-    if (dependent.implementation_attestation === true) {
-      return refuse("illegal-dependent", `${id} is armed for attestation; its implementation is already judged`);
-    }
   }
   return null;
 }
@@ -454,8 +448,10 @@ export function addTask(graph: TaskGraph, request: AddTaskRequest): DomainResult
   if (gap !== undefined) return refuse("coupled-set-split", `${describeCoupledSetGap(gap)}; name every member`);
 
   const retired = retireUnownedWaveReviewAuthority(graph, wave, abandonedRunId);
-  const task = addedTaskOf(retired, request, taskId, wave);
-  let tasks: readonly Task[] = [...retired.tasks, task];
+  const scope = redThenGreenScope(retired.verification_manifest, retired.acceptance_contracts ?? []);
+  const task = addedTaskOf(retired, scope, request, taskId, wave);
+  const waits = ({ id }: Task): boolean => request.dependents.some((dependent) => dependent === id);
+  let tasks: readonly Task[] = [...retired.tasks.map((candidate) => (waits(candidate) ? leaveAttestation(candidate, scope) : candidate)), task];
   for (const id of request.dependents) {
     // The wait relation includes legacy Forward Fix holds, which dispatch enforces too.
     const cycle = cycleClosedBy(waitRelation({ tasks, forward_fix_history: retired.forward_fix_history }), id, taskId);
@@ -520,17 +516,8 @@ const owesRedWindowWaiver = (task: Task, added: ReadonlySet<string>, inWindow: R
  * the record `add-task` now writes.
  */
 function underRedWindowRule(task: PendingTask, scope: RedThenGreenScope): Task {
-  const policy = redWindowPolicy(taskVerificationPolicy(task), true);
-  return freeze({
-    ...task,
-    verification_policy: serializeVerificationPolicy(policy),
-    proof: derivePendingTaskProof({
-      verificationPolicy: policy,
-      declaredArtifacts: task.file_list ?? [],
-      ...taskArtifactScope(task, testFileTaskFiles(scope, declaredTaskFiles(task))),
-      redThenGreen: taskRedThenGreenEra(scope, task.id),
-    }),
-  });
+  const waived = { ...task, verification_policy: serializeVerificationPolicy(redWindowPolicy(taskVerificationPolicy(task), true)) };
+  return freeze({ ...waived, proof: pendingProofUnder(waived, scope) });
 }
 
 /**

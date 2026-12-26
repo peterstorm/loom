@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 214 docs incl. **185 ADRs** (index test-enforced) | — |
+| `docs/` | 215 docs incl. **186 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1353,7 +1353,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (185 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (186 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1835,6 +1835,8 @@ reservation-liveness.ts / reclaim-reason.ts — a reservation follows its agent;
 runner-presets.ts — known runners as affectedRunner presets (#202) ·
 settlement-remedy.ts — what follows each settlement, rendered on both harnesses (ADR-0130) ·
 spec-amendment.ts / spec-rejudgement.ts — audited spec amendment and claim re-judgement (ADR-0087) ·
+attestation-mode.ts — the one entry to and exit from attestation mode, which gives a Task back the policy attest replaced (ADR-0188) ·
+task-pending-proof.ts — the pending Proof a Task owes as it stands, for every return to a fresh attempt ·
 task-addition.ts — add/withdraw a Task through an audited plan edit (ADR-0086) ·
 task-dependency-edit.ts / task-rescope.ts / task-scope-rules.ts — the audited active-Wave mutation cores (ADR-0081/#202/#203) ·
 wave-plan-edit.ts — the wave_plan_edits audit ·

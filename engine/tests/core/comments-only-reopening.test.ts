@@ -81,6 +81,7 @@ import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { contract, surface } from "../fixtures/contract-status-fixtures";
 import { renderI6Brief } from "../fixtures/i6-brief";
+import { settledByAttestation } from "../fixtures/implementation-settlement";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { preI6Graph, preI6Implemented } from "../fixtures/pre-i6-graph";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
@@ -328,6 +329,7 @@ describe("reopenImplementedTasks --needs comments", () => {
       "T1", "comments-only-no-implementation-files", "--needs tests"],
     ["a waived regression with no test file to run", () => graph([reviewed("T1", [IMPL], WAIVED)]), () => new Map([["T1", observation(REVIEWED, REVIEWED, [IMPL])]]),
       "T1", "comments-only-no-test-files", "no passing run"],
+    ["a waived regression that attest replaced, with no test file to run", () => graph([settledByAttestation(reviewed("T1", [IMPL], WAIVED), "implemented", "recorded")]), () => new Map([["T1", observation(REVIEWED, REVIEWED, [IMPL])]]), "T1", "comments-only-no-test-files", "no passing run"],
     ["a TaskGraph frozen before the Test-File Classification", () => preI6Graph([preI6Implemented("T1")]), () => observed(),
       "T1", "comments-only-unclassified", "Test-File Classification"],
     ["a Distill Task", () => preI6Graph([
@@ -916,6 +918,7 @@ describe("rescopePendingReopening after a comments reopening's scope ended by es
     if (!remediate) return escalated.state;
     const command = remediateImplementationEscalation(byId(escalated.state, "T1"), {
       executing: false, terminalReceiptId: escalated.transition.receipt.receiptId, observedAt: "2026-12-13T00:09:00.000Z",
+      scope: redThenGreenScope(escalated.state.verification_manifest, []),
     });
     if (!command.ok) throw new Error(`expected a remediation, got ${command.error.kind}`);
     return { ...escalated.state, tasks: escalated.state.tasks.map((task) => task.id === "T1" ? command.value.task : task) };

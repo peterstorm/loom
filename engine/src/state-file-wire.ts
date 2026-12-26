@@ -188,6 +188,7 @@ import {
   DISTILL_PASS,
   isDistillVerificationPolicy,
   parseTaskVerificationPolicy,
+  parseVerificationPolicy,
   serializeVerificationPolicy,
   type ParsedTaskVerificationPolicy,
   type VerificationPolicy,
@@ -2122,6 +2123,7 @@ const STORED_TASK_FIELDS: Readonly<Partial<Record<string, true>>> = Object.freez
   artifact_baseline_recovered_from: true, recovered_artifact_writes: true, start_sha: true, failure_reason: true,
   retry_count: true, implementation_retry_protocol: true, implementation_retry_history_start: true,
   implementation_retry_predecessor_receipt_id: true, implementation_attestation: true, reopen_scope: true,
+  attestation_replaced_policy: true,
   reopen_baseline: true, implementation_attempt_history: true, skeleton_outcomes: true, status: true, proof: true,
   revalidation_required: true,
 } as const satisfies { readonly [Field in keyof Task]-?: true });
@@ -3168,8 +3170,30 @@ const isTaskStatus = (raw: unknown): raw is TaskStatus => (TASK_STATUSES as read
 
 /** The policy, attestation and review-state fields a stored Task's status is proven beside. */
 type StoredStatusFields = Partial<Pick<Task,
-  "verification_policy" | "new_tests_required" | "implementation_attestation" | "review_status" | "review_generation"
+  | "verification_policy" | "new_tests_required" | "implementation_attestation" | "attestation_replaced_policy"
+  | "review_status" | "review_generation"
 >>;
+
+/**
+ * The policy `attest` replaced (ADR-0188), or undefined on a Task armed before
+ * it was recorded. It belongs to attestation mode, and is a policy the Task
+ * could carry itself: never the Distill Task's engine-only one.
+ */
+function parseReplacedPolicy(
+  t: Readonly<Record<string, unknown>>,
+  label: string,
+): ParseResult<Task["attestation_replaced_policy"]> {
+  const raw = t.attestation_replaced_policy;
+  if (raw === undefined) return parseOk(undefined);
+  if (t.implementation_attestation !== true) {
+    return parseErr(`${label}: attestation_replaced_policy belongs to attestation mode and cannot stand without implementation_attestation`);
+  }
+  const replaced = toParseResult(parseVerificationPolicy(raw, `${label}: attestation_replaced_policy`));
+  if (!replaced.ok) return replaced;
+  return claimsDistillPassWaiver(replaced.value)
+    ? parseErr(`${label}: attestation_replaced_policy carries ${DISTILL_PASS}, which belongs to a Distill Task alone`)
+    : parseOk(serializeVerificationPolicy(replaced.value));
+}
 
 /** Status, verification policy, attestation, review status/generation/run and revalidation, each proven alone. */
 function parseStoredTaskStatus(
@@ -3188,6 +3212,8 @@ function parseStoredTaskStatus(
   if (attestation === true && newTests.kind !== "waived") {
     return parseErr(`${label}: attestation mode requires a verification policy that waives new tests — the dispatched child must not author new work`);
   }
+  const replaced = parseReplacedPolicy(t, label);
+  if (!replaced.ok) return replaced;
   const reviewState = parseStoredReviewState(t, label);
   if (!reviewState.ok) return reviewState;
   if (t.revalidation_required !== undefined && t.revalidation_required !== true) {
@@ -3207,6 +3233,7 @@ function parseStoredTaskStatus(
         : {}),
       ...present("new_tests_required", legacyNewTests),
       ...(attestation === true ? { implementation_attestation: true as const } : {}),
+      ...present("attestation_replaced_policy", replaced.value),
       ...reviewState.value,
     },
   });

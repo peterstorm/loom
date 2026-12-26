@@ -38,6 +38,7 @@ import { failing, passing, testRun } from "../../fixtures/red-then-green-epochs"
 import {
   PI_STRUCTURED_EVIDENCE_POLICY,
   TRUSTED_LEDGER_ONLY_POLICY,
+  redThenGreenScope,
   type ProofEvaluationPolicy,
 } from "../../../src/core/proof-obligations";
 import {
@@ -765,6 +766,7 @@ describe("a Distill Task attempt whose starting code was red (ADR-0177)", () => 
     if (terminal === undefined) throw new Error("fixture: no terminal receipt");
     const remediated = remediateImplementationEscalation(passTask(escalated.state), {
       executing: false, terminalReceiptId: terminal.receiptId, observedAt: "2026-11-11T00:02:00.000Z",
+      scope: redThenGreenScope(escalated.state.verification_manifest, []),
     });
     if (!remediated.ok) throw new Error(renderImplementationLifecycleError(remediated.error));
     const state = { ...escalated.state, tasks: escalated.state.tasks.map((task) => task.id === "T3" ? remediated.value.task : task) };

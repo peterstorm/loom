@@ -585,6 +585,12 @@ interface TaskCommonMetadataBase {
    */
   readonly implementation_attestation?: true;
   /**
+   * The verification policy `attest` replaced, put back when the Task leaves
+   * attestation mode (ADR-0188). Belongs to a Task in the mode; absent on one
+   * an engine before the record armed.
+   */
+  readonly attestation_replaced_policy?: StoredVerificationPolicy;
+  /**
    * A scoped reopening in force: tests only (ADR-0093, `reopen-task --needs
    * tests`) or comments only (ADR-0149, `--needs comments`, or a pending
    * reopening re-scoped by `rescope-reopening`). Either carries the Task's

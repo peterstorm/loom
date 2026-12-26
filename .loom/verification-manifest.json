@@ -320,6 +320,29 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/packet-reader-repair.xml"
       }
+    },
+    {
+      "id": "project:attestation-exit-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/attestation-mode.test.ts",
+        "tests/core/comments-only-reopening.test.ts",
+        "tests/handlers/helpers/remediate-implementation-escalation.test.ts",
+        "tests/handlers/helpers/reopen-task.test.ts",
+        "tests/handlers/helpers/revise-contract.test.ts",
+        "tests/handlers/reopen-completed-wave.test.ts",
+        "--outputFile=../.loom/completion-reports/attestation-exit-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/attestation-exit-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

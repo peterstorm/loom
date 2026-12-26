@@ -16,13 +16,13 @@
  * Pure: the shell reads the Run Directory and the worktree.
  */
 
+import { policyOutsideAttestation } from "./attestation-mode";
 import { declaredAsGone } from "./declared-deletions";
 import { isDistillTask } from "./distill-task";
 import type { DomainResult } from "./orchestration-contract";
 import { redThenGreenScope, writtenContract } from "./proof-obligations";
 import { classifyCommentsOnlyScope, commentsOnlyPartition, type CommentsOnlyScope, type ObservedCommentFile } from "./reopen-scope";
 import { holdsBasis, type ReviewBasisAuthority } from "./review-narrowing";
-import { taskVerificationPolicy } from "./verification-policy";
 import type { Task, TaskGraph } from "../types";
 
 /**
@@ -79,7 +79,8 @@ export function commentsOnlyTargetScope(
   if (contract !== undefined) {
     return refuse("comments-only-contract-task", `${id} writes Acceptance Contract ${contract}, whose tests stay red by contract, so no passing run can prove it; ${fallback}`);
   }
-  const partition = commentsOnlyPartition(task.file_list ?? [], graph.verification_manifest, declaredAsGone(task), taskVerificationPolicy(task));
+  // The reopening ends attestation mode, so the policy judged is the one the Task leaves it with.
+  const partition = commentsOnlyPartition(task.file_list ?? [], graph.verification_manifest, declaredAsGone(task), policyOutsideAttestation(task));
   if (!partition.ok) {
     switch (partition.error.kind) {
       case "classification-unfrozen":
