@@ -46,8 +46,9 @@ export function latestAttemptOf(graph: Pick<TaskGraph, "verification_manifest">,
 
 /**
  * Why the main tree does not hold the code of the Task's latest attempt: it is
- * `running` in a worktree of its own, or it settled `not-installed`. Null when
- * the main tree holds it, or the Task was never attempted.
+ * `running` in a worktree of its own, or it settled as anything but implemented,
+ * so nothing of it was installed (`not-installed`). Null when the main tree
+ * holds it, or the Task was never attempted.
  */
 export function outsideMainTree(graph: Pick<TaskGraph, "verification_manifest">, task: Task): "running" | "not-installed" | null {
   if (!isolatesAttempts(graph.verification_manifest)) return null;

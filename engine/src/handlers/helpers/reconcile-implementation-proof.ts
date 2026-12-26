@@ -140,6 +140,7 @@ function verifyPacketCommitRange(root: string, packet: VerifiedReviewPacketRecov
 function recoverPacketEvidence(
   root: ResolvedBaseDirectory,
   state: TaskGraph,
+  verificationManifest: FrozenVerificationManifest,
   wave: number,
   baselineSha: string,
   bindings: readonly RecoveryPacketBinding[],
@@ -153,6 +154,10 @@ function recoverPacketEvidence(
     if (!task) throw new Error(`packet binding names no Task ${binding.taskId} in wave ${wave}`);
     if (task.status === "completed" || task.proof.state === "satisfied") {
       throw new Error(`packet binding names ${binding.taskId}, which already has satisfied implementation proof`);
+    }
+    const attemptOnly = attemptOnlySettlement(task, verificationManifest);
+    if (attemptOnly !== null) {
+      throw new Error(`packet binding names ${binding.taskId}, which only its attempt can settle: ${ATTEMPT_ONLY_TEXT[attemptOnly]}`);
     }
     const inspectedPacket = inspectRepositoryPath(
       root,
@@ -226,8 +231,8 @@ function recoverPacketEvidence(
 }
 
 /** Whether reconcile judges the Task again. Any other Task it leaves exactly as it is, and lints none of its files. */
-const isRejudged = (task: Task, graph: Pick<TaskGraph, "verification_manifest">): boolean =>
-  task.status !== "completed" && attemptOnlySettlement(task, graph) === null;
+const isRejudged = (task: Task, verificationManifest: FrozenVerificationManifest): boolean =>
+  task.status !== "completed" && attemptOnlySettlement(task, verificationManifest) === null;
 
 /**
  * The I6 judgment reconcile can stand on. It reads no ledger, so it never
@@ -319,11 +324,11 @@ const SCOPED_REOPENING_SETTLEMENT: Readonly<Record<ReopenScopeKind, AttemptOnlyS
   refactor: "refactor-reopening",
 });
 
-export function attemptOnlySettlement(task: Task, graph: Pick<TaskGraph, "verification_manifest">): AttemptOnlySettlement | null {
+export function attemptOnlySettlement(task: Task, verificationManifest: FrozenVerificationManifest): AttemptOnlySettlement | null {
   if (taskRolePolicy(task).proofSettlement === "attempt-only") return "distill-task";
   if (task.reopen_scope !== undefined) return SCOPED_REOPENING_SETTLEMENT[reopenScopeKind(task.reopen_scope)];
   if (owedTestFilesPass(task.proof.obligations) !== null) return "test-files-pass";
-  const outside = outsideMainTree(graph, task);
+  const outside = outsideMainTree({ verification_manifest: verificationManifest }, task);
   return outside === null ? null : `isolated-attempt-${outside}`;
 }
 
@@ -342,9 +347,9 @@ const ATTEMPT_ONLY_TEXT: Readonly<Record<AttemptOnlySettlement, string>> = Objec
  * status and Proof state, its failures, and, for an unresolved Task it left
  * as it was because only an attempt settles it, why. Pure.
  */
-export function reconciledTaskLine(task: Task, graph: Pick<TaskGraph, "verification_manifest">): string {
+export function reconciledTaskLine(task: Task, verificationManifest: FrozenVerificationManifest): string {
   const unresolved = task.status !== "completed" && task.proof.state !== "satisfied";
-  const skipped = unresolved ? attemptOnlySettlement(task, graph) : null;
+  const skipped = unresolved ? attemptOnlySettlement(task, verificationManifest) : null;
   return `${task.id}: status=${task.status}, proof=${task.proof.state}` +
     `${task.proof.state === "failed" ? `, failures=[${failureSummary(task)}]` : ""}` +
     `${skipped === null ? "" : `, left to its attempt: ${ATTEMPT_ONLY_TEXT[skipped]}`}`;
@@ -368,7 +373,7 @@ export function reconcileTaskFromStoredEvidence(
   contractTask: ContractTaskObservation,
   changedFileLint: ChangedFileLint,
 ): Task {
-  if (!isRejudged(task, { verification_manifest: verificationManifest })) return task;
+  if (!isRejudged(task, verificationManifest)) return task;
   // The ADT arrives parsed; no legacy-pair re-coercion here.
   const newTestsWritten = collectedNewTests.written;
   const newTestEvidence = collectedNewTests.evidence;
@@ -480,7 +485,7 @@ const handler: HookHandler = async (_stdin, args) => {
   }
 
   let wave = requestedWave ?? 1;
-  let published: TaskGraph;
+  let published: Readonly<{ tasks: readonly Task[]; verificationManifest: FrozenVerificationManifest }>;
   try {
     published = await manager.updateAndReturn((state) => {
       wave = requestedWave ?? state.current_wave ?? 1;
@@ -493,13 +498,14 @@ const handler: HookHandler = async (_stdin, args) => {
       if (!manifested.ok) throw new Error(`cannot reconcile: ${manifested.error}`);
       const verificationManifest = manifested.value.verification_manifest;
       const recoveredPackets = recoveredBaselineSha !== null && packetBindings.length > 0
-        ? recoverPacketEvidence(root, state, wave, recoveredBaselineSha, packetBindings)
+        ? recoverPacketEvidence(root, state, verificationManifest, wave, recoveredBaselineSha, packetBindings)
         : { modifiedPathsByTask: new Map(), auditByTask: new Map() };
       let recoveredWritesApplied = false;
       const tasks = state.tasks.map((task) => {
         if (task.wave !== wave || task.status === "completed" || task.proof.state === "satisfied") return task;
-        // Before any byte is read: a Distill Task has no baseline to read against.
-        if (attemptOnlySettlement(task, manifested.value) !== null) return task;
+        // Before any byte is read: nothing of a Task only its attempt settles is
+        // in what reconcile reads, be it a baseline or the attempt's own files.
+        if (attemptOnlySettlement(task, verificationManifest) !== null) return task;
         const recoveredPaths = recoveredPackets.modifiedPathsByTask.get(task.id) ?? [];
         // Historical recovery may alter only Tasks carrying engine-issued,
         // registration-verified packet evidence. Ordinary reconciliation has
@@ -601,14 +607,14 @@ const handler: HookHandler = async (_stdin, args) => {
           },
         },
       };
-      return { state: stateWithGate, value: stateWithGate };
+      return { state: stateWithGate, value: { tasks, verificationManifest } };
     });
   } catch (error) {
     return { kind: "error", message: reconciliationFailureMessage(error) };
   }
 
   const tasks = published.tasks.filter((task) => task.wave === wave);
-  for (const task of tasks) process.stderr.write(`${reconciledTaskLine(task, published)}\n`);
+  for (const task of tasks) process.stderr.write(`${reconciledTaskLine(task, published.verificationManifest)}\n`);
   const failed = tasks.filter((task) => task.proof.state !== "satisfied");
   return failed.length === 0
     ? { kind: "passthrough" }

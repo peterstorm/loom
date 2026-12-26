@@ -3,7 +3,7 @@
  * was not implemented, has its files in a worktree of its own, so its stored
  * evidence says nothing about the bytes reconcile would read (ADR-0167).
  */
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,7 +22,7 @@ const CLI = fileURLToPath(new URL("../../../src/cli.ts", import.meta.url));
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
-const using = (use: "on" | "off") => ({ verification_manifest: frozenDocument({ attemptWorktrees: { use, ignoredFiles: [] } }) });
+const using = (use: "on" | "off") => frozenDocument({ attemptWorktrees: { use, ignoredFiles: [] } });
 const ISOLATED = using("on"), SHARED = using("off");
 
 const FILE = "src/a.ts";
@@ -40,9 +40,13 @@ const unproven = (attempts: Partial<Task>): Task => ({
   ...attempts,
 } as Task);
 
-const RUNNING = heldReservation("T1", "2026-12-26T00:00:00.000Z");
+const RUNNING = heldReservation("T1", "2026-12-26T00:00:00.000Z", { taskScopeBaseline: [{ artifact: FILE, snapshot: { kind: "missing" } }] });
 const FAILED = { retry_count: 1, implementation_retry_protocol: 2, implementation_retry_history_start: 0,
   implementation_attempt_history: [semanticAttemptReceipt("T1", 1, [])] } as const;
+
+/** The receipt of an attempt that was implemented, by the one fact read of it here; only the pure rules see this Task. */
+const INSTALLED = { implementation_attempt_history: [...FAILED.implementation_attempt_history,
+  { ...FAILED.implementation_attempt_history[0], transition: "implemented" }] } as unknown as Partial<Task>;
 
 const LINES = {
   running: "T1: status=pending, proof=failed, failures=[declared-artifact-not-changed:src/a.ts], left to its attempt: " +
@@ -52,8 +56,8 @@ const LINES = {
 } as const;
 
 describe("a Task whose latest attempt is not in the main tree", () => {
-  const judged = (task: Task, graph: typeof ISOLATED): Task => reconcileTaskFromStoredEvidence(
-    task, [FILE], NEW_TEST_EVIDENCE_NOT_WRITTEN, graph.verification_manifest, NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" });
+  const judged = (task: Task, manifest: typeof ISOLATED): Task => reconcileTaskFromStoredEvidence(
+    task, [FILE], NEW_TEST_EVIDENCE_NOT_WRITTEN, manifest, NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" });
 
   it.each([
     ["running", RUNNING, "isolated-attempt-running", LINES.running],
@@ -65,28 +69,35 @@ describe("a Task whose latest attempt is not in the main tree", () => {
     expect(reconciledTaskLine(task, ISOLATED)).toBe(line);
   });
 
-  it("is judged when the attempts share the main tree, or when none was made", () => {
-    for (const [attempts, graph] of [[RUNNING, SHARED], [FAILED, SHARED], [{}, ISOLATED]] as const) {
-      const task = unproven(attempts);
-      expect(attemptOnlySettlement(task, graph)).toBeNull();
-      expect(judged(task, graph).proof.state).toBe("satisfied");
-    }
+  it.each([
+    ["a running attempt shares the main tree", RUNNING, SHARED],
+    ["a failed one shared it", FAILED, SHARED],
+    ["none was made", {}, ISOLATED],
+    ["the last one was implemented, and so installed, after one that failed", INSTALLED, ISOLATED],
+  ] as const)("is judged when %s", (_name, attempts, manifest) => {
+    const task = unproven(attempts);
+    expect(attemptOnlySettlement(task, manifest)).toBeNull();
+    expect(judged(task, manifest).proof.state).toBe("satisfied");
   });
 });
 
 describe("helper reconcile-implementation-proof", () => {
   /** The main tree holds an earlier version of the Task's file, which would satisfy its Proof. */
-  function reconcile(task: Task, graph: typeof ISOLATED) {
+  function reconcile(task: Task, manifest: typeof ISOLATED, ...args: readonly string[]) {
     const root = canonicalTempDir("loom-reconcile-isolated-");
     roots.push(root);
-    runGit(["init", "--quiet"], { output: "discard", cwd: root });
+    const git = (...command: string[]) => runGit(command, { output: "discard", cwd: root });
+    git("init", "--quiet");
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "start");
     mkdirSync(join(root, "src"));
     writeFileSync(join(root, FILE), "export const earlier = 1;\n");
     const statePath = join(root, ".claude", "state", "active_task_graph.json");
     mkdirSync(join(root, ".claude", "state"), { recursive: true });
     writeFileSync(statePath, JSON.stringify({ current_phase: "execute", phase_artifacts: {}, skipped_phases: [], spec_file: null, plan_file: null,
-      current_wave: 1, executing_tasks: task.active_implementation_attempt === undefined ? [] : ["T1"], wave_gates: {}, tasks: [task], ...graph }));
-    const run = spawnSync("bun", [CLI, "helper", "reconcile-implementation-proof", "--wave", "1"], {
+      current_wave: 1, executing_tasks: task.active_implementation_attempt === undefined ? [] : ["T1"], wave_gates: {}, tasks: [task],
+      verification_manifest: manifest }));
+    const run = spawnSync("bun", [CLI, "helper", "reconcile-implementation-proof", "--wave", "1",
+      ...args.map((arg) => arg === "HEAD" ? execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf-8" }).trim() : arg)], {
       cwd: root, encoding: "utf-8", env: { ...process.env, LOOM_STATE_PATH: statePath },
     });
     const [stored] = (JSON.parse(readFileSync(statePath, "utf-8")) as { tasks: readonly Task[] }).tasks;
@@ -96,6 +107,18 @@ describe("helper reconcile-implementation-proof", () => {
   it("does not prove a failed attempt with the bytes an earlier one left in the main tree", () => {
     const run = reconcile(unproven(FAILED), ISOLATED);
     expect(run.stderr).toContain(LINES.notInstalled);
+    expect(run).toMatchObject({ status: 1, proof: "failed" });
+  });
+
+  it("leaves a Task alone while its attempt runs", () => {
+    const run = reconcile(unproven(RUNNING), ISOLATED);
+    expect(run.stderr).toContain(LINES.running);
+    expect(run).toMatchObject({ status: 1, proof: "failed" });
+  });
+
+  it("refuses a recovery packet for such a Task instead of dropping it, and changes nothing", () => {
+    const run = reconcile(unproven(FAILED), ISOLATED, "--baseline-sha", "HEAD", "--packet", "T1=packet.json");
+    expect(run.stderr).toContain("failed without changing state: packet binding names T1, which only its attempt can settle: its last attempt was not implemented");
     expect(run).toMatchObject({ status: 1, proof: "failed" });
   });
 

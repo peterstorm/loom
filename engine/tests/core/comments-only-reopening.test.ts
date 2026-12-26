@@ -994,7 +994,7 @@ describe("operations beside a comments-only Task", () => {
   });
 
   it("is left to its attempt by reconcile", () => {
-    expect(attemptOnlySettlement(byId(committed(graph()), "T1"), graph())).toBe("comments-only-reopening");
+    expect(attemptOnlySettlement(byId(committed(graph()), "T1"), i6RunnerManifest())).toBe("comments-only-reopening");
   });
 
   it("refuses a re-scope of its files, changing nothing", () => {
