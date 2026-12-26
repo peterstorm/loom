@@ -1,5 +1,5 @@
 /**
- * What a refused packet read tells the agent (ADR-0186): whose fault it is, and
+ * What a refused packet read tells the agent (ADR-0187): whose fault it is, and
  * what to do next, in one line that no argument can break in two.
  */
 import fc from "fast-check";

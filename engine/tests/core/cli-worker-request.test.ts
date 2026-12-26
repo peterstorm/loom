@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { CLI_BACKENDS } from "../../src/core/cli-backend";
 import { cliRequestOf, type CliPlace, type CliTask } from "../../src/core/cli-worker-request";
 import { AGENT_CATALOG } from "../../src/core/model-profiles";
 import { REFUTATION_VERDICT_SCHEMA_V1 } from "../../src/core/review-panel";
@@ -50,13 +51,15 @@ describe("an implementer", () => {
   const WORKTREE = "/repo/.pi/worktrees/agent-1";
   const implementers = Object.entries(AGENT_CATALOG).filter(([, { kind }]) => kind.kind === "impl").map(([agent]) => agent);
 
-  it("runs on claude in its attempt's own worktree, and nowhere else", () => {
+  it("runs on either program in its attempt's own worktree, and nowhere else", () => {
     expect(implementers).toContain("code-implementer-agent");
     for (const agent of implementers) {
       const task = { agent, tools: installedTools(agent) };
-      expect(judge(task, { backend: "claude", cwd: WORKTREE })).toEqual({ kind: "implementer" });
-      expect(refusalOf(task, { backend: "claude", cwd: "/repo" })).toContain("only in an attempt's own worktree");
-      for (const place of [null, { backend: "agy", cwd: WORKTREE } as const]) expect(refusalOf(task, place)).toContain("needs a Pi child");
+      for (const backend of CLI_BACKENDS) {
+        expect(judge(task, { backend, cwd: WORKTREE })).toEqual({ kind: "implementer", backend });
+        expect(refusalOf(task, { backend, cwd: "/repo" })).toContain(`${backend} does only in an attempt's own worktree`);
+      }
+      expect(refusalOf(task)).toContain("needs a Pi child");
     }
   });
 

@@ -85,7 +85,7 @@ Wave Gate keep their exact admission.
 
 ### Reading a Context Packet
 
-All seven reviewer tasks carry a concrete `LOOM_CONTEXT_READ_COMMAND`: a shell-quoted `bun` invocation of the admitted package's `scripts/read-context-packet.ts`, with the actual immutable `LOOM_CONTEXT_PATH`. The packet's file name is its digest, which covers its request, role and Skill, so the command names nothing else (ADR-0186); a command issued before that names all four, and each must agree. A failed read says whether the command was mistyped, the appended selection was wrong, or the packet cannot be read. The context is unavailable only when it says the last, or when an exact copy of the command still fails. The reviewer runs it with Claude `Bash` or Pi `bash`; no `readContextPacket` harness tool exists. Schema 1 and schema 2 both use this reader without changing their frozen context bytes.
+All seven reviewer tasks carry a concrete `LOOM_CONTEXT_READ_COMMAND`: a shell-quoted `bun` invocation of the admitted package's `scripts/read-context-packet.ts`, with the actual immutable `LOOM_CONTEXT_PATH`. The packet's file name is its digest, which covers its request, role and Skill, so the command names nothing else (ADR-0187); a command issued before that names all four, and each must agree. A failed read says whether the command was mistyped, the appended selection was wrong, or the packet cannot be read. The context is unavailable only when it says the last, or when an exact copy of the command still fails. The reviewer runs it with Claude `Bash` or Pi `bash`; no `readContextPacket` harness tool exists. Schema 1 and schema 2 both use this reader without changing their frozen context bytes.
 
 - **Paging.** The command first returns a bounded section index. Append `--section LABEL` to browse decoded sections or `--file EXACT_SOURCE_PATH` for frozen source text, then `--offset N --limit 4096` to continue. Text offsets count UTF-16 units; index offsets count section entries, at most 32 per page.
 - **What a section shows.** Section browsing omits source contents and binary/base64 fields, and keeps binary/absent path, digest and length metadata.
@@ -320,8 +320,9 @@ Fix Review would be refused, for its size or its foundation, the answer says why
 and asks for a full review instead. A change too
 large for one full review is split into full reviews of the owed files, one input
 per line, each for a run of its own; parts already read are not asked for again.
-A file whose own diff is over the budget, and a symlink, can be read by no
-review: the answer names it and why. Such a branch reads as reviewed only once
+A file whose own diff is over the budget, a symlink and a submodule can be read by
+no review: the answer names it and why. A file whose place a directory took is a
+deleted file, and so is each file of a directory whose place a file took. Such a branch reads as reviewed only once
 the change to that file is smaller or gone; merging it unread is the operator's
 decision. A Fix Review's input looks like this:
 
@@ -369,8 +370,8 @@ decision. A Fix Review's input looks like this:
 What it does not see: a Wave Gate's review, so a branch built by `/loom` reads as
 unreviewed. A review whose head is the branch point read uncommitted work, perhaps
 of another branch cut there, so it counts only while the change still holds bytes
-it read. A review refuses to start on a symlink, so a branch that adds or changes
-one never reads as reviewed. Without a main branch to compare with, as in a
+it read. A review refuses to start on a symlink or a submodule, so a branch that
+adds or changes one never reads as reviewed. Without a main branch to compare with, as in a
 shallow clone, the answer is undecided (exit 1). After history is rewritten, a
 critical is forgotten once its file's bytes change at all, or when it is in a file
 the branch does not change; the review of the new bytes is not told of it. Records

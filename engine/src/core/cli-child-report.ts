@@ -1,15 +1,17 @@
 /**
- * What passes between Pi and the process that runs a `claude` as a Pi child
- * (functional core: no I/O). That process prints `claude`'s own stream as it
+ * What passes between Pi and the process that runs a CLI program as a Pi child
+ * (functional core: no I/O). That process prints the program's own stream as it
  * comes, for the parent to show, and one line of ours at its end.
  */
 
 import { match } from "ts-pattern";
+import { isCliBackend, type CliBackend } from "./cli-backend";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { isRecord } from "./plain-record";
 
 /** The work, handed over on the process's input: the task holds a one-time permission, which no argument list may show. */
-export type ClaudeChildJob = Readonly<{
+export type CliChildJob = Readonly<{
+  backend: CliBackend;
   task: string;
   systemPrompt: string;
   model: string;
@@ -20,26 +22,26 @@ export type ClaudeChildJob = Readonly<{
   directory: string;
 }>;
 
-export function parseClaudeChildJob(raw: unknown): DomainResult<ClaudeChildJob, string> {
+export function parseCliChildJob(raw: unknown): DomainResult<CliChildJob, string> {
   if (!isRecord(raw)) return failure("the job is no object");
-  const { task, systemPrompt, model, effort, cwd, directory } = raw;
-  return typeof task === "string" && typeof systemPrompt === "string" && typeof model === "string" && typeof effort === "string" &&
+  const { backend, task, systemPrompt, model, effort, cwd, directory } = raw;
+  return typeof backend === "string" && isCliBackend(backend) && typeof task === "string" && typeof systemPrompt === "string" && typeof model === "string" && typeof effort === "string" &&
     typeof cwd === "string" && typeof directory === "string"
-    ? success(Object.freeze({ task, systemPrompt, model, effort, cwd, directory }))
-    : failure("the job lacks its task, system prompt, model, effort or folders");
+    ? success(Object.freeze({ backend, task, systemPrompt, model, effort, cwd, directory }))
+    : failure("the job lacks its backend, task, system prompt, model, effort or folders");
 }
 
-/** How the run may be settled: from its messages, or not at all. `unable` is a `claude` that never got to work, which the next one would not either. */
-export type ClaudeChildReport =
+/** How the run may be settled: from its messages, or not at all. `unable` is a program that never got to work, or cannot be judged, which would be so the next time too. */
+export type CliChildReport =
   | Readonly<{ kind: "messages"; messages: readonly unknown[] }>
   | Readonly<{ kind: "fault" | "unable"; reason: string }>;
 
-const LINE_TYPE = "loom_claude_child";
+const LINE_TYPE = "loom_cli_child";
 
-export const claudeChildReportLine = (report: ClaudeChildReport): string => JSON.stringify({ type: LINE_TYPE, report });
+export const cliChildReportLine = (report: CliChildReport): string => JSON.stringify({ type: LINE_TYPE, report });
 
-/** The report in one line of the output, or null for a line of `claude`'s own. */
-export function parseClaudeChildReport(line: string): ClaudeChildReport | null {
+/** The report in one line of the output, or null for a line of the program's own. */
+export function parseCliChildReport(line: string): CliChildReport | null {
   let raw: unknown;
   try {
     raw = JSON.parse(line);
@@ -49,7 +51,7 @@ export function parseClaudeChildReport(line: string): ClaudeChildReport | null {
   if (!isRecord(raw) || raw.type !== LINE_TYPE || !isRecord(raw.report)) return null;
   const { kind, messages, reason } = raw.report;
   return match(kind)
-    .returnType<ClaudeChildReport | null>()
+    .returnType<CliChildReport | null>()
     .with("messages", () => Array.isArray(messages) ? Object.freeze({ kind: "messages", messages: Object.freeze([...messages as readonly unknown[]]) }) : null)
     .with("fault", "unable", (kind) => typeof reason === "string" ? Object.freeze({ kind, reason }) : null)
     .otherwise(() => null);

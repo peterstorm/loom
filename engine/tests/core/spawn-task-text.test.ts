@@ -91,7 +91,7 @@ describe("renderSpawnTaskText", () => {
     const reader = text.indexOf("LOOM_CONTEXT_READ_COMMAND:");
     expect(descriptor).toBeGreaterThan(0);
     expect(reader).toBeGreaterThan(descriptor);
-    // The packet's file name is its digest, which covers the request, role and Skill (ADR-0186).
+    // The packet's file name is its digest, which covers the request, role and Skill (ADR-0187).
     expect(text).toContain(`LOOM_CONTEXT_READ_COMMAND: 'bun' '${contextPacketReaderPath("/pkg")}' '--packet' '/run/dir/contexts/${DIGEST}.json'\n`);
     expect(text).toContain("A failed command says what was wrong: copy it again, or correct what you appended, and go on.");
     expect(text).toContain("its frozen schema and rubric govern your final output.\n");

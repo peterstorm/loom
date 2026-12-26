@@ -1,0 +1,87 @@
+/**
+ * The process that stands in for a Pi child whose model runs in a CLI program
+ * (imperative shell). ADR-0184, ADR-0186. It loads Loom's extension as that child
+ * would, starts the program with hooks that ask it, passes the program's stream
+ * on, and ends with one line that says how the run may be settled.
+ * `pi/cli-child.ts` starts it.
+ */
+
+import { readFileSync } from "node:fs";
+import type { CliBackend } from "../engine/src/core/cli-backend";
+import { childMessages } from "../engine/src/core/cli-child-record";
+import { cliChildReportLine, parseCliChildJob, type CliChildJob, type CliChildReport } from "../engine/src/core/cli-child-report";
+import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
+import { describeCause } from "../engine/src/utils/describe-cause";
+import { AGY_CHILD } from "./agy-child-program";
+import { CLAUDE_CHILD } from "./claude-child-program";
+import { openCliChildBridge } from "./cli-child-bridge";
+import type { CliChildProgram } from "./cli-child-program";
+import { openCliChildSession } from "./cli-child-session";
+import { runCliProcess, type CliLimits, type CliLineShows } from "./cli-process";
+
+const PROGRAMS: Readonly<Record<CliBackend, CliChildProgram>> = Object.freeze({ agy: AGY_CHILD, claude: CLAUDE_CHILD });
+
+/** The parent watches the run and ends both programs; here only a program that stays after its result is ended. */
+const END_MS = 8_000;
+const NO_LIMIT = 2 ** 31 - 1;
+const LIMITS: CliLimits = Object.freeze({ firstAnswerMs: NO_LIMIT, silenceMs: NO_LIMIT, totalMs: NO_LIMIT, finishMs: 5_000 });
+
+/** Passes each line on to the parent. What a program prints after its result does not take that back. */
+function passingOn(lineShows: CliChildProgram["lineShows"]): (line: string) => CliLineShows {
+  let isOver = false;
+  return (line) => {
+    process.stdout.write(`${line}\n`);
+    const shows = lineShows(line);
+    isOver ||= shows === "finished";
+    return isOver ? "finished" : shows;
+  };
+}
+
+async function runJob(job: CliChildJob): Promise<CliChildReport> {
+  const { backend, task, systemPrompt, cwd, directory } = job;
+  process.chdir(cwd);
+  const root = process.cwd();
+  const project = projectOfAgentWorktree(root);
+  if (project === null) return { kind: "fault", reason: `${backend} writes only in an attempt's own worktree, and ${root} is none` };
+  const { dialect: dialectIn, launch, lineShows, verdict } = PROGRAMS[backend];
+  const dialect = dialectIn(root);
+  const asked = `Task: ${task}`;
+  const session = await openCliChildSession({ cwd: root, prompt: asked, systemPrompt });
+  try {
+    const bridge = await openCliChildBridge(session.judge, dialect, directory);
+    try {
+      const prompt = [asked, ...session.notes].join("\n\n");
+      const end = await runCliProcess({
+        ...launch({ job, root, project, prompt, hookCommand: bridge.hookCommand }),
+        cwd: root, limits: LIMITS, sharesGroup: true, onLine: passingOn(lineShows),
+      });
+      process.stderr.write(end.stderr);
+      const ended = verdict(end);
+      if (ended.kind !== "finished") return ended;
+      const messages = childMessages(backend, dialect.turns(end.stdout), bridge.record());
+      return messages.ok ? { kind: "messages", messages: messages.value } : { kind: "fault", reason: messages.error };
+    } finally {
+      await bridge.close();
+    }
+  } finally {
+    await session.close();
+  }
+}
+
+/**
+ * The parent asks the whole group to end. A program needs up to two seconds to
+ * end the command it runs, which is in no group of ours, and then the grant's
+ * claims are released. A program that does not end is not left running, also when the
+ * parent is gone by then.
+ */
+process.on("SIGTERM", () => { setTimeout(() => process.kill(-process.pid, "SIGKILL"), END_MS).unref(); });
+
+const report = await (async (): Promise<CliChildReport> => {
+  try {
+    const job = parseCliChildJob(JSON.parse(readFileSync(0, "utf8")));
+    return job.ok ? await runJob(job.value) : { kind: "fault", reason: job.error };
+  } catch (cause) {
+    return { kind: "fault", reason: describeCause(cause) };
+  }
+})();
+process.stdout.write(`${cliChildReportLine(report)}\n`, () => process.exit(0));

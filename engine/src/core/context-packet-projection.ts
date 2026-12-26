@@ -19,7 +19,7 @@ type Selection = Readonly<{ offset: number; limit: number }> & (
 /**
  * One projection request. The packet's digest covers its request, role and
  * Skill, so the digest is the expected identity; a command issued before
- * ADR-0186 names the other three as well, and each one named must agree.
+ * ADR-0187 names the other three as well, and each one named must agree.
  */
 export type ContextProjectionInput = NamedPacket & Readonly<{
   requestId?: string; role?: string; requiredSkill?: string; selection: Selection;

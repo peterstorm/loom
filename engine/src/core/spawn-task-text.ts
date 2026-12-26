@@ -371,7 +371,7 @@ const readObligationLines = (obligation: FrozenDiff | null): string => obligatio
 /**
  * The exact per-version reviewer delivery bootstrap. The command names its
  * packet by path alone: the file name is the digest, which covers the request,
- * role and Skill (ADR-0186). A reviewer types it anew for every page, so what
+ * role and Skill (ADR-0187). A reviewer types it anew for every page, so what
  * the digest already proves is not spelled out beside it.
  */
 function reviewerDeliveryBootstrap(facts: SpawnTaskFacts, delivery: ReviewerDelivery): string {

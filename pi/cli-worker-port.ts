@@ -8,11 +8,12 @@
  * nobody answers, and the launcher passes the backends over.
  */
 
-import { isCliBackend } from "../engine/src/core/cli-backend";
+import { isCliBackend, type CliBackend } from "../engine/src/core/cli-backend";
 import { cliRequestOf, type CliPlace, type CliTask } from "../engine/src/core/cli-worker-request";
 import { isRecord } from "../engine/src/core/plain-record";
 import type { CliWorkerResult } from "../engine/src/core/worker-result";
 import { isCliSignedIn, programPath } from "../engine/src/utils/cli-login";
+import { globalAgyRefusal } from "./agy-worker";
 import { runCliWorker, type CliWorkerRequest } from "./cli-worker";
 import type { PiSubagentLaunchEventBus } from "./emission-launch-bridge";
 
@@ -27,13 +28,18 @@ export type CliWorkerPort = Readonly<{
   run: (request: CliWorkerRequest) => Promise<CliWorkerResult>;
 }>;
 
+/** Why an implementer cannot run on this machine now. Said before the route is chosen: a run that finds out has spent the attempt. */
+function implementerObstacle(backend: CliBackend): string | null {
+  if (programPath("bun", process.env) === null) return `judging what ${backend} writes needs bun, and there is none in PATH`;
+  return backend === "agy" ? globalAgyRefusal(process.env) : null;
+}
+
 const PORT: CliWorkerPort = Object.freeze({
   signedIn: (provider) => isCliBackend(provider) && isCliSignedIn(provider, process.env),
   refusal: (task, place) => {
     const request = cliRequestOf(task, place ?? null);
     if (request.kind === "refused") return request.reason;
-    // Said before the route is chosen: a run that finds out has spent the attempt.
-    return request.kind === "implementer" && programPath("bun", process.env) === null ? "judging what claude writes needs bun, and there is none in PATH" : null;
+    return request.kind === "implementer" ? implementerObstacle(request.backend) : null;
   },
   run: (request) => runCliWorker(request),
 });

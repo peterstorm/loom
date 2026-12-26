@@ -1,0 +1,19 @@
+import { chmodSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+/** What a stand-in for a writing CLI program does, in words that belong to neither program, and what goes wrong with it. */
+export type FakeCall = (
+  | Readonly<{ does: "run" | "daemon"; command: string }>
+  | Readonly<{ does: "write"; path: string; content: string }>
+) & Readonly<{
+  /** `unasked`: runs it without a hook, as when a hook cannot start. `untold`: does not say how it ended. `mistold`: the hook hears of another end. `dies`: ends itself after it. */
+  wrong?: "unasked" | "untold" | "mistold" | "dies";
+}>;
+
+/** Write `script` as the program `name` into `dir`, to be put on the PATH. */
+export function writeFakeProgram(dir: string, name: string, script: string): void {
+  const path = join(dir, name);
+  writeFileSync(`${path}.mjs`, script);
+  writeFileSync(path, `#!/bin/sh\nexec "${process.execPath}" "${path}.mjs" "$@"\n`);
+  chmodSync(path, 0o755);
+}

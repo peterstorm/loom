@@ -28,6 +28,8 @@ const ended = (events: readonly unknown[], over: Partial<CliProcessEnd> = {}): C
   stderr: "", exitCode: 0, exitSignal: null, spawnError: null, stopped: null, ...over,
 });
 const resultEvent = (result: Record<string, unknown>) => ({ event: "result", result });
+/** The model's first word: what fails after it is the run's fault, not the program's. */
+const BEGAN = { event: "step_update", step_update: { step_type: "agent_response" } };
 
 const tempDir = (): string => env.tempDir();
 const setTestEnv = (key: string, value: string | undefined): void => env.setEnv(key, value);
@@ -90,17 +92,19 @@ describe("agy worker pure parsing", () => {
     ["a denial, though agy exits 0", [resultEvent({ status: "SUCCESS", response: "", denied_actions: [{ action: "command" }] })], {}, "soft-denied", "agy soft-denied one or more tool calls", "run"],
     ["agy's own time limit", [resultEvent({ status: "ERROR", error: "timed out", finished_reason: "print_timeout" })], { exitCode: 3 }, "timed-out", "timed out", "run"],
     ["agy's own time limit, unexplained", [resultEvent({ status: "ERROR", finished_reason: "print_timeout" })], { exitCode: 3 }, "timed-out", "agy finished with print_timeout", "run"],
-    ["our limit", [{ event: "init" }], { exitCode: null, stopped: "deadline" }, "timed-out", "agy worker exceeded outer timeout", "run"],
+    ["our limit", [{ event: "init" }], { exitCode: null, stopped: "deadline" }, "timed-out", "agy ran for too long and was stopped", "run"],
     ["silence from the start", [resultEvent({ status: "ERROR", error: "x" })], { exitCode: null, stopped: "unanswered" }, "timed-out", "agy gave no answer in time", "silence"],
     ["an abort, whatever came before it", [resultEvent({ status: "SUCCESS", response: "late" })], { stopped: "aborted" }, "aborted", "agy worker aborted", "run"],
     ["an end before the model began", [{ event: "init" }], { exitCode: 2, stderr: "flags provided but not defined: -x\nUsage of agy:\n" }, "failed", "agy ended without a result event (exit 2): flags provided but not defined: -x", "program"],
-    ["an end after it began", [{ event: "step_update", step_update: { step_type: "agent_response" } }], { exitCode: null, exitSignal: "SIGSEGV" }, "failed", "agy ended without a result event (exit SIGSEGV): ", "run"],
-    ["a model it does not have", [resultEvent({ status: "ERROR", error: "invalid model selection (--model x)" })], { exitCode: 1 }, "failed", "invalid model selection (--model x)", "program"],
+    ["an end after it began", [BEGAN], { exitCode: null, exitSignal: "SIGSEGV" }, "failed", "agy ended without a result event (exit SIGSEGV): ", "run"],
+    ["a model it does not have", [BEGAN, resultEvent({ status: "ERROR", error: "invalid model selection (--model x)" })], { exitCode: 1 }, "failed", "invalid model selection (--model x)", "program"],
     ["a program that is not there", [], { exitCode: null, spawnError: "spawn agy ENOENT" }, "failed", "spawn agy ENOENT", "program"],
-    ["an error without a word that exits badly", [resultEvent({ status: "ERROR" })], { exitCode: 1 }, "failed", "agy exited with code 1", "run"],
-    ["agy's own error", [resultEvent({ status: "ERROR", error: "agent failed" })], { exitCode: 1 }, "failed", "agent failed", "run"],
-    ["another status", [resultEvent({ status: "PAUSED" })], {}, "failed", "agy returned status PAUSED", "run"],
-    ["no status", [resultEvent({ error: "" })], {}, "failed", "agy returned status none", "run"],
+    ["a failure it reports before the model began", [{ event: "init" }, resultEvent({ status: "ERROR", error: "failed to construct executor" })], { exitCode: 1 }, "failed", "failed to construct executor", "program"],
+    ["silence after it began", [BEGAN], { exitCode: null, stopped: "silent" }, "timed-out", "agy went quiet and was stopped", "run"],
+    ["an error without a word that exits badly", [BEGAN, resultEvent({ status: "ERROR" })], { exitCode: 1 }, "failed", "agy exited with code 1", "run"],
+    ["agy's own error", [BEGAN, resultEvent({ status: "ERROR", error: "agent failed" })], { exitCode: 1 }, "failed", "agent failed", "run"],
+    ["another status", [BEGAN, resultEvent({ status: "PAUSED" })], {}, "failed", "agy returned status PAUSED", "run"],
+    ["no status", [BEGAN, resultEvent({ error: "" })], {}, "failed", "agy returned status none", "run"],
   ])("tells %s", (_name, events, over, outcome, error, blame) => {
     expect(agyWorkerResult(ended(events, over))).toMatchObject({ outcome, error, blame });
   });
@@ -279,7 +283,7 @@ describe("agy worker shell", () => {
   });
 
   it("kills a hung worker at the outer deadline and reports timeout", async () => {
-    expect(await run("sleep", { limits: { ...CLI_LIMITS, totalMs: 150 } })).toMatchObject({ outcome: "timed-out", blame: "run", error: "agy worker exceeded outer timeout" });
+    expect(await run("sleep", { limits: { ...CLI_LIMITS, totalMs: 150 } })).toMatchObject({ outcome: "timed-out", blame: "run", error: "agy ran for too long and was stopped" });
   });
 
   it("reports spawn failures as errors without throwing", async () => {

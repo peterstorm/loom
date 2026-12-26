@@ -1,4 +1,4 @@
-# ADR-0186: A refused packet read says whose fault it is
+# ADR-0187: A refused packet read says whose fault it is
 
 ## Status
 Accepted (2026-12-26). Closes loom#508. Amends the reader of

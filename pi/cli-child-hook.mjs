@@ -1,10 +1,11 @@
 /**
- * The hook command of a `claude` that runs as a Pi child: hands the payload to
- * the process that judges the call (`pi/claude-child-bridge.ts`) and gives
- * `claude` its answer. Plain JavaScript without imports of ours, since it starts
+ * The hook command of a CLI program that runs as a Pi child: hands the payload to
+ * the process that judges the call (`pi/cli-child-bridge.ts`) and gives the
+ * program its answer. Plain JavaScript without imports of ours, since it starts
  * twice for every tool call.
  *
- * `claude` takes only exit 2 as a refusal, so everything that goes wrong ends in it.
+ * Everything that goes wrong ends in exit 2: the only exit `claude` takes for a
+ * refusal, and no answer to `agy`, which then runs nothing.
  */
 import { request } from "node:http";
 

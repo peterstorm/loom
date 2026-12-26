@@ -3,7 +3,7 @@ import { CLI_BACKENDS } from "../../src/core/cli-backend";
 import {
   cliWorkerResult,
   EMPTY_WORKER_USAGE,
-  CLAUDE_TRANSCRIPT,
+  CLI_TRANSCRIPTS,
   isAnswerOnly,
   isEvidenceOf,
   WORKER_BACKENDS,
@@ -18,10 +18,10 @@ describe("evidence", () => {
     expect(WORKER_BACKENDS.filter((backend) => isAnswerOnly(WORKER_EVIDENCE_CAPABILITIES[backend]))).toEqual([...CLI_BACKENDS]);
   });
 
-  it("is a transcript for a claude whose calls were judged, and only claude can say so", () => {
-    expect(WORKER_EVIDENCE.filter((evidence) => !isAnswerOnly(evidence))).toEqual(["pi-transcript", CLAUDE_TRANSCRIPT]);
+  it("is a transcript for a program whose calls were judged, and none can say so for another", () => {
+    expect(WORKER_EVIDENCE.filter((evidence) => !isAnswerOnly(evidence))).toEqual(["pi-transcript", "agy-transcript", "claude-transcript"]);
     expect(WORKER_BACKENDS.map((backend) => WORKER_EVIDENCE.filter((evidence) => isEvidenceOf(backend, evidence))))
-      .toEqual([["pi-transcript"], ["agy-result"], ["claude-result", CLAUDE_TRANSCRIPT]]);
+      .toEqual([["pi-transcript"], ["agy-result", "agy-transcript"], ["claude-result", "claude-transcript"]]);
   });
 });
 
@@ -33,10 +33,10 @@ describe("the result of a CLI worker", () => {
     });
   });
 
-  it("carries the transcript of work done, under the evidence that names it", () => {
+  it.each(CLI_BACKENDS)("carries the transcript of work %s did, under the evidence that names it", (backend) => {
     const messages = [{ role: "assistant", content: [] }];
-    expect(cliWorkerResult({ backend: "claude", end: { kind: "worked", answer: "done", messages } }))
-      .toMatchObject({ evidence: CLAUDE_TRANSCRIPT, outcome: "success", exitCode: 0, answer: "done", messages });
+    expect(cliWorkerResult({ backend, end: { kind: "worked", answer: "done", messages } }))
+      .toMatchObject({ evidence: CLI_TRANSCRIPTS[backend], outcome: "success", exitCode: 0, answer: "done", messages });
   });
 
   it("blames the backend only for a run it ended: never for one that answered or that the parent aborted", () => {

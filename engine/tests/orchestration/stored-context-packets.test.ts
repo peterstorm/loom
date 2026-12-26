@@ -204,7 +204,7 @@ describe("read-context-section", () => {
     expect(read.status, read.stderr).toBe(0);
     expect(read.stdout).toBe("{\"role\":\"spec-check-invoker\"}\n");
 
-    // The issued command names the packet by path alone (ADR-0186).
+    // The issued command names the packet by path alone (ADR-0187).
     expect(run(["--packet", path, "--section", "wave-review-authority"]).stdout).toBe(read.stdout);
     expect(run(["--packet", path.replace("/contexts/", "/contxts/"), "--section", "wave-review-authority"]).stderr)
       .toContain('failed (command): --packet names nothing: there is no "contxts" in ');

@@ -1,12 +1,12 @@
 /**
  * The backends of Pi's `subagent` tool that are a program of their own rather
  * than a Pi child: Google's `agy` and Anthropic's `claude`, each signed in to
- * the operator's subscription and run headless with read-only tools
- * (functional core: no I/O, no clock).
+ * the operator's subscription and run headless (functional core: no I/O, no clock).
  *
- * A routing target names one by its provider (`agy/…`, `claude/…`). Such a
- * worker returns a final answer and no Pi transcript, so it can do only the work
- * that needs nothing else. That rule lives here, once: Loom's route gate asks it
+ * A routing target names one by its provider (`agy/…`, `claude/…`). With
+ * read-only tools such a worker returns a final answer and no Pi transcript, so it
+ * can do only the work that needs nothing else; an implementer's calls are judged
+ * one by one (`core/cli-child-record.ts`). That rule lives here, once: Loom's route gate asks it
  * for the request it is about to issue ({@link issuedCliRefusal}), and the
  * launch port asks it for the task about to start (`core/cli-worker-request.ts`),
  * so the launcher holds no copy of it.

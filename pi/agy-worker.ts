@@ -13,17 +13,19 @@
  * executable or prompt customizations it cannot strip.
  */
 
-import { lstatSync, readdirSync, rmSync, type Stats } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { lstatSync, readdirSync, rmSync, writeFileSync, type Stats } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { match } from "ts-pattern";
 import type { CliStep } from "../engine/src/core/cli-backend";
 import { isRecord, type UnknownRecord } from "../engine/src/core/plain-record";
 import { AGY_WORKER_LIST_TOOL, AGY_WORKER_SEARCH_TOOL } from "../engine/src/core/agy-worker-receipt";
 import type { WorkerOutcome, WorkerUsage } from "../engine/src/core/worker-result";
-import { cliEnvironment, runCliProcess, type CliLimits, type CliProcessEnd } from "./cli-process";
+import { cliEnvironment, runCliProcess, type CliLimits, type CliLineShows, type CliProcessEnd } from "./cli-process";
 
 /** agy's own limit on a run, which starts before the model answers: none, since `pi/cli-process.ts` ends a run that does nothing. */
-const PRINT_TIMEOUT = "0s";
+export const PRINT_TIMEOUT = "0s";
 
 export const AGY_CUSTOMIZATION_DIRECTORY_NAMES = Object.freeze([
   ".agents",
@@ -205,6 +207,9 @@ export function agyStepOf(progress: AgyProgress): CliStep | null {
     .returnType<CliStep | null>()
     .with("finish", () => null) // It hands over the answer.
     .with("read_file", () => Object.freeze({ name: "read", args: Object.freeze({ path: toolParameters.Path }) }))
+    .with("edit_file", () => Object.freeze({ name: "edit", args: Object.freeze({ path: toolParameters.Path }) }))
+    .with("write_file", () => Object.freeze({ name: "write", args: Object.freeze({ path: toolParameters.Path }) }))
+    .with("run_command", () => Object.freeze({ name: "bash", args: Object.freeze({ command: toolParameters.CommandLine }) }))
     .with(AGY_WORKER_SEARCH_TOOL, () => Object.freeze({ name: "grep", args: Object.freeze({ pattern: toolParameters.pattern, path: toolParameters.path }) }))
     .with(AGY_WORKER_LIST_TOOL, () => Object.freeze({ name: "find", args: Object.freeze({ pattern: toolParameters.glob, path: toolParameters.path }) }))
     .otherwise(() => Object.freeze({ name: toolName, args: toolParameters }));
@@ -248,7 +253,8 @@ function errorOf({ stopped, spawnError, exitCode, exitSignal, stderr }: CliProce
   if (stopped === "unanswered") return "agy gave no answer in time";
   const said = stringOrNull(result?.error);
   if (said !== null && said !== "") return said;
-  if (stopped !== null) return "agy worker exceeded outer timeout";
+  if (stopped === "silent") return "agy went quiet and was stopped";
+  if (stopped !== null) return "agy ran for too long and was stopped";
   if (result === null) return `agy ended without a result event (exit ${exitCode ?? exitSignal}): ${firstLine(stderr)}`;
   if (outcome === "soft-denied") return "agy soft-denied one or more tool calls";
   if (outcome === "timed-out") return "agy finished with print_timeout";
@@ -263,8 +269,7 @@ function blameOf(end: CliProcessEnd, result: UnknownRecord | null, outcome: Work
   if (outcome === "success") return null;
   if (end.stopped === "unanswered") return "silence";
   if (outcome !== "failed") return "run";
-  const couldNotRun = result === null ? !began : NO_SUCH_MODEL.test(stringOrNull(result.error) ?? "");
-  return couldNotRun ? "program" : "run";
+  return !began || NO_SUCH_MODEL.test(stringOrNull(result?.error) ?? "") ? "program" : "run";
 }
 
 /** The tool of each call the run reported. `agy` tells a call more than once, under one step. */
@@ -335,6 +340,13 @@ export function findGlobalAgyHookEntries(home: string): readonly string[] {
   return Object.freeze(found);
 }
 
+/** Why `agy` cannot be used beside the operator's own global customizations, or null when there are none. */
+export function globalAgyRefusal(env: NodeJS.ProcessEnv): string | null {
+  const entries = findGlobalAgyHookEntries(env.HOME === undefined || env.HOME === "" ? homedir() : env.HOME);
+  return entries.length === 0 ? null
+    : `agy would also run your own global customizations, which this worker cannot vouch for: ${entries.join(", ")}. Remove them to use agy as a subagent backend.`;
+}
+
 /** Strip untrusted workspace customizations and prompt files; refuses symlinked customization directories. */
 export function stripWorkspaceAgentHooks(workspace: string): readonly string[] {
   const root = resolve(workspace);
@@ -358,6 +370,26 @@ export function stripWorkspaceAgentHooks(workspace: string): readonly string[] {
   return Object.freeze(removed);
 }
 
+/** The longest text `agy` is given: Linux refuses an argument of 128 KiB, and `agy` cuts a message off at about 190 KB without a word. */
+const MAX_PROMPT_BYTES = 100_000;
+
+/** `text` as `agy` can take it whole: a long one becomes a file in `directory` it is told to read. */
+export function promptArgument(text: string, directory: string): string {
+  if (Buffer.byteLength(text) <= MAX_PROMPT_BYTES) return text;
+  const path = join(directory, `.loom-task-${randomUUID()}.md`);
+  writeFileSync(path, text, { flag: "wx", mode: 0o600 });
+  return `Your instructions and your task are in ${path}. Read that file FIRST with read_file, to its end, in parts when it is cut off, and do what it says. If you cannot read it, say so and stop.`;
+}
+
+/** What one line of the stream shows: that the model is at work, that the run gave its result, or neither. */
+export function agyLineShows(line: string): Readonly<{ shows: CliLineShows; progress: AgyProgress | null }> {
+  const event = parseEvent(line);
+  const progress = event === null ? null : progressOf(event);
+  if (progress === null) return { shows: "nothing", progress };
+  if (progress.kind === "result") return { shows: "finished", progress };
+  return { shows: showsModel(progress) ? "answering" : "nothing", progress };
+}
+
 /** Run `agy` once, telling each progress event as its line arrives. */
 export async function runAgyWorker({ agyBin, cwd, extraEnv, limits, onProgress, signal, ...request }: AgyWorkerRequest): Promise<AgyWorkerResult> {
   return agyWorkerResult(await runCliProcess({
@@ -367,12 +399,9 @@ export async function runAgyWorker({ agyBin, cwd, extraEnv, limits, onProgress, 
     env: { ...cliEnvironment(process.env), ...extraEnv },
     limits,
     onLine: (line) => {
-      const event = parseEvent(line);
-      const progress = event === null ? null : progressOf(event);
-      if (progress === null) return "nothing";
-      onProgress(progress);
-      if (progress.kind === "result") return "finished";
-      return showsModel(progress) ? "answering" : "nothing";
+      const { shows, progress } = agyLineShows(line);
+      if (progress !== null) onProgress(progress);
+      return shows;
     },
     ...(signal === undefined ? {} : { signal }),
   }));

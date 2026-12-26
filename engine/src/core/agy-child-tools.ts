@@ -1,0 +1,250 @@
+/**
+ * How `agy` speaks when it runs as a Pi child: its hook payloads, its answers
+ * and its stream (functional core: no I/O). ADR-0186. Recorded on `agy` 1.6.1.
+ *
+ * Four of its habits decide the shape here. A hook that fails lets the call go
+ * on, so a call runs only by our word (`auto_approve`), and the settings allow
+ * none by themselves. The stream has no id for a call; hook and stream both name
+ * the conversation and the step, which are used as one. A command that takes
+ * long moves to the background, and hook and stream tell its end when it comes.
+ * And a command's exit code is only in the text of its result.
+ */
+
+import { match } from "ts-pattern";
+import type { BashToolOutcome } from "../machine/harness-tool-call-types";
+import {
+  addedTo, bashSaid, toldEnd,
+  type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildCall, type PiChildResult, type Returned, type Said,
+} from "./cli-child-dialect";
+import { failure, success, type DomainResult } from "./orchestration-contract/identity";
+import { isRecord, type UnknownRecord } from "./plain-record";
+
+/** The tools an implementing `agy` declares. It adds `manage_task` by itself, for commands in the background. */
+export const AGY_CHILD_TOOLS = Object.freeze(["read_file", "edit_file", "write_file", "run_command"] as const);
+const JUDGED_TOOLS = Object.freeze([...AGY_CHILD_TOOLS, "manage_task"] as const);
+type AgyChildTool = (typeof JUDGED_TOOLS)[number];
+
+const isChildTool = (name: unknown): name is AgyChildTool => (JUDGED_TOOLS as readonly unknown[]).includes(name);
+
+type NamedInput = Readonly<{ toolName: string; input: UnknownRecord }>;
+
+const named = (toolName: string, input: UnknownRecord): DomainResult<NamedInput, string> => success(Object.freeze({ toolName, input: Object.freeze(input) }));
+
+const list = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [];
+
+/** The replacements of an edit, which has one of its own, a list of them, or both. */
+const editsIn = (args: UnknownRecord): readonly UnknownRecord[] =>
+  [...(args.Target === undefined && args.Replacement === undefined ? [] : [args]), ...list(args.Edits).filter(isRecord)]
+    .map(({ Target: oldText, Replacement: newText }) => ({ oldText, newText }));
+
+/** Pi reads a number of lines from a first one; `agy` names the first and the last. */
+function linesIn({ StartLine: first, EndLine: last }: UnknownRecord): UnknownRecord {
+  const limit = typeof last === "number" ? last - (typeof first === "number" ? first : 1) + 1 : undefined;
+  return { offset: first, limit };
+}
+
+/** The call's input as Pi's tool takes it, or why it is none that can be judged. */
+function piInputOf(tool: AgyChildTool, args: UnknownRecord): DomainResult<NamedInput, string> {
+  const onFile = (toolName: string, rest: UnknownRecord): DomainResult<NamedInput, string> =>
+    typeof args.Path === "string" && args.Path.startsWith("/") ? named(toolName, { path: args.Path, ...rest }) : failure(`${tool} takes one absolute Path`);
+  return match(tool)
+    .with("read_file", () => onFile("read", linesIn(args)))
+    .with("write_file", () => onFile("write", { content: args.Content }))
+    .with("edit_file", () => onFile("edit", { edits: editsIn(args) }))
+    .with("run_command", () => {
+      if (typeof args.CommandLine !== "string") return failure("run_command names no CommandLine");
+      // The run would not wait for it, and nothing would tell how it ended.
+      if (args.IsDaemon === true) return failure("a daemon cannot be judged: run the command without IsDaemon");
+      return named("bash", { command: args.CommandLine });
+    })
+    .with("manage_task", () => args.Action === "send_input"
+      ? failure("what is typed into a running command cannot be judged: give the command its input when you start it")
+      : named("manage_task", { action: args.Action, task: args.TaskId }))
+    .exhaustive();
+}
+
+const stepId = (conversation: string, step: number): string => `${conversation}-${step}`;
+
+type ReadCall = NamedInput & Readonly<{ tool: AgyChildTool; toolCallId: string }>;
+
+/** What both kinds of payload say of the call itself. */
+function readCall({ toolCall, conversationId, stepIdx }: UnknownRecord): DomainResult<ReadCall, string> {
+  if (!isRecord(toolCall)) return failure("the hook payload names no call");
+  const { name: tool, args } = toolCall;
+  if (!isChildTool(tool)) return failure(`${typeof tool === "string" ? tool : "a tool without a name"} is not among the tools of this child`);
+  if (typeof conversationId !== "string" || conversationId === "" || typeof stepIdx !== "number") return failure(`the ${tool} call names no step of a conversation`);
+  const translated = piInputOf(tool, isRecord(args) ? args : {});
+  return translated.ok
+    ? success(Object.freeze({ ...translated.value, tool, toolCallId: stepId(conversationId, stepIdx) }))
+    : failure(translated.error);
+}
+
+/** A call about to run, or why it may not. */
+export function agyChildCall(payload: UnknownRecord): DomainResult<PiChildCall, string> {
+  const call = readCall(payload);
+  if (!call.ok) return failure(call.error);
+  const { toolName, toolCallId, input } = call.value;
+  return success(Object.freeze({ type: "tool_call", toolName, toolCallId, input }));
+}
+
+// ─── A command's result ───────────────────────────────────────────────────
+
+/** A result too long to be told whole: the file that holds it, and the text that stands in for it. */
+type AgySpill = Readonly<{ path: string; preview: string }>;
+
+const SPILLED = /^The tool's output was truncated due to being too long\. You can find the full output in a file at file:\/\/(\/[^\n]+)\.\n\nHere is a preview with the middle of the output truncated:\n/u;
+
+/** Where `agy` keeps the whole result of one step. Any other file is one that a command could have named. */
+const isOwnFile = (path: string, conversation: string, step: number): boolean =>
+  path.endsWith(`/.gemini/antigravity-cli/brain/${conversation}/.system_generated/steps/${step}/output.txt`) && !path.includes("/../");
+
+/** The spill in a step's result, or null when the result is whole. */
+export function agySpill(result: string, conversation: string, step: number): AgySpill | null {
+  const found = SPILLED.exec(result);
+  if (found === null || !isOwnFile(found[1], conversation, step)) return null;
+  return Object.freeze({ path: found[1], preview: result.slice(found[0].length) });
+}
+
+const EXITED = /^(?:Duration: [^\n]*\n)?Command exited with code (-?\d+)\.\n\n(?:Command output:\n|No output from the command\.$)/u;
+const STOPPED = /^(?:Duration: [^\n]*\n)?Command was terminated by signal or canceled\./u;
+
+/** How a command ended. `agy` says so before the output, so no output can pass for it. It runs commands in a terminal, which ends each line with two characters. */
+function commandOutcome(result: string): BashToolOutcome {
+  const exited = EXITED.exec(result);
+  if (exited !== null) return { kind: "exited", exit: Number(exited[1]), stdout: result.slice(exited[0].length).replaceAll("\r\n", "\n") };
+  return STOPPED.test(result) ? { kind: "interrupted" } : { kind: "exit-unknown", stdout: result };
+}
+
+/** Reads the file of a spilled result; null when there is none, or when `isWhole` says it is not that result's. */
+type ReadSpill = (path: string, isWhole: (text: string) => boolean) => string | null;
+
+const CUT = /\n<truncated \d+ of (\d+) bytes from the middle of the output>\n/u;
+
+/** Whether `whole` is the text `preview` was cut from: as long as it says, with the same start and end. A cut through a character leaves a mark in its place. */
+function isCutFrom(whole: string, preview: string): boolean {
+  const cut = CUT.exec(preview);
+  if (cut === null || Buffer.byteLength(whole, "utf8") !== Number(cut[1])) return false;
+  const [start, end] = [preview.slice(0, cut.index), preview.slice(cut.index + cut[0].length)];
+  return whole.startsWith(start.replace(/\uFFFD+$/u, "")) && whole.endsWith(end.replace(/^\uFFFD+/u, ""));
+}
+
+/** The whole result where the file still holds it, else what stands in for it, which says how the command ended too. */
+const restored = ({ path, preview }: AgySpill, readSpill: ReadSpill): string => readSpill(path, (text) => isCutFrom(text, preview)) ?? preview;
+
+const textOf = (value: unknown): string => typeof value === "string" ? value : "";
+
+/** A finished call. A command that was stopped has an error and a result, any other failure only an error. */
+export function agyChildResult(payload: UnknownRecord, readSpill: ReadSpill = () => null): DomainResult<PiChildResult, string> {
+  const call = readCall(payload);
+  if (!call.ok) return failure(call.error);
+  const { tool, toolName, toolCallId, input } = call.value;
+  const [error, result] = [textOf(payload.error), textOf(payload.result)];
+  const spill = agySpill(result, textOf(payload.conversationId), Number(payload.stepIdx));
+  const whole = spill === null ? result : restored(spill, readSpill);
+  const said = tool === "run_command" && result !== ""
+    ? bashSaid(commandOutcome(whole), "agy")
+    : { text: error === "" ? whole : error, isError: error !== "" || tool === "run_command", details: undefined };
+  return success(Object.freeze({
+    type: "tool_result", toolName, toolCallId, input,
+    content: Object.freeze([Object.freeze({ type: "text", text: said.text })]),
+    isError: said.isError, details: said.details,
+  }));
+}
+
+// ─── The two witnesses ────────────────────────────────────────────────────
+
+/**
+ * What the stream has to say of a call: a command's result word for word, of any
+ * other call only whether it failed and how, for the stream shows no more.
+ */
+const toldOf = (tool: string, error: string | null, result: string): string =>
+  error === null ? toldEnd(false, tool === "run_command" ? result : null) : toldEnd(true, error);
+
+const printed = (value: UnknownRecord): HookAnswer => Object.freeze({ exit: 0, stdout: JSON.stringify(value), stderr: "" });
+
+/** The extension's word on a finished call. `agy` can show its model another result, which the stream then shows too. */
+function endedIn(payload: UnknownRecord, readSpill: ReadSpill): DomainResult<EndedCall, string> {
+  const read = agyChildResult(payload, readSpill);
+  if (!read.ok) return failure(read.error);
+  const own = read.value;
+  const tool = isRecord(payload.toolCall) ? textOf(payload.toolCall.name) : "";
+  const [error, result] = [textOf(payload.error), textOf(payload.result)];
+  const failedWith = error !== "" && result === "" ? error : null;
+  return success(Object.freeze({
+    result: own,
+    answer: (judged) => {
+      const added = addedTo(own, judged) || (judged.isError && !own.isError ? "Loom reports this call as failed" : "");
+      const shown = added === "" ? result : [result || error, added].join("\n\n");
+      return { answer: printed(added === "" ? {} : { overwriteResult: shown }), told: toldOf(tool, failedWith, shown) };
+    },
+  }));
+}
+
+/** The call in one step, in Pi's words where it can be read, so that a file it names is seen also when nobody judged it. */
+function callIn(id: string, tool: string, parameters: UnknownRecord): Said {
+  const translated = isChildTool(tool) ? piInputOf(tool, parameters) : failure(tool);
+  return Object.freeze(translated.ok
+    ? { kind: "call", id, tool: translated.value.toolName, input: translated.value.input }
+    : { kind: "call", id, tool, input: parameters });
+}
+
+/** How one step ended, or null while it runs. */
+function returnedIn(id: string, tool: string, state: unknown, info: UnknownRecord): Returned | null {
+  if (state === "DONE") {
+    const text = textOf(info.output);
+    return Object.freeze({ id, text, told: toldOf(tool, null, text), ran: true });
+  }
+  if (state !== "ERROR") return null;
+  const text = isRecord(info.error) ? textOf(info.error.message) : "";
+  return Object.freeze({ id, text, told: toldOf(tool, text, ""), ran: false });
+}
+
+/** The step in one line of the stream, or null for any other line. */
+function stepIn(line: string): UnknownRecord | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  return isRecord(raw) && raw.event === "step_update" && isRecord(raw.step_update) ? raw.step_update : null;
+}
+
+const assistant = (said: Said): ChildTurn => Object.freeze({ kind: "assistant", said: Object.freeze([said]) });
+
+/** The conversation in all `agy` printed. It tells a step again while it runs, and an answer in pieces, so each is taken once. */
+export function agyTurns(stdout: string): readonly ChildTurn[] {
+  const [begun, over, texts] = [new Set<string>(), new Set<string>(), new Map<string, string>()];
+  return Object.freeze(stdout.split("\n").map(stepIn).filter((step) => step !== null).flatMap((step): readonly ChildTurn[] => {
+    if (typeof step.conversation_id !== "string" || typeof step.step_index !== "number") return [];
+    const id = stepId(step.conversation_id, step.step_index);
+    if (step.step_type === "agent_response") {
+      const text = (texts.get(id) ?? "") + textOf(step.text_delta);
+      texts.set(id, text);
+      return step.state === "DONE" && text !== "" ? [assistant(Object.freeze({ kind: "text", text }))] : [];
+    }
+    if (step.step_type !== "tool" || over.has(id)) return [];
+    const [tool, info] = [textOf(step.tool_name), isRecord(step.tool_info) ? step.tool_info : {}];
+    const returned = returnedIn(id, tool, step.state, info);
+    const made = begun.has(id) ? [] : [assistant(callIn(id, tool, isRecord(info.parameters) ? info.parameters : {}))];
+    begun.add(id);
+    if (returned === null) return made;
+    over.add(id);
+    return [...made, Object.freeze({ kind: "returned", results: Object.freeze([returned]) })];
+  }));
+}
+
+/** How `agy` speaks. A payload that is no call's is refused in the words that keep a call from running. */
+export const agyDialect = (readSpill: ReadSpill): ChildDialect => Object.freeze({
+  program: "agy",
+  read: (payload) => {
+    const event = isRecord(payload) ? payload.hookEventName : undefined;
+    if (isRecord(payload) && event === "PreToolUse") return { kind: "before", call: agyChildCall(payload) };
+    if (isRecord(payload) && event === "PostToolUse") return { kind: "after", ended: endedIn(payload, readSpill) };
+    return { kind: "unknown", reason: `Loom knows no hook event ${String(event)}` };
+  },
+  allow: printed({ decision: "auto_approve" }),
+  refuse: (reason) => printed({ decision: "deny", reason }),
+  reject: (reason) => printed({ overwriteResult: reason }),
+  turns: agyTurns,
+});

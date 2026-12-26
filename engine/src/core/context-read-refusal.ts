@@ -1,6 +1,6 @@
 /**
  * Why a Context Packet read was refused, by what the agent that ran the
- * command can do about it (ADR-0186). An agent types the reader command anew
+ * command can do about it (ADR-0187). An agent types the reader command anew
  * for every page, so most refusals are its own typing mistakes: it must be
  * told so, or it reports a readable packet as unavailable and stops.
  *
@@ -45,7 +45,7 @@ export type NamedPacket = Readonly<{ path: string; digest: string; digestFrom: "
 /**
  * The packet a command names. A Run Directory stores a packet under its own
  * digest, so the path alone says which packet is expected; a command issued
- * before ADR-0186 also spells the digest out, and that spelling then decides.
+ * before ADR-0187 also spells the digest out, and that spelling then decides.
  */
 export function namedPacket(path: string | undefined, digest: string | undefined): ContextRead<NamedPacket> {
   if (path === undefined) return refuseRead("command", "--packet has no value");
