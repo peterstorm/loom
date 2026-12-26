@@ -518,6 +518,7 @@ describe("known gaps (documented bypass classes, allowed by design)", () => {
     ["an ancestor pattern code builds at runtime", "python3 -c 'import glob; glob.glob(\"/\" + \"t*\")'"],
     ["an ancestor pattern a renamed import expands", "python3 -c 'from glob import glob as g; g(\"/t*\")'"],
     ["an ancestor pattern held in a name that shares an argument with a literal one", "node -e 'const p = \"/t*\"; fg(p || \"*.md\").then(rm)'"],
+    ["a directory the code works out", "python3 -c 'rm(Path(\"/tmp/x\").parent.rglob(\"*\"))'"],
     ["an ancestor an extended group names", "node -e 'globSync(\"/@(tmp|var)\").forEach(rm)'"],
     ["an ancestor pattern Bun's Glob object expands", "bun -e 'for (const p of new Glob(\"t*\").scanSync(\"/\")) rm(\"/\" + p)'"],
     // A substitution's output is matched as one path segment, in code as in a word (ADR-0113).
@@ -1894,6 +1895,12 @@ describe("a pattern a program's own call expands reaches as the shell's glob doe
     ["a name in the array of Ruby's Dir.glob", heredoc("ruby", "p = '/t*'\nFileUtils.rm_rf(Dir.glob([p, \"*.md\"]))")],
     ["`.` as path object after a chdir", python("os.chdir('/')\nfor p in Path('.').glob('t*'): rmtree(p)")],
     ["an empty path object after a chdir", python("os.chdir('/')\nfor p in Path('').glob('t*'): rmtree(p)")],
+    ["the working directory walked after a chdir, beside a path object", python("os.chdir('/')\nout = Path('/home/x/out')\nsrc = Path(os.getcwd())\nrm(src.rglob('*'))")],
+    ["a walk of a directory the code changed to, however it is spelled", python("os.chdir('/')\nout = Path('/home/x/out')\nsrc = Path(here())\nrm(src.rglob('*'))")],
+    ["a chdir to a name that holds the root", python("top = '/'\nos.chdir(top)\nrm(glob.glob('t*'))")],
+    ["a chdir to a name that holds another ancestor", python("top = '/tmp'\nos.chdir(top)\nrm(glob.glob('claude-*'))")],
+    ["a walk of a name that holds the root, beside a path object", python("top = '/'\nout = Path('/home/x/out')\nrm(Path(top).rglob('*'))")],
+    ["a relative path object after a chdir to a path object", python("os.chdir(Path('/'))\nrm(Path('tmp').rglob('x'))")],
     ["a relative path object after a chdir", python("os.chdir('/')\nfor p in Path('tmp').rglob('x'): rmtree(p)")],
     ["Node fs.globSync, -e", "node -e 'fs.globSync(\"/t*\").forEach((p) => fs.rmSync(p, { recursive: true }))'"],
     ["Node fs.glob", heredoc("node -", "fs.glob('/t*', (e, found) => found.forEach(rm))")],
@@ -1918,6 +1925,8 @@ describe("a pattern a program's own call expands reaches as the shell's glob doe
 
   it.each([
     ["a recursive pattern under the working directory", python("print(glob.glob('src/**/*.ts', recursive=True))")],
+    ["a `/` that separates, beside a pattern of files here", python("print([p.split('/')[-1] for p in glob.glob('*')])")],
+    ["a `/` that separates, beside a walk of a name", python("root = Path('src')\nprint(['/'.join(p.parts) for p in root.rglob('*.ts')])")],
     ["a pattern of files here", "python3 -c 'import glob; print(glob.glob(\"*.json\"))'"],
     ["Path.rglob under the working directory", python("print(list(Path('src').rglob('*.ts')))")],
     ["globSync with a cwd", "node -e 'console.log(globSync(\"**/*.ts\", { cwd: \"src\" }))'"],
@@ -1983,6 +1992,8 @@ describe("a pattern a program's own call expands reaches as the shell's glob doe
     const inLoom = context({ cwd: LOOM });
     expect(verdict(python("print(list(Path('engine').rglob('*.ts')))"), inLoom)).toBe("allow");
     expect(verdict(python("print(list(Path('.').rglob('*.ts')))"), inLoom)).toBe(WRITE);
+    expect(verdict(python("root = Path('engine')\nprint(list(root.rglob('*.ts')))"), inLoom)).toBe("allow");
+    expect(verdict(python("out = Path('/home/x/out')\nsrc = Path(os.getcwd())\nrm(src.rglob('*'))"), inLoom)).toBe(WRITE);
   });
 
   it("ignores a glob in the text of a script FILE, as before", () => {

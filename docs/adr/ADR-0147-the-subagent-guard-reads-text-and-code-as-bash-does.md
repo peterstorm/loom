@@ -70,6 +70,10 @@ whose operator stood alone or after a file descriptor was.
       judged under that object alone, and a relative object in each directory the code may have changed to. Code that
       names more directories or patterns than the guard reads may expand one anywhere, so it is refused wherever a
       protected directory exists.
+    - An `rglob` on a name walks each literal path object of the code and each directory the code changes to. It walks
+      the directory the code starts in too, unless the code names a literal path object and does not read its working
+      directory as a value. A name bound to `/` (`top = "/"`) counts as a directory the code changes to, for every call:
+      any other literal ancestor of a protected directory is refused by itself, but a lone `/` is read as punctuation.
     - `rglob` reaches everything below its directory. `**` reaches everything below it but the dot directories its call
       does not match. So one that starts at or above a root is refused, unless a dot directory stands between.
     - A wildcard matches a leading dot where the call's library does: in pathlib's methods, in a `glob` method of an
@@ -140,7 +144,8 @@ whose operator stood alone or after a file descriptor was.
     written: one built at runtime (`"/" + "t*"`), or one expanded through a renamed import or a call the table does not
     name (Bun's `new Glob("t*").scanSync("/")`), or an extended group (`/@(tmp|var)`). Options held in a name
     (`globSync("*", options)`) are not read either, so they do not count as asking for dot names. Nor is a named
-    pattern that shares one argument with a literal one (`fg(p || "*.md")`).
+    pattern that shares one argument with a literal one (`fg(p || "*.md")`), nor a directory the code works out
+    (`Path("/a/b").parent`).
   - A substitution's output inside code is one path segment, as in a word (ADR-0113). So
     `open("$(echo /tmp/claude-subagents)/x")` in an unquoted here-document is allowed wherever
     `python3 -c "open(\"$(…)/x\")"` is.

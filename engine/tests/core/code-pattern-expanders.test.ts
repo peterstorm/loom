@@ -76,6 +76,17 @@ describe("a relative pattern is expanded where the code runs and in each directo
     ["a relative change of directory, after a rooted one or not", 'os.chdir("/")\nos.chdir("a")\nglob.glob("t*")', ["t*", "/t*", "a/t*", "/a/t*"]],
     ["a directory of the call, after a change of directory", 'os.chdir("/")\nglob.glob("t*", root_dir="a")', ["t*", "/t*", "a/t*", "/a/t*"]],
     ["a literal receiver, and only it", 'Path("/").glob("t*")', ["/t*"]],
+    ["a change to a path object, before a literal receiver", 'os.chdir(Path("/"))\nPath("a").glob("t*")', ["a/t*", "/a/t*"]],
+    ["a change in block form", 'Dir.chdir("/") { Dir["t*"] }', ["t*", "/t*"]],
+    ["a change in block form without parentheses", 'Dir.chdir "/" do\n Dir["t*"]\nend', ["t*", "/t*"]],
+    ...[
+      "top = '/'", 'const top = "/";', 'my $top = "/";', 'top: str = "/"', 'top: Optional[str] = "/"', 'if (top := "/"):', "let top = `/`",
+      'TOP = "/".freeze', "top = r'/'", 'top="/."',
+    ].map((binding): [string, string, readonly string[]] =>
+      [`the root bound to a name, as in ${binding}`, `${binding}\nglob.glob("t*")`, ["t*", binding.includes("/.\"") ? "/./t*" : "/t*"]]),
+    ...[
+      'p.split("/")', 'name = "/".join(parts)', 'name = "/" + x', 'if top == "/": pass', 'if top != "/": pass', 'x = ["/"]', 'top = "a/"',
+    ].map((code): [string, string, readonly string[]] => [`no root bound, as in ${code}`, `${code}\nglob.glob("t*")`, ["t*"]]),
     ["a rooted receiver, after a change of directory", 'os.chdir("/a")\nPath("/b").glob("t*")', ["/b/t*"]],
     ["a relative receiver, after a change of directory", 'os.chdir("/")\nPath("a").glob("t*")', ["a/t*", "/a/t*"]],
     ["`.` as receiver, after a change of directory", 'os.chdir("/")\nPath(".").glob("t*")', ["t*", "/t*"]],
@@ -126,7 +137,17 @@ describe("`**` and rglob reach everything below their directory", () => {
     ["rglob of a name", 'root = Path("src")\nroot.rglob("*.ts")', ["src/*"]],
     ["rglob of the working directory", 'out = Path("o")\nPath().rglob("*.ts")', ["*", "o/*"]],
     ["rglob of Path.cwd()", 'out = Path("o")\nPath.cwd().rglob("*.ts")', ["*", "o/*"]],
-    ["rglob of a relative name, after a change of directory", 'os.chdir("/")\nroot = Path("a")\nroot.rglob("x")', ["a/*", "/a/*"]],
+    ["rglob of a relative name, after a change of directory", 'os.chdir("/")\nroot = Path("a")\nroot.rglob("x")', ["/*", "a/*", "/a/*"]],
+    ["rglob of a name, after a relative change of directory", 'os.chdir("b")\nroot = Path("/a")\nroot.rglob("x")', ["b/*", "/a/*"]],
+    ["rglob beside a path object of a template literal", "root = Path(`/a`)\nroot.rglob(x)", ["/a/*"]],
+    ...[
+      "PosixPath()", "process.cwd()", "os.getcwd()", "os.getcwdb()", "Path(os.curdir)", "os.environ['PWD']", "$ENV{PWD}",
+      "Dir.pwd", "Dir.getwd", "Pathname.pwd", "Pathname::pwd",
+    ].map((value): [string, string, readonly string[]] =>
+      [`rglob beside ${value}`, `out = Path("o")\nsrc = ${value}\nsrc.rglob("x")`, ["*", "o/*"]]),
+    ["rglob beside `.` as a path object", 'out = Path("o")\nsrc = Path(".")\nsrc.rglob("x")', ["o/*", "*"]],
+    ["rglob beside an empty path object", 'out = Path("o")\nsrc = Path("")\nsrc.rglob("x")', ["o/*", "*"]],
+    ["rglob beside a cwd option", 'root = Path("o")\nrun(x, cwd=root)\nroot.rglob("x")', ["o/*"]],
     ["rglob of an unknown object", 'root.rglob("*.ts")', ["*"]],
   ])("%s", (_label, code, patterns) => {
     expect(expandedPatterns(code)).toEqual(patterns);

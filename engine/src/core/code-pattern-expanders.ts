@@ -14,10 +14,11 @@
  * What a pattern reaches is the subagent guard's judgment
  * (core/subagent-authority `codeTouches`). Known gaps, all allowed: a pattern
  * or directory put together at runtime (concatenation, an escape, a leading
- * `$name`), an extended group (`/@(tmp|var)`), options held in a name
- * (`globSync("*", options)`), a named pattern that shares one argument with a
- * literal one (`p || "*.md"`), a renamed import, and an expander the table does
- * not name (Bun's `new Glob("t*").scanSync("/")`).
+ * `$name`), a directory the code works out (`Path("/a/b").parent`), an extended
+ * group (`/@(tmp|var)`), options held in a name (`globSync("*", options)`), a named
+ * pattern that shares one argument with a literal one (`p || "*.md"`), a renamed
+ * import, and an expander the table does not name (Bun's
+ * `new Glob("t*").scanSync("/")`).
  *
  * Pure, and bounded on hostile code (`MAX_ARGUMENT_TEXT`, `MAX_DIRECTORIES`,
  * `MAX_DEPTHS`, `MAX_PLACED_PATTERNS`).
@@ -60,20 +61,32 @@ const EXPANDING_CALL = new RegExp(`(?<![\\w$])(?:${EXPANDING_CALLS.map(({ spelli
  *  where it follows `(`, `=` or `|`, as an expression's does. */
 const ANGLE_GLOB = /(?<=(?:^|[(=,;})&|]|\w\s)\s*)<(?![\s\\])([^<>\n"'`=]+)>/gm;
 
+/** A quoted directory, after the letters of a prefixed literal: its text is the second group. */
+const QUOTED_DIRECTORY = "[A-Za-z]{0,2}([\"'`])([^\"'`\\n]*)\\1";
+
 /** What makes a path object of a literal, in Python and Ruby. */
 const PATH_OBJECT = String.raw`(?<![\w$])(?:(?:Posix|Pure)?Path|Pathname(?:\s*\.\s*new)?)`;
 
 /** A literal path object anywhere in the code (`root = Path("/")`), with or without parentheses. */
-const NAMED_OBJECT = new RegExp(String.raw`${PATH_OBJECT}\s*(?:\(\s*)?[A-Za-z]{0,2}(["'])([^"'\n]*)\1`, "g");
+const NAMED_OBJECT = new RegExp(String.raw`${PATH_OBJECT}\s*(?:\(\s*)?${QUOTED_DIRECTORY}`, "g");
 
-/** A change to a literal directory, with or without parentheses. */
-const CHANGE_OF_DIRECTORY = /(?<![\w$])chdir\s*(?:\(\s*)?[A-Za-z]{0,2}(["'`])([^"'`\n]*)\1/g;
+/** A change to a literal directory, with or without parentheses, or to a literal path object. */
+const CHANGE_OF_DIRECTORY = new RegExp(
+  String.raw`(?<![\w$])chdir\s*(?:\(\s*)?(?:${PATH_OBJECT}\s*\(\s*)?${QUOTED_DIRECTORY}`, "g");
 
-/** The working directory taken as a path object. */
-const WORKING_DIRECTORY_OBJECT = /\bPath\s*\(\s*\)|\bcwd\s*\(/;
+/** A name bound to the filesystem root (`top = "/"`), which the code may change
+ *  to or walk. The guard refuses any other literal ancestor of a protected
+ *  directory by itself, but reads a lone `/` as punctuation. One that is no
+ *  whole value (`"/".join(parts)`, `"/" + name`) binds no root. */
+const ROOT_BINDING = /[\w\]]\s*:?=\s*[A-Za-z]{0,2}(["'`])(\/[/.]*)\1(?![ \t]*(?:\.(?!freeze\b)|\+))/g;
+
+/** The working directory read as a value, which the code may make a path object
+ *  of: `Path()`, `Path.cwd()`, `Dir.pwd`, the getcwd calls, `$ENV{PWD}`. */
+const WORKING_DIRECTORY_VALUE =
+  /\b(?:Posix|Pure)?Path\s*\(\s*\)|\bcwd\s*\(|\b(?:getcwdb?|getwd|curdir|PWD)\b|\b(?:Dir|Pathname)\s*(?:\.|::)\s*pwd\b/;
 
 /** A literal path object right before the method called on it (`Path("/").glob(`). */
-const LITERAL_RECEIVER = new RegExp(String.raw`${PATH_OBJECT}\s*\(\s*[A-Za-z]{0,2}(["'])([^"'\n]*)\1\s*\)\s*\.\s*$`);
+const LITERAL_RECEIVER = new RegExp(String.raw`${PATH_OBJECT}\s*\(\s*${QUOTED_DIRECTORY}\s*\)\s*\.\s*$`);
 const MAX_RECEIVER_TEXT = 256;
 
 /** A `glob` called as a method (`root.glob(`; a spread `...glob(` is none), and
@@ -319,26 +332,28 @@ function expandedWords({ patterns, directories, leadingDot }: Expansion): readon
 
 /** The directories a program's code names literally. */
 type Places = Readonly<{
-  /** Where the code may run: where it starts, and each directory it changes to. */
+  /** Where the code may run: where it starts, each directory it changes to, and `/` where a name holds it. */
   working: Directories;
   /** Where a call may expand a relative pattern: `working`, and each literal path object. */
   named: Directories;
-  /** Where an `rglob` whose receiver is no literal walks: the literal path
-   *  objects alone, or `named` when there are none or the code takes its
-   *  working directory as one. */
+  /** Where an `rglob` whose receiver is no literal walks: `named`, without the
+   *  directory the code starts in where the code names a literal path object and
+   *  does not read its working directory as a value. */
   walked: Directories;
 }>;
 
 const literalsOf = (code: string, spelling: RegExp): readonly string[] => [...code.matchAll(spelling)].map((found) => found[2]);
 
 function placesOf(code: string): Places {
-  const changes = literalsOf(code, CHANGE_OF_DIRECTORY);
+  const changes = [CHANGE_OF_DIRECTORY, ROOT_BINDING].flatMap((spelling) => literalsOf(code, spelling));
   // The order of the changes is not known: a relative one may follow any rooted one.
-  const working = within(directoriesOf([WORKING_DIRECTORY, ...changes.filter(isRooted)]), [WORKING_DIRECTORY, ...changes]);
+  const changed = within(directoriesOf([WORKING_DIRECTORY, ...changes.filter(isRooted)]), changes);
+  const working = together([directoriesOf([WORKING_DIRECTORY]), changed]);
   const literals = literalsOf(code, NAMED_OBJECT);
   const objects = within(working, literals);
   const named = together([working, objects]);
-  return { working, named, walked: literals.length === 0 || WORKING_DIRECTORY_OBJECT.test(code) ? named : objects };
+  const startWalked = literals.length === 0 || WORKING_DIRECTORY_VALUE.test(code);
+  return { working, named, walked: startWalked ? named : together([changed, objects]) };
 }
 
 /** One call read: what it expands, whether its pattern is computed (any pattern
