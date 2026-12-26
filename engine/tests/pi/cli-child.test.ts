@@ -269,17 +269,10 @@ describe("agy's own setup", () => {
   });
 
   it("says so when the file of such an output does not hold it", async () => {
-    const said: string[] = [];
     const undo = applyEnvOverlayUntilRestored({ FAKE_CHILD_SPILLS: "wrong" });
-    const write = process.stderr.write;
-    process.stderr.write = (chunk) => { said.push(String(chunk)); return true; };
-    try {
-      expect(JSON.stringify((await work([running("seq 1 4000")])).report)).toContain("<truncated");
-    } finally {
-      process.stderr.write = write;
-      undo();
-    }
-    expect(said.join("")).toMatch(/a long result counts only as agy showed it, since \S+output\.txt does not hold it/);
+    const { report, end } = await work([running("seq 1 4000")]).finally(undo);
+    expect(JSON.stringify(report)).toContain("<truncated");
+    expect(end.stderr).toMatch(/a long result counts only as agy showed it, since \S+output\.txt does not hold it/);
   });
 
   it("is counted as out for a while when it reports a failure before the model began", async () => {
