@@ -632,20 +632,19 @@ function listOf({ use }: RoutingRule, config: ModelRoutingConfig): readonly Back
   return target?.kind === "first-available" ? target.entries : [];
 }
 
-/**
- * The entries a rule gives a child once the operator has chosen something for
- * it. A list is as written. A rule with one route has that route first and then
- * what this parent's lists hold, so that a choice always has something below it.
- */
-function ruledEntries(rule: RoutingRule, config: ModelRoutingConfig, parent: ModelRef): readonly BackendEntry[] {
-  const { use } = rule;
-  if (use.kind === "declared") return [];
-  const target = use.kind === "named" ? config.targets[use.target] : undefined;
-  if (target?.kind === "first-available") return target.entries;
-  const own: BackendEntry = use.kind === "named" && target !== undefined ? Object.freeze({ name: use.target, use: target }) : PARENT;
+/** One route and below it what this parent's lists hold, so that a choice always has something below it. */
+function aboveLists(own: BackendEntry, config: ModelRoutingConfig, parent: ModelRef): readonly BackendEntry[] {
   const parentClass = classifyModelRef(parent, config);
   const others = config.rules.filter((other) => ruleCanMatchParent(other, parent, parentClass)).flatMap((other) => listOf(other, config));
   return [own, ...others].filter(({ name }, index, all) => all.findIndex((entry) => entry.name === name) === index);
+}
+
+/** The entries a rule gives a child once the operator has chosen something for it. A list is as written. */
+function ruledEntries({ use }: RoutingRule, config: ModelRoutingConfig, parent: ModelRef): readonly BackendEntry[] {
+  if (use.kind === "declared") return [];
+  if (use.kind === "parent") return aboveLists(PARENT, config, parent);
+  const target = config.targets[use.target];
+  return target.kind === "first-available" ? target.entries : aboveLists(Object.freeze({ name: use.target, use: target }), config, parent);
 }
 
 /** Whether a rule's `when` can match a launch under `parent`, whatever its workload, profile and Agent. */

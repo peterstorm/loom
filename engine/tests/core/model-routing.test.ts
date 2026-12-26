@@ -651,6 +651,11 @@ describe("a choice made with /backends", () => {
     for (const agent of ["code-reviewer", "comment-analyzer"]) expect(launch({ off: ["gemini"] }, { agent })).toMatchObject({ ok: true, value: { model: declared.model } });
   });
 
+  it("switching off a name the config does not know takes no chosen model with it", () => {
+    const chosen = only({ model: "github-copilot/gpt", thinkingLevel: "high" });
+    expect(launch({ off: ["missing"], ...chosen })).toMatchObject({ ok: true, value: { provider: "github-copilot", model: "gpt" } });
+  });
+
   it("needs a parent to route from", () => {
     expect(launch(only("gemini"), {}, null)).toMatchObject({ ok: true, value: { model: declared.model } });
   });
