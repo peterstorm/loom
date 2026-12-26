@@ -31,7 +31,7 @@ import {
 import { parseJunitTestcasesUnder } from "../../core/report-run-root";
 import type { JunitTestcasesResult } from "../../core/structured-test-report";
 import { sha256Bytes } from "../../core/digest";
-import { settledClaimantLines, settledConformanceProblem } from "../../core/settled-claimants";
+import { settledClaimantLines, settledSuiteBlock } from "../../core/settled-claimants";
 import type { ArtifactDigest, DomainResult } from "../../core/orchestration-contract";
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
 import { observeAcceptanceContracts, observeFrozenDigests } from "../../orchestration/frozen-path-observation";
@@ -928,19 +928,15 @@ type SuiteContext = ProvenSuiteInputs & Readonly<{
 /**
  * What blocks a suite before it runs: a frozen path drifted, or the code
  * completed Waves settled does not hold to a contract revised since
- * (ADR-0197). Null when neither does. The second is judged only over undrifted
- * files, and its repairs wait for this gate, which must be abandoned first.
+ * (ADR-0197). Null when neither does. Drift comes first: settled code is
+ * judged only by contract files that hold their frozen bytes.
  */
 function blockedByContractFiles(repositoryRoot: CanonicalRepositoryRoot, graph: TaskGraph, before: ObservedWorkspace): BlockedSuite | null {
   const contracts = graph.acceptance_contracts ?? [];
   const drift = frozenPathDrift(contracts, observeFrozenDigests(repositoryRoot, frozenPathsToObserve(contracts)));
   if (drift.length > 0) return blocked(before, ["artifact"], [], renderFrozenPathDrift(drift));
-  const settled = observeSettledConformance(repositoryRoot, graph);
-  const problem = settledConformanceProblem(settled);
-  if (problem === null) return null;
-  return settled.kind === "breached"
-    ? blocked(before, ["artifact"], [], `${problem}\nAbandon this Wave Gate run first; no command above is accepted while it is live.`)
-    : blocked(before, ["infrastructure"], [], problem);
+  const block = settledSuiteBlock(observeSettledConformance(repositoryRoot, graph));
+  return block === null ? null : blocked(before, [block.category], [], block.message);
 }
 
 /**

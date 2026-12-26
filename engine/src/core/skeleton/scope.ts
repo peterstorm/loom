@@ -1,8 +1,9 @@
 /**
  * The conformance scope (AD-11, INV-5 owner): whether a Task owes the
  * signature or ADT check, over which of its files, against which contracts.
- * Every caller that decides it — the settlement observation and the brief's
- * duty section — calls `conformanceScope`. Pure.
+ * Every caller that decides it — the settlement observation, the brief's duty
+ * section and the settled files a revised contract judges again
+ * (`settled-claimants.ts`) — calls `conformanceScope`. Pure.
  *
  * - **Pre-G2.** A graph with no `export_bindings` stamp was populated before
  *   G2 and owes nothing (`pre-g2-graph`): its frozen ADTs are not checked

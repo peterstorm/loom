@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AcceptanceContract, AcceptanceFailure } from "../../src/core/acceptance-contract";
-import { settledBreachLines, settledBreaches, settledClaimantLines, settledConformanceProblem, settledScopes, settledTasks, type SettledBreach } from "../../src/core/settled-claimants";
+import { settledBreachLines, settledBreaches, settledClaimantLines, settledConformanceProblem, settledScopes, settledSuiteBlock, settledTasks, type SettledBreach } from "../../src/core/settled-claimants";
 import type { Task, TaskGraph } from "../../src/types";
 import { digest } from "../fixtures/acceptance-fixtures";
 import { completedWaveGateFixture, protectedGraphFixture, satisfiedProof, taskFixture } from "../fixtures/task-lifecycle";
@@ -68,9 +68,21 @@ describe("settledScopes", () => {
 
   it("are one for each revised contract a settled Task owes", () => {
     const both = graph({ acceptance_contracts: [contract("CT-1", "T1", "AS-001", "revised"), contract("CT-2", "T2", "AS-002", "revised")] });
-    expect(settledScopes(both).map(({ task: { id }, scope }) => [id, scope.contracts[0].id, scope.bindings.map(({ path }) => path)])).toEqual([
+    expect(settledScopes(both).map(({ task: { id }, scope }) => [id, scope.contracts.map((owed) => owed.id).join(), scope.bindings.map(({ path }) => path)])).toEqual([
       ["T3", "CT-1", ["src/one.ts"]], ["T4", "CT-1", ["src/one.ts"]], ["T3", "CT-2", ["src/two.ts"]],
     ]);
+  });
+
+  it("never judge another contract's types file as code, though the Task that wrote it owes the revised contract", () => {
+    const base = graph();
+    const files = ["src/CT-2-types.ts", "tests/CT-2.acceptance.test.ts", "src/extra.ts"];
+    const boundToRevised = (base.export_bindings ?? []).filter(({ contract: id }) => id === "CT-1").map((binding) => ({ ...binding, path: "src/extra.ts" }));
+    const bound = graph({
+      tasks: base.tasks.map((entry) => entry.id === "T2" ? task("T2", 1, "completed", [], files) : entry),
+      export_bindings: [...base.export_bindings ?? [], ...boundToRevised],
+    });
+    const written = settledScopes(bound).find(({ task: { id } }) => id === "T2");
+    expect(written?.scope.files.map(({ path }) => path)).toEqual(["src/extra.ts"]);
   });
 
   it("are none while no contract is revised, or the graph stamps no bindings", () => {
@@ -121,6 +133,29 @@ describe("settledConformanceProblem", () => {
       "code of completed Waves breaks a contract revised since, so the revision cannot be frozen:\n  - one\n  - two");
     expect(settledConformanceProblem({ kind: "unobservable", reason: "EIO" })).toBe(
       "the files completed Waves settled could not be judged against the revised contracts: EIO");
+  });
+});
+
+describe("settledSuiteBlock", () => {
+  it("is none when clear", () => {
+    expect(settledSuiteBlock({ kind: "clear" })).toBeNull();
+  });
+
+  it("blames broken code on the Wave's artifacts, and says the repairs wait for the run to be abandoned", () => {
+    const breached = { kind: "breached", lines: ["one"] } as const;
+    expect(settledSuiteBlock(breached)).toEqual({
+      category: "artifact",
+      message: `${settledConformanceProblem(breached)}\nAbandon this Wave Gate run first; no command above is accepted while it is live.`,
+    });
+  });
+
+  it("blames files it cannot judge on the infrastructure, and says what to do when a contract file itself is the cause", () => {
+    const unobservable = { kind: "unobservable", reason: "src/CT-1-types.ts does not parse" } as const;
+    expect(settledSuiteBlock(unobservable)).toEqual({
+      category: "infrastructure",
+      message: `${settledConformanceProblem(unobservable)}\nResume this Wave Gate run once they can be judged. If a contract's own file is the cause, ` +
+        "abandon the run first: `helper revise-contract` is refused while it is live.",
+    });
   });
 });
 
