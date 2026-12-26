@@ -47,8 +47,11 @@ describe("childMessages", () => {
     expect([first, second]).toMatchObject([{ toolName: "bash", isError: true, content: [{ text: "refused: no" }] }, { isError: true, content: [{ text: "outside" }] }]);
   });
 
-  it("leaves a call without a result that claude said and then dropped, since it never came to Loom", () => {
-    const calls = piTranscriptToolCalls(value(parsePiMessages(messages([made("a"), made("b"), returned("b", "ok")], ended(allowed("b"), "b")))), "/repo");
+  it.each([
+    ["never came to Loom, as one that claude said and then dropped", ended(allowed("b"), "b")],
+    ["was refused", withJudgement(ended(allowed("b"), "b"), call("a"), "no")],
+  ])("leaves a call without a result that %s", (_what, record) => {
+    const calls = piTranscriptToolCalls(value(parsePiMessages(messages([made("a"), made("b"), returned("b", "ok")], record))), "/repo");
     expect(calls.map(({ kind }) => kind)).toEqual(["unfinished", "finished"]);
   });
 
