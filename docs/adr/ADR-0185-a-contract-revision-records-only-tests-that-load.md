@@ -1,4 +1,4 @@
-# ADR-0184: A Contract Revision records only tests that load
+# ADR-0185: A Contract Revision records only tests that load
 
 ## Status
 Accepted (2026-12-26). Closes loom#376. Adds one check to the Contract Revision of

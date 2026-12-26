@@ -1,5 +1,5 @@
 /**
- * The shell of the revision's collection question (loom#376, ADR-0184): one
+ * The shell of the revision's collection question (loom#376, ADR-0185): one
  * isolated copy of the repository, the frozen `acceptanceRunner` over the
  * contract's acceptance files, and the contract's stubs staged in that copy.
  * The real repository is only read, and nothing of the revision is recorded.

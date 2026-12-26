@@ -11,7 +11,8 @@
 import { isRecord } from "../engine/src/core/plain-record";
 import {
   WORKER_BACKENDS,
-  WORKER_EVIDENCE_CAPABILITIES,
+  isEvidenceOf,
+  WORKER_EVIDENCE,
   WORKER_OUTCOMES,
   type WorkerBackend,
   type WorkerEvidenceCapability,
@@ -68,7 +69,7 @@ const isWorkerBackend = (value: unknown): value is WorkerBackend =>
   typeof value === "string" && (WORKER_BACKENDS as readonly string[]).includes(value);
 
 const isWorkerEvidenceCapability = (value: unknown): value is WorkerEvidenceCapability =>
-  (Object.values(WORKER_EVIDENCE_CAPABILITIES) as readonly unknown[]).includes(value);
+  (WORKER_EVIDENCE as readonly unknown[]).includes(value);
 
 const isWorkerOutcome = (value: unknown): value is WorkerOutcome =>
   typeof value === "string" && (WORKER_OUTCOMES as readonly string[]).includes(value);
@@ -92,11 +93,11 @@ function optionalEvidenceOf(record: Record<string, unknown>): OptionalEvidence |
   let evidence: WorkerEvidenceCapability | undefined;
   if (rawEvidence !== undefined) {
     if (!isWorkerEvidenceCapability(rawEvidence)) {
-      return `evidence is ${wireValue(rawEvidence)}, expected ${Object.values(WORKER_EVIDENCE_CAPABILITIES).join("|")} or absent`;
+      return `evidence is ${wireValue(rawEvidence)}, expected ${WORKER_EVIDENCE.join("|")} or absent`;
     }
     evidence = rawEvidence;
   }
-  if (backend !== undefined && evidence !== undefined && evidence !== WORKER_EVIDENCE_CAPABILITIES[backend]) {
+  if (backend !== undefined && evidence !== undefined && !isEvidenceOf(backend, evidence)) {
     return `evidence ${wireValue(evidence)} does not match backend ${wireValue(backend)}`;
   }
   const rawOutcome = record.outcome;

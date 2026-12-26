@@ -1,5 +1,5 @@
 /**
- * A stand-in acceptance runner that only loads test files (ADR-0184), run as
+ * A stand-in acceptance runner that only loads test files (ADR-0185), run as
  * `node loading-runner.mjs <files>`. A file loads when each value it imports
  * from a relative module is exported there. The runner reports one testcase
  * per file, failed as a file that never loaded when it does not. A file named

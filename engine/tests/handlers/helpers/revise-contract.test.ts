@@ -170,7 +170,7 @@ describe("revise-contract helper", () => {
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
 
-  describe("asks whether the revised tests load before it writes (ADR-0184)", () => {
+  describe("asks whether the revised tests load before it writes (ADR-0185)", () => {
     const edited = "it('AS-001: one call wins', () => expect(wins()).toEqual({ kind: 'won' }));\n";
 
     it("refuses broken tests with the runner's words, and records nothing", async () => {

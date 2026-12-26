@@ -1,6 +1,6 @@
 /**
  * Whether the acceptance tests of a revised contract still load (loom#376,
- * ADR-0184). A Contract Revision freezes what the operator wrote; a file the
+ * ADR-0185). A Contract Revision freezes what the operator wrote; a file the
  * runner cannot load stays broken for every run after it, because no Task may
  * put it right.
  *

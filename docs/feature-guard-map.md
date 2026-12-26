@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 211 docs incl. **182 ADRs** (index test-enforced) | — |
+| `docs/` | 212 docs incl. **183 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1353,7 +1353,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (182 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (183 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1652,6 +1652,9 @@ changed-files.ts — the one derivation of a Task's changed files at stop (INV-7
 claude-record-kind.ts — the one classification of a Claude transcript record ·
 claude-transcript-integrity.ts — anti-corruption boundary for Claude JSONL transcripts ·
 claude-transcript-projection.ts — everything the engine reads out of one transcript ·
+claude-child-record.ts — whether the hooks and the stream of a writing `claude` agree on what it did, and that as Pi messages (ADR-0184) ·
+claude-child-report.ts — what passes between Pi and the process that judges a writing `claude` (ADR-0184) ·
+claude-child-tools.ts — the tool calls of a writing `claude` in the words of Pi's events (ADR-0184) ·
 claude-worker-stream.ts — what a headless `claude` run prints, and when it says the backend is out (ADR-0183) ·
 cli-backend.ts — the two CLI backends, the issued roles they can settle, their efforts and outages (ADR-0183) ·
 cited-source.ts — the files a request's findings are about, and whether a worker is shown them (ADR-0183) ·
@@ -1662,7 +1665,7 @@ completion-suite.ts — pure completion-suite kernel (frozen checks, digest, rec
 context-packet-projection.ts — read-model projection of a packet's sections (expected identity supplied by delivery) ·
 context-packets.ts — immutable, byte-aware context packets ·
 contract-revision.ts — the one operator path that changes a frozen contract ·
-revision-collection.ts — whether a revised contract's acceptance tests load, over the repository or over their own stubs (loom#376, ADR-0184) ·
+revision-collection.ts — whether a revised contract's acceptance tests load, over the repository or over their own stubs (loom#376, ADR-0185) ·
 contract-status.ts/-types.ts — CT-1 status view of contracts in a TaskGraph ·
 contract-surface-section.ts — contract-surface lens of a Contract Task's wave review (ADR-0069) ·
 decompose-admission.ts — the pure decision of decompose admission over the shell's observations (ADR-0129) ·
@@ -1865,7 +1868,7 @@ nothing), parse-phase-artifacts, parse-subagent-{start,stop,lifecycle}-input.
 **orchestration/** — run-directory-handle (2.2k, anchored handle), program-journal,
 effect-runner, harness-capture-runtime, capture-attestation-store,
 protected-entry-store, security-audit-run-registry, owner-verification-runner,
-mutation-run-steps, owner-mutation-workspace, test-collection-probe (the affected runner over unloadable test files in an isolated copy, ADR-0175), revision-collection-probe (the acceptance runner over a revised contract's tests, ADR-0184), isolated-copy-files (writes that never leave such a copy), task-mutation-{record,runner},
+mutation-run-steps, owner-mutation-workspace, test-collection-probe (the affected runner over unloadable test files in an isolated copy, ADR-0175), revision-collection-probe (the acceptance runner over a revised contract's tests, ADR-0185), isolated-copy-files (writes that never leave such a copy), task-mutation-{record,runner},
 skeleton-{materialization,observation,refresh,revision,writer},
 frozen-{path,surface}-observation, artifact-probe, spec-index-observation,
 context/stored-context-packets, standalone-{panel-context,read-coverage-evidence},
@@ -1908,7 +1911,9 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 extension.ts (registration shell, about 780 ln); CLI backends (ADR-0183: cli-worker-port,
 cli-worker, cli-worker-brief, cli-process — the port the `subagent` launcher runs them through;
 claude-task, claude-worker; agy-task, agy-worker, agy-worker-boundary, agy-worker-search.mjs,
-agy-worker-receipt, agy-workspace — isolated worktree, read-only launch and fail-closed hook receipt); spawn machinery (spawn-{claims,
+agy-worker-receipt, agy-workspace — isolated worktree, read-only launch and fail-closed hook receipt;
+ADR-0184: claude-child, claude-child-host — the process in which a `claude` stands in for a Pi implementer,
+claude-child-session — this extension in Pi's own runner, claude-child-bridge, claude-hook.mjs — each call judged by it); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, marker-expansion, preparation, reservation},
 reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission

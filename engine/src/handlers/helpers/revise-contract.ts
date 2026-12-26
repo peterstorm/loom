@@ -16,7 +16,7 @@
  * that content-addressed recognition adopts.
  *
  * Before any write the acceptance runner is asked whether the revised tests
- * load (`probeRevision`, ADR-0184). Tests that cannot load over their own
+ * load (`probeRevision`, ADR-0185). Tests that cannot load over their own
  * contract's stubs refuse the revision; an answer Loom cannot read is a notice.
  */
 

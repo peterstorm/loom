@@ -71,6 +71,7 @@ export const CLI_OUTAGE_HOLD = Object.freeze({
   "login refused": 5 * MINUTE,
   "not answering": 2 * MINUTE,
   "server unavailable": MINUTE,
+  "could not start": 5 * MINUTE,
 } as const);
 
 export const heldOutage = (reason: keyof typeof CLI_OUTAGE_HOLD, now: number): CliOutage =>

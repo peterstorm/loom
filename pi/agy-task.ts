@@ -102,7 +102,7 @@ async function quotaReport(signal: AbortSignal | undefined): Promise<string | nu
 
 /** Why `agy` should get no more work after this run. The quota is asked for only when the program itself failed. */
 async function outageAfter({ blame, error, reported }: AgyWorkerResult, end: CliWorkerEnd, model: string, signal: AbortSignal | undefined): Promise<CliOutage | null> {
-  if (end.kind === "answered") return null;
+  if (end.kind !== "failed") return null;
   const silent = blame === "silence";
   if (!silent && end.outcome !== "failed") return null;
   const outage = agyOutage({ error: error ?? "", reported }, await quotaReport(signal), model, Date.now());

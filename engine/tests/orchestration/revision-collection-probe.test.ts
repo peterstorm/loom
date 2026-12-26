@@ -1,6 +1,6 @@
 /**
  * The revision's collection question over a real Git repository and a real
- * runner process (loom#376, ADR-0184): what the runner loads as the repository
+ * runner process (loom#376, ADR-0185): what the runner loads as the repository
  * is, and over the stubs the revised types describe.
  */
 import { execFileSync } from "node:child_process";

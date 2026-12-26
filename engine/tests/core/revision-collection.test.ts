@@ -1,4 +1,4 @@
-/** What a revised contract's runs show, and what follows from them (loom#376, ADR-0184). The runs are driven in tests/orchestration/revision-collection-probe.test.ts. */
+/** What a revised contract's runs show, and what follows from them (loom#376, ADR-0185). The runs are driven in tests/orchestration/revision-collection-probe.test.ts. */
 import { describe, expect, it } from "vitest";
 import type { MatrixTestRun } from "../../src/core/owner-verification/types";
 import { observeRevisionCollection, readLoadRun, type LoadRun, type StubbedTries } from "../../src/core/revision-collection";

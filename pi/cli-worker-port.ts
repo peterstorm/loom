@@ -9,10 +9,10 @@
  */
 
 import { isCliBackend } from "../engine/src/core/cli-backend";
-import { cliRequestOf, type CliTask } from "../engine/src/core/cli-worker-request";
+import { cliRequestOf, type CliPlace, type CliTask } from "../engine/src/core/cli-worker-request";
 import { isRecord } from "../engine/src/core/plain-record";
 import type { CliWorkerResult } from "../engine/src/core/worker-result";
-import { isCliSignedIn } from "../engine/src/utils/cli-login";
+import { isCliSignedIn, programPath } from "../engine/src/utils/cli-login";
 import { runCliWorker, type CliWorkerRequest } from "./cli-worker";
 import type { PiSubagentLaunchEventBus } from "./emission-launch-bridge";
 
@@ -21,17 +21,19 @@ export const LOOM_CLI_WORKER_CHANNEL = "loom:cli-worker:v1";
 export type CliWorkerPort = Readonly<{
   /** Whether the backend is installed and signed in. */
   signedIn: (provider: string) => boolean;
-  /** Why no CLI backend can do this task, or null when they can. */
-  refusal: (task: CliTask) => string | null;
+  /** Why the backend cannot do this task there, or null when it can. A launcher that names no place gets the answer that holds for every one. */
+  refusal: (task: CliTask, place?: CliPlace) => string | null;
   /** Always resolves; a failure is a result. */
   run: (request: CliWorkerRequest) => Promise<CliWorkerResult>;
 }>;
 
 const PORT: CliWorkerPort = Object.freeze({
   signedIn: (provider) => isCliBackend(provider) && isCliSignedIn(provider, process.env),
-  refusal: (task) => {
-    const request = cliRequestOf(task);
-    return request.kind === "refused" ? request.reason : null;
+  refusal: (task, place) => {
+    const request = cliRequestOf(task, place ?? null);
+    if (request.kind === "refused") return request.reason;
+    // Said before the route is chosen: a run that finds out has spent the attempt.
+    return request.kind === "implementer" && programPath("bun", process.env) === null ? "judging what claude writes needs bun, and there is none in PATH" : null;
   },
   run: (request) => runCliWorker(request),
 });
