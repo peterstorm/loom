@@ -1156,7 +1156,17 @@ describe("modern Wave completion suite shell", () => {
         expect(result.error.diagnostic.message).toContain(`(settled by T0 in Wave 1): helper orchestration add-task --sealed-file '${EARLY}'`);
       });
 
-      it("blocks as infrastructure, and asks for no repair, when the settled files cannot be judged", async () => {
+      it("reports only the drift when a frozen path drifted while a settled file breaks the revised types", async () => {
+        const f = await settledClaimant("junit:AS-001=pass,AS-002=fail,AS-003=pass", 'export type Payload = Readonly<{ kind: "won" }>;\n');
+        write(f.root, ACCEPTANCE_FILE, `${ACCEPTANCE_SOURCE}// changed outside any Task\n`);
+        const result = await ensure(f);
+        expect(result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["artifact"], checkIds: [] } } });
+        const message = result.ok ? "" : result.error.diagnostic.message;
+        expect(message).toContain(`frozen acceptance drifted: CT-1 '${ACCEPTANCE_FILE}' changed`);
+        expect(message).not.toContain("code of completed Waves");
+      });
+
+      it("blocks as infrastructure, naming no added Task but the way to revise a contract file, when the settled files cannot be judged", async () => {
         const f = await settledClaimant("junit:AS-001=pass,AS-002=fail,AS-003=pass", "export const early = 1;\n");
         const unreadable = "export type Payload = {{{\n";
         write(f.root, TYPES, unreadable);
@@ -1169,7 +1179,12 @@ describe("modern Wave completion suite shell", () => {
         }));
         const result = await ensure(f);
         expect(result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["infrastructure"], message: expect.stringContaining("could not be judged") } } });
-        expect(result.ok ? "" : result.error.diagnostic.message).not.toContain("Abandon");
+        const message = result.ok ? "" : result.error.diagnostic.message;
+        expect(message.endsWith(
+          "\nResume this Wave Gate run once they can be judged. If a contract's own file is the cause, " +
+          "abandon the run first: `helper revise-contract` is refused while it is live.",
+        ), message).toBe(true);
+        expect(message).not.toContain("add-task");
       });
 
       it("accepts the suite once the settled file conforms and its acceptance test passes", async () => {

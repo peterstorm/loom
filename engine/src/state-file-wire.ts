@@ -201,8 +201,8 @@ import { declaredTaskFiles, taskArtifactScope } from "./core/task-artifact-expec
 import { MAX_TASK_REOPENING_REASON_LENGTH, sweptDistillTaskIdsOf } from "./core/task-reopening";
 import { reopenedTaskIds, type ReopenedTaskIdsRefusal } from "./core/task-revalidation";
 import {
+  acceptedRosterConflict,
   isProtectedVerificationPath,
-  isReuseAllowed,
   parseAcceptedWaveCompletionReceipt,
   type AcceptedWaveCompletionReceipt,
 } from "./core/completion-suite";
@@ -3967,29 +3967,11 @@ function completionRosterConflict(
   if (receipt.suiteDigest !== authorized.value.suiteDigest) {
     return "active_wave_completion_suite.suiteDigest does not match verification_manifest authority";
   }
-  if (receipt.checks.length !== authorized.value.checks.length) {
-    return "active_wave_completion_suite checks must exactly match the verification_manifest roster";
-  }
-  for (let index = 0; index < authorized.value.checks.length; index += 1) {
-    const expected = authorized.value.checks[index];
-    const actual = receipt.checks[index];
-    if (actual.checkId !== expected.checkId || actual.scope !== expected.scope) {
-      return "active_wave_completion_suite checks must exactly match the verification_manifest roster";
-    }
-    if (actual.outcome.kind !== "observed") {
-      return `active_wave_completion_suite check ${actual.checkId} is not an observed success`;
-    }
-    const reportMatches = expected.reportPolicy.kind === "not-required"
-      ? actual.outcome.report.kind === "not-required"
-      : actual.outcome.report.kind === "produced" && actual.outcome.report.path === expected.reportPolicy.path;
-    if (!reportMatches) {
-      return `active_wave_completion_suite check ${actual.checkId} contradicts its manifest report policy`;
-    }
-    if (!isReuseAllowed(expected, actual)) {
-      return `active_wave_completion_suite check ${actual.checkId} is marked reused, but its manifest check declares no unaffectedBy`;
-    }
-  }
-  return null;
+  const conflict = acceptedRosterConflict(authorized.value, receipt.checks);
+  if (conflict === null) return null;
+  return conflict.kind === "different-roster"
+    ? "active_wave_completion_suite checks must exactly match the verification_manifest roster"
+    : `active_wave_completion_suite check ${conflict.checkId} is not one its manifest check authorizes: ${conflict.kind}`;
 }
 
 function parseActiveWaveCompletionSuiteField(

@@ -5,7 +5,8 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { contextReadRefusalLine, missingPacketPath, namedPacket, refuseRead } from "../../src/core/context-read-refusal";
-import { contextSectionText, parseContextProjectionArguments, parseContextSectionArguments, projectContextPacket } from "../../src/core/context-packet-projection";
+import { contextSectionText, projectContextPacket } from "../../src/core/context-packet-projection";
+import { parseContextReaderArguments } from "../../src/core/context-reader-arguments";
 import { buildReviewerContextPacket, buildStandaloneReviewerContextPacketV3, contextPacketDigest, encodeByteSection } from "../../src/core/context-packets";
 import { frozenSourceFile } from "../../src/core/frozen-source-file";
 import { parseRequestId } from "../../src/core/orchestration-contract";
@@ -18,8 +19,6 @@ import { observedWorkspace } from "../fixtures/reviewed-workspace";
 import { refusal, value } from "../fixtures/parse-result";
 
 const DIGEST = "d".repeat(64);
-const FLAGS = "only --packet, --request, --digest, --role, --skill, --purpose, --section, --file, --diff, --offset, --limit";
-const PAGE = "offset must be nonnegative; limit must be 1..4096";
 const pathOf = (digest: string) => `/run/contexts/${digest}.json`;
 
 describe("the line a refused read prints", () => {
@@ -46,8 +45,8 @@ describe("the line a refused read prints", () => {
 
 describe("the packet a command names", () => {
   it("is the one its file name spells, and an issued --digest decides when it is given", () => {
-    expect(value(namedPacket(pathOf(DIGEST), undefined))).toEqual({ path: pathOf(DIGEST), digest: DIGEST, digestFrom: "file-name" });
-    expect(value(namedPacket("/p.json", "e"))).toEqual({ path: "/p.json", digest: "e", digestFrom: "flag" });
+    expect(value(namedPacket(pathOf(DIGEST), undefined))).toEqual({ path: pathOf(DIGEST), expected: { from: "file-name", digest: DIGEST } });
+    expect(value(namedPacket("/p.json", "e"))).toEqual({ path: "/p.json", expected: { from: "flag", digest: "e" } });
   });
 
   it.each([
@@ -73,54 +72,6 @@ describe("the packet a command names", () => {
   });
 });
 
-describe("whose fault a mistyped command is", () => {
-  const issued = ["--packet", pathOf(DIGEST)];
-  const refused = (...args: readonly string[]) => refusal(parseContextProjectionArguments(args));
-
-  it("reads the short command an issued task carries", () => {
-    expect(value(parseContextProjectionArguments(issued))).toEqual({ path: pathOf(DIGEST), digest: DIGEST, digestFrom: "file-name",
-      selection: { kind: "index", offset: 0, limit: 4096 } });
-    expect(value(parseContextSectionArguments([...issued, "--section", "brief"]))).toEqual({ path: pathOf(DIGEST), digest: DIGEST,
-      digestFrom: "file-name", label: "brief" });
-    expect(value(parseContextProjectionArguments([...issued, "--purpose", "standalone-successor", "--file", "a.ts"])))
-      .toMatchObject({ purpose: "standalone-successor", selection: { kind: "file", path: "a.ts" } });
-  });
-
-  it.each([
-    ["a space inside the path", ["--packet", "/run/con", `texts/${DIGEST}.json`], "command",
-      `"texts/${DIGEST}.json" stands where a flag belongs; a space or line break may have split the argument before it`],
-    ["a space inside an appended path", [...issued, "--file", "my", "file.ts"], "selection",
-      '"file.ts" stands where a flag belongs; a space or line break may have split the argument before it'],
-    ["a misspelled flag of the copied part", ["--paket", pathOf(DIGEST)], "command", `the reader has no flag --paket, ${FLAGS}`],
-    ["a misspelled flag appended right after the issued command", [...issued, "--sections", "x"], "selection",
-      `the reader has no flag --sections, ${FLAGS}`],
-    ["a misspelled flag appended after another one", [...issued, "--offset", "0", "--sections", "x"], "selection",
-      `the reader has no flag --sections, ${FLAGS}`],
-    ["the packet named twice", [...issued, ...issued], "command", "reader argument --packet is given twice"],
-    ["an offset given twice", [...issued, "--offset", "0", "--offset", "1"], "selection", "reader argument --offset is given twice"],
-    ["a flag with no value", ["--packet"], "command", "reader argument --packet has no value"],
-    ["a flag with an empty value", [...issued, "--section", ""], "selection", "reader argument --section has no value"],
-    ["a foreign purpose", [...issued, "--purpose", "v9"], "command", "--purpose v9 is not a reader purpose"],
-    ["two selections", [...issued, "--file", "a", "--diff", "a"], "selection", "select a section OR a source file OR a frozen diff"],
-    ["a flag where a value belongs", [...issued, "--section", "--offset", "4"], "selection",
-      "reader argument --section requires a value; --offset looks like another flag"],
-    ["a path that names no packet", ["--packet", "/p.json"], "command",
-      `--packet must end in the packet's 64-character digest and ".json", not "p.json" (6 characters)`],
-    ["a limit past the page", [...issued, "--limit", "4097"], "selection", PAGE],
-    ["an empty page", [...issued, "--limit", "0"], "selection", PAGE],
-    ["an offset that is no count", [...issued, "--offset", "-1"], "selection", PAGE],
-    ["a limit that is no count", [...issued, "--limit", "1e3"], "selection", PAGE],
-    ["an offset too large to count", [...issued, "--offset", "9007199254740992"], "selection", PAGE],
-  ] as const)("%s", (_name, args, fault, message) => {
-    expect(refused(...args)).toEqual({ fault, message });
-  });
-});
-
-it("the whole-section reader refuses a path that names no packet, and a section that is not given", () => {
-  expect(refusal(parseContextSectionArguments(["--packet", "p.json", "--section", "x"]))).toMatchObject({ fault: "command" });
-  expect(refusal(parseContextSectionArguments(["--packet", pathOf(DIGEST)]))).toEqual({ fault: "selection", message: "--section has no value" });
-});
-
 describe("whose fault a refused packet is", () => {
   const requestId = value(parseRequestId("request:faults"));
   const section = (label: string, text: string) => value(encodeByteSection(label, text));
@@ -130,7 +81,7 @@ describe("whose fault a refused packet is", () => {
   const source = section(STANDALONE_FROZEN_SOURCE_SECTION, renderStandaloneFrozenSource("head", [
     frozenSourceFile("a.ts", Buffer.from("text")), frozenSourceFile("b.bin", Buffer.from([0xff, 0xfe]))]));
   const packet = packetOf(source, section("notes", "four"));
-  const input = (digest: string, ...args: readonly string[]) => value(parseContextProjectionArguments(["--packet", pathOf(digest), ...args]));
+  const input = (digest: string, ...args: readonly string[]) => value(parseContextReaderArguments(["--packet", pathOf(digest), ...args]));
   const project = (raw: { readonly digest: string }, ...args: readonly string[]) => projectContextPacket(raw, input(raw.digest, ...args));
 
   it("reads the packet its digest names, whatever request, role and Skill it was issued for", () => {
@@ -241,11 +192,16 @@ describe("whose fault a refused packet is", () => {
       expect(value(file("a.ts"))).toMatchObject({ text: "text" });
       expect(refusal(file("b.bin"))).toMatchObject({ fault: "selection", message: expect.stringContaining("no text to show") });
     });
+
+    it("is not called damaged by the whole-section reader, which cannot read it", () => {
+      expect(refusal(contextSectionText(successor, { expected: { from: "flag", digest: successor.digest }, label: "notes" })))
+        .toEqual({ fault: "packet", message: "it is a successor packet, which only the paged reader reads" });
+    });
   });
 
   describe("read whole", () => {
     const whole = (raw: unknown, digest: string, label: string) =>
-      contextSectionText(raw, { path: pathOf(digest), digest, digestFrom: "file-name", label });
+      contextSectionText(raw, { expected: value(namedPacket(pathOf(digest), undefined)).expected, label });
 
     it("is the section's exact text", () => {
       expect(value(whole(packet, packet.digest, "notes"))).toBe("four");

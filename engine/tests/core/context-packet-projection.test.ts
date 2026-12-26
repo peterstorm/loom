@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256Bytes } from "../../src/core/digest";
 import { buildContextPacket, buildReviewerContextPacket, buildStandaloneReviewerContextPacketV3, contextPacketDigest, encodeByteSection } from "../../src/core/context-packets";
-import { parseContextProjectionArguments, parseContextSectionArguments, projectContextPacket } from "../../src/core/context-packet-projection";
+import { projectContextPacket } from "../../src/core/context-packet-projection";
+import { parseContextReaderArguments } from "../../src/core/context-reader-arguments";
 import { frozenSourceFile } from "../../src/core/frozen-source-file";
 import { renderStandaloneFrozenSource, renderSuccessorFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
 import { parseArtifactDigest, parseRequestId } from "../../src/core/orchestration-contract";
@@ -127,7 +128,7 @@ describe("read-only packet command", () => {
       const section = value(encodeByteSection(WAVE_FROZEN_SOURCE_SECTION, JSON.stringify(mutation)));
       const packet = value(buildReviewerContextPacket({ requestId, role: "code-reviewer", requiredSkill: "none",
         fixedContext: [section], variableContext: [] }, REVIEWER_PROTOCOL_V2));
-      const input = value(parseContextProjectionArguments([
+      const input = value(parseContextReaderArguments([
         "--packet", "/fixture/packet.json", "--request", packet.requestId, "--digest", packet.digest,
         "--role", packet.role, "--skill", packet.requiredSkill, "--file", "src/a.ts",
       ]));
@@ -161,7 +162,7 @@ describe("read-only packet command", () => {
     }, REVIEWER_PROTOCOL_V2));
     const args = ["--packet", "/fixture/packet.json", "--request", packet.requestId, "--digest", packet.digest,
       "--role", packet.role, "--skill", packet.requiredSkill];
-    const section = (label: string) => projectContextPacket(packet, value(parseContextProjectionArguments([...args, "--section", label])));
+    const section = (label: string) => projectContextPacket(packet, value(parseContextReaderArguments([...args, "--section", label])));
     expect(value(section("reviewer-note"))).toMatchObject({ text: prose });
     const projected = String((value(section("reviewer-note-json")) as { text: unknown }).text);
     expect(projected).toContain("[omitted; select text with --file]");
@@ -221,7 +222,7 @@ describe("read-only packet command", () => {
     }));
     const fileArgs = ["--packet", "/fixture/packet.json", "--request", v1.requestId, "--digest", v1.digest,
       "--role", v1.role, "--skill", v1.requiredSkill, "--file", "src/a.ts"];
-    const indexRefusal = projectContextPacket(v1, value(parseContextProjectionArguments(fileArgs)));
+    const indexRefusal = projectContextPacket(v1, value(parseContextReaderArguments(fileArgs)));
     expect(indexRefusal.ok).toBe(false);
     if (!indexRefusal.ok) {
       expect(indexRefusal.error.message).toContain("source file src/a.ts cannot be decoded safely as text data");
@@ -237,7 +238,7 @@ describe("read-only packet command", () => {
     const v3 = value(buildStandaloneReviewerContextPacketV3({
       requestId, role: "code-reviewer", requiredSkill: "none", fixedContext: [badBase64Section], variableContext: [],
     }));
-    const base64Refusal = projectContextPacket(v3, value(parseContextProjectionArguments([
+    const base64Refusal = projectContextPacket(v3, value(parseContextReaderArguments([
       "--packet", "/fixture/packet.json", "--request", v3.requestId, "--digest", v3.digest,
       "--role", v3.role, "--skill", v3.requiredSkill, "--purpose", "standalone-successor", "--file", "src/bad.ts",
     ])));
@@ -266,7 +267,7 @@ describe("read-only packet command", () => {
     // after parsing.
     const identityForDigest = identity as unknown as Parameters<typeof contextPacketDigest>[0];
     const hostile = { ...identity, digest: contextPacketDigest(identityForDigest) };
-    const sectionRefusal = projectContextPacket(hostile, value(parseContextProjectionArguments([
+    const sectionRefusal = projectContextPacket(hostile, value(parseContextReaderArguments([
       "--packet", "/fixture/packet.json", "--request", identity.requestId, "--digest", hostile.digest,
       "--role", identity.role, "--skill", identity.requiredSkill, "--section", "hostile-utf8",
     ])));
@@ -283,7 +284,7 @@ describe("read-only packet command", () => {
       fixedContext: [{ label: "standalone-frozen-source", bytes: hostileBytes, digest: hostileDigest, byteLength: 2 }],
     } as const;
     const hostileIndexPacket = { ...hostileIndex, digest: contextPacketDigest(hostileIndex as unknown as Parameters<typeof contextPacketDigest>[0]) };
-    const utf8IndexRefusal = projectContextPacket(hostileIndexPacket, value(parseContextProjectionArguments([
+    const utf8IndexRefusal = projectContextPacket(hostileIndexPacket, value(parseContextReaderArguments([
       "--packet", "/fixture/packet.json", "--request", identity.requestId, "--digest", hostileIndexPacket.digest,
       "--role", identity.role, "--skill", identity.requiredSkill, "--file", "src/a.ts",
     ])));
@@ -302,7 +303,7 @@ describe("read-only packet command", () => {
     const f = fixture();
     const corrupt = JSON.parse(f.bytes);
     corrupt.fixedContext[0].bytes[0] ^= 1;
-    const refused = projectContextPacket(corrupt, value(parseContextProjectionArguments(f.args)));
+    const refused = projectContextPacket(corrupt, value(parseContextReaderArguments(f.args)));
     expect(refused.ok).toBe(false);
     if (!refused.ok) {
       expect(refused.error.message).toContain("packet integrity or supported contract check failed " +
@@ -319,7 +320,7 @@ describe("read-only packet command", () => {
     const hostile = { schemaVersion: 1, [hostileKey]: true };
     const args = ["--packet", "/fixture/packet.json", "--request", "request:reader-fixture",
       "--digest", "a".repeat(64), "--role", "code-reviewer", "--skill", "none"];
-    const refused = projectContextPacket(hostile, value(parseContextProjectionArguments(args)));
+    const refused = projectContextPacket(hostile, value(parseContextReaderArguments(args)));
     expect(refused.ok).toBe(false);
     if (!refused.ok) {
       expect(refused.error.message.startsWith("packet integrity or supported contract check failed (packet.")).toBe(true);
@@ -335,7 +336,7 @@ describe("read-only packet command", () => {
     const args = ["--packet", "/fixture/packet.json", "--request", "request:reader-fixture",
       "--digest", "a".repeat(64), "--role", "code-reviewer", "--skill", "none"];
     for (const extra of [["--file", "--offset"], ["--file", "--offset", "123"], ["--offset", "--limit", "4096"]]) {
-      const refused = parseContextProjectionArguments([...args, ...extra]);
+      const refused = parseContextReaderArguments([...args, ...extra]);
       expect(refused).toMatchObject({ ok: false });
       if (!refused.ok) expect(refused.error.message).toContain("looks like another flag");
     }
@@ -344,28 +345,10 @@ describe("read-only packet command", () => {
   it("pages exact source units under generated valid bounds without mutating the packet", () => {
     const f = fixture();
     fc.assert(fc.property(fc.integer({ min: 0, max: f.text.length }), fc.integer({ min: 1, max: 4096 }), (offset, limit) => {
-      const input = value(parseContextProjectionArguments([...f.args, "--file", "src/a.ts", "--offset", String(offset), "--limit", String(limit)]));
+      const input = value(parseContextReaderArguments([...f.args, "--file", "src/a.ts", "--offset", String(offset), "--limit", String(limit)]));
       const projected = value(projectContextPacket(f.packet, input));
       expect(projected).toMatchObject({ text: f.text.slice(offset, offset + limit), offset });
       expect(JSON.stringify(f.packet)).toBe(f.bytes);
     }), { seed: 4101, numRuns: 15 });
-  });
-});
-
-describe("whole-section reader arguments", () => {
-  const args = ["--packet", "/run/contexts/p.json", "--digest", "a".repeat(64), "--section", "wave-review-authority"];
-
-  it("reads each flag's value in any order, at its first occurrence", () => {
-    const expected = { ok: true, value: { path: "/run/contexts/p.json", digest: "a".repeat(64), digestFrom: "flag", label: "wave-review-authority" } };
-    expect(parseContextSectionArguments(args)).toEqual(expected);
-    expect(parseContextSectionArguments([...args.slice(4), ...args.slice(0, 4)])).toEqual(expected);
-    expect(parseContextSectionArguments([...args, "--section", "other"])).toEqual(expected);
-  });
-
-  it("refuses an absent, empty or flag-shaped value, and a relative packet path", () => {
-    expect(parseContextSectionArguments(args.slice(2))).toEqual({ ok: false, error: { fault: "command", message: "--packet has no value" } });
-    expect(parseContextSectionArguments(["--packet", "/p.json", "--digest", "", "--section", "s"])).toMatchObject({ ok: false, error: { fault: "command" } });
-    expect(parseContextSectionArguments(["--packet", "/p.json", "--digest", "d", "--section", "--packet"])).toEqual({ ok: false, error: { fault: "selection", message: "--section has no value" } });
-    expect(parseContextSectionArguments(["--packet", "contexts/p.json", "--digest", "d", "--section", "s"])).toEqual({ ok: false, error: { fault: "command", message: '--packet must be an absolute path, not "contexts/p.json"' } });
   });
 });

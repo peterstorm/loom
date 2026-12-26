@@ -220,9 +220,9 @@ export type AcceptanceJudgment = Readonly<{
 export const sameTestcase = (left: TestcaseRef, right: TestcaseRef): boolean =>
   left.file === right.file && left.name === right.name;
 
-/** The anchors a testcase decides among those its own acceptance file declares. */
-const decidedAnchors = (expected: ContractGateExpectation, testcase: TestcaseRef): readonly string[] =>
-  testcaseAnchors(testcase.name, expected.files.find(({ path }) => path === testcase.file)?.anchors ?? []);
+/** The anchors a testcase decides among those its own file declares, of a contract's acceptance `files`. */
+export const decidedAnchors = (files: readonly ContractAcceptanceFile[], testcase: TestcaseRef): readonly string[] =>
+  testcaseAnchors(testcase.name, files.find(({ path }) => path === testcase.file)?.anchors ?? []);
 
 /** The real (collected) testcases of one contract's files that name an
  *  anchor, deduplicated, in report order. */
@@ -230,7 +230,7 @@ export function observedRoster(expected: ContractGateExpectation, observed: read
   const roster: AcceptanceTestcase[] = [];
   for (const testcase of observed) {
     if (testcase.collectionError || roster.some((entry) => sameTestcase(entry, testcase))) continue;
-    const anchors = nonEmpty(decidedAnchors(expected, testcase));
+    const anchors = nonEmpty(decidedAnchors(expected.files, testcase));
     if (anchors !== null) roster.push(freeze({ file: testcase.file, name: testcase.name, anchors }));
   }
   return roster;
@@ -328,7 +328,7 @@ export function isExpectedRedAcceptanceFailure(
   const expected = expectation.contracts.find(({ files }) => files.some(({ path }) => path === testcase.file));
   if (expected === undefined) return false;
   if (expected.phase === "red") return true;
-  const anchors = decidedAnchors(expected, testcase);
+  const anchors = decidedAnchors(expected.files, testcase);
   return anchors.length > 0 && !isDue(expected, anchors, expectation.wave);
 }
 

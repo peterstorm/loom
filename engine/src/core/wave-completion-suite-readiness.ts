@@ -22,6 +22,7 @@ import type {
   WaveWorkspaceObservation,
 } from "../types";
 import {
+  acceptedRosterConflict,
   evaluateWaveCompletionSuite,
   parseAcceptedWaveCompletionReceipt,
   ownerVerificationFindingLines,
@@ -37,6 +38,7 @@ import { emptyAcceptanceExpectation, graphAcceptanceExpectation } from "./accept
 import { authorizeGraphCompletionSuite } from "./owner-verification/suite-authority";
 import type { ManifestedTaskGraph } from "./manifested-task-graph";
 
+const DIFFERENT_ROSTER = "accepted suite does not match the exact protected completion roster";
 
 function exactCompletionSuiteError(
   registration: ActiveWaveGateRegistration,
@@ -57,22 +59,12 @@ function exactCompletionSuiteError(
   }
   const authorized = authorizeGraphCompletionSuite(graph, parsed.value.workspaceDigest);
   if (!authorized.ok) return authorized.error.errors.join("; ");
-  if (parsed.value.manifestDigest !== authorized.value.manifestDigest ||
-      parsed.value.suiteDigest !== authorized.value.suiteDigest ||
-      parsed.value.checks.length !== authorized.value.checks.length) {
-    return "accepted suite does not match the exact protected completion roster";
-  }
-  for (let index = 0; index < authorized.value.checks.length; index += 1) {
-    const expected = authorized.value.checks[index];
-    const actual = parsed.value.checks[index];
-    if (actual.checkId !== expected.checkId || actual.scope !== expected.scope) {
-      return "accepted suite does not match the exact protected completion roster";
-    }
-    if (actual.outcome.kind !== "observed") return `accepted suite check ${actual.checkId} is not observed`;
-    const reportMatches = expected.reportPolicy.kind === "not-required"
-      ? actual.outcome.report.kind === "not-required"
-      : actual.outcome.report.kind === "produced" && actual.outcome.report.path === expected.reportPolicy.path;
-    if (!reportMatches) return `accepted suite check ${actual.checkId} contradicts its report policy`;
+  if (parsed.value.suiteDigest !== authorized.value.suiteDigest) return DIFFERENT_ROSTER;
+  const conflict = acceptedRosterConflict(authorized.value, parsed.value.checks);
+  if (conflict !== null) {
+    return conflict.kind === "different-roster"
+      ? DIFFERENT_ROSTER
+      : `accepted suite check ${conflict.checkId} is not one its manifest check authorizes: ${conflict.kind}`;
   }
   const judged = parsed.value.acceptance?.expectation ?? emptyAcceptanceExpectation(registration.wave);
   if (!canonicalStructuralEquals(judged, graphAcceptanceExpectation(graph, registration.wave))) {
