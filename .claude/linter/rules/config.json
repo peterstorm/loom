@@ -1485,7 +1485,6 @@
     "engine/src/core/model-routing.ts::provider/model",
     "engine/src/core/model-routing.ts::provider/model",
     "engine/src/core/model-routing.ts::provider/model",
-    "engine/src/core/model-routing.ts::provider/model",
     "engine/src/core/phase-artifact-paths.ts::.claude/specs/../../../../tmp/evil/spec.md",
     "engine/src/core/phase-artifact-paths.ts::.claude/specs/2026-08-16-thing",
     "engine/src/core/phase-artifact-paths.ts::notspec.md",

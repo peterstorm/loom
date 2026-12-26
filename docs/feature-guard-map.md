@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 218 docs incl. **189 ADRs** (index test-enforced) | — |
+| `docs/` | 219 docs incl. **190 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -567,7 +567,7 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   affected runner, owner verification, …) — everything enters one **suite digest**, so
   receipt reuse, workspace binding, and replay are uniform for every check. A check whose
   operator declared `unaffectedBy` is answered from its last clean pass while nothing else
-  changed (ADR-0191).
+  changed (ADR-0192).
 - **Population refuses unprovable rosters (#202, Cause 3a).** Graph invariants that used
   to surface only at settlement or a Wave Gate are checked at population: a Task owing
   red-then-green whose file list holds no file the frozen classification calls a test
@@ -1089,7 +1089,8 @@ records receipts; on resume an already-receipted effect is **reconciled, not rer
   unreachable route, releases emission per route** (ADR-0023, ADR-0180): `route-reachability.ts` gates spawning before a
   parent spawns into a dead route; `served-model-probe.ts` observes what each routing
   target actually serves; `backend-availability.ts` and `backend-observation.ts` decide
-  which backend of a `firstAvailable` list a child launches on.
+  which backend of a `firstAvailable` list a child launches on; `session-backends.ts` reads
+  what the operator chose for the session, by kind of work and by Agent (ADR-0191).
 - **Emission** (the Pi child-launch system): a model-**initiated** launch request is
   issued a capability; child readiness is a **launcher barrier, not a notification**
   (ADR-0014 — the launcher proves the child's readiness command exists and answers
@@ -1358,7 +1359,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (189 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (190 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1669,7 +1670,7 @@ cited-source.ts — the files a request's findings are about, and whether a work
 cli-worker-request.ts — whether a CLI backend can do a task, and the schema its answer must fit (ADR-0183) ·
 cli-flag-token.ts — the value-is-a-flag rule every engine CLI grammar shares ·
 compiler-diagnostic-policy.ts — what compiler diagnostics mean to the gate ·
-completion-check-passes.ts — which completion checks a suite may answer from an earlier run's pass (ADR-0191) ·
+completion-check-passes.ts — which completion checks a suite may answer from an earlier run's pass (ADR-0192) ·
 completion-suite.ts — pure completion-suite kernel (frozen checks, digest, receipts) ·
 context-packet-projection.ts — read-model projection of a packet's sections (expected identity supplied by delivery) ·
 context-read-refusal.ts — whose fault a refused packet read is, and what the agent is told (ADR-0187) ·
@@ -1698,6 +1699,8 @@ distill-snapshot.ts — the bytes a Distill Task attempt's scope froze ·
 scope-tree.ts — declared paths as one Git tree ·
 attempt-installation.ts — which of an attempt's files reach the main tree ·
 backend-availability.ts — which backends a `firstAvailable` routing target may use (ADR-0180) ·
+session-backends.ts — the backends the operator chose for a session, by kind of work and by Agent, and how they layer on a list (ADR-0191) ·
+model-reference.ts — a model by provider and id, and the thinking levels Pi runs one at ·
 attempt-worktree.ts — an attempt's name in Git's locks and refs, and what claiming or sweeping its worktree does ·
 distill-task.ts — the one engine-added Task a Wave carries (ADR-0068) ·
 emission-ingestion/observation/tool.ts — the emission vocabulary and frozen registry ·

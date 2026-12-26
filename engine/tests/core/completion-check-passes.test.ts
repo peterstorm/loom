@@ -1,5 +1,5 @@
 /**
- * Which completion checks a suite answers from an earlier run (ADR-0191): when
+ * Which completion checks a suite answers from an earlier run (ADR-0192): when
  * a recorded pass still answers its check, what a suite leaves recorded, and the stored form.
  */
 

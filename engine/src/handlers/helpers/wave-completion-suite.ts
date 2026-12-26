@@ -653,7 +653,7 @@ async function clearStaleReceipt(
   });
 }
 
-/** What each reusable check of the suite reads now (ADR-0191), from the very observation the suite is authorized for. */
+/** What each reusable check of the suite reads now (ADR-0192), from the very observation the suite is authorized for. */
 function checkInputs({ graph, digestWithout }: SuiteContext, authorized: AuthorizedWaveCompletionSuite): readonly CheckInput[] {
   const contractFiles = frozenPathsToObserve(graph.acceptance_contracts ?? []);
   return freezeArray(reusableChecks(authorized).map((check): CheckInput => freeze({ check, inputDigest: digestWithout(pathsLeftOut(check, contractFiles)) })));
@@ -1023,7 +1023,7 @@ type ExecutedSuite = Readonly<{
 
 /**
  * Run every authorized check against an unchanged workspace: the reserved
- * lint, the project checks a recorded pass does not answer (ADR-0191), and the
+ * lint, the project checks a recorded pass does not answer (ADR-0192), and the
  * owner check when the suite authorizes it.
  */
 async function runSuiteChecks(
@@ -1110,7 +1110,7 @@ async function publishResult(handle: RunDirHandle, relativePath: string, bytes: 
  * again once the class's environment is fixed (ADR-0111). Accepted or
  * rejected, each clean pass the suite holds nothing against (`passesAfter`) is
  * recorded, so the next suite need not repeat a check that nothing changed
- * since could affect (ADR-0191).
+ * since could affect (ADR-0192).
  */
 async function executeSuite(
   context: SuiteContext,

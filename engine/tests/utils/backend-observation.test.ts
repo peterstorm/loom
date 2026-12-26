@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { SESSION_BACKENDS_VARIABLE } from "../../src/core/backend-availability";
+import { NO_SESSION_BACKENDS, SESSION_BACKENDS_VARIABLE, type SessionBackends } from "../../src/core/session-backends";
 import { resolveAgentLaunchBinding } from "../../src/core/model-routing";
 import { backendOutagePath, hasSavedLogin, observeBackends } from "../../src/utils/backend-observation";
 import { buildPiRoutingContext } from "../../src/utils/model-routing-context";
@@ -44,16 +44,16 @@ describe("the backend observation shell", () => {
     expect(hasSavedLogin(dir, "openai-codex", {})).toBe(false);
   });
 
-  it("reads the outages and the session's choice", () => {
+  it("reads the outages, and holds the session's choice beside them", () => {
     expect(backendOutagePath(dir)).toBe(join(dir, "cache", "backend-outages.json"));
     recordOutage("openai-codex", 2_000);
-    const env = { [SESSION_BACKENDS_VARIABLE]: JSON.stringify({ first: "parent", off: [] }) };
-    expect(observeBackends(["openai-codex"], dir, env, 1_000)).toEqual({
+    const session: SessionBackends = { ...NO_SESSION_BACKENDS, off: ["local"] };
+    expect(observeBackends(["openai-codex"], dir, {}, session, 1_000)).toEqual({
       logins: { "openai-codex": false },
       outages: { "openai-codex": { reason: "usage limit reached", until: 2_000 } },
-      session: { first: "parent", off: [] },
+      session,
     });
-    expect(observeBackends([], dir, {}, 2_000)).toEqual({ logins: {}, outages: {}, session: { first: null, off: [] } });
+    expect(observeBackends([], dir, {}, NO_SESSION_BACKENDS, 2_000)).toEqual({ logins: {}, outages: {}, session: NO_SESSION_BACKENDS });
   });
 
   it("routes an Agent to the parent's model through the files Pi and the launcher write, and refuses with every reason", () => {
@@ -65,8 +65,8 @@ describe("the backend observation shell", () => {
     write("models.json", { providers: { "desktop-vllm": { baseUrl: "http://h/v1", apiKey: "k", models: [{ id: "glm" }] } } });
     write("auth.json", { "openai-codex": OAUTH });
     const down = { runKeyCommand: () => null, listModels: () => ({ kind: "refused" as const, reason: "down" }) };
-    const launch = (): ReturnType<typeof resolveAgentLaunchBinding> => {
-      const built = buildPiRoutingContext({}, dir, { provider: "openai-codex", model: "gpt" }, down);
+    const launch = (env: NodeJS.ProcessEnv = {}): ReturnType<typeof resolveAgentLaunchBinding> => {
+      const built = buildPiRoutingContext(env, dir, { provider: "openai-codex", model: "gpt" }, down);
       expect(built.configError).toBeNull();
       return resolveAgentLaunchBinding("code-reviewer", built.context);
     };
@@ -75,5 +75,10 @@ describe("the backend observation shell", () => {
     const refused = launch();
     expect(refused).toMatchObject({ ok: false, error: { kind: "no-backend-available", skipped: [{ entry: "local" }, { entry: "parent" }] } });
     if (!refused.ok) expect(refused.error.message).toMatch(/local: .*down.*; parent: usage limit reached \(tried again after /);
+
+    // A chosen model no rule names: its login is looked up because it was chosen.
+    write("auth.json", { "openai-codex": OAUTH, "github-copilot": OAUTH });
+    const choice = { off: [], everything: null, agents: {}, work: { review: { only: true, backends: [{ model: "github-copilot/gpt-6", thinkingLevel: "high" }] } } };
+    expect(launch({ [SESSION_BACKENDS_VARIABLE]: JSON.stringify(choice) })).toMatchObject({ ok: true, value: { effective: { provider: "github-copilot", model: "gpt-6" } } });
   });
 });

@@ -1,4 +1,4 @@
-# ADR-0191: A completion check is not repeated for paths that cannot affect it
+# ADR-0192: A completion check is not repeated for paths that cannot affect it
 
 ## Status
 Accepted (2026-12-26). Second part of loom#256, after

@@ -1,5 +1,5 @@
 /**
- * Which completion checks a suite may answer from an earlier run (ADR-0191,
+ * Which completion checks a suite may answer from an earlier run (ADR-0192,
  * loom#256). A check is reusable when the operator declared the paths that
  * cannot affect it (`unaffectedBy`). Its pass then stands for as long as the
  * check itself, every other path of the workspace and the report it left on

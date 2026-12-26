@@ -1,4 +1,4 @@
-/** The `unaffectedBy` grammar of a manifest check (ADR-0191), from the declaration to the frozen authority. */
+/** The `unaffectedBy` grammar of a manifest check (ADR-0192), from the declaration to the frozen authority. */
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
