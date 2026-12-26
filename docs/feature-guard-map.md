@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 216 docs incl. **187 ADRs** (index test-enforced) | — |
+| `docs/` | 217 docs incl. **188 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1356,7 +1356,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (187 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (188 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1636,6 +1636,7 @@ checkout; the a585eb27 run came from the docs worktree.
 ## Appendix A — `engine/src/core/` file-by-file (one-liners from source headers)
 
 advisory-anchor.ts — the reviewed region an advisory Finding is decided over, and whether it still holds; the only mint of AnchorDigest (ADR-0131) ·
+advisory-fix-round.ts — the review round a Wave is in, when its advisories default to deferred, and the Task each default deferral goes to (ADR-0190) ·
 advisory-disposition.ts / advisory-disposition-record.ts / advisory-disposition-shape.ts / advisory-disposition-wire.ts — advisory dispositions on the TaskGraph: what they mean, the append, the shape, and the one constructor and parser (ADR-0090, ADR-0131) ·
 affected-stop-check.ts — Affected-test stop check's pure core (I7, AD-10) ·
 affected-stop-check-types.ts — CT-2 types file: the surface of I7 ·

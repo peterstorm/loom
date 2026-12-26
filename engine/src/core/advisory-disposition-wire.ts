@@ -43,7 +43,7 @@ const fail = (error: string) => freeze({ ok: false as const, error });
 const succeed = <T>(value: T) => freeze({ ok: true as const, value });
 
 /** Operator text: a trimmed, non-blank string of at most `max` characters. */
-function dispositionText(raw: unknown, label: string, max = MAX_DISPOSITION_TEXT_LENGTH): DomainResult<string, string> {
+export function dispositionText(raw: unknown, label: string, max = MAX_DISPOSITION_TEXT_LENGTH): DomainResult<string, string> {
   if (typeof raw !== "string") return fail(`${label} must be a string`);
   if (raw.trim().length === 0) return fail(`${label} must not be blank`);
   if (raw.trim() !== raw) return fail(`${label} must not start or end with whitespace`);
@@ -138,6 +138,8 @@ export type AdvisoryDispositionInput = Readonly<{
   reason: unknown;
   target: unknown;
   anchor: unknown;
+  /** The operator's quoted word for a `fixed` decision (ADR-0190); absent when none was given. */
+  instruction?: unknown;
 }>;
 
 type DecidedArm = Exclude<CurrentAdvisoryDisposition, { decision: "fixed" }>;
@@ -166,8 +168,8 @@ function decidedRecord(
 /**
  * The one constructor of a current record (ADR-0131): a positive Wave, an
  * advisory reference, one of the three decisions with a reason, a target
- * exactly for a deferral, and an anchor exactly when a Finding is deferred or
- * dismissed. Each variant is built in the State File's field order.
+ * exactly for a deferral, an anchor exactly when a Finding is deferred or
+ * dismissed, and an instruction only for a fix. Each variant is built in the State File's field order.
  */
 export function advisoryDisposition(input: AdvisoryDispositionInput): DomainResult<CurrentAdvisoryDisposition, string> {
   const { wave, decision } = input;
@@ -179,10 +181,13 @@ export function advisoryDisposition(input: AdvisoryDispositionInput): DomainResu
   if (!reason.ok) return reason;
   if (decision !== "deferred" && input.target !== null) return fail("target is only for a deferred advisory");
   if (decision === "fixed") {
-    return input.anchor === null
-      ? succeed(freeze({ schemaVersion: 2 as const, wave, advisory: advisory.value, decision, reason: reason.value, target: null, anchor: null }))
-      : fail("a fixed advisory carries no anchor");
+    if (input.anchor !== null) return fail("a fixed advisory carries no anchor");
+    const record = { schemaVersion: 2 as const, wave, advisory: advisory.value, decision, reason: reason.value, target: null, anchor: null };
+    if (input.instruction === undefined) return succeed(freeze(record));
+    const instruction = dispositionText(input.instruction, "instruction");
+    return instruction.ok ? succeed(freeze({ ...record, instruction: instruction.value })) : instruction;
   }
+  if (input.instruction !== undefined) return fail("instruction is only for a fixed advisory");
   if (decision === "deferred" && input.target === null) {
     return fail(`a deferral names its target: a pending Task of a later Wave, or ${AFTER_RUN_TARGET}`);
   }
@@ -237,10 +242,13 @@ export function parseAdvisoryDispositions(raw: unknown): DomainResult<readonly A
       if (!hasExactKeys(entry, LEGACY_FIELDS)) return fail(`${label} must have exactly ${LEGACY_FIELDS.join(", ")}`);
       built = legacyAdvisoryDisposition(entry);
     } else if (entry.schemaVersion === 2) {
-      if (!hasExactKeys(entry, CURRENT_FIELDS)) return fail(`${label} must have exactly ${CURRENT_FIELDS.join(", ")}`);
+      const { instruction, ...fields } = entry;
+      if (!hasExactKeys(fields, CURRENT_FIELDS)) {
+        return fail(`${label} must have exactly ${CURRENT_FIELDS.join(", ")}, and instruction only when the operator gave one`);
+      }
       built = advisoryDisposition({
         wave: entry.wave, advisory: entry.advisory, decision: entry.decision,
-        reason: entry.reason, target: entry.target, anchor: entry.anchor,
+        reason: entry.reason, target: entry.target, anchor: entry.anchor, instruction,
       });
     } else {
       return fail(`${label} has an unsupported schemaVersion`);

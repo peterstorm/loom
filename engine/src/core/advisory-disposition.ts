@@ -32,6 +32,7 @@ import type {
   SpecCheckHighRef,
 } from "./advisory-disposition-shape";
 import { advisoryIdentity, dispositionIdentity, findingRef } from "./advisory-disposition-wire";
+import { advisoryDefault, fixStands, type RoundRecords } from "./advisory-fix-round";
 import { parseFindingId } from "./findings";
 import type { ReviewedArtifact } from "./reviewed-workspace";
 import { parseTaskId, type TaskId } from "./task-id";
@@ -364,7 +365,7 @@ export type FixedAdvisory = Readonly<{
   reason: string;
 }>;
 
-/** The advisories routed to one Task's implementation (ADR-0131): those deferred to it, and its own recorded `fixed`. */
+/** The advisories routed to one Task's implementation (ADR-0131): those deferred to it, and its own whose `fixed` stands. */
 export type TaskAdvisoryObligations = Readonly<{
   deferred: readonly InboundDeferral[];
   fixed: readonly FixedAdvisory[];
@@ -373,16 +374,18 @@ export type TaskAdvisoryObligations = Readonly<{
 /**
  * What `task`'s brief carries so a deferral or a fix never depends on a
  * hand-written note: every advisory a deferral routed to it, and every one of
- * its own active advisories whose standing decision is `fixed`.
+ * its own active advisories whose latest decision is a `fixed` that stands in
+ * this review round (`fixStands`, ADR-0190).
  */
 export function taskAdvisoryObligations(
-  graph: Pick<TaskGraph, "tasks"> & DecisionRecords,
+  graph: RoundRecords,
   task: Task,
 ): TaskAdvisoryObligations {
+  const standard = advisoryDefault(graph, task.wave);
   const standing = standingDispositions(graph).latest;
   const fixed = taskAdvisories([task]).flatMap(({ identity, subject }): readonly FixedAdvisory[] => {
     const decided = standing.get(identity);
-    if (decided?.decision !== "fixed") return [];
+    if (decided?.decision !== "fixed" || !fixStands(graph, standard, identity)) return [];
     const { reason } = decided;
     return [match(subject)
       .with({ kind: "finding" }, ({ finding }) => freeze({ identity, file: finding.file, line: finding.line, claim: finding.claim, reason }))
