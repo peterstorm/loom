@@ -20,7 +20,7 @@ const settledTask = (id: string, files: readonly string[], anchors: readonly str
 });
 
 /** Wave 1 wrote CT-1 and settled `early` for AS-001; Wave 2 is implemented; CT-1's types file was revised since. */
-async function revisedProject(early: string) {
+async function revisedProject(early: string, seams: Pick<AcceptanceContract, "runtimeSeams"> = {}) {
   const p = project([], ["src/y.ts"]);
   writeFileSync(join(p.root, X_SURFACE.types), TYPES);
   mkdirSync(join(p.root, "tests"), { recursive: true });
@@ -28,7 +28,7 @@ async function revisedProject(early: string) {
   writeFileSync(join(p.root, EARLY), early);
   const paths = [{ path: X_SURFACE.types, sha256: contentDigest(TYPES) }, { path: X_SURFACE.acceptance, sha256: contentDigest(ACCEPTANCE) }] as const;
   const contract: AcceptanceContract = {
-    ...X_CONTRACT, contractTask: "T8", freeze: { state: "revised", paths },
+    ...X_CONTRACT, ...seams, contractTask: "T8", freeze: { state: "revised", paths },
     revisions: [{ revision: 1, reason: "a variant was missing", previous: [{ path: X_SURFACE.types, sha256: contentDigest("old") }, paths[1]], paths, revalidatedTaskIds: [] }],
   };
   await new StateManager(p.statePath).update((graph) => ({
@@ -58,6 +58,15 @@ describe("start wave-gate after a revision of a settled contract", () => {
     expect(said).toContain(EARLY);
     expect(said).toContain("add-task --sealed-file");
     expect(existsSync(join(p.runsRoot, "run.current"))).toBe(false);
+  }, 60_000);
+
+  it("names a bypassed runtime seam before it judges what completed Waves settled", async () => {
+    const p = await revisedProject('export type Outcome = Readonly<{ kind: "won" }>;\n', { runtimeSeams: [{ symbol: "serveRequest", source: "host" }] });
+    const result = await startWave2(p);
+    const said = `${result.stdout}${result.stderr}`;
+    expect(result.status, said).not.toBe(0);
+    expect(said).toContain("wave 2's Wave Gate would refuse its completion for runtime seams, so it cannot start");
+    expect(said).not.toContain("code of completed Waves");
   }, 60_000);
 
   it("starts once the settled file conforms", async () => {

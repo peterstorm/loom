@@ -76,6 +76,7 @@ describe("settled files under a revised contract", () => {
     const repo = settledRepo();
     repo.remove(TS_CONTRACT.types);
     expect(settledConformanceRefusal(repo.root, graphOf(repo))).toBeNull();
+    expect(settledConformanceRefusal(`${repo.root}/absent`, graphOf(repo))).toBeNull();
   });
 
   it("revises a contract settled by a completed Wave, and says which files must change before the next gate", async () => {
@@ -111,6 +112,6 @@ describe("settled files under a revised contract", () => {
     const graph = graphOf(repo);
     repo.remove(TS_CONTRACT.types);
     expect(settledConformanceRefusal(repo.root, graph)).toContain("could not be judged against the revised contracts");
-    expect(settledConformanceRefusal(`${repo.root}/absent`, graph)).toContain("could not be judged against the revised contracts");
+    expect(settledConformanceRefusal(`${repo.root}/absent`, graph)).toMatch(/could not be judged against the revised contracts: .*the repository root/);
   });
 });
