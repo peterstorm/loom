@@ -10,8 +10,8 @@ if [ -z "${LOOM_PLAIN_SHELL:-}" ] && [ -t 1 ] && [ -n "${BASH_EXECUTION_STRING:-
   if command -v setsid > /dev/null; then
     # agy stops a command by ending what is in the terminal's session, which this one has left. So a
     # watcher ends it when this shell is gone without a word: then nobody holds its pipe open any more.
-    # sh and not bash, which would read the user's file here too.
-    exec 8> >(exec setsid sh -c 'read -r group && ! read -r over && kill -KILL -- "-$group"' > /dev/null 2>&1)
+    # sh and not bash, which would read the user's file here too; "-s KILL", since dash takes "--" after "-KILL" for an id.
+    exec 8> >(exec setsid sh -c 'read -r group && ! read -r over && kill -s KILL -- "-$group"' > /dev/null 2>&1)
     loom_own_session() { setsid sh -c 'echo "$$" >&8; exec "$0" -c "$1" 8>&-' "$@"; }
   else
     exec 8> /dev/null
@@ -21,7 +21,9 @@ if [ -z "${LOOM_PLAIN_SHELL:-}" ] && [ -t 1 ] && [ -n "${BASH_EXECUTION_STRING:-
   loom_copier=$!
   loom_own_session "$BASH" "$BASH_EXECUTION_STRING" < /dev/null >&9 2>&1 9>&-
   loom_status=$?
-  echo over >&8
+  # The command may have ended the watcher too, and its own exit still counts.
+  trap '' PIPE
+  echo over >&8 2> /dev/null
   exec 8>&- 9>&-
   # What the command left running may hold the pipe open, so the wait for its last words has an end.
   loom_waits=20

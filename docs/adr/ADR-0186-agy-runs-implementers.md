@@ -48,9 +48,10 @@ call judged by Loom's Pi extension, and only when hook and stream agree.**
   typing into a running command.
 - **Commands get no terminal.** `hooks/scripts/plain-shell.sh` runs each again with nothing to read, a pipe to write to and
   a session of its own, inside the sandbox `confine-bash.sh` puts around it. `agy` no longer reaches such a command when it
-  stops one, so a watcher ends it once the shell `agy` started is gone. Without `setsid`, as on macOS, the command stays in
-  the terminal's session and can still ask there.
-- **A call that nobody saw end is a fault,** also in a run that ended well.
+  stops one, so a watcher ends it once the shell `agy` started is gone. What a command that ended leaves running stays, as
+  under Pi. Without `setsid`, as on macOS, the command stays in the terminal's session and
+  can still ask there.
+- **An allowed call that nobody saw end is a fault,** also in a run that ended well.
 - **`agy` may be quiet for an hour,** `claude` for twenty minutes: `claude` ends a command after ten, `agy` never does.
 - **No server of another `agy` is used** (`--no-server`), since that would run the commands without what confines them.
 - **The agent has a new name for each run,** which no repository can know, so none can bring an agent of that name.

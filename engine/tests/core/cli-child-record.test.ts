@@ -47,12 +47,16 @@ describe("childMessages", () => {
     expect([first, second]).toMatchObject([{ toolName: "bash", isError: true, content: [{ text: "refused: no" }] }, { isError: true, content: [{ text: "outside" }] }]);
   });
 
+  it("leaves a call without a result that claude said and then dropped, since it never came to Loom", () => {
+    const calls = piTranscriptToolCalls(value(parsePiMessages(messages([made("a"), made("b"), returned("b", "ok")], ended(allowed("b"), "b")))), "/repo");
+    expect(calls.map(({ kind }) => kind)).toEqual(["unfinished", "finished"]);
+  });
+
   it.each([
     ["a call ran that nobody judged", [made("a"), returned("a", "ok")], EMPTY_CHILD_RECORD, "a Bash call ran that Loom did not judge"],
     ["a refused call ran", [made("a"), returned("a", "ok")], withJudgement(EMPTY_CHILD_RECORD, call("a"), "no"), "that Loom had refused"],
     ["a call's end was not reported", [made("a"), returned("a", "ok")], allowed("a"), "was not reported"],
-    ["a call never ended", [made("a")], allowed("a"), "claude ended before a Bash call did"],
-    ["a call that nobody judged never ended", [made("a"), made("b"), returned("b", "ok")], ended(allowed("b"), "b"), "claude ended before a Bash call did"],
+    ["a call never ended", [made("a")], allowed("a"), "claude ended before a bash call did"],
     ["a call was reported that claude never made", [], ended(allowed("x"), "x"), "that claude never made"],
     ["a call that nobody judged ran and failed", [made("a"), returned("a", "Exit code 3", true)], EMPTY_CHILD_RECORD, "a Bash call ran that Loom did not judge"],
     ["a refused call ran and failed", [made("a"), returned("a", "Exit code 3\nno", true)], withJudgement(EMPTY_CHILD_RECORD, call("a"), "no"), "that Loom had refused"],

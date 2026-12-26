@@ -268,6 +268,28 @@ describe("agy's own setup", () => {
     expect(texts).toContain("Command exited with code 5");
   });
 
+  it("says so when the file of such an output does not hold it", async () => {
+    const said: string[] = [];
+    const undo = applyEnvOverlayUntilRestored({ FAKE_CHILD_SPILLS: "wrong" });
+    const write = process.stderr.write;
+    process.stderr.write = (chunk) => { said.push(String(chunk)); return true; };
+    try {
+      expect(JSON.stringify((await work([running("seq 1 4000")])).report)).toContain("<truncated");
+    } finally {
+      process.stderr.write = write;
+      undo();
+    }
+    expect(said.join("")).toMatch(/a long result counts only as agy showed it, since \S+output\.txt does not hold it/);
+  });
+
+  it("is counted as out for a while when it reports a failure before the model began", async () => {
+    writeFileSync(at("calls"), "[]");
+    const undo = applyEnvOverlayUntilRestored({ FAKE_CHILD_BREAKS: "told" });
+    try {
+      expect(await port()).toMatchObject({ outcome: "failed", errorMessage: expect.stringContaining("failed to construct executor"), outage: { reason: "could not start" } });
+    } finally { undo(); }
+  });
+
   it("does not run at all beside customizations of the user's own", async () => {
     const own = join(temp, "home/.gemini/config");
     mkdirSync(own, { recursive: true });

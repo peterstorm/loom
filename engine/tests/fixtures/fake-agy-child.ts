@@ -8,7 +8,8 @@ import { writeFakeProgram } from "./fake-cli-child";
  * settings, and one they do not allow ends the run as the real one does. Refusals
  * and changed results go to the file `FAKE_CHILD_HEARD` names.
  * A result over 10 000 characters is cut short and kept whole in a file.
- * `FAKE_CHILD_BREAKS` ends it before it works: `no-model` as the real one says it, `crash` without a word.
+ * `FAKE_CHILD_BREAKS` ends it before it works: `no-model` as the real one says it, `told` with another error, `crash` without a word.
+ * `FAKE_CHILD_SPILLS=wrong` puts something else in the file of a long output.
  * `mute` keeps it from ever beginning.
  */
 const SCRIPT = `import { spawn, spawnSync } from "node:child_process";
@@ -50,7 +51,7 @@ const cutShort = (step, whole) => {
   if (whole.length <= 10000) return whole;
   const folder = join(process.env.HOME, ".gemini/antigravity-cli/brain", conversation, ".system_generated/steps", String(step));
   mkdirSync(folder, { recursive: true });
-  writeFileSync(join(folder, "output.txt"), whole);
+  writeFileSync(join(folder, "output.txt"), process.env.FAKE_CHILD_SPILLS === "wrong" ? "other" : whole);
   return "The tool's output was truncated due to being too long. You can find the full output in a file at file://" + join(folder, "output.txt") + ".\\n\\nHere is a preview with the middle of the output truncated:\\n" +
     whole.slice(0, 4000) + "\\n<truncated " + (whole.length - 8000) + " of " + whole.length + " bytes from the middle of the output>\\n" + whole.slice(-4000);
 };
@@ -61,8 +62,9 @@ const perform = async (step, name, args) => {
 };
 if (process.env.FAKE_CHILD_BREAKS === "crash") process.exit(7);
 if (process.env.FAKE_CHILD_BREAKS === "mute") await new Promise((next) => setTimeout(next, 60_000));
-if (process.env.FAKE_CHILD_BREAKS === "no-model") {
-  emit({ event: "result", result: { status: "ERROR", error: "invalid model selection: There is no such model." } });
+const START_FAILURES = { "no-model": "invalid model selection: There is no such model.", told: "failed to construct executor" };
+if (process.env.FAKE_CHILD_BREAKS in START_FAILURES) {
+  emit({ event: "result", result: { status: "ERROR", error: START_FAILURES[process.env.FAKE_CHILD_BREAKS] } });
   process.exit(1);
 }
 emit({ event: "init", conversation_id: conversation, init: { model: option("--model") } });

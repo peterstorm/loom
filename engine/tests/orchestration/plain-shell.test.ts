@@ -18,6 +18,14 @@ function inTerminal(command: string, env: Readonly<Record<string, string>> = {})
   });
   return { output: stdout.replace(/\r+\n/g, "\n"), status };
 }
+const isAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 const hasTerminals = process.platform === "linux" && spawnSync("script", ["--version"]).status === 0;
 
 describe.skipIf(!hasTerminals)("the shell of an agy's command", () => {
@@ -34,21 +42,27 @@ describe.skipIf(!hasTerminals)("the shell of an agy's command", () => {
     expect(inTerminal("kill -TERM $$").status).toBe(143);
   });
 
-  it("ends the command with all it started when the shell agy knows of is killed, and nothing when it ends by itself", async () => {
+  it("reports the command's own end also when that ended the watcher", () => {
+    expect(inTerminal("pkill -P $PPID -f 'read -r [g]roup' && echo ended it; sleep 0.2; exit 7")).toEqual({ output: "ended it\n", status: 7 });
+  });
+
+  it.each(["SIGKILL", "SIGTERM", "SIGHUP"] as const)("ends the command with all it started when the shell agy knows of gets %s", async (signal) => {
+    rmSync(join(dir, "pids"), { force: true });
     const pids = join(dir, "pids");
     const running = spawn("script", ["-qec", 'exec bash -c "$THE_COMMAND"', "/dev/null"], {
       stdio: "ignore", env: { PATH: process.env.PATH, SHELL: "/bin/sh", BASH_ENV: PLAIN, THE_COMMAND: `sleep 60 & echo $! $$ $PPID > '${pids}'; wait` },
     });
     const read = (): readonly number[] => existsSync(pids) ? readFileSync(pids, "utf8").trim().split(" ").map(Number) : [];
-    const isAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
     const until = async (holds: () => boolean): Promise<void> => { for (let turn = 0; turn < 200 && !holds(); turn += 1) await new Promise((next) => setTimeout(next, 25)); };
     await until(() => read().length === 3);
     const [sleeping, command, outer] = read();
-    process.kill(outer!, "SIGKILL");
+    process.kill(outer!, signal);
     await until(() => ![sleeping!, command!].some(isAlive));
     expect([sleeping!, command!].map(isAlive)).toEqual([false, false]);
     running.kill();
+  });
 
+  it("leaves alone what a command that ended by itself left running, as Pi does", async () => {
     const left = Number(inTerminal("sleep 5 > /dev/null 2>&1 & echo $!").output);
     await new Promise((next) => setTimeout(next, 300));
     expect(isAlive(left)).toBe(true);

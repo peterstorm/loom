@@ -91,13 +91,12 @@ export function childMessages(program: CliBackend, turns: readonly ChildTurn[], 
   if (fault !== null) return failure(fault);
   const messages: PiChildMessage[] = [];
   const made = new Map<string, string>();
-  const open = new Map<string, string>();
+  const returnedIds = new Set<string>();
   for (const turn of turns) {
     if (turn.kind === "assistant") {
       const content = turn.said.map((part): MessagePart => {
         if (part.kind === "text") return Object.freeze({ type: "text", text: part.text });
         made.set(part.id, part.tool);
-        open.set(part.id, part.tool);
         const judged = calls.get(part.id);
         return judged === undefined ? unjudgedPart(part) : callPart(judged.call);
       });
@@ -108,13 +107,15 @@ export function childMessages(program: CliBackend, turns: readonly ChildTurn[], 
       const result = resultOf(program, calls.get(returned.id), made.get(returned.id) ?? "unnamed", returned);
       if (!result.ok) return failure(result.error);
       messages.push(result.value);
-      open.delete(returned.id);
+      returnedIds.add(returned.id);
     }
   }
-  const [unended] = open.values();
-  if (unended !== undefined) return failure(`${program} ended before a ${unended} call did, so nothing tells what that did`);
-  const unmade = [...calls.values()].find(({ call }) => !made.has(call.toolCallId));
-  return unmade === undefined
+  const judged = [...calls.values()];
+  const unmade = judged.find(({ call }) => !made.has(call.toolCallId));
+  if (unmade !== undefined) return failure(`a ${unmade.call.toolName} call was reported to Loom that ${program} never made`);
+  // One that nobody judged did not run: a program can say a call, lose its connection and ask the model again.
+  const unended = judged.find(({ kind, call }) => kind === "allowed" && !returnedIds.has(call.toolCallId));
+  return unended === undefined
     ? success(Object.freeze(messages))
-    : failure(`a ${unmade.call.toolName} call was reported to Loom that ${program} never made`);
+    : failure(`${program} ended before a ${unended.call.toolName} call did, so nothing tells what that did`);
 }
