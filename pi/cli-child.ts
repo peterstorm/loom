@@ -1,4 +1,4 @@
-/** Runs an implementing task on the operator's own `claude` or `agy`, judged as a Pi child is (imperative shell over `pi/cli-child-host.ts`). ADR-0184, ADR-0185. */
+/** Runs an implementing task on the operator's own `claude` or `agy`, judged as a Pi child is (imperative shell over `pi/cli-child-host.ts`). ADR-0184, ADR-0186. */
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

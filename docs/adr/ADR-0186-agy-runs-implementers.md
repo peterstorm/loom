@@ -1,4 +1,4 @@
-# ADR-0185: `agy` runs implementers
+# ADR-0186: `agy` runs implementers
 
 ## Status
 Accepted (2026-12-26). Amends [ADR-0184](ADR-0184-claude-runs-implementers.md), which kept `agy` read-only until its hooks

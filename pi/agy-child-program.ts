@@ -1,6 +1,6 @@
 /**
  * `agy` as a program that stands in for a Pi child (adapter of
- * `pi/cli-child-program.ts`). ADR-0185. Measured on `agy` 1.6.1.
+ * `pi/cli-child-program.ts`). ADR-0186. Measured on `agy` 1.6.1.
  *
  * It works in the worktree itself, and its agent and hooks come from a plugin in
  * the run's own folder. The settings allow nothing: a call runs because the hook

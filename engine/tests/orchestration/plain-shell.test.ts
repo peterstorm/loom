@@ -1,4 +1,4 @@
-/** `hooks/scripts/plain-shell.sh` in a real terminal, as an implementing `agy` gives each command (ADR-0185). */
+/** `hooks/scripts/plain-shell.sh` in a real terminal, as an implementing `agy` gives each command (ADR-0186). */
 import { spawnSync } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -16,7 +16,7 @@ function inTerminal(command: string, env: Readonly<Record<string, string>> = {})
     encoding: "utf8", timeout: 20_000, input: "",
     env: { PATH: process.env.PATH, SHELL: "/bin/sh", BASH_ENV: PLAIN, THE_COMMAND: command, ...env },
   });
-  return { output: stdout.replaceAll("\r\n", "\n"), status };
+  return { output: stdout.replace(/\r+\n/g, "\n"), status };
 }
 const hasTerminals = process.platform === "linux" && spawnSync("script", ["--version"]).status === 0;
 

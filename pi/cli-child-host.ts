@@ -1,6 +1,6 @@
 /**
  * The process that stands in for a Pi child whose model runs in a CLI program
- * (imperative shell). ADR-0184, ADR-0185. It loads Loom's extension as that child
+ * (imperative shell). ADR-0184, ADR-0186. It loads Loom's extension as that child
  * would, starts the program with hooks that ask it, passes the program's stream
  * on, and ends with one line that says how the run may be settled.
  * `pi/cli-child.ts` starts it.

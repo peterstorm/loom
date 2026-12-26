@@ -1,5 +1,5 @@
 /**
- * A `claude` or `agy` in the place of a Pi implementer (ADR-0184, ADR-0185), end to
+ * A `claude` or `agy` in the place of a Pi implementer (ADR-0184, ADR-0186), end to
  * end but for the model. What must hold for both is said once, for each of them: a real parent hands out the Task with its worktree and write grant, the
  * real extension judges the stand-in's calls, and the parent settles its run.
  */

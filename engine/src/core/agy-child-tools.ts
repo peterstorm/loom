@@ -1,6 +1,6 @@
 /**
  * How `agy` speaks when it runs as a Pi child: its hook payloads, its answers
- * and its stream (functional core: no I/O). ADR-0185. Recorded on `agy` 1.6.1.
+ * and its stream (functional core: no I/O). ADR-0186. Recorded on `agy` 1.6.1.
  *
  * Four of its habits decide the shape here. A hook that fails lets the call go
  * on, so a call runs only by our word (`auto_approve`), and the settings allow

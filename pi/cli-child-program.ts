@@ -1,6 +1,6 @@
 /**
  * What the process that judges a CLI program as a Pi child needs to know of the
- * program (port of `pi/cli-child-host.ts`). ADR-0184, ADR-0185. Its two adapters
+ * program (port of `pi/cli-child-host.ts`). ADR-0184, ADR-0186. Its two adapters
  * are `pi/claude-child-program.ts` and `pi/agy-child-program.ts`.
  */
 

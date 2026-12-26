@@ -8,7 +8,7 @@
  * backend never produced. So a result names its evidence capability, and a
  * settlement rule that needs a transcript refuses one that is only an answer.
  * A CLI program whose every call Loom's extension judged returns a transcript
- * (ADR-0184, ADR-0185), and says so by a capability of its own.
+ * (ADR-0184, ADR-0186), and says so by a capability of its own.
  *
  * Pure module: no I/O, no clock, no randomness.
  */

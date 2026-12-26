@@ -1,6 +1,6 @@
 /**
  * What a CLI program that runs as a Pi child has to say, and hear, in words of
- * its own (functional core: no I/O). ADR-0184, ADR-0185.
+ * its own (functional core: no I/O). ADR-0184, ADR-0186.
  *
  * Loom's Pi extension judges such a child, so each program's hook payloads and
  * stream are read into the words of Pi's extension events, and the extension's

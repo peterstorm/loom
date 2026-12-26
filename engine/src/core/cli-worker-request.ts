@@ -9,7 +9,7 @@
  * a correct verdict in a code fence, and the run refused it (loom#438).
  *
  * Work that writes goes only into an attempt's own worktree: there Loom's
- * extension judges each call (ADR-0184, ADR-0185), and what a run leaves behind
+ * extension judges each call (ADR-0184, ADR-0186), and what a run leaves behind
  * that does not count is thrown away with the folder.
  */
 

@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Read by the bash that starts a command of an implementing agy (LOOM_OUTER_BASH_ENV,
-# ADR-0185). agy runs commands in a terminal, where a test runner would wait for
+# ADR-0186). agy runs commands in a terminal, where a test runner would wait for
 # changes and a pager for a key. This runs the command again as Pi would: with
 # nothing to read, and with a pipe to write to. Only the outermost shell does so;
 # a terminal that the command makes for itself stays one.
