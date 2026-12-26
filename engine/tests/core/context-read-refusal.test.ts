@@ -13,11 +13,13 @@ import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import { sha256Bytes } from "../../src/core/digest";
 import { freezeDiff, STANDALONE_FROZEN_DIFF_SECTION } from "../../src/core/standalone-read-coverage";
 import { renderStandaloneFrozenSource, renderSuccessorFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
-import { WAVE_FROZEN_SOURCE_SECTION } from "../../src/core/wave-frozen-source";
+import { waveFrozenSource, WAVE_FROZEN_SOURCE_SECTION } from "../../src/core/wave-frozen-source";
+import { observedWorkspace } from "../fixtures/reviewed-workspace";
 import { refusal, value } from "../fixtures/parse-result";
 
 const DIGEST = "d".repeat(64);
 const FLAGS = "only --packet, --request, --digest, --role, --skill, --purpose, --section, --file, --diff, --offset, --limit";
+const PAGE = "offset must be nonnegative; limit must be 1..4096";
 const pathOf = (digest: string) => `/run/contexts/${digest}.json`;
 
 describe("the line a refused read prints", () => {
@@ -90,7 +92,9 @@ describe("whose fault a mistyped command is", () => {
     ["a space inside an appended path", [...issued, "--file", "my", "file.ts"], "selection",
       '"file.ts" stands where a flag belongs; a space or line break may have split the argument before it'],
     ["a misspelled flag of the copied part", ["--paket", pathOf(DIGEST)], "command", `the reader has no flag --paket, ${FLAGS}`],
-    ["a flag the reader does not have, after an appended one", [...issued, "--offset", "0", "--sections", "x"], "selection",
+    ["a misspelled flag appended right after the issued command", [...issued, "--sections", "x"], "selection",
+      `the reader has no flag --sections, ${FLAGS}`],
+    ["a misspelled flag appended after another one", [...issued, "--offset", "0", "--sections", "x"], "selection",
       `the reader has no flag --sections, ${FLAGS}`],
     ["the packet named twice", [...issued, ...issued], "command", "reader argument --packet is given twice"],
     ["an offset given twice", [...issued, "--offset", "0", "--offset", "1"], "selection", "reader argument --offset is given twice"],
@@ -98,10 +102,23 @@ describe("whose fault a mistyped command is", () => {
     ["a flag with an empty value", [...issued, "--section", ""], "selection", "reader argument --section has no value"],
     ["a foreign purpose", [...issued, "--purpose", "v9"], "command", "--purpose v9 is not a reader purpose"],
     ["two selections", [...issued, "--file", "a", "--diff", "a"], "selection", "select a section OR a source file OR a frozen diff"],
-    ["a limit past the page", [...issued, "--limit", "4097"], "selection", "offset must be nonnegative; limit must be 1..4096"],
+    ["a flag where a value belongs", [...issued, "--section", "--offset", "4"], "selection",
+      "reader argument --section requires a value; --offset looks like another flag"],
+    ["a path that names no packet", ["--packet", "/p.json"], "command",
+      `--packet must end in the packet's 64-character digest and ".json", not "p.json" (6 characters)`],
+    ["a limit past the page", [...issued, "--limit", "4097"], "selection", PAGE],
+    ["an empty page", [...issued, "--limit", "0"], "selection", PAGE],
+    ["an offset that is no count", [...issued, "--offset", "-1"], "selection", PAGE],
+    ["a limit that is no count", [...issued, "--limit", "1e3"], "selection", PAGE],
+    ["an offset too large to count", [...issued, "--offset", "9007199254740992"], "selection", PAGE],
   ] as const)("%s", (_name, args, fault, message) => {
     expect(refused(...args)).toEqual({ fault, message });
   });
+});
+
+it("the whole-section reader refuses a path that names no packet, and a section that is not given", () => {
+  expect(refusal(parseContextSectionArguments(["--packet", "p.json", "--section", "x"]))).toMatchObject({ fault: "command" });
+  expect(refusal(parseContextSectionArguments(["--packet", pathOf(DIGEST)]))).toEqual({ fault: "selection", message: "--section has no value" });
 });
 
 describe("whose fault a refused packet is", () => {
@@ -162,7 +179,7 @@ describe("whose fault a refused packet is", () => {
     });
 
     it("that is damaged is the packet's", () => {
-      expect(refusal(project(withDiff("{}"), "--diff", "a.ts"))).toMatchObject({ fault: "packet" });
+      expect(refusal(project(withDiff("{}"), "--diff", "a.ts"))).toMatchObject({ fault: "packet", message: expect.not.stringContaining("cannot be decoded") });
       expect(refusal(project(withDiff("torn"), "--diff", "a.ts"))).toMatchObject({ fault: "packet", message: expect.stringContaining("frozen diff of a.ts") });
     });
   });
@@ -176,13 +193,28 @@ describe("whose fault a refused packet is", () => {
       message: expect.stringMatching(/^packet integrity or supported contract check failed/) });
     expect(refusal(project(packetOf(source, section(WAVE_FROZEN_SOURCE_SECTION, "{}")), "--file", "a.ts")))
       .toEqual({ fault: "packet", message: "it has more than one frozen source section" });
-    expect(refusal(project(packetOf(section(WAVE_FROZEN_SOURCE_SECTION, "{}")), "--file", "a.ts"))).toMatchObject({ fault: "packet" });
     expect(refusal(project(packetOf(section(STANDALONE_FROZEN_SOURCE_SECTION, "{}")), "--file", "a.ts")))
       .toEqual({ fault: "packet", message: "its frozen source file index is invalid" });
     const twice = JSON.stringify({ files: [{ path: "a.ts", kind: "text", content: "1" }, { path: "a.ts", kind: "text", content: "2" }] });
     expect(refusal(project(packetOf(section(STANDALONE_FROZEN_SOURCE_SECTION, twice)), "--file", "a.ts")))
       .toEqual({ fault: "packet", message: "it holds source file a.ts more than once" });
     expect(refusal(projectContextPacket("not a packet", input(DIGEST)))).toMatchObject({ fault: "packet" });
+  });
+
+  describe("a Wave's frozen source", () => {
+    const wave = packetOf(section(WAVE_FROZEN_SOURCE_SECTION, JSON.stringify(waveFrozenSource(observedWorkspace("T1", ["a.ts", "b.bin"], [
+      { path: "a.ts", bytes: Buffer.from("text") }, { path: "b.bin", bytes: Uint8Array.from([0xff, 0xfe]) }])))));
+
+    it("shows a file's text, and a file it has no text of is the selection's fault", () => {
+      expect(value(project(wave, "--file", "a.ts"))).toMatchObject({ text: "text" });
+      expect(refusal(project(wave, "--file", "b.bin"))).toMatchObject({ fault: "selection", message: expect.stringMatching(/^b\.bin: .* no text to show$/) });
+      expect(refusal(project(wave, "--file", "c.ts"))).toEqual({ fault: "selection", message: "the packet has no source file c.ts" });
+    });
+
+    it("that is damaged is the packet's fault", () => {
+      expect(refusal(project(packetOf(section(WAVE_FROZEN_SOURCE_SECTION, "{}")), "--file", "a.ts")))
+        .toMatchObject({ fault: "packet", message: expect.not.stringContaining("cannot be decoded") });
+    });
   });
 
   describe("a successor packet", () => {

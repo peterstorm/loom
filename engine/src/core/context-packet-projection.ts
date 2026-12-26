@@ -44,10 +44,14 @@ function readerFields(args: readonly string[]): ContextRead<ReadonlyMap<string, 
     const key = args[i];
     const value = args[i + 1];
     const part = READER_FLAGS.get(key);
+    if (part === undefined && isFlagToken(key)) {
+      // The issued command is whole once it has named its packet: an unknown flag after that was appended to it.
+      return refuseRead(fields.has("--packet") ? "selection" : "command",
+        `the reader has no flag ${key}, only ${[...READER_FLAGS.keys()].join(", ")}`);
+    }
     if (part === undefined) {
-      // Either way the fault lies in the part of the command it stands in: a
-      // stray word was split off the argument before it.
-      return refuseRead(last, isFlagToken(key) ? `the reader has no flag ${key}, only ${[...READER_FLAGS.keys()].join(", ")}` : `"${key}" stands where a flag belongs; a space or line break may have split the argument before it`);
+      // A stray word was split off the argument before it, and shares its fault.
+      return refuseRead(last, `"${key}" stands where a flag belongs; a space or line break may have split the argument before it`);
     }
     if (fields.has(key)) return refuseRead(part, `reader argument ${key} is given twice`);
     if (value === undefined || value.length === 0) return refuseRead(part, `reader argument ${key} has no value`);
@@ -88,7 +92,7 @@ function parseSelection(fields: ReadonlyMap<string, string>): ContextRead<Select
   // every other selection keeps its unchanged 4096-unit page.
   const maximum = diff === undefined ? 4096 : FROZEN_DIFF_PAGE_UNITS;
   const offset = optionalInteger("--offset", 0), limit = optionalInteger("--limit", maximum);
-  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > maximum) return refuseRead("selection", `offset must be nonnegative; limit must be 1..${maximum}`);
+  if (!Number.isSafeInteger(offset) || !(limit >= 1 && limit <= maximum)) return refuseRead("selection", `offset must be nonnegative; limit must be 1..${maximum}`);
   if (diff !== undefined) return { ok: true, value: { kind: "diff", path: diff, offset, limit } };
   if (file !== undefined) return { ok: true, value: { kind: "file", path: file, offset, limit } };
   if (label !== undefined) return { ok: true, value: { kind: "section", label, offset, limit } };
