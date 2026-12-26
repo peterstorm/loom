@@ -13,10 +13,11 @@ import {
   type TaskReopeningRequest,
 } from "../../src/core/task-reopening";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
+import { capturedSpecCheck } from "../../src/core/spec-check";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import type { Task, TaskGraph } from "../../src/types";
-import { disposition } from "../fixtures/advisory-disposition";
+import { disposition, fixed } from "../fixtures/advisory-disposition";
 import { findingId } from "../fixtures/finding-id";
 import { labelledValue, value } from "../fixtures/parse-result";
 import {
@@ -347,6 +348,63 @@ describe("reopenImplementedTasks names the Findings it is for (ADR-0176)", () =>
   });
 });
 
+describe("reopenImplementedTasks in a later review round (ADR-0190)", () => {
+  const NAMED = request({ grounds: ["--finding", "T1:comment-analyzer-1"] });
+  const FINDING = { kind: "finding", taskId: "T1", findingId: "comment-analyzer-1" } as const;
+  const EARLIER_RUN = value(parseOrchestrationRunId("run.wave-1-first"));
+  const ORDERED = disposition({ advisory: FINDING, decision: "fixed", target: null, anchor: null, instruction: "yes, fix it" });
+  /** Paused again after a first round that reopened T1 for its advisory, over `seen` decisions. */
+  const again = (overrides: Partial<TaskGraph> = {}, seen: number = 0): TaskGraph => {
+    const [first] = committed(paused({ advisory_dispositions: Array.from({ length: seen }, () => fixed(FINDING)) }), NAMED).task_reopening_history ?? [];
+    return paused({ task_reopening_history: first === undefined ? [] : [{ ...first, abandonedRunId: EARLIER_RUN }], ...overrides });
+  };
+
+  it("refuses to fix an advisory the round defers by default, and takes it once a fix is recorded in this round", () => {
+    const refused = refusal(again(), NAMED);
+    expect(refused.kind).toBe("advisory-fix-unrecorded");
+    expect(refused.message).toContain("this is review round 2 of Wave 1");
+    expect(refused.message).toContain("T1:comment-analyzer-1 has no fixed decision of this round that quotes the operator");
+    expect(refusal(again({ advisory_dispositions: [fixed(FINDING)] }), NAMED).kind).toBe("advisory-fix-unrecorded");
+    expect(reopened(again({ advisory_dispositions: [ORDERED] }), NAMED).kind).toBe("reopened");
+  });
+
+  it("does not take the fix an earlier round recorded", () => {
+    expect(refusal(again({ advisory_dispositions: [ORDERED] }, 1), NAMED).kind).toBe("advisory-fix-unrecorded");
+    expect(reopened(again({ advisory_dispositions: [ORDERED, ORDERED] }, 1), NAMED).kind).toBe("reopened");
+  });
+
+  it("stays free to fix an advisory after the round's first reopening cleared a critical spec-check", () => {
+    const critical = again({ spec_check: capturedSpecCheck({ wave: 1, runAt: "t", criticalFindings: ["FR-1 is missing"], highFindings: [] }) });
+    const first = committed(critical, request({ taskIds: ["T2"] }));
+    expect(first.spec_check).toBeUndefined();
+    expect(first.task_reopening_history?.at(-1)).toMatchObject({ specCheckCritical: true });
+    expect(value(parseTaskGraph(JSON.parse(JSON.stringify(first)))).task_reopening_history).toEqual(first.task_reopening_history);
+    expect(reopened(first, NAMED).kind).toBe("reopened");
+    expect(committed(again(), request({ taskIds: ["T2"] })).task_reopening_history?.at(-1)).not.toHaveProperty("specCheckCritical");
+  });
+
+  it("names every unrecorded advisory", () => {
+    const other = { ...ADVISORY, id: findingId("comment-analyzer-2"), claim: "another" };
+    const graph = again({ tasks: [
+      task("T1", 1, "implemented", { findings: [ADVISORY, other], critical_findings: [], advisory_findings: [ADVISORY.claim, other.claim] }),
+      task("T2", 1, "implemented"),
+    ] });
+    expect(refusal(graph, request({ grounds: ["--finding", "T1:comment-analyzer-1", "--finding", "T1:comment-analyzer-2"] })).message)
+      .toContain("T1:comment-analyzer-1, T1:comment-analyzer-2 have no fixed decision");
+  });
+
+  it("asks nothing where a critical is open, in the first round, or of a reopening for no Finding", () => {
+    const critical = { ...ADVISORY, id: findingId("code-reviewer-1"), severity: "critical" as const, claim: "broken" };
+    const open = again({ tasks: [
+      task("T1", 1, "implemented", { findings: [ADVISORY, critical], critical_findings: ["broken"], advisory_findings: [ADVISORY.claim] }),
+      task("T2", 1, "implemented"),
+    ] });
+    expect(reopened(open, NAMED).kind).toBe("reopened");
+    expect(reopened(paused(), NAMED).kind).toBe("reopened");
+    expect(reopened(again(), REQUEST).kind).toBe("reopened");
+  });
+});
+
 describe("reopenableWave: the one Wave precondition Contract Revision and Task Reopening share", () => {
   const refused = (graph: TaskGraph): WaveReopeningRefusal => {
     const result = reopenableWave(graph);
@@ -427,6 +485,7 @@ describe("task_reopening_history on the State File boundary", () => {
     ["a Finding named twice", [{ ...audit, findings: [{ taskId: "T1", findingId: "code-reviewer-1" }, { taskId: "T1", findingId: "code-reviewer-1" }] }], "names a Finding more than once"],
     ["a Finding of a Task not reopened", [{ ...audit, findings: [{ taskId: "T2", findingId: "code-reviewer-1" }] }], "T2 is not among"],
     ["a disposition count without Findings", [{ ...audit, dispositionsSeen: 1 }], "task_reopening_history[0].dispositionsSeen is recorded only beside findings"],
+    ["a spec-check critical that is not true", [{ ...audit, specCheckCritical: false }], "task_reopening_history[0].specCheckCritical must be true when present"],
     ["a disposition count of zero", [{ ...named, dispositionsSeen: 0 }], "task_reopening_history[0].dispositionsSeen must be a positive integer when present"],
     ["a fractional disposition count", [{ ...named, dispositionsSeen: 1.5 }], "dispositionsSeen must be a positive integer when present"],
     ["a disposition count that is no number", [{ ...named, dispositionsSeen: "1" }], "dispositionsSeen must be a positive integer when present"],

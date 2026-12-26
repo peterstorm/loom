@@ -888,6 +888,10 @@ export type TaskReopeningAudit = Readonly<{
    *  reopening overrode, a later one is a new decision. Only beside
    *  `findings`; absent when there was no record. */
   dispositionsSeen?: DispositionCount;
+  /** Whether the Wave's spec-check, which this reopening cleared, held a
+   *  critical: the rest of the round is decided as the round of a critical
+   *  (ADR-0190). Absent when it held none. */
+  specCheckCritical?: true;
 }> & ReopenedTaskIds;
 
 /** Immutable audit of one Task, reopened and still pending its retry as a

@@ -1277,7 +1277,7 @@ function parseTaskReopeningAudit(
 ): ParseResult<TaskReopeningAudit> {
   if (!isRecord(raw)) return parseErr(`${label} must be an object`);
   const record = raw as Record<string, unknown>;
-  const fieldsError = exactFieldsError(record, TASK_REOPENING_AUDIT_FIELDS, [SWEPT_DISTILL_TASK_IDS_FIELD, "needs", "findings", "dispositionsSeen"], label);
+  const fieldsError = exactFieldsError(record, TASK_REOPENING_AUDIT_FIELDS, [SWEPT_DISTILL_TASK_IDS_FIELD, "needs", "findings", "dispositionsSeen", "specCheckCritical"], label);
   if (fieldsError !== null) return parseErr(fieldsError);
   if (record.schemaVersion !== 1 || record.kind !== "implemented-tasks-reopened") {
     return parseErr(`${label} has invalid schema or kind`);
@@ -1306,6 +1306,8 @@ function parseTaskReopeningAudit(
   }
   const grounds = parseReopeningGrounds(record, label, reopenedIds.value);
   if (!grounds.ok) return grounds;
+  const { specCheckCritical } = record;
+  if (specCheckCritical !== undefined && specCheckCritical !== true) return parseErr(`${label}.specCheckCritical must be true when present`);
   return parseOk(Object.freeze({
     schemaVersion: 1,
     kind: "implemented-tasks-reopened",
@@ -1315,6 +1317,7 @@ function parseTaskReopeningAudit(
     abandonedRunId: abandonedRunId === null ? null : abandonedRunId.value,
     ...(needs === undefined ? {} : { needs }),
     ...grounds.value,
+    ...(specCheckCritical === true ? { specCheckCritical } : {}),
   }));
 }
 
