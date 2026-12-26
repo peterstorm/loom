@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { parseClaudeTurn } from "../../src/core/claude-child-tools";
 import { toldEnd, type ChildTurn, type PiChildCall, type PiChildResult } from "../../src/core/cli-child-dialect";
-import { childMessages, EMPTY_CHILD_RECORD, isUnjudged, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord } from "../../src/core/cli-child-record";
+import { childMessages, EMPTY_CHILD_RECORD, isUnjudged, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord, type JudgedRun } from "../../src/core/cli-child-record";
 import { parsePiMessages, piTranscriptToolCalls, piWriteTargets } from "../../../pi/transcript-adapter";
 import { value } from "../fixtures/parse-result";
 
+const RUN: JudgedRun = { program: "claude", work: "implement" };
 const call = (id: string, command = "npm test"): PiChildCall => ({ type: "tool_call", toolName: "bash", toolCallId: id, input: { command } });
 const result = (id: string, text = "ok", isError = false, command = "npm test"): PiChildResult =>
   ({ type: "tool_result", toolName: "bash", toolCallId: id, input: { command }, content: [{ type: "text", text }], isError, details: undefined });
@@ -30,7 +31,7 @@ describe("the record of judged calls", () => {
 });
 
 describe("childMessages", () => {
-  const messages = (turns: readonly ChildTurn[], record: ChildRecord) => value(childMessages("claude", turns, record));
+  const messages = (turns: readonly ChildTurn[], record: ChildRecord) => value(childMessages(RUN, turns, record));
 
   it("gives the whole output the hook saw, not the one the stream cut short", () => {
     const response = { stdout: "head", persistedOutputPath: "/x", persistedOutputSize: 31 };
@@ -39,6 +40,17 @@ describe("childMessages", () => {
       { role: "assistant", content: [{ type: "toolCall", id: "a", name: "bash", arguments: { command: "npm test" } }] },
       { role: "toolResult", toolCallId: "a", toolName: "bash", content: [{ type: "text", text: "head and the receipt at the end" }], isError: false },
     ]);
+  });
+
+  it("gives only what the model was shown when that is what the run proves", () => {
+    const response = { stdout: "all of page one, which the model never got", persistedOutputPath: "/x" };
+    const shown = "<persisted-output>\nOutput too large";
+    for (const failed of [false, true]) {
+      const [text, hookSaid] = failed ? [`Exit code 1\n${shown}`, undefined] : [shown, response];
+      const record = withResult(allowed("a"), result("a", response.stdout, failed), toldEnd(failed, hookSaid ?? text));
+      expect(value(childMessages({ ...RUN, work: "read" }, [made("a"), returned("a", text, failed, hookSaid)], record))[1])
+        .toEqual({ role: "toolResult", toolCallId: "a", toolName: "bash", content: [{ type: "text", text }], isError: failed });
+    }
   });
 
   it("keeps a call that was refused, by Loom or by claude, as one that failed", () => {
@@ -71,7 +83,7 @@ describe("childMessages", () => {
     ["claude does not say what a call came to", [made("a"), returned("a", "ok", false, null)], ended(allowed("a"), "a"), "otherwise than claude says"],
     ["a report came that nobody was waiting for", [made("a"), returned("a", "ok")], withFault(ended(allowed("a"), "a"), "ended already"), "ended already"],
   ] as const)("is a fault when %s", (_what, turns, record, reason) => {
-    expect(childMessages("claude", turns, record)).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
+    expect(childMessages(RUN, turns, record)).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
   });
 
   it("still names the file of a call that nobody judged and that failed", () => {
@@ -93,7 +105,7 @@ describe("childMessages", () => {
       if (wrong === "mistold") turns.push(made("z"), returned("z", "0 pass"));
       if (wrong === "ended twice") record = withFault(record, "ended already");
       const unjudged = { unjudged: [made("z"), returned("z", "")], "failed unjudged": [made("z"), returned("z", "Exit code 1", true)] };
-      const read = childMessages("claude", [...turns, ...(wrong === "unjudged" || wrong === "failed unjudged" ? unjudged[wrong] : [])], record);
+      const read = childMessages(RUN, [...turns, ...(wrong === "unjudged" || wrong === "failed unjudged" ? unjudged[wrong] : [])], record);
       expect(read.ok).toBe(wrong === "none");
       if (!read.ok) return;
       const calls = piTranscriptToolCalls(value(parsePiMessages(read.value)), "/repo");

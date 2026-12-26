@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { CLAUDE_CHILD_TOOLS, claudeChildCall, claudeChildResult, claudeDialect, parseClaudeTurn } from "../../src/core/claude-child-tools";
+import { CLAUDE_CHILD_TOOLS, claudeChildCall, claudeChildResult, claudeDialect, claudeToolsFor, parseClaudeTurn } from "../../src/core/claude-child-tools";
 import { toldEnd } from "../../src/core/cli-child-dialect";
 import { claudeToolCall, piToolCall, piWriteTargetPaths } from "../../src/core/harness-tool-call";
 import { value } from "../fixtures/parse-result";
@@ -12,6 +12,11 @@ const bash = (tool_response: unknown, input: object = {}) =>
   ({ ...pre("Bash", { command: "npm test", ...input }), hook_event_name: "PostToolUse", tool_response });
 const failed = (tool: string, input: object, error: string, is_interrupt = false) =>
   ({ ...pre(tool, input), hook_event_name: "PostToolUseFailure", error, is_interrupt });
+
+it("gives the tools that write to an implementer alone", () => {
+  expect(claudeToolsFor("implement")).toEqual(CLAUDE_CHILD_TOOLS);
+  expect(claudeToolsFor("read")).toEqual(["Read", "Grep", "Glob", "Bash"]);
+});
 
 describe("claudeChildCall", () => {
   it("says each call as Pi's own tool would", () => {

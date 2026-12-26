@@ -1732,7 +1732,7 @@ export interface TaskGraph {
   readonly problem_report_answers?: readonly ProblemReportAnswer[];
   /** The last clean pass of each completion check whose operator declared what
    *  cannot affect it, kept across Wave Gate runs so a later suite need not
-   *  run it again (ADR-0192). Dropped by re-population. */
+   *  run it again (ADR-0194). Dropped by re-population. */
   readonly completion_check_passes?: readonly CompletionCheckPass[];
   /** Accepted quiescent-Wave result bound to the exact active registration. */
   readonly active_wave_completion_suite?: AcceptedWaveCompletionReceipt;

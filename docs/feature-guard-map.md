@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 219 docs incl. **190 ADRs** (index test-enforced) | — |
+| `docs/` | 220 docs incl. **191 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -567,7 +567,7 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   affected runner, owner verification, …) — everything enters one **suite digest**, so
   receipt reuse, workspace binding, and replay are uniform for every check. A check whose
   operator declared `unaffectedBy` is answered from its last clean pass while nothing else
-  changed (ADR-0192).
+  changed (ADR-0194).
 - **Population refuses unprovable rosters (#202, Cause 3a).** Graph invariants that used
   to surface only at settlement or a Wave Gate are checked at population: a Task owing
   red-then-green whose file list holds no file the frozen classification calls a test
@@ -1359,7 +1359,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (190 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (191 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1670,7 +1670,7 @@ cited-source.ts — the files a request's findings are about, and whether a work
 cli-worker-request.ts — whether a CLI backend can do a task, and the schema its answer must fit (ADR-0183) ·
 cli-flag-token.ts — the value-is-a-flag rule every engine CLI grammar shares ·
 compiler-diagnostic-policy.ts — what compiler diagnostics mean to the gate ·
-completion-check-passes.ts — which completion checks a suite may answer from an earlier run's pass (ADR-0192) ·
+completion-check-passes.ts — which completion checks a suite may answer from an earlier run's pass (ADR-0194) ·
 completion-suite.ts — pure completion-suite kernel (frozen checks, digest, receipts) ·
 context-packet-projection.ts — read-model projection of a packet's sections (expected identity supplied by delivery) ·
 context-read-refusal.ts — whose fault a refused packet read is, and what the agent is told (ADR-0187) ·
@@ -1928,7 +1928,7 @@ extension.ts (registration shell, about 780 ln); CLI backends (ADR-0183: cli-wor
 cli-worker, cli-worker-brief, cli-process — the port the `subagent` launcher runs them through;
 claude-task, claude-worker; agy-task, agy-worker, agy-worker-boundary, agy-worker-search.mjs,
 agy-worker-receipt, agy-workspace — isolated worktree, read-only launch and fail-closed hook receipt;
-ADR-0184, ADR-0186: cli-child, cli-child-host — the process in which a `claude` or `agy` stands in for a Pi implementer,
+ADR-0184, ADR-0186, ADR-0192: cli-task-run, cli-child, cli-child-host — the process in which a `claude` or `agy` stands in for a Pi implementer or reviewer,
 cli-child-program, claude-child-program, agy-child-program — how each is started and how its end reads,
 cli-child-session — this extension in Pi's own runner, cli-child-bridge, cli-child-hook.mjs — each call judged by it); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, marker-expansion, preparation, reservation},

@@ -56,7 +56,7 @@ const optionOf = (args: readonly string[], name: string): string | undefined => 
 describe("a task on either backend", () => {
   it.each(["agy", "claude"] as const)("is refused by %s before anything starts when it needs more than reading", async (backend) => {
     const result = await runCliWorker(request({ backend, tools: ["read", "edit"] }));
-    expect(result).toMatchObject({ backend, outcome: "failed", answer: null, outage: null, backendFailed: false, errorMessage: `${backend} cannot run this task: scout may use edit, and this backend only reads` });
+    expect(result).toMatchObject({ backend, outcome: "failed", answer: null, outage: null, backendFailed: false, errorMessage: `${backend} cannot run this task: scout may use edit, and only an implementer writes on this backend` });
     expect(existsSync(log)).toBe(false);
   });
 
@@ -338,7 +338,9 @@ describe("the port", () => {
     for (const noise of [null, "connect", { kind: "connect" }, { kind: "other", respond: () => { throw new Error("answered"); } }]) events.emit(LOOM_CLI_WORKER_CHANNEL, noise);
     const port = connect(events)!;
     expect(port.refusal({ agent: "scout", tools: ["read"], task: "x" })).toBeNull();
-    expect(port.refusal({ agent: "scout", tools: ["bash"], task: "x" })).toContain("may use bash");
+    const scout = { agent: "scout", tools: ["bash"], task: "x" };
+    expect(port.refusal(scout)).toBeNull();
+    expect(port.refusal({ ...scout, tools: ["bash", "edit"] })).toContain("may use edit");
     const implementer = { agent: "code-implementer-agent", tools: null, task: "x" };
     expect(port.refusal(implementer)).toContain("needs a Pi child");
     for (const backend of ["agy", "claude"] as const) expect(port.refusal(implementer, { backend, cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
@@ -348,7 +350,9 @@ describe("the port", () => {
     writeFileSync(join(own, "GEMINI.md"), "Be brief.");
     expect(port.refusal(implementer, { backend: "agy", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("your own global customizations");
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
+    expect(port.refusal(scout, { backend: "agy", cwd: "/repo" })).toContain("your own global customizations");
     env.setEnv("PATH", "/nowhere");
+    expect([port.refusal(scout), port.refusal(scout, { backend: "claude", cwd: "/repo" })]).toEqual([expect.stringContaining("needs bun"), expect.stringContaining("needs bun")]);
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("needs bun");
     expect(["agy", "claude", "openai-codex"].map(port.signedIn)).toEqual([false, false, false]);
     env.setEnv("FAKE_CLAUDE_MODE", "text");

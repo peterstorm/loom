@@ -30,9 +30,9 @@ export type CliWorkerPort = Readonly<{
   run: (request: CliWorkerRequest) => Promise<CliWorkerResult>;
 }>;
 
-/** Why an implementer cannot run on this machine now. Said before the route is chosen: a run that finds out has spent the attempt. */
-function implementerObstacle(backend: CliBackend): string | null {
-  if (programPath("bun", process.env) === null) return `judging what ${backend} writes needs bun, and there is none in PATH`;
+/** Why a judged run cannot be on this machine now. Said before the route is chosen: an implementer's run that finds out has spent the attempt. */
+function judgedObstacle(backend: CliBackend | undefined): string | null {
+  if (programPath("bun", process.env) === null) return `judging what ${backend ?? "a CLI backend"} does needs bun, and there is none in PATH`;
   return backend === "agy" ? globalAgyRefusal(process.env) : null;
 }
 
@@ -41,7 +41,7 @@ const PORT: CliWorkerPort = Object.freeze({
   refusal: (task, place) => {
     const request = cliRequestOf(task, place ?? null);
     if (request.kind === "refused") return request.reason;
-    return request.kind === "implementer" ? implementerObstacle(request.backend) : null;
+    return request.kind === "judged" ? judgedObstacle(place?.backend) : null;
   },
   usualRefusal: usualCliRefusal,
   run: (request) => runCliWorker(request),

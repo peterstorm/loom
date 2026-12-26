@@ -3855,7 +3855,7 @@ function parseTaskGraphWaveGates(obj: Record<string, unknown>): ParseResult<Read
 }
 
 /** The Wave Gate authority's wire fields: registrations, review epoch, the active Wave's completion suite, and the
- *  completion checks' recorded passes, which outlive a run (ADR-0192). */
+ *  completion checks' recorded passes, which outlive a run (ADR-0194). */
 type TaskGraphAuthority = Pick<TaskGraph,
   "active_wave_gate" | "wave_gate_history" | "wave_review_epoch" | "active_wave_completion_suite" | "completion_check_passes">;
 

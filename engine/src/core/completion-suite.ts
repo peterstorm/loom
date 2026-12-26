@@ -165,7 +165,7 @@ export type AuthorizedWaveCompletionCheck =
       timeoutMs: CompletionTimeoutMs;
       reportPolicy: ReportPolicy;
       /** The paths the operator declared cannot affect it: its pass outlives a
-       *  change to them alone (ADR-0192). Absent, it runs in every suite. */
+       *  change to them alone (ADR-0194). Absent, it runs in every suite. */
       unaffectedBy?: NonEmpty<UnaffectedPath>;
     }>;
 
@@ -185,7 +185,7 @@ export type CompletionCheckResult = Readonly<{
   scope: CompletionScope;
   outcome: CompletionProcessOutcome;
   /** The Wave Gate run whose clean pass this is, when the suite did not run
-   *  the check itself (ADR-0192). */
+   *  the check itself (ADR-0194). */
   reusedFrom?: OrchestrationRunId;
 }>;
 
@@ -201,7 +201,7 @@ export const isPassingReport = (report: CompletionReportOutcome): report is Pass
 export const isCleanPass = (outcome: CompletionProcessOutcome): outcome is CleanPass =>
   outcome.kind === "observed" && outcome.exitCode === 0 && !outcome.timedOut && outcome.signal === null && isPassingReport(outcome.report);
 
-/** A project check whose operator declared what cannot affect it: the only kind an earlier pass may answer (ADR-0192). */
+/** A project check whose operator declared what cannot affect it: the only kind an earlier pass may answer (ADR-0194). */
 export type ReusableCheck = Extract<AuthorizedWaveCompletionCheck, Readonly<{ kind: "project-command" }>> &
   Readonly<{ unaffectedBy: NonEmpty<UnaffectedPath> }>;
 

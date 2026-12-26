@@ -1,24 +1,29 @@
-/** One subagent task on the operator's own `claude` program: read-only (`pi/claude-worker.ts`), or an implementer's (`pi/cli-child.ts`). Imperative shell. */
+/** One subagent task on the operator's own `claude` program: read-only (`pi/claude-worker.ts`), or judged call by call (`pi/cli-child.ts`). Imperative shell. */
 
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_SHARE_VARIABLE, claudeCouldNotRun, claudeFailure, claudeRunOf, claudeSpent, parseClaudeLine, parseClaudeShare } from "../engine/src/core/claude-worker-stream";
-import { heldOutage } from "../engine/src/core/cli-backend";
+import { heldOutage, type JudgedWork } from "../engine/src/core/cli-backend";
 import { cliWorkerResult, EMPTY_WORKER_USAGE, type CliWorkerEnd, type CliWorkerResult, type CliWorkerRun } from "../engine/src/core/worker-result";
 import { resolveCanonicalGitRepositoryRoot } from "../engine/src/utils/workspace-digest";
 import { runClaudeWorker, type ClaudeWorkerResult } from "./claude-worker";
 import { isUnable, judgedEnd, runCliChild } from "./cli-child";
 import type { CliLineShows, CliStop } from "./cli-process";
 import { cliWorkerBriefText, deliverCliWorkerBrief } from "./cli-worker-brief";
-import type { CliTaskRun } from "./cli-worker";
+import { isGrantSpent, type AnsweringTaskRun, type CliTaskRun, type JudgedTaskRun } from "./cli-task-run";
 
 const TOOL_NOTE = "Your tools are Read, Grep and Glob, and nothing else: where these instructions name read, grep, find, ls or a shell command, " +
   "use those instead. You cannot write files, run commands, use the network or start subagents.";
 
-const CHILD_TOOL_NOTE = "Your tools are Read, Grep, Glob, Edit, Write and Bash, and nothing else: where these instructions name read, grep, find, ls, edit, write " +
-  "or bash, use those. Each command starts at the root of this worktree and runs in the foreground. " +
-  "Read opens files of this worktree and of the project it belongs to; print any other with a command. You cannot start subagents.";
+const JUDGED_TOOL_NOTE: Readonly<Record<JudgedWork, string>> = Object.freeze({
+  implement: "Your tools are Read, Grep, Glob, Edit, Write and Bash, and nothing else: where these instructions name read, grep, find, ls, edit, write " +
+    "or bash, use those. Each command starts at the root of this worktree and runs in the foreground. " +
+    "Read opens files of this worktree and of the project it belongs to; print any other with a command. You cannot start subagents.",
+  read: "Your tools are Read, Grep, Glob and Bash, and nothing else: where these instructions name read, grep, find, ls or bash, use those. " +
+    "Each command starts in the folder you were started in and runs in the foreground. " +
+    "Read opens files of this project; print any other with a command. You change no file, and you cannot start subagents.",
+});
 
 const STOPPED: Readonly<Record<CliStop, Extract<CliWorkerEnd, { kind: "failed" }>>> = Object.freeze({
   aborted: Object.freeze({ kind: "failed", outcome: "aborted", error: "claude was aborted" }),
@@ -69,15 +74,15 @@ const reported = ({ run, end }: ClaudeWorkerResult, model: string): Pick<CliWork
 });
 
 /**
- * The write grant is spent when the run starts, so whatever goes wrong then, this
- * task goes to no other backend. Its retry is a new task: a `claude` that never got
- * to work counts as out for a while, or every retry would come here again.
+ * A task whose calls are judged. The retry of an implementer is a new task, which
+ * would come here again, so a `claude` that never got to work counts as out for a while. A
+ * reader's task goes on at once, and another model may well work here.
  */
-async function runImplementer({ model, effort, systemPrompt, task, cwd, limits, signal, onStep }: CliTaskRun): Promise<CliWorkerResult> {
+async function runJudged({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: JudgedTaskRun): Promise<CliWorkerResult> {
   let began = false;
   const ended = await runCliChild({
-    backend: "claude", task, model, effort, limits,
-    systemPrompt: withToolNote(systemPrompt, CHILD_TOOL_NOTE),
+    backend: "claude", work: request.work, task, model, effort, limits,
+    systemPrompt: withToolNote(systemPrompt, JUDGED_TOOL_NOTE[request.work]),
     cwd: realpathSync.native(cwd),
     onLine: (raw): CliLineShows => {
       const line = parseClaudeLine(raw);
@@ -92,16 +97,17 @@ async function runImplementer({ model, effort, systemPrompt, task, cwd, limits, 
   const result: ClaudeWorkerResult = { run: claudeRunOf(ended.end.stdout), end: ended.end };
   const { outage, ...said } = reported(result, model);
   return cliWorkerResult({
-    ...said, end: judgedEnd(ended, claudeEnd(result), result.run.end?.failed === true), backendFailed: false,
-    outage: outage ?? (isUnable(ended) ? heldOutage("could not start", Date.now()) : null),
+    ...said, end: judgedEnd(ended, claudeEnd(result), result.run.end?.failed === true),
+    outage: outage ?? (isUnable(ended) && isGrantSpent(request) ? heldOutage("could not start", Date.now()) : null),
   });
 }
 
 export async function runClaudeTask(taskRun: CliTaskRun): Promise<CliWorkerResult> {
-  return taskRun.request.kind === "implementer" ? runImplementer(taskRun) : runReader(taskRun);
+  const { request } = taskRun;
+  return request.kind === "judged" ? runJudged({ ...taskRun, request }) : runReader({ ...taskRun, request });
 }
 
-async function runReader({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: CliTaskRun): Promise<CliWorkerResult> {
+async function runReader({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: AnsweringTaskRun): Promise<CliWorkerResult> {
   const realCwd = realpathSync.native(cwd);
   const briefFolder = request.kind === "issued" ? realpathSync.native(mkdtempSync(join(tmpdir(), "loom-claude-brief-"))) : null;
   try {

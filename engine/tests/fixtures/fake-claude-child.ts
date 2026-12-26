@@ -14,10 +14,13 @@ const SCRIPT = `import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const option = (name) => args[args.indexOf(name) + 1];
-const { hooks } = JSON.parse(readFileSync(option("--settings"), "utf8"));
+const settings = JSON.parse(readFileSync(option("--settings"), "utf8"));
+const { hooks } = settings;
+// The hook gets more of a long output than the model does.
+const shownOf = (text) => text.length <= (settings.bashOutputMaxChars ?? 30_000) ? text : "<persisted-output>\\nOutput too large. Preview:\\n" + text.slice(0, 2_000);
 const emit = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 const prompt = readFileSync(0, "utf8");
-if (process.env.FAKE_CHILD_LOG) writeFileSync(process.env.FAKE_CHILD_LOG, JSON.stringify({ args, prompt, shell: process.env.SHELL, bashEnv: process.env.BASH_ENV ?? null, keys: Object.keys(process.env) }));
+if (process.env.FAKE_CHILD_LOG) writeFileSync(process.env.FAKE_CHILD_LOG, JSON.stringify({ args, prompt, settings, shell: process.env.SHELL, bashEnv: process.env.BASH_ENV ?? null, keys: Object.keys(process.env) }));
 const hook = (event, payload) => {
   const run = spawnSync("sh", ["-c", hooks[event][0].hooks[0].command], { input: JSON.stringify({ hook_event_name: event, cwd: process.cwd(), ...payload }), encoding: "utf8" });
   if (run.stderr || run.stdout) appendFileSync(process.env.FAKE_CHILD_HEARD, event + ": " + run.stderr + run.stdout + "\\n");
@@ -65,9 +68,17 @@ for (const { wrong, ...asked_ } of JSON.parse(readFileSync(process.env.FAKE_CHIL
   if (asked.status === 2) { back("hook error: " + asked.stderr, true); continue; }
   const ended = await perform(tool, input);
   if (wrong === "mistold") hook("PostToolUse", { ...call, tool_response: { stdout: "5 pass, 0 fail", stderr: "", interrupted: false } });
-  if (wrong === undefined || wrong === "dies") hook(ended.error === undefined ? "PostToolUse" : "PostToolUseFailure", { ...call, ...ended });
-  back(ended.error ?? "cut short", ended.error !== undefined, ended.tool_response);
+  if (wrong === undefined || wrong === "dies" || wrong?.startsWith("limited")) hook(ended.error === undefined ? "PostToolUse" : "PostToolUseFailure", { ...call, ...ended });
+  back(ended.error ?? shownOf(ended.tool_response.stdout ?? "written"), ended.error !== undefined, ended.tool_response);
   if (wrong === "dies") process.kill(process.pid, "SIGKILL");
+  if (wrong?.startsWith("limited")) {
+    emit({ type: "result", subtype: "success", is_error: true, api_error: "rate_limit", usage: {} });
+    if (wrong === "limited unheard") {
+      await new Promise((next) => setTimeout(next, 300));
+      process.kill(process.ppid, "SIGKILL");
+    }
+    process.exit(1);
+  }
 }
 emit({ type: "assistant", message: { model: option("--model"), content: [{ type: "text", text: "All done." }] } });
 emit({ type: "result", subtype: "success", is_error: false, num_turns: 1, result: "All done.", usage: { input_tokens: 5, output_tokens: 2 } });
