@@ -1021,7 +1021,7 @@ describe("operations beside a refactor Task", () => {
 
   it("is left to its attempt by reconcile, however satisfied its stored evidence looks", () => {
     const t1: Task = { ...byId(committed(graph()), "T1"), test_result: { verdict: "trusted-pass" }, files_modified: [IMPL] };
-    expect(attemptOnlySettlement(t1)).toBe("refactor-reopening");
+    expect(attemptOnlySettlement(t1, i6RunnerManifest())).toBe("refactor-reopening");
     expect(reconcileTaskFromStoredEvidence(t1, [IMPL], parseNewTestEvidence(true, "1 new test"), i6RunnerManifest(), NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" }))
       .toBe(t1);
   });

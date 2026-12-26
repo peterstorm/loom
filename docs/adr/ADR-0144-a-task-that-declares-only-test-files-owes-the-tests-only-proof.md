@@ -30,7 +30,7 @@ A Task whose `file_list` holds only test files therefore owed an order it could 
 - The duty rule (`redThenGreenOwing`) asks the era half, then this file half (exemption `test-file-task`), then the new-test half. The file half is `testFileTaskFiles` itself, so the duty rule and the derivation give every Task, an attesting or Distill Task over test files only included, the same answer. The population scope rules and the Red-Then-Green Status read it, so a Test-File Task is never counted as owing I6.
 - The brief states the Proof to the implementer and names the test files in its engine-run command.
 - **Proofs frozen before this rule.** The State File accepts a Test-File Task's stored Proof when it matches either this derivation or the one it had before (I6 included). An attesting or Distill Task over test files only is no Test-File Task, so it gets no such tolerance. A frozen Proof stays authoritative. An earlier Task leaves the old Proof only when a re-scope, revalidation or escalation re-derives it.
-- Reconcile reads no ledger, so it leaves a Task whose Proof owes `test-files-pass` to its attempt, as it does a tests-only reopening and a Distill Task. It prints why beside each such Task (`left to its next attempt: ...`), so an unchanged failed Task does not read as one reconcile judged.
+- Reconcile reads no ledger, so it leaves a Task whose Proof owes `test-files-pass` to its attempt, as it does a tests-only reopening and a Distill Task. It prints why beside each such Task (`left to its attempt: ...`), so an unchanged failed Task does not read as one reconcile judged.
 
 ## Consequences
 

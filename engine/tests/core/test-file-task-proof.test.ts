@@ -439,9 +439,9 @@ describe("a Test-File Task under a waived regression", () => {
       task, [A_TEST], NEW_TEST_EVIDENCE_NOT_WRITTEN, i6RunnerManifest(), NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" },
     );
     expect(reconciled).toBe(task);
-    expect(attemptOnlySettlement(task)).toBe("test-files-pass");
-    expect(reconciledTaskLine(task)).toBe(
-      "T2: status=pending, proof=pending, left to its next attempt: " +
+    expect(attemptOnlySettlement(task, i6RunnerManifest())).toBe("test-files-pass");
+    expect(reconciledTaskLine(task, i6RunnerManifest())).toBe(
+      "T2: status=pending, proof=pending, left to its attempt: " +
       "test-files-pass is judged only from its attempt's ledger, which reconcile never reads",
     );
   });
@@ -594,7 +594,7 @@ describe("reconcile and a Test-File Task's frozen Proof", () => {
     const state = registered(added(graph(), ...TEST_FILES).graph, attempt, BEFORE);
     const failed = byId(settled(state, attempt, observedBytes(state, BEFORE, BEFORE)).state, "T2");
     expect(failed.proof.state).toBe("failed");
-    expect(attemptOnlySettlement(failed)).toBeNull();
+    expect(attemptOnlySettlement(failed, i6RunnerManifest())).toBeNull();
     const reconciled = reconcileTaskFromStoredEvidence(
       { ...failed, test_result: { verdict: "trusted-pass" } }, [A_TEST], NEW_TEST_EVIDENCE_NOT_WRITTEN, i6RunnerManifest(),
       NO_CONTRACT_TASK_OBSERVATION, { kind: "clean" },

@@ -83,6 +83,10 @@ settles as implemented.**
   part-way is repaired by settling again, because every path then reads as "base" or as "nothing to do". Only where the Git
   directory is on another filesystem can a crash leave a file of its own, `.loom-staged-leaf`, beside the one it was
   writing. In a declared directory that file reads as a conflict until it is deleted. A conflict is an environment fault naming the paths.
+- **Reconcile.** `helper reconcile-implementation-proof` judges a Task's stored evidence against the main tree. It leaves a
+  Task alone while its attempt runs in a worktree, and after an attempt that was not implemented, and says which: that
+  evidence is about files the main tree does not hold, and what it does hold could satisfy the Proof in their place.
+  A recovery packet (`--packet`) for such a Task is refused (amended 2026-12-26).
 - **Undeclared changes.** They stay in the worktree. A changed file Git does not ignore, outside the declaration, still
   fails the attempt's byte scope. Subtracting siblings' files from that check is no longer needed. No State File, the graph's own or one at another place where Loom looks for one, is an attempt's change, whichever
   tree holds it: none is copied into a worktree, and their places in the main tree are left out of the check. Harness extensions can
