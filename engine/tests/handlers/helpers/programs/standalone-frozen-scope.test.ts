@@ -8,7 +8,8 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { frozenSourceFile } from "../../../../src/core/frozen-source-file";
-import { frozenScopeDiff, frozenScopeFiles } from "../../../../src/handlers/helpers/programs/standalone-requests";
+import { deriveChangedPaths } from "../../../../src/handlers/helpers/programs/changed-paths";
+import { frozenScopeDiff, frozenScopeFiles, standaloneReadCoverageStart } from "../../../../src/handlers/helpers/programs/standalone-requests";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
 import { committedRepository, gitResult } from "../../../fixtures/git-repository";
 
@@ -37,6 +38,20 @@ describe("the frozen scope of a standalone review", () => {
   it("freezes nothing when a path cannot be read as a file, rather than calling it absent", () => {
     mkdirSync("directory");
     expect(() => frozenScopeFiles(["same.ts", "directory"])).toThrow();
+  });
+
+  it("obliges a change against its baseline with the untouched files whole, and a plan design review's documents whole", () => {
+    writeFileSync("changed.ts", "two\n");
+    const changed = deriveChangedPaths();
+    const scope = ["changed.ts", "same.ts"];
+    const head = changed.authority.head_revision;
+    const start = standaloneReadCoverageStart("code", changed, scope);
+    expect(start).toEqual({ obligation: "baseline-diff", baselineRevision: head, whole: ["same.ts"] });
+    expect(frozenScopeDiff(frozenScopeFiles(scope), start, head).files).toEqual([
+      expect.objectContaining({ path: "changed.ts", text: expect.stringMatching(/^-one\n\+two$/m) }),
+      expect.objectContaining({ path: "same.ts", kind: "text-diff", text: expect.stringMatching(/^\+one$/m) }),
+    ]);
+    expect(standaloneReadCoverageStart("plan-design", changed, scope)).toEqual({ obligation: "whole-document" });
   });
 
   it("obliges the change from the baseline's bytes, text or binary, and nothing for a file it left alone", () => {

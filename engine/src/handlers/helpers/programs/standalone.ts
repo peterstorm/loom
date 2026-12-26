@@ -39,10 +39,10 @@ import { captureKey } from '../../../core/harness-capture';
 import { type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { standaloneReviewerProtocolResolver, readRegisteredStandaloneAuthority } from './reviewer-protocol-resolution';
 import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, safeScope, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart, type ReviewLens } from './standalone-requests';
-import { deriveChangedPaths, gitText, metadata, reviewBaseline, type DerivedChangedPaths } from './changed-paths';
+import { deriveChangedPaths, gitText, metadata, type DerivedChangedPaths } from './changed-paths';
 import type { PreparedFixReview } from './fix-review-start';
 import type { PreparedContractReview } from './contract-review';
-import { changedPathUnion, deriveReviewScope, recordsOnlyRefusal } from '../../../core/scope-classification';
+import { deriveReviewScope, recordsOnlyRefusal } from '../../../core/scope-classification';
 import { STANDALONE_READ_COVERAGE_V1, readCoverageBudgetProblem } from '../../../core/standalone-read-coverage';
 import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '../../../core/reviewer-retry';
 import { durableCaptureRejection, durablePublishedReceipt, durablePublicationDigest, durableRefutationRequests, publicationResolver } from './durable-requests';
@@ -198,12 +198,6 @@ function freshScope(files: readonly string[] | null, changed: DerivedChangedPath
   return parsed.ok ? { ok: true as const, scope: parsed.value } : { ok: false as const, message: parsed.errors.join("; ") };
 }
 
-/** The scoped files the change left alone, which are shown whole: an empty diff would oblige nobody to read one the operator named or a critical is in. */
-function untouchedBy(changed: DerivedChangedPaths, scope: readonly string[]): readonly string[] {
-  const paths = changedPathUnion(changed.authority);
-  return scope.filter((path) => !paths.includes(path));
-}
-
 async function startFreshReview(
   handle: RunDirHandle,
   input: FreshReviewStartInput,
@@ -222,7 +216,7 @@ async function startFreshReview(
     // anything is registered or issued.
     const reviewerProtocol = REVIEWER_PROTOCOL_V6;
     const packetSet = standalonePackets(handle.runId, reviewMetadata, scope, changed.authority.head_revision, reviewerProtocol,
-      standaloneReadCoverageStart(input.kind, reviewBaseline(changed), untouchedBy(changed, scope)), lens);
+      standaloneReadCoverageStart(input.kind, changed, scope), lens);
     const budget = packetSet.frozenDiff === null ? "read-coverage frozen diff was not built" : readCoverageBudgetProblem(packetSet.frozenDiff);
     if (budget !== null) return failed(budget);
     const prepared = prepareFreshStandaloneReview({

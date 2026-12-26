@@ -17,6 +17,7 @@ process.exit(writeVitestJunitReport({
     "tests/core/fix-review.test.ts",
     "tests/handlers/helpers/batch-tree.integration.test.ts",
     "tests/handlers/helpers/branch-review.integration.test.ts",
+    "tests/handlers/helpers/programs/branch-review-judgment.integration.test.ts",
     "tests/handlers/helpers/programs/branch-review-record.integration.test.ts",
   ],
   suiteName: "branch-review",

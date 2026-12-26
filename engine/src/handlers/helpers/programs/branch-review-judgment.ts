@@ -1,75 +1,47 @@
 /** The Branch Review of a working directory (loom#425): Git's change set and bytes, against what the ledger says was read. */
-import { existsSync } from "node:fs";
-import { isBranchReview, judgeBranchReview, placementOf, type BranchReviewRecord, type BranchReviewVerdict, type ChangedFile, type PlacedReview, type Recorded } from "../../../core/branch-review";
-import { sha256Bytes } from "../../../core/digest";
-import type { GitSha } from "../../../core/git-sha";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
+import { isBranchReview, judgeBranchReview, type BranchReviewRecord, type BranchReviewVerdict, type PlacedReview, type Recorded } from "../../../core/branch-review";
+import { planFixReview, planFullReview, type FileSize, type FixReviewTrial, type NextReview, type ReviewPlan } from "../../../core/branch-review-plan";
 import { failure, success, type DomainResult } from "../../../core/orchestration-contract/identity";
-import { changedPathUnion } from "../../../core/scope-classification";
-import type { ObservedTaskFile } from "../../../core/task-record";
-import { repositoryLedger } from "../../../orchestration/branch-review-ledger";
-import { observeDeclaredFiles } from "../../../orchestration/task-record-file";
-import { spawnGit, type GitSpawn } from "../../../utils/git-execution-policy";
+import { obligatedUnits } from "../../../core/standalone-read-coverage";
+import type { StandaloneReviewKind } from "../../../core/standalone-review-kinds";
+import { repositoryLedger, type BranchReviewLedger } from "../../../orchestration/branch-review-ledger";
+import { describeCause } from "../../../utils/describe-cause";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../../utils/workspace-digest";
-import { MAIN_REFERENCES, branchPoint, bytesAt, commitsSince, deriveChangedPaths, deriveChangedPathsAfter } from "./changed-paths";
-
-/** A review reads files, never a link's target, and refuses to start on a symlink. Its bytes are named so that no
- *  reviewed file can equal them: a branch that changes a symlink never reads as reviewed. */
-const changedFileOf = (file: ObservedTaskFile): ChangedFile => ({
-  path: file.path,
-  sha256: "symlinkTarget" in file ? `symlink:${sha256Bytes(file.symlinkTarget)}` : file.bytes === null ? null : sha256Bytes(file.bytes),
-});
-
-/** A checked-out branch: what it changes as it stands now, and where a reviewed head sits on it. */
-export type ObservedBranch = Readonly<{
-  head: string;
-  changed: readonly ChangedFile[];
-  /** `recorded` placed on the branch, or null when its head is not in the branch's history. */
-  place: (recorded: Recorded<BranchReviewRecord>) => PlacedReview | null;
-}>;
+import type { DerivedChangedPaths } from "./changed-paths";
+import { prepareFixReviewStart } from "./fix-review-start";
+import { gitAt, observeBranch } from "./observed-branch";
+import type { FixReviewStartInput } from "./registration";
+import { frozenScopeDiff, frozenScopeFiles, standaloneReadCoverageStart } from "./standalone-requests";
 
 /**
- * Observe the branch checked out at `root`. Without a main branch to compare
- * with, nothing says which commits are the branch's own, so that refuses: an
- * empty change set would read as reviewed. Lets a Git fault throw.
+ * What each file of `scope` adds to a review of `changed`, by the readers and
+ * the read obligation `start` itself uses. A file they throw on is one `start`
+ * throws on too, so it is named with that cause and the others are still judged.
  */
-export function observeBranch(root: CanonicalRepositoryRoot): DomainResult<ObservedBranch, string> {
-  const spawn: GitSpawn = (args, options) => spawnGit(args, { cwd: root, ...options });
-  const { authority } = deriveChangedPaths(spawn);
-  const { base_revision: base, head_revision: head } = authority;
-  if (base === null) {
-    return failure(`HEAD has no merge base with any of ${MAIN_REFERENCES.join(", ")}, so what this branch changed is not known; `
-      + "fetch the main branch, with its history, or name it main or master");
-  }
-  const files = observeDeclaredFiles(root, changedPathUnion(authority));
-  if (!files.ok) return files;
-  const branch = commitsSince(base, head, spawn);
-  const heads = new Map<GitSha, Pick<PlacedReview, "placement" | "changedAfter">>();
-  const observeHead = (reviewed: GitSha) => {
-    const seen = heads.get(reviewed) ?? { placement: placementOf(reviewed, commitsSince(base, reviewed, spawn)),
-      changedAfter: new Set(changedPathUnion(deriveChangedPathsAfter(reviewed, spawn).authority)) };
-    heads.set(reviewed, seen);
-    return seen;
-  };
-  const changed = files.value.map(changedFileOf);
-  const isUndone = (reviewed: GitSha, { path, sha256 }: ChangedFile): boolean => {
-    if (changed.some((file) => file.path === path)) return false;
-    // A path that now holds no plain file, such as a directory, holds no version of it either.
-    const present = observeDeclaredFiles(root, [path]);
-    if (present.ok && present.value.every((file) => changedFileOf(file).sha256 === sha256)) return false;
-    return bytesAt(branchPoint(reviewed, spawn), path, spawn) !== sha256;
-  };
-  return success({
-    head,
-    changed,
-    place: ({ record, sequence }) => record.headRevision === base || branch.has(record.headRevision)
-      ? { record, sequence, ...observeHead(record.headRevision), runExists: existsSync(record.publication.locator),
-        undone: new Set(record.reviewed.filter((file) => isUndone(record.headRevision, file)).map(({ path }) => path)) }
-      : null,
+function sizesOf(root: CanonicalRepositoryRoot, kind: StandaloneReviewKind, changed: DerivedChangedPaths, scope: readonly string[]): readonly FileSize[] {
+  const obligation = standaloneReadCoverageStart(kind, changed, scope);
+  return scope.map((path): FileSize => {
+    try {
+      if (lstatSync(join(root, path), { throwIfNoEntry: false })?.isSymbolicLink() === true) return { kind: "unreadable", path, why: "it is a symlink" };
+      const diff = frozenScopeDiff(frozenScopeFiles([path], root), obligation, changed.authority.head_revision, gitAt(root));
+      return { kind: "readable", path, units: obligatedUnits(diff) };
+    } catch (cause) {
+      return { kind: "unreadable", path, why: describeCause(cause) };
+    }
   });
 }
 
-/** Judge the branch checked out at `cwd` against the repository's ledger. Read-only; lets a Git fault throw. */
-export function judgeBranchAt(cwd: string): DomainResult<BranchReviewVerdict, string> {
+/** Take a Fix Review through the preflight its start runs, and measure what it would read. */
+async function tryFixReview(root: CanonicalRepositoryRoot, since: FixReviewStartInput["since"], ledger: BranchReviewLedger): Promise<FixReviewTrial> {
+  const prepared = await prepareFixReviewStart({ kind: "fix", files: null, dryRun: false, since }, ledger, root);
+  if (!prepared.ok) return { kind: "refused", reason: prepared.message };
+  return { kind: "prepared", files: sizesOf(root, "fix", prepared.value.changed, prepared.value.scope) };
+}
+
+/** Judge the branch checked out at `cwd` against the repository's ledger, and plan the reviews it owes. Read-only; lets a Git fault throw. */
+export async function judgeBranchAt(cwd: string): Promise<DomainResult<BranchReviewVerdict<ReviewPlan>, string>> {
   const root = resolveCanonicalGitRepositoryRoot(cwd);
   if (!root.ok) return failure(`no Git repository was found from ${cwd}: ${JSON.stringify(root.error)}`);
   const branch = observeBranch(root.value);
@@ -86,5 +58,12 @@ export function judgeBranchAt(cwd: string): DomainResult<BranchReviewVerdict, st
     if (onBranch === null) elsewhere.push(recorded);
     else placed.push(onBranch);
   }
-  return success(judgeBranchReview(branch.value.changed, { head: branch.value.head, placed, elsewhere }));
+  const verdict = judgeBranchReview(branch.value.changed, { head: branch.value.head, placed, elsewhere });
+  if (!("next" in verdict)) return success(verdict);
+  const measure = (scope: readonly string[]) => sizesOf(root.value, "all", branch.value.derived, scope);
+  const plan = async (next: NextReview): Promise<ReviewPlan> => {
+    if (next.kind === "full-review") return planFullReview(next, measure);
+    return planFixReview(next, next.repair === "to-come" ? { kind: "nothing-yet" } : await tryFixReview(root.value, next.since, ledger.value), measure);
+  };
+  return success({ ...verdict, next: await plan(verdict.next) });
 }

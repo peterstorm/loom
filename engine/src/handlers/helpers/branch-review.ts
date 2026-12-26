@@ -26,7 +26,7 @@ export function createBranchReviewHandler(ports: BranchReviewPorts = PRODUCTION_
   return async (_stdin, args) => {
     if (args.length > 0) return refuse(`takes no arguments, got: ${args.join(" ")}`);
     try {
-      const judged = judgeBranchAt(ports.cwd());
+      const judged = await judgeBranchAt(ports.cwd());
       if (!judged.ok) return refuse(judged.error);
       const text = renderBranchReview(judged.value);
       if (judged.value.kind !== "unchanged" && judged.value.kind !== "reviewed") return { kind: "block", message: text };

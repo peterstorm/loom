@@ -32,13 +32,15 @@ import { exactUtf8, frozenSourceFile, type FrozenSourceFile } from '../../../cor
 import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from '../../../core/standalone-frozen-source';
 import { standaloneRequestProtocol, type StandaloneReviewerProtocolDescriptor } from '../../../core/reviewer-contract';
 import type { StandaloneDoneState } from '../../../core/standalone-review';
+import { spawnGit, type GitSpawn } from '../../../utils/git-execution-policy';
 import { readRunBytesNoFollow } from '../../../utils/no-follow-fs';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import type { RegisteredReviewProgram } from './registration';
 import { durablePublicationDigest, durableRefutationRequests, type DurableRequestRecovery } from './durable-requests';
 import { publishReviewInitialBatch } from './request-publication';
 import { freezeDiff, STANDALONE_FROZEN_DIFF_SECTION, type FrozenDiff, type FrozenDiffSide } from '../../../core/standalone-read-coverage';
-import { baselineBlob } from './changed-paths';
+import { changedPathUnion } from '../../../core/scope-classification';
+import { baselineBlob, reviewBaseline, type DerivedChangedPaths } from './changed-paths';
 import type { ProgramParse } from './program-result';
 
 export function safeScope(scope: readonly string[]): readonly Readonly<{ path: string; status: "safe" | "absent" }>[] {
@@ -58,11 +60,12 @@ export function standaloneRequestId(runId: string, role: string, attempt: 1 | 2)
 }
 
 /** The scope as frozen at start: the exact worktree bytes both the
- *  frozen-source section and the frozen diff derive from. */
-export function frozenScopeFiles(scope: readonly string[]): readonly FrozenSourceFile[] {
+ *  frozen-source section and the frozen diff derive from. The files are read
+ *  beneath `root`, by default the working directory. */
+export function frozenScopeFiles(scope: readonly string[], root = ""): readonly FrozenSourceFile[] {
   return Object.freeze(scope.map((path) => {
     try {
-      return frozenSourceFile(path, readRunBytesNoFollow(path));
+      return frozenSourceFile(path, readRunBytesNoFollow(join(root, path)));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return frozenSourceFile(path, null);
       throw error;
@@ -102,11 +105,15 @@ export type StandaloneReadCoverageStart =
 /** The `baseRevision` a whole-document frozen diff records: it has no base revision. */
 export const WHOLE_DOCUMENT_BASE = "none:whole-document";
 
-/** The read obligation a review of `kind` starts with. */
-export function standaloneReadCoverageStart(kind: StandaloneReviewKind, baselineRevision: string, whole: readonly string[] = []): StandaloneReadCoverageStart {
-  return standaloneReviewProfile([kind]).readObligation === "whole-document"
-    ? Object.freeze({ obligation: "whole-document" })
-    : Object.freeze({ obligation: "baseline-diff", baselineRevision, whole });
+/**
+ * The read obligation a fresh review of `kind` starts with. The scoped files the
+ * change left alone are shown whole: an empty diff would oblige nobody to read
+ * one the operator named or a critical is in.
+ */
+export function standaloneReadCoverageStart(kind: StandaloneReviewKind, changed: DerivedChangedPaths, scope: readonly string[]): StandaloneReadCoverageStart {
+  if (standaloneReviewProfile([kind]).readObligation === "whole-document") return Object.freeze({ obligation: "whole-document" });
+  const paths = changedPathUnion(changed.authority);
+  return Object.freeze({ obligation: "baseline-diff", baselineRevision: reviewBaseline(changed), whole: scope.filter((path) => !paths.includes(path)) });
 }
 
 /**
@@ -114,12 +121,12 @@ export function standaloneReadCoverageStart(kind: StandaloneReviewKind, baseline
  * against the base `start` names. The head side is the exact frozen bytes,
  * never a second worktree read.
  */
-export function frozenScopeDiff(files: readonly FrozenSourceFile[], start: StandaloneReadCoverageStart, headRevision: string): FrozenDiff {
+export function frozenScopeDiff(files: readonly FrozenSourceFile[], start: StandaloneReadCoverageStart, headRevision: string, spawn: GitSpawn = spawnGit): FrozenDiff {
   return freezeDiff({
     baseRevision: start.obligation === "whole-document" ? WHOLE_DOCUMENT_BASE : start.baselineRevision,
     headRevision,
     files: files.map((file) => {
-      const base = start.obligation === "whole-document" || start.whole.includes(file.path) ? null : baselineBlob(start.baselineRevision, file.path);
+      const base = start.obligation === "whole-document" || start.whole.includes(file.path) ? null : baselineBlob(start.baselineRevision, file.path, spawn);
       return {
         path: file.path,
         base: base === null ? { kind: "absent" as const } : decodedSide(base),

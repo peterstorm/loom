@@ -1,7 +1,8 @@
 /**
  * The Fix Review and `helper branch-review` end to end (loom#425): a branch is
  * reviewed, fixed, and asked again. What a completed program leaves in the
- * ledger is tested in `programs/branch-review-record.integration.test.ts`.
+ * ledger is tested in `programs/branch-review-record.integration.test.ts`, and
+ * how one answer is measured in `programs/branch-review-judgment.integration.test.ts`.
  */
 import { chmodSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ import { readFixRoundConvergence } from "../../../src/handlers/helpers/programs/
 import { parseRegistration } from "../../../src/handlers/helpers/programs/registration";
 import { spawnGit } from "../../../src/utils/git-execution-policy";
 import {
-  ask, at, branch, commit, diffOf, disposeFrom, fixReview, FULL, IDENTITY, orchestrate, review, scopeOf, start, temp, useBranchReviews, type Scripted,
+  all, ask, at, branch, commit, diffOf, disposeFrom, fixReview, FULL, IDENTITY, inputs, large, LOST_ROW, orchestrate, review, scopeOf, start, temp, useBranchReviews,
 } from "../../fixtures/branch-reviews";
 import { standalonePayload } from "../../fixtures/cited-review";
 import { git, gitResult, write } from "../../fixtures/git-repository";
@@ -22,12 +23,10 @@ import { readCoverageSubmitArgs } from "../../fixtures/read-coverage";
 
 useBranchReviews();
 
-const LOST_ROW: Scripted = { severity: "critical", file: "src/pay.ts", line: 1, claim: "pay loses a row" };
-
 describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000 }, () => {
   it("wants a full review, then a Fix Review of the fix alone, and is reviewed after it", async () => {
     const root = branch();
-    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("Run a full review of the branch.") });
+    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("Run a full review of the branch: start") });
 
     const first = await review(root, "round-1", FULL, [LOST_ROW]);
     expect(first.said).not.toContain("branch-review-not-recorded");
@@ -52,6 +51,79 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     expect(registration.authority.changed_paths.base_revision).toBe(gitResult(root, ["rev-parse", "HEAD~1"]).stdout.trim());
 
     expect(await ask(root)).toEqual({ kind: "passthrough", text: "Branch Review: reviewed. 2 changed files, every one read as it is now, by round-1, fix-1.\n" });
+  });
+
+  it("splits a fix no one review can read, and is reviewed after exactly the reviews it printed", async () => {
+    const root = branch();
+    const first = await review(root, "round-1", FULL, [LOST_ROW]);
+    write(root, "src/pay.ts", "export const pay = () => 3;\n");
+    for (const name of ["a", "b", "c"]) write(root, `src/${name}.ts`, large(90_000, name));
+    write(root, "src/golden.json", large(250_000, "g"));
+    commit(root, "a fix, and much more");
+    expect((await start(root, "refused", fixReview(first.publication))).result).toMatchObject({ kind: "error", message: expect.stringContaining("read-coverage budget") });
+
+    const owed = await ask(root);
+    expect(owed).toMatchObject({ kind: "block", text: expect.stringMatching(/No review can read src\/golden\.json \(its own diff is 2\d{5} units\)/) });
+    expect(owed.text).toContain("A Fix Review cannot start: no review can read src/golden.json");
+    expect(inputs(owed.text)).toEqual([all("src/a.ts", "src/b.ts"), all("src/c.ts", "src/pay.ts")]);
+    // Measured from the repository's root, wherever in it the command runs.
+    expect((await ask(join(root, "src"))).text).toBe(owed.text);
+
+    rmSync(join(root, "src/golden.json"));
+    commit(root, "leave the recorded file out");
+    const [one, two, ...none] = inputs((await ask(root)).text);
+    expect(none).toEqual([]);
+    await review(root, "part-1", one);
+    // The part that was read is not asked for again.
+    expect(inputs((await ask(root)).text)).toEqual([two]);
+    const last = await review(root, "part-2", two);
+    expect(await ask(root)).toMatchObject({ kind: "passthrough" });
+
+    // A small fix of the large branch is a Fix Review again: it is measured from the head that was read.
+    write(root, "src/pay.ts", "export const pay = () => 4;\n");
+    commit(root, "a small fix");
+    const fix = await ask(root);
+    expect(fix.text).toContain("Run a Fix Review: start");
+    await review(root, "fix-1", JSON.parse(fix.text.slice(fix.text.indexOf("{"))));
+    expect(await ask(root)).toMatchObject({ kind: "passthrough" });
+    expect(scopeOf(last.handle)).toEqual(["src/c.ts", "src/pay.ts"]);
+  });
+
+  it("asks for the full reviews in its place when nobody read what a Fix Review would rest on", async () => {
+    const root = branch();
+    for (const name of ["a", "b", "c"]) write(root, `src/${name}.ts`, large(90_000, name));
+    commit(root, "a large change");
+    const parts = [all("src/a.ts", "src/b.ts"), all("src/c.ts", "src/pay.ts", "src/refund.ts")];
+    expect(inputs((await ask(root)).text)).toEqual(parts);
+    const first = await review(root, "part-1", parts[0]);
+    // Every file still unread changes again before anyone read it.
+    write(root, "src/c.ts", large(91_000, "c"));
+    write(root, "src/pay.ts", "export const pay = () => 3;\n");
+    write(root, "src/refund.ts", "export const refund = () => 5;\n");
+    commit(root, "change the rest again");
+    const owed = await ask(root);
+    const refused = await start(root, "refused", fixReview(first.publication));
+    expect(refused.result).toMatchObject({ kind: "error", message: expect.stringContaining("already changed src/c.ts, src/pay.ts, src/refund.ts by then") });
+    expect(owed.text).toContain("A Fix Review cannot start: a Fix Review reads only what changed since");
+    expect(inputs(owed.text)).toEqual([parts[1]]);
+    await review(root, "part-2", parts[1]);
+    expect(await ask(root)).toMatchObject({ kind: "passthrough" });
+  });
+
+  it("measures an owed file the change left alone by its whole text", async () => {
+    const root = branch();
+    git(root, ["checkout", "-q", "main"]);
+    write(root, "src/kept.ts", large(130_000, "k"));
+    commit(root, "main grows a file");
+    git(root, ["checkout", "-q", "feature"]);
+    git(root, [...IDENTITY, "merge", "-q", "--no-edit", "main"]);
+    await review(root, "round-1", FULL);
+    await review(root, "named", { kind: "code", files: ["src/kept.ts"], dryRun: false }, [{ ...LOST_ROW, file: "src/kept.ts" }]);
+    write(root, "src/refund.ts", large(130_000, "r"));
+    commit(root, "a large repair elsewhere");
+    const owed = await ask(root);
+    expect(owed.text).toContain("A Fix Review cannot start: it would read more than the 240000 units one review can.");
+    expect(inputs(owed.text)).toEqual([all("src/refund.ts"), all("src/kept.ts")]);
   });
 
   it("stays unreviewed when the Fix Review finds that the fix broke something, until that is fixed and read", async () => {
@@ -114,7 +186,7 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     write(root, "src/pay.ts", "export const pay = () => 3;\n");
     await review(root, "round-2", FULL, [LOST_ROW]);
     git(root, ["checkout", "-q", "--", "src/pay.ts"]);
-    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("Run a full review of the branch.") });
+    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("Run a full review of the branch: start") });
     await review(root, "round-3", FULL);
     expect(await ask(root)).toMatchObject({ kind: "passthrough" });
   });
@@ -128,7 +200,7 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     commit(root, "main repairs it");
     git(root, ["checkout", "-q", "feature"]);
     git(root, [...IDENTITY, "merge", "-q", "--no-edit", "main"]);
-    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("the owed ones it does not change: src/kept.ts.") });
+    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("the owed files it does not change, src/kept.ts:") });
     await review(root, "named-again", { kind: "code", files: ["src/kept.ts"], dryRun: false });
     expect(await ask(root)).toMatchObject({ kind: "passthrough" });
   });
@@ -160,7 +232,7 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     git(root, [...IDENTITY, "commit", "-q", "--amend", "-m", "refund, amended"]);
     const owed = await ask(root);
     expect(owed.text).toContain("Criticals not yet answered: round-2 (1).");
-    expect(owed.text).toContain("Run a full review of the branch.");
+    expect(owed.text).toContain("Run a full review of the branch: start");
     await review(root, "round-3", FULL);
     expect(await ask(root)).toMatchObject({ kind: "passthrough" });
   });
@@ -168,7 +240,7 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
   it("asks for a full review after a review of some files, and obliges the reading of a named file nobody changed", async () => {
     const root = branch();
     await review(root, "pay", { kind: "code", files: ["src/pay.ts"], dryRun: false });
-    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("never reviewed, or changed since the last review of it: src/refund.ts.\nRun a full review of the branch.") });
+    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("never reviewed, or changed since the last review of it: src/refund.ts.\nRun a full review of the branch: start") });
     const named = await review(root, "named", { kind: "code", files: ["src/kept.ts", "src/refund.ts"], dryRun: false });
     expect(diffOf(named)).toEqual([["src/kept.ts", "text-diff"], ["src/refund.ts", "text-diff"]]);
     expect(await ask(root)).toMatchObject({ kind: "passthrough" });
@@ -190,7 +262,7 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     const elsewhere = await review(root, "elsewhere", FULL);
     git(root, ["checkout", "-q", "--", "src/kept.ts"]);
     git(root, ["checkout", "-q", "feature"]);
-    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("Run a full review of the branch.") });
+    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("Run a full review of the branch: start") });
     expect((await start(root, "x", fixReview(elsewhere.publication))).result).toMatchObject({ kind: "error", message: expect.stringContaining("a review of other work") });
   });
 
@@ -203,7 +275,7 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     git(root, ["checkout", "-q", "--", "src/pay.ts"]);
     rmSync(join(root, "src/new.ts"));
     symlinkSync("pay.ts", join(root, "src/link.ts"));
-    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("src/link.ts") });
+    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("No review can read src/link.ts (it is a symlink)") });
   });
 
   it("leaves out the reviews of another branch", async () => {
@@ -214,7 +286,7 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     commit(root, "the same change, reviewed elsewhere");
     await review(root, "elsewhere", FULL);
     git(root, ["checkout", "-q", "feature"]);
-    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("Run a full review of the branch.") });
+    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("Run a full review of the branch: start") });
   });
 
   it("counts a refuted critical for nothing", async () => {
@@ -384,7 +456,7 @@ describe.sequential("a branch's reviews, asked of the engine", { timeout: 60_000
     rmSync(join(root, "runs", "round-1"), { recursive: true });
     write(root, "src/pay.ts", "export const pay = () => 3;\n");
     commit(root, "fix");
-    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("Run a full review of the branch.") });
+    expect(await ask(root)).toMatchObject({ kind: "block", text: expect.stringContaining("Run a full review of the branch: start") });
   });
 
   it.skipIf(process.getuid?.() === 0)("says which changed file it cannot read, and never answers past it", async () => {

@@ -163,3 +163,12 @@ export const amendAndPrune = (root: string): void => {
   git(root, ["gc", "-q", "--prune=now"]);
 };
 export { headOf };
+
+/** About `units` of diff, in lines a page holds whole. */
+export const large = (units: number, of: string): string => `// ${of.repeat(97)}\n`.repeat(units / 102);
+/** The start inputs of the split full review an answer prints. */
+export const inputs = (text: string): readonly unknown[] => text.split("\n").filter((line) => line.startsWith("start standalone-review with "))
+  .map((line) => JSON.parse(line.slice(line.indexOf("{"))));
+export const all = (...files: readonly string[]) => ({ kind: "all", files, dryRun: false });
+
+export const LOST_ROW: Scripted = { severity: "critical", file: "src/pay.ts", line: 1, claim: "pay loses a row" };

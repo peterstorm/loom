@@ -34,6 +34,14 @@ repair. Whether a second round was needed, and whether a round was the first, re
   review came later.
 - **It may not vouch for what nobody read.** `start` refuses when the branch had already changed one of the changed files
   before the reviewed head and no recorded review read it there.
+- **The answer asks only for reviews that can start.** *(Added 2026-12-25, loom#492.)* A review over the read-coverage
+  budget (ADR-0022) is refused at start, and so is a Fix Review that would rest on a change nobody read. So
+  `branch-review` runs a Fix Review's own preflight and measures the files as `start` does, sharing its code: a second
+  copy of those rules would drift. A fix that cannot be read alone is read by a full review, and a change over the
+  budget by several full reviews of the owed files. Splitting a Fix Review itself was
+  rejected: it needs a second input shape, and a change that large deserves more than two reviewers. A file no review can
+  read is named, never waved through: accepting a recorded file unread would loosen a required check, which is the
+  operator's to decide.
 - **What cannot be placed is not reviewed.** Without a merge base with the main branch the answer is undecided. A review
   at the branch point may belong to another branch, so it counts only while the change holds bytes it read.
 - **Records live outside the worktree**, keyed by the repository's common Git directory. A worktree is removed after its
@@ -50,7 +58,7 @@ repair. Whether a second round was needed, and whether a round was the first, re
 - Wave Gate reviews leave no record: a branch built by `/loom` reads as unreviewed.
 - A review of uncommitted work is placed at the commit it was made on. At the branch point that commit is shared with every
   branch cut there, so a disposition over such a review does not count as an earlier round.
-- A Fix Review accepts a later change of any size, and only two reviewers read it. A review refuses symlinks, so a branch
+- A Fix Review accepts a later change up to the read-coverage budget, and only two reviewers read it. A review refuses symlinks, so a branch
   that changes one never reads as reviewed.
 - The skill asks the question; CI and merging do not. The records are files their author could forge. This stops a
   review from being forgotten, not an agent set on evading it.
