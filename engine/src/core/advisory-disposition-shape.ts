@@ -79,13 +79,15 @@ type CurrentHead = Readonly<{ schemaVersion: 2; wave: number }>;
  * the rest, in the one State File field order:
  *
  * - `fixed` names any advisory and carries neither target nor anchor: it
- *   closes nothing until a reviewer resolves the advisory;
+ *   closes nothing until a reviewer resolves the advisory. Against a default
+ *   of `deferred` it holds the operator's quoted word in `instruction`
+ *   (ADR-0190), absent when the decision needed none;
  * - `deferred` always names its target; a Finding carries the anchor of the
  *   region it was decided over, a spec-check HIGH (never reissued) none;
  * - `dismissed` has no target, and the same anchor rule.
  */
 export type CurrentAdvisoryDisposition = CurrentHead & (
-  | Readonly<{ advisory: AdvisoryRef; decision: "fixed"; reason: string; target: null; anchor: null }>
+  | Readonly<{ advisory: AdvisoryRef; decision: "fixed"; reason: string; target: null; anchor: null; instruction?: string }>
   | Readonly<{ advisory: FindingAdvisoryRef; decision: "deferred"; reason: string; target: DeferralTarget; anchor: DispositionAnchor }>
   | Readonly<{ advisory: SpecCheckHighRef; decision: "deferred"; reason: string; target: DeferralTarget; anchor: null }>
   | Readonly<{ advisory: FindingAdvisoryRef; decision: "dismissed"; reason: string; target: null; anchor: DispositionAnchor }>

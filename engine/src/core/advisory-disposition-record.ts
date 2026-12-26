@@ -4,7 +4,9 @@
  * at the Wave Gate's advisory pause or after the run is abandoned to fix some
  * of them, so the decision survives the run, a deferral reaches the Task it
  * names, and later gates stop reissuing a deferred or dismissed Finding whose
- * region did not change.
+ * region did not change. In a later review round of the Wave advisories
+ * default to `deferred` (ADR-0190, `advisory-fix-round.ts`): a `fixed` needs
+ * the operator's quoted word, and one request may defer all that is open.
  *
  * Pure: the shell observes the reviewed workspace of each Task whose Finding
  * an entry anchors (`dispositionWorkspaceTasks`) before the lock and commits
@@ -14,6 +16,7 @@
 import { match } from "ts-pattern";
 import { standingDispositions, waveAdvisories, type WaveAdvisory } from "./advisory-disposition";
 import { AFTER_RUN_TARGET, advisoryDisposition } from "./advisory-disposition-wire";
+import { advisoryDefault, fixedSince, remainingDeferrals, type AdvisoryDefault } from "./advisory-fix-round";
 import { dispositionAnchor } from "./advisory-anchor";
 import type { AdvisoryDisposition, DeferralTarget } from "./advisory-disposition-shape";
 import type { DomainResult } from "./orchestration-contract";
@@ -24,7 +27,7 @@ import { taskReviewScope } from "./wave-review-authority";
 import type { Finding, Task, TaskGraph } from "../types";
 
 const DISPOSITION_USAGE =
-  'Usage: helper orchestration disposition <<\'JSON\'\n{"dispositions":[{"finding":"<task>:<finding-id> | spec-check:high-<hex>","decision":"fixed|deferred|dismissed","reason":"<why>","target":"<pending Task of a later Wave, or after-run; deferred only>"}]}\nJSON';
+  'Usage: helper orchestration disposition <<\'JSON\'\n{"dispositions":[{"finding":"<task>:<finding-id> | spec-check:high-<hex>","decision":"fixed|deferred|dismissed","reason":"<why>","target":"<pending Task of a later Wave, or after-run; deferred only>","instruction":"<the operator\'s quoted word; fixed only, owed in a later review round>"}],"remaining":{"decision":"deferred","reason":"<why>"}}\nJSON\n("remaining" is optional, and only for a later review round with no open critical)';
 
 /** One requested decision, before its target is resolved and its anchor computed. */
 export type DispositionEntry = Readonly<{
@@ -34,10 +37,24 @@ export type DispositionEntry = Readonly<{
   reason: unknown;
   /** The raw `target`, or null when the entry gives none. */
   target: unknown;
+  /** The operator's quoted word, absent when the entry gives none (ADR-0190). */
+  instruction?: unknown;
+}>;
+
+/** What the operation is asked to record. */
+export type DispositionRequest = Readonly<{
+  /** The advisories decided by name. */
+  named: readonly DispositionEntry[];
+  /** The reason every other open advisory is deferred with (ADR-0190), or null when the request leaves them open. */
+  remaining: Readonly<{ reason: unknown }> | null;
 }>;
 
 export type DispositionRefusal = Readonly<{
-  kind: "not-executing" | "unknown-advisory" | "invalid-target" | "invalid-disposition" | "workspace-unobserved";
+  kind: "not-executing" | "unknown-advisory" | "invalid-target" | "invalid-disposition" | "workspace-unobserved"
+    /** A `fixed` without the operator's word where advisories default to `deferred` (ADR-0190). */
+    | "instruction-owed"
+    /** `remaining` where advisories have no default (ADR-0190). */
+    | "no-default";
   message: string;
 }>;
 
@@ -53,11 +70,16 @@ const freeze = Object.freeze;
 const refuse = (kind: DispositionRefusal["kind"], message: string): DomainResult<never, DispositionRefusal> =>
   freeze({ ok: false as const, error: freeze({ kind, message }) });
 
-const ENTRY_FIELDS = ["finding", "decision", "reason", "target"] as const;
+const ENTRY_FIELDS = ["finding", "decision", "reason", "target", "instruction"] as const;
 const ADVISORY_NAME = /^[^:\s]+:[^:\s]+$/;
 
-/** `{"dispositions":[…]}` with at least one entry, each naming its advisory (`<task>:<finding-id>` or `spec-check:high-<hex>`) once. */
-export function parseDispositionInput(stdin: string): DomainResult<readonly DispositionEntry[], string> {
+/**
+ * `{"dispositions":[…]}`, each entry naming its advisory (`<task>:<finding-id>`
+ * or `spec-check:high-<hex>`) once, with an optional
+ * `"remaining":{"decision":"deferred","reason":…}` that defers the rest
+ * (ADR-0190). The list may be empty only beside `remaining`.
+ */
+export function parseDispositionInput(stdin: string): DomainResult<DispositionRequest, string> {
   const fail = (problem: string) => freeze({ ok: false as const, error: `${problem}\n${DISPOSITION_USAGE}` });
   let raw: unknown;
   try {
@@ -65,9 +87,14 @@ export function parseDispositionInput(stdin: string): DomainResult<readonly Disp
   } catch (error) {
     return fail(`input must be JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (!isRecord(raw) || !hasExactKeys(raw, ["dispositions"])) return fail('input must be exactly {"dispositions":[...]}');
+  if (!isRecord(raw)) return fail("input must be a JSON object");
+  const { remaining, ...rest } = raw;
+  if (!hasExactKeys(rest, ["dispositions"])) return fail('input must be exactly {"dispositions":[...]}, with an optional "remaining"');
+  if (remaining !== undefined && (!isRecord(remaining) || !hasExactKeys(remaining, ["decision", "reason"]) || remaining.decision !== "deferred")) {
+    return fail('remaining must be exactly {"decision":"deferred","reason":"<why>"}');
+  }
   const list: unknown = raw.dispositions;
-  if (!Array.isArray(list) || list.length === 0) return fail("dispositions must be a non-empty array");
+  if (!Array.isArray(list) || (list.length === 0 && remaining === undefined)) return fail("dispositions must be a non-empty array");
   const items: readonly unknown[] = list;
   const entries: DispositionEntry[] = [];
   const seen = new Set<string>();
@@ -82,9 +109,32 @@ export function parseDispositionInput(stdin: string): DomainResult<readonly Disp
     }
     if (seen.has(finding)) return fail(`${label} names ${finding} twice`);
     seen.add(finding);
-    entries.push(freeze({ identity: finding, decision: entry.decision, reason: entry.reason, target: entry.target ?? null }));
+    entries.push(freeze({
+      identity: finding, decision: entry.decision, reason: entry.reason, target: entry.target ?? null,
+      ...(entry.instruction === undefined ? {} : { instruction: entry.instruction }),
+    }));
   }
-  return freeze({ ok: true as const, value: freeze(entries) });
+  return freeze({
+    ok: true as const,
+    value: freeze({ named: freeze(entries), remaining: remaining === undefined ? null : freeze({ reason: remaining.reason }) }),
+  });
+}
+
+/**
+ * The decisions `request` makes on `graph`: its named ones, then a deferral of
+ * every other open advisory when it says so. That is refused where advisories
+ * have no default: there the operator decides each one.
+ */
+export function dispositionEntries(graph: TaskGraph, request: DispositionRequest): DomainResult<readonly DispositionEntry[], DispositionRefusal> {
+  const { named, remaining } = request;
+  const wave = graph.current_wave;
+  if (remaining === null || wave === undefined) return freeze({ ok: true as const, value: named });
+  if (advisoryDefault(graph, wave).kind === "decide-each") {
+    return refuse("no-default", `remaining defers what is open only in a later review round with no open critical; Wave ${wave} is not in one, so decide each advisory by name`);
+  }
+  const rest = remainingDeferrals(graph, wave, new Set(named.map(({ identity }) => identity))).map(({ identity, target }): DispositionEntry =>
+    freeze({ identity, decision: "deferred", reason: remaining.reason, target: target.kind === "task" ? target.taskId : target.kind }));
+  return freeze({ ok: true as const, value: freeze([...named, ...rest]) });
 }
 
 /** The Task whose reviewed bytes anchor a decision, and the Finding the anchor covers. */
@@ -164,12 +214,23 @@ function unroutableDecision(advisory: WaveAdvisory, entry: DispositionEntry): Do
 }
 
 /**
+ * The refusal for a `fixed` that lacks the operator's word where advisories
+ * default to `deferred` (ADR-0190), or null.
+ */
+function owedInstruction(standard: AdvisoryDefault, wave: number, entry: DispositionEntry): DomainResult<never, DispositionRefusal> | null {
+  if (standard.kind === "decide-each" || entry.decision !== "fixed" || entry.instruction !== undefined) return null;
+  return refuse("instruction-owed", `${entry.identity}: this is review round ${standard.round} of Wave ${wave} and no critical is open, so advisories ` +
+    'default to deferred; defer or dismiss it, or quote the operator\'s explicit word to fix it in "instruction"');
+}
+
+/**
  * Append one record per entry whose standing decision differs, or refuse the
  * whole request: outside the execute phase; for an advisory the active Wave's
  * decision request would not issue (`waveAdvisories`: the set approval
  * counts); for a deferral whose target is not a pending Task of a later Wave
  * or `after-run`; for a decision the engine could not carry out
- * (`unroutableDecision`); for an invalid decision; or when an anchoring Task's
+ * (`unroutableDecision`); for a `fixed` that owes the operator's word
+ * (`owedInstruction`); for an invalid decision; or when an anchoring Task's
  * reviewed workspace was not observed over its current review scope. Allowed
  * while the Wave Gate is paused on its advisories and after it is abandoned.
  * Idempotent: a repeated request appends nothing. A decision a reopening
@@ -186,6 +247,7 @@ export function recordAdvisoryDispositions(
   }
   const advisories = waveAdvisories(graph, wave);
   const standing = standingDispositions(graph).latest;
+  const standard = advisoryDefault(graph, wave);
   const recorded: AdvisoryDisposition[] = [];
   const unchanged: string[] = [];
   for (const entry of entries) {
@@ -193,8 +255,8 @@ export function recordAdvisoryDispositions(
     if (advisory === undefined) {
       return refuse("unknown-advisory", `${entry.identity} is not an advisory the active Wave ${wave}'s gate decides`);
     }
-    const unroutable = unroutableDecision(advisory, entry);
-    if (unroutable !== null) return unroutable;
+    const refused = unroutableDecision(advisory, entry) ?? owedInstruction(standard, wave, entry);
+    if (refused !== null) return refused;
     const target = entry.decision === "deferred" ? resolveTarget(graph, wave, entry.target) : freeze({ ok: true as const, value: entry.target });
     if (!target.ok) return refuse(target.error.kind, `${advisory.identity}: ${target.error.message}`);
     const anchor = entry.decision === "fixed" ? freeze({ ok: true as const, value: null }) : anchorOf(graph, advisory, workspaces);
@@ -206,10 +268,13 @@ export function recordAdvisoryDispositions(
       reason: entry.reason,
       target: target.value,
       anchor: anchor.value,
+      instruction: entry.instruction,
     });
     if (!built.ok) return refuse("invalid-disposition", `${advisory.identity}: ${built.error}`);
     const previous = standing.get(advisory.identity);
-    if (previous !== undefined && JSON.stringify(previous) === JSON.stringify(built.value)) {
+    // An earlier round's `fixed` is spent: the same words decide it anew.
+    const spent = built.value.decision === "fixed" && standard.kind === "deferred" && !fixedSince(graph, advisory.identity, standard.decidedFrom);
+    if (previous !== undefined && !spent && JSON.stringify(previous) === JSON.stringify(built.value)) {
       unchanged.push(advisory.identity);
       continue;
     }

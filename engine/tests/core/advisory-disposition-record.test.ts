@@ -19,10 +19,10 @@ describe("parseDispositionInput: the operation's stdin", () => {
     expect(parseDispositionInput(JSON.stringify({ dispositions: [
       { finding: "T1:code-reviewer-1", decision: "deferred", reason: "later", target: "T4" },
       { finding: spec, decision: "dismissed", reason: "false positive" },
-    ] }))).toEqual({ ok: true, value: [
+    ] }))).toEqual({ ok: true, value: { remaining: null, named: [
       { identity: "T1:code-reviewer-1", decision: "deferred", reason: "later", target: "T4" },
       { identity: spec, decision: "dismissed", reason: "false positive", target: null },
-    ] });
+    ] } });
   });
 
   it.each<[string, string]>([
@@ -44,7 +44,7 @@ describe("recordAdvisoryDispositions: the pure operation", () => {
   const LINES = "one\ntwo\nthree";
   const workspaces = [observe("T1", { "src/t1.ts": LINES }), observe("T2", { "src/t2.ts": "b" })];
   const entries = (...list: readonly Record<string, unknown>[]) =>
-    value(parseDispositionInput(JSON.stringify({ dispositions: list.map((entry) => ({ reason: "decided", ...entry })) })));
+    value(parseDispositionInput(JSON.stringify({ dispositions: list.map((entry) => ({ reason: "decided", ...entry })) }))).named;
   const run = (graph: TaskGraph, ...list: readonly Record<string, unknown>[]) => recordAdvisoryDispositions(graph, entries(...list), workspaces);
 
   it("appends one typed record per advisory, anchored to the region observed now; a fix carries no anchor", () => {

@@ -16,7 +16,7 @@ import { deriveTaskImplementationDispatch } from "../../src/core/task-implementa
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import type { Task, TaskGraph } from "../../src/types";
-import { disposition } from "../fixtures/advisory-disposition";
+import { disposition, fixed } from "../fixtures/advisory-disposition";
 import { findingId } from "../fixtures/finding-id";
 import { labelledValue, value } from "../fixtures/parse-result";
 import {
@@ -344,6 +344,50 @@ describe("reopenImplementedTasks names the Findings it is for (ADR-0176)", () =>
     expect(value(parseTaskGraph(JSON.parse(JSON.stringify(graph)))).task_reopening_history).toEqual(graph.task_reopening_history);
     expect(committed(paused(), NAMED).task_reopening_history?.[0]).not.toHaveProperty("dispositionsSeen");
     expect(committed(paused({ advisory_dispositions: records })).task_reopening_history?.[0]).not.toHaveProperty("dispositionsSeen");
+  });
+});
+
+describe("reopenImplementedTasks in a later review round (ADR-0190)", () => {
+  const NAMED = request({ grounds: ["--finding", "T1:comment-analyzer-1"] });
+  const FINDING = { kind: "finding", taskId: "T1", findingId: "comment-analyzer-1" } as const;
+  /** Paused again after a first round that reopened T1 for its advisory, over `seen` decisions. */
+  const again = (overrides: Partial<TaskGraph> = {}, seen: number = 0): TaskGraph => {
+    const [first] = committed(paused({ advisory_dispositions: Array.from({ length: seen }, () => fixed(FINDING)) }), NAMED).task_reopening_history ?? [];
+    return paused({ task_reopening_history: first === undefined ? [] : [first], ...overrides });
+  };
+
+  it("refuses to fix an advisory the round defers by default, and takes it once a fix is recorded in this round", () => {
+    const refused = refusal(again(), NAMED);
+    expect(refused.kind).toBe("advisory-fix-unrecorded");
+    expect(refused.message).toContain("this is review round 2 of Wave 1");
+    expect(refused.message).toContain("T1:comment-analyzer-1 has no fixed decision of this round");
+    expect(reopened(again({ advisory_dispositions: [fixed(FINDING)] }), NAMED).kind).toBe("reopened");
+  });
+
+  it("does not take the fix an earlier round recorded", () => {
+    expect(refusal(again({ advisory_dispositions: [fixed(FINDING)] }, 1), NAMED).kind).toBe("advisory-fix-unrecorded");
+    expect(reopened(again({ advisory_dispositions: [fixed(FINDING), fixed(FINDING)] }, 1), NAMED).kind).toBe("reopened");
+  });
+
+  it("names every unrecorded advisory", () => {
+    const other = { ...ADVISORY, id: findingId("comment-analyzer-2"), claim: "another" };
+    const graph = again({ tasks: [
+      task("T1", 1, "implemented", { findings: [ADVISORY, other], critical_findings: [], advisory_findings: [ADVISORY.claim, other.claim] }),
+      task("T2", 1, "implemented"),
+    ] });
+    expect(refusal(graph, request({ grounds: ["--finding", "T1:comment-analyzer-1", "--finding", "T1:comment-analyzer-2"] })).message)
+      .toContain("T1:comment-analyzer-1, T1:comment-analyzer-2 have no fixed decision");
+  });
+
+  it("asks nothing where a critical is open, in the first round, or of a reopening for no Finding", () => {
+    const critical = { ...ADVISORY, id: findingId("code-reviewer-1"), severity: "critical" as const, claim: "broken" };
+    const open = again({ tasks: [
+      task("T1", 1, "implemented", { findings: [ADVISORY, critical], critical_findings: ["broken"], advisory_findings: [ADVISORY.claim] }),
+      task("T2", 1, "implemented"),
+    ] });
+    expect(reopened(open, NAMED).kind).toBe("reopened");
+    expect(reopened(paused(), NAMED).kind).toBe("reopened");
+    expect(reopened(again(), REQUEST).kind).toBe("reopened");
   });
 });
 

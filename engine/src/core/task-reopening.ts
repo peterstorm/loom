@@ -46,6 +46,7 @@ import { isFlagToken } from "./cli-flag-token";
 import { declaredAsGone } from "./declared-deletions";
 import { dispositionCountOf } from "./disposition-count";
 import { isDistillTask } from "./distill-task";
+import { advisoryDefault, fixedSince } from "./advisory-fix-round";
 import { nonEmpty, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import {
   commentsOnlyTargetScope,
@@ -117,6 +118,8 @@ export type TaskReopeningRefusalKind =
   | "findings-conflict"
   /** A `--finding` that is not open on its Task, or open Findings the request does not answer (ADR-0176). */
   | FindingGroundRefusal["kind"]
+  /** A `--finding` that is an advisory where advisories default to `deferred`, and not recorded `fixed` in this round (ADR-0190). */
+  | "advisory-fix-unrecorded"
   /** A `--needs tests` target that a tests-only Proof cannot judge (ADR-0093). */
   | "tests-only-distill-task"
   | "tests-only-contract-task"
@@ -316,6 +319,24 @@ function waveRefusal(reopenable: ReopenableWave, request: TaskReopeningRequest):
   return null;
 }
 
+/**
+ * The refusal for a reopening that would fix an advisory against its default,
+ * or null. In a later review round advisories default to `deferred`
+ * (ADR-0190), and only a `fixed` recorded in this round, which quotes the
+ * operator, says otherwise. A critical is never deferred.
+ */
+function unrecordedFixRefusal(graph: TaskGraph, wave: number, named: readonly ReopenedFinding[]): DomainResult<never, TaskReopeningRefusal> | null {
+  const standard = advisoryDefault(graph, wave);
+  if (standard.kind === "decide-each") return null;
+  const severityOf = ({ taskId, findingId }: ReopenedFinding) =>
+    graph.tasks.find(({ id }) => id === taskId)?.findings?.find(({ id }) => id === findingId)?.severity;
+  const unrecorded = named.filter((finding) =>
+    severityOf(finding) === "advisory" && !fixedSince(graph, reopenedFindingName(finding), standard.decidedFrom));
+  return unrecorded.length === 0 ? null : refuse("advisory-fix-unrecorded", `this is review round ${standard.round} of Wave ${wave} and no critical is open, ` +
+    `so advisories default to deferred, and ${findingNames(unrecorded)} ${unrecorded.length === 1 ? "has" : "have"} no fixed decision of this round; ` +
+    "defer each one, or record it fixed with the operator's quoted word (helper orchestration disposition) and reopen again");
+}
+
 /** The first target that cannot be reopened, in request order, or null. */
 function targetRefusal(graph: TaskGraph, request: TaskReopeningRequest): DomainResult<never, TaskReopeningRefusal> | null {
   for (const id of request.taskIds) {
@@ -439,8 +460,8 @@ function reopenScopes(
  * Reopen implemented Tasks of the active Wave for re-implementation, or
  * refuse with the exact precondition that failed: the shared Wave-reopening
  * precondition (`reopenableWave`), then this operation's own Wave and target
- * checks, then whether its named Tasks' open Findings are answered (ADR-0176),
- * then, under a scoped `--needs`, whether each named Task's Proof can be
+ * checks, then whether its named Tasks' open Findings are answered (ADR-0176)
+ * and each named advisory may be fixed in this review round (ADR-0190), then, under a scoped `--needs`, whether each named Task's Proof can be
  * scoped so. `observed` is what the shell read of each target's Review Basis
  * and worktree, for `--needs comments` only. Replaying a committed reopening
  * whose Tasks still await re-implementation changes nothing, and is answered
@@ -465,6 +486,8 @@ export function reopenImplementedTasks(
   if (refusal !== null) return refusal;
   const findings = judgeFindingGrounds(graph.tasks.filter(({ id }) => request.taskIds.some((named) => named === id)), request.grounds);
   if (!findings.ok) return findings;
+  const unrecorded = unrecordedFixRefusal(graph, request.wave, findings.value);
+  if (unrecorded !== null) return unrecorded;
   const scopes = reopenScopes(graph, request, observed);
   if (!scopes.ok) return scopes;
 

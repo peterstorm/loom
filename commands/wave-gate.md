@@ -165,6 +165,28 @@ still needs:
   (naming what resolved it) or `deferred` again. `fixed` is refused for it,
   because its source Task is never reviewed again.
 
+**A later review round defers by default** (ADR-0190). Fixing an advisory costs
+another round, and each round finds new remarks on the last one's fixes. So
+once a reopening of this Wave named a Finding and a fresh gate followed, and
+while the Wave has no open critical, record what is open as deferred with one
+`remaining` entry. The engine sends each advisory to the first pending Task of a
+later Wave that lists its file, else `after-run`. Tell the operator which
+advisories that defers, and name any you think is a real defect. Fix one only
+when they say so, and quote their words in its `instruction`:
+
+<!-- wire-example: advisory-disposition -->
+```bash
+bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration disposition <<'JSON'
+{"dispositions":[{"finding":"T3:code-reviewer-4","decision":"fixed","reason":"a real race","instruction":"yes, fix the race before we go on"}],"remaining":{"decision":"deferred","reason":"round 2: wording and fixture tidying"}}
+JSON
+```
+
+`fixed` without an `instruction` is refused in such a round, and so is
+`reopen-task --finding` for an advisory this round did not record `fixed`.
+Never write an `instruction` the operator did not give. In the first round, and
+while a critical is open, decide each advisory by name as above; `remaining` is
+refused there.
+
 A disposition lives on the TaskGraph, not in the run: it survives abandoning
 the run and reopening Tasks, and a decision from an earlier gate of the Wave
 keeps counting. The latest disposition of an advisory stands, and repeating one

@@ -21,6 +21,7 @@ import { buildFindingBrief } from "./review-panel";
 import { parseWaveRetryDiagnosticSection } from "./reviewer-retry";
 import { settleSpecCheck } from "./spec-check";
 import { deriveWaveAdvisoryDecisionRequest } from "./wave-gate-preparation";
+import { advisoryDefault } from "./advisory-fix-round";
 import { advisoryDecisionTasks, openAdvisories, type OpenAdvisoryReason } from "./advisory-disposition";
 import type { RegisteredWaveGateProgram } from "./wave-gate-program";
 import { runIssuance } from "./wave-review-carry-plan";
@@ -46,17 +47,23 @@ const OPEN_REASON_REMEDY: Readonly<Record<OpenAdvisoryReason, string>> = Object.
  * decision that closes it (`openAdvisories`). It reads the same advisory
  * derivation (`waveAdvisories`) as the request and the disposition operation,
  * so it names exactly the advisories the request issued and the operation
- * accepts, each with what it still needs.
+ * accepts, each with what it still needs, and in a later review round how to
+ * defer them all (ADR-0190).
  */
 export function waveAdvisoryApprovalRefusal(graph: TaskGraph, registration: RegisteredWaveGateProgram): string | null {
   const wave = registration.input.wave;
   if (wave === null) return "approval refused: the Wave Gate registration names no Wave";
   const open = openAdvisories(graph, wave);
   if (open.length === 0) return null;
+  const standard = advisoryDefault(graph, wave);
   return [
     `approval refused: ${open.length} advisor${open.length === 1 ? "y is" : "ies are"} still open; ` +
       "decide each with helper orchestration disposition, then approve:",
     ...open.map(({ advisory, reason }) => `  - ${advisory.identity}: ${OPEN_REASON_REMEDY[reason]}`),
+    ...(standard.kind === "decide-each" ? [] : [
+      `This is review round ${standard.round} of Wave ${wave} and no critical is open, so advisories default to deferred: ` +
+        'record all that are open with "remaining", or fix one with the operator\'s quoted word in "instruction".',
+    ]),
   ].join("\n");
 }
 
