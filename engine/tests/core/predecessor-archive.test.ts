@@ -8,7 +8,7 @@ import { sha256Bytes } from "../../src/core/digest";
 import { parseRequestId } from "../../src/core/orchestration-contract";
 import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import {
-  admitFrozenPredecessorArchive, expandGzipPredecessorArchive, parsePredecessorArchiveArguments, parsePredecessorArchiveRecord,
+  admitFrozenPredecessorArchive, expandGzipPredecessorArchive, parsePredecessorArchiveRecord,
   projectArchivedPredecessor, publishedPacketReference, serializePublishedPacketReference, verifyPredecessorArchiveBytes,
   type PredecessorArchiveRecord, type PredecessorArchiveRefusal, type PublishedPacketReference,
   type PublishedPacketFile, type ResolvePublishedPacket,
@@ -143,37 +143,6 @@ describe("predecessor archive codec: writer-side frozen admission", () => {
   });
 });
 
-describe("predecessor archive selection arguments", () => {
-  const regular = ["--packet", "/p.json", "--request", "request:a"];
-
-  it("passes regular arguments through when no archive is selected", () => {
-    expect(parsePredecessorArchiveArguments(regular)).toEqual({ ok: true, value: { regular, selection: { kind: "none" } } });
-  });
-
-  it("pairs --archive with an explicit purpose in either order", () => {
-    for (const args of [[...regular, "--archive", "predecessor-context:code-reviewer", "--archive-purpose", "v1-v2"],
-      ["--archive-purpose", "v1-v2", ...regular, "--archive", "predecessor-context:code-reviewer"]]) {
-      expect(parsePredecessorArchiveArguments(args)).toEqual({ ok: true, value: { regular,
-        selection: { kind: "archive", label: "predecessor-context:code-reviewer", purpose: "v1-v2" } } });
-    }
-  });
-
-  it.each([
-    ["a dangling value", [...regular, "--archive"], "--archive has no value"],
-    ["a duplicate archive", [...regular, "--archive", "a", "--archive", "b", "--archive-purpose", "v1-v2"], "--archive is given twice"],
-    ["a duplicate purpose", [...regular, "--archive", "a", "--archive-purpose", "v1-v2", "--archive-purpose", "v1-v2"], "--archive-purpose is given twice"],
-    ["an unpaired archive", [...regular, "--archive", "a"], "archive requires exact label and explicit --archive-purpose v1-v2 or standalone-successor"],
-    ["an unpaired purpose", [...regular, "--archive-purpose", "v1-v2"], "archive requires exact label and explicit --archive-purpose v1-v2 or standalone-successor"],
-    ["an unsupported purpose", [...regular, "--archive", "a", "--archive-purpose", "v3"], "archive requires exact label and explicit --archive-purpose v1-v2 or standalone-successor"],
-  ])("refuses %s", (_name, args, message) => {
-    expect(parsePredecessorArchiveArguments(args)).toEqual({ ok: false, error: { fault: "selection", message } });
-  });
-
-  it("leaves a regular flag without a value for the projection's own grammar to refuse", () => {
-    expect(parsePredecessorArchiveArguments([...regular, "--role"])).toEqual({ ok: true, value: { regular: [...regular, "--role"], selection: { kind: "none" } } });
-  });
-});
-
 describe("projectArchivedPredecessor: the reader's whole --archive path", () => {
   const ROLE = "code-reviewer";
   const LABEL = `predecessor-context:${ROLE}`;
@@ -212,8 +181,8 @@ describe("projectArchivedPredecessor: the reader's whole --archive path", () => 
   function successor(retained: string) {
     const packet = value(buildStandaloneReviewerContextPacketV3({ requestId: requestId("successor"), role: ROLE,
       requiredSkill: "review", fixedContext: [], variableContext: [section(LABEL, retained)] }));
-    const input: ContextProjectionInput = { path: "/runs/successor/contexts/successor.json", requestId: packet.requestId,
-      digest: packet.digest, digestFrom: "flag", role: ROLE, requiredSkill: "review", selection: { kind: "index", offset: 0, limit: 32 },
+    const input: ContextProjectionInput = { requestId: packet.requestId,
+      expected: { from: "flag", digest: packet.digest }, role: ROLE, requiredSkill: "review", selection: { kind: "index", offset: 0, limit: 32 },
       purpose: "standalone-successor" };
     return { outer: stored(packet), input };
   }
@@ -224,14 +193,14 @@ describe("projectArchivedPredecessor: the reader's whole --archive path", () => 
     const { outer, input } = successor(retained);
     const resolver = resolverOf(options.files ?? new Map([[PREDECESSOR_PATH, predecessorBytes]]), options.blobs);
     const result = projectArchivedPredecessor(outer, { ...input, ...options.input },
-      { kind: "archive", label: options.label ?? LABEL, purpose: options.purpose ?? "v1-v2" },
+      { label: options.label ?? LABEL, purpose: options.purpose ?? "v1-v2" },
       { bounds: BOUNDS, resolveReference: resolver.resolveReference });
     return { result, lookups: resolver.lookups };
   };
   const refusedWith = (outcome: ReturnType<typeof read>): ContextReadRefusal => refusal(outcome.result);
 
   it.each([["a published packet reference", reference()], ["an earlier inline gzip archive", gzipArchive()]])(
-    "expands %s to the predecessor packet's own projection under its retained identity", (_name, retained) => {
+    "expands %s to the predecessor packet's own projection", (_name, retained) => {
       expect(value(read(retained).result)).toMatchObject({ schemaVersion: 2, requestId: predecessor.requestId,
         digest: predecessor.digest, role: ROLE, requiredSkill: "review", sections: expect.arrayContaining([expect.objectContaining({ label: "prior-notes" })]) });
     });
@@ -251,15 +220,21 @@ describe("projectArchivedPredecessor: the reader's whole --archive path", () => 
     const asSuccessor = JSON.stringify(referenceRecord(priorBytes, PREDECESSOR_PATH, "standalone-successor"));
     expect(value(read(asSuccessor, { purpose: "standalone-successor", files }).result))
       .toMatchObject({ schemaVersion: 3, requestId: prior.requestId });
-    // The same v3 bytes under the v1-v2 decode purpose are refused, and the archive's purpose is what the agent appended.
+    // A reference that itself says v1-v2 is wrong about these bytes: no purpose the agent could append reads them.
     expect(refusedWith(read(JSON.stringify(referenceRecord(priorBytes, PREDECESSOR_PATH)), { files })))
-      .toEqual({ fault: "selection", message: "this is a successor packet, which is read only with the purpose standalone-successor" });
+      .toEqual({ fault: "packet", message: "the retained reference says v1-v2, but its packet is read only with standalone-successor" });
+    // An inline archive says no purpose, so there the agent's own flag is what was wrong, and is named (loom#511).
+    const inline = JSON.stringify(gzipRecord(priorBytes));
+    expect(refusedWith(read(inline))).toEqual({ fault: "selection", message: "this predecessor is read with --archive-purpose standalone-successor" });
+    expect(value(read(inline, { purpose: "standalone-successor" }).result)).toMatchObject({ schemaVersion: 3, requestId: prior.requestId });
+    expect(refusedWith(read(gzipArchive(), { purpose: "standalone-successor" })))
+      .toEqual({ fault: "selection", message: "this predecessor is read with --archive-purpose v1-v2" });
   });
 
   it.each([
-    ["an outer packet read without the successor purpose", reference(), { input: { purpose: undefined } },
+    ["an outer packet read without the successor purpose", reference(), { input: { purpose: "v1-v2" } },
       "this is a successor packet, which is read only with the purpose standalone-successor", "command"],
-    ["an outer packet that differs from the expected identity", reference(), { input: { digest: "0".repeat(64) } },
+    ["an outer packet that differs from the expected identity", reference(), { input: { expected: { from: "flag", digest: "0".repeat(64) } } },
       "the packet at --packet does not have the digest that --digest names", "command"],
     ["an absent label", reference(), { label: `${LABEL}:attempt-2` }, `the packet retains no predecessor ${LABEL}:attempt-2`, "selection"],
     ["a label outside the predecessor namespace", reference(), { label: "notes" }, "the packet retains no predecessor notes", "selection"],
@@ -286,13 +261,7 @@ describe("projectArchivedPredecessor: the reader's whole --archive path", () => 
     expect(refusedWith(read(retained))).toEqual({ fault: "packet", message });
   });
 
-  it("refuses a verified predecessor that lacks its retained identity, naming the first missing field", () => {
-    const anonymous = bytesOf(JSON.stringify({ requestId: "request:prior", digest: "d" }));
-    expect(refusedWith(read(JSON.stringify(referenceRecord(anonymous, PREDECESSOR_PATH)), { files: new Map([[PREDECESSOR_PATH, anonymous]]) })))
-      .toEqual({ fault: "packet", message: "archived predecessor packet lacks a string role" });
-  });
-
-  it("refuses a verified predecessor whose bytes are not an issued packet of its retained identity", () => {
+  it("refuses a verified predecessor whose bytes are not an issued packet", () => {
     const forged = bytesOf(JSON.stringify({ requestId: predecessor.requestId, digest: predecessor.digest, role: ROLE, requiredSkill: "review" }));
     expect(refusedWith(read(JSON.stringify(referenceRecord(forged, PREDECESSOR_PATH)), { files: new Map([[PREDECESSOR_PATH, forged]]) })))
       .toMatchObject({ fault: "packet", message: expect.stringMatching(/^packet integrity or supported contract check failed/) });
@@ -301,7 +270,7 @@ describe("projectArchivedPredecessor: the reader's whole --archive path", () => 
   it("names the outer projection's own integrity refusal, distinct from a wrong purpose", () => {
     const { outer, input } = successor(reference());
     const tampered = { ...(outer as Record<string, unknown>), role: "silent-failure-hunter" };
-    const result = projectArchivedPredecessor(tampered, input, { kind: "archive", label: LABEL, purpose: "v1-v2" },
+    const result = projectArchivedPredecessor(tampered, input, { label: LABEL, purpose: "v1-v2" },
       { bounds: BOUNDS, resolveReference: resolverOf(new Map()).resolveReference });
     expect(result).toMatchObject({ ok: false, error: { fault: "packet",
       message: expect.stringMatching(/^packet integrity or supported contract check failed/) } });
@@ -310,8 +279,8 @@ describe("projectArchivedPredecessor: the reader's whole --archive path", () => 
   it("refuses an archive of a packet that is no successor, and a selection the predecessor does not have", () => {
     const { input } = successor(reference());
     const legacy = projectArchivedPredecessor(JSON.parse(JSON.stringify(predecessor)),
-      { ...input, purpose: undefined, requestId: undefined, digest: predecessor.digest },
-      { kind: "archive", label: LABEL, purpose: "v1-v2" }, { bounds: BOUNDS, resolveReference: resolverOf(new Map()).resolveReference });
+      { ...input, purpose: "v1-v2", requestId: undefined, expected: { from: "flag", digest: predecessor.digest } },
+      { label: LABEL, purpose: "v1-v2" }, { bounds: BOUNDS, resolveReference: resolverOf(new Map()).resolveReference });
     expect(refusal(legacy)).toEqual({ fault: "selection", message: "only a successor packet retains predecessors, and this packet is not one" });
     expect(refusedWith(read(reference(), { input: { selection: { kind: "section", label: "absent", offset: 0, limit: 1 } } })))
       .toEqual({ fault: "selection", message: "the packet has no section absent; run the command without --section for the list" });
@@ -349,7 +318,7 @@ describe("projectArchivedPredecessor: the reader's whole --archive path", () => 
       const resolveReference: ResolvePublishedPacket = () => ({ ok: true, value: { fileBytes: storedBytes,
         readSectionBlob: (digest) => { reads.push(digest); return { ok: false, error: `blob ${digest} is unreadable` }; } } });
       const { outer, input } = successor(retained);
-      const result = projectArchivedPredecessor(outer, input, { kind: "archive", label: LABEL, purpose: "v1-v2" },
+      const result = projectArchivedPredecessor(outer, input, { label: LABEL, purpose: "v1-v2" },
         { bounds: BOUNDS, resolveReference });
       expect(result).toEqual({ ok: false, error: { fault: "packet", message: `blob ${reads[0]} is unreadable` } });
       expect(reads).toHaveLength(1);
@@ -360,7 +329,7 @@ describe("projectArchivedPredecessor: the reader's whole --archive path", () => 
       const resolveReference: ResolvePublishedPacket = () => ({ ok: true, value: { fileBytes: storedBytes,
         readSectionBlob: (digest) => { reads.push(digest); return { ok: true, value: null }; } } });
       const { outer, input } = successor(JSON.stringify({ ...referenceRecord(storedBytes, PREDECESSOR_PATH), digest: "0".repeat(64) }));
-      const result = projectArchivedPredecessor(outer, input, { kind: "archive", label: LABEL, purpose: "v1-v2" },
+      const result = projectArchivedPredecessor(outer, input, { label: LABEL, purpose: "v1-v2" },
         { bounds: BOUNDS, resolveReference });
       expect(result).toEqual({ ok: false, error: { fault: "packet", message: "archive bytes differ" } });
       expect(reads).toEqual([]);
@@ -387,7 +356,7 @@ describe("projectArchivedPredecessor: the reader's whole --archive path", () => 
     const outcome = read(reference(), {});
     const { outer, input } = successor(reference());
     const smuggled = projectArchivedPredecessor(outer, input,
-      { kind: "archive", label: LABEL, purpose: "v1-v2" }, { bounds: BOUNDS, resolveReference: () => ({ ok: true, value: inconsistent }) });
+      { label: LABEL, purpose: "v1-v2" }, { bounds: BOUNDS, resolveReference: () => ({ ok: true, value: inconsistent }) });
     expect(touched).toEqual([]);
     expect(value(smuggled)).toEqual(value(outcome.result));
     expect(value(smuggled)).toMatchObject({ requestId: predecessor.requestId });
