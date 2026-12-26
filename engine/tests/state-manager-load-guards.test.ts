@@ -999,6 +999,41 @@ describe("parseTaskGraph protected completion authority", () => {
       })).ok).toBe(false);
     }
   });
+
+  describe("a check marked as answered from an earlier pass (ADR-0194)", () => {
+    const projectCheck = (id: string) => ({
+      id, scope: "wave", executable: "bun", args: ["test"], cwd: ".", timeoutMs: 60_000, report: { kind: "not-required" },
+    });
+    const manifest = value(freezeVerificationManifest(new TextEncoder().encode(JSON.stringify({
+      schemaVersion: 2,
+      kind: "loom-verification-manifest",
+      checks: [{ ...projectCheck("project:declared"), unaffectedBy: ["docs"] }, projectCheck("project:undeclared")],
+    }))));
+    const graphReusing = (checkId: string) => {
+      const receipt = acceptedReceipt(manifest);
+      const checks = receipt.checks.map((check) => check.checkId === checkId ? { ...check, reusedFrom: "run.earlier" } : check);
+      return graph({
+        current_wave: 1,
+        active_wave_gate: activeWaveGate(),
+        verification_manifest: manifest,
+        active_wave_completion_suite: recomputeReceipt({ ...receipt, checks }),
+      });
+    };
+
+    it("loads when the check declares unaffectedBy", () => {
+      const parsed = parseTaskGraph(graphReusing("project:declared"));
+      expect(parsed.ok ? "" : parsed.error).toBe("");
+      if (!parsed.ok) return;
+      expect(parsed.value.active_wave_completion_suite?.checks)
+        .toContainEqual(expect.objectContaining({ checkId: "project:declared", reusedFrom: "run.earlier" }));
+    });
+
+    it.each(["loom:full-tier-lint", "project:undeclared"])("refuses %s, which declares none", (checkId) => {
+      expect(errorOf(graphReusing(checkId))).toBe(
+        `active_wave_completion_suite check ${checkId} is marked reused, but its manifest check declares no unaffectedBy`,
+      );
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

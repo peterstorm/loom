@@ -202,6 +202,7 @@ import { MAX_TASK_REOPENING_REASON_LENGTH, sweptDistillTaskIdsOf } from "./core/
 import { reopenedTaskIds, type ReopenedTaskIdsRefusal } from "./core/task-revalidation";
 import {
   isProtectedVerificationPath,
+  isReuseAllowed,
   parseAcceptedWaveCompletionReceipt,
   type AcceptedWaveCompletionReceipt,
 } from "./core/completion-suite";
@@ -3983,6 +3984,9 @@ function completionRosterConflict(
       : actual.outcome.report.kind === "produced" && actual.outcome.report.path === expected.reportPolicy.path;
     if (!reportMatches) {
       return `active_wave_completion_suite check ${actual.checkId} contradicts its manifest report policy`;
+    }
+    if (!isReuseAllowed(expected, actual)) {
+      return `active_wave_completion_suite check ${actual.checkId} is marked reused, but its manifest check declares no unaffectedBy`;
     }
   }
   return null;
