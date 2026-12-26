@@ -46,6 +46,7 @@ export function renderWaveDigest(digest: WaveFriction): string {
     ["tests-only reopening", "tests-only reopenings", digest.testsOnlyReopenings],
     ["comments-only reopening", "comments-only reopenings", digest.commentsOnlyReopenings],
     ["refactor reopening", "refactor reopenings", digest.refactorReopenings],
+    ["reopening widened", "reopenings widened", digest.widenedReopenings],
     ["Wave reopening", "Wave reopenings", digest.waveReopenings],
     ["plan edit", "plan edits", digest.planEdits],
     ["Forward Fix", "Forward Fixes", digest.forwardFixes],

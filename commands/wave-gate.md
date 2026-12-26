@@ -344,6 +344,13 @@ Finding and stuck on `red-then-green-unproven` is re-scoped in place with
 "<the Finding>"` (no `--runs-root`), keeping its attempt history and owed
 retry.
 
+When a scoped attempt shows that its Finding needs an implementation change
+the scope forbids (a tests-only attempt's new test exposes a real bug), widen
+the reopening before dispatching its retry: `rescope-reopening --wave <N>
+--task <task-id> --needs implementation --reason "<what the implementation
+must change>"` (ADR-0189). It spends no attempt. The retry is then a full
+re-implementation that owes red-then-green, and the failing test is its red.
+
 ## Reviewer evidence
 
 Reviewers return one JSON payload; the engine admits or retries it. A

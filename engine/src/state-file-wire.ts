@@ -129,11 +129,11 @@ import {
   type ReopenScopeKind,
   reopenProofScopeReopening,
   reopenScopeKind,
-  reopeningNeedsOf,
+  RESCOPE_NEEDS,
   type ReopenProofScope,
-  type RescopedReopenNeeds,
+  type RecordedReopenNeeds,
 } from "./core/reopen-scope";
-import { scopeGrantsOf, unpairedScopeGrant } from "./core/reopen-scope-standing";
+import { latestScopeOf, unpairedScopeGrant } from "./core/reopen-scope-standing";
 import { reopenedFindingName } from "./core/reopening-findings";
 import { parseDispositionCount } from "./core/disposition-count";
 import { classifyTaskFiles } from "./core/test-file-classification";
@@ -1338,15 +1338,18 @@ function parseTaskReopeningHistory(
 const PENDING_REOPENING_RESCOPE_FIELDS = ["schemaVersion", "kind", "wave", "taskId", "reopening", "needs", "reason"] as const;
 
 /**
- * One re-scope of a pending reopening to comments only (ADR-0149) or to a
- * refactor (ADR-0151): exact fields, a Task of its Wave, and a `reopening`
- * position whose audit is a reopening of that Wave that named the Task. A
- * re-scope grants the Task a scope; a grant after the first of its reopening
- * (a scoped reopening's own needs count as its first) replaces a scope that
- * ended, and a granted scope ends with the Task pending only by an
- * escalation of that reopening's own lineage, so each re-grant pairs with
- * one (`unpairedScopeGrant`, the rule `rescope-reopening` applies, ADR-0159).
- * The operation answers a repeat whose scope is in force without writing.
+ * One re-scope of a pending reopening to comments only (ADR-0149), to a
+ * refactor (ADR-0151) or to a full re-implementation (ADR-0189): exact fields,
+ * a Task of its Wave, and a `reopening` position whose audit is a reopening of
+ * that Wave that named the Task. A narrowing grants the Task a scope (a scoped
+ * reopening's own needs count as its first). A widening grants none and ends
+ * the grant directly before it, so there must be one. A grant that directly
+ * follows another replaces a scope that ended, and unless it was widened a
+ * granted scope ends with the Task pending only by an escalation of that
+ * reopening's own lineage, so each such re-grant pairs with one
+ * (`unpairedScopeGrant`, the rule `rescope-reopening` applies, ADR-0159).
+ * The operation answers a repeat of the latest re-scope, while what it did
+ * still stands, without writing.
  */
 function parsePendingReopeningRescope(
   raw: unknown,
@@ -1360,8 +1363,8 @@ function parsePendingReopeningRescope(
   const fieldsError = exactFieldsError(record, PENDING_REOPENING_RESCOPE_FIELDS, [], label);
   if (fieldsError !== null) return parseErr(fieldsError);
   if (record.schemaVersion !== 1 || record.kind !== "pending-reopening-rescoped") return parseErr(`${label} has invalid schema or kind`);
-  const needs = record.needs;
-  if (needs !== "comments" && needs !== "refactor") return parseErr(`${label}.needs must be "comments" or "refactor"`);
+  const needs = RESCOPE_NEEDS.find((known) => known === record.needs);
+  if (needs === undefined) return parseErr(`${label}.needs must be "implementation", "comments" or "refactor"`);
   const wave = parseIntegerBound(record.wave, `${label}.wave`, 1, "an integer >= 1 within the safe-integer range");
   if (!wave.ok) return parseErr(wave.error);
   const taskId = parseTaskIdAt(record.taskId, `${label}.taskId`);
@@ -1378,6 +1381,9 @@ function parsePendingReopeningRescope(
   }
   const reason = parseBoundedReason(record.reason, label);
   if (!reason.ok) return reason;
+  if (needs === "implementation" && latestScopeOf(audit, reopening.value, taskId.value, earlier).kind !== "granted") {
+    return parseErr(`${label} widens ${taskId.value}'s reopening ${reopening.value}, which had granted it no scope to end`);
+  }
   const parsed: PendingReopeningRescopeAudit = Object.freeze({
     schemaVersion: 1,
     kind: "pending-reopening-rescoped",
@@ -2950,8 +2956,8 @@ function settledReopenScope(
  * swept Distill Task) and backs the scope (a tests-only scope a `needs:
  * "tests"` audit; a comments-only or refactor one an audit that recorded its
  * needs, or one that `reopening_rescope_history` re-scoped to that needs
- * for this Task, ADR-0159), and its
- * file lists are exactly the frozen Test-File Classification of the Task's
+ * for this Task, ADR-0159), no later re-scope of that reopening replaced or
+ * widened it (ADR-0189), and its file lists are exactly the frozen Test-File Classification of the Task's
  * `file_list`. The first violation, or null.
  */
 function reopenScopeLinkError(
@@ -2999,20 +3005,24 @@ function scopeLinkError(
   rescopes: readonly PendingReopeningRescopeAudit[],
   manifest: FrozenVerificationManifest | undefined,
 ): string | null {
-  if (claimed.testsOnly !== undefined) return testsOnlyLinkError(parsed, claimed.testsOnly, audit, manifest);
+  if (latestScopeOf(audit, reopenProofScopeReopening(claimed), parsed.id, rescopes).kind === "widened") {
+    return " names a reopening that was widened to a full re-implementation for this Task, which ended the scope";
+  }
+  if (claimed.testsOnly !== undefined) return testsOnlyLinkError(parsed, claimed.testsOnly, audit, rescopes, manifest);
   if (claimed.commentsOnly !== undefined) return commentsOnlyLinkError(parsed, claimed.commentsOnly, audit, rescopes, manifest);
   return refactorLinkError(parsed, claimed.refactor, audit, rescopes, manifest);
 }
 
-/** Whether a reopening backs a scope that needs `needs`: it recorded those needs, or it was re-scoped to them for this Task (ADR-0159). */
+/** Whether a reopening backs a scope that needs `needs`: the last scope it gave this Task, by its own needs or a re-scope (ADR-0159), is that one. */
 function backsScope(
   audit: TaskReopeningAudit,
-  needs: RescopedReopenNeeds,
+  needs: RecordedReopenNeeds,
   reopening: number,
   taskId: string,
   rescopes: readonly PendingReopeningRescopeAudit[],
 ): boolean {
-  return scopeGrantsOf(audit, reopening, taskId, rescopes).includes(needs);
+  const latest = latestScopeOf(audit, reopening, taskId, rescopes);
+  return latest.kind === "granted" && latest.needs === needs;
 }
 
 /** A refactor scope's backing and classification check (ADR-0151), as a suffix of its label, or null. */
@@ -3037,9 +3047,10 @@ function testsOnlyLinkError(
   parsed: ParsedTask,
   claimed: TestsOnlyScope,
   audit: TaskReopeningAudit,
+  rescopes: readonly PendingReopeningRescopeAudit[],
   manifest: FrozenVerificationManifest | undefined,
 ): string | null {
-  if (reopeningNeedsOf(audit) !== "tests") return ` names a reopening that did not record needs "tests"`;
+  if (!backsScope(audit, "tests", claimed.reopening, parsed.id, rescopes)) return ` names a reopening that did not record needs "tests"`;
   const frozen = classifyTestsOnlyScope(parsed.file_list ?? [], manifest, claimed.reopening, declaredAsGone(parsed));
   return frozen.ok && canonicalStructuralEquals(frozen.value, claimed)
     ? null

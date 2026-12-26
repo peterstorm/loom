@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 215 docs incl. **186 ADRs** (index test-enforced) | — |
+| `docs/` | 216 docs incl. **187 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -718,6 +718,9 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   recovers a full reopening stuck on I6, or restores a refactor scope an escalation ended
   (ADR-0159), and the State File proves the scope by the audit or a re-scope that recorded
   `needs: "refactor"`, bounding re-grants by the Task's escalations.
+  `rescope-reopening --needs implementation` widens a scope in force to a full re-implementation
+  (ADR-0189): no attempt is spent, the audit is what ended the scope, and the State File refuses a
+  widening of no scope and a scope that outlives its widening.
 - **Red distill baseline (ADR-0177, loom#331 C5).** A Distill Task's `behaviour-preserved` is
   judged first by the code the pass started from: `judgeDistillBaseline` reads the epoch as the
   green-baseline judge does and fails the pass when its runs before the first scope write leave a
@@ -1353,7 +1356,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (186 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (187 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1759,7 +1762,8 @@ refutation-verifiers.ts — refutation panel verifier authority ·
 remediation-machine.ts — scope authority, exclusions, audit/stage/install lifecycle ·
 removals.ts — a Removal (symbol, string literal, Declared Deletion) travels with every file that references it, or a typed waiver for a named one (loom#346, loom#365, loom#373, ADR-0133, ADR-0143, ADR-0145) ·
 reopen-scope.ts — the Reopen Scope: what a Task Reopening says the Finding needs (ADR-0093) ·
-reopen-scope-standing.ts — how the scope a reopening granted a Task stands: none, in force, ended by escalation, or unaccounted, by the one rule that pairs each ended grant with an escalation of its reopening's lineage, which the State File applies too (ADR-0159) ·
+reopen-scope-standing.ts — how the scope a reopening granted a Task stands: none, in force, ended by escalation, or unaccounted, by the one rule that pairs each ended grant no widening ended with an escalation of its reopening's lineage, which the State File applies too (ADR-0159, ADR-0189) ·
+reopen-scope-end.ts — a Task without its reopen scope and the Proof it then owes, for a terminal settlement and a widening (ADR-0189) ·
 report-file-attribution.ts/report-run-root.ts — reported↔declared attribution; report root reading ·
 repository-path.ts — host-native path → canonical repo-relative ·
 request-attempt.ts — the Request Attempt Claim: which child answers one issued request attempt, and whether a spawn duplicates it (ADR-0119) ·

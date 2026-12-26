@@ -1,7 +1,7 @@
 /**
  * The pending Proof a Task owes as it stands, shared by a revalidation that
- * re-derives it, the end of attestation mode, an escalation that ends a reopen
- * scope and the red-window waiver. `rescope-task` and `rescope-reopening`
+ * re-derives it, the end of attestation mode, the end of a reopen scope (an
+ * escalation or a widening) and the red-window waiver. `rescope-task` and `rescope-reopening`
  * derive their own over the files and scope they are writing. Pure.
  */
 

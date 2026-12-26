@@ -35,6 +35,7 @@ import { compareStrings } from "./ordering";
 import { fail, type ParseResult } from "./parse-result";
 import { isRecord } from "./plain-record";
 import { changedBeyondComments, type CommentScopeFile } from "./reopen-scope";
+import { withoutReopenScope } from "./reopen-scope-end";
 import { parseCommentFingerprint, type CommentFingerprint } from "./reviewed-file";
 import { samePlanPath } from "./plan-path-match";
 import { environmentFault, type AttemptFault, type EnvironmentFault } from "./attempt-fault";
@@ -58,7 +59,6 @@ import { parseReviewPath, type ReviewPath } from "./review-packet";
 import { isUntouchedSkeleton } from "./skeleton/outcomes";
 import type { SkeletonRecord } from "./skeleton/types";
 import { proofArtifactChanges, taskArtifactScope } from "./task-artifact-expectation";
-import { pendingProofUnder } from "./task-pending-proof";
 import type { FrozenTestFiles } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 import { newWaveGate, reconcileWaveBlock } from "./wave-gate-model";
@@ -655,27 +655,6 @@ const RETIRED_ATTEMPT_BOUNDARY = Object.freeze({
   repository_baseline: undefined,
 });
 
-/**
- * The Task once its scoped lineage settled terminally (ADR-0093, ADR-0149,
- * ADR-0151): no scope, and, after an escalation, a fresh pending Proof derived
- * from the Task's policy, era and files, so it owes I6 unless the Task is a
- * Test-File Task, and `remediate` dispatches a full re-implementation instead
- * of a third scoped attempt. A Test-File Task instead gets its Test-File Task Proof
- * (ADR-0144), which is not a reopening's: it names no reopening and owes no
- * `implementation-files-unchanged`. The escalation receipt keeps what failed.
- */
-function withoutReopenScope(task: Task, scope: RedThenGreenScope): Task {
-  if (task.reopen_scope === undefined) return task;
-  const { reopen_scope: _ended, reopen_baseline: _endedBaseline, ...rest } = task;
-  if (task.status !== "pending") return rest;
-  return {
-    ...rest,
-    status: "pending",
-    proof: pendingProofUnder(rest, scope),
-    revalidation_required: true,
-  };
-}
-
 function transitionedTask(
   task: Task,
   transition: Exclude<ImplementationCompletionTransition, { kind: "ignored" }>,
@@ -685,7 +664,8 @@ function transitionedTask(
   const settled = settledTask(task, transition, facts);
   // A reopen scope lasts for the reopened lineage: a retry or an
   // infrastructure block keeps it, so attempt 2 is judged under the same
-  // scope and measured from the same baseline.
+  // scope and measured from the same baseline. An escalation ends it, so
+  // `remediate` dispatches a full re-implementation, not a third scoped attempt.
   return transition.kind === "implemented" || transition.kind === "escalation-required"
     ? withoutReopenScope(settled, scope)
     : settled;

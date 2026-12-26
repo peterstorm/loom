@@ -28,7 +28,7 @@ export function renderRefactorWriteRefusal(refusal: RefactorWriteRefusal, contex
     `Green is a trusted run in which ${TESTCASE_GREEN} Once that run is recorded, this write is admitted.`,
     ...(refusal.untrustedRunSeen ? [uncountedRuns(trustedRun)] : []),
     "If your tests are red against the current code, the Finding is not a behaviour-preserving change: do not make them pass " +
-      "from here. Say so in your final report, so the Task is reopened for a full re-implementation.",
+      "from here. Say so in your final report, so the reopening is widened to a full re-implementation.",
   ].join("\n");
 }
 

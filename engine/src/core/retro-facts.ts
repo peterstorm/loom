@@ -14,7 +14,7 @@
 import { standingDispositions } from "./advisory-disposition";
 import type { AdvisoryDecision } from "./advisory-disposition-shape";
 import { isDistillTask } from "./distill-task";
-import { reopeningNeedsOf, type RecordedReopenNeeds, type RescopedReopenNeeds } from "./reopen-scope";
+import { reopeningNeedsOf, type RecordedReopenNeeds, type RescopeNeeds } from "./reopen-scope";
 import { recordedReclaimOf, type RecordedReclaim } from "./reclaim-reason";
 import { receiptFaultOf } from "./attempt-fault";
 import { environmentEscalationCount } from "./environment-block-cap";
@@ -56,6 +56,8 @@ export type TaskFriction = Readonly<{
   commentsOnlyReopenings: number;
   /** Of those, the reopenings for a refactor, named so or re-scoped to it (ADR-0151). */
   refactorReopenings: number;
+  /** Times a scoped reopening was widened to a full re-implementation (ADR-0189). */
+  widenedReopenings: number;
   /** Audited plan edits of it: re-scopes and added dependencies. */
   planEdits: number;
   /** The Forward Fix Tasks that held it, in audit order (a retired operation an older run may carry, ADR-0086). */
@@ -89,6 +91,8 @@ export type WaveFriction = Readonly<{
   commentsOnlyReopenings: number;
   /** Of those, the reopenings for a refactor, named so or re-scoped to it (ADR-0151). */
   refactorReopenings: number;
+  /** Times a scoped reopening was widened to a full re-implementation (ADR-0189). */
+  widenedReopenings: number;
   forwardFixes: number;
   forwardFixWithdrawals: number;
   planEdits: number;
@@ -126,7 +130,7 @@ function taskFriction(graph: TaskGraph, task: Task): TaskFriction {
   const failureKinds = [...new Set(receipts.flatMap((receipt) => receipt.failureKinds))].sort();
   const reopenings = (needs?: RecordedReopenNeeds): number => count(graph.task_reopening_history, (audit) =>
     audit.reopenedTaskIds.some((id) => id === task.id) && (needs === undefined || reopeningNeedsOf(audit) === needs));
-  const rescopes = (needs: RescopedReopenNeeds): number => count(graph.reopening_rescope_history, (rescope) =>
+  const rescopes = (needs: RescopeNeeds): number => count(graph.reopening_rescope_history, (rescope) =>
     rescope.taskId === task.id && rescope.needs === needs);
   return freeze({
     taskId: task.id,
@@ -148,6 +152,7 @@ function taskFriction(graph: TaskGraph, task: Task): TaskFriction {
     testsOnlyReopenings: reopenings("tests"),
     commentsOnlyReopenings: reopenings("comments") + rescopes("comments"),
     refactorReopenings: reopenings("refactor") + rescopes("refactor"),
+    widenedReopenings: rescopes("implementation"),
     planEdits: count(graph.wave_plan_edits, (edit) => edit.taskId === task.id),
     heldByForwardFixes: freeze((graph.forward_fix_history ?? [])
       .filter((audit) => audit.heldTaskIds.some((id) => id === task.id))
@@ -205,7 +210,7 @@ export function waveFriction(graph: TaskGraph, wave: number): WaveFriction {
     count(items, (item) => item.wave === wave);
   const waveReopenings = (needs: RecordedReopenNeeds): number =>
     count(graph.task_reopening_history, (audit) => audit.wave === wave && reopeningNeedsOf(audit) === needs);
-  const waveRescopes = (needs: RescopedReopenNeeds): number =>
+  const waveRescopes = (needs: RescopeNeeds): number =>
     count(graph.reopening_rescope_history, (rescope) => rescope.wave === wave && rescope.needs === needs);
   const active = graph.active_wave_gate;
   return freeze({
@@ -225,6 +230,7 @@ export function waveFriction(graph: TaskGraph, wave: number): WaveFriction {
     testsOnlyReopenings: waveReopenings("tests"),
     commentsOnlyReopenings: waveReopenings("comments") + waveRescopes("comments"),
     refactorReopenings: waveReopenings("refactor") + waveRescopes("refactor"),
+    widenedReopenings: waveRescopes("implementation"),
     forwardFixes: ofWave(graph.forward_fix_history),
     forwardFixWithdrawals: count(graph.forward_fix_withdrawals, ({ audit }) => audit.wave === wave),
     planEdits: ofWave(graph.wave_plan_edits),

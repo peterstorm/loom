@@ -5,7 +5,9 @@
  * ended when the lineage escalated and was remediated) to comments only, when
  * the Finding it fixes touched only a comment, or to a refactor, when it asked
  * for a behaviour-preserving change. Its attempt then owes the scope's Proof,
- * not the I6 order neither fix can show.
+ * not the I6 order neither fix can show. Or widen a Task still under a scope
+ * to a full re-implementation, when its work shows the Finding needs one
+ * (ADR-0189).
  *
  * A thin shell over the pure `rescopePendingReopening`: under the quiescence
  * protocol (`updateQuiescentGraph`), inside the one locked update, read (for
@@ -18,9 +20,11 @@ import { observeTaskGraphProjectBoundary } from "../../config";
 import {
   parseReopeningRescopeArgs,
   rescopePendingReopening,
+  wideningReport,
   type ReopeningRescope,
   type ReopeningRescopeRefusal,
 } from "../../core/reopening-rescope";
+import type { RescopeNeeds } from "../../core/reopen-scope";
 import type { HookResult } from "../../types";
 import { resolveBaseDirectory } from "../../utils/no-follow-fs";
 import { observeCommentScope } from "./comment-scope-observation";
@@ -36,9 +40,14 @@ class RescopeRefused extends Error {
   }
 }
 
+const RESCOPED_TO: Readonly<Record<RescopeNeeds, string>> = Object.freeze({
+  comments: "comments only", refactor: "a refactor", implementation: "a full re-implementation",
+});
+
 function outcomeMessage(outcome: ReopeningRescope): string {
+  if (outcome.kind === "widened") return `${wideningReport(outcome)}\n`;
   const { wave, taskId, reopening, needs } = outcome.audit;
-  const scopeName = needs === "comments" ? "comments only" : "a refactor";
+  const scopeName = RESCOPED_TO[needs];
   if (outcome.kind === "already-rescoped") {
     return `Wave ${wave}: ${taskId}'s reopening ${reopening} is already re-scoped to ${scopeName}; nothing changed.\n`;
   }
@@ -67,7 +76,7 @@ export function createRescopeReopeningOperation(
           : observeCommentScope(task, request.value.runsRoot, resolveBaseDirectory(observeTaskGraphProjectBoundary(statePath).root));
         const decided = rescopePendingReopening(locked, request.value, observation);
         if (!decided.ok) throw new RescopeRefused(decided.error);
-        return { state: decided.value.kind === "rescoped" ? decided.value.graph : locked, value: decided.value };
+        return { state: decided.value.kind === "already-rescoped" ? locked : decided.value.graph, value: decided.value };
       });
       if (!outcome.ok) return { kind: "error", message: outcome.error };
       process.stdout.write(`${JSON.stringify(outcome.value.audit, null, 2)}\n`);

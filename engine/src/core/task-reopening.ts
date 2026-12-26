@@ -160,7 +160,8 @@ const parseNeeds = (raw: string): ReopenNeeds | undefined => REOPEN_NEEDS.find((
  * Review Basis from its Run Directory, and refused beside any other needs.
  * Shared with `rescope-reopening`'s parse.
  */
-export function needsRequest(needs: ReopenNeeds, runsRoot: string | undefined): DomainResult<ReopeningNeedsRequest, string> {
+export function needsRequest<N extends Exclude<ReopenNeeds, "comments">>(needs: N | "comments", runsRoot: string | undefined): DomainResult<
+  Readonly<{ needs: "comments"; runsRoot: string }> | Readonly<{ needs: N; runsRoot?: never }>, string> {
   if (needs === "comments") {
     return runsRoot === undefined
       ? freeze({ ok: false as const, error: "--needs comments reads the Review Basis from its Run Directory, so name the Wave Gate runs root with --runs-root" })
@@ -272,7 +273,9 @@ function repeatOutcome(
   const recorded = reopeningNeedsOf(repeated);
   if (recorded !== request.needs) {
     return refuse("needs-conflict", `${repeated.reopenedTaskIds.join(", ")} already await the reopening that named ` +
-      `--needs ${recorded}; a reopening names one scope, so let that attempt settle (or escalate) before reopening for ${request.needs}`);
+      `--needs ${recorded}; a reopening names one scope, so ${request.needs === "implementation"
+        ? "widen a pending Task's with helper orchestration rescope-reopening --needs implementation"
+        : `let that attempt settle (or escalate) before reopening for ${request.needs}`}`);
   }
   const requested = namedFindings(request.grounds);
   if (!sameReopenedFindings(repeated.findings ?? [], requested)) {

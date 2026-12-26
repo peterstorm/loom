@@ -108,9 +108,20 @@ bun {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
 
 The attempt then owes a trusted green run of the Task's test files before its first write to an implementation file, at least one changed implementation file, and passing tests; no red-then-green, no new test. Its attempt history and owed retry are kept. It takes no `--runs-root`, and refuses while a Wave Gate run, reservation, attempt or subagent is live, for an escalated Task (`remediate` it), and for a Task with no test file or no implementation file of its own. Repeating it changes nothing. Then dispatch the retry from its brief. For such a Finding on an `implemented` Task, reopen with `--needs refactor` from the start. If the tests are red before the change, it is not a refactor: let the full re-implementation run. The full contract is in `docs/reference/recovery.md` (Re-scoping a pending full reopening to a refactor).
 
+## A scoped reopening needs an implementation change
+
+A Task reopened with `--needs tests`, `comments` or `refactor` settles `retry-required`, and its report says that the Finding needs a change the scope forbids (a new test exposed a real bug, say). Do not dispatch the retry under the same scope: it cannot succeed either. With the user's approval, widen the reopening:
+
+```bash
+bun {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
+  --wave <N> --task <task-id> --needs implementation --reason "<what the implementation must change>"
+```
+
+It spends no attempt and keeps the attempt history and the owed retry, which is now a full re-implementation that owes red-then-green. A test the attempt left failing is its red. When the command names implementation files the attempt changed already, follow what it says about the red before you dispatch. Then dispatch the retry from its brief. The full contract is in `docs/reference/recovery.md` (Widening a scoped reopening).
+
 ## A scoped reopening escalated
 
-An escalation ends a `--needs comments`, `--needs refactor` or `--needs tests` scope: after `remediate`, the Task's fresh attempt is a full re-implementation that owes red-then-green, and a comment fix or a refactor will fail it again. The status escalation reason and `remediate`'s output say when this applies and print the command that restores the scope. With the user's approval, run `remediate`, then, before dispatching, `rescope-reopening --wave <N> --task <task-id> --needs <comments|refactor> [--runs-root <dir>] --reason "<the Finding>"`, usually with the needs the reopening recorded; another is accepted if the Finding now needs it. It keeps every check above, including the comments Review Basis comparison. A tests-only scope is not restorable this way: let the full re-implementation settle, then reopen it with `--needs tests`. A Task that carries no scope although its reopening granted one, with no escalation to account for it, is refused (`reopening-scoped`), and status and `remediate` say so: let it settle, then reopen it instead.
+An escalation ends a `--needs comments`, `--needs refactor` or `--needs tests` scope: after `remediate`, the Task's fresh attempt is a full re-implementation that owes red-then-green, and a comment fix or a refactor will fail it again. The status escalation reason and `remediate`'s output say when this applies and print the command that restores the scope. With the user's approval, run `remediate`, then, before dispatching, `rescope-reopening --wave <N> --task <task-id> --needs <comments|refactor> [--runs-root <dir>] --reason "<the Finding>"`, usually with the needs the reopening recorded; another is accepted if the Finding now needs it. It keeps every check above, including the comments Review Basis comparison. A tests-only scope is not restorable this way: let the full re-implementation settle, then reopen it with `--needs tests`. A Task that carries no scope although its reopening granted one, with neither a widening nor an escalation to account for it, is refused (`reopening-scoped`), and status and `remediate` say so: let it settle, then reopen it instead.
 
 ## One Task of the Wave must run after another
 

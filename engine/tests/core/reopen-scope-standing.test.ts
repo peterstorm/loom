@@ -7,7 +7,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { ImplementationAttemptSettlementReceipt } from "../../src/core/implementation-completion";
-import { parseReopenScope, type RecordedReopenNeeds } from "../../src/core/reopen-scope";
+import { parseReopenScope, type RecordedReopenNeeds, type RescopeNeeds } from "../../src/core/reopen-scope";
 import {
   endedScopeHint,
   reopenScopeStanding,
@@ -44,7 +44,7 @@ const reopening = (named: readonly string[], needs?: RecordedReopenNeeds, swept:
 };
 
 /** A re-scope of reopening `at` for T1 to `needs`. */
-const rescope = (at: number, needs: "comments" | "refactor" = "refactor"): PendingReopeningRescopeAudit =>
+const rescope = (at: number, needs: RescopeNeeds = "refactor"): PendingReopeningRescopeAudit =>
   ({ schemaVersion: 1, kind: "pending-reopening-rescoped", wave: 1, taskId: id("T1"), reopening: at, needs, reason: "the Finding" });
 
 const T1 = (history: readonly Transition[], extra: Readonly<Record<string, unknown>> = {}) =>
@@ -82,6 +82,16 @@ describe("reopenScopeStanding", () => {
       kind: "unaccounted", reopening: 0, needs: "refactor", grants: 2, escalations: 1,
     });
     expect(standing(graph, ["implemented", "retry-required", "escalation-required", "escalation-remediated", "retry-required", "escalation-required"]))
+      .toEqual({ kind: "ended-by-escalation", reopening: 0, needs: "refactor" });
+  });
+
+  it("is full once the last grant was widened, and still pairs an earlier grant with an escalation (ADR-0189)", () => {
+    const widened = { task_reopening_history: [reopening(["T1"], "tests")], reopening_rescope_history: [rescope(0, "implementation")] };
+    expect(standing(widened, ["implemented"])).toEqual({ kind: "full", reopening: 0 });
+    // Narrowed after the widening: only the narrowing is left to be ended by an escalation.
+    const narrowed = { ...widened, reopening_rescope_history: [rescope(0, "implementation"), rescope(0)] };
+    expect(standing(narrowed, ["implemented"])).toEqual({ kind: "unaccounted", reopening: 0, needs: "refactor", grants: 1, escalations: 0 });
+    expect(standing(narrowed, ["implemented", "retry-required", "escalation-required"]))
       .toEqual({ kind: "ended-by-escalation", reopening: 0, needs: "refactor" });
   });
 
@@ -139,6 +149,17 @@ describe("unpairedScopeGrant: one rule for the standing and the State File", () 
       .toEqual({ reopening: 1, needs: "refactor", grants: 3, escalations: 1 });
   });
 
+  it("asks an escalation of a replaced grant, never of a widened one (ADR-0189)", () => {
+    const reopened = [reopening(["T1"], "comments")];
+    const after = (...needs: readonly RescopeNeeds[]) =>
+      unpairedScopeGrant({ task_reopening_history: reopened, reopening_rescope_history: needs.map((each) => rescope(0, each)) }, T1([]), "re-grants");
+    expect(after("implementation")).toBeNull();
+    expect(after("implementation", "refactor")).toBeNull();
+    expect(after("implementation", "refactor", "implementation", "comments")).toBeNull();
+    // The widening ends the second grant; the first was replaced directly, so an escalation must have ended it.
+    expect(after("refactor", "implementation")).toEqual({ reopening: 0, needs: "comments", grants: 1, escalations: 0 });
+  });
+
   it("never refuses a reopening whose grants need no escalation, receipts or not", () => {
     const graph = { task_reopening_history: [reopening(["T1"], "comments"), reopening(["T1"]), reopening(["T1"], "tests")] };
     expect(unpairedScopeGrant(graph, T1([]), "re-grants")).toBeNull();
@@ -188,7 +209,7 @@ describe("the ended-scope hint and the command it prints", () => {
     const requests = fc.record({
       wave: fc.integer({ min: 1, max: 999 }),
       task: fc.stringMatching(/^T[1-9][0-9]{0,3}$/),
-      needs: fc.constantFrom("comments", "refactor"),
+      needs: fc.constantFrom("comments", "refactor", "implementation"),
       runsRoot: word,
       reason: word,
     }).map(({ wave, task, needs, runsRoot, reason }) => value(parseReopeningRescopeArgs([

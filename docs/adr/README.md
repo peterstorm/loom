@@ -201,3 +201,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0186](ADR-0186-agy-runs-implementers.md) | `agy` runs implementers | Accepted (2026-12-26) | amends ADR-0184 |
 | [ADR-0187](ADR-0187-a-refused-packet-read-says-whose-fault-it-is.md) | A refused packet read says whose fault it is | Accepted (2026-12-26) | closes loom#508; amends ADR-0022 |
 | [ADR-0188](ADR-0188-a-task-leaves-attestation-with-the-policy-it-entered-with.md) | A Task leaves attestation with the policy it entered with | Accepted (2026-12-26) | closes loom#396; amends ADR-0081, ADR-0086 |
+| [ADR-0189](ADR-0189-a-scoped-reopening-widens-without-spending-an-attempt.md) | A scoped reopening widens without spending an attempt | Accepted (2026-12-26) | closes loom#395; amends ADR-0093, ADR-0149, ADR-0151, ADR-0159 |

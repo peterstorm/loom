@@ -16,7 +16,7 @@ import type {
 import type { ImplementationAttemptContext } from "./core/implementation-retry";
 import type { StoredVerificationPolicy } from "./core/verification-policy";
 import type { DeclaredArtifactBaseline } from "./core/artifact-baseline";
-import type { RecordedReopenNeeds, ReopenScope, RescopedReopenNeeds } from "./core/reopen-scope";
+import type { RecordedReopenNeeds, ReopenScope, RescopeNeeds } from "./core/reopen-scope";
 import type { IssuedReviewPacketRegistration } from "./core/review-packet";
 import type {
   AcceptedWaveCompletionReceipt,
@@ -602,7 +602,8 @@ interface TaskCommonMetadataBase {
    * tests; neither owes an I6 order. Absent is a full re-implementation.
    * Load-locked to its Proof's obligations, to that audit (or its re-scope)
    * and to the frozen classification; cleared when the reopened lineage
-   * settles implemented or escalated.
+   * settles implemented or escalated, or when the operator widens the
+   * reopening (ADR-0189).
    */
   readonly reopen_scope?: ReopenScope;
   /**
@@ -893,18 +894,20 @@ export type TaskReopeningAudit = Readonly<{
  * full re-implementation (its reopening granted no scope, or the scope it
  * granted ended by escalation, ADR-0159), that the operator re-scoped to
  * comments only (ADR-0149) or to a refactor (ADR-0151) (`helper orchestration
- * rescope-reopening`). It names the reopening it narrows by its position in
- * `task_reopening_history`, which stays as it was: the reopening happened, and
- * this audit is what lets the Task's scoped `reopen_scope` cite it. */
+ * rescope-reopening`), or one still scoped that the operator widened to a full
+ * re-implementation (ADR-0189). It names the reopening it re-scopes by its
+ * position in `task_reopening_history`, which stays as it was: the reopening
+ * happened, and this audit is what lets the Task's scoped `reopen_scope` cite
+ * it, or accounts for the scope a widening ended. */
 export type PendingReopeningRescopeAudit = Readonly<{
   schemaVersion: 1;
   kind: "pending-reopening-rescoped";
   wave: number;
   taskId: TaskId;
-  /** The `task_reopening_history` position of the reopening narrowed. */
+  /** The `task_reopening_history` position of the reopening re-scoped. */
   reopening: number;
-  /** The scope the pending reopening was narrowed to. */
-  needs: RescopedReopenNeeds;
+  /** The scope the pending reopening was narrowed to; `implementation` ended the scope in force. */
+  needs: RescopeNeeds;
   /** The operator's non-blank reason, at most 512 characters. */
   reason: string;
 }>;
@@ -1734,10 +1737,11 @@ export interface TaskGraph {
    *  for re-implementation (`helper orchestration reopen-task`). Dropped by
    *  re-population. */
   readonly task_reopening_history?: readonly TaskReopeningAudit[];
-  /** Append-only audit of pending reopenings the operator re-scoped to
-   *  comments only or a refactor (`helper orchestration rescope-reopening`,
-   *  ADR-0149, ADR-0151, ADR-0159).
-   *  Dropped by re-population with the reopenings it narrows. */
+  /** Append-only audit of pending reopenings the operator re-scoped
+   *  (`helper orchestration rescope-reopening`): narrowed to comments only or
+   *  a refactor (ADR-0149, ADR-0151, ADR-0159), or widened to a full
+   *  re-implementation, which ends a scope and grants none (ADR-0189).
+   *  Dropped by re-population with the reopenings it re-scopes. */
   readonly reopening_rescope_history?: readonly PendingReopeningRescopeAudit[];
   /** Append-only audit of Forward Fix Tasks appended to the active Wave by the
    *  retired add-forward-fix (ADR-0086; read, never written); each audit holds

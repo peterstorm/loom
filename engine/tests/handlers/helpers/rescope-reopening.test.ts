@@ -17,8 +17,23 @@ import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { writeStateFile } from "../../fixtures/contract-status-fixtures";
 import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import { graphFixture, siblingTaskFixture } from "../../fixtures/task-lifecycle";
-import { byId, reopeningGraph, reopeningOperations, reopenRequest } from "../../fixtures/scoped-reopening";
+import { operatorManifest } from "../../fixtures/i6-runner-manifest";
+import { value } from "../../fixtures/parse-result";
+import {
+  attemptedReopening,
+  byId,
+  FILES,
+  IMPL,
+  NEW_TESTS_WAIVED,
+  REOPENED,
+  reopeningGraph,
+  reopeningOperations,
+  reopenRequest,
+  satisfiedUnder,
+} from "../../fixtures/scoped-reopening";
+import { i6PlanTask } from "../../fixtures/i6-plan-task";
 import { parseTaskGraph } from "../../../src/state-file-wire";
+import type { TaskGraph } from "../../../src/types";
 
 const savedStatePath = process.env.LOOM_STATE_PATH;
 const temporary: string[] = [];
@@ -97,6 +112,60 @@ describe("rescope-reopening: what it refuses without touching state", () => {
     if (!parsed.ok) throw new Error(parsed.error);
     expect(byId(parsed.value, "T1").reopen_scope).toMatchObject({ needs: "refactor", reopening: 0 });
     expect(parsed.value.reopening_rescope_history).toMatchObject([{ needs: "refactor", taskId: "T1", reopening: 0 }]);
+  });
+
+  describe("a widening to a full re-implementation (ADR-0189)", () => {
+    const WIDEN = ["--wave", "1", "--task", "T1", "--needs", "implementation", "--reason", "the test shows a real bug"] as const;
+    /** Run the widening twice over `state`: what each printed, and the State File after each. */
+    async function widenedTwice(state: TaskGraph) {
+      const root = canonicalTempDir("loom-widen-reopening-");
+      temporary.push(root);
+      const statePath = writeStateFile(root, JSON.stringify(state));
+      process.env.LOOM_STATE_PATH = statePath;
+      const run = async () => {
+        const written: string[] = [];
+        const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => written.push(String(chunk)) > 0);
+        expect(await createRescopeReopeningOperation(quiescentActivity)(WIDEN)).toEqual({ kind: "allow" });
+        stdout.mockRestore();
+        return { report: written.join(""), stored: readFileSync(statePath, "utf8") };
+      };
+      return { first: await run(), second: await run() };
+    }
+    const reopened = (manifest?: TaskGraph["verification_manifest"]) => reopeningOperations(reopenRequest("tests", ["T1"], "advisory-3"))
+      .committed(reopeningGraph(undefined, manifest === undefined ? {} : { verification_manifest: manifest }));
+
+    it("commits it, says what the next attempt owes and starts from, and answers a repeat without a write", async () => {
+      const { first, second } = await widenedTwice(reopened());
+      expect(first.report).toContain(
+        "Wave 1: T1's tests-only reopening 0 is widened to a full re-implementation. Its next attempt may change every file of its file list and owes ",
+      );
+      expect(first.report).toMatch(/owes [^.]*new-tests[^.]*red-then-green[^.]*\. It runs a failing test before its first implementation write\. Its attempt history/);
+      expect(first.report).not.toContain("starts green");
+      const parsed = value(parseTaskGraph(JSON.parse(first.stored)));
+      expect(byId(parsed, "T1").reopen_scope).toBeUndefined();
+      expect(parsed.reopening_rescope_history).toMatchObject([{ needs: "implementation", taskId: "T1", reopening: 0 }]);
+      expect(second.report).toContain("T1's reopening 0 is already re-scoped to a full re-implementation; nothing changed.");
+      expect(second.stored).toBe(first.stored);
+    });
+
+    it("speaks of no red to a Task whose policy waives new tests", async () => {
+      const waived = reopeningGraph([i6PlanTask("T1", 1, FILES, {
+        status: "implemented", verification_policy: NEW_TESTS_WAIVED, review_status: "passed", proof: satisfiedUnder(NEW_TESTS_WAIVED, FILES),
+      })]);
+      const scoped = reopeningOperations(reopenRequest("tests", ["T1"], "advisory-3")).committed(waived);
+      const { first } = await widenedTwice(attemptedReopening(scoped, 1, REOPENED, { ...REOPENED, [IMPL]: "4" }).state);
+      expect(first.report).toMatch(/owes [a-z, -]+\. Its attempt history, failure and owed retry are kept\./);
+      expect(first.report).not.toMatch(/\bred\b/);
+    });
+
+    it("says what a red takes once the scoped attempt changed the implementation, by where that change lives", async () => {
+      const changed = (state: TaskGraph) => attemptedReopening(state, 1, REOPENED, { ...REOPENED, [IMPL]: "4" }).state;
+      const started = "Its last attempt already changed src/order.ts, so a test of that change starts green and shows no red: " +
+        "have the next attempt add a test that fails against the changed code";
+      expect((await widenedTwice(changed(reopened()))).first.report).toContain(`${started}, or undo that change before you dispatch.`);
+      const isolated = operatorManifest({ schemaVersion: 2, attemptWorktrees: { use: "on", ignoredFiles: [] } });
+      expect((await widenedTwice(changed(reopened(isolated)))).first.report).toContain(`${started}. Its attempt history`);
+    });
   });
 
   it("reports a decided refusal by kind, with its remedy, and writes nothing", async () => {
