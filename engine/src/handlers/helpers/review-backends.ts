@@ -19,7 +19,7 @@ import { registeredWorktrees } from "../../orchestration/main-tree-copy";
 import { openRegisteredRunDirectory } from "../../orchestration/run-directory-handle";
 import { readRunReviews } from "../../orchestration/run-reviews";
 import { hasFlag, parseSingleValueFlags } from "./cli-args";
-import { readReviewRunAuthority } from "./programs/review-run-authority";
+import { readReviewRunAuthority } from "./programs";
 
 export const REVIEW_BACKENDS_USAGE = "Usage: helper review-backends [--repo <directory>] [--json]";
 

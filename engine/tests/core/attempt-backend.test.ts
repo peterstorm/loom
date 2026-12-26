@@ -33,6 +33,13 @@ describe("piAttemptBackend", () => {
     expect(piAttemptBackend(launched, [assistant()])).toEqual(expected);
   });
 
+  it("runs nothing of a transcript nobody has judged yet: a getter names no model", () => {
+    const trap = (field: string) => Object.defineProperty(assistant("openai-codex", "gpt-6-luna"), field, { get: () => { throw new Error("ran"); } });
+    const list = Object.defineProperty([assistant("openai-codex", "gpt-6-luna")], 0, { get: () => { throw new Error("ran"); } });
+    expect(piAttemptBackend("local/planned", list)).toEqual(known("local", "planned"));
+    for (const field of ["role", "provider", "model"]) expect(piAttemptBackend("local/planned", [trap(field)])).toEqual(known("local", "planned"));
+  });
+
   it.each([undefined, null, 7, "", "bare", "/model", "provider/", "a b/c", "a/b\u0007", `a/${"m".repeat(300)}`])("does not guess from %j", (launched) => {
     expect(piAttemptBackend(launched, "not messages")).toEqual({ kind: "unknown", reason: "the launcher named no model" });
   });

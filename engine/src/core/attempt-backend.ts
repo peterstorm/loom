@@ -16,6 +16,7 @@
 
 import { match } from "ts-pattern";
 import { sha256Hex } from "./digest";
+import { safeArray } from "./exact-data";
 import { isRoutedPiThinkingLevel, type ModelRef } from "./model-reference";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import type { AgentRequestAuthority } from "./orchestration-contract";
@@ -48,6 +49,14 @@ function launchedModel(launched: unknown): AttemptBackend | null {
 const lastRead = <T>(values: readonly unknown[], read: (value: unknown) => T | null): T | undefined =>
   values.flatMap((value) => read(value) ?? []).at(-1);
 
+/** The provider and model of one Pi message, or null when it names none. */
+function answeredBy(message: unknown): AttemptBackend | null {
+  // Read before the capture has judged the transcript, so nothing in it may run: a getter is no name.
+  const own = (field: string): unknown => isRecord(message) ? Object.getOwnPropertyDescriptor(message, field)?.value : undefined;
+  const [provider, model] = [own("provider"), own("model")];
+  return own("role") === "assistant" && isModelName(provider) && isModelName(model) ? known(provider, model) : null;
+}
+
 /**
  * The backend of a worker Pi launched. Its last answer names the model when Pi's
  * own child wrote it. The transcript of a CLI program names none, so there it is
@@ -55,10 +64,7 @@ const lastRead = <T>(values: readonly unknown[], read: (value: unknown) => T | n
  * said anything; the rejection of that attempt tells such a child apart.
  */
 export function piAttemptBackend(launched: unknown, messages: unknown): AttemptBackend {
-  const answered = lastRead(Array.isArray(messages) ? messages as readonly unknown[] : [], (message) =>
-    isRecord(message) && message.role === "assistant" && isModelName(message.provider) && isModelName(message.model)
-      ? known(message.provider, message.model)
-      : null);
+  const answered = lastRead(safeArray(messages) ?? [], answeredBy);
   return answered ?? launchedModel(launched) ?? unknownBackend("the launcher named no model");
 }
 
