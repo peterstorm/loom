@@ -112,6 +112,7 @@ Important parser boundaries include:
 - `parsers/parse-phase-artifacts.ts` — derives phase artifacts from completed Agent output;
 - `core/parse-plan-models.ts` — parses exact lifecycle, pipeline, invariant (including ownership), and contract declarations;
 - `core/acceptance-contract/wire.ts` — parses persisted Acceptance Contracts and their freeze, and the gate expectation and per-check report facts a suite result or receipt records (`core/completion-suite.ts` parses the observation envelope around them);
+- `core/completion-check-passes.ts` — parses the recorded passes of completion checks and decides which a suite may reuse (ADR-0194);
 - `core/structured-test-report.ts` — reads a structured test report once (`readTestReport`) and projects it: the TestRun summary (declared counts held to the executed count, ADR-0100), the executed-count completion counts, and a strict JUnit report's testcases for acceptance judgment;
 - `core/review-output.ts` and `core/findings.ts` — parse, identify, reconcile, and classify review Findings;
 - `core/review-packet.ts` — parses immutable code-review scope packets;

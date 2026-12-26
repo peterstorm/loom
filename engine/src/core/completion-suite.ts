@@ -43,6 +43,7 @@ import {
   toElementResult,
   type UnknownRecord,
 } from "./plain-record";
+import { parseUnaffectedBy, type UnaffectedPath } from "./unaffected-paths";
 import type { InvariantId } from "./invariant-id";
 import { parseOwedInvariantIds, parseOwnerVerificationObservation, type OwnerVerificationParseError } from "./owner-verification/parse";
 import { ownerVerificationFailures, renderOwnerVerificationFailure } from "./owner-verification/verdict";
@@ -163,6 +164,9 @@ export type AuthorizedWaveCompletionCheck =
       cwd: RepositoryRelativePath;
       timeoutMs: CompletionTimeoutMs;
       reportPolicy: ReportPolicy;
+      /** The paths the operator declared cannot affect it: its pass outlives a
+       *  change to them alone (ADR-0194). Absent, it runs in every suite. */
+      unaffectedBy?: NonEmpty<UnaffectedPath>;
     }>;
 
 /** Spawn failure cannot be confused with facts observed from a spawned process. */
@@ -180,7 +184,29 @@ export type CompletionCheckResult = Readonly<{
   checkId: CompletionCheckId;
   scope: CompletionScope;
   outcome: CompletionProcessOutcome;
+  /** The Wave Gate run whose clean pass this is, when the suite did not run
+   *  the check itself (ADR-0194). */
+  reusedFrom?: OrchestrationRunId;
 }>;
+
+/** The report of a check that passed: none was required, or it was produced. */
+export type PassingReport = Extract<CompletionReportOutcome, Readonly<{ kind: "not-required" | "produced" }>>;
+
+/** A process that ran to its end, exited 0 and left the report its policy asks for. */
+export type CleanPass = Readonly<{ kind: "observed"; exitCode: 0; timedOut: false; signal: null; report: PassingReport }>;
+
+export const isPassingReport = (report: CompletionReportOutcome): report is PassingReport =>
+  report.kind === "not-required" || report.kind === "produced";
+
+export const isCleanPass = (outcome: CompletionProcessOutcome): outcome is CleanPass =>
+  outcome.kind === "observed" && outcome.exitCode === 0 && !outcome.timedOut && outcome.signal === null && isPassingReport(outcome.report);
+
+/** A project check whose operator declared what cannot affect it: the only kind an earlier pass may answer (ADR-0194). */
+export type ReusableCheck = Extract<AuthorizedWaveCompletionCheck, Readonly<{ kind: "project-command" }>> &
+  Readonly<{ unaffectedBy: NonEmpty<UnaffectedPath> }>;
+
+export const isReusableCheck = (check: AuthorizedWaveCompletionCheck): check is ReusableCheck =>
+  check.kind === "project-command" && check.unaffectedBy !== undefined;
 
 export type AuthorizedWaveCompletionSuite = Readonly<{
   kind: "authorized-wave-completion-suite";
@@ -220,6 +246,8 @@ export type CompletionAuthorityFailure =
   | Readonly<{ kind: "missing-check-results"; checkIds: NonEmpty<CompletionCheckId> }>
   | Readonly<{ kind: "surplus-check-results"; checkIds: NonEmpty<CompletionCheckId> }>
   | Readonly<{ kind: "duplicate-check-results"; checkIds: NonEmpty<CompletionCheckId> }>
+  /** A result says an earlier pass answered a check the suite must run. */
+  | Readonly<{ kind: "unauthorized-reuse"; checkId: CompletionCheckId }>
   | Readonly<{ kind: "wrong-check-scope"; checkId: CompletionCheckId; actualScope: CompletionScope }>
   | Readonly<{
       kind: "report-policy-mismatch";
@@ -704,8 +732,9 @@ function parseEngineAuthorizedCheck(raw: UnknownRecord, path: string): Parsed<Au
 }
 
 function parseProjectAuthorizedCheck(raw: UnknownRecord, path: string): Parsed<AuthorizedWaveCompletionCheck> {
+  const declaresUnaffected = Object.hasOwn(raw, "unaffectedBy");
   const record = exactRecord(raw, [
-    "kind", "checkId", "scope", "executable", "args", "cwd", "timeoutMs", "reportPolicy",
+    "kind", "checkId", "scope", "executable", "args", "cwd", "timeoutMs", "reportPolicy", ...(declaresUnaffected ? ["unaffectedBy"] : []),
   ], path);
   if (!record.ok) return record;
   const id = parseCompletionCheckId(record.value.checkId, `${path}.checkId`);
@@ -714,8 +743,12 @@ function parseProjectAuthorizedCheck(raw: UnknownRecord, path: string): Parsed<A
   const cwd = parseWorkingDirectory(record.value.cwd, `${path}.cwd`);
   const timeoutMs = parseTimeoutMs(record.value.timeoutMs, `${path}.timeoutMs`);
   const reportPolicy = parseReportPolicy(record.value.reportPolicy, `${path}.reportPolicy`);
+  const unaffectedBy = declaresUnaffected ? parseUnaffectedBy(record.value.unaffectedBy, `${path}.unaffectedBy`) : null;
   const parsed = [id, executable, args, cwd, timeoutMs, reportPolicy];
-  const errors = parsed.flatMap((result) => result.ok ? [] : result.error.errors);
+  const errors = [
+    ...parsed.flatMap((result) => result.ok ? [] : result.error.errors),
+    ...(unaffectedBy === null || unaffectedBy.ok ? [] : unaffectedBy.error),
+  ];
   if (record.value.scope !== "wave") errors.push(`${path}.scope must equal wave`);
   if (typeof record.value.checkId === "string" && record.value.checkId.startsWith(RESERVED_CHECK_PREFIX)) {
     errors.push(`${path}.checkId uses the reserved ${RESERVED_CHECK_PREFIX} namespace`);
@@ -734,6 +767,7 @@ function parseProjectAuthorizedCheck(raw: UnknownRecord, path: string): Parsed<A
         cwd: cwd.value,
         timeoutMs: timeoutMs.value,
         reportPolicy: reportPolicy.value,
+        ...(unaffectedBy?.ok === true ? { unaffectedBy: unaffectedBy.value } : {}),
       }))
     : failure(errors);
 }
@@ -803,6 +837,9 @@ function suiteDigestOf(checks: NonEmpty<AuthorizedWaveCompletionCheck>): Artifac
     checks,
   });
 }
+
+/** Stable digest of one authorized check: its command, limits, report policy and declarations. */
+export const completionCheckDigest = (check: AuthorizedWaveCompletionCheck): ArtifactDigest => digest(check);
 
 /** Stable digest over the canonical authorized roster. */
 export function completionSuiteDigest(
@@ -982,11 +1019,14 @@ export function parseCompletionProcessOutcome(
 }
 
 function parseCheckResult(raw: unknown, path: string): Parsed<CompletionCheckResult> {
-  const record = exactRecord(raw, ["checkId", "scope", "outcome"], path);
+  const isReused = isPlainRecord(raw) && Object.hasOwn(raw, "reusedFrom");
+  const record = exactRecord(raw, ["checkId", "scope", "outcome", ...(isReused ? ["reusedFrom"] : [])], path);
   if (!record.ok) return record;
   const checkId = parseCompletionCheckId(record.value.checkId, `${path}.checkId`);
   const outcome = parseOutcome(record.value.outcome, `${path}.outcome`);
-  const errors = [checkId, outcome].flatMap((result) => result.ok ? [] : result.error.errors);
+  const reusedFrom = isReused ? parseRunId(record.value.reusedFrom, `${path}.reusedFrom`) : null;
+  const errors = [checkId, outcome, reusedFrom].flatMap((result) => result === null || result.ok ? [] : result.error.errors);
+  if (isReused && outcome.ok && !isCleanPass(outcome.value)) errors.push(`${path}.reusedFrom is recorded only on a clean pass`);
   if (record.value.scope !== "task" && record.value.scope !== "wave") {
     errors.push(`${path}.scope must be task or wave`);
   }
@@ -995,6 +1035,7 @@ function parseCheckResult(raw: unknown, path: string): Parsed<CompletionCheckRes
         checkId: checkId.value,
         scope: record.value.scope as CompletionScope,
         outcome: outcome.value,
+        ...(reusedFrom?.ok === true ? { reusedFrom: reusedFrom.value } : {}),
       }))
     : failure(errors);
 }
@@ -1473,7 +1514,7 @@ type RosterJudgement =
   | Readonly<{ kind: "rejected"; failures: NonEmpty<CompletionAuthorityFailure> }>;
 
 /** The result's roster against the authorized roster: missing, surplus,
- *  duplicate, wrong-scope or mispoliced checks. The authorized roster is
+ *  duplicate, wrong-scope, mispoliced or wrongly reused checks. The authorized roster is
  *  non-empty, so a result with no checks is missing every one of them. */
 function judgeRoster(
   authority: AuthorizedWaveCompletionSuite,
@@ -1511,6 +1552,7 @@ function rosterAuthorityFailures(
     const expected = expectedById.get(check.checkId);
     if (expected === undefined) continue;
     if (check.scope !== "wave") failures.push(freeze({ kind: "wrong-check-scope", checkId: check.checkId, actualScope: check.scope }));
+    if (check.reusedFrom !== undefined && !isReusableCheck(expected)) failures.push(freeze({ kind: "unauthorized-reuse", checkId: check.checkId }));
     if (check.outcome.kind !== "observed") continue;
     const expectedReport = expected.reportPolicy;
     const actualReport = check.outcome.report;

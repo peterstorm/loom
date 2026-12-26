@@ -352,14 +352,18 @@ function observeWorkspaceEntries(
   return success(Object.freeze({ root: root.value, entries: Object.freeze(entries.map(({ entry }) => entry)) }));
 }
 
+/** The workspace's entries, without the engine's own files and the declared reports. */
+function observeAuthorityEntries(startPath: string, options: WorkspaceDigestOptions): ReturnType<typeof observeWorkspaceEntries> {
+  const exclusions = exclusionSet(options.completionReportPaths ?? []);
+  return exclusions.ok ? observeWorkspaceEntries(startPath, () => (path) => excluded(path, exclusions.value)) : exclusions;
+}
+
 /** The digest of the whole workspace, and the paths it covers. */
 export function observeWorkspaceDigest(
   startPath: string,
   options: WorkspaceDigestOptions = {},
 ): WorkspaceDigestResult<WorkspaceDigestObservation> {
-  const exclusions = exclusionSet(options.completionReportPaths ?? []);
-  if (!exclusions.ok) return exclusions;
-  const observed = observeWorkspaceEntries(startPath, () => (path) => excluded(path, exclusions.value));
+  const observed = observeAuthorityEntries(startPath, options);
   if (!observed.ok) return observed;
   const { root, entries } = observed.value;
   return success(Object.freeze({
@@ -367,6 +371,25 @@ export function observeWorkspaceDigest(
     digest: digestObservedWorkspaceEntries(entries),
     pathCount: entries.length,
     observedPaths: Object.freeze(entries.map(({ path }) => path)),
+  }));
+}
+
+/** One observation of the workspace that can still be asked what it holds without some paths. */
+export type WorkspaceContents = Readonly<{
+  /** The digest of the whole workspace, as `observeWorkspaceDigest` gives it. */
+  digest: ArtifactDigest;
+  /** The digest of the same bytes without the paths `leaveOut` names. */
+  digestWithout: (leaveOut: LeaveOut) => ArtifactDigest;
+}>;
+
+/** Observe the workspace once, for a caller that needs more than one digest of the same bytes. */
+export function observeWorkspaceContents(startPath: string, options: WorkspaceDigestOptions = {}): WorkspaceDigestResult<WorkspaceContents> {
+  const observed = observeAuthorityEntries(startPath, options);
+  if (!observed.ok) return observed;
+  const { entries } = observed.value;
+  return success(Object.freeze({
+    digest: digestObservedWorkspaceEntries(entries),
+    digestWithout: (leaveOut: LeaveOut) => digestObservedWorkspaceEntries(entries.filter(({ path }) => !leaveOut(path))),
   }));
 }
 

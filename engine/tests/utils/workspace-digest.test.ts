@@ -16,6 +16,7 @@ import { parseReviewPath, type ReviewPath } from "../../src/core/review-packet";
 import {
   digestObservedWorkspaceEntries,
   observeWorkspaceDigest,
+  observeWorkspaceContents,
   resolveCanonicalGitRepositoryRoot,
   workspaceFailureMessage,
   type ObservedWorkspaceEntry,
@@ -330,5 +331,42 @@ describe("pure observed-entry digest", () => {
 describe("CanonicalRepositoryRoot minting", () => {
   it("is cast to in no production module but its parser's", () => {
     expectBrandMintedOnlyBy("CanonicalRepositoryRoot", "src/utils/workspace-digest.ts");
+  });
+});
+
+describe("one observation read without some paths", () => {
+  const REPORT = ".loom/completion-reports/check.xml";
+  const observe = (root: string) => {
+    const observed = observeWorkspaceContents(root, { completionReportPaths: [REPORT] });
+    if (!observed.ok) throw new Error(observed.error.kind);
+    return { whole: observed.value.digest, code: observed.value.digestWithout((path) => path.startsWith("docs/")), all: observed.value.digestWithout(() => false) };
+  };
+
+  it("gives the whole digest, and one that ignores only the paths left out", () => {
+    const root = repository();
+    write(root, "docs/guide.md", "one");
+    write(root, "src/a.ts", "one");
+    write(root, REPORT, "one");
+    commitAll(root);
+    const first = observe(root);
+    expect(first.whole).toBe(digest(root, [REPORT]));
+    expect(first.all).toBe(first.whole);
+    expect(first.code).not.toBe(first.whole);
+
+    write(root, "docs/guide.md", "two");
+    write(root, REPORT, "two");
+    const documented = observe(root);
+    expect(documented.whole).not.toBe(first.whole);
+    expect(documented.code).toBe(first.code);
+
+    write(root, "src/a.ts", "two");
+    expect(observe(root).code).not.toBe(first.code);
+  });
+
+  it("refuses a report path outside the report root and a start outside any repository", () => {
+    expect(observeWorkspaceContents(repository(), { completionReportPaths: ["src/a.ts"] })).toMatchObject({ error: { kind: "invalid-exclusion-path" } });
+    const outside = canonicalTempDir("loom-workspace-digest-none-");
+    roots.push(outside);
+    expect(observeWorkspaceContents(outside)).toMatchObject({ ok: false });
   });
 });
