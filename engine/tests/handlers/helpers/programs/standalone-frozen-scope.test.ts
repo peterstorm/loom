@@ -11,7 +11,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { frozenSourceFile } from "../../../../src/core/frozen-source-file";
 import { REVIEWER_PROTOCOL_V6 } from "../../../../src/core/reviewer-contract";
 import { classifyScope } from "../../../../src/core/scope-classification";
-import { frozenScopeDiff, frozenScopeFiles, standalonePackets } from "../../../../src/handlers/helpers/programs/standalone-requests";
+import { deriveChangedPaths } from "../../../../src/handlers/helpers/programs/changed-paths";
+import { frozenScopeDiff, frozenScopeFiles, standalonePackets, standaloneReadCoverageStart } from "../../../../src/handlers/helpers/programs/standalone-requests";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
 import { committedRepository, git, gitResult, headOf } from "../../../fixtures/git-repository";
 
@@ -69,6 +70,20 @@ describe("the frozen scope of a standalone review", () => {
     mkdirSync("gone.ts");
     git(repository, ["update-index", "--cacheinfo", `160000,${"a".repeat(40)},gone.ts`]);
     expect(() => frozenScopeFiles(["gone.ts"], since())).toThrow("no review can read gone.ts: it is a submodule");
+  });
+
+  it("obliges a change against its baseline with the untouched files whole, and a plan design review's documents whole", () => {
+    writeFileSync("changed.ts", "two\n");
+    const changed = deriveChangedPaths();
+    const scope = ["changed.ts", "same.ts"];
+    const head = changed.authority.head_revision;
+    const start = standaloneReadCoverageStart("code", changed, scope);
+    expect(start).toEqual({ obligation: "baseline-diff", baselineRevision: head, whole: ["same.ts"] });
+    expect(frozenScopeDiff(frozenScopeFiles(scope), start, head).files).toEqual([
+      expect.objectContaining({ path: "changed.ts", text: expect.stringMatching(/^-one\n\+two$/m) }),
+      expect.objectContaining({ path: "same.ts", kind: "text-diff", text: expect.stringMatching(/^\+one$/m) }),
+    ]);
+    expect(standaloneReadCoverageStart("plan-design", changed, scope)).toEqual({ obligation: "whole-document" });
   });
 
   it("obliges the change from the baseline's bytes, text or binary, and nothing for a file it left alone", () => {
