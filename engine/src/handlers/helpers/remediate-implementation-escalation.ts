@@ -22,10 +22,13 @@
  * refactor or tests), the fresh attempt is a full re-implementation owing the
  * I6 order; the output says so and names the `rescope-reopening` command that
  * restores a comments or refactor scope, or says to reopen the Task when no
- * escalation accounts for the scope's end (ADR-0159).
+ * escalation accounts for the scope's end (ADR-0159). An escalated attestation
+ * ends attestation mode the same way, and the output says so (ADR-0188).
  */
 
+import { leftAttestationNote } from "../../core/attestation-mode";
 import { remediateImplementationEscalation } from "../../core/implementation-lifecycle";
+import { redThenGreenScope } from "../../core/proof-obligations";
 import { endedScopeHint, reopenScopeStanding, type EndedScopeHint } from "../../core/reopen-scope-standing";
 import { endedScopeNote } from "../../core/reopening-rescope";
 import type { TaskId } from "../../core/task-id";
@@ -71,8 +74,9 @@ export async function remediateOperation(args: readonly string[]): Promise<HookR
   let observedAt;
   let remediationReceiptId;
   let endedScope;
+  let leftAttestation;
   try {
-    ({ observedAt, remediationReceiptId, endedScope } = await manager.updateAndReturn((state) => {
+    ({ observedAt, remediationReceiptId, endedScope, leftAttestation } = await manager.updateAndReturn((state) => {
       const task = state.tasks.find((candidate) => candidate.id === taskId);
       if (task === undefined) throw new Error(`no Task ${taskId} in the active task graph`);
       const observedAt = new Date().toISOString();
@@ -80,6 +84,7 @@ export async function remediateOperation(args: readonly string[]): Promise<HookR
         executing: (state.executing_tasks ?? []).includes(taskId),
         terminalReceiptId,
         observedAt,
+        scope: redThenGreenScope(state.verification_manifest, state.acceptance_contracts ?? []),
       });
       if (!command.ok) throw new Error(renderImplementationLifecycleError(command.error));
       return {
@@ -91,6 +96,7 @@ export async function remediateOperation(args: readonly string[]): Promise<HookR
           observedAt,
           remediationReceiptId: command.value.receipt.receiptId,
           endedScope: endedScopeHint(reopenScopeStanding(state, command.value.task), command.value.task),
+          leftAttestation: command.value.leftAttestation,
         },
       };
     }));
@@ -99,6 +105,7 @@ export async function remediateOperation(args: readonly string[]): Promise<HookR
   }
 
   reportRemediation({ taskId, terminalReceiptId, remediationReceiptId, observedAt, reason }, endedScope);
+  process.stdout.write(leftAttestationNote(leftAttestation ? [taskId] : []));
   return { kind: "allow" };
 }
 

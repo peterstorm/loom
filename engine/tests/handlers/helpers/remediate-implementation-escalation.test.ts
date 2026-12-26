@@ -11,7 +11,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { remediateOperation } from "../../../src/handlers/helpers/remediate-implementation-escalation";
 import { remediateImplementationEscalation } from "../../../src/core/implementation-lifecycle";
 import { deriveImplementationRetryDisposition } from "../../../src/core/implementation-retry";
@@ -22,6 +22,8 @@ import {
 import { parseTaskGraph } from "../../../src/state-manager";
 import type { Task } from "../../../src/types";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
+import { redThenGreenScope } from "../../../src/core/proof-obligations";
+import { value } from "../../fixtures/parse-result";
 import { reserveLiveAttempt } from "../../fixtures/task-lifecycle";
 
 
@@ -114,6 +116,30 @@ describe("orchestration remediate consumes the escalation recovery", () => {
     expect(task.implementation_attempt_history?.slice(0, 2)).toEqual(beforeGraph.tasks[0]?.implementation_attempt_history);
   });
 
+  it("ends attestation mode, so the fresh attempt may change the bytes and owes the Task's own Proof", async () => {
+    const lineage = implementationEscalatedTaskFields();
+    const policy = { regression: { kind: "required" }, new_tests: { kind: "required" } };
+    const terminalReceiptId = requireReceipt(installState({
+      ...lineage,
+      implementation_attestation: true,
+      attestation_replaced_policy: policy,
+      verification_policy: { regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } },
+    }));
+    const written: string[] = [];
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => { written.push(String(chunk)); return true; });
+    try {
+      expect(await remediateOperation(["--task", "T1", "--receipt", terminalReceiptId, "--reason", "the regression is real"])).toEqual({ kind: "allow" });
+    } finally {
+      stdout.mockRestore();
+    }
+    expect(written.join("")).toContain("T1 left attestation mode and owes a normal attempt");
+    const reparsed = value(parseTaskGraph(JSON.parse(readFileSync(statePath, "utf-8"))));
+    const [task] = reparsed.tasks;
+    expect(task).toMatchObject({ verification_policy: policy, status: "pending" });
+    expect(task?.implementation_attestation).toBeUndefined();
+    expect(task?.proof.obligations.map(({ kind }) => kind)).toEqual(["task-completed", "regression-test-pass", "new-tests"]);
+  });
+
   it("refuses a repeat after the reset without touching state", async () => {
     const terminalReceiptId = requireReceipt(installState(implementationEscalatedTaskFields()));
     await remediateOperation(["--task", "T1", "--receipt", terminalReceiptId, "--reason", "first"]);
@@ -161,6 +187,7 @@ describe("orchestration remediate consumes the escalation recovery", () => {
         executing: false,
         terminalReceiptId,
         observedAt: "2026-09-01T00:03:00.000Z",
+        scope: redThenGreenScope(undefined, []),
       },
     );
     expect(legacyCommand).toMatchObject({ ok: false, error: { kind: "invalid-lineage" } });

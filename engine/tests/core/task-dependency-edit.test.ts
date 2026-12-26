@@ -12,6 +12,7 @@ import {
 } from "../../src/core/task-dependency-edit";
 import { dispatchHoldMessage, dispatchHoldOf } from "../../src/core/dispatch-holds";
 import { classifyImplementationWindow } from "../../src/core/implementation-window";
+import { armImplementationAttestation } from "../../src/core/implementation-lifecycle";
 import { SPAWN_WIDTH } from "../../src/core/spawn-width";
 import { taskExecutionDecision } from "../../src/core/validate-task-execution";
 import { DISTILL_VERIFICATION_POLICY, serializeVerificationPolicy } from "../../src/core/verification-policy";
@@ -30,6 +31,7 @@ import {
   executingGraphFixture,
 } from "../fixtures/task-lifecycle";
 import { graphObservedAt } from "../fixtures/graph-agents";
+import { value } from "../fixtures/parse-result";
 
 const task = i6PlanTask;
 
@@ -87,8 +89,11 @@ const byId = (state: TaskGraph, id: string): Task => state.tasks.find((candidate
 const distill = (id: string): Task => task(id, 2, ["src/t25.ts"], {
   agent: "distill-agent", description: "Distill pass for Wave 2", verification_policy: serializeVerificationPolicy(DISTILL_VERIFICATION_POLICY),
 });
-/** A policy an attestation may run under: new tests waived. */
-const ATTESTABLE = { regression: { kind: "required" as const }, new_tests: { kind: "waived" as const, reason: "existing-tests-sufficient" as const } };
+/** `state` with `id` armed for attestation, as `helper orchestration attest` leaves it. */
+const armed = (state: TaskGraph, id: string): TaskGraph => {
+  const { task: attesting } = value(armImplementationAttestation(byId(state, id), { executing: false }));
+  return protectedGraphFixture({ ...state, tasks: state.tasks.map((candidate) => (candidate.id === id ? attesting : candidate)) });
+};
 
 describe("parseAddDependencyArgs", () => {
   it("accepts a Task, its dependencies and a trimmed reason, in any order", () => {
@@ -145,11 +150,29 @@ describe("addDependency", () => {
     ["a live Wave Gate run", () => graph(undefined, { active_wave_gate: activeWaveGateFixture({ runId: "run.wave-2", wave: 2, authorityDigest: "a".repeat(64) }) }), request("T12", ["T25"]), "live-wave-gate"],
     ["an active implementation reservation", () => executingGraphFixture(graph(), ["T28"]), request("T12", ["T25"]), "implementation-active"],
     ["a graph outside the execute Phase", () => graph(undefined, { current_phase: "decompose" }), request("T12", ["T25"]), "not-executing"],
-    ["an attested Task", () => graph([task("T12", 2, ["src/t12.ts", "src/t12.test.ts"], { implementation_attestation: true, verification_policy: ATTESTABLE }), task("T25", 2, ["src/t25.ts", "src/t25.test.ts"])]), request("T12", ["T25"]), "attested"],
     ["a Distill Task that waits", () => graph([distill("T30"), task("T25", 2, ["src/t25.ts", "src/t25.test.ts"])]), request("T30", ["T25"]), "distill-task"],
     ["a Distill Task as the dependency", () => graph([distill("T30"), task("T25", 2, ["src/t25.ts", "src/t25.test.ts"])]), request("T25", ["T30"]), "illegal-dependency"],
   ])("refuses %s", (_label, state, req, kind) => {
     expect(refusal(state(), req).kind).toBe(kind);
+  });
+});
+
+describe("addDependency of a Task armed for attestation (ADR-0188)", () => {
+  it("gives the waiting Task back the policy and Proof it owed before it was armed, and names it", () => {
+    const state = graph();
+    const edited = committed(armed(state, "T12"), request("T12", ["T25"]));
+    const { depends_on, proof, verification_policy, implementation_attestation } = byId(edited, "T12");
+    expect({ depends_on, proof, verification_policy, implementation_attestation }).toEqual({
+      depends_on: ["T25"], proof: byId(state, "T12").proof, verification_policy: byId(state, "T12").verification_policy, implementation_attestation: undefined,
+    });
+    expect(byId(edited, "T28")).toEqual(byId(state, "T28"));
+    expect(addDependency(armed(state, "T12"), request("T12", ["T25"]))).toMatchObject({ ok: true, value: { leftAttestation: ["T12"] } });
+  });
+
+  it("leaves an armed Task armed when only another Task gains an edge, and names nobody", () => {
+    const state = armed(graph(), "T28");
+    expect(addDependency(state, request("T12", ["T25"]))).toMatchObject({ ok: true, value: { leftAttestation: [] } });
+    expect(byId(committed(state, request("T12", ["T25"])), "T28")).toEqual(byId(state, "T28"));
   });
 });
 

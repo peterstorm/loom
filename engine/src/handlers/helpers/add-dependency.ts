@@ -7,6 +7,7 @@
  */
 
 import { taskGraphPath } from "../../config";
+import { leftAttestationNote } from "../../core/attestation-mode";
 import { addDependency, parseAddDependencyArgs, type AddDependency } from "../../core/task-dependency-edit";
 import { StateManager } from "../../state-manager";
 import type { HookResult } from "../../types";
@@ -18,7 +19,8 @@ const OPERATION = "dependency edit";
 function outcomeMessage(outcome: AddDependency): string {
   if (outcome.kind === "unchanged") return `${outcome.taskId} already depends on every named Task; nothing changed.\n`;
   const { taskId, dependsOn } = outcome.audit;
-  return `${taskId} now depends on ${dependsOn.join(", ")}; status withholds it until ${dependsOn.length === 1 ? "that Task settles" : "they settle"}.\n`;
+  return `${taskId} now depends on ${dependsOn.join(", ")}; status withholds it until ${dependsOn.length === 1 ? "that Task settles" : "they settle"}.\n` +
+    leftAttestationNote(outcome.leftAttestation);
 }
 
 /** The operation over an injected subagent probe; production uses the ledger. */

@@ -40,11 +40,8 @@ import { samePlanPath } from "./plan-path-match";
 import { environmentFault, type AttemptFault, type EnvironmentFault } from "./attempt-fault";
 import { ENVIRONMENT_BLOCK_CAP, type EnvironmentBlockStanding } from "./environment-block-cap";
 import {
-  derivePendingTaskProof,
   frozenRedThenGreenEra,
   redThenGreenScope,
-  taskRedThenGreenEra,
-  testFileTaskFiles,
   testFileTaskOfProof,
   type ContractTaskObservation,
   type ProofEvaluationPolicy,
@@ -60,10 +57,10 @@ import { invalidateTaskReview } from "./review-output";
 import { parseReviewPath, type ReviewPath } from "./review-packet";
 import { isUntouchedSkeleton } from "./skeleton/outcomes";
 import type { SkeletonRecord } from "./skeleton/types";
-import { declaredTaskFiles, proofArtifactChanges, taskArtifactScope } from "./task-artifact-expectation";
+import { proofArtifactChanges, taskArtifactScope } from "./task-artifact-expectation";
+import { pendingProofUnder } from "./task-pending-proof";
 import type { FrozenTestFiles } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
-import { taskVerificationPolicy } from "./verification-policy";
 import { newWaveGate, reconcileWaveBlock } from "./wave-gate-model";
 
 const freeze = <const T extends object>(value: T): Readonly<T> => Object.freeze(value);
@@ -674,12 +671,7 @@ function withoutReopenScope(task: Task, scope: RedThenGreenScope): Task {
   return {
     ...rest,
     status: "pending",
-    proof: derivePendingTaskProof({
-      verificationPolicy: taskVerificationPolicy(task),
-      declaredArtifacts: task.file_list ?? [],
-      ...taskArtifactScope(rest, testFileTaskFiles(scope, declaredTaskFiles(rest))),
-      redThenGreen: taskRedThenGreenEra(scope, task.id),
-    }),
+    proof: pendingProofUnder(rest, scope),
     revalidation_required: true,
   };
 }

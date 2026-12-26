@@ -916,6 +916,7 @@ describe("rescopePendingReopening after a comments reopening's scope ended by es
     if (!remediate) return escalated.state;
     const command = remediateImplementationEscalation(byId(escalated.state, "T1"), {
       executing: false, terminalReceiptId: escalated.transition.receipt.receiptId, observedAt: "2026-12-13T00:09:00.000Z",
+      scope: redThenGreenScope(escalated.state.verification_manifest, []),
     });
     if (!command.ok) throw new Error(`expected a remediation, got ${command.error.kind}`);
     return { ...escalated.state, tasks: escalated.state.tasks.map((task) => task.id === "T1" ? command.value.task : task) };

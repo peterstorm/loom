@@ -793,6 +793,7 @@ function escalatedFrom(state: TaskGraph): Readonly<{ state: TaskGraph; receiptId
 function remediated(state: TaskGraph, receiptId: string): TaskGraph {
   const command = remediateImplementationEscalation(byId(state, "T1"), {
     executing: false, terminalReceiptId: receiptId, observedAt: "2026-12-13T00:09:00.000Z",
+    scope: redThenGreenScope(state.verification_manifest, []),
   });
   if (!command.ok) throw new Error(`expected a remediation, got ${command.error.kind}`);
   return { ...state, tasks: state.tasks.map((task) => task.id === "T1" ? command.value.task : task) };

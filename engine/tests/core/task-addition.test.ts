@@ -26,6 +26,7 @@ import { retireUnownedWaveReviewAuthority } from "../../src/core/wave-gate-regis
 import { dispatchHoldMessage, dispatchHoldOf } from "../../src/core/dispatch-holds";
 import { addDependency, parseAddDependencyArgs } from "../../src/core/task-dependency-edit";
 import { classifyImplementationWindow, type ImplementationWindow } from "../../src/core/implementation-window";
+import { armImplementationAttestation } from "../../src/core/implementation-lifecycle";
 import { SPAWN_WIDTH } from "../../src/core/spawn-width";
 import { taskExecutionDecision } from "../../src/core/validate-task-execution";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
@@ -369,12 +370,6 @@ describe("addTask refuses what would break the plan", () => {
       args: plain("--file", "src/new.ts", "--before", "T6"),
       kind: "illegal-dependent",
     },
-    {
-      label: "a dependent armed for attestation",
-      graph: () => withTask(sealed(), "T4", (candidate) => ({ ...candidate, implementation_attestation: true }) as Task),
-      args: plain("--file", "src/new.ts", "--before", "T4"),
-      kind: "illegal-dependent",
-    },
     { label: "a graph outside the execute Phase", graph: () => ({ ...sealed(), current_phase: "decompose" }), kind: "not-executing" },
     {
       label: "a Wave whose gate already completed",
@@ -399,6 +394,20 @@ describe("addTask refuses what would break the plan", () => {
     { label: "an active implementation reservation", graph: () => ({ ...sealed(), executing_tasks: ["T4"] }), kind: "implementation-active" },
   ])("refuses $label", (row) => {
     expect(refusal(row.graph(), row.args === undefined ? request() : parsedRequest(row.args)).kind).toBe(row.kind);
+  });
+
+  it("adds a Task before one armed for attestation, which then owes its own Proof again and not the attestation", () => {
+    const arm = (candidate: Task): Task => value(armImplementationAttestation(candidate, { executing: false })).task;
+    const graph = withTask(withTask(sealed(), "T3", arm), "T4", arm);
+    const outcome = added(graph);
+    expect(outcome.leftAttestation).toEqual(["T3"]);
+    expect(byId(outcome.graph, "T3")).toMatchObject({
+      depends_on: ["T5"], proof: byId(sealed(), "T3").proof, implementation_attempt_history: byId(sealed(), "T3").implementation_attempt_history,
+    });
+    expect(byId(outcome.graph, "T3").implementation_attestation).toBeUndefined();
+    expect(byId(outcome.graph, "T4")).toEqual(byId(graph, "T4"));
+    expect(loads(outcome.graph)).toMatchObject({ ok: true });
+    expect(added(sealed()).leftAttestation).toEqual([]);
   });
 
   it("refuses a Task that owes I6 but lists no test file, and admits it with one", () => {

@@ -8,12 +8,14 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAddTaskOperation, createWithdrawTaskOperation } from "../../../src/handlers/helpers/task-addition-operations";
+import { armImplementationAttestation } from "../../../src/core/implementation-lifecycle";
 import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestration-operations";
 import { orchestrationHandler } from "../../../src/handlers/helpers/orchestration";
 import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../../src/handler-routes";
 import { parseTaskGraph } from "../../../src/state-file-wire";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
-import { sealedWaveGraph, waveTask } from "../../fixtures/sealed-wave";
+import { value } from "../../fixtures/parse-result";
+import { sealedWaveGraph, waveTask, withTask } from "../../fixtures/sealed-wave";
 import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import type { TaskGraph } from "../../../src/types";
 import { collectingAllBut, collectionUndetermined, engineRunGraph } from "../../fixtures/test-collection";
@@ -70,6 +72,20 @@ describe("add-task shell", () => {
       schemaVersion: 1, kind: "task-added", wave: 2, taskId: "T5", files: ["src/serve.ts"], sealed: ["src/serve.ts"],
       dependsOn: [], dependents: ["T3"], reason: "T3's budget test fails on src/serve.ts", abandonedRunId: null,
     }]);
+  });
+
+  it("takes a waiting Task armed for attestation out of the mode and says so", async () => {
+    const statePath = installState(withTask(sealedWaveGraph(), "T3", (task) => value(armImplementationAttestation(task, { executing: false })).task));
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    let printed: string;
+    try {
+      expect(await createAddTaskOperation(quiescentActivity)([...ARGS])).toEqual({ kind: "allow" });
+      printed = stdout.mock.calls.map(([chunk]) => String(chunk)).join("");
+    } finally {
+      stdout.mockRestore();
+    }
+    expect(printed).toContain("T3 now waits for it. Dispatch it from helper orchestration brief.\nT3 left attestation mode and owes a normal attempt");
+    expect(value(loaded(statePath)).tasks.find(({ id }) => id === "T3")?.implementation_attestation).toBeUndefined();
   });
 
   it("replays an identical request without writing", async () => {

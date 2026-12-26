@@ -27,6 +27,7 @@ import {
   type WithdrawTask,
   type WithdrawTaskRequest,
 } from "../../core/task-addition";
+import { leftAttestationNote } from "../../core/attestation-mode";
 import type { DomainResult } from "../../core/orchestration-contract";
 import { planEditRemovalRefusal } from "../../core/plan-edit-removals";
 import { StateManager } from "../../state-manager";
@@ -124,7 +125,7 @@ const ADD_TASK: RosterCommand<AddTaskRequest, AddTask> = {
     const { wave, taskId, dependents } = outcome.edit;
     if (outcome.kind === "already-added") return `Wave ${wave}: ${taskId} already added; nothing changed.\n`;
     const waiting = dependents.length === 0 ? "" : ` ${dependents.join(", ")} now wait${dependents.length === 1 ? "s" : ""} for it.`;
-    return `Wave ${wave}: ${taskId} added.${waiting} Dispatch it from helper orchestration brief.\n`;
+    return `Wave ${wave}: ${taskId} added.${waiting} Dispatch it from helper orchestration brief.\n${leftAttestationNote(outcome.leftAttestation)}`;
   },
 };
 

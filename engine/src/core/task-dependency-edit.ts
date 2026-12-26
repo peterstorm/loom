@@ -7,20 +7,24 @@
  * its implementation, `task-dependencies.ts`) or of an earlier Wave. An edge
  * that would close a cycle is refused with the cycle named. The edit is a
  * `dependency-added` `WavePlanEdit`, built by the one constructor the State
- * File parser also uses.
+ * File parser also uses. A Task armed for attestation leaves the mode when it
+ * gains an edge (ADR-0188): the Task it now waits for may change what the
+ * attestation would have judged.
  *
  * Pure: the shell proves quiescence and commits under the lock.
  */
 
+import { isAttesting, leaveAttestation } from "./attestation-mode";
 import { isFlagToken } from "./cli-flag-token";
 import { isDistillTask } from "./distill-task";
 import type { DomainResult } from "./orchestration-contract";
 import { waitRelation } from "./dispatch-holds";
+import { redThenGreenScope } from "./proof-obligations";
 import { cycleClosedBy } from "./task-dependencies";
 import { parseTaskId, type TaskId } from "./task-id";
 import { reopenableWave, waveReopeningRefusalMessage } from "./task-revalidation";
 import { dependencyAddedEdit, parsePlanEditReason } from "./wave-plan-edit";
-import type { DependencyAddedEdit, TaskGraph } from "../types";
+import type { DependencyAddedEdit, Task, TaskGraph } from "../types";
 
 export const ADD_DEPENDENCY_USAGE =
   "Usage: helper orchestration add-dependency --task <id> --on <id> [--on <id>]... --reason <text>";
@@ -41,14 +45,14 @@ export type AddDependencyRefusal = Readonly<{
     | "not-pending"
     | "not-active-wave"
     | "distill-task"
-    | "attested"
     | "illegal-dependency"
     | "cycle";
   message: string;
 }>;
 
 export type AddDependency =
-  | Readonly<{ kind: "added"; graph: TaskGraph; audit: DependencyAddedEdit }>
+  /** `leftAttestation` holds the Task when it was armed for attestation, and nothing otherwise. */
+  | Readonly<{ kind: "added"; graph: TaskGraph; audit: DependencyAddedEdit; leftAttestation: readonly TaskId[] }>
   | Readonly<{ kind: "unchanged"; taskId: TaskId }>;
 
 const freeze = Object.freeze;
@@ -115,8 +119,8 @@ export function addDependency(graph: TaskGraph, request: AddDependencyRequest): 
   if (task.wave !== wave) return refuse("not-active-wave", `${task.id} is in Wave ${task.wave}, not the active Wave ${wave}`);
   if (task.status !== "pending") return refuse("not-pending", `${task.id} is ${task.status}; only a pending Task gains a dependency (reopen it first)`);
   if (isDistillTask(task)) return refuse("distill-task", `${task.id} is a Distill Task; the engine orders it after every other Task of its Wave`);
-  if (task.implementation_attestation === true) return refuse("attested", `${task.id} is armed for attestation; its implementation is already judged`);
-  let tasks = graph.tasks;
+  const waiting = leaveAttestation(task, redThenGreenScope(graph.verification_manifest, graph.acceptance_contracts ?? []));
+  let tasks: readonly Task[] = graph.tasks.map((candidate) => (candidate.id === task.id ? waiting : candidate));
   for (const id of added) {
     const dependency = tasks.find((candidate) => candidate.id === id);
     if (dependency === undefined) return refuse("unknown-task", `${id} is not in the TaskGraph`);
@@ -139,6 +143,7 @@ export function addDependency(graph: TaskGraph, request: AddDependencyRequest): 
       kind: "added" as const,
       graph: freeze({ ...graph, tasks: freeze(tasks), wave_plan_edits: freeze([...(graph.wave_plan_edits ?? []), audit.value]) }),
       audit: audit.value,
+      leftAttestation: freeze(isAttesting(task) ? [request.taskId] : []),
     }),
   });
 }
