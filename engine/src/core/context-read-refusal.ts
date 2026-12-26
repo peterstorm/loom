@@ -18,7 +18,9 @@ export type ContextReadRefusal = Readonly<{ fault: ContextReadFault; message: st
 /** What a packet read gives: the value, or whose fault its refusal is. */
 export type ContextRead<T> = DomainResult<T, ContextReadRefusal>;
 
-export const refuseRead = (fault: ContextReadFault, message: string): Readonly<{ ok: false; error: ContextReadRefusal }> =>
+type RefusedRead = Extract<ContextRead<never>, { ok: false }>;
+
+export const refuseRead = (fault: ContextReadFault, message: string): RefusedRead =>
   Object.freeze({ ok: false, error: Object.freeze({ fault, message }) });
 
 const ADVICE: Readonly<Record<ContextReadFault, string>> = Object.freeze({
@@ -61,11 +63,11 @@ export function namedPacket(path: string | undefined, digest: string | undefined
  * null. A file that holds another packet than its own name says is damage in
  * the Run Directory; no copy of the command repairs that.
  */
-export function digestMismatch(packetDigest: string, { digest, digestFrom }: NamedPacket): ContextReadRefusal | null {
+export function digestMismatch(packetDigest: string, { digest, digestFrom }: NamedPacket): RefusedRead | null {
   if (packetDigest === digest) return null;
-  return (digestFrom === "file-name"
+  return digestFrom === "file-name"
     ? refuseRead("packet", "the file holds another packet than the one its name says")
-    : refuseRead("command", "the packet at --packet does not have the digest that --digest names")).error;
+    : refuseRead("command", "the packet at --packet does not have the digest that --digest names");
 }
 
 function packetFileDigest(leaf: string): ContextDigest | null {
@@ -75,9 +77,9 @@ function packetFileDigest(leaf: string): ContextDigest | null {
 }
 
 /** The refusal of a packet path whose first missing part is named, or null when the whole path exists. */
-export function missingPacketPath(path: string, exists: (path: string) => boolean): ContextReadRefusal | null {
+export function missingPacketPath(path: string, exists: (path: string) => boolean): RefusedRead | null {
   const parts = path.split("/").slice(1);
   const missing = parts.findIndex((_, index) => !exists(`/${parts.slice(0, index + 1).join("/")}`));
   return missing < 0 ? null
-    : refuseRead("command", `--packet names nothing: there is no "${parts[missing]}" in /${parts.slice(0, missing).join("/")}`).error;
+    : refuseRead("command", `--packet names nothing: there is no "${parts[missing]}" in /${parts.slice(0, missing).join("/")}`);
 }

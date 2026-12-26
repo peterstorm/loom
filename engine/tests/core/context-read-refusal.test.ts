@@ -63,11 +63,11 @@ describe("the packet a command names", () => {
 
   it("names the first part of a path that does not exist, and nothing when it all does", () => {
     const existing = new Set(["/run", "/run/reviews", "/run/reviews/contexts"]);
-    const missing = (path: string) => missingPacketPath(path, (part) => existing.has(part));
+    const missing = (path: string) => missingPacketPath(path, (part) => existing.has(part))?.error;
     expect(missing("/run/contexts/a.json")).toEqual({ fault: "command", message: '--packet names nothing: there is no "contexts" in /run' });
     expect(missing("/runs/a.json")).toEqual({ fault: "command", message: '--packet names nothing: there is no "runs" in /' });
     expect(missing("/run/reviews/contexts/a.json")?.message).toBe('--packet names nothing: there is no "a.json" in /run/reviews/contexts');
-    expect(missing("/run/reviews/contexts")).toBeNull();
+    expect(missing("/run/reviews/contexts")).toBeUndefined();
   });
 });
 

@@ -25,8 +25,7 @@ function isPresent(path: string): boolean {
 export function readCommandPacket(packetPath: string, bounds: StoredPacketBounds): ContextRead<unknown> {
   const stored = readStoredContextPacketFile(packetPath, bounds);
   if (stored.ok) return { ok: true, value: stored.value.record };
-  const missing = missingPacketPath(packetPath, isPresent);
-  return missing === null ? refuseRead("packet", stored.error) : { ok: false, error: missing };
+  return missingPacketPath(packetPath, isPresent) ?? refuseRead("packet", stored.error);
 }
 
 /** What one reader command prints: the text it read, or the one line of its refusal. */

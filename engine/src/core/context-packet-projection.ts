@@ -133,7 +133,7 @@ export function contextSectionText(raw: unknown, input: ContextSectionReadInput)
   if (!parsed.ok) return refuseRead("packet", integrityFailure(parsed.error));
   const packet = parsed.value;
   const mismatch = digestMismatch(packet.digest, input);
-  if (mismatch !== null) return { ok: false, error: mismatch };
+  if (mismatch !== null) return mismatch;
   const section = sectionsOf(packet).find((entry) => entry.label === input.label);
   if (section === undefined) return refuseRead("selection", `the packet has no section ${input.label}`);
   if (section.byteLength > SECTION_OUTPUT_BOUND) return refuseRead("packet", `section ${input.label} exceeds the whole-section output bound`);
@@ -306,7 +306,7 @@ export function projectContextPacket(raw: unknown, input: ContextProjectionInput
   if (!decoded.ok) return decoded;
   const packet = decoded.value;
   const mismatch = digestMismatch(packet.digest, input);
-  if (mismatch !== null) return { ok: false, error: mismatch };
+  if (mismatch !== null) return mismatch;
   const differing = identityMismatch(packet, input);
   if (differing.length > 0) return refuseRead("command", `the packet at --packet has another ${differing.join(", ")} than the command names`);
   try {
