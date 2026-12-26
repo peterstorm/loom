@@ -120,6 +120,21 @@ describe("settled files under a revised contract", () => {
     expect(said).toContain(`CT-1: ${PATHS.tsQuotes}:\n  - quote: still unimplemented`);
   });
 
+  it("records nothing and leaves every skeleton alone once the last Wave has completed", async () => {
+    const repo = settledRepo([PATHS.tsQuotes]);
+    repo.rewriteState((raw) => {
+      const graph = protectedGraphFixture(raw);
+      return JSON.parse(JSON.stringify({ ...graph, tasks: graph.tasks.filter(({ wave }) => wave !== 3), current_wave: 2 }));
+    });
+    repo.write(TS_CONTRACT.types, TYPES_WITH_CURRENCY);
+    const before = repo.rawState();
+    expect(await reviseContract("", ["--contract", "CT-1", "--reason", "a type was missing"])).toEqual({
+      kind: "error", message: expect.stringContaining("Wave 2, the last one, has completed"),
+    });
+    expect(repo.rawState()).toEqual(before);
+    expect(repo.read(PATHS.tsQuotes)).toBe(canonicalSkeletonOf(PATHS.tsQuotes));
+  });
+
   it("says nothing more when every settled file still conforms", async () => {
     const said = await revise(settledRepo(), `${TS_TYPES_TEXT}export type Unrelated = Readonly<{ a: 1 }>;\n`);
     expect(said).toContain("which stay closed");

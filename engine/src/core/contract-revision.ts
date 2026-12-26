@@ -10,7 +10,8 @@
  * return to revalidation, with that Wave's settled Distill Task when any
  * claimant does (ADR-0068 §7). A claimant in a completed Wave stays completed: the
  * next Wave Gate judges it by the new bytes before it freezes them, and the
- * current Wave repairs what fails (ADR-0197, `settled-claimants.ts`).
+ * current Wave repairs what fails (ADR-0197, `settled-claimants.ts`). So once
+ * the last Wave has completed, a revision is refused.
  *
  * Its Wave precondition (execute Phase, no live gate, no implementation
  * reservation or active attempt) is the one Task Reopening shares,
@@ -78,6 +79,7 @@ export type ContractRevisionRefusalKind =
   | "live-wave-gate"
   | "not-frozen"
   | "contract-wave-open"
+  | "no-open-wave"
   | "unreadable-path"
   | "observation-stale"
   | "unchanged"
@@ -255,6 +257,11 @@ export function reviseAcceptanceContract(
   if (writtenIn === undefined || !completedWaves.has(writtenIn)) {
     return refuse("contract-wave-open", `${contract.id}'s contract Wave ${writtenIn ?? "?"} has not completed; ` +
       "finish it before revising what it froze");
+  }
+  // Only the last Wave stays current once completed, and it cannot be reopened.
+  if (completedWaves.has(wave)) {
+    return refuse("no-open-wave", `Contract Revision refused: Wave ${wave}, the last one, has completed, so no Wave Gate is left to judge ` +
+      `${contract.id}'s new bytes and no Task can repair what they break. Correct the contract in a new run`);
   }
   const claimants = contractClaimants(contract, graph.tasks);
   const observed = frozenPathDigests(contract, observations);

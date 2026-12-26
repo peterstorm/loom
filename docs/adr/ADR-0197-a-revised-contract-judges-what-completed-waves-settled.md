@@ -32,8 +32,9 @@ Task settles, and never again.
      operator.
 
 ## Decision
-- **No refusal.** A Contract Revision is admitted whichever Waves its claimants are in. Completed Tasks and Waves are
-  left as they are. The outcome names the completed claimants.
+- **Admission.** While a Wave is open, a Contract Revision is admitted whichever Waves its claimants are in. Completed
+  Tasks and Waves are left as they are. The outcome names the completed claimants. Once the last Wave has completed it is
+  refused (`no-open-wave`): no gate would judge the new bytes, and no Task could repair what they break.
 - **Acceptance tests.** Unchanged: the next gate runs every due test against the new bytes. When one fails, the refusal
   now also names each completed Task that claimed it, its Wave, and the command that changes each of its files.
 - **Conformance.** While a contract is `revised`, the production files of each completed Task that owes it conformance are
@@ -59,4 +60,5 @@ Task settles, and never again.
   reviewer is given the new bytes. This gap existed before.
 - Which completed claimants a revision judged is not recorded. It follows from the roster and the Wave history.
 - A settled file that nothing binds and the engine cannot parse is not found to break the types, as at a settlement.
+- A correction found after the last Wave is made in a new run. The last Wave cannot be reopened either.
 - A TaskGraph written before this decision needs no change.

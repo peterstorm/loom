@@ -362,6 +362,25 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/comments-escape-repair.xml"
       }
+    },
+    {
+      "id": "project:contract-revision-last-wave-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/contract-revision.test.ts",
+        "tests/handlers/settled-conformance.test.ts",
+        "--outputFile=../.loom/completion-reports/contract-revision-last-wave-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/contract-revision-last-wave-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

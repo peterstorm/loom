@@ -649,6 +649,7 @@ The helper hashes the frozen paths as they are now, then commits under the TaskG
 - a Wave Gate is live — abandon it with `helper orchestration abandon` first; an abandoned tombstone is accepted and retired;
 - the contract is still `awaiting-red`: its contract Task owns the files until its Wave Gate observes them red;
 - the contract Wave has not completed;
+- the last Wave has completed (`no-open-wave`): no gate is left to judge the new bytes, so correct the contract in a new run;
 - a frozen path is missing or unreadable (the refusal names the read error, e.g. a symlink the no-follow read refuses), or the bytes did not change;
 - a file the revision changes does not parse (`does-not-parse`), with the line and what the parser met. TypeScript, JavaScript and Java files are read; another language is not checked. A JavaScript file with type annotations passes, since Flow projects write them. The Java grammar can refuse what `javac` accepts (`import module`, a raw line separator in a string, a `\u` escape in a name); write that place another way;
 - the revised acceptance files, read with their support modules, do not name every declared runtime seam (`runtime-seam-bypassed`). A contract that still owes a deferred seam check may defer again ([Runtime seams](#runtime-seams-when-the-engine-checks-them));

@@ -242,6 +242,24 @@ describe("reviseAcceptanceContract", () => {
     expect(acceptanceExpectation(outcome.graph.acceptance_contracts!, outcome.graph.tasks, 3).contracts[0]).toMatchObject({ phase: "green", roster: null });
   });
 
+  it("refuses once the last Wave has completed: no gate is left to judge the new bytes, and no Task to repair what they break", () => {
+    const finished = populated({
+      tasks: [
+        task("T1", 1, "completed", [], [TYPES, ACCEPTANCE]),
+        task("T2", 2, "completed", ["AS-001", "FR-001"], ["src/payload.ts"]),
+      ],
+      wave_gate_history: [
+        completedWaveGateFixture({ runId: "run.wave-1", wave: 1 }),
+        completedWaveGateFixture({ runId: "run.wave-2", wave: 2 }),
+      ],
+    });
+    expect(refusal(finished)).toEqual({
+      kind: "no-open-wave",
+      message: "Contract Revision refused: Wave 2, the last one, has completed, so no Wave Gate is left to judge CT-1's new bytes " +
+        "and no Task can repair what they break. Correct the contract in a new run",
+    });
+  });
+
   it("names no completed claimant when every claimant is in the current Wave or later", () => {
     expect(revised(populated()).settledClaimantIds).toEqual([]);
   });
