@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import reviseContract, { createReviseContractHandler } from "../../../src/handlers/helpers/revise-contract";
 import type { AcceptanceContract } from "../../../src/core/acceptance-contract";
 import { contentDigest } from "../../fixtures/acceptance-fixtures";
 import { newWaveGate } from "../../../src/core/wave-gate-model";
+import type { RevisionProbe } from "../../../src/orchestration/revision-collection-probe";
 import { StateManager, parseTaskGraph } from "../../../src/state-manager";
 import { WHITELISTED_HELPERS } from "../../../src/core/guard-state-file";
 import { guardDecision } from "../../fixtures/guard-decision";
@@ -170,6 +171,86 @@ describe("revise-contract helper", () => {
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
 
+  describe("asks whether the revised tests load before it writes (ADR-0185)", () => {
+    const edited = "it('AS-001: one call wins', () => expect(wins()).toEqual({ kind: 'won' }));\n";
+    const LOADS: RevisionProbe = { collection: { kind: "loads" }, leftover: null };
+
+    it("refuses broken tests with the runner's words, and records nothing", async () => {
+      const { root, statePath } = fixture();
+      write(root, ACCEPTANCE, edited);
+      const before = readFileSync(statePath, "utf8");
+      const asked: string[] = [];
+      const result = await createReviseContractHandler(undefined, async (_root, _graph, contract) => {
+        asked.push(contract);
+        return { collection: { kind: "broken", faults: ["'a' does not load: Error: x", "'b' does not load: Error: y"] }, leftover: null };
+      })("", ARGS);
+      expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("nothing is recorded: CT-1's revised acceptance tests cannot be run") });
+      expect(result).toMatchObject({ message: expect.stringContaining("'a' does not load: Error: x; 'b' does not load: Error: y") });
+      expect(asked).toEqual(["CT-1"]);
+      expect(readFileSync(statePath, "utf8")).toBe(before);
+    });
+
+    /** What the handler prints while it records the edited contract. */
+    async function saidBy(handler: ReturnType<typeof createReviseContractHandler>): Promise<string> {
+      const { root, statePath } = fixture();
+      write(root, ACCEPTANCE, edited);
+      const written = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      try {
+        expect((await handler("", ARGS)).kind).toBe("passthrough");
+        expect(new StateManager(statePath).load().acceptance_contracts?.[0]?.freeze.state).toBe("revised");
+        return written.mock.calls.map(([text]) => String(text)).join("");
+      } finally {
+        written.mockRestore();
+      }
+    }
+
+    it("asks the real runner by default, and says so when it could not tell", async () => {
+      const said = await saidBy(reviseContract);
+      expect(said).toContain("CT-1 revision 1 recorded");
+      expect(said).toContain("could not tell whether CT-1's revised acceptance tests load: the project declares no acceptanceRunner");
+    });
+
+    it("says nothing more when they load, but names a copy that is still there", async () => {
+      const said = await saidBy(createReviseContractHandler(undefined, async () => ({ collection: { kind: "loads" }, leftover: "removing /tmp/copy failed: EACCES" })));
+      expect(said).toContain("removing /tmp/copy failed: EACCES. Remove it yourself.\n");
+      expect(said).not.toContain("could not tell");
+      expect(await saidBy(createReviseContractHandler(undefined, async () => LOADS))).not.toMatch(/could not tell|Remove it/);
+    });
+
+    it("records nothing when the engine itself fails while it tries them", async () => {
+      const { root, statePath } = fixture();
+      write(root, ACCEPTANCE, edited);
+      const before = readFileSync(statePath, "utf8");
+      expect(await createReviseContractHandler(undefined, () => Promise.reject(new TypeError("engine fault")))("", ARGS))
+        .toMatchObject({ kind: "error", message: expect.stringContaining("engine fault") });
+      expect(readFileSync(statePath, "utf8")).toBe(before);
+    });
+
+    it("refuses before any write when a subagent started while its tests were tried", async () => {
+      const { root, statePath } = fixture();
+      write(root, ACCEPTANCE, edited);
+      const before = readFileSync(statePath, "utf8");
+      expect(await createReviseContractHandler(appearsUnderTheLock().probe, async () => LOADS)("", ARGS))
+        .toMatchObject({ kind: "error", message: expect.stringContaining("refused while a subagent is active") });
+      expect(readFileSync(statePath, "utf8")).toBe(before);
+    });
+
+    it("refuses when a frozen file changed while its tests were tried", async () => {
+      const { root, statePath } = fixture();
+      write(root, ACCEPTANCE, edited);
+      const before = readFileSync(statePath, "utf8");
+      const result = await createReviseContractHandler(undefined, async () => { write(root, ACCEPTANCE, `${edited}// later\n`); return LOADS; })("", ARGS);
+      expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("CT-1's files changed while its tests were tried; run it again") });
+      expect(readFileSync(statePath, "utf8")).toBe(before);
+    });
+
+    it("asks nothing about a revision it refuses anyway", async () => {
+      fixture();
+      const result = await createReviseContractHandler(undefined, () => Promise.reject(new Error("asked")))("", ARGS);
+      expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("unchanged") });
+    });
+  });
+
   it("refuses without writing while a project-bound subagent is active", async () => {
     const { root, statePath } = fixture();
     write(root, TYPES, "export type Payload = { readonly id: number };\n");
@@ -187,11 +268,12 @@ describe("revise-contract helper", () => {
     const { root, statePath } = fixture();
     write(root, TYPES, "export type Payload = { readonly id: number };\n");
     const before = readFileSync(statePath, "utf8");
-    const subagent = appearsUnderTheLock();
+    // Quiet when the revision is admitted, before and after its tests are tried.
+    const subagent = appearsUnderTheLock(3);
 
     const result = await createReviseContractHandler(subagent.probe)("", ARGS);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("became active before the Contract Revision") });
-    expect(subagent.observations()).toBe(2);
+    expect(subagent.observations()).toBe(3);
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
 
