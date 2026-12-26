@@ -9,20 +9,21 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { agyDialect, agyToolsFor } from "../engine/src/core/agy-child-tools";
-import type { JudgedWork } from "../engine/src/core/cli-backend";
+import { AGY_AGENT_PREFIX, AGY_SEARCH_SERVER, agyDialect, agyToolsFor } from "../engine/src/core/agy-child-tools";
+import { WORK_ALLOWS, type JudgedWork } from "../engine/src/core/cli-backend";
 import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
-import { cliProgram } from "../engine/src/utils/cli-login";
+import { foreignPaths } from "../engine/src/orchestration/foreign-paths";
+import { cliProgram, programPath } from "../engine/src/utils/cli-login";
 import { describeCause } from "../engine/src/utils/describe-cause";
-import { agyLineShows, agyWorkerResult, PRINT_TIMEOUT, promptArgument } from "./agy-worker";
-import type { CliChildJob } from "../engine/src/core/cli-child-report";
+import { agyLineShows, agyWorkerResult, globalAgyRefusal, PRINT_TIMEOUT, promptArgument } from "./agy-worker";
 import { HOOK_SECONDS } from "./cli-child-bridge";
-import { childEnvironment, type CliChildProgram, type CliChildVerdict } from "./cli-child-program";
+import { childEnvironment, type CliChildProgram, type CliChildSetup, type CliChildVerdict } from "./cli-child-program";
 import type { CliProcessEnd } from "./cli-process";
 
+const SEARCH_SERVER = fileURLToPath(new URL("./agy-worker-search.mjs", import.meta.url));
 const PLAIN_SHELL = fileURLToPath(new URL("../hooks/scripts/plain-shell.sh", import.meta.url));
 
 const AGY_CHILD_SETTINGS = Object.freeze({
@@ -55,7 +56,7 @@ const agentOf = (name: string, work: JudgedWork, instructions: string): string =
   "inheritMcp: false",
   "hooks:",
   "  - ../hooks.json",
-  "commandExecutionPolicy: auto",
+  `commandExecutionPolicy: ${WORK_ALLOWS[work].commands ? "auto" : "off"}`,
   "model: inherit",
   "---",
   "",
@@ -63,13 +64,38 @@ const agentOf = (name: string, work: JudgedWork, instructions: string): string =
   "",
 ].join("\n");
 
-/** Writes the plugin into `directory` and gives the folder `agy` finds it in. */
-function installPlugin({ directory, work }: Pick<CliChildJob, "directory" | "work">, name: string, instructions: string, hookCommand: string): string {
+const NEEDS_NODE = "without commands agy searches with a server of Loom's that needs node, and there is none in PATH";
+
+/** Why `agy` cannot do `work` on this machine now, or null when it can. */
+export const agyWorkObstacle = (work: JudgedWork, env: NodeJS.ProcessEnv): string | null =>
+  !WORK_ALLOWS[work].commands && programPath("node", env) === null ? NEEDS_NODE : globalAgyRefusal(env);
+
+/**
+ * Gives `plugin` the server that searches `project` for an `agy` without commands,
+ * which has no other way to search. It is a copy, since the server takes the folder two
+ * levels above itself for the plugin and leaves it out. `eager` declares a tool to the model by name.
+ */
+function installSearch(plugin: string, project: string): void {
+  const node = programPath("node", process.env);
+  if (node === null) throw new Error(NEEDS_NODE);
+  const server = join(plugin, "scripts", "search.mjs");
+  mkdirSync(dirname(server));
+  copyFileSync(SEARCH_SERVER, server);
+  const leftOut = join(plugin, "left-out.json");
+  writeFileSync(leftOut, JSON.stringify(foreignPaths(project)));
+  writeFileSync(join(plugin, "mcp_config.json"), JSON.stringify({
+    mcpServers: { [AGY_SEARCH_SERVER]: { command: node, args: [server, project, leftOut], tools: { search: { eager: true }, list_files: { eager: true } } } },
+  }));
+}
+
+/** Writes the plugin into the run's own folder and gives the folder `agy` finds it in. */
+function installPlugin({ job: { directory, work }, project, hookCommand }: Pick<CliChildSetup, "job" | "project" | "hookCommand">, name: string, instructions: string): string {
   const home = join(directory, "plugin-home");
   const plugin = join(home, ".agents", "plugins", name);
   mkdirSync(join(plugin, "agents"), { recursive: true });
   writeFileSync(join(plugin, "plugin.json"), JSON.stringify(manifestOf(name)));
   writeFileSync(join(plugin, "hooks.json"), JSON.stringify(hooksOf(name, hookCommand)));
+  if (!WORK_ALLOWS[work].commands) installSearch(plugin, project);
   writeFileSync(join(plugin, "agents", `${name}.md`), agentOf(name, work, instructions), { mode: 0o600 });
   return home;
 }
@@ -108,10 +134,10 @@ function verdictOf(end: CliProcessEnd): CliChildVerdict {
 
 export const AGY_CHILD: CliChildProgram = Object.freeze({
   dialect: () => agyDialect(readSpill),
-  launch: ({ job, root, prompt, hookCommand }) => {
-    const { model, effort, systemPrompt, directory } = job;
-    const agent = `loom-agent-${randomUUID()}`;
-    const home = installPlugin(job, agent, promptArgument(systemPrompt, directory), hookCommand);
+  launch: (setup) => {
+    const { job: { model, effort, systemPrompt, directory }, root, prompt } = setup;
+    const agent = `${AGY_AGENT_PREFIX}${randomUUID()}`;
+    const home = installPlugin(setup, agent, promptArgument(systemPrompt, directory));
     const settingsFile = join(directory, "settings.json");
     writeFileSync(settingsFile, JSON.stringify(AGY_CHILD_SETTINGS), { mode: 0o600 });
     return {

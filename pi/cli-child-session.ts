@@ -54,7 +54,10 @@ const judgeOf = (runner: Runner): ChildJudge => Object.freeze({
   },
 });
 
-export async function openCliChildSession({ cwd, prompt, systemPrompt }: StartedWith, extension: ExtensionFactory = loomExtension): Promise<CliChildSession> {
+/** The extension as it judges a CLI program: a write outside everything it was granted is refused, also one no orchestration is concerned with. */
+const judgingExtension: ExtensionFactory = (pi) => loomExtension(pi, undefined, undefined, undefined, "granted");
+
+export async function openCliChildSession({ cwd, prompt, systemPrompt }: StartedWith, extension: ExtensionFactory = judgingExtension): Promise<CliChildSession> {
   const runner = await loadRunner(cwd, extension);
   runner.onError(({ event, error }) => process.stderr.write(`loom(cli child): the ${event} handler failed: ${error}\n`));
   await runner.emit({ type: "session_start", reason: "startup" });

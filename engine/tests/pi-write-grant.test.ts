@@ -585,6 +585,10 @@ describe("Pi child write grants (incl. scoped phase-agent grants)", () => {
     }
   });
 
+  it("claims nothing for a prompt that holds no grant, as most children's do", () => {
+    for (const prompt of ["", "Task ID: T1", "LOOM_PI_WRITE_GRANT:"]) expect(consumePiWriteGrant(prompt, process.cwd(), "code-implementer-agent")).toBeNull();
+  });
+
   it("rejects marker smuggling and sweeps abandoned capabilities", () => {
     const { cwd, graph } = fixture();
     const issued = issuePiWriteGrant({

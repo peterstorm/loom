@@ -8,12 +8,12 @@
  * nobody answers, and the launcher passes the backends over.
  */
 
-import { isCliBackend, type CliBackend } from "../engine/src/core/cli-backend";
+import { isCliBackend, type CliBackend, type JudgedWork } from "../engine/src/core/cli-backend";
 import { cliRequestOf, usualCliRefusal, type CliPlace, type CliTask } from "../engine/src/core/cli-worker-request";
 import { isRecord } from "../engine/src/core/plain-record";
 import type { CliWorkerResult } from "../engine/src/core/worker-result";
 import { isCliSignedIn, programPath } from "../engine/src/utils/cli-login";
-import { globalAgyRefusal } from "./agy-worker";
+import { agyWorkObstacle } from "./agy-child-program";
 import { runCliWorker, type CliWorkerRequest } from "./cli-worker";
 import type { PiSubagentLaunchEventBus } from "./emission-launch-bridge";
 
@@ -30,10 +30,10 @@ export type CliWorkerPort = Readonly<{
   run: (request: CliWorkerRequest) => Promise<CliWorkerResult>;
 }>;
 
-/** Why a judged run cannot be on this machine now. Said before the route is chosen: an implementer's run that finds out has spent the attempt. */
-function judgedObstacle(backend: CliBackend | undefined): string | null {
+/** Why a judged run cannot be on this machine now. Said before the route is chosen: a run that writes and finds out has spent its permission. */
+function judgedObstacle(work: JudgedWork, backend: CliBackend | undefined): string | null {
   if (programPath("bun", process.env) === null) return `judging what ${backend ?? "a CLI backend"} does needs bun, and there is none in PATH`;
-  return backend === "agy" ? globalAgyRefusal(process.env) : null;
+  return backend === "agy" ? agyWorkObstacle(work, process.env) : null;
 }
 
 const PORT: CliWorkerPort = Object.freeze({
@@ -41,7 +41,7 @@ const PORT: CliWorkerPort = Object.freeze({
   refusal: (task, place) => {
     const request = cliRequestOf(task, place ?? null);
     if (request.kind === "refused") return request.reason;
-    return request.kind === "judged" ? judgedObstacle(place?.backend) : null;
+    return request.kind === "judged" ? judgedObstacle(request.work, place?.backend) : null;
   },
   usualRefusal: usualCliRefusal,
   run: (request) => runCliWorker(request),

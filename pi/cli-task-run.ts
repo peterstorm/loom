@@ -1,6 +1,6 @@
 /** What `pi/cli-worker.ts` hands the program that runs a task (types, and one rule over them). */
 
-import type { CliStep } from "../engine/src/core/cli-backend";
+import { WORK_ALLOWS, type CliStep } from "../engine/src/core/cli-backend";
 import type { CliRequest } from "../engine/src/core/cli-worker-request";
 import type { CliLimits } from "./cli-process";
 
@@ -25,4 +25,4 @@ export type JudgedTaskRun = CliTaskRun<JudgedRequest>;
 export type AnsweringTaskRun = CliTaskRun<Exclude<RunnableRequest, JudgedRequest>>;
 
 /** Whether the task holds a permission to write that is good for one run. Its retry is a new task. */
-export const isGrantSpent = (request: RunnableRequest): boolean => request.kind === "judged" && request.work === "implement";
+export const isGrantSpent = (request: RunnableRequest): boolean => request.kind === "judged" && WORK_ALLOWS[request.work].writes;

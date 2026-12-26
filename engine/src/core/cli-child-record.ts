@@ -11,7 +11,7 @@
  */
 
 import type { CliBackend, JudgedWork } from "./cli-backend";
-import type { ChildTurn, PiChildCall, PiChildResult, Returned, Said } from "./cli-child-dialect";
+import { type ChildTurn, type PiChildAct, type PiChildCall, type PiChildResult, type Returned, type Said } from "./cli-child-dialect";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import type { UnknownRecord } from "./plain-record";
 
@@ -46,6 +46,14 @@ export function unexpectedResult(record: ChildRecord, { toolCallId, toolName, in
   // One translation made both inputs, so equal ones are written alike.
   return judged.call.toolName === toolName && JSON.stringify(judged.call.input) === JSON.stringify(input) ? null : `this is not the ${judged.call.toolName} call that was allowed`;
 }
+
+/**
+ * Whether the program may write past a rule of its own: only what Loom allowed and
+ * what has not ended yet. No other call is given more than the program gives it by itself.
+ */
+export const mayWrite = ({ calls }: ChildRecord, { toolName, input }: PiChildAct): boolean =>
+  (toolName === "edit" || toolName === "write") && [...calls.values()].some((judged) =>
+    judged.kind === "allowed" && judged.ended === null && judged.call.toolName === toolName && JSON.stringify(judged.call.input) === JSON.stringify(input));
 
 /** `record` with how an allowed call ended; `unexpectedResult` has the say on which results may come here. */
 export function withResult(record: ChildRecord, result: PiChildResult, told: string): ChildRecord {

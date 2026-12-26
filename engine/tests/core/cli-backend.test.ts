@@ -8,7 +8,9 @@ import {
   heldOutage,
   isCliBackend,
   issuedCliRefusal,
+  JUDGED_WORK,
   outageUntil,
+  WORK_ALLOWS,
 } from "../../src/core/cli-backend";
 import { AGENT_CATALOG } from "../../src/core/model-profiles";
 
@@ -24,6 +26,11 @@ describe("the CLI backends", () => {
     expect(Object.keys(AGENT_CATALOG).filter((agent) => issuedCliRefusal(agent) === null).sort()).toEqual([...CLI_ANSWER_ROLES, ...reading].sort());
     expect(reading).toContain("code-reviewer");
     expect(issuedCliRefusal("security-hunter-agent")).toBe("it returns only a final answer, and security-hunter-agent must also prove what it read or wrote");
+  });
+
+  it("write for a Task and for a document only, and run commands for all but an Agent that has files alone", () => {
+    expect(JUDGED_WORK.filter((work) => WORK_ALLOWS[work].writes)).toEqual(["implement", "document", "document-from-files"]);
+    expect(JUDGED_WORK.filter((work) => WORK_ALLOWS[work].commands)).toEqual(["implement", "read", "document"]);
   });
 
   it("take the nearest effort each program accepts", () => {

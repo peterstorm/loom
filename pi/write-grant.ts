@@ -15,6 +15,7 @@ import { guardedDirs, subagentDir } from "../engine/src/config";
 import type { WriteGrantScope } from "../engine/src/core/block-direct-edits";
 import { nonEmpty } from "../engine/src/core/acceptance-contract/kernel";
 import { failure, success, type DomainResult } from "../engine/src/core/orchestration-contract/identity";
+import { holdsWriteGrant, writeGrantMarker, writeGrantTokens } from "../engine/src/core/pi-write-grant-marker";
 import { canonicalWritePath } from "../engine/src/handlers/pre-tool-use/block-direct-edits";
 import {
   parseAgentType,
@@ -43,7 +44,6 @@ const GRANT_VERSION = 1 as const;
  */
 export const PI_WRITE_GRANT_START_WINDOW_MS = 24 * 60 * 60_000;
 const TOKEN = /^[0-9a-f]{64}$/;
-const MARKER = /<!-- LOOM_PI_WRITE_GRANT:([0-9a-f]{64}) -->/g;
 const grantDirectory = (): string => join(subagentDir(), "pi-write-grants");
 
 interface StoredWriteGrant {
@@ -354,12 +354,11 @@ export function issuePiWriteGrant(input: {
   });
   mkdirSync(grantDirectory(), { recursive: true, mode: 0o700 });
   writeFileSync(grantPath(token), JSON.stringify(grant), { encoding: "utf-8", mode: 0o600, flag: "wx" });
-  return Object.freeze({ token, marker: `<!-- LOOM_PI_WRITE_GRANT:${token} -->` });
+  return Object.freeze({ token, marker: writeGrantMarker(token) });
 }
 
 export function injectPiWriteGrant(task: string, grant: IssuedWriteGrant): string {
-  MARKER.lastIndex = 0;
-  if (MARKER.test(task)) throw new Error("task already contains a Loom Pi write-grant marker");
+  if (holdsWriteGrant(task)) throw new Error("task already contains a Loom Pi write-grant marker");
   return `${task.trimEnd()}\n\n${grant.marker}`;
 }
 
@@ -389,11 +388,9 @@ export function consumePiWriteGrant(
   expectedAgent: string,
   now: number = Date.now(),
 ): ConsumedWriteGrant | null {
-  MARKER.lastIndex = 0;
-  const matches = [...prompt.matchAll(MARKER)];
-  if (matches.length === 0) return null;
-  if (matches.length !== 1) throw new Error("prompt contains multiple Loom Pi write-grant markers");
-  const token = matches[0][1];
+  const [token, ...more] = writeGrantTokens(prompt);
+  if (token === undefined) return null;
+  if (more.length > 0) throw new Error("prompt contains multiple Loom Pi write-grant markers");
   const grant = parseStoredGrant(claimStoredGrant(token));
   if (!grant) throw new Error("write grant is malformed");
   if (grant.tokenSha256 !== tokenDigest(token)) throw new Error("write grant token digest mismatch");

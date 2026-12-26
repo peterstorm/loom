@@ -16,7 +16,14 @@ import { isGrantSpent, type AnsweringTaskRun, type CliTaskRun, type JudgedTaskRu
 const TOOL_NOTE = "Your tools are Read, Grep and Glob, and nothing else: where these instructions name read, grep, find, ls or a shell command, " +
   "use those instead. You cannot write files, run commands, use the network or start subagents.";
 
+const DOCUMENT_NOTE = "You may write only below the folders your task names for its document; a write anywhere else is refused. You cannot start subagents.";
+
 const JUDGED_TOOL_NOTE: Readonly<Record<JudgedWork, string>> = Object.freeze({
+  document: "Your tools are Read, Grep, Glob, Edit, Write and Bash, and nothing else: where these instructions name read, grep, find, ls, edit, write or bash, use those. " +
+    "Each command starts in the folder you were started in and runs in the foreground. " +
+    `Read opens files of this project; print any other with a command. ${DOCUMENT_NOTE}`,
+  "document-from-files": "Your tools are Read, Grep, Glob, Edit and Write, and nothing else: where these instructions name read, grep, find, ls, edit or write, use those. " +
+    `They open files of this project alone, and you run no commands. ${DOCUMENT_NOTE}`,
   implement: "Your tools are Read, Grep, Glob, Edit, Write and Bash, and nothing else: where these instructions name read, grep, find, ls, edit, write " +
     "or bash, use those. Each command starts at the root of this worktree and runs in the foreground. " +
     "Read opens files of this worktree and of the project it belongs to; print any other with a command. You cannot start subagents.",

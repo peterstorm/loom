@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * The two search tools of a read-only `agy` worker, as an MCP server on
+ * The two search tools of an `agy` that runs no commands, as an MCP server on
  * standard input and output. `agy` 1.6 has none of its own left: it searches by
- * running shell commands, which a read-only worker must not do.
+ * running shell commands. A read-only worker must not do that, nor an Agent whose
+ * definition has no Bash.
  *
- * It is copied into the worker's disposable worktree and reads only below the
- * folder it is started with. Symbolic links are never followed, so a link in
+ * It is copied into the plugin of that `agy`: in the worker's disposable worktree, or
+ * outside the project an Agent works in. It reads only below the folder it is started with. Symbolic links are never followed, so a link in
  * the repository cannot lead it out.
  *
  * Each call runs in a thread of its own and has a deadline: the model writes the
@@ -22,7 +23,9 @@ const MAX_MATCHES = 200;
 const MAX_LINE = 400;
 const LIMITS = Object.freeze({ files: 50_000, fileBytes: 2_000_000 });
 const CALL_DEADLINE_MS = 20_000;
-const SKIPPED_DIRECTORIES = new Set([".git", "node_modules"]);
+const NOTHING_LEFT_OUT = Object.freeze({ ok: true, value: [] });
+/** `.git` is a file in a linked worktree. */
+const SKIPPED = new Set([".git", "node_modules"]);
 /** What Loom itself put beside the repository's files: the worker is given its path and must not take it for one of them. */
 const LOOMS_OWN = /^\.loom-(?:brief|task)-/;
 /** The plugin this copy was installed with. It is Loom's, not the repository's, so the worker must not find it there. */
@@ -55,8 +58,8 @@ export function insideRoot(root, path) {
   return real;
 }
 
-/** The regular files at or below `start`, in name order, and whether there are more than `limit`. */
-function filesBelow(start, limit) {
+/** The regular files at or below `start`, in name order and without the paths `leftOut`, and whether there are more than `limit`. A `start` that is left out itself was asked for by name. */
+function filesBelow(start, leftOut, limit) {
   if (lstatSync(start).isFile()) return { files: [start], more: false };
   const files = [];
   let more = false;
@@ -65,8 +68,8 @@ function filesBelow(start, limit) {
     for (const entry of entries) {
       if (more) return;
       const path = join(directory, entry.name);
-      if (LOOMS_OWN.test(entry.name)) continue;
-      if (entry.isDirectory()) { if (!SKIPPED_DIRECTORIES.has(entry.name) && path !== OWN_PLUGIN) walk(path); }
+      if (LOOMS_OWN.test(entry.name) || SKIPPED.has(entry.name) || path === OWN_PLUGIN || leftOut.has(path)) continue;
+      if (entry.isDirectory()) walk(path);
       else if (entry.isFile()) { if (files.length === limit) more = true; else files.push(path); }
     }
   };
@@ -76,18 +79,22 @@ function filesBelow(start, limit) {
 
 const slashed = (root, path) => relative(root, path).split(sep).join("/");
 
-/** The files the call's `path` and `glob` select, by absolute path, and what the answer must say it did not look at. */
-function selected(root, { path, glob }, limit) {
-  const { files, more } = filesBelow(insideRoot(root, path), limit);
+/** The files the call's `path` and `glob` select, by absolute path, and what the answer must say about where it looked. */
+function selected(root, { path, glob }, limit, leftOut) {
+  const { files, more } = filesBelow(insideRoot(root, path), new Set(leftOut.ok ? leftOut.value : []), limit);
   const pattern = glob === undefined || glob === "" ? null : globPattern(String(glob));
   return {
     files: pattern === null ? files : files.filter((file) => pattern.test(slashed(root, file))),
-    unseen: more ? [`(only the first ${limit} files were looked at; give a narrower path)`] : [],
+    unseen: [
+      ...(more ? [`(only the first ${limit} files were looked at; give a narrower path)`] : []),
+      ...(leftOut.ok ? [] : [`(git could not say what it ignores here, so such files are among these: ${leftOut.error})`]),
+    ],
   };
 }
 
-export function listFiles(root, args, limits = LIMITS) {
-  const { files, unseen } = selected(root, args, limits.files);
+/** `leftOut` holds the absolute paths that are no part of the project, or why nobody could tell them. */
+export function listFiles(root, args, limits = LIMITS, leftOut = NOTHING_LEFT_OUT) {
+  const { files, unseen } = selected(root, args, limits.files, leftOut);
   const rest = files.length - MAX_LISTED;
   return [
     ...(files.length === 0 ? ["No files."] : files.slice(0, MAX_LISTED)),
@@ -96,10 +103,10 @@ export function listFiles(root, args, limits = LIMITS) {
   ].join("\n");
 }
 
-export function search(root, args, limits = LIMITS) {
+export function search(root, args, limits = LIMITS, leftOut = NOTHING_LEFT_OUT) {
   if (typeof args.pattern !== "string" || args.pattern === "") throw new Error("pattern must be a regular expression");
   const pattern = new RegExp(args.pattern, args.ignore_case === true ? "iu" : "u");
-  const { files, unseen } = selected(root, args, limits.files);
+  const { files, unseen } = selected(root, args, limits.files, leftOut);
   const matches = [];
   let tooLarge = 0;
   for (const file of files) {
@@ -126,20 +133,20 @@ const where = {
 const TOOLS = {
   search: {
     run: search,
-    description: "Search the text of the worktree's files, line by line, with a regular expression. Returns path:line: text. Links, binary files and everything in .git and node_modules are left out.",
+    description: "Search the text of the worktree's files, line by line, with a regular expression. Returns path:line: text. Links, binary files, what git ignores and everything in .git and node_modules are left out.",
     inputSchema: {
       type: "object",
       properties: { pattern: { type: "string", description: "JavaScript regular expression" }, ...where, ignore_case: { type: "boolean" } },
       required: ["pattern"],
     },
   },
-  list_files: { run: listFiles, description: "List the worktree's files, by absolute path. Links and everything in .git and node_modules are left out.", inputSchema: { type: "object", properties: where } },
+  list_files: { run: listFiles, description: "List the worktree's files, by absolute path. Links, what git ignores and everything in .git and node_modules are left out.", inputSchema: { type: "object", properties: where } },
 };
 
 /** What one tool call says, and whether that is an error. */
-function outcomeOf({ root, name, args }) {
+function outcomeOf({ root, name, args, leftOut }) {
   try {
-    return { text: TOOLS[name].run(root, args), isError: false };
+    return { text: TOOLS[name].run(root, args, LIMITS, leftOut), isError: false };
   } catch (error) {
     return { text: error instanceof Error ? error.message : String(error), isError: true };
   }
@@ -162,7 +169,7 @@ export function runCall(call, deadlineMs = CALL_DEADLINE_MS) {
 }
 
 /** The answer to one MCP message, or null for a notification. */
-async function answer(root, { id, method, params }) {
+async function answer(root, leftOut, { id, method, params }) {
   if (id === undefined) return null;
   const reply = (result) => ({ jsonrpc: "2.0", id, result });
   switch (method) {
@@ -173,7 +180,7 @@ async function answer(root, { id, method, params }) {
       return reply({ tools: Object.entries(TOOLS).map(([name, { description, inputSchema }]) => ({ name, description, inputSchema, annotations: { readOnlyHint: true } })) });
     case "tools/call": {
       const { text, isError } = Object.hasOwn(TOOLS, params?.name)
-        ? await runCall({ root, name: params.name, args: params.arguments ?? {} })
+        ? await runCall({ root, name: params.name, args: params.arguments ?? {}, leftOut })
         : { text: `Unknown tool ${params?.name}`, isError: true };
       return reply({ content: [{ type: "text", text }], ...(isError ? { isError } : {}) });
     }
@@ -181,15 +188,16 @@ async function answer(root, { id, method, params }) {
   }
 }
 
-/** Answers until its input closes; a call still running then ends by its deadline, and the process with it. */
-function serve(root) {
+/** `leftOutFile` holds `leftOut` as JSON; a worktree made for the worker has nothing in it to leave out. Answers until its input closes; a call still running then ends by its deadline, and the process with it. */
+function serve(root, leftOutFile) {
+  const leftOut = leftOutFile === undefined ? NOTHING_LEFT_OUT : JSON.parse(readFileSync(leftOutFile, "utf8"));
   let partial = "";
   process.stdin.setEncoding("utf8").on("data", (chunk) => {
     const lines = (partial + chunk).split("\n");
     partial = lines.pop();
     for (const line of lines) {
       if (line.trim() === "") continue;
-      void answer(root, JSON.parse(line)).then((reply) => {
+      void answer(root, leftOut, JSON.parse(line)).then((reply) => {
         if (reply !== null) process.stdout.write(`${JSON.stringify(reply)}\n`);
       });
     }
@@ -197,4 +205,4 @@ function serve(root) {
 }
 
 if (!isMainThread && workerData?.loomCall !== undefined) parentPort.postMessage(outcomeOf(workerData.loomCall));
-else if (isMainThread && process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) serve(realpathSync(process.argv[2]));
+else if (isMainThread && process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) serve(realpathSync(process.argv[2]), process.argv[3]);
