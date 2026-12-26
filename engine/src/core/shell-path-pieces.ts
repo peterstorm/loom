@@ -24,20 +24,22 @@ import { wordViews } from "./shell-match-views";
  *   are quote-collapsed, and a program may expand it itself: `find -path`);
  * - `embedded` — text inside a word (a `--flag=` value, a fused short option,
  *   a piece a quoted argument separates) or a token of a program's code. The
- *   shell never globs it, but a program may (`watch "rm -rf /x/*"`,
- *   `glob.glob(…)`), so a pattern there still names what it matches at or
- *   inside an authority root. Through a wildcard it never reaches an ancestor
- *   of one: a Javadoc opener `/**` in a quoted `sed` script or a `[^}]*`
- *   regex in `perl -ne` code names no directory above a root (#378, #315).
- *   A substitution's stand-in tag may still: it stands for any text.
+ *   shell never globs it, but a program may (`watch "rm -rf /x/*"`), so a
+ *   pattern there still names what it matches at or inside an authority root.
+ *   Through a wildcard it never reaches an ancestor of one: a Javadoc opener
+ *   `/**` in a quoted `sed` script or a `[^}]*` regex in `perl -ne` code names
+ *   no directory above a root (#378, #315). A substitution's stand-in tag may
+ *   still: it stands for any text. A pattern code hands a call known to expand
+ *   it is no token here but a word of its own (core/code-pattern-expanders).
  */
 export type PieceExpansion = "globbed" | "embedded";
 
 /** One place a path may hide in a word view, and how the shell expands it. */
 export type PathPiece = Readonly<{ text: string; expansion: PieceExpansion }>;
 
-/** Where a word view comes from: a word of a shell command (its whole view
- *  may be globbed), or a token of a program's code (the shell globs none of it). */
+/** Where a word view comes from: a word of a shell command, or a pattern a
+ *  program's call expands as the shell expands one (its whole view may be
+ *  globbed), or a token of a program's code (the shell globs none of it). */
 export type WordOrigin = "shell-word" | "code";
 
 /** The characters that separate a path embedded in a longer text: whitespace,

@@ -402,7 +402,9 @@ It reads text inside a word as bash does (ADR-0147). Each path piece carries its
 `PieceExpansion` (`shell-path-pieces.ts`). A `globbed` piece is a whole word, a fused redirect target, a `NAME=`
 value, or a part an unquoted metacharacter cuts off, and it reaches every directory it may
 match. An `embedded` piece is a `--flag=` value, a piece of a quoted script or a code token.
-It matches at or inside an authority root but never reaches an ancestor of one. A redirect
+It matches at or inside an authority root but never reaches an ancestor of one. A pattern
+that code hands a known expanding call (`glob.glob("/t*")`, `code-pattern-expanders.ts`)
+reaches as a globbed piece does (loom#418). A redirect
 fused to the word before it is a write. A here-document is classified by what reads it
 (`HeredocBody` in `shell-heredoc.ts`): shell text, an interpreter's code (its `program`
 judged by `judgeCode`, never as shell lines), or data. An interpreter's inline programs are read by its own option
@@ -1673,6 +1675,7 @@ cli-backend.ts — the two CLI backends, the issued roles they can settle, their
 cited-source.ts — the files a request's findings are about, and whether a worker is shown them (ADR-0183) ·
 cli-worker-request.ts — whether a CLI backend can do a task, and the schema its answer must fit (ADR-0183) ·
 cli-flag-token.ts — the value-is-a-flag rule every engine CLI grammar shares ·
+code-pattern-expanders.ts — the patterns a program's own calls expand (`glob.glob`, `globSync`, `Dir[…]`), which the subagent guard judges as globbed words (loom#418, ADR-0147) ·
 compiler-diagnostic-policy.ts — what compiler diagnostics mean to the gate ·
 completion-check-passes.ts — which completion checks a suite may answer from an earlier run's pass (ADR-0194) ·
 completion-suite.ts — pure completion-suite kernel (frozen checks, digest, receipts) ·

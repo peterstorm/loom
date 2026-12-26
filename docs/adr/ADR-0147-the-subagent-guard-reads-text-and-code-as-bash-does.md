@@ -59,6 +59,24 @@ whose operator stood alone or after a file descriptor was.
     still matched where the pattern names an authority root or something inside one. It never reaches an ancestor of
     a root through a wildcard: that reach is what made `/**` match `/tmp`. Only a substitution's stand-in tag
     (`holdsStandInTag`, `core/shell-match-views.ts`) reaches past, because its output may be any text.
+  - *(Amended 2026-12-26, loom#418.)* A pattern that is an argument of a **known expanding call** is `globbed`, so it
+    reaches an ancestor as a shell word does: `for p in glob.glob("/t*"): shutil.rmtree(p)` is refused as `rm -rf /t*`
+    is. One table (`core/code-pattern-expanders.ts`) names the calls: Python's `glob.glob(…)` and
+    `glob.iglob(…)`, `Path(…).glob(…)` and `Path(…).rglob(…)`, Node's `glob` and `globSync`, `glob.sync`, `fg` and
+    `fg.sync`, the globby package's calls, Ruby's `Dir.glob` and `Dir[…]`, PHP's `glob`, and Perl's `glob` and `<…>`. Every other `*` in code stays `embedded`, so a Javadoc `/**` is still text.
+    - A relative pattern is judged in the directories the segment may run in and in each directory the call or the code
+      names literally (`root_dir="/"`, `{cwd: "/"}`, `Path("/")`, `chdir "/"`). A method on a literal path object is
+      judged under that object alone.
+    - `**` and `rglob` reach everything below their directory, so one that starts at or above a root is refused.
+    - A wildcard matches a leading dot where the call's library does: in pathlib's methods, in a `glob` method of an
+      object the guard does not know, and in any call that asks for it (Python's hidden-files option, `dot:`,
+      `FNM_DOTMATCH`). Elsewhere only a segment that itself starts with a dot does, also right after a `**`
+      (`**/.claude/*`). So `glob.glob("*")` from a repository root does not reach the runs under its `.claude`.
+    - A call whose argument is a name (`glob.glob(pat)`) may expand any string literal of the code that is shaped like
+      a pattern. A regex literal string rooted at `/` beside such a call can therefore be refused.
+    - A call is read wherever its text stands, a comment included. Leaving comments out needs a lexer per language, and
+      a mistake there would hide a real call.
+    - A script FILE's globs are still ignored.
   - A quoted whole word is still judged as a pattern. Its views are quote-collapsed, and a program may expand it
     itself (`find / -path '/tmp/claude-sub*' -delete`).
 - **Whatever is fused before an output operator, its operand is written** (`redirectTargets`). That covers a file
@@ -111,8 +129,12 @@ whose operator stood alone or after a file descriptor was.
   protected directory's name. So `sed 's/a/b * c/' x` or a Javadoc `*/` in a quoted script is refused there. Any
   other directory reads it as text.
 - **Known gaps (new):**
-  - An embedded pattern that matches only an ancestor of an authority root (`watch "rm -rf /tm*"`,
-    `glob.glob("/tm*")`). Refusing it is what refused the Javadoc `/**`.
+  - An embedded pattern that matches only an ancestor of an authority root and that a program hands to a shell
+    (`watch "rm -rf /tm*"`). Refusing it is what refused the Javadoc `/**`. *(Amended 2026-12-26, loom#418.)*
+    `glob.glob("/tm*")` was in this gap and is now refused. What stays of it in code is a pattern no known call takes as
+    written: one built at runtime (`"/" + "t*"`), or one expanded through a renamed import or a call the table does not
+    name (Bun's `new Glob("t*").scanSync("/")`), or an extended group (`/@(tmp|var)`). Options held in a name
+    (`globSync("*", options)`) are not read either, so they do not count as asking for dot names.
   - A substitution's output inside code is one path segment, as in a word (ADR-0113). So
     `open("$(echo /tmp/claude-subagents)/x")` in an unquoted here-document is allowed wherever
     `python3 -c "open(\"$(…)/x\")"` is.

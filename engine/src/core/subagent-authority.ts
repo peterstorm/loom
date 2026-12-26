@@ -72,9 +72,11 @@
  * read unquoted) are patterns, which may reach above an authority root. A
  * `--flag=` value, a fused short option, a piece a quoted argument separates
  * and a token of code are embedded text: a program may still expand it
- * (`watch "rm -rf …"`, `glob.glob`), so a pattern there names what it matches
- * at or inside a root, but reaches above one only through a substitution's
- * output. A quoted whole word is judged as a pattern: its views are
+ * (`watch "rm -rf …"`), so a pattern there names what it matches at or inside
+ * a root, but reaches above one only through a substitution's output. The
+ * argument of a call known to expand patterns (`glob.glob("/t*")`, `globSync`,
+ * `Dir[…]`: core/code-pattern-expanders) is a pattern like a whole word, and
+ * reaches as one. A quoted whole word is judged as a pattern: its views are
  * quote-collapsed, and a program may expand it itself (`find -path`).
  *
  * Paths are judged against the canonical run directories the registry holds
@@ -119,9 +121,10 @@
  * a path argument, ADR-0150), names spelled in `printf` escapes, a script
  * whose text is runtime-built and then run, a symlink to a run created on the same line with
  * a runtime-built target, an interpreter's own script FILE (only literal
- * code is scanned), and an embedded pattern (`PieceExpansion`) that a program
- * expands itself and that matches only an ANCESTOR of an authority root
- * (`watch "rm -rf /tm*"`, `glob.glob("/tm*")`: one that names a root or what
+ * code is scanned), and an embedded pattern (`PieceExpansion`) that matches
+ * only an ANCESTOR of an authority root and that a program hands to a shell
+ * (`watch "rm -rf /tm*"`) or expands in a way core/code-pattern-expanders does
+ * not read, a pattern built at runtime among them (one that names a root or what
  * is inside one is refused). State an earlier Bash call left behind (`HOME`, `CDPATH`,
  * `IFS`, a `hash`, an alias or a function) reaches a later call only through
  * the shell state Claude Code carries between calls, which this guard refuses
@@ -136,6 +139,7 @@
 import { isAbsolute, normalize } from "node:path";
 import { match, P } from "ts-pattern";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
+import { expandedPatterns } from "./code-pattern-expanders";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
 import { substitutionViews } from "./shell-substitution";
 import { stripComment, type SegmentOp } from "./shell-command";
@@ -639,7 +643,8 @@ function expandsUnquoted(word: string): boolean {
 /** The authority path a raw word may reach (any view, any piece, as written
  *  or with a bound variable's value in place of its expansion), or null, by
  *  the word's role (`WordRole`) and where it comes from (`WordOrigin`), which
- *  every caller names: a token of code is never a globbed shell word. */
+ *  every caller names: a token of code is never a globbed word, a pattern its
+ *  own call expands is one. */
 function wordTouches(word: string, scope: PathScope, role: WordRole, origin: WordOrigin): string | null {
   const bound = boundSpellings(word, scope);
   // More spellings than the guard builds, or a bound value the line's `IFS`
@@ -1060,11 +1065,18 @@ function segmentTouches(segment: string, scope: PathScope, judged: ReadonlySet<s
 
 /** The authority path a program's code may reach, or null: each of its tokens
  *  (`codeTokens`) judged as an embedded written path (`PieceExpansion`: the
- *  shell globs no code, but the program may) and a root written verbatim
- *  anywhere in it. */
+ *  shell globs no code, but the program may), each pattern an expanding call
+ *  takes (`expandedPatterns`) judged as the globbed word it is to that call,
+ *  and a root written verbatim anywhere in it. A script FILE is judged on what
+ *  it names literally, so its calls expand nothing here. */
 function codeTouches(code: string, scope: PathScope): string | null {
   for (const token of codeTokens(code)) {
     const touched = wordTouches(token, scope, "reaches", "code");
+    if (touched !== null) return touched;
+  }
+  for (const { word, leadingDot } of scope.mode === "typed" ? expandedPatterns(code) : []) {
+    // The call decides whether its wildcards match a leading dot, not the shell's options.
+    const touched = wordTouches(word, { ...scope, policy: leadingDot }, "reaches", "shell-word");
     if (touched !== null) return touched;
   }
   return textNamesRoot(code, scope);
