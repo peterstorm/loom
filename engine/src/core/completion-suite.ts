@@ -34,7 +34,7 @@ import {
   type AcceptanceObservation,
   type AcceptanceReportFacts,
 } from "./acceptance-contract";
-import { canonicalStructuralEquals, concatNonEmpty, isNonEmpty, mapNonEmpty, nonEmpty, nonEmptyOf } from "./orchestration-contract";
+import { allOk, canonicalStructuralEquals, concatNonEmpty, isNonEmpty, mapNonEmpty, nonEmpty, nonEmptyOf } from "./orchestration-contract";
 import {
   collectDenseArray,
   exactRecordErrors,
@@ -205,6 +205,15 @@ export type ReusedCheckResult = Readonly<{
 
 export type CompletionCheckResult = ExecutedCheckResult | ReusedCheckResult;
 
+type WaveCheckResult = CompletionCheckResult & Readonly<{ scope: "wave" }>;
+
+/** A clean pass but for its exit code, which stays open: acceptance excuses the non-zero exit of a check
+ *  whose only failures are acceptance tests expected to fail. */
+type AcceptedOutcome = Omit<CleanPass, "exitCode"> & Readonly<{ exitCode: number }>;
+
+/** A check's result as an accepted receipt records it. */
+export type AcceptedCheckResult = WaveCheckResult & Readonly<{ outcome: AcceptedOutcome }>;
+
 export const isPassingReport = (report: CompletionReportOutcome): report is PassingReport =>
   report.kind === "not-required" || report.kind === "produced";
 
@@ -334,7 +343,7 @@ export type AcceptedWaveCompletionReceipt = Readonly<{
   manifestDigest: ArtifactDigest;
   suiteDigest: ArtifactDigest;
   workspaceDigest: ArtifactDigest;
-  checks: NonEmpty<CompletionCheckResult>;
+  checks: NonEmpty<AcceptedCheckResult>;
   acceptance?: AcceptanceObservation;
   /** The passing owner-verification observation, when the suite authorizes the check. */
   ownerVerification?: OwnerVerificationObservation;
@@ -827,6 +836,12 @@ export function parseAuthorizedWaveCompletionCheck(
   return total(() => parseAuthorizedCheck(raw, path));
 }
 
+/** The check ids that occur more than once, each named once, sorted. */
+function repeatedCheckIds(checks: readonly Readonly<{ checkId: CompletionCheckId }>[]): readonly CompletionCheckId[] {
+  const checkIds = checks.map(({ checkId }) => checkId);
+  return [...new Set(checkIds.filter((checkId, index) => checkIds.indexOf(checkId) !== index))].sort(compareStrings);
+}
+
 function canonicalAuthorizedChecks(
   raw: unknown,
   path: string,
@@ -835,11 +850,9 @@ function canonicalAuthorizedChecks(
   if (raw.length === 0) return failure([`${path} must be non-empty`]);
   const parsed = collect(raw.map((check, index) => parseAuthorizedCheck(check, `${path}[${index}]`)));
   if (!parsed.ok) return parsed;
-  const counts = new Map<string, number>();
-  for (const check of parsed.value) counts.set(check.checkId, (counts.get(check.checkId) ?? 0) + 1);
-  const duplicates = [...counts.entries()].filter(([, count]) => count > 1).map(([id]) => id).sort(compareStrings);
-  if (duplicates.length > 0) return failure([`${path} repeats check ids: ${duplicates.join(", ")}`]);
-  if (!counts.has(FULL_TIER_LINT_CHECK_ID_TEXT)) {
+  const repeated = repeatedCheckIds(parsed.value);
+  if (repeated.length > 0) return failure([`${path} repeats check ids: ${repeated.join(", ")}`]);
+  if (!parsed.value.some(({ checkId }) => checkId === FULL_TIER_LINT_CHECK_ID_TEXT)) {
     return failure([`${path} must contain the reserved ${FULL_TIER_LINT_CHECK_ID_TEXT} check`]);
   }
   const sorted = nonEmpty([...parsed.value].sort((left, right) => compareStrings(left.checkId, right.checkId)));
@@ -1123,38 +1136,94 @@ function unboundFactChecks(
   });
 }
 
+/** A check that could not be observed. */
+type UnobservedCheckFailure = Exclude<CompletionInfrastructureFailure, OwnerUndecidedFailure | ClassLevelErrorFailure>;
+/** A check whose observed process decided against the Wave. */
+type FailedCheckFailure = Exclude<CompletionSemanticFailure, Readonly<{ kind: "acceptance-rejected" | "owner-verification-rejected" }>>;
+type CheckProcessFailure = UnobservedCheckFailure | FailedCheckFailure;
+
+const IS_UNOBSERVED: Readonly<Record<UnobservedCheckFailure["kind"], true> & Record<FailedCheckFailure["kind"], false>> = freeze({
+  "spawn-failed": true,
+  "incomplete-process-observation": true,
+  "report-unreadable": true,
+  "timed-out": false,
+  "signal-termination": false,
+  "non-zero-exit": false,
+  "missing-report": false,
+});
+
+const isUnobserved = (failure: CheckProcessFailure): failure is UnobservedCheckFailure => IS_UNOBSERVED[failure.kind];
+
+const isFailed = (failure: CheckProcessFailure): failure is FailedCheckFailure => !isUnobserved(failure);
+
+const refused = <E>(failures: NonEmpty<E>): DomainResult<never, NonEmpty<E>> => freeze({ ok: false, error: failures });
+
+/** How the process ended when a receipt may record it, or each fact that forbids it as its own failure. */
+function judgeTermination(
+  checkId: CompletionCheckId,
+  { exitCode, timedOut, signal }: Extract<CompletionProcessOutcome, Readonly<{ kind: "observed" }>>,
+  isExitExcused: boolean,
+): DomainResult<Omit<AcceptedOutcome, "report">, NonEmpty<CheckProcessFailure>> {
+  const killedBy = (by: CompletionSignal): CheckProcessFailure => freeze({ kind: "signal-termination", checkId, signal: by });
+  const badExit: readonly CheckProcessFailure[] = exitCode === null || exitCode === 0 || isExitExcused
+    ? []
+    : [freeze({ kind: "non-zero-exit", checkId, exitCode })];
+  if (timedOut) return refused([freeze({ kind: "timed-out", checkId }), ...(signal === null ? [] : [killedBy(signal)]), ...badExit]);
+  if (signal !== null) return refused([killedBy(signal), ...badExit]);
+  if (exitCode === null) return refused([freeze({ kind: "incomplete-process-observation", checkId })]);
+  return isNonEmpty(badExit) ? refused(badExit) : freeze({ ok: true, value: { kind: "observed", exitCode, timedOut, signal } });
+}
+
+const reportFailure = (checkId: CompletionCheckId, report: Exclude<CompletionReportOutcome, PassingReport>): CheckProcessFailure =>
+  report.kind === "missing"
+    ? freeze({ kind: "missing-report", checkId, path: report.path })
+    : freeze({ kind: "report-unreadable", checkId, path: report.path, message: report.message });
+
+/**
+ * A Wave check's result as a receipt may record it, or every process fact that
+ * keeps it out: the one judgement the evaluator and the receipt parser share.
+ * A reused result is a clean pass already.
+ */
+function acceptCheck(check: WaveCheckResult, isExitExcused: boolean): DomainResult<AcceptedCheckResult, NonEmpty<CheckProcessFailure>> {
+  if ("reusedFrom" in check) return freeze({ ok: true, value: check });
+  const { checkId, scope, outcome } = check;
+  if (outcome.kind === "spawn-failed") return refused([freeze({ kind: "spawn-failed", checkId, message: outcome.message })]);
+  const ended = judgeTermination(checkId, outcome, isExitExcused);
+  const { report } = outcome;
+  if (!isPassingReport(report)) return refused(concatNonEmpty(ended.ok ? [] : ended.error, [reportFailure(checkId, report)]));
+  return ended.ok ? freeze({ ok: true, value: freeze({ checkId, scope, outcome: freeze({ ...ended.value, report }) }) }) : ended;
+}
+
+function parseAcceptedCheck(check: CompletionCheckResult, path: string, excused: ReadonlySet<string>): Parsed<AcceptedCheckResult> {
+  // Judged as a Wave check whatever its scope, so a wrong scope does not hide a wrong outcome.
+  const accepted = acceptCheck(isWaveScoped(check) ? check : { ...check, scope: "wave" }, excused.has(check.checkId));
+  if (accepted.ok && isWaveScoped(check)) return success(accepted.value);
+  const errors: string[] = [];
+  if (!isWaveScoped(check)) errors.push(`${path} check ${check.checkId} must have wave scope`);
+  if (!accepted.ok) {
+    errors.push(check.outcome.kind === "spawn-failed"
+      ? `${path} check ${check.checkId} must have an observed successful outcome`
+      : `${path} check ${check.checkId} is not a successful completion result`);
+  }
+  return failure(errors);
+}
+
 function parseAcceptedChecks(
   raw: unknown,
   path: string,
   excused: ReadonlySet<string>,
-): Parsed<NonEmpty<CompletionCheckResult>> {
+): Parsed<NonEmpty<AcceptedCheckResult>> {
   const parsed = parseCheckResults(raw, path);
   if (!parsed.ok) return parsed;
-  const errors: string[] = [];
+  const accepted = collect(parsed.value.map((check) => parseAcceptedCheck(check, path, excused)));
+  const checks = accepted.ok ? nonEmpty(accepted.value) : null;
+  const errors: string[] = accepted.ok ? [] : [...accepted.error.errors];
   if (parsed.value.length === 0) errors.push(`${path} must be non-empty`);
-  const counts = new Map<string, number>();
-  for (const check of parsed.value) {
-    counts.set(check.checkId, (counts.get(check.checkId) ?? 0) + 1);
-    if (check.scope !== "wave") errors.push(`${path} check ${check.checkId} must have wave scope`);
-    if (check.outcome.kind !== "observed") {
-      errors.push(`${path} check ${check.checkId} must have an observed successful outcome`);
-      continue;
-    }
-    const exitAccepted = check.outcome.exitCode === 0 || (check.outcome.exitCode !== null && excused.has(check.checkId));
-    if (!exitAccepted || check.outcome.timedOut || check.outcome.signal !== null ||
-        check.outcome.report.kind === "missing" || check.outcome.report.kind === "unreadable") {
-      errors.push(`${path} check ${check.checkId} is not a successful completion result`);
-    }
-  }
-  const duplicates = [...counts.entries()]
-    .filter(([, count]) => count > 1)
-    .map(([checkId]) => checkId)
-    .sort(compareStrings);
-  if (duplicates.length > 0) errors.push(`${path} repeats check ids: ${duplicates.join(", ")}`);
-  if (!counts.has(FULL_TIER_LINT_CHECK_ID_TEXT)) {
+  const repeated = repeatedCheckIds(parsed.value);
+  if (repeated.length > 0) errors.push(`${path} repeats check ids: ${repeated.join(", ")}`);
+  if (!parsed.value.some(({ checkId }) => checkId === FULL_TIER_LINT_CHECK_ID_TEXT)) {
     errors.push(`${path} must contain the reserved ${FULL_TIER_LINT_CHECK_ID_TEXT} check`);
   }
-  const checks = nonEmpty(parsed.value);
   return errors.length === 0 && checks !== null ? success(checks) : failure(errors);
 }
 
@@ -1339,27 +1408,30 @@ function authorityRejection(failures: NonEmpty<CompletionAuthorityFailure>): Rej
   return freeze({ kind: "rejected", cause: "authority", authorityFailures: freeze(failures) });
 }
 
-const isOwnerUndecided = (failure: CompletionInfrastructureFailure): failure is OwnerUndecidedFailure =>
-  failure.kind === "owner-verification-infrastructure";
-
-const isOtherInfrastructure = (failure: CompletionInfrastructureFailure): failure is Exclude<CompletionInfrastructureFailure, OwnerUndecidedFailure> =>
-  !isOwnerUndecided(failure);
+const semanticRejection = (
+  semanticFailures: NonEmpty<CompletionSemanticFailure>,
+  ownerUndecided: OwnerUndecidedFailure | null,
+): RejectedCompletionSuite => freeze({ kind: "rejected", cause: "semantic", semanticFailures: freeze(semanticFailures), ownerUndecided });
 
 /**
- * The rejection the process facts make, classified by cause, or null when no
- * check failed. The owner check contributes at most one undecided failure.
+ * The rejection failed checks make: `infrastructure` when one could not be
+ * observed, else `semantic`. `decided` and `ownerUndecided` are what the
+ * acceptance verdict and the owner check found beside them.
  */
-function processRejection(
-  infrastructure: readonly CompletionInfrastructureFailure[],
-  semantic: readonly CompletionSemanticFailure[],
-): RejectedCompletionSuite | null {
-  const ownerUndecided = infrastructure.find(isOwnerUndecided) ?? null;
-  const otherInfrastructure = infrastructure.filter(isOtherInfrastructure);
-  if (isNonEmpty(otherInfrastructure)) {
-    return freeze({ kind: "rejected", cause: "infrastructure", infrastructureFailures: freeze(otherInfrastructure), ownerUndecided, semanticFailures: freezeArray(semantic) });
-  }
-  if (isNonEmpty(semantic)) return freeze({ kind: "rejected", cause: "semantic", semanticFailures: freeze(semantic), ownerUndecided });
-  return ownerUndecided === null ? null : freeze({ kind: "rejected", cause: "owner-undecided", ownerUndecided });
+function checksRejection(
+  failures: NonEmpty<CheckProcessFailure>,
+  decided: readonly CompletionSemanticFailure[],
+  ownerUndecided: OwnerUndecidedFailure | null,
+): RejectedCompletionSuite {
+  const deciding = failures.find(isUnobserved) ?? failures[0];
+  const others = failures.filter((failure) => failure !== deciding);
+  const semantic = [...others.filter(isFailed), ...decided];
+  return isUnobserved(deciding)
+    ? freeze({
+        kind: "rejected", cause: "infrastructure", infrastructureFailures: nonEmptyOf(deciding, ...others.filter(isUnobserved)),
+        ownerUndecided, semanticFailures: freezeArray(semantic),
+      })
+    : semanticRejection(nonEmptyOf(deciding, ...semantic), ownerUndecided);
 }
 
 function staleFields(
@@ -1375,7 +1447,7 @@ function staleFields(
 function acceptedReceipt(
   authority: AuthorizedWaveCompletionSuite,
   result: WaveCompletionSuiteResult,
-  checks: NonEmpty<CompletionCheckResult>,
+  checks: NonEmpty<AcceptedCheckResult>,
 ): AcceptedWaveCompletionReceipt {
   const body = freeze({
     kind: "accepted-wave-completion-suite" as const,
@@ -1446,28 +1518,26 @@ function ownerVerificationMismatch(check: OwnerVerificationCheck | undefined, re
     : `owner verification judged [${verdictIds.join(", ")}], but the suite owes [${check.owed.join(", ")}]`;
 }
 
-type ProcessFailures = Readonly<{
-  infrastructure: readonly CompletionInfrastructureFailure[];
-  semantic: readonly CompletionSemanticFailure[];
+type OwnerFindings = Readonly<{
+  undecided: OwnerUndecidedFailure | null;
+  decided: readonly CompletionSemanticFailure[];
 }>;
 
-/** The owner check's findings, split into what the matrix test decided and what could not decide. */
-function ownerVerificationProcessFailures(
-  check: OwnerVerificationCheck | undefined,
-  observation: OwnerVerificationObservation | undefined,
-): ProcessFailures {
-  if (check === undefined || observation === undefined) return { infrastructure: [], semantic: [] };
+/** The owner check's findings, split into what the matrix test decided and what could not decide: none
+ *  without an observation, which a result holds exactly when its suite authorizes the check. */
+function ownerFindings(observation: OwnerVerificationObservation | undefined): OwnerFindings {
+  if (observation === undefined) return { undecided: null, decided: [] };
   const findings = ownerVerificationFailures(observation);
   const undecided = findings.filter((finding): finding is OwnerInfrastructureFinding => finding.kind === "infrastructure");
   const decided = findings.filter((finding): finding is OwnerSemanticFinding => finding.kind !== "infrastructure");
   const undecidedFailures = nonEmpty(undecided);
   const decidedFailures = nonEmpty(decided);
   return {
-    infrastructure: undecidedFailures === null ? [] : [freeze({
-      kind: "owner-verification-infrastructure", checkId: check.checkId, failures: undecidedFailures,
-    })],
-    semantic: decidedFailures === null ? [] : [freeze({
-      kind: "owner-verification-rejected", checkId: check.checkId, failures: decidedFailures,
+    undecided: undecidedFailures === null ? null : freeze({
+      kind: "owner-verification-infrastructure", checkId: OWNER_VERIFICATION_CHECK_ID, failures: undecidedFailures,
+    }),
+    decided: decidedFailures === null ? [] : [freeze({
+      kind: "owner-verification-rejected", checkId: OWNER_VERIFICATION_CHECK_ID, failures: decidedFailures,
     })],
   };
 }
@@ -1517,84 +1587,100 @@ export function evaluateWaveCompletionSuite(
   if (isNonEmpty(observationFailures)) return authorityRejection(observationFailures);
 
   const verdict = recordedAcceptanceVerdict(result.value.acceptance);
-  const checks = checkProcessFailures(authority.value, result.value, verdict.excused);
-  const owner = ownerVerificationProcessFailures(ownerCheckOf(authority.value), result.value.ownerVerification);
+  // The owner check's non-zero exit is explained by its own findings, reported in its place.
+  const checks = allOk(mapNonEmpty(roster.checks, (check) =>
+    acceptCheck(check, verdict.excused.has(check.checkId) || check.checkId === OWNER_VERIFICATION_CHECK_ID)));
+  const owner = ownerFindings(result.value.ownerVerification);
   const acceptanceFailures = nonEmpty(verdict.failures);
   const acceptance: readonly CompletionSemanticFailure[] = acceptanceFailures === null ? [] : [freeze({
     kind: "acceptance-rejected",
     checkId: acceptanceCheckId(authority.value, result.value.acceptance?.facts ?? []),
     failures: acceptanceFailures,
   })];
-  const rejection = processRejection([...checks.infrastructure, ...owner.infrastructure], [...checks.semantic, ...acceptance, ...owner.semantic]);
-  if (rejection !== null) return rejection;
-  return freeze({ kind: "accepted", receipt: acceptedReceipt(authority.value, result.value, roster.checks) });
+  const decided = [...acceptance, ...owner.decided];
+  if (!checks.ok) return checksRejection(flatNonEmpty(checks.error), decided, owner.undecided);
+  if (isNonEmpty(decided)) return semanticRejection(decided, owner.undecided);
+  if (owner.undecided !== null) return freeze({ kind: "rejected", cause: "owner-undecided", ownerUndecided: owner.undecided });
+  return freeze({ kind: "accepted", receipt: acceptedReceipt(authority.value, result.value, checks.value) });
 }
 
+const flatNonEmpty = <T>([head, ...tail]: NonEmpty<NonEmpty<T>>): NonEmpty<T> => concatNonEmpty([], head, tail.flat());
+
 /** The roster judgement: a matched roster carries the result's checks as
- *  the non-empty list it then provably is, so acceptance needs no re-narrowing. */
+ *  the non-empty list of Wave checks they then provably are. */
 type RosterJudgement =
-  | Readonly<{ kind: "matched"; checks: NonEmpty<CompletionCheckResult> }>
+  | Readonly<{ kind: "matched"; checks: NonEmpty<WaveCheckResult> }>
   | Readonly<{ kind: "rejected"; failures: NonEmpty<CompletionAuthorityFailure> }>;
 
 /** The result's roster against the authorized roster: missing, surplus,
  *  duplicate, wrong-scope, mispoliced or wrongly reused checks. The authorized roster is
- *  non-empty, so a result with no checks is missing every one of them. */
+ *  non-empty, so a result that answers none of its checks is missing every one. */
 function judgeRoster(
   authority: AuthorizedWaveCompletionSuite,
-  result: WaveCompletionSuiteResult,
+  { checks }: WaveCompletionSuiteResult,
 ): RosterJudgement {
-  const checks = nonEmpty(result.checks);
-  if (checks === null) {
-    return freeze({
-      kind: "rejected",
-      failures: nonEmptyOf(freeze({ kind: "missing-check-results", checkIds: mapNonEmpty(authority.checks, ({ checkId }) => checkId) })),
-    });
-  }
-  const failures = rosterAuthorityFailures(authority, checks);
-  return isNonEmpty(failures) ? freeze({ kind: "rejected", failures }) : freeze({ kind: "matched", checks });
-}
-
-function rosterAuthorityFailures(
-  authority: AuthorizedWaveCompletionSuite,
-  checks: NonEmpty<CompletionCheckResult>,
-): readonly CompletionAuthorityFailure[] {
   const expectedById = new Map(authority.checks.map((check) => [check.checkId, check]));
-  const resultCounts = new Map<CompletionCheckId, number>();
-  for (const check of checks) resultCounts.set(check.checkId, (resultCounts.get(check.checkId) ?? 0) + 1);
-  const missing = authority.checks.filter((check) => !resultCounts.has(check.checkId)).map((check) => check.checkId);
-  const surplus = [...resultCounts.keys()].filter((checkId) => !expectedById.has(checkId)).sort(compareStrings);
-  const duplicates = [...resultCounts.entries()].filter(([, count]) => count > 1).map(([checkId]) => checkId).sort(compareStrings);
-  const failures: CompletionAuthorityFailure[] = [];
-  const missingIds = nonEmpty(missing);
-  const surplusIds = nonEmpty(surplus);
-  const duplicateIds = nonEmpty(duplicates);
-  if (missingIds !== null) failures.push(freeze({ kind: "missing-check-results", checkIds: missingIds }));
-  if (surplusIds !== null) failures.push(freeze({ kind: "surplus-check-results", checkIds: surplusIds }));
-  if (duplicateIds !== null) failures.push(freeze({ kind: "duplicate-check-results", checkIds: duplicateIds }));
-  for (const check of checks) {
+  const unexpected = unexpectedResults(expectedById, checks);
+  const answers = nonEmpty(checks.flatMap((check) => {
     const expected = expectedById.get(check.checkId);
-    if (expected !== undefined) failures.push(...checkAuthorityFailures(expected, check));
+    return expected === undefined ? [] : [{ expected, check }];
+  }));
+  if (answers === null) {
+    return freeze({ kind: "rejected", failures: nonEmptyOf(missingResults(mapNonEmpty(authority.checks, ({ checkId }) => checkId)), ...unexpected) });
   }
-  return failures;
+  const answered = new Set(answers.map(({ expected }) => expected.checkId));
+  const missing = nonEmpty(authority.checks.flatMap(({ checkId }) => answered.has(checkId) ? [] : [checkId]));
+  const differences = missing === null ? unexpected : [missingResults(missing), ...unexpected];
+  const judged = allOk(mapNonEmpty(answers, ({ expected, check }) => judgeAuthorizedCheck(expected, check)));
+  if (!judged.ok) return freeze({ kind: "rejected", failures: concatNonEmpty(differences, flatNonEmpty(judged.error)) });
+  return isNonEmpty(differences)
+    ? freeze({ kind: "rejected", failures: differences })
+    : freeze({ kind: "matched", checks: judged.value });
 }
 
-/** What one check's result can contradict in the check that authorizes it. */
-export type CheckAuthorityFailure = Extract<CompletionAuthorityFailure, Readonly<{
-  kind: "wrong-check-scope" | "unauthorized-reuse" | "report-policy-mismatch";
-}>>;
+const missingResults = (checkIds: NonEmpty<CompletionCheckId>): CompletionAuthorityFailure =>
+  freeze({ kind: "missing-check-results", checkIds });
 
-/**
- * Why `result` is not one `expected` authorizes, the caller having matched
- * their ids. A missing or unreadable report at the expected path is no
- * contradiction here: it is a fact of the run, for the caller to judge.
- */
-export function checkAuthorityFailures(
+/** The results the authorized roster has no place for: unknown checks, and checks answered more than once. */
+function unexpectedResults(
+  expectedById: ReadonlyMap<CompletionCheckId, AuthorizedWaveCompletionCheck>,
+  checks: readonly CompletionCheckResult[],
+): readonly CompletionAuthorityFailure[] {
+  const checkIds = new Set(checks.map(({ checkId }) => checkId));
+  const surplus = nonEmpty([...checkIds].filter((checkId) => !expectedById.has(checkId)).sort(compareStrings));
+  const repeated = nonEmpty(repeatedCheckIds(checks));
+  return [
+    ...(surplus === null ? [] : [freeze({ kind: "surplus-check-results", checkIds: surplus })]),
+    ...(repeated === null ? [] : [freeze({ kind: "duplicate-check-results", checkIds: repeated })]),
+  ];
+}
+
+type WrongScopeFailure = Extract<CompletionAuthorityFailure, Readonly<{ kind: "wrong-check-scope" }>>;
+/** What a Wave check's result can contradict in the check that authorizes it. */
+type CheckTermsFailure = Extract<CompletionAuthorityFailure, Readonly<{ kind: "unauthorized-reuse" | "report-policy-mismatch" }>>;
+
+const isWaveScoped = (check: CompletionCheckResult): check is WaveCheckResult => check.scope === "wave";
+
+/** `result` as the Wave check `expected` authorizes, or every way it is not; the caller has matched their ids. */
+function judgeAuthorizedCheck(
   expected: AuthorizedWaveCompletionCheck,
   result: CompletionCheckResult,
-): readonly CheckAuthorityFailure[] {
-  const { checkId, scope, outcome } = result;
-  const failures: CheckAuthorityFailure[] = [];
-  if (scope !== "wave") failures.push(freeze({ kind: "wrong-check-scope", checkId, actualScope: scope }));
+): DomainResult<WaveCheckResult, NonEmpty<WrongScopeFailure | CheckTermsFailure>> {
+  const failures = checkTermsFailures(expected, result);
+  if (!isWaveScoped(result)) {
+    return refused(nonEmptyOf<WrongScopeFailure | CheckTermsFailure>(
+      freeze({ kind: "wrong-check-scope", checkId: result.checkId, actualScope: result.scope }), ...failures));
+  }
+  return isNonEmpty(failures) ? refused(failures) : freeze({ ok: true, value: result });
+}
+
+/** A missing or unreadable report at the expected path contradicts no terms: it is a fact of the run. */
+function checkTermsFailures(
+  expected: AuthorizedWaveCompletionCheck,
+  result: CompletionCheckResult,
+): readonly CheckTermsFailure[] {
+  const { checkId, outcome } = result;
+  const failures: CheckTermsFailure[] = [];
   if (!isReuseAllowed(expected, result)) failures.push(freeze({ kind: "unauthorized-reuse", checkId }));
   if (outcome.kind === "observed" && !isReportOfPolicy(expected.reportPolicy, outcome.report)) {
     failures.push(freeze({ kind: "report-policy-mismatch", checkId, expected: expected.reportPolicy, actual: outcome.report }));
@@ -1608,23 +1694,19 @@ const isReportOfPolicy = (policy: ReportPolicy, report: CompletionReportOutcome)
     : report.kind !== "not-required" && report.path === policy.path;
 
 /** Why an accepted receipt's checks are not the authorized ones: another roster, or one check's first failure. */
-export type AcceptedRosterConflict = Readonly<{ kind: "different-roster" }> | CheckAuthorityFailure;
+export type AcceptedRosterConflict = Readonly<{ kind: "different-roster" }> | CheckTermsFailure;
 
-/**
- * The first conflict of a parsed receipt's checks with the suite that
- * authorizes them, or null. Both lists are in check-id order. The receipt
- * parser has already refused a non-wave scope, an unobserved outcome and a
- * missing or unreadable report.
- */
+/** The first conflict of an accepted receipt's checks with the suite that
+ *  authorizes them, or null. Both lists are in check-id order. */
 export function acceptedRosterConflict(
   authorized: AuthorizedWaveCompletionSuite,
-  checks: AcceptedWaveCompletionReceipt["checks"],
+  checks: NonEmpty<AcceptedCheckResult>,
 ): AcceptedRosterConflict | null {
   if (checks.length !== authorized.checks.length) return freeze({ kind: "different-roster" });
   for (const [index, expected] of authorized.checks.entries()) {
     const actual = checks[index];
     if (actual.checkId !== expected.checkId) return freeze({ kind: "different-roster" });
-    const failure = checkAuthorityFailures(expected, actual).at(0);
+    const failure = checkTermsFailures(expected, actual).at(0);
     if (failure !== undefined) return failure;
   }
   return null;
@@ -1647,46 +1729,4 @@ function observationAuthorityFailures(
   const mismatch = ownerVerificationMismatch(ownerCheckOf(authority), result);
   if (mismatch !== null) failures.push(freeze({ kind: "owner-verification-mismatch", checkId: OWNER_VERIFICATION_CHECK_ID, reason: mismatch }));
   return failures;
-}
-
-/**
- * Every process fact of every check, each its own typed failure. A non-zero
- * exit the acceptance verdict excuses is no failure, and the owner check's
- * non-zero exit is explained by its own findings, which
- * `ownerVerificationProcessFailures` reports in its place.
- */
-function checkProcessFailures(
-  authority: AuthorizedWaveCompletionSuite,
-  result: WaveCompletionSuiteResult,
-  excused: ReadonlySet<string>,
-): ProcessFailures {
-  const expectedById = new Map(authority.checks.map((check) => [check.checkId, check]));
-  const infrastructure: CompletionInfrastructureFailure[] = [];
-  const semantic: CompletionSemanticFailure[] = [];
-  for (const { checkId, outcome } of result.checks) {
-    const expected = expectedById.get(checkId);
-    if (outcome.kind === "spawn-failed") {
-      infrastructure.push(freeze({ kind: "spawn-failed", checkId, message: outcome.message }));
-      continue;
-    }
-    // A result the authority never issued is a surplus-check-results failure
-    // (rosterAuthorityFailures); it has no expected policy to judge here.
-    if (expected === undefined) continue;
-    const exitExplained = excused.has(checkId) || expected.kind === "engine-owner-verification";
-    if (outcome.timedOut) semantic.push(freeze({ kind: "timed-out", checkId }));
-    if (outcome.signal !== null) semantic.push(freeze({ kind: "signal-termination", checkId, signal: outcome.signal }));
-    if (outcome.exitCode !== null && outcome.exitCode !== 0 && !exitExplained) {
-      semantic.push(freeze({ kind: "non-zero-exit", checkId, exitCode: outcome.exitCode }));
-    }
-    if (outcome.exitCode === null && !outcome.timedOut && outcome.signal === null) {
-      infrastructure.push(freeze({ kind: "incomplete-process-observation", checkId }));
-    }
-    if (expected.reportPolicy.kind === "required-file" && outcome.report.kind === "missing") {
-      semantic.push(freeze({ kind: "missing-report", checkId, path: expected.reportPolicy.path }));
-    }
-    if (expected.reportPolicy.kind === "required-file" && outcome.report.kind === "unreadable") {
-      infrastructure.push(freeze({ kind: "report-unreadable", checkId, path: expected.reportPolicy.path, message: outcome.report.message }));
-    }
-  }
-  return { infrastructure, semantic };
 }

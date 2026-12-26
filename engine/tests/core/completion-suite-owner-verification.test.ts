@@ -492,18 +492,23 @@ describe("the rejection's cause — one decision for what a rejection means to t
   const broken: MutationVerdict = { kind: "infrastructure", failure: { kind: "worktree-failed", detail: "git worktree add failed" } };
   const missing: CoverageVerdict = { kind: "missing", paths: ["src/rules/sibling-b.ts"] };
 
-  /** The owner result with the lint check's process replaced by a spawn failure. */
-  const lintUnstartable = (observation: OwnerVerificationObservation, ownerExit: number): CompletionSuiteEvaluation => {
-    const result = resultOf(OWES_INV1, observation, ownerExit);
-    const checks = (result.checks as readonly Record<string, unknown>[]).map((check) => check.checkId === LINT_CHECK
-      ? { ...check, outcome: { kind: "spawn-failed", message: "lint could not start" } }
-      : check);
+  /** The owner result, its owner check exiting 1, with the lint check's process replaced by `outcome`. */
+  const withLint = (outcome: object, observation: OwnerVerificationObservation): CompletionSuiteEvaluation => {
+    const result = resultOf(OWES_INV1, observation, 1);
+    const checks = (result.checks as readonly Record<string, unknown>[]).map((check) => check.checkId === LINT_CHECK ? { ...check, outcome } : check);
     return evaluateWaveCompletionSuite(OWES_INV1, { ...result, checks }, EXPECTATION);
+  };
+  const lintUnstartable = (observation: OwnerVerificationObservation) => withLint({ kind: "spawn-failed", message: "lint could not start" }, observation);
+  const lintFailed = (observation: OwnerVerificationObservation) =>
+    withLint({ kind: "observed", exitCode: 1, timedOut: false, signal: null, report: { kind: "not-required" } }, observation);
+  const MISSING_SIBLINGS = {
+    kind: "owner-verification-rejected", checkId: OWNER_CHECK,
+    failures: [{ kind: "missing-siblings", invariant: "INV-1", matrixTest: "tests/rules.matrix.test.ts", paths: ["src/rules/sibling-b.ts"] }],
   };
 
   it.each([
     ["authority: an owner observation the suite does not bind", () => evaluate(undefined, 0), "authority"],
-    ["infrastructure: another check could not run, even beside an owner finding", () => lintUnstartable(verified([verdict("INV-1", missing, broken)]), 1), "infrastructure"],
+    ["infrastructure: another check could not run, even beside an owner finding", () => lintUnstartable(verified([verdict("INV-1", missing, broken)])), "infrastructure"],
     ["owner-undecided: only the owner check could not decide", () => evaluate(verified([verdict("INV-1", covered, broken)]), 1), "owner-undecided"],
     ["owner-undecided: the whole owner check was unavailable", () => evaluate({ kind: "unavailable", failure: { kind: "plan-unreadable", detail: "ENOENT" } }, 1), "owner-undecided"],
     ["semantic: a decided owner finding", () => evaluate(verified([verdict("INV-1", missing, verifiedRun(0))]), 1), "semantic"],
@@ -521,17 +526,25 @@ describe("the rejection's cause — one decision for what a rejection means to t
   });
 
   it("an infrastructure rejection holds only the other checks' failures, the owner check's undecided finding beside them", () => {
-    const evaluation = rejected(lintUnstartable(verified([verdict("INV-1", missing, broken)]), 1));
+    const evaluation = rejected(lintUnstartable(verified([verdict("INV-1", missing, broken)])));
     if (evaluation.cause !== "infrastructure") throw new Error(`expected an infrastructure rejection, got ${evaluation.cause}`);
+    expect(evaluation.semanticFailures).toEqual([MISSING_SIBLINGS]);
     expect(evaluation.infrastructureFailures.map((failure) => failure.kind)).toEqual(["spawn-failed"]);
     expect(evaluation.ownerUndecided?.kind).toBe("owner-verification-infrastructure");
     expect(rejectionFailures(evaluation).infrastructure.map((failure) => failure.kind)).toEqual(["spawn-failed", "owner-verification-infrastructure"]);
   });
 
+  it("another check's decided failure comes before the owner check's decided finding", () => {
+    expect(lintFailed(verified([verdict("INV-1", missing, verifiedRun(0))]))).toEqual({
+      kind: "rejected", cause: "semantic", ownerUndecided: null,
+      semanticFailures: [{ kind: "non-zero-exit", checkId: LINT_CHECK, exitCode: 1 }, MISSING_SIBLINGS],
+    });
+  });
+
   it("every rejection carries at least one failure: an empty rejection cannot be written", () => {
     const cases = [
       evaluate(undefined, 0),
-      lintUnstartable(verified([verdict("INV-1", missing, broken)]), 1),
+      lintUnstartable(verified([verdict("INV-1", missing, broken)])),
       evaluate(verified([verdict("INV-1", covered, broken)]), 1),
       evaluate(verified([verdict("INV-1", missing, verifiedRun(0))]), 1),
     ];
