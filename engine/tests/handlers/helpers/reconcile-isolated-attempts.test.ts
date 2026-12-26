@@ -116,6 +116,12 @@ describe("helper reconcile-implementation-proof", () => {
     expect(run).toMatchObject({ status: 1, proof: "failed" });
   });
 
+  it("reads no baseline of such a Task: an attestation whose failed attempt left none does not stop the reconcile", () => {
+    const run = reconcile(unproven({ ...FAILED, implementation_attestation: true }), ISOLATED);
+    expect(run.stderr).toContain(LINES.notInstalled);
+    expect(run.proof).toBe("failed");
+  });
+
   it("refuses a recovery packet for such a Task instead of dropping it, and changes nothing", () => {
     const run = reconcile(unproven(FAILED), ISOLATED, "--baseline-sha", "HEAD", "--packet", "T1=packet.json");
     expect(run.stderr).toContain("failed without changing state: packet binding names T1, which only its attempt can settle: its last attempt was not implemented");
