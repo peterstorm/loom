@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 220 docs incl. **191 ADRs** (index test-enforced) | — |
+| `docs/` | 221 docs incl. **192 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1359,7 +1359,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (191 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (192 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1788,6 +1788,8 @@ roster-waves.ts — the Wave rules a stored graph and a decompose roster share: 
 rules-gate.ts — the shared rules-gate decision core ·
 route-reachability.ts — the fail-closed gate before a Pi parent spawns children on a route ·
 run-inspection.ts — what a run's own files say about it ·
+attempt-backend.ts — which model answered an attempt, as its harness reported it (ADR-0195) ·
+review-comparison.ts — reviews compared by the model that did them, from what panels said of their criticals (ADR-0195) ·
 runtime-baseline-restore.ts — restoration rules for implementation settlement ·
 safe-io-cause.ts — bounded diagnostic classification: never echo paths, messages, stacks or arbitrary thrown data ·
 scope-classification.ts — standalone-review scope policy ·
@@ -1882,7 +1884,7 @@ task-graph-pointer, types.
 nothing), parse-phase-artifacts, parse-subagent-{start,stop,lifecycle}-input.
 
 **orchestration/** — run-directory-handle (2.2k, anchored handle), program-journal,
-effect-runner, harness-capture-runtime, capture-attestation-store,
+effect-runner, harness-capture-runtime, attempt-backend-store and run-reviews (who answered, and what became of it, ADR-0195), capture-attestation-store,
 protected-entry-store, security-audit-run-registry, owner-verification-runner,
 mutation-run-steps, owner-mutation-workspace, test-collection-probe (the affected runner over unloadable test files in an isolated copy, ADR-0175), revision-collection-probe (the acceptance runner over a revised contract's tests, ADR-0185), isolated-copy-files (writes that never leave such a copy), task-mutation-{record,runner},
 skeleton-{materialization,observation,refresh,revision,writer},
@@ -1918,7 +1920,7 @@ rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revis
 per-program drivers), security-audit, populate-task-graph, wave-gate-observers,
 complete-orchestration, accept-plan-design-review, mutation-check,
 store-*-findings, validate-task-graph, decompose-admission, population-authority, write-verification-manifest, run-tests, report-problem,
-amend-spec, suggest-affected-runner, retro-facts, record-retro,
+amend-spec, suggest-affected-runner, retro-facts, record-retro, review-backends,
 task-addition-operations, plan-edit-removals (the repository read a plan edit owes for its Removals), plan-edit-collection (the collection question it owes for the test files it adds), and the rest of the whitelisted-helper surface
 (handlers/ also gained attestation-mode.ts for the enforced-attestation read).
 

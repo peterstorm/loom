@@ -52,7 +52,9 @@ import { isReviewAgent } from "../../core/agent-catalog-projections";
 import { parseRegisteredFacadeProgram } from "../helpers/programs";
 import { parseSubagentLifecycleStdin } from "../../parsers/parse-subagent-lifecycle-input";
 import type { FinalPayloadCandidate } from "../../core/harness-capture";
+import { claudeAttemptBackend } from "../../core/attempt-backend";
 import {
+  claudeAnswerModels,
   claudeEmissionScan,
   claudeToolOutputs,
   claudeTranscriptCandidates,
@@ -287,7 +289,8 @@ export async function captureClaudeResult(
   // Actual final-payload refusals can be terminalised against that request;
   // current locator/read unavailability instead preserves its exact attempt.
   // The transcript the observation parsed, kept for the lazy read-coverage
-  // tool-output projection (ADR-0022) so the file is read and parsed once.
+  // tool-output projection (ADR-0022) and for the model that answered
+  // (ADR-0195), so the file is read and parsed once.
   let observedTranscript: ClaudeTranscript | null = null;
   const observe = (): CaptureObservation => {
     const transcriptPath = resolveAgentTranscriptPath(input);
@@ -351,7 +354,10 @@ export async function captureClaudeResult(
     // Only the default projection reads the transcript lines; a caller-supplied
     // payload reader owns its whole observation and supplies no tool outputs.
     ...(readPayload === claudeFinalPayloadCandidates
-      ? { observeToolOutputs: () => observedTranscript === null ? Object.freeze([]) : claudeToolOutputs(observedTranscript) }
+      ? {
+          observeToolOutputs: () => observedTranscript === null ? Object.freeze([]) : claudeToolOutputs(observedTranscript),
+          observeBackend: () => claudeAttemptBackend(observedTranscript === null ? [] : claudeAnswerModels(observedTranscript)),
+        }
       : {}),
   });
 }

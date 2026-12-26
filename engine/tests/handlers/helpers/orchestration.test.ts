@@ -59,6 +59,8 @@ import { persistedWaveAttemptTwoCompatibilityProblem } from "../../../src/core/w
 import { prepareOrphanedWaveGateRecovery } from "../../../src/core/wave-gate-replacement";
 import { buildContextPacket, encodeByteSection } from "../../../src/orchestration/context-packets";
 import { createRunDirectory, openRunDirectory, inspectRunDirectoryEntry, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
+import { parseAttemptSpawn } from "../../../src/core/request-attempt";
+import { recordAttemptBackend } from "../../../src/orchestration/attempt-backend-store";
 import { readSessionRunBindings } from "../../../src/orchestration/session-run-bindings";
 import { parseNewTestEvidence, type Task, type TaskGraph } from "../../../src/types";
 import {
@@ -4584,6 +4586,10 @@ describe("orchestration CLI", () => {
       const [captured, rejected] = action.requests;
       if (captured === undefined || rejected === undefined) throw new Error("expected at least two reviewer slots");
       const transcript = standalonePayload();
+      const child = value(parseAttemptSpawn("pi", "child-1"));
+      const { requestId, role, attempt } = captured.authority;
+      value(await opened.value.recordHarnessCorrelator({ schemaVersion: 1, harness: child.harness, nativeId: child.nativeId, requestId, role, attempt }));
+      expect(await recordAttemptBackend(opened.value, captured.authority, child, { kind: "known", model: { provider: "agy", model: "gemini" } })).toBeNull();
       expect((await captureReviewedTranscript(opened.value, captured.authority, [...Buffer.from(transcript)])).ok).toBe(true);
       expect((await opened.value.rejectCapture(
         rejected.authority,
@@ -4603,6 +4609,7 @@ describe("orchestration CLI", () => {
       expect(inspected.stdout).toContain("state:     awaiting-results");
       expect(inspected.stdout).toContain("1 captured, 1 rejected");
       expect(inspected.stdout).toContain('stopReason=error, errorMessage="Connection error."');
+      expect(inspected.stdout.match(/ {2}on agy\/gemini\n/gu)).toHaveLength(1);
       expect(inspected.stdout).toContain("abandoned: no");
     });
 

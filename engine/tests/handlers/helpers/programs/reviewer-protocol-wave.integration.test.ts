@@ -60,6 +60,7 @@ import { parseSpec } from "../../../../src/core/parse-spec";
 import { parseTaskReopeningArgs, reopenImplementedTasks } from "../../../../src/core/task-reopening";
 import { successionPredecessorOf } from "../../../../src/core/wave-gate-registration";
 import { planSuccessorCarry } from "../../../../src/core/wave-review-carry";
+import { readReviewRunAuthority } from "../../../../src/handlers/helpers/programs/review-run-authority";
 import { observeReviewedWorkspace } from "../../../../src/handlers/helpers/reviewed-workspace";
 import { withOrigin } from "../../../fixtures/wave-gate-origin";
 import {
@@ -920,6 +921,8 @@ describe("registered Wave reviewer protocol", () => {
     legacyDelivery(await resume(p, handle));
     await capture(handle, action.requests![0]!.authority, specCheckFooter());
     for (const { authority } of action.requests!.slice(1)) await capture(handle, authority, "historical malformed response");
+    // The Task as it stood then decides about an archived answer the decoder refuses, so a reader of the run cannot.
+    expect(value(readReviewRunAuthority(handle)).admission(action.requests![1]!.authority, Buffer.from("historical malformed response"))).toBe("undecided");
     if (kind === "unchanged-context") {
       for (const { authority } of action.requests!.slice(1)) {
         const retry = deriveWaveAttemptTwo(handle, authority);
