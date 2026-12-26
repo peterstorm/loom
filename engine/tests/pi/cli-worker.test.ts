@@ -262,10 +262,10 @@ describe("a task on agy", () => {
     expect(await agy("error")).toMatchObject({ outcome: "failed", errorMessage: "agent failed", outage: { reason: "usage limit reached", until: Date.parse(reset) }, backendFailed: true });
   });
 
-  it("reports an error with quota left, and a denied action, as the task's failure, but not a run without a result", async () => {
+  it("reports an error with quota left, and a denied action, as the task's failure, but not a run without a result or one the model never began", async () => {
     expect(await agy("error")).toMatchObject({ outcome: "failed", outage: null, backendFailed: false });
     expect(await agy("soft-denied")).toMatchObject({ outcome: "soft-denied", outage: null });
-    expect(await agy("empty")).toMatchObject({ outcome: "failed", outage: null, backendFailed: true });
+    for (const mode of ["empty", "broken"]) expect(await agy(mode)).toMatchObject({ outcome: "failed", outage: null, backendFailed: true });
   });
 
   it("does not start beside the operator's own global hooks, or in a folder whose customizations are linked elsewhere", async () => {
