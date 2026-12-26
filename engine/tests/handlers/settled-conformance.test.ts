@@ -150,7 +150,8 @@ describe("settled files under a revised contract", () => {
     expect(problemIn(repo.root, graphOf(repo))).toContain(`CT-1: ${PATHS.tsQuotes}:\n  - quote: deleted`);
   });
 
-  it("gives no verdict when a settled file is there but cannot be read", async () => {
+  // Root reads through any file mode.
+  it.skipIf(process.getuid?.() === 0)("gives no verdict when a settled file is there but cannot be read", async () => {
     const repo = settledRepo();
     await revise(repo, TYPES_WITH_CURRENCY);
     chmodSync(join(repo.root, PATHS.tsQuotes), 0o000);

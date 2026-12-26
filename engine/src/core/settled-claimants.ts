@@ -35,8 +35,7 @@ export function settledTasks(graph: Pick<TaskGraph, "tasks" | "wave_gate_history
 /** One settled Task's files as one revised contract judges them. */
 export type SettledScope = Readonly<{
   task: Task;
-  contract: AcceptanceContract;
-  /** What the Task owes `contract` alone. */
+  /** What the Task owes that contract, the only one `scope.contracts` holds. */
   scope: Extract<ConformanceScope, { kind: "owed" }>;
 }>;
 
@@ -45,7 +44,7 @@ export function settledScopes(graph: TaskGraph): readonly SettledScope[] {
   const revised = (graph.acceptance_contracts ?? []).filter(({ freeze }) => freeze.state === "revised");
   return revised.flatMap((contract) => settledTasks(graph).flatMap((task): readonly SettledScope[] => {
     const scope = conformanceScope(graph, task, [contract]);
-    return scope.kind === "not-owed" ? [] : [Object.freeze({ task, contract, scope })];
+    return scope.kind === "not-owed" ? [] : [Object.freeze({ task, scope })];
   }));
 }
 
@@ -53,7 +52,7 @@ export function settledScopes(graph: TaskGraph): readonly SettledScope[] {
 export type SettledBreach = Readonly<{ contract: AcceptanceContract; task: Task; path: string; violations: NonEmpty<ConformanceViolation> }>;
 
 /** The breaches `conformance`, the verdict over the settled scope's files, holds. */
-export const settledBreaches = ({ task, contract }: SettledScope, conformance: ContractConformance): readonly SettledBreach[] =>
+export const settledBreaches = ({ task, scope: { contracts: [contract] } }: SettledScope, conformance: ContractConformance): readonly SettledBreach[] =>
   match(conformance)
     .with({ kind: "not-owed" }, () => [])
     .with({ kind: "judged" }, ({ violations }) => [...violations].map(([path, found]) => Object.freeze({ contract, task, path, violations: found })))

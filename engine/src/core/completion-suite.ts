@@ -1607,6 +1607,29 @@ const isReportOfPolicy = (policy: ReportPolicy, report: CompletionReportOutcome)
     ? report.kind === "not-required"
     : report.kind !== "not-required" && report.path === policy.path;
 
+/** Why an accepted receipt's checks are not the authorized ones: another roster, or one check's first failure. */
+export type AcceptedRosterConflict = Readonly<{ kind: "different-roster" }> | CheckAuthorityFailure;
+
+/**
+ * The first conflict of a parsed receipt's checks with the suite that
+ * authorizes them, or null. Both lists are in check-id order. The receipt
+ * parser has already refused a non-wave scope, an unobserved outcome and a
+ * missing or unreadable report.
+ */
+export function acceptedRosterConflict(
+  authorized: AuthorizedWaveCompletionSuite,
+  checks: AcceptedWaveCompletionReceipt["checks"],
+): AcceptedRosterConflict | null {
+  if (checks.length !== authorized.checks.length) return freeze({ kind: "different-roster" });
+  for (const [index, expected] of authorized.checks.entries()) {
+    const actual = checks[index];
+    if (actual.checkId !== expected.checkId) return freeze({ kind: "different-roster" });
+    const failure = checkAuthorityFailures(expected, actual).at(0);
+    if (failure !== undefined) return failure;
+  }
+  return null;
+}
+
 /** The recorded observations against the authority that judges them: the acceptance expectation and facts, and the owner check. */
 function observationAuthorityFailures(
   authority: AuthorizedWaveCompletionSuite,

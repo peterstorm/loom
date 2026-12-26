@@ -201,7 +201,7 @@ import { declaredTaskFiles, taskArtifactScope } from "./core/task-artifact-expec
 import { MAX_TASK_REOPENING_REASON_LENGTH, sweptDistillTaskIdsOf } from "./core/task-reopening";
 import { reopenedTaskIds, type ReopenedTaskIdsRefusal } from "./core/task-revalidation";
 import {
-  checkAuthorityFailures,
+  acceptedRosterConflict,
   isProtectedVerificationPath,
   parseAcceptedWaveCompletionReceipt,
   type AcceptedWaveCompletionReceipt,
@@ -3967,21 +3967,12 @@ function completionRosterConflict(
   if (receipt.suiteDigest !== authorized.value.suiteDigest) {
     return "active_wave_completion_suite.suiteDigest does not match verification_manifest authority";
   }
-  if (receipt.checks.length !== authorized.value.checks.length) return ROSTER_CONFLICT;
-  for (let index = 0; index < authorized.value.checks.length; index += 1) {
-    const expected = authorized.value.checks[index];
-    const actual = receipt.checks[index];
-    if (actual.checkId !== expected.checkId) return ROSTER_CONFLICT;
-    // The receipt parser has already refused a non-wave scope, an unobserved outcome and a missing or unreadable report.
-    const failure = checkAuthorityFailures(expected, actual).at(0);
-    if (failure !== undefined) {
-      return `active_wave_completion_suite check ${failure.checkId} is not one its manifest check authorizes: ${failure.kind}`;
-    }
-  }
-  return null;
+  const conflict = acceptedRosterConflict(authorized.value, receipt.checks);
+  if (conflict === null) return null;
+  return conflict.kind === "different-roster"
+    ? "active_wave_completion_suite checks must exactly match the verification_manifest roster"
+    : `active_wave_completion_suite check ${conflict.checkId} is not one its manifest check authorizes: ${conflict.kind}`;
 }
-
-const ROSTER_CONFLICT = "active_wave_completion_suite checks must exactly match the verification_manifest roster";
 
 function parseActiveWaveCompletionSuiteField(
   raw: unknown,

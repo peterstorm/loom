@@ -61,7 +61,7 @@ describe("settledTasks", () => {
 describe("settledScopes", () => {
   it("are the settled files a revised contract judges, narrowed to that contract", () => {
     const scopes = settledScopes(graph());
-    expect(scopes.map(({ task: { id }, contract: { id: judgedBy }, scope }) => [id, judgedBy, ...scope.contracts.map((owed) => owed.id)])).toEqual([["T3", "CT-1", "CT-1"], ["T4", "CT-1", "CT-1"]]);
+    expect(scopes.map(({ task: { id }, scope }) => [id, ...scope.contracts.map((owed) => owed.id)])).toEqual([["T3", "CT-1"], ["T4", "CT-1"]]);
     expect(scopes[0]?.scope.bindings.map(({ path }) => path)).toEqual(["src/one.ts"]);
     expect(scopes[0]?.scope.files.map(({ path }) => path)).toEqual(["src/one.ts", "src/two.ts"]);
   });
