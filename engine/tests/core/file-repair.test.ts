@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { fileOwners, repairByAddedTask, repairInWave } from "../../src/core/file-repair";
+import { problemReportRecovery } from "../../src/core/problem-report-state";
 import type { Task, TaskGraph } from "../../src/types";
+import { recordOf, reportOf } from "../fixtures/problem-report";
 import { completedWaveGateFixture, protectedGraphFixture, satisfiedProof, taskFixture } from "../fixtures/task-lifecycle";
 
 const task = (id: string, wave: number, status: "pending" | "implemented" | "completed", file: string): Task => taskFixture({
@@ -48,5 +50,19 @@ describe("repairByAddedTask", () => {
     expect(repairByAddedTask(graph(), 2, "src/sealed.ts")).toBe(`helper orchestration add-task --sealed-file 'src/sealed.ts' ${rest}`);
     expect(repairByAddedTask(graph(), 2, "src/new.ts")).toBe(`helper orchestration add-task --file 'src/new.ts' ${rest}`);
     expect(repairByAddedTask(graph(), 2, "src/done.ts")).toMatch(/^no Task can take the file \(.*T2.*\)$/);
+  });
+});
+
+describe("a Problem Report's recovery", () => {
+  const recovery = (file: string) => problemReportRecovery(graph(), recordOf(reportOf({ kind: "bug", file, line: 1, statement: "it is wrong" })));
+
+  it("is the repair by the current Wave's owner, or by an added Task when nobody lists the file", () => {
+    expect(recovery("src/done.ts")).toBe(repairInWave(graph(), 2, "src/done.ts"));
+    expect(recovery("src/sealed.ts")).toBe(repairByAddedTask(graph(), 2, "src/sealed.ts"));
+  });
+
+  it("offers a file only a later Wave lists to that Wave's Task, beside the added one", () => {
+    expect(recovery("src/later.ts")).toMatch(/^T4 of Wave 3 lists the file; to leave it to that Task: helper orchestration hand-report --report \S+ --task T4 /u);
+    expect(recovery("src/later.ts")).toContain(`to change it now: ${repairByAddedTask(graph(), 2, "src/later.ts")}`);
   });
 });
