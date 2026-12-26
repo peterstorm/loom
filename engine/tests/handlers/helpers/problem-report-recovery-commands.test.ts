@@ -7,7 +7,10 @@
 import { describe, expect, it } from "vitest";
 import { parseContractRevisionArgs } from "../../../src/core/contract-revision";
 import type { ProblemReport } from "../../../src/core/problem-report";
+import { handProblemReport } from "../../../src/core/problem-report-handover";
+import { parseHandoverDecision } from "../../../src/core/problem-report-record";
 import { problemReportRecovery } from "../../../src/core/problem-report-state";
+import { parseSingleValueFlags } from "../../../src/handlers/helpers/cli-args";
 import { addTask, parseAddTaskArgs } from "../../../src/core/task-addition";
 import { parseTaskReopeningArgs, reopenImplementedTasks } from "../../../src/core/task-reopening";
 import { commentFingerprint } from "../../../src/core/reviewed-file";
@@ -73,13 +76,24 @@ describe("the recovery of a Problem Report is a command its operation accepts an
   it.each([
     ["a file no Task lists", "--file", inFirstWave([task("T1", "implemented", [])]), []],
     ["a file of a completed Wave", "--sealed-file", inSecondWave([task("T1", "implemented", [], 2), task("T0", "completed", [FILE])]), [FILE]],
-    ["a file only a Task of a later Wave lists", "--file", inFirstWave([task("T1", "implemented", []), task("T5", "pending", [FILE], 2)]), []],
   ] as const)("add-task, for %s", (_label, flag, graph, sealed) => {
     const args = operationArgs("add-task", recoveryWords(graph, bug));
     expect(args).toContain(flag);
     const request = value(parseAddTaskArgs(args));
     expect(request).toMatchObject({ files: [FILE], sealed });
     expect(value(addTask(graph, request))).toMatchObject({ kind: "added", task: { file_list: [FILE] } });
+  });
+
+  it("hand-report, for a file a Task of a later Wave lists, and beside it the add-task that changes it now", () => {
+    const report = recordOf(bug);
+    const graph = { ...inFirstWave([task("T1", "implemented", []), task("T5", "pending", [FILE], 2)]), problem_reports: [report] };
+    const [hand = "", now = ""] = problemReportRecovery(graph, report).split("; to change it now: ");
+    const words = (text: string) => shellArguments(text.slice(text.indexOf("helper ") + "helper ".length));
+    const flags = value(parseSingleValueFlags(operationArgs("hand-report", words(hand)), ["--report", "--task", "--reason"], []));
+    expect(value(handProblemReport(graph, flags["--report"], value(parseHandoverDecision({ taskId: flags["--task"], reason: flags["--reason"] }))))).toMatchObject({
+      kind: "handed", handover: { reportId: report.id, taskId: "T5" },
+    });
+    expect(value(addTask(graph, value(parseAddTaskArgs(operationArgs("add-task", words(now))))))).toMatchObject({ kind: "added", task: { file_list: [FILE] } });
   });
 
   it.each([

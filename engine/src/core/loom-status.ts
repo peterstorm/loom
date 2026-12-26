@@ -13,6 +13,7 @@
  */
 
 import { match, P } from "ts-pattern";
+import { deferralScopeGaps, renderDeferralScopeGaps, type DeferralScopeGap } from "./deferral-scope";
 import { problemReportsStatus, renderProblemReports, type ProblemReportsStatus } from "./problem-report-state";
 import { renderRetroStatus, retroStatusReport, type RetroStatusReport } from "./retro-status";
 import type {
@@ -125,6 +126,8 @@ export type LoomStatusDocument = LoomStatus & Readonly<{
   openStopChecks: OpenStopChecksReport;
   /** The Problem Reports no one has answered (ADR-0178), of every Wave; those of a Wave hold its gate. */
   problemReports: ProblemReportsStatus;
+  /** The files advisories deferred to the current Wave's pending Tasks name and those Tasks do not list (ADR-0193); empty for an unparsed graph too. */
+  deferralScope: readonly DeferralScopeGap[];
 }>;
 
 const SKELETONS_NOT_OBSERVED: SkeletonStatusReport =
@@ -848,6 +851,7 @@ export function deriveLoomStatusFromParsedGraph(
     retro: retroStatusReport(parsed),
     openStopChecks: deps.openStopChecks ?? openStopChecksNotObserved("status was derived without reading them"),
     problemReports: problemReportsStatus(parsed),
+    deferralScope: parsed.ok ? deferralScopeGaps(parsed.value) : Object.freeze([]),
   });
 }
 
@@ -916,7 +920,7 @@ function projectCoverageDiagnostic(status: LoomStatus): readonly string[] {
 
 /** Versioned human renderer over the same values used by the JSON renderer. */
 export function renderLoomStatusHuman(document: LoomStatusDocument): string {
-  const { ownerVerification, skeletons, retro, openStopChecks, problemReports, ...status } = document;
+  const { ownerVerification, skeletons, retro, openStopChecks, problemReports, deferralScope, ...status } = document;
   const fact = (name: keyof CanonicalStatusFacts): string => {
     const value = status.facts[name];
     return value.kind === "known"
@@ -943,6 +947,7 @@ export function renderLoomStatusHuman(document: LoomStatusDocument): string {
     ...renderRetroStatus(retro),
     ...renderOpenStopChecks(openStopChecks),
     ...renderProblemReports(problemReports),
+    ...renderDeferralScopeGaps(deferralScope),
     `- nextAction: ${status.next.action.kind}`,
     `- nextActionPayload: ${JSON.stringify(status.next.action)}`,
     "- reasons:",

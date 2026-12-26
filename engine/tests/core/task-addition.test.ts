@@ -32,6 +32,8 @@ import { taskExecutionDecision } from "../../src/core/validate-task-execution";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import type { Task, TaskGraph } from "../../src/types";
+import { BUG, decisionOf, recordOf } from "../fixtures/problem-report";
+import { handoverOf } from "../fixtures/problem-report-handover";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { implementationEscalatedLineage } from "../fixtures/implementation-escalation";
@@ -568,6 +570,16 @@ describe("withdrawTask removes an added Task that was never dispatched", () => {
     expect(refused).toMatchObject({ ok: false, error: { kind: "deferral-target", message: expect.stringContaining("T1:code-reviewer-1") } });
     const redecided = { ...targeted, advisory_dispositions: [...(targeted.advisory_dispositions ?? []), deferral("dismissed", null)] };
     expect(withdrawn(redecided).taskId).toBe("T5");
+  });
+
+  it("refuses a Task an open Problem Report is handed to until the report is answered (ADR-0193)", () => {
+    const report = recordOf(BUG);
+    const handed = withAdded({ problem_reports: [report], problem_report_handovers: [handoverOf(report, "T5")] });
+    expect(withdrawTask(handed, withdrawal())).toMatchObject({ ok: false, error: {
+      kind: "report-target", message: `T5 is handed open Problem Reports (${report.id}); answer each, or hand it to another pending Task, then withdraw it`,
+    } });
+    const answered = { ...handed, problem_report_answers: [{ schemaVersion: 1 as const, reportId: report.id, ...decisionOf("fixed") }] };
+    expect(withdrawn(answered).taskId).toBe("T5");
   });
 
   it("joins the Task untouched, so a never-dispatched Task is withdrawable", () => {

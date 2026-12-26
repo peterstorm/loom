@@ -181,6 +181,8 @@ bun {LOOM_DIR}/engine/src/cli.ts helper orchestration answer-report \
   --report <report-id> --as <fixed|dismissed|filed> --reason "<what was done, or why not>"
 ```
 
+To leave it to a Task that has not started and lists the file, hand it over instead: `helper orchestration hand-report --report <report-id> --task <task-id> --reason "<why it can wait>"`. It then holds that Task's Wave Gate, and the Task's brief carries it.
+
 `filed` also takes `--reference <issue id or URL>`. An answer is final, but a later attempt that repeats a report answered `fixed` opens a new one, which names the fix that did not hold. The full contract is in `docs/reference/recovery.md` (Answering a Problem Report).
 
 ## Advisories at the Wave Gate pause

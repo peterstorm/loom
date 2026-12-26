@@ -37,6 +37,7 @@
 import { leaveAttestation } from "./attestation-mode";
 import { redWindowPolicy, redWindowTaskIds } from "./acceptance-contract";
 import { deferralsTargeting } from "./advisory-disposition";
+import { openReportsHandedTo } from "./problem-report-holds";
 import { isFlagToken } from "./cli-flag-token";
 import { coupledSetGaps, describeCoupledSetGap } from "./coupled-file-sets";
 import { isDistillTask } from "./distill-task";
@@ -568,6 +569,8 @@ export type WithdrawTaskRefusal = Refusal<
   | "already-dispatched"
   /** A standing deferral names the Task as its target (ADR-0131): withdrawing it would strand the deferral. */
   | "deferral-target"
+  /** An open Problem Report is handed to the Task (ADR-0193): withdrawing it would leave the report without a gate. */
+  | "report-target"
   /** The request breaks an invariant its parser proves (a request built by hand): refused, never thrown. */
   | "invalid-request"
 >;
@@ -628,7 +631,8 @@ type WithdrawableOrigin = Readonly<{ added: boolean; audit: ForwardFixAudit | un
 /**
  * The Task's own withdrawal preconditions: it was appended to the active Wave
  * after population, was never dispatched, and no standing deferral targets it
- * (ADR-0131), since withdrawing a target would strand the deferral.
+ * (ADR-0131) and no open Problem Report is handed to it (ADR-0193), since
+ * withdrawing a target would strand either.
  */
 function withdrawableOrigin(graph: TaskGraph, taskId: string, wave: number): DomainResult<WithdrawableOrigin, WithdrawTaskRefusal> {
   const added = (graph.wave_plan_edits ?? []).some((edit) => edit.kind === "task-added" && edit.taskId === taskId);
@@ -645,6 +649,10 @@ function withdrawableOrigin(graph: TaskGraph, taskId: string, wave: number): Dom
   if (deferred.length > 0) {
     return refuse("deferral-target", `${taskId} is the target of standing deferrals (${deferred.join(", ")}); ` +
       "record each again, deferred to another pending Task of a later Wave or after-run, or dismissed, then withdraw it");
+  }
+  const reports = openReportsHandedTo(graph, taskId).map(({ record }) => record.id);
+  if (reports.length > 0) {
+    return refuse("report-target", `${taskId} is handed open Problem Reports (${reports.join(", ")}); answer each, or hand it to another pending Task, then withdraw it`);
   }
   return okWith(freeze({ added, audit }));
 }

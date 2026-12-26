@@ -1,7 +1,7 @@
 /**
  * Problem Reports as the TaskGraph stores them (ADR-0178): the record a
- * settlement writes, the operator's answer to one, and the State File parsers
- * that re-prove both lists.
+ * settlement writes, the operator's handover of one to a Task (ADR-0193) and
+ * answer to one, and the State File parsers that re-prove the three lists.
  *
  * A record's id is derived from its Task, its attempt and its content. Records
  * of one Task with equal content state the same problem (`problemKeyOf`), and
@@ -12,9 +12,10 @@
  */
 
 import { canonicalDigest } from "./digest";
-import { parseErr, parseOk, type LineParseResult } from "./parse-result";
+import { parseErr, parseOk, toParseResult, type LineParseResult } from "./parse-result";
 import { hasExactKeys, isRecord } from "./plain-record";
 import { parseReportedFields, parseReportText, type ReportedProblem } from "./problem-report";
+import { parseTaskId, type TaskId } from "./task-id";
 
 declare const PROBLEM_REPORT_ID: unique symbol;
 /** `problem-<16 hex>`: the identity of one report of one attempt. Minted by `problemReportIdOf`, re-proven by the State File parser. */
@@ -38,7 +39,15 @@ export type ProblemReportDecision = DecisionContent & Readonly<{ [PROBLEM_REPORT
 /** The one answer a report holds. */
 export type ProblemReportAnswer = Readonly<{ schemaVersion: 1; reportId: ProblemReportId }> & ProblemReportDecision;
 
-/** The longest reason or reference an answer holds. */
+declare const HANDOVER_DECISION: unique symbol;
+
+/** The Task the operator hands a report to, and why. Minted by `parseHandoverDecision` alone. */
+export type HandoverDecision = Readonly<{ taskId: TaskId; reason: string; [HANDOVER_DECISION]: true }>;
+
+/** One handover of a report; the latest one of a report stands. */
+export type ProblemReportHandover = Readonly<{ schemaVersion: 1; reportId: ProblemReportId }> & HandoverDecision;
+
+/** The longest reason or reference an answer or a handover holds. */
 export const MAX_ANSWER_TEXT_LENGTH = 500;
 
 /** The report's identity. `ProblemReport` is built in one field order by its one parser, so equal content digests equally. */
@@ -104,7 +113,16 @@ export function parseProblemReportDecision(raw: Readonly<{ answer: unknown; reas
     : parseErr("reference must be an issue id (#12, owner/repo#12) or an https URL");
 }
 
+/** The one constructor of a handover's decision, for the operation and the State File parser alike. */
+export function parseHandoverDecision(raw: Readonly<{ taskId: unknown; reason: unknown }>): LineParseResult<HandoverDecision> {
+  const taskId = toParseResult(parseTaskId(raw.taskId));
+  if (!taskId.ok) return taskId;
+  const reason = parseReportText(raw.reason, "reason", MAX_ANSWER_TEXT_LENGTH);
+  return reason.ok ? parseOk(Object.freeze({ taskId: taskId.value, reason: reason.value }) as HandoverDecision) : reason;
+}
+
 const RECORD_FIELDS = ["schemaVersion", "id", "taskId", "wave", "attempt", "report"] as const;
+const HANDOVER_FIELDS = ["schemaVersion", "reportId", "taskId", "reason"] as const;
 const ANSWER_FIELDS = ["schemaVersion", "reportId", "answer", "reason", "reference"] as const;
 
 /** One stored record, its id derived again from its Task, attempt and content. `earlier` are the records before it. */
@@ -118,6 +136,34 @@ export function parseProblemReportRecord(raw: unknown, earlier: readonly Problem
   const record = recordOf(reported.value, wave);
   if (raw.id !== record.id) return parseErr(`id must be ${record.id}, the identity of its Task, attempt and content`);
   return earlier.some(({ id }) => id === record.id) ? parseErr(`repeats report ${record.id}`) : parseOk(record);
+}
+
+/** One stored handover: it names a recorded report. Which Task it may name is `strandedReportError`'s to judge, over all three lists. */
+export function parseProblemReportHandover(raw: unknown, records: readonly ProblemReportRecord[]): LineParseResult<ProblemReportHandover> {
+  if (!isRecord(raw) || !hasExactKeys(raw, HANDOVER_FIELDS)) return parseErr(`must have exactly ${HANDOVER_FIELDS.join(", ")}`);
+  if (raw.schemaVersion !== 1) return parseErr("has an unsupported schemaVersion");
+  const record = records.find(({ id }) => id === raw.reportId);
+  if (record === undefined) return parseErr("reportId names no entry of problem_reports");
+  const decision = parseHandoverDecision({ taskId: raw.taskId, reason: raw.reason });
+  return decision.ok ? parseOk(Object.freeze({ schemaVersion: 1, reportId: record.id, ...decision.value })) : decision;
+}
+
+/**
+ * Why an unanswered report has no gate to hold, or null: its standing handover
+ * names a Task that is not on the roster `taskIds`. A handover that was
+ * replaced, or whose report is answered, may name a Task withdrawn since.
+ */
+export function strandedReportError(
+  handovers: readonly ProblemReportHandover[],
+  answers: readonly ProblemReportAnswer[],
+  taskIds: readonly string[],
+): string | null {
+  const stranded = handovers.find(({ reportId, taskId }, index) =>
+    !taskIds.includes(taskId) &&
+    !answers.some((answer) => answer.reportId === reportId) &&
+    handovers.findLastIndex((later) => later.reportId === reportId) === index);
+  return stranded === undefined ? null
+    : `problem_report_handovers hands open report ${stranded.reportId} to ${stranded.taskId}, which is no Task of the TaskGraph`;
 }
 
 /** One stored answer: it names a recorded report no earlier answer names. */
