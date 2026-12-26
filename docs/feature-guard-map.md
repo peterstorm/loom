@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 210 docs incl. **181 ADRs** (index test-enforced) | — |
+| `docs/` | 211 docs incl. **182 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1353,7 +1353,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (181 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (182 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1638,6 +1638,7 @@ affected-stop-check.ts — Affected-test stop check's pure core (I7, AD-10) ·
 affected-stop-check-types.ts — CT-2 types file: the surface of I7 ·
 agent-catalog-projections.ts — every agent set, phase map, classification ·
 agy-quota.ts — whether a failed agy run was the account's quota, from `agy usage --json` ·
+agy-child-tools.ts — the tool calls, results and stream of a writing `agy` in the words of Pi's events (ADR-0185) ·
 agy-worker-receipt.ts — fail-closed agy worker hook receipt verifier (lifecycle, tool policy, token and conversation binding) ·
 agent-skills.ts — parse block- or flow-style skills from already-read agent markdown ·
 agent-tools.ts — Agent tool declarations written once, in Claude Code's vocabulary ·
@@ -1652,10 +1653,11 @@ changed-files.ts — the one derivation of a Task's changed files at stop (INV-7
 claude-record-kind.ts — the one classification of a Claude transcript record ·
 claude-transcript-integrity.ts — anti-corruption boundary for Claude JSONL transcripts ·
 claude-transcript-projection.ts — everything the engine reads out of one transcript ·
-claude-child-record.ts — whether the hooks and the stream of a writing `claude` agree on what it did, and that as Pi messages (ADR-0184) ·
-claude-child-report.ts — what passes between Pi and the process that judges a writing `claude` (ADR-0184) ·
-claude-child-tools.ts — the tool calls of a writing `claude` in the words of Pi's events (ADR-0184) ·
+claude-child-tools.ts — the tool calls, results and stream of a writing `claude` in the words of Pi's events (ADR-0184) ·
 claude-worker-stream.ts — what a headless `claude` run prints, and when it says the backend is out (ADR-0183) ·
+cli-child-dialect.ts — what a CLI program that writes has to say and hear, in Pi's words; one translation per program (ADR-0184, ADR-0185) ·
+cli-child-record.ts — whether the hooks and the stream of such a program agree on what it did, and that as Pi messages (ADR-0184) ·
+cli-child-report.ts — what passes between Pi and the process that judges such a program (ADR-0184) ·
 cli-backend.ts — the two CLI backends, the issued roles they can settle, their efforts and outages (ADR-0183) ·
 cited-source.ts — the files a request's findings are about, and whether a worker is shown them (ADR-0183) ·
 cli-worker-request.ts — whether a CLI backend can do a task, and the schema its answer must fit (ADR-0183) ·
@@ -1911,8 +1913,9 @@ extension.ts (registration shell, about 780 ln); CLI backends (ADR-0183: cli-wor
 cli-worker, cli-worker-brief, cli-process — the port the `subagent` launcher runs them through;
 claude-task, claude-worker; agy-task, agy-worker, agy-worker-boundary, agy-worker-search.mjs,
 agy-worker-receipt, agy-workspace — isolated worktree, read-only launch and fail-closed hook receipt;
-ADR-0184: claude-child, claude-child-host — the process in which a `claude` stands in for a Pi implementer,
-claude-child-session — this extension in Pi's own runner, claude-child-bridge, claude-hook.mjs — each call judged by it); spawn machinery (spawn-{claims,
+ADR-0184, ADR-0185: cli-child, cli-child-host — the process in which a `claude` or `agy` stands in for a Pi implementer,
+cli-child-program, claude-child-program, agy-child-program — how each is started and how its end reads,
+cli-child-session — this extension in Pi's own runner, cli-child-bridge, cli-child-hook.mjs — each call judged by it); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, marker-expansion, preparation, reservation},
 reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission

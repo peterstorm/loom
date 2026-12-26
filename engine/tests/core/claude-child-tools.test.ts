@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { CLAUDE_CHILD_TOOLS, claudeChildCall, claudeChildResult } from "../../src/core/claude-child-tools";
+import { CLAUDE_CHILD_TOOLS, claudeChildCall, claudeChildResult, parseClaudeTurn } from "../../src/core/claude-child-tools";
+import { toldEnd } from "../../src/core/cli-child-dialect";
 import { claudeToolCall, piToolCall, piWriteTargetPaths } from "../../src/core/harness-tool-call";
 import { value } from "../fixtures/parse-result";
 
@@ -102,5 +103,17 @@ describe("claudeChildResult", () => {
   it("knows a tool of Pi for each tool it offers", () => {
     const input = { file_path: "a", command: "x", pattern: "x" };
     expect(CLAUDE_CHILD_TOOLS.map((tool) => value(claudeChildCall(pre(tool, input), "/repo")).toolName)).toEqual(["read", "grep", "find", "edit", "write", "bash"]);
+  });
+});
+
+describe("parseClaudeTurn", () => {
+  it.each(["", "not json", "[]", "{}", JSON.stringify({ type: "system" }), JSON.stringify({ type: "result", message: { content: [] } })])("is null for %s", (line) => {
+    expect(parseClaudeTurn(line)).toBeNull();
+  });
+
+  it("reads text in either shape and leaves out thinking", () => {
+    expect(parseClaudeTurn(JSON.stringify({ type: "assistant", message: { content: [{ type: "thinking", thinking: "x" }, { type: "text", text: "hi" }] } }))).toEqual({ kind: "assistant", said: [{ kind: "text", text: "hi" }] });
+    expect(parseClaudeTurn(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", content: [{ type: "text", text: "1" }, { type: "image" }, { type: "text", text: "2" }] }] } })))
+      .toEqual({ kind: "returned", results: [{ id: "a", text: "1\n2", told: toldEnd(false, undefined), ran: true }] });
   });
 });

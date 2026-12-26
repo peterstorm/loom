@@ -1,0 +1,79 @@
+/** Runs an implementing task on the operator's own `claude` or `agy`, judged as a Pi child is (imperative shell over `pi/cli-child-host.ts`). ADR-0184, ADR-0185. */
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseCliChildReport, type CliChildJob, type CliChildReport } from "../engine/src/core/cli-child-report";
+import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
+import type { CliWorkerEnd } from "../engine/src/core/worker-result";
+import { runCliProcess, type CliLimits, type CliLineShows, type CliProcessEnd } from "./cli-process";
+import { PI_SUBAGENT_ENV } from "./subagent-process";
+
+const HOST = fileURLToPath(new URL("./cli-child-host.ts", import.meta.url));
+
+/**
+ * A program says nothing while a command runs, for up to 10 minutes in `claude`,
+ * nor while the call after it is judged, for up to 5. A Pi child has no limit at all.
+ */
+export const CLI_CHILD_LIMITS: CliLimits = Object.freeze({ firstAnswerMs: 180_000, silenceMs: 1_200_000, totalMs: 14_400_000, finishMs: 10_000 });
+
+/** `cwd` is the attempt's own worktree. */
+export type CliChildRequest = Omit<CliChildJob, "directory"> & Readonly<{
+  limits: CliLimits;
+  signal?: AbortSignal;
+  /** One line of the program's own stream. */
+  onLine: (line: string) => CliLineShows;
+}>;
+
+/** `end` holds all the program printed. */
+export type CliChildEnd = Readonly<{ end: CliProcessEnd; report: CliChildReport }>;
+
+export async function runCliChild(request: CliChildRequest): Promise<CliChildEnd> {
+  if (projectOfAgentWorktree(request.cwd) === null) throw new Error(`${request.backend} writes only in an attempt's own worktree, and ${request.cwd} is none`);
+  const directory = mkdtempSync(join(tmpdir(), "loom-cli-child-"));
+  try {
+    return await runHost(request, directory);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+const unreported = (backend: string, { spawnError }: CliProcessEnd): CliChildReport => Object.freeze(spawnError === null
+  ? { kind: "fault", reason: `the process that judges ${backend} ended without a report` }
+  : { kind: "unable", reason: `bun, which judges ${backend}, could not be started: ${spawnError}` });
+
+async function runHost({ limits, signal, onLine, ...job }: CliChildRequest, directory: string): Promise<CliChildEnd> {
+  let report: CliChildReport | null = null;
+  const end = await runCliProcess({
+    command: "bun",
+    args: [HOST],
+    cwd: "/",
+    env: { ...process.env, [PI_SUBAGENT_ENV]: "1" },
+    input: JSON.stringify({ ...job, directory }),
+    limits,
+    endsItsOwn: true,
+    ...(signal === undefined ? {} : { signal }),
+    onLine: (line) => {
+      report = parseCliChildReport(line) ?? report;
+      if (report !== null) return "finished";
+      // The process that judges the run has to say how it may be settled, also when the program is done.
+      return onLine(line) === "nothing" ? "nothing" : "answering";
+    },
+  });
+  return Object.freeze({ end, report: report ?? unreported(job.backend, end) });
+}
+
+/** Whether the program never got to work, so that a retry should go elsewhere for a while. */
+export const isUnable = ({ end, report }: CliChildEnd): boolean => report.kind === "unable" && end.stopped === null;
+
+/**
+ * How an implementer's run ended. `said` is what the program's own stream tells,
+ * and `failedItself` whether that is a failure in the program's own words. The run
+ * counts only with the transcript Loom vouches for.
+ */
+export function judgedEnd({ end, report }: CliChildEnd, said: CliWorkerEnd, failedItself: boolean): CliWorkerEnd {
+  if (report.kind === "messages") return said.kind === "answered" ? Object.freeze({ kind: "worked", answer: said.answer, messages: report.messages }) : said;
+  // The process that judges the run can end it before the program says anything, and then knows why.
+  return said.kind === "answered" || (end.stopped === null && !failedItself) ? Object.freeze({ kind: "failed", outcome: "failed", error: report.reason }) : said;
+}

@@ -1,0 +1,94 @@
+/**
+ * What a CLI program that runs as a Pi child has to say, and hear, in words of
+ * its own (functional core: no I/O). ADR-0184, ADR-0185.
+ *
+ * Loom's Pi extension judges such a child, so each program's hook payloads and
+ * stream are read into the words of Pi's extension events, and the extension's
+ * answers are written in the program's. A `ChildDialect` is that translation and
+ * nothing else: which calls count is decided in `core/cli-child-record.ts`.
+ */
+
+import { match } from "ts-pattern";
+import type { BashToolOutcome } from "../machine/harness-tool-call-types";
+import type { CliBackend } from "./cli-backend";
+import type { DomainResult } from "./orchestration-contract/identity";
+import type { UnknownRecord } from "./plain-record";
+
+export type PiChildCall = Readonly<{ type: "tool_call"; toolName: string; toolCallId: string; input: UnknownRecord }>;
+export type PiChildResult = Readonly<{
+  type: "tool_result";
+  toolName: string;
+  toolCallId: string;
+  input: UnknownRecord;
+  content: readonly Readonly<{ type: "text"; text: string }>[];
+  isError: boolean;
+  details: Readonly<{ exitCode: number }> | undefined;
+}>;
+
+/** What the hook program does for the program that ran it: the text it prints, and its exit code. */
+export type HookAnswer = Readonly<{ exit: 0 | 2; stdout: string; stderr: string }>;
+export const SILENT_HOOK: HookAnswer = Object.freeze({ exit: 0, stdout: "", stderr: "" });
+
+/** What the program says a call came to, as one value to compare: it says so twice, to the hook and in its stream. */
+export const toldEnd = (failed: boolean, said: unknown): string => JSON.stringify([failed, said]);
+
+/**
+ * A finished call as the hook reported it. `answer` says what the extension made
+ * of it, and `told` what the stream has to say of the call then.
+ */
+export type EndedCall = Readonly<{
+  result: PiChildResult;
+  answer: (judged: PiChildResult) => Readonly<{ answer: HookAnswer; told: string }>;
+}>;
+
+/** One hook payload: a call that is about to run, one that has ended, or neither. */
+export type HookReport =
+  | Readonly<{ kind: "before"; call: DomainResult<PiChildCall, string> }>
+  | Readonly<{ kind: "after"; ended: DomainResult<EndedCall, string> }>
+  | Readonly<{ kind: "unknown"; reason: string }>;
+
+// ─── The stream ───────────────────────────────────────────────────────────
+
+/** `tool` and `input` are the program's own. */
+export type Said = Readonly<{ kind: "text"; text: string }> | Readonly<{ kind: "call"; id: string; tool: string; input: UnknownRecord }>;
+/** `text` is what the model reads, a long output cut short; `told` is what the hook must have been told; `ran` is whether the call ran, going by this alone. */
+export type Returned = Readonly<{ id: string; text: string; told: string; ran: boolean }>;
+
+/** A piece of the conversation, as the stream shows it. */
+export type ChildTurn =
+  | Readonly<{ kind: "assistant"; said: readonly Said[] }>
+  | Readonly<{ kind: "returned"; results: readonly Returned[] }>;
+
+export type ChildDialect = Readonly<{
+  program: CliBackend;
+  read: (payload: unknown) => HookReport;
+  /** Lets a call run. */
+  allow: HookAnswer;
+  /** Keeps a call from running. */
+  refuse: (reason: string) => HookAnswer;
+  /** Tells the model that the report of a finished call was not accepted. */
+  reject: (reason: string) => HookAnswer;
+  /** The conversation in all the program printed. */
+  turns: (stdout: string) => readonly ChildTurn[];
+}>;
+
+// ─── A command's end, as Pi says it ───────────────────────────────────────
+
+const withStatus = (text: string, status: string): string => text === "" ? status : `${text}\n\n${status}`;
+
+/** How a command ended, as Pi's Bash tool says it. Pi reads a result without an error as exit 0, so an unknown exit is an error here. */
+export const bashSaid = (outcome: BashToolOutcome, program: string, errors = ""): Pick<PiChildResult, "isError" | "details"> & Readonly<{ text: string }> =>
+  match(outcome)
+    .with({ kind: "exited" }, ({ exit, stdout }) => {
+      const text = [stdout, errors].filter((part) => part !== "").join("\n");
+      return { text: exit === 0 ? text : withStatus(text, `Command exited with code ${exit}`), isError: exit !== 0, details: { exitCode: exit } };
+    })
+    .with({ kind: "interrupted" }, () => ({ text: "Command aborted", isError: true, details: undefined }))
+    .with({ kind: "exit-unknown" }, ({ stdout }) => ({ text: withStatus(stdout, `${program} did not say how this command ended`), isError: true, details: undefined }))
+    .exhaustive();
+
+/** What the extension added to a call's result, for a program that shows its model its own. */
+export function addedTo(own: PiChildResult, judged: PiChildResult): string {
+  const known = new Set(own.content.map(({ text }) => text));
+  return judged.content.flatMap(({ text }) => known.has(text) ? [] : [text]).join("\n\n");
+}

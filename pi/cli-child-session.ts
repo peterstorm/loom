@@ -1,18 +1,18 @@
 /**
  * Loom's Pi extension in Pi's own runner, without a Pi (imperative shell).
- * ADR-0184: a `claude` that stands in for a Pi child is judged by the code that
+ * ADR-0184: a CLI program that stands in for a Pi child is judged by the code that
  * would judge the child, which also takes its write grant and records its
  * evidence. Only that extension is loaded: none of the user's or the project's.
  */
 
 import { DefaultResourceLoader, ExtensionRunner, getAgentDir, SessionManager, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import type { PiChildResult } from "../engine/src/core/claude-child-tools";
+import type { PiChildResult } from "../engine/src/core/cli-child-dialect";
 import { describeCause } from "../engine/src/utils/describe-cause";
-import type { ChildJudge } from "./claude-child-bridge";
+import type { ChildJudge } from "./cli-child-bridge";
 import { WRITE_GRANT_ERROR } from "./child-write-grant";
 import loomExtension from "./extension";
 
-export type ClaudeChildSession = Readonly<{
+export type CliChildSession = Readonly<{
   judge: ChildJudge;
   /** What the extension tells the child before its first turn. */
   notes: readonly string[];
@@ -54,9 +54,9 @@ const judgeOf = (runner: Runner): ChildJudge => Object.freeze({
   },
 });
 
-export async function openClaudeChildSession({ cwd, prompt, systemPrompt }: StartedWith, extension: ExtensionFactory = loomExtension): Promise<ClaudeChildSession> {
+export async function openCliChildSession({ cwd, prompt, systemPrompt }: StartedWith, extension: ExtensionFactory = loomExtension): Promise<CliChildSession> {
   const runner = await loadRunner(cwd, extension);
-  runner.onError(({ event, error }) => process.stderr.write(`loom(claude child): the ${event} handler failed: ${error}\n`));
+  runner.onError(({ event, error }) => process.stderr.write(`loom(cli child): the ${event} handler failed: ${error}\n`));
   await runner.emit({ type: "session_start", reason: "startup" });
   const started = await runner.emitBeforeAgentStart(prompt, undefined, systemPrompt, { cwd });
   const rejected = started?.messages?.find(({ customType }) => customType === WRITE_GRANT_ERROR);

@@ -11,8 +11,8 @@ import { cliEffort, type CliBackend, type CliStep } from "../engine/src/core/cli
 import { cliRequestOf, type CliRequest, type CliTask } from "../engine/src/core/cli-worker-request";
 import { abortedCliWorkerResult, cliWorkerResult, type CliWorkerResult } from "../engine/src/core/worker-result";
 import { runAgyTask } from "./agy-task";
-import { CLAUDE_CHILD_LIMITS } from "./claude-child";
 import { runClaudeTask } from "./claude-task";
+import { CLI_CHILD_LIMITS } from "./cli-child";
 import { CLI_LIMITS, type CliLimits } from "./cli-process";
 
 export type CliWorkerRequest = CliTask & Readonly<{
@@ -52,7 +52,7 @@ const advisory = (onStep: (step: CliStep) => void) => (step: CliStep): void => {
   }
 };
 
-const defaultLimits = ({ kind }: CliTaskRun["request"]): CliLimits => kind === "implementer" ? CLAUDE_CHILD_LIMITS : CLI_LIMITS;
+const defaultLimits = ({ kind }: CliTaskRun["request"]): CliLimits => kind === "implementer" ? CLI_CHILD_LIMITS : CLI_LIMITS;
 
 export async function runCliWorker(
   { backend, agent, tools, task, model, thinking, systemPrompt, cwd, signal, onStep }: CliWorkerRequest,

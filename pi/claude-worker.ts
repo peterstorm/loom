@@ -19,7 +19,6 @@ import {
   withClaudeLine,
   type ClaudeRun,
 } from "../engine/src/core/claude-worker-stream";
-import { CLAUDE_CHILD_TOOLS } from "../engine/src/core/claude-child-tools";
 import type { CliStep } from "../engine/src/core/cli-backend";
 import { isRecord } from "../engine/src/core/plain-record";
 import { cliProgram } from "../engine/src/utils/cli-login";
@@ -41,11 +40,11 @@ export type ClaudeWorkerRequest = Readonly<{
 
 export type ClaudeWorkerResult = Readonly<{ run: ClaudeRun; end: CliProcessEnd }>;
 
-type ClaudeRunArguments = Readonly<{ model: string; effort: string; systemPromptFile: string }>;
+export type ClaudeRunArguments = Readonly<{ model: string; effort: string; systemPromptFile: string }>;
 type ClaudeArguments = ClaudeRunArguments & Pick<ClaudeWorkerRequest, "schema" | "readable">;
 
 /** What every run of ours gets: one answer, no login or setup but the operator's own, and nobody to ask. */
-const commonArgs = ({ model, effort, systemPromptFile }: ClaudeRunArguments): readonly string[] => [
+export const commonClaudeArgs = ({ model, effort, systemPromptFile }: ClaudeRunArguments): readonly string[] => [
   "-p",
   "--output-format", "stream-json", "--verbose",
   "--model", model,
@@ -64,25 +63,11 @@ function schemaArgument(schema: string): string {
 
 /** The program's arguments; the prompt is not among them, since it goes to its input. */
 export const claudeWorkerArgs = ({ schema, readable, ...run }: ClaudeArguments): readonly string[] => Object.freeze([
-  ...commonArgs(run),
+  ...commonClaudeArgs(run),
   "--safe-mode",
   "--tools", "Read,Grep,Glob",
   ...readable.flatMap((folder) => ["--add-dir", folder]),
   ...(schema === null ? [] : ["--json-schema", schemaArgument(schema)]),
-]);
-
-/**
- * The arguments of a run that writes. `--safe-mode` would turn off our own hooks
- * too, so the setup of the user and the project is left out by naming no source of it.
- * `project` is there to be read, as a Pi child can: `claude` would let its tools write there too, and Loom's guard refuses that.
- */
-export const claudeChildArgs = ({ settingsFile, project, ...run }: ClaudeRunArguments & Readonly<{ settingsFile: string; project: string }>): readonly string[] => Object.freeze([
-  ...commonArgs(run),
-  "--add-dir", project,
-  "--setting-sources", "",
-  "--settings", settingsFile,
-  "--tools", CLAUDE_CHILD_TOOLS.join(","),
-  "--allowedTools", CLAUDE_CHILD_TOOLS.join(","),
 ]);
 
 export async function runClaudeWorker(request: ClaudeWorkerRequest): Promise<ClaudeWorkerResult> {

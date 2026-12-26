@@ -1,17 +1,16 @@
 /**
- * One subagent task on the operator's own `agy` program, read-only
- * (imperative shell).
+ * One subagent task on the operator's own `agy` program: read-only, or an
+ * implementer's (`pi/cli-child.ts`). Imperative shell.
  *
- * `agy` has no switch that makes it read-only and ignore a repository's own
+ * For a reader: `agy` has no switch that makes it read-only and ignore a repository's own
  * customizations, so the boundary is built around it: a disposable worktree with
  * those stripped (`pi/agy-workspace.ts`), a plugin agent that declares only what
  * reads (`pi/agy-worker-boundary.ts`), per-session permission rules, and a hook
  * whose receipt must show that no other tool ran (`pi/agy-worker-receipt.ts`).
  */
 
-import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { agyOutage } from "../engine/src/core/agy-quota";
 import {
@@ -23,10 +22,11 @@ import {
 import { heldOutage, type CliOutage, type CliStep } from "../engine/src/core/cli-backend";
 import { abortedCliWorkerResult, cliWorkerResult, type CliWorkerEnd, type CliWorkerResult } from "../engine/src/core/worker-result";
 import { cliProgram, programPath } from "../engine/src/utils/cli-login";
-import { agyStepOf, findGlobalAgyHookEntries, runAgyWorker, type AgyProgress, type AgyWorkerResult } from "./agy-worker";
+import { agyLineShows, agyStepOf, agyWorkerResult, globalAgyRefusal, promptArgument, runAgyWorker, type AgyProgress, type AgyWorkerResult } from "./agy-worker";
 import { AGY_WORKER_AGENT_NAME, installReadOnlyAgyWorkerBoundary } from "./agy-worker-boundary";
 import { runAgyWorkerWithReceipt } from "./agy-worker-receipt";
 import { withAgyWorkerWorkspace, type AgyWorkspace } from "./agy-workspace";
+import { isUnable, judgedEnd, runCliChild } from "./cli-child";
 import { cliEnvironment, runCliProcess } from "./cli-process";
 import { cliWorkerBriefText, deliverCliWorkerBrief, type CliWorkerBrief } from "./cli-worker-brief";
 import type { CliTaskRun } from "./cli-worker";
@@ -58,17 +58,6 @@ export function agyTaskPrompt(systemPrompt: string, task: string, { workerCwd, s
     ...(systemPrompt.trim() === "" ? [] : [systemPrompt.trim()]),
     `Task: ${task}`,
   ].join("\n\n");
-}
-
-/** The longest prompt given as an argument: Linux refuses to start a program with one of 128 KiB. */
-const MAX_PROMPT_ARGUMENT_BYTES = 100_000;
-
-/** The prompt as the program can take it: `agy` reads none from its input, so a long one becomes a file it is told to read. */
-export function promptArgument(prompt: string, worktreeRoot: string): string {
-  if (Buffer.byteLength(prompt) <= MAX_PROMPT_ARGUMENT_BYTES) return prompt;
-  const path = join(worktreeRoot, `.loom-task-${randomUUID()}.md`);
-  writeFileSync(path, prompt, { flag: "wx" });
-  return `Your instructions and your task are in ${path}. Read that file FIRST with read_file, to its end, in parts when it is cut off, and do what it says. If you cannot read it, say so and stop.`;
 }
 
 /** What the program held to the schema where there was one, never the prose beside it; else its response. */
@@ -107,14 +96,6 @@ async function outageAfter({ blame, error, reported }: AgyWorkerResult, end: Cli
   if (!silent && end.outcome !== "failed") return null;
   const outage = agyOutage({ error: error ?? "", reported }, await quotaReport(signal), model, Date.now());
   return outage ?? (silent ? heldOutage("not answering", Date.now()) : null);
-}
-
-function assertNoGlobalHooks(): void {
-  const home = process.env.HOME;
-  const entries = findGlobalAgyHookEntries(home === undefined || home === "" ? homedir() : home);
-  if (entries.length > 0) {
-    throw new Error(`agy would also run your own global customizations, which this worker cannot vouch for: ${entries.join(", ")}. Remove them to use agy as a subagent backend.`);
-  }
 }
 
 async function withSettingsFile<T>(use: (path: string) => Promise<T>): Promise<T> {
@@ -162,8 +143,46 @@ function copyTurn(): Promise<void> {
 export const withLeftover = (result: CliWorkerResult, leftover: string): CliWorkerResult =>
   Object.freeze({ ...result, stderr: [result.stderr.trimEnd(), `The worker's copy of the repository was left behind: ${leftover}`].filter((part) => part !== "").join("\n") });
 
-export async function runAgyTask({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: CliTaskRun): Promise<CliWorkerResult> {
-  assertNoGlobalHooks();
+const CHILD_TOOL_NOTE = "Your tools are read_file, edit_file, write_file and run_command, and nothing else: where these instructions name read, edit, write or bash, use those, " +
+  "and where they name grep, find or ls, run a command. Give every tool absolute paths. Each command starts at the root of this worktree, with no terminal and nothing to read from. " +
+  "One that takes long goes on in the background, and you are told when it ends: wait for that before you build on it or finish. You cannot start subagents or daemons, or type into a running command.";
+
+/**
+ * The write grant is spent when the run starts, so whatever goes wrong then, this
+ * task goes to no other backend. Its retry is a new task: an `agy` that never got
+ * to work counts as out for a while, or every retry would come here again.
+ */
+async function runImplementer({ model, effort, systemPrompt, task, cwd, limits, signal, onStep }: CliTaskRun): Promise<CliWorkerResult> {
+  const showStep = stepReader(onStep, (text) => text);
+  const ended = await runCliChild({
+    backend: "agy", task, model, effort, limits,
+    systemPrompt: [systemPrompt.trim(), CHILD_TOOL_NOTE].filter((part) => part !== "").join("\n\n"),
+    cwd: realpathSync.native(cwd),
+    onLine: (line) => {
+      const { shows, progress } = agyLineShows(line);
+      if (progress !== null) showStep(progress);
+      return shows;
+    },
+    ...(signal === undefined ? {} : { signal }),
+  });
+  const result = agyWorkerResult(ended.end);
+  const said = agyEnd(result, (text) => text);
+  const outage = await outageAfter(result, said, model, signal);
+  if (said.kind === "failed" && signal?.aborted) return abortedCliWorkerResult("agy", model);
+  return cliWorkerResult({
+    backend: "agy", end: judgedEnd(ended, said, result.reported && result.outcome === "failed"), model: result.model ?? model, usage: result.usage, stderr: result.stderr,
+    outage: outage ?? (isUnable(ended) ? heldOutage("could not start", Date.now()) : null),
+  });
+}
+
+export async function runAgyTask(taskRun: CliTaskRun): Promise<CliWorkerResult> {
+  // Asked before the run was given to `agy` too; the files can have come since.
+  const refusal = globalAgyRefusal(process.env);
+  if (refusal !== null) throw new Error(refusal);
+  return taskRun.request.kind === "implementer" ? runImplementer(taskRun) : runReader(taskRun);
+}
+
+async function runReader({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: CliTaskRun): Promise<CliWorkerResult> {
   const node = nodeProgram();
   await copyTurn();
   if (signal?.aborted) return abortedCliWorkerResult("agy", model);

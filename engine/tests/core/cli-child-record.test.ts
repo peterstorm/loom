@@ -1,19 +1,17 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import {
-  childMessages, EMPTY_CHILD_RECORD, isUnjudged, parseClaudeTurn, toldEnd, unexpectedResult, withFault, withJudgement, withResult,
-  type ChildRecord, type ClaudeTurn,
-} from "../../src/core/claude-child-record";
-import type { PiChildCall, PiChildResult } from "../../src/core/claude-child-tools";
+import { parseClaudeTurn } from "../../src/core/claude-child-tools";
+import { toldEnd, type ChildTurn, type PiChildCall, type PiChildResult } from "../../src/core/cli-child-dialect";
+import { childMessages, EMPTY_CHILD_RECORD, isUnjudged, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord } from "../../src/core/cli-child-record";
 import { parsePiMessages, piTranscriptToolCalls, piWriteTargets } from "../../../pi/transcript-adapter";
 import { value } from "../fixtures/parse-result";
 
 const call = (id: string, command = "npm test"): PiChildCall => ({ type: "tool_call", toolName: "bash", toolCallId: id, input: { command } });
 const result = (id: string, text = "ok", isError = false, command = "npm test"): PiChildResult =>
   ({ type: "tool_result", toolName: "bash", toolCallId: id, input: { command }, content: [{ type: "text", text }], isError, details: undefined });
-const made = (id: string, tool = "Bash", input: object = { command: "npm test" }): ClaudeTurn => value0(parseClaudeTurn(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id, name: tool, input }] } })));
+const made = (id: string, tool = "Bash", input: object = { command: "npm test" }): ChildTurn => value0(parseClaudeTurn(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id, name: tool, input }] } })));
 /** `response` is the tool's own result, which claude prints beside the text the model reads. */
-const returned = (id: string, text: string, is_error?: boolean, response: unknown = text): ClaudeTurn => value0(parseClaudeTurn(JSON.stringify({ type: "user", tool_use_result: response, message: { content: [{ type: "tool_result", tool_use_id: id, content: text, is_error }] } })));
+const returned = (id: string, text: string, is_error?: boolean, response: unknown = text): ChildTurn => value0(parseClaudeTurn(JSON.stringify({ type: "user", tool_use_result: response, message: { content: [{ type: "tool_result", tool_use_id: id, content: text, is_error }] } })));
 const value0 = <T,>(turn: T | null): T => { if (turn === null) throw new Error("no turn"); return turn; };
 const ended = (record: ChildRecord, id: string, text = "ok", failed = false): ChildRecord => withResult(record, result(id, text, failed), toldEnd(failed, text));
 const allowed = (id: string): ChildRecord => withJudgement(EMPTY_CHILD_RECORD, call(id), null);
@@ -32,7 +30,7 @@ describe("the record of judged calls", () => {
 });
 
 describe("childMessages", () => {
-  const messages = (turns: readonly ClaudeTurn[], record: ChildRecord) => value(childMessages(turns, record));
+  const messages = (turns: readonly ChildTurn[], record: ChildRecord) => value(childMessages("claude", turns, record));
 
   it("gives the whole output the hook saw, not the one the stream cut short", () => {
     const response = { stdout: "head", persistedOutputPath: "/x", persistedOutputSize: 31 };
@@ -64,7 +62,7 @@ describe("childMessages", () => {
     ["claude does not say what a call came to", [made("a"), returned("a", "ok", false, null)], ended(allowed("a"), "a"), "otherwise than claude says"],
     ["a report came that nobody was waiting for", [made("a"), returned("a", "ok")], withFault(ended(allowed("a"), "a"), "ended already"), "ended already"],
   ] as const)("is a fault when %s", (_what, turns, record, reason) => {
-    expect(childMessages(turns, record)).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
+    expect(childMessages("claude", turns, record)).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
   });
 
   it("leaves a call the run broke off in without a result", () => {
@@ -91,24 +89,12 @@ describe("childMessages", () => {
       if (wrong === "mistold") turns.push(made("z"), returned("z", "0 pass"));
       if (wrong === "ended twice") record = withFault(record, "ended already");
       const unjudged = { unjudged: [made("z"), returned("z", "")], "failed unjudged": [made("z"), returned("z", "Exit code 1", true)] };
-      const read = childMessages([...turns, ...(wrong === "unjudged" || wrong === "failed unjudged" ? unjudged[wrong] : [])], record);
+      const read = childMessages("claude", [...turns, ...(wrong === "unjudged" || wrong === "failed unjudged" ? unjudged[wrong] : [])], record);
       expect(read.ok).toBe(wrong === "none");
       if (!read.ok) return;
       const calls = piTranscriptToolCalls(value(parsePiMessages(read.value)), "/repo");
       expect(calls.map((entry) => entry.kind === "finished" && entry.call.tool === "Bash" && entry.call.outcome.kind === "exited" && entry.call.outcome.exit === 0))
         .toEqual(steps.map(({ how }) => how === "ran"));
     }), { numRuns: 300 });
-  });
-});
-
-describe("parseClaudeTurn", () => {
-  it.each(["", "not json", "[]", "{}", JSON.stringify({ type: "system" }), JSON.stringify({ type: "result", message: { content: [] } })])("is null for %s", (line) => {
-    expect(parseClaudeTurn(line)).toBeNull();
-  });
-
-  it("reads text in either shape and leaves out thinking", () => {
-    expect(parseClaudeTurn(JSON.stringify({ type: "assistant", message: { content: [{ type: "thinking", thinking: "x" }, { type: "text", text: "hi" }] } }))).toEqual({ kind: "assistant", said: [{ kind: "text", text: "hi" }] });
-    expect(parseClaudeTurn(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", content: [{ type: "text", text: "1" }, { type: "image" }, { type: "text", text: "2" }] }] } })))
-      .toEqual({ kind: "returned", results: [{ id: "a", isError: false, text: "1\n2", told: toldEnd(false, undefined) }] });
   });
 });

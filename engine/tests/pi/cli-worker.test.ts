@@ -8,10 +8,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AGY_WORKER_RECEIPT_FILE, AGY_WORKER_RECEIPT_MAX_BYTES } from "../../src/core/agy-worker-receipt";
 import type { CliStep } from "../../src/core/cli-backend";
 import { cliWorkerResult } from "../../src/core/worker-result";
-import { agyWorkerResult } from "../../../pi/agy-worker";
+import { agyWorkerResult, promptArgument } from "../../../pi/agy-worker";
 import { AGY_WORKER_RECEIPT_DIR_ENV } from "../../../pi/agy-worker-boundary";
 import { AGY_WORKER_RECEIPT_FAILURE_PREFIX, runAgyWorkerWithReceipt } from "../../../pi/agy-worker-receipt";
-import { promptArgument, withLeftover } from "../../../pi/agy-task";
+import { withLeftover } from "../../../pi/agy-task";
 import { CLI_LIMITS } from "../../../pi/cli-process";
 import { runCliWorker, type CliWorkerRequest } from "../../../pi/cli-worker";
 import { LOOM_CLI_WORKER_CHANNEL, registerCliWorkerPort, type CliWorkerPort } from "../../../pi/cli-worker-port";
@@ -341,6 +341,12 @@ describe("the port", () => {
     expect(port.refusal({ agent: "scout", tools: ["bash"], task: "x" })).toContain("may use bash");
     const implementer = { agent: "code-implementer-agent", tools: null, task: "x" };
     expect(port.refusal(implementer)).toContain("needs a Pi child");
+    for (const backend of ["agy", "claude"] as const) expect(port.refusal(implementer, { backend, cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
+    // Found out by the run, it would have cost the Task its attempt.
+    const own = join(process.env.HOME!, ".gemini");
+    mkdirSync(own);
+    writeFileSync(join(own, "GEMINI.md"), "Be brief.");
+    expect(port.refusal(implementer, { backend: "agy", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("your own global customizations");
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
     env.setEnv("PATH", "/nowhere");
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("needs bun");

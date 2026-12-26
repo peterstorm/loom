@@ -168,6 +168,10 @@ export function withClaudeLine(run: ClaudeRun, line: ClaudeLine): ClaudeRun {
   }
 }
 
+/** The run in all `claude` printed. */
+export const claudeRunOf = (stdout: string): ClaudeRun =>
+  stdout.split("\n").map(parseClaudeLine).filter((line) => line !== null).reduce(withClaudeLine, NO_CLAUDE_RUN);
+
 const assertNever = (value: never): never => {
   throw new Error(`unreachable: ${JSON.stringify(value)}`);
 };

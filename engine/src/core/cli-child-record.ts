@@ -1,31 +1,24 @@
 /**
- * What a `claude` that runs as a Pi child did, put together from two witnesses
+ * What a CLI program that runs as a Pi child did, put together from two witnesses
  * (functional core: no I/O). ADR-0184.
  *
  * The hooks tell which calls the extension judged and how they ended. The stream
- * tells which calls `claude` made. Neither is enough alone: `claude` goes on
+ * tells which calls the program made. Neither is enough alone: a program goes on
  * without a hook that fails, and a command of the child could speak to the
  * process the hooks report to, also about a call that is still running. So a run
  * counts only when the two agree, down to what each call came to, and one report
  * nobody was waiting for spoils it for good.
  */
 
-import { match } from "ts-pattern";
-import type { PiChildCall, PiChildResult } from "./claude-child-tools";
-import { claudeBashOutcome } from "./harness-tool-call";
+import type { CliBackend } from "./cli-backend";
+import type { ChildTurn, PiChildCall, PiChildResult, Returned, Said } from "./cli-child-dialect";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
-import { isRecord, type UnknownRecord } from "./plain-record";
+import type { UnknownRecord } from "./plain-record";
 
-/**
- * What `claude` says a call came to, as one value to compare: it says so twice,
- * to the hook and in the stream, and word for word the same (2.1.354, each tool).
- */
-export const toldEnd = (failed: boolean, said: unknown): string => JSON.stringify([failed, said]);
-
-/** How a call ended: what the extension made of it, and what the hook was told. */
+/** How a call ended: what the extension made of it, and what the stream has to say of it. */
 type Ended = Readonly<{ result: PiChildResult; told: string }>;
 
-/** One judged call. `ended` is null until the call has ended, and stays null for one `claude` itself refused. */
+/** One judged call. `ended` is null until the call has ended, and stays null for one the program itself refused. */
 type JudgedCall =
   | Readonly<{ kind: "refused"; call: PiChildCall }>
   | Readonly<{ kind: "allowed"; call: PiChildCall; ended: Ended | null }>;
@@ -60,55 +53,6 @@ export function withResult(record: ChildRecord, result: PiChildResult, told: str
   return judged?.kind === "allowed" ? withCall(record, { ...judged, ended: Object.freeze({ result, told }) }) : record;
 }
 
-// ─── The stream ───────────────────────────────────────────────────────────
-
-type Said = Readonly<{ kind: "text"; text: string }> | Readonly<{ kind: "call"; id: string; tool: string; input: UnknownRecord }>;
-/** `text` is what the model reads, a long output cut short; `told` is what the hook must have been told. */
-type Returned = Readonly<{ id: string; isError: boolean; text: string; told: string }>;
-
-/** What one line of the stream adds to the conversation. */
-export type ClaudeTurn =
-  | Readonly<{ kind: "assistant"; said: readonly Said[] }>
-  | Readonly<{ kind: "returned"; results: readonly Returned[] }>;
-
-const records = (value: unknown): readonly UnknownRecord[] => {
-  const items: readonly unknown[] = Array.isArray(value) ? value : [];
-  return items.filter(isRecord);
-};
-
-function saidIn(part: UnknownRecord): readonly Said[] {
-  if (part.type === "text" && typeof part.text === "string") return [Object.freeze({ kind: "text", text: part.text })];
-  if (part.type !== "tool_use" || typeof part.id !== "string" || typeof part.name !== "string") return [];
-  return [Object.freeze({ kind: "call", id: part.id, tool: part.name, input: isRecord(part.input) ? part.input : {} })];
-}
-
-const textIn = (content: unknown): string =>
-  typeof content === "string" ? content : records(content).flatMap((part) => typeof part.text === "string" ? [part.text] : []).join("\n");
-
-/** The result in `part`; `response` is the tool's own, which the line carries beside it. */
-function returnedIn(part: UnknownRecord, response: unknown): readonly Returned[] {
-  if (part.type !== "tool_result" || typeof part.tool_use_id !== "string") return [];
-  const [isError, text] = [part.is_error === true, textIn(part.content)];
-  return [Object.freeze({ id: part.tool_use_id, isError, text, told: toldEnd(isError, isError ? text : response) })];
-}
-
-/** One line of the stream as a turn, or null for a line that is none (or is no JSON object). */
-export function parseClaudeTurn(line: string): ClaudeTurn | null {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(line);
-  } catch {
-    return null;
-  }
-  if (!isRecord(raw) || !isRecord(raw.message)) return null;
-  const parts = records(raw.message.content);
-  return match(raw.type)
-    .returnType<ClaudeTurn | null>()
-    .with("assistant", () => Object.freeze({ kind: "assistant", said: Object.freeze(parts.flatMap(saidIn)) }))
-    .with("user", () => Object.freeze({ kind: "returned", results: Object.freeze(parts.flatMap((part) => returnedIn(part, raw.tool_use_result))) }))
-    .otherwise(() => null);
-}
-
 // ─── The messages ─────────────────────────────────────────────────────────
 
 type MessagePart = Readonly<{ type: "text"; text: string }> | Readonly<{ type: "toolCall"; id: string; name: string; arguments: UnknownRecord }>;
@@ -125,19 +69,14 @@ const callPart = ({ toolName, toolCallId, input }: PiChildCall): MessagePart =>
 const unjudgedPart = ({ id, tool, input }: Extract<Said, { kind: "call" }>): MessagePart =>
   Object.freeze({ type: "toolCall", id, name: tool, arguments: tool === "Bash" && typeof input.command !== "string" ? { ...input, command: "" } : input });
 
-/** Whether a call ran, going by its result alone. A failed command says how it ended; any other failed tool changed nothing. */
-const hasRun = (tool: string, { isError, text }: Returned): boolean =>
-  !isError || (tool === "Bash" && claudeBashOutcome({ kind: "failed", error: text, interrupted: false }).kind !== "exit-unknown");
-
 /** The result settlement reads for one call: the hook's when there is one, since the stream does not hold a long output whole. */
-function resultOf(judged: JudgedCall | undefined, tool: string, returned: Returned): DomainResult<PiChildMessage, string> {
-  const { id, text, told } = returned;
+function resultOf(program: CliBackend, judged: JudgedCall | undefined, tool: string, { id, text, told, ran }: Returned): DomainResult<PiChildMessage, string> {
   if (judged?.kind === "allowed" && judged.ended !== null) {
-    if (told !== judged.ended.told) return failure(`what a ${tool} call came to was reported to Loom otherwise than claude says`);
+    if (told !== judged.ended.told) return failure(`what a ${tool} call came to was reported to Loom otherwise than ${program} says`);
     const { toolName, content, isError } = judged.ended.result;
     return success(Object.freeze({ role: "toolResult", toolCallId: id, toolName, content, isError }));
   }
-  if (hasRun(tool, returned)) {
+  if (ran) {
     if (judged === undefined) return failure(`a ${tool} call ran that Loom did not judge`);
     return failure(judged.kind === "refused" ? `a ${tool} call ran that Loom had refused` : `how a ${tool} call ended was not reported to Loom`);
   }
@@ -148,7 +87,7 @@ function resultOf(judged: JudgedCall | undefined, tool: string, returned: Return
 }
 
 /** The run as Pi messages, or why the two witnesses do not agree on it. */
-export function childMessages(turns: readonly ClaudeTurn[], { calls, fault }: ChildRecord): DomainResult<readonly PiChildMessage[], string> {
+export function childMessages(program: CliBackend, turns: readonly ChildTurn[], { calls, fault }: ChildRecord): DomainResult<readonly PiChildMessage[], string> {
   if (fault !== null) return failure(fault);
   const messages: PiChildMessage[] = [];
   const made = new Map<string, string>();
@@ -164,7 +103,7 @@ export function childMessages(turns: readonly ClaudeTurn[], { calls, fault }: Ch
       continue;
     }
     for (const returned of turn.results) {
-      const result = resultOf(calls.get(returned.id), made.get(returned.id) ?? "unnamed", returned);
+      const result = resultOf(program, calls.get(returned.id), made.get(returned.id) ?? "unnamed", returned);
       if (!result.ok) return failure(result.error);
       messages.push(result.value);
     }
@@ -172,5 +111,5 @@ export function childMessages(turns: readonly ClaudeTurn[], { calls, fault }: Ch
   const unmade = [...calls.values()].find(({ call }) => !made.has(call.toolCallId));
   return unmade === undefined
     ? success(Object.freeze(messages))
-    : failure(`a ${unmade.call.toolName} call was reported to Loom that claude never made`);
+    : failure(`a ${unmade.call.toolName} call was reported to Loom that ${program} never made`);
 }

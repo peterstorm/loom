@@ -7,8 +7,8 @@
  * as a transcript would invite settlement to believe it observed evidence the
  * backend never produced. So a result names its evidence capability, and a
  * settlement rule that needs a transcript refuses one that is only an answer.
- * A `claude` whose every call Loom's extension judged returns a transcript
- * (ADR-0184), and says so by a capability of its own.
+ * A CLI program whose every call Loom's extension judged returns a transcript
+ * (ADR-0184, ADR-0185), and says so by a capability of its own.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
@@ -25,19 +25,20 @@ export const WORKER_EVIDENCE_CAPABILITIES = Object.freeze({
   agy: "agy-result",
   claude: "claude-result",
 } as const);
-/** The messages of a `claude` whose calls were judged as a Pi child's are (`core/claude-child-record.ts`). */
-export const CLAUDE_TRANSCRIPT = "claude-transcript";
-export type WorkerEvidenceCapability = (typeof WORKER_EVIDENCE_CAPABILITIES)[WorkerBackend] | typeof CLAUDE_TRANSCRIPT;
+/** The messages of a CLI program whose calls were judged as a Pi child's are (`core/cli-child-record.ts`). */
+export const CLI_TRANSCRIPTS = Object.freeze({ agy: "agy-transcript", claude: "claude-transcript" } as const satisfies Record<CliBackend, string>);
+type CliTranscript = (typeof CLI_TRANSCRIPTS)[CliBackend];
+export type WorkerEvidenceCapability = (typeof WORKER_EVIDENCE_CAPABILITIES)[WorkerBackend] | CliTranscript;
 
-export const WORKER_EVIDENCE: readonly WorkerEvidenceCapability[] = Object.freeze([...Object.values(WORKER_EVIDENCE_CAPABILITIES), CLAUDE_TRANSCRIPT]);
+export const WORKER_EVIDENCE: readonly WorkerEvidenceCapability[] = Object.freeze([...Object.values(WORKER_EVIDENCE_CAPABILITIES), ...Object.values(CLI_TRANSCRIPTS)]);
 
 /** Whether a result of `backend` can carry this evidence. */
 export const isEvidenceOf = (backend: WorkerBackend, evidence: WorkerEvidenceCapability): boolean =>
-  evidence === WORKER_EVIDENCE_CAPABILITIES[backend] || (backend === "claude" && evidence === CLAUDE_TRANSCRIPT);
+  evidence === WORKER_EVIDENCE_CAPABILITIES[backend] || (backend !== "pi" && evidence === CLI_TRANSCRIPTS[backend]);
 
 /** Whether a result with this evidence is a final answer and nothing more. */
 export const isAnswerOnly = (evidence: WorkerEvidenceCapability): boolean =>
-  evidence !== WORKER_EVIDENCE_CAPABILITIES.pi && evidence !== CLAUDE_TRANSCRIPT;
+  evidence === WORKER_EVIDENCE_CAPABILITIES.agy || evidence === WORKER_EVIDENCE_CAPABILITIES.claude;
 
 /** A finished worker's messages, with what they can prove. Neither means anything without the other. */
 export type WorkerMessages = Readonly<{ evidence: WorkerEvidenceCapability; messages: unknown }>;
@@ -124,7 +125,7 @@ export function cliWorkerResult({ backend, end, model = null, usage = EMPTY_WORK
   return match(end)
     .returnType<CliWorkerResult>()
     .with({ kind: "answered" }, ({ answer }) => Object.freeze({ ...succeeded, answer, messages: null }))
-    .with({ kind: "worked" }, ({ answer, messages }) => Object.freeze({ ...succeeded, evidence: CLAUDE_TRANSCRIPT, answer, messages }))
+    .with({ kind: "worked" }, ({ answer, messages }) => Object.freeze({ ...succeeded, evidence: CLI_TRANSCRIPTS[backend], answer, messages }))
     .with({ kind: "failed" }, ({ outcome, error }) => Object.freeze({
       ...common,
       outcome,

@@ -1,7 +1,7 @@
 # ADR-0184: `claude` runs implementers
 
 ## Status
-Accepted (2026-12-26). Amends [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md), which sends only work that an
+Accepted (2026-12-26). Amended by [ADR-0185](ADR-0185-agy-runs-implementers.md), which adds `agy`. Amends [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md), which sends only work that an
 answer settles to a CLI backend.
 
 ## Context
@@ -70,4 +70,4 @@ same extension a Pi child loads, and the parent settles the run as it settles a 
 
 ## Consequences
 - A project that does not isolate its attempts keeps its implementers on Pi models.
-- `agy` stays read-only until its hooks are shown to do the same.
+- `agy` stays read-only until its hooks are shown to do the same. They were: see [ADR-0185](ADR-0185-agy-runs-implementers.md).
