@@ -5,7 +5,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { sha256Bytes } from "../../../src/core/digest";
@@ -13,7 +13,7 @@ import { redThenGreenEra } from "../../../src/core/proof-obligations";
 import type { AcceptanceContract } from "../../../src/core/acceptance-contract";
 import type { PassingReport } from "../../../src/core/completion-suite";
 import { ensureWaveCompletionSuite, type RunCompletionCheck } from "../../../src/handlers/helpers/wave-completion-suite";
-import { createRunDirectory, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
+import { createRunDirectory, openRunDirectory, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
 import { StateManager } from "../../../src/state-manager";
 import { parseNewTestEvidence, type TaskGraph } from "../../../src/types";
 import { parseArtifactDigest } from "../../../src/core/orchestration-contract";
@@ -40,7 +40,7 @@ const DECLARED = manifestOf({ unaffectedBy: ["docs"] });
 
 const ACCEPTANCE_FILE = "docs/payload.acceptance.test.ts";
 const ACCEPTANCE_SOURCE = "it('AS-001: decides AS-001', () => {});\n";
-/** A contract whose acceptance file lies where the slow check declares nothing can affect it. */
+/** A contract whose acceptance file lies under `docs`, a path the slow check declares cannot affect it. */
 const contractFrozenOver = (source: string): AcceptanceContract => ({
   schemaVersion: 1, id: "CT-1", title: "Payload", statement: "One valid call wins.", contractTask: "T1",
   types: { kind: "none", reason: "no shared surface" }, acceptance: [{ path: ACCEPTANCE_FILE, anchors: ["AS-001"] }],
@@ -95,19 +95,20 @@ function repository(manifest = DECLARED, contract?: AcceptanceContract): Reposit
   return { root, manager: new StateManager(statePath), write };
 }
 
-/** A fresh Wave Gate run over the repository, as one more review round starts it. */
+/** The Wave Gate run `runId` over the repository: a fresh one, as one more review round starts it, or one that is resumed. */
 async function gate({ root, manager }: Repository, runId: string): Promise<RunDirHandle> {
   const runsRoot = join(root, ".claude/reviews/wave-gate-runs");
   mkdirSync(runsRoot, { recursive: true });
   await manager.update(({ active_wave_completion_suite: _receipt, ...graph }) =>
     ({ ...graph, active_wave_gate: activeWaveGateFixture({ runId, wave: present("the Wave", graph.current_wave), authorityDigest: AUTHORITY, revision: 0, runsRoot }) }));
-  return value(createRunDirectory(runsRoot, runId));
+  const directory = join(runsRoot, runId);
+  return value(existsSync(directory) ? openRunDirectory(runsRoot, directory) : createRunDirectory(runsRoot, runId));
 }
 
-/** What the fake runner does: each check's exit code, the reports it writes, and what else happens while it runs. */
-type Process = Readonly<{ exits?: Readonly<Record<string, number>>; report?: string; duringRun?: () => void }>;
+/** What the fake runner does: each check's exit code, the check it cannot run, the reports it writes, and what else happens while it runs. */
+type Process = Readonly<{ exits?: Readonly<Record<string, number>>; unrunnable?: string; report?: string; duringRun?: (checkId: string) => void }>;
 /** One suite over the repository in run `runId`: what it ran, what it answered, and what it left recorded. */
-async function suite(repo: Repository, runId: string, { exits = {}, report = "<testsuites/>", duringRun = () => {} }: Process = {}) {
+async function suite(repo: Repository, runId: string, { exits = {}, unrunnable, report = "<testsuites/>", duringRun = () => {} }: Process = {}) {
   const ran: string[] = [];
   const written = ({ reportPolicy }: Parameters<RunCompletionCheck>[0]): PassingReport => {
     if (reportPolicy.kind === "not-required") return { kind: "not-required" };
@@ -117,7 +118,8 @@ async function suite(repo: Repository, runId: string, { exits = {}, report = "<t
   };
   const runCompletionCheck: RunCompletionCheck = async (check) => {
     ran.push(check.checkId);
-    duringRun();
+    duringRun(check.checkId);
+    if (check.checkId === unrunnable) return { ok: false, error: { kind: "containment-unsupported", message: "no process" } };
     const outcome = { kind: "observed" as const, exitCode: exits[check.checkId] ?? 0, timedOut: false, signal: null, report: written(check) };
     return { ok: true, value: {
       checkResult: { checkId: check.checkId, scope: "wave", outcome },
@@ -185,6 +187,60 @@ describe("a completion check answered from its last clean pass", () => {
     expect((await suite(repo, "run.third")).ran).toEqual(BOTH);
   });
 
+  const removeReport = (repo: Repository) => rmSync(join(repo.root, REPORT), { force: true });
+  it.each<[string, (repo: Repository) => void]>([
+    ["replaces", (repo) => repo.write(REPORT, "<testsuites></testsuites>")],
+    ["removes", removeReport],
+  ])("is run after all when a check that ran beside it %s its report", async (_label, overtake) => {
+    const repo = repository();
+    await suite(repo, "run.first");
+    const second = await suite(repo, "run.second", { duringRun: (checkId) => { if (checkId === "project:plain") overtake(repo); } });
+    expect(second.result).toMatchObject({ ok: true, value: { disposition: "installed" } });
+    expect(second.ran).toEqual(BOTH);
+    expect(second.slow).not.toHaveProperty("reusedFrom");
+    expect(second.slow).toMatchObject({ outcome: { report: { digest: sha256Bytes(readFileSync(join(repo.root, REPORT))) } } });
+    expect(second.passes).toMatchObject([{ checkId: "project:slow", runId: "run.second" }]);
+  });
+
+  it("is run after all when only such a late run removes its report, and results keep the manifest's order", async () => {
+    const other = ".loom/completion-reports/other.xml";
+    const repo = repository(frozenDocument({ checks: [
+      checkOf("project:other", { report: { kind: "required-file", path: other }, unaffectedBy: ["docs"] }),
+      checkOf("project:plain", {}),
+      checkOf("project:slow", { report: { kind: "required-file", path: REPORT }, unaffectedBy: ["docs"] }),
+    ] }));
+    await suite(repo, "run.first");
+    const second = await suite(repo, "run.second", { duringRun: (checkId) => {
+      if (checkId === "project:plain") removeReport(repo);
+      if (checkId === "project:slow") rmSync(join(repo.root, other));
+    } });
+    expect(second.ran).toEqual(["project:plain", "project:slow", "project:other"]);
+    expect(second.receipt?.checks.map(({ checkId }) => checkId)).toEqual(["loom:full-tier-lint", "project:other", "project:plain", "project:slow"]);
+    expect(second.receipt?.checks.filter(({ reusedFrom }) => reusedFrom !== undefined)).toEqual([]);
+  });
+
+  it("blocks the suite, and keeps the recorded pass, when it must run after all and cannot", async () => {
+    const repo = repository();
+    const { passes } = await suite(repo, "run.first");
+    const second = await suite(repo, "run.second", { unrunnable: "project:slow", duringRun: () => removeReport(repo) });
+    expect(second.result).toMatchObject({ ok: false, error: { diagnostic: {
+      categories: ["infrastructure"], checkIds: ["project:slow"],
+      message: "completion check project:slow infrastructure failure: containment-unsupported: no process",
+    } } });
+    expect(second.passes).toEqual(passes);
+  });
+
+  it("keeps its reuse when the published result is replayed in the same run", async () => {
+    const repo = repository();
+    await suite(repo, "run.first");
+    const second = await suite(repo, "run.second");
+    const replayed = await suite(repo, "run.second");
+    expect(replayed.result).toMatchObject({ ok: true });
+    expect(replayed.ran).toEqual([]);
+    expect(replayed.slow).toMatchObject({ reusedFrom: "run.first" });
+    expect(replayed.receipt).toEqual(second.receipt);
+  });
+
   it("keeps its pass when another check rejects the suite, and loses it when it is rejected itself", async () => {
     const repo = repository();
     const rejected = await suite(repo, "run.first", { exits: { "project:plain": 1 } });
@@ -234,6 +290,16 @@ describe("a completion check answered from its last clean pass", () => {
 
   const anotherGate = (graph: TaskGraph) => ({ ...graph, active_wave_gate: { ...present("the gate", graph.active_wave_gate), revision: 1 } });
   const NOT_RECORDED = "the passes of the completion checks were not recorded: ";
+  it("under another manifest than the one it was run by, blocks on recording the pass", async () => {
+    const repo = repository();
+    const otherManifest = (graph: TaskGraph) => ({ ...graph, verification_manifest: manifestOf({ unaffectedBy: ["docs", "*.md"] }) });
+    const { result, passes } = await suite(repo, "run.first", { duringRun: () => rewrite(repo, otherManifest) });
+    expect(result).toMatchObject({ ok: false, error: { diagnostic: {
+      categories: ["state"], message: `${NOT_RECORDED}protected Wave registration or verification manifest changed meanwhile`,
+    } } });
+    expect(passes).toBeUndefined();
+  });
+
   it.each([
     ["the pass, when a check declares what cannot affect it", DECLARED, `${NOT_RECORDED}protected Wave registration`],
     ["the receipt alone, when none does", manifestOf({}), "changed before receipt installation"],
@@ -285,6 +351,15 @@ describe("a reused check under an Acceptance Contract", () => {
     expect(second.ran).toEqual(["project:plain"]);
     expect(second.slow).toMatchObject({ reusedFrom: "run.first" });
     expect(second.receipt?.acceptance?.facts).toEqual(first.receipt?.acceptance?.facts);
+    expect(second.receipt?.acceptance?.facts).toHaveLength(1);
+  });
+
+  it("is judged for acceptance from the report it writes when it must be run after all", async () => {
+    const repo = repository(DECLARED, FROZEN);
+    await suite(repo, "run.first", { report: GREEN });
+    const second = await suite(repo, "run.second", { report: GREEN, duringRun: (checkId) => { if (checkId === "project:plain") repo.write(REPORT, "<testsuites/>"); } });
+    expect(second.result).toMatchObject({ ok: true });
+    expect(second.ran).toEqual(BOTH);
     expect(second.receipt?.acceptance?.facts).toHaveLength(1);
   });
 

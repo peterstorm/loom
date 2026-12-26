@@ -36,22 +36,26 @@ documentation file can be test input. Guessing wrong here would accept a Wave on
 - **Reuse** (`core/completion-check-passes.ts`, pure). A suite answers a check from its pass when both digests match
   and the report on disk still has the recorded digest. Its result then says `reusedFrom` and names the run. Any
   difference runs the check. The reports are read again for the acceptance judgement, whichever run wrote them.
+- **An overtaken report.** A check the suite does run can replace or remove the report a reused result rests on. The
+  suite looks again after the runs and runs each overtaken check too, until every reused result left has its report.
 - **What is recorded.** Only an exit of 0 with the report its policy asks for. A rejected suite still records the
   checks it holds nothing against, because a gate is often rejected by one check while the slow one passed. It forgets
   the pass of a check it does hold something against: a failed run, a class-level error, or, for every check with a
-  report, a rejected acceptance. The next run looks at those afresh, so a repaired environment is seen.
+  report, a rejected acceptance. A result that was not the authorized one is no evidence, so it forgets every pass. The
+  next run looks at those afresh, so a repaired environment is seen.
 - **Acceptance files always count.** The files of an Acceptance Contract are part of every check's input, whatever its
   operator declared.
 - **The engine's own checks always run.** The full-tier lint and owner verification declare nothing. A result that says a
-  check was reused is refused (`unauthorized-reuse`) when that check declares nothing, so replay and receipts hold the
-  same rule as the run.
-- **A pass that cannot be recorded blocks the gate, after the reason the suite was rejected.** Another suite's newer
-  record is never overwritten.
+  check was reused is refused (`unauthorized-reuse`) when that check declares nothing. Replay and the State File loader hold
+  the same rule as the run.
+- **A pass that cannot be recorded blocks the gate**, also when the suite passed. When the suite was rejected, that
+  reason comes first. Another suite's newer record is never overwritten.
 
 ## Consequences
 - A round that changed only declared paths repeats the lint and the undeclared checks, not the slow one.
 - A pass says nothing about what is outside the workspace digest: ignored files, installed packages, a database. That
-  was already so for a receipt reused within one run; it now spans runs. To run a check again, change something it reads.
+  was already so for a receipt reused within one run; it now spans runs. To run a check again, change something it reads
+  or delete its report.
 - Every input digest comes from the observation the suite is authorized for, so no digest can describe other bytes than
   the ones the suite judges, and the workspace is not read again.
 - The rule lives in the engine's completion suite, so it is the same under Claude Code, Pi and agy.

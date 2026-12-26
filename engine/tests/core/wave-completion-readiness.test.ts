@@ -359,7 +359,7 @@ describe("Wave completion suite gate readiness", () => {
 
   it.each<readonly [
     string,
-    (body: Omit<AcceptedWaveCompletionReceipt, "resultDigest">) => Readonly<Record<string, JsonValue>>,
+    (body: Omit<AcceptedWaveCompletionReceipt, "resultDigest">) => Readonly<Record<string, unknown>>,
     string,
   ]>([
     ["run", (body) => ({ ...body, runId: "run.other" }), "run/Wave/revision/authority"],
@@ -400,7 +400,7 @@ describe("Wave completion suite gate readiness", () => {
 
     // Recompute integrity only: a canonical receipt is not proof of current protected authority.
     const { resultDigest: originalDigest, ...body } = receipt;
-    const changedBody = mutate(body);
+    const changedBody: Readonly<Record<string, JsonValue>> = JSON.parse(JSON.stringify(mutate(body)));
     const changed = value(parseAcceptedWaveCompletionReceipt({
       ...changedBody,
       resultDigest: sha256Hex(canonicalJson(changedBody)),

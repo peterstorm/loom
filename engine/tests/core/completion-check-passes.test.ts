@@ -6,10 +6,11 @@
 import { describe, expect, it } from "vitest";
 import {
   answeredResults,
+  checkInputs,
+  overtakenChecks,
   parseCompletionCheckPasses,
   passesAfter,
-  pathsLeftOut,
-  reusableChecks,
+  reusedResults,
   type CheckInput,
   type JudgedSuite,
 } from "../../src/core/completion-check-passes";
@@ -23,6 +24,7 @@ import {
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
 import { evaluateAsRecorded, greenCompletionSuiteResult } from "../fixtures/completion-suite-evaluation";
 import { narrowed, present, value } from "../fixtures/parse-result";
+import type { AcceptanceContract } from "../../src/core/acceptance-contract";
 
 const digestOf = (letter: string) => value(parseArtifactDigest(letter.repeat(64)));
 const REPORT = ".loom/completion-reports/slow.xml";
@@ -45,9 +47,11 @@ const suiteOf = (slow: object = {}) => value(createAuthorizedWaveCompletionSuite
 }));
 
 const SUITE = suiteOf();
-const [QUIET, SLOW_CHECK] = reusableChecks(SUITE);
-const quiet: CheckInput = { check: present("the quiet check", QUIET), inputDigest: digestOf("d") };
-const slow: CheckInput = { check: present("the slow check", SLOW_CHECK), inputDigest: digestOf("e") };
+/** The input of one of `suite`'s checks, with `inputDigest` as the digest of what it reads. */
+const inputOf = (checkId: string, inputDigest: ReturnType<typeof digestOf>, suite = SUITE): CheckInput =>
+  present(checkId, checkInputs(suite, [], () => inputDigest).find(({ check }) => check.checkId === checkId));
+const quiet = inputOf("project:quiet", digestOf("d"));
+const slow = inputOf("project:slow", digestOf("e"));
 
 const passed = (checkId: string, report: object = { kind: "not-required" }, overrides: object = {}): CompletionCheckResult =>
   value(parseCompletionCheckResult({
@@ -66,16 +70,27 @@ const BOTH = passesAfter(judged());
 
 describe("which checks can be reused, and what they read", () => {
   it("offers only the project checks that declare what cannot affect them", () => {
-    expect(reusableChecks(SUITE).map(({ checkId }) => checkId)).toEqual(["project:quiet", "project:slow"]);
+    expect(checkInputs(SUITE, [], () => digestOf("d")).map(({ check }) => check.checkId)).toEqual(["project:quiet", "project:slow"]);
   });
-  it("leaves out the declared paths, but never an acceptance file", () => {
-    const leftOut = pathsLeftOut(slow.check, ["docs/payload.acceptance.test.ts"]);
-    expect(["docs/guide.md", "src/notes.md", "src/a.ts", "docs/payload.acceptance.test.ts"].map(leftOut)).toEqual([true, true, false, false]);
+  it("digests the workspace without the paths each declares, but never without a contract's file", () => {
+    const contract: AcceptanceContract = {
+      schemaVersion: 1, id: "CT-1", title: "Payload", statement: "One valid call wins.", contractTask: "T1",
+      types: { kind: "none", reason: "no shared surface" }, acceptance: [{ path: "docs/payload.acceptance.test.ts", anchors: ["AS-001"] }],
+      supportedDomain: null, revisions: [], freeze: { state: "awaiting-red" },
+    };
+    const paths = ["docs/guide.md", "src/notes.md", "src/a.ts", "docs/payload.acceptance.test.ts"];
+    const leftOut: (readonly string[])[] = [];
+    const inputs = checkInputs(SUITE, [contract], (leaveOut) => {
+      leftOut.push(paths.filter(leaveOut));
+      return digestOf(leftOut.length === 1 ? "d" : "e");
+    });
+    expect(leftOut).toEqual([["docs/guide.md"], ["docs/guide.md", "src/notes.md"]]);
+    expect(inputs).toEqual([quiet, slow]);
   });
 });
 
 describe("answeredResults: the checks a suite need not run", () => {
-  const REPORTS: ReadonlyMap<string, string> = new Map([[REPORT, digestOf("f")]]);
+  const REPORTS = new Map([[REPORT, digestOf("f")]]);
   const answered = (inputs: readonly CheckInput[], reports = REPORTS, passes = BOTH) => answeredResults(passes, inputs, reports).map(({ checkId }) => checkId);
 
   it("answers a check whose command, input and report are what they were, as a clean result naming the run that earned it", () => {
@@ -87,13 +102,24 @@ describe("answeredResults: the checks a suite need not run", () => {
   });
   it.each<[string, () => readonly string[]]>([
     ["other input", () => answered([{ ...slow, inputDigest: digestOf("0") }])],
-    ["another command", () => answered([{ ...slow, check: present("the changed check", reusableChecks(suiteOf({ args: ["run", "test"] }))[1]) }])],
+    ["another command", () => answered([inputOf("project:slow", slow.inputDigest, suiteOf({ args: ["run", "test"] }))])],
     ["another report on disk", () => answered([slow], new Map([[REPORT, digestOf("0")]]))],
     ["no report on disk", () => answered([slow], new Map())],
     ["no recorded pass", () => answered([slow], REPORTS, BOTH.slice(0, 1))],
     ["a check the suite does not ask about", () => answered([], REPORTS)],
   ])("does not answer %s", (_label, results) => {
     expect(results()).toEqual([]);
+  });
+
+  it.each([
+    ["is as it was written", REPORTS, []],
+    ["was replaced", new Map([[REPORT, digestOf("0")]]), ["project:slow"]],
+    ["was removed", new Map(), ["project:slow"]],
+  ])("once the other checks ran, an answer whose report %s", (_label, reports, overtaken) => {
+    const executed = passed("project:plain", { ...PRODUCED, path: ".loom/completion-reports/plain.xml" });
+    const reused = reusedResults([executed, ...answeredResults(BOTH, [quiet, slow], REPORTS)]);
+    expect(reused.map(({ checkId }) => checkId)).toEqual(["project:quiet", "project:slow"]);
+    expect(overtakenChecks(reused, reports)).toEqual(overtaken);
   });
 
   it.each([
@@ -104,9 +130,40 @@ describe("answeredResults: the checks a suite need not run", () => {
     const parsed = parseCompletionCheckResult({ ...clean, outcome: { ...clean.outcome, ...outcome } });
     expect(parsed.ok ? "" : parsed.error.errors.join("; ")).toBe("result.reusedFrom is recorded only on a clean pass");
   });
-  it("a result reused from no run id does not parse", () => {
-    expect(parseCompletionCheckResult({ ...passed("project:slow", PRODUCED), reusedFrom: "" })).toMatchObject({ ok: false });
+
+  const EXECUTED = passed("project:slow", PRODUCED);
+  const REUSED = passed("project:slow", PRODUCED, { reusedFrom: RUN });
+  const BAD_ID = "result.checkId must be a non-empty canonical check id";
+  const BAD_OUTCOME = "result.outcome.kind must be spawn-failed or observed";
+  const BAD_RUN = 'result.reusedFrom: orchestration-run-id must be a non-empty canonical authority id; received ""';
+  const NOT_CLEAN = "result.reusedFrom is recorded only on a clean pass";
+  const BAD_SCOPE = "result.scope must be task or wave";
+  it.each<[string, object, readonly string[]]>([
+    ["an executed result with a malformed check id", { ...EXECUTED, checkId: "" }, [BAD_ID]],
+    ["a reused result with a malformed check id", { ...REUSED, checkId: "" }, [BAD_ID]],
+    ["an executed result with a malformed outcome", { ...EXECUTED, outcome: { kind: "other" } }, [BAD_OUTCOME]],
+    ["a reused result with a malformed outcome", { ...REUSED, outcome: { kind: "other" } }, [BAD_OUTCOME]],
+    ["an executed result with a wrong scope", { ...EXECUTED, scope: "run" }, [BAD_SCOPE]],
+    ["a reused result with a wrong scope", { ...REUSED, scope: "run" }, [BAD_SCOPE]],
+    ["a malformed run id", { ...REUSED, reusedFrom: "" }, [BAD_RUN]],
+    ["every fault around a malformed outcome", { checkId: "", scope: "run", outcome: { kind: "other" }, reusedFrom: "" },
+      [BAD_ID, BAD_OUTCOME, BAD_RUN, BAD_SCOPE]],
+    ["every fault around a failed run", { checkId: "", scope: "run", outcome: { ...EXECUTED.outcome, exitCode: 1 }, reusedFrom: "" },
+      [BAD_ID, BAD_RUN, NOT_CLEAN, BAD_SCOPE]],
+  ])("reports exactly the faults of %s, in order", (_label, raw, errors) => {
+    const parsed = parseCompletionCheckResult(raw);
+    expect(parsed.ok ? [] : parsed.error.errors).toEqual(errors);
   });
+  it.each<[string, CompletionCheckResult, readonly string[]]>([
+    ["an executed result without a reusedFrom key", EXECUTED, ["checkId", "scope", "outcome"]],
+    ["a reused result with its run last", REUSED, ["checkId", "scope", "outcome", "reusedFrom"]],
+  ])("parses %s", (_label, result, keys) => {
+    expect(Object.keys(result)).toEqual(keys);
+  });
+  it("parses a result of either scope", () => {
+    expect(value(parseCompletionCheckResult({ ...EXECUTED, scope: "task" })).scope).toBe("task");
+  });
+
   it.each(["loom:full-tier-lint", "project:plain"])("is refused by the suite for %s, which declares nothing", (checkId) => {
     const green = greenCompletionSuiteResult(SUITE, { digest: digestOf("f"), byteLength: 3 });
     const checks = (green.checks as CompletionCheckResult[]).map((check) => check.checkId === checkId ? { ...check, reusedFrom: RUN } : check);

@@ -180,20 +180,31 @@ export type CompletionProcessOutcome =
       report: CompletionReportOutcome;
     }>;
 
-export type CompletionCheckResult = Readonly<{
-  checkId: CompletionCheckId;
-  scope: CompletionScope;
-  outcome: CompletionProcessOutcome;
-  /** The Wave Gate run whose clean pass this is, when the suite did not run
-   *  the check itself (ADR-0194). */
-  reusedFrom?: OrchestrationRunId;
-}>;
-
 /** The report of a check that passed: none was required, or it was produced. */
 export type PassingReport = Extract<CompletionReportOutcome, Readonly<{ kind: "not-required" | "produced" }>>;
 
-/** A process that ran to its end, exited 0 and left the report its policy asks for. */
+/** A process that ran to its end and exited 0, its report neither missing nor unreadable. Whether that
+ *  is the report its policy asks for is judged against the authorized roster. */
 export type CleanPass = Readonly<{ kind: "observed"; exitCode: 0; timedOut: false; signal: null; report: PassingReport }>;
+
+/** The result of a check the suite ran itself. */
+export type ExecutedCheckResult = Readonly<{
+  checkId: CompletionCheckId;
+  scope: CompletionScope;
+  outcome: CompletionProcessOutcome;
+  reusedFrom?: undefined;
+}>;
+
+/** An earlier clean pass that answered the check in the suite's place (ADR-0194). */
+export type ReusedCheckResult = Readonly<{
+  checkId: CompletionCheckId;
+  scope: CompletionScope;
+  outcome: CleanPass;
+  /** The Wave Gate run whose clean pass this is. */
+  reusedFrom: OrchestrationRunId;
+}>;
+
+export type CompletionCheckResult = ExecutedCheckResult | ReusedCheckResult;
 
 export const isPassingReport = (report: CompletionReportOutcome): report is PassingReport =>
   report.kind === "not-required" || report.kind === "produced";
@@ -207,6 +218,10 @@ export type ReusableCheck = Extract<AuthorizedWaveCompletionCheck, Readonly<{ ki
 
 export const isReusableCheck = (check: AuthorizedWaveCompletionCheck): check is ReusableCheck =>
   check.kind === "project-command" && check.unaffectedBy !== undefined;
+
+/** Whether `result` may answer `check`: a reused result only where an earlier pass may. */
+export const isReuseAllowed = (check: AuthorizedWaveCompletionCheck, result: CompletionCheckResult): boolean =>
+  result.reusedFrom === undefined || isReusableCheck(check);
 
 export type AuthorizedWaveCompletionSuite = Readonly<{
   kind: "authorized-wave-completion-suite";
@@ -1018,26 +1033,34 @@ export function parseCompletionProcessOutcome(
   return total(() => parseOutcome(raw, path));
 }
 
+function parseExecutedAnswer(record: UnknownRecord, path: string): Parsed<Pick<ExecutedCheckResult, "outcome">> {
+  const outcome = parseOutcome(record.outcome, `${path}.outcome`);
+  return outcome.ok ? success({ outcome: outcome.value }) : outcome;
+}
+
+function parseReusedAnswer(record: UnknownRecord, path: string): Parsed<Pick<ReusedCheckResult, "outcome" | "reusedFrom">> {
+  const outcome = parseOutcome(record.outcome, `${path}.outcome`);
+  const reusedFrom = parseRunId(record.reusedFrom, `${path}.reusedFrom`);
+  if (outcome.ok && reusedFrom.ok && isCleanPass(outcome.value)) {
+    return success({ outcome: outcome.value, reusedFrom: reusedFrom.value });
+  }
+  const errors = [outcome, reusedFrom].flatMap((result) => result.ok ? [] : result.error.errors);
+  if (outcome.ok && !isCleanPass(outcome.value)) errors.push(`${path}.reusedFrom is recorded only on a clean pass`);
+  return failure(errors);
+}
+
 function parseCheckResult(raw: unknown, path: string): Parsed<CompletionCheckResult> {
   const isReused = isPlainRecord(raw) && Object.hasOwn(raw, "reusedFrom");
   const record = exactRecord(raw, ["checkId", "scope", "outcome", ...(isReused ? ["reusedFrom"] : [])], path);
   if (!record.ok) return record;
   const checkId = parseCompletionCheckId(record.value.checkId, `${path}.checkId`);
-  const outcome = parseOutcome(record.value.outcome, `${path}.outcome`);
-  const reusedFrom = isReused ? parseRunId(record.value.reusedFrom, `${path}.reusedFrom`) : null;
-  const errors = [checkId, outcome, reusedFrom].flatMap((result) => result === null || result.ok ? [] : result.error.errors);
-  if (isReused && outcome.ok && !isCleanPass(outcome.value)) errors.push(`${path}.reusedFrom is recorded only on a clean pass`);
-  if (record.value.scope !== "task" && record.value.scope !== "wave") {
-    errors.push(`${path}.scope must be task or wave`);
-  }
-  return errors.length === 0 && checkId.ok && outcome.ok
-    ? success(freeze({
-        checkId: checkId.value,
-        scope: record.value.scope as CompletionScope,
-        outcome: outcome.value,
-        ...(reusedFrom?.ok === true ? { reusedFrom: reusedFrom.value } : {}),
-      }))
-    : failure(errors);
+  const answer = isReused ? parseReusedAnswer(record.value, path) : parseExecutedAnswer(record.value, path);
+  const { scope } = record.value;
+  const isScope = scope === "task" || scope === "wave";
+  if (checkId.ok && answer.ok && isScope) return success(freeze({ checkId: checkId.value, scope, ...answer.value }));
+  const errors = [checkId, answer].flatMap((result) => result.ok ? [] : result.error.errors);
+  if (!isScope) errors.push(`${path}.scope must be task or wave`);
+  return failure(errors);
 }
 
 export function parseCompletionCheckResult(raw: unknown, path = "result"): Parsed<CompletionCheckResult> {
@@ -1262,7 +1285,7 @@ export function parseAcceptedWaveCompletionReceipt(raw: unknown): Parsed<Accepte
     if (ownerError !== null) return failure([ownerError]);
     const { resultDigest, ...authority } = envelope.value;
     const body = freeze({ kind: "accepted-wave-completion-suite" as const, ...authority });
-    const expectedDigest = digest(body);
+    const expectedDigest = receiptDigestOf(body);
     return resultDigest === expectedDigest
       ? success(freeze({ ...body, resultDigest: expectedDigest }))
       : failure(["acceptedReceipt.resultDigest does not match its canonical receipt"]);
@@ -1366,8 +1389,14 @@ function acceptedReceipt(
     checks,
     ...optionalObservations(result.acceptance, result.ownerVerification),
   });
-  return freeze({ ...body, resultDigest: digest(body) });
+  return freeze({ ...body, resultDigest: receiptDigestOf(body) });
 }
+
+/** The digest that seals a receipt's body. An executed result has no `reusedFrom` key, never an undefined one, which is no JSON. */
+const receiptDigestOf = (body: Omit<AcceptedWaveCompletionReceipt, "resultDigest">): ArtifactDigest => digest({
+  ...body,
+  checks: body.checks.map(({ reusedFrom, ...check }) => reusedFrom === undefined ? check : { ...check, reusedFrom }),
+});
 
 export type OwnerVerificationCheck = Extract<AuthorizedWaveCompletionCheck, { readonly kind: "engine-owner-verification" }>;
 
@@ -1552,7 +1581,7 @@ function rosterAuthorityFailures(
     const expected = expectedById.get(check.checkId);
     if (expected === undefined) continue;
     if (check.scope !== "wave") failures.push(freeze({ kind: "wrong-check-scope", checkId: check.checkId, actualScope: check.scope }));
-    if (check.reusedFrom !== undefined && !isReusableCheck(expected)) failures.push(freeze({ kind: "unauthorized-reuse", checkId: check.checkId }));
+    if (!isReuseAllowed(expected, check)) failures.push(freeze({ kind: "unauthorized-reuse", checkId: check.checkId }));
     if (check.outcome.kind !== "observed") continue;
     const expectedReport = expected.reportPolicy;
     const actualReport = check.outcome.report;

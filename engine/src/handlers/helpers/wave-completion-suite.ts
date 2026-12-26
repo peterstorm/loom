@@ -59,14 +59,17 @@ import {
   type CompletionCheckId,
   type CompletionCheckResult,
   type OwnerVerificationCheck,
+  type PassingReport,
   type RejectedCompletionSuite,
+  type ReusedCheckResult,
   type WaveCompletionSuiteResult,
 } from "../../core/completion-suite";
 import {
   answeredResults,
+  checkInputs,
+  overtakenChecks,
   passesAfter,
-  pathsLeftOut,
-  reusableChecks,
+  reusedResults,
   type CheckInput,
   type CompletionCheckPass,
   type ReportDigests,
@@ -655,23 +658,15 @@ async function clearStaleReceipt(
   });
 }
 
-/** What each reusable check of the suite reads now (ADR-0194), from the very observation the suite is authorized for. */
-function checkInputs({ graph, digestWithout }: SuiteContext, authorized: AuthorizedWaveCompletionSuite): readonly CheckInput[] {
-  const contractFiles = frozenPathsToObserve(graph.acceptance_contracts ?? []);
-  return freezeArray(reusableChecks(authorized).map((check): CheckInput => freeze({ check, inputDigest: digestWithout(pathsLeftOut(check, contractFiles)) })));
-}
-
-/** The digest of each report a recorded pass names, as it is on disk now. One that cannot be read has none, so its check runs again. */
-function reportsOnDisk(root: CanonicalRepositoryRoot, passes: readonly CompletionCheckPass[]): ReportDigests {
-  return new Map(passes.flatMap(({ report }): [string, string][] => {
-    if (report.kind !== "produced") return [];
-    const path = join(root, report.path);
-    try {
-      return [[report.path, sha256Bytes(Uint8Array.from(readRunBytesNoFollow(path)))]];
-    } catch {
-      return [];
-    }
-  }));
+/**
+ * The digest of each of `reports` as it is on disk now. One that cannot be read
+ * has none, like one that is gone: its check runs again, and the runner says
+ * what is wrong with the path.
+ */
+function reportsOnDisk(root: CanonicalRepositoryRoot, reports: readonly PassingReport[]): ReportDigests {
+  const paths = reports.flatMap((report) => report.kind === "produced" ? [report.path] : []);
+  return new Map([...observeFrozenDigests(root, paths)].flatMap(([path, seen]): [string, ArtifactDigest][] =>
+    seen.kind === "digest" ? [[path, seen.sha256]] : []));
 }
 
 /**
@@ -702,32 +697,38 @@ function alsoUnrecorded(rejected: BlockedSuite, unrecorded: string | null): Bloc
   return blocked(currentWaveWorkspace, [...categories, "state"], checkIds, `${message}\n${unrecorded}`);
 }
 
-/** Run each check, except one that is `answered` already. */
+/**
+ * Run each check, except one that is `answered` already. A check that runs can
+ * replace or remove the report an answer rests on; the overtaken check then runs
+ * too, until every answer left still has its report. The results keep the order
+ * of `checks`.
+ */
 async function executeProjectChecks(
   checks: readonly ProjectCommandCheck[],
-  answered: readonly CompletionCheckResult[],
+  answered: readonly ReusedCheckResult[],
   repositoryRoot: CanonicalRepositoryRoot,
   runCompletionCheck: RunCompletionCheck,
 ): Promise<Readonly<{ ok: true; results: readonly CompletionCheckResult[] }> |
   Readonly<{ ok: false; checkId: CompletionCheckId; message: string }>> {
-  const results: CompletionCheckResult[] = [];
-  for (const check of checks) {
-    const reused = answered.find(({ checkId }) => checkId === check.checkId);
-    if (reused !== undefined) {
-      results.push(reused);
-      continue;
+  const results = new Map<CompletionCheckId, CompletionCheckResult>(answered.map((reused) => [reused.checkId, reused]));
+  let due = checks.filter(({ checkId }) => !results.has(checkId));
+  while (due.length > 0) {
+    for (const check of due) {
+      const execution = await runCompletionCheck(check, repositoryRoot);
+      if (!execution.ok) {
+        return {
+          ok: false,
+          checkId: check.checkId,
+          message: `${execution.error.kind}: ${execution.error.message}`,
+        };
+      }
+      results.set(check.checkId, execution.value.checkResult);
     }
-    const execution = await runCompletionCheck(check, repositoryRoot);
-    if (!execution.ok) {
-      return {
-        ok: false,
-        checkId: check.checkId,
-        message: `${execution.error.kind}: ${execution.error.message}`,
-      };
-    }
-    results.push(execution.value.checkResult);
+    const reused = reusedResults([...results.values()]);
+    const overtaken = overtakenChecks(reused, reportsOnDisk(repositoryRoot, reused.map(({ outcome }) => outcome.report)));
+    due = checks.filter(({ checkId }) => overtaken.includes(checkId));
   }
-  return { ok: true, results: freezeArray(results) };
+  return { ok: true, results: freezeArray(checks.flatMap(({ checkId }) => results.get(checkId) ?? [])) };
 }
 
 type ReplayedCompletionResult =
@@ -1051,9 +1052,9 @@ async function runSuiteChecks(
   authorized: AuthorizedWaveCompletionSuite,
 ): Promise<DomainResult<ExecutedSuite, EnsureWaveCompletionSuiteResult>> {
   const { graph, repositoryRoot, before, expectation, wave } = context;
-  const inputs = checkInputs(context, authorized);
+  const inputs = checkInputs(authorized, graph.acceptance_contracts ?? [], context.digestWithout);
   const passes = graph.completion_check_passes ?? [];
-  const answered = answeredResults(passes, inputs, reportsOnDisk(repositoryRoot, passes));
+  const answered = answeredResults(passes, inputs, reportsOnDisk(repositoryRoot, passes.map(({ report }) => report)));
   const lint = observedLintResult(graph, wave, repositoryRoot);
   const projectChecks = authorized.checks.filter((check): check is ProjectCommandCheck => check.kind === "project-command");
   const projectResults = await executeProjectChecks(projectChecks, answered, repositoryRoot, context.runCompletionCheck);
@@ -1128,9 +1129,9 @@ async function publishResult(handle: RunDirHandle, relativePath: string, bytes: 
  * A rejection beside a report's class-level errors is infrastructure
  * (`withClassLevelErrors`): it is never published, so `resume` runs the suite
  * again once the class's environment is fixed (ADR-0111). Accepted or
- * rejected, each clean pass the suite holds nothing against (`passesAfter`) is
- * recorded, so the next suite need not repeat a check that nothing changed
- * since could affect (ADR-0194).
+ * rejected, each clean pass of a reusable check that the suite holds nothing
+ * against (`passesAfter`) is recorded, so a later suite need not repeat a check
+ * that nothing changed since could affect (ADR-0194).
  */
 async function executeSuite(
   context: SuiteContext,
