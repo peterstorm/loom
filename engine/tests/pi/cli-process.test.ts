@@ -52,10 +52,11 @@ describe("running a CLI worker's process", () => {
 
   it("leaves no timer behind, whichever limit ended the run", async () => {
     const timers = () => process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;
-    const before = timers();
-    const end = await run("setTimeout(() => {}, 60_000)", { limits: { ...AMPLE, firstAnswerMs: 300 } });
-    expect(end.stopped).toBe("unanswered");
-    expect(timers()).toBeLessThanOrEqual(before);
+    const stopped = async () => (await run("setTimeout(() => {}, 60_000)", { limits: { ...AMPLE, firstAnswerMs: 300 } })).stopped;
+    expect(await stopped()).toBe("unanswered");
+    const afterOne = timers();
+    expect(await stopped()).toBe("unanswered");
+    expect(timers()).toBe(afterOne);
   });
 
   it("lets one go on that answered in time and never fell silent for long", async () => {
