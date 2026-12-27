@@ -424,6 +424,16 @@ describe("a check no receipt may record", () => {
       .toMatchObject({ ok: false, error: { errors: ["report.found must be nothing, stale-file, or not-a-file"] } });
   });
 
+  it.each([
+    ["without saying what was found", {}],
+    ["saying what was found", { found: "stale-file" }],
+  ])("cannot be missing at a path outside the repository, %s", (_label, found) => {
+    expect(parseCompletionReportOutcome({ kind: "missing", path: "../completion.json", ...found })).toEqual({
+      ok: false,
+      error: { kind: "invalid-completion-suite", errors: ["report.path must be canonical and must not contain traversal segments"] },
+    });
+  });
+
   const failed = { ...green, exitCode: 1, report: { kind: "not-required" } };
   const killed = { ...failed, signal: "SIGTERM" };
   const DECIDED = [
