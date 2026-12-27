@@ -3,8 +3,9 @@
  * between an operator's JSON and every later decision of the run — scope and
  * lens selection are fixed here — so its properties are about REFUSAL:
  *
- *   INV-ST1  any well-typed subset of the known signals parses to exactly those
- *            signals, with every omitted one absent (`[]`/`false`);
+ *   INV-ST1  a payload that answers every known signal parses to exactly those
+ *            answers, and any signal it leaves out is named, never read as
+ *            absent (ADR-0203);
  *   INV-ST2  an unknown key at any level, or a mistyped field, is a named
  *            violation — never coerced, never dropped;
  *   INV-ST3  every violation is reported at once.
@@ -13,32 +14,48 @@
 import fc from "fast-check";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { failure } from "../../src/core/orchestration-contract/identity";
-import { parseSecurityAuditStart, startMetadata } from "../../src/core/security-audit-start";
+import { parseSecurityAuditStart, parseStartInput, startMetadata } from "../../src/core/security-audit-start";
 import { parseCoverageSeeds } from "../../src/core/security-coverage";
 import { parseSecurityRunMetadata, type CommitId } from "../../src/core/security-audit-contract";
-import { STACK_SIGNAL_NAMES, STACK_SIGNAL_SHAPES } from "../../src/core/security-lens-select";
+import { STACK_SIGNAL_NAMES, STACK_SIGNAL_SHAPES, type StackSignals } from "../../src/core/security-lens-select";
 import { aSeed, aSignals, BOOLEAN_SIGNALS, ok } from "./fixtures";
 
 
 describe("parseSecurityAuditStart", () => {
-  it("defaults an absent scope to a tree and absent signals to none", () => {
-    expect(ok(parseSecurityAuditStart({ units: [] }))).toEqual({
+  it("defaults an absent scope to a tree", () => {
+    expect(ok(parseSecurityAuditStart({ units: [], signals: aSignals() }))).toEqual({
       units: [],
       scope: { kind: "tree", baseRef: null, headRef: null },
       signals: aSignals(),
     });
   });
 
-  it("INV-ST1: parses any well-typed subset of the signals to exactly those signals", () => {
+  /** What a payload is told of a signal nobody answered. */
+  const unanswered = (name: keyof StackSignals) => ({
+    path: `signals.${name}`,
+    message: STACK_SIGNAL_SHAPES[name] === "boolean"
+      ? "required — write true or false"
+      : "required — write the names the repository has, or [] when it has none",
+  });
+
+  it("INV-ST1: parses a full set of answers to exactly those answers, and names each one left out", () => {
     fc.assert(fc.property(
       fc.subarray([...BOOLEAN_SIGNALS]),
       fc.array(fc.constantFrom("ts", "rs", "tsx"), { maxLength: 3 }),
-      (enabled, languages) => {
-        // One value: the parsed signals equal the input signals.
-        const signals = { ...Object.fromEntries(enabled.map((name) => [name, true])), languages };
-        expect(ok(parseSecurityAuditStart({ units: [], signals })).signals).toEqual(aSignals(signals));
+      fc.subarray([...STACK_SIGNAL_NAMES], { minLength: 1 }),
+      (enabled, languages, omitted) => {
+        const signals = aSignals({ ...Object.fromEntries(enabled.map((name) => [name, true])), languages });
+        expect(ok(parseSecurityAuditStart({ units: [], signals })).signals).toEqual(signals);
+        const partial = Object.fromEntries(Object.entries(signals).filter(([name]) => !omitted.some((left) => left === name)));
+        const refused = parseSecurityAuditStart({ units: [], signals: partial });
+        expect(refused.ok ? [] : refused.error.violations).toEqual(omitted.map(unanswered));
       },
     ));
+  });
+
+  it("names every signal when the payload carries no signals at all", () => {
+    const refused = parseSecurityAuditStart({ units: [] });
+    expect(refused.ok ? [] : refused.error.violations).toEqual(STACK_SIGNAL_NAMES.map(unanswered));
   });
 
   it("INV-ST2/3: names every unknown or mistyped field at once", () => {
@@ -46,7 +63,7 @@ describe("parseSecurityAuditStart", () => {
       units: "all",
       extra: 1,
       scope: { kind: "branch", baseRef: 1, extra: true },
-      signals: { servesHttp: "yes", manifests: [1], servesHTTP: true },
+      signals: { ...aSignals(), servesHttp: "yes", manifests: [1], servesHTTP: true },
     });
     expect(refused).toEqual({
       ok: false,
@@ -76,10 +93,10 @@ describe("parseSecurityAuditStart", () => {
   it("pairs a scope's refs with its kind: a diff names both commits, a tree names neither", () => {
     const commit = "a".repeat(40);
     const violations = (scope: unknown) => {
-      const parsed = parseSecurityAuditStart({ units: [], scope });
+      const parsed = parseSecurityAuditStart({ units: [], signals: aSignals(), scope });
       return parsed.ok ? [] : parsed.error.violations;
     };
-    expect(ok(parseSecurityAuditStart({ units: [], scope: { kind: "diff", baseRef: commit, headRef: commit } })).scope)
+    expect(ok(parseSecurityAuditStart({ units: [], signals: aSignals(), scope: { kind: "diff", baseRef: commit, headRef: commit } })).scope)
       .toEqual({ kind: "diff", baseRef: commit, headRef: commit });
     expect(violations({ kind: "diff" })).toEqual([
       { path: "scope.baseRef", message: "a diff scope names both refs" },
@@ -96,14 +113,14 @@ describe("parseSecurityAuditStart", () => {
   });
 
   it("hands a diff's refs on as branded commit ids, and names every ref that is not one", () => {
-    const scope = ok(parseSecurityAuditStart({ units: [], scope: { kind: "diff", baseRef: "a".repeat(64), headRef: "b".repeat(40) } })).scope;
+    const scope = ok(parseSecurityAuditStart({ units: [], signals: aSignals(), scope: { kind: "diff", baseRef: "a".repeat(64), headRef: "b".repeat(40) } })).scope;
     if (scope.kind !== "diff") throw new Error("expected a diff scope");
     expectTypeOf(scope.baseRef).toEqualTypeOf<CommitId>();
     expectTypeOf(scope.headRef).toEqualTypeOf<CommitId>();
     // @ts-expect-error — a plain string is no commit id: only the parse brands one.
     const forged: CommitId = "main";
     void forged;
-    const refused = parseSecurityAuditStart({ units: [], scope: { kind: "diff", baseRef: "A".repeat(40), headRef: "b".repeat(41) } });
+    const refused = parseSecurityAuditStart({ units: [], signals: aSignals(), scope: { kind: "diff", baseRef: "A".repeat(40), headRef: "b".repeat(41) } });
     expect(refused.ok ? [] : refused.error.violations).toEqual([
       { path: "scope.baseRef", message: "expected a 40- or 64-hex commit id" },
       { path: "scope.headRef", message: "expected a 40- or 64-hex commit id" },
@@ -113,7 +130,7 @@ describe("parseSecurityAuditStart", () => {
   it("parses every signal the selector's table names, each by its own shape", () => {
     for (const name of STACK_SIGNAL_NAMES) {
       const mistyped = STACK_SIGNAL_SHAPES[name] === "boolean" ? "yes" : true;
-      const refused = parseSecurityAuditStart({ units: [], signals: { [name]: mistyped } });
+      const refused = parseSecurityAuditStart({ units: [], signals: { ...aSignals(), [name]: mistyped } });
       expect(refused.ok ? [] : refused.error.violations, name).toEqual([{
         path: `signals.${name}`,
         message: STACK_SIGNAL_SHAPES[name] === "boolean" ? "expected a boolean" : "expected an array of strings",
@@ -122,8 +139,38 @@ describe("parseSecurityAuditStart", () => {
   });
 
   it("refuses a null scope or null signals rather than reading them as absent", () => {
-    expect(parseSecurityAuditStart({ units: [], scope: null }).ok).toBe(false);
-    expect(parseSecurityAuditStart({ units: [], signals: null }).ok).toBe(false);
+    const paths = (raw: unknown) => {
+      const refused = parseSecurityAuditStart(raw);
+      return refused.ok ? [] : refused.error.violations.map((entry) => entry.path);
+    };
+    expect(paths({ units: [], signals: aSignals(), scope: null })).toEqual(["scope"]);
+    expect(paths({ units: [], signals: null })).toEqual(["signals"]);
+  });
+});
+
+describe("parseStartInput", () => {
+  const paths = (raw: unknown) => {
+    const refused = parseStartInput(raw);
+    return refused.ok ? [] : refused.error.violations.map((entry) => entry.path);
+  };
+  const { servesHttp: _unanswered, ...answered } = aSignals();
+  const misspelled = { ...aSeed(), lifeCycle: "retention" };
+
+  it("hands back the payload and the ledger its units seed", () => {
+    const payload = { units: [aSeed()], signals: aSignals() };
+    expect(ok(parseStartInput(payload))).toEqual({ payload: ok(parseSecurityAuditStart(payload)), ledger: ok(parseCoverageSeeds([aSeed()])) });
+  });
+
+  it("lists the defects of the payload and of its units in one refusal", () => {
+    expect(paths({ units: [misspelled], signals: answered })).toEqual(["signals.servesHttp", "units[0].lifeCycle"]);
+    expect(paths({ units: [misspelled], signals: aSignals() })).toEqual(["units[0].lifeCycle"]);
+    expect(paths({ units: [aSeed()], signals: answered })).toEqual(["signals.servesHttp"]);
+  });
+
+  it("names a missing units array once, and a payload that is no object as that", () => {
+    expect(paths({ signals: aSignals() })).toEqual(["units"]);
+    expect(paths({ units: "all", signals: aSignals() })).toEqual(["units"]);
+    expect(paths(null)).toEqual(["$"]);
   });
 });
 
@@ -139,7 +186,7 @@ describe("startMetadata", () => {
   const ledger = ok(parseCoverageSeeds([aSeed()]));
 
   it("derives a run the metadata schema accepts, with the default id, the seeds' paths and the payload's scope", () => {
-    const payload = ok(parseSecurityAuditStart({ units: [], scope: { kind: "diff", baseRef: "b".repeat(40), headRef: "c".repeat(64) } }));
+    const payload = ok(parseSecurityAuditStart({ units: [], signals: aSignals(), scope: { kind: "diff", baseRef: "b".repeat(40), headRef: "c".repeat(64) } }));
     const { metadata } = ok(startMetadata(facts, payload, ledger));
     expect(parseSecurityRunMetadata(metadata).ok).toBe(true);
     expect(metadata.runId).toBe(`audit-dir-${"a".repeat(12)}`);
@@ -149,7 +196,7 @@ describe("startMetadata", () => {
   });
 
   it("keeps the caller's run id and caps lenses at the profile", () => {
-    const payload = ok(parseSecurityAuditStart({ units: [], signals: { servesHttp: true, drivesModelsOrTools: true, isolatesTenants: true, hasReleasePipelines: true } }));
+    const payload = ok(parseSecurityAuditStart({ units: [], signals: aSignals({ servesHttp: true, drivesModelsOrTools: true, isolatesTenants: true, hasReleasePipelines: true }) }));
     const { metadata, selection } = ok(startMetadata({ ...facts, runId: "chosen", profile: "quick" }, payload, ledger));
     expect(metadata.runId).toBe("chosen");
     expect(selection.included).toHaveLength(2);
@@ -157,7 +204,7 @@ describe("startMetadata", () => {
   });
 
   it("records a seed of disclosed gaps as incomplete with its cause, and refuses one whose gap names none (ADR-0131)", () => {
-    const payload = ok(parseSecurityAuditStart({ units: [] }));
+    const payload = ok(parseSecurityAuditStart({ units: [], signals: aSignals() }));
     const gaps = (unresolved: readonly string[]) => ok(parseCoverageSeeds([aSeed({ status: "deferred", unresolved: [...unresolved] })]));
     const caused = gaps(["validation_budget_exhausted", "the fixture service is down"]);
     expect(ok(startMetadata(facts, payload, caused)).metadata).toMatchObject({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" });

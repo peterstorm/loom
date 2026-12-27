@@ -21,9 +21,9 @@ import { CODEBASE_FIT_CRITERION, PANEL_LENSES, PRIMARY_AXES, candidateFilename, 
 import { parseArchitecturePanelJournal, reduceArchitectureProgram, startArchitectureDispatchProgram } from "../../src/core/panel-program";
 import { REVIEW_LENSES, parseRefutationVerdict, parseWaveFindingId } from "../../src/core/review-panel";
 import { parseReviewRequestMarker } from "../../src/core/review-request-marker";
-import { parseSecurityAuditStart } from "../../src/core/security-audit-start";
+import { parseStartInput } from "../../src/core/security-audit-start";
 import { canonicalCoverageId, isWireRecord } from "../../src/core/security-audit-contract";
-import { parseCoverageSeeds, parseCriticResult, parseHunterResult } from "../../src/core/security-coverage";
+import { parseCriticResult, parseHunterResult } from "../../src/core/security-coverage";
 import { parseVerificationResultWire } from "../../src/core/security-verification";
 import { parseOwnershipInput } from "../../src/core/spec-trace";
 import { parseStandaloneDispositionStartBytes } from "../../src/core/standalone-disposition-machine";
@@ -160,10 +160,11 @@ export const SECURITY_PLACEHOLDERS: PlaceholderTable = {
   boundary: "api-edge",
   subsystem: "auth",
   attack_class: "injection",
-  ordinaryAttackClassBlock: "Injection: untrusted input reaching an interpreter.",
+  ordinaryAttackClassBlock: "ATTACK-CLASSES.md#injection",
   selectedCompanionBlocks: "WEB-PROTOCOL-AND-AUTH.md#browser-session-attack-classes",
-  block: "CLIENT-SIDE.md#dom",
+  block: "CLIENT-SIDE.md#dom-and-object-state-attack-classes",
   reassignIds: canonicalCoverageId(aRefs()),
+  confirmedExclusions: canonicalCoverageId(aRefs({ subsystem: "worker" })),
   resolvedPriorLeads: "api/login:sqli-email: the unit's paths do not reach the sink.",
 };
 
@@ -267,10 +268,7 @@ export const WIRE_SHAPES: Readonly<Record<WireShapeId, WireShape>> = {
   "security-audit-start": {
     format: "json",
     placeholders: NO_PLACEHOLDERS,
-    parse: (raw) => {
-      const start = parseSecurityAuditStart(raw);
-      return start.ok ? settle(parseCoverageSeeds(start.value.units)) : settle(start);
-    },
+    parse: (raw) => settle(parseStartInput(raw)),
   },
   "security-critic-result": {
     format: "json",

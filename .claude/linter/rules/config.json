@@ -349,6 +349,12 @@
           ],
           "reason": "security-findings.json is parsed by one strict zod schema; the finding types are derived from it"
         },
+        "engine/src/core/security-lens-index.ts": {
+          "allow": [
+            "zod/v4"
+          ],
+          "reason": "attack classes and lens blocks are parsed against the vendored lens index at the seed and critic boundaries (ADR-0203)"
+        },
         "engine/src/core/security-coverage.ts": {
           "allow": [
             "zod/v4"
@@ -1626,8 +1632,7 @@
     "skills/lint-project/SKILL.md::repository/",
     "skills/lint-project/SKILL.md::types/",
     "skills/review-and-fix/SKILL.md::artifacts/disposition.json",
-    "skills/review-and-fix/SKILL.md::events/",
-    "skills/security-audit/SKILL.md::access-control"
+    "skills/review-and-fix/SKILL.md::events/"
   ],
   "maxFunctionLinesBaseline": [
     "calibration/grammar-constrained-decoding/pilot-quality.ts::compareQuality",

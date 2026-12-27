@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseStandaloneDispositionStartBytes } from "../../src/core/standalone-disposition-machine";
-import { HUNTER_ENVELOPE, aConfirmedFinding, aHunterBallot, aNeedsValidationFinding, aUnitResult, aVerdict } from "../security/fixtures";
+import { HUNTER_ENVELOPE, aConfirmedFinding, aCriticResult, aHunterBallot, aNeedsValidationFinding, aRejectedFinding, aUnitResult, aVerdict } from "../security/fixtures";
 import {
   SQLI,
   aRun,
@@ -91,14 +91,14 @@ describe("adjudication", () => {
     const run = await startRun(aRun());
     await assignUnit(run, 0);
     const submitted = await run.invoke(["submit"], JSON.stringify({ ...HUNTER_ENVELOPE,
-      units: [aUnitResult({ coverageId: unitIdFor(0), status: "covered" })],
-      findings: [aNeedsValidationFinding(), aConfirmedFinding()],
+      units: [aUnitResult({ coverageId: unitIdFor(0), status: "candidate", fingerprints: [SQLI, aNeedsValidationFinding().fingerprint] })],
+      findings: [aNeedsValidationFinding(), aConfirmedFinding(), aRejectedFinding()],
     }));
     expect(submitted.error).toBeNull();
     await verifyWith(run);
     expect((await run.invoke(["publish"])).error).toBeNull();
     const published = readPublished(run.out);
-    expect(published.map((finding) => finding.verdict).sort()).toEqual(["confirmed", "needs_validation"]);
+    expect(published.map((finding) => finding.verdict).sort()).toEqual(["confirmed", "needs_validation", "rejected"]);
   });
 });
 
@@ -164,7 +164,7 @@ describe("a published run is closed", () => {
     ["submit", ["submit"], JSON.stringify({ ...HUNTER_ENVELOPE, units: [], findings: [aNeedsValidationFinding()] })],
     ["defer", ["defer", "--cause", "critic_budget_exhausted", "--reason", "late cut"], ""],
     ["merge-critic", ["merge-critic"], JSON.stringify({
-      schemaVersion: 1, kind: "security-coverage-critic", missingUnits: [], reassignIds: [], resolvedPriorLeads: [], stop: true,
+      schemaVersion: 1, kind: "security-coverage-critic", ...aCriticResult({ stop: true }),
     })],
     ["verify", ["verify", "--from", "run.verify-w1-000000000000"], ""],
   ] as const)("refuses %s, naming the published run and the way forward", async (_operation, args, stdin) => {

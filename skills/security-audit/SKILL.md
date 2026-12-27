@@ -58,7 +58,8 @@ step. Coverage is only as good as the cells seeded here.
    `drivesModelsOrTools`, `usesQueuesOrRpc`, `isolatesTenants`,
    `deploysInfrastructure`, `hasNativeMemory`, `hasAppOrLocalIpc`,
    `hasReleasePipelines`, `hasSharedResourcePressure`. They decide which lenses
-   are selected; a misspelled signal is refused.
+   are selected, so answer all of them: write `false` or `[]` for what the
+   repository does not have. A missing or misspelled signal is refused.
 2. **Surfaces.** List every entrypoint where untrusted input arrives first:
    routes, CLI arguments, queue consumers, webhooks, file and protocol parsers,
    IPC endpoints, jobs that read external data. `surface` names one.
@@ -70,22 +71,30 @@ step. Coverage is only as good as the cells seeded here.
    subsystem, as `ATTACK-CLASSES.md` and each lens's "When to use this file"
    header advise.
 5. **Attack class.** For each surface, boundary and subsystem, seed one cell per
-   class in `ATTACK-CLASSES.md` that can apply there. `attack_class` is a short
-   stable token (`injection`, `access-control`);
-   `ordinary_attack_class_block` names that class's entry. The list at the top
-   of `ATTACK-CLASSES.md` says which companion lens fits which target; add a
-   companion block as `<LENS.md>#<section>`, the lens file and the slug of one
-   of its headings (`WEB-PROTOCOL-AND-AUTH.md#browser-session-attack-classes-subagent_type-general`).
-   The engine stores the reference as text and does not resolve it, so name a
-   heading the lens has. A block you considered and left out goes in
-   `excluded_blocks` with its reason.
+   class in `ATTACK-CLASSES.md` that can apply there. `attack_class` is the
+   heading of the class, without its `subagent_type` note, lowercased and
+   hyphenated (`injection`, `access-control`), or a companion lens's class
+   section spelled the same way. A block is `<LENS.md>#<class>`:
+
+   ```
+   ATTACK-CLASSES.md#injection
+   WEB-PROTOCOL-AND-AUTH.md#browser-session-attack-classes
+   ```
+
+   `ordinary_attack_class_block` names an entry of `ATTACK-CLASSES.md`. The list
+   at the top of that file says which companion lens fits which target; add those
+   blocks to `selected_companion_blocks`. A block you considered and left out
+   goes in `excluded_blocks` with its reason. The engine refuses a class or block
+   no lens defines and lists the ones it takes.
 6. **Starting paths.** Give the file where the input arrives, and the sink's
    file when you know it. Paths are repository-relative, and at least one is
    required. A hunter that cannot start from them reports `blocked`, so name
    real handlers, not directories.
 
 Seed a cell you decide not to hunt with `status` `out_of_scope` or
-`not_applicable` and its reason in `unresolved`, so the report discloses it. A
+`not_applicable` and its reason in `unresolved`, so the report discloses it.
+`out_of_scope` is your choice of what to audit. `not_applicable` is a claim about
+the target, so it blocks `publish` until the coverage critic confirms it. A
 cell seeded twice is refused. Each planned unit costs one hunter invocation, and
 `start` refuses a budget that cannot seat the first wave beside the critic and
 validation reserve. The payload example is in the doc's

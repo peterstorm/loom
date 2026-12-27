@@ -30,7 +30,7 @@ import { openRegisteredRunDirectory } from "../../src/orchestration/run-director
 import { securityVerifierRetryAppendixFrame } from "../../src/core/reviewer-retry";
 import { STANDALONE_REVIEW_CONTEXT_MARKER as STANDALONE_MARKER } from "../../src/core/review-output";
 import { registeredSecurityAuditRuns } from "../../src/orchestration/security-audit-run-registry";
-import { aConfirmedFinding } from "../security/fixtures";
+import { aConfirmedFinding, aCriticResult } from "../security/fixtures";
 import { claudeChildTask, runAt } from "../fixtures/claude-child-task";
 import { parseReviewRequestMarker } from "../../src/core/review-request-marker";
 import {
@@ -396,7 +396,7 @@ describe("what a ballot cannot be (ADR-0067 refusals)", () => {
     await startVerification(plan);
     // A critic reassignment moves the ledger, not the claim set.
     const merged = await run.invoke(["merge-critic"], JSON.stringify({
-      critic: { schemaVersion: 1, kind: "security-coverage-critic", missingUnits: [], reassignIds: [unitIdFor(0)], resolvedPriorLeads: [], stop: false },
+      critic: { schemaVersion: 1, kind: "security-coverage-critic", ...aCriticResult({ reassignIds: [unitIdFor(0)] }) },
       reassignmentReasons: { [unitIdFor(0)]: "The first pass never read the admin route." },
     }));
     expect(merged.error).toBeNull();

@@ -33,7 +33,8 @@ The brief names the run directory. Read, in this order:
 3. `run.json` — profile, scope and budget. Its `runStatus` is the copy `start`
    wrote; judge completeness from the ledger.
 4. The source files the ledger's `reviewed_paths` name, only when a claim
-   depends on what one of them contains.
+   depends on what one of them contains. For a `not_applicable` unit, its
+   `starting_paths` and what its reason names.
 
 ## What you refuse to accept
 
@@ -54,6 +55,19 @@ The brief names the run directory. Read, in this order:
 A `blocked` unit cannot be deferred and keeps the run unsettled. List it in
 `reassignIds` so the parent can hunt it again or defer it.
 
+## Exclusions you decide
+
+A `not_applicable` unit was never hunted. Its `unresolved` reason is the word of
+whoever seeded it, and the run cannot publish until you decide on it. For each
+one with no `exclusion_confirmed_wave`, check the reason against the source:
+
+- the attack class really cannot apply to that surface: list the id in
+  `confirmedExclusions`;
+- it can apply, or the reason does not say why it cannot: list the id in
+  `reassignIds`, and it will be hunted.
+
+Leave neither out in silence: a unit in neither list stays undecided.
+
 ## Output
 
 Return exactly one JSON object and nothing else:
@@ -67,20 +81,34 @@ Return exactly one JSON object and nothing else:
     {
       "refs": { "surface": "<surface>", "boundary": "<boundary>", "subsystem": "<subsystem>", "attack_class": "<attack class>" },
       "startingPaths": ["<where a hunter should start>"],
-      "ordinaryAttackClassBlock": "<the ordinary attack-class note for this cell>",
+      "ordinaryAttackClassBlock": "<ATTACK-CLASSES.md#class, or null>",
       "selectedCompanionBlocks": ["<LENS.md#block>"],
       "excludedBlocks": [{ "block": "<LENS.md#block>", "reason": "<why it does not apply>" }]
     }
   ],
   "reassignIds": ["<a coverage_id the ledger already holds, to hunt again>"],
+  "confirmedExclusions": ["<the coverage_id of a not_applicable unit you agree is excluded>"],
   "resolvedPriorLeads": ["<an entry of a unit's unresolved list, verbatim, that the records now settle>"],
   "stop": true
 }
 ```
 
 The field names above are the ones `merge-critic` parses; `schemaVersion`,
-`kind` and the three lists are required, and an invented field is refused by
-name. `reassignIds` may name only a unit that is `covered`, `candidate` or
-`blocked`. `stop: true` requires `reassignIds` empty. A run may be told to
+`kind` and the four lists are required (write `[]` for none), and an invented
+field is refused by name. `reassignIds` may name only a unit that is `covered`,
+`candidate`, `blocked` or `not_applicable`; `confirmedExclusions` only a
+`not_applicable` one, and no id belongs in both. `stop: true` requires
+`reassignIds` empty.
+
+A proposed unit's `attack_class` and blocks must be ones the lens files define:
+the heading without its `subagent_type` note, lowercased and hyphenated. A block
+puts the lens file and `#` before it, as the ledger's own units do:
+
+```
+ATTACK-CLASSES.md#injection
+CLIENT-SIDE.md#dom-and-object-state-attack-classes
+```
+
+Any other text is refused. The refusal lists what the field takes. A run may be told to
 continue more than once; each pass is a fresh critic, so state the gap in full
 rather than referring to an earlier opinion.
