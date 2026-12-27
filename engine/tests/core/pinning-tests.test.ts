@@ -3,11 +3,13 @@ import fc from "fast-check";
 import {
   declaredNonTestPaths,
   parsePinningWaivers,
+  pinningQuestion,
   pinningTestProblems,
   renderPinningProblem,
   type PinningObservation,
   type PinningTaskView,
 } from "../../src/core/pinning-tests";
+import { NOTHING_NEEDED, NOTHING_SEEN, type RepositoryView } from "../../src/core/repository-view";
 import { DEFAULT_TEST_FILE_SUFFIXES } from "../../src/core/test-file-classification";
 
 const suffixes = DEFAULT_TEST_FILE_SUFFIXES;
@@ -130,6 +132,51 @@ describe("pinningTestProblems over generated rosters and reference graphs", () =
   it("scans only the declared files that are not tests", () => {
     expect(declaredNonTestPaths([task("T1", 1, ["a.ts", "a.test.ts", "b.md"]), task("T2", 2, ["a.ts"])], suffixes))
       .toEqual(["a.ts", "b.md"]);
+  });
+});
+
+describe("pinningQuestion", () => {
+  it("needs nothing when no non-test file is declared, and finds no pin in that", () => {
+    const { need, answer } = pinningQuestion([], suffixes);
+    expect(need).toBe(NOTHING_NEEDED);
+    expect(answer(NOTHING_SEEN)).toEqual({ pinningTests: new Map(), presentPaths: new Set() });
+  });
+
+  it("needs the module configs, the test files, and whether each declared file exists", () => {
+    const { need } = pinningQuestion(["src/a.ts"], suffixes);
+    const reads = ["tsconfig.json", "pkg/jsconfig.base.json", "tests/a.test.ts", "src/a.ts", "package.json"];
+    expect(need.kind === "files" && { reads: reads.filter(need.reads), presence: need.presence })
+      .toEqual({ reads: ["tsconfig.json", "pkg/jsconfig.base.json", "tests/a.test.ts"], presence: ["src/a.ts"] });
+  });
+
+  const view = (texts: Readonly<Record<string, string>>, unread: readonly string[], present: readonly string[] = []): RepositoryView =>
+    ({ files: [...unread, ...Object.keys(texts)], texts: new Map(Object.entries(texts)), present: new Set(present) });
+
+  it("finds each declared file's tests, sorted, and passes on which declared files exist", () => {
+    const seen = view({
+      "scripts/z.test.ts": "readFileSync(\"scripts/verify.sh\");\n",
+      "scripts/__tests__/verify-shell.test.ts": "readFileSync(join(__dirname, \"../verify.sh\"));\n",
+      "src/other.test.ts": "it(\"is unrelated\", () => {});\n",
+      "src/caller.ts": "exec(\"scripts/verify.sh\");\n",
+    }, ["scripts/verify.sh"], ["scripts/verify.sh"]);
+    expect(pinningQuestion(["scripts/verify.sh", "scripts/new.sh"], suffixes).answer(seen)).toEqual({
+      pinningTests: new Map([["scripts/verify.sh", ["scripts/__tests__/verify-shell.test.ts", "scripts/z.test.ts"]], ["scripts/new.sh", []]]),
+      presentPaths: new Set(["scripts/verify.sh"]),
+    });
+  });
+
+  it("pins only the one listed file an import resolves to, through the repository's tsconfig (loom#365)", () => {
+    const seen = view({
+      "tsconfig.json": "{ // aliases\n  \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } } }\n",
+      "src/config.test.ts": "import { config } from \"./config\";\nimport { flag } from \"@/flag\";\n",
+    }, ["src/config.ts", "src/config/index.ts", "lib/flag.ts", "src/flag.ts"]);
+    const { pinningTests } = pinningQuestion(["src/config.ts", "src/config/index.ts", "src/flag.ts", "lib/flag.ts"], suffixes).answer(seen);
+    expect(Object.fromEntries(pinningTests)).toEqual({
+      "src/config.ts": ["src/config.test.ts"],
+      "src/config/index.ts": [],
+      "src/flag.ts": ["src/config.test.ts"],
+      "lib/flag.ts": [],
+    });
   });
 });
 
