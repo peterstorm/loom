@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 228 docs incl. **199 ADRs** (index test-enforced) | — |
+| `docs/` | 229 docs incl. **200 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1362,7 +1362,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **About 1040 executed test files** (326k lines of TS under `engine/tests/`,
+- **About 1160 executed test files** (326k lines of TS under `engine/tests/`,
   fixtures and helpers included) — most under `engine/tests/`
   (by directory, about: core 480, handlers 240, pi 70, linter 45, orchestration 65,
   utils 40, machine 35, acceptance 20, security 20, …)
@@ -1373,7 +1373,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (199 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (200 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1824,7 +1824,7 @@ served-model.ts — which model a provider serves right now, decided from what t
 served-model-cause.ts — why a `served` routing target's model is unknown, as one closed union ·
 settled-types-notice.ts — the types files that replaced the plan's sketch of them, said to implementers, Wave reviewers and their verifiers alike (ADR-0169) ·
 phase-end-refusal.ts — a refused phase end: hold the agent open up to the cap, then settle and tell the orchestrator (ADR-0202) ·
-set-phase.ts — the `set-phase` loop-back: an operator moves `current_phase` back, optionally dropping one artifact ·
+set-phase.ts — the `set-phase` move: back is the loop-back, always allowed; forward only past documents the later phase's parser accepts (ADR-0202); optionally dropping one artifact ·
 sibling-entry-point.ts — the one plan shape the plan model and the owner-verification core share, in a dependency-free leaf ·
 spawn-admission.ts — the pure decision that accepts or blocks one Pi subagent spawn batch before any state mutation ·
 spawn-emission-gate.ts — the façade's emission gate: the verdict on a Pi parent's spawn batch ·
@@ -1895,7 +1895,7 @@ marker), spawn vetoes, transcript events, subagent-authority operations;
 surface-stop-check-notes, type-diagnostics;
 **subagent-stop/** — dispatch, capture-orchestration-result, advance-phase, phase-end-hold (the block, count and note of a refused phase end, ADR-0202), decompose-capture-stop (the decompose agent's admitted capture, both harnesses),
 update-task-status, store-reviewer-findings, store-spec-check-findings, stop-checks
-(one shell, both checks), acceptance-stop-check (shared I/O), java-test-tree (the bounded test-root read, ADR-0111), cleanup-subagent-flag;
+(one shell, both checks), acceptance-stop-check (shared I/O), stop-block-counters (how often a stop was blocked, per agent and check), java-test-tree (the bounded test-root read, ADR-0111), cleanup-subagent-flag;
 **session-start/** — cleanup-stale-subagents, confine-bash, lint-coverage, resume-after-clear;
 **subagent-start/** — mark-subagent-active (binding + machine + attempt, four jobs).
 
@@ -1949,6 +1949,7 @@ per-program drivers), security-audit, populate-task-graph, wave-gate-observers,
 wave-suite-follower (writes a running suite's progress lines), complete-orchestration, accept-plan-design-review, mutation-check,
 store-*-findings, validate-task-graph, decompose-admission, population-authority, write-verification-manifest, run-tests, report-problem,
 amend-spec, suggest-affected-runner, retro-facts, record-retro, review-backends,
+phase-end-judgement (whether a phase may end, for both harnesses and set-phase, ADR-0202), phase-artifact-check (what an agent left, and the later parser's verdict on it),
 task-addition-operations, plan-edit-removals (the repository read a plan edit owes for its Removals), plan-edit-collection (the collection question it owes for the test files it adds), and the rest of the whitelisted-helper surface
 (handlers/ also gained attestation-mode.ts for the enforced-attestation read).
 

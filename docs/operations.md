@@ -329,9 +329,9 @@ Fix the specification or the decompose output and re-run population. The rule is
 The end of a phase runs the parser the later phase runs ([ADR-0202](adr/ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md)). When the agent did not repair its document, `current_phase` stays and the refusal names each defect:
 
 - a spec that is no canonical specification, or a plan or rule file with a defect: re-spawn the phase's agent with the refusal in its prompt;
-- `this run has N plans on disk`: keep one plan and delete the others, then re-spawn the architecture agent.
+- `this run has N plans on disk`: keep one plan and delete the others, then re-spawn the architecture agent. Do delete them: the refused plans are not remembered, so an agent that writes none of them is judged only on the recorded plan, or on the one named after the spec directory.
 
-`helper set-phase` refuses to move forward past such a document. Moving back is always allowed.
+`helper set-phase` refuses to move forward past a spec, plan or rule file the parser refuses. Moving back is always allowed. It does not apply the other rules of a phase's end: it does not see a second plan, it does not count open `NEEDS CLARIFICATION` markers, and it lets a missing document pass. Check those yourself before you move forward. When it answers that the TaskGraph changed while the move was judged, nothing was written: run it again.
 
 An older engine may have let a run past such a document. Decompose or population then refuses it. The way out is a loop-back: `helper set-phase --phase specify` for the spec, or `--phase architecture` for the plan or a rule file. Re-spawn that phase's agent with the refusal in its prompt; it edits the document in place, and its end checks it again. When nothing else changed, `helper set-phase --phase decompose` then goes straight back.
 

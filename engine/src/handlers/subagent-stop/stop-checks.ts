@@ -120,7 +120,8 @@ import type { AttemptRepositoryRoot } from "../../attempt-workspace";
 import type { Evidence } from "../../machine/types";
 import { failure, success, type DomainResult } from "../../core/orchestration-contract/identity";
 import { describeCause } from "../../utils/describe-cause";
-import { ACCEPTANCE_STOP_CHECK_MAX_BLOCKS, NO_BLOCKS_ISSUED, type StopCheckShellPorts } from "./acceptance-stop-check";
+import { ACCEPTANCE_STOP_CHECK_MAX_BLOCKS, type StopCheckShellPorts } from "./acceptance-stop-check";
+import { NO_BLOCKS_ISSUED } from "./stop-block-counters";
 
 /** The longest runner output tail a blocked agent is shown, per check. */
 const OUTPUT_TAIL_CHARS = 4_000;

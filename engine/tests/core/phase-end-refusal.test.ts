@@ -7,7 +7,7 @@ import {
   type PhaseRefusalNote,
 } from "../../src/core/phase-end-refusal";
 
-const issued = (blocks: number) => ({ kind: "holdable", issued: { kind: "count", blocks } }) as const;
+const issued = (blocks: number) => ({ kind: "count", blocks }) as const;
 
 describe("decideRefusedPhaseEnd", () => {
   it("holds the agent open with the diagnostic, up to the cap, then settles", () => {
@@ -22,10 +22,8 @@ describe("decideRefusedPhaseEnd", () => {
       .toEqual({ kind: "settle", why: "the agent was held open 3 times over it" });
   });
 
-  it("settles, saying why, when a block cannot reach the agent or cannot be counted", () => {
-    expect(decideRefusedPhaseEnd("d", { kind: "unholdable", why: "it already handed back" }))
-      .toEqual({ kind: "settle", why: "it already handed back" });
-    expect(decideRefusedPhaseEnd("d", { kind: "holdable", issued: { kind: "unreadable", reason: "EACCES" } }))
+  it("settles, saying why, when the earlier blocks cannot be counted", () => {
+    expect(decideRefusedPhaseEnd("d", { kind: "unreadable", reason: "EACCES" }))
       .toEqual({ kind: "settle", why: "the count of its earlier blocks cannot be read: EACCES" });
   });
 });

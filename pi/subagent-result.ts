@@ -19,8 +19,7 @@ import { settleAttemptFault } from "../engine/src/core/implementation-applicatio
 import { environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
 import { settlementRemedy } from "../engine/src/core/settlement-remedy";
 import type { LedgerObservation } from "../engine/src/core/red-then-green-types";
-import { isPhaseResultEligible, observePhaseTransition } from "../engine/src/handlers/subagent-stop/advance-phase";
-import { observeLeftArtifacts } from "../engine/src/handlers/helpers/phase-artifact-check";
+import { isPhaseResultEligible, observePhaseEnd, type JudgedPhaseEnd } from "../engine/src/handlers/helpers/phase-end-judgement";
 import {
   constrainReviewResolutionToScope,
   resolveTaskReviewFindings,
@@ -90,7 +89,6 @@ import {
   type ImplementationTranscriptObservation,
   type LockedPiSettlement,
   type LockedReviewEvidenceApplication,
-  type PiPhaseObservation,
   type PiResultOutcome,
   type PiSpecCheckObservation,
 } from "./subagent-settlement";
@@ -437,17 +435,16 @@ type PhaseAgentPiResultArgs = Readonly<{
   phaseArtifactBaseDir: string;
 }>;
 
-/** What an eligible phase agent left, judged as the later phase will; null for a stale or future result. Throws on a corrupt `spec_dir`. */
-function observePiPhaseEnd(state: TaskGraph, args: PhaseAgentPiResultArgs, writtenPaths: readonly string[]): PiPhaseObservation | null {
+/** What an eligible phase agent left, judged as the later phase will; null for a stale or future result.
+ *  Throws on a corrupt `spec_dir` and on an artifact that cannot be read. */
+function observePiPhaseEnd(state: TaskGraph, args: PhaseAgentPiResultArgs, writtenPaths: readonly string[]): JudgedPhaseEnd | null {
   const { completedPhase, phaseArtifactBaseDir } = args;
   if (!isPhaseResultEligible(state.current_phase, completedPhase)) return null;
   const specDir = parseSpecArtifactDirectory(state.spec_dir);
   if (!specDir.ok) throw new Error(specDir.message);
-  const { updates, plans } = observeLeftArtifacts(writtenPaths, state.plan_file, specDir.value, phaseArtifactBaseDir);
-  return {
-    updates,
-    transition: observePhaseTransition(completedPhase, { ...state, ...updates }, specDir.value, phaseArtifactBaseDir, plans),
-  };
+  const end = observePhaseEnd({ completedPhase, state, writtenPaths, specDir: specDir.value, baseDir: phaseArtifactBaseDir });
+  if (end.kind !== "judged") throw end.cause;
+  return end;
 }
 
 /** Route the written phase artifacts and advance the phase under the lock. */

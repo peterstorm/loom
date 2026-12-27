@@ -13,20 +13,14 @@ import type { StopCheckBlockCount } from "./affected-stop-check-types";
 /** How many times one phase agent's stop is blocked over its artifact; the next refusal settles. */
 export const PHASE_END_MAX_BLOCKS = 3;
 
-/** Whether a block can reach the agent whose stop this is, and how often it was blocked already. */
-export type PhaseAgentHold =
-  | Readonly<{ kind: "holdable"; issued: StopCheckBlockCount }>
-  | Readonly<{ kind: "unholdable"; why: string }>;
-
 export type PhaseEndDecision =
   /** Keep the same agent working; `blocks` is its count with this one. */
   | Readonly<{ kind: "hold-open"; blocks: number; message: string }>
   /** The agent cannot be held; `why` says so. The phase stays as it is. */
   | Readonly<{ kind: "settle"; why: string }>;
 
-export function decideRefusedPhaseEnd(diagnostic: string, hold: PhaseAgentHold): PhaseEndDecision {
-  if (hold.kind === "unholdable") return { kind: "settle", why: hold.why };
-  const { issued } = hold;
+/** What to do with an agent a block can still reach, blocked `issued` times already. */
+export function decideRefusedPhaseEnd(diagnostic: string, issued: StopCheckBlockCount): PhaseEndDecision {
   if (issued.kind === "unreadable") return { kind: "settle", why: `the count of its earlier blocks cannot be read: ${issued.reason}` };
   if (issued.blocks >= PHASE_END_MAX_BLOCKS) return { kind: "settle", why: `the agent was held open ${PHASE_END_MAX_BLOCKS} times over it` };
   const blocks = issued.blocks + 1;

@@ -4,14 +4,15 @@
  * Pi's settlement, then what each harness does with the refusal.
  */
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyPhaseAgentPiResult } from "../../../../pi/subagent-result";
 import { subagentDir } from "../../../src/config";
 import { PHASE_END_MAX_BLOCKS } from "../../../src/core/phase-end-refusal";
 import { surfaceStopCheckNotes } from "../../../src/handlers/post-tool-use/surface-stop-check-notes";
 import advancePhase from "../../../src/handlers/subagent-stop/advance-phase";
+import type { PhaseEndBlockCounter } from "../../../src/handlers/subagent-stop/stop-block-counters";
 import { StateManager } from "../../../src/state-manager";
 import type { HookResult, Phase, TaskGraph } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
@@ -63,11 +64,11 @@ function start(phase: Phase, overrides: Partial<TaskGraph> = {}): void {
   }));
 }
 
-type StopOptions = Readonly<{ agentId?: string | null; handedBack?: boolean; transcript?: boolean }>;
+type StopOptions = Readonly<{ agentId?: string | null; handedBack?: boolean; transcript?: boolean; blocks?: PhaseEndBlockCounter }>;
 
-/** The agent's SubagentStop, after Write calls for `writes`. */
+/** The agent's SubagentStop, after Write calls for `writes`. Its blocks are counted in files unless `blocks` is given. */
 async function claudeStop(phase: PhaseAgent, writes: readonly string[], options: StopOptions = {}): Promise<HookResult> {
-  const { agentId = "agent-1", handedBack = false, transcript = true } = options;
+  const { agentId = "agent-1", handedBack = false, transcript = true, blocks } = options;
   const path = join(root, "transcript.jsonl");
   const lines = writes.map((file, index) => JSON.stringify({
     type: "assistant",
@@ -77,7 +78,7 @@ async function claudeStop(phase: PhaseAgent, writes: readonly string[], options:
   return advancePhase(JSON.stringify({
     session_id: session, agent_type: `loom:${phase}-agent`, agent_transcript_path: transcript ? path : "",
     ...(agentId === null ? {} : { agent_id: agentId }),
-  }), []);
+  }), [], blocks);
 }
 
 /** The same agent's finished Pi result: its processing errors, which the parent model reads. */
@@ -146,6 +147,23 @@ describe.each(HARNESSES)("the end of a phase on %s", (_harness, end) => {
     expect(graph()).toMatchObject({ current_phase: "plan-alignment", plan_file: OTHER_PLAN });
   });
 
+  // A limit ADR-0202 states: the refused pair is not remembered.
+  it("judges an agent that writes neither of two refused plans on the slug plan alone", async () => {
+    plant({ [PLAN]: "# Plan\n", [OTHER_PLAN]: "# Draft\n" });
+    start("architecture");
+    expect(await end("architecture", [PLAN, OTHER_PLAN])).toContain("2 plans");
+    expect(await end("architecture", [])).toBeNull();
+    expect(graph()).toMatchObject({ current_phase: "plan-alignment", plan_file: PLAN });
+  });
+
+  it("refuses a written spec it cannot read, and records nothing", async () => {
+    mkdirSync(join(root, SPEC_DIR), { recursive: true });
+    symlinkSync(join(root, SPEC), join(root, SPEC));
+    start("specify");
+    expect(await end("specify", [SPEC])).toContain(`cannot access phase artifact ${SPEC}`);
+    expect(graph()).toMatchObject({ current_phase: "specify", spec_file: null });
+  });
+
   it("counts the recorded plan of a loop-back beside a newly named one", async () => {
     plant({ [PLAN]: "# Plan\n", [OTHER_PLAN]: "# New\n" });
     start("architecture", { plan_file: PLAN });
@@ -188,7 +206,13 @@ describe("a refused phase end on Claude Code", () => {
     expect(await claudeStop("architecture", [PLAN])).toMatchObject({ kind: "block", message: expect.stringContaining("block 1 of 3") });
     expect(drain()).toEqual({ kind: "passthrough" });
     plant({ [PLAN]: invariantPlan("**Tier:** advisory") });
-    expect(await claudeStop("architecture", [PLAN])).toEqual({ kind: "passthrough" });
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      expect(await claudeStop("architecture", [PLAN])).toEqual({ kind: "passthrough" });
+      expect(stderr.mock.calls).toEqual([["Phase advanced: architecture → plan-alignment\n"]]);
+    } finally {
+      stderr.mockRestore();
+    }
     expect(graph().current_phase).toBe("plan-alignment");
     expect(existsSync(counterPath())).toBe(false);
   });
@@ -227,16 +251,45 @@ describe("a refused phase end on Claude Code", () => {
     expect(graph().current_phase).toBe("architecture");
   });
 
-  it.skipIf(process.getuid?.() === 0)("settles when a block cannot be counted, and says the orchestrator was not told either", async () => {
-    chmodSync(subagentDir(), 0o500);
+  /** A counter with no block issued, whose file can be neither written nor removed. */
+  const READ_ONLY_COUNTER: PhaseEndBlockCounter = {
+    issued: () => ({ kind: "count", blocks: 0 }),
+    record: () => { throw new Error("EROFS: counter directory is read-only"); },
+    clear: () => { throw new Error("EROFS: counter directory is read-only"); },
+  };
+
+  it("settles when a block cannot be counted, and still tells the orchestrator", async () => {
+    expect(await claudeStop("architecture", [PLAN], { blocks: READ_ONLY_COUNTER })).toMatchObject({
+      kind: "error", message: expect.stringContaining("this block cannot be counted: EROFS"),
+    });
+    expect(graph().current_phase).toBe("architecture");
+    expect(contextOf(drain())).toContain("missing '**Tier:**'");
+  });
+
+  it("ends an accepted phase though its count cannot be cleared", async () => {
+    plant({ [PLAN]: invariantPlan("**Tier:** advisory") });
+    expect(await claudeStop("architecture", [PLAN], { blocks: READ_ONLY_COUNTER })).toEqual({ kind: "passthrough" });
+    expect(graph().current_phase).toBe("plan-alignment");
+  });
+
+  it("says so when the orchestrator could not be told", async () => {
+    // A directory where the note belongs: the note cannot replace it.
+    const note = join(subagentDir(), `${session}.phase-refused.architecture.stop-check-note.json`);
+    mkdirSync(note);
     try {
-      expect(await claudeStop("architecture", [PLAN])).toMatchObject({
-        kind: "error", message: expect.stringMatching(/this block cannot be counted: .*The orchestrating session could not be told: /u),
+      expect(await claudeStop("architecture", [PLAN], { handedBack: true })).toMatchObject({
+        kind: "error", message: expect.stringContaining(`The orchestrating session could not be told: ${note}: `),
       });
     } finally {
-      chmodSync(subagentDir(), 0o700);
+      rmSync(note, { recursive: true });
     }
-    expect(graph().current_phase).toBe("architecture");
+  });
+
+  // Without a transcript no plan is observed, so the one-plan rule cannot be applied: the slug plan is judged.
+  it("does not count plans without a transcript to name them", async () => {
+    plant({ [PLAN]: "# Plan\n", [OTHER_PLAN]: "# Draft\n" });
+    expect(await claudeStop("architecture", [PLAN, OTHER_PLAN], { transcript: false })).toEqual({ kind: "passthrough" });
+    expect(graph()).toMatchObject({ current_phase: "plan-alignment", plan_file: PLAN });
   });
 
   it("a missing plan is no defect of a document: it is refused as before, without a hold", async () => {

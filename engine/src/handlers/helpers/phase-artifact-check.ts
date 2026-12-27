@@ -51,8 +51,25 @@ export function phaseArtifactExists(path: string, baseDir: string): boolean {
   }
 }
 
-/** What a phase agent's writes left: the artifact fields to record, and every plan the run now has on disk. */
-export type LeftArtifacts = Readonly<{ updates: PhaseArtifactUpdates; plans: readonly ProjectRelativePath[] }>;
+/**
+ * The plans a phase end knows of. `observed`: the recorded plan and those this
+ * agent wrote, as far as they are still on disk. That is not every plan of the
+ * run: one an earlier agent left behind without its being recorded is unknown
+ * here. `not-observed`: no agent's writes were read, so nothing can be said
+ * about a second plan.
+ */
+export type ObservedPlans =
+  | Readonly<{ kind: "observed"; plans: readonly ProjectRelativePath[] }>
+  | Readonly<{ kind: "not-observed" }>;
+
+/** What a phase agent's writes left: the artifact fields to record, and the plans seen on disk. */
+export type LeftArtifacts = Readonly<{ updates: PhaseArtifactUpdates; plans: ObservedPlans }>;
+
+/** What is known when the agent's writes cannot be read: nothing to record, and no plan looked for. */
+export const NOTHING_OBSERVED: LeftArtifacts = Object.freeze({
+  updates: Object.freeze({}),
+  plans: Object.freeze({ kind: "not-observed" }),
+});
 
 /**
  * The artifacts on disk among the agent's writes and the recorded plan. A file
@@ -72,7 +89,7 @@ export function observeLeftArtifacts(
   });
   return Object.freeze({
     updates: phaseArtifactUpdates(left, specDir, baseDir),
-    plans: writtenPlans(left, specDir, baseDir),
+    plans: Object.freeze({ kind: "observed", plans: writtenPlans(left, specDir, baseDir) }),
   });
 }
 

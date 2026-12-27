@@ -16,8 +16,8 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { observeTaskGraphProjectBoundary } from "../../src/config";
-import { projectRootForStateFile, observePhaseTransition } from "../../src/handlers/subagent-stop/advance-phase";
-import { parseSpecArtifactDirectory } from "../../src/core/phase-artifact-paths";
+import { observePhaseTransition } from "../../src/handlers/helpers/phase-end-judgement";
+import { parseSpecArtifactDirectory, projectRootForStateFile } from "../../src/core/phase-artifact-paths";
 import {
   applyPhaseAgentPiResult,
   type TaskGraphStore,
@@ -43,7 +43,7 @@ afterEach(() => {
 const observeTransitionAt = (completedPhase: Phase, state: TaskGraph, baseDir: string) => {
   const parsedSpecDir = parseSpecArtifactDirectory(state.spec_dir);
   return parsedSpecDir.ok
-    ? observePhaseTransition(completedPhase, state, parsedSpecDir.value, baseDir, []).resolution
+    ? observePhaseTransition(completedPhase, state, parsedSpecDir.value, baseDir, { kind: "not-observed" }).resolution
     : ({ kind: "not-ready", reason: parsedSpecDir.message } as const);
 };
 

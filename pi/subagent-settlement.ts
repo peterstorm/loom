@@ -23,8 +23,9 @@ import {
   isPhaseResultEligible,
   notReadyDiagnostic,
   transitionAuthorityMatches,
+  type JudgedPhaseEnd,
   type PhaseTransitionObservation,
-} from "../engine/src/handlers/subagent-stop/advance-phase";
+} from "../engine/src/handlers/helpers/phase-end-judgement";
 import {
   applyReviewResolution,
   reviewResolutionLog,
@@ -167,10 +168,8 @@ function phaseMismatchOutcome(
   );
 }
 
-/** What the shell observed of an eligible phase result before the lock. */
-export type PiPhaseObservation = Readonly<{ updates: PhaseArtifactUpdates; transition: PhaseTransitionObservation }>;
-
-/** The locked phase settlement: re-prepare against the locked graph, then apply only an unchanged, ready observation. */
+/** The locked phase settlement: re-prepare against the locked graph, then apply only an unchanged, ready observation.
+ *  `observed` is what the shell judged before the lock, null when the result was not eligible then. */
 export function reduceLockedPiPhaseResult(
   locked: TaskGraph,
   args: Readonly<{
@@ -179,7 +178,7 @@ export function reduceLockedPiPhaseResult(
     now: string;
     phaseArtifactBaseDir: string;
   }>,
-  observed: PiPhaseObservation | null,
+  observed: JudgedPhaseEnd | null,
 ): LockedReduction<PiResultOutcome> {
   const prepared = preparePiPhaseResult(locked, args.completedPhase, observed?.updates ?? {});
   if (prepared.kind === "mismatch") {

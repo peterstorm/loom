@@ -717,7 +717,10 @@ describe("checkPlanDeclarations: what the end of the architecture phase refuses 
     "- `tests/p.acceptance.test.ts` — AS-002", "**Statement:** s", "",
     "### CT-3: No statement", "", "**Types file:** none", "**No types reason:** a slice", "**Acceptance tests:**",
     "- `tests/q.acceptance.test.ts` — AS-003", "",
-    "## File Structure", "", "**Export bindings:**", "- `src/impl.ts` — CT-9: handle: HandleFn", "",
+    "### CT-4: Well formed", "", "**Types file:** `src/types.ts`", "**Acceptance tests:**",
+    "- `tests/r.acceptance.test.ts` — AS-004", "**Statement:** s", "",
+    "## File Structure", "", "**Export bindings:**", "- `src/impl.ts` — CT-9: handle: HandleFn",
+    "- `src/types.ts` — CT-4: handle: HandleFn", "- `../outside.ts` — CT-4: handle: HandleFn", "- `src/untyped.ts` — CT-1: handle: HandleFn", "",
     "## Lifecycles:", "",
   ].join("\n");
   const deps = depsWith({ "plan.md": BROKEN_PLAN });
@@ -732,7 +735,10 @@ describe("checkPlanDeclarations: what the end of the architecture phase refuses 
     ["a path with two roles", "INV-3 (\"One path, two roles\")"],
     ["a path two contracts freeze", "is frozen by CT-1 and CT-2"],
     ["a malformed contract", "CT-3 (\"No statement\")"],
-    ["an export binding of an undeclared contract", "Export bindings: "],
+    ["an export binding of an undeclared contract", "Export bindings: 'src/impl.ts' is bound to CT-9, which the plan does not declare"],
+    ["an export binding of a frozen path", "Export bindings: 'src/types.ts' is a frozen path of CT-4"],
+    ["an export binding outside the repository", "Export bindings: '../outside.ts' is not a repository-relative path"],
+    ["an export binding of a contract without types", "Export bindings: 'src/untyped.ts' is bound to CT-1, which declares '**Types file:** none'"],
   ])("names %s", (_name, message) => {
     expect(defects.filter((defect) => defect.includes(message))).toHaveLength(1);
   });

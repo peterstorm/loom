@@ -4,7 +4,7 @@ import {
   acceptanceContractsFromPlan,
   acceptanceExpectation,
   classifyReportTestcase,
-  contractBindingErrors,
+  contractRosterErrors,
   contractClaimants,
   contractRole,
   contractWriter,
@@ -147,7 +147,7 @@ describe("redWindowTaskIds — the Tasks a red acceptance suite would fail", () 
   });
 });
 
-describe("contractBindingErrors — the Task graph binds every contract", () => {
+describe("contractRosterErrors — the Task graph binds every contract", () => {
   const view = (id: string, overrides: Partial<ContractBindingTask> = {}): ContractBindingTask =>
     ({ id, file_list: [], spec_anchors: [], depends_on: [], newTestWaiver: null, ...overrides });
   const bound = [
@@ -157,11 +157,11 @@ describe("contractBindingErrors — the Task graph binds every contract", () => 
   ];
 
   it("accepts a graph where every claimant waits for the contract Task, directly or transitively", () => {
-    expect(contractBindingErrors([PLAN_CONTRACT], bound)).toEqual([]);
+    expect(contractRosterErrors([PLAN_CONTRACT], bound)).toEqual([]);
   });
 
   it("names a claimant that does not wait for the contract Task, and a covered Requirement no Task claims", () => {
-    const errors = contractBindingErrors([PLAN_CONTRACT], [bound[0]!, view("T2", { spec_anchors: ["AS-003"] })]);
+    const errors = contractRosterErrors([PLAN_CONTRACT], [bound[0]!, view("T2", { spec_anchors: ["AS-003"] })]);
     expect(errors).toEqual([
       expect.stringContaining("T2 claims AS-003, which CT-1 covers, but does not depend on its contract task T1"),
       expect.stringContaining("AS-004 is decided by CT-1's acceptance tests but no task claims it"),

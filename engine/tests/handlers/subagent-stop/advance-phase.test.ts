@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
-import advancePhaseHandler, {
+import advancePhaseHandler from "../../../src/handlers/subagent-stop/advance-phase";
+import {
   DECOMPOSE_AWAITS_POPULATION,
   applyEligiblePhaseTransition,
   decidePhaseResult,
@@ -9,7 +10,7 @@ import advancePhaseHandler, {
   isPhaseResultEligible,
   observePhaseTransition,
   type PhaseTransitionResolution,
-} from "../../../src/handlers/subagent-stop/advance-phase";
+} from "../../../src/handlers/helpers/phase-end-judgement";
 import { parseSpecArtifactDirectory } from "../../../src/core/phase-artifact-paths";
 import { findFile } from "../../../src/utils/find-file";
 import { PHASE_ORDER, SUBAGENT_DIR } from "../../../src/config";
@@ -223,7 +224,7 @@ const makeTransitionResolver = (baseDir: () => string) =>
   (completedPhase: Phase, state: TaskGraph): PhaseTransitionResolution => {
     const parsedSpecDir = parseSpecArtifactDirectory(state.spec_dir);
     return parsedSpecDir.ok
-      ? observePhaseTransition(completedPhase, state, parsedSpecDir.value, baseDir(), []).resolution
+      ? observePhaseTransition(completedPhase, state, parsedSpecDir.value, baseDir(), { kind: "not-observed" }).resolution
       : { kind: "not-ready", reason: parsedSpecDir.message };
   };
 

@@ -110,10 +110,6 @@ export function contractDeclarationErrors(contracts: readonly PlanContract[]): r
   });
 }
 
-/** Every way the plan's contracts are misdeclared or the Tasks fail to bind them, as operator messages. */
-export const contractBindingErrors = (contracts: readonly PlanContract[], tasks: readonly ContractBindingTask[]): readonly string[] =>
-  Object.freeze([...contractDeclarationErrors(contracts), ...contractRosterErrors(contracts, tasks)]);
-
 /** Every way the Tasks fail to bind the well-formed contracts, as operator messages. */
 export function contractRosterErrors(
   contracts: readonly PlanContract[],

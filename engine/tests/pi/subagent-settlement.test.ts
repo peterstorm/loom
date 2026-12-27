@@ -48,7 +48,7 @@ import {
 import {
   DECOMPOSE_AWAITS_POPULATION,
   observePhaseTransition,
-} from "../../src/handlers/subagent-stop/advance-phase";
+} from "../../src/handlers/helpers/phase-end-judgement";
 import { SPEC_ARTIFACT_ROOT } from "../../src/core/orchestration-records";
 import { parseSpecArtifactDirectory } from "../../src/core/phase-artifact-paths";
 
@@ -523,7 +523,7 @@ describe("reduceLockedPiPhaseResult", () => {
     const specDir = parseSpecArtifactDirectory(SPEC_ARTIFACT_ROOT);
     if (!specDir.ok) throw new Error(specDir.message);
     const baseDir = "/nonexistent-project";
-    const transition = observePhaseTransition("decompose", state, specDir.value, baseDir, []);
+    const transition = observePhaseTransition("decompose", state, specDir.value, baseDir, { kind: "not-observed" });
 
     const reduced = reduceLockedPiPhaseResult(
       state,

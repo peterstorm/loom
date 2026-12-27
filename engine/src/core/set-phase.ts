@@ -1,10 +1,12 @@
 /**
- * The `set-phase` loop-back (issue #50): an operator moves `current_phase` back
- * to an earlier Phase, optionally dropping one Phase's recorded artifact.
+ * The `set-phase` move (issue #50): an operator sets `current_phase` to another
+ * Phase, optionally dropping one Phase's recorded artifact. Back is the
+ * loop-back, always allowed. Forward passes Phases by (`passedPhases`), and the
+ * shell judges the document each of them ends on first (ADR-0202).
  *
  * `execute` is not a target. `populate-task-graph` is the only writer of
  * `execute`, because it installs the approved Tasks in the same locked write
- * (#73); a loop-back that wrote `execute` itself would recreate the
+ * (#73); a move that wrote `execute` itself would recreate the
  * execute-with-no-Tasks graph #50 reported. The parsed request's type
  * excludes `execute`, so no caller can apply that target.
  */
@@ -14,9 +16,9 @@ import type { TaskGraph } from "../types";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 
 /** A Phase `set-phase` may write: every Phase but `execute`. */
-export type LoopBackPhase = Exclude<Phase, "execute">;
+export type SettablePhase = Exclude<Phase, "execute">;
 
-export type SetPhaseRequest = Readonly<{ phase: LoopBackPhase; clearArtifact: Phase | null }>;
+export type SetPhaseRequest = Readonly<{ phase: SettablePhase; clearArtifact: Phase | null }>;
 
 /** Why `set-phase` never writes `execute`, and what installs it instead. */
 export const EXECUTE_IS_POPULATION_ONLY =
@@ -44,7 +46,7 @@ export function parseSetPhaseArgs(args: readonly string[]): DomainResult<SetPhas
 }
 
 /** The Phases a move from `current` to `target` leaves behind as done: none for a loop-back. */
-export const passedPhases = (current: Phase, target: LoopBackPhase): readonly Phase[] =>
+export const passedPhases = (current: Phase, target: SettablePhase): readonly Phase[] =>
   PHASES.slice(PHASES.indexOf(current), PHASES.indexOf(target));
 
 /** The graph at the requested Phase, without the cleared artifact when one is named. */

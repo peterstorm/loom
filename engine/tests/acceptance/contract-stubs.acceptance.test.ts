@@ -16,7 +16,8 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runDispatch } from "../../src/handlers/subagent-stop/dispatch";
-import { UNKEPT_BLOCK_COUNTERS, type StopCheckShellPorts } from "../../src/handlers/subagent-stop/acceptance-stop-check";
+import type { StopCheckShellPorts } from "../../src/handlers/subagent-stop/acceptance-stop-check";
+import { UNKEPT_BLOCK_COUNTERS } from "../../src/handlers/subagent-stop/stop-block-counters";
 import { KEEPS_OPEN_NOWHERE, SPELL_WRITES_AS_GIVEN } from "../fixtures/stop-check-runners";
 import { publishImplementationAttemptSidecar } from "../../src/implementation-attempt-sidecar";
 import {

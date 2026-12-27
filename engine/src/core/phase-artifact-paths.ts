@@ -225,10 +225,10 @@ export function phaseArtifactUpdates(
 ): PhaseArtifactUpdates {
   const spec = writtenPaths
     .map((written) => parsePhaseArtifact(written, specDir, baseDir))
-    .findLast((artifact) => artifact?.kind === "spec");
+    .findLast((artifact) => artifact?.kind === "spec") ?? null;
   const [plan, ...otherPlans] = writtenPlans(writtenPaths, specDir, baseDir);
   return Object.freeze({
-    ...(spec === undefined || spec === null ? {} : { spec_file: spec.path }),
+    ...(spec === null ? {} : { spec_file: spec.path }),
     ...(plan === undefined || otherPlans.length > 0 ? {} : { plan_file: plan }),
   });
 }

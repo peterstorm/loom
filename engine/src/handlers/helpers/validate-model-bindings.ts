@@ -11,10 +11,11 @@
  * `**Export bindings:**` in File Structure are refused by the rules of
  * `validateExportBindings` (FR-002) before population stamps them.
  *
- * What needs no Tasks is judged twice by one function: `checkPlanDeclarations`
- * refuses it at the end of the architecture phase (ADR-0202), where the agent
- * that wrote the plan can still fix it, and `checkPlanModelBindings` again
- * with the roster.
+ * What needs no Tasks is judged twice by one function, `planDeclarationErrors`:
+ * `checkPlanDeclarations` asks it at the end of the architecture phase
+ * (ADR-0202), where the agent that wrote the plan can still fix it, and
+ * `checkPlanModelBindings` asks it again, beside `planRosterErrors`, with the
+ * roster.
  *
  * Pure core (`validateModelBindings`) with filesystem access injected via
  * `ModelBindingDeps`; `checkPlanModelBindings` is the shared fail-closed
@@ -51,7 +52,7 @@ import {
   renderBindingProblem,
 } from "../../core/skeleton/bindings";
 import { parseRuleFile } from "../../linter/loader";
-import type { ExportBindingsDeclaration } from "../../core/skeleton/types";
+import type { BindingProblem, ExportBindingsDeclaration } from "../../core/skeleton/types";
 import { artifactDigestOfBytes } from "../../core/digest";
 import type { ArtifactDigest } from "../../core/orchestration-contract/identity";
 import type { OwnershipProblem, PlanInvariant } from "../../types";
@@ -411,7 +412,7 @@ const invariantTierErrors = (inv: PlanInvariant, deps: ModelBindingDeps): readon
     .with({ status: "ok", tier: "checkable" }, () => ruleFileErrors(inv, deps))
     .exhaustive();
 
-const renderExportBindingProblem = (problem: Parameters<typeof renderBindingProblem>[0]): string =>
+const renderExportBindingProblem = (problem: BindingProblem): string =>
   `Export bindings: ${renderBindingProblem(problem)}`;
 
 /**
