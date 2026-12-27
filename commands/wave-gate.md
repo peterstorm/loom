@@ -67,6 +67,48 @@ one `wave-gate-start-roster` JSON line on stderr. `--fresh-review` narrows
 nothing. If a narrowed Task's derived roster moves after the start, it is
 reviewed in full and a `wave-gate-narrowing-widened` JSON line names it.
 
+**How to run them.** `start`, `resume` and `decide` may run the completion
+suite, which can take an hour. They can outlast one Bash call, so under Claude
+Code run each of the three in the background: the Bash tool's own
+`run_in_background: true`, with both streams sent to files outside the
+repository (a file that changes inside it blocks the suite as a drifted
+workspace). First make a directory for them, in a call of its own:
+
+```bash
+mktemp -d
+```
+
+Then write the path it printed in place of `<output-dir>`, in full: a later
+Bash call has none of the variables of an earlier one.
+
+```bash
+bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration resume \
+  --runs-root ".claude/reviews/wave-gate-runs" \
+  --run "<same-run-id>" \
+  > "<output-dir>/action.json" 2> "<output-dir>/progress.jsonl"
+```
+
+`start` and `decide` take the same two redirections before their `<<'JSON'`.
+Each call replaces the files of the one before it. Wait for the tool's
+completion notice; do not poll, and do not wrap the command in `nohup` or
+`setsid`. Then read the action from the first file. When it is empty, the
+notice tells why. With exit status 1 the call was refused, and the end of the
+second file gives the reason. A call that was stopped, or ended with another
+status, was interrupted: no reason is given, and the second file only shows
+how far it came.
+
+Asked how it goes, read the second file: one JSON line when each check starts
+(`wave-suite-check-started`: its position and time limit) and ends
+(`wave-suite-check-ended`: how, and after how long), and one for a check an
+earlier pass answers (`wave-suite-check-reused`). Under Pi a plain call will do:
+its bash tool has no time limit unless the call names one.
+
+**One at a time.** Never start a second `resume` of a run, or a `decide`, while
+a call on it still runs. Nothing stops the second: both run the suite in the
+same tree and disturb each other. The first to finish decides, so a check that
+failed only because of the other is a rejection for good, and the run has to be
+abandoned.
+
 Execute only the one typed action returned by `start`, `resume`, or `decide`:
 
 - `spawn-batch`: spawn every exact request as

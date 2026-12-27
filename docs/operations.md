@@ -96,7 +96,9 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration decide \
   --runs-root <root> --run <same-child> --request <decision-id>
 ```
 
-`resume` is idempotent. Execute only the returned `spawn-batch`, `await-user`, `blocked`, or `done` action. Do not build request lists, Context Packets, verdict manifests, transcript files, model choices, or result artifacts by hand.
+On a Wave Gate each of the three may run the completion suite and take up to an hour or more. [Following a running suite](verification.md#following-a-running-suite) says how to run them and read their progress, and why a run takes only one of them at a time.
+
+`resume` is idempotent, but not safe beside another call on the same run. Execute only the returned `spawn-batch`, `await-user`, `blocked`, or `done` action. Do not build request lists, Context Packets, verdict manifests, transcript files, model choices, or result artifacts by hand.
 
 The façade also exposes `submit` and `correlate` for transport integration and compatibility. Normal Pi and Claude Code operation records native correlations and captures final bytes automatically, through the same mechanism on both harnesses: every `spawn-batch` (and every `done` with a `result.json`) the façade returns is first published as a **session run binding** — a registry file `<session-id>.orchestration-runs.json` under `LOOM_SUBAGENT_DIR` (default `/tmp/claude-subagents`) naming the run and the request ids it issued, stamped with the harness that owns the session. On Pi the session is `PI_SESSION_ID` (with `PI_CODING_AGENT=true`); on Claude Code it is `CLAUDE_CODE_SESSION_ID` (with `CLAUDECODE=1`), which Claude Code exposes to the main agent's Bash commands. A missing session id under either harness withholds the spawn batch with an error rather than issuing requests nobody could capture. The SessionStart sweep keeps the registry while a run it names is still open, however long the session idles, up to seven days past the one-hour TTL (ADR-0101); after that, `orchestration resume` republishes the binding.
 
