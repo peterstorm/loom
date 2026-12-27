@@ -50,7 +50,7 @@ This is Loom's own manifest, with explicit values for the three optional setting
 | `schemaVersion` | 1, 2 | `1` or `2`. Schema 1 takes only `kind` and `checks` and refuses every optional key below. |
 | `kind` | 1, 2 | Exactly `"loom-verification-manifest"`. |
 | `checks` | 1, 2 | The project's Wave checks; `[]` is allowed. Each check has exactly `id`, `scope` (`"wave"`), `executable`, `args`, `cwd`, `timeoutMs` (an integer from 1 through 86400000) and `report`; in schema 2 it may also have `unaffectedBy` (next row). Duplicate ids and the reserved `loom:` prefix are refused. `report` is `{"kind":"not-required"}`, or `{"kind":"required-file","path":…}` with the path beneath `.loom/completion-reports/`. Two checks may not name the same path, because the later run would replace the earlier one's report; a TaskGraph frozen with such a pair before the rule still loads. A check that critical remediation may select must use `required-file` ([Enrolling a critical-repair check](#enrolling-a-critical-repair-check)). |
-| `checks[].unaffectedBy` | 2 | Optional. A non-empty list of distinct entries naming what cannot affect the check: a repository-relative path (itself and everything beneath it, without a trailing slash) or `*.<suffix>`, for example `["docs", "*.md"]`. The check's last clean pass then answers any later suite of the run's TaskGraph, in whichever Wave Gate run, while the check and every other path are unchanged and its report is still on disk as it was written; the result names the run in `reusedFrom` ([ADR-0194](adr/ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md)). A suite that rejects the check, rejects the acceptance judged from its report, or finds a class-level error in that report forgets the pass, so the next suite runs it. Declare only what the command never reads: a test suite that checks the documentation is affected by it. The files of an Acceptance Contract always count. The key enters the manifest digest only when declared, so a check without it keeps the digest it always had. |
+| `checks[].unaffectedBy` | 2 | Optional. A non-empty list of distinct entries naming what cannot affect the check: a repository-relative path (itself and everything beneath it, without a trailing slash) or `*.<suffix>`, for example `["docs", "*.md"]`. The check's last clean pass then answers any later suite of the run's TaskGraph, in whichever Wave Gate run, while the check and every other path are unchanged and its report is still on disk as it was written; the result names the run in `reusedFrom` ([ADR-0194](adr/ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md)). A suite that rejects the check, rejects acceptance on a failure its report can be behind, or finds a class-level error in that report forgets the pass, so the next suite runs it. Declare only what the command never reads: a test suite that checks the documentation is affected by it. The files of an Acceptance Contract always count. The key enters the manifest digest only when declared, so a check without it keeps the digest it always had. |
 | `acceptanceRunner` | 2 | Optional. The runner of the [Acceptance Stop Check](#acceptance-stop-check-claimants), and of single changed tests in [the Change Gate](#the-change-gate): exactly `executable`, `args`, `cwd`, `timeoutMs` and `report`. |
 | `affectedRunner` | 2 | Optional, same form, but required before any Task may owe red-then-green (see [Population refuses an unprovable roster](#population-refuses-an-unprovable-roster)). The runner of `helper run-tests` (engine-run test evidence), of the [Affected-Test Stop Check](#affected-test-stop-check), of the [Task mutation check](#task-mutation-check) and of [owner verification](#owner-verification-blocks-a-wave-gate)'s mutation runs. |
 | `testFileSuffixes` | 2 | Optional. A non-empty list of distinct suffixes, none containing a path separator. Without it, the freeze records the engine default (`.test.ts`, `.spec.ts`, `.test.tsx`, `.spec.tsx`) as `testFiles: { source: "engine-default", … }`. The same classification decides I6's test and implementation files, the Distill Scope and the files the Task mutation check mutates. A suffix ending in `.java` also freezes the Java test source root, so a Java file under src/test/java that no suffix calls a test is a [Test Support File](#test-files-test-support-files-and-implementation-files). |
@@ -83,7 +83,7 @@ A command with a `required-file` report that ends without a new file at that pat
 | `what is at <path> is not a regular file` | Usually a directory of that name is in the way. Remove it. |
 | `the runner's report <path> is empty` | `helper run-tests` only: the runner opened the file and wrote nothing. |
 
-A Wave check accepts an empty file as its report, unless acceptance tests are judged from it. To correct the command:
+The rest of the message depends on how the command ended. After exit code 0 it says what the command must do. A command that failed may never have come to its report, so its own output is what explains it: the gate and the stop checks then give the exit code or the signal instead, a stop check with the end of the output, and `helper run-tests` prints the output and counts a runner crash. A Wave check accepts an empty file as its report, unless acceptance tests are judged from it. To correct a command that exits 0:
 
 - Its reporter must write to exactly the path under `report`. That path counts from the repository root, but a relative path in `args` counts from `cwd`: with `"cwd": "engine"`, start it with `../`.
 - The runner may need its reporter named as well as the file (`--reporter=junit` for Vitest and Bun).
@@ -104,7 +104,7 @@ A Wave check stopped this way decided nothing ([ADR-0200](adr/ADR-0200-a-check-t
 | `kind` | When | Beside `at`, `runId`, `check` and `position` (`"2 of 4"`) |
 |---|---|---|
 | `wave-suite-check-started` | a check starts | `timeLimitMs`, for a check of the manifest |
-| `wave-suite-check-ended` | it ended | `outcome` and `durationMs`; `note`, when it ended by itself but took nine tenths of its limit or more |
+| `wave-suite-check-ended` | it ended | `outcome` and `durationMs`; `note`, when it exited by itself, not by a signal, but took nine tenths of its limit or more |
 | `wave-suite-check-reused` | a [recorded pass](adr/ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md) answers it, so it does not run | `reusedFrom`, the run that ran it |
 
 <!-- wire-example: none — progress lines the engine writes for a person to follow; no Loom parser reads them -->
@@ -120,6 +120,94 @@ A `note` is the time to [raise the limit](reference/recovery.md#raising-the-time
 Under Claude Code a Bash call ends after at most 10 minutes, so run the three with the tool's `run_in_background: true` and send both streams to files outside the repository; [`/wave-gate`](../commands/wave-gate.md) has the command. A file that changes inside the repository during the suite blocks it as a drifted workspace. Pi's bash tool has no time limit unless the call names one.
 
 **One call per run at a time.** Two suites in one tree disturb each other, so while a call works on a run, a second `start`, `resume`, `decide`, `submit`, `restart` or `abandon` of it is refused at once ([ADR-0201](adr/ADR-0201-one-engine-call-works-on-a-run-at-a-time.md)). The message names the call, its process and since when, and nothing changes. The results of agents that finish meanwhile are still captured. A call that has ended, in whatever way, holds nothing: the next one takes over. The exception is when the engine cannot tell that it has ended, or cannot read its record: the next call is then refused, and the message names the file to remove once you know that no call works on the run. To end a call that hangs, `kill` the process the message names, and the check it was running, which has a process group of its own and goes on without it. Two different runs in one tree, such as a remediation beside a Wave Gate, are not kept apart: do not run them at the same time.
+
+### An isolated check for a timing-bound acceptance test
+
+An acceptance test that asserts on elapsed time ("answers within 50 ms") can fail because the rest of the suite loads the machine. The gate then rejects the Wave, and the next gate runs the suite again. Give such a test a check of its own:
+
+1. Put the timing assertions in an acceptance file that holds nothing else.
+2. Add a check that runs only that file, with its own report path.
+3. Exclude the file from the main check. Otherwise the test still runs under load there, and its failure rejects the Wave whatever the isolated check says.
+4. Declare `unaffectedBy` on both checks. Without it no pass is recorded, and the next gate runs both.
+
+When only the timing-bound test fails, the main check keeps its pass. The next gate on the same files (abandon the rejected run, then start a new one) runs only the isolated check and the checks that declare no `unaffectedBy`. A failure that cannot be traced to one report, such as a due test no report holds, still makes every check with a report run again ([ADR-0194](adr/ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md)).
+
+**Vitest:**
+
+<!-- wire-example: verification-manifest -->
+```json
+{
+  "schemaVersion": 2,
+  "kind": "loom-verification-manifest",
+  "checks": [
+    {
+      "id": "project:tests",
+      "scope": "wave",
+      "executable": "vitest",
+      "args": ["run", "--exclude", "tests/deadline.acceptance.test.ts", "--reporter=junit", "--outputFile=.loom/completion-reports/tests.junit.xml"],
+      "cwd": ".",
+      "timeoutMs": 900000,
+      "report": { "kind": "required-file", "path": ".loom/completion-reports/tests.junit.xml" },
+      "unaffectedBy": ["docs"]
+    },
+    {
+      "id": "project:timing",
+      "scope": "wave",
+      "executable": "vitest",
+      "args": ["run", "tests/deadline.acceptance.test.ts", "--reporter=junit", "--outputFile=.loom/completion-reports/timing.junit.xml"],
+      "cwd": ".",
+      "timeoutMs": 60000,
+      "report": { "kind": "required-file", "path": ".loom/completion-reports/timing.junit.xml" },
+      "unaffectedBy": ["docs"]
+    }
+  ]
+}
+```
+
+**Bun:** the same two checks with `"executable": "bun"` and these arguments. Bun does not create the report's directory, but Loom does ([When a report is missing](#when-a-report-is-missing)).
+
+<!-- wire-example: none — two argument lists of a check, not a whole manifest -->
+```json
+["test", "--path-ignore-patterns", "tests/deadline.acceptance.test.ts", "--reporter=junit", "--reporter-outfile=.loom/completion-reports/tests.junit.xml"]
+["test", "./tests/deadline.acceptance.test.ts", "--reporter=junit", "--reporter-outfile=.loom/completion-reports/timing.junit.xml"]
+```
+
+**Maven:** tag the class with JUnit's `@Tag("timing")`. Surefire has no command-line property for its report directory, so let the `pom.xml` take it from one of your own (here `loom.reports`, with a default under `<properties>`). The second setting writes a test's `@DisplayName` to the report, which is where the requirement id stands:
+
+```xml
+<configuration>
+  <reportsDirectory>${project.basedir}/.loom/completion-reports/${loom.reports}</reportsDirectory>
+  <statelessTestsetReporter implementation="org.apache.maven.plugin.surefire.extensions.junit5.JUnit5Xml30StatelessReporter">
+    <usePhrasedTestCaseMethodName>true</usePhrasedTestCaseMethodName>
+  </statelessTestsetReporter>
+</configuration>
+```
+
+Add `-DexcludedGroups=timing` to the arguments of the main check. Surefire writes one report per class, so a main check that merges them into one file keeps doing that. The isolated check has one class, whose own report will do:
+
+<!-- wire-example: none — one check of a manifest, not a whole one -->
+```json
+{
+  "id": "project:timing",
+  "scope": "wave",
+  "executable": "mvn",
+  "args": ["-B", "test", "-Dgroups=timing", "-Dloom.reports=timing"],
+  "cwd": ".",
+  "timeoutMs": 300000,
+  "report": { "kind": "required-file", "path": ".loom/completion-reports/timing/TEST-com.acme.DeadlineAcceptanceTest.xml" },
+  "unaffectedBy": ["docs"]
+}
+```
+
+What this solves: the test no longer competes with the other tests of its own suite, because checks run one after another, and its failure no longer costs the whole suite again. What it does not solve:
+
+- **Other work on the machine.** Another session or build still slows the test down.
+- **The checks before it.** Checks run in the order of their ids, so the isolated check often starts on a machine that was busy a moment ago, and a process an earlier check left behind still runs.
+- **A defect that shows only in company.** A test that is too slow only while others run beside it now passes. If the limit must hold under load, write a test that makes that load itself.
+- **The stop checks.** They can still run the file together with other tests.
+- **A limit that is too tight.** A test that also fails alone needs a wider limit or a faster implementation, not another gate.
+
+The manifest is frozen at population, so the split takes effect with the next TaskGraph.
 
 ### Memory
 

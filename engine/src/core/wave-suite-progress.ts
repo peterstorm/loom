@@ -73,7 +73,8 @@ const LITTLE_ROOM = 0.9;
 
 /** That a check's time limit leaves it little room, while there is still time to raise it; undefined when it has room, or did not end by itself. */
 function roomNote(end: SuiteCheckEnd, durationMs: number, timeLimitMs: number | undefined): string | undefined {
-  if (timeLimitMs === undefined || end.kind !== "observed" || end.timedOut || durationMs < timeLimitMs * LITTLE_ROOM) return undefined;
+  if (timeLimitMs === undefined || end.kind !== "observed" || end.timedOut || end.signal !== null) return undefined;
+  if (durationMs < timeLimitMs * LITTLE_ROOM) return undefined;
   return `took ${durationMs} ms of its limit of ${timeLimitMs} ms, so a busier machine may stop it: the user can raise the limit ` +
     "for the Waves after this one (raise-time-limit, docs/reference/recovery.md)";
 }

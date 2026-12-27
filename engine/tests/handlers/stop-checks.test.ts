@@ -160,7 +160,8 @@ type Run =
   | Readonly<{ kind: "mocha-report"; cases: readonly Testcase[] }>
   | Readonly<{ kind: "timed-out" }>
   | Readonly<{ kind: "killed" }>
-  | Readonly<{ kind: "no-report" }>
+  /** Exits 1 by default. */
+  | Readonly<{ kind: "no-report"; exitCode?: number }>
   | Readonly<{ kind: "unreadable-report"; message: string }>
   | Readonly<{ kind: "start-failed" }>
   | Readonly<{ kind: "did-not-complete" }>
@@ -233,7 +234,7 @@ function fakePorts(root: ReturnType<typeof repositoryRoot>, options: FakeOptions
         case "killed":
           return runnerResult(command, junit([failing("src/partial.test.ts", "partial")]), { signal: "SIGTERM" });
         case "no-report":
-          return runnerResult(command, null);
+          return runnerResult(command, null, { exitCode: run.exitCode });
         case "unreadable-report":
           return parsedRun({ checkId: command.checkId, scope: "wave", outcome: {
             kind: "observed", ...CLEAN_EXIT, report: { kind: "unreadable", path: AFFECTED_REPORT, message: run.message },
@@ -833,11 +834,28 @@ describe("runStopChecks: what a stop leaves open (ADR-0171)", () => {
   });
 
   it("keeps each check that did not decide, with its reason and none of its note's framing", async () => {
-    const { calls } = await kept({ acceptance: { kind: "no-report" }, affected: { kind: "killed" } });
+    const { calls } = await kept({ acceptance: { kind: "no-report", exitCode: 0 }, affected: { kind: "killed" } });
+    const missing = describeMissingReport({ kind: "missing", path: ACCEPTANCE_REPORT }, { exitCode: 0, signal: null });
     expect(calls).toEqual([[
-      { check: "acceptance", standing: undecided(`the runner produced no report (${describeMissingReport({ path: ACCEPTANCE_REPORT })})`) },
+      { check: "acceptance", standing: undecided(`the runner produced no report (${missing})`) },
       { check: "affected", standing: undecided("the affected runner was killed (SIGTERM)") },
     ]]);
+  });
+
+  it("sends a check whose runner failed without a report to the runner's output, and shows how it ends", async () => {
+    const { calls } = await kept({ acceptance: { kind: "no-report", exitCode: 2 }, affected: { kind: "no-report", exitCode: 3 } });
+    const why = (path: string, exitCode: number, check: StopCheckName) =>
+      `no new report is at ${path}; the command ended with exit code ${exitCode}, and its own output explains it; stdout ends: ${check} runner stdout`;
+    expect(calls).toEqual([[
+      { check: "acceptance", standing: undecided(`the runner produced no report (${why(ACCEPTANCE_REPORT, 2, "acceptance")})`) },
+      { check: "affected", standing: undecided(`${AFFECTED_NOTE_TEXT["no-readable-report"]} (${why(AFFECTED_REPORT, 3, "affected")})`) },
+    ]]);
+  });
+
+  it("gives an affected runner that exits 0 without a report the path it must write, and no output", async () => {
+    const { calls } = await kept({ ...PASSES, affected: { kind: "no-report", exitCode: 0 } });
+    const missing = describeMissingReport({ kind: "missing", path: AFFECTED_REPORT }, { exitCode: 0, signal: null });
+    expect(calls).toEqual([[{ check: "affected", standing: undecided(`${AFFECTED_NOTE_TEXT["no-readable-report"]} (${missing})`) }]]);
   });
 
   it("keeps nothing for a check that had nothing to answer, though the stop notes it", async () => {

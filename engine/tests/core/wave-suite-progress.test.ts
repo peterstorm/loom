@@ -106,8 +106,10 @@ describe("a progress line", () => {
     expect(noteOf(slow(), observed, 562_499)).toBeUndefined();
   });
 
-  it("says nothing of room when the limit stopped the check, when it has no outcome, or when it has no limit", () => {
+  it("says nothing of room when the limit or a signal stopped the check, when it has no outcome, or when it has no limit", () => {
     expect(noteOf(slow(), { ...observed, exitCode: null, timedOut: true, signal: "SIGTERM" }, 625_100)).toBeUndefined();
+    expect(noteOf(slow(), { ...observed, exitCode: 1, timedOut: true }, 625_100)).toBeUndefined();
+    expect(noteOf(slow(), { ...observed, exitCode: null, signal: "SIGKILL" }, 618_000)).toBeUndefined();
     expect(noteOf(slow(), { kind: "no-outcome", reason: "memory-exhausted" }, 625_000)).toBeUndefined();
     expect(noteOf(stepsOf([]).lint, observed, 625_000)).toBeUndefined();
   });

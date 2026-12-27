@@ -10,8 +10,11 @@ import { match } from "ts-pattern";
 const FOUND_INSTEAD = Object.freeze(["nothing", "stale-file", "not-a-file"] as const);
 export type FoundInstead = (typeof FOUND_INSTEAD)[number];
 
-/** A report path without a new report. `found` is absent in a result an earlier engine recorded, which did not say. */
-export type MissingReport = Readonly<{ path: string; found?: FoundInstead }>;
+/** A report path without a new report. `found` is absent in a result or an event an earlier engine recorded, which did not say. */
+export type MissingReport = Readonly<{ kind: "missing"; path: string; found?: FoundInstead }>;
+
+/** How the command's process ended: null for what it did not end by, both null when that was not observed. */
+export type CommandEnd = Readonly<{ exitCode: number | null; signal: string | null }>;
 
 export const parseFoundInstead = (raw: unknown): FoundInstead | null => FOUND_INSTEAD.find((found) => found === raw) ?? null;
 
@@ -28,4 +31,11 @@ export const missingReportFact = ({ path, found }: MissingReport): string =>
 export const REPORT_REMEDY = "the command must write its report to exactly that path, which counts from the repository root and not from the " +
   "command's `cwd`; Loom creates the directory; see docs/verification.md, \"When a report is missing\"";
 
-export const describeMissingReport = (missing: MissingReport): string => `${missingReportFact(missing)}; ${REPORT_REMEDY}`;
+/** What to look at: the report's path only after a clean exit, because a command that failed may never have come to its report. */
+function whatToDo({ exitCode, signal }: CommandEnd): string {
+  if (signal !== null) return `the command was ended by ${signal}, and its own output explains it`;
+  if (exitCode === null) return "how the command ended was not observed";
+  return exitCode === 0 ? REPORT_REMEDY : `the command ended with exit code ${exitCode}, and its own output explains it`;
+}
+
+export const describeMissingReport = (missing: MissingReport, end: CommandEnd): string => `${missingReportFact(missing)}; ${whatToDo(end)}`;

@@ -104,7 +104,7 @@ import {
   type RecordBlockCause,
 } from "../../core/open-stop-checks";
 import type { CompletionReportOutcome } from "../../core/completion-suite";
-import { describeMissingReport } from "../../core/missing-report";
+import { describeMissingReport, type CommandEnd } from "../../core/missing-report";
 import type { ImplementationAuthorityDigest } from "../../core/implementation-completion";
 import { TASK_RECORD_CHECK_OFF, type TaskRecordStopVerdict, type TaskRecordUnavailable } from "../../core/task-record";
 import { changedFilesAtStop, NO_CHANGED_FILES } from "../../core/changed-files";
@@ -262,8 +262,16 @@ type OnAffected = Extract<AffectedPlan, { kind: "on" }>;
 
 const IDLE: CheckResult = Object.freeze({ kind: "idle" });
 const tail = (text: string): string => text.length <= OUTPUT_TAIL_CHARS ? text : `…${text.slice(-OUTPUT_TAIL_CHARS)}`;
-const runnerOutput = (run: Extract<CompletionCheckRunnerResult, { ok: true }>): string =>
+
+/** A run the runner observed to its end, with its output. */
+type FinishedRun = Extract<CompletionCheckRunnerResult, { ok: true }>;
+
+const runnerOutput = (run: FinishedRun): string =>
   tail([run.value.diagnostics.stdoutTail, run.value.diagnostics.stderrTail].filter((part) => part.trim() !== "").join("\n"));
+
+/** How each stream of the runner's output ends, for a note. */
+const streamEnds = ({ value: { diagnostics } }: FinishedRun): readonly string[] =>
+  outputEnds({ stdout: diagnostics.stdoutTail, stderr: diagnostics.stderrTail });
 
 const acceptanceNote = (taskId: string, why: string): CheckResult => Object.freeze({
   kind: "undecided",
@@ -419,10 +427,11 @@ function readBack(ports: StopCheckShellPorts, root: AttemptRepositoryRoot, repor
   return sha256Bytes(bytes) === report.digest ? { ok: true, bytes } : { ok: false, reason: "the report changed after the runner produced it" };
 }
 
-/** Why a finished run has no report to judge, and what to do when it wrote none. */
-const noReportDetail = (report: Exclude<CompletionReportOutcome, { readonly kind: "produced" }>): string =>
+/** Why a finished run has no report to judge. One that wrote none is told what to correct after a clean exit, and otherwise how its output ends. */
+const noReportDetail = (report: Exclude<CompletionReportOutcome, { readonly kind: "produced" }>, end: CommandEnd, run: FinishedRun): string =>
   match(report)
-    .with({ kind: "missing" }, describeMissingReport)
+    .with({ kind: "missing" }, (missing) =>
+      [describeMissingReport(missing, end), ...(end.exitCode === 0 ? [] : streamEnds(run))].join("; "))
     .with({ kind: "unreadable" }, ({ path, message }) => `${path} could not be read: ${message}`)
     .with({ kind: "not-required" }, ({ kind }) => kind)
     .exhaustive();
@@ -436,7 +445,7 @@ async function runAcceptance(taskId: string, plan: OnAcceptance, root: AttemptRe
   // A report a killed runner left behind is partial: its absent testcases say nothing about the agent.
   if (outcome.timedOut) return note("the runner timed out");
   if (outcome.signal !== null) return note(`the runner was killed by ${outcome.signal}`);
-  if (outcome.report.kind !== "produced") return note(`the runner produced no report (${noReportDetail(outcome.report)})`);
+  if (outcome.report.kind !== "produced") return note(`the runner produced no report (${noReportDetail(outcome.report, outcome, run)})`);
   const read = readBack(ports, root, outcome.report);
   if (!read.ok) return note(read.reason);
   const verdict = judgeStopCheck(plan.check, outcome.report.digest, parseJunitTestcasesUnder(read.bytes, root));
@@ -464,7 +473,7 @@ async function runAffected(
   // A killed runner's report is partial, so it is never judged.
   if (outcome.timedOut) return note("timed-out", `${plan.command.timeoutMs} ms`);
   if (outcome.signal !== null) return note("killed", outcome.signal);
-  if (outcome.report.kind !== "produced") return note("no-readable-report", noReportDetail(outcome.report));
+  if (outcome.report.kind !== "produced") return note("no-readable-report", noReportDetail(outcome.report, outcome, run));
   const read = readBack(ports, root, outcome.report);
   if (!read.ok) return note("no-readable-report", read.reason);
   const verdict = judgeFinishedRun(outcome.exitCode, parseJunitTestcasesUnder(read.bytes, root), expectation, stubbed);
@@ -478,10 +487,8 @@ async function runAffected(
       });
     case "unobservable":
       return note("no-readable-report", verdict.reason);
-    case "failed-exit": {
-      const { stdoutTail: stdout, stderrTail: stderr } = run.value.diagnostics;
-      return note("failed-exit", [`exit code ${String(verdict.exitCode)}`, ...outputEnds({ stdout, stderr })].join("; "));
-    }
+    case "failed-exit":
+      return note("failed-exit", [`exit code ${String(verdict.exitCode)}`, ...streamEnds(run)].join("; "));
     case "failing": {
       const output = runnerOutput(run);
       const attribution = Object.freeze({ declared: [...declared, ...affectedRunnerFiles(plan.command.cwd, plan.selections)], repositoryRoot: root });

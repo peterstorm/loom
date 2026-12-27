@@ -685,7 +685,7 @@ describe("modern Wave completion suite shell", () => {
 
   it("says of a missing report what is at its path and what to do, also when the stored result answers", async () => {
     const f = fixture("missing-report");
-    const report = describeMissingReport({ path: ".loom/completion-reports/result.txt", found: "nothing" });
+    const report = describeMissingReport({ kind: "missing", path: ".loom/completion-reports/result.txt", found: "nothing" }, { exitCode: 0, signal: null });
     const blocked = { ok: false, error: { diagnostic: {
       message: `Wave completion suite rejected: missing-report\n  - project:completion: ${report}`,
     } } };
