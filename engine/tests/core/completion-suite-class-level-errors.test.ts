@@ -24,7 +24,6 @@ import {
   rejectionFailures,
   withClassLevelErrors,
   type ClassLevelErrorFailure,
-  type CompletionSemanticFailure,
   type OwnerUndecidedFailure,
   type RejectedCompletionSuite,
 } from "../../src/core/completion-suite";
@@ -45,7 +44,7 @@ const READER_IT_LINE = "dk.secondbrand.alertbridge.infra.oracle.HibertableProces
   "org.testcontainers.containers.ContainerLaunchException: Container startup failed for image gvenzl/oracle-free:23-slim-faststart";
 
 const classLevel: ClassLevelErrorFailure = { kind: "class-level-error", checkId: MAVEN, errors: [READER_IT] };
-const nonZeroExit: CompletionSemanticFailure = { kind: "non-zero-exit", checkId: MAVEN, exitCode: 1 };
+const nonZeroExit = { kind: "non-zero-exit", checkId: MAVEN, exitCode: 1 } as const;
 const ownerUndecided: OwnerUndecidedFailure = {
   kind: "owner-verification-infrastructure",
   checkId: OTHER,
@@ -60,10 +59,11 @@ const REJECTIONS: Readonly<Record<RejectedCompletionSuite["cause"], RejectedComp
     infrastructureFailures: [{ kind: "incomplete-process-observation", checkId: OTHER }],
     ownerUndecided: null,
     semanticFailures: [nonZeroExit],
-    acceptance: { kind: "unjudged", suspects: [MAVEN] },
+    acceptance: "unjudged",
+    suspects: [MAVEN],
   },
   "owner-undecided": { kind: "rejected", cause: "owner-undecided", ownerUndecided },
-  semantic: { kind: "rejected", cause: "semantic", semanticFailures: [nonZeroExit], ownerUndecided: null },
+  semantic: { kind: "rejected", cause: "semantic", semanticFailures: [nonZeroExit], ownerUndecided: null, suspects: [OTHER] },
 };
 
 describe("classLevelErrorsOf", () => {
@@ -94,7 +94,8 @@ describe("withClassLevelErrors", () => {
       infrastructureFailures: [classLevel],
       ownerUndecided: null,
       semanticFailures: [nonZeroExit],
-      acceptance: { kind: "judged" },
+      acceptance: "judged",
+      suspects: [OTHER],
     });
     expect(publicationSlotOf(REJECTIONS.semantic)).toBe("result-slot");
     expect(publicationSlotOf(reclassified)).toBe("none");
@@ -106,7 +107,8 @@ describe("withClassLevelErrors", () => {
       cause: "infrastructure",
       infrastructureFailures: [{ kind: "incomplete-process-observation" }, classLevel],
       semanticFailures: [nonZeroExit],
-      acceptance: { kind: "unjudged", suspects: [MAVEN] },
+      acceptance: "unjudged",
+      suspects: [MAVEN],
     });
     expect(withClassLevelErrors(REJECTIONS["owner-undecided"], [classLevel])).toEqual({
       kind: "rejected",
@@ -114,7 +116,8 @@ describe("withClassLevelErrors", () => {
       infrastructureFailures: [classLevel],
       ownerUndecided,
       semanticFailures: [],
-      acceptance: { kind: "judged" },
+      acceptance: "judged",
+      suspects: [],
     });
   });
 

@@ -118,29 +118,24 @@ export type JudgedSuite = Readonly<{
 }>;
 
 /**
- * Whether acceptance counts against the report a check produced: an acceptance
- * rejection is against every report, whichever check it names. Where acceptance
- * was not judged, a suspect's report could reject the Wave on the next run
- * without the check being run again (ADR-0200).
+ * Whether `rejection` counts against a check. A result that was not the
+ * authorized one is no evidence for any check. Acceptance counts against the
+ * checks whose report its failure can come from, not the one it is reported
+ * against. That holds before it is judged too: such a report could reject the
+ * Wave on the next run without the check being run again (ADR-0200).
  */
-function acceptanceCountsAgainst(rejection: RejectedCompletionSuite, checkId: CompletionCheckId): boolean {
-  return rejection.cause === "infrastructure" && rejection.acceptance.kind === "unjudged"
-    ? rejection.acceptance.suspects.includes(checkId)
-    : rejectionFailures(rejection).semantic.some(({ kind }) => kind === "acceptance-rejected");
-}
-
-/** Whether `rejection` counts against a check. A result that was not the authorized one is no evidence for any check. */
-function rejectionCountsAgainst(rejection: RejectedCompletionSuite, checkId: CompletionCheckId, report: PassingReport): boolean {
-  const { authority, infrastructure, semantic } = rejectionFailures(rejection);
-  return authority.length > 0 ||
-    [...infrastructure, ...semantic].some((failure) => failure.checkId === checkId) ||
-    (report.kind === "produced" && acceptanceCountsAgainst(rejection, checkId));
+function rejectionCountsAgainst(rejection: RejectedCompletionSuite, checkId: CompletionCheckId): boolean {
+  if (rejection.cause === "authority") return true;
+  const { infrastructure, semantic } = rejectionFailures(rejection);
+  const suspects = rejection.cause === "owner-undecided" ? [] : rejection.suspects;
+  return suspects.includes(checkId) ||
+    [...infrastructure, ...semantic].some((failure) => failure.kind !== "acceptance-rejected" && failure.checkId === checkId);
 }
 
 /** Whether the suite holds something against a check: its rejection, or a class-level error in the check's report. */
-const isHeldAgainst = ({ evaluation, classLevel }: JudgedSuite, checkId: CompletionCheckId, report: PassingReport): boolean =>
+const isHeldAgainst = ({ evaluation, classLevel }: JudgedSuite, checkId: CompletionCheckId): boolean =>
   classLevel.some((failure) => failure.checkId === checkId) ||
-  (evaluation.kind === "rejected" && rejectionCountsAgainst(evaluation, checkId, report));
+  (evaluation.kind === "rejected" && rejectionCountsAgainst(evaluation, checkId));
 
 /**
  * The passes that hold after `suite`: one for each reusable check that passed
@@ -153,7 +148,7 @@ export function passesAfter(suite: JudgedSuite): readonly CompletionCheckPass[] 
     if (result === undefined) return [];
     const { outcome } = result;
     const runId = "reusedFrom" in result ? result.reusedFrom : suite.runId;
-    if (!isCleanPass(outcome) || isHeldAgainst(suite, check.checkId, outcome.report)) return [];
+    if (!isCleanPass(outcome) || isHeldAgainst(suite, check.checkId)) return [];
     return [freeze({ checkId: check.checkId, checkDigest: completionCheckDigest(check), inputDigest, runId, report: outcome.report })];
   }));
 }
