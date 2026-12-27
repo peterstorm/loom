@@ -18,6 +18,7 @@ import { reopeningNeedsOf, type RecordedReopenNeeds, type RescopeNeeds } from ".
 import { recordedReclaimOf, type RecordedReclaim } from "./reclaim-reason";
 import { receiptFaultOf } from "./attempt-fault";
 import { environmentEscalationCount } from "./environment-block-cap";
+import type { OrchestrationRunId } from "./orchestration-contract";
 import type { Task, TaskAddedEdit, TaskGraph, TaskWithdrawnEdit } from "../types";
 
 /**
@@ -195,18 +196,19 @@ const rosterEdits = (graph: TaskGraph): readonly (TaskAddedEdit | TaskWithdrawnE
  * The distinct runs of `wave` an operator abandoned: those whose review
  * authority was retired, by a fresh start among others (loom#529), those an
  * older graph names only in an audit, and a tombstone nothing has replaced. A
- * run the Spec trace migration retired has a list of its own and counts there.
+ * run that counts as retired is left out: the Spec trace migration records the
+ * run it retires in both lists.
  */
-function abandonedRuns(graph: TaskGraph, wave: number): ReadonlySet<string> {
-  const migrated = new Set<string>((graph.spec_trace_wave_gate_retirements ?? []).map(({ runId }) => runId));
+function abandonedRuns(graph: TaskGraph, wave: number): ReadonlySet<OrchestrationRunId> {
+  const retired = new Set([...(graph.orphaned_wave_gate_history ?? []), ...(graph.spec_trace_wave_gate_retirements ?? [])].map(({ runId }) => runId));
   const active = graph.active_wave_gate;
   const audits = [...(graph.task_reopening_history ?? []), ...(graph.forward_fix_history ?? []), ...rosterEdits(graph)];
   return new Set([
     ...(graph.retired_wave_review_runs ?? [])
-      .flatMap((run) => (run.wave === wave && run.retirement === "abandoned" && !migrated.has(run.runId) ? [run.runId] : [])),
+      .flatMap((run) => (run.wave === wave && run.retirement === "abandoned" ? [run.runId] : [])),
     ...audits.flatMap((audit) => (audit.wave === wave && audit.abandonedRunId !== null ? [audit.abandonedRunId] : [])),
     ...(active !== undefined && active.wave === wave && active.terminalOutcome?.kind === "terminal-abandoned" ? [active.runId] : []),
-  ]);
+  ].filter((runId) => !retired.has(runId)));
 }
 
 /** The standing advisory decisions recorded in `wave`, by kind: the latest per advisory counts once, and one a reopening ended not at all. */

@@ -27,7 +27,7 @@ import { sha256Hex } from "../../src/core/digest";
 import { renderRetroStatus, renderWaveDigest, retroStatusReport } from "../../src/core/retro-status";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import { retroRecordEntry } from "../../src/core/retro-record";
-import type { RetroRecord, RetroScope, Task, TaskGraph } from "../../src/types";
+import type { RetroRecord, RetroScope, Task, TaskGraph, TaskReopeningAudit } from "../../src/types";
 import { implementationEscalatedTaskFields } from "../fixtures/implementation-escalation";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
@@ -59,6 +59,12 @@ function graph(overrides: Readonly<Record<string, unknown>> = {}, tasks?: readon
 
 const writtenRetro = (scope: RetroScope): RetroRecord =>
   value(retroRecordEntry({ kind: "retro-recorded", scope, path: ".claude/retros/retro.md", digest: "a".repeat(64) }));
+
+/** The audit of T1's reopening in Wave 2 that retired the abandoned run `runId`. */
+const reopeningOfT1 = (runId: string): TaskReopeningAudit => ({
+  schemaVersion: 1, kind: "implemented-tasks-reopened", wave: 2, reason: "finding",
+  abandonedRunId: value(parseOrchestrationRunId(runId)), ...value(reopenedTaskIds([value(parseTaskId("T1"))], [])),
+});
 
 const waveRetro = (wave: number): RetroRecord => writtenRetro({ kind: "wave", wave });
 
@@ -100,7 +106,7 @@ describe("retroFacts", () => {
     const t1 = value(parseTaskId("T1"));
     const state: TaskGraph = {
       ...base,
-      task_reopening_history: [{ schemaVersion: 1, kind: "implemented-tasks-reopened", wave: 2, reason: "finding", abandonedRunId: runId, ...value(reopenedTaskIds([t1], [])) }],
+      task_reopening_history: [reopeningOfT1(runId)],
       forward_fix_history: [{ schemaVersion: 1, kind: "forward-fix-added", wave: 2, fixTaskId: t1, heldTaskIds: [value(parseTaskId("T2"))], sealedPaths: ["src/t3.ts"], reason: "breach", abandonedRunId: runId }],
     };
     const digest = waveFriction(state, 2);
@@ -133,12 +139,19 @@ describe("retroFacts", () => {
     });
 
     it("counts one a reopening names too once", () => {
-      const runId = value(parseOrchestrationRunId("w2-gate-1"));
-      const state: TaskGraph = {
-        ...restarted(graph(), runId),
-        task_reopening_history: [{ schemaVersion: 1, kind: "implemented-tasks-reopened", wave: 2, reason: "finding", abandonedRunId: runId, ...value(reopenedTaskIds([value(parseTaskId("T1"))], [])) }],
-      };
+      const state: TaskGraph = { ...restarted(graph(), "w2-gate-1"), task_reopening_history: [reopeningOfT1("w2-gate-1")] };
       expect(waveFriction(state, 2).gateRuns.abandoned).toBe(1);
+    });
+
+    it("counts one an older graph names only in an audit, in its own Wave", () => {
+      const state: TaskGraph = { ...graph(), task_reopening_history: [reopeningOfT1("w2-gate-1")] };
+      expect(waveFriction(state, 2).gateRuns.abandoned).toBe(1);
+      expect(waveFriction(state, 1).gateRuns.abandoned).toBe(0);
+    });
+
+    it("does not count a gate that still runs", () => {
+      const live = activeWaveGateFixture({ runId: "w2-gate-1", wave: 2, authorityDigest: "a".repeat(64) });
+      expect(waveFriction({ ...graph(), active_wave_gate: live }, 2).gateRuns.abandoned).toBe(0);
     });
 
     it("leaves out a completed run whose Wave was reopened, which is no abandonment", () => {
@@ -146,16 +159,26 @@ describe("retroFacts", () => {
       expect(waveFriction(reopened, 2).gateRuns).toEqual({ completed: 0, retired: 0, abandoned: 0 });
     });
 
-    it("counts one the Spec trace migration retired as retired only", () => {
+    it("counts one in a list of retired runs as retired only", () => {
       const { runId, wave, authorityDigest, revision } = abandonedGate("w2-gate-1");
+      const twice = restarted(restarted(graph(), "w2-gate-1"), "w2-gate-2");
       const migrated: TaskGraph = {
-        ...restarted(restarted(graph(), "w2-gate-1"), "w2-gate-2"),
+        ...twice,
         spec_trace_wave_gate_retirements: [{
           schemaVersion: 1, kind: "spec-trace-wave-gate-retirement", runId, wave, authorityDigest, revision,
           runsRoot: "/runs", reason: "migrated", supersededBy: null,
         }],
       };
       expect(waveFriction(migrated, 2).gateRuns).toEqual({ completed: 0, retired: 1, abandoned: 1 });
+      const orphaned: TaskGraph = {
+        ...twice,
+        orphaned_wave_gate_history: [{
+          schemaVersion: 1, kind: "orphaned-wave-gate-retirement", runId, wave, authorityDigest, revision,
+          runsRoot: "/runs", runDirectory: "/runs/w2-gate-1", reason: "authoritative-run-directory-missing",
+          replacementRunId: value(parseOrchestrationRunId("w2-gate-3")), replacementAuthorityDigest: authorityDigest,
+        }],
+      };
+      expect(waveFriction(orphaned, 2).gateRuns).toEqual({ completed: 0, retired: 1, abandoned: 1 });
     });
   });
 
