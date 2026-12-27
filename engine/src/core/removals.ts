@@ -355,8 +355,10 @@ declare const IN_SCOPE: unique symbol;
 export type RemovalSources = Readonly<{ scope: RemovalReadScope; texts: ReadonlyMap<string, string>; [IN_SCOPE]: true }>;
 
 /** The sources of `scope` among the `texts` read for it, which may hold files that only another rule needed. */
-export const removalSources = (scope: RemovalReadScope, texts: ReadonlyMap<string, string>): RemovalSources =>
-  Object.freeze({ scope, texts: new Map([...texts].filter(([path]) => isRemovalSource(scope, path))) }) as RemovalSources;
+export function removalSources(scope: RemovalReadScope, texts: ReadonlyMap<string, string>): RemovalSources {
+  const inScope: ReadonlyMap<string, string> = new Map([...texts].filter(([path]) => isRemovalSource(scope, path)));
+  return Object.freeze({ scope, texts: inScope }) as RemovalSources;
+}
 
 /** The sources of `scope`. It needs the text of each file the scope names, and nothing when it names none. */
 export const removalQuestion = (scope: RemovalReadScope): RepositoryQuestion<RemovalSources> => ({
