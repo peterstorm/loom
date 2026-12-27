@@ -27,9 +27,6 @@ export const NO_BLOCKS_ISSUED: StopCheckBlockCount = Object.freeze({ kind: "coun
 
 type BlockCounterName = StopCheckName | "phase-end";
 
-const errnoCode = (error: unknown): unknown =>
-  typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
-
 /** Each counter has its own file, so the caps are independent. */
 function counterPath(counter: BlockCounterName, agentKey: string): string {
   return join(subagentDir(), `${agentKey.replace(/[^A-Za-z0-9._-]/g, "_")}.${counter}-stop-check.json`);
@@ -41,7 +38,7 @@ function readBlocks(counter: BlockCounterName, agentKey: string): StopCheckBlock
   try {
     text = readFileSync(path, "utf8");
   } catch (error) {
-    return errnoCode(error) === "ENOENT"
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
       ? NO_BLOCKS_ISSUED
       : { kind: "unreadable", reason: `${path}: ${describeCause(error)}` };
   }

@@ -1,5 +1,5 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { canonicalSpecBeside } from "../fixtures/spec-index-fixture";
@@ -13,6 +13,8 @@ import {
   validateModelBindings,
   checkPlanDeclarations,
   checkPlanModelBindings,
+  modelBindingDepsAt,
+  productionModelBindingDeps,
   type ModelBindingDeps,
   type PlanBindingDeps,
 } from "../../src/handlers/helpers/validate-model-bindings";
@@ -182,7 +184,10 @@ describe("validateModelBindings", () => {
   describe("pipeline", () => {
     it("rejects a Pipeline section with no AuthoredDag path", () => {
       const models: PlanModels = { ...NO_MODELS, pipeline: { dagFile: null, declaredNodes: [] } };
-      expectError(validateModelBindings(models, [], NO_FILES), "AuthoredDag");
+      // The section's own defect, never the read of a file it does not name.
+      expect(errorsOf(validateModelBindings(models, [], NO_FILES))).toEqual([
+        expect.stringContaining("Pipeline section declares no '**AuthoredDag:**' path"),
+      ]);
     });
 
     it("rejects a missing AuthoredDag file", () => {
@@ -198,9 +203,9 @@ describe("validateModelBindings", () => {
       expect(errorsOf(result).some((e) => e.length > "Pipeline: AuthoredDag file 'x.json' is not valid JSON:".length + 3)).toBe(true);
     });
 
-    it("rejects an AuthoredDag without a nodes array", () => {
+    it.each([{ name: "p" }, null, 7, []])("rejects the AuthoredDag %j: it has no nodes array", (dag) => {
       const models: PlanModels = { ...NO_MODELS, pipeline: { dagFile: "x.json", declaredNodes: [] } };
-      expectError(validateModelBindings(models, [], depsWith({ "x.json": JSON.stringify({ name: "p" }) })), "'nodes' array");
+      expectError(validateModelBindings(models, [], depsWith({ "x.json": JSON.stringify(dag) })), "'nodes' array");
     });
 
     it("accepts a structurally sound AuthoredDag (deep validation is fugue's)", () => {
@@ -239,6 +244,9 @@ describe("validateModelBindings", () => {
 
     it.each([
       [{ nodes: ["fetch"] }, "nodes[0] must be an object"],
+      [{ nodes: [null] }, "nodes[0] must be an object"],
+      [{ nodes: [["fetch"]] }, "nodes[0] must be an object"],
+      [{ nodes: [{ id: "  " }] }, "nodes[0].id must be a non-empty string"],
       [{ nodes: [{ kind: "fetch" }] }, "nodes[0].id"],
       [{ nodes: [{ id: " fetch " }] }, "surrounding whitespace"],
       [{ nodes: [{ id: "fetch" }, { id: "fetch" }] }, "duplicates 'fetch'"],
@@ -765,6 +773,31 @@ describe("checkPlanDeclarations: what the end of the architecture phase refuses 
 
   it("refuses a plan it cannot read", () => {
     expect(checkPlanDeclarations("gone.md", NO_FILES)).toEqual([expect.stringContaining("cannot read plan_file 'gone.md': ENOENT")]);
+  });
+});
+
+describe("the filesystem adapter of the binding check", () => {
+  let root: string;
+  beforeEach(() => {
+    root = canonicalTempDir("loom-binding-deps-");
+    writeFileSync(join(root, "plan.md"), "# Plán\n");
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  // One adapter, two bases: the project that owns the TaskGraph, and the directory a helper runs in.
+  it.each<readonly [string, () => PlanBindingDeps, (name: string) => string]>([
+    ["against its base", () => modelBindingDepsAt(root), (name) => name],
+    ["as given", () => productionModelBindingDeps, (name) => join(root, name)],
+  ])("reads a declared path %s: its text, its bytes, its presence, and why it could not", (_name, depsOf, at) => {
+    const deps = depsOf();
+    expect(deps.readFile(at("plan.md"))).toEqual({ ok: true, content: "# Plán\n" });
+    const plan = deps.readPlan(at("plan.md"));
+    expect(plan.ok && Buffer.from(plan.bytes).toString("utf-8")).toBe("# Plán\n");
+    expect(deps.pathPresence(at("plan.md"))).toEqual({ kind: "present" });
+    const refused = { ok: false, error: expect.stringMatching(/^ENOENT: .*gone\.md/u) };
+    expect(deps.readFile(at("gone.md"))).toEqual(refused);
+    expect(deps.readPlan(at("gone.md"))).toEqual(refused);
+    expect(deps.pathPresence(at("gone.md"))).toEqual({ kind: "absent" });
   });
 });
 
