@@ -36,12 +36,21 @@ export type RunCallRefusal =
   | Readonly<{ kind: "running"; holder: RunCall }>
   | Readonly<{ kind: "unobservable"; holder: RunCall; reason: string }>
   | Readonly<{ kind: "unreadable"; reason: string }>
-  /** The record could not be read or written at all. */
+  /** The run could not be locked, or the record not written. */
   | Readonly<{ kind: "unavailable"; reason: string }>;
 
-/** `after` is the call that ended without giving the run back, when there was one. */
+/**
+ * Why a call may take the run: nobody has it, the call that had it is gone, or
+ * it is `abandon`, which goes ahead (`forced-…`) where that cannot be told.
+ */
+export type RunCallTake =
+  | Readonly<{ kind: "free" }>
+  | Readonly<{ kind: "holder-exited"; holder: RunCall }>
+  | Readonly<{ kind: "forced-past-unobservable"; holder: RunCall; reason: string }>
+  | Readonly<{ kind: "forced-past-unreadable"; reason: string }>;
+
 export type RunCallDecision =
-  | Readonly<{ kind: "take"; after: RunCall | null }>
+  | Readonly<{ kind: "take"; why: RunCallTake }>
   | Readonly<{ kind: "refuse"; refusal: RunCallRefusal }>;
 
 export const renderRunCall = ({ operation, host, startedAtMs }: RunCall): string =>
@@ -71,7 +80,7 @@ export function parseRunCall(text: string): DomainResult<RunCall | null, string>
   return success(Object.freeze({ operation, host, startedAtMs }));
 }
 
-const take = (after: RunCall | null): RunCallDecision => ({ kind: "take", after });
+const take = (why: RunCallTake): RunCallDecision => ({ kind: "take", why });
 
 /**
  * Whether `operation` may take the run. Only a holder known to be gone gives
@@ -80,22 +89,39 @@ const take = (after: RunCall | null): RunCallDecision => ({ kind: "take", after 
  * so that a run can always be ended: only a holder known to run stops it.
  */
 export function decideRunCall(operation: RunCallOperation, observed: RunCallObservation): RunCallDecision {
-  const unsure = (holder: RunCall | null, refusal: RunCallRefusal): RunCallDecision =>
-    operation === "abandon" ? take(holder) : { kind: "refuse", refusal };
+  const unsure = (forced: RunCallTake, refusal: RunCallRefusal): RunCallDecision =>
+    operation === "abandon" ? take(forced) : { kind: "refuse", refusal };
   return match(observed)
     .returnType<RunCallDecision>()
-    .with({ kind: "none" }, () => take(null))
-    .with({ kind: "unreadable" }, ({ reason }) => unsure(null, { kind: "unreadable", reason }))
-    .with({ kind: "recorded", process: { kind: "exited" } }, ({ call }) => take(call))
+    .with({ kind: "none" }, () => take({ kind: "free" }))
+    .with({ kind: "unreadable" }, ({ reason }) => unsure({ kind: "forced-past-unreadable", reason }, { kind: "unreadable", reason }))
+    .with({ kind: "recorded", process: { kind: "exited" } }, ({ call }) => take({ kind: "holder-exited", holder: call }))
     .with({ kind: "recorded", process: { kind: "running" } }, ({ call }) => ({ kind: "refuse", refusal: { kind: "running", holder: call } }))
     .with({ kind: "recorded", process: { kind: "unobservable" } }, ({ call, process: { reason } }) =>
-      unsure(call, { kind: "unobservable", holder: call, reason }))
+      unsure({ kind: "forced-past-unobservable", holder: call, reason }, { kind: "unobservable", holder: call, reason }))
+    .exhaustive();
+}
+
+const sinceIso = ({ startedAtMs }: RunCall): string => new Date(startedAtMs).toISOString();
+
+/** What the operator is told of a run taken from another call; null when nobody had it. */
+export function runCallTakeNotice(runId: string, why: RunCallTake): object | null {
+  const named = (holder: RunCall) => ({ operation: holder.operation, pid: holder.host.pid, since: sinceIso(holder) });
+  return match(why)
+    .returnType<object | null>()
+    .with({ kind: "free" }, () => null)
+    .with({ kind: "holder-exited" }, ({ holder }) => ({ kind: "run-call-taken-over", runId, ...named(holder),
+      note: "that call ended without finishing; a check it started may still run" }))
+    .with({ kind: "forced-past-unobservable" }, ({ holder, reason }) => ({ kind: "run-call-forced", runId, ...named(holder), reason,
+      note: "whether that call has ended cannot be told; it may still be working on the run" }))
+    .with({ kind: "forced-past-unreadable" }, ({ reason }) => ({ kind: "run-call-forced", runId, reason,
+      note: "the record of the call that has the run cannot be read; a call may still be working on the run" }))
     .exhaustive();
 }
 
 /** A call in words: its operation, its process and since when. */
-export const describeRunCall = ({ operation, host, startedAtMs }: RunCall): string =>
-  `\`${operation}\` (process ${host.pid}, since ${new Date(startedAtMs).toISOString()})`;
+const describeRunCall = (call: RunCall): string =>
+  `\`${call.operation}\` (process ${call.host.pid}, since ${sinceIso(call)})`;
 
 /** The refusal in words, with the way out. `record` is the path of the record. */
 export function describeRunCallRefusal(runId: string, refusal: RunCallRefusal, record: string): string {

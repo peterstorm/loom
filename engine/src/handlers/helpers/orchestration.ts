@@ -179,8 +179,7 @@ import {
   observeCurrentWaveCompletionResult,
   observeCurrentWaveWorkspace,
 } from "./wave-completion-suite";
-import { describeRunCallRefusal, type RunCallOperation } from "../../core/run-call";
-import { claimRunCall, runCallRecordPath } from "../../orchestration/run-call";
+import { abandonedRunRefusal, asTheRunsOneCall, type Claimed } from "./one-run-call";
 import { createRunDirectory, inspectRunDirectoryEntry, openRegisteredRunDirectory, openRunDirectory, type RunAbandonment, type RunDirHandle } from "../../orchestration/run-directory-handle";
 import {
   deriveRunInspection,
@@ -941,43 +940,8 @@ function bindLiveRun(
 ): Readonly<{ ok: true; value: RunBinding }> | HookResult {
   const bound = bindRun(args, bind);
   if (!isBound(bound)) return bound;
-  const abandonment = bound.value.handle.readAbandonment();
-  if (!abandonment.ok) return { kind: "error", message: abandonment.error.message };
-  if (abandonment.value === null) return bound;
-  const { supersededBy, reason } = abandonment.value;
-  const [label, next] = supersededBy === null
-    ? ["not superseded", "start a fresh run with a new --run id: a run replays the results it recorded, so an engine fix never re-judges them"]
-    : [`superseded by ${supersededBy}`, `advance ${supersededBy}, which replaced it`];
-  return {
-    kind: "error",
-    message: `run ${bound.value.handle.runId} was abandoned (${label}): ${reason}. \`inspect\` still reads its evidence; ${next}`,
-  };
-}
-
-/**
- * Do `work` on a run as the one call that has it, or refuse because another
- * call does (loom#539, ADR-0201). A record that cannot be removed afterwards
- * is said on stderr and changes no answer: it stops nobody once this process
- * has ended.
- */
-async function asTheRunsOneCall(handle: RunDirHandle, operation: RunCallOperation, work: () => Promise<HookResult>): Promise<HookResult> {
-  const { runId, runDirectory } = handle;
-  const held = await claimRunCall(runDirectory, operation);
-  if (!held.ok) {
-    return { kind: "error", message: describeRunCallRefusal(runId, held.error, runCallRecordPath(runDirectory)) };
-  }
-  const { after, release } = held.value;
-  if (after !== null) {
-    process.stderr.write(`${JSON.stringify({ kind: "run-call-taken-over", runId, operation: after.operation, pid: after.host.pid,
-      since: new Date(after.startedAtMs).toISOString(), note: "that call ended without finishing; a check it started may still run" })}\n`);
-  }
-  try {
-    return await work();
-  } finally {
-    await release().catch((cause: unknown) => {
-      process.stderr.write(`${JSON.stringify({ kind: "run-call-not-released", runId, reason: describeCause(cause) })}\n`);
-    });
-  }
+  const abandoned = abandonedRunRefusal(bound.value.handle);
+  return abandoned === null ? bound : { kind: "error", message: abandoned };
 }
 
 // ---------------------------------------------------------------------------
@@ -1268,11 +1232,10 @@ async function abandonOperation(args: readonly string[]): Promise<HookResult> {
     }
     supersededBy = inspected.value.reference.runId;
   }
-  const { handle } = bound.value;
-  return asTheRunsOneCall(handle, "abandon", () => abandonBoundRun(handle, { supersededBy, reason }));
+  return asTheRunsOneCall(bound.value, "abandon", (run) => abandonBoundRun(run, { supersededBy, reason }));
 }
 
-async function abandonBoundRun(handle: RunDirHandle, input: Parameters<RunDirHandle["abandonRun"]>[0]): Promise<HookResult> {
+async function abandonBoundRun({ handle }: Claimed<RunBinding>, input: Parameters<RunDirHandle["abandonRun"]>[0]): Promise<HookResult> {
   const abandoned = await handle.abandonRun(input);
   if (!abandoned.ok) return { kind: "error", message: abandoned.error.message };
   process.stdout.write(`${JSON.stringify(abandoned.value, null, 2)}\n`);
@@ -1558,8 +1521,7 @@ async function driveCreatedRun(
 ): Promise<HookResult> {
   const bound = bindLiveRun(args, createRunDirectory);
   if (!isBound(bound)) return bound;
-  const { handle } = bound.value;
-  return asTheRunsOneCall(handle, "start", async () => emitDriven(handle, await drive(handle), emission, repository));
+  return asTheRunsOneCall(bound.value, "start", async ({ handle }) => emitDriven(handle, await drive(handle), emission, repository));
 }
 
 /** Emit the action a driven run stopped at, or say why it could not be driven. */
@@ -1722,8 +1684,8 @@ async function recoverOrphanOperation(args: readonly string[], emission: Emissio
   const next = createRunDirectory(runsRoot, nextRunDirectory);
   if (!next.ok) return { kind: "error", message: `cannot bind replacement run directory: ${next.error.message}` };
   const expected = { runId, wave: Number(waveRaw), authorityDigest };
-  return asTheRunsOneCall(next.value, "recover-orphan", async () =>
-    emitDriven(next.value, await recoverOrphanedWaveGateFacade(runsRoot, expected, next.value), emission));
+  return asTheRunsOneCall({ handle: next.value }, "recover-orphan", async ({ handle }) =>
+    emitDriven(handle, await recoverOrphanedWaveGateFacade(runsRoot, expected, handle), emission));
 }
 
 async function restartOperation(args: readonly string[], emission: Emission): Promise<HookResult> {
@@ -1734,12 +1696,16 @@ async function restartOperation(args: readonly string[], emission: Emission): Pr
   if (runsRoot === null || nextRunDirectory === null) {
     return { kind: "error", message: "restart requires --runs-root, --run, and --new-run" };
   }
-  const { handle } = previous.value;
-  return asTheRunsOneCall(handle, "restart", () => restartInto(handle, runsRoot, nextRunDirectory, emission));
+  return asTheRunsOneCall(previous.value, "restart", (run) => restartInto(run, runsRoot, nextRunDirectory, emission));
 }
 
-/** Replace `previous`, which this call has, by the run `nextRunDirectory` names, and drive that one as its one call too. */
-async function restartInto(previous: RunDirHandle, runsRoot: string, nextRunDirectory: string, emission: Emission): Promise<HookResult> {
+/** Replace `previous` by the run `nextRunDirectory` names, and drive that one as its one call too. */
+async function restartInto(
+  { handle: previous }: Claimed<RunBinding>,
+  runsRoot: string,
+  nextRunDirectory: string,
+  emission: Emission,
+): Promise<HookResult> {
   const next = createRunDirectory(runsRoot, nextRunDirectory);
   if (!next.ok) return { kind: "error", message: `cannot bind replacement run directory: ${next.error.message}` };
   const stored = previous.readProgramRegistration();
@@ -1755,7 +1721,7 @@ async function restartInto(previous: RunDirHandle, runsRoot: string, nextRunDire
   const drive = async (): Promise<HookResult> =>
     emitDriven(next.value, await restartWaveGateFacade(previous, next.value, registration), emission);
   // This call already has `previous`, and the driver refuses a restart into the run itself.
-  return next.value.runId === previous.runId ? drive() : asTheRunsOneCall(next.value, "restart", drive);
+  return next.value.runId === previous.runId ? drive() : asTheRunsOneCall({ handle: next.value }, "restart", drive);
 }
 
 /**
@@ -1800,11 +1766,10 @@ async function resumeOperation(args: readonly string[], emission: Emission): Pro
   if (!repository.ok) return repository.result;
   const bound = bindLiveRun(args);
   if (!isBound(bound)) return bound;
-  const { handle } = bound.value;
-  return asTheRunsOneCall(handle, "resume", () => resumeBoundRun(handle, emission, repository.root));
+  return asTheRunsOneCall(bound.value, "resume", (run) => resumeBoundRun(run, emission, repository.root));
 }
 
-async function resumeBoundRun(handle: RunDirHandle, emission: Emission, repository: string): Promise<HookResult> {
+async function resumeBoundRun({ handle }: Claimed<RunBinding>, emission: Emission, repository: string): Promise<HookResult> {
   const authority = handle.readAuthority();
   if (!authority.ok) return { kind: "error", message: authority.error.message };
   const stored = handle.readProgramRegistration(STANDALONE_LINEAGE_LIMITS.retainedBytes);
@@ -2002,7 +1967,7 @@ function bindSubmission(args: readonly string[]): SubmissionBindingResult {
 type CapturedSubmission = Readonly<{ semanticRaw: string; artifact: unknown; alreadyCaptured: boolean }>;
 
 async function captureSubmission(
-  binding: SubmissionBinding,
+  binding: Claimed<SubmissionBinding>,
   stdin: string,
 ): Promise<Readonly<{ ok: true; value: CapturedSubmission }> | Readonly<{ ok: false; result: HookResult }>> {
   const attempts = binding.handle.readCapturedAttempts();
@@ -2027,24 +1992,21 @@ async function captureSubmission(
     : { ok: false, result: { kind: "error", message: "transcript capture reconciled to the wrong receipt kind" } };
 }
 
-async function dispatchSubmission(binding: SubmissionBinding, capture: CapturedSubmission, emission: Emission): Promise<HookResult> {
+async function dispatchSubmission(binding: Claimed<SubmissionBinding>, capture: CapturedSubmission, emission: Emission): Promise<HookResult> {
   const { target, handle, requestId, reserved } = binding;
   const reportCaptured = (): HookResult => printed(emission.output, capture.alreadyCaptured
     ? { kind: "already-captured", requestId, slotId: reserved.slotId, attempt: reserved.attempt }
     : { kind: "captured", requestId, artifact: capture.artifact });
   if (target.kind === "unregistered") return reportCaptured();
   return match(target.program)
-    .with({ kind: "standalone-review" }, async (program): Promise<HookResult> => {
-      const driven = await resumeStandaloneFacade(handle, program);
-      return driven.ok ? emitRunAction(handle, driven.action, emission) : { kind: "error", message: driven.message };
-    })
+    .with({ kind: "standalone-review" }, async (program): Promise<HookResult> =>
+      emitDriven(handle, await resumeStandaloneFacade(handle, program), emission))
     .with({ kind: "wave-gate" }, async (program): Promise<HookResult> => {
       if (reserved.program === "wave-gate") {
         const applied = await applyWaveFacadeSubmission(handle, reserved, capture.semanticRaw);
         if (!applied.ok) return { kind: "error", message: applied.message };
       }
-      const driven = await resumeWaveGateFacade(handle, program);
-      return driven.ok ? emitRunAction(handle, driven.action, emission) : { kind: "error", message: driven.message };
+      return emitDriven(handle, await resumeWaveGateFacade(handle, program), emission);
     })
     .with({ kind: "remediation" }, reportCaptured)
     .exhaustive();
@@ -2074,7 +2036,7 @@ function submittedToolOutputs(args: readonly string[]): Readonly<{ ok: true; val
 }
 
 /** Record the submitted attempt's read-coverage observation before its transcript, when the Run requires one. */
-async function recordSubmittedReadCoverage(binding: SubmissionBinding, toolOutputs: readonly string[] | null): Promise<string | null> {
+async function recordSubmittedReadCoverage(binding: Claimed<SubmissionBinding>, toolOutputs: readonly string[] | null): Promise<string | null> {
   if (binding.target.kind !== "registered" || binding.target.program.kind !== "standalone-review" ||
       binding.reserved.program !== "standalone-review") return null;
   const attempts = binding.handle.readCapturedAttempts();
@@ -2092,10 +2054,10 @@ async function submitOperation(stdin: string, args: readonly string[], emission:
   if (!binding.ok) return binding.result;
   const toolOutputs = submittedToolOutputs(args);
   if (!toolOutputs.ok) return { kind: "error", message: toolOutputs.message };
-  return asTheRunsOneCall(binding.value.handle, "submit", () => submitBound(binding.value, toolOutputs.value, stdin, emission));
+  return asTheRunsOneCall(binding.value, "submit", (claimed) => submitBound(claimed, toolOutputs.value, stdin, emission));
 }
 
-async function submitBound(binding: SubmissionBinding, toolOutputs: readonly string[] | null, stdin: string, emission: Emission): Promise<HookResult> {
+async function submitBound(binding: Claimed<SubmissionBinding>, toolOutputs: readonly string[] | null, stdin: string, emission: Emission): Promise<HookResult> {
   const coverage = await recordSubmittedReadCoverage(binding, toolOutputs);
   if (coverage !== null) return { kind: "error", message: coverage };
   const captured = await captureSubmission(binding, stdin);
@@ -2192,10 +2154,10 @@ function waveDecisionAuthority(binding: DecisionBinding):
 async function decideOperation(stdin: string, args: readonly string[], emission: Emission): Promise<HookResult> {
   const binding = bindDecision(args);
   if (!binding.ok) return binding.result;
-  return asTheRunsOneCall(binding.value.handle, "decide", () => decideBoundRun(stdin, binding.value, emission));
+  return asTheRunsOneCall(binding.value, "decide", (claimed) => decideBoundRun(stdin, claimed, emission));
 }
 
-async function decideBoundRun(stdin: string, binding: DecisionBinding, emission: Emission): Promise<HookResult> {
+async function decideBoundRun(stdin: string, binding: Claimed<DecisionBinding>, emission: Emission): Promise<HookResult> {
   const authority = waveDecisionAuthority(binding);
   if (!authority.ok) return authority.result;
   const decision = parseUserDecision(stdin, binding.registration === null ? "unregistered-run" : "wave-gate");
@@ -2213,10 +2175,7 @@ async function decideBoundRun(stdin: string, binding: DecisionBinding, emission:
     dedupKey: `decision:${createHash("sha256").update(decisionId).digest("hex")}`,
     recordedAtMs: Date.now(), event: { kind: "user-decision-recorded", decisionId, decision: decision.value },
   });
-  if (registration !== null) {
-    const driven = await resumeWaveGateFacade(handle, registration);
-    return driven.ok ? emitRunAction(handle, driven.action, emission) : { kind: "error", message: driven.message };
-  }
+  if (registration !== null) return emitDriven(handle, await resumeWaveGateFacade(handle, registration), emission);
   return printed(emission.output, { kind: "decision-recorded", decisionId });
 }
 

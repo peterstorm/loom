@@ -10,7 +10,7 @@
  * Layout:
  *   authority.json                     immutable run/roster/root authority
  *   abandoned.json                     immutable operator retirement marker
- *   call.json                          the engine call driving the run, only while it does (ADR-0201)
+ *   call.json                          the engine call driving the run; a crash leaves it behind (ADR-0201)
  *   program.json                       immutable registered program input
  *   checkpoint.json                    atomic projection, not primary history
  *   events/<sequence>-<dedup>.json     immutable domain events

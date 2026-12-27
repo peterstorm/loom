@@ -21,7 +21,8 @@ which makes a second one easy to start.
 
 ## Decision
 - **The record** is `call.json`: the operation, the process (pid and start time) and when it started. It is read and
-  replaced under the short lock `call.lock`, and removed when the call ends.
+  replaced under the short lock `call.lock`, and removed when the call ends. A call that crashes or is killed leaves it
+  behind, for the next call to take over.
 - **Who takes the run:** `start` (once its Run Directory is claimed), `resume`, `decide`, `submit`, `restart` (both runs),
   `recover-orphan` (the new run) and `abandon`, for every program. `submit` is one of them because it drives the run on.
 - **Who does not:** the harness hooks that capture an agent's result, `correlate`, the reads (`status`, `inspect`), and the
@@ -29,16 +30,24 @@ which makes a second one easy to start.
   while a call runs, and their results must not be lost.
 - **A second call is refused at once.** The message names the operation, the process and since when, and says how to
   end that call. Nothing of the run is changed.
-- **A holder that is gone never blocks.** The next call takes the run over and says so on stderr
+- **A holder known to be gone never blocks.** The next call takes the run over and says so on stderr
   (`run-call-taken-over`), because a check the lost call started may still run.
-- **When it cannot be told** whether the holder runs, or the record cannot be read, the call is refused. A person can look
-  and remove the record in a minute, and a second suite can cost the run. A record without content is what a power loss
-  leaves, and counts as none.
+- **When it cannot be told** whether the holder runs, the call is refused, even if that holder has in fact ended. The same
+  holds for a record that cannot be read, for whatever reason: no permission, a read error, a symlink or a directory in its
+  place, too long, not a record. The message names the file, which a person can remove in a minute, and a second suite can
+  cost the run. A record without content is what a power loss leaves, and counts as none.
 - **`abandon`** is refused only while the holder is known to run: an abandoned run must not go on publishing or
-  committing. The message gives the `kill` command. When the holder cannot be told, `abandon` goes ahead, so a run can
-  always be ended.
-- **A Run Directory that takes no new file, or is gone,** is worked on without a record, and gives the errors it gave
-  before. Nothing could be stored in it either.
+  committing. The message gives the `kill` command. Where that cannot be told, `abandon` goes ahead, so that such a run
+  can still be ended, and says on stderr that a call may still be working on it (`run-call-forced`).
+- **An abandonment is looked for twice,** when the run is bound and again once it is taken, by every operation but
+  `abandon`. So a run abandoned in between is not advanced.
+- **Without a record.** Some Run Directories take no new file: this process has no permission to write there, the
+  filesystem is read-only, or the directory is gone. Nothing could be stored there either, so the call goes on without a
+  record, says so on stderr (`run-call-unrecorded`), and only reads or fails by itself. No lock can be made there, so a
+  record that is there is read without one, and decides as it does elsewhere: a running holder still refuses the call.
+  `abandon` also goes on without a record when it cannot replace one that nobody can read.
+- **Everything else refuses,** `abandon` included: a full disk, or a lock that cannot be taken in a directory that does
+  take files.
 
 ## Consequences
 - An older engine ignores the record. It reads a run that has one as before, with one exception: it does not accept a

@@ -7,6 +7,7 @@
  * with the same pid the way a roster entry's is (`machine/host-process.ts`).
  */
 
+import { accessSync, constants } from "node:fs";
 import { join } from "node:path";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 import {
@@ -15,15 +16,17 @@ import {
   renderRunCall,
   RUN_CALL_FILE,
   RUN_CALL_LOCK,
-  type RunCall,
   type RunCallObservation,
   type RunCallOperation,
   type RunCallRefusal,
+  type RunCallTake,
 } from "../core/run-call";
 import type { HostIdentity, HostProcessObservation } from "../core/roster-liveness";
 import { currentHostIdentity, observeHostProcess } from "../machine/host-process";
 import { describeCause } from "../utils/describe-cause";
 import {
+  closeAnchoredDirectory,
+  openDirectoryNoFollow,
   readDirectoryFileNoFollow,
   removeDirectoryFileNoFollow,
   withAnchoredDirectoryLock,
@@ -43,8 +46,13 @@ const PROCESS_PORTS: RunCallPorts = Object.freeze({
   observe: (host: HostIdentity) => observeHostProcess(host),
 });
 
-/** A run this call has. `after` is the call that ended without giving it back, when there was one. */
-export type HeldRun = Readonly<{ after: RunCall | null; release: () => Promise<void> }>;
+/**
+ * A run this call may work on, and why it could take it. `unrecorded` is a run
+ * that could not take this call's record (`reason`), so no other call sees it.
+ */
+export type HeldRun =
+  | Readonly<{ kind: "recorded"; why: RunCallTake; release: () => Promise<void> }>
+  | Readonly<{ kind: "unrecorded"; why: RunCallTake; reason: string }>;
 
 /** The most a call record can need. */
 const RECORD_LIMIT = 4_096;
@@ -64,23 +72,46 @@ function recordText(directory: AnchoredDirectory): string | null {
   }
 }
 
-function observeCall(directory: AnchoredDirectory, ports: RunCallPorts): RunCallObservation {
+/** What `observe` found. Only a missing directory means that there is no record: any other failure may hide a live call. */
+function orUnreadable(observe: () => RunCallObservation): RunCallObservation {
+  try {
+    return observe();
+  } catch (cause) {
+    return refusedWith(cause, "ENOENT") ? { kind: "none" } : { kind: "unreadable", reason: describeCause(cause) };
+  }
+}
+
+const observeCall = (directory: AnchoredDirectory, ports: RunCallPorts): RunCallObservation => orUnreadable(() => {
   const text = recordText(directory);
   const parsed = text === null ? success(null) : parseRunCall(text);
   if (!parsed.ok) return { kind: "unreadable", reason: parsed.error };
   return parsed.value === null
     ? { kind: "none" }
     : { kind: "recorded", call: parsed.value, process: ports.observe(parsed.value.host) };
-}
+});
+
+const observeCallWithoutLock = (runDirectory: string, ports: RunCallPorts): RunCallObservation => orUnreadable(() => {
+  const directory = openDirectoryNoFollow(runDirectory);
+  try {
+    return observeCall(directory, ports);
+  } finally {
+    closeAnchoredDirectory(directory);
+  }
+});
 
 /**
- * A Run Directory that takes no new file, or is gone. No call can record a
- * result there either, so the operation goes on without the record and fails,
- * or only reads, as it would have without it.
+ * Why no new file can be made in the Run Directory: this process may not write
+ * there, the filesystem is read-only, or the directory is gone. Null for
+ * everything else, a full disk included.
  */
-const takesNoRecord = (cause: unknown): boolean => refusedWith(cause, "EACCES", "EPERM", "EROFS", "ENOENT");
-
-const WITHOUT_RECORD: HeldRun = Object.freeze({ after: null, release: async () => {} });
+function whyItTakesNoFile(runDirectory: string): string | null {
+  try {
+    accessSync(runDirectory, constants.W_OK | constants.X_OK);
+    return null;
+  } catch (cause) {
+    return refusedWith(cause, "EACCES", "EPERM", "EROFS", "ENOENT") ? describeCause(cause) : null;
+  }
+}
 
 /** Take the run for `operation`, or say which call has it. A refusal leaves the run as it was. */
 export async function claimRunCall(
@@ -92,13 +123,39 @@ export async function claimRunCall(
   try {
     return await withAnchoredDirectoryLock(runDirectory, RUN_CALL_LOCK, (directory): DomainResult<HeldRun, RunCallRefusal> => {
       const decision = decideRunCall(operation, observeCall(directory, ports));
-      if (decision.kind === "refuse") return failure(decision.refusal);
-      writeDirectoryFileAtomicNoFollow(directory, RUN_CALL_FILE, record);
-      return success(Object.freeze({ after: decision.after, release: () => releaseRunCall(runDirectory, record) }));
+      return decision.kind === "refuse"
+        ? failure(decision.refusal)
+        : success(recordCall(directory, decision.why, record, () => releaseRunCall(runDirectory, record)));
     });
   } catch (cause) {
-    return takesNoRecord(cause) ? success(WITHOUT_RECORD) : failure({ kind: "unavailable", reason: describeCause(cause) });
+    const reason = whyItTakesNoFile(runDirectory);
+    return reason === null
+      ? failure({ kind: "unavailable", reason: describeCause(cause) })
+      : claimWithoutRecord(operation, observeCallWithoutLock(runDirectory, ports), reason);
   }
+}
+
+/** Put this call on record. Past a record nobody can read, which may be impossible to replace, it goes on without. */
+function recordCall(directory: AnchoredDirectory, why: RunCallTake, record: string, release: () => Promise<void>): HeldRun {
+  try {
+    writeDirectoryFileAtomicNoFollow(directory, RUN_CALL_FILE, record);
+    return Object.freeze({ kind: "recorded", why, release });
+  } catch (cause) {
+    if (why.kind !== "forced-past-unreadable") throw cause;
+    return Object.freeze({ kind: "unrecorded", why, reason: describeCause(cause) });
+  }
+}
+
+/**
+ * A Run Directory that takes no file takes no lock either, so its record is
+ * read without one. No result can be stored there: the operation only reads,
+ * or fails by itself.
+ */
+function claimWithoutRecord(operation: RunCallOperation, observed: RunCallObservation, reason: string): DomainResult<HeldRun, RunCallRefusal> {
+  const decision = decideRunCall(operation, observed);
+  return decision.kind === "refuse"
+    ? failure(decision.refusal)
+    : success(Object.freeze({ kind: "unrecorded", why: decision.why, reason }));
 }
 
 /** Remove the record, unless it is no longer this call's. */

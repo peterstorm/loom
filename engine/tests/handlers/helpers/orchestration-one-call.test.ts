@@ -2,15 +2,17 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseAgentRequestAuthority } from "../../../src/core/orchestration-contract";
-import { renderRunCall, type RunCall } from "../../../src/core/run-call";
+import { renderRunCall, RUN_CALL_LOCK, type RunCall } from "../../../src/core/run-call";
 import { orchestrationHandler } from "../../../src/handlers/helpers/orchestration";
 import { currentHostIdentity } from "../../../src/machine/host-process";
 import { buildContextPacket, encodeByteSection } from "../../../src/orchestration/context-packets";
 import { runCallRecordPath } from "../../../src/orchestration/run-call";
 import { createRunDirectory, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
 import { resolveEmissionEnvironment } from "../../../src/utils/emission-environment";
+import { withAnchoredDirectoryLock } from "../../../src/utils/no-follow-fs";
 import { agentRequestAuthority } from "../../fixtures/agent-request-authority";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { EMPTY_TREE } from "../../fixtures/facade-parent";
@@ -58,17 +60,24 @@ const occupy = (runId: string, by: RunCall = LIVE()): void => {
   writeFileSync(runCallRecordPath(join(root, runId)), renderRunCall(by));
 };
 
+/** What is said on stderr from now on, one entry per write. */
+function stderrLines(): readonly string[] {
+  const said: string[] = [];
+  vi.spyOn(process.stderr, "write").mockImplementation((text) => { said.push(String(text)); return true; });
+  return said;
+}
+
 function everyByte(directory: string): Readonly<Record<string, string>> {
   return Object.fromEntries(readdirSync(directory, { recursive: true, encoding: "utf8" }).sort()
     .map((name) => [name, statSync(join(directory, name)).isDirectory() ? "directory" : readFileSync(join(directory, name), "base64")]));
 }
 
-async function reserveRequest(): Promise<void> {
+async function reserveRequest(program: "wave-gate" | "standalone-review" = "wave-gate"): Promise<void> {
   const section = value(encodeByteSection("one-call-fixture", "one call"));
   const packet = value(buildContextPacket({ requestId: REQUEST.requestId, role: REQUEST.role, requiredSkill: "none",
     outputContract: "raw capture", fixedContext: [section], variableContext: [] }));
   value(await run.publishContext(packet));
-  value(await run.reserveRequest(value(parseAgentRequestAuthority({ ...REQUEST, contextDigest: packet.digest }))));
+  value(await run.reserveRequest(value(parseAgentRequestAuthority({ ...REQUEST, program, contextDigest: packet.digest }))));
 }
 
 const registerWaveGate = async (): Promise<void> => {
@@ -112,6 +121,44 @@ describe("a second call", () => {
     expect(await run.recordHarnessCorrelator({ schemaVersion: 1, harness: "claude", nativeId: "agent-1", requestId: REQUEST.requestId,
       role: REQUEST.role, attempt: 1 })).toMatchObject({ ok: true });
   });
+
+  it.each([
+    ["correlate", at("correlate", "--request", REQUEST.requestId, "--harness", "claude", "--native-id", "agent-1", "--agent", REQUEST.role)],
+    ["inspect", at("inspect")],
+  ])("%s does not wait for the run, and leaves it with its holder", async (_operation, args) => {
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    await reserveRequest();
+    occupy(RUN);
+    expect(await orchestrate("", args)).toEqual({ kind: "allow" });
+    expect(readFileSync(runCallRecordPath(run.runDirectory), "utf8")).toBe(renderRunCall(LIVE()));
+  });
+});
+
+describe("a run abandoned between the moment it is bound and the moment it is taken", () => {
+  it("is not advanced", async () => {
+    const { resumed } = await withAnchoredDirectoryLock(run.runDirectory, RUN_CALL_LOCK, async () => {
+      const waiting = orchestrate("", at("resume"));
+      await setTimeout(100);
+      value(await run.abandonRun({ supersededBy: null, reason: "it hangs" }));
+      return { resumed: waiting };
+    });
+    expect(await resumed).toEqual({ kind: "error", message: expect.stringMatching(/^run run\.one-call was abandoned \(not superseded\): it hangs\./u) });
+    expect(heldWhilePrinting).toEqual([]);
+    expect(existsSync(runCallRecordPath(run.runDirectory))).toBe(false);
+  });
+
+  it("is not advanced when its abandonment cannot be read", async () => {
+    writeFileSync(join(run.runDirectory, "abandoned.json"), "[]");
+    expect(await orchestrate("", at("resume"))).toEqual({ kind: "error", message: "run abandonment marker is malformed" });
+  });
+
+  it("can be abandoned again in the same words", async () => {
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const abandon = at("abandon", "--reason", "it hangs");
+    expect(await orchestrate("", abandon)).toEqual({ kind: "allow" });
+    expect(await orchestrate("", abandon)).toEqual({ kind: "allow" });
+  });
 });
 
 describe("the one call", () => {
@@ -138,6 +185,14 @@ describe("the one call", () => {
     expect(existsSync(runCallRecordPath(run.runDirectory))).toBe(false);
   });
 
+  it("has the run while a submission drives a Wave Gate on, and then gives it back", async () => {
+    await registerWaveGate();
+    await reserveRequest("standalone-review");
+    expect(await orchestrate("reviewer bytes", SUBMIT)).toEqual({ kind: "allow" });
+    expect(heldWhilePrinting).toEqual(["submit"]);
+    expect(existsSync(runCallRecordPath(run.runDirectory))).toBe(false);
+  });
+
   it("restarts no run into itself, as before", async () => {
     await registerWaveGate();
     expect(await orchestrate("", at("restart", "--new-run", RUN)))
@@ -145,17 +200,39 @@ describe("the one call", () => {
   });
 
   it("takes over from a call that ended without finishing, and says so", async () => {
-    const said: string[] = [];
-    vi.spyOn(process.stderr, "write").mockImplementation((text) => { said.push(String(text)); return true; });
+    const said = stderrLines();
     occupy(RUN, { ...LIVE(), host: { pid: process.pid, start: { kind: "recorded", ticks: "1" } } });
     expect(await orchestrate("", at("resume"))).toEqual({ kind: "allow" });
     expect(said.map((line) => JSON.parse(line))).toEqual([{ kind: "run-call-taken-over", runId: RUN, operation: "resume", pid: process.pid,
       since: "1970-01-01T00:00:00.005Z", note: "that call ended without finishing; a check it started may still run" }]);
   });
 
+  it("gives the run back when its work throws", async () => {
+    const heldWhenItThrew: unknown[] = [];
+    await expect(orchestrate("", at("resume"), () => {
+      heldWhenItThrew.push(operationOnRecord());
+      throw new Error("stdout is closed");
+    })).rejects.toThrow("stdout is closed");
+    expect(heldWhenItThrew).toEqual(["resume"]);
+    expect(existsSync(runCallRecordPath(run.runDirectory))).toBe(false);
+  });
+
+  it("abandons past a record nobody can read or replace, and says what that leaves open", async () => {
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const said = stderrLines();
+    mkdirSync(runCallRecordPath(run.runDirectory));
+    expect(await orchestrate("", at("abandon", "--reason", "it hangs"))).toEqual({ kind: "allow" });
+    expect(said.slice(0, 2).map((line) => JSON.parse(line))).toEqual([
+      { kind: "run-call-forced", runId: RUN, reason: expect.any(String),
+        note: "the record of the call that has the run cannot be read; a call may still be working on the run" },
+      { kind: "run-call-unrecorded", runId: RUN, reason: expect.any(String),
+        note: "this call is not on record, so another call on the run is not refused meanwhile" },
+    ]);
+    expect(run.readAbandonment()).toMatchObject({ ok: true, value: { reason: "it hangs" } });
+  });
+
   it("answers as it would when its record cannot be removed, and says so", async () => {
-    const said: string[] = [];
-    vi.spyOn(process.stderr, "write").mockImplementation((text) => { said.push(String(text)); return true; });
+    const said = stderrLines();
     const replaceTheRecord = (): void => {
       rmSync(runCallRecordPath(run.runDirectory));
       mkdirSync(runCallRecordPath(run.runDirectory));

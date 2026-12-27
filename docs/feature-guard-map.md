@@ -1075,6 +1075,7 @@ publishing an artifact and journalling resumes by republishing the same bytes an
 journalling once. Retired runs get `abandoned.json` — written once, deleting nothing,
 deliberately not a program event. One engine call works on a run at a time: `call.json` names
 it, and a second is refused while its process runs (`orchestration/run-call.ts`, ADR-0201).
+Only `handlers/helpers/one-run-call.ts` makes the `Claimed` run the façade's operations work on.
 
 **Context Packets.** Content-addressed immutable collections: the packet file lists
 section identity (label, length, digest); section bytes live once in `blobs/<digest>`;

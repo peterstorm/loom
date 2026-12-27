@@ -9,8 +9,10 @@ import {
   parseRunCall,
   renderRunCall,
   RUN_CALL_OPERATIONS,
+  runCallTakeNotice,
   type RunCall,
   type RunCallObservation,
+  type RunCallTake,
 } from "../../src/core/run-call";
 import type { HostStart } from "../../src/core/roster-liveness";
 
@@ -69,8 +71,8 @@ describe("whether another call may take the run", () => {
   const driving = RUN_CALL_OPERATIONS.filter((operation) => operation !== "abandon");
 
   it.each(RUN_CALL_OPERATIONS)("%s takes a free run and one whose holder has ended, and never one whose holder runs", (operation) => {
-    expect(decideRunCall(operation, { kind: "none" })).toEqual({ kind: "take", after: null });
-    expect(decideRunCall(operation, recorded({ kind: "exited" }))).toEqual({ kind: "take", after: HOLDER });
+    expect(decideRunCall(operation, { kind: "none" })).toEqual({ kind: "take", why: { kind: "free" } });
+    expect(decideRunCall(operation, recorded({ kind: "exited" }))).toEqual({ kind: "take", why: { kind: "holder-exited", holder: HOLDER } });
     expect(decideRunCall(operation, recorded({ kind: "running" }))).toEqual({ kind: "refuse", refusal: { kind: "running", holder: HOLDER } });
   });
 
@@ -82,8 +84,27 @@ describe("whether another call may take the run", () => {
   });
 
   it("abandon ends a run whose holder cannot be told", () => {
-    expect(decideRunCall("abandon", recorded({ kind: "unobservable", reason: "EIO" }))).toEqual({ kind: "take", after: HOLDER });
-    expect(decideRunCall("abandon", { kind: "unreadable", reason: "it is not JSON" })).toEqual({ kind: "take", after: null });
+    expect(decideRunCall("abandon", recorded({ kind: "unobservable", reason: "EIO" })))
+      .toEqual({ kind: "take", why: { kind: "forced-past-unobservable", holder: HOLDER, reason: "EIO" } });
+    expect(decideRunCall("abandon", { kind: "unreadable", reason: "it is not JSON" }))
+      .toEqual({ kind: "take", why: { kind: "forced-past-unreadable", reason: "it is not JSON" } });
+  });
+});
+
+describe("what is said of a run taken from another call", () => {
+  const named = { runId: "run.a", operation: "resume", pid: 4242, since: "2026-12-27T03:11:04.000Z" };
+
+  it.each<[RunCallTake, object | null]>([
+    [{ kind: "free" }, null],
+    [{ kind: "holder-exited", holder: HOLDER },
+      { kind: "run-call-taken-over", ...named, note: "that call ended without finishing; a check it started may still run" }],
+    [{ kind: "forced-past-unobservable", holder: HOLDER, reason: "EIO" },
+      { kind: "run-call-forced", ...named, reason: "EIO", note: "whether that call has ended cannot be told; it may still be working on the run" }],
+    [{ kind: "forced-past-unreadable", reason: "it is not JSON" },
+      { kind: "run-call-forced", runId: "run.a", reason: "it is not JSON",
+        note: "the record of the call that has the run cannot be read; a call may still be working on the run" }],
+  ])("claims no more than is known: %j", (why, notice) => {
+    expect(runCallTakeNotice("run.a", why)).toEqual(notice);
   });
 });
 
