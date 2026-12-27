@@ -129,14 +129,18 @@ async function suite(repo: Repository, runId: string, { exits = {}, unrunnable, 
     } };
   };
   const handle = await gate(repo, runId);
+  const lines: string[] = [];
+  // Each reading of the clock is a second after the last.
+  const followerPorts = { now: () => 1000 * (lines.length + 1), writeLine: (line: string) => { lines.push(line); } };
   const before = manifestedGraphFixture(repo.manager.load());
   const wave = present("the Wave", before.current_wave);
   const result = await ensureWaveCompletionSuite({
-    handle, manager: repo.manager, graph: before, registration: { input: { wave }, taskIds: [`T${wave}`], authorityDigest: AUTHORITY }, runCompletionCheck,
+    handle, manager: repo.manager, graph: before, registration: { input: { wave }, taskIds: [`T${wave}`], authorityDigest: AUTHORITY }, runCompletionCheck, followerPorts,
   });
   const graph = repo.manager.load();
   const receipt = graph.active_wave_completion_suite;
-  return { ran, result, passes: graph.completion_check_passes, receipt, slow: receipt?.checks.find(({ checkId }) => checkId === "project:slow") };
+  const progress = lines.map((line): unknown => JSON.parse(line));
+  return { ran, result, progress, passes: graph.completion_check_passes, receipt, slow: receipt?.checks.find(({ checkId }) => checkId === "project:slow") };
 }
 
 /** Rewrite the State File behind the suite's back, as a second writer would. */
@@ -426,6 +430,38 @@ describe("a completion check answered from its last clean pass", () => {
     const report = junit('<testcase name="" classname="com.acme.ReaderIT"><error message="no container" type="Launch">trace</error></testcase>', 1);
     expect((await suite(repo, "run.first", { report })).passes).toBeUndefined();
     expect((await suite(repo, "run.second")).ran).toEqual(BOTH);
+  });
+});
+
+describe("the progress of a running suite", () => {
+  const LINT = "loom:full-tier-lint";
+  const started = (check: string, position: string, limit: object = { timeLimitMs: 1000 }) =>
+    expect.objectContaining({ kind: "wave-suite-check-started", check, position, ...limit });
+  const ended = (check: string, position: string, outcome: string) =>
+    expect.objectContaining({ kind: "wave-suite-check-ended", check, position, outcome, durationMs: 1000 });
+  const LINTED = [started(LINT, "1 of 3", {}), ended(LINT, "1 of 3", "exit 0")];
+
+  it("tells of each check when it starts and when it ends, and of a check an earlier pass answers", async () => {
+    const repo = repository();
+    const first = await suite(repo, "run.first", { exits: { "project:plain": 1 } });
+    expect(first.progress).toEqual([
+      ...LINTED,
+      started("project:plain", "2 of 3"), ended("project:plain", "2 of 3", "exit 1"),
+      started("project:slow", "3 of 3"), ended("project:slow", "3 of 3", "exit 0"),
+    ]);
+    const second = await suite(repo, "run.second");
+    expect(second.progress).toEqual([
+      ...LINTED,
+      expect.objectContaining({ kind: "wave-suite-check-reused", check: "project:slow", position: "3 of 3", reusedFrom: "run.first" }),
+      started("project:plain", "2 of 3"), ended("project:plain", "2 of 3", "exit 0"),
+    ]);
+    // A replayed result runs nothing, so there is nothing to follow.
+    expect((await suite(repo, "run.second")).progress).toEqual([]);
+  });
+
+  it("ends with the check that could not be run", async () => {
+    const { progress } = await suite(repository(), "run.first", { unrunnable: "project:plain" });
+    expect(progress).toEqual([...LINTED, started("project:plain", "2 of 3"), ended("project:plain", "2 of 3", "undecided: containment-unsupported")]);
   });
 });
 

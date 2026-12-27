@@ -572,6 +572,7 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   changed (ADR-0194). A check stopped at its time limit decided nothing: the gate blocks and
   a resume runs the suite again in the same run (ADR-0200). The operator can raise the limit of one
   check for the rest of the run (`orchestration raise-time-limit`); the manifest stays as frozen.
+  While it runs, each check's start and end is told on stderr (`wave-suite-check-started`, …).
 - **Population refuses unprovable rosters (#202, Cause 3a).** Graph invariants that used
   to surface only at settlement or a Wave Gate are checked at population: a Task owing
   red-then-green whose file list holds no file the frozen classification calls a test
@@ -1840,7 +1841,7 @@ verification-* (manifest, manifest-install, policy, verified-claim-hashes) — m
 test-evidence-{mode,policy,authority}.ts / engine-test-run.ts — the frozen test-evidence mode (#198), the engine-run receipt and its admission (#201) ·
 verify-slice.ts — which part of `npm run verify` one invocation runs ·
 worker-result.ts — backend-neutral WorkerResult envelope, evidence capability marker and exact wire parser ·
-wave-* (21 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
+wave-* (22 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
 wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
 shell-* (13 modules) — the shared bash grammar (see §4.4) ·
@@ -1872,6 +1873,7 @@ task-pending-proof.ts — the pending Proof a Task owes as it stands, for every 
 task-addition.ts — add/withdraw a Task through an audited plan edit (ADR-0086) ·
 task-dependency-edit.ts / task-rescope.ts / task-scope-rules.ts — the audited active-Wave mutation cores (ADR-0081/#202/#203) ·
 wave-plan-edit.ts — the wave_plan_edits audit ·
+wave-suite-progress.ts — the progress lines of a running completion suite (loom#257) ·
 wave-review-carry.ts / wave-review-carry-plan.ts / wave-review-carry-audit.ts — restart and succession carry of accepted reviewer slots (ADR-0089, ADR-0091)
 
 ## Appendix B — other engine directories (file-by-file)
@@ -1937,7 +1939,7 @@ pinning-test-scan (the repository's tests that reference each declared file), re
 restart/… plus the audited mutations add-task, withdraw-task, add-dependency,
 rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revision, adopt-engine-run-tests, raise-time-limit, adopt-red-window-waivers, refresh-skeletons, answer-report, hand-report), programs/ (37
 per-program drivers), security-audit, populate-task-graph, wave-gate-observers,
-complete-orchestration, accept-plan-design-review, mutation-check,
+wave-suite-follower (writes a running suite's progress lines), complete-orchestration, accept-plan-design-review, mutation-check,
 store-*-findings, validate-task-graph, decompose-admission, population-authority, write-verification-manifest, run-tests, report-problem,
 amend-spec, suggest-affected-runner, retro-facts, record-retro, review-backends,
 task-addition-operations, plan-edit-removals (the repository read a plan edit owes for its Removals), plan-edit-collection (the collection question it owes for the test files it adds), and the rest of the whitelisted-helper surface

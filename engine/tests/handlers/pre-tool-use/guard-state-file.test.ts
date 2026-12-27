@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import fc from "fast-check";
 import { DEFAULT_SUBAGENT_DIR, machinesDir } from "../../../src/config";
@@ -83,6 +85,16 @@ describe("guard-state-file — property tests", () => {
 describe("guard-state-file — edge cases", () => {
   it("empty command → allow", () => {
     expect(guardDecision("")).toBe("allow");
+  });
+
+  it("allows the call /wave-gate recommends, and reading its progress, and still guards the runs root", () => {
+    const runbook = readFileSync(join(import.meta.dirname, "../../../../commands/wave-gate.md"), "utf-8");
+    const recommended = [...runbook.matchAll(/^```bash\n([^`]*\.progress\.jsonl"\n)```$/gmu)].map(([, command = ""]) => command);
+    expect(recommended).toHaveLength(1);
+    expect(recommended.map(guardDecision)).toEqual(["allow"]);
+    expect(guardDecision('tail -n 5 "/tmp/run-7.progress.jsonl"')).toBe("allow");
+    const intoTheState = recommended.map((command) => command.replaceAll("/tmp/<same-run-id>.action.json", ".claude/state/active_task_graph.json"));
+    expect(intoTheState.map(guardDecision)).toEqual(["block"]);
   });
 
   it("whitelisted helpers bypass guard even with write patterns", () => {
