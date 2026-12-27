@@ -403,13 +403,13 @@ describe("a check no receipt may record", () => {
   ];
   it("lists every decided failure in check order", () => {
     expect(evaluateWith({ [FULL_TIER_LINT_CHECK_ID_TEXT]: failed, "project:b": killed })).toEqual({
-      kind: "rejected", cause: "semantic", semanticFailures: DECIDED, ownerUndecided: null,
+      kind: "rejected", cause: "semantic", semanticFailures: DECIDED, ownerUndecided: null, suspects: [],
     });
   });
   it("lets the checks that could not be observed decide the cause, and keeps the decided failures beside them", () => {
     const outcomes = { [FULL_TIER_LINT_CHECK_ID_TEXT]: failed, "project:a": spawnFailed, "project:b": killed, "project:test": { ...green, report: unreadable } };
     expect(evaluateWith(outcomes)).toEqual({
-      kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures: DECIDED, acceptance: { kind: "judged" },
+      kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures: DECIDED, acceptance: "judged", suspects: [],
       infrastructureFailures: [
         { kind: "spawn-failed", checkId: "project:a", message: "ENOENT" },
         { kind: "report-unreadable", checkId: "project:test", path: REPORT, message: "EACCES" },

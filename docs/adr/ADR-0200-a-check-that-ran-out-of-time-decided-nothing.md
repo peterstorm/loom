@@ -53,8 +53,8 @@ machine. The code had no fault, and several reports held only passed tests.
 ## Amendment: a failure the reports show has its own suspects
 Added with the amendment of ADR-0194, whose rule for a rejected acceptance is now the same function (`suspectReports`).
 When the reports show each testcase of a failure going wrong, only the checks whose report holds one of them lose their
-pass, not every check that reports part of the contract. A testcase that is missing or was only skipped keeps the rule
-under Decision.
+pass, not every check that reports part of the contract. A due testcase that is missing or was only skipped keeps
+the rule under Decision.
 
 ## Amendment: the operator raises a limit
 In the run of 10 Waves described under Context, the limits of its two full test suites were 616.8 s and 625.0 s, and a

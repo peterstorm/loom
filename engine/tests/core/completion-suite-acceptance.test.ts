@@ -15,8 +15,12 @@ import {
   createAuthorizedWaveCompletionSuite,
   evaluateWaveCompletionSuite,
   parseAcceptedWaveCompletionReceipt,
+  parseCompletionCheckId,
+  parseCompletionTimeoutMs,
   parseWaveCompletionSuiteResult,
+  timedOutLines,
   type AuthorizedWaveCompletionSuite,
+  type RejectedCompletionSuite,
   type WaveCompletionSuiteResult,
 } from "../../src/core/completion-suite";
 import { canonicalJson, type JsonValue } from "../../src/core/review-packet";
@@ -146,6 +150,7 @@ describe("evaluateWaveCompletionSuite — acceptance at the Wave Gate", () => {
         checkId: "project:verify",
         failures: [{ kind: "acceptance-not-red", contract: "CT-1" }],
       }],
+      suspects: ["project:verify"],
     });
   });
 
@@ -153,10 +158,13 @@ describe("evaluateWaveCompletionSuite — acceptance at the Wave Gate", () => {
     const notRed = result(0, [testcase("payload > AS-003: one call wins", "passed")]);
     const checks = notRed.checks.map((check) => check.checkId === "loom:full-tier-lint" ? { ...check, outcome: { ...check.outcome, exitCode: 1 } } : check);
     const evaluation = evaluateWaveCompletionSuite(authority, { ...notRed, checks }, RED_EXPECTATION);
-    expect(evaluation.kind === "rejected" && evaluation.cause === "semantic" ? evaluation.semanticFailures : []).toEqual([
-      { kind: "non-zero-exit", checkId: "loom:full-tier-lint", exitCode: 1 },
-      { kind: "acceptance-rejected", checkId: "project:verify", suspects: ["project:verify"], failures: [expect.objectContaining({ kind: "acceptance-not-red", contract: "CT-1" })] },
-    ]);
+    expect(evaluation).toEqual({
+      kind: "rejected", cause: "semantic", ownerUndecided: null, suspects: ["project:verify"],
+      semanticFailures: [
+        { kind: "non-zero-exit", checkId: "loom:full-tier-lint", exitCode: 1 },
+        { kind: "acceptance-rejected", checkId: "project:verify", failures: [expect.objectContaining({ kind: "acceptance-not-red", contract: "CT-1" })] },
+      ],
+    });
   });
 
   it("keeps the non-zero exit when a failure leaves the acceptance files", () => {
@@ -223,23 +231,40 @@ describe("evaluateWaveCompletionSuite — acceptance at the Wave Gate", () => {
       checks: [...notRed.checks, quietResult].map((check) => check.checkId === checkId ? { ...check, outcome: { ...check.outcome, timedOut: true } } : check),
     }, RED_EXPECTATION);
     expect(stoppedAt("project:verify")).toEqual({
-      kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures: [],
+      kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures: [], acceptance: "unjudged",
       // The stopped check's own report is no reason to run it again: it has no pass to lose.
-      acceptance: { kind: "unjudged", suspects: [] },
+      suspects: [],
       infrastructureFailures: [{ kind: "timed-out", checkId: "project:verify", timeoutMs: 60_000 }],
     });
     expect(stoppedAt("project:quiet")).toEqual({
-      kind: "rejected", cause: "infrastructure", ownerUndecided: null, acceptance: { kind: "judged" },
-      semanticFailures: [{ kind: "acceptance-rejected", checkId: "project:verify", suspects: ["project:verify"], failures: [expect.objectContaining({ kind: "acceptance-not-red" })] }],
+      kind: "rejected", cause: "infrastructure", ownerUndecided: null, acceptance: "judged", suspects: ["project:verify"],
+      semanticFailures: [{ kind: "acceptance-rejected", checkId: "project:verify", failures: [expect.objectContaining({ kind: "acceptance-not-red" })] }],
       infrastructureFailures: [{ kind: "timed-out", checkId: "project:quiet", timeoutMs: 1000 }],
     });
+  });
+
+  it("says that acceptance was not judged only when it was not", () => {
+    const stopped = {
+      kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures: [], suspects: [],
+      infrastructureFailures: [{ kind: "timed-out", checkId: value(parseCompletionCheckId("project:verify")), timeoutMs: value(parseCompletionTimeoutMs(60_000, "timeoutMs")) }],
+    } as const;
+    const unjudged = "the acceptance tests were not judged, because a check that must write a report did not finish";
+    expect(timedOutLines({ ...stopped, acceptance: "unjudged" })).toContain(unjudged);
+    expect(timedOutLines({ ...stopped, acceptance: "judged" })).not.toContain(unjudged);
+  });
+
+  it("cannot write an acceptance rejection into a suite whose acceptance was not judged", () => {
+    type Unjudged = Extract<RejectedCompletionSuite, { readonly acceptance: "unjudged" }>;
+    // @ts-expect-error acceptance that was not judged rejected nothing
+    const kind: Unjudged["semanticFailures"][number]["kind"] = "acceptance-rejected";
+    expect(kind).toBe("acceptance-rejected");
   });
 
   it("has no acceptance left to judge when the gate owes no contract, though a check that must write a report ran out of time", () => {
     const plain = result(0, null);
     const checks = plain.checks.map((check) => check.checkId === "project:verify" ? { ...check, outcome: { ...check.outcome, timedOut: true } } : check);
     expect(evaluateWaveCompletionSuite(authority, { ...plain, checks }, emptyAcceptanceExpectation(1))).toMatchObject({
-      cause: "infrastructure", acceptance: { kind: "judged" },
+      cause: "infrastructure", acceptance: "judged", suspects: [],
     });
   });
 
@@ -262,14 +287,14 @@ describe("evaluateWaveCompletionSuite — acceptance at the Wave Gate", () => {
     });
 
     const decided = (outcome: ReportTestcase["outcome"], name = "AS-003: decided") => testcase(name, outcome, ACCEPTANCE);
-    const uncollected = () => classifyTestcase({
+    const UNCOLLECTED = classifyTestcase({
       file: ACCEPTANCE, classname: ACCEPTANCE, name: "", skipped: false, failure: reportedFailure({ type: "Error", message: null, text: "" }),
     });
-    const plain = () => testcase("plain", "passed", "tests/core/other.test.ts");
-    const siblings = () => ({
+    const PLAIN = testcase("plain", "passed", "tests/core/other.test.ts");
+    const SIBLINGS = {
       sibling: [decided("passed", "AS-003: more")],
-      rest: [plain(), testcase("AS-004: decided", "passed", OTHER_FILE)],
-    });
+      rest: [PLAIN, testcase("AS-004: decided", "passed", OTHER_FILE)],
+    };
 
     /** The report of each check, or null for one that cannot be read. */
     type Reports = Readonly<Record<string, readonly ReportTestcase[] | null>>;
@@ -279,43 +304,48 @@ describe("evaluateWaveCompletionSuite — acceptance at the Wave Gate", () => {
         : observeAcceptanceFacts(expectation, checkId, REPORT_DIGEST, { ok: true, value: cases })));
       if (observation === undefined) throw new Error("the gate owes acceptance");
       const { failures } = recordedAcceptanceVerdict(observation);
-      return { failures: failures.map(({ kind }) => kind), suspects: [...suspectReports(observation, failures, isReportOwed)] };
+      return { failures: failures.map(({ kind }) => kind), suspects: [...suspectReports(observation, isReportOwed)] };
     };
 
-    it.each<[string, AcceptanceExpectation, () => Reports, string, readonly string[]]>([
-      ["a due testcase failed in one report", DUE, () => ({ isolated: [decided("failed")], ...siblings() }), "acceptance-not-green", ["isolated"]],
+    it.each<[string, AcceptanceExpectation, Reports, string, readonly string[]]>([
+      ["a due testcase failed in one report", DUE, { isolated: [decided("failed")], ...SIBLINGS }, "acceptance-not-green", ["isolated"]],
       ["a due testcase failed in one report and was skipped in another", DUE,
-        () => ({ isolated: [decided("failed")], skips: [decided("skipped")], ...siblings() }), "acceptance-not-green", ["isolated", "skips"]],
+        { isolated: [decided("failed")], skips: [decided("skipped")], ...SIBLINGS }, "acceptance-not-green", ["isolated", "skips"]],
       ["one more report cannot be read", DUE,
-        () => ({ isolated: [decided("failed")], unreadable: null, ...siblings() }), "acceptance-not-green", ["isolated", "unreadable"]],
+        { isolated: [decided("failed")], unreadable: null, ...SIBLINGS }, "acceptance-not-green", ["isolated", "unreadable"]],
       ["a testcase names no anchor", RECORDING,
-        () => ({ isolated: [decided("failed", "unnamed")], ...siblings() }), "acceptance-testcase-unanchored", ["isolated"]],
+        { isolated: [decided("failed", "unnamed")], ...SIBLINGS }, "acceptance-testcase-unanchored", ["isolated"]],
       ["a testcase passes in the RED Wave", RED_WAVE,
-        () => ({ isolated: [decided("passed")], ...siblings(), sibling: [decided("failed", "AS-003: more")] }), "acceptance-not-red", ["isolated"]],
+        { isolated: [decided("passed")], ...SIBLINGS, sibling: [decided("failed", "AS-003: more")] }, "acceptance-not-red", ["isolated"]],
     ])("are those that show the testcase when %s, also while a report is owed", (_label, expectation, reports, failure, suspects) => {
-      expect(suspectsOf(expectation, reports(), false)).toEqual({ failures: [failure], suspects });
-      expect(suspectsOf(expectation, reports(), true)).toEqual({ failures: [failure], suspects });
+      expect(suspectsOf(expectation, reports, false)).toEqual({ failures: [failure], suspects });
+      expect(suspectsOf(expectation, reports, true)).toEqual({ failures: [failure], suspects });
     });
 
-    it.each<[string, AcceptanceExpectation, () => Reports, string, readonly string[]]>([
-      ["a due testcase was only skipped", DUE, () => ({ isolated: [decided("skipped")], ...siblings() }), "acceptance-not-green", ["isolated", "sibling"]],
-      ["a due testcase is in no report", DUE, () => ({ isolated: [plain()], ...siblings() }), "acceptance-not-green", ["sibling"]],
+    it.each([false, true])("are those of every failure when two reports each hold one (report owed: %s)", (isReportOwed) => {
+      const reports = { isolated: [decided("failed")], ...SIBLINGS, rest: [PLAIN, testcase("AS-004: decided", "failed", OTHER_FILE)] };
+      expect(suspectsOf(DUE, reports, isReportOwed)).toEqual({ failures: ["acceptance-not-green", "acceptance-not-green"], suspects: ["isolated", "rest"] });
+    });
+
+    it.each<[string, AcceptanceExpectation, Reports, string, readonly string[]]>([
+      ["a due testcase was only skipped", DUE, { isolated: [decided("skipped")], ...SIBLINGS }, "acceptance-not-green", ["isolated", "sibling"]],
+      ["a due testcase is in no report", DUE, { isolated: [PLAIN], ...SIBLINGS }, "acceptance-not-green", ["sibling"]],
       ["one due testcase failed and another is in no report", TWO_DUE,
-        () => ({ isolated: [decided("failed")], ...siblings() }), "acceptance-not-green", ["isolated", "sibling"]],
-      ["the acceptance file could not be collected", DUE, () => ({ isolated: [uncollected()], ...siblings() }), "acceptance-not-green", ["isolated", "sibling"]],
-      ["a pending testcase is in no report", PENDING, () => ({ isolated: [plain()], ...siblings() }), "acceptance-testcase-missing", ["sibling"]],
-      ["no report holds the contract", DUE, () => ({ isolated: [plain()], ...siblings(), sibling: [plain()] }), "acceptance-not-observed", []],
+        { isolated: [decided("failed")], ...SIBLINGS }, "acceptance-not-green", ["isolated", "sibling"]],
+      ["the acceptance file could not be collected", DUE, { isolated: [UNCOLLECTED], ...SIBLINGS }, "acceptance-not-green", ["isolated", "sibling"]],
+      ["a pending testcase is in no report", PENDING, { isolated: [PLAIN], ...SIBLINGS }, "acceptance-testcase-missing", ["sibling"]],
+      ["no report holds the contract", DUE, { isolated: [PLAIN], ...SIBLINGS, sibling: [PLAIN] }, "acceptance-not-observed", []],
       ["the file whose roster is recorded was not collected", RECORDING,
-        () => ({ isolated: [uncollected()], ...siblings(), sibling: [plain()] }), "acceptance-file-not-collected", ["isolated"]],
+        { isolated: [UNCOLLECTED], ...SIBLINGS, sibling: [PLAIN] }, "acceptance-file-not-collected", ["isolated"]],
       ["the gate cannot judge a contract", expecting(green("CT-1", ACCEPTANCE, "AS-003"), [{ contract: "CT-3", reason: "no Task" }]),
-        () => ({ isolated: [decided("passed")], ...siblings() }), "acceptance-unobservable", []],
+        { isolated: [decided("passed")], ...SIBLINGS }, "acceptance-unobservable", []],
     ])("are all of them when %s, and only the contract's while a report is owed", (_label, expectation, reports, failure, whileOwed) => {
-      expect(suspectsOf(expectation, reports(), false)).toEqual({ failures: [failure], suspects: ["isolated", "sibling", "rest"] });
-      expect(suspectsOf(expectation, reports(), true)).toEqual({ failures: [failure], suspects: whileOwed });
+      expect(suspectsOf(expectation, reports, false)).toEqual({ failures: [failure], suspects: ["isolated", "sibling", "rest"] });
+      expect(suspectsOf(expectation, reports, true)).toEqual({ failures: [failure], suspects: whileOwed });
     });
 
     it("are none when acceptance failed nowhere, even beside a report that cannot be read", () => {
-      expect(suspectsOf(DUE, { isolated: [decided("passed")], unreadable: null, ...siblings() }, false)).toEqual({ failures: [], suspects: [] });
+      expect(suspectsOf(DUE, { isolated: [decided("passed")], unreadable: null, ...SIBLINGS }, false)).toEqual({ failures: [], suspects: [] });
     });
   });
 

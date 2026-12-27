@@ -125,11 +125,11 @@ export type JudgedSuite = Readonly<{
  * Wave on the next run without the check being run again (ADR-0200).
  */
 function rejectionCountsAgainst(rejection: RejectedCompletionSuite, checkId: CompletionCheckId): boolean {
-  const { authority, infrastructure, semantic } = rejectionFailures(rejection);
-  return authority.length > 0 ||
-    infrastructure.some((failure) => failure.checkId === checkId) ||
-    semantic.some((failure) => failure.kind === "acceptance-rejected" ? failure.suspects.includes(checkId) : failure.checkId === checkId) ||
-    (rejection.cause === "infrastructure" && rejection.acceptance.kind === "unjudged" && rejection.acceptance.suspects.includes(checkId));
+  if (rejection.cause === "authority") return true;
+  const { infrastructure, semantic } = rejectionFailures(rejection);
+  const suspects = rejection.cause === "owner-undecided" ? [] : rejection.suspects;
+  return suspects.includes(checkId) ||
+    [...infrastructure, ...semantic].some((failure) => failure.kind !== "acceptance-rejected" && failure.checkId === checkId);
 }
 
 /** Whether the suite holds something against a check: its rejection, or a class-level error in the check's report. */

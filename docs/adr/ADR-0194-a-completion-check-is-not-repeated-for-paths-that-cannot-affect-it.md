@@ -62,7 +62,7 @@ those lose their pass. ADR-0200 uses the same function where acceptance was not 
 | The failure | Suspect reports |
 |---|---|
 | A due testcase failed, a testcase passed or was skipped in its RED Wave, or a testcase names no anchor | each report that holds the testcase, so both when two do |
-| A due testcase was only skipped, or is in no report | all: another check may be the one that should have run it |
+| A due testcase was only skipped, or a due or pending testcase is in no report | all: another check may be the one that should have run it |
 | A file was not collected, an anchor has no testcase, or no report holds the contract | all |
 | A class-level error or a collection error stands where a due testcase should be | all; the check whose report holds a class-level error loses its pass for that alone |
 | The contract cannot be judged at all | all |

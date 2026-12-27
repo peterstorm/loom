@@ -496,19 +496,17 @@ const shownTestcases = (failure: AcceptanceFailure, observed: readonly ObservedA
     .exhaustive();
 
 /**
- * The checks whose report one of `failures` can come from (ADR-0194,
- * ADR-0200). A failure the reports show comes from those that hold its
- * testcases, and a report that cannot be read may hold any failure. Otherwise
- * nothing tells which report should have shown the testcase, so it can be any
- * of them. While a stopped check still owes its report (`isReportOwed`), the
- * testcase is expected there, and only the reports that hold another one of
- * the contract are suspect.
+ * The checks whose report an acceptance failure of the observation can come
+ * from (ADR-0194, ADR-0200). A failure the reports show comes from those that
+ * hold its testcases, and a report that cannot be read may hold any failure.
+ * Otherwise nothing tells which report should have shown the testcase, so it
+ * can be any of them. While a stopped check still owes its report
+ * (`isReportOwed`), the testcase is expected there, and only the reports that
+ * hold a testcase of the same contract are suspect (and any that cannot be
+ * read).
  */
-export function suspectReports(
-  { expectation, facts }: AcceptanceObservation,
-  failures: readonly AcceptanceFailure[],
-  isReportOwed: boolean,
-): ReadonlySet<string> {
+export function suspectReports({ expectation, facts }: AcceptanceObservation, isReportOwed: boolean): ReadonlySet<string> {
+  const { failures } = judgeAcceptance(expectation, facts);
   const observed = facts.flatMap((fact) => fact.kind === "projected" ? fact.testcases : []);
   const canHold = (fact: AcceptanceReportFacts, failure: AcceptanceFailure): boolean => {
     if (fact.kind === "unprojectable") return true;
