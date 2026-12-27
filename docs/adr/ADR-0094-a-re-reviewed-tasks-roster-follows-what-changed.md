@@ -45,7 +45,7 @@ The engine already holds what it needs to judge the change. The last accepted re
   - always the owner of every prior Finding the run is issued whose owner is on the derived roster;
   - `architecture-tech-lead` is issued with the full roster, for a code change or a context change. An owner-map or contract-surface change is a context change, not a code change, and gets the full roster. Otherwise it is issued only as the owner of an issued prior Finding;
   - roster order is kept, so each role keeps its slot index. A selection covering the whole roster is the whole roster.
-- **Frozen into the registration.** `narrowedReviews` lists each narrowed Task with its issued roles (the branded `NarrowedWaveReviewRoster` the parser proves), the derived roster it was narrowed from, its change classes and its basis. Absent when nothing narrowed, so such a registration is byte-identical to before. The start's report and its registration are both read from one plan (`planReviewRoles` → `narrowedReviewsOf`), so they cannot disagree. A restart's replacement inherits it from the run it replaces, and a registration differing only in it is a different restart registration. A carried Task (ADR-0091) is planned first and is never narrowed. The batch epoch commits to it.
+- **Frozen into the registration.** `narrowedReviews` lists each narrowed Task with its issued roles (the branded `NarrowedWaveReviewRoster` the parser proves), the derived roster it was narrowed from, its change classes and its basis. Absent when nothing narrowed, so such a registration is byte-identical to before. The start's report and its registration are both read from one plan (`planReviewRoles` → `narrowedReviewsOf`), so they cannot disagree. A restart's replacement inherits it from the run it replaces while the plan is unchanged (see the amendment), and a registration differing only in it is a different restart registration. A carried Task (ADR-0091) is planned first and is never narrowed. The batch epoch commits to it.
 - **The locked registration install reads the narrowing from the registration** (`installWaveGateRegistration(state, active, program)`, `StateManager.registerActiveWaveGate(active, program)`), so it cannot be skipped by omission. It refuses a narrowed Task that no longer holds its basis, or whose derived roster is no longer the one the narrowing was decided from.
 - **One issued review.** `IssuedWaveReviewRoster` widens `WaveReviewRoster` deliberately: a derived roster, or a `NarrowedWaveReviewRoster`, a branded proper subsequence (`narrowsRoster`, core/review-narrowing.ts) minted only by `narrowedWaveReviewRoster` and `parseNarrowedWaveReviewRoster`. `issuedTaskReview(derived, issuance)` is the one accessor, tagged:
   - `whole`;
@@ -67,3 +67,15 @@ The engine already holds what it needs to judge the change. The last accepted re
 - A basis whose packets did not include `code-reviewer` (owner map) or `type-design-analyzer` (contract surface) cannot show that section, so the next change after such a narrowed review is reviewed in full unless the basis roster was the base five.
 - Only TypeScript, JavaScript and Java comments are recognised; a comment change in another language is reviewed in full.
 - A Task reopened before this change has no `review_basis` and is reviewed in full once.
+
+## Amendment (2026-12-27): a narrowing rests on the plan its Review Basis read (#237)
+
+**Problem.** The change classifier compared the plan's path. Once ADR-0091 sealed acceptances to the plan's bytes, a plan edit refused a Task its carry, yet the same Task could still be issued a narrowed roster over a comment-only fix. Its new acceptance would then be sealed to a plan that the reviewers it left out never read, and the next gate would carry it.
+
+**Decision.** A narrowing asks the same question as a carry, through the same function (`planChangeSince`, core/review-subject.ts): is the plan the Review Basis was sealed to the plan as it stands?
+
+- **At the start**, a basis sealed to another plan, or never sealed to one, is a `context-changed` review: the full derived roster. This holds for a live acceptance and for the `review_basis` a reopening kept, which stores the acceptance whole, its seal included.
+- **At the batch install**, a narrowed Task whose basis is not sealed to the plan the packets name is refused (`narrowedInstallProblem`), and the run is blocked until the plan is restored or the run abandoned. The registration install cannot ask this, because it observes no document.
+- **At a restart**, the replacement inherits a narrowed review only while both the Task's Review Basis and any Review Run issued under it are sealed to the current plan. Any other narrowed Task is issued its full derived roster.
+
+**Cost.** After a plan edit, a comment-only fix costs the full roster once. So does a Task whose basis was recorded before reviews were sealed to the plan.

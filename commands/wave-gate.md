@@ -48,9 +48,16 @@ carries each unchanged Task's accepted review from that run (a Successor Carry,
 ADR-0091): the batch is spec-check plus the rosters of the Tasks whose review
 subject changed (bytes, description, plan context, Requirement trace, proof,
 test result, Findings, owner map or contract surface), or that hold no
-acceptance. A Task carries even when a sibling changed. `start` names each
-reviewed Task it reviews in full, and why, in one `wave-gate-start-not-carried`
-JSON line on stderr. Add `--fresh-review` to `start` to carry nothing and
+acceptance. A Task carries even when a sibling changed. The plan is the
+exception: a review is sealed to the whole plan file, so any edit to it since
+reviews every Task again. A review recorded before the plan was sealed is
+repeated once. `start` names each reviewed Task it does not carry in one
+`wave-gate-start-not-carried` JSON line on stderr; tell the operator each
+distinct `message` in it, which says why. If the plan cannot be read, `start`
+refuses and names it. If the plan is edited after `start` or `restart` but
+before the first batch is installed, a run that carries or narrows a review is
+blocked, and its message says what to do: restore the plan as it was, or abandon
+the run and start again. Add `--fresh-review` to `start` to carry nothing and
 review every Task in full. The completion suite and spec-check always re-run
 (a check whose manifest entry declares `unaffectedBy` may be answered from its
 last clean pass, ADR-0194),
@@ -60,8 +67,9 @@ A Task that does not carry but holds a Review Basis (its last accepted review,
 kept when `reopen-task` cleared it) is issued only the reviewers its change
 needs (ADR-0094): a comment-only or doc-only change gets `comment-analyzer`; a
 test-only change gets `code-reviewer` and `pr-test-analyzer`; a mix gets the
-union; any code, scope or context change, or a basis that cannot be read and
-verified, gets the full roster. The owner of every prior Finding the Task is
+union; any code, scope or context change (an edited plan is one), or a basis
+that cannot be read and verified or was never sealed to a plan, gets the full
+roster. The owner of every prior Finding the Task is
 issued is always added. `start` names each reviewed Task's roster, and why, in
 one `wave-gate-start-roster` JSON line on stderr. `--fresh-review` narrows
 nothing. If a narrowed Task's derived roster moves after the start, it is
@@ -528,7 +536,11 @@ the replacement by reference (ADR-0089), so the batch is spec-check plus only
 the exhausted slots. A Task whose whole roster was accepted gets no request.
 A Task whose reviewed bytes, Review Generation, prior Findings, roster or
 Subject Digest (the rest of its review subject, ADR-0091) changed, or a run
-registered under the earlier reviewer protocol, is reissued in full. For a
+registered under the earlier reviewer protocol, is reissued in full. An edit to
+the plan reissues every Task in full, one with a narrowed roster included, and
+so, once, does evidence recorded before the plan was sealed. The restart names each such Task in one
+`wave-gate-restart-not-carried` JSON line on stderr; tell the operator each
+distinct `message` in it. For a
 partly accepted Task, a disposition that changed which advisories are issued
 (ADR-0090) is such a change; a whole-roster acceptance is issued to no
 reviewer, so a disposition never stops it carrying. Execute that exact batch normally. The old transcripts remain as audit

@@ -190,7 +190,8 @@ function successionProblem(state: TaskGraph, wave: number, succession: WaveGateS
  * exactly the acceptance the narrowing was measured against, and its derived
  * roster must still be the one the narrowing was decided from: otherwise the
  * batch would quietly review it in full against a registration that says it
- * narrowed.
+ * narrowed. Whether the plan is still the one that basis read is decided when
+ * the batch installs (`narrowedInstallProblem`): no document is observed here.
  */
 function narrowingProblem(state: TaskGraph, narrowed: readonly NarrowedTaskReview[]): string | null {
   for (const { taskId, basis, from } of narrowed) {

@@ -27,19 +27,23 @@
  * One admissibility rule serves planning and the install. Evidence carries
  * only while nothing it judged has changed: the reviewer protocol descriptor,
  * the Review Generation, the derived roster, the reviewed workspace scope and
- * head, and the Subject Digest of everything else its packets presented. A
+ * head, the bytes of the plan its packets named, and the Subject Digest of
+ * everything else they presented. The plan is judged whole: any edit to it
+ * refuses every Task of the Wave, and evidence recorded before the plan was
+ * sealed is refused once, since nothing shows which plan it read. A
  * whole-roster acceptance's seal also binds the Findings it left; carried
  * slots also need the prior-Finding selection their reissued siblings would
  * be issued (ADR-0090), which an advisory disposition can change.
  *
  * Pure: no I/O, no clock, no randomness.
  */
-import type { RetiredWaveReviewRun, Task, TaskGraph } from "../types";
+import type { RetiredWaveReviewRun, Task, TaskGraph, WaveSpecCheckDocumentAuthority } from "../types";
 import type {
   CurrentReviewRun,
   CurrentReviewRunSlotAuthority,
   IssuedReviewRunSlotAuthority,
   ReviewNarrowing,
+  ReviewSeal,
   ReviewSlotOrigin,
   SubjectDigest,
 } from "./findings-shape";
@@ -51,7 +55,8 @@ import {
   type NonEmpty,
 } from "./orchestration-contract";
 import type { ReviewerProtocolDescriptor } from "./reviewer-contract";
-import { acceptedSubjectDigest } from "./review-subject";
+import { reviewBasisOf } from "./review-narrowing";
+import { acceptedSubjectDigest, describePlanChange, planChangeRemedy, planChangeSince, reviewSealOf, type PlanChange } from "./review-subject";
 import { admitReviewedWorkspace, type ReviewedWorkspaceObservation } from "./reviewed-workspace";
 import type {
   AcceptedTaskCarry,
@@ -86,6 +91,8 @@ export type ReviewedBytes = Readonly<{ scope: readonly string[]; headSha: string
 export type RestartCarryObservation = Readonly<{
   /** Every reviewed registered Task's current reviewed workspace. */
   workspaces: readonly ReviewedWorkspaceObservation[];
+  /** The Wave's plan as it stands now. */
+  plan: WaveSpecCheckDocumentAuthority;
   /** The roles the predecessor published at attempt 1 for each Task of its
    *  current batch, in any order: the roster a whole-roster acceptance was
    *  issued under (`publishedRostersOf`). */
@@ -112,8 +119,12 @@ export type NotCarriedReason =
   | Readonly<{ kind: "fully-accepted-run" }>
   /** The Task's review was still collecting evidence when its run ended; a fresh start reissues it. */
   | Readonly<{ kind: "review-unsettled" }>
-  /** The acceptance predates the Subject Digest: a fresh start reviews it in full once. */
+  /** The acceptance predates the Subject Digest: it is reviewed in full once. */
   | Readonly<{ kind: "legacy-acceptance" }>
+  /** The evidence was recorded before the plan was sealed: it is reviewed in full once. */
+  | Readonly<{ kind: "plan-not-sealed" }>
+  /** The evidence is sealed to `sealed`, and the plan as it stands is `plan`; `alsoDrifted` names what else changed. */
+  | Readonly<{ kind: "plan"; sealed: WaveSpecCheckDocumentAuthority; plan: WaveSpecCheckDocumentAuthority; alsoDrifted: readonly CarryDrift[] }>
   /** The acceptance was recorded by a run outside the unbroken carrying chain. */
   | Readonly<{ kind: "acceptance-off-lineage"; runId: string }>
   | Readonly<{ kind: "drift"; fields: NonEmpty<CarryDrift> }>;
@@ -121,9 +132,14 @@ export type NotCarriedReason =
 /** One reviewed Task a run did not carry, and why. */
 export type TaskNotCarried = Readonly<{ taskId: string; reason: NotCarriedReason }>;
 
-/** A restart's carry decision: the audit it records, and every reviewed Task issued in full with its reason. */
+/**
+ * A restart's carry decision: the audit it records, the narrowed reviews its
+ * replacement still issues (ADR-0094), and every reviewed Task that carries
+ * nothing with its reason.
+ */
 export type RestartCarryPlan = Readonly<{
   carry: WaveReviewCarryAudit | undefined;
+  narrowing: WaveReviewNarrowingAudit;
   notCarried: readonly TaskNotCarried[];
 }>;
 
@@ -133,7 +149,7 @@ export type SuccessorCarryPlan = Readonly<{
   notCarried: readonly TaskNotCarried[];
 }>;
 
-/** The operator-facing sentence for a not-carried reason. */
+/** The operator-facing sentence for a not-carried reason, where a start or restart then reviews the Task again. */
 export function describeNotCarried(reason: NotCarriedReason): string {
   switch (reason.kind) {
     case "predecessor-protocol": return "its predecessor registered another reviewer protocol";
@@ -145,10 +161,32 @@ export function describeNotCarried(reason: NotCarriedReason): string {
     case "fully-accepted-run": return "its Review Run already accepted every slot";
     case "review-unsettled": return "its review was still collecting evidence when its run ended";
     case "legacy-acceptance": return "its acceptance predates the Subject Digest";
+    case "plan-not-sealed": return `${describePlanChange(NOT_SEALED)}; it is reviewed in full once`;
+    case "plan": return `${describePlanChange(planChangeOf(reason))}; a review is sealed to the whole plan file, so every Task of the Wave is reviewed again${alsoDriftedIn(reason)}`;
     case "acceptance-off-lineage": return `its acceptance from run ${reason.runId} is not on the recorded lineage`;
     case "drift": return `drift in ${reason.fields.join(", ")}`;
     default: return assertNever(reason);
   }
+}
+
+const NOT_SEALED: PlanChange = Object.freeze({ kind: "not-sealed" });
+
+type PlanReason = Extract<NotCarriedReason, { kind: "plan" }>;
+
+const planChangeOf = ({ sealed, plan }: PlanReason): PlanChange => ({ kind: "changed", sealed, plan });
+
+const alsoDriftedIn = ({ alsoDrifted }: PlanReason): string =>
+  alsoDrifted.length === 0 ? "" : `; also drift in ${alsoDrifted.join(", ")}`;
+
+/**
+ * The same reason where the first install refuses evidence its registration
+ * already carries: no review follows, so a plan reason names the way out.
+ */
+function describeInstallRefusal(reason: NotCarriedReason): string {
+  if (reason.kind === "plan-not-sealed") return `${describePlanChange(NOT_SEALED)}; ${planChangeRemedy(NOT_SEALED)}`;
+  if (reason.kind !== "plan") return describeNotCarried(reason);
+  const change = planChangeOf(reason);
+  return `${describePlanChange(change)}${alsoDriftedIn(reason)}; ${planChangeRemedy(change)}`;
 }
 
 function assertNever(value: never): never {
@@ -157,8 +195,8 @@ function assertNever(value: never): never {
 
 /**
  * The terms a carried whole-roster acceptance is judged by: the run's
- * protocol, the Task's derived roster, its bytes and the Subject Digest of
- * everything else its packets present.
+ * protocol, the Task's derived roster, its bytes, the plan and the Subject
+ * Digest of everything else its packets present.
  *
  * No prior-Finding selection: a carried Task is issued to no reviewer, so no
  * selection is presented. An advisory disposition recorded after the
@@ -170,6 +208,7 @@ export type AcceptanceTerms = Readonly<{
   protocol: ReviewerProtocolDescriptor;
   roster: NonEmpty<string>;
   bytes: ReviewedBytes;
+  plan: WaveSpecCheckDocumentAuthority;
   subject: SubjectDigest;
 }>;
 
@@ -182,19 +221,27 @@ export type AcceptanceTerms = Readonly<{
  */
 export type CarryTerms = AcceptanceTerms & Readonly<{ priorFindingIds: readonly string[] }>;
 
-/**
- * How a carry treats an acceptance recorded before the Subject Digest. A
- * restart carries it on the facts ADR-0089 compares: the graph cannot change
- * under a live gate. A succession can be days later, so it reviews it in full.
- */
+/** Which operation carried an acceptance, for its refusal at install. */
 export type CarryKind = RegisteredCarry["kind"];
 
 const notCarried = (reason: NotCarriedReason): DomainResult<never, NotCarriedReason> => ({ ok: false, error: reason });
 
-/** The facts in `checks` that no longer hold, as a drift reason; null when every one holds. */
-function driftOf(checks: readonly (readonly [CarryDrift, boolean])[]): NotCarriedReason | null {
-  const fields = checks.flatMap(([field, holds]) => (holds ? [] : [field]));
-  return isNonEmpty(fields) ? Object.freeze({ kind: "drift", fields: Object.freeze(fields) }) : null;
+/**
+ * Why evidence sealed as `seal` no longer judges its Task, or null when `plan`
+ * is the plan it was sealed to and every fact in `checks` holds. An unsealed
+ * plan is its own reason, never a pass: a live gate keeps the graph still, not
+ * the plan file, so a restart has no more proof than a fresh start.
+ */
+function staleReason(
+  seal: ReviewSeal<unknown>,
+  plan: WaveSpecCheckDocumentAuthority,
+  checks: readonly (readonly [CarryDrift, boolean])[],
+): NotCarriedReason | null {
+  const change = planChangeSince(seal, plan);
+  if (change?.kind === "not-sealed") return Object.freeze({ kind: "plan-not-sealed" });
+  const fields = Object.freeze(checks.flatMap(([field, holds]) => (holds ? [] : [field])));
+  if (change !== null) return Object.freeze({ kind: "plan", sealed: change.sealed, plan, alsoDrifted: fields });
+  return isNonEmpty(fields) ? Object.freeze({ kind: "drift", fields }) : null;
 }
 
 /** The same roles, whatever their order; a roster names each role once. */
@@ -207,21 +254,20 @@ const bytesCoverTask = (task: Task, bytes: ReviewedBytes): boolean =>
 
 /**
  * The accepted agents of `run` that may carry, in roster order, or why none
- * may: drift in what the evidence judged, no accepted slot, or every slot
- * accepted (that run has already settled). A run installed before the Subject
- * Digest is judged without it.
+ * may: a plan it is not sealed to, drift in what the evidence judged, no
+ * accepted slot, or every slot accepted (that run has already settled).
  */
 function carriableSlots(task: Task, run: CurrentReviewRun, terms: CarryTerms): DomainResult<NonEmpty<string>, NotCarriedReason> {
-  const drift = driftOf([
+  const stale = staleReason(run, terms.plan, [
     ["protocol", canonicalStructuralEquals(run.reviewer_protocol, terms.protocol)],
     ["generation", run.generation === (task.review_generation ?? 0)],
     ["prior-findings", canonicalStructuralEquals(run.prior_finding_ids, terms.priorFindingIds)],
     ["roster", canonicalStructuralEquals(run.expected_agents, terms.roster)],
     ["scope", canonicalStructuralEquals(run.workspace_scope, terms.bytes.scope) && bytesCoverTask(task, terms.bytes)],
     ["head", run.workspace_head_sha === terms.bytes.headSha],
-    ["subject", run.subject_digest === undefined || run.subject_digest === terms.subject],
+    ["subject", run.subject_digest === terms.subject],
   ]);
-  if (drift !== null) return notCarried(drift);
+  if (stale !== null) return notCarried(stale);
   const accepted = run.expected_agents.filter((agent) => run.evidence.some((evidence) => evidence.agent === agent));
   if (!isNonEmpty(accepted)) return notCarried({ kind: "nothing-accepted" });
   return accepted.length < run.expected_agents.length ? { ok: true, value: accepted } : notCarried({ kind: "fully-accepted-run" });
@@ -238,24 +284,23 @@ function carriableAcceptance(
   acceptance: CarriedReviewAuthority,
   acceptedRoster: readonly string[],
   terms: AcceptanceTerms,
-  kind: CarryKind,
 ): DomainResult<true, NotCarriedReason> {
   const accepted = task.accepted_review_authority;
   if (task.review_run !== undefined || accepted?.reviewer_protocol === undefined ||
       accepted.run_id !== acceptance.runId || accepted.authority_digest !== acceptance.authorityDigest) {
     return notCarried({ kind: "nothing-accepted" });
   }
-  if (accepted.subject_digest === undefined && kind === "succession") return notCarried({ kind: "legacy-acceptance" });
-  const drift = driftOf([
+  if (accepted.subject_digest === undefined) return notCarried({ kind: "legacy-acceptance" });
+  const stale = staleReason(accepted, terms.plan, [
     ["protocol", canonicalStructuralEquals(accepted.reviewer_protocol, terms.protocol)],
     ["generation", accepted.generation === (task.review_generation ?? 0)],
     ["roster", sameRoles(acceptedRoster, terms.roster)],
     ["scope", canonicalStructuralEquals(accepted.scope, terms.bytes.scope) && bytesCoverTask(task, terms.bytes)],
     ["head", accepted.head_sha === terms.bytes.headSha],
-    ["subject", accepted.subject_digest === undefined || accepted.subject_digest === acceptedSubjectDigest(terms.subject, task)],
+    ["subject", accepted.subject_digest === acceptedSubjectDigest(terms.subject, task)],
     ["review-status", task.review_status === "passed" || task.review_status === "blocked"],
   ]);
-  return drift === null ? { ok: true, value: true } : notCarried(drift);
+  return stale === null ? { ok: true, value: true } : notCarried(stale);
 }
 
 /** One request a predecessor published, with the batch epoch and Task its loaded context names (null when none). */
@@ -303,14 +348,16 @@ type CarryContext = Readonly<{
   /**
    * The narrowed reviews the new run issues (ADR-0094), which decide the
    * roster each Task's evidence is judged against: a restart's replacement
-   * inherits its predecessor's; a succession is planned before any Task is
-   * narrowed, and a carried Task is never narrowed.
+   * keeps those of its predecessor's that still hold (`survivingNarrowing`); a
+   * succession is planned before any Task is narrowed, and a carried Task is
+   * never narrowed.
    */
   narrowing: WaveReviewNarrowingAudit;
   predecessor: CarriedReviewAuthority;
   /** The reviewer protocol the new run registers. */
   protocol: ReviewerProtocolDescriptor;
   workspaces: readonly ReviewedWorkspaceObservation[];
+  plan: WaveSpecCheckDocumentAuthority;
   source: CarrySource;
 }>;
 
@@ -358,6 +405,7 @@ function carryTermsOf(context: CarryContext, task: Task): DomainResult<CarryTerm
       protocol,
       roster: issuedTaskReview(review.roster, registeredIssuance(context.narrowing, task.id)).roster,
       bytes,
+      plan: context.plan,
       subject: waveTaskSubjectDigest(graph, task, review, protocol, bytes),
       priorFindingIds: waveReviewPriorFindings(graph, task, admitted.value.artifacts, "fresh").ids,
     },
@@ -371,7 +419,7 @@ function acceptanceCarry(context: CarryContext, task: Task, terms: AcceptanceTer
   const acceptance: CarriedReviewAuthority = Object.freeze({ runId: accepted.run_id, authorityDigest: accepted.authority_digest });
   const roster = acceptedRoster(context, acceptance, task.id, terms);
   if (roster === undefined) return notCarried({ kind: "acceptance-off-lineage", runId: acceptance.runId });
-  const carriable = carriableAcceptance(task, acceptance, roster, terms, context.source.kind);
+  const carriable = carriableAcceptance(task, acceptance, roster, terms);
   return carriable.ok
     ? { ok: true, value: Object.freeze({ kind: "accepted-task", taskId: task.id, roster: terms.roster, acceptance }) }
     : carriable;
@@ -439,6 +487,23 @@ export type RestartCarryInput = Readonly<{
 }>;
 
 /**
+ * The predecessor's narrowed reviews a restart's replacement keeps (ADR-0094).
+ * A narrowing leaves out reviewers because the Review Basis already answered
+ * for them, so it holds only while the basis, and the run issued under it, are
+ * sealed to the plan as it stands. Otherwise the Task is issued whole.
+ */
+function survivingNarrowing(graph: TaskGraph, previous: WaveReviewNarrowingAudit, plan: WaveSpecCheckDocumentAuthority): WaveReviewNarrowingAudit {
+  const readPlan = (record: ReviewSeal<unknown> | undefined): boolean => record !== undefined && planChangeSince(record, plan) === null;
+  const kept = (previous.narrowedReviews ?? []).filter(({ taskId }) => {
+    const task = graph.tasks.find(({ id }) => id === taskId);
+    const run = task?.review_run;
+    return task !== undefined && readPlan(reviewBasisOf(task)) &&
+      (run === undefined || (run.reviewer_protocol !== undefined && readPlan(run)));
+  });
+  return isNonEmpty(kept) ? Object.freeze({ narrowedReviews: Object.freeze(kept) }) : Object.freeze({});
+}
+
+/**
  * What each reviewed Task of an exhausted run carries into its replacement,
  * and why each other reviewed Task is issued in full. The audit is undefined
  * when nothing carries. A predecessor that issued another protocol carries
@@ -448,14 +513,16 @@ export type RestartCarryInput = Readonly<{
  */
 export function planRestartCarry(input: RestartCarryInput): RestartCarryPlan {
   const { graph, previous, previousRunId, protocol, observation } = input;
+  const narrowing = survivingNarrowing(graph, previous, observation.plan);
   const context: CarryContext = {
-    graph, previous, protocol, workspaces: observation.workspaces, narrowing: previous,
+    graph, previous, protocol, workspaces: observation.workspaces, plan: observation.plan, narrowing,
     predecessor: Object.freeze({ runId: previousRunId, authorityDigest: previous.authorityDigest }),
     source: { kind: "restart", issuedRosters: observation.issuedRosters },
   };
   const { carried, notCarried: skipped } = decide(graph, previous.taskIds, (task) => restartTaskCarry(context, task));
-  if (!isNonEmpty(carried)) return Object.freeze({ carry: undefined, notCarried: skipped });
+  if (!isNonEmpty(carried)) return Object.freeze({ carry: undefined, narrowing, notCarried: skipped });
   return Object.freeze({
+    narrowing,
     carry: Object.freeze({ lineage: lineageThrough(context), carried: Object.freeze(carried) }),
     notCarried: skipped,
   });
@@ -473,6 +540,8 @@ export type SuccessorCarryInput = Readonly<{
   previous: DomainResult<RegisteredWaveGateProgram, string>;
   /** Every reviewed registered Task's current reviewed workspace. */
   workspaces: readonly ReviewedWorkspaceObservation[];
+  /** The Wave's plan as it stands now. */
+  plan: WaveSpecCheckDocumentAuthority;
 }>;
 
 /** The predecessor's registration, proven to be the run the protected record retired. */
@@ -489,11 +558,12 @@ function retiredPredecessorRegistration(input: SuccessorCarryInput): DomainResul
  * the whole-roster acceptance their unchanged subject still holds, from the
  * retired run the start succeeds or from that run's own lineage, and why each
  * other reviewed Task is issued in full. A Task carries whatever its
- * siblings did. The succession is undefined when nothing carries, so such a
- * start registers exactly as it did before carry existed.
+ * siblings did; only the plan, which they share, stops them together. The
+ * succession is undefined when nothing carries, so such a start registers
+ * exactly as it did before carry existed.
  */
 export function planSuccessorCarry(input: SuccessorCarryInput): SuccessorCarryPlan {
-  const { graph, taskIds, predecessor, protocol, workspaces } = input;
+  const { graph, taskIds, predecessor, protocol, workspaces, plan } = input;
   const previous = retiredPredecessorRegistration(input);
   if (!previous.ok) {
     const unreadable: NotCarriedReason = Object.freeze({ kind: "predecessor-unreadable", error: previous.error });
@@ -503,7 +573,7 @@ export function planSuccessorCarry(input: SuccessorCarryInput): SuccessorCarryPl
     });
   }
   const context: CarryContext = {
-    graph, previous: previous.value, protocol, workspaces, narrowing: {},
+    graph, previous: previous.value, protocol, workspaces, plan, narrowing: {},
     predecessor: Object.freeze({ runId: predecessor.runId, authorityDigest: predecessor.authorityDigest }),
     source: { kind: "succession" },
   };
@@ -534,6 +604,8 @@ export type CarriedRunBinding = Readonly<{
   roster: NonEmpty<string>;
   /** How `roster` was narrowed (ADR-0094), which the rebound run records; undefined for a whole roster. */
   narrowing: ReviewNarrowing | undefined;
+  /** The plan the replacement's packets name. */
+  plan: WaveSpecCheckDocumentAuthority;
   /** The Subject Digest of the Task as the replacement's packets present it. */
   subject: SubjectDigest;
   /** The replacement batch's fresh slots, one per agent the carry does not cover. */
@@ -547,8 +619,8 @@ export type CarriedRunBinding = Readonly<{
  * already installed, it reproduces that run exactly, so an install replay is
  * idempotent. Refused when the evidence no longer judges the Task, when a
  * carried slot would name the replacement as its origin, or when a reissued
- * agent has no fresh slot. The rebound run keeps a Subject Digest only when
- * the carried run recorded one.
+ * agent has no fresh slot. The rebound run's seal is the binding's, which the
+ * carried evidence was just proven to hold.
  */
 export function rebindCarriedReviewRun(
   task: Task,
@@ -560,9 +632,9 @@ export function rebindCarriedReviewRun(
   if (run?.reviewer_protocol === undefined) return refuse("has no current Review Run to carry");
   const accepted = carriableSlots(task, run, {
     protocol: binding.protocol, roster: binding.roster, bytes: binding.bytes,
-    subject: binding.subject, priorFindingIds: binding.priorFindingIds,
+    plan: binding.plan, subject: binding.subject, priorFindingIds: binding.priorFindingIds,
   });
-  if (!accepted.ok) return refuse(`carried review evidence no longer judges it: ${describeNotCarried(accepted.error)}`);
+  if (!accepted.ok) return refuse(`carried review evidence no longer judges it: ${describeInstallRefusal(accepted.error)}`);
   if (!canonicalStructuralEquals(accepted.value, carry.agents)) {
     return refuse("holds accepted slots other than the ones its restart carried");
   }
@@ -601,7 +673,7 @@ export function rebindCarriedReviewRun(
     workspace_head_sha: binding.bytes.headSha,
     wave_gate_run_id: binding.runId,
     wave_gate_authority_digest: binding.authorityDigest,
-    ...(run.subject_digest === undefined ? {} : { subject_digest: binding.subject }),
+    ...reviewSealOf(binding),
     ...(binding.narrowing === undefined ? {} : { narrowing: binding.narrowing }),
   }) };
 }
@@ -618,10 +690,10 @@ export function carriedAcceptanceProblem(
   terms: AcceptanceTerms,
   kind: CarryKind,
 ): string | null {
-  const carriable = carriableAcceptance(task, carry.acceptance, carry.roster, terms, kind);
+  const carriable = carriableAcceptance(task, carry.acceptance, carry.roster, terms);
   return carriable.ok
     ? null
-    : `Task ${task.id} cannot keep the acceptance its ${kind} carried from run ${carry.acceptance.runId}: ${describeNotCarried(carriable.error)}`;
+    : `Task ${task.id} cannot keep the acceptance its ${kind} carried from run ${carry.acceptance.runId}: ${describeInstallRefusal(carriable.error)}`;
 }
 
 /**

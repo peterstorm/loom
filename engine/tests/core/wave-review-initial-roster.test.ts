@@ -23,6 +23,7 @@ import {
 import type { CurrentAcceptedReviewAuthority, ReviewNarrowing } from "../../src/core/findings-shape";
 import { WAVE_REVIEWER_PROTOCOL_V4 } from "../../src/core/reviewer-contract";
 import { reviewedWorkspaceObservation, type ReviewedWorkspaceObservation } from "../../src/core/reviewed-workspace";
+import { acceptedSubjectDigest, subjectDigestOf } from "../../src/core/review-subject";
 import { waveFrozenSource } from "../../src/core/wave-frozen-source";
 import type { NarrowedTaskReview } from "../../src/core/wave-gate-program";
 import {
@@ -42,6 +43,7 @@ import type { Task, TaskCommonMetadata } from "../../src/types";
 import { value } from "../fixtures/parse-result";
 import { frozenManifestWith } from "../fixtures/skeleton-builders";
 import { graphFixture, satisfiedProof, taskFixture } from "../fixtures/task-lifecycle";
+import { NO_WAVE_PLAN } from "../fixtures/wave-plan";
 
 const V4 = WAVE_REVIEWER_PROTOCOL_V4;
 const DIGEST_A = "a".repeat(64);
@@ -196,7 +198,7 @@ describe("a first Wave review derives its roster from the Task's classified scop
   it("the start's plan issues a fresh documents Task its derived roster, which the Subject Digest derivation shares", () => {
     const task = adrTask("T1");
     const graph = graphFixture([task]);
-    expect(planReviewRoles({ graph, taskIds: ["T1"], carried: new Set(), freshReview: false, workspaces: [], bases: new Map() }))
+    expect(planReviewRoles({ graph, taskIds: ["T1"], carried: new Set(), freshReview: false, workspaces: [], bases: new Map(), plan: NO_WAVE_PLAN }))
       .toEqual([{ taskId: "T1", kind: "full", roster: DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS, reason: { kind: "no-basis" } }]);
     expect(derivedWaveTaskReview(graph, 2, task)).toMatchObject({ kind: "roster", roster: DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS });
   });
@@ -221,9 +223,10 @@ describe("a re-review narrows from the documents roster as from any derived rost
     const narrowing: ReviewNarrowing = { from: DOCUMENT_SCOPE_WAVE_REVIEW_AGENTS, change: ["doc"],
       basis: { run_id: "run.older", authority_digest: DIGEST_A, packet_id: PACKET, head_sha: DIGEST_A } };
     const basis: CurrentAcceptedReviewAuthority = { generation: 0, packet_id: PACKET, head_sha: bytes.headSha, scope: bytes.scope,
-      run_id: "run.previous", authority_digest: DIGEST_A, reviewer_protocol: V4, narrowing };
+      run_id: "run.previous", authority_digest: DIGEST_A, reviewer_protocol: V4, narrowing,
+      subject_digest: acceptedSubjectDigest(subjectDigestOf(task.id), task), sealed_plan: NO_WAVE_PLAN };
     const reopened: Task = { ...task, review_basis: basis };
-    const plan = planReviewRoles({ graph: graphFixture([reopened]), taskIds: ["T1"], carried: new Set(), freshReview: false,
+    const plan = planReviewRoles({ graph: graphFixture([reopened]), taskIds: ["T1"], carried: new Set(), freshReview: false, plan: NO_WAVE_PLAN,
       workspaces: [observe(reopened, "# Decision, revised\n")],
       bases: new Map([["T1", { ok: true, value: basisView(reopened, ["comment-analyzer"]) }]]) });
     expect(plan).toMatchObject([{ kind: "narrowed",

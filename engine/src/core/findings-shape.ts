@@ -10,10 +10,12 @@
  * Task/ReviewStatus edge to types.ts and re-exports this whole surface.
  *
  * Pure module: no I/O, no clock, no randomness. No imports except the
- * reviewer wire contract that defines the current draft shape.
+ * reviewer wire contract that defines the current draft shape and the leaf that
+ * owns a Wave document's shape.
  */
 
 import type { PriorFindingVerdictV6, ReviewerDraftV2, ReviewerDraftV6, ReviewerProtocolDescriptor } from "./reviewer-contract";
+import type { WaveSpecCheckDocumentAuthority } from "./wave-spec-check-document";
 // --- Finding / Review Run / Refutation vocabulary (the concept's shape) ---
 //
 // Moved here from types.ts (atl-2). Re-exported by types.ts; these are the
@@ -269,6 +271,20 @@ export type SubjectDigest = string & { readonly [SUBJECT_DIGEST]: true };
 export type SealedSubjectDigest = string & { readonly [SEALED_SUBJECT_DIGEST]: true };
 
 /**
+ * What a current Review Run (`D` its Subject Digest) or acceptance (`D` the
+ * sealed one) records of what its reviewers were shown, as the State File
+ * stores it (ADR-0091). A record from before the Subject Digest has neither
+ * field. `sealed_plan` is the plan the packets named, its path and the digest
+ * of the whole file, both null for a Wave with no plan. It is absent only on a
+ * record from before loom#237, which says nothing about the plan; every new run
+ * is sealed through `reviewSealOf` (core/review-subject), which needs it.
+ * `planSealOf` there interprets it: absent is not "no plan".
+ */
+export type ReviewSeal<D> =
+  | Readonly<{ subject_digest?: never; sealed_plan?: never }>
+  | Readonly<{ subject_digest: D; sealed_plan?: WaveSpecCheckDocumentAuthority }>;
+
+/**
  * How many `advisory_dispositions` records a Review Run's packets were rendered
  * over (ADR-0131): a positive count. Minted only in core/disposition-count: by
  * `dispositionCountOf` when a run is installed, and by `parseDispositionCount`
@@ -311,18 +327,14 @@ export type LegacyReviewRun = Readonly<ReviewRunBase & ReviewRunWorkspaceAuthori
 /**
  * A current run issued under descriptor `D`, with the one kind of evidence
  * that descriptor stores (`evidenceVersionOf`), so a run cannot mix versions.
+ * Its seal's Subject Digest covers every fact of the Task's review subject
+ * except its Findings, which the run records as `prior_finding_ids`.
  */
 type CurrentReviewRunOf<D extends ReviewerProtocolDescriptor, E extends CurrentReviewRunEvidence> =
-  Readonly<ReviewRunBase & Extract<ReviewRunWorkspaceAuthority, { workspace_scope: readonly string[] }> & {
+  Readonly<ReviewRunBase & Extract<ReviewRunWorkspaceAuthority, { workspace_scope: readonly string[] }> & ReviewSeal<SubjectDigest> & {
   reviewer_protocol: D;
   evidence: readonly E[];
   slot_authority: readonly [CurrentReviewRunSlotAuthority, ...CurrentReviewRunSlotAuthority[]];
-  /**
-   * The Subject Digest of what this run's packets present (ADR-0091): every
-   * fact of the Task's review subject except its Findings, which the run
-   * records as `prior_finding_ids`. Absent on runs installed before it existed.
-   */
-  subject_digest?: SubjectDigest;
   /**
    * How many `advisory_dispositions` records existed when this run was
    * installed (ADR-0131). Its packets' decided-advisories section is rendered
@@ -359,16 +371,11 @@ type AcceptedReviewRunAuthority =
  * never substituted for it. Run authority is either wholly absent for legacy
  * evidence or complete, so a partially bound accepted run is unrepresentable. */
 export type LegacyAcceptedReviewAuthority = Readonly<AcceptedReviewAuthorityBase & AcceptedReviewRunAuthority & { reviewer_protocol?: never }>;
-export type CurrentAcceptedReviewAuthority = Readonly<AcceptedReviewAuthorityBase & {
+/** A current acceptance. Its seal is its run's, with the Subject Digest bound to the Findings it left (`acceptedReviewSeal`). */
+export type CurrentAcceptedReviewAuthority = Readonly<AcceptedReviewAuthorityBase & ReviewSeal<SealedSubjectDigest> & {
   run_id: string;
   authority_digest: string;
   reviewer_protocol: ReviewerProtocolDescriptor;
-  /**
-   * The run's Subject Digest sealed with the Findings this acceptance left
-   * (`acceptedSubjectDigest`, ADR-0091). Absent on an acceptance recorded
-   * before it existed: a Successor Carry reviews such a Task in full once.
-   */
-  subject_digest?: SealedSubjectDigest;
   /** The narrowing of the run this acceptance closed (ADR-0094); absent on a whole-roster acceptance. */
   narrowing?: ReviewNarrowing;
 }>;

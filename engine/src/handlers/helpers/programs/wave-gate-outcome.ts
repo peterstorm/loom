@@ -1,10 +1,12 @@
 /**
  * The Wave Gate drive's phase seam: the context every resume phase receives,
- * the blocked action every refusal reports, the uncaught-failure report, the
- * re-derivation budget that bounds one invocation, and the phase result each
- * resume phase returns to the reducer in wave-gate.ts.
+ * the blocked action every refusal reports, the not-carried report a start and
+ * a restart share, the uncaught-failure report, the re-derivation budget that
+ * bounds one invocation, and the phase result each resume phase returns to the
+ * reducer in wave-gate.ts.
  */
 import type { RegisteredWaveGateProgram } from '../../../core/wave-gate-program';
+import { describeNotCarried, type TaskNotCarried } from '../../../core/wave-review-carry';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import type { StateManager } from '../../../state-manager';
 import type { FacadeDriveResult } from './program-result';
@@ -61,6 +63,28 @@ export function waveResumeContext(
 
 export function waveBlocked(handle: RunDirHandle, message: string): FacadeDriveResult {
   return { ok: true, action: { kind: "blocked", runId: handle.runId, diagnostic: { kind: "wave-gate-blocked", message } } };
+}
+
+/** The diagnostic line each operation reports the Tasks it did not carry in. */
+const NOT_CARRIED_KIND = Object.freeze({
+  start: "wave-gate-start-not-carried",
+  restart: "wave-gate-restart-not-carried",
+});
+
+/**
+ * Name each reviewed Task a start or restart issues in full although it
+ * follows an earlier run, and why its accepted evidence did not carry: one
+ * JSON line on the operation's diagnostic output, each reason as data and as
+ * the operator's sentence. The reasons are the operation's result, never part
+ * of the registration.
+ */
+export function reportNotCarried(operation: keyof typeof NOT_CARRIED_KIND, runId: string, notCarried: readonly TaskNotCarried[]): void {
+  if (notCarried.length === 0) return;
+  process.stderr.write(`${JSON.stringify({
+    kind: NOT_CARRIED_KIND[operation],
+    runId,
+    notCarried: notCarried.map(({ taskId, reason }) => ({ taskId, reason, message: describeNotCarried(reason) })),
+  })}\n`);
 }
 
 /** Preserve uncaught programming/infrastructure diagnostics at the outer shell. */

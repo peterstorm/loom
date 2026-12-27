@@ -400,6 +400,26 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/code-pattern-names-repair.xml"
       }
+    },
+    {
+      "id": "project:narrowing-plan-seal-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/wave-review-roles.test.ts",
+        "tests/core/wave-review-narrowing-issuance.test.ts",
+        "tests/core/plan-seal.test.ts",
+        "--outputFile=../.loom/completion-reports/narrowing-plan-seal-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/narrowing-plan-seal-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {
