@@ -25,7 +25,7 @@ import type { ReviewedWorkspaceObservation } from "./reviewed-workspace";
 import type { WaveReviewRole } from "./agent-catalog-projections";
 import { waveReviewerSlotProblem } from "./wave-gate-membership";
 import { carriedAcceptanceProblem, rebindCarriedReviewRun } from "./wave-review-carry";
-import { issuedRoles, issuedTaskReview, registeredCarry, registeredIssuance, waveReviewCarryOf } from "./wave-review-carry-plan";
+import { issuedRoles, issuedTaskReview, narrowedReviewOf, registeredCarry, registeredIssuance, waveReviewCarryOf } from "./wave-review-carry-plan";
 import { narrowedInstallProblem, narrowingOf } from "./review-narrowing";
 import { reviewSealOf } from "./review-subject";
 import { dispositionCountOf } from "./disposition-count";
@@ -110,7 +110,8 @@ export function waveBatchSpecCheckAuthority(batch: WaveRequestBatch): DomainResu
  * A Task the registration narrowed (ADR-0094) installs a Review Run whose
  * roster is the narrowed roster and which records how it was narrowed; every
  * roster comparison here is against that issued roster. It is refused when the
- * plan is no longer the one its Review Basis read (loom#237).
+ * plan is no longer the one its Review Basis read (loom#237), or its files are
+ * no longer the ones its reviewers were chosen for (loom#551).
  */
 export function installWaveReviewRunsTransition(
   locked: TaskGraph,
@@ -273,7 +274,9 @@ export function installWaveReviewRunsTransition(
       tasks.push(task);
       continue;
     }
-    const unfounded = narrowing === undefined ? null : narrowedInstallProblem(task, batch.specCheckDocuments.plan);
+    const narrowed = narrowing === undefined ? undefined : narrowedReviewOf(registration, task.id);
+    const unfounded = narrowed === undefined ? null
+      : narrowedInstallProblem(task, narrowed, { headSha: bytes.headSha, plan: batch.specCheckDocuments.plan });
     if (unfounded !== null) return refuse(unfounded);
     tasks.push({
       ...task,

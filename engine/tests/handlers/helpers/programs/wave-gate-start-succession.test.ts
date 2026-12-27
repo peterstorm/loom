@@ -34,12 +34,13 @@ import { prepareWaveGateFacadeStart, startWaveGateFacade } from "../../../../src
 import { observeReviewedWorkspace } from "../../../../src/handlers/helpers/reviewed-workspace";
 import { createRunDirectory } from "../../../../src/orchestration/run-directory-handle";
 import { StateManager } from "../../../../src/state-manager";
-import { parseNewTestEvidence, type RetiredWaveReviewRun, type Task, type TaskGraph } from "../../../../src/types";
+import type { RetiredWaveReviewRun, Task, TaskGraph } from "../../../../src/types";
 import { stubParentAnnouncement } from "../../../fixtures/facade-parent";
-import { committedRepository,ignoredRunsRoot } from "../../../fixtures/git-repository";
+import { committedRepository, ignoredRunsRoot } from "../../../fixtures/git-repository";
+import { diagnosticLines, implementedTask } from "../../../fixtures/in-process-wave-gate";
 import { value } from "../../../fixtures/parse-result";
-import { graphFixture, taskFixture } from "../../../fixtures/task-lifecycle";
-import { wavePlan } from "../../../fixtures/wave-plan";
+import { graphFixture } from "../../../fixtures/task-lifecycle";
+import { changedPlan, wavePlan } from "../../../fixtures/wave-plan";
 
 const REVIEWED_PLAN = "# Model-free plan\n";
 const EDITED_PLAN = "# Another plan\n";
@@ -57,14 +58,6 @@ const siblingPath = join(root, "src", "y.ts");
 const runsRoot = join(root, "runs");
 /** Wave 1 with T1 and T2 accepted by `run.previous`, as each test finds it. */
 let accepted: TaskGraph;
-
-const implemented = (id: string, file: string): Task => taskFixture({
-  id, description: `${id} work`, agent: "code-implementer-agent", wave: 1, depends_on: [], status: "implemented",
-  file_list: [file], files_modified: [file], spec_anchors: [], spec_contributions: [],
-  test_result: { verdict: "trusted-pass" }, test_evidence: "fixture checks passed",
-  new_test_observation: parseNewTestEvidence(true, "fixture tests present"),
-  review_generation: 0, review_status: "pending", findings: [], critical_findings: [], advisory_findings: [],
-});
 
 /** The acceptance `run.previous` recorded of `task` over the project's current files and plan. */
 function sealedAcceptance(graph: TaskGraph, task: Task): CurrentAcceptedReviewAuthority {
@@ -88,25 +81,18 @@ function prepared(options?: Readonly<{ freshReview: boolean }>) {
 }
 
 const planDrift = (taskId: string): TaskNotCarried => ({ taskId, reason: {
-  kind: "plan", sealed: wavePlan(planPath, REVIEWED_PLAN), plan: wavePlan(planPath, EDITED_PLAN), alsoDrifted: [],
+  kind: "plan", change: changedPlan(wavePlan(planPath, REVIEWED_PLAN), wavePlan(planPath, EDITED_PLAN)), alsoDrifted: [],
 } });
 /** `planDrift` as the operator reads it: the reason as data, and as a sentence. */
 const reportedPlanDrift = (taskId: string) =>
   ({ ...planDrift(taskId), message: expect.stringContaining(`the plan ${planPath} was edited since its review`) });
-
-/** Capture the diagnostic output; the returned reader parses its JSON lines. */
-function diagnosticLines(): () => readonly unknown[] {
-  const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-  return () => write.mock.calls.flatMap(([text]) => String(text).split("\n"))
-    .filter((line) => line.startsWith("{")).map((line): unknown => JSON.parse(line));
-}
 
 beforeAll(async () => {
   ignoredRunsRoot(root);
   committedRepository(root, { "src/x.ts": "export const x = 1;\n", "src/y.ts": REVIEWED_Y, "plan.md": REVIEWED_PLAN });
   process.chdir(root);
   writeFileSync(statePath, JSON.stringify({
-    ...graphFixture([implemented("T1", "src/x.ts"), implemented("T2", "src/y.ts")]), plan_file: planPath, spec_trace_version: 2,
+    ...graphFixture([implementedTask("T1", "src/x.ts"), implementedTask("T2", "src/y.ts")]), plan_file: planPath, spec_trace_version: 2,
   }));
 
   const graph = new StateManager(statePath).load();

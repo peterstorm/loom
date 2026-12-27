@@ -14,8 +14,9 @@
  * reissued. A predecessor under another protocol carries nothing, so no
  * reviewer straddles two protocols. A restart's replacement inherits the
  * predecessor's narrowed reviews (ADR-0094), so each reissued slot keeps the
- * roster it was issued under, except where the plan is no longer the one the
- * narrowed review rests on (loom#237): that Task is issued whole. Orphan
+ * roster it was issued under, except where the plan or the Task's files are no
+ * longer the ones the narrowed review rests on (loom#237, loom#551): that Task
+ * is issued whole. Orphan
  * recovery always reissues every request in full: the predecessor's Run
  * Directory, and the registration that named its narrowing, are gone.
  */
