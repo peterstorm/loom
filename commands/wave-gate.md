@@ -91,11 +91,13 @@ it goes, read the second file: one JSON line when each check starts
 earlier pass answers (`wave-suite-check-reused`). Under Pi a plain call will do:
 its bash tool has no time limit unless the call names one.
 
-**One at a time.** Never start a second `resume` of a run, or a `decide`, while
-a call on it still runs. Nothing stops the second: both run the suite in the
-same tree and disturb each other. The first to finish decides, so a check that
-failed only because of the other is a rejection for good, and the run has to be
-abandoned.
+**One at a time.** A second call on a run is refused while one still runs
+([ADR-0201](../docs/adr/ADR-0201-one-engine-call-works-on-a-run-at-a-time.md)):
+the message names the call, its process and since when, and nothing changes.
+Wait for the first call; do not end it because it is slow. If it hangs, tell the
+user, who can end it with the command in the message. A call that crashed or was
+killed holds nothing: `resume` the run. If that says `run-call-taken-over` on
+stderr, a check of the lost call may still run beside it.
 
 Execute only the one typed action returned by `start`, `resume`, or `decide`:
 

@@ -10,6 +10,7 @@
  * Layout:
  *   authority.json                     immutable run/roster/root authority
  *   abandoned.json                     immutable operator retirement marker
+ *   call.json                          the engine call driving the run, only while it does (ADR-0201)
  *   program.json                       immutable registered program input
  *   checkpoint.json                    atomic projection, not primary history
  *   events/<sequence>-<dedup>.json     immutable domain events
@@ -75,6 +76,7 @@ import {
   type SpawnAttemptDecision,
   type SpawnObservation,
 } from "../core/request-attempt";
+import { isRunCallEntry } from "../core/run-call";
 import { parseSemanticAttempt } from "../core/implementation-completion";
 import { canonicalJson, parseJsonValue } from "../core/review-packet";
 import type { ContextPacket } from "./context-packets";
@@ -1708,7 +1710,8 @@ function isPristineOperation(directory: string): RunDirHandle["isPristine"] {
         "pristine-run inspection",
         (root) => {
           const allowedRoot = new Set([AUTHORITY_FILE, PROGRAM_FILE, ...FIXED_SUBDIRECTORIES.map((path) => path.split("/")[0]) ]);
-          const rootEntries = listDirectoryNamesNoFollow(root);
+          // The call that asks holds the run itself.
+          const rootEntries = listDirectoryNamesNoFollow(root).filter((entry) => !isRunCallEntry(entry));
           if (rootEntries.some((entry) => !allowedRoot.has(entry))) return success(false);
           for (const relative of FIXED_SUBDIRECTORIES) {
             const occupied = withOwnedAnchor(
