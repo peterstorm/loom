@@ -3,24 +3,15 @@
  * of its own, because the batch its slot began in is a receipt that never
  * changes. The fresh slot's attempt 2 is published and recovered like every retry.
  */
-import type { AgentRequestAuthority, PublicationAuthorityResolver, SpawnRequest } from '../../../core/orchestration-contract';
+import { slotRestarts, type AgentRequestAuthority, type PublicationAuthorityResolver, type SpawnRequest } from '../../../core/orchestration-contract';
 import type { ContextPacket, StandaloneReviewerContextPacketV3 } from '../../../core/context-packets';
-import { slotRestarts } from '../../../core/standalone-slot-restart';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
-import { durableRefutationRequests, type DurableRequestRecovery } from './durable-requests';
+import { durableRefutationRequests, requestInput, type DurableRequestRecovery } from './durable-requests';
 import type { ProgramParse } from './program-result';
 import type { RegisteredStandaloneProgram } from './registration';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
 
 const restartLabel = (slotId: string): string => `slot-restart:${slotId}`;
-
-const requestInput = (authority: AgentRequestAuthority) => Object.freeze({
-  authority,
-  context: Object.freeze({
-    digest: authority.contextDigest,
-    slot: Object.freeze({ kind: "fixed-artifact-slot" as const, path: `contexts/${authority.contextDigest}.json` }),
-  }),
-});
 
 /** The published first request of the restarted slot `authority` is in. */
 export function durableRestartedRequest(

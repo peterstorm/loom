@@ -197,7 +197,7 @@ describe("Pi dispatches a standalone reviewer retry only against its journaled r
     // tombstone, so no durable fact licenses any appendix words.
     const repository = reviewedRepository("loom-standalone-unrecorded-retry-");
     const { handle, registration } = await startedReview(repository, "run.standalone-unrecorded-retry");
-    const authority = value(parsedAuthority(registration));
+    const { registered: authority } = value(parsedAuthority(registration));
     const slot = authority.roster.orderedSlots.find(({ attempts }) => attempts[0].role === "code-reviewer");
     if (slot === undefined) throw new Error("the standalone roster has no code-reviewer slot");
     const published = await recoverOrPublishStandaloneRetry(handle, authority, slot, publicationResolver(handle), registration);

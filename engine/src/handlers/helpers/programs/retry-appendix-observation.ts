@@ -1,6 +1,7 @@
 /**
- * Where a retry appendix's words come from: the durable record of the rejected
- * attempt 1, re-observed on every drive.
+ * Where a retry appendix's words come from: the durable records of the refused
+ * attempts before the request (its attempt 1, and after a slot restart every
+ * earlier attempt), re-observed on every drive.
  *
  * The pass that DISCOVERS a rejection can always name the defect; a later
  * resume that only re-issues an already-recorded retry could not, so it
@@ -21,7 +22,7 @@
  * writes, never spawns, and never throws for a missing record — absence is a
  * refusal, which is the only way a drive can report it without guessing.
  */
-import type { AgentRequestAuthority, DomainResult } from "../../../core/orchestration-contract";
+import { bySlotAttempt, isLaterAttempt, type AgentRequestAuthority, type DomainResult } from "../../../core/orchestration-contract";
 import {
   licensedAppendixKind,
   type FrameOnlyRetryAppendixKind,
@@ -32,7 +33,6 @@ import type { ContextPacket } from "../../../core/context-packets";
 import { parseWaveRetryDiagnosticSection, type StandaloneRetryProtocolVersion } from "../../../core/reviewer-retry";
 import { parseSpecCheckOutput, reconcileSpecCheck } from "../../../core/spec-check";
 import type { SpecCheckFloorAuthority } from "../../../core/requirement-coverage";
-import { isLaterAttempt, slotAttemptOrder } from "../../../core/standalone-slot-restart";
 import type { SpecCheck } from "../../../types";
 import type { RunDirHandle } from "../../../orchestration/run-directory-handle";
 import { durableCaptureRejection } from "./durable-requests";
@@ -198,7 +198,7 @@ async function refusalsBeforeRestart(handle: RunDirHandle, request: AgentRequest
   if (!issued.ok) return { ok: false, error: `the run's issued requests are unreadable: ${issued.error.message}` };
   const refused = issued.value
     .filter((earlier) => earlier.slotId !== request.slotId && isLaterAttempt(request, earlier))
-    .sort((one, other) => slotAttemptOrder(one) - slotAttemptOrder(other));
+    .sort(bySlotAttempt);
   const reasons: string[] = [];
   for (const [index, attempt] of refused.entries()) {
     const refusal = await standaloneRefusal(handle, attempt);
@@ -213,9 +213,10 @@ export async function observeStandaloneRestart(handle: RunDirHandle, request: Ag
   const protocolVersion = registeredStandaloneProtocolVersion(handle);
   if (!protocolVersion.ok) return protocolVersion;
   const refusals = await refusalsBeforeRestart(handle, request);
-  return refusals.ok
-    ? { ok: true, value: { kind: "standalone-restart", diagnostic: refusals.value.join("\n\n"), protocolVersion: protocolVersion.value } }
-    : refusals;
+  if (!refusals.ok) return refusals;
+  return refusals.value.length === 0
+    ? { ok: false, error: `the run issued no attempt before the restart of ${request.slotId}, so its first request cannot name what was refused` }
+    : { ok: true, value: { kind: "standalone-restart", diagnostic: refusals.value.join("\n\n"), protocolVersion: protocolVersion.value } };
 }
 
 /**
@@ -306,9 +307,10 @@ const REFUTATION_REJECTION_KIND = "refutation-result-rejected" as const;
  * the answer Pi's extraction-only dispatch proof asks of every request it
  * dispatches:
  *
- *  - `observed`: the appendix the request carries — `none` for attempt 1 and
- *    for a program that licenses none, otherwise the words its durable
- *    rejection record produces (`observeRunRetryAppendix`);
+ *  - `observed`: the appendix the request carries — `none` for a request that
+ *    licenses none (every attempt 1 except a restarted standalone reviewer's),
+ *    otherwise the words its durable rejection record produces
+ *    (`observeRunRetryAppendix`);
  *  - `frame-only`: the request's license is a `FrameOnlyRetryAppendixKind`,
  *    whose diagnostic is a decision under state a spawn boundary may not
  *    re-read, so only the licensed frame is knowable here, never the words.

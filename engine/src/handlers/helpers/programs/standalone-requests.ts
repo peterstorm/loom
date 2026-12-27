@@ -10,13 +10,14 @@ import { match } from 'ts-pattern';
 import { reproveStandaloneSuccessorReviewerContext } from '../../../core/standalone-successor-reviewer';
 import {
   AGENT_REQUIRED_SKILLS,
+  baseIdentity,
   canonicalStructuralEquals,
   parseEffectId,
   parseIssuedSpawnRequest,
   parseRequestId,
+  slotRestarts,
   type AgentRequestAuthority,
   type EffectId,
-  type InitialSpawnRequestInput,
   type PublicationAuthorityResolver,
   type SpawnRequest,
 } from '../../../core/orchestration-contract';
@@ -33,14 +34,13 @@ import { exactUtf8, frozenSourceFile, type FrozenSourceFile } from '../../../cor
 import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from '../../../core/standalone-frozen-source';
 import { standaloneRequestProtocol, type StandaloneReviewerProtocolDescriptor } from '../../../core/reviewer-contract';
 import type { StandaloneDoneState } from '../../../core/standalone-review';
-import { baseIdentity, slotRestarts } from '../../../core/standalone-slot-restart';
 import { spawnGit, type GitSpawn } from '../../../utils/git-execution-policy';
 import { readRunBytesNoFollow } from '../../../utils/no-follow-fs';
 import type { CanonicalRepositoryRoot } from '../../../utils/workspace-digest';
 import { readRepositoryLeafNoFollow } from '../../../orchestration/repository-leaf';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import type { RegisteredReviewProgram } from './registration';
-import { durablePublicationDigest, durableRefutationRequests, type DurableRequestRecovery } from './durable-requests';
+import { durablePublicationDigest, durableRefutationRequests, requestInput, type DurableRequestRecovery } from './durable-requests';
 import { publishReviewInitialBatch } from './request-publication';
 import { durableRestartedRequest } from './slot-restart-requests';
 import { freezeDiff, STANDALONE_FROZEN_DIFF_SECTION, type FrozenDiff, type FrozenDiffSide } from '../../../core/standalone-read-coverage';
@@ -282,11 +282,7 @@ export function durableRequests(
       continue;
     }
     const parsed = parseIssuedSpawnRequest(resolver, {
-      authority: raw,
-      context: {
-        digest: raw.contextDigest,
-        slot: { kind: "fixed-artifact-slot", path: `contexts/${raw.contextDigest}.json` },
-      },
+      ...requestInput(raw),
       issuance: {
         schemaVersion: 1,
         kind: "issued-spawn-request-proof",
@@ -332,13 +328,7 @@ export async function recoverOrPublishStandaloneRetry(
   if (retryAuthority.attempt !== 2 || retryAuthority.program !== "standalone-review") {
     return { ok: false, message: `slot ${slot.slotId} has no canonical standalone attempt-2 authority` };
   }
-  const input: InitialSpawnRequestInput = Object.freeze({
-    authority: retryAuthority,
-    context: Object.freeze({
-      digest: retryAuthority.contextDigest,
-      slot: Object.freeze({ kind: "fixed-artifact-slot" as const, path: `contexts/${retryAuthority.contextDigest}.json` }),
-    }),
-  });
+  const input = requestInput(retryAuthority);
 
   if (authority.schemaVersion === 3) {
     const packet = handle.readStandaloneSuccessorContext(retryAuthority.contextDigest);
@@ -400,8 +390,7 @@ export async function recoverOrPublishStandaloneRetry(
   if (publication.kind === "corrupt") return { ok: false, message: publication.message };
   if (publication.kind === "found") {
     const parsed = parseIssuedSpawnRequest(resolver, {
-      authority: input.authority,
-      context: input.context,
+      ...input,
       issuance: {
         schemaVersion: 1,
         kind: "issued-spawn-request-proof",

@@ -11,10 +11,9 @@
  */
 import { captureKey } from "../core/harness-capture";
 import { nonEmpty, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
-import type { AgentRequestAuthority } from "../core/orchestration-contract";
+import { bySlotAttempt, isLaterAttempt, type AgentRequestAuthority } from "../core/orchestration-contract";
 import { oneLine } from "../core/json-escaped-bytes";
 import { locationText, unansweredFindings, type UnansweredFindings } from "../core/rejected-attempt-findings";
-import { isLaterAttempt, slotAttemptOrder } from "../core/standalone-slot-restart";
 import type { RunDirectoryError, RunDirHandle } from "./run-directory-handle";
 
 /** One refused reviewer attempt, where the run keeps its answer, and what its own slot's retry does not account for. */
@@ -37,7 +36,7 @@ export function unansweredAttempts(run: ReviewTranscripts): DomainResult<NonEmpt
     (program === "standalone-review" || program === "wave-gate") && role !== "spec-check-invoker" && captured.value.has(captureKey(slotId, attempt)));
   const open: UnansweredAttempt[] = [];
   for (const last of reviews.filter((review) => !reviews.some((other) => isLaterAttempt(other, review)))) {
-    for (const refused of reviews.filter((review) => isLaterAttempt(last, review)).sort((one, other) => slotAttemptOrder(one) - slotAttemptOrder(other))) {
+    for (const refused of reviews.filter((review) => isLaterAttempt(last, review)).sort(bySlotAttempt)) {
       const reported = run.readTranscriptBytes(refused);
       if (!reported.ok) return reported;
       const answer = run.readTranscriptBytes(last);

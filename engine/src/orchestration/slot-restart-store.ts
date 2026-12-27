@@ -5,11 +5,8 @@
  */
 import { boundedThrownCause, type DomainResult } from "../core/orchestration-contract";
 import { failure, success } from "../core/orchestration-contract/identity";
-import { parseSlotRestart, type SlotRestart } from "../core/standalone-slot-restart";
+import { MAX_RUN_RESTARTS, parseSlotRestart, type SlotRestart } from "../core/standalone-slot-restart";
 import type { RunDirHandle } from "./run-directory-handle";
-
-/** The most restarts one run records, over all its slots: every read of the run is bounded by it. */
-const MAX_RUN_RESTARTS = 32;
 
 const RECORD_MAX_BYTES = 65_536;
 const recordPath = (ordinal: number): string => `slot-restarts/${ordinal}.json`;
@@ -38,18 +35,18 @@ function parsedRecord(bytes: Uint8Array): DomainResult<SlotRestart, string> {
   }
 }
 
-/** Record `restart` after the run's others; the problem when it could not be kept, else null. */
+/**
+ * Record `restart` after the ones the run `recorded` when it was decided; the
+ * problem when it could not be kept, else null. An artifact never changes, so
+ * one recorded in between is refused instead of written over.
+ */
 export async function recordSlotRestart(
-  handle: Pick<RunDirHandle, "readArtifactBytes" | "publishArtifactSet">,
+  handle: Pick<RunDirHandle, "publishArtifactSet">,
+  recorded: readonly SlotRestart[],
   restart: SlotRestart,
 ): Promise<string | null> {
-  const recorded = readSlotRestarts(handle);
-  if (!recorded.ok) return recorded.error;
-  if (recorded.value.length === MAX_RUN_RESTARTS) {
-    return `this run has restarted ${MAX_RUN_RESTARTS} slots, the most one run allows; start a new review`;
-  }
   const published = await handle.publishArtifactSet([{
-    relativePath: recordPath(recorded.value.length + 1), bytes: [...Buffer.from(JSON.stringify(restart))],
+    relativePath: recordPath(recorded.length + 1), bytes: [...Buffer.from(JSON.stringify(restart))],
   }]);
   return published.ok ? null : published.error.message;
 }

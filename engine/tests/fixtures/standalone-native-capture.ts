@@ -17,6 +17,17 @@ const packageRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
 type CaptureRequest = { authority: AgentRequestAuthority; task: string };
 
+/**
+ * What each scripted reviewer read: its whole frozen diff (ADR-0022); empty for runs without a read
+ * obligation. A Run whose registration a test deliberately made unreadable gives the reviewer
+ * nothing to read — the engine must refuse that capture before observing anything. Only that
+ * case is absorbed: any other fault while building the pages throws out of the fixture.
+ */
+function scriptedReads(handle: RunDirHandle, requests: readonly CaptureRequest[]) {
+  const registrationReadable = runReadCoverage(handle).ok;
+  return requests.map(({ authority }) => registrationReadable ? frozenDiffReaderPages(handle, authority) : []);
+}
+
 async function nativeBatchCapturer(root: string, harness: "claude" | "pi", session: ReturnType<typeof fixtureSession>, emit: Emit) {
   const bindings = await import("../../src/orchestration/session-run-bindings");
   const dispatch = await import("../../src/handlers/subagent-stop/dispatch");
@@ -26,12 +37,7 @@ async function nativeBatchCapturer(root: string, harness: "claude" | "pi", sessi
   const capture = async (handle: RunDirHandle, requests: readonly CaptureRequest[], texts: readonly (readonly string[])[],
     backend: Readonly<{ backend?: "agy"; evidence?: "agy-result" }> = {}) => {
     const toolCallId = `owned-native-${++ordinal}`;
-    // Each scripted reviewer read its whole frozen diff (ADR-0022); empty for runs without a read
-    // obligation. A Run whose registration a test deliberately made unreadable gives the reviewer
-    // nothing to read — the engine must refuse that capture before observing anything. Only that
-    // case is absorbed: any other fault while building the pages throws out of the fixture.
-    const registrationReadable = runReadCoverage(handle).ok;
-    const reads = requests.map(({ authority }) => registrationReadable ? frozenDiffReaderPages(handle, authority) : []);
+    const reads = scriptedReads(handle, requests);
     if (harness === "pi") {
       value(await bindings.registerSessionRunBinding(session.transport, session.sessionId, {
         runId: handle.runId, runsRoot: handle.identity.runsRoot, runDirectory: handle.runDirectory,

@@ -14,7 +14,7 @@ import type { ReviewerProtocolFailure } from '../../../core/reviewer-contract';
 import { parseIssuedReviewerProtocol, subjectPriorFindings, type ReviewerProtocolAuthorityResolver, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from '../../../core/review-output';
 import { issuedTaskReviewScope, readWaveReviewContext } from '../../../core/wave-review-authority';
 import type { RegisteredWaveGateProgram } from '../../../core/wave-gate-program';
-import { withSlotRestarts, type SlotRestart } from '../../../core/standalone-slot-restart';
+import { standaloneRunAuthority, type StandaloneRunAuthority } from '../../../core/standalone-run-authority';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { readSlotRestarts } from '../../../orchestration/slot-restart-store';
 import type { RegisteredStandaloneSuccessorProgram } from './standalone-successor-registration';
@@ -127,11 +127,36 @@ function successorReviewerProtocolResolver(handle: RunDirHandle, registration: R
   };
 }
 
-export function readRegisteredStandaloneAuthority(
+/** What a standalone run reviews and by whom, as every reader of it must take it: its registration, and the restarts it records since. */
+function standaloneAuthorityOf(
+  handle: Pick<RunDirHandle, "readArtifactBytes">,
+  registration: RegisteredStandaloneProgram,
+  successor: PreparedStandaloneSuccessor | undefined,
+): ProgramParse<StandaloneRunAuthority> {
+  const registered = parsedAuthority(registration, successor);
+  if (!registered.ok) return registered;
+  const restarts = readSlotRestarts(handle);
+  if (!restarts.ok) return { ok: false, message: restarts.error };
+  const authority = standaloneRunAuthority(registered.value, restarts.value);
+  return authority.ok ? authority : { ok: false, message: authority.error };
+}
+
+const inForce = (authority: ProgramParse<StandaloneRunAuthority>): ProgramParse<FrozenStandaloneReviewAuthority> =>
+  authority.ok ? { ok: true, value: authority.value.inForce } : authority;
+
+/** What the run of `registration` is under now. */
+export const standaloneAuthorityInForce = (
+  handle: Pick<RunDirHandle, "readArtifactBytes">,
+  registration: RegisteredStandaloneProgram,
+  successor?: PreparedStandaloneSuccessor,
+): ProgramParse<FrozenStandaloneReviewAuthority> => inForce(standaloneAuthorityOf(handle, registration, successor));
+
+/** What the run is under, once `expected` is proved to be the registration it holds. */
+export function readStandaloneRunAuthority(
   handle: RunDirHandle,
   expected: RegisteredStandaloneProgram,
   successor?: PreparedStandaloneSuccessor,
-): ProgramParse<FrozenStandaloneReviewAuthority> {
+): ProgramParse<StandaloneRunAuthority> {
   const raw = handle.readProgramRegistration();
   if (!raw.ok) return { ok: false, message: "standalone program registration is unavailable" };
   const registered = parseRegistration(raw.value);
@@ -139,23 +164,12 @@ export function readRegisteredStandaloneAuthority(
   if (!registered.ok || !supplied.ok || !sameRegisteredStandalonePrograms(registered.value, supplied.value)) {
     return { ok: false, message: "standalone registration differs from independently parsed durable program authority" };
   }
-  return standaloneAuthorityInForce(handle, registered.value, successor);
+  return standaloneAuthorityOf(handle, registered.value, successor);
 }
 
-/** The registered authority with the slots `restarts` name put in its roster (ADR-0204); everything else is as registered. */
-export function authorityWithRestarts(authority: FrozenStandaloneReviewAuthority, restarts: readonly SlotRestart[]): ProgramParse<FrozenStandaloneReviewAuthority> {
-  const roster = withSlotRestarts(authority.roster, restarts);
-  return roster.ok ? { ok: true, value: Object.freeze({ ...authority, roster: roster.value }) } : { ok: false, message: roster.error };
-}
-
-/** What a standalone run reviews and by whom, as every reader of it must take it: its registration, and the restarts it records since. */
-export function standaloneAuthorityInForce(
-  handle: Pick<RunDirHandle, "readArtifactBytes">,
-  registration: RegisteredStandaloneProgram,
+/** What the run is under now, once `expected` is proved to be the registration it holds. */
+export const readRegisteredStandaloneAuthority = (
+  handle: RunDirHandle,
+  expected: RegisteredStandaloneProgram,
   successor?: PreparedStandaloneSuccessor,
-): ProgramParse<FrozenStandaloneReviewAuthority> {
-  const registered = parsedAuthority(registration, successor);
-  if (!registered.ok) return registered;
-  const restarts = readSlotRestarts(handle);
-  return restarts.ok ? authorityWithRestarts(registered.value, restarts.value) : { ok: false, message: restarts.error };
-}
+): ProgramParse<FrozenStandaloneReviewAuthority> => inForce(readStandaloneRunAuthority(handle, expected, successor));

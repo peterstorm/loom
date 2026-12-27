@@ -96,7 +96,7 @@ import {
 import {
   fingerprintCapturedReviewerResult, parseCapturedReviewerResult, type CapturedReviewerResult,
 } from "./standalone-reviewer-capture";
-import { restartedSlots, withSlotRestarts, type NamedSlot, type SlotRestart } from "./standalone-slot-restart";
+import { panelWithRestarts, restartedSlots, withSlotRestart, type NamedSlot, type SlotRestart } from "./standalone-slot-restart";
 import { admitStandaloneTranscript } from "./standalone-transcript-admission";
 
 const freeze = <T>(values: readonly T[]): readonly T[] => Object.freeze([...values]);
@@ -1351,12 +1351,8 @@ export type StandaloneReviewMachineEvent =
     }>
   | Readonly<{ kind: "recovery-receipt-accepted"; receipt: EffectReceipt }>
   | Readonly<{ kind: "slot-restarted"; restart: SlotRestart }>
-  /** The panel's verifiers as they are now, each recorded restart in place (ADR-0204). */
-  | Readonly<{
-      kind: "verifiers-in-force";
-      panelAuthority: FrozenStandalonePanelAuthority;
-      refutationAuthority: RefutationPanelAuthority;
-    }>;
+  /** The restarts the run records, of which its verifiers' are put in place in the panel as it was issued (ADR-0204). */
+  | Readonly<{ kind: "verifiers-in-force"; restarts: readonly SlotRestart[] }>;
 
 type StandaloneMachineError = Readonly<{
   kind:
@@ -1447,7 +1443,8 @@ function eventRunId(event: StandaloneReviewMachineEvent): string | null {
     case "recoverable-effect-failed": return event.diagnostic.runId;
     case "recovery-receipt-accepted": return event.receipt.runId;
     case "slot-restarted": return event.restart.slot.attempts[0].runId;
-    case "verifiers-in-force": return event.panelAuthority.standaloneRunId;
+    // Its restarts are of one run each, and a foreign one does not fit the panel's roster.
+    case "verifiers-in-force": return null;
   }
 }
 
@@ -1629,7 +1626,7 @@ function withRestartedSlot(
   if (replaced !== state.failed.slotId) {
     return rejectTransition(state, event, "unknown-slot", `slot ${replaced} is not the exhausted one, ${state.failed.slotId} is`);
   }
-  const roster = withSlotRestarts(state.authority.roster, [event.restart]);
+  const roster = withSlotRestart(state.authority.roster, event.restart);
   if (!roster.ok) return rejectTransition(state, event, "roster-mismatch", roster.error);
   return machineSuccess(canonicalRecord({
     kind: "awaiting-results",
@@ -1641,9 +1638,27 @@ function withRestartedSlot(
   }));
 }
 
+/** The panel as it was issued with its restarted verifiers in place, frozen again over the same findings and threshold. */
+function withVerifiersInForce(
+  state: StandaloneAwaitingRefutationState,
+  event: Extract<StandaloneReviewMachineEvent, { kind: "verifiers-in-force" }>,
+): StandaloneMachineResult {
+  const panel = panelWithRestarts(state.refutationAuthority, event.restarts);
+  if (!panel.ok) return rejectTransition(state, event, "roster-mismatch", panel.error);
+  const frozen = freezeStandaloneRefutationPanelAuthority({
+    standaloneAuthority: state.authority,
+    aggregate: state.aggregate,
+    panelAuthority: panel.value,
+    threshold: state.panelAuthority.threshold,
+  });
+  return frozen.ok
+    ? machineSuccess(canonicalRecord({ ...state, panelAuthority: frozen.value, refutationAuthority: panel.value }))
+    : rejectTransition(state, event, "aggregate-route-mismatch", frozen.error.message);
+}
+
 /** Whether `panelAuthority` is what `refutationAuthority` freezes to for exactly this review's findings. */
 function provesPanel(
-  state: StandaloneAggregatingState | StandaloneAwaitingRefutationState,
+  state: StandaloneAggregatingState,
   aggregate: StandaloneReviewAggregate,
   { panelAuthority, refutationAuthority }: Readonly<{ panelAuthority: FrozenStandalonePanelAuthority; refutationAuthority: RefutationPanelAuthority }>,
 ): boolean {
@@ -1722,12 +1737,7 @@ export function reduceStandaloneReviewMachine(
     }
 
     case "awaiting-refutation":
-      if (event.kind === "verifiers-in-force") {
-        const { panelAuthority, refutationAuthority } = event;
-        return provesPanel(state, state.aggregate, event)
-          ? machineSuccess(canonicalRecord({ ...state, panelAuthority, refutationAuthority }))
-          : rejectTransition(state, event, "aggregate-route-mismatch", "restarted verifiers require panel authority over the exact standalone finding brief");
-      }
+      if (event.kind === "verifiers-in-force") return withVerifiersInForce(state, event);
       if (event.kind !== "refutation-completed") {
         return rejectTransition(state, event, "undeclared-transition", "awaiting-refutation accepts only refutation-completed");
       }

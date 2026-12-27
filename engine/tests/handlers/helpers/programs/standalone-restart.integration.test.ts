@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { inspectStandaloneFacade } from "../../../../src/handlers/helpers/programs/standalone";
 import { LOST_ROW, useBranchReviews } from "../../../fixtures/branch-reviews";
 import {
-  answer, artifacts, ballot, CLEAN, exhaust, exhaustedReview, freshOf, read, refused, registrationOf, replayed, REPORTS_LOST_ROW, restart, resultOf, resume, RUN, spawned, started, taskOf,
+  addedArtifacts, answer, artifacts, ballot, CLEAN, exhaust, exhaustedReview, freshOf, read, refused, registrationOf, replayed, REPORTS_LOST_ROW, restart, resultOf, resume, RUN, spawned, started, taskOf,
 } from "../../../fixtures/restarted-review";
 
 useBranchReviews();
@@ -92,7 +92,7 @@ describe.sequential("a restart that a crash or damage stopped", { timeout: 60_00
     const [checkpoint, published] = [read(of, "checkpoint.json"), artifacts(of, "publications")];
     const fresh = freshOf(await restart(of), of.requests[0]);
     writeFileSync(join(of.handle.runDirectory, "checkpoint.json"), checkpoint);
-    if (unpublished) for (const path of artifacts(of, "publications").filter((name) => !published.includes(name))) rmSync(path);
+    if (unpublished) for (const path of addedArtifacts(of, "publications", published)) rmSync(path);
 
     // A reader sees the restarted run, and writes nothing.
     expect(await inspectStandaloneFacade(of.handle, registrationOf(of))).toMatchObject({ ok: true, value: { kind: "awaiting-results" } });
@@ -104,11 +104,26 @@ describe.sequential("a restart that a crash or damage stopped", { timeout: 60_00
     expect((await resume(of)).action).toMatchObject({ kind: "done" });
   });
 
+  it("is completed by the next resume as well when it was not the first of its slot", async () => {
+    const of = await exhaustedReview();
+    await exhaust(of, freshOf(await restart(of), of.requests[0]), refused());
+    const checkpoint = read(of, "checkpoint.json");
+    const twice = freshOf(await restart(of), of.requests[0], 2);
+    writeFileSync(join(of.handle.runDirectory, "checkpoint.json"), checkpoint);
+
+    expect(await inspectStandaloneFacade(of.handle, registrationOf(of))).toMatchObject({ ok: true, value: { kind: "awaiting-results" } });
+    expect(spawned(await resume(of))).toEqual([twice]);
+    expect(artifacts(of, "slot-restarts")).toHaveLength(2);
+    await answer(of, twice, CLEAN);
+    expect((await resume(of)).action).toMatchObject({ kind: "done" });
+    expect(resultOf(of).restarted_slots).toEqual([{ slot_id: twice.slotId, role: "code-reviewer", restarts: 2 }]);
+  });
+
   it("is not completed over a fresh packet that is gone", async () => {
     const of = await exhaustedReview();
     const published = artifacts(of, "publications");
     const fresh = freshOf(await restart(of), of.requests[0]);
-    for (const path of artifacts(of, "publications").filter((name) => !published.includes(name))) rmSync(path);
+    for (const path of addedArtifacts(of, "publications", published)) rmSync(path);
     rmSync(join(of.handle.runDirectory, "contexts", `${fresh.contextDigest}.json`));
     expect((await resume(of)).result).toEqual({ kind: "error", message: expect.stringContaining("context") });
   });
@@ -117,7 +132,7 @@ describe.sequential("a restart that a crash or damage stopped", { timeout: 60_00
     const of = await exhaustedReview();
     const published = artifacts(of, "publications");
     const fresh = freshOf(await restart(of), of.requests[0]);
-    const [own] = artifacts(of, "publications").filter((name) => !published.includes(name));
+    const [own] = addedArtifacts(of, "publications", published);
     await answer(of, fresh, CLEAN);
     expect((await resume(of)).action).toMatchObject({ kind: "done" });
     rmSync(own);
@@ -131,7 +146,7 @@ describe.sequential("a restart that a crash or damage stopped", { timeout: 60_00
     const of = await exhaustedReview();
     const before = artifacts(of, directory);
     freshOf(await restart(of), of.requests[0]);
-    for (const path of artifacts(of, directory).filter((name) => !before.includes(name))) writeFileSync(path, "{}");
+    for (const path of addedArtifacts(of, directory, before)) writeFileSync(path, "{}");
     expect((await resume(of)).result).toEqual({ kind: "error", message: expect.stringContaining(problem) });
   });
 });

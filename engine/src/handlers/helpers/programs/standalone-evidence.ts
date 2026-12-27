@@ -46,7 +46,7 @@ import { parseRegistration, exactObject, type RegisteredStandaloneProgram } from
 import { standaloneReviewerProtocolResolver, readRegisteredStandaloneAuthority } from './reviewer-protocol-resolution';
 import { readSlotRestarts } from '../../../orchestration/slot-restart-store';
 import { withVerifierRestarts, type RefutationVerifierPreparation } from '../../../core/refutation-verifiers';
-import { durablePublicationDigest, durableRefutationRequests, publicationResolver, type DurableRequestRecovery } from './durable-requests';
+import { durablePublicationDigest, durableRefutationRequests, publicationResolver, requestInput, type DurableRequestRecovery } from './durable-requests';
 import { withRestartedRequests } from './slot-restart-requests';
 import { durableRequests, standaloneRetryEffectId } from './standalone-requests';
 import { prepareRefutationVerifiers } from './refutation-verifiers';
@@ -77,8 +77,10 @@ function standalonePanelSources(handle: RunDirHandle, authority: FrozenStandalon
  * aggregation (written only after this preparation) and the
  * checkpoint-independent evidence replay.
  *
- * `inForce` is the same panel with the run's recorded verifier restarts in
- * place (ADR-0204): the one whose verdicts are asked for and counted.
+ * It comes as two panels, because a verifier restarted since (ADR-0204) is in
+ * one only: `issued` is what the panel began with, and what its first batch
+ * publishes; `inForce` has the run's recorded `restarts` in place, and is the
+ * one whose verdicts are asked for and counted.
  */
 export function standaloneRefutationPreparation(
   handle: RunDirHandle,
@@ -124,18 +126,28 @@ export function standaloneRefutationPreparation(
   };
   const restarts = readSlotRestarts(handle);
   if (!restarts.ok) throw new Error(restarts.error);
-  const inForce = withVerifierRestarts(verifiers, restarts.value);
-  if (!inForce.ok) throw new Error(inForce.error.message);
-  return { brief, lenses, frozen: frozenOver(verifiers), ...verifiers, inForce: { ...inForce.value, frozen: frozenOver(inForce.value) } };
+  const current = withVerifierRestarts(verifiers, restarts.value);
+  if (!current.ok) throw new Error(current.error.message);
+  const { refutationAuthority, inputs, packets } = verifiers;
+  return {
+    issued: { frozen: frozenOver(verifiers), refutationAuthority, inputs, packets },
+    inForce: {
+      frozen: frozenOver(current.value),
+      refutationAuthority: current.value.refutationAuthority,
+      inputs: current.value.inputs,
+      retryInputs: current.value.retryInputs,
+    },
+    restarts: restarts.value,
+  };
 }
 
 /** The panel's published attempt-1 requests as they are in force: its first batch, with each restarted verifier's own request in place. */
 export function durablePanelRequests(
   handle: RunDirHandle,
-  { inputs, inForce }: ReturnType<typeof standaloneRefutationPreparation>,
+  { issued, inForce }: ReturnType<typeof standaloneRefutationPreparation>,
   resolver: PublicationAuthorityResolver,
 ): DurableRequestRecovery {
-  const first = durableRefutationRequests(handle, inputs, resolver);
+  const first = durableRefutationRequests(handle, issued.inputs, resolver);
   return first.kind === "found"
     ? withRestartedRequests(handle, first.requests, inForce.inputs.map(({ authority }) => authority), resolver)
     : first;
@@ -306,11 +318,7 @@ function durableStandaloneRetryRequest(
     });
   }
   const parsed = parseIssuedSpawnRequest(resolver, {
-    authority,
-    context: {
-      digest: authority.contextDigest,
-      slot: { kind: "fixed-artifact-slot", path: `contexts/${authority.contextDigest}.json` },
-    },
+    ...requestInput(authority),
     issuance: {
       schemaVersion: 1,
       kind: "issued-spawn-request-proof",
@@ -496,12 +504,12 @@ export function replayStandaloneResultFromEvidence(
       reduced = reduceStandaloneReviewMachine(reduced.value, {
         kind: "aggregate-has-criticals",
         aggregate: aggregated.value.aggregate,
-        panelAuthority: preparation.inForce.frozen,
-        refutationAuthority: preparation.inForce.refutationAuthority,
+        panelAuthority: preparation.issued.frozen,
+        refutationAuthority: preparation.issued.refutationAuthority,
       });
-      if (!reduced.ok || reduced.value.kind !== "awaiting-refutation") {
-        return failed(reduced.ok ? "critical standalone replay did not reach refutation" : reduced.error.message);
-      }
+      if (!reduced.ok) return failed(reduced.error.message);
+      reduced = reduceStandaloneReviewMachine(reduced.value, { kind: "verifiers-in-force", restarts: preparation.restarts });
+      if (!reduced.ok) return failed(reduced.error.message);
       const durablePanel = durablePanelRequests(handle, preparation, resolver);
       if (durablePanel.kind !== "found") {
         return failed(durablePanel.kind === "absent" ? "standalone refutation publication authority is absent" : durablePanel.message);

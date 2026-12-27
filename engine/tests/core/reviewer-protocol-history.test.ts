@@ -57,7 +57,7 @@ function jsonAt(files: ReviewerV1Golden["files"], path: string): unknown {
 }
 
 function registeredAuthority(files: ReviewerV1Golden["files"]): FrozenStandaloneReviewAuthority {
-  return value(parsedAuthority(value(parseRegistration(jsonAt(files, "program.json")))));
+  return value(parsedAuthority(value(parseRegistration(jsonAt(files, "program.json"))))).registered;
 }
 
 /** Existing persistence port, backed only by independently captured publications. */
@@ -112,7 +112,7 @@ function contextualPublications(files: ReviewerV1Golden["files"]): PublicationAu
 
 function protocols(files: ReviewerV1Golden["files"]): ReviewerProtocolAuthorityResolver {
   const registration = value(parseRegistration(jsonAt(files, "program.json")));
-  const authority = value(parsedAuthority(registration));
+  const { registered: authority } = value(parsedAuthority(registration));
   if (registration.schemaVersion !== 1) throw new Error("historical registration must remain v1");
   const resolvePublication = contextualPublications(files);
   return (request) => {

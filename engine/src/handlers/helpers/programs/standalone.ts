@@ -31,16 +31,16 @@ import { bindStandaloneCaptureAuthority, captureStandaloneReviewerBytes, complet
 import { canonicalStandaloneResultArtifact, serializeStandaloneReviewAuthority, serializeAdjudicatedStandaloneReview } from '../../../core/standalone-review-records';
 import { parseStandaloneReviewScope } from '../../../core/standalone-review-scope';
 import { prepareFreshStandaloneReview } from '../../../core/standalone-review-preparation';
-import type { FrozenStandaloneReviewAuthority, PreparedStandaloneSuccessor } from '../../../core/standalone-review-model';
-import { restartCommand, slotRestarts } from '../../../core/standalone-slot-restart';
-import { readSlotRestarts } from '../../../orchestration/slot-restart-store';
-import { parseStandaloneReviewMachineState, serializeStandaloneReviewMachineState } from '../../../core/standalone-review-checkpoint';
+import type { FrozenStandaloneReviewAuthority } from '../../../core/standalone-review-model';
+import { restartCommand } from '../../../core/standalone-slot-restart';
+import { parseStandaloneRunState } from '../../../core/standalone-run-authority';
+import { serializeStandaloneReviewMachineState } from '../../../core/standalone-review-checkpoint';
 import { parseStandaloneRefutationCompletion } from '../../../core/standalone-refutation-completion';
 import { completePersistentRefutationPanel, panelRequestIdentity, refutationPanelCheckpoint, rejectRefutationVerdict, startPersistentRefutationPanel, submitRefutationVerdict, type PersistentRefutationPanelEvent } from '../../../core/persistent-panel';
 import { readRunBytesNoFollow, writeRunBytesExclusiveNoFollow } from '../../../utils/no-follow-fs';
 import { captureKey } from '../../../core/harness-capture';
 import { type RunDirHandle } from '../../../orchestration/run-directory-handle';
-import { authorityWithRestarts, standaloneReviewerProtocolResolver, readRegisteredStandaloneAuthority } from './reviewer-protocol-resolution';
+import { standaloneReviewerProtocolResolver, readStandaloneRunAuthority } from './reviewer-protocol-resolution';
 import { publishRestartedRequests } from './slot-restart-requests';
 import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart, type ReviewLens } from './standalone-requests';
 import { deriveChangedPaths, gitText, metadata, type DerivedChangedPaths } from './changed-paths';
@@ -49,14 +49,14 @@ import type { PreparedContractReview } from './contract-review';
 import { deriveReviewScope, recordsOnlyRefusal } from '../../../core/scope-classification';
 import { STANDALONE_READ_COVERAGE_V1, readCoverageBudgetProblem } from '../../../core/standalone-read-coverage';
 import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '../../../core/reviewer-retry';
-import { durableCaptureRejection, durablePublishedReceipt, durablePublicationDigest, publicationResolver } from './durable-requests';
+import { durableCaptureRejection, durablePublishedReceipt, durablePublicationDigest, publicationResolver, requestInput } from './durable-requests';
 import { executableRefutationRequests, appendRefutationRejection, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry } from './refutation-requests';
 import { failed, type ExhaustedStandaloneSlot, type FacadeDriveResult, type ProgramParse } from './program-result';
 import { renderIssuedRequestBatch } from './spawn-task';
 import { observeStandaloneRestart, observeStandaloneRetry, standaloneProtocolVersion } from './retry-appendix-observation';
-import type { RetryAppendix } from '../../../core/issued-request-task';
+import { licensedAppendixKind, type RetryAppendix } from '../../../core/issued-request-task';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
-import { parsedAuthority, type BranchReviewStartInput, type FreshReviewStartInput, type RegisteredStandaloneProgram } from './registration';
+import { type BranchReviewStartInput, type FreshReviewStartInput, type RegisteredStandaloneProgram } from './registration';
 import { CURRENT_PI_CATALOG, type PiCatalog } from '../../../core/model-profiles';
 
 const preparedSuccessorStarts = new WeakSet<object>();
@@ -75,18 +75,8 @@ function preparationMetadata(reviewMetadata: ReturnType<typeof metadata>) {
   };
 }
 
-function initialStandaloneRequests(authority: FrozenStandaloneReviewAuthority) {
-  return authority.roster.orderedSlots.map((slot) => {
-    const request = slot.attempts[0];
-    return Object.freeze({
-      authority: request,
-      context: Object.freeze({
-        digest: request.contextDigest,
-        slot: Object.freeze({ kind: "fixed-artifact-slot" as const, path: `contexts/${request.contextDigest}.json` }),
-      }),
-    });
-  });
-}
+const initialStandaloneRequests = (authority: FrozenStandaloneReviewAuthority) =>
+  authority.roster.orderedSlots.map(({ attempts }) => requestInput(attempts[0]));
 
 const successorGitAuthorityWitness = (): string =>
   // With --branch, git always emits branch header lines on stdout (verified
@@ -369,36 +359,6 @@ async function admitStandaloneRun(
   return { ok: true, handle, authenticated: authenticated.value };
 }
 
-/**
- * The stored checkpoint, read against the roster in force. A restart is
- * recorded before the checkpoint follows it (ADR-0204), so one a crash left
- * `behind` still ends at the exhausted slot: it is read against the roster
- * before the last restart, and that restart is applied to it.
- */
-function storedStandaloneState(
-  handle: RunDirHandle,
-  registration: RegisteredStandaloneProgram,
-  successor: PreparedStandaloneSuccessor | undefined,
-  authority: FrozenStandaloneReviewAuthority,
-  raw: unknown,
-): ProgramParse<Readonly<{ state: StandaloneReviewMachineState; behind: boolean }>> {
-  const resolver = publicationResolver(handle);
-  const reviewerProtocols = standaloneReviewerProtocolResolver(handle, registration, successor);
-  const current = parseStandaloneReviewMachineState(raw, resolver, reviewerProtocols, authority);
-  if (current.ok) return { ok: true, value: { state: current.value, behind: false } };
-  const refused = { ok: false as const, message: current.error.message };
-  const registered = parsedAuthority(registration, successor);
-  const restarts = readSlotRestarts(handle);
-  const last = restarts.ok ? restarts.value.at(-1) : undefined;
-  if (!registered.ok || !restarts.ok || last === undefined) return refused;
-  const before = authorityWithRestarts(registered.value, restarts.value.slice(0, -1));
-  if (!before.ok) return refused;
-  const exhausted = parseStandaloneReviewMachineState(raw, resolver, reviewerProtocols, before.value);
-  if (!exhausted.ok) return refused;
-  const restarted = reduceStandaloneReviewMachine(exhausted.value, { kind: "slot-restarted", restart: last });
-  return restarted.ok ? { ok: true, value: { state: restarted.value, behind: true } } : refused;
-}
-
 /** What a review reports that cannot go on until its exhausted slot gets a fresh one. */
 function blockedOnExhaustedSlot(handle: RunDirHandle, exhausted: ExhaustedStandaloneSlot): FacadeDriveResult {
   const restart = restartCommand(dirname(handle.runDirectory), handle.runDirectory);
@@ -415,12 +375,13 @@ export async function inspectStandaloneFacade(
     if (!admission.ok) return { ok: false, message: admission.message };
     const { handle, authenticated } = admission;
     const successor = authenticated?.prepared;
-    const authority = readRegisteredStandaloneAuthority(handle, registration, successor);
+    const authority = readStandaloneRunAuthority(handle, registration, successor);
     if (!authority.ok) return authority;
     const checkpoint = await handle.readCheckpoint(16_777_216);
     if (checkpoint === null) return { ok: false, message: "standalone review checkpoint is missing" };
-    const stored = storedStandaloneState(handle, registration, successor, authority.value, JSON.parse(checkpoint));
-    if (!stored.ok) return stored;
+    const stored = parseStandaloneRunState(JSON.parse(checkpoint), authority.value, publicationResolver(handle),
+      standaloneReviewerProtocolResolver(handle, registration, successor));
+    if (!stored.ok) return failed(stored.error);
     const { state } = stored.value;
     return state.kind === "done" ? readPublishedStandaloneResult(handle, state) : { ok: true, value: state };
   } catch (cause) {
@@ -451,8 +412,9 @@ export async function resumeStandaloneFacade(
         if (!published.ok) return failed(published.error.message);
       }
     }
-    const authorityResult = readRegisteredStandaloneAuthority(handle, registration, successor);
-    if (!authorityResult.ok) return failed(authorityResult.message);
+    const runAuthority = readStandaloneRunAuthority(handle, registration, successor);
+    if (!runAuthority.ok) return failed(runAuthority.message);
+    const { inForce } = runAuthority.value;
     const resolver = publicationResolver(handle);
     const checkpoint = await handle.readCheckpoint();
     let rawState: unknown;
@@ -463,7 +425,7 @@ export async function resumeStandaloneFacade(
       // reconstruct the exact awaiting-results state from the registered frozen
       // authority (the same pure state start would have checkpointed) so
       // reviewer evidence captured before the crash is not discarded.
-      const effectId = standalonePublicationEffectId(authorityResult.value);
+      const effectId = standalonePublicationEffectId(inForce);
       if (!effectId.ok) return failed(effectId.error.message);
       const publication = durablePublicationDigest(handle, effectId.value);
       if (publication.kind === "corrupt") return failed(publication.message);
@@ -473,7 +435,7 @@ export async function resumeStandaloneFacade(
         }
         const published = await publishReviewInitialBatch(
           handle,
-          initialStandaloneRequests(authorityResult.value),
+          initialStandaloneRequests(inForce),
           authenticated.packets.filter((_, index) => index % 2 === 0),
           "standalone-review",
           registration,
@@ -481,7 +443,7 @@ export async function resumeStandaloneFacade(
         if (!published.ok) return failed(published.message);
       }
       const reconstructed = reduceStandaloneReviewMachine(
-        startStandaloneReviewMachine(authorityResult.value),
+        startStandaloneReviewMachine(inForce),
         { kind: "review-batch-published", runId: handle.runId },
       );
       if (!reconstructed.ok || reconstructed.value.kind !== "awaiting-results") {
@@ -502,10 +464,11 @@ export async function resumeStandaloneFacade(
       }
     }
     const reviewerProtocols = standaloneReviewerProtocolResolver(handle, registration, successor);
-    const stored = storedStandaloneState(handle, registration, successor, authorityResult.value, rawState);
-    if (!stored.ok) return failed(stored.message);
+    const stored = parseStandaloneRunState(rawState, runAuthority.value, resolver, reviewerProtocols);
+    if (!stored.ok) return failed(stored.error);
     const { state, behind } = stored.value;
     if (behind) await handle.writeCheckpoint(serializeStandaloneReviewMachineState(state));
+    // Each drive is awaited here, so the catch below reports what it could not do.
     switch (state.kind) {
       case "done": {
         const published = readPublishedStandaloneResult(handle, state);
@@ -516,12 +479,11 @@ export async function resumeStandaloneFacade(
       case "recoverable-blocked":
         return { ok: true, action: { kind: "blocked", runId: handle.runId, diagnostic: state } };
       case "ready-to-finalize":
-        return finalizeStandaloneState(handle, state);
+        return await finalizeStandaloneState(handle, state);
       case "awaiting-refutation":
-        // Awaited here, so the catch below reports a panel that cannot be prepared.
         return await resumeAwaitingRefutation(handle, state, resolver, registration);
       case "awaiting-results":
-        return resumeAwaitingResults(handle, state, resolver, reviewerProtocols, registration, catalog);
+        return await resumeAwaitingResults(handle, state, resolver, reviewerProtocols, registration, catalog);
       case "preparing":
       case "aggregating":
         return failed(`unsupported standalone resume state ${state.kind}`);
@@ -545,14 +507,12 @@ async function resumeAwaitingRefutation(
 ): Promise<FacadeDriveResult> {
   // The checkpointed panel is this run's record of issuance: resume reads it, never re-mints it.
   const preparation = standaloneRefutationPreparation(handle, state.authority, state.aggregate, state.refutationAuthority, CURRENT_PI_CATALOG);
-  if (state.authority.schemaVersion === 3) for (const packet of preparation.packets) await publishStandalonePanelView(handle, packet);
-  const { inForce } = preparation;
+  const { issued, inForce, restarts } = preparation;
+  if (state.authority.schemaVersion === 3) for (const packet of issued.packets) await publishStandalonePanelView(handle, packet);
   const unpublished = await publishRestartedRequests(handle, inForce.inputs.map(({ authority }) => authority), resolver, registration);
   if (unpublished !== null) return failed(unpublished);
   // The checkpoint keeps the panel as it was issued; the restarts recorded since are put in place on every resume.
-  const current = reduceStandaloneReviewMachine(state, {
-    kind: "verifiers-in-force", panelAuthority: inForce.frozen, refutationAuthority: inForce.refutationAuthority,
-  });
+  const current = reduceStandaloneReviewMachine(state, { kind: "verifiers-in-force", restarts });
   if (!current.ok) return failed(current.error.message);
   const recovered = durablePanelRequests(handle, preparation, resolver);
   if (recovered.kind === "corrupt") return failed(recovered.message);
@@ -560,7 +520,7 @@ async function resumeAwaitingRefutation(
     // Panel verdicts are the explicit extraction-only publication route: the
     // refutation batch carries no reviewer emission authority, so the shared
     // core renders every task with the caller's instruction verbatim.
-    const published = await publishLegacyInitialBatch(handle, preparation.inputs, preparation.packets, "standalone-refutation");
+    const published = await publishLegacyInitialBatch(handle, issued.inputs, issued.packets, "standalone-refutation");
     return published.ok ? { ok: true, action: published.action } : failed(published.message);
   }
   const panelRequests = recovered.requests;
@@ -897,7 +857,7 @@ async function resumeAwaitingResults(
         });
         if (!observed.ok) return failed(observed.error);
         appendix = observed.value;
-      } else if (slotRestarts(request.authority.slotId) > 0) {
+      } else if (licensedAppendixKind(request.authority) === "standalone-restart") {
         const observed = await observeStandaloneRestart(handle, request.authority);
         if (!observed.ok) return failed(observed.error);
         appendix = observed.value;
@@ -926,19 +886,19 @@ async function resumeAwaitingResults(
   if (!aggregate.ok) return failed(aggregate.errors.join("; "));
   if (aggregate.value.kind !== "clean") {
     // No panel checkpoint exists yet: it is written below, after this preparation.
-    const preparation = standaloneRefutationPreparation(handle, activeAuthority, aggregate.value.aggregate, null, catalog);
+    const { issued: panel } = standaloneRefutationPreparation(handle, activeAuthority, aggregate.value.aggregate, null, catalog);
     reduced = reduceStandaloneReviewMachine(reduced.value, {
       kind: "aggregate-has-criticals",
       aggregate: aggregate.value.aggregate,
-      panelAuthority: preparation.frozen,
-      refutationAuthority: preparation.refutationAuthority,
+      panelAuthority: panel.frozen,
+      refutationAuthority: panel.refutationAuthority,
     });
     if (!reduced.ok || reduced.value.kind !== "awaiting-refutation") return failed(reduced.ok ? "critical route did not reach refutation" : reduced.error.message);
     await handle.writeCheckpoint(serializeStandaloneReviewMachineState(reduced.value));
     // Panel verdicts are the explicit extraction-only publication route: the
     // refutation batch carries no reviewer emission authority, so the shared
     // core renders every task with the caller's instruction verbatim.
-    const published = await publishLegacyInitialBatch(handle, preparation.inputs, preparation.packets, "standalone-refutation");
+    const published = await publishLegacyInitialBatch(handle, panel.inputs, panel.packets, "standalone-refutation");
     return published.ok ? { ok: true, action: published.action } : failed(published.message);
   }
   reduced = reduceStandaloneReviewMachine(reduced.value, { kind: "aggregate-clean", aggregate: aggregate.value.aggregate });

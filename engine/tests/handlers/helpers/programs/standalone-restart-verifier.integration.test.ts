@@ -5,7 +5,7 @@ import type { AgentRequestAuthority } from "../../../../src/core/orchestration-c
 import { useBranchReviews } from "../../../fixtures/branch-reviews";
 import { value } from "../../../fixtures/parse-result";
 import {
-  answer, artifacts, ballot, exhaust, exhaustedReview, freshOf, judgedBy, NOTHING_TO_RESTART, read, replayed, REPORTS_LOST_ROW, restart, resultOf, resume, spawned, withPanel, type Review,
+  addedArtifacts, answer, artifacts, ballot, exhaust, exhaustedReview, freshOf, judgedBy, NOTHING_TO_RESTART, read, replayed, REPORTS_LOST_ROW, restart, resultOf, resume, spawned, withPanel, type Review,
 } from "../../../fixtures/restarted-review";
 
 useBranchReviews();
@@ -57,7 +57,7 @@ describe.sequential("restarting an exhausted verifier", { timeout: 60_000 }, () 
     const { of, exhausted } = await exhaustedPanel();
     const published = artifacts(of, "publications");
     const fresh = freshOf(await restart(of), exhausted);
-    const [own] = artifacts(of, "publications").filter((name) => !published.includes(name));
+    const [own] = addedArtifacts(of, "publications", published);
     await answer(of, fresh, ballot(of, fresh, "upheld"));
     expect((await resume(of)).action).toMatchObject({ kind: "done" });
     expect(replayed(of)).toMatchObject({ ok: true, json: read(of, "result.json") });

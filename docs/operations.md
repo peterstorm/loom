@@ -263,7 +263,7 @@ A standalone review is restarted in its own run, so its command takes no `--new-
 bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration restart --runs-root '<runs-root>' --run '<exhausted-run-id>'
 ```
 
-It returns a batch with only the exhausted slots; spawn it and `resume` as usual. Look at why the attempts were refused first: a cause that is still there exhausts the fresh slot too. Never edit the files of the run.
+It returns a batch with a fresh request for each exhausted slot, and any other request that nobody has answered yet. Accepted answers are not asked for again. Spawn the batch and `resume` as usual. Look at why the attempts were refused first: a cause that is still there exhausts the fresh slot too. Never edit the files of the run.
 
 ### Active Wave Gate Run Directory is missing
 

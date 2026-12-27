@@ -12,6 +12,7 @@ import {
 import { parseReviewerPayloadV2 } from "../../src/core/reviewer-protocol";
 import { parseRequestId } from "../../src/core/orchestration-contract";
 import { sha256Hex } from "../../src/core/digest";
+import { value } from "../fixtures/parse-result";
 
 function section(label: string, text: string): ByteSection {
   const encoded = encodeByteSection(label, text);
@@ -167,10 +168,6 @@ describe("reviewer-only v2 Context Packet", () => {
 });
 
 describe("reissuedContextPacket", () => {
-  const value = <T,>(result: { ok: true; value: T } | { ok: false }): T => {
-    if (!result.ok) throw new Error(JSON.stringify(result));
-    return result.value;
-  };
   const other = value(parseRequestId("reviewer-request-1:restart-1"));
   const successor = () => value(buildStandaloneReviewerContextPacketV3({
     requestId: input.requestId, role: input.role, requiredSkill: input.requiredSkill, variableContext: [section("current", "src/a.ts")],

@@ -45,7 +45,7 @@ import {
   type RefutationPanelIssuanceError,
   type RefutationVerifierBinding,
 } from "./panel-authority";
-import { withSlotRestarts, type SlotRestart } from "./standalone-slot-restart";
+import { panelWithRestarts, type SlotRestart } from "./standalone-slot-restart";
 
 const VERIFIER_ROLE = "review-verifier-agent" satisfies LoomAgentName;
 
@@ -141,12 +141,9 @@ export function withVerifierRestarts(
   prepared: RefutationVerifierPreparation,
   restarts: readonly SlotRestart[],
 ): Result<RefutationVerifierPreparation> {
-  const { runId, identityRunId, findings, lenses, verifierRoster } = prepared.refutationAuthority;
-  const roster = withSlotRestarts(verifierRoster, restarts);
-  if (!roster.ok) return refused("invalid-recorded-slot", roster.error);
-  if (roster.value === verifierRoster) return ok(prepared);
-  const panel = parseRefutationPanelAuthority({ runId, identityRunId, findings, lenses, verifierSlots: roster.value.orderedSlots });
-  if (!panel.ok) return refused("invalid-panel", panel.error.message);
+  const panel = panelWithRestarts(prepared.refutationAuthority, restarts);
+  if (!panel.ok) return refused("invalid-recorded-slot", panel.error);
+  if (panel.value === prepared.refutationAuthority) return ok(prepared);
   const slots = panel.value.verifierRoster.orderedSlots;
   const first = all(slots.map(({ attempts }, index) => reissuedRequest(prepared.packets[index], attempts[0])));
   if (!first.ok) return first;

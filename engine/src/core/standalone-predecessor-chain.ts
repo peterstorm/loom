@@ -11,10 +11,9 @@
  * The traversal is an immutable value: each step returns the next traversal,
  * and a finished child walk hands its remaining budget back to its parent.
  */
-import { canonicalStructuralEquals, nonEmpty, type DomainResult, type NonEmpty } from "./orchestration-contract";
+import { bySlotAttempt, canonicalStructuralEquals, nonEmpty, slotAttemptOrder, slotRestarts, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import type { StandalonePreviousSnapshot } from "./standalone-lineage-contract";
 import type { ContextPacketPurpose } from "./context-packet-decoder";
-import { slotAttemptOrder, slotRestarts } from "./standalone-slot-restart";
 import type { PredecessorArchiveRecord } from "./predecessor-archive";
 
 export const PREDECESSOR_TRAVERSAL_LIMITS = Object.freeze({ runs: 64, bytes: 64 * 1024 * 1024 });
@@ -70,7 +69,7 @@ export function predecessorAttemptRoster<R extends PredecessorIssuedRequest>(req
   const roster: PredecessorRoleAttempts<R>[] = [];
   for (const role of roles) {
     const attempts = nonEmpty(requests.filter(request => request.program === "standalone-review" && request.role === role)
-      .sort((left, right) => slotAttemptOrder(left) - slotAttemptOrder(right)));
+      .sort(bySlotAttempt));
     if (attempts === null || attempts.some((request, index) => request.attempt > 2 || slotAttemptOrder(request) !== index + 1)) {
       return { ok: false, error: "predecessor context requires exact issued attempt roster" };
     }

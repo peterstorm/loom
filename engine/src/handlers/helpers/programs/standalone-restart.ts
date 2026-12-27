@@ -9,7 +9,7 @@
 import { parseAgentRosterSlot, rosterSlotErrorMessages, type AgentRosterSlot } from '../../../core/orchestration-contract';
 import { restartOfSlot } from '../../../core/standalone-slot-restart';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
-import { recordSlotRestart } from '../../../orchestration/slot-restart-store';
+import { readSlotRestarts, recordSlotRestart } from '../../../orchestration/slot-restart-store';
 import { failed, type FacadeDriveResult, type ProgramParse } from './program-result';
 import type { RegisteredStandaloneProgram } from './registration';
 import { storedRequestPacket } from './slot-restart-requests';
@@ -41,20 +41,23 @@ async function restartSlot(handle: RunDirHandle, registration: RegisteredStandal
   if (!askedFirst.ok) return askedFirst.message;
   const askedRetry = storedRequestPacket(handle, retry, registration);
   if (!askedRetry.ok) return askedRetry.message;
-  const restarted = restartOfSlot(slot.value, [askedFirst.value, askedRetry.value]);
+  const recorded = readSlotRestarts(handle);
+  if (!recorded.ok) return recorded.error;
+  const restarted = restartOfSlot(slot.value, [askedFirst.value, askedRetry.value], recorded.value);
   if (!restarted.ok) return restarted.error;
   for (const packet of restarted.value.packets) {
     const published = await handle.publishContext(packet);
     if (!published.ok) return published.error.message;
   }
-  return recordSlotRestart(handle, restarted.value.restart);
+  return recordSlotRestart(handle, recorded.value, restarted.value.restart);
 }
 
 /**
  * Give every exhausted slot of the review a fresh one and drive it on. The
  * review is resumed first, because only that judges the last answers. One with
  * no exhausted slot is refused, so a second call right after a restart gives
- * nothing more away.
+ * nothing more away. A failure after the first slot was restarted says which
+ * were, because their restarts stand.
  */
 export async function restartStandaloneFacade(handle: RunDirHandle, registration: RegisteredStandaloneProgram): Promise<FacadeDriveResult> {
   let driven = await resumeStandaloneFacade(handle, registration);
@@ -62,11 +65,17 @@ export async function restartStandaloneFacade(handle: RunDirHandle, registration
   if (driven.ok && exhausted === null) {
     return failed(`run ${handle.runId} has no reviewer or verifier whose both attempts were refused, so there is nothing to restart; resume it`);
   }
+  const restarted: string[] = [];
   while (exhausted !== null) {
     const problem = await restartSlot(handle, registration, exhausted);
-    if (problem !== null) return failed(problem);
+    if (problem !== null) return failedAfter(restarted, `slot ${exhausted} was not restarted: ${problem}`);
+    restarted.push(exhausted);
     driven = await resumeStandaloneFacade(handle, registration);
     exhausted = exhaustedSlotOf(driven);
   }
-  return driven;
+  return driven.ok ? driven : failedAfter(restarted, driven.message);
 }
+
+/** A failure that also says which slots this call had `restarted` before it. */
+const failedAfter = (restarted: readonly string[], message: string): FacadeDriveResult =>
+  failed(restarted.length === 0 ? message : `${message} (restarted before that, and still so: ${restarted.join(", ")})`);

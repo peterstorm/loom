@@ -478,6 +478,9 @@ describe("canonical remediation authority and path algebra", () => {
     // The result itself is read; only the publication, which named the original bytes, no longer matches.
     expect(refusedWith({ restarted_slots: [{ slot_id: "slot-1:restart-1", role: "code-reviewer", restarts: 1 }] })).toBe("sourcePublicationAuthority");
     expect(refusedWith({ restarted: [] })).toBe("sourceResultJson");
+    // A field that is there is read as what it says: no slot, and a count its id denies.
+    expect(refusedWith({ restarted_slots: [] })).toBe("sourceResultJson");
+    expect(refusedWith({ restarted_slots: [{ slot_id: "slot-1:restart-1", role: "code-reviewer", restarts: 2 }] })).toBe("sourceResultJson");
   });
 
   it("rejects self-consistent caller publication JSON unless trusted LC-2 authority resolves it", () => {

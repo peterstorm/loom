@@ -43,12 +43,12 @@ describe("readRunReviews", () => {
   });
 
   it("counts the attempts of a slot that was restarted as refused, and takes the restarted verifier's vote (ADR-0204)", () => {
-    const restarted = (request: AgentRequestAuthority): AgentRequestAuthority =>
-      ({ ...request, slotId: `${request.slotId}:restart-1`, requestId: `${request.requestId}:restart-1` }) as AgentRequestAuthority;
+    const freshReview = request("review:restart-1", "code-reviewer", "standalone-review");
+    const freshBallot = request("ballot:restart-1", "review-verifier-agent", "refutation-panel");
     const refuted = { ...verdict, verdicts: [{ ...verdict.verdicts[0], verdict: "refuted" }] };
-    const answers: Readonly<Record<string, unknown>> = { [BALLOT.requestId]: verdict, [restarted(BALLOT).requestId]: refuted };
+    const answers: Readonly<Record<string, unknown>> = { [BALLOT.requestId]: verdict, [freshBallot.requestId]: refuted };
     const read = value(readRunReviews(run({
-      readIssuedRequests: () => ok([restarted(BALLOT), restarted(REVIEW), { ...BALLOT, attempt: 2 }, { ...REVIEW, attempt: 2 }]),
+      readIssuedRequests: () => ok([freshBallot, freshReview,{ ...BALLOT, attempt: 2 }, { ...REVIEW, attempt: 2 }]),
       readTranscriptBytes: ({ requestId }) => ok(text(answers[requestId] ?? { findings: [filed] })),
     }), AUTHORITY));
     expect(read.attempts.map(({ outcome }) => outcome.kind)).toEqual(["refused", "accepted"]);

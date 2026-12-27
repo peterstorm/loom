@@ -135,8 +135,9 @@ Execute only the one typed action `start` or `resume` returns:
   so a chunk never exceeds what the harness runs at once. Never change, drop,
   duplicate or reorder a request.
 - `blocked` — stop and report the complete diagnostic. When it has a `restart`,
-  a reviewer or verifier used up both attempts, and that command asks only those
-  slots again in the same run
+  a reviewer or verifier used up both attempts, and that command asks those slots
+  again in the same run, with any request still unanswered, and no accepted
+  answer again
   ([ADR-0204](../docs/adr/ADR-0204-an-exhausted-standalone-review-is-restarted-in-its-own-run.md)).
   Give the user the command and the reasons for the refusals, and run it only
   when they say so.

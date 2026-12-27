@@ -193,7 +193,7 @@ async function v2RegisteredPrefix(p: Project, section: ByteSection = frozenScope
     context: { digest: authority.contextDigest, slot: { kind: "fixed-artifact-slot", path: `contexts/${authority.contextDigest}.json` } } })),
     attemptOne(packets), "standalone-review", registration));
   if (!published.ok) throw new Error(published.message);
-  await checkpointAwaiting(handle, value(parsedAuthority(registration)));
+  await checkpointAwaiting(handle, value(parsedAuthority(registration)).registered);
   return { handle, initial: published.action as Action };
 }
 
@@ -498,7 +498,7 @@ describe("standalone registered protocol delivery and publication", () => {
     const { handle, initial } = await legacyPrefix(p);
     const registration = registered(handle);
     const request = initial.requests![0]!.authority;
-    const authority = value(parsedAuthority(registration));
+    const { registered: authority } = value(parsedAuthority(registration));
     expect(value(reviewerProtocolResolver(handle, registration)(request)).subject.scope).toEqual(authority.scope);
     const publicationPath = join(handle.runDirectory, "artifacts", publicationFile(value(standalonePublicationEffectId(authority))));
     const original = readFileSync(publicationPath);

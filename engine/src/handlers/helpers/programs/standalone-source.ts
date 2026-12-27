@@ -33,6 +33,7 @@ import type { ContextPacketPurpose } from "../../../core/context-packet-decoder"
 import { admitAnchoredRunAuthority, chargePredecessorBytes, enterPredecessorRun, predecessorAttemptRoster, predecessorContextLabel,
   predecessorFrozenSourceText, predecessorReadBound, predecessorTraversal, resumeAfterChildWalk,
   type PredecessorTraversal } from "../../../core/standalone-predecessor-chain";
+import type { RegisteredStandaloneAuthority } from "../../../core/standalone-run-authority";
 import { readStandaloneReviewedSource, replayStandaloneCliCaptures } from "./standalone-evidence";
 import { readRunBytesNoFollow } from "../../../utils/no-follow-fs";
 import { openRegisteredRunDirectory, type RunDirHandle } from "../../../orchestration/run-directory-handle";
@@ -45,7 +46,7 @@ import type { ProgramParse } from "./program-result";
 type SuccessorSourcePreparation = Readonly<{ prepared: PreparedStandaloneSuccessor;
   packets: Extract<ReturnType<typeof standaloneSuccessorPackets>, { ok: true }>["value"]["packets"];
   contexts: Extract<ReturnType<typeof standaloneSuccessorPackets>, { ok: true }>["value"]["contexts"] }>;
-type SuccessorAdmission = SuccessorSourcePreparation & { readonly authority: FrozenStandaloneReviewAuthority };
+type SuccessorAdmission = SuccessorSourcePreparation & { readonly authority: RegisteredStandaloneAuthority };
 type CompletedSource = StandaloneDoneState & { readonly locator: string };
 /** A completed source with the registration its authentication parsed, kept beside (never inside) the done state. */
 type CompletedRun = Readonly<{ source: CompletedSource; registration: RegisteredStandaloneProgram }>;
@@ -195,9 +196,11 @@ async function successorAuthorityWithin(handle: RunDirHandle, registration: Regi
   const { walked: preparation, traversal: remaining } = prepared.value;
   const authority = parsedAuthority(registration, preparation.prepared);
   if (!authority.ok) return authority;
-  if (authority.value.runId !== handle.runId || !canonicalStructuralEquals(authority.value.scope, registration.input.files) ||
-      !canonicalStructuralEquals(authority.value.reviewMetadata.requestedKinds, [registration.input.kind]) ||
-      authority.value.roster.orderedSlots.some((slot, index) => slot.attempts.some((request, attempt) =>
+  // The frozen roster on purpose: the contexts were prepared for the slots as they were registered.
+  const { registered } = authority.value;
+  if (registered.runId !== handle.runId || !canonicalStructuralEquals(registered.scope, registration.input.files) ||
+      !canonicalStructuralEquals(registered.reviewMetadata.requestedKinds, [registration.input.kind]) ||
+      registered.roster.orderedSlots.some((slot, index) => slot.attempts.some((request, attempt) =>
         request.contextDigest !== preparation.contexts[index]?.attempts[attempt]))) {
     return { ok: false as const, message: "successor source/roster/context bytes differ from frozen registration" };
   }

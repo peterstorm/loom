@@ -37,7 +37,7 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 import { match } from "ts-pattern";
-import type { AgentRequestAuthority } from "./orchestration-contract";
+import { slotRestarts, type AgentRequestAuthority } from "./orchestration-contract";
 import type { IssuedSpawnEmissionRoute } from "./issued-emission-capability";
 import {
   frameText,
@@ -51,7 +51,6 @@ import {
   type StandaloneRetryProtocolVersion,
 } from "./reviewer-retry";
 import { REVIEWER_RESULT_INSTRUCTION } from "./spawn-task-text";
-import { slotRestarts } from "./standalone-slot-restart";
 import { VERIFICATION_BRIEF_SECTION, VERIFICATION_RESULT_KIND } from "./security-verification";
 
 /** The attempt-2 Wave reviewer instruction: the packet is re-read, and the child
@@ -121,8 +120,8 @@ export function withTaskBinding(rendered: string, binding: IssuedTaskBinding): s
 }
 
 /**
- * What a retry tells its child about attempt 1, as facts: the rejection the
- * engine read, and nothing about how to phrase it. Every field is data the
+ * What a request tells its child about the refused attempts before it, as
+ * facts: the rejections the engine read, and nothing about how to phrase them. Every field is data the
  * program observed — a reason, a persisted diagnostic, a protocol version — so
  * a program cannot pass a sentence, a suffix, or a half-composed block. A
  * diagnostic-bearing arm requires the diagnostic: a request with no durable
@@ -160,7 +159,8 @@ export type FrameOnlyRetryAppendixKind = Exclude<RetryAppendix["kind"], "none" |
 
 /**
  * Which retry appendix one render may carry: the request's attempt and its own
- * program (and, for a Wave gate, the slot's role) decide it. A render cannot
+ * program decide it, with one more fact for two of them (for a Wave gate the
+ * slot's role, for a standalone review whether the slot was restarted). A render cannot
  * hand a reviewer another program's rejection block, and an attempt-2 retry
  * cannot be rendered without the rejection fact that justifies it — the state
  * those callers would otherwise mint exists only to be refused at dispatch

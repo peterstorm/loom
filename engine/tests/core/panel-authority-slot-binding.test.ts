@@ -4,6 +4,7 @@ import {
   boundRefutationLens,
   deriveRefutationVerifierBinding,
   parseRefutationPanelAuthority,
+  parseRestartableRefutationPanelAuthority,
   type RefutationPanelAuthority,
 } from "../../src/core/panel-authority";
 import {
@@ -94,10 +95,19 @@ const expectBindingRefusal = (
 };
 
 describe("a restarted verifier (ADR-0204)", () => {
+  const TWICE: Suffixes = { slot: ":restart-2", requests: [":restart-2", ":restart-2"] };
+  const refused = { ok: false, error: {
+    kind: "invalid-authority", message: 'verifier slot 2 for "intent" has non-canonical slot/request identity',
+  } };
+
   it("answers for the lens of the slot it replaced", () => {
-    const panel = value(parseRefutationPanelAuthority(panelInput({ slot: ":restart-2", requests: [":restart-2", ":restart-2"] })));
+    const panel = value(parseRestartableRefutationPanelAuthority(panelInput(TWICE)));
     expect(panel.verifierRoster.orderedSlots.map(({ slotId }) => slotId.endsWith(":restart-2"))).toEqual([false, true]);
     expect(boundRefutationLens(panel, panel.verifierRoster.orderedSlots[1]!.slotId)).toEqual({ ok: true, value: "intent" });
+  });
+
+  it("is refused in a panel whose verifiers cannot be restarted, as a Wave Gate's cannot", () => {
+    expect(parseRefutationPanelAuthority(panelInput(TWICE))).toEqual(refused);
   });
 
   it.each<[string, Suffixes]>([
@@ -107,9 +117,7 @@ describe("a restarted verifier (ADR-0204)", () => {
     ["another suffix", { slot: ":again", requests: [":again", ":again"] }],
     ["another suffix on a request", { slot: "", requests: [":again", ""] }],
   ])("is refused as %s", (_case, suffixes) => {
-    expect(parseRefutationPanelAuthority(panelInput(suffixes))).toEqual({ ok: false, error: {
-      kind: "invalid-authority", message: 'verifier slot 2 for "intent" has non-canonical slot/request identity',
-    } });
+    expect(parseRestartableRefutationPanelAuthority(panelInput(suffixes))).toEqual(refused);
   });
 });
 

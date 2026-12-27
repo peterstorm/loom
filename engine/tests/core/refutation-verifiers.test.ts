@@ -22,13 +22,10 @@ import {
   type RefutationVerifierPreparation,
 } from "../../src/core/refutation-verifiers";
 import { REVIEW_LENSES, parseWaveFindingId, type BriefFinding, type ReviewLens } from "../../src/core/review-panel";
-import { parseSlotRestart, restartedSlotIdentities, slotRestartRecord, type SlotRestart } from "../../src/core/standalone-slot-restart";
+import { parseSlotRestart, restartedSlotIdentities, type SlotRestart } from "../../src/core/standalone-slot-restart";
 import { RETIRED_REFUTATION_PI_BINDING as RETIRED, retiredPiCatalog } from "../fixtures/local-pi-binding";
-
-const value = <T,>(result: { ok: true; value: T } | { ok: false }): T => {
-  if (!result.ok) throw new Error(JSON.stringify(result));
-  return result.value;
-};
+import { value } from "../fixtures/parse-result";
+import { storedRestart } from "../fixtures/slot-restart";
 
 /**
  * The pure verifier decision: a panel with no record is minted from today's
@@ -231,7 +228,7 @@ describe("withVerifierRestarts: the panel in force (ADR-0204)", () => {
       { ...first, requestId: requestId(String(first.requestId)) },
       { ...retry, requestId: requestId(String(retry.requestId)) },
     ));
-    return value(parseSlotRestart(JSON.parse(JSON.stringify(slotRestartRecord(replaced, slot)))));
+    return value(parseSlotRestart(storedRestart(replaced.slotId, slot)));
   }
 
   it("is the prepared panel itself when no verifier was restarted", () => {
@@ -268,7 +265,7 @@ describe("withVerifierRestarts: the panel in force (ADR-0204)", () => {
   it.each([
     ["its slot was already replaced", "invalid-recorded-slot", (prepared: RefutationVerifierPreparation) =>
       [restartOf(prepared, 0), restartOf(prepared, 0)]],
-    ["its requests are not that verifier's", "invalid-panel", (prepared: RefutationVerifierPreparation) =>
+    ["its requests are not that verifier's", "invalid-recorded-slot",(prepared: RefutationVerifierPreparation) =>
       [restartOf(prepared, 0, { requestId: (id) => `other-${id}` })]],
     ["it was asked something else", "record-differs", (prepared: RefutationVerifierPreparation) =>
       [restartOf(prepared, 0, { packetOf: 1 })]],

@@ -115,6 +115,10 @@ export function artifacts({ handle }: Review, directory: string): readonly strin
   return existsSync(path) ? readdirSync(path).map((name) => join(path, name)) : [];
 }
 
+/** The full paths of the artifacts in `directory` that were not among those `before`. */
+export const addedArtifacts = (of: Review, directory: string, before: readonly string[]): readonly string[] =>
+  artifacts(of, directory).filter((path) => !before.includes(path));
+
 /** The result proved again from the run's captures alone. */
 export function replayed(of: Review) {
   const captured = value(of.handle.readCapturedAttempts());

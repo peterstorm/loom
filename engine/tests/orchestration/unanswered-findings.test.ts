@@ -4,6 +4,7 @@ import type { AgentRequestAuthority } from "../../src/core/orchestration-contrac
 import type { RunDirectoryError } from "../../src/orchestration/run-directory-handle";
 import { renderUnansweredReport, summaryWithUnanswered, unansweredAttempts, unansweredReport, withUnansweredFindings } from "../../src/orchestration/unanswered-findings";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
+import { value } from "../fixtures/parse-result";
 
 type Captured = Readonly<{ request: AgentRequestAuthority; answer: string | null }>;
 
@@ -24,6 +25,9 @@ const run = (captured: readonly Captured[], unreadable: string | null = null): P
   },
 });
 
+/** The refused attempts of a run holding `captured` that left something unanswered. */
+const named = (captured: readonly Captured[]) => (value(unansweredAttempts(run(captured))) ?? []).map(({ requestId }) => requestId);
+
 describe("unansweredAttempts", () => {
   it.each(["standalone-review", "wave-gate"])("names what a refused %s attempt reported and its retry left out", (program) => {
     expect(unansweredAttempts(run([{ request: request(1, { program }), answer: REPORTED }, { request: request(2, { program }), answer: CLEAN }]))).toEqual({ ok: true, value: [{
@@ -37,11 +41,6 @@ describe("unansweredAttempts", () => {
       slotId: `slot-1:restart-${restart}`, requestId: `request:reviewer:${attempt}:restart-${restart}`,
       outputSlot: { kind: "fixed-artifact-slot", path: `transcripts/slot-1:restart-${restart}/attempt-${attempt}.raw` },
     });
-    const named = (captured: readonly Captured[]) => {
-      const read = unansweredAttempts(run(captured));
-      if (!read.ok) throw new Error(read.error.message);
-      return (read.value ?? []).map(({ requestId }) => requestId);
-    };
 
     it("compares every refused attempt, of both slots, with the last answer", () => {
       expect(named([
@@ -60,10 +59,9 @@ describe("unansweredAttempts", () => {
 
   it("says nothing of another slot's attempts, and names what it finds in the order of the last answers", () => {
     const other = (attempt: 1 | 2) => request(attempt, { slotId: "slot-0", requestId: `request:other:${attempt}` });
-    const read = unansweredAttempts(run([
+    expect(named([
       { request: request(1), answer: REPORTED }, { request: other(1), answer: REPORTED }, { request: other(2), answer: CLEAN }, { request: request(2), answer: CLEAN },
-    ]));
-    expect(read.ok && read.value?.map(({ requestId }) => requestId)).toEqual(["request:other:1", "request:reviewer:1"]);
+    ])).toEqual(["request:other:1", "request:reviewer:1"]);
   });
 
   it.each([

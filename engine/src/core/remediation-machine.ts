@@ -31,6 +31,7 @@ import {
   isAuthoritativeStandaloneReviewResult,
   type AuthoritativeStandaloneReviewResult,
 } from "./standalone-review";
+import { parseRestartedSlots } from "./standalone-slot-restart";
 import { parseReviewPath } from "./review-packet";
 import {
   compareCandidateRepositoryWitnesses,
@@ -641,6 +642,12 @@ function parsedCanonicalStandaloneResult(
         ? "authoritative standalone result schema or subject is invalid"
         : record.error,
     }));
+  }
+  if ("restarted_slots" in record.value) {
+    const restarted = parseRestartedSlots(record.value.restarted_slots);
+    if (!restarted.ok) {
+      return fail(canonicalRecord({ kind: "invalid-path-authority", field: "standaloneResult.restarted_slots", path: null, message: restarted.error }));
+    }
   }
   // This is the path projection, not a second lineage authority parser. Initial input
   // has LC-2 membership; rehydration independently joins the exact publication below.
