@@ -49,6 +49,7 @@ import {
   type RemediationCandidateCapture,
 } from "../../../orchestration/remediation-candidate";
 import type { ObserveRemediationGate } from "../../../orchestration/change-gate-evidence";
+import { CALL_END } from "../../../orchestration/call-end";
 import { runRemediationCheck } from "../../../orchestration/completion-check-runner";
 import {
   createTemporaryIndex,
@@ -498,6 +499,7 @@ async function checkObservations(
           : registered;
       }
       const after = currentCandidate(repository, handle, runtime.registration.candidateBaseline);
+      await CALL_END.unlessEnding();
       const observed = remediationCheckObservedEvent(
         execution.value,
         before.capture.candidateWitness,

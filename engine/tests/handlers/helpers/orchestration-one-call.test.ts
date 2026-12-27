@@ -55,7 +55,7 @@ const orchestrate = (stdin: string, args: readonly string[], whenPrinting = (): 
 const at = (operation: string, ...more: readonly string[]): string[] => [operation, "--runs-root", ROOT, "--run", RUN, ...more];
 
 /** Another call that still runs: this process stands for it. */
-const LIVE = (): RunCall => ({ operation: "resume", host: currentHostIdentity(), startedAtMs: 5 });
+const LIVE = (): RunCall => ({ operation: "resume", host: currentHostIdentity(), startedAtMs: 5, command: null });
 const occupy = (runId: string, by: RunCall = LIVE()): void => {
   writeFileSync(runCallRecordPath(join(root, runId)), renderRunCall(by));
 };
@@ -204,7 +204,7 @@ describe("the one call", () => {
     occupy(RUN, { ...LIVE(), host: { pid: process.pid, start: { kind: "recorded", ticks: "1" } } });
     expect(await orchestrate("", at("resume"))).toEqual({ kind: "allow" });
     expect(said.map((line) => JSON.parse(line))).toEqual([{ kind: "run-call-taken-over", runId: RUN, operation: "resume", pid: process.pid,
-      since: "1970-01-01T00:00:00.005Z", note: "that call ended without finishing; a check it started may still run" }]);
+      since: "1970-01-01T00:00:00.005Z", note: "that call ended without finishing" }]);
   });
 
   it("gives the run back when its work throws", async () => {

@@ -5,7 +5,8 @@
  */
 
 import { describeRunCallRefusal, runCallTakeNotice, type RunCallOperation } from "../../core/run-call";
-import { claimRunCall, runCallRecordPath } from "../../orchestration/run-call";
+import { CALL_END, type CallDuty } from "../../orchestration/call-end";
+import { claimRunCall, runCallRecordPath, type HeldRun } from "../../orchestration/run-call";
 import type { RunDirHandle } from "../../orchestration/run-directory-handle";
 import type { HookResult } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
@@ -33,6 +34,27 @@ export function abandonedRunRefusal(handle: RunDirHandle): string | null {
 const say = (notice: object): void => { process.stderr.write(`${JSON.stringify(notice)}\n`); };
 
 /**
+ * What the call owes the run it has. Its record names each command it starts,
+ * for the next call to find should this one be killed outright. When a signal
+ * ends the call, the run is given back, unless a command may still run: then
+ * the record stays, so that the next call does not start a suite beside it.
+ */
+function dutyTo(runId: string, held: HeldRun, giveBack: () => Promise<void>): CallDuty {
+  return {
+    started: (groupId) => {
+      if (held.kind === "unrecorded") return;
+      try {
+        held.ranCommand(groupId);
+      } catch (cause) {
+        say({ kind: "run-call-command-unrecorded", runId, group: groupId, reason: describeCause(cause),
+          note: "should this call be killed outright, the next one cannot tell whether the command in this process group still runs" });
+      }
+    },
+    ended: async (isCommandLeft) => { if (!isCommandLeft) await giveBack(); },
+  };
+}
+
+/**
  * Do `work` on the run `bound` names, or refuse because another call has it.
  * An abandonment is looked for again once the run is taken: the call that had
  * it before may have been `abandon`. A record that cannot be removed afterwards
@@ -56,12 +78,16 @@ export async function asTheRunsOneCall<Bound extends Readonly<{ handle: RunDirHa
   if (held.kind === "unrecorded") {
     say({ kind: "run-call-unrecorded", runId, reason: held.reason, note: "this call is not on record, so another call on the run is not refused meanwhile" });
   }
+  const giveBack = async (): Promise<void> => {
+    if (held.kind === "unrecorded") return;
+    await held.release().catch((cause: unknown) => { say({ kind: "run-call-not-released", runId, reason: describeCause(cause) }); });
+  };
   try {
-    const abandoned = operation === "abandon" ? null : abandonedRunRefusal(handle);
-    return abandoned === null ? await work({ ...bound, [CLAIMED]: true }) : { kind: "error", message: abandoned };
+    return await CALL_END.during(dutyTo(runId, held, giveBack), async () => {
+      const abandoned = operation === "abandon" ? null : abandonedRunRefusal(handle);
+      return abandoned === null ? await work({ ...bound, [CLAIMED]: true }) : { kind: "error", message: abandoned };
+    });
   } finally {
-    if (held.kind === "recorded") {
-      await held.release().catch((cause: unknown) => { say({ kind: "run-call-not-released", runId, reason: describeCause(cause) }); });
-    }
+    await giveBack();
   }
 }

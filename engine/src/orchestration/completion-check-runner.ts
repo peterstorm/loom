@@ -36,6 +36,7 @@ import {
 } from "../utils/workspace-digest";
 import type { GroupContinuity } from "../core/process-group-members";
 import { gigabytes } from "../core/run-memory";
+import { CALL_END } from "./call-end";
 import { witnessGroup, type GroupMembersPort, type GroupWitness } from "./process-group-look";
 import { preferAsOutOfMemoryVictim, watchRunMemory, type MemoryPort } from "./run-memory-watch";
 import { ensureDirectoryNoFollow, readRunBytesNoFollow, removeRunRegularFileNoFollow } from "../utils/no-follow-fs";
@@ -124,6 +125,7 @@ export type RemediationCheckRunnerResult =
   | Readonly<{ ok: false; error: CompletionCheckRunnerFailure }>;
 
 export type CompletionCheckRunnerOptions = Readonly<{
+  /** Cancels the command, as the end of the engine call does (`call-end.ts`). */
   signal?: AbortSignal;
   terminationGraceMs?: number;
   hardKillWaitMs?: number;
@@ -138,6 +140,9 @@ export type CompletionCheckRunnerOptions = Readonly<{
   /** How the runner sees the processes of a group: the system's own when absent, a fake in tests. */
   groupMembers?: GroupMembersPort;
 }>;
+
+/** `started` is told the command's process group as soon as it has one. */
+type CommandOfTheCallOptions = CompletionCheckRunnerOptions & Readonly<{ started: (processGroupId: number) => void }>;
 
 const DEFAULT_TERMINATION_GRACE_MS = 250;
 const DEFAULT_HARD_KILL_WAIT_MS = 1_000;
@@ -968,17 +973,17 @@ function observedExecution(
 async function runProjectCommand(
   selected: AuthorizedRemediationCheck,
   repositoryRoot: CanonicalRepositoryRoot,
-  options: CompletionCheckRunnerOptions,
+  options: CommandOfTheCallOptions,
 ): Promise<CommandRunnerResult<RequiredFileReportPolicy>>;
 async function runProjectCommand(
   selected: ProjectCommandCheck | AuthorizedRemediationCheck,
   repositoryRoot: CanonicalRepositoryRoot,
-  options: CompletionCheckRunnerOptions,
+  options: CommandOfTheCallOptions,
 ): Promise<CommandRunnerResult>;
 async function runProjectCommand(
   selected: ProjectCommandCheck | AuthorizedRemediationCheck,
   repositoryRoot: CanonicalRepositoryRoot,
-  options: CompletionCheckRunnerOptions,
+  options: CommandOfTheCallOptions,
 ): Promise<CommandRunnerResult> {
   const check = selected.kind === "authorized-remediation-check" ? selected.command : selected;
   const reportMode = selected.kind === "authorized-remediation-check" ? "remediation-reset" : "wave-snapshot";
@@ -1069,6 +1074,7 @@ async function runProjectCommand(
     return spawnFailure("spawn returned no process id", diagnostics(stdout, stderr));
   }
   preferAsOutOfMemoryVictim(processGroupId);
+  options.started(processGroupId);
 
   child.stdout?.on("data", (chunk: Buffer | string) => stdout.append(chunk));
   child.stderr?.on("data", (chunk: Buffer | string) => stderr.append(chunk));
@@ -1234,6 +1240,18 @@ async function runProjectCommand(
   );
 }
 
+/**
+ * Run a command as one the end of the engine call ends too. Every project
+ * command of the engine starts here.
+ */
+const asCommandOfTheCall = <T extends CommandRunnerResult>(
+  options: CompletionCheckRunnerOptions,
+  run: (options: CommandOfTheCallOptions) => Promise<T>,
+): Promise<T> => CALL_END.command(
+  ({ cancel, started }) => run({ ...options, started, signal: options.signal === undefined ? cancel : AbortSignal.any([cancel, options.signal]) }),
+  (result) => !result.ok && result.error.kind === "termination-unconfirmed" ? result.error.message : null,
+);
+
 function validatedRepositoryRoot(
   repositoryRoot: CanonicalRepositoryRoot,
 ): Readonly<{ ok: true; value: CanonicalRepositoryRoot }> |
@@ -1278,7 +1296,7 @@ export async function runProjectCommandAt(
   const root = validatedRepositoryRoot(repositoryRoot);
   if (!root.ok) return root;
   const check = parsedCheck.value;
-  const execution = await runProjectCommand(check, root.value, options);
+  const execution = await asCommandOfTheCall(options, (given) => runProjectCommand(check, root.value, given));
   return execution.ok ? Object.freeze({ ok: true, value: Object.freeze({ check, execution: execution.value }) }) : execution;
 }
 
@@ -1337,7 +1355,7 @@ export async function runRemediationCheck(
   }
   const root = validatedRepositoryRoot(repositoryRoot);
   if (!root.ok) return root;
-  const execution = await runProjectCommand(check, root.value, options);
+  const execution = await asCommandOfTheCall(options, (given) => runProjectCommand(check, root.value, given));
   if (!execution.ok) return execution;
   // A spawn failure never collected a report; an observed required-file check
   // always has one whose `not-required` arm does not exist (see the

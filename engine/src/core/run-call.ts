@@ -23,17 +23,30 @@ export const isRunCallEntry = (name: string): boolean =>
 export const RUN_CALL_OPERATIONS = Object.freeze(["start", "resume", "decide", "submit", "restart", "recover-orphan", "abandon"] as const);
 export type RunCallOperation = (typeof RUN_CALL_OPERATIONS)[number];
 
-export type RunCall = Readonly<{ operation: RunCallOperation; host: HostIdentity; startedAtMs: number }>;
+export type RunCall = Readonly<{
+  operation: RunCallOperation;
+  host: HostIdentity;
+  startedAtMs: number;
+  /** The first process of the last command the call started, which may have ended. Its pid is also the number of the command's process group. */
+  command: HostIdentity | null;
+}>;
+
+/** The process group of a command whose call is gone: it `runs` still, or it `may-run` and why that cannot be told. */
+export type LeftCommand =
+  | Readonly<{ kind: "runs"; group: number }>
+  | Readonly<{ kind: "may-run"; group: number; reason: string }>;
 
 /** What the shell found where the record is kept. */
 export type RunCallObservation =
   | Readonly<{ kind: "none" }>
   | Readonly<{ kind: "unreadable"; reason: string }>
-  | Readonly<{ kind: "recorded"; call: RunCall; process: HostProcessObservation }>;
+  | Readonly<{ kind: "recorded"; call: RunCall; process: Exclude<HostProcessObservation, { readonly kind: "exited" }> }>
+  | Readonly<{ kind: "holder-exited"; call: RunCall; left: LeftCommand | null }>;
 
 /** Why a call may not work on the run now. Nothing of the run was changed. */
 export type RunCallRefusal =
   | Readonly<{ kind: "running"; holder: RunCall }>
+  | Readonly<{ kind: "command-left"; holder: RunCall; left: LeftCommand }>
   | Readonly<{ kind: "unobservable"; holder: RunCall; reason: string }>
   | Readonly<{ kind: "unreadable"; reason: string }>
   /** The run could not be locked, or the record not written. */
@@ -41,11 +54,12 @@ export type RunCallRefusal =
 
 /**
  * Why a call may take the run: nobody has it, the call that had it is gone, or
- * it is `abandon`, which goes ahead (`forced-…`) where that cannot be told.
+ * it is `abandon`, which goes ahead (`forced-…`) where that cannot be told, and
+ * also when a command of the lost call is `left`.
  */
 export type RunCallTake =
   | Readonly<{ kind: "free" }>
-  | Readonly<{ kind: "holder-exited"; holder: RunCall }>
+  | Readonly<{ kind: "holder-exited"; holder: RunCall; left: LeftCommand | null }>
   | Readonly<{ kind: "forced-past-unobservable"; holder: RunCall; reason: string }>
   | Readonly<{ kind: "forced-past-unreadable"; reason: string }>;
 
@@ -53,8 +67,13 @@ export type RunCallDecision =
   | Readonly<{ kind: "take"; why: RunCallTake }>
   | Readonly<{ kind: "refuse"; refusal: RunCallRefusal }>;
 
-export const renderRunCall = ({ operation, host, startedAtMs }: RunCall): string =>
-  JSON.stringify({ schemaVersion: 1, operation, host: renderHostIdentity(host), startedAtMs });
+export const renderRunCall = ({ operation, host, startedAtMs, command }: RunCall): string =>
+  JSON.stringify({
+    schemaVersion: 1, operation, host: renderHostIdentity(host), startedAtMs,
+    ...(command === null ? {} : { command: renderHostIdentity(command) }),
+  });
+
+const RECORD_KEYS = ["schemaVersion", "operation", "host", "startedAtMs"] as const;
 
 const MAXIMUM_DATE_MS = 8_640_000_000_000_000;
 
@@ -67,9 +86,11 @@ export function parseRunCall(text: string): DomainResult<RunCall | null, string>
   } catch {
     return failure("it is not JSON");
   }
-  if (!hasExactPlainKeys(raw, ["schemaVersion", "operation", "host", "startedAtMs"]) || raw["schemaVersion"] !== 1) {
+  if (!(hasExactPlainKeys(raw, RECORD_KEYS) || hasExactPlainKeys(raw, [...RECORD_KEYS, "command"])) || raw["schemaVersion"] !== 1) {
     return failure("it is not a call record this engine knows");
   }
+  const command = typeof raw["command"] === "string" ? parseHostIdentity(raw["command"]) : null;
+  if ("command" in raw && command === null) return failure("it does not say which command the call ran");
   const operation = RUN_CALL_OPERATIONS.find((known) => known === raw["operation"]);
   const host = typeof raw["host"] === "string" ? parseHostIdentity(raw["host"]) : null;
   const startedAtMs = raw["startedAtMs"];
@@ -77,7 +98,7 @@ export function parseRunCall(text: string): DomainResult<RunCall | null, string>
   if (typeof startedAtMs !== "number" || !Number.isInteger(startedAtMs) || startedAtMs < 0 || startedAtMs > MAXIMUM_DATE_MS) {
     return failure("it does not say when the call started");
   }
-  return success(Object.freeze({ operation, host, startedAtMs }));
+  return success(Object.freeze({ operation, host, startedAtMs, command }));
 }
 
 const take = (why: RunCallTake): RunCallDecision => ({ kind: "take", why });
@@ -85,8 +106,10 @@ const take = (why: RunCallTake): RunCallDecision => ({ kind: "take", why });
 /**
  * Whether `operation` may take the run. Only a holder known to be gone gives
  * way: where that cannot be told, waiting for a person costs minutes and a
- * second suite beside the first can cost the run. Abandoning is the exception,
- * so that a run can always be ended: only a holder known to run stops it.
+ * second suite beside the first can cost the run. The same holds for a command
+ * the lost call left. It is never ended from here, on the word of a file.
+ * Abandoning is the exception, so that a run can always be ended: only a holder
+ * known to run stops it.
  */
 export function decideRunCall(operation: RunCallOperation, observed: RunCallObservation): RunCallDecision {
   const unsure = (forced: RunCallTake, refusal: RunCallRefusal): RunCallDecision =>
@@ -95,7 +118,10 @@ export function decideRunCall(operation: RunCallOperation, observed: RunCallObse
     .returnType<RunCallDecision>()
     .with({ kind: "none" }, () => take({ kind: "free" }))
     .with({ kind: "unreadable" }, ({ reason }) => unsure({ kind: "forced-past-unreadable", reason }, { kind: "unreadable", reason }))
-    .with({ kind: "recorded", process: { kind: "exited" } }, ({ call }) => take({ kind: "holder-exited", holder: call }))
+    .with({ kind: "holder-exited" }, ({ call, left }) => {
+      const taken: RunCallTake = { kind: "holder-exited", holder: call, left };
+      return left === null ? take(taken) : unsure(taken, { kind: "command-left", holder: call, left });
+    })
     .with({ kind: "recorded", process: { kind: "running" } }, ({ call }) => ({ kind: "refuse", refusal: { kind: "running", holder: call } }))
     .with({ kind: "recorded", process: { kind: "unobservable" } }, ({ call, process: { reason } }) =>
       unsure({ kind: "forced-past-unobservable", holder: call, reason }, { kind: "unobservable", holder: call, reason }))
@@ -104,14 +130,21 @@ export function decideRunCall(operation: RunCallOperation, observed: RunCallObse
 
 const sinceIso = ({ startedAtMs }: RunCall): string => new Date(startedAtMs).toISOString();
 
+/** What is known of a command a lost call left, and how to end it. */
+const describeLeft = (left: LeftCommand): string => match(left)
+  .with({ kind: "runs" }, ({ group }) => `a command it started still runs in process group ${group}; \`kill -- -${group}\` ends it`)
+  .with({ kind: "may-run" }, ({ group, reason }) =>
+    `a command it started may still run in process group ${group} (${reason}); \`pgrep -l -g ${group}\` lists the group, and \`kill -- -${group}\` ends it`)
+  .exhaustive();
+
 /** What the operator is told of a run taken from another call; null when nobody had it. */
 export function runCallTakeNotice(runId: string, why: RunCallTake): object | null {
   const named = (holder: RunCall) => ({ operation: holder.operation, pid: holder.host.pid, since: sinceIso(holder) });
   return match(why)
     .returnType<object | null>()
     .with({ kind: "free" }, () => null)
-    .with({ kind: "holder-exited" }, ({ holder }) => ({ kind: "run-call-taken-over", runId, ...named(holder),
-      note: "that call ended without finishing; a check it started may still run" }))
+    .with({ kind: "holder-exited" }, ({ holder, left }) => ({ kind: "run-call-taken-over", runId, ...named(holder),
+      note: `that call ended without finishing${left === null ? "" : `; ${describeLeft(left)}`}` }))
     .with({ kind: "forced-past-unobservable" }, ({ holder, reason }) => ({ kind: "run-call-forced", runId, ...named(holder), reason,
       note: "whether that call has ended cannot be told; it may still be working on the run" }))
     .with({ kind: "forced-past-unreadable" }, ({ reason }) => ({ kind: "run-call-forced", runId, reason,
@@ -128,7 +161,10 @@ export function describeRunCallRefusal(runId: string, refusal: RunCallRefusal, r
   const why = match(refusal)
     .with({ kind: "running" }, ({ holder }) =>
       `${describeRunCall(holder)} is still working on it. Wait for that call to finish. If it hangs, end it with \`kill ${holder.host.pid}\`, ` +
-      `and any check it leaves running, then repeat this command. If process ${holder.host.pid} is not that call, remove ${record}`)
+      `which ends the check it runs too, then repeat this command. If process ${holder.host.pid} is not that call, remove ${record}`)
+    .with({ kind: "command-left" }, ({ holder, left }) =>
+      `${describeRunCall(holder)} ended without finishing, and ${describeLeft(left)}. Wait for it to end, or end it, then repeat this command. ` +
+      `If the processes in that group are not the command's, remove ${record}`)
     .with({ kind: "unobservable" }, ({ holder, reason }) =>
       `${describeRunCall(holder)} has it, and whether that process still runs cannot be told (${reason}). ` +
       `Once you know it has ended, remove ${record}`)

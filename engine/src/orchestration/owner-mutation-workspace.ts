@@ -13,7 +13,8 @@
  *   is never overlaid), runs, and restores the owner's original bytes afterwards, even
  *   when the run throws; a restore that fails after a throwing run keeps the
  *   run's throw as the cause.
- * - The worktree is removed (`removeWorktree`), whatever the use did.
+ * - The worktree is removed (`removeWorktree`), whatever the use did, and also
+ *   when a signal ends the engine call during it (`call-end.ts`).
  *
  * Setup and removal failures are the named `worktree-failed` infrastructure
  * failure, returned as data; a throw from the use itself is rethrown after the
@@ -31,6 +32,7 @@ import type { RepositoryRelativePath } from "../core/completion-suite";
 import type { ReviewPath } from "../core/review-packet";
 import { describeCause } from "../utils/describe-cause";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../utils/workspace-digest";
+import { CALL_END } from "./call-end";
 import { absolute, copyMainTree, git, removeWorktree } from "./main-tree-copy";
 
 /**
@@ -173,7 +175,12 @@ async function useOpenedWorkspace<T>(
 ): Promise<DomainResult<T, OwnerInfrastructureFailure>> {
   let value: T;
   try {
-    value = await use();
+    value = await CALL_END.during({
+      ended: () => {
+        const leftover = removeWorktree(repositoryRoot, directory);
+        if (leftover !== null) throw new Error(`the isolated copy could not be removed: ${leftover}`);
+      },
+    }, use);
   } catch (cause) {
     const leftover = removeWorktree(repositoryRoot, directory);
     if (leftover === null) throw cause;

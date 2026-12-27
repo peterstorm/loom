@@ -6,7 +6,8 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, 
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { HostProcessObservation } from "../../src/core/roster-liveness";
+import type { HostIdentity, HostProcessObservation } from "../../src/core/roster-liveness";
+import { startedProcessIdentity } from "../../src/machine/host-process";
 import { renderRunCall, RUN_CALL_LOCK, type RunCall, type RunCallOperation } from "../../src/core/run-call";
 import { claimRunCall, runCallRecordPath, type HeldRun, type RunCallPorts } from "../../src/orchestration/run-call";
 import { withAnchoredDirectoryLock } from "../../src/utils/no-follow-fs";
@@ -14,7 +15,7 @@ import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { refusal, value } from "../fixtures/parse-result";
 
 const SOURCE = join(import.meta.dirname, "..", "..", "src", "orchestration", "run-call.ts");
-const FIRST: RunCall = { operation: "resume", host: { pid: 11, start: { kind: "recorded", ticks: "1" } }, startedAtMs: 1_000 };
+const FIRST: RunCall = { operation: "resume", host: { pid: 11, start: { kind: "recorded", ticks: "1" } }, startedAtMs: 1_000, command: null };
 /** Root reads and writes whatever the mode says. */
 const AS_ROOT = process.getuid?.() === 0;
 
@@ -35,8 +36,8 @@ const ports = (pid: number, observed: HostProcessObservation = { kind: "running"
   observe: () => observed,
 });
 
-/** Take the run for `operation`, on record. */
-async function claimed(operation: RunCallOperation, by: RunCallPorts): Promise<Extract<HeldRun, { kind: "recorded" }>> {
+/** Take the run for `operation`, on record; as this very process unless `by` says otherwise. */
+async function claimed(operation: RunCallOperation, by?: RunCallPorts): Promise<Extract<HeldRun, { kind: "recorded" }>> {
   const held = value(await claimRunCall(run, operation, by));
   if (held.kind !== "recorded") throw new Error(`the call is not on record: ${held.reason}`);
   return held;
@@ -73,7 +74,7 @@ describe("a run taken for one call", () => {
 
   it("goes to the next call when its holder is gone, and the late release of the first leaves it there", async () => {
     const first = await claimed("resume", ports(11));
-    expect((await claimed("decide", ports(22, { kind: "exited" }))).why).toEqual({ kind: "holder-exited", holder: FIRST });
+    expect((await claimed("decide", ports(22, { kind: "exited" }))).why).toEqual({ kind: "holder-exited", holder: FIRST, left: null });
     await first.release();
     expect(record()).toContain('"operation":"decide","host":"host:22:1"');
   });
@@ -167,7 +168,7 @@ describe("a Run Directory that takes no record", () => {
       chmodSync(run, 0o555);
       expect(refusal(await claimRunCall(run, "resume", ports(22)))).toEqual({ kind: "running", holder: FIRST });
       expect(value(await claimRunCall(run, "resume", ports(22, { kind: "exited" }))))
-        .toEqual({ kind: "unrecorded", why: { kind: "holder-exited", holder: FIRST }, reason: expect.stringContaining("EACCES") });
+        .toEqual({ kind: "unrecorded", why: { kind: "holder-exited", holder: FIRST, left: null }, reason: expect.stringContaining("EACCES") });
     });
 
     it.runIf(process.platform === "linux")("keeps no descriptor of it", async () => {
@@ -187,6 +188,68 @@ describe("a Run Directory that takes no record", () => {
       chmodSync(run, 0o000);
       expect(refusal(await claimRunCall(run, "resume", ports(11)))).toEqual({ kind: "unreadable", reason: expect.stringContaining("EACCES") });
     });
+  });
+});
+
+describe("a command whose call is gone", () => {
+  /** A process group of its own: its first process, which stays or leaves a `sleep` behind and ends. */
+  async function group(stays: boolean): Promise<ChildProcess> {
+    const child = spawn("sh", ["-c", stays ? "echo up; exec sleep 60" : "sleep 60 >/dev/null & echo up"], { detached: true, stdio: ["ignore", "pipe", "inherit"] });
+    const ended = once(child, "exit");
+    await once(child.stdout, "data");
+    if (!stays) await ended;
+    return child;
+  }
+  const pidOf = (child: ChildProcess): number => {
+    if (child.pid === undefined) throw new Error("no process was started");
+    return child.pid;
+  };
+  /** Record a call that has ended, with `command` as what it ran last. */
+  const lost = (command: HostIdentity): RunCall => {
+    const call: RunCall = { operation: "resume", host: { pid: process.pid, start: { kind: "recorded", ticks: "1" } }, startedAtMs: 5, command };
+    writeFileSync(runCallRecordPath(run), renderRunCall(call));
+    return call;
+  };
+  const UNRECORDED = { kind: "unrecorded", why: "platform" } as const;
+
+  it.runIf(process.platform === "linux")("is not joined by another call while it runs, and is not ended by it", async () => {
+    const child = await group(true);
+    const holder = lost(startedProcessIdentity(pidOf(child)));
+    expect(refusal(await claimRunCall(run, "resume"))).toEqual({ kind: "command-left", holder, left: { kind: "runs", group: child.pid } });
+    expect((await claimed("abandon")).why).toEqual({ kind: "holder-exited", holder, left: { kind: "runs", group: child.pid } });
+    expect(child.exitCode ?? child.signalCode).toBeNull();
+
+    lost(startedProcessIdentity(pidOf(child)));
+    const ended = once(child, "exit");
+    process.kill(-pidOf(child), "SIGKILL");
+    await ended;
+    expect((await claimRunCall(run, "resume")).ok).toBe(true);
+  });
+
+  it("may still run when only its first process has ended", async () => {
+    const child = await group(false);
+    const holder = lost({ pid: pidOf(child), start: { kind: "recorded", ticks: "1" } });
+    expect(refusal(await claimRunCall(run, "resume"))).toEqual({ kind: "command-left", holder,
+      left: { kind: "may-run", group: child.pid, reason: "its first process has ended, and others are in the group" } });
+    process.kill(-pidOf(child), "SIGKILL");
+  });
+
+  it("may still run when a process has its pid and its start is not on record", async () => {
+    const holder = lost({ pid: process.pid, start: UNRECORDED });
+    expect(refusal(await claimRunCall(run, "resume"))).toEqual({ kind: "command-left", holder,
+      left: { kind: "may-run", group: process.pid, reason: `when process ${process.pid} started is not on record` } });
+  });
+
+  it("may still run when that cannot be observed", async () => {
+    const holder = lost({ pid: 77, start: UNRECORDED });
+    const observe = (host: HostIdentity): HostProcessObservation => host.pid === 77 ? { kind: "unobservable", reason: "EIO" } : { kind: "exited" };
+    expect(refusal(await claimRunCall(run, "resume", { ...ports(22), observe })))
+      .toEqual({ kind: "command-left", holder, left: { kind: "may-run", group: 77, reason: "EIO" } });
+  });
+
+  it.runIf(process.platform === "linux")("is gone when a later process has its pid", async () => {
+    lost({ pid: process.pid, start: { kind: "recorded", ticks: "1" } });
+    expect((await claimRunCall(run, "resume")).ok).toBe(true);
   });
 });
 

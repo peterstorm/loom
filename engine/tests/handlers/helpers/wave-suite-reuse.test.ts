@@ -7,7 +7,10 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { setTimeout } from "node:timers/promises";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CALL_END } from "../../../src/orchestration/call-end";
+import { obeyed } from "../../fixtures/ended-call";
 import { sha256Bytes } from "../../../src/core/digest";
 import { redThenGreenEra } from "../../../src/core/proof-obligations";
 import type { AcceptanceContract } from "../../../src/core/acceptance-contract";
@@ -584,5 +587,21 @@ describe("a reused check under an Acceptance Contract", () => {
     const second = await suite(repo, "run.second", { report: GREEN });
     expect(second.result).toMatchObject({ ok: true });
     expect(second.ran).toEqual(BOTH);
+  });
+});
+
+// Last, because the call of this file's modules stays ended.
+describe("a suite whose call a signal ends after its last check", () => {
+  it("records no pass, publishes no result and installs no receipt", async () => {
+    const repo = repository();
+    const { signal, status } = obeyed(CALL_END);
+    const duringRun = (checkId: string): void => { if (checkId === "project:slow") signal(); };
+    void CALL_END.during({ ended: () => {} }, () => suite(repo, "run.ended", { duringRun }));
+    expect(await status).toBe(143);
+    await setTimeout(200); // Time in which a suite that went on would have recorded its result.
+    vi.restoreAllMocks();
+    const graph = repo.manager.load();
+    expect(graph.completion_check_passes).toBeUndefined();
+    expect(graph.active_wave_completion_suite).toBeUndefined();
   });
 });

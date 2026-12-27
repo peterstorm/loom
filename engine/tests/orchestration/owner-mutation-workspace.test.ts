@@ -9,7 +9,9 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CALL_END } from "../../src/orchestration/call-end";
+import { obeyed } from "../fixtures/ended-call";
 import { parseReviewPath, type ReviewPath } from "../../src/core/review-packet";
 import { withMutationWorkspace, type MutationWorkspaceSpec } from "../../src/orchestration/owner-mutation-workspace";
 import {
@@ -450,5 +452,34 @@ describe("withMutationWorkspace", () => {
     expect(result.error.kind).toBe("worktree-failed");
     expect(result.error.detail).toMatch(/^the isolated copy could not be made: /);
     expect(result.error.detail).not.toContain("cleanup:");
+  }, TIMEOUT_MS);
+
+  // Last, because the call of this file's modules stays ended.
+  it("is removed when a signal ends the call that uses it, and what cannot be removed is said", async () => {
+    const [repo, stuckRepo] = [build(), build()];
+    const { signal, status, said } = obeyed(CALL_END);
+    const stuck = new Promise<string>((resolve) => {
+      void withMutationWorkspace(specOf(stuckRepo), async ({ root }) => {
+        mkdirSync(join(root, "stuck"));
+        writeFileSync(join(root, "stuck", "file"), "");
+        chmodSync(join(root, "stuck"), 0o500);
+        resolve(root);
+        await new Promise(() => {});
+      });
+    });
+    const stuckRoot = await stuck;
+    void withMutationWorkspace(specOf(repo), async () => { signal(); await new Promise(() => {}); });
+    try {
+      expect(await status).toBe(143);
+      expect(repo.worktrees()).toEqual([repo.root]);
+      expect(said()).toEqual([
+        { kind: "call-end-incomplete", reason: expect.stringMatching(/^the isolated copy could not be removed: .*stuck/su) },
+        expect.objectContaining({ kind: "call-ended-by-signal", signal: "SIGTERM" }),
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+      chmodSync(join(stuckRoot, "stuck"), 0o700);
+      rmSync(stuckRoot, { recursive: true, force: true });
+    }
   }, TIMEOUT_MS);
 });

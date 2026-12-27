@@ -10,6 +10,7 @@ import {
   renderRunCall,
   RUN_CALL_OPERATIONS,
   runCallTakeNotice,
+  type LeftCommand,
   type RunCall,
   type RunCallObservation,
   type RunCallTake,
@@ -20,15 +21,19 @@ const hostStarts: fc.Arbitrary<HostStart> = fc.oneof(
   fc.bigInt({ min: 0n, max: 10n ** 19n }).map((ticks): HostStart => ({ kind: "recorded", ticks: String(ticks) })),
   fc.constantFrom<HostStart[]>({ kind: "unrecorded", why: "platform" }, { kind: "unrecorded", why: "unreadable" }),
 );
+const processes = fc.record({ pid: fc.integer({ min: 1, max: 9_999_999_999 }), start: hostStarts });
 const calls: fc.Arbitrary<RunCall> = fc.record({
   operation: fc.constantFrom(...RUN_CALL_OPERATIONS),
-  host: fc.record({ pid: fc.integer({ min: 1, max: 9_999_999_999 }), start: hostStarts }),
+  host: processes,
   startedAtMs: fc.integer({ min: 0, max: 8_640_000_000_000_000 }),
+  command: fc.option(processes),
 });
 
 const HOLDER: RunCall = {
-  operation: "resume", host: { pid: 4242, start: { kind: "recorded", ticks: "77" } }, startedAtMs: Date.UTC(2026, 11, 27, 3, 11, 4),
+  operation: "resume", host: { pid: 4242, start: { kind: "recorded", ticks: "77" } }, startedAtMs: Date.UTC(2026, 11, 27, 3, 11, 4), command: null,
 };
+const RUNS: LeftCommand = { kind: "runs", group: 555 };
+const MAY_RUN: LeftCommand = { kind: "may-run", group: 555, reason: "EIO" };
 const WIRE = { schemaVersion: 1, operation: "resume", host: "host:4242:77", startedAtMs: 5 };
 
 describe("the record of a call", () => {
@@ -51,6 +56,8 @@ describe("the record of a call", () => {
     ["of an unknown operation", JSON.stringify({ ...WIRE, operation: "inspect" }), "it names no known operation or no process"],
     ["with a malformed process", JSON.stringify({ ...WIRE, host: "host:0:77" }), "it names no known operation or no process"],
     ["with a process that is no text", JSON.stringify({ ...WIRE, host: 4242 }), "it names no known operation or no process"],
+    ["with a malformed command", JSON.stringify({ ...WIRE, command: "host:0:77" }), "it does not say which command the call ran"],
+    ["with a command that is no text", JSON.stringify({ ...WIRE, command: null }), "it does not say which command the call ran"],
     ["with a time that is no number", JSON.stringify({ ...WIRE, startedAtMs: "5" }), "it does not say when the call started"],
     ["with a time between milliseconds", JSON.stringify({ ...WIRE, startedAtMs: 5.5 }), "it does not say when the call started"],
     ["with a time before 1970", JSON.stringify({ ...WIRE, startedAtMs: -1 }), "it does not say when the call started"],
@@ -72,7 +79,8 @@ describe("whether another call may take the run", () => {
 
   it.each(RUN_CALL_OPERATIONS)("%s takes a free run and one whose holder has ended, and never one whose holder runs", (operation) => {
     expect(decideRunCall(operation, { kind: "none" })).toEqual({ kind: "take", why: { kind: "free" } });
-    expect(decideRunCall(operation, recorded({ kind: "exited" }))).toEqual({ kind: "take", why: { kind: "holder-exited", holder: HOLDER } });
+    expect(decideRunCall(operation, { kind: "holder-exited", call: HOLDER, left: null }))
+      .toEqual({ kind: "take", why: { kind: "holder-exited", holder: HOLDER, left: null } });
     expect(decideRunCall(operation, recorded({ kind: "running" }))).toEqual({ kind: "refuse", refusal: { kind: "running", holder: HOLDER } });
   });
 
@@ -81,6 +89,18 @@ describe("whether another call may take the run", () => {
       .toEqual({ kind: "refuse", refusal: { kind: "unobservable", holder: HOLDER, reason: "EIO" } });
     expect(decideRunCall(operation, { kind: "unreadable", reason: "it is not JSON" }))
       .toEqual({ kind: "refuse", refusal: { kind: "unreadable", reason: "it is not JSON" } });
+  });
+
+  it.each(driving)("%s does not go beside a command the lost call left, or may have left", (operation) => {
+    for (const left of [RUNS, MAY_RUN]) {
+      expect(decideRunCall(operation, { kind: "holder-exited", call: HOLDER, left }))
+        .toEqual({ kind: "refuse", refusal: { kind: "command-left", holder: HOLDER, left } });
+    }
+  });
+
+  it("abandon ends a run whose lost call left a command", () => {
+    expect(decideRunCall("abandon", { kind: "holder-exited", call: HOLDER, left: RUNS }))
+      .toEqual({ kind: "take", why: { kind: "holder-exited", holder: HOLDER, left: RUNS } });
   });
 
   it("abandon ends a run whose holder cannot be told", () => {
@@ -96,8 +116,11 @@ describe("what is said of a run taken from another call", () => {
 
   it.each<[RunCallTake, object | null]>([
     [{ kind: "free" }, null],
-    [{ kind: "holder-exited", holder: HOLDER },
-      { kind: "run-call-taken-over", ...named, note: "that call ended without finishing; a check it started may still run" }],
+    [{ kind: "holder-exited", holder: HOLDER, left: null },
+      { kind: "run-call-taken-over", ...named, note: "that call ended without finishing" }],
+    [{ kind: "holder-exited", holder: HOLDER, left: RUNS },
+      { kind: "run-call-taken-over", ...named,
+        note: "that call ended without finishing; a command it started still runs in process group 555; `kill -- -555` ends it" }],
     [{ kind: "forced-past-unobservable", holder: HOLDER, reason: "EIO" },
       { kind: "run-call-forced", ...named, reason: "EIO", note: "whether that call has ended cannot be told; it may still be working on the run" }],
     [{ kind: "forced-past-unreadable", reason: "it is not JSON" },
@@ -114,7 +137,13 @@ describe("a refusal in words", () => {
 
   it.each([
     [{ kind: "running", holder: HOLDER }, `${holder} is still working on it. Wait for that call to finish. If it hangs, end it with \`kill 4242\`, ` +
-      "and any check it leaves running, then repeat this command. If process 4242 is not that call, remove /r/call.json"],
+      "which ends the check it runs too, then repeat this command. If process 4242 is not that call, remove /r/call.json"],
+    [{ kind: "command-left", holder: HOLDER, left: RUNS },
+      `${holder} ended without finishing, and a command it started still runs in process group 555; \`kill -- -555\` ends it. ` +
+      "Wait for it to end, or end it, then repeat this command. If the processes in that group are not the command's, remove /r/call.json"],
+    [{ kind: "command-left", holder: HOLDER, left: MAY_RUN },
+      `${holder} ended without finishing, and a command it started may still run in process group 555 (EIO); \`pgrep -l -g 555\` lists the group, ` +
+      "and `kill -- -555` ends it. Wait for it to end, or end it, then repeat this command. If the processes in that group are not the command's, remove /r/call.json"],
     [{ kind: "unobservable", holder: HOLDER, reason: "EIO" },
       `${holder} has it, and whether that process still runs cannot be told (EIO). Once you know it has ended, remove /r/call.json`],
     [{ kind: "unreadable", reason: "it is not JSON" },
