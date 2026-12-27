@@ -6,8 +6,11 @@
  */
 
 import { splitCommandSegments, stripComment, stripEnvPrefix } from "./shell-command";
+import { analyzeCommandHead, resolvedCommand, withoutDefinition, withoutQuotes } from "./shell-command-head";
+import { executedShellTexts } from "./shell-heredoc";
 import { CONTINUE, halt, lexShellQuotes } from "./shell-quoting";
 import { redirectTargetsOf } from "./shell-redirects";
+import { displayText } from "./shell-word-parts";
 
 /** Quote-aware words of a segment with their quotes and escapes removed,
  *  stopping at the first unquoted redirect character (`>`, `<`, `&`) —
@@ -32,11 +35,24 @@ function wordsBeforeRedirect(segment: string): string[] {
   return words;
 }
 
-/** Collect `tee [-a] file…` targets in one segment (flags skipped, `--` ends them). */
-function collectTeeTargets(segment: string, out: string[]): void {
-  const words = wordsBeforeRedirect(stripEnvPrefix(segment.trim()));
-  if (words.length === 0) return;
+/**
+ * The words of the command that a segment runs, in each way it is found: the
+ * segment's own first words, and what the head walker finds behind syntax and
+ * wrappers (`do tee f`, `(cp a b)`, `sudo tee f`, `g() { tee f`).
+ */
+function commandsOf(segment: string): readonly (readonly string[])[] {
+  const analyzed = analyzeCommandHead(withoutDefinition(segment), "as-bash-splits");
+  const command = analyzed === null ? null : resolvedCommand(analyzed) ?? analyzed;
+  return [
+    wordsBeforeRedirect(stripEnvPrefix(segment.trim())),
+    ...(command === null ? [] : [[command.head, ...command.args].map(withoutQuotes)]),
+  ];
+}
+
+/** Collect `tee [-a] file…` targets of one command's words (flags skipped, `--` ends them). */
+function collectTeeTargets(words: readonly string[], out: string[]): void {
   const head = words[0];
+  if (head === undefined) return;
   if (head !== "tee" && !head.endsWith("/tee")) return;
   let flagsDone = false;
   for (const w of words.slice(1)) {
@@ -103,7 +119,7 @@ function moveCopyOperands(args: readonly string[]): Readonly<{ operands: readonl
 }
 
 /**
- * Collect the destinations of a literal `mv`, `git mv` or `cp` in one segment
+ * Collect the destinations of a `mv`, `git mv` or `cp` from one command's words
  * (FR-034): the paths the command creates, so a renamed or copied file
  * appears under its NEW path. Options are skipped (`--` ends them), and an
  * option's separate value is never read as a path.
@@ -114,8 +130,8 @@ function moveCopyOperands(args: readonly string[]): Readonly<{ operands: readonl
  * Purely textual: `mv a existing-dir` names `existing-dir` itself, not
  * `existing-dir/a`, which only over-mints. A source is not a write.
  */
-function collectMoveCopyTargets(segment: string, out: string[]): void {
-  const args = moveCopyArguments(wordsBeforeRedirect(stripEnvPrefix(segment.trim())));
+function collectMoveCopyTargets(words: readonly string[], out: string[]): void {
+  const args = moveCopyArguments(words);
   if (args === null) return;
   const { operands, targetDirectory } = moveCopyOperands(args);
   if (targetDirectory !== null) {
@@ -167,7 +183,7 @@ function normalizeAbsolute(path: string): string {
 /**
  * Every file path a Bash command line writes, as far as its text names it:
  * redirections (`>`, `>>`, `>|`, `&>`, `n>`, `n>>`, `<>`, `>&file`), `tee` targets, and the
- * destinations of a literal `mv`, `git mv` or `cp` — quote-aware and
+ * destinations of a `mv`, `git mv` or `cp` — quote-aware and
  * unquoted, per segment, comments stripped. These mint FileWrite evidence so
  * a report artifact STAGED via Bash (`cat > /tmp/r.json <<EOF …`,
  * `cp staged.json r.json`) is visible to the agent-authored-artifact veto
@@ -176,23 +192,30 @@ function normalizeAbsolute(path: string): string {
  * Unexpandable targets (`$VAR/…`) are kept as-is: they resolve to paths
  * that match nothing, which only fails closed. Targets are NOT resolved
  * here — consumers normalize with their cwd like every other FileWrite.
+ * The command is read as written and in the plain spelling of every shell text
+ * it runs (`executedShellTexts`), and a write either reading shows is one: a
+ * write too many costs a report its trust, a write missed grants it (ADR-0179).
  * A device stream (`isDeviceStreamPath`: `2>/dev/null`, `tee /dev/stderr`)
  * is not a file and is never a target.
  *
  * Under-minting is the other direction, and it is not closed: only these
- * literal forms are read. A file created by any other command (`ln`,
- * `install`, `rsync`, `tar -x`, `sed -i`, `dd of=`, an interpreter) or by a
- * wrapped head (`sudo cp`, `env cp`, `command mv`) mints nothing. That is the
+ * forms are read, behind syntax and wrappers too (`do tee f`, `sudo cp a b`). A
+ * file created by any other command (`ln`, `install`, `rsync`, `tar -x`,
+ * `sed -i`, `dd of=`, an interpreter) or by the program of a `bash -c`, an
+ * `eval` or `xargs` mints nothing. That is the
  * logged-facts-only limit of the veto, I6 and I7 that `machines/README.md`
  * documents: such a write is invisible to all three.
  */
 export function extractShellWriteTargets(command: string): string[] {
   const targets: string[] = [];
-  for (const raw of splitCommandSegments(command)) {
+  for (const raw of [command, ...executedShellTexts(command)].flatMap(splitCommandSegments)) {
     const segment = stripComment(raw);
     targets.push(...redirectTargetsOf(segment));
-    collectTeeTargets(segment, targets);
-    collectMoveCopyTargets(segment, targets);
+    for (const words of commandsOf(segment)) {
+      collectTeeTargets(words, targets);
+      collectMoveCopyTargets(words, targets);
+    }
   }
-  return [...new Set(targets)].filter((target) => !isDeviceStreamPath(target));
+  // A substitution's output has no spelling of its own: a target shows it as a refusal does (`displayText`).
+  return [...new Set(targets.map(displayText))].filter((target) => !isDeviceStreamPath(target));
 }

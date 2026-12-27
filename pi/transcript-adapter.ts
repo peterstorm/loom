@@ -12,6 +12,7 @@
 import { match } from "ts-pattern";
 import { attributeExit, classifyTestCommandDetailed, type ClassifiedTestCommand } from "../engine/src/machine";
 import { splitCommandSegmentsWithOps, stripComment, stripEnvPrefix } from "../engine/src/core/shell-command";
+import { plainReading } from "../engine/src/core/shell-line-lexer";
 import { extractTestEvidence, testEvidenceOf, type TestEvidence } from "../engine/src/core/test-evidence";
 import { boundedThrownCause, describeUnknown } from "../engine/src/core/orchestration-contract/identity";
 import { emissionToolFamily, type IssuedEmissionBinding } from "../engine/src/core/emission-tool";
@@ -431,7 +432,16 @@ function isStdinDerivedPipeStage(stage: string): boolean {
   return paths.every((path) => !path.startsWith("-") && /^[A-Za-z0-9_./-]+$/.test(path));
 }
 
+/** Is the paired output the runner's own, in the command as written and in its plain spelling (ADR-0179)? A command that
+ *  a comment's apostrophe hides (`bun test | tail -5 # it's` and then `echo '5 pass'`) shows in the second alone. */
 function relaxableComposition(command: string, classified: ClassifiedTestCommand): boolean {
+  const plain = plainReading(command).text;
+  const respelled = plain === command ? classified : classifyTestCommandDetailed(plain);
+  return relaxableReading(command, classified) && respelled !== null && relaxableReading(plain, respelled);
+}
+
+/** The same of one spelling. */
+function relaxableReading(command: string, classified: ClassifiedTestCommand): boolean {
   const segments = splitCommandSegmentsWithOps(command)
     .map((s) => ({ text: stripEnvPrefix(stripComment(s.text).trim()), opBefore: s.opBefore }))
     .filter((s) => s.text !== "");
