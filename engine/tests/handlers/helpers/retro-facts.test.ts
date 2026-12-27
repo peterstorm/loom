@@ -59,7 +59,7 @@ describe("helper retro-facts", () => {
 
   it("narrows to one Wave's digest and its suggestion", async () => {
     const { out } = await run(["--wave", "1", "--graph", archive()]);
-    expect(JSON.parse(out)).toMatchObject({ wave: { wave: 1 }, engineRevisionAdoptions: 0, suggestion: { wave: 1 } });
+    expect(JSON.parse(out)).toMatchObject({ wave: { wave: 1 }, engineRevisionAdoptions: 0, timeLimitRaises: [], suggestion: { wave: 1 } });
   });
 
   it.each<[readonly string[], string]>([

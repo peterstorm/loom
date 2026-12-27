@@ -45,6 +45,20 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration adopt-engine-run-tests \
 
 It refuses outside execute, while any implementation attempt is reserved or a subagent is active, and when the frozen manifest has no `affectedRunner`; it is idempotent. The adoption is recorded on the field with the reason. From then on every brief carries the **Test evidence: engine runs only** paragraph with the `helper run-tests` call. A Task whose attempt 2 already failed I6 under the old mode needs `remediate` with its terminal receipt before it is dispatched again ([Implementation escalation](#implementation-escalation-semantic-attempt-2-exhausted)).
 
+## Raising the time limit of a Wave check
+
+A Wave Gate blocks when a completion check is stopped at its time limit ([ADR-0200](../adr/ADR-0200-a-check-that-ran-out-of-time-decided-nothing.md)). Free the machine and resume first. When the check is stopped again and does not hang, its limit is too short. Raise it, then resume the same run:
+
+```bash
+bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration raise-time-limit \
+  --check <check-id> --timeout-ms <new limit> \
+  --reason "<why: e.g. a passing suite takes 620 s>"
+```
+
+The blocked gate's message prints the command with the check filled in. The new limit holds for the rest of the run, in later Waves too. The manifest does not change: the raise is appended to `completion_time_limits` with the limit before it and the reason. Correct the manifest as well, for the next population.
+
+It refuses outside execute, for a check the frozen manifest does not have, for a limit below the one in force or above 86400000 ms, for a reason that is not one line of at most 500 characters, and while the active Wave's completion suite is accepted. Repeating the limit in force changes nothing. A suite that is running during the raise records no receipt and no passes in the State File. A result it publishes to the Run Directory lies under the old suite digest and is not replayed. Resume, and the suite runs under the new limit. The check's [recorded pass](../adr/ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md) no longer counts after a raise, so it runs once more.
+
 ## The engine changed under a live orchestration
 
 Population pins the TaskGraph to the Loom engine revision it ran on (`engine_revision`: the content-addressed runtime revision of the installed package; loom#198, Cause 4). The State File's one write boundary refuses to persist a graph pinned to any other revision, so hooks and helpers on a different engine never judge the run by different rules. Reads and the guards are unaffected. The refusal names both revisions and leaves the State File untouched.

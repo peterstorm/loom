@@ -209,7 +209,7 @@ describe("active_wave_completion_suite on the State File wire re-derives the own
 
   /** A receipt accepted under `owner`: every check passed, and the owner check (if any) verified its owed ids. */
   function receiptUnder(owner: OwnerCheckAuthority | null): AcceptedWaveCompletionReceipt {
-    const suite = authorizeWaveCompletionSuite(MANIFEST, ACTIVE, WORKSPACE, owner);
+    const suite = authorizeWaveCompletionSuite(MANIFEST, ACTIVE, WORKSPACE, owner, []);
     if (!suite.ok) throw new Error(suite.error.errors.join("; "));
     const evaluation = evaluateWaveCompletionSuite(suite.value, {
       kind: "wave-completion-suite-result",
@@ -249,6 +249,6 @@ describe("active_wave_completion_suite on the State File wire re-derives the own
     const parsed = parseTaskGraph(viaDisk(build()));
     expect(parsed.ok).toBe(false);
     if (parsed.ok) return;
-    expect(parsed.error).toContain("active_wave_completion_suite.suiteDigest does not match verification_manifest authority");
+    expect(parsed.error).toBe("active_wave_completion_suite.suiteDigest does not match verification_manifest authority");
   });
 });

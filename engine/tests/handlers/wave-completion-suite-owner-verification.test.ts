@@ -135,7 +135,7 @@ describe("FR-004: a graph without the stamp is the pre-feature suite", () => {
     const receipt = graph.active_wave_completion_suite!;
     expect(receipt.checks.map((check) => check.checkId)).toEqual(["loom:full-tier-lint"]);
     expect(receipt.ownerVerification).toBeUndefined();
-    const preFeature = authorizeWaveCompletionSuite(graph.verification_manifest!, graph.active_wave_gate!, receipt.workspaceDigest as ArtifactDigest, null);
+    const preFeature = authorizeWaveCompletionSuite(graph.verification_manifest!, graph.active_wave_gate!, receipt.workspaceDigest as ArtifactDigest, null, []);
     expect(preFeature.ok && preFeature.value.suiteDigest).toBe(receipt.suiteDigest);
     expect(observations(repo)).toEqual([]);
     expect(repo.runnerLaunches()).toEqual([]);

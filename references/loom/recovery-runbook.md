@@ -52,6 +52,17 @@ bun {LOOM_DIR}/engine/src/cli.ts helper orchestration adopt-engine-revision --re
 
 Adoption materializes the running engine, so the graph's hooks keep running it after later pulls. Then re-read status. For a Task whose settlement was refused, its Task keeps its reservation, which the next dispatch reclaims as `unclaimed` once its start window has passed and no implementation agent on the graph could still be serving it; the reclaim records its reason (`helper retro-facts` lists it). Then dispatch it again from its brief. The full contract is in `docs/reference/recovery.md` (The engine changed under a live orchestration).
 
+## A Wave check is stopped at its time limit again
+
+The Wave Gate is blocked with "stopped at its time limit", and a resume on a free machine was stopped too. Find out whether the check hangs: a hang is a defect to fix, not a limit to raise. If it only needs longer, ask the user for the new limit. With their approval, run the command the message prints, then resume the same run:
+
+```bash
+bun {LOOM_DIR}/engine/src/cli.ts helper orchestration raise-time-limit \
+  --check <check-id> --timeout-ms <new limit> --reason "<why it needs longer>"
+```
+
+The limit can only be raised, and holds for the rest of the run. Repeating it changes nothing. The full contract is in `docs/reference/recovery.md` (Raising the time limit of a Wave check).
+
 ## Engine skeletons in an earlier engine's bytes
 
 After an engine update changes the canonical skeleton bytes (for example ADR-0138: a TypeScript skeleton quotes its strings as the acceptance tests do; ADR-0153: it is laid out as the repository's Biome or Prettier configuration prints it), or the formatter configuration itself changes, skeletons the earlier engine wrote keep its bytes until a Task holding them registers. A project formatter check in the completion suite can reject them, and no Task may edit them. Tell the user. With their approval, after `adopt-engine-revision`, abandon a live Wave Gate run if there is one, then rewrite them:
@@ -248,7 +259,7 @@ The guard's list also holds `reconcile-implementation-proof` and `upgrade-spec-t
 - `orchestration status`, `contract-status`, `retro-facts` and `stop-check-plan --task <id>`: pure reads of the State File that write only to stdout. `retro-facts [--wave <N>] [--graph <path>]` prints the friction the run recorded, for `/retro`. `contract-status` takes no arguments and prints each Acceptance Contract's freeze state, roster and due Waves. `stop-check-plan` prints what the Acceptance Stop Check would do at that Task's stop, or the one reason the check is off; it refuses an unknown Task id with a non-zero exit. See `docs/reference/helpers.md`.
 - `panel-contract` (the architecture panel): it writes only into a run directory under the runs root it is given (`.claude/specs/{date_slug}/panel-runs/`). Invoked against a guarded path it is blocked like anything else.
 - `accept-plan-design-review` (Phase 3.6): its arguments name only a runs root under `.claude/reviews/`, and its one State File write goes through the engine's locked writer.
-- The audited plan edits `orchestration rescope-task`, `add-dependency`, `amend-export-binding`, `add-task` and `withdraw-task`, the audited relocation `orchestration relocate-phase-artifacts`, the skeleton migration `orchestration refresh-skeletons`, the red-window migration `orchestration adopt-red-window-waivers`, and the answer to a Problem Report `orchestration answer-report`. Each writes the State File through the engine's locked writer, only when the section above that names it applies.
+- The audited plan edits `orchestration rescope-task`, `add-dependency`, `amend-export-binding`, `add-task` and `withdraw-task`, the audited relocation `orchestration relocate-phase-artifacts`, the skeleton migration `orchestration refresh-skeletons`, the red-window migration `orchestration adopt-red-window-waivers`, the raise of a Wave check's time limit `orchestration raise-time-limit`, and the answer to a Problem Report `orchestration answer-report`. Each writes the State File through the engine's locked writer, only when the section above that names it applies.
 
 Everything else is driven by hooks.
 

@@ -558,6 +558,7 @@ function resultArtifactAuthority(f: Fixture) {
     graph.active_wave_gate,
     workspace.workspaceDigest,
     null,
+    [],
   );
   if (!authorized.ok) throw new Error(authorized.error.errors.join("; "));
   return authorized.value;
@@ -736,6 +737,8 @@ describe("modern Wave completion suite shell", () => {
         "  - project:completion: stopped at its time limit of 5000 ms, so it decided nothing\n" +
         "  - a check that ran out of time blocks the gate until it finishes: free the machine of other work, then resume this run, " +
         "which runs the suite again\n" +
+        "  - project:completion: if a free machine does not help and the check does not hang, ask the user to raise its limit, then resume this run: " +
+        "helper orchestration raise-time-limit --check project:completion --timeout-ms <more than 5000> --reason '<why>'\n" +
         "  - the acceptance tests were not judged, because a check that must write a report did not finish",
     } } });
     expect(f.handle.readArtifactBytes(resultArtifactRelativePath(f))).toEqual({ ok: true, value: null });
@@ -978,6 +981,24 @@ describe("modern Wave completion suite shell", () => {
       },
     });
     expect(f.manager.load().active_wave_completion_suite).toEqual(replacementReceipt);
+    expect(reportCount(f.root)).toBe(1);
+  });
+
+  it("clears no stale receipt, and runs no check, once the gate moved on", async () => {
+    const f = fixture("success");
+    expect(await ensure(f)).toMatchObject({ ok: true, value: { disposition: "installed" } });
+    write(f.root, "source.ts", "export const value = 4;\n");
+    const staleGraph = manifestedGraphFixture(f.manager.load());
+    await f.manager.update(({ active_wave_completion_suite: _receipt, ...locked }) => advanceActiveRegistration(locked));
+
+    const result = await ensureWaveCompletionSuite({
+      handle: f.handle, manager: f.manager, graph: staleGraph, registration: f.registration,
+      runCompletionCheck: async () => { throw new Error("no check may run"); },
+    });
+    expect(result).toMatchObject({ ok: false, error: { diagnostic: {
+      categories: ["state"],
+      message: "protected Wave registration, verification manifest, time limits or owner obligations changed before stale receipt clearing",
+    } } });
     expect(reportCount(f.root)).toBe(1);
   });
 

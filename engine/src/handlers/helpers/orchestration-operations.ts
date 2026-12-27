@@ -63,6 +63,7 @@ export const ORCHESTRATION_OPERATIONS = Object.freeze({
   "relocate-phase-artifacts": Object.freeze({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" }),
   "add-task": Object.freeze({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" }),
   "withdraw-task": Object.freeze({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" }),
+  "raise-time-limit": Object.freeze({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" }),
   "adopt-engine-run-tests": Object.freeze({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" }),
   "adopt-engine-revision": Object.freeze({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" }),
   "adopt-red-window-waivers": Object.freeze({ input: "flags", runtimeSkew: "handshake-required", subagent: "parent-only" }),

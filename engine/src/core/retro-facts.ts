@@ -18,6 +18,7 @@ import { reopeningNeedsOf, type RecordedReopenNeeds, type RescopeNeeds } from ".
 import { recordedReclaimOf, type RecordedReclaim } from "./reclaim-reason";
 import { receiptFaultOf } from "./attempt-fault";
 import { environmentEscalationCount } from "./environment-block-cap";
+import type { CompletionTimeLimitRaise } from "./completion-time-limits";
 import type { OrchestrationRunId } from "./orchestration-contract";
 import type { Task, TaskAddedEdit, TaskGraph, TaskWithdrawnEdit } from "../types";
 
@@ -117,6 +118,8 @@ export type RetroFacts = Readonly<{
   waves: readonly WaveFriction[];
   /** Times the operator moved the run to another engine revision mid-run. */
   engineRevisionAdoptions: number;
+  /** Each raise of a Wave check's time limit (ADR-0200), oldest first: what the manifest declared was too short. */
+  timeLimitRaises: readonly CompletionTimeLimitRaise[];
 }>;
 
 const freeze = Object.freeze;
@@ -272,5 +275,6 @@ export function retroFacts(graph: TaskGraph): RetroFacts {
   return freeze({
     waves: freeze(waves.map((wave) => waveFriction(graph, wave))),
     engineRevisionAdoptions: pin?.kind === "pinned" ? pin.adoptions.length : 0,
+    timeLimitRaises: graph.completion_time_limits ?? [],
   });
 }

@@ -16,6 +16,7 @@ import {
   type ReportPolicy,
   type RepositoryRelativePath,
 } from "./completion-suite";
+import { withRaisedLimit, type CompletionTimeLimitRaise } from "./completion-time-limits";
 import {
   parseArtifactDigest,
   type ArtifactDigest,
@@ -1297,12 +1298,17 @@ const engineOwnerCheck = (owner: OwnerCheckAuthority) => freeze({
  * byte-identical to the pre-owner-verification roster (FR-004). The parameter
  * is required, so no caller can drop a stamped graph's owner check by
  * omission.
+ *
+ * `raises` is the graph's `completion_time_limits`, required for the same
+ * reason: each project check is authorized under its raised limit, so the
+ * suite digest covers the limit in force (ADR-0200).
  */
 export function authorizeWaveCompletionSuite(
   frozenManifestAuthority: FrozenVerificationManifest,
   active: ActiveWaveCompletionAuthority,
   workspaceDigest: unknown,
   owner: OwnerCheckAuthority | null,
+  raises: readonly CompletionTimeLimitRaise[],
 ): Parsed<AuthorizedWaveCompletionSuite> {
   return total(() => {
     const manifest = parseFrozenVerificationManifest(frozenManifestAuthority);
@@ -1314,7 +1320,11 @@ export function authorizeWaveCompletionSuite(
       authorityDigest: active.authorityDigest,
       manifestDigest: manifest.value.manifestDigest,
       workspaceDigest,
-      checks: [ENGINE_LINT_CHECK, ...(owner === null ? [] : [engineOwnerCheck(owner)]), ...manifest.value.projectChecks],
+      checks: [
+        ENGINE_LINT_CHECK,
+        ...(owner === null ? [] : [engineOwnerCheck(owner)]),
+        ...manifest.value.projectChecks.map((check) => withRaisedLimit(check, raises)),
+      ],
     });
     return suite.ok ? success(suite.value) : failure(suite.error.errors);
   });

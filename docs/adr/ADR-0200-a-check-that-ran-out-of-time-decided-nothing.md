@@ -50,10 +50,40 @@ machine. The code had no fault, and several reports held only passed tests.
   the authorized one (`timeout-without-limit`). Owner verification limits its own test runs and keeps its own findings.
 - **A signal the engine did not send** (`signal-termination`) still decides against the Wave.
 
+## Amendment: the operator raises a limit
+In the run of 10 Waves described under Context, the limits of its two full test suites were 616.8 s and 625.0 s, and a
+passing suite took 618 to 620 s. The limit is frozen with the manifest, so such a check blocked every resume, and only a
+new population could change it.
+
+`helper orchestration raise-time-limit --check <id> --timeout-ms <n> --reason <text>` raises the limit of one Wave check
+for the rest of the run.
+
+- **Its own field.** Each raise is appended to `completion_time_limits` in the State File, with the check, the limit
+  before, the limit after and the reason. The manifest and its digest do not change. The loader refuses a raise of a
+  check the manifest does not have, and one that does not start from the limit in force.
+- **One place applies it.** `authorizeWaveCompletionSuite` takes the raises as a required argument, so the gate, status
+  and the loader authorize the same suite. The suite digest covers the limit in force.
+- **Only upwards,** to at most what a manifest may declare (86400000 ms), and only during execute. Asking for the limit
+  in force changes nothing.
+- **Not over an accepted suite.** While the active Wave holds an accepted suite a raise is refused, because its receipt
+  would no longer match, and nothing needs the raise. Archived suites of completed Waves still load.
+- **While a gate runs its suite** a raise is allowed. That suite then records no receipt and no passes in the State File.
+  A result it publishes to the Run Directory lies under the old suite digest and is not replayed, so a resume runs the
+  suite again under the new limit.
+- **The run stays the same.** The gate's registration does not depend on the suite digest: raise, then resume.
+- **The operator decides.** The timeout message prints the command with the check filled in, and the model asks the user
+  first. No subagent may call it. It does not wait for subagents to stop, because no limit here judges their work.
+- **A recorded pass** (ADR-0194) covers the check's limit, so a raise also makes that check run once more.
+- A new population drops the raises. `helper retro-facts` lists them, so that a retro can propose a better limit for the
+  manifest.
+
+Rejected: a new manifest in the State File (its digest would change, and with it every receipt that names it), and a
+higher limit chosen by the engine (a check that hangs would cost ever more, and nobody would have decided it).
+
 ## Consequences
 - A loaded machine costs a resume, not a gate.
-- A check whose limit is too short, or that hangs, blocks until it finishes within its limit. The limit is frozen with
-  the manifest.
+- A check that hangs blocks until it is fixed. A check whose limit is too short blocks until the operator raises the limit
+  and a resumed run finishes within it.
 - A Wave with a real failure beside a timeout is run again before it is rejected for good.
 - A slow check that reports part of a contract's tests, or whose report is not JUnit, is run again when the check with
   the missing tests ran out of time.

@@ -115,7 +115,7 @@ export function ledgerGraph(): TaskGraph {
 export function ledgerAuthority(withOwnerCheck: boolean): AuthorizedWaveCompletionSuite {
   const owner = withOwnerCheck ? ownerCheckAuthorityOf(waveOwnerDuty(ledgerGraph(), LEDGER_REGISTRATION.wave)) : null;
   if (withOwnerCheck && owner === null) throw new Error("fixture graph owes no owner check");
-  return value(authorizeWaveCompletionSuite(MANIFEST, LEDGER_REGISTRATION, LEDGER_WORKSPACE, owner));
+  return value(authorizeWaveCompletionSuite(MANIFEST, LEDGER_REGISTRATION, LEDGER_WORKSPACE, owner, []));
 }
 
 /**

@@ -113,6 +113,7 @@ Important parser boundaries include:
 - `core/parse-plan-models.ts` — parses exact lifecycle, pipeline, invariant (including ownership), and contract declarations;
 - `core/acceptance-contract/wire.ts` — parses persisted Acceptance Contracts and their freeze, and the gate expectation and per-check report facts a suite result or receipt records (`core/completion-suite.ts` parses the observation envelope around them);
 - `core/completion-check-passes.ts` — parses the recorded passes of completion checks and decides which a suite may reuse (ADR-0194);
+- `core/completion-time-limits.ts` — parses the operator's raises of Wave checks' time limits, each against the limit before it (ADR-0200);
 - `core/structured-test-report.ts` — reads a structured test report once (`readTestReport`) and projects it: the TestRun summary (declared counts held to the executed count, ADR-0100), the executed-count completion counts, and a strict JUnit report's testcases for acceptance judgment;
 - `core/review-output.ts` and `core/findings.ts` — parse, identify, reconcile, and classify review Findings;
 - `core/review-packet.ts` — parses immutable code-review scope packets;
@@ -201,6 +202,7 @@ relocate-phase-artifacts # re-anchor absolute Phase Artifact paths from a former
 refresh-skeletons       # rewrite untouched engine skeletons in the running engine's canonical bytes, re-stamping their records (ADR-0138); edited ones never touched
 add-task                # append a Task to the active Wave (sealed paths named explicitly); ordered by dependencies; audited in wave_plan_edits
 withdraw-task           # remove a never-dispatched added Task and every edge to it; audited in wave_plan_edits
+raise-time-limit        # raise the time limit of one Wave check for the rest of the run (ADR-0200); audited in completion_time_limits
 adopt-red-window-waivers # give each pending Task added inside a red window under an older engine the acceptance-red-window waiver and its Proof (ADR-0146)
 hand-report             # hand an open Problem Report to the pending Task that repairs it, whose Wave's gate it then holds (ADR-0193)
 answer-report           # record the operator's one answer to a Problem Report, which holds its Wave's gate until then (ADR-0178)
@@ -364,7 +366,7 @@ A plan may declare that an Invariant is owned by one function, with the sibling 
 
 ```text
 plan ─parsePlanModels─► obligationsFromInvariants (ownerObligationOf) ─► owner_obligations (stamped at population, [] included)
-Wave Gate ─ ensureWaveCompletionSuite ─ authorizeGraphCompletionSuite(graph, workspaceDigest)   (readiness calls the same)
+Wave Gate ─ ensureWaveCompletionSuite ─ authorizeGraphCompletionSuite(graph, workspaceDigest)   (readiness and the State File loader call the same)
   ownerCheckAuthorityOf(waveOwnerDuty(graph, wave)) ── null (no stamp: older graph) ──► suite roster and digest unchanged
         │ non-null
         ▼

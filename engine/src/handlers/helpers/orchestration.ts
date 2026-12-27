@@ -45,6 +45,7 @@
  *                               [--before <task-id>]... --description <text> --reason <text>
  *                               [--agent <agent>] [--new-tests required|existing-tests-sufficient]
  *   helper orchestration withdraw-task --task <task-id> --reason <text>
+ *   helper orchestration raise-time-limit --check <check-id> --timeout-ms <n> --reason <text>
  *   helper orchestration adopt-engine-run-tests --reason <text>
  *   helper orchestration adopt-engine-revision --reason <text>
  *   helper orchestration adopt-red-window-waivers
@@ -254,6 +255,7 @@ import { answerReportOperation } from "./answer-report";
 import { handReportOperation } from "./hand-report";
 import { amendExportBindingOperation } from "./amend-export-binding";
 import { relocatePhaseArtifactsOperation } from "./relocate-phase-artifacts";
+import { raiseTimeLimitOperation } from "./raise-time-limit";
 import { adoptEngineRunTestsOperation } from "./adopt-engine-run-tests";
 import { adoptRedWindowWaiversOperation } from "./adopt-red-window-waivers";
 import { adoptEngineRevisionOperation } from "./adopt-engine-revision";
@@ -318,6 +320,9 @@ const OPERATOR_OPERATIONS_USAGE: readonly string[] = [
   "          a path a completed Wave sealed joins only through --sealed-file; a cycle is refused; completed Waves stay untouched; audited and idempotent)",
   "  withdraw-task --task <task-id> --reason <text>",
   "          (removes a Task add-task appended that was never dispatched, with every dependency edge to it; audited and idempotent)",
+  "  raise-time-limit --check <check-id> --timeout-ms <n> --reason <text>",
+  "          (raises the time limit of one Wave check of the frozen manifest for the rest of the run, when a check a gate stopped at its limit",
+  "          needs longer; then resume the same run; refused while the active Wave's suite is accepted; audited and idempotent)",
   "  adopt-engine-run-tests --reason <text>",
   "          (freezes engine-run test evidence on a graph populated before it existed: from then on only `helper run-tests` runs prove I6",
   "          and test verdicts; needs the frozen manifest's affectedRunner and no reserved attempt; recorded with the reason; idempotent)",
@@ -2177,6 +2182,7 @@ const TASK_GRAPH_OPERATIONS = Object.freeze({
   "relocate-phase-artifacts": relocatePhaseArtifactsOperation,
   "add-task": addTaskOperation,
   "withdraw-task": withdrawTaskOperation,
+  "raise-time-limit": raiseTimeLimitOperation,
   "adopt-engine-run-tests": adoptEngineRunTestsOperation,
   "adopt-engine-revision": adoptEngineRevisionOperation,
   "adopt-red-window-waivers": adoptRedWindowWaiversOperation,

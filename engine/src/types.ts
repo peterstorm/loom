@@ -19,6 +19,7 @@ import type { DeclaredArtifactBaseline } from "./core/artifact-baseline";
 import type { RecordedReopenNeeds, ReopenScope, RescopeNeeds } from "./core/reopen-scope";
 import type { IssuedReviewPacketRegistration } from "./core/review-packet";
 import type { CompletionCheckPass } from "./core/completion-check-passes";
+import type { CompletionTimeLimitRaise } from "./core/completion-time-limits";
 import type {
   AcceptedWaveCompletionReceipt,
   CompletionCheckId,
@@ -1738,6 +1739,10 @@ export interface TaskGraph {
    *  cannot affect it, kept across Wave Gate runs so a later suite need not
    *  run it again (ADR-0194). Dropped by re-population. */
   readonly completion_check_passes?: readonly CompletionCheckPass[];
+  /** The operator's raises of the Wave checks' time limits
+   *  (`orchestration raise-time-limit`, ADR-0200), append-only: the last raise
+   *  of a check stands for the rest of the run. Dropped by re-population. */
+  readonly completion_time_limits?: readonly CompletionTimeLimitRaise[];
   /** Accepted quiescent-Wave result bound to the exact active registration. */
   readonly active_wave_completion_suite?: AcceptedWaveCompletionReceipt;
   /** Parser-proven protected registration; absent until a Wave Gate is explicitly registered. */

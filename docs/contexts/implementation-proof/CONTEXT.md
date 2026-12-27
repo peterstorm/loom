@@ -104,6 +104,10 @@ _Avoid_: Test evidence, command output, exit status
 A non-empty exact set of Completion Check Results bound to one quiescent Wave workspace. Missing, surplus, duplicate, stale, or wrong-scope results cannot settle completion.
 _Avoid_: Test run, CI result, lint result
 
+**Time-Limit Raise**:
+The operator's recorded decision that one Wave check of the frozen Verification Manifest may run longer for the rest of the run: the limit before, the limit after and why. The last raise of a check is its limit in force; without one it is the manifest's.
+_Avoid_: Manifest edit, timeout override, extension
+
 **Project Verification Coverage**:
 A read-only statement of which project checks are configured, independent of whether any passed. A Wave with only reserved checks may advance, but cannot claim that project verification passed.
 _Avoid_: Test coverage, project-check pass, verification waiver, persisted coverage flag

@@ -69,7 +69,7 @@ type OwnerAuthority = Readonly<{ obligationsDigest: ArtifactDigest; owed: readon
 
 /** Authorizes the suite; the test spells owed ids as text, minted here through the id parser. */
 const authorize = (owner: OwnerAuthority | null): AuthorizedWaveCompletionSuite =>
-  value(authorizeWaveCompletionSuite(manifest, registration, digest("b"), owner === null ? null : { ...owner, owed: owner.owed.map(invariantId) }));
+  value(authorizeWaveCompletionSuite(manifest, registration, digest("b"), owner === null ? null : { ...owner, owed: owner.owed.map(invariantId) }, []));
 
 const EXPECTATION = emptyAcceptanceExpectation(1);
 
@@ -149,16 +149,19 @@ describe("authorizeWaveCompletionSuite injects the owner check only from its own
     expect(suite.checks.map((check) => check.checkId)).toEqual([LINT_CHECK]);
     const preFeature = [{ kind: "engine-full-tier-lint", checkId: LINT_CHECK, scope: "wave", reportPolicy: { kind: "not-required" } }];
     expect(suite.suiteDigest).toBe(sha256Hex(canonicalJson({ kind: "wave-completion-suite-roster", checks: preFeature })));
-    expect(value(authorizeWaveCompletionSuite(manifest, registration, digest("b"), null)).suiteDigest).toBe(suite.suiteDigest);
+    expect(value(authorizeWaveCompletionSuite(manifest, registration, digest("b"), null, [])).suiteDigest).toBe(suite.suiteDigest);
   });
 
-  it("the owner parameter is required: a caller must say null for an unstamped graph, never omit it", () => {
-    // Compile-time only (typechecked by `tsc -p engine`); the call is never made.
-    const omitted = () =>
+  it("the owner and the raised time limits are required: a caller says null or [], never omits them", () => {
+    // Compile-time only (typechecked by `tsc -p engine`); the calls are never made.
+    const omitted = [
       // @ts-expect-error -- omitting the owner check authority does not compile
-      authorizeWaveCompletionSuite(manifest, registration, digest("b"));
-    expect(typeof omitted).toBe("function");
-    expect(authorizeWaveCompletionSuite.length).toBe(4);
+      () => authorizeWaveCompletionSuite(manifest, registration, digest("b")),
+      // @ts-expect-error -- omitting the raised time limits does not compile
+      () => authorizeWaveCompletionSuite(manifest, registration, digest("b"), null),
+    ];
+    expect(omitted).toHaveLength(2);
+    expect(authorizeWaveCompletionSuite.length).toBe(5);
   });
 
   it("copies the obligations digest and the owed ids verbatim, owed [] included", () => {
