@@ -51,6 +51,7 @@ import {
   parseWaveCompletionSuiteResult,
   publicationSlotOf,
   rejectionFailures,
+  timedOutLines,
   withClassLevelErrors,
   type AcceptedWaveCompletionReceipt,
   type ClassLevelErrorFailure,
@@ -248,19 +249,18 @@ export function observeCurrentWaveCompletionResult(
   if (!authorized.ok) {
     return freeze({ kind: "unavailable", reason: authorized.error.errors.join("; ") });
   }
-  const relativePath = completionResultArtifactPath(authorized.value);
-  const persisted = handle.readArtifactBytes(relativePath);
-  if (!persisted.ok) {
+  const slot = readResultSlot(handle, authorized.value, graphAcceptanceExpectation(graph, active.wave));
+  if (!slot.ok) {
     return freeze({
       kind: "unavailable",
-      reason: `completion result artifact ${relativePath} is unreadable: ${persisted.error.message}`,
+      reason: `completion result artifact ${slot.error.path} is unreadable: ${slot.error.message}`,
     });
   }
-  return persisted.value === null
+  return slot.value.bytes === null
     ? freeze({ kind: "absent" })
     : parsePersistedCompletionResultBytes(
-        persisted.value,
-        `completion result artifact ${relativePath}`,
+        slot.value.bytes,
+        `completion result artifact ${slot.value.path}`,
       );
 }
 
@@ -753,6 +753,7 @@ function evaluationDiagnostic(graph: TaskGraph, evaluation: RejectedCompletionSu
           return failure.checkIds;
         case "unauthorized-reuse":
         case "wrong-check-scope":
+        case "timeout-without-limit":
         case "report-policy-mismatch":
         case "owner-verification-mismatch":
           return [failure.checkId];
@@ -788,12 +789,45 @@ function infrastructureEvaluationDiagnostic(evaluation: RejectedCompletionSuite)
     infrastructure.map((failure) => failure.checkId),
     `Wave completion suite infrastructure failure: ${infrastructure
       .map((failure) => failure.kind)
-      .join(", ")}` + detailLines([...classLevelErrorLines(evaluation), ...ownerVerificationFindingLines(evaluation)]),
+      .join(", ")}` + detailLines([...timedOutLines(evaluation), ...classLevelErrorLines(evaluation), ...ownerVerificationFindingLines(evaluation)]),
   );
 }
 
-function completionResultArtifactPath(authority: AuthorizedWaveCompletionSuite): string {
-  return `completion-suites/${authority.suiteDigest}/${authority.workspaceDigest}.json`;
+/** Where the suite's result at this workspace is published, and what is there now. */
+type ResultSlot = Readonly<{ path: string; bytes: Uint8Array | null }>;
+type UnreadableSlot = Readonly<{ path: string; message: string }>;
+
+function readSlotAt(handle: RunDirHandle, path: string): DomainResult<ResultSlot, UnreadableSlot> {
+  const read = handle.readArtifactBytes(path);
+  return read.ok
+    ? freeze({ ok: true, value: freeze({ path, bytes: read.value }) })
+    : freeze({ ok: false, error: freeze({ path, message: read.error.message }) });
+}
+
+/** Whether `bytes` are the authorized suite's result, and a check in it ran out of time. */
+function holdsTimedOutResult(bytes: Uint8Array, authority: AuthorizedWaveCompletionSuite, expectation: AcceptanceExpectation): boolean {
+  const parsed = parsePersistedCompletionResultBytes(bytes, "persisted completion result");
+  if (parsed.kind === "unavailable") return false;
+  const evaluation = evaluateWaveCompletionSuite(authority, parsed.result, expectation);
+  return evaluation.kind === "rejected" && rejectionFailures(evaluation).infrastructure.some(({ kind }) => kind === "timed-out");
+}
+
+/**
+ * The suite's result slot at this workspace. An engine from before ADR-0200
+ * published there also a suite in which a check ran out of time. That result
+ * decided nothing and its bytes are never replaced, so a second slot beside it
+ * takes the result of the next run.
+ */
+function readResultSlot(
+  handle: RunDirHandle,
+  authority: AuthorizedWaveCompletionSuite,
+  expectation: AcceptanceExpectation,
+): DomainResult<ResultSlot, UnreadableSlot> {
+  const base = `completion-suites/${authority.suiteDigest}/${authority.workspaceDigest}`;
+  const slot = readSlotAt(handle, `${base}.json`);
+  return slot.ok && slot.value.bytes !== null && holdsTimedOutResult(slot.value.bytes, authority, expectation)
+    ? readSlotAt(handle, `${base}.after-timeout.json`)
+    : slot;
 }
 
 /**
@@ -920,9 +954,10 @@ type ProvenSuiteInputs = SuiteWorkspace & Readonly<{
   runOwnerVerification: RunOwnerVerification;
 }>;
 
-/** Everything one suite execution reads, fixed once the active authority is proven: the Wave included. */
+/** Everything one suite execution reads, fixed once the suite is authorized: the Wave and where its result is published included. */
 type SuiteContext = ProvenSuiteInputs & Readonly<{
   wave: number;
+  resultPath: string;
 }>;
 
 /**
@@ -1000,23 +1035,22 @@ async function runAuthorizedSuite(proven: ProvenSuiteInputs): Promise<EnsureWave
   if (active === undefined) {
     return blocked(before, ["authority"], [], "completion authority disappeared before suite execution");
   }
-  const context: SuiteContext = freeze({ ...proven, wave: active.wave });
   const authorized = authorizeGraphCompletionSuite(graph, before.workspaceDigest);
   if (!authorized.ok) {
     return blocked(before, ["authority"], [], authorized.error.errors.join("; "));
   }
-  const relativePath = completionResultArtifactPath(authorized.value);
-  const persistedBytes = handle.readArtifactBytes(relativePath);
-  if (!persistedBytes.ok) {
+  const slot = readResultSlot(handle, authorized.value, expectation);
+  if (!slot.ok) {
     return blocked(
       before,
       ["artifact"],
       [],
-      `completion result artifact ${relativePath} is occupied but unreadable: ${persistedBytes.error.message}`,
+      `completion result artifact ${slot.error.path} is occupied but unreadable: ${slot.error.message}`,
     );
   }
-  if (persistedBytes.value === null) return executeSuite(context, authorized.value);
-  const replayed = replayCompletionResult(persistedBytes.value, graph, authorized.value, expectation);
+  const { path: resultPath, bytes } = slot.value;
+  if (bytes === null) return executeSuite(freeze({ ...proven, wave: active.wave, resultPath }), authorized.value);
+  const replayed = replayCompletionResult(bytes, graph, authorized.value, expectation);
   if (replayed.kind === "accepted") {
     return installAcceptedReceiptAndVerifyWorkspace(manager, graph, replayed.receipt, repositoryRoot, before);
   }
@@ -1024,7 +1058,7 @@ async function runAuthorizedSuite(proven: ProvenSuiteInputs): Promise<EnsureWave
     const rejection = withLintRefusal(replayed.diagnostic, null);
     return blocked(before, rejection.categories, rejection.checkIds, rejection.message);
   }
-  return blocked(before, ["artifact"], replayed.checkIds, `${relativePath}: ${replayed.message}`);
+  return blocked(before, ["artifact"], replayed.checkIds, `${resultPath}: ${replayed.message}`);
 }
 
 /**
@@ -1124,7 +1158,8 @@ async function publishResult(handle: RunDirHandle, relativePath: string, bytes: 
  * evidence persists, and a retry at the same workspace runs the check again.
  * A rejection beside a report's class-level errors is infrastructure
  * (`withClassLevelErrors`): it is never published, so `resume` runs the suite
- * again once the class's environment is fixed (ADR-0111). Accepted or
+ * again once the class's environment is fixed (ADR-0111). So is one with a
+ * check that ran out of time, which decided nothing (ADR-0200). Accepted or
  * rejected, each clean pass of a reusable check that the suite holds nothing
  * against (`passesAfter`) is recorded, so a later suite need not repeat a check
  * that nothing changed since could affect (ADR-0194).
@@ -1133,7 +1168,7 @@ async function executeSuite(
   context: SuiteContext,
   authorized: AuthorizedWaveCompletionSuite,
 ): Promise<EnsureWaveCompletionSuiteResult> {
-  const { handle, manager, graph, repositoryRoot, before, expectation } = context;
+  const { handle, manager, graph, repositoryRoot, before, expectation, resultPath } = context;
   const executed = await runSuiteChecks(context, authorized);
   if (!executed.ok) return executed.error;
   const { result, lintRefusal, classLevel, inputs } = executed.value;
@@ -1143,7 +1178,7 @@ async function executeSuite(
     return alsoUnrecorded(await rejectSuite(context, authorized, withClassLevelErrors(evaluation, classLevel), result, lintRefusal), unrecorded);
   }
   if (unrecorded !== null) return blocked(before, ["state"], [], unrecorded);
-  const failed = await publishResult(handle, completionResultArtifactPath(authorized), canonicalResultBytes(result));
+  const failed = await publishResult(handle, resultPath, canonicalResultBytes(result));
   if (failed !== null) return blocked(before, ["artifact"], [], failed);
   return installAcceptedReceiptAndVerifyWorkspace(manager, graph, evaluation.receipt, repositoryRoot, before);
 }
@@ -1156,7 +1191,7 @@ async function rejectSuite(
   result: WaveCompletionSuiteResult,
   lintRefusal: string | null,
 ): Promise<BlockedSuite> {
-  const { handle, graph, before } = context;
+  const { handle, graph, before, resultPath } = context;
   const blockedBy = (rejected: WaveCompletionSuiteDiagnostic): BlockedSuite =>
     blocked(before, rejected.categories, rejected.checkIds, rejected.message);
   const slot = publicationSlotOf(rejection);
@@ -1164,7 +1199,7 @@ async function rejectSuite(
     return blockedBy(rejection.cause === "infrastructure" ? infrastructureEvaluationDiagnostic(rejection) : evaluationDiagnostic(graph, rejection));
   }
   const bytes = canonicalResultBytes(result);
-  const destination = slot === "owner-attempt" ? ownerAttemptArtifactPath(authorized, bytes) : completionResultArtifactPath(authorized);
+  const destination = slot === "owner-attempt" ? ownerAttemptArtifactPath(authorized, bytes) : resultPath;
   const failed = await publishResult(handle, destination, bytes);
   if (failed !== null) return blocked(before, ["artifact"], [], failed);
   return blockedBy(withLintRefusal(evaluationDiagnostic(graph, rejection), lintRefusal));

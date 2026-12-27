@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  shortenedTo,
   type AuthorizedWaveCompletionCheck,
   type CompletionCheckResult,
 } from "../../../src/core/completion-suite";
@@ -25,6 +26,7 @@ import {
 import {
   ensureWaveCompletionSuite,
   observeCompletionFrozenPaths,
+  observeCurrentWaveCompletionResult,
   observeCurrentWaveWorkspace,
   observeWaveCompletionWorkspace,
   preflightWaveGateRuntimeSeams,
@@ -94,8 +96,11 @@ const proof = satisfiedProof([], ERA);
 
 function completionScript(): string {
   return `
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-const mode = process.argv[2];
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+// busy:<mode> — hangs with a report cut short until the machine is free (an
+// ignored marker, outside the Wave workspace), then does what <mode> does.
+const mode = process.argv[2].replace(/^busy:/, "");
+const hangs = mode !== process.argv[2] && !existsSync(".loom/bin/machine-free");
 const report = ".loom/completion-reports/result.txt";
 const state = JSON.parse(readFileSync(".claude/state/active_task_graph.json", "utf8"));
 if (state.active_wave_completion_suite !== undefined) process.exit(7);
@@ -108,7 +113,10 @@ const previous = (() => {
     throw new Error(\`cannot read completion counter \${report}\`, { cause });
   }
 })();
-if (mode === "success") writeFileSync(report, String(previous + 1));
+if (hangs) {
+  writeFileSync(report, '<testsuites><testsuite name="s"><testcase classname="tests/other.test.ts" name="plain"/></testsuite></testsuites>');
+  setInterval(() => {}, 1_000);
+} else if (mode === "success") writeFileSync(report, String(previous + 1));
 else if (mode === "nonzero") {
   writeFileSync(report, String(previous + 1));
   process.exit(2);
@@ -368,14 +376,18 @@ function buildFixture(mode: string, report: boolean, stage: ContractStage | null
   return { root, manager: new StateManager(statePath), handle: created.value, registration };
 }
 
-async function ensure(f: Fixture) {
+async function ensure(f: Fixture, runCompletionCheck: RunCompletionCheck = productionRunCompletionCheck) {
   return ensureWaveCompletionSuite({
     handle: f.handle,
     manager: f.manager,
     graph: manifestedGraphFixture(f.manager.load()),
     registration: f.registration,
+    runCompletionCheck,
   });
 }
+
+/** The production runner, stopping each check long before its limit so that a hanging one costs little time. */
+const runBriefly: RunCompletionCheck = (check, root) => productionRunCompletionCheck(shortenedTo(check, 1_000), root);
 
 const GATE_DEPS: GateDeps = {
   loadPlanModels: () => ({
@@ -710,6 +722,87 @@ describe("modern Wave completion suite shell", () => {
 
     write(f.root, ".loom/bin/environment-repaired", "docker is up\n");
     expect(await ensure(f)).toMatchObject({ ok: true, value: { disposition: "installed" } });
+  });
+
+  it("blocks, publishing nothing, while a check runs out of time, and accepts the Wave once a resume of the same run finishes", async () => {
+    const f = contractFixture("busy:junit:AS-001=pass,AS-002=fail", "claimant-wave");
+    const stopped = await ensure(f, runBriefly);
+    // The report cut short lacks the due acceptance test, and the message does not say that it was rejected.
+    expect(stopped).toMatchObject({ ok: false, error: { diagnostic: {
+      categories: ["infrastructure"], checkIds: ["project:completion"],
+      message: "Wave completion suite infrastructure failure: timed-out\n" +
+        "  - project:completion: stopped at its time limit of 5000 ms, so it decided nothing\n" +
+        "  - a check that ran out of time blocks the gate until it finishes: free the machine of other work, then resume this run, " +
+        "which runs the suite again",
+    } } });
+    expect(f.handle.readArtifactBytes(resultArtifactRelativePath(f))).toEqual({ ok: true, value: null });
+    expect(f.manager.load().active_wave_completion_suite).toBeUndefined();
+    expect(await ensure(f, runBriefly)).toEqual(stopped);
+
+    write(f.root, ".loom/bin/machine-free", "\n");
+    expect(await ensure(f)).toMatchObject({ ok: true, value: { disposition: "installed" } });
+    expect(f.manager.load().active_wave_completion_suite).toMatchObject({ runId: f.handle.runId });
+  }, 30_000);
+
+  describe("over a result an older engine published although a check ran out of time", () => {
+    const publishTimedOut = async (f: Fixture, overrides: object = {}) => publishRawResultArtifact(f, {
+      ...resultArtifactAuthority(f),
+      kind: "wave-completion-suite-result",
+      checks: resultArtifactAuthority(f).checks.map((check) => check.kind === "project-command"
+        ? { ...successfulCheckResult(check), outcome: { ...successfulCheckResult(check).outcome, timedOut: true } }
+        : successfulCheckResult(check)),
+      ...overrides,
+    });
+    const observed = (f: Fixture) => observeCurrentWaveCompletionResult(f.handle, f.manager.load(), observeCurrentWaveWorkspace(f.manager.load(), f.root));
+
+    it.each<[string, object]>([
+      ["success", { ok: true, value: { disposition: "installed" } }],
+      ["nonzero", { ok: false, error: { diagnostic: { categories: ["semantic"], checkIds: ["project:completion"] } } }],
+    ])("runs the suite again, keeps that result, and replays the new one: %s", async (mode, outcome) => {
+      const f = fixture(mode);
+      await publishTimedOut(f);
+      const old = f.handle.readArtifactBytes(resultArtifactRelativePath(f));
+      expect(observed(f)).toEqual({ kind: "absent" });
+
+      expect(await ensure(f)).toMatchObject(outcome);
+      expect(reportCount(f.root)).toBe(1);
+      expect(f.handle.readArtifactBytes(resultArtifactRelativePath(f))).toEqual(old);
+      expect(observed(f)).toMatchObject({ kind: "observed", result: { checks: expect.arrayContaining([
+        expect.objectContaining({ checkId: "project:completion", outcome: expect.objectContaining({ timedOut: false }) }),
+      ]) } });
+
+      await removeActiveReceipt(f);
+      expect(await ensure(f)).toMatchObject(outcome);
+      expect(reportCount(f.root)).toBe(1);
+    });
+
+    it("still blocks when that result is not the authorized suite's", async () => {
+      const f = fixture("success");
+      await publishTimedOut(f, { workspaceDigest: "f".repeat(64) });
+      expect(await ensure(f)).toMatchObject({ ok: false, error: { diagnostic: {
+        categories: ["artifact"], message: expect.stringContaining(`${resultArtifactRelativePath(f)}: persisted completion result conflicts`),
+      } } });
+      expect(reportCount(f.root)).toBe(0);
+    });
+
+    it("still blocks, naming the check, when one without a time limit is said to have run out of time", async () => {
+      const f = fixture("success");
+      await publishTimedOut(f, { checks: resultArtifactAuthority(f).checks.map(successfulCheckResult).map((check) =>
+        check.checkId === "loom:full-tier-lint" ? { ...check, outcome: { ...check.outcome, timedOut: true } } : check) });
+      expect(await ensure(f)).toMatchObject({ ok: false, error: { diagnostic: {
+        categories: ["artifact"], checkIds: ["loom:full-tier-lint"], message: expect.stringContaining("timeout-without-limit"),
+      } } });
+    });
+
+    it("names the slot it cannot read, to the gate and to status", async () => {
+      const f = fixture("success");
+      const path = resultArtifactRelativePath(f);
+      mkdirSync(join(f.handle.runDirectory, "artifacts", path), { recursive: true });
+      expect(observed(f)).toMatchObject({ kind: "unavailable", reason: expect.stringContaining(`completion result artifact ${path} is unreadable: `) });
+      expect(await ensure(f)).toMatchObject({ ok: false, error: { diagnostic: {
+        categories: ["artifact"], message: expect.stringContaining(`completion result artifact ${path} is occupied but unreadable: `),
+      } } });
+    });
   });
 
   it("recovers an accepted receipt from its immutable result after a publication-to-state crash", async () => {

@@ -105,10 +105,12 @@ async function gate({ root, manager }: Repository, runId: string): Promise<RunDi
   return value(existsSync(directory) ? openRunDirectory(runsRoot, directory) : createRunDirectory(runsRoot, runId));
 }
 
-/** What the fake runner does: each check's exit code, the check it cannot run, the reports it writes, and what else happens while it runs. */
-type Process = Readonly<{ exits?: Readonly<Record<string, number>>; unrunnable?: string; report?: string; duringRun?: (checkId: string) => void }>;
+/** What the fake runner does: each check's exit code, the check it cannot run, the one it stops at its time limit, the reports it writes, and what else happens while it runs. */
+type Process = Readonly<{
+  exits?: Readonly<Record<string, number>>; unrunnable?: string; stopped?: string; report?: string; duringRun?: (checkId: string) => void;
+}>;
 /** One suite over the repository in run `runId`: what it ran, what it answered, and what it left recorded. */
-async function suite(repo: Repository, runId: string, { exits = {}, unrunnable, report = "<testsuites/>", duringRun = () => {} }: Process = {}) {
+async function suite(repo: Repository, runId: string, { exits = {}, unrunnable, stopped, report = "<testsuites/>", duringRun = () => {} }: Process = {}) {
   const ran: string[] = [];
   const written = ({ reportPolicy }: Parameters<RunCompletionCheck>[0]): PassingReport => {
     if (reportPolicy.kind === "not-required") return { kind: "not-required" };
@@ -120,7 +122,7 @@ async function suite(repo: Repository, runId: string, { exits = {}, unrunnable, 
     ran.push(check.checkId);
     duringRun(check.checkId);
     if (check.checkId === unrunnable) return { ok: false, error: { kind: "containment-unsupported", message: "no process" } };
-    const outcome = { kind: "observed" as const, exitCode: exits[check.checkId] ?? 0, timedOut: false, signal: null, report: written(check) };
+    const outcome = { kind: "observed" as const, exitCode: exits[check.checkId] ?? 0, timedOut: check.checkId === stopped, signal: null, report: written(check) };
     return { ok: true, value: {
       checkResult: { checkId: check.checkId, scope: "wave", outcome },
       diagnostics: { stdoutTail: "", stderrTail: "", stdoutTruncated: false, stderrTruncated: false },
@@ -276,6 +278,35 @@ describe("a completion check answered from its last clean pass", () => {
     expect((await suite(repo, "run.fourth")).ran).toEqual(BOTH);
   });
 
+  it("keeps its pass when another check ran out of time, so a resume of the same run skips it", async () => {
+    const repo = repository();
+    const stopped = await suite(repo, "run.first", { stopped: "project:plain" });
+    expect(stopped.result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["infrastructure"], checkIds: ["project:plain"] } } });
+    expect(stopped.passes).toMatchObject([{ checkId: "project:slow", runId: "run.first" }]);
+
+    const resumed = await suite(repo, "run.first");
+    expect(resumed.result).toMatchObject({ ok: true, value: { disposition: "installed" } });
+    expect(resumed.ran).toEqual(["project:plain"]);
+    expect(resumed.slow).toMatchObject({ reusedFrom: "run.first" });
+  });
+
+  it("is run again after it ran out of time itself, beside a check that failed and is judged again too", async () => {
+    const repo = repository();
+    const first = await suite(repo, "run.first", { stopped: "project:slow", exits: { "project:plain": 1 } });
+    expect(first.passes).toBeUndefined();
+    expect(first.result).toMatchObject({ ok: false, error: { diagnostic: {
+      categories: ["infrastructure"], checkIds: ["project:slow"],
+      message: "Wave completion suite infrastructure failure: timed-out\n" +
+        "  - project:slow: stopped at its time limit of 1000 ms, so it decided nothing\n" +
+        "  - a check that ran out of time blocks the gate until it finishes: free the machine of other work, then resume this run, " +
+        "which runs the suite again\n" +
+        "  - project:plain: failed beside it (non-zero-exit), and is judged again too",
+    } } });
+    const resumed = await suite(repo, "run.first", { exits: { "project:plain": 1 } });
+    expect(resumed.ran).toEqual(BOTH);
+    expect(resumed.result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["semantic"], checkIds: ["project:plain"] } } });
+  });
+
   it("records nothing from a suite whose workspace changed while it ran", async () => {
     const repo = repository();
     const drifted = await suite(repo, "run.first", { duringRun: () => repo.write("source.ts", "export const value = 3;\n") });
@@ -372,6 +403,19 @@ describe("a reused check under an Acceptance Contract", () => {
     expect(second.slow).toMatchObject({ reusedFrom: "run.first" });
     expect(second.receipt?.acceptance?.facts).toEqual(first.receipt?.acceptance?.facts);
     expect(second.receipt?.acceptance?.facts).toHaveLength(1);
+  });
+
+  it("keeps its pass when the check that must report the acceptance tests ran out of time", async () => {
+    const repo = repository(frozenDocument({ checks: [
+      checkOf("project:contracts", { report: { kind: "required-file", path: ".loom/completion-reports/contracts.xml" } }),
+      checkOf("project:slow", { report: { kind: "required-file", path: REPORT }, unaffectedBy: ["docs"] }),
+    ] }), FROZEN);
+    const first = await suite(repo, "run.first", { stopped: "project:contracts" });
+    expect(first.result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["infrastructure"], checkIds: ["project:contracts"] } } });
+    expect(first.passes).toMatchObject([{ checkId: "project:slow" }]);
+    const resumed = await suite(repo, "run.first", { report: GREEN });
+    expect(resumed.result).toMatchObject({ ok: true });
+    expect(resumed.ran).toEqual(["project:contracts"]);
   });
 
   it("is judged for acceptance from the report it writes when it must be run after all", async () => {

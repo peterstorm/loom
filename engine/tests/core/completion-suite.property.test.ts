@@ -374,7 +374,10 @@ describe("a check no receipt may record", () => {
   const NOT_OBSERVED = "acceptedReceipt.checks check project:test must have an observed successful outcome";
 
   it.each<[string, object, "semantic" | "infrastructure", object, string]>([
-    ["timed out", { ...green, timedOut: true, report: produced }, "semantic", { kind: "timed-out" }, NOT_SUCCESSFUL],
+    ["ran out of time", { ...green, timedOut: true, report: produced }, "infrastructure", { kind: "timed-out", timeoutMs: 60_000 }, NOT_SUCCESSFUL],
+    ["ran out of time, and ended by the kill without a report",
+      { ...green, exitCode: 9, timedOut: true, signal: "SIGTERM", report: { kind: "missing", path: REPORT } }, "infrastructure",
+      { kind: "timed-out", timeoutMs: 60_000 }, NOT_SUCCESSFUL],
     ["was killed", { ...green, exitCode: null, signal: "SIGKILL", report: produced }, "semantic", { kind: "signal-termination", signal: "SIGKILL" }, NOT_SUCCESSFUL],
     ["exited non-zero", { ...green, exitCode: 2, report: produced }, "semantic", { kind: "non-zero-exit", exitCode: 2 }, NOT_SUCCESSFUL],
     ["left no report", { ...green, report: { kind: "missing", path: REPORT } }, "semantic", { kind: "missing-report", path: REPORT }, NOT_SUCCESSFUL],
@@ -392,19 +395,19 @@ describe("a check no receipt may record", () => {
   });
 
   const failed = { ...green, exitCode: 1, report: { kind: "not-required" } };
-  const timedOut = { ...failed, timedOut: true };
+  const killed = { ...failed, signal: "SIGTERM" };
   const DECIDED = [
     { kind: "non-zero-exit", checkId: FULL_TIER_LINT_CHECK_ID_TEXT, exitCode: 1 },
-    { kind: "timed-out", checkId: "project:b" },
+    { kind: "signal-termination", checkId: "project:b", signal: "SIGTERM" },
     { kind: "non-zero-exit", checkId: "project:b", exitCode: 1 },
   ];
   it("lists every decided failure in check order", () => {
-    expect(evaluateWith({ [FULL_TIER_LINT_CHECK_ID_TEXT]: failed, "project:b": timedOut })).toEqual({
+    expect(evaluateWith({ [FULL_TIER_LINT_CHECK_ID_TEXT]: failed, "project:b": killed })).toEqual({
       kind: "rejected", cause: "semantic", semanticFailures: DECIDED, ownerUndecided: null,
     });
   });
   it("lets the checks that could not be observed decide the cause, and keeps the decided failures beside them", () => {
-    const outcomes = { [FULL_TIER_LINT_CHECK_ID_TEXT]: failed, "project:a": spawnFailed, "project:b": timedOut, "project:test": { ...green, report: unreadable } };
+    const outcomes = { [FULL_TIER_LINT_CHECK_ID_TEXT]: failed, "project:a": spawnFailed, "project:b": killed, "project:test": { ...green, report: unreadable } };
     expect(evaluateWith(outcomes)).toEqual({
       kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures: DECIDED,
       infrastructureFailures: [
@@ -582,7 +585,7 @@ describe("pure completion-suite evaluator properties", () => {
     );
   });
 
-  it("rejects timeout even when the observed process later exits zero", () => {
+  it("refuses a result in which a check without a time limit ran out of time", () => {
     const authority = authorityFor([lintCheck]);
     const result = passingResult(authority, [{
       checkId: authority.checks[0].checkId,
@@ -592,14 +595,10 @@ describe("pure completion-suite evaluator properties", () => {
         report: { kind: "not-required" },
       },
     }]);
-    const evaluated = evaluateAsRecorded(authority, result);
-    expect(evaluated.kind).toBe("rejected");
-    if (evaluated.kind === "rejected") {
-      const failures = rejectionFailures(evaluated);
-      expect(failures.authority).toEqual([]);
-      expect(failures.infrastructure).toEqual([]);
-      expect(failures.semantic.map((failure) => failure.kind)).toContain("timed-out");
-    }
+    expect(evaluateAsRecorded(authority, result)).toEqual({
+      kind: "rejected", cause: "authority",
+      authorityFailures: [{ kind: "timeout-without-limit", checkId: FULL_TIER_LINT_CHECK_ID_TEXT }],
+    });
   });
 
   it("classifies spawn failure only as infrastructure", () => {
@@ -707,7 +706,7 @@ describe("pure completion-suite evaluator properties", () => {
     }
   });
 
-  it("retains orthogonal timeout, signal, exit, and report failures", () => {
+  it("retains orthogonal signal, exit, and report failures", () => {
     const authority = authorityFor([lintCheck, projectCheck("project:test", "required")]);
     const checks = (passingResult(authority) as { checks: readonly CompletionCheckResult[] }).checks.map((check) =>
       check.checkId === "project:test"
@@ -716,7 +715,7 @@ describe("pure completion-suite evaluator properties", () => {
             outcome: {
               kind: "observed" as const,
               exitCode: 9,
-              timedOut: true,
+              timedOut: false,
               signal: "SIGTERM" as const,
               report: { kind: "missing" as const, path: ".loom/completion-reports/completion.json" },
             },
@@ -726,7 +725,7 @@ describe("pure completion-suite evaluator properties", () => {
     expect(evaluated.kind).toBe("rejected");
     if (evaluated.kind === "rejected") {
       expect(rejectionFailures(evaluated).semantic.map((failure) => failure.kind)).toEqual([
-        "timed-out", "signal-termination", "non-zero-exit", "missing-report",
+        "signal-termination", "non-zero-exit", "missing-report",
       ]);
     }
   });

@@ -9,6 +9,7 @@ import {
   type AcceptanceExpectation,
 } from "../../src/core/acceptance-contract";
 import {
+  createAuthorizedWaveCompletionSuite,
   evaluateWaveCompletionSuite,
   parseAcceptedWaveCompletionReceipt,
   parseWaveCompletionSuiteResult,
@@ -194,7 +195,7 @@ describe("evaluateWaveCompletionSuite — acceptance at the Wave Gate", () => {
   });
 
   it.each<[string, object, object]>([
-    ["a timeout", { timedOut: true }, { cause: "semantic", semanticFailures: [{ kind: "timed-out", checkId: "project:verify" }] }],
+    ["a timeout", { timedOut: true }, { cause: "infrastructure", infrastructureFailures: [{ kind: "timed-out", checkId: "project:verify", timeoutMs: 60_000 }] }],
     ["an unknown exit", { exitCode: null }, { cause: "infrastructure", infrastructureFailures: [{ kind: "incomplete-process-observation", checkId: "project:verify" }] }],
   ])("excuses the non-zero exit of a RED run, but not %s, in the evaluator and in a receipt", (_label, fault, rejection) => {
     const red = result(1, RED);
@@ -205,6 +206,27 @@ describe("evaluateWaveCompletionSuite — acceptance at the Wave Gate", () => {
     expect(parseAcceptedWaveCompletionReceipt({ ...accepted.receipt, checks })).toMatchObject({
       ok: false,
       error: { errors: ["acceptedReceipt.checks check project:verify is not a successful completion result"] },
+    });
+  });
+
+  it("does not judge acceptance when the check that must report it ran out of time, and does when another check did", () => {
+    const quiet = { kind: "project-command", checkId: "project:quiet", scope: "wave", executable: "npm", args: ["test"], cwd: ".", timeoutMs: 1000, reportPolicy: { kind: "not-required" } };
+    const { runId, wave, revision, authorityDigest, manifestDigest, workspaceDigest, checks } = authority;
+    const suite = value(createAuthorizedWaveCompletionSuite({ runId, wave, revision, authorityDigest, manifestDigest, workspaceDigest, checks: [...checks, quiet] }));
+    const notRed = result(0, [testcase("payload > AS-003: one call wins", "passed")]);
+    const quietResult = { checkId: "project:quiet", scope: "wave", outcome: { kind: "observed", exitCode: 0, timedOut: false, signal: null, report: { kind: "not-required" } } };
+    const stoppedAt = (checkId: string) => evaluateWaveCompletionSuite(suite, {
+      ...notRed, suiteDigest: suite.suiteDigest,
+      checks: [...notRed.checks, quietResult].map((check) => check.checkId === checkId ? { ...check, outcome: { ...check.outcome, timedOut: true } } : check),
+    }, RED_EXPECTATION);
+    expect(stoppedAt("project:verify")).toEqual({
+      kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures: [],
+      infrastructureFailures: [{ kind: "timed-out", checkId: "project:verify", timeoutMs: 60_000 }],
+    });
+    expect(stoppedAt("project:quiet")).toEqual({
+      kind: "rejected", cause: "infrastructure", ownerUndecided: null,
+      semanticFailures: [{ kind: "acceptance-rejected", checkId: "project:verify", failures: [expect.objectContaining({ kind: "acceptance-not-red" })] }],
+      infrastructureFailures: [{ kind: "timed-out", checkId: "project:quiet", timeoutMs: 1000 }],
     });
   });
 

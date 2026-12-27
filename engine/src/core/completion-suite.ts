@@ -273,6 +273,8 @@ export type CompletionAuthorityFailure =
   /** A result says an earlier pass answered a check the suite must run. */
   | Readonly<{ kind: "unauthorized-reuse"; checkId: CompletionCheckId }>
   | Readonly<{ kind: "wrong-check-scope"; checkId: CompletionCheckId; actualScope: CompletionScope }>
+  /** A result says a check ran out of time that its authority gives no time limit. */
+  | Readonly<{ kind: "timeout-without-limit"; checkId: CompletionCheckId }>
   | Readonly<{
       kind: "report-policy-mismatch";
       checkId: CompletionCheckId;
@@ -313,7 +315,15 @@ export type CompletionInfrastructureFailure =
       message: FailureMessage;
     }>
   | Readonly<{ kind: "owner-verification-infrastructure"; checkId: CompletionCheckId; failures: NonEmpty<OwnerInfrastructureFinding> }>
+  | CheckTimedOutFailure
   | ClassLevelErrorFailure;
+
+/**
+ * A project check stopped at its time limit, so it decided nothing (ADR-0200).
+ * How its process ended and what became of its report follow from the stop and
+ * are no failures of their own.
+ */
+type CheckTimedOutFailure = Readonly<{ kind: "timed-out"; checkId: CompletionCheckId; timeoutMs: CompletionTimeoutMs }>;
 
 /**
  * A project check whose report holds Surefire class-level errors: classes that
@@ -327,7 +337,6 @@ export type CompletionInfrastructureFailure =
 export type ClassLevelErrorFailure = Readonly<{ kind: "class-level-error"; checkId: CompletionCheckId; errors: NonEmpty<ClassLevelError> }>;
 
 export type CompletionSemanticFailure =
-  | Readonly<{ kind: "timed-out"; checkId: CompletionCheckId }>
   | Readonly<{ kind: "signal-termination"; checkId: CompletionCheckId; signal: CompletionSignal }>
   | Readonly<{ kind: "non-zero-exit"; checkId: CompletionCheckId; exitCode: number }>
   | Readonly<{ kind: "missing-report"; checkId: CompletionCheckId; path: ReviewPath }>
@@ -358,8 +367,8 @@ export type OwnerUndecidedFailure = Extract<CompletionInfrastructureFailure, { r
  * carries at least one failure, so a rejection with nothing to say cannot be
  * written:
  * - `authority`: the result is not the one the suite authorizes;
- * - `infrastructure`: a check other than the owner check could not run
- *   (`infrastructureFailures` holds only those); the owner check's undecided
+ * - `infrastructure`: a check other than the owner check could not run to its
+ *   end (`infrastructureFailures` holds only those); the owner check's undecided
  *   findings (`ownerUndecided`) and any decided failures may sit beside them;
  * - `owner-undecided`: only the owner check could not decide, and nothing else
  *   failed, so a retry at the same workspace may still decide;
@@ -481,6 +490,22 @@ export function classLevelErrorsOf(checkId: CompletionCheckId, projection: Junit
 export const classLevelErrorLines = (rejection: RejectedCompletionSuite): readonly string[] =>
   rejectionFailures(rejection).infrastructure.flatMap((failure) =>
     failure.kind === "class-level-error" ? failure.errors.map((error) => `${failure.checkId}: ${describeClassLevelError(error)}`) : []);
+
+const TIMED_OUT_REMEDY = "a check that ran out of time blocks the gate until it finishes: free the machine of other work, then resume this run, " +
+  "which runs the suite again";
+
+/**
+ * What the diagnostic says of the checks that ran out of time: each with its
+ * limit, what helps, and the failures decided beside them, which a resume
+ * alone may not clear. None when no check did.
+ */
+export function timedOutLines(rejection: RejectedCompletionSuite): readonly string[] {
+  const { infrastructure, semantic } = rejectionFailures(rejection);
+  const stopped = infrastructure.flatMap((failure) =>
+    failure.kind === "timed-out" ? [`${failure.checkId}: stopped at its time limit of ${failure.timeoutMs} ms, so it decided nothing`] : []);
+  if (stopped.length === 0) return [];
+  return [...stopped, TIMED_OUT_REMEDY, ...semantic.map(({ checkId, kind }) => `${checkId}: failed beside it (${kind}), and is judged again too`)];
+}
 
 type Parsed<T> = DomainResult<T, CompletionSuiteParseError>;
 
@@ -1136,7 +1161,16 @@ function unboundFactChecks(
   });
 }
 
-/** A check that could not be observed. */
+/** How a check ended when its time limit did not stop it. */
+type EndedOutcome =
+  | Extract<CompletionProcessOutcome, Readonly<{ kind: "spawn-failed" }>>
+  | (Extract<CompletionProcessOutcome, Readonly<{ kind: "observed" }>> & Readonly<{ timedOut: false }>);
+
+type EndedCheck = WaveCheckResult & Readonly<{ outcome: EndedOutcome }>;
+
+const hasEnded = (check: WaveCheckResult): check is EndedCheck => check.outcome.kind === "spawn-failed" || !check.outcome.timedOut;
+
+/** A check that could not be observed to its end. */
 type UnobservedCheckFailure = Exclude<CompletionInfrastructureFailure, OwnerUndecidedFailure | ClassLevelErrorFailure>;
 /** A check whose observed process decided against the Wave. */
 type FailedCheckFailure = Exclude<CompletionSemanticFailure, Readonly<{ kind: "acceptance-rejected" | "owner-verification-rejected" }>>;
@@ -1146,7 +1180,7 @@ const IS_UNOBSERVED: Readonly<Record<UnobservedCheckFailure["kind"], true> & Rec
   "spawn-failed": true,
   "incomplete-process-observation": true,
   "report-unreadable": true,
-  "timed-out": false,
+  "timed-out": true,
   "signal-termination": false,
   "non-zero-exit": false,
   "missing-report": false,
@@ -1161,15 +1195,13 @@ const refused = <E>(failures: NonEmpty<E>): DomainResult<never, NonEmpty<E>> => 
 /** How the process ended when a receipt may record it, or each fact that forbids it as its own failure. */
 function judgeTermination(
   checkId: CompletionCheckId,
-  { exitCode, timedOut, signal }: Extract<CompletionProcessOutcome, Readonly<{ kind: "observed" }>>,
+  { exitCode, timedOut, signal }: Extract<EndedOutcome, Readonly<{ kind: "observed" }>>,
   isExitExcused: boolean,
 ): DomainResult<Omit<AcceptedOutcome, "report">, NonEmpty<CheckProcessFailure>> {
-  const killedBy = (by: CompletionSignal): CheckProcessFailure => freeze({ kind: "signal-termination", checkId, signal: by });
   const badExit: readonly CheckProcessFailure[] = exitCode === null || exitCode === 0 || isExitExcused
     ? []
     : [freeze({ kind: "non-zero-exit", checkId, exitCode })];
-  if (timedOut) return refused([freeze({ kind: "timed-out", checkId }), ...(signal === null ? [] : [killedBy(signal)]), ...badExit]);
-  if (signal !== null) return refused([killedBy(signal), ...badExit]);
+  if (signal !== null) return refused([freeze({ kind: "signal-termination", checkId, signal }), ...badExit]);
   if (exitCode === null) return refused([freeze({ kind: "incomplete-process-observation", checkId })]);
   return isNonEmpty(badExit) ? refused(badExit) : freeze({ ok: true, value: { kind: "observed", exitCode, timedOut, signal } });
 }
@@ -1180,11 +1212,11 @@ const reportFailure = (checkId: CompletionCheckId, report: Exclude<CompletionRep
     : freeze({ kind: "report-unreadable", checkId, path: report.path, message: report.message });
 
 /**
- * A Wave check's result as a receipt may record it, or every process fact that
- * keeps it out: the one judgement the evaluator and the receipt parser share.
- * A reused result is a clean pass already.
+ * The result of a Wave check that ended, as a receipt may record it, or every
+ * process fact that keeps it out: the one judgement the evaluator and the
+ * receipt parser share. A reused result is a clean pass already.
  */
-function acceptCheck(check: WaveCheckResult, isExitExcused: boolean): DomainResult<AcceptedCheckResult, NonEmpty<CheckProcessFailure>> {
+function acceptCheck(check: EndedCheck, isExitExcused: boolean): DomainResult<AcceptedCheckResult, NonEmpty<CheckProcessFailure>> {
   if ("reusedFrom" in check) return freeze({ ok: true, value: check });
   const { checkId, scope, outcome } = check;
   if (outcome.kind === "spawn-failed") return refused([freeze({ kind: "spawn-failed", checkId, message: outcome.message })]);
@@ -1196,11 +1228,12 @@ function acceptCheck(check: WaveCheckResult, isExitExcused: boolean): DomainResu
 
 function parseAcceptedCheck(check: CompletionCheckResult, path: string, excused: ReadonlySet<string>): Parsed<AcceptedCheckResult> {
   // Judged as a Wave check whatever its scope, so a wrong scope does not hide a wrong outcome.
-  const accepted = acceptCheck(isWaveScoped(check) ? check : { ...check, scope: "wave" }, excused.has(check.checkId));
-  if (accepted.ok && isWaveScoped(check)) return success(accepted.value);
+  const judged: WaveCheckResult = isWaveScoped(check) ? check : { ...check, scope: "wave" };
+  const accepted = hasEnded(judged) ? acceptCheck(judged, excused.has(check.checkId)) : null;
+  if (accepted?.ok === true && isWaveScoped(check)) return success(accepted.value);
   const errors: string[] = [];
   if (!isWaveScoped(check)) errors.push(`${path} check ${check.checkId} must have wave scope`);
-  if (!accepted.ok) {
+  if (accepted?.ok !== true) {
     errors.push(check.outcome.kind === "spawn-failed"
       ? `${path} check ${check.checkId} must have an observed successful outcome`
       : `${path} check ${check.checkId} is not a successful completion result`);
@@ -1505,7 +1538,7 @@ function ownerVerificationMismatch(check: OwnerVerificationCheck | undefined, re
   if (observation === undefined) return "the authorized owner check has no owner-verification observation";
   const outcome = result.checks.find(({ checkId }) => checkId === check.checkId)?.outcome;
   const exit = ownerVerificationExitCode(observation);
-  if (outcome?.kind === "observed" && (outcome.exitCode !== exit || outcome.timedOut || outcome.signal !== null)) {
+  if (outcome?.kind === "observed" && (outcome.exitCode !== exit || outcome.signal !== null)) {
     return `the owner check's observed exit ${String(outcome.exitCode)} contradicts its findings, which require exit ${exit}`;
   }
   if (observation.kind === "unavailable") return null;
@@ -1554,9 +1587,29 @@ function acceptanceCheckId(
 }
 
 /**
+ * What acceptance decided against the Wave. Nothing when a check that must
+ * write a report ran out of time: that report may be missing or cut short, so
+ * a testcase it lacks says nothing, and the next run judges acceptance anew.
+ */
+function acceptanceFindings(
+  authority: AuthorizedWaveCompletionSuite,
+  answers: NonEmpty<CheckAnswer>,
+  facts: readonly AcceptanceReportFacts[],
+  found: readonly AcceptanceFailure[],
+): readonly CompletionSemanticFailure[] {
+  const failures = nonEmpty(found);
+  const lacksReport = authority.checks.some(({ checkId, reportPolicy }) => reportPolicy.kind === "required-file" &&
+    answers.some((answer) => answer.kind === "timed-out" && answer.checkId === checkId));
+  return failures === null || lacksReport
+    ? []
+    : [freeze({ kind: "acceptance-rejected", checkId: acceptanceCheckId(authority, facts), failures })];
+}
+
+/**
  * Evaluate one untrusted observed result against exact frozen Wave authority.
  * Authority failures never get reinterpreted as check failures. Once authority
- * matches, every independent process fact contributes its own typed failure.
+ * matches, every independent process fact of a check that ended contributes
+ * its own typed failure; a check that ran out of time contributes only that.
  *
  * Acceptance: the result must have been judged under exactly the expectation
  * the protected graph derives for this gate, and its facts must be bound to
@@ -1588,15 +1641,12 @@ export function evaluateWaveCompletionSuite(
 
   const verdict = recordedAcceptanceVerdict(result.value.acceptance);
   // The owner check's non-zero exit is explained by its own findings, reported in its place.
-  const checks = allOk(mapNonEmpty(roster.checks, (check) =>
-    acceptCheck(check, verdict.excused.has(check.checkId) || check.checkId === OWNER_VERIFICATION_CHECK_ID)));
+  const checks = allOk(mapNonEmpty(roster.answers, (answer): DomainResult<AcceptedCheckResult, NonEmpty<CheckProcessFailure>> =>
+    answer.kind === "timed-out"
+      ? refused([answer])
+      : acceptCheck(answer.check, verdict.excused.has(answer.check.checkId) || answer.check.checkId === OWNER_VERIFICATION_CHECK_ID)));
   const owner = ownerFindings(result.value.ownerVerification);
-  const acceptanceFailures = nonEmpty(verdict.failures);
-  const acceptance: readonly CompletionSemanticFailure[] = acceptanceFailures === null ? [] : [freeze({
-    kind: "acceptance-rejected",
-    checkId: acceptanceCheckId(authority.value, result.value.acceptance?.facts ?? []),
-    failures: acceptanceFailures,
-  })];
+  const acceptance = acceptanceFindings(authority.value, roster.answers, result.value.acceptance?.facts ?? [], verdict.failures);
   const decided = [...acceptance, ...owner.decided];
   if (!checks.ok) return checksRejection(flatNonEmpty(checks.error), decided, owner.undecided);
   if (isNonEmpty(decided)) return semanticRejection(decided, owner.undecided);
@@ -1606,14 +1656,17 @@ export function evaluateWaveCompletionSuite(
 
 const flatNonEmpty = <T>([head, ...tail]: NonEmpty<NonEmpty<T>>): NonEmpty<T> => concatNonEmpty([], head, tail.flat());
 
-/** The roster judgement: a matched roster carries the result's checks as
- *  the non-empty list of Wave checks they then provably are. */
+/** What an authorized check answered: the result of one that ended, or that its time limit stopped it. */
+type CheckAnswer = Readonly<{ kind: "ended"; check: EndedCheck }> | CheckTimedOutFailure;
+
+/** The roster judgement: a matched roster carries the answer of every
+ *  authorized check. */
 type RosterJudgement =
-  | Readonly<{ kind: "matched"; checks: NonEmpty<WaveCheckResult> }>
+  | Readonly<{ kind: "matched"; answers: NonEmpty<CheckAnswer> }>
   | Readonly<{ kind: "rejected"; failures: NonEmpty<CompletionAuthorityFailure> }>;
 
 /** The result's roster against the authorized roster: missing, surplus,
- *  duplicate, wrong-scope, mispoliced or wrongly reused checks. The authorized roster is
+ *  duplicate, wrong-scope, mispoliced or wrongly reused checks, and timeouts of checks without a limit. The authorized roster is
  *  non-empty, so a result that answers none of its checks is missing every one. */
 function judgeRoster(
   authority: AuthorizedWaveCompletionSuite,
@@ -1635,7 +1688,7 @@ function judgeRoster(
   if (!judged.ok) return freeze({ kind: "rejected", failures: concatNonEmpty(differences, flatNonEmpty(judged.error)) });
   return isNonEmpty(differences)
     ? freeze({ kind: "rejected", failures: differences })
-    : freeze({ kind: "matched", checks: judged.value });
+    : freeze({ kind: "matched", answers: judged.value });
 }
 
 const missingResults = (checkIds: NonEmpty<CompletionCheckId>): CompletionAuthorityFailure =>
@@ -1655,23 +1708,26 @@ function unexpectedResults(
   ];
 }
 
-type WrongScopeFailure = Extract<CompletionAuthorityFailure, Readonly<{ kind: "wrong-check-scope" }>>;
 /** What a Wave check's result can contradict in the check that authorizes it. */
 type CheckTermsFailure = Extract<CompletionAuthorityFailure, Readonly<{ kind: "unauthorized-reuse" | "report-policy-mismatch" }>>;
 
 const isWaveScoped = (check: CompletionCheckResult): check is WaveCheckResult => check.scope === "wave";
 
-/** `result` as the Wave check `expected` authorizes, or every way it is not; the caller has matched their ids. */
+/** `result` as the answer of the Wave check `expected`, or why it is not one; the caller has matched their ids. */
 function judgeAuthorizedCheck(
   expected: AuthorizedWaveCompletionCheck,
   result: CompletionCheckResult,
-): DomainResult<WaveCheckResult, NonEmpty<WrongScopeFailure | CheckTermsFailure>> {
+): DomainResult<CheckAnswer, NonEmpty<CompletionAuthorityFailure>> {
+  const { checkId } = result;
   const failures = checkTermsFailures(expected, result);
   if (!isWaveScoped(result)) {
-    return refused(nonEmptyOf<WrongScopeFailure | CheckTermsFailure>(
-      freeze({ kind: "wrong-check-scope", checkId: result.checkId, actualScope: result.scope }), ...failures));
+    return refused(nonEmptyOf<CompletionAuthorityFailure>(freeze({ kind: "wrong-check-scope", checkId, actualScope: result.scope }), ...failures));
   }
-  return isNonEmpty(failures) ? refused(failures) : freeze({ ok: true, value: result });
+  if (isNonEmpty(failures)) return refused(failures);
+  if (hasEnded(result)) return freeze({ ok: true, value: freeze({ kind: "ended", check: result }) });
+  return expected.kind === "project-command"
+    ? freeze({ ok: true, value: freeze({ kind: "timed-out", checkId, timeoutMs: expected.timeoutMs }) })
+    : refused([freeze({ kind: "timeout-without-limit", checkId })]);
 }
 
 /** A missing or unreadable report at the expected path contradicts no terms: it is a fact of the run. */
