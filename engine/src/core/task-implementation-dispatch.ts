@@ -1,16 +1,18 @@
-import type { Task, WaveImplementationDispatch } from "../types";
+import type { Task, TaskGraph, WaveImplementationDispatch } from "../types";
 import {
   deriveImplementationAttestationContext,
   deriveImplementationRetryDisposition,
   type ImplementationEscalationCause,
-  type RetryAppendixBindings,
 } from "./implementation-retry";
 import type { ReceiptFault } from "./attempt-fault";
 import { distillPromptAppendix, taskRolePolicy } from "./distill-task";
 import { canonicalRecord, type NonEmpty } from "./orchestration-contract";
-import { testsOnlyPassProof } from "./proof-obligations";
-import { reopenScopeDispatchAppendix, reopenScopeSupportFiles } from "./reopen-scope";
+import { frozenRedThenGreenEra, testsOnlyPassProof } from "./proof-obligations";
+import { changeableSupportFilesOf, reopenScopeDispatchAppendix } from "./reopen-scope";
 import { taskVerificationPolicy } from "./verification-policy";
+
+/** What a dispatch reads of the TaskGraph besides its Task: the current export bindings and the frozen verification manifest. */
+export type DispatchGraph = Readonly<Pick<TaskGraph, "export_bindings" | "verification_manifest">>;
 
 export type TaskImplementationDispatchDerivation =
   | Readonly<{ kind: "dispatch"; dispatch: WaveImplementationDispatch }>
@@ -43,16 +45,17 @@ export type TaskImplementationDispatchDerivation =
  * attestation, then distill, then tests-only. The State File never holds two
  * of them on one Task.
  *
- * `bindings` is the TaskGraph's export binding stamp, which a retry appendix
- * measures its predecessor's contract violations against
- * (`RetryAppendixBindings`); the brief and status pass it, as the spawn gate
- * does, so all three render the same appendix.
+ * `graph` is the TaskGraph that holds the Task (`DispatchGraph`), so every
+ * surface that derives a dispatch reads the same two facts: the export
+ * bindings a retry appendix measures its predecessor's contract violations
+ * against (the spawn gate reads them too), and the Test-File Classification
+ * that says which of a reopened Task's files are Test Support Files (ADR-0152).
  */
 export function deriveTaskImplementationDispatch(
   task: Task,
-  bindings: RetryAppendixBindings,
+  graph: DispatchGraph,
 ): TaskImplementationDispatchDerivation {
-  const disposition = deriveImplementationRetryDisposition(task, bindings);
+  const disposition = deriveImplementationRetryDisposition(task, graph.export_bindings);
   if (disposition.kind === "invalid") return canonicalRecord({ kind: "invalid-retry" as const, errors: disposition.errors });
   if (disposition.kind === "escalated") {
     return canonicalRecord({
@@ -71,7 +74,7 @@ export function deriveTaskImplementationDispatch(
   }
   if (taskRolePolicy(task).dispatchAppendix === "distill") appendices.push(distillPromptAppendix(task));
   if (task.reopen_scope !== undefined) {
-    const supportFiles = reopenScopeSupportFiles(task.reopen_scope, task.file_list ?? [], task.deleted_files ?? []);
+    const supportFiles = changeableSupportFilesOf(task, frozenRedThenGreenEra(graph.verification_manifest));
     appendices.push(reopenScopeDispatchAppendix(task.reopen_scope, testsOnlyPassProof(taskVerificationPolicy(task)), supportFiles));
   }
   const dispatch: WaveImplementationDispatch = disposition.kind === "initial"

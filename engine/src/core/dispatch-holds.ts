@@ -21,7 +21,7 @@
 import { match } from "ts-pattern";
 import { distillDispatchBlockers, distillWithheldMessage } from "./distill-task";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract";
-import { deriveTaskImplementationDispatch } from "./task-implementation-dispatch";
+import { deriveTaskImplementationDispatch, type DispatchGraph } from "./task-implementation-dispatch";
 import type { ForwardFixAudit, Task } from "../types";
 
 export type DispatchHold =
@@ -33,7 +33,7 @@ export type DispatchHold =
 export type DependencyBlocker = Readonly<{ id: string; escalated: boolean }>;
 
 /** What the rule reads of a TaskGraph. */
-export type DispatchHoldGraph = Readonly<{
+export type DispatchHoldGraph = DispatchGraph & Readonly<{
   tasks: readonly Task[];
   forward_fix_history?: readonly ForwardFixAudit[];
 }>;
@@ -71,8 +71,7 @@ function dependencyBlockers(graph: DispatchHoldGraph, reserved: ReadonlySet<stri
     const dependency = graph.tasks.find((candidate) => candidate.id === id);
     return dependency === undefined || dependency.wave !== task.wave || implementationSettled(dependency, reserved)
       ? []
-      // Reads the derivation's kind only; the stamp shapes nothing but a retry appendix.
-      : [Object.freeze({ id, escalated: deriveTaskImplementationDispatch(dependency, undefined).kind === "escalated" })];
+      : [Object.freeze({ id, escalated: deriveTaskImplementationDispatch(dependency, graph).kind === "escalated" })];
   });
 }
 

@@ -297,7 +297,7 @@ describe("a Task waits for the added Task it depends on (one dispatch-hold rule)
     const settled = withTask(after, "T5", implemented);
     expect(dispatchHoldOf(settled, new Set(), byId(settled, "T3"))).toBeNull();
     expect(offered(classifyImplementationWindow(settled, observed(), [], SPAWN_WIDTH["claude-code"]))).toContain("T3");
-    const retry = deriveTaskImplementationDispatch(byId(settled, "T3"), undefined);
+    const retry = deriveTaskImplementationDispatch(byId(settled, "T3"), settled);
     expect(retry.kind === "dispatch" && retry.dispatch.kind).toBe("retry-implementation");
   });
 
@@ -825,7 +825,7 @@ describe("adoptRedWindowWaivers: a Task added before the rule reached add-task",
     expect(graphRest).toEqual(priorGraphRest);
     expect(loads(outcome.graph).ok).toBe(true);
     // Attempt 2 is still owed, and is judged without the full-suite run.
-    const retry = deriveTaskImplementationDispatch(after, undefined);
+    const retry = deriveTaskImplementationDispatch(after, outcome.graph);
     expect(retry.kind === "dispatch" && retry.dispatch.kind).toBe("retry-implementation");
   });
 

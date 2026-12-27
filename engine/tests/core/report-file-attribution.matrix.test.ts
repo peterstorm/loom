@@ -24,6 +24,7 @@ import { classifyTestcase, parseReportSummary } from "../../src/core/structured-
 import type { Evidence } from "../../src/machine/types";
 import { AGENT_COMMAND_EVIDENCE } from "../../src/core/test-evidence-policy";
 import { AGENT_COMMAND_ORIGIN } from "../../src/machine/types";
+import { classifiedFiles, suffixed } from "../fixtures/classified-files";
 
 const ROOT = "/home/dev/repo";
 
@@ -107,7 +108,7 @@ function failingRun(reported: string): Evidence {
 function judgeRedStep(reported: string): string {
   const observation = judgeRedThenGreen(
     [failingRun(reported), { kind: "FileWrite", path: IMPLEMENTATION, via: "tool" }],
-    { testFiles: DECLARED, deletedTestFiles: [], testSupportFiles: [], implementationFiles: [IMPLEMENTATION], createdImplementationFiles: [] },
+    classifiedFiles([...DECLARED, IMPLEMENTATION], { testFiles: suffixed(".test.ts", "Test.java", "Test.kt", "Test.ts", "Test.groovy", "Test.scala") }),
     ROOT,
     false, AGENT_COMMAND_EVIDENCE,
   );
@@ -179,7 +180,7 @@ describe("I6 over a jqwik suite that Surefire reports by its simple class name",
         { kind: "FileWrite", path: IMPLEMENTATION_FILE, via: "tool" },
         run("PerBrandTest", 0, 12, 0, false),
       ],
-      { testFiles: [TEST_FILE], deletedTestFiles: [], testSupportFiles: [], implementationFiles: [IMPLEMENTATION_FILE], createdImplementationFiles: [IMPLEMENTATION_FILE] },
+      classifiedFiles([TEST_FILE, IMPLEMENTATION_FILE], { created: [IMPLEMENTATION_FILE], testFiles: suffixed("Test.java") }),
       ROOT,
       false, AGENT_COMMAND_EVIDENCE,
     );
