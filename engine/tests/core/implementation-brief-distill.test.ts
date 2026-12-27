@@ -68,7 +68,7 @@ const PASS = distillTaskFixture({
 const ROSTER: readonly Task[] = [implementer("T5", OWNER), implementer("T6", SIBLING), PASS];
 
 const render = (task: Task, overrides: Partial<ImplementationBriefInput> = {}): string => {
-  const derivation = deriveTaskImplementationDispatch(task, undefined);
+  const derivation = deriveTaskImplementationDispatch(task, {});
   if (derivation.kind !== "dispatch") throw new Error(`fixture Task must be owed a dispatch, got ${derivation.kind}`);
   const rendered = renderImplementationBrief({
     template: TEMPLATE,

@@ -16,6 +16,7 @@ import { runRecordEvidence } from "../../../src/handlers/post-tool-use/record-ev
 import { judgeRedThenGreen } from "../../../src/core/red-then-green";
 import { epochOf, eventsForEpoch } from "../../../src/machine";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { classifiedFiles } from "../../fixtures/classified-files";
 import { IMPLEMENTER_TYPE, agentIdOf, sessionIdOf } from "../../fixtures/machine-identities";
 import { inMemorySessionRegistry } from "../../machine/fake-session-registry";
 import { AGENT_COMMAND_EVIDENCE } from "../../../src/core/test-evidence-policy";
@@ -66,9 +67,9 @@ function vitestJson(failed: boolean): string {
 const session = sessionIdOf("i6-claude-session");
 const agent = agentIdOf("claude-impl-i6");
 /** A Task that edits `src/feature.ts`, which existed at its first artifact baseline (FR-007). */
-const classification = { testFiles: ["tests/feature.test.ts"], deletedTestFiles: [], testSupportFiles: [], implementationFiles: ["src/feature.ts"], createdImplementationFiles: [] };
+const classification = classifiedFiles(["tests/feature.test.ts", "src/feature.ts"]);
 /** The same Task, creating `src/feature.ts` (FR-007a). */
-const creating = { ...classification, createdImplementationFiles: ["src/feature.ts"] };
+const creating = classifiedFiles(["tests/feature.test.ts", "src/feature.ts"], { created: ["src/feature.ts"] });
 
 async function deliver(registry: ReturnType<typeof inMemorySessionRegistry>, callId: string, payload: Record<string, unknown>, effect?: () => void): Promise<void> {
   await registry.recordCallStart(session, callId, Date.now());

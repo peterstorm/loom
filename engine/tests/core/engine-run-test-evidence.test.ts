@@ -28,7 +28,7 @@ import { judgeRedThenGreen, readRedThenGreen } from "../../src/core/red-then-gre
 import { resolveTestEvidence } from "../../src/core/implementation-evidence";
 import { extractEvidence } from "../../src/machine/extract-evidence";
 import type { Evidence } from "../../src/machine/types";
-import type { TestFileClassification } from "../../src/core/red-then-green-types";
+import { classifiedFiles } from "../fixtures/classified-files";
 import { claudeCall } from "../fixtures/claude-tool-call";
 import { mutationManifest, junitReport } from "../fixtures/task-mutation";
 import { failing, IMPL, passing, report, TEST_A } from "../fixtures/red-then-green-status-fixtures";
@@ -424,7 +424,7 @@ describe("loom#323: an attesting attempt's runs count only over its attempt base
 });
 
 describe("the I6 red is bound to the code before the Task's implementation (ADR-0127)", () => {
-  const CLASSIFIED: TestFileClassification = { testFiles: [TEST_A], deletedTestFiles: [], testSupportFiles: [], implementationFiles: [IMPL], createdImplementationFiles: [] };
+  const CLASSIFIED = classifiedFiles([TEST_A, IMPL]);
   const ORIGINAL = { kind: "sha256", digest: "1".repeat(64) } as const;
   const IMPLEMENTED = { kind: "sha256", digest: "3".repeat(64) } as const;
   const POLICY = testEvidencePolicyOf(POPULATED.value, ROOT, { attempt_artifact_baseline: [{ artifact: IMPL, snapshot: ORIGINAL }] });
@@ -535,7 +535,7 @@ describe("the I6 red is bound to the code before the Task's implementation (ADR-
 });
 
 describe("the I6 judge and the test verdict under an engine-run graph", () => {
-  const CLASSIFIED: TestFileClassification = { testFiles: [TEST_A], deletedTestFiles: [], testSupportFiles: [], implementationFiles: [IMPL], createdImplementationFiles: [] };
+  const CLASSIFIED = classifiedFiles([TEST_A, IMPL]);
   const run = (origin: Extract<Evidence, { kind: "TestRun" }>["origin"], exit: number, red: boolean): Evidence =>
     ({ kind: "TestRun", origin, command: "run", exit, report: report([red ? failing(TEST_A) : passing(TEST_A)]) });
   const ENGINE = engineRunOrigin(ROOT, DIGEST, [IMPL]);

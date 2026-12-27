@@ -21,6 +21,7 @@ import {
   parseImplementationRetryContext,
   renderImplementationRetryContext,
 } from "../../src/core/implementation-retry";
+import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
 import { canonicalJson, type JsonValue } from "../../src/core/review-packet";
 import { sha256Hex } from "../../src/core/digest";
 import {
@@ -32,7 +33,7 @@ import { compareStrings } from "../../src/core/ordering";
 import { ENVIRONMENT_BLOCK_CAP } from "../../src/core/environment-block-cap";
 import type { ExportBinding } from "../../src/core/skeleton/types";
 import { binding } from "../fixtures/skeleton-builders";
-import { trustedPassEvidence } from "../fixtures/task-lifecycle";
+import { siblingTaskFixture, trustedPassEvidence } from "../fixtures/task-lifecycle";
 import {
   attemptAuthority,
   faultObservation,
@@ -722,6 +723,9 @@ describe("the retry appendix carries the predecessor's contract violations (FR-0
       // The spawn gate measures with the same stamp: the amended appendix is admitted, the receipt's is not.
       expect(authorizeImplementationSpawn(task, `Task ID: T1\n${amended.promptAppendix}`, stamp())).toMatchObject({ ok: true, kind: "retry" });
       expect(authorizeImplementationSpawn(task, `Task ID: T1\n${disposition.promptAppendix}`, stamp())).toMatchObject({ ok: false });
+      // The dispatch reads that stamp off the graph, so it sends the appendix the gate admits.
+      expect(deriveTaskImplementationDispatch({ ...siblingTaskFixture({ id: "T1" }), ...task }, { export_bindings: stamp() }))
+        .toMatchObject({ kind: "dispatch", dispatch: { kind: "retry-implementation", promptAppendix: amended.promptAppendix } });
     });
 
     it("demands nothing when the only violation was the withdrawn export", () => {
