@@ -215,7 +215,9 @@ function tokenStep(lexer: Lexer, char: string): boolean {
  * where an earlier `/` was read as a division, since that `/` may have opened
  * a regular expression holding the comment's marker or the backtick. A `/`
  * after `++` or `--` is read as a division. Idempotent: a stripped source strips to
- * itself, and it keeps exactly the tokens the TypeScript parser reads.
+ * itself. For a source the TypeScript parser reads without a syntax error it
+ * keeps exactly the tokens that parser reads. On any other source the parser's
+ * error recovery may read a literal where this lexer reads a comment.
  */
 export function commentStrippedSource(source: string): string | null {
   if (UNREAD_LINE_TERMINATOR.test(source)) return null;

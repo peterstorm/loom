@@ -1,12 +1,14 @@
 /**
  * The comment lexer behind a comment-only Change Class (ADR-0094): it removes
  * comments and nothing a reader could execute, refuses what it cannot read,
- * and agrees with the TypeScript parser on every token it keeps.
+ * and agrees with the TypeScript parser on every token it keeps, for a source
+ * that parser reads without a syntax error.
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import ts from "typescript";
 import { commentStrippedSource, commentStrippedSourceOf, luaCommentStrippedSource } from "../../src/core/comment-lexer";
+import { parseModule, syntaxErrorsOf } from "../../src/core/owner-verification/import-graph";
 
 const LINE_SEPARATOR = String.fromCharCode(0x2028);
 const PARAGRAPH_SEPARATOR = String.fromCharCode(0x2029);
@@ -97,12 +99,15 @@ describe("commentStrippedSource is idempotent", () => {
   });
 });
 
+/** Whether TypeScript reads `source` without a syntax error. Only then is there a token stream to compare with. */
+const parses = (source: string): boolean => syntaxErrorsOf(parseModule("source.ts", source)).length === 0;
+
 /**
  * The reference scanner: the non-trivia tokens the TypeScript parser reads
  * from `source`, as kind and text. JSDoc nodes are comments, not tokens.
  */
 function tokensOf(source: string): readonly (readonly [ts.SyntaxKind, string])[] {
-  const file = ts.createSourceFile("source.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const file = parseModule("source.ts", source);
   const tokens: (readonly [ts.SyntaxKind, string])[] = [];
   const isJsDoc = (node: ts.Node) => node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode;
   const walk = (node: ts.Node): void => {
@@ -117,29 +122,89 @@ function tokensOf(source: string): readonly (readonly [ts.SyntaxKind, string])[]
   return tokens;
 }
 
-describe("commentStrippedSource is sound against the TypeScript parser", () => {
+type SourcePair = readonly [string, string];
+
+/** Two sources with the same tokens, and a separator of its own after each. */
+const tokenPair: fc.Arbitrary<SourcePair> = (() => {
+  const trivia = fc.constantFrom(" ", "\n", "/* c */", "// c\n", "/*\n*/", "\t");
+  const token = fc.constantFrom("a", "return", "(", ")", "{", "}", ";", "=", "+", "'s'", "`t`", "/re/g", "x.y", "1");
+  return fc.array(fc.tuple(token, trivia, trivia), { minLength: 1, maxLength: 12 })
+    .map((parts) => [parts.map(([text, one]) => text + one).join(""), parts.map(([text, , two]) => text + two).join("")]);
+})();
+
+/** Statements as their tokens. A separator may follow each token; a template's text is one token up to its `${`. */
+const STATEMENTS = [
+  ["const", "a", "=", "`x${", "b", "}y // z`", ";"],
+  ["x", "=", "`${", "`a${", "{", "k", ":", "'}'", "}", ".", "k", "}`", "}/* t */`", ";"],
+  ["if", "(", "a", ")", "{", "/re/g", ".", "test", "(", "\"/*\"", ")", ";", "}"],
+  ["b", "=", "a", "?", "/[/]/", ":", "/b  c/", ";"],
+  ["a", "=", "(", "b", ")", "/", "c", ";"],
+  ["a", "++", ";"],
+  ["f", "(", "'//'", ",", "{", "k", ":", "-", "1", "}", ")", ";"],
+  ["function", "g", "(", ")", "{", "return", "typeof", "/re/", ";", "}"],
+  ["type", "T", "=", "A", "<", "B", ">", ";"],
+] as const;
+
+/**
+ * Two sources of the same statements, mostly without a syntax error. The two
+ * separators after a token are of one kind, so the sources mostly strip alike.
+ */
+const statementPair: fc.Arbitrary<SourcePair> = (() => {
+  const onLine = fc.constantFrom(" ", "  ", "\t", "/* c */", " /* ' ` */ ");
+  const breaking = fc.constantFrom("\n", "\r\n", "// c\n", "/*\n*/", " // ' `\n");
+  const separators = fc.oneof({ weight: 4, arbitrary: fc.tuple(onLine, onLine) }, { weight: 1, arbitrary: fc.tuple(breaking, breaking) });
+  const statement = fc.constantFrom(...STATEMENTS).chain((tokens) =>
+    fc.tuple(...tokens.map((text) => separators.map(([one, two]): SourcePair => [text + one, text + two]))));
+  return fc.array(statement, { minLength: 1, maxLength: 4 })
+    .map((statements) => [statements.flat().map(([one]) => one).join(""), statements.flat().map(([, two]) => two).join("")]);
+})();
+
+describe("commentStrippedSource is sound against the TypeScript parser, on sources that parser reads without a syntax error", () => {
   // Stripping keeps exactly the token stream: so two sources with equal
   // stripped forms have equal token streams, and a comment-only verdict never
-  // hides a change the parser would read.
-  it("a source and its stripped form have the same non-trivia tokens", () => {
-    fc.assert(fc.property(sourceArbitrary, (source) => {
+  // hides a change the parser would read. fast-check draws another sample for
+  // each one `fc.pre` turns away, and fails when it finds too few: every
+  // property here judges 1500.
+  it.each([
+    ["code fragments", sourceArbitrary],
+    ["whole statements", statementPair.map(([one]) => one)],
+  ])("a source and its stripped form have the same non-trivia tokens: %s", (_what, sources) => {
+    fc.assert(fc.property(sources, (source) => {
       const stripped = commentStrippedSource(source);
-      if (stripped === null) return;
+      fc.pre(stripped !== null && parses(source));
       expect(tokensOf(stripped)).toEqual(tokensOf(source));
     }), { numRuns: 1500 });
   });
 
-  it("two sources with equal stripped forms have the same non-trivia tokens", () => {
-    const trivia = fc.constantFrom(" ", "\n", "/* c */", "// c\n", "/*\n*/", "\t");
-    const token = fc.constantFrom("a", "return", "(", ")", "{", "}", ";", "=", "+", "'s'", "`t`", "/re/g", "x.y", "1");
-    fc.assert(fc.property(fc.array(token, { minLength: 1, maxLength: 12 }), fc.array(trivia, { maxLength: 12 }),
-      fc.array(trivia, { maxLength: 12 }), (tokens, left, right) => {
-        const render = (separators: readonly string[]) => tokens.map((text, index) => `${text}${separators[index] ?? " "}`).join("");
-        const [one, two] = [render(left), render(right)];
-        const [strippedOne, strippedTwo] = [commentStrippedSource(one), commentStrippedSource(two)];
-        if (strippedOne === null || strippedOne !== strippedTwo) return;
-        expect(tokensOf(one)).toEqual(tokensOf(two));
-      }), { numRuns: 1500 });
+  it.each([
+    ["loose tokens", tokenPair],
+    ["whole statements", statementPair],
+  ])("two sources with equal stripped forms have the same non-trivia tokens: %s", (_what, pairs) => {
+    fc.assert(fc.property(pairs, ([one, two]) => {
+      const stripped = commentStrippedSource(one);
+      fc.pre(one !== two && stripped !== null && stripped === commentStrippedSource(two) && parses(one) && parses(two));
+      expect(tokensOf(one)).toEqual(tokensOf(two));
+    }), { numRuns: 1500 });
+  });
+
+  // On these TypeScript's error recovery reads an unterminated template or
+  // regular expression that takes the comment, or the blanks, with it
+  // (loom#338).
+  it.each([
+    ["`${return}`/*\n*/", "`${return}`"],
+    ["({*/,/ /*\n*/", "({*/,/"],
+    ["({/ / /*\n*/", "({/ /"],
+    ["+{/ */a/* block */", "+{/ */a"],
+    ["*{/ / //", "*{/ /"],
+    ["-{/ */a/*\n*/", "-{/ */a"],
+    ["a/[/]/\r\n${/ /  a", "a/[/]/\n${/ / a"],
+    ["[${/ */a/*\n*/", "[${/ */a"],
+    ["*/}\\\n/ //", "*/}\\\n/"],
+    ["*{/ / // line\n", "*{/ /"],
+    ["({*/(/   a", "({*/(/ a"],
+  ])("a source with a syntax error is outside that promise, and is still stripped by its own reading: %j", (source, stripped) => {
+    expect(parses(source)).toBe(false);
+    expect(commentStrippedSource(source)).toBe(stripped);
   });
 });
 

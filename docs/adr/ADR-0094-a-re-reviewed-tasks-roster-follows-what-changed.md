@@ -35,7 +35,7 @@ The engine already holds what it needs to judge the change. The last accepted re
   - a backslash outside a literal;
   - a comment on a line where it took a `/` for division.
 
-  JSX and TSX, where `//` can be text, are not read. Stripping is idempotent. A property test holds it to the TypeScript parser: a source and its stripped form have the same non-trivia tokens, so a comment-only verdict never hides a token change.
+  JSX and TSX, where `//` can be text, are not read. Stripping is idempotent. A property test holds it to the TypeScript parser: a source that parser reads without a syntax error has the same non-trivia tokens as its stripped form, so a comment-only verdict never hides a token change in such a source. A source with a syntax error has no token stream to compare with: the parser's error recovery can read a comment as part of an unterminated literal, where the lexer still removes it (loom#338).
 - **Role table** (`selectReviewRoles`, returning a tagged `whole` or `narrowed` selection):
   - no basis, unchanged, scope change, context change or any code → the full derived roster;
   - comment-only or doc-only → `comment-analyzer`;
