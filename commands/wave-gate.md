@@ -73,7 +73,10 @@ roster. The owner of every prior Finding the Task is
 issued is always added. `start` names each reviewed Task's roster, and why, in
 one `wave-gate-start-roster` JSON line on stderr. `--fresh-review` narrows
 nothing. If a narrowed Task's derived roster moves after the start, it is
-reviewed in full and a `wave-gate-narrowing-widened` JSON line names it.
+reviewed in full and a `wave-gate-narrowing-widened` JSON line names it. If its
+reviewed files change after its reviewers were chosen but before the first batch
+is installed, the run is blocked, and its message says what to do: restore the
+files as they were, or abandon the run and start again.
 
 **How to run them.** `start`, `resume` and `decide` may run the completion
 suite, which can take an hour. They can outlast one Bash call, so under Claude
@@ -536,7 +539,9 @@ the replacement by reference (ADR-0089), so the batch is spec-check plus only
 the exhausted slots. A Task whose whole roster was accepted gets no request.
 A Task whose reviewed bytes, Review Generation, prior Findings, roster or
 Subject Digest (the rest of its review subject, ADR-0091) changed, or a run
-registered under the earlier reviewer protocol, is reissued in full. An edit to
+registered under the earlier reviewer protocol, is reissued in full. A narrowed
+Task whose reviewed bytes changed gets its whole roster, not the narrowed one
+(ADR-0094). An edit to
 the plan reissues every Task in full, one with a narrowed roster included, and
 so, once, does evidence recorded before the plan was sealed. The restart names each such Task in one
 `wave-gate-restart-not-carried` JSON line on stderr; tell the operator each

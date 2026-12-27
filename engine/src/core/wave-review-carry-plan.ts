@@ -42,9 +42,16 @@ export type TaskIssuance =
 /** The issuance of a Task its registration did not narrow: its whole derived roster. */
 export const WHOLE_ISSUANCE: TaskIssuance = Object.freeze({ kind: "whole" });
 
+const narrowedReviewOf = (registration: WaveReviewNarrowingAudit, taskId: string): NarrowedTaskReview | undefined =>
+  registration.narrowedReviews?.find((entry) => entry.taskId === taskId);
+
+/** The head `registration` says `taskId`'s narrowing was decided over; undefined when it records none. */
+export const judgedHeadShaOf = (registration: WaveReviewNarrowingAudit, taskId: string): string | undefined =>
+  narrowedReviewOf(registration, taskId)?.judgedHeadSha;
+
 /** How `registration` issues `taskId`: as its narrowed review states, else whole. */
 export function registeredIssuance(registration: WaveReviewNarrowingAudit, taskId: string): TaskIssuance {
-  const narrowed = registration.narrowedReviews?.find((entry) => entry.taskId === taskId);
+  const narrowed = narrowedReviewOf(registration, taskId);
   return narrowed === undefined
     ? WHOLE_ISSUANCE
     : Object.freeze({ kind: "narrowed", roster: narrowed.roster, narrowing: reviewNarrowingOf(narrowed) });

@@ -1544,7 +1544,8 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     const first = registration(value(openRunDirectory(p.runsRoot, "run.first")));
     const basis = graph(p).tasks[4]!.review_basis!;
     const review = { taskId: "T5", roster: ["comment-analyzer"], from: BASE_WAVE_REVIEW_AGENTS,
-      change: ["comment"], basis: { runId: "run.first", authorityDigest: first.authorityDigest, packetId: basis.packet_id, headSha: basis.head_sha } };
+      change: ["comment"], basis: { runId: "run.first", authorityDigest: first.authorityDigest, packetId: basis.packet_id, headSha: basis.head_sha },
+      judgedHeadSha: graph(p).tasks[4]!.review_run!.workspace_head_sha };
     expect(registration(next).narrowedReviews).toEqual([review]);
     // The report and the registration are read from one plan.
     expect(reportedLines(started.stderr)).toContainEqual({ kind: "wave-gate-start-roster", runId: "run.second", rosters: [
@@ -1602,6 +1603,32 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
       ({ taskId, kind: "full", roster: BASE_WAVE_REVIEW_AGENTS, reason: { kind: "change", change: { kind: "context-changed" } } })) });
     expect(registration(value(openRunDirectory(p.runsRoot, "run.second"))).narrowedReviews).toBeUndefined();
     expect((JSON.parse(started.stdout) as Action).requests).toHaveLength(1 + SIX.length * BASE_WAVE_REVIEW_AGENTS.length);
+  }, 180_000);
+
+  it("ADR-0094: a run narrowed over a doc-comment fix issues no reviewer once that file's code changed before its first batch (loom#551)", async () => {
+    const p = await abandonedAdvisoryRound();
+    const commentFix = "/** The T5 constant. */\nexport const t5 = 1;\n";
+    await reopenAndReimplement(p, "T5", commentFix);
+    const beforeStart = graph(p);
+    const started = await startCli(p, "run.second");
+    expect(started.status, started.stderr).toBe(0);
+    // The same registration as a start leaves it when it stops between registering and issuing its first batch.
+    const narrowed = registration(value(openRunDirectory(p.runsRoot, "run.second")));
+    const manager = new StateManager(p.statePath);
+    await manager.update(() => beforeStart);
+    const handle = value(createRunDirectory(p.runsRoot, "run.third"));
+    value(await handle.registerProgram(narrowed));
+    await registerWaveGate(manager, { runId: handle.runId, runsRoot: p.runsRoot, authorityDigest: narrowed.authorityDigest }, narrowed);
+
+    writeFileSync(join(p.root, fileOfTask("T5")), "/** The T5 constant. */\nexport const t5 = 2;\n");
+    const blocked = await resume(p, handle);
+    expect(blocked.kind, JSON.stringify(blocked.requests?.map(({ authority }) => authority.role))).toBe("blocked");
+    expect(JSON.stringify(blocked)).toContain("restore the files as they were, or abandon the run and start again");
+    expect(graph(p).tasks[4]!.review_run).toBeUndefined();
+
+    writeFileSync(join(p.root, fileOfTask("T5")), commentFix);
+    const restored = await resume(p, handle);
+    expect(restored.requests?.map(({ authority }) => authority.role), JSON.stringify(restored)).toEqual(["spec-check-invoker", "comment-analyzer"]);
   }, 180_000);
 
   it("ADR-0094: T6's open code-reviewer advisory forces code-reviewer onto its comment-only fix, which retires it", async () => {

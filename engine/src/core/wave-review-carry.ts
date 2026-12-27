@@ -55,7 +55,7 @@ import {
   type NonEmpty,
 } from "./orchestration-contract";
 import type { ReviewerProtocolDescriptor } from "./reviewer-contract";
-import { reviewBasisOf } from "./review-narrowing";
+import { narrowingLapse } from "./review-narrowing";
 import { acceptedSubjectDigest, describePlanChange, planChangeRemedy, planChangeSince, reviewSealOf, type PlanChange } from "./review-subject";
 import { admitReviewedWorkspace, type ReviewedWorkspaceObservation } from "./reviewed-workspace";
 import type {
@@ -487,18 +487,17 @@ export type RestartCarryInput = Readonly<{
 }>;
 
 /**
- * The predecessor's narrowed reviews a restart's replacement keeps (ADR-0094).
- * A narrowing leaves out reviewers because the Review Basis already answered
- * for them, so it holds only while the basis, and the run issued under it, are
- * sealed to the plan as it stands. Otherwise the Task is issued whole.
+ * The predecessor's narrowed reviews a restart's replacement keeps (ADR-0094):
+ * those that still hold over the plan and the files as they stand
+ * (`narrowingLapse`). Any other narrowed Task is issued whole, as is one whose
+ * files were not observed.
  */
-function survivingNarrowing(graph: TaskGraph, previous: WaveReviewNarrowingAudit, plan: WaveSpecCheckDocumentAuthority): WaveReviewNarrowingAudit {
-  const readPlan = (record: ReviewSeal<unknown> | undefined): boolean => record !== undefined && planChangeSince(record, plan) === null;
-  const kept = (previous.narrowedReviews ?? []).filter(({ taskId }) => {
+function survivingNarrowing(graph: TaskGraph, previous: WaveReviewNarrowingAudit, observation: RestartCarryObservation): WaveReviewNarrowingAudit {
+  const kept = (previous.narrowedReviews ?? []).filter(({ taskId, judgedHeadSha }) => {
     const task = graph.tasks.find(({ id }) => id === taskId);
-    const run = task?.review_run;
-    return task !== undefined && readPlan(reviewBasisOf(task)) &&
-      (run === undefined || (run.reviewer_protocol !== undefined && readPlan(run)));
+    const workspace = observation.workspaces.find((candidate) => candidate.taskId === taskId);
+    return task !== undefined && workspace !== undefined &&
+      narrowingLapse(task, { judgedHeadSha, headSha: workspace.headSha, plan: observation.plan }) === null;
   });
   return isNonEmpty(kept) ? Object.freeze({ narrowedReviews: Object.freeze(kept) }) : Object.freeze({});
 }
@@ -513,7 +512,7 @@ function survivingNarrowing(graph: TaskGraph, previous: WaveReviewNarrowingAudit
  */
 export function planRestartCarry(input: RestartCarryInput): RestartCarryPlan {
   const { graph, previous, previousRunId, protocol, observation } = input;
-  const narrowing = survivingNarrowing(graph, previous, observation.plan);
+  const narrowing = survivingNarrowing(graph, previous, observation);
   const context: CarryContext = {
     graph, previous, protocol, workspaces: observation.workspaces, plan: observation.plan, narrowing,
     predecessor: Object.freeze({ runId: previousRunId, authorityDigest: previous.authorityDigest }),

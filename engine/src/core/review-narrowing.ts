@@ -13,11 +13,13 @@
  *   and the State File's (`ReviewBasisReference`); `basisAuthorityOf` and
  *   `basisReferenceOf` are the only conversions, and `holdsBasis` the one
  *   comparison of a Task with a basis.
- * - `narrowedInstallProblem` holds a narrowed review to the plan its basis read
- *   when the batch installs.
+ * - `narrowingLapse` is the one rule for whether a narrowed review still holds:
+ *   over the plan its basis read and the files it was decided over. A restart
+ *   asks it; `narrowedInstallProblem` words it when the batch installs.
  *
- * Findings, the State File boundary, the registration parser, the reopenings
- * and the start's planner read it, and it reads only shapes and the seal leaf.
+ * Findings, the State File boundary, the registration parser, the reopenings,
+ * the start's planner, the restart's carry and the batch install read it, and
+ * it reads only shapes and the seal leaf.
  *
  * Pure: no I/O.
  */
@@ -33,7 +35,7 @@ import {
 } from "./findings-shape";
 import { parseOrchestrationRunId } from "./orchestration-contract";
 import { isExactRecord } from "./plain-record";
-import { describePlanChange, planChangeRemedy, planChangeSince } from "./review-subject";
+import { describePlanChange, planChangeRemedy, planChangeSince, type PlanChange } from "./review-subject";
 
 /**
  * The accepted review a narrowed Task's change was measured against, as a
@@ -132,20 +134,73 @@ export function holdsBasis(task: ReviewedTaskState, basis: ReviewBasisAuthority)
     held.packet_id === basis.packetId && held.head_sha === basis.headSha;
 }
 
+/** What a narrowed review is held to: the head it was decided over, as its registration records it, and the files and plan as they stand. */
+type NarrowingGround = Readonly<{
+  judgedHeadSha: string | undefined;
+  headSha: string;
+  plan: WaveSpecCheckDocumentAuthority;
+}>;
+
+/** Why a narrowed review no longer holds. */
+type NarrowingLapse =
+  | Readonly<{ kind: "no-basis" }>
+  | Readonly<{ kind: "plan"; basisRunId: string; change: PlanChange }>
+  /** The registration was written before narrowings recorded their files: nothing shows they are unchanged. */
+  | Readonly<{ kind: "files-not-recorded"; basisRunId: string }>
+  | Readonly<{ kind: "files-changed"; basisRunId: string }>;
+
 /**
- * Why the narrowed review of `task` cannot be installed over `plan`, the plan
- * its packets name, or null (loom#237). The start narrowed it against the plan
- * its Review Basis read; installed over another, the reviewers it leaves out
- * would count as having read a plan they never saw. The registration's own
- * install cannot ask this: it observes no document.
+ * Why the narrowed review of `task` no longer holds over `ground`, or null
+ * while it does. The one rule a restart and the batch install both ask. A
+ * narrowing leaves out reviewers because the Review Basis already answered for
+ * them and the change since needs no other, so it holds only while:
+ * - the basis, and any Review Run issued under it, read the plan as it stands
+ *   (loom#237): otherwise the reviewers left out would count as having read a
+ *   plan they never saw;
+ * - the Task's files are the ones the change was classified on (loom#551):
+ *   otherwise a later code change would be read only by the reviewers of a
+ *   comment change.
  */
-export function narrowedInstallProblem(task: ReviewedTaskState & Pick<Task, "id">, plan: WaveSpecCheckDocumentAuthority): string | null {
+export function narrowingLapse(task: ReviewedTaskState & Pick<Task, "review_run">, ground: NarrowingGround): NarrowingLapse | null {
   const basis = reviewBasisOf(task);
-  if (basis === undefined) return `Task ${task.id} is narrowed, but holds no Review Basis`;
-  const change = planChangeSince(basis, plan);
-  return change === null
-    ? null
-    : `Task ${task.id} was narrowed against the acceptance of run ${basis.run_id}, and ${describePlanChange(change)}; ${planChangeRemedy(change)}`;
+  if (basis === undefined) return Object.freeze({ kind: "no-basis" });
+  const basisRunId = basis.run_id;
+  const run = task.review_run;
+  const change = planChangeSince(basis, ground.plan) ??
+    (run === undefined ? null : planChangeSince(run.reviewer_protocol === undefined ? {} : run, ground.plan));
+  if (change !== null) return Object.freeze({ kind: "plan", basisRunId, change });
+  if (ground.judgedHeadSha === undefined) return Object.freeze({ kind: "files-not-recorded", basisRunId });
+  return ground.judgedHeadSha === ground.headSha ? null : Object.freeze({ kind: "files-changed", basisRunId });
+}
+
+/**
+ * Why the narrowed review of `task` cannot be installed over `ground`, in the
+ * operator's words, or null. Its roster is frozen in the registration, so the
+ * install cannot widen it: the run is blocked, and a new start chooses again.
+ * The registration's own install cannot ask this: it observes no document and
+ * no file.
+ */
+export function narrowedInstallProblem(task: ReviewedTaskState & Pick<Task, "id" | "review_run">, ground: NarrowingGround): string | null {
+  const lapse = narrowingLapse(task, ground);
+  if (lapse === null) return null;
+  if (lapse.kind === "no-basis") return `Task ${task.id} is narrowed, but holds no Review Basis`;
+  return `Task ${task.id} was narrowed against the acceptance of run ${lapse.basisRunId}, and ${describeLapse(lapse)}`;
+}
+
+/** What happened to a narrowing's ground, and what the operator does about the blocked run. */
+function describeLapse(lapse: Exclude<NarrowingLapse, { kind: "no-basis" }>): string {
+  switch (lapse.kind) {
+    case "plan": return `${describePlanChange(lapse.change)}; ${planChangeRemedy(lapse.change)}`;
+    case "files-not-recorded":
+      return "its registration does not record the files its reviewers were chosen for; this run is blocked: abandon the run and start again";
+    case "files-changed":
+      return "its reviewed files changed since its reviewers were chosen; this run is blocked: restore the files as they were, or abandon the run and start again";
+    default: return assertNever(lapse);
+  }
+}
+
+function assertNever(value: never): never {
+  throw new Error(`unknown narrowing lapse ${JSON.stringify(value)}`);
 }
 
 /**

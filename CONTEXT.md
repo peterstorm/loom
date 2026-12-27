@@ -197,7 +197,7 @@ A fresh Wave Gate start carrying, without reissuing, the whole-roster acceptance
 _Avoid_: Re-review skip, cached review, review reuse
 
 **Review Basis**:
-The accepted review a Task's re-review is judged against: its current-protocol acceptance, or, once a reopening cleared that, the copy the reopening kept (`review_basis`). The next Wave Gate compares the Task's current bytes and context with the basis run's frozen packet to choose its reviewers (ADR-0094). It narrows them only while the plan it was sealed to is the current plan. A legacy acceptance is no basis.
+The accepted review a Task's re-review is judged against: its current-protocol acceptance, or, once a reopening cleared that, the copy the reopening kept (`review_basis`). The next Wave Gate compares the Task's current bytes and context with the basis run's frozen packet to choose its reviewers (ADR-0094). It narrows them only while the plan it was sealed to is the current plan, and a narrowing holds only for the files it was decided over. A legacy acceptance is no basis.
 _Avoid_: Baseline (the implementation proof's pre-attempt bytes), previous review
 
 **Change Class**:

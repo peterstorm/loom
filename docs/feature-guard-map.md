@@ -958,7 +958,9 @@ TypeScript parser; C-family only, so anything unreadable counts as code). The ro
 `architecture-tech-lead` rides the full roster or owns an issued prior Finding. The selection
 is frozen into the registration (`narrowedReviews`, absent when nothing narrowed, so such a
 registration is byte-identical to before), enforced by the locked install (a narrowed Task
-that lost its basis is refused, never silently widened), recorded on the Review Run and its
+that lost its basis is refused, never silently widened), held to the files it was decided over
+(`judgedHeadSha`, loom#551: a restart drops it, the first batch install refuses it, both through
+`narrowingLapse` in `core/review-narrowing.ts`), recorded on the Review Run and its
 acceptance, and reported per Task on stderr (`wave-gate-start-roster`). A narrowing that no
 longer fits the derived roster widens to the whole roster — loudly, never silently. A carried
 Task (above) is never narrowed.

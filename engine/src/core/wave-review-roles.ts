@@ -34,7 +34,7 @@ import { planChangeSince } from "./review-subject";
 import { admitReviewedWorkspace, type ReviewedWorkspaceObservation } from "./reviewed-workspace";
 import { renderSettledTypesNotice, SETTLED_TYPES_SECTION } from "./settled-types-notice";
 import { parseWaveFrozenSource, WAVE_FROZEN_SOURCE_SECTION, type WaveFrozenSource } from "./wave-frozen-source";
-import type { NarrowedTaskReview } from "./wave-gate-program";
+import type { DecidedNarrowing } from "./wave-gate-program";
 import {
   derivedWaveTaskReview,
   readWaveReviewContext,
@@ -150,13 +150,13 @@ export type FullRosterReason =
 export type TaskRosterChoice =
   | Readonly<{ taskId: string; kind: "carried" }>
   | Readonly<{ taskId: string; kind: "full"; roster: WaveReviewRoster; reason: FullRosterReason }>
-  | Readonly<{ taskId: string; kind: "narrowed"; review: NarrowedTaskReview }>;
+  | Readonly<{ taskId: string; kind: "narrowed"; review: DecidedNarrowing }>;
 
 /** A start's roster plan: one choice per reviewed registered Task, in registration order. */
 export type ReviewRolesPlan = readonly TaskRosterChoice[];
 
 /** The narrowed reviews a start's plan freezes into its registration; undefined when none narrows. */
-export function narrowedReviewsOf(plan: ReviewRolesPlan): NonEmpty<NarrowedTaskReview> | undefined {
+export function narrowedReviewsOf(plan: ReviewRolesPlan): NonEmpty<DecidedNarrowing> | undefined {
   const narrowed = plan.flatMap((choice) => (choice.kind === "narrowed" ? [choice.review] : []));
   return isNonEmpty(narrowed) ? Object.freeze(narrowed) : undefined;
 }
@@ -336,6 +336,7 @@ function consultedChoice(
   if (selection.kind === "whole") return full(task, derived, { kind: "change", change });
   return Object.freeze({ taskId: task.id, kind: "narrowed", review: Object.freeze({
     taskId: task.id, roster: selection.roster, from: derived, change: selection.change, basis: basisAuthorityOf(basis),
+    judgedHeadSha: workspace.value.headSha,
   }) });
 }
 

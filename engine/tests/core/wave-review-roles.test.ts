@@ -127,7 +127,8 @@ describe("a fresh start issues a changed Task only the roles its change needs", 
   it("a doc-comment change issues comment-analyzer only, and the registration freezes that same choice", () => {
     const result = plan(implemented(), COMMENT_EDIT);
     const review = { taskId: "T1", roster: ["comment-analyzer"], from: BASE_WAVE_REVIEW_AGENTS, change: ["comment"],
-      basis: { runId: "run.previous", authorityDigest: DIGEST_A, packetId: PACKET, headSha: observe(implemented(), BEFORE).headSha } };
+      basis: { runId: "run.previous", authorityDigest: DIGEST_A, packetId: PACKET, headSha: observe(implemented(), BEFORE).headSha },
+      judgedHeadSha: observe(implemented(), COMMENT_EDIT).headSha };
     expect(result).toEqual([{ taskId: "T1", kind: "narrowed", review }]);
     expect(narrowedReviewsOf(result)).toEqual([review]);
   });
@@ -329,6 +330,15 @@ describe("the issued review is threaded through every roster comparison", () => 
     expect(parseNarrowedReviews([{ ...narrowed, from: ["comment-analyzer"] }]).ok).toBe(false);
     expect(parseNarrowedReviews([narrowed, narrowed]).ok).toBe(false);
     expect(parseNarrowedReviews([]).ok).toBe(false);
+  });
+
+  it("a narrowed review records the head it was decided over; one written before that parses as recording none (loom#551)", () => {
+    const judged = { ...narrowed, judgedHeadSha: "c".repeat(64) };
+    expect(parseNarrowedReviews([judged])).toEqual({ ok: true, value: [judged] });
+    const older = parseNarrowedReviews([narrowed]);
+    expect(older.ok ? Object.keys(older.value[0]) : older.error).toEqual(["taskId", "roster", "from", "change", "basis"]);
+    for (const judgedHeadSha of ["not a digest", null, undefined]) expect(parseNarrowedReviews([{ ...narrowed, judgedHeadSha }]).ok).toBe(false);
+    expect(parseNarrowedReviews([{ ...judged, extra: true }]).ok).toBe(false);
   });
 
   it("the locked install reads the narrowing from the registration and refuses one whose basis or derived roster no longer holds", () => {

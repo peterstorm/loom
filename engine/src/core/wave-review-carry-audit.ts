@@ -12,6 +12,7 @@
  */
 import { isWaveReviewRunRetirement } from "../types";
 import { parseNarrowedWaveReviewRoster, parseWaveReviewRoster } from "./agent-catalog-projections";
+import { isSha256Hex } from "./digest";
 import { parseBasisAuthority, parseNarrowingChange, parseRoles } from "./review-narrowing";
 import {
   isNonEmpty,
@@ -93,8 +94,18 @@ function parseCarryAudit<Entry extends WaveReviewCarry>(
   return { ok: true, value: Object.freeze({ lineage: Object.freeze(runs), carried: Object.freeze(entries) }) };
 }
 
+const NARROWED_REVIEW_KEYS = ["taskId", "roster", "from", "change", "basis"] as const;
+
+/** A stored narrowed review, or null. One without `judgedHeadSha` was written before loom#551 and parses without it. */
 function parseNarrowedTaskReview(raw: unknown): NarrowedTaskReview | null {
-  if (!exactKeys(raw, ["taskId", "roster", "from", "change", "basis"])) return null;
+  if (exactKeys(raw, NARROWED_REVIEW_KEYS)) return parseNarrowedReviewFields(raw);
+  if (!exactKeys(raw, [...NARROWED_REVIEW_KEYS, "judgedHeadSha"])) return null;
+  const review = parseNarrowedReviewFields(raw);
+  return review === null || !isSha256Hex(raw.judgedHeadSha) ? null : Object.freeze({ ...review, judgedHeadSha: raw.judgedHeadSha });
+}
+
+/** The fields every stored narrowed review holds, whenever it was written. */
+function parseNarrowedReviewFields(raw: Readonly<Record<string, unknown>>): NarrowedTaskReview | null {
   const taskId = parseTaskId(raw.taskId);
   const from = parseWaveReviewRoster(raw.from);
   const roles = parseRoles(raw.roster);
@@ -109,7 +120,8 @@ function parseNarrowedTaskReview(raw: unknown): NarrowedTaskReview | null {
 /**
  * Parse a registration's stored narrowed reviews (ADR-0094): a non-empty list
  * naming each Task once, each with its derived roster, a proper ordered part
- * of it, its change classes and its basis.
+ * of it, its change classes, its basis and, since loom#551, the head it was
+ * decided over.
  */
 export function parseNarrowedReviews(raw: unknown): DomainResult<NonEmpty<NarrowedTaskReview>, string> {
   const entries = Array.isArray(raw) ? allParsed(raw.map(parseNarrowedTaskReview)) : null;
