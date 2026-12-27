@@ -1201,8 +1201,7 @@ async function executeSuite(
   authorized: AuthorizedWaveCompletionSuite,
 ): Promise<EnsureWaveCompletionSuiteResult> {
   const { handle, manager, graph, repositoryRoot, before, expectation, resultPath } = context;
-  const executed = await runSuiteChecks(context, authorized);
-  await CALL_END.unlessEnding();
+  const executed = await CALL_END.unlessEnding(() => runSuiteChecks(context, authorized));
   if (!executed.ok) return executed.error;
   const { result, lintRefusal, classLevel, inputs } = executed.value;
   const evaluation = evaluateWaveCompletionSuite(authorized, result, expectation);

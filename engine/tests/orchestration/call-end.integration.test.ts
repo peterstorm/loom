@@ -96,6 +96,16 @@ describe("a call that has a run", () => {
     expect(said).toEqual({ stdout: "", stderr: lastLine("SIGINT") });
   }, TIMEOUT_MS);
 
+  it("ends as it should when nobody reads its stderr any more", async () => {
+    const { child, ended } = holder("node", "stays.mjs");
+    const pids = await running();
+    child.stderr.destroy();
+    child.kill("SIGHUP");
+    expect(await ended).toEqual({ code: 129, signal: null });
+    expect(isRunning(-pids[0])).toBe(false);
+    expect(existsSync(record())).toBe(false);
+  }, TIMEOUT_MS);
+
   it.runIf(process.platform === "linux")("goes on after a SIGHUP it was started to ignore", async () => {
     const { child, ended } = engine("sh", ["-c", 'trap "" HUP; exec bun "$@"', "sh", HOLDER, join(root, "runs"), "run.held", root, "node", "stays.mjs"]);
     const pids = await running();
@@ -116,7 +126,7 @@ describe("a call that has a run", () => {
     const refused = holder("node", "ends.mjs");
     expect(await refused.ended).toEqual({ code: 1, signal: null });
     expect(refused.said.stdout).toBe("");
-    expect(refused.said.stderr).toContain(`a command it started still runs in process group ${pids[0]}; \`kill -- -${pids[0]}\` ends it`);
+    expect(refused.said.stderr).toContain(`a command of this run still runs in process group ${pids[0]}; \`kill -- -${pids[0]}\` ends it`);
     expect(pids.map(isRunning)).toEqual([true, true]);
 
     process.kill(-pids[0], "SIGKILL");
@@ -124,7 +134,7 @@ describe("a call that has a run", () => {
     const next = holder("node", "ends.mjs");
     expect(await next.ended).toEqual({ code: 0, signal: null });
     expect(next.said.stdout).toBe("recorded\n");
-    expect(JSON.parse(next.said.stderr)).toMatchObject({ kind: "run-call-taken-over", note: "that call ended without finishing" });
+    expect(JSON.parse(next.said.stderr)).toMatchObject({ kind: "run-call-taken-over", note: "that call ended without giving the run back" });
   }, TIMEOUT_MS);
 });
 

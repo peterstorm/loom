@@ -7,7 +7,8 @@
 const SIGNAL_NUMBERS = Object.freeze({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 });
 export type EndingSignal = keyof typeof SIGNAL_NUMBERS;
 
-const ENDING_SIGNALS: readonly EndingSignal[] = Object.freeze(["SIGHUP", "SIGINT", "SIGTERM"]);
+const ENDING_SIGNALS: readonly EndingSignal[] = Object.freeze(
+  Object.keys(SIGNAL_NUMBERS).filter((name): name is EndingSignal => Object.hasOwn(SIGNAL_NUMBERS, name)));
 
 /** What a shell reports for a process that `signal` ended. */
 export const exitStatusOf = (signal: EndingSignal): number => 128 + SIGNAL_NUMBERS[signal];
@@ -22,10 +23,10 @@ export function signalsToObey(status: string | null): readonly EndingSignal[] {
   return ENDING_SIGNALS.filter((signal) => ((ignored >> BigInt(SIGNAL_NUMBERS[signal] - 1)) & 1n) === 0n);
 }
 
-/** The last line of a call that `signal` ended. `left` says of each command that may still run why that is. */
+/** The last line of a call that `signal` ended. `left` says of each command it started that may still run why that is. */
 export function callEndedLine(signal: EndingSignal, left: readonly string[]): string {
   const note = left.length === 0
     ? "the command it was running, if any, was ended too and decided nothing"
-    : `the command it was running decided nothing and may still run: ${left.join("; ")}`;
+    : `the command it was running, if any, decided nothing, and a command it started may still run: ${left.join("; ")}`;
   return JSON.stringify({ kind: "call-ended-by-signal", signal, note });
 }

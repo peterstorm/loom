@@ -498,8 +498,7 @@ async function checkObservations(
           ? { ok: false, message }
           : registered;
       }
-      const after = currentCandidate(repository, handle, runtime.registration.candidateBaseline);
-      await CALL_END.unlessEnding();
+      const after = await CALL_END.unlessEnding(() => currentCandidate(repository, handle, runtime.registration.candidateBaseline));
       const observed = remediationCheckObservedEvent(
         execution.value,
         before.capture.candidateWitness,

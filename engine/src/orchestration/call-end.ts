@@ -4,7 +4,11 @@
  * A project command has a process group of its own, so a signal to the engine
  * does not reach it. On SIGHUP, SIGINT or SIGTERM the call therefore cancels
  * the command it runs, waits until its group is gone, does what it owes (gives
- * its run back, removes an isolated copy) and exits.
+ * its run back, removes an isolated copy) and exits. The wait is bounded: a
+ * group that is not known to be gone by then is a command left behind.
+ *
+ * Whether a command is left behind is known here from the moment it settles,
+ * for as long as the process lasts, and whichever way the call ends.
  *
  * Work that waits for a command of an ending call never goes on: its promise
  * does not settle. So no caller can take the cancelled command for a result
@@ -16,6 +20,7 @@
 
 import { readFileSync, writeSync } from "node:fs";
 import { callEndedLine, exitStatusOf, signalsToObey, type EndingSignal } from "../core/call-end";
+import type { ProcessGroupId } from "../core/process-group-members";
 import { describeCause } from "../utils/describe-cause";
 
 export type CallEndPorts = Readonly<{
@@ -48,14 +53,14 @@ const PROCESS_PORTS: CallEndPorts = Object.freeze({
 });
 
 /** What the runner of a command is given: when to cancel it, and whom to tell the group it runs in. */
-export type CommandControl = Readonly<{ cancel: AbortSignal; started: (groupId: number) => void }>;
+export type CommandControl = Readonly<{ cancel: AbortSignal; started: (groupId: ProcessGroupId) => void }>;
 
 /** What a part of the call owes while its work goes on. */
 export type CallDuty = Readonly<{
   /** A command started, in this process group. */
-  started?: (groupId: number) => void;
-  /** The call ends, and the work with it. `isCommandLeft`: a command may still run. */
-  ended: (isCommandLeft: boolean) => void | Promise<void>;
+  started?: (groupId: ProcessGroupId) => void;
+  /** The call ends, and the work with it. */
+  ended: () => void | Promise<void>;
 }>;
 
 export type CallEnd = Readonly<{
@@ -63,15 +68,17 @@ export type CallEnd = Readonly<{
   obeySignals: () => void;
   /** Run one command. `leftBehind` says why its result means that it may still run, or null. */
   command: <T>(run: (control: CommandControl) => Promise<T>, leftBehind: (result: T) => string | null) => Promise<T>;
+  /** Why each command that has settled may still run, for those that may. */
+  leftCommands: () => readonly string[];
   /** Do `work`, with `duty` to do if the call ends before it is done. */
   during: <T>(duty: CallDuty, work: () => Promise<T>) => Promise<T>;
   /**
-   * Go on only if no signal came. One that comes during synchronous work is
-   * heard at the next turn of the event loop, and by then that work may have
-   * failed for it: a Ctrl-C also reaches the Git it was waiting for. So this
-   * comes before what the work showed is recorded.
+   * What `observe` shows, unless a signal came by then. One that comes during
+   * synchronous work is heard at the next turn of the event loop, and by then
+   * that work may have failed for it: a Ctrl-C also reaches the Git it was
+   * waiting for. So whatever is to be recorded is observed through here.
    */
-  unlessEnding: () => Promise<void>;
+  unlessEnding: <T>(observe: () => T | Promise<T>) => Promise<T>;
 }>;
 
 const never = <T>(): Promise<T> => new Promise(() => {});
@@ -79,15 +86,25 @@ const never = <T>(): Promise<T> => new Promise(() => {});
 /** Start `work` one microtask from now. */
 const soon = <T>(work: () => Promise<T>): Promise<T> => Promise.resolve().then(work);
 
-/** What a call has to end: the commands that run, each with what it leaves behind, and its duties, the outermost first. */
-type Unfinished = Readonly<{ commands: Set<Promise<string | null>>; duties: Set<CallDuty> }>;
+/** What `observe` gives or throws, once a turn of the event loop has let a waiting signal be heard; never, when `ending` is aborted by then. */
+async function unlessAborted<T>(ending: AbortSignal, observe: () => T | Promise<T>): Promise<T> {
+  try {
+    return await observe();
+  } finally {
+    await new Promise((resolve) => { setImmediate(resolve); });
+    if (ending.aborted) await never();
+  }
+}
+
+/** What a call has to end: the commands that run, each until it has settled, and its duties, the outermost first. `left` is why each command that settled may still run. */
+type Unfinished = Readonly<{ commands: Set<Promise<void>>; duties: Set<CallDuty>; left: string[] }>;
 
 /** Wait for the cancelled commands, do the duties from the inside out, and exit. */
-async function endCall(ports: CallEndPorts, { commands, duties }: Unfinished, signal: EndingSignal): Promise<void> {
-  const left = (await Promise.all(commands)).flatMap((reason) => reason === null ? [] : [reason]);
+async function endCall(ports: CallEndPorts, { commands, duties, left }: Unfinished, signal: EndingSignal): Promise<void> {
+  await Promise.all(commands);
   for (const duty of [...duties].reverse()) {
     try {
-      await duty.ended(left.length > 0);
+      await duty.ended();
     } catch (cause) {
       ports.say(JSON.stringify({ kind: "call-end-incomplete", reason: describeCause(cause) }));
     }
@@ -112,33 +129,29 @@ function signalListening(ports: CallEndPorts, heard: (signal: EndingSignal) => v
 
 export function createCallEnd(ports: CallEndPorts): CallEnd {
   const ending = new AbortController();
-  const commands: Unfinished["commands"] = new Set();
-  const duties: Unfinished["duties"] = new Set();
+  const unfinished: Unfinished = { commands: new Set(), duties: new Set(), left: [] };
+  const { commands, duties, left } = unfinished;
   let isObeying = false;
 
   const listen = signalListening(ports, (signal) => {
     // Ending takes a bounded time, so an impatient second signal changes nothing.
     if (ending.signal.aborted) return;
     ending.abort();
-    void endCall(ports, { commands, duties }, signal);
+    void endCall(ports, unfinished, signal);
   });
 
   /** Listen only while there is something to end: otherwise a signal does at once what it always did. */
   const listenWhileNeeded = (): void => { listen(isObeying && commands.size + duties.size > 0); };
 
-  const unlessEnding = async (): Promise<void> => {
-    await new Promise((resolve) => { setImmediate(resolve); });
-    if (ending.signal.aborted) await never();
-  };
+  const unlessEnding = <T>(observe: () => T | Promise<T>): Promise<T> => unlessAborted(ending.signal, observe);
 
   /** `work` has not started yet, so a signal is heard from before its first step until after its last. */
   const whileIn = async <T, E>(set: Set<E>, entry: E, work: Promise<T>): Promise<T> => {
     set.add(entry);
     listenWhileNeeded();
     try {
-      return await work;
+      return await unlessEnding(() => work);
     } finally {
-      await unlessEnding();
       set.delete(entry);
       listenWhileNeeded();
     }
@@ -146,7 +159,7 @@ export function createCallEnd(ports: CallEndPorts): CallEnd {
 
   const control: CommandControl = Object.freeze({
     cancel: ending.signal,
-    started: (groupId: number) => { for (const duty of duties) duty.started?.(groupId); },
+    started: (groupId: ProcessGroupId) => { for (const duty of duties) duty.started?.(groupId); },
   });
 
   return Object.freeze({
@@ -154,8 +167,10 @@ export function createCallEnd(ports: CallEndPorts): CallEnd {
     command: async <T>(run: (given: CommandControl) => Promise<T>, leftBehind: (result: T) => string | null): Promise<T> => {
       if (ending.signal.aborted) return never();
       const running = soon(() => run(control));
-      return whileIn(commands, running.then(leftBehind, describeCause), running);
+      const settled = running.then(leftBehind, describeCause).then((reason) => { if (reason !== null) left.push(reason); });
+      return whileIn(commands, settled, running);
     },
+    leftCommands: () => left,
     during: <T>(duty: CallDuty, work: () => Promise<T>): Promise<T> => whileIn(duties, duty, soon(work)),
     unlessEnding,
   });

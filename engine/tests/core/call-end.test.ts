@@ -25,7 +25,7 @@ describe("the signals a call obeys", () => {
 describe("the last line of an ended call", () => {
   it.each([
     [[], "the command it was running, if any, was ended too and decided nothing"],
-    [["group 5 did not end", "EPERM"], "the command it was running decided nothing and may still run: group 5 did not end; EPERM"],
+    [["group 5 did not end", "EPERM"], "the command it was running, if any, decided nothing, and a command it started may still run: group 5 did not end; EPERM"],
   ])("claims no more than is known of what is left: %j", (left, note) => {
     expect(JSON.parse(callEndedLine("SIGINT", left))).toEqual({ kind: "call-ended-by-signal", signal: "SIGINT", note });
   });

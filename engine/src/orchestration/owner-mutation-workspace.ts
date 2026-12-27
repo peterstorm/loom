@@ -130,6 +130,12 @@ function workspaceAt(root: CanonicalRepositoryRoot, ownerPath: ReviewPath, repor
   });
 }
 
+/** Remove the isolated copy. The answer is why it could not be, or nothing: a list, to say after whatever went wrong before. */
+function removeCopy(repositoryRoot: CanonicalRepositoryRoot, directory: string): readonly string[] {
+  const leftover = removeWorktree(repositoryRoot, directory);
+  return leftover === null ? [] : [`the isolated copy could not be removed: ${leftover}`];
+}
+
 function openBase(
   repositoryRoot: CanonicalRepositoryRoot,
   runnerCwd: RepositoryRelativePath,
@@ -141,10 +147,8 @@ function openBase(
   } catch (cause) {
     return failure(worktreeFailed(`the isolated copy's directory could not be made: ${describeCause(cause)}`));
   }
-  const abandon = (detail: string): DomainResult<OpenedBase, OwnerInfrastructureFailure> => {
-    const leftover = removeWorktree(repositoryRoot, directory);
-    return failure(worktreeFailed(leftover === null ? detail : `${detail}; cleanup: ${leftover}`));
-  };
+  const abandon = (detail: string): DomainResult<OpenedBase, OwnerInfrastructureFailure> =>
+    failure(worktreeFailed([detail, ...removeCopy(repositoryRoot, directory)].join("; ")));
 
   const added = git(repositoryRoot, ["worktree", "add", "--detach", directory, "HEAD"]);
   if (!added.ok) return abandon(`the isolated copy could not be made: ${added.error}`);
@@ -163,8 +167,7 @@ function open(spec: MutationWorkspaceSpec): DomainResult<Opened, OwnerInfrastruc
     return success({ directory, workspace: workspaceAt(root, spec.ownerPath, spec.reportPaths) });
   } catch (cause) {
     const detail = `the isolated copy's owner could not be read: ${describeCause(cause)}`;
-    const leftover = removeWorktree(spec.repositoryRoot, directory);
-    return failure(worktreeFailed(leftover === null ? detail : `${detail}; cleanup: ${leftover}`));
+    return failure(worktreeFailed([detail, ...removeCopy(spec.repositoryRoot, directory)].join("; ")));
   }
 }
 
@@ -177,17 +180,17 @@ async function useOpenedWorkspace<T>(
   try {
     value = await CALL_END.during({
       ended: () => {
-        const leftover = removeWorktree(repositoryRoot, directory);
-        if (leftover !== null) throw new Error(`the isolated copy could not be removed: ${leftover}`);
+        const [failed] = removeCopy(repositoryRoot, directory);
+        if (failed !== undefined) throw new Error(failed);
       },
     }, use);
   } catch (cause) {
-    const leftover = removeWorktree(repositoryRoot, directory);
-    if (leftover === null) throw cause;
-    throw new Error(`${describeCause(cause)}; the isolated copy could not be removed afterwards: ${leftover}`, { cause });
+    const failed = removeCopy(repositoryRoot, directory);
+    if (failed.length === 0) throw cause;
+    throw new Error([describeCause(cause), ...failed].join("; "), { cause });
   }
-  const leftover = removeWorktree(repositoryRoot, directory);
-  return leftover === null ? success(value) : failure(worktreeFailed(`the isolated copy could not be removed: ${leftover}`));
+  const [failed] = removeCopy(repositoryRoot, directory);
+  return failed === undefined ? success(value) : failure(worktreeFailed(failed));
 }
 
 export async function withIsolatedWorktree<T>(

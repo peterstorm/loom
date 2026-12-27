@@ -4,7 +4,7 @@
  * function that takes one cannot be reached without the run.
  */
 
-import { describeRunCallRefusal, runCallTakeNotice, type RunCallOperation } from "../../core/run-call";
+import { commandsCarriedOver, describeRunCallRefusal, runCallTakeNotice, type RunCallOperation, type RunCallTake } from "../../core/run-call";
 import { CALL_END, type CallDuty } from "../../orchestration/call-end";
 import { claimRunCall, runCallRecordPath, type HeldRun } from "../../orchestration/run-call";
 import type { RunDirHandle } from "../../orchestration/run-directory-handle";
@@ -34,23 +34,36 @@ export function abandonedRunRefusal(handle: RunDirHandle): string | null {
 const say = (notice: object): void => { process.stderr.write(`${JSON.stringify(notice)}\n`); };
 
 /**
- * What the call owes the run it has. Its record names each command it starts,
- * for the next call to find should this one be killed outright. When a signal
- * ends the call, the run is given back, unless a command may still run: then
- * the record stays, so that the next call does not start a suite beside it.
+ * Whether the record is needed after the call, so that the next one does not
+ * start a suite beside a command that may still run: one of this call, or one
+ * of the call before that `abandon` went past. Nobody works on a run that is
+ * abandoned, so the second needs it only when the abandonment failed.
  */
-function dutyTo(runId: string, held: HeldRun, giveBack: () => Promise<void>): CallDuty {
+function isRecordNeeded(handle: RunDirHandle, why: RunCallTake): boolean {
+  if (CALL_END.leftCommands().length > 0) return true;
+  if (commandsCarriedOver(why).length === 0) return false;
+  const abandonment = handle.readAbandonment();
+  return !abandonment.ok || abandonment.value === null;
+}
+
+/**
+ * What the call owes the run it has. Its record names each command it starts,
+ * for the next call to find should this one be killed outright. The run is
+ * given back however the call ends, unless its record is still needed.
+ */
+function dutyTo(handle: RunDirHandle, held: HeldRun): Required<CallDuty> {
+  const { runId } = handle;
   return {
-    started: (groupId) => {
-      if (held.kind === "unrecorded") return;
-      try {
-        held.ranCommand(groupId);
-      } catch (cause) {
-        say({ kind: "run-call-command-unrecorded", runId, group: groupId, reason: describeCause(cause),
-          note: "should this call be killed outright, the next one cannot tell whether the command in this process group still runs" });
-      }
+    started: (group) => {
+      const reason = held.kind === "unrecorded" ? null : held.ranCommand(group);
+      if (reason === null) return;
+      say({ kind: "run-call-command-unrecorded", runId, group, reason,
+        note: "should this call be killed outright, the next one cannot tell whether the command in this process group still runs" });
     },
-    ended: async (isCommandLeft) => { if (!isCommandLeft) await giveBack(); },
+    ended: async () => {
+      if (held.kind === "unrecorded" || isRecordNeeded(handle, held.why)) return;
+      await held.release().catch((cause: unknown) => { say({ kind: "run-call-not-released", runId, reason: describeCause(cause) }); });
+    },
   };
 }
 
@@ -78,16 +91,13 @@ export async function asTheRunsOneCall<Bound extends Readonly<{ handle: RunDirHa
   if (held.kind === "unrecorded") {
     say({ kind: "run-call-unrecorded", runId, reason: held.reason, note: "this call is not on record, so another call on the run is not refused meanwhile" });
   }
-  const giveBack = async (): Promise<void> => {
-    if (held.kind === "unrecorded") return;
-    await held.release().catch((cause: unknown) => { say({ kind: "run-call-not-released", runId, reason: describeCause(cause) }); });
-  };
+  const duty = dutyTo(handle, held);
   try {
-    return await CALL_END.during(dutyTo(runId, held, giveBack), async () => {
+    return await CALL_END.during(duty, async () => {
       const abandoned = operation === "abandon" ? null : abandonedRunRefusal(handle);
       return abandoned === null ? await work({ ...bound, [CLAIMED]: true }) : { kind: "error", message: abandoned };
     });
   } finally {
-    await giveBack();
+    await duty.ended();
   }
 }

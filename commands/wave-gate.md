@@ -108,9 +108,10 @@ its bash tool has no time limit unless the call names one.
 the message names the call, its process and since when, and nothing changes.
 Wait for the first call; do not end it because it is slow. If it hangs, tell the
 user, who can end it, and the check it runs, with the command in the message. A
-call that crashed or was killed holds nothing: `resume` the run. Two refusals
-need the user. One says that a command of a lost call still runs, or may still
-run: they can wait for it or end it with the command in the message. The other
+call that has ended, crashed or was killed holds nothing once its check is gone:
+`resume` the run. Two refusals need the user. One says that a command of the run
+still runs, or may still run: they can wait for it or end it with the command in
+the message. The other
 says it cannot be told whether the call still runs, or that its record cannot be
 read: they can remove the file the message names once they know that no call
 works on the run.

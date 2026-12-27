@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseAgentRequestAuthority } from "../../../src/core/orchestration-contract";
-import { renderRunCall, RUN_CALL_LOCK, type RunCall } from "../../../src/core/run-call";
+import { parseRunCall, renderRunCall, RUN_CALL_LOCK, type RunCall } from "../../../src/core/run-call";
 import { orchestrationHandler } from "../../../src/handlers/helpers/orchestration";
 import { currentHostIdentity } from "../../../src/machine/host-process";
 import { buildContextPacket, encodeByteSection } from "../../../src/orchestration/context-packets";
@@ -17,6 +17,7 @@ import { agentRequestAuthority } from "../../fixtures/agent-request-authority";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { EMPTY_TREE } from "../../fixtures/facade-parent";
 import { value } from "../../fixtures/parse-result";
+import { groupId } from "../../fixtures/process-group-id";
 
 const RUN = "run.one-call";
 const NEXT = "run.one-call-next";
@@ -55,7 +56,7 @@ const orchestrate = (stdin: string, args: readonly string[], whenPrinting = (): 
 const at = (operation: string, ...more: readonly string[]): string[] => [operation, "--runs-root", ROOT, "--run", RUN, ...more];
 
 /** Another call that still runs: this process stands for it. */
-const LIVE = (): RunCall => ({ operation: "resume", host: currentHostIdentity(), startedAtMs: 5, command: null });
+const LIVE = (): RunCall => ({ operation: "resume", host: currentHostIdentity(), startedAtMs: 5, commands: [] });
 const occupy = (runId: string, by: RunCall = LIVE()): void => {
   writeFileSync(runCallRecordPath(join(root, runId)), renderRunCall(by));
 };
@@ -199,12 +200,35 @@ describe("the one call", () => {
       .toEqual({ kind: "error", message: "Wave Gate restart requires a distinct fresh run directory" });
   });
 
-  it("takes over from a call that ended without finishing, and says so", async () => {
+  it("takes over from a call that ended without giving the run back, and says so", async () => {
     const said = stderrLines();
     occupy(RUN, { ...LIVE(), host: { pid: process.pid, start: { kind: "recorded", ticks: "1" } } });
     expect(await orchestrate("", at("resume"))).toEqual({ kind: "allow" });
     expect(said.map((line) => JSON.parse(line))).toEqual([{ kind: "run-call-taken-over", runId: RUN, operation: "resume", pid: process.pid,
-      since: "1970-01-01T00:00:00.005Z", note: "that call ended without finishing" }]);
+      since: "1970-01-01T00:00:00.005Z", note: "that call ended without giving the run back" }]);
+  });
+
+  it.runIf(process.platform === "linux").each([
+    ["is refused, for its new run is the run itself", ["--reason", "it hangs", "--superseded-by", RUN], true],
+    ["is refused, for its reason is blank", ["--reason", " "], true],
+    ["is written", ["--reason", "it hangs"], false],
+  ])("goes past a command a lost call left, which stays on record until the abandonment is there: it %s", async (_what, args, isKept) => {
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const command = { pid: groupId(process.pid), start: currentHostIdentity().start };
+    occupy(RUN, { ...LIVE(), host: { pid: process.pid, start: { kind: "recorded", ticks: "1" } }, commands: [command] });
+    expect((await orchestrate("", at("abandon", ...args))).kind).toBe(isKept ? "error" : "allow");
+    expect(existsSync(runCallRecordPath(run.runDirectory))).toBe(isKept);
+    if (isKept) expect(value(parseRunCall(readFileSync(runCallRecordPath(run.runDirectory), "utf8")))?.commands).toEqual([command]);
+  });
+
+  it("keeps a command a lost call left on record when the abandonment cannot be written", async () => {
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    mkdirSync(join(run.runDirectory, "abandoned.json"));
+    const command = { pid: groupId(process.pid), start: { kind: "unrecorded", why: "platform" } } as const;
+    occupy(RUN, { ...LIVE(), host: { pid: process.pid, start: { kind: "recorded", ticks: "1" } }, commands: [command] });
+    expect((await orchestrate("", at("abandon", "--reason", "it hangs"))).kind).toBe("error");
+    expect(value(parseRunCall(readFileSync(runCallRecordPath(run.runDirectory), "utf8")))).toMatchObject({ operation: "abandon", commands: [command] });
   });
 
   it("gives the run back when its work throws", async () => {

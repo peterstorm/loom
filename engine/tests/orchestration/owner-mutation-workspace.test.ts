@@ -430,8 +430,7 @@ describe("withMutationWorkspace", () => {
     try {
       expect(thrown).toBeInstanceOf(Error);
       const error = thrown as Error;
-      expect(error.message).toContain("use exploded");
-      expect(error.message).toMatch(/could not be removed/);
+      expect(error.message).toMatch(/^use exploded; the isolated copy could not be removed: .*stuck/su);
       expect(error.cause).toBe(exploded);
       expect(existsSync(opened)).toBe(true);
     } finally {
@@ -451,7 +450,27 @@ describe("withMutationWorkspace", () => {
     if (result.ok) return;
     expect(result.error.kind).toBe("worktree-failed");
     expect(result.error.detail).toMatch(/^the isolated copy could not be made: /);
-    expect(result.error.detail).not.toContain("cleanup:");
+    expect(result.error.detail).not.toContain("could not be removed");
+  }, TIMEOUT_MS);
+
+  it.each([
+    ["cannot be filled", "overlaying the main tree failed", (repo: OwnerVerificationRepo) => {
+      writeFileSync(join(repo.root, "zz-unreadable"), "", { mode: 0o000 });
+      return specOf(repo);
+    }],
+    ["has no owner that can be read", "the isolated copy's owner could not be read", (repo: OwnerVerificationRepo) => ({ ...specOf(repo), ownerPath: pathOf("src") })],
+  ])("an isolated copy that %s, and cannot be removed either, says both", async (_what, first, specFor) => {
+    const repo = build();
+    // Git runs this filter in the copy while it checks the files out.
+    execFileSync("git", ["-C", repo.root, "config", "filter.stuck.smudge", "mkdir -p stuck && touch stuck/pinned.txt && chmod 500 stuck && cat"]);
+    mkdirSync(join(repo.root, ".git", "info"), { recursive: true });
+    writeFileSync(join(repo.root, ".git", "info", "attributes"), "* filter=stuck\n");
+    const result = await withMutationWorkspace(specFor(repo), async () => {});
+    const detail = result.ok ? "" : result.error.detail;
+    expect(detail).toMatch(new RegExp(`^${first}: .*; the isolated copy could not be removed: removing /`, "su"));
+    const [, left = ""] = /removing (\S+) failed/u.exec(detail) ?? [];
+    chmodSync(join(left, "stuck"), 0o700);
+    rmSync(left, { recursive: true });
   }, TIMEOUT_MS);
 
   // Last, because the call of this file's modules stays ended.

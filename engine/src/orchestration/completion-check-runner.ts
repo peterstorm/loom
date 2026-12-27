@@ -34,10 +34,14 @@ import {
   parseCanonicalRepositoryRoot,
   type CanonicalRepositoryRoot,
 } from "../utils/workspace-digest";
-import type { GroupContinuity } from "../core/process-group-members";
+import { parseProcessGroupId, type ClosedProcessGroupObservation, type GroupContinuity, type ProcessGroupId } from "../core/process-group-members";
 import { gigabytes } from "../core/run-memory";
 import { CALL_END } from "./call-end";
 import { witnessGroup, type GroupMembersPort, type GroupWitness } from "./process-group-look";
+import {
+  observeClosedProcessGroup, probeLeaderAlive, probeProcessGroup, signalProcessGroup,
+  type GroupProbe, type LeaderLivenessProbe, type LeaderProbe, type ProcessGroupProbe,
+} from "./process-group-probe";
 import { preferAsOutOfMemoryVictim, watchRunMemory, type MemoryPort } from "./run-memory-watch";
 import { ensureDirectoryNoFollow, readRunBytesNoFollow, removeRunRegularFileNoFollow } from "../utils/no-follow-fs";
 
@@ -142,7 +146,7 @@ export type CompletionCheckRunnerOptions = Readonly<{
 }>;
 
 /** `started` is told the command's process group as soon as it has one. */
-type CommandOfTheCallOptions = CompletionCheckRunnerOptions & Readonly<{ started: (processGroupId: number) => void }>;
+type CommandOfTheCallOptions = CompletionCheckRunnerOptions & Readonly<{ started: (processGroupId: ProcessGroupId) => void }>;
 
 const DEFAULT_TERMINATION_GRACE_MS = 250;
 const DEFAULT_HARD_KILL_WAIT_MS = 1_000;
@@ -442,27 +446,10 @@ function spawnFailure(cause: unknown, output: CompletionCheckDiagnostics): Comma
   });
 }
 
-type ProcessGroupProbe =
-  | Readonly<{ kind: "gone" }>
-  | Readonly<{ kind: "present" }>
-  | Readonly<{ kind: "eperm" }>
-  | Readonly<{ kind: "error"; message: string }>;
-export type { ProcessGroupProbe };
-
-type LeaderProbe =
-  | Readonly<{ kind: "present" }>
-  | Readonly<{ kind: "gone" }>
-  | Readonly<{ kind: "error"; message: string }>;
-export type { LeaderProbe };
-
-/** Ports at the containment-policy seam (architecture.md): the group/leader
- *  probes and the wall clock are narrow single-method ports whose production
- *  adapters are the real `process.kill`-backed probes and `Date.now`. Tests
- *  substitute plain closure fakes — no `process.kill` spy, no real waiting —
- *  so the deadline and EPERM-polarity policy below is testable at its own
- *  seam (atl-3). Defaults keep every production call site unchanged. */
-export type GroupProbe = (processGroupId: number) => ProcessGroupProbe;
-export type LeaderLivenessProbe = (processGroupId: number) => LeaderProbe;
+/** The clock port of the waits below, `Date.now` unless a test passes a fake;
+ *  the group and leader probes are the other two (`process-group-probe.ts`).
+ *  With all three faked, the deadline and EPERM-polarity policy is testable at
+ *  its own seam: no `process.kill` spy, no real waiting (atl-3). */
 export type WallClock = () => number;
 
 type ParentObservation =
@@ -479,63 +466,6 @@ const POSIX_PROCESS_GROUP_PLATFORMS: ReadonlySet<NodeJS.Platform> = new Set([
   "aix", "darwin", "freebsd", "linux", "netbsd", "openbsd", "sunos",
 ]);
 const GROUP_PROBE_INTERVAL_MS = 10;
-
-function errnoCode(cause: unknown): string | null {
-  return cause instanceof Error && "code" in cause && typeof cause.code === "string" ? cause.code : null;
-}
-
-function probeProcessGroup(processGroupId: number): ProcessGroupProbe {
-  try {
-    process.kill(-processGroupId, 0);
-    return Object.freeze({ kind: "present" });
-  } catch (cause) {
-    const code = errnoCode(cause);
-    if (code === "ESRCH") return Object.freeze({ kind: "gone" });
-    // EPERM is its own state, never a generic error: the group contains at
-    // least one process we may not signal. Healthy descendants inherit our
-    // uid, so our own tree does not normally produce this — but a descendant
-    // that changes uid (setuid/sudo execution inside a project command) can:
-    // after the leader is reaped, EPERM is exactly the all-survivors-uid-changed
-    // state, and it is indistinguishable from a foreign id that recycled the
-    // numeric group. EPERM therefore never proves dissolution on its own; it
-    // must still be correlated with the leader probe (see
-    // observeClosedProcessGroup, waitForProcessGroupGone, and the EPERM arm of
-    // terminateProcessGroup).
-    if (code === "EPERM") return Object.freeze({ kind: "eperm" });
-    return Object.freeze({
-      kind: "error",
-      message: `process-group ${processGroupId} existence check failed: ${messageOf(cause)}`,
-    });
-  }
-}
-
-/** Liveness of the group LEADER itself (the spawned check process, positive
- *  pid). While the leader exists — including as an unreaped zombie — the
- *  group is legitimately ours. This invariant holds only while the spawned
- *  leader is un-reaped (the containment arm driven by
- *  `terminateProcessGroup`); once Node has reaped the leader, a positive-PID
- *  probe success names a recycled pid and authorizes nothing: signalling then
- *  depends on the proof in `GroupAuthority`. */
-function probeLeaderAlive(processGroupId: number): LeaderProbe {
-  try {
-    process.kill(processGroupId, 0);
-    return Object.freeze({ kind: "present" });
-  } catch (cause) {
-    return errnoCode(cause) === "ESRCH"
-      ? Object.freeze({ kind: "gone" })
-      : Object.freeze({
-          kind: "error",
-          message: `process-group ${processGroupId} leader check failed: ${messageOf(cause)}`,
-        });
-  }
-}
-
-type ClosedProcessGroupObservation =
-  | Readonly<{ kind: "gone"; reason: "absent" | "recycled-leader" }>
-  | Readonly<{ kind: "surviving-descendants" }>
-  | Readonly<{ kind: "unconfirmed"; reason: "foreign-eperm" }>
-  | Readonly<{ kind: "error"; message: string }>;
-export type { ClosedProcessGroupObservation };
 
 /** Only an ESRCH group probe confirms dissolution after the leader died.
  *
@@ -565,43 +495,6 @@ export async function waitForProcessGroupGone(
   return latest;
 }
 
-/** Classify a group only after Node has reaped the spawned leader.
- *
- * At that point a positive PID probe cannot name our leader. If it succeeds,
- * the PID/PGID has been recycled and no negative-PGID signal is authorized.
- * A still-present group with no leader can only be observed, never signalled:
- * once the leader closes there is no atomic identity-bound group signalling
- * primitive available to Node. And EPERM with a reaped leader is not a
- * dissolution proof either — it names unsignalable members (uid-changed
- * survivors) or a recycled foreign id, so it reports unconfirmed rather than
- * gone; only a provable ESRCH settles the outcome.
- *
- * Both probes are defaulted ports (see `GroupProbe`/`LeaderLivenessProbe`):
- * the group probe is invoked in the body — visible where it happens, and now
- * supplied by the wait loop that drives this classifier — and the leader
- * probe is injectable the same way. Production callers omit them; tests pass
- * plain fakes. */
-export function observeClosedProcessGroup(
-  processGroupId: number,
-  groupProbe: GroupProbe = probeProcessGroup,
-  leaderProbe: LeaderLivenessProbe = probeLeaderAlive,
-): ClosedProcessGroupObservation {
-  const group = groupProbe(processGroupId);
-  if (group.kind === "gone") return Object.freeze({ kind: "gone", reason: "absent" });
-  if (group.kind === "error") return Object.freeze({ kind: "error", message: group.message });
-  const leader = leaderProbe(processGroupId);
-  if (leader.kind === "error") return Object.freeze({ kind: "error", message: leader.message });
-  if (leader.kind === "present") return Object.freeze({ kind: "gone", reason: "recycled-leader" });
-  // Leader reaped. "present" names unsignalled survivors; EPERM names at
-  // least one unsignalable member (or a recycled foreign id). Neither is a
-  // dissolution proof, so neither may be reported as contained: keep
-  // observing (the state may still resolve to a provable ESRCH) and fail
-  // closed at the deadline.
-  return group.kind === "eperm"
-    ? Object.freeze({ kind: "unconfirmed", reason: "foreign-eperm" })
-    : Object.freeze({ kind: "surviving-descendants" });
-}
-
 export async function waitForClosedProcessGroup(
   processGroupId: number,
   maximumWaitMs: number,
@@ -621,17 +514,6 @@ export async function waitForClosedProcessGroup(
     observation = observeClosedProcessGroup(processGroupId, groupProbe, leaderProbe);
   }
   return observation;
-}
-
-function signalProcessGroup(processGroupId: number, signal: "SIGTERM" | "SIGKILL"): string | null {
-  try {
-    process.kill(-processGroupId, signal);
-    return null;
-  } catch (cause) {
-    return errnoCode(cause) === "ESRCH"
-      ? null
-      : `process-group ${processGroupId} ${signal} failed: ${messageOf(cause)}`;
-  }
 }
 
 function delay(milliseconds: number): Promise<void> {
@@ -1069,8 +951,8 @@ async function runProjectCommand(
     leaderExitObserved
       ? Object.freeze({ kind: "leader-reaped" })
       : Object.freeze({ kind: "leader-unreaped" });
-  const processGroupId = child.pid;
-  if (processGroupId === undefined) {
+  const processGroupId = parseProcessGroupId(child.pid);
+  if (processGroupId === null) {
     return spawnFailure("spawn returned no process id", diagnostics(stdout, stderr));
   }
   preferAsOutOfMemoryVictim(processGroupId);

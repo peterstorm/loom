@@ -4,6 +4,7 @@ import { setImmediate, setTimeout } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import type { EndingSignal } from "../../src/core/call-end";
 import { createCallEnd, type CallEnd, type CommandControl } from "../../src/orchestration/call-end";
+import { groupId } from "../fixtures/process-group-id";
 
 /** A call whose signals the test sends. `log` is all that happened, in order. */
 function call({ obeying = true } = {}): Readonly<{ end: CallEnd; send: (signal: EndingSignal) => void; heard: () => readonly string[]; log: string[] }> {
@@ -22,6 +23,8 @@ function call({ obeying = true } = {}): Readonly<{ end: CallEnd; send: (signal: 
 
 const nothingLeft = (): null => null;
 const ENDED = '{"kind":"call-ended-by-signal","signal":"SIGTERM","note":"the command it was running, if any, was ended too and decided nothing"}';
+const endedWith = (left: string): string => '{"kind":"call-ended-by-signal","signal":"SIGTERM",' +
+  `"note":"the command it was running, if any, decided nothing, and a command it started may still run: ${left}"}`;
 
 /** A command that runs until it is cancelled, and then takes a moment to end. */
 const untilCancelled = (log: string[]) => ({ cancel }: CommandControl): Promise<string> => new Promise((resolve) => {
@@ -83,14 +86,29 @@ describe("a call that no signal ends", () => {
     const { end } = call();
     const told: string[] = [];
     await end.during({ started: (group) => { told.push(`outer ${group}`); }, ended: () => {} }, () =>
-      end.during({ ended: () => {} }, () => end.command(async ({ started }) => { started(55); }, nothingLeft)));
+      end.during({ ended: () => {} }, () => end.command(async ({ started }) => { started(groupId(55)); }, nothingLeft)));
     expect(told).toEqual(["outer 55"]);
   });
 
   it("does not listen at all in a process that is not the engine's own", async () => {
     const { end, heard } = call({ obeying: false });
     await end.command(async () => { expect(heard()).toEqual([]); }, nothingLeft);
-    await end.unlessEnding();
+  });
+
+  it("hands on what is observed, or what that throws", async () => {
+    const { end } = call();
+    expect(await end.unlessEnding(() => 7)).toBe(7);
+    expect(await end.unlessEnding(async () => 8)).toBe(8);
+    await expect(end.unlessEnding(() => { throw new Error("no Git"); })).rejects.toThrow("no Git");
+  });
+
+  it("knows for good why a command that has settled may still run", async () => {
+    const { end } = call();
+    expect(end.leftCommands()).toEqual([]);
+    await end.command(async () => "stuck", (result) => `group 5 is ${result}`);
+    await end.command(async () => "gone", nothingLeft);
+    await end.command(async () => { throw new Error("lost it"); }, nothingLeft).catch(() => {});
+    expect(end.leftCommands()).toEqual(["group 5 is stuck", "lost it"]);
   });
 });
 
@@ -99,13 +117,13 @@ describe("a call that a signal ends", () => {
     const { end, send, log } = call();
     const goesOn = (): void => { log.push("went on"); };
     void end.during({ ended: () => { log.push("outer duty"); } }, () =>
-      end.during({ ended: async (isLeft) => { await setImmediate(); log.push(`inner duty ${isLeft}`); } }, () =>
+      end.during({ ended: async () => { await setImmediate(); log.push("inner duty"); } }, () =>
         end.command(untilCancelled(log), nothingLeft))).finally(goesOn);
     await setImmediate();
     send("SIGTERM");
     send("SIGINT"); // An impatient second one.
     await setTimeout(60);
-    expect(log).toEqual(["cancelled", "command ended", "inner duty false", "outer duty", ENDED, "exit 143"]);
+    expect(log).toEqual(["cancelled", "command ended", "inner duty", "outer duty", ENDED, "exit 143"]);
   });
 
   it("starts no further command, and lets nothing go on that asks first", async () => {
@@ -113,9 +131,22 @@ describe("a call that a signal ends", () => {
     void end.during({ ended: () => {} }, () => setTimeout(1_000));
     send("SIGINT");
     void end.command(async () => { log.push("started"); }, nothingLeft).finally(() => { log.push("command returned"); });
-    void end.unlessEnding().then(() => { log.push("recorded"); });
+    void end.unlessEnding(() => 7).then(() => { log.push("recorded"); });
     await setTimeout(30);
     expect(log).toEqual([ENDED.replace("SIGTERM", "SIGINT"), "exit 130"]);
+  });
+
+  it.each([
+    ["shows", () => "what the same Ctrl-C broke"],
+    ["throws", () => { throw new Error("what the same Ctrl-C broke"); }],
+  ])("hands on nothing that an observation %s while the signal waits to be heard", async (_what, show) => {
+    const { end, send, log } = call();
+    void end.during({ ended: () => {} }, () => end.unlessEnding(() => {
+      globalThis.setImmediate(() => { send("SIGTERM"); });
+      return show();
+    }).finally(() => { log.push("went on"); }));
+    await setTimeout(30);
+    expect(log).toEqual([ENDED, "exit 143"]);
   });
 
   it("does not hand on what a command decided while the signal waited to be heard", async () => {
@@ -130,9 +161,9 @@ describe("a call that a signal ends", () => {
   it.each([
     ["says so", async () => "stuck", "group 5 is stuck"],
     ["throws", async () => { throw new Error("lost it"); }, "lost it"],
-  ])("tells its duties, and the operator, of a command that %s and may still run", async (_what, result, reason) => {
+  ])("lets its duties, and the operator, know of a command that %s and may still run", async (_what, result, reason) => {
     const { end, send, log } = call();
-    void end.during({ ended: (isLeft) => { log.push(`left ${isLeft}`); } }, () =>
+    void end.during({ ended: () => { log.push(`left: ${end.leftCommands().join()}`); } }, () =>
       end.command<string>(async ({ cancel }) => {
         await new Promise((resolve) => { cancel.addEventListener("abort", resolve); });
         return result();
@@ -140,8 +171,19 @@ describe("a call that a signal ends", () => {
     await setImmediate();
     send("SIGTERM");
     await setTimeout(30);
-    expect(log).toEqual(["left true",
-      `{"kind":"call-ended-by-signal","signal":"SIGTERM","note":"the command it was running decided nothing and may still run: ${reason}"}`, "exit 143"]);
+    expect(log).toEqual([`left: ${reason}`, endedWith(reason), "exit 143"]);
+  });
+
+  it("still tells of a command that settled before the signal, beside the one it cancels", async () => {
+    const { end, send, log } = call();
+    void end.during({ ended: () => { log.push(`left: ${end.leftCommands().join()}`); } }, async () => {
+      await end.command(async () => {}, () => "group 5 is stuck");
+      await end.command(untilCancelled(log), nothingLeft);
+    });
+    await setTimeout(30);
+    send("SIGTERM");
+    await setTimeout(60);
+    expect(log).toEqual(["cancelled", "command ended", "left: group 5 is stuck", endedWith("group 5 is stuck"), "exit 143"]);
   });
 
   it("says which duty failed, does the others, and still exits", async () => {

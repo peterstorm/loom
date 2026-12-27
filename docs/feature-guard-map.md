@@ -1079,7 +1079,7 @@ journalling once. Retired runs get `abandoned.json` — written once, deleting n
 deliberately not a program event. One engine call works on a run at a time: `call.json` names
 it, and a second is refused while its process runs, or a command it left behind
 (`orchestration/run-call.ts`, ADR-0201). A signal that ends a call ends its command first, and
-nothing of that command is recorded (`orchestration/call-end.ts`). Only `handlers/helpers/one-run-call.ts` makes the `Claimed` run the façade's operations work on.
+nothing of that command is recorded (`orchestration/call-end.ts`). While a command may still run, the record stays, however the call ended. Only `handlers/helpers/one-run-call.ts` makes the `Claimed` run the façade's operations work on.
 
 **Context Packets.** Content-addressed immutable collections: the packet file lists
 section identity (label, length, digest); section bytes live once in `blobs/<digest>`;
@@ -1784,7 +1784,7 @@ problem-report-brief.ts — what an implementation brief says of Problem Reports
 problem-report-collection.ts — how a settlement copies its attempt's reports from the ledger into the graph (ADR-0178) ·
 problem-report-record.ts — the stored report and its answer: the derived id and the State File parsers (ADR-0178) ·
 problem-report-state.ts — which reports are open, what answers one, which hold a Wave Gate, and the recovery status shows (ADR-0178) ·
-process-group-members.ts — whether a process group is still a command's own once its leader has ended (loom#279) ·
+process-group-members.ts — the number of a command's process group, and whether the group is still the command's own once its leader has ended (loom#279) ·
 project-command-environment.ts — the environment one project command runs under, as the harness set it ·
 provider-key.ts — which key Pi would send to a custom provider ·
 read-only-git.ts — which git invocations write nothing outside .git ·
@@ -1919,7 +1919,7 @@ mutation-run-steps, owner-mutation-workspace, test-collection-probe (the affecte
 skeleton-{materialization,observation,refresh,revision,writer},
 frozen-{path,surface}-observation, artifact-probe, spec-index-observation,
 context/stored-context-packets, context-reader-command, standalone-{panel-context,read-coverage-evidence},
-completion-check-runner, call-end (a signal ends the call and the command it runs), run-memory-watch (what a command holds, looked at while it runs), process-group-look (who is in a command's group), process-listing (every process, from /proc or ps), git-remediation, claude-run-authority,
+completion-check-runner, call-end (a signal ends the call and the command it runs), run-memory-watch (what a command holds, looked at while it runs), process-group-look (who is in a command's group), process-group-probe (whether a command's group is gone, and a signal to it), process-listing (every process, from /proc or ps), git-remediation, claude-run-authority,
 claude-transcript-file, distill-snapshot (git adapter), scope-tree-store (paths as a Git tree), main-tree-copy (a worktree holding what the main tree holds), attempt-base (what an attempt started from), attempt-installer (an attempt into the main tree), attempt-worktree (prepare and sweep), implementation-brief (shell),
 repository-leaf, session-run-bindings, wave-spec-check-documents,
 contract-{conformance-observation,stub-materialization}, remediation-candidate.
