@@ -490,7 +490,7 @@ describe("populateTaskGraph aggregate command", () => {
   });
 });
 
-describe("populateTaskGraph stores a Task's Type Reshapes (loom#375, ADR-0168)", () => {
+describe("populateTaskGraph stores a Task's Reshapes (loom#375, ADR-0168)", () => {
   const reshape = { type: "Kind", path: "src/T1.ts", change: "case" as const, waivers: [{ path: "src/log.ts", reason: "only prints it" }] };
   const stored = (reshaped: AuthoredTask["reshaped_types"]) => {
     const roster = parseAuthoredTaskRoster([{ ...authoredTask("T1", 1), reshaped_types: reshaped }]);

@@ -1178,8 +1178,8 @@ typed waiver (`pinning-tests.ts` over the shell's `pinning-test-scan`). Every Ta
 `deleted_files`, the declared paths it removes from the repository (`declared-deletions.ts`, ADR-0134), and `may_change_files`, the declared paths it may rightly leave unchanged, never all of them (`may-change-files.ts`, ADR-0174). Every
 Removal (a symbol or string literal in `removed_symbols`, or a Declared Deletion) holds every file that references
 it, in its own `file_list`, a pending dependency's (one that already ran answers nothing, ADR-0145), or declared deleted by a Task of its Wave or an earlier one; a named removal may waive a reference with a reason,
-a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). Every type a Task reshapes (`reshaped_types`: a new case, constructor component or required member) holds
-the files that depend on its shape in the Task's own `file_list`, declared deleted by a Task of its Wave or an earlier one, or in a typed waiver; a dependency answers nothing
+a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). Every type or function a Task reshapes (`reshaped_types`: a type's new case, constructor component or required member, or a function whose callers must change) holds
+the files that depend on that shape, or spell that function, in the Task's own `file_list`, declared deleted by a Task of its Wave or an earlier one, or in a typed waiver; a dependency answers nothing
 (`type-reshapes.ts` over the same scan, ADR-0168). Population stores the declaration, and registering the Task's first attempt
 judges it again over the files earlier Waves wrote (`reshape-start.ts`); its refusal carries the `rescope-task` command that answers it. `rescope-task` and `withdraw-task`
 apply the Removal rule to the graph they would write, refusing only what the edit introduces
@@ -1791,7 +1791,7 @@ reopen-scope-end.ts — a Task without its reopen scope and the Proof it then ow
 report-file-attribution.ts/report-run-root.ts — reported↔declared attribution; report root reading ·
 repository-path.ts — host-native path → canonical repo-relative ·
 request-attempt.ts — the Request Attempt Claim: which child answers one issued request attempt, and whether a spawn duplicates it (ADR-0119) ·
-reshape-start.ts — a Task's Type Reshapes judged again before its first attempt, and the `rescope-task` command a refusal carries (loom#375, ADR-0168) ·
+reshape-start.ts — a Task's Reshapes judged again before its first attempt, and the `rescope-task` command a refusal carries (loom#375, ADR-0168) ·
 requirement-coverage.ts — spec index × task claims join ·
 run-memory.ts — when an engine-run command is stopped for the machine's memory ·
 retired-wave-review-runs.ts — retired Wave review runs as protected provenance (ADR-0091) ·
@@ -1829,7 +1829,7 @@ task-* (artifact-expectation/attribution/dependencies/graph-population/id/implem
 test-evidence.ts/test-file-classification.ts — evidence precedence; the one test-file classifier: test, Test Support File or implementation (INV-2, ADR-0152) ·
 test-support-reach.ts — Test Support Files and the tests that reach them (#264, ADR-0111) ·
 tool-vocabulary.ts — tool and test-runner vocabulary (TEST_COMMAND_PATTERNS, FILE_MODIFYING_TOOLS, SUBAGENT_SPAWN_TOOLS) ·
-type-reshapes.ts — a type that gains a case, a constructor component or a required member travels with the files that depend on its shape (loom#375, ADR-0168) ·
+type-reshapes.ts — a type that gains a case, a constructor component or a required member, or a function whose callers must change, travels with the files that depend on it (loom#375, loom#530, ADR-0168) ·
 type-diagnostics.ts — compiler-in-the-loop advisory diagnostics ·
 unified-diff.ts — deterministic line-based diff ·
 user-decision.ts — the decision input `decide` reads ·

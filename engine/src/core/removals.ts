@@ -323,7 +323,7 @@ export function removalReadScope(roster: readonly Pick<RemovalTaskView, "removal
   return Object.freeze({ kind: "families", families: new Set(removals.map(({ path }) => referenceFamilyOf(path))) });
 }
 
-/** `scope` with the families of `paths` read too: what the types a roster reshapes add to its Removals' read. */
+/** `scope` with the families of `paths` read too: what the types and functions a roster reshapes add to its Removals' read. */
 export const readScopeWith = (scope: RemovalReadScope, paths: readonly string[]): RemovalReadScope =>
   scope.kind === "every-text-file" ? scope
     : Object.freeze({ kind: "families", families: new Set([...scope.families, ...paths.map(referenceFamilyOf)]) });

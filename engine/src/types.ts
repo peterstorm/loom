@@ -37,7 +37,7 @@ import type { MutationPolicy, OwnerObligation } from "./core/owner-verification/
 import type { SiblingEntryPoint } from "./core/sibling-entry-point";
 import type { InvariantId } from "./core/invariant-id";
 import type { TaskId } from "./core/task-id";
-import type { TypeReshape } from "./core/type-reshapes";
+import type { Reshape } from "./core/type-reshapes";
 import type { AdvisoryDisposition } from "./core/advisory-disposition-shape";
 import type { ProblemReportAnswer, ProblemReportHandover, ProblemReportRecord } from "./core/problem-report-record";
 import type { ProjectRelativePath } from "./core/phase-artifact-paths";
@@ -429,12 +429,12 @@ interface TaskCommonMetadataBase {
    */
   readonly may_change_files?: OrchestrationNonEmpty<string>;
   /**
-   * The Type Reshapes this Task declared (loom#375, ADR-0168), judged again
-   * before its first attempt. Non-empty when present; each `path` is in
-   * `file_list` (`parseStoredReshapedTypes` proves it on load). Absent is none,
+   * The Reshapes this Task declared, each a type or a function (loom#375,
+   * loom#530, ADR-0168), judged again before its first attempt. Non-empty when present; each `path` is in
+   * `file_list` (`parseStoredReshapes` proves it on load). Absent is none,
    * as on every graph stored before the field existed.
    */
-  readonly reshaped_types?: OrchestrationNonEmpty<TypeReshape>;
+  readonly reshaped_types?: OrchestrationNonEmpty<Reshape>;
   /** Test outcome + trust provenance; absent until an impl agent completes. */
   readonly test_result?: TaskTestResult;
   readonly test_evidence?: string;
@@ -1139,8 +1139,8 @@ export type TaskRescopedEdit = Readonly<{
    *  file-list order. Omitted, never empty, when none was (including audits
    *  written before this field existed). */
   deleted?: OrchestrationNonEmpty<string>;
-  /** Files newly waived for every type the Task reshapes (`--waive-file`, loom#375), in request
-   *  order. Omitted, never empty, when none was. */
+  /** Files newly waived for every type and function the Task reshapes (`--waive-file`,
+   *  loom#375), in request order. Omitted, never empty, when none was. */
   waived?: OrchestrationNonEmpty<string>;
   /** Paths newly declared May-Change Files (`--may-change-file`, loom#366), in file-list order.
    *  Omitted, never empty, when none was. */

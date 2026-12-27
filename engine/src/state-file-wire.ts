@@ -138,7 +138,7 @@ import { reopenedFindingName } from "./core/reopening-findings";
 import { parseDispositionCount } from "./core/disposition-count";
 import { classifyTaskFiles } from "./core/test-file-classification";
 import { parseDeclaredArtifactBaseline, type DeclaredArtifactBaseline } from "./core/artifact-baseline";
-import { parseStoredReshapedTypes } from "./core/type-reshapes";
+import { parseStoredReshapes } from "./core/type-reshapes";
 import { declaredAsGone, declaredDeletions, parseStoredDeletedFiles } from "./core/declared-deletions";
 import { parseStoredMayChangeFiles } from "./core/may-change-files";
 import {
@@ -2200,7 +2200,7 @@ function parseStoredString(raw: unknown, field: string, label: string): ParseRes
     : parseErr(`${label}: ${field} must be a string when present, got ${JSON.stringify(raw)}`);
 }
 
-/** A stored Task's names, Wave, dependencies and files, with its Declared Deletions, May-Change Files and Type Reshapes. */
+/** A stored Task's names, Wave, dependencies and files, with its Declared Deletions, May-Change Files and Reshapes. */
 type StoredTaskShape = Pick<Task,
   "description" | "agent" | "wave" | "depends_on" | "file_list" | "deleted_files" | "may_change_files" | "reshaped_types" | "files_modified">;
 
@@ -2224,7 +2224,7 @@ function parseStoredTaskShape(t: Readonly<Record<string, unknown>>, label: strin
   if (!deletedFiles.ok) return parseErr(deletedFiles.error);
   const mayChange = parseStoredMayChangeFiles(t.may_change_files, label, { fileList: fileList.value ?? [], deleted: deletedFiles.value ?? [] });
   if (!mayChange.ok) return parseErr(mayChange.error);
-  const reshapes = parseStoredReshapedTypes(t.reshaped_types, fileList.value ?? [], label);
+  const reshapes = parseStoredReshapes(t.reshaped_types, fileList.value ?? [], label);
   if (!reshapes.ok) return parseErr(reshapes.error);
   if (filesModified !== undefined && !isStringArray(filesModified)) {
     return parseErr(`${label}: files_modified must be an array of strings when present`);

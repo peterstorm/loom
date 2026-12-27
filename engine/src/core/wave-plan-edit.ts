@@ -68,7 +68,7 @@ export type TaskRescopedEditInput = Readonly<{
   sealed: readonly string[];
   /** Paths newly declared as Declared Deletions (ADR-0134); an added path may be one, a removed path may not. */
   deleted: readonly string[];
-  /** Files newly waived for every type the Task reshapes (ADR-0168); none is added by the same edit. */
+  /** Files newly waived for every type and function the Task reshapes (ADR-0168); none is added by the same edit. */
   waived: readonly string[];
   /** Paths newly declared May-Change Files (ADR-0174); an added path may be one, a removed or deleted path may not. */
   mayChange: readonly string[];
