@@ -25,7 +25,6 @@ import { OPERATOR_WALK_START, readShellOperator, splitCommandSegmentsWithOps, ty
 import { analyzeCommandHead, headBase, resolvedCommand, resolvedInterpreter, unquote, withoutDefinition, withoutQuotes } from "./shell-command-head";
 import { inlinePrograms, readInlinePrograms, receivedPrograms, SH_FAMILY_HEADS } from "./shell-inline-program";
 import { plainReading } from "./shell-line-lexer";
-import { CONTINUE, halt, scanUnquoted } from "./shell-quoting";
 import { OPAQUE_PART, renderWordParts } from "./shell-word-parts";
 
 /** A substitution's output as the code an interpreter receives shows it: the
@@ -498,6 +497,14 @@ function textReadsStdinViaSubstitution(text: string): boolean {
  */
 function commandsExecuteStdin(text: string, depth: number): StdinRun {
   if (depth > MAX_SUBSTITUTION_DEPTH) return SHELL_RUN; // recursion bound: fail closed
+  // A substitution inherits the stdin of the group, the program or the function it stands in (`{ echo $(sh); } <<E`).
+  // For a lone command it is not the here-document (`echo $(sh) <<E`), which this takes for one more run.
+  return scanSubstitutions(text, () => [OPAQUE_PART]).bodies.reduce<StdinRun>(
+    (run, body) => (run.kind === "shell" ? run : strongest(run, commandsExecuteStdin(body, depth + 1))), ownCommandsRun(text, depth));
+}
+
+/** The same for the commands of `text` itself, its substitutions aside. */
+function ownCommandsRun(text: string, depth: number): StdinRun {
   const commands = splitCommandSegmentsWithOps(text)
     .flatMap((s) => [...new Set([s.text, withoutDefinition(s.text)])])
     .filter((t) => t.trim() !== "");
@@ -515,19 +522,21 @@ function commandsExecuteStdin(text: string, depth: number): StdinRun {
       // `source`/`.` reading commands from a bound descriptor (`source
       // /dev/stdin` under a heredoc) read AND execute the body in one command,
       // so the pair's readsStdin/executesVar handshake never applies — it is a
-      // script feed on its own. (`eval` takes a string argument, not a file,
-      // and reaches stdin only through the substitution path handled above.)
+      // script feed on its own.
       if ((head === "source" || head === ".") && args.some((a) => isFdDevicePath(a))) {
         return SHELL_RUN;
       }
+      // The text `eval` is given is a program with that stdin (`eval 'sh' <<E`).
+      if (head === "eval") run = receivedPrograms(raw).reduce<StdinRun>((all, program) => strongest(all, programRun("sh", program, depth + 1)), run);
       executesVar = true; continue;
     }
     // The wrapper chain is unwrapped ONCE: the verdict and the INLINE program
     // checks both bind to the RESOLVED interpreter — a wrapper front
     // (`sudo bash -c 'sh'`, `env -S 'bash -c "sh"'`) must not hide the
     // interpreter the stdin actually reaches.
-    const resolved = resolvedCommand(analyzed);
-    if (resolved === null) continue;
+    const unwrapped = resolvedCommand(analyzed);
+    if (unwrapped === null) continue;
+    const resolved = { ...unwrapped, head: withoutQuotes(unwrapped.head) };
     const own = ownStdinRun(resolved);
     if (own === null) continue;
     // An interpreter whose own stdin is data may still run it through its inline program.
@@ -564,45 +573,32 @@ function programRun(head: string, program: string, depth: number): StdinRun {
   return plain.text === program ? written : strongest(written, commandsExecuteStdin(plain.text, depth));
 }
 
-/** Where the body of each function that a text defines opens, by the function's name; one may be defined twice. */
-type FunctionBodies = Readonly<{ text: string; opens: ReadonlyMap<string, readonly number[]> }>;
+/**
+ * What a text's functions may run of the stdin they are called with. Which commands a function reaches is not followed:
+ * its answer is that of every command of the text, its here-documents aside, and errs to the stronger run.
+ */
+type Functions = Readonly<{ names: ReadonlySet<string>; run: () => StdinRun }>;
 
-const NO_FUNCTIONS: FunctionBodies = Object.freeze({ text: "", opens: new Map() });
+const NO_FUNCTIONS: Functions = Object.freeze({ names: new Set<string>(), run: () => DATA_RUN });
 
-function functionBodies(text: string): FunctionBodies {
-  const opens = new Map<string, number[]>();
-  for (const found of text.matchAll(/(?:\bfunction[ \t]+([^\s(){}]+)(?:[ \t]*\([ \t]*\))?|(?<![^\s;&|(){}])([^\s;&|(){}<>'"$`]+)[ \t]*\([ \t]*\))\s*(?=[{(])/g)) {
-    const name = found[1] ?? found[2] ?? "";
-    opens.set(name, [...(opens.get(name) ?? []), found.index + found[0].length]);
-  }
-  return { text, opens };
+/** The name of a function where its definition opens, in one of two groups. */
+const DEFINED = /\bfunction[ \t]+([^\s(){}]+)|(?<![^\s;&|(){}'"])([^\s;&|(){}<>'"$`]+)[ \t]*\([ \t]*\)/g;
+
+function functionsOf(text: string): Functions {
+  const names = new Set([...text.matchAll(DEFINED)].map((found) => found[1] ?? found[2] ?? ""));
+  if (names.size === 0) return NO_FUNCTIONS;
+  let known: StdinRun | null = null;
+  return { names, run: () => (known ??= commandsExecuteStdin(splitCalling(text, NO_FUNCTIONS).stripped, 0)) };
 }
 
-/** The bodies of the functions that `reader` may call, and that those may, each without its own here-documents: a
- *  function's commands read the stdin it is called with. */
-function functionsCalled(reader: string, { text, opens }: FunctionBodies): readonly string[] {
-  if (opens.size === 0) return [];
-  const called = new Set<string>();
-  const texts = [withoutDefinition(reader)];
-  for (const commands of texts) {
-    for (const word of commands.split(/[\s;&|(){}<>'"\\]+/)) {
-      if (called.has(word)) continue;
-      called.add(word);
-      for (const open of opens.get(word) ?? []) texts.push(splitCalling(text.slice(open, bodyEnd(text, open)), NO_FUNCTIONS).stripped);
-    }
-  }
-  return texts.slice(1);
-}
-
-/** Just past the `}` or `)` that closes the one at `open`, or the text's end. */
-function bodyEnd(text: string, open: number): number {
-  const close = text[open] === "{" ? "}" : ")";
-  let depth = 0;
-  return scanUnquoted<number>(text, open, (char, index) => {
-    if (char === text[open]) depth++;
-    if (char === close) depth--;
-    return depth === 0 ? halt(index + 1) : CONTINUE;
-  }) ?? text.length;
+/** What the functions that `reader` may call run of its stdin: a shell, if one is among the words they are given
+ *  (`g() { "$@"; }; g sh`). */
+function functionsRun(reader: string, functions: Functions): StdinRun {
+  if (functions.names.size === 0) return DATA_RUN;
+  const commands = withoutDefinition(reader);
+  const words = [...commands.split(/[\s;&|(){}<>]+/).map(withoutQuotes), ...commands.split(/[\s;&|(){}<>'"\\]+/)];
+  if (!words.some((word) => functions.names.has(word))) return DATA_RUN;
+  return words.some((word) => SH_FAMILY_HEADS.has(headBase(word))) ? SHELL_RUN : functions.run();
 }
 
 /** Who runs the body of the here-document that opens at an index of its line. */
@@ -615,7 +611,7 @@ type FeedAt = (openerPos: number) => HeredocFeed;
  *  script), but compound internals never do (`{ cat << 'X'; } | bash` and
  *  `while read l; do eval \"$l\"; done << 'X'` still execute).
  *  Quote/substitution-aware so `echo "a|bash"` never classifies. */
-function heredocFeeds(line: string, functions: FunctionBodies): FeedAt {
+function heredocFeeds(line: string, functions: Functions): FeedAt {
   const groups = openerLineGroups(line);
   const known = new Map<OpenerGroup, HeredocFeed>();
   return (openerPos) => {
@@ -627,12 +623,28 @@ function heredocFeeds(line: string, functions: FunctionBodies): FeedAt {
   };
 }
 
-function groupFeed(reader: string, functions: FunctionBodies): HeredocFeed {
+function groupFeed(reader: string, functions: Functions): HeredocFeed {
   // Depth 0: the group slice is the TOP of the stdin-execution check —
   // pipe members share the body's fate, and recursion into inline `-c`
   // programs starts from here (see commandsExecuteStdin).
-  const run = commandsExecuteStdin([reader, ...functionsCalled(reader, functions)].join("\n"), 0);
+  const run = strongest(commandsExecuteStdin(reader, 0), functionsRun(reader, functions));
   return run.kind === "code" ? { ...run, reader: reader.trim() } : run;
+}
+
+const HEREDOC_OPERATORS = /(?<!<)<<(?!<)-?/g;
+
+/** The texts of `bodies` that hold a here-document, its lines as lines of the text itself: what they may print, or what
+ *  a shell they call may read. */
+export const heredocsAsLines = (bodies: readonly string[]): readonly string[] =>
+  bodies.flatMap((body) => {
+    const lines = body.replace(HEREDOC_OPERATORS, " ");
+    return lines === body ? [] : [lines];
+  });
+
+/** The same for those that call a function of `text` which hands its stdin to a shell (`g() { sh; }; echo $(g <<E…)`). */
+export function heredocsForFunctions(text: string, bodies: readonly string[]): readonly string[] {
+  const functions = functionsOf(text);
+  return heredocsAsLines(bodies.filter((body) => functionsRun(body, functions).kind === "shell"));
 }
 
 /**
@@ -657,10 +669,10 @@ function groupFeed(reader: string, functions: FunctionBodies): HeredocFeed {
  * `$(…)`/backtick, or an unclosed substitution inside an unquoted body) —
  * the caller fails closed on those exactly as flattenSubstitutions does.
  */
-export const splitHeredocs = (text: string): HeredocSplit => splitCalling(text, functionBodies(text));
+export const splitHeredocs = (text: string): HeredocSplit => splitCalling(text, functionsOf(text));
 
 /** The same for a text whose commands may call `functions`. */
-function splitCalling(text: string, functions: FunctionBodies): HeredocSplit {
+function splitCalling(text: string, functions: Functions): HeredocSplit {
   const n = text.length;
   const bodies: HeredocBody[] = [];
   let stripped = "";
@@ -713,7 +725,7 @@ function splitCalling(text: string, functions: FunctionBodies): HeredocSplit {
 /**
  * Every shell text a command runs, each with its here-documents taken out and
  * each substitution shown as its opaque output: the command, the here-document
- * bodies a shell reads, and the substitutions of all of those, to any depth,
+ * bodies a shell reads, itself or in a function of the text, and the substitutions of all of those, to any depth,
  * as written and in the plain spelling of each (ADR-0179). A program an
  * interpreter takes from its words (`bash -c '…'`, `eval '…'`, a here-string)
  * is not followed. It answers for a text that does not parse too, as far as its
@@ -750,7 +762,10 @@ function readOneText(text: string): Readonly<{ shown: string; nested: readonly s
   const scan = scanSubstitutions(stripped, () => [OPAQUE_PART]);
   return {
     shown: scan.unclosed ? stripped : scan.rebuilt,
-    nested: [...bodies.flatMap((body) => (body.kind === "shell" ? [body.text] : body.substitutions)), ...scan.bodies],
+    nested: [
+      ...bodies.flatMap((body) => (body.kind === "shell" ? [body.text] : body.substitutions)),
+      ...scan.bodies, ...heredocsForFunctions(stripped, scan.bodies),
+    ],
   };
 }
 

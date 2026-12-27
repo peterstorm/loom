@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { attestedBashRefusal, placeAttestedScope } from "../../src/core/attestation-writes";
+import { plainReading } from "../../src/core/shell-line-lexer";
 import { extractShellWriteTargets } from "../../src/core/shell-write-targets";
 import { subagentAuthorityBlock } from "../../src/handlers/pre-tool-use/guard-subagent-authority";
 import { attributeExit, classifyTestCommandDetailed } from "../../src/machine/extract-evidence";
@@ -60,6 +61,15 @@ const HIDING: readonly (readonly [name: string, line: (command: string) => strin
   ["a condition with no `;` before its `then`", (command) => `if [[ a ]] then ${command}; fi`],
   ["a subshell with none before its `then` and its `else`", (command) => `if (false) then (:) else ${command}; fi`],
   ["a loop's name with none before its `do`", (command) => `for x do ${command}; done`],
+  ["a group with none before the `then` of its `if`", (command) => `if { :; } then ${command}; fi`],
+  ["an `if` with none before the `then` of another", (command) => `if if :; then :; fi then ${command}; fi`],
+  ["a `case` with none before the `then` of an `if`", (command) => `if case x in x) ;; esac then ${command}; fi`],
+  ["a group with none before an `elif`", (command) => `if false; then { :; } elif { :; } then ${command}; fi`],
+  ["a condition with none before an `elif`", (command) => `if false; then [[ a ]] elif ${command}; then :; fi`],
+  ["a separator in what is a subscript only behind an assignment", (command) => `x=1 >f a[1;${command}; ]`],
+  ["the same where the redirect closes a descriptor", (command) => `x=1 >&- a[1;${command}; ]`],
+  ["the same behind an option that no `time` takes", (command) => `-- a[1;${command}; ]`],
+  ["a pipe in what is a condition only behind `time`", (command) => `-p [[ a =~ b|${command}; ]]`],
   ["a comment fused to a closed descriptor", (command) => `true >&-# it's\n${command}`],
   ["a here-document in what looks like arithmetic", (command) => `((: <<'E'\n${command}\nE\n) )`],
   // A here-document's delimiter ends where a word does, and holds what a word may.
@@ -79,6 +89,19 @@ const HIDING: readonly (readonly [name: string, line: (command: string) => strin
   ["the same after `function`", (command) => `function g { sh <<E\n${command}\nE\n}; g`],
   ["a call of a function whose shell reads its stdin", (command) => `g() { sh; }; g <<E\n${command}\nE`],
   ["the same through another function", (command) => `f() { sh; }\ng() {\n  f\n}\ng <<E\n${command}\nE`],
+  ["a call whose name is quoted in part", (command) => `run() { sh; }; r'un' <<E\n${command}\nE`],
+  ["a call whose name holds a backslash", (command) => `run() { sh; }; r\\un <<E\n${command}\nE`],
+  ["a function whose body is an `if`", (command) => `g() if sh; then :; fi; g <<E\n${command}\nE`],
+  ["a function with a `}` that closes nothing", (command) => `g() { echo }; sh; }; g <<E\n${command}\nE`],
+  ["a function that runs its arguments", (command) => `g() { "$@"; }; g sh <<E\n${command}\nE`],
+  ["a function that a substitution calls", (command) => `g() { sh; }; echo $(g <<'E'\n${command}\nE\n)`],
+  ["a function that a function's here-document stands beside", (command) => `g() { cat <<A\n}\nA\nsh\n}\ng <<E\n${command}\nE`],
+  ["a shell behind a wrapper, its name quoted in part", (command) => `env s'h' <<E\n${command}\nE`],
+  ["a shell in a substitution of a group", (command) => `{ echo $(sh); } <<E\n${command}\nE`],
+  ["the same in a program", (command) => `bash -c "echo \\$(sh)" <<E\n${command}\nE`],
+  ["the same in backticks in a function", (command) => `g() { echo \`sh\`; }; g <<E\n${command}\nE`],
+  ["a shell that a text for `eval` starts", (command) => `eval 'x=1; sh' <<E\n${command}\nE`],
+  ["a shell that a program in quotes names in quotes", (command) => `bash -c "\\"sh\\"" <<E\n${command}\nE`],
   ["a shell whose name is quoted in part", (command) => `s'h' <<E\n${command}\nE`],
   ["a shell whose descriptor closes before its here-document", (command) => `sh<&-<<E\n${command}\nE`],
   ["a quoted newline before a later command of the line", (command) => `cat <<E "a\nb"; ${command}\nx\nE`],
@@ -98,6 +121,69 @@ const HIDING: readonly (readonly [name: string, line: (command: string) => strin
 ];
 
 /** Text of a word that a scanner cut the command at: what the command names after it was no argument of it. */
+// A closing word that is an argument closes nothing.
+const ARGUMENTS = ["fi then cat", "} { cat", "done do cat", "]] else ls", "esac elif cat"] as const;
+
+describe("a word that closes a compound elsewhere, as an argument", () => {
+  it.each(ARGUMENTS)("does not cut the command: %s", (words) => {
+    const line = `# it's\nrm -f ${words} `;
+    expect(guardDecision(`${line}${GUARDED}`)).toBe("block");
+    expect(authority(`${line}${PROTECTED}`)).not.toBeNull();
+    expect(extractShellWriteTargets(`# it's\ntee ${words} a.ts`)).toContain("a.ts");
+  });
+
+  it.each(["echo fi then", "echo done do"])("refuses nothing that only reads: %s", (words) => {
+    expect(authority(`${words} ${PROTECTED}`)).toBeNull();
+  });
+});
+
+describe("a shell that goes on after a line with a syntax error", () => {
+  it.each([["an array where none may stand", "echo a=(x"], ["a group with no extended globs", "echo x@(x"]])("runs what follows %s", (_name, bad) => {
+    const line = (command: string): string => `bash --norc -i <<'Q'\n# it's\n${bad}\n${command}\n)\nQ`;
+    expect(guardDecision(line(`rm ${GUARDED}`))).toBe("block");
+    expect(authority(line(`rm ${PROTECTED}`))).not.toBeNull();
+  });
+});
+
+describe("a substitution that only the shell receiving its program runs", () => {
+  it.each([
+    ["bash -c", (command: string) => `bash -c "echo \\$(${command})"`],
+    ["eval", (command: string) => `eval "echo \\$(${command})"`],
+    ["a here-string", (command: string) => `bash <<< "echo \\$(${command})"`],
+    ["xargs", (command: string) => `echo x | xargs bash -c "echo \\$(${command})"`],
+    ["find", (command: string) => `find . -exec bash -c "echo \\$(${command})" \\;`],
+  ])("is judged: %s", (_name, line) => {
+    expect(authority(line(`rm ${PROTECTED}`))).not.toBeNull();
+    expect(authority(line("ls src"))).toBeNull();
+  });
+
+  // `./x\;cat` is one name to the shell that receives it: a program nobody knows, given the path.
+  it.each([
+    ["bash -c", (program: string) => `bash -c "${program}"`],
+    ["xargs", (program: string) => `echo x | xargs bash -c "${program}"`], ["find", (program: string) => `find . -exec bash -c "${program}" \\;`],
+  ])("as is a name with an escaped separator: %s", (_name, line) => {
+    expect(authority(line(`./x\\\\;cat ${PROTECTED}`))).not.toBeNull();
+    expect(authority(line(`./x;cat ${PROTECTED}`))).toBeNull();
+  });
+
+  it("as is a path that the quotes of a here-string's program split", () => {
+    expect(authority(`bash <<< "rm ${PROTECTED.replace("/dir", '/d\\"\\"ir')}"`)).not.toBeNull();
+  });
+});
+
+describe("a program that a here-document in a substitution prints", () => {
+  it.each([
+    ["behind another command", (body: string) => `bash -c "true; $(cat <<'E'\n${body}\nE\n)"`],
+    ["before one", (body: string) => `bash -c "$(cat <<'E'\n${body}\nE\n); true"`],
+    ["behind another", (body: string) => `bash -c "$(cat <<'A'\ntrue;\nA\n)$(cat <<'E'\n${body}\nE\n)"`],
+    ["on a later line of it", (body: string) => `eval "$(true\ncat - <<E\n${body}\nE\n)"`],
+    ["for a shell that `xargs` starts", (body: string) => `echo | xargs bash -c "$(cat <<'E'\n${body}\nE\n)"`],
+  ])("is judged %s", (_name, line) => {
+    expect(authority(line(`rm ${PROTECTED}`))).not.toBeNull();
+    expect(authority(line("ls src"))).toBeNull();
+  });
+});
+
 const CUTTING = [
   "${x:- #}", "${x- #}", "${x:-'a' #}", "${x:-\n#}", "a\\ #b", "\\ #", "a\r#", "a\u00a0#", "${x:-;cat }", "${x:-a & echo }", "${x:-a\ncat }", "${x%; cat }",
   "${x:1 && cat }", "$[1 && cat ]", "@(a; cat )", "\"${x:-\"a; cat \"}\"", "\"${x:-\"a\ncat \"}\"", "\"${x:-\"a #\"}\"",
@@ -229,7 +315,10 @@ describe("single quotes that keep a substitution from running", () => {
   });
 });
 
-describe.each(HIDING)("a command after %s", (_name, line) => {
+// A comment's quote blinds the guards' grammar to the rest of the text: then the plain spelling judges alone.
+const ALONE = HIDING.map(([name, line]) => [`${name}, its plain spelling alone`, (command: string) => `# it's\n${line(command)}`] as const);
+
+describe.each([...HIDING, ...ALONE])("a command after %s", (_name, line) => {
   it("is refused by the subagent authority guard, on both harnesses", () => {
     expect(authority(line("loom helper orchestration start --run r"))).toContain("orchestration");
     expect(authority(line("rm -rf /protected/dir/x"))).not.toBeNull();
@@ -242,11 +331,18 @@ describe.each(HIDING)("a command after %s", (_name, line) => {
   it("is refused to an attesting attempt", () => {
     expect(attesting(line("rm src/a.ts"))).not.toBeNull();
   });
+});
 
-  it("mints its write", () => {
-    expect(extractShellWriteTargets(line("echo x > a.ts"))).toContain("a.ts");
-    expect(extractShellWriteTargets(line("tee a.ts"))).toContain("a.ts");
-    expect(extractShellWriteTargets(line("cp b.ts a.ts"))).toContain("a.ts");
+describe("a write after an array that bash rejects", () => {
+  it.each(["a=(|", "a=(&", "echo a=(x"])("is minted: %s", (array) => {
+    expect(extractShellWriteTargets(`# it's\n${array}\ntee a.ts`)).toContain("a.ts");
+  });
+});
+
+// Of unreadable text the recorder may miss a write (ADR-0179).
+describe.each([...HIDING, ...ALONE.filter(([, line]) => plainReading(line("x")).kind === "readable")])("a write after %s", (_name, line) => {
+  it.each(["echo x > a.ts", "tee a.ts", "cp b.ts a.ts"])("is minted: %s", (command) => {
+    expect(extractShellWriteTargets(line(command))).toContain("a.ts");
   });
 });
 

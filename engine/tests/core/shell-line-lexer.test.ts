@@ -365,6 +365,7 @@ describe("what the guards' grammar reads otherwise", () => {
     expect(spelled("a 2>&-#x'\nb")).toBe("a 2>&-    \nb");
     expect(spelled(">&-ls <&-")).toBe(">&- ls  0>&- ");
     expect(spelled("ls 3<&4 <&5")).toBe("ls 3>&4  0>&5");
+    expect(spelled("ls <&3- a <&3-a")).toBe("ls  0>&3  a  0>&3-a");
     expect(spelled("ls &># it's\nls")).toBe("ls &>      \nls");
   });
 
@@ -421,6 +422,7 @@ describe("text the walk calls unclosed, so a guard refuses it", () => {
     ["the same written in an ANSI-C word", "echo $(( $'\\x24(rm x)' ))"],
     ["the same in an assignment's subscript", "a['$(rm x)']=1"],
     ["the same in an array's", "a=(['$(rm x)']=1)"],
+    ["a here-document whose line ends in an array: bash loses its delimiter", "cat <<E; a=(1\nx\nE\n2)\nrm x"],
     ["the same in an expansion's subscript", "echo ${a['$(rm x)']}"],
     ["the same in that of an indirection, and past it", "echo ${!a['$(rm x)']}"],
     ["the same in an offset", "echo ${a:'$(rm x)'}"],

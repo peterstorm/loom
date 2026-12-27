@@ -24,9 +24,9 @@
  *    expansion, a pattern, a subscript or arithmetic is escaped, and so is a `#`
  *    that opens no comment after a blank (`${x:- #}`, `a\ #b`); a newline there, or
  *    in `a=(…)`, is a blank;
- *  - a `then`, `do`, `else` or `{` right after a compound (`for ((;;)) do`) has a
- *    `;` before it;
- *  - `<&` is `0>&`, and a blank follows `>&-`;
+ *  - a `then`, `do`, `else`, `elif` or `{` right after a compound (`for ((;;)) do`)
+ *    has a `;` before it;
+ *  - `<&` is `0>&`, `<&3-` is `0>&3`, and a blank follows `>&-`;
  *  - a here-document has a delimiter of one plain word, alone on the body's last
  *    line; inside a substitution, its body pairs up its quotes and parentheses;
  *  - the line that opens one holds no other newline: a quoted one is `$'\n'`, and
@@ -129,7 +129,8 @@ type HeredocOperator = Readonly<{
  * escaped `|` is no operator of arithmetic any more.
  * `unreadable` when bash may not parse the text as this walk did: a
  * substitution, an expansion or a condition never closes, or closes on a
- * here-document bash versions read differently; an array holds an operator;
+ * here-document bash versions read differently; an array holds an operator, or
+ * stands where bash takes none; a group of a pattern spans lines;
  * arithmetic quotes a substitution; a `$((` ends in two places; a `<<` has no
  * word; what may be a comment, or may be text, opens something its line does
  * not close; or the text nests too deep. No quote, comment or here-document in
@@ -144,7 +145,10 @@ export type PlainReading =
 /**
  * Where the next word stands:
  *  - `command` — it may be a command or a reserved word;
- *  - `assigned` — it may be a command, but follows an assignment or a redirect;
+ *  - `assigned`, `led` — it may be a command, but follows an assignment, or a
+ *    redirect that led the command;
+ *  - `trailing` — it follows a redirect behind an assignment: one more may
+ *    follow, in which bash reads no subscript and no array (`x=1 >f a[1;cmd ]`);
  *  - `argument`;
  *  - `name`, `named` — it names a function or coprocess, or follows that name
  *    (and may open its body);
@@ -153,7 +157,7 @@ export type PlainReading =
  *  - `case-word`, `case-in`, `pattern`, `in-pattern` — the word of a `case`, its
  *    `in`, the first word of a pattern (or `esac`), or the rest of one.
  */
-type Position = "command" | "assigned" | "argument" | "name" | "named" | "variable" | "loop" | "case-word" | "case-in" | "pattern" | "in-pattern";
+type Position = "command" | "assigned" | "led" | "trailing" | "argument" | "name" | "named" | "variable" | "loop" | "case-word" | "case-in" | "pattern" | "in-pattern";
 
 /** What command text the walk is in: the whole text's, `$(…)` or `<(…)`,
  *  `${ …; }`, a subshell, or `a=(…)`. */
@@ -202,6 +206,8 @@ type CommandFrame = {
   previousWord: string;
   /** The command is `let`, whose words are arithmetic once their quotes are gone. */
   evaluates: boolean;
+  /** The command is a builtin that takes assignments for arguments (`declare a=(1)`). */
+  declares: boolean;
   /** The next word is a redirect's operand. */
   redirected: boolean;
   /** A compound command has just closed: a `then` or `do` may follow with no `;` before it. */
@@ -291,7 +297,7 @@ const patternGroup = (): PairFrame => pair("group", "(", ")");
 type FrameContext = Pick<CommandFrame, "opener" | "nested" | "doubt" | "line" | "condition" | "position">;
 
 const commandFrame = (shape: CommandShape, context: FrameContext): CommandFrame =>
-  ({ kind: "command", shape, ...context, wordFrom: null, previousWord: "", evaluates: false, redirected: false, closed: false, cases: 0, groups: 0 });
+  ({ kind: "command", shape, ...context, wordFrom: null, previousWord: "", evaluates: false, declares: false, redirected: false, closed: false, cases: 0, groups: 0 });
 
 const wholeLine = (): CommandFrame =>
   commandFrame("line", { opener: 0, nested: false, doubt: "none", line: newLine(0), condition: false, position: "command" });
@@ -328,18 +334,23 @@ function isPlain(frame: Frame): boolean {
 
 /** Reserved words the next word is still read as a command or a reserved word after. */
 const COMMAND_FOLLOWS: ReadonlySet<string> =
-  new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "-p", "--", "fi", "done", "esac", "}"]);
-/** Words that close a compound, and those that open the next list of commands of one. */
-const CLOSES_COMPOUND: ReadonlySet<string> = new Set(["]]", "}", "fi", "done", "esac"]);
+  new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "fi", "done", "esac", "}"]);
+/** Options of `time`, which a command follows too; anywhere else they are a command's name. */
+const TIME_OPTIONS: ReadonlySet<string> = new Set(["-p", "--"]);
+/** Builtins whose arguments bash reads as assignments. */
+const DECLARES: ReadonlySet<string> = new Set(["declare", "typeset", "local", "export", "readonly", "alias"]);
+/** Words that open the next list of commands of a compound. */
 const OPENS_LIST: ReadonlySet<string> = new Set(["then", "do", "else", "elif", "{"]);
 /** Loops that take a name before their `in` or `do`. */
 const NAMES_A_VARIABLE: ReadonlySet<string> = new Set(["for", "select"]);
 /** Where a `(` may start a subshell. */
 const SUBSHELL_AT: ReadonlySet<Position> = new Set<Position>(["command", "named"]);
+/** Where bash reads an assignment with its subscript or its array. */
+const ASSIGNS_AT: ReadonlySet<Position> = new Set<Position>(["command", "assigned", "led"]);
 /** Where a reserved word may open a compound. */
 const RESERVED_AT: ReadonlySet<Position> = new Set<Position>(["command", "name", "named", "loop"]);
 /** Words that end at a `(` fused to them; `(` after any other word is part of it. */
-const ENDS_AT_PAREN: ReadonlySet<string> = new Set([...COMMAND_FOLLOWS, "for"]);
+const ENDS_AT_PAREN: ReadonlySet<string> = new Set([...COMMAND_FOLLOWS, ...TIME_OPTIONS, "for"]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^]*\])?\+?=/;
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** A word a redirect directly after it takes as its descriptor. */
@@ -489,6 +500,9 @@ function spellsHeld(walk: Walk, i: number): boolean {
   const char = text.charAt(i);
   const quoted = betweenDoubleQuotes(stack);
   if (char === "\n") {
+    const frame = stack.at(-1);
+    // Without extended globs a group is a syntax error, past which an interactive shell goes on with the next line.
+    if (frame?.kind === "pair" && frame.holds === "group") walk.unclosed = true;
     if (quoted) breaksLine(walk, i, " ");
     else respell(walk, i, i + 1, " ");
     return true;
@@ -810,8 +824,10 @@ const openingNothing = (text: string): string =>
 /** The next word may be a command (inside `[[ … ]]` none is). */
 function startCommand(frame: CommandFrame): void {
   frame.evaluates = false;
+  frame.declares = false;
   frame.redirected = false;
   frame.closed = false;
+  frame.previousWord = "";
   if (!frame.condition) frame.position = "command";
 }
 
@@ -828,9 +844,10 @@ function endWord(walk: Walk, frame: CommandFrame, end: number): void {
   if (frame.position === "pattern" && word !== "esac") respell(walk, start, start, "(");
   if (frame.redirected) {
     frame.redirected = false;
-    if (frame.position === "command") frame.position = "assigned";
+    frame.position = afterRedirect(frame.position);
     return;
   }
+  const before = frame.previousWord;
   frame.previousWord = word;
   if (frame.condition) {
     frame.condition = word !== "]]";
@@ -839,16 +856,25 @@ function endWord(walk: Walk, frame: CommandFrame, end: number): void {
   }
   // `builtin let` and `\let` are `let` too; an argument spelled like it costs nothing.
   if (word.replace(/['"\\]/g, "") === "let") frame.evaluates = true;
+  if (DECLARES.has(word) && mayAssign(frame)) frame.declares = true;
   if (RESERVED_AT.has(frame.position)) countCompound(frame, word);
-  if (word === "esac" && (frame.position === "command" || frame.position === "pattern") && frame.cases > 0) frame.cases--;
-  frame.position = positionAfter(frame.position, word);
-  frame.closed = CLOSES_COMPOUND.has(word);
+  const reserved = frame.position === "command" || (frame.position === "pattern" && word === "esac");
+  if (reserved && word === "esac" && frame.cases > 0) frame.cases--;
+  frame.position = positionAfter(frame.position, word, before);
+  // The guards' grammar steps over a `}`, a `done` and an `esac` by itself.
+  frame.closed = reserved && word === "fi";
 }
 
 /** A compound command ends: a word that opens a list, or an operator, comes next. */
 function endCompound(frame: CommandFrame): void {
   startCommand(frame);
   frame.closed = !frame.condition;
+}
+
+/** Where the word after a redirect stands that itself stood at `position`. */
+function afterRedirect(position: Position): Position {
+  if (position === "command") return "led";
+  return position === "assigned" ? "trailing" : position;
 }
 
 /** Open or close the compound that `word` does where a command may start. */
@@ -858,20 +884,23 @@ function countCompound(frame: CommandFrame, word: string): void {
   if (word === "case") frame.cases++;
 }
 
-/** Where the word after `word`, itself at `position`, stands. */
-function positionAfter(position: Position, word: string): Position {
+/** Where the word after `word`, itself at `position` and behind `before`, stands. */
+function positionAfter(position: Position, word: string, before: string): Position {
   switch (position) {
     case "command":
     case "name":
     case "named":
       if (word === "case") return "case-word";
       if (NAMES_A_VARIABLE.has(word)) return "variable";
-      if (COMMAND_FOLLOWS.has(word)) return "command";
+      if (COMMAND_FOLLOWS.has(word) || (TIME_OPTIONS.has(word) && (before === "time" || TIME_OPTIONS.has(before)))) return "command";
       if (position !== "command") return position === "name" ? "named" : "argument";
       if (word === "function" || word === "coproc") return "name";
       return ASSIGNMENT.test(word) ? "assigned" : "argument";
     case "assigned":
+    case "led":
       return ASSIGNMENT.test(word) ? "assigned" : "argument";
+    case "trailing":
+      return ASSIGNMENT.test(word) ? "trailing" : "argument";
     case "variable":
       return "loop";
     case "loop":
@@ -930,11 +959,16 @@ function runsQuotedSubscript({ text, work }: Walk, wordFrom: number, { start, en
 
 /** Does the `[` at `i` open an assignment's subscript: `a[…]` where a command
  *  or assignment may stand, or `[…]=` inside `a=(…)`? */
-function opensSubscript({ text }: Walk, frame: CommandFrame, i: number): boolean {
+function opensSubscript(walk: Walk, frame: CommandFrame, i: number): boolean {
   if (frame.wordFrom === null) return frame.shape === "array";
-  const mayAssign = frame.position === "command" || frame.position === "assigned";
-  return mayAssign && !frame.condition && !frame.redirected && NAME.test(text.slice(frame.wordFrom, i));
+  return mayAssign(frame) && NAME.test(walk.text.slice(frame.wordFrom, i));
 }
+
+/** Does bash read a subscript or an array in the word at hand, as in an assignment? */
+const mayAssign = ({ position, condition, redirected }: CommandFrame): boolean =>
+  !condition && !redirected && ASSIGNS_AT.has(position);
+
+const MOVED_DESCRIPTOR = /<&\d+-(?![^\s;&|<>()])/y;
 
 /** The redirect operator at `i`: past it, and past a here-document's delimiter word. */
 function redirect(walk: Walk, frame: CommandFrame, i: number): number {
@@ -949,10 +983,14 @@ function redirect(walk: Walk, frame: CommandFrame, i: number): number {
   }
   // `<&` is `0>&`, and the guards' grammar knows the `&` of the second for no operator.
   if (text.startsWith("<&", i)) respell(walk, i, i + 1, described ? ">" : " 0>");
+  // `<&3-` moves a descriptor; the guards' grammar takes `3-` for a file.
+  MOVED_DESCRIPTOR.lastIndex = i;
+  const moved = MOVED_DESCRIPTOR.exec(text);
+  if (moved !== null) respell(walk, i + moved[0].length - 1, i + moved[0].length, " ");
   if (/^[<>]&-/.test(text.slice(i, i + 3))) {
     // Closing a descriptor is all of a redirect: a word or a comment may follow at once.
     respell(walk, i + 3, i + 3, " ");
-    if (frame.position === "command") frame.position = "assigned";
+    frame.position = afterRedirect(frame.position);
     return i + 3;
   }
   frame.redirected = true;
@@ -1004,7 +1042,10 @@ function parenInWord(walk: Walk, frame: CommandFrame, word: string, i: number): 
     startCommand(frame);
     return close + 1;
   }
-  walk.stack.push(word.endsWith("=") ? arrayOf(frame, i) : patternGroup());
+  const array = word.endsWith("=");
+  // Anywhere else it is a syntax error, past which an interactive shell goes on with the next line.
+  if (array && !mayAssign(frame) && !frame.declares) walk.unclosed = true;
+  walk.stack.push(array ? arrayOf(frame, i) : patternGroup());
   return i + 1;
 }
 
@@ -1048,9 +1089,12 @@ function newline(walk: Walk, frame: CommandFrame, i: number): number {
   endWord(walk, frame, i);
   if (frame.position !== "case-in" && frame.position !== "pattern") startCommand(frame);
   const { line } = frame;
-  if (frame.shape === "array" && line.pending.length === 0) {
-    // One command, whose line goes on: what follows is no command of its own.
-    respell(walk, i, i + 1, " ");
+  if (frame.shape === "array") {
+    // One command, whose line goes on: what follows is no command of its own. Bash loses the delimiter of a
+    // here-document that waits for its body here, and reads who knows how much for it.
+    if (line.pending.length > 0) walk.unclosed = true;
+    // After a syntax error bash drops the line and runs the next.
+    if (!walk.unclosed) respell(walk, i, i + 1, " ");
     return i + 1;
   }
   const next = line.pending.length === 0 ? i + 1 : readBodies(walk, frame, i);

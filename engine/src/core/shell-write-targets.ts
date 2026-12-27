@@ -41,13 +41,11 @@ function wordsBeforeRedirect(segment: string): string[] {
  * wrappers (`do tee f`, `(cp a b)`, `sudo tee f`, `g() { tee f`).
  */
 function commandsOf(segment: string): readonly (readonly string[])[] {
-  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
+  const analyzed = analyzeCommandHead(withoutDefinition(segment), "as-bash-splits");
   const command = analyzed === null ? null : resolvedCommand(analyzed) ?? analyzed;
-  const body = withoutDefinition(segment);
   return [
     wordsBeforeRedirect(stripEnvPrefix(segment.trim())),
     ...(command === null ? [] : [[command.head, ...command.args].map(withoutQuotes)]),
-    ...(body === segment ? [] : commandsOf(body)),
   ];
 }
 
@@ -185,7 +183,7 @@ function normalizeAbsolute(path: string): string {
 /**
  * Every file path a Bash command line writes, as far as its text names it:
  * redirections (`>`, `>>`, `>|`, `&>`, `n>`, `n>>`, `<>`, `>&file`), `tee` targets, and the
- * destinations of a literal `mv`, `git mv` or `cp` — quote-aware and
+ * destinations of a `mv`, `git mv` or `cp` — quote-aware and
  * unquoted, per segment, comments stripped. These mint FileWrite evidence so
  * a report artifact STAGED via Bash (`cat > /tmp/r.json <<EOF …`,
  * `cp staged.json r.json`) is visible to the agent-authored-artifact veto
@@ -201,9 +199,10 @@ function normalizeAbsolute(path: string): string {
  * is not a file and is never a target.
  *
  * Under-minting is the other direction, and it is not closed: only these
- * literal forms are read. A file created by any other command (`ln`,
- * `install`, `rsync`, `tar -x`, `sed -i`, `dd of=`, an interpreter) or by a
- * wrapped head (`sudo cp`, `env cp`, `command mv`) mints nothing. That is the
+ * forms are read, behind syntax and wrappers too (`do tee f`, `sudo cp a b`). A
+ * file created by any other command (`ln`, `install`, `rsync`, `tar -x`,
+ * `sed -i`, `dd of=`, an interpreter) or by the program of a `bash -c`, an
+ * `eval` or `xargs` mints nothing. That is the
  * logged-facts-only limit of the veto, I6 and I7 that `machines/README.md`
  * documents: such a write is invisible to all three.
  */

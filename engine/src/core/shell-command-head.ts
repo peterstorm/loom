@@ -308,8 +308,8 @@ export function withoutReservedWords(segment: string): string {
   }
 }
 
-/** What opens a function's definition, up to its body: `g() `, `function g `. */
-const DEFINITION = /^\s*(?:function\s+[^\s(){}]+(?:\s*\(\s*\))?|[^\s(){}]+\s*\(\s*\))\s*/;
+/** What opens the definition of a function, or of one in another, up to its body: `g() `, `function g `. */
+const DEFINITION = /^\s*(?:(?:function\s+[^\s(){}]+(?:\s*\(\s*\))?|[^\s(){}]+\s*\(\s*\))\s*)+/;
 
 /** `segment` without the definition its command opens: `g() { sh` runs `sh` when it is called. */
 export const withoutDefinition = (segment: string): string => segment.replace(DEFINITION, "");

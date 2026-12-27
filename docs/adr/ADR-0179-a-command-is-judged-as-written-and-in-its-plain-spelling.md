@@ -46,10 +46,11 @@ either is refused.**
 - It is asked wherever a whole text enters a guard: a command, a here-document's body a shell reads, a substitution's
   body, the program of a `bash -c`, an `eval`. A piece cut from a line is never respelled.
 - **A program is read as its shell receives it** (`receivedPrograms`): `bash -c "echo \"it's\"; …"` hands on
-  `echo "it's"; …`. It was read with the inner backslashes still there. The text that `cat` of a quoted here-document
-  prints for such a program is read too.
+  `echo "it's"; …`. It was read with the inner backslashes still there. A here-document inside a substitution of such a
+  program is read as commands too: it may be what the substitution prints.
 - **A here-document is read by whatever its command runs**, a function that the text defines included
-  (`g() { sh; }; g <<E`).
+  (`g() { sh; }; g <<E`). Which commands a function reaches is not followed: a call of one is taken to run whatever any
+  command of the text would.
 - **A comment wrongly seen hides every command after it on its line, so one is blanked only where the walk is certain.**
   Everything open around it is plain command text: a line, a substitution, a subshell, a group, a loop, an `if`.
   Elsewhere (a condition, an array, a `case`, an expansion, what bash may read otherwise) its words stay and are judged,
@@ -59,7 +60,7 @@ either is refused.**
   them blanks. Both guards search the same ones, and refuse a name they protect anywhere in them. An unreadable
   program inside a readable line does its worst: it reads its stdin as commands, and rebinds every name.
 - What a reading costs is bounded by the length of the text: 200 levels of nesting, 64 steps a character. Text past
-  either bound is unreadable. The recorder reads every text a command runs, up to 64 times the command's length; past
+  either bound is unreadable. The recorder reads the command, its substitutions and the here-documents a shell reads, up to 64 times the command's length; past
   that it takes the texts still waiting as they are written.
 
 **The recorders use the two readings each in its own safe direction.** `extractShellWriteTargets` records a write that
@@ -78,8 +79,8 @@ expansion may drop the text a command ran inside it (`: ${x:?$(rm …)}`).
 ## Consequences
 
 **Positive:**
-- Nothing the guards refused is allowed. Over about 224,000 real commands neither guard allowed one it had refused. The
-  state-file guard refuses 5 more and the authority guard 21 more: commands a comment or a continued line had hidden,
+- Nothing the guards refused is allowed. Over about 195,000 real commands neither guard allowed one it had refused. The
+  state-file guard refuses 3 more and the authority guard 17 more: commands a comment or a continued line had hidden,
   and commands bash rejects or reads otherwise than their author meant (backticks between double quotes).
 - `tests/core/shell-line-lexer.differential.test.ts` holds the readings to real bash: over generated lines, no command
   bash traces is hidden from the state-file guard, the authority guard or the write recorder, by its name or by what it
@@ -91,9 +92,11 @@ expansion may drop the text a command ran inside it (`: ${x:?$(rm …)}`).
   apostrophe in a comment.
 - Some valid but rare text is refused when it names a protected path: an operator or an extended glob in an array, a
   here-document closed on its opener's line inside `$(…)`, a substitution in single quotes in arithmetic, a process
-  substitution in `"${x-<(…)}"`, a here-document in a `((` that opens a subshell.
+  substitution's `<(` anywhere in a quoted `${…}`, an array where bash takes none, a here-document in a `((` that opens a subshell.
 
 **Known gaps (not addressed):**
+- A here-document read through another descriptor (`exec 3<<E; sh <&3`), or by an `alias` of a shell.
+- `extractShellWriteTargets` does not read the program of a `bash -c`, an `eval` or `xargs`.
 - A variable that holds `..` or part of a name. The state-file guard reads words as written, without values.
 - `extractShellWriteTargets` returns a list of paths, and has no way to say that the writes of a command are unknown. For
   unreadable text the list may miss one, as it does for `sed -i` or an interpreter.

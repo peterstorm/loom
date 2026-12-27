@@ -141,7 +141,7 @@ import { match, P } from "ts-pattern";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
 import { expandedPatterns } from "./code-pattern-expanders";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
-import { staticHeredocCat, substitutionViews } from "./shell-substitution";
+import { substitutionViews } from "./shell-substitution";
 import { stripComment, type SegmentOp } from "./shell-command";
 import { plainReading, type PlainReading } from "./shell-line-lexer";
 import {
@@ -181,6 +181,8 @@ import {
 import {
   MAX_SUBSTITUTION_DEPTH,
   readsProgramFromStdin,
+  heredocsAsLines,
+  heredocsForFunctions,
   splitHeredocs,
   type HeredocBody,
   type HeredocCode,
@@ -202,7 +204,7 @@ import {
 } from "./shell-match-views";
 import {
   displayFields,
-  KNOWN_WORD_PART,
+  holdsAnyTag,
   literalFields,
   literalText,
   tagMeaning,
@@ -1776,7 +1778,8 @@ function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
   // known view — a substitution's output never cuts a line.
   const views = substitutionViews(heredocs.stripped);
   const deeper = (program: string): ParsedLine => parse(program, depth + 1);
-  const literals = views.bodies.flatMap((body) => staticHeredocCat(`${body})`, 0)?.literal ?? []);
+  // What a substitution may print for a program to be.
+  const printed = heredocsAsLines(views.bodies);
   return {
     kind: "parsed",
     text,
@@ -1785,6 +1788,7 @@ function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
     nested: [
       ...heredocs.bodies.flatMap((body) => (body.kind === "shell" ? [body.text] : body.substitutions)),
       ...views.bodies,
+      ...heredocsForFunctions(heredocs.stripped, views.bodies),
     ].map(deeper),
     code: heredocs.bodies.filter(isHeredocCode),
     unparseable: heredocs.unparseable || views.unclosed,
@@ -1794,7 +1798,9 @@ function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
       return viewed.map(({ text: segment, known, opBefore, opAfter }, index): SegmentSite => {
         const command = segmentCommand(segment);
         const executed = executedPrograms(command.head, command.args);
-        const programs = new Set([...executed.programs, ...receivedPrograms(segment), ...quotedCommands(segment), ...(runsKnownWord(known, command.head) ? literals : [])]);
+        const programs = new Set([...executed.programs, ...receivedPrograms(segment), ...quotedCommands(segment)]);
+        const given = SH_FAMILY_HEADS.has(command.head) ? hereStrings(segment) : [];
+        if ([...programs, ...given].some(holdsAnyTag)) for (const text of printed) programs.add(text);
         return {
           segment, known, opBefore, opAfter, chain, index, command, inlineCode: inlineCodeOf(command),
           move: writtenMove(segment), executed: { programs: [...programs].map(deeper), words: executed.words },
@@ -1804,12 +1810,6 @@ function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
     fed: deeper,
   };
 }
-
-/** Does the shell or `eval` of a segment run a `cat` of a quoted here-document (`bash -c "$(cat <<'E'…)"`, `bash <<< …`),
- *  whose text the line knows? `segment` shows such an output by its tag. */
-const runsKnownWord = (segment: string, head: string): boolean =>
-  [...receivedPrograms(segment), ...(SH_FAMILY_HEADS.has(head) ? hereStrings(segment) : [])]
-    .some((program) => wordParts(program).some((part) => part === KNOWN_WORD_PART));
 
 type SegmentFacts = Readonly<{
   segment: string;

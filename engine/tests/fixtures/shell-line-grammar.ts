@@ -16,6 +16,8 @@ const WORDS = [
   "a#b", "$#", "${#x}", "${x#y}", "\\#", "'#'", "'it # s'", `"it's # x"`, `"$'x'"`, "$'\\''", "$'\\\\'", "$'a # \\' b'", `$"it's"`,
   "\\'", `\\"`, "\\ #x", "$$'x'", "\\$'x'", "${x:- #}", `"\${x:-'}'}"`, "${x:-$'\\'}'}", "$((16#ff))", "$((1 + 2))", "$[16#f + 1]", "a\\\nb", "{#",
   "${x:-;: }", "${x:-a\n: }", "${x%; : }", "${x:-a & : }", "$[1 && 2]", `"\${x:-"a; : "}"`, `"\${x:-"a #"}"`, "a\r#b", "\\ # x",
+  // Words that close and open a compound, as arguments: cut there, what follows would be a command that only reads.
+  "fi then cat", "done do cat", "} { cat", "esac elif cat", "]] else cat",
 ];
 /** Comment text: whatever would open or close something outside a comment. */
 const COMMENTS = ["it's", `say "`, ")", "`", "$(", "${", "<<E", "\\", "$'", "'", "}", "))", "]]", "esac", "x # y", "\r"];
@@ -98,6 +100,8 @@ const { line } = fc.letrec<{ line: string; command: string; word: string }>((tie
       after(CONDITIONS, (condition, held) => `[[ ${condition} ]]; ${held}`),
       after(CONDITIONS, (condition, held) => `if [[ ${condition} ]]; then echo M; else ${held}fi`),
       after(CONDITIONS, (condition, held) => `[[ -n $(${held}) && ${condition} ]] || echo M`),
+      holding((held) => `if (:) then ${held}fi`),
+      holding((held) => `if if :; then :; fi then ${held}fi`),
       after(SPANS, (span, held) => `${span}; ${held}`),
       after(CASES, (opening, held) => `${opening}${held};; esac`),
       holding((held) => `a=(1 # it's )\n 2 #\n); ${held}`),
