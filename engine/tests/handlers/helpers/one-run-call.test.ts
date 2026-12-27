@@ -45,16 +45,38 @@ async function freshCall() {
 const until = (cancel: AbortSignal): Promise<void> => new Promise((resolve) => { cancel.addEventListener("abort", () => { resolve(); }); });
 
 /** A command of the project that says `up` and stays. */
-function staying(timeoutMs: number) {
+function staying(timeoutMs: number, executable = "node") {
   execFileSync("git", ["-C", root, "init", "-q"]);
   writeFileSync(join(root, "stays.mjs"), 'import { writeFileSync } from "node:fs";\nwriteFileSync("up", "");\nsetInterval(() => {}, 1000);\n');
   const check = value(parseAuthorizedWaveCompletionCheck({ kind: "project-command", checkId: "project:stays", scope: "wave",
-    executable: "node", args: ["stays.mjs"], cwd: ".", timeoutMs, reportPolicy: { kind: "not-required" } }));
+    executable, args: ["stays.mjs"], cwd: ".", timeoutMs, reportPolicy: { kind: "not-required" } }));
   if (check.kind !== "project-command") throw new Error("not a command of the project");
   return check;
 }
 
 describe("a call that has a run", () => {
+  it("hands the run it has to its work, marked as claimed", async () => {
+    const { asTheRunsOneCall } = await freshCall();
+    const marks: unknown[] = [];
+    await asTheRunsOneCall({ handle }, "resume", async (claimed) => {
+      expect(claimed.handle).toBe(handle);
+      marks.push(...Object.getOwnPropertySymbols(claimed).map((mark) => [mark.description, Reflect.get(claimed, mark)]));
+      return { kind: "allow" };
+    });
+    expect(marks).toEqual([["loom.claimed-run", true]]);
+  });
+
+  it("puts no command on record that did not start", async () => {
+    const { asTheRunsOneCall } = await freshCall();
+    const { runCompletionCheck } = await import("../../../src/orchestration/completion-check-runner");
+    const seen: unknown[] = [];
+    await asTheRunsOneCall({ handle }, "resume", async () => {
+      seen.push(value(await runCompletionCheck(staying(1_000, "absent/node"), canonicalRoot(root))).checkResult.outcome, commandsOnRecord());
+      return { kind: "allow" };
+    });
+    expect(seen).toEqual([{ kind: "spawn-failed", message: "spawn returned no process id" }, []]);
+  });
+
   it("puts each command it starts on record, and removes the record afterwards", async () => {
     const { CALL_END, asTheRunsOneCall } = await freshCall();
     const seen: unknown[] = [];

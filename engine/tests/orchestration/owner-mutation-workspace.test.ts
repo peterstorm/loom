@@ -405,10 +405,11 @@ describe("withMutationWorkspace", () => {
     const repo = build();
     const before = repo.workspaceBytes();
     let opened = "";
+    const exploded = new Error("use exploded");
     await expect(withMutationWorkspace(specOf(repo), async (workspace) => {
       opened = workspace.root;
-      throw new Error("use exploded");
-    })).rejects.toThrow("use exploded");
+      throw exploded;
+    })).rejects.toBe(exploded);
     expect(opened).not.toBe("");
     expect(existsSync(opened)).toBe(false);
     expect(repo.worktrees()).toEqual([repo.root]);

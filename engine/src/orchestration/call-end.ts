@@ -32,7 +32,8 @@ export type CallEndPorts = Readonly<{
   exit: (status: number) => void;
 }>;
 
-const PROCESS_PORTS: CallEndPorts = Object.freeze({
+/** The signals, the stderr and the exit of this process. */
+export const PROCESS_PORTS: CallEndPorts = Object.freeze({
   processStatus: () => {
     try {
       return readFileSync("/proc/self/status", "utf8");
