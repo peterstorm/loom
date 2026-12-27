@@ -539,7 +539,7 @@ describe("the rejection's cause — one decision for what a rejection means to t
 
   it("another check's decided failure comes before the owner check's decided finding", () => {
     expect(lintFailed(verified([verdict("INV-1", missing, verifiedRun(0))]))).toEqual({
-      kind: "rejected", cause: "semantic", ownerUndecided: null,
+      kind: "rejected", cause: "semantic", ownerUndecided: null, suspects: [],
       semanticFailures: [{ kind: "non-zero-exit", checkId: LINT_CHECK, exitCode: 1 }, MISSING_SIBLINGS],
     });
   });

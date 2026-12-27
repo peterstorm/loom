@@ -111,14 +111,17 @@ async function gate({ root, manager }: Repository, runId: string): Promise<RunDi
 /** What the fake runner does: each check's exit code, the check it cannot run, the one it stops at its time limit, the reports it writes, and what else happens while it runs. */
 type Process = Readonly<{
   exits?: Readonly<Record<string, number>>; unrunnable?: string; stopped?: string; report?: string; duringRun?: (checkId: string) => void;
+  /** The report of each check that does not write `report`. */
+  reports?: Readonly<Record<string, string>>;
 }>;
 /** One suite over the repository in run `runId`: what it ran, what it answered, and what it left recorded. */
-async function suite(repo: Repository, runId: string, { exits = {}, unrunnable, stopped, report = "<testsuites/>", duringRun = () => {} }: Process = {}) {
+async function suite(repo: Repository, runId: string, { exits = {}, unrunnable, stopped, report = "<testsuites/>", reports = {}, duringRun = () => {} }: Process = {}) {
   const ran: string[] = [];
-  const written = ({ reportPolicy }: Parameters<RunCompletionCheck>[0]): PassingReport => {
+  const written = ({ checkId, reportPolicy }: Parameters<RunCompletionCheck>[0]): PassingReport => {
     if (reportPolicy.kind === "not-required") return { kind: "not-required" };
-    repo.write(reportPolicy.path, report);
-    const bytes = new TextEncoder().encode(report);
+    const text = reports[checkId] ?? report;
+    repo.write(reportPolicy.path, text);
+    const bytes = new TextEncoder().encode(text);
     return { kind: "produced", path: reportPolicy.path, digest: value(parseArtifactDigest(sha256Bytes(bytes))), byteLength: bytes.byteLength };
   };
   const runCompletionCheck: RunCompletionCheck = async (check) => {
@@ -567,6 +570,37 @@ describe("a reused check under an Acceptance Contract", () => {
     const resumed = await suite(repo, "run.first", { report: GREEN });
     expect(resumed.result).toMatchObject({ ok: true });
     expect(resumed.ran).toEqual(["project:contracts"]);
+  });
+
+  describe("beside the isolated check of a timing-bound acceptance test", () => {
+    const ISOLATED = frozenDocument({ checks: [
+      checkOf("project:slow", { report: { kind: "required-file", path: REPORT }, unaffectedBy: ["docs"] }),
+      checkOf("project:timing", { report: { kind: "required-file", path: ".loom/completion-reports/timing.xml" }, unaffectedBy: ["docs"] }),
+    ] });
+    const PLAIN = junit('<testcase classname="tests/other.test.ts" name="plain"/>');
+    const LATE = undecidedReport('<failure message="too late" type="AssertionError">too late</failure>');
+
+    it("is not run again when only the timing-bound test failed", async () => {
+      const repo = repository(ISOLATED, FROZEN);
+      const first = await suite(repo, "run.first", { exits: { "project:timing": 1 }, report: PLAIN, reports: { "project:timing": LATE } });
+      expect(first.result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["semantic"] } } });
+      expect(first.ran).toEqual(["project:slow", "project:timing"]);
+      expect(first.passes).toMatchObject([{ checkId: "project:slow" }]);
+      const second = await suite(repo, "run.second", { reports: { "project:timing": GREEN } });
+      expect(second.result).toMatchObject({ ok: true });
+      expect(second.ran).toEqual(["project:timing"]);
+      expect(second.slow).toMatchObject({ reusedFrom: "run.first" });
+    });
+
+    it("is run again with it when neither report holds the acceptance test", async () => {
+      const repo = repository(ISOLATED, FROZEN);
+      const first = await suite(repo, "run.first", { report: PLAIN });
+      expect(first.result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["semantic"] } } });
+      expect(first.passes).toBeUndefined();
+      const second = await suite(repo, "run.second", { report: PLAIN, reports: { "project:timing": GREEN } });
+      expect(second.result).toMatchObject({ ok: true });
+      expect(second.ran).toEqual(["project:slow", "project:timing"]);
+    });
   });
 
   it("is judged for acceptance from the report it writes when it must be run after all", async () => {
