@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 226 docs incl. **197 ADRs** (index test-enforced) | — |
+| `docs/` | 227 docs incl. **198 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1073,7 +1073,9 @@ identity fails closed; no arbitrary-path write API exists. Durability is the
 re-proved on read; an append is idempotent on its dedup key, so a crash between
 publishing an artifact and journalling resumes by republishing the same bytes and
 journalling once. Retired runs get `abandoned.json` — written once, deleting nothing,
-deliberately not a program event.
+deliberately not a program event. One engine call works on a run at a time: `call.json` names
+it, and a second is refused while its process runs (`orchestration/run-call.ts`, ADR-0201).
+Only `handlers/helpers/one-run-call.ts` makes the `Claimed` run the façade's operations work on.
 
 **Context Packets.** Content-addressed immutable collections: the packet file lists
 section identity (label, length, digest); section bytes live once in `blobs/<digest>`;
@@ -1368,7 +1370,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (197 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (198 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1807,6 +1809,7 @@ reviewer-contract.ts — reviewer wire definitions only: no issuance, Findings b
 roster-waves.ts — the Wave rules a stored graph and a decompose roster share: no Wave gap, ADR Tasks last ·
 rules-gate.ts — the shared rules-gate decision core ·
 route-reachability.ts — the fail-closed gate before a Pi parent spawns children on a route ·
+run-call.ts — the one engine call that works on a run: its record, and whether another may take the run (ADR-0201) ·
 run-inspection.ts — what a run's own files say about it ·
 attempt-backend.ts — which model answered an attempt, as its harness reported it (ADR-0195) ·
 review-comparison.ts — reviews compared by the model that did them, from what panels said of their criticals (ADR-0195) ·
