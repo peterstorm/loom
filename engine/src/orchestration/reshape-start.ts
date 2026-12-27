@@ -1,5 +1,5 @@
 /**
- * The repository read behind a Task's start with Type Reshapes (loom#375,
+ * The repository read behind a Task's start with Reshapes (loom#375,
  * ADR-0168): it reads what `reshapeStartReadScope` names below the
  * repository's root and hands it to the pure `reshapeStartRefusals`.
  *
@@ -15,6 +15,6 @@ import { readRemovalSources } from "../utils/removal-scan";
 /** Why the Tasks of `start` may not start in the repository at `root`, or null when they may. */
 export function reshapeStartRefusal(root: string, graph: TaskGraph, start: BatchStart): string | null {
   const read = readRemovalSources(root, reshapeStartReadScope(graph, start));
-  if (!read.ok) return `the repository cannot be read for the types ${start.taskIds.join(", ")} reshape: ${read.error}`;
+  if (!read.ok) return `the repository cannot be read for the types and functions ${start.taskIds.join(", ")} reshape: ${read.error}`;
   return reshapeStartRefusals(graph, start, read.value)?.join(" ") ?? null;
 }

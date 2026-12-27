@@ -410,6 +410,7 @@ describe("populateTaskGraph aggregate command", () => {
       advisory_dispositions: [{ stale: true }] as never,
       problem_report_handovers: [{ stale: true }] as never,
       completion_check_passes: [{ stale: true }] as never,
+      completion_time_limits: [{ stale: true }] as never,
     }), command({ force: true }));
 
     expect(result.ok).toBe(true);
@@ -431,6 +432,7 @@ describe("populateTaskGraph aggregate command", () => {
       "advisory_dispositions",
       "problem_report_handovers",
       "completion_check_passes",
+      "completion_time_limits",
     ] as const) {
       expect(result.value.state[field], field).toBeUndefined();
     }
@@ -490,7 +492,7 @@ describe("populateTaskGraph aggregate command", () => {
   });
 });
 
-describe("populateTaskGraph stores a Task's Type Reshapes (loom#375, ADR-0168)", () => {
+describe("populateTaskGraph stores a Task's Reshapes (loom#375, ADR-0168)", () => {
   const reshape = { type: "Kind", path: "src/T1.ts", change: "case" as const, waivers: [{ path: "src/log.ts", reason: "only prints it" }] };
   const stored = (reshaped: AuthoredTask["reshaped_types"]) => {
     const roster = parseAuthoredTaskRoster([{ ...authoredTask("T1", 1), reshaped_types: reshaped }]);

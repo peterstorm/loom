@@ -32,7 +32,7 @@ const REPORT = ".loom/completion-reports/slow.xml";
 const AUTHORITY = "a".repeat(64);
 const checkOf = (id: string, overrides: object) =>
   ({ id, scope: "wave", executable: "npm", args: ["test"], cwd: ".", timeoutMs: 1000, report: { kind: "not-required" }, ...overrides });
-const manifestOf = (slow: object) => frozenDocument({ checks: [
+const manifestOf = (slow: object, besideChecks: object = {}) => frozenDocument({ ...besideChecks, checks: [
   checkOf("project:plain", {}),
   checkOf("project:slow", { report: { kind: "required-file", path: REPORT }, ...slow }),
 ] });
@@ -105,10 +105,12 @@ async function gate({ root, manager }: Repository, runId: string): Promise<RunDi
   return value(existsSync(directory) ? openRunDirectory(runsRoot, directory) : createRunDirectory(runsRoot, runId));
 }
 
-/** What the fake runner does: each check's exit code, the check it cannot run, the reports it writes, and what else happens while it runs. */
-type Process = Readonly<{ exits?: Readonly<Record<string, number>>; unrunnable?: string; report?: string; duringRun?: (checkId: string) => void }>;
+/** What the fake runner does: each check's exit code, the check it cannot run, the one it stops at its time limit, the reports it writes, and what else happens while it runs. */
+type Process = Readonly<{
+  exits?: Readonly<Record<string, number>>; unrunnable?: string; stopped?: string; report?: string; duringRun?: (checkId: string) => void;
+}>;
 /** One suite over the repository in run `runId`: what it ran, what it answered, and what it left recorded. */
-async function suite(repo: Repository, runId: string, { exits = {}, unrunnable, report = "<testsuites/>", duringRun = () => {} }: Process = {}) {
+async function suite(repo: Repository, runId: string, { exits = {}, unrunnable, stopped, report = "<testsuites/>", duringRun = () => {} }: Process = {}) {
   const ran: string[] = [];
   const written = ({ reportPolicy }: Parameters<RunCompletionCheck>[0]): PassingReport => {
     if (reportPolicy.kind === "not-required") return { kind: "not-required" };
@@ -120,21 +122,27 @@ async function suite(repo: Repository, runId: string, { exits = {}, unrunnable, 
     ran.push(check.checkId);
     duringRun(check.checkId);
     if (check.checkId === unrunnable) return { ok: false, error: { kind: "containment-unsupported", message: "no process" } };
-    const outcome = { kind: "observed" as const, exitCode: exits[check.checkId] ?? 0, timedOut: false, signal: null, report: written(check) };
+    const outcome = { kind: "observed" as const, exitCode: exits[check.checkId] ?? 0, timedOut: check.checkId === stopped, signal: null, report: written(check) };
     return { ok: true, value: {
       checkResult: { checkId: check.checkId, scope: "wave", outcome },
       diagnostics: { stdoutTail: "", stderrTail: "", stdoutTruncated: false, stderrTruncated: false },
     } };
   };
   const handle = await gate(repo, runId);
+  const lines: string[] = [];
+  // Each reading of the clock is a second after the last.
+  let seconds = 0;
+  const now = () => { seconds += 1; return 1000 * seconds; };
+  const followerPorts = { now, writeLine: (line: string) => { lines.push(line); } };
   const before = manifestedGraphFixture(repo.manager.load());
   const wave = present("the Wave", before.current_wave);
   const result = await ensureWaveCompletionSuite({
-    handle, manager: repo.manager, graph: before, registration: { input: { wave }, taskIds: [`T${wave}`], authorityDigest: AUTHORITY }, runCompletionCheck,
+    handle, manager: repo.manager, graph: before, registration: { input: { wave }, taskIds: [`T${wave}`], authorityDigest: AUTHORITY }, runCompletionCheck, followerPorts,
   });
   const graph = repo.manager.load();
   const receipt = graph.active_wave_completion_suite;
-  return { ran, result, passes: graph.completion_check_passes, receipt, slow: receipt?.checks.find(({ checkId }) => checkId === "project:slow") };
+  const progress = lines.map((line): unknown => JSON.parse(line));
+  return { ran, result, progress, passes: graph.completion_check_passes, receipt, slow: receipt?.checks.find(({ checkId }) => checkId === "project:slow") };
 }
 
 /** Rewrite the State File behind the suite's back, as a second writer would. */
@@ -145,6 +153,11 @@ function rewrite({ manager }: Repository, change: (graph: TaskGraph) => object):
   writeFileSync(path, JSON.stringify(changed));
   chmodSync(path, 0o444);
 }
+
+/** How the message says a check stopped at the fixture's limit of 1000 ms gets a longer one. */
+const raiseLine = (checkId: string) =>
+  `  - ${checkId}: if a free machine does not help and the check does not hang, ask the user to raise its limit, then resume this run: ` +
+  `helper orchestration raise-time-limit --check ${checkId} --timeout-ms <more than 1000> --reason '<why>'`;
 
 const BOTH = ["project:plain", "project:slow"];
 
@@ -276,6 +289,51 @@ describe("a completion check answered from its last clean pass", () => {
     expect((await suite(repo, "run.fourth")).ran).toEqual(BOTH);
   });
 
+  it("keeps its pass when another check ran out of time, so a resume of the same run skips it", async () => {
+    const repo = repository();
+    const stopped = await suite(repo, "run.first", { stopped: "project:plain" });
+    expect(stopped.result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["infrastructure"], checkIds: ["project:plain"] } } });
+    expect(stopped.passes).toMatchObject([{ checkId: "project:slow", runId: "run.first" }]);
+
+    const resumed = await suite(repo, "run.first");
+    expect(resumed.result).toMatchObject({ ok: true, value: { disposition: "installed" } });
+    expect(resumed.ran).toEqual(["project:plain"]);
+    expect(resumed.slow).toMatchObject({ reusedFrom: "run.first" });
+  });
+
+  const raised = (graph: TaskGraph) => ({
+    ...graph, completion_time_limits: [{ checkId: "project:slow", from: 1000, to: 2000, reason: "the suite grew" }],
+  });
+  it("is run again by a resume of the same run once its own time limit was raised", async () => {
+    const repo = repository();
+    const stopped = await suite(repo, "run.first", { stopped: "project:plain" });
+    expect(stopped.passes).toMatchObject([{ checkId: "project:slow", runId: "run.first" }]);
+
+    rewrite(repo, raised);
+    const resumed = await suite(repo, "run.first");
+    expect(resumed.result).toMatchObject({ ok: true, value: { disposition: "installed" } });
+    expect(resumed.ran).toEqual(BOTH);
+    expect(resumed.slow).not.toHaveProperty("reusedFrom");
+  });
+
+  it("is run again after it ran out of time itself, beside a check that failed and is judged again too", async () => {
+    const repo = repository();
+    const first = await suite(repo, "run.first", { stopped: "project:slow", exits: { "project:plain": 1 } });
+    expect(first.passes).toBeUndefined();
+    expect(first.result).toMatchObject({ ok: false, error: { diagnostic: {
+      categories: ["infrastructure"], checkIds: ["project:slow"],
+      message: "Wave completion suite infrastructure failure: timed-out\n" +
+        "  - project:slow: stopped at its time limit of 1000 ms, so it decided nothing\n" +
+        "  - a check that ran out of time blocks the gate until it finishes: free the machine of other work, then resume this run, " +
+        "which runs the suite again\n" +
+        `${raiseLine("project:slow")}\n` +
+        "  - project:plain: failed beside it (non-zero-exit), and is judged again too",
+    } } });
+    const resumed = await suite(repo, "run.first", { exits: { "project:plain": 1 } });
+    expect(resumed.ran).toEqual(BOTH);
+    expect(resumed.result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["semantic"], checkIds: ["project:plain"] } } });
+  });
+
   it("records nothing from a suite whose workspace changed while it ran", async () => {
     const repo = repository();
     const drifted = await suite(repo, "run.first", { duringRun: () => repo.write("source.ts", "export const value = 3;\n") });
@@ -310,13 +368,17 @@ describe("a completion check answered from its last clean pass", () => {
 
   const anotherGate = (graph: TaskGraph) => ({ ...graph, active_wave_gate: { ...present("the gate", graph.active_wave_gate), revision: 1 } });
   const NOT_RECORDED = "the passes of the completion checks were not recorded: ";
-  it("under another manifest than the one it was run by, blocks on recording the pass", async () => {
+  const AUTHORITY_CHANGED = "protected Wave registration, verification manifest, time limits or owner obligations changed";
+  const SAME_CHECKS = manifestOf({ unaffectedBy: ["docs"] }, { attemptWorktrees: { use: "off", ignoredFiles: [] } });
+  it.each<[string, (graph: TaskGraph) => object]>([
+    ["another check in the manifest", (graph) => ({ ...graph, verification_manifest: manifestOf({ unaffectedBy: ["docs", "*.md"] }) })],
+    ["a manifest that differs outside its checks", (graph) => ({ ...graph, verification_manifest: SAME_CHECKS })],
+    ["an owner stamp", (graph) => ({ ...graph, owner_obligations: [] })],
+    ["no gate", ({ active_wave_gate: _gate, ...graph }) => graph],
+  ])("under %s, unlike when it was run, blocks on recording the pass", async (_label, change) => {
     const repo = repository();
-    const otherManifest = (graph: TaskGraph) => ({ ...graph, verification_manifest: manifestOf({ unaffectedBy: ["docs", "*.md"] }) });
-    const { result, passes } = await suite(repo, "run.first", { duringRun: () => rewrite(repo, otherManifest) });
-    expect(result).toMatchObject({ ok: false, error: { diagnostic: {
-      categories: ["state"], message: `${NOT_RECORDED}protected Wave registration or verification manifest changed meanwhile`,
-    } } });
+    const { result, passes } = await suite(repo, "run.first", { duringRun: (checkId) => { if (checkId === "project:slow") rewrite(repo, change); } });
+    expect(result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["state"], message: `${NOT_RECORDED}${AUTHORITY_CHANGED} meanwhile` } } });
     expect(passes).toBeUndefined();
   });
 
@@ -328,6 +390,21 @@ describe("a completion check answered from its last clean pass", () => {
     const { result, passes } = await suite(repo, "run.first", { duringRun: () => rewrite(repo, anotherGate) });
     expect(result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["state"], message: expect.stringContaining(message) } } });
     expect(passes).toBeUndefined();
+  });
+
+  it.each([
+    ["its pass, when a check declares what cannot affect it", DECLARED, `${NOT_RECORDED}${AUTHORITY_CHANGED} meanwhile`],
+    ["its receipt, when none does", manifestOf({}), `${AUTHORITY_CHANGED} before receipt installation`],
+  ])("blocks on recording %s, when a time limit was raised while it ran, and a resume of the same run accepts", async (_label, manifest, message) => {
+    const repo = repository(manifest);
+    const overtaken = await suite(repo, "run.first", { duringRun: (checkId) => { if (checkId === "project:slow") rewrite(repo, raised); } });
+    expect(overtaken.result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["state"], message } } });
+    expect(overtaken.passes).toBeUndefined();
+    expect(overtaken.receipt).toBeUndefined();
+
+    const resumed = await suite(repo, "run.first");
+    expect(resumed.result).toMatchObject({ ok: true, value: { disposition: "installed" } });
+    expect(resumed.ran).toEqual(BOTH);
   });
 
   it("names what rejected the suite before a pass it could not record", async () => {
@@ -358,6 +435,62 @@ describe("a completion check answered from its last clean pass", () => {
   });
 });
 
+describe("the progress of a running suite", () => {
+  const LINT = "loom:full-tier-lint";
+  const started = (check: string, position: string, limit: object = { timeLimitMs: 1000 }) =>
+    expect.objectContaining({ kind: "wave-suite-check-started", check, position, ...limit });
+  const ended = (check: string, position: string, outcome: string) =>
+    expect.objectContaining({ kind: "wave-suite-check-ended", check, position, outcome, durationMs: 1000 });
+  const LINTED = [started(LINT, "1 of 3", {}), ended(LINT, "1 of 3", "exit 0")];
+
+  it("tells of each check when it starts and when it ends, and of a check an earlier pass answers", async () => {
+    const repo = repository();
+    const first = await suite(repo, "run.first", { exits: { "project:plain": 1 } });
+    expect(first.progress).toEqual([
+      ...LINTED,
+      started("project:plain", "2 of 3"), ended("project:plain", "2 of 3", "exit 1"),
+      started("project:slow", "3 of 3"), ended("project:slow", "3 of 3", "exit 0"),
+    ]);
+    const second = await suite(repo, "run.second");
+    expect(second.progress).toEqual([
+      ...LINTED,
+      expect.objectContaining({ kind: "wave-suite-check-reused", check: "project:slow", position: "3 of 3", reusedFrom: "run.first" }),
+      started("project:plain", "2 of 3"), ended("project:plain", "2 of 3", "exit 0"),
+    ]);
+    // A replayed result runs nothing, so there is nothing to follow.
+    expect((await suite(repo, "run.second")).progress).toEqual([]);
+  });
+
+  it("counts up as the checks run, also for one whose id sorts before the lint's", async () => {
+    const { ran, progress } = await suite(repository(frozenDocument({ checks: [checkOf("build", {}), checkOf("project:plain", {})] })), "run.first");
+    expect(ran).toEqual(["build", "project:plain"]);
+    expect(progress).toEqual([
+      ...LINTED,
+      started("build", "2 of 3"), ended("build", "2 of 3", "exit 0"),
+      started("project:plain", "3 of 3"), ended("project:plain", "3 of 3", "exit 0"),
+    ]);
+  });
+
+  it.each([
+    ["finds a violation", "source.ts", "exit 1", "no-console-log"],
+    ["cannot run", "../outside.ts", "undecided: spawn-failed", "ENGINE ERROR"],
+  ])("tells how the lint ended when it %s, and the gate says why", async (_what, modified, outcome, why) => {
+    const repo = repository();
+    repo.write("source.ts", "console.log(\"debug\");\n");
+    await repo.manager.update((graph) => ({ ...graph, tasks: graph.tasks.map((task) => ({ ...task, files_modified: [modified] })) }));
+    const { progress, result } = await suite(repo, "run.first");
+    expect(progress.slice(0, 2)).toEqual([started(LINT, "1 of 3", {}), ended(LINT, "1 of 3", outcome)]);
+    expect(result).toMatchObject({ ok: false, error: { diagnostic: {
+      checkIds: [LINT], message: expect.stringMatching(new RegExp(`\nloom:full-tier-lint: .*WAVE-GATE LINT[^]*${why}`, "u")),
+    } } });
+  });
+
+  it("ends with the check that could not be run", async () => {
+    const { progress } = await suite(repository(), "run.first", { unrunnable: "project:plain" });
+    expect(progress).toEqual([...LINTED, started("project:plain", "2 of 3"), ended("project:plain", "2 of 3", "undecided: containment-unsupported")]);
+  });
+});
+
 describe("a reused check under an Acceptance Contract", () => {
   const GREEN = junit(`<testcase classname="${ACCEPTANCE_FILE}" name="payload &gt; AS-001: decides AS-001"/>`);
 
@@ -372,6 +505,65 @@ describe("a reused check under an Acceptance Contract", () => {
     expect(second.slow).toMatchObject({ reusedFrom: "run.first" });
     expect(second.receipt?.acceptance?.facts).toEqual(first.receipt?.acceptance?.facts);
     expect(second.receipt?.acceptance?.facts).toHaveLength(1);
+  });
+
+  const TWO_REPORTS = frozenDocument({ checks: [
+    checkOf("project:contracts", { report: { kind: "required-file", path: ".loom/completion-reports/contracts.xml" } }),
+    checkOf("project:slow", { report: { kind: "required-file", path: REPORT }, unaffectedBy: ["docs"] }),
+  ] });
+  const undecidedReport = (outcome: string) => junit(`<testcase classname="${ACCEPTANCE_FILE}" name="payload &gt; AS-001: decides AS-001">${outcome}</testcase>`);
+  const SKIPPED = undecidedReport("<skipped/>");
+
+  it.each([
+    ["skipped", SKIPPED],
+    ["failed", undecidedReport('<failure message="expected" type="AssertionError">expected</failure>')],
+    ["unreported", "<testsuites/>"],
+  ])("is run again when it left a due acceptance test %s while the check that must report them ran out of time", async (_label, report) => {
+    const repo = repository(TWO_REPORTS, FROZEN);
+    const first = await suite(repo, "run.first", { stopped: "project:contracts", report });
+    expect(first.result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["infrastructure"], checkIds: ["project:contracts"] } } });
+    expect(first.passes).toBeUndefined();
+    const resumed = await suite(repo, "run.first", { report: GREEN });
+    expect(resumed.result).toMatchObject({ ok: true });
+    expect(resumed.ran).toEqual(["project:contracts", "project:slow"]);
+  });
+
+  it("names the acceptance test its report skipped when a check without a report ran out of time", async () => {
+    const { result, passes } = await suite(repository(DECLARED, FROZEN), "run.first", { stopped: "project:plain", report: SKIPPED });
+    expect(result).toMatchObject({ ok: false, error: { diagnostic: {
+      categories: ["infrastructure"], checkIds: ["project:plain"],
+      message: "Wave completion suite infrastructure failure: timed-out\n" +
+        "  - project:plain: stopped at its time limit of 1000 ms, so it decided nothing\n" +
+        "  - a check that ran out of time blocks the gate until it finishes: free the machine of other work, then resume this run, " +
+        "which runs the suite again\n" +
+        `${raiseLine("project:plain")}\n` +
+        "  - project:slow: failed beside it (acceptance-rejected), and is judged again too\n" +
+        `  - CT-1: due acceptance testcases are not passing: 'payload > AS-001: decides AS-001' (${ACCEPTANCE_FILE})`,
+    } } });
+    expect(passes).toBeUndefined();
+  });
+
+  it("was judged for acceptance when only a check without a report ran out of time, and the message does not deny it", async () => {
+    const { result, passes } = await suite(repository(DECLARED, FROZEN), "run.first", { stopped: "project:plain", report: GREEN });
+    expect(result).toMatchObject({ ok: false, error: { diagnostic: {
+      categories: ["infrastructure"], checkIds: ["project:plain"],
+      message: "Wave completion suite infrastructure failure: timed-out\n" +
+        "  - project:plain: stopped at its time limit of 1000 ms, so it decided nothing\n" +
+        "  - a check that ran out of time blocks the gate until it finishes: free the machine of other work, then resume this run, " +
+        "which runs the suite again\n" +
+        raiseLine("project:plain"),
+    } } });
+    expect(passes).toMatchObject([{ checkId: "project:slow" }]);
+  });
+
+  it("keeps its pass when the check that must report the acceptance tests ran out of time", async () => {
+    const repo = repository(TWO_REPORTS, FROZEN);
+    const first = await suite(repo, "run.first", { stopped: "project:contracts", report: junit('<testcase classname="tests/other.test.ts" name="plain"/>') });
+    expect(first.result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["infrastructure"], checkIds: ["project:contracts"] } } });
+    expect(first.passes).toMatchObject([{ checkId: "project:slow" }]);
+    const resumed = await suite(repo, "run.first", { report: GREEN });
+    expect(resumed.result).toMatchObject({ ok: true });
+    expect(resumed.ran).toEqual(["project:contracts"]);
   });
 
   it("is judged for acceptance from the report it writes when it must be run after all", async () => {

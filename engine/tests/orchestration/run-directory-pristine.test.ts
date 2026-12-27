@@ -49,6 +49,13 @@ describe("run directory isPristine()", () => {
     expect(pristine.value).toBe(true);
   });
 
+  it("accepts the record of the call that asks (ADR-0201)", () => {
+    const { runDirectory, handle } = freshRun();
+    writeFileSync(join(runDirectory, "call.json"), "{}");
+
+    expect(handle.isPristine()).toEqual({ ok: true, value: true });
+  });
+
   it("accepts the one permitted nested entry: requests/correlators", () => {
     const { runDirectory, handle } = freshRun();
     // Built by the fixed layout itself; it must not be read as contamination.

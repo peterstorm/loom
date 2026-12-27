@@ -27,11 +27,12 @@ import { sha256Hex } from "../../src/core/digest";
 import { renderRetroStatus, renderWaveDigest, retroStatusReport } from "../../src/core/retro-status";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import { retroRecordEntry } from "../../src/core/retro-record";
-import type { RetroRecord, RetroScope, Task, TaskGraph } from "../../src/types";
+import type { RetroRecord, RetroScope, Task, TaskGraph, TaskReopeningAudit } from "../../src/types";
 import { implementationEscalatedTaskFields } from "../fixtures/implementation-escalation";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
-import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
-import { completedWaveGateFixture, protectedGraphFixture } from "../fixtures/task-lifecycle";
+import { i6RunnerManifest, operatorManifest } from "../fixtures/i6-runner-manifest";
+import { retireReopenedWaveReview, supersedeAbandonedWaveGateReview } from "../../src/core/wave-gate-registration";
+import { activeWaveGateFixture, completedWaveGateFixture, protectedGraphFixture } from "../fixtures/task-lifecycle";
 
 /** Wave 1 completed, Wave 2 active: T1 (Wave 2) escalated, T2 and T3 clean. */
 function graph(overrides: Readonly<Record<string, unknown>> = {}, tasks?: readonly Task[]): TaskGraph {
@@ -58,6 +59,12 @@ function graph(overrides: Readonly<Record<string, unknown>> = {}, tasks?: readon
 
 const writtenRetro = (scope: RetroScope): RetroRecord =>
   value(retroRecordEntry({ kind: "retro-recorded", scope, path: ".claude/retros/retro.md", digest: "a".repeat(64) }));
+
+/** The audit of T1's reopening in Wave 2 that retired the abandoned run `runId`. */
+const reopeningOfT1 = (runId: string): TaskReopeningAudit => ({
+  schemaVersion: 1, kind: "implemented-tasks-reopened", wave: 2, reason: "finding",
+  abandonedRunId: value(parseOrchestrationRunId(runId)), ...value(reopenedTaskIds([value(parseTaskId("T1"))], [])),
+});
 
 const waveRetro = (wave: number): RetroRecord => writtenRetro({ kind: "wave", wave });
 
@@ -93,13 +100,22 @@ describe("retroFacts", () => {
     expect(retroFacts(pinned).engineRevisionAdoptions).toBe(2);
   });
 
+  it("lists the raised time limits of the run's checks, and none for a run without a raise", () => {
+    expect(retroFacts(graph()).timeLimitRaises).toEqual([]);
+    const raises = [{ checkId: "project:test", from: 1_000, to: 2_000, reason: "a passing suite takes 1.5 s" }];
+    const verification_manifest = operatorManifest({ schemaVersion: 2, checks: [
+      { id: "project:test", scope: "wave", executable: "npm", args: ["test"], cwd: ".", timeoutMs: 1_000, report: { kind: "not-required" } },
+    ] });
+    expect(retroFacts(graph({ verification_manifest, completion_time_limits: raises })).timeLimitRaises).toEqual(raises);
+  });
+
   it("counts an abandoned run once across the audits that name it, retired runs, withdrawals, and leaves Distill Tasks out", () => {
     const base = graph();
     const runId = value(parseOrchestrationRunId("w2-gate-1"));
     const t1 = value(parseTaskId("T1"));
     const state: TaskGraph = {
       ...base,
-      task_reopening_history: [{ schemaVersion: 1, kind: "implemented-tasks-reopened", wave: 2, reason: "finding", abandonedRunId: runId, ...value(reopenedTaskIds([t1], [])) }],
+      task_reopening_history: [reopeningOfT1(runId)],
       forward_fix_history: [{ schemaVersion: 1, kind: "forward-fix-added", wave: 2, fixTaskId: t1, heldTaskIds: [value(parseTaskId("T2"))], sealedPaths: ["src/t3.ts"], reason: "breach", abandonedRunId: runId }],
     };
     const digest = waveFriction(state, 2);
@@ -111,6 +127,68 @@ describe("retroFacts", () => {
       agent: "distill-agent", description: "Distill pass", verification_policy: serializeVerificationPolicy(DISTILL_VERIFICATION_POLICY),
     })]);
     expect(waveFriction(withDistill, 2).tasks.map(({ taskId }) => taskId)).not.toContain("T9");
+  });
+
+  describe("abandoned Wave Gate runs (loom#529)", () => {
+    const abandonedGate = (runId: string) => activeWaveGateFixture({
+      runId, wave: 2, authorityDigest: "a".repeat(64), revision: 1,
+      terminalOutcome: { kind: "terminal-abandoned", reason: "a check timed out", supersededBy: null },
+    });
+    /** `state` after run `runId` of Wave 2 was abandoned and a fresh start retired it. */
+    const restarted = (state: TaskGraph, runId: string): TaskGraph =>
+      supersedeAbandonedWaveGateReview({ ...state, active_wave_gate: abandonedGate(runId) }, runId, ["T1", "T2"]);
+
+    it("counts each one a fresh start replaced, in its own Wave, and the one nothing replaced yet", () => {
+      const twice = restarted(restarted(graph(), "w2-gate-1"), "w2-gate-2");
+      expect(waveFriction(twice, 2).gateRuns).toEqual({ completed: 0, retired: 0, abandoned: 2 });
+      expect(waveFriction(twice, 1).gateRuns).toEqual({ completed: 1, retired: 0, abandoned: 0 });
+      const waiting: TaskGraph = { ...twice, active_wave_gate: abandonedGate("w2-gate-3") };
+      expect(waveFriction(waiting, 2).gateRuns.abandoned).toBe(3);
+      expect(waveFriction(waiting, 1).gateRuns.abandoned).toBe(0);
+    });
+
+    it("counts one a reopening names too once", () => {
+      const state: TaskGraph = { ...restarted(graph(), "w2-gate-1"), task_reopening_history: [reopeningOfT1("w2-gate-1")] };
+      expect(waveFriction(state, 2).gateRuns.abandoned).toBe(1);
+    });
+
+    it("counts one an older graph names only in an audit, in its own Wave", () => {
+      const state: TaskGraph = { ...graph(), task_reopening_history: [reopeningOfT1("w2-gate-1")] };
+      expect(waveFriction(state, 2).gateRuns.abandoned).toBe(1);
+      expect(waveFriction(state, 1).gateRuns.abandoned).toBe(0);
+    });
+
+    it("does not count a gate that still runs", () => {
+      const live = activeWaveGateFixture({ runId: "w2-gate-1", wave: 2, authorityDigest: "a".repeat(64) });
+      expect(waveFriction({ ...graph(), active_wave_gate: live }, 2).gateRuns.abandoned).toBe(0);
+    });
+
+    it("leaves out a completed run whose Wave was reopened, which is no abandonment", () => {
+      const reopened = retireReopenedWaveReview(graph(), completedWaveGateFixture({ runId: "w2-gate-1", wave: 2 }));
+      expect(waveFriction(reopened, 2).gateRuns).toEqual({ completed: 0, retired: 0, abandoned: 0 });
+    });
+
+    it("counts one in a list of retired runs as retired only", () => {
+      const { runId, wave, authorityDigest, revision } = abandonedGate("w2-gate-1");
+      const twice = restarted(restarted(graph(), "w2-gate-1"), "w2-gate-2");
+      const migrated: TaskGraph = {
+        ...twice,
+        spec_trace_wave_gate_retirements: [{
+          schemaVersion: 1, kind: "spec-trace-wave-gate-retirement", runId, wave, authorityDigest, revision,
+          runsRoot: "/runs", reason: "migrated", supersededBy: null,
+        }],
+      };
+      expect(waveFriction(migrated, 2).gateRuns).toEqual({ completed: 0, retired: 1, abandoned: 1 });
+      const orphaned: TaskGraph = {
+        ...twice,
+        orphaned_wave_gate_history: [{
+          schemaVersion: 1, kind: "orphaned-wave-gate-retirement", runId, wave, authorityDigest, revision,
+          runsRoot: "/runs", runDirectory: "/runs/w2-gate-1", reason: "authoritative-run-directory-missing",
+          replacementRunId: value(parseOrchestrationRunId("w2-gate-3")), replacementAuthorityDigest: authorityDigest,
+        }],
+      };
+      expect(waveFriction(orphaned, 2).gateRuns).toEqual({ completed: 0, retired: 1, abandoned: 1 });
+    });
   });
 
   it("marks a Task add-task appended as addedMidRun, and counts a run its task-added and task-withdrawn edits name once", () => {
@@ -239,7 +317,7 @@ describe("waveRetroTriggers", () => {
   });
 
   it("joins an engine move to the active Wave's suggestion", () => {
-    const suggestions = retroSuggestions({ waves: [quiet(1, "completed"), quiet(2)], engineRevisionAdoptions: 1 });
+    const suggestions = retroSuggestions({ waves: [quiet(1, "completed"), quiet(2)], engineRevisionAdoptions: 1, timeLimitRaises: [] });
     expect(suggestions).toEqual([{ wave: 2, triggers: [{ kind: "engine-changed", adoptions: 1 }] }]);
     expect(describeRetroTrigger(suggestions[0]!.triggers[0])).toBe("the engine revision moved 1 time under the run");
   });
@@ -248,7 +326,7 @@ describe("waveRetroTriggers", () => {
     const escalated = (wave: number, progress: WaveFriction["progress"]): WaveFriction => ({
       ...quiet(wave, progress), escalations: 1, tasks: [{ ...retroFacts(graph()).waves[1]!.tasks[0]!, wave }],
     });
-    const facts = { waves: [escalated(1, "completed"), escalated(2, "completed"), escalated(3, "active")], engineRevisionAdoptions: 0 };
+    const facts = { waves: [escalated(1, "completed"), escalated(2, "completed"), escalated(3, "active")], engineRevisionAdoptions: 0, timeLimitRaises: [] };
     expect(retroSuggestions(facts).map(({ wave }) => wave)).toEqual([1, 2, 3]);
     expect(freshRetroSuggestions(facts, undefined).map(({ wave }) => wave)).toEqual([2, 3]);
     expect(freshRetroSuggestions(facts, [waveRetro(1)]).map(({ wave }) => wave)).toEqual([2, 3]);

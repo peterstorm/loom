@@ -107,7 +107,7 @@ function acceptedReceipt(
   reportDigest = digest("c"),
   reportByteLength = 10,
 ): AcceptedWaveCompletionReceipt {
-  const authority = value(authorizeWaveCompletionSuite(manifest, registration, workspaceDigest, null));
+  const authority = value(authorizeWaveCompletionSuite(manifest, registration, workspaceDigest, null, []));
   const evaluated = evaluateAsRecorded(
     authority,
     greenCompletionSuiteResult(authority, { digest: reportDigest, byteLength: reportByteLength }),
@@ -157,7 +157,7 @@ function observedResult(
     >;
   }>,
 ): WaveCompletionResultObservation {
-  const authority = value(authorizeWaveCompletionSuite(manifest, registration, digest("b"), null));
+  const authority = value(authorizeWaveCompletionSuite(manifest, registration, digest("b"), null, []));
   const result: WaveCompletionSuiteResult = {
     kind: "wave-completion-suite-result",
     runId: authority.runId,
@@ -666,7 +666,7 @@ describe("INV-3: readiness of a stamped graph re-authorizes the owner check from
   it("a persisted rejected result is judged against the roster carrying the owner check", () => {
     const state = stampedGraph([OWNER]);
     const result = resultFor(state, 7);
-    const unstampedSuite = value(authorizeWaveCompletionSuite(manifestWithReport(), registration, digest("b"), null));
+    const unstampedSuite = value(authorizeWaveCompletionSuite(manifestWithReport(), registration, digest("b"), null, []));
     expect(result.suiteDigest).not.toBe(unstampedSuite.suiteDigest);
     expect(result.checks.map(({ checkId }) => checkId)).toContain("loom:owner-verification");
     expect(deriveWaveCompletionSuiteReadiness(state, 1, workspace("b"), observed(result))).toEqual({

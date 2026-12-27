@@ -15,6 +15,7 @@ import { newWaveGate } from "../../../src/core/wave-gate-model";
 import type { Task, TaskGraph } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { engineRunTestEvidence, POPULATION_ADOPTION } from "../../../src/core/test-evidence-authority";
+import { functionReshape } from "../../fixtures/function-reshape";
 import { i6RunnerManifest } from "../../fixtures/i6-runner-manifest";
 import { value } from "../../fixtures/parse-result";
 import { collectingAllBut, collectionUndetermined } from "../../fixtures/test-collection";
@@ -143,7 +144,7 @@ describe("rescope-task shell", () => {
     try {
       expect(await createRescopeTaskOperation(quiescentActivity, noRead)(["--task", "T1", "--waive-file", "src/log.ts", "--reason", "only prints it"]))
         .toEqual({ kind: "allow" });
-      expect(said.mock.calls.at(-1)?.[0]).toContain("T1 re-scoped: waived for the types it reshapes: src/log.ts. ");
+      expect(said.mock.calls.at(-1)?.[0]).toContain("T1 re-scoped: waived for what it reshapes: src/log.ts. ");
     } finally {
       said.mockRestore();
     }
@@ -151,14 +152,14 @@ describe("rescope-task shell", () => {
     expect(written(statePath).wave_plan_edits?.[0]).toMatchObject({ waived: ["src/log.ts"] });
   });
 
-  it("says which type the Task no longer reshapes when it gives up the type's file", async () => {
+  it("says which type and function the Task no longer reshapes when it gives up their file", async () => {
     installState(pendingTask("T1", ["src/t1.ts", "src/t1.test.ts"], {
-      reshaped_types: [{ type: "Kind", path: "src/t1.ts", change: "case", waivers: [] }],
+      reshaped_types: [{ type: "Kind", path: "src/t1.ts", change: "case", waivers: [] }, functionReshape("Kind.of", "src/t1.ts")],
     }));
     const said = vi.spyOn(process.stdout, "write").mockReturnValue(true);
     try {
       expect(await createRescopeTaskOperation(quiescentActivity, noRead)(["--task", "T1", "--remove-file", "src/t1.ts", "--reason", "moved"])).toEqual({ kind: "allow" });
-      expect(said.mock.calls.at(-1)?.[0]).toContain("T1 re-scoped: removed src/t1.ts; no longer declared to reshape 'Kind', whose file src/t1.ts it gave up. ");
+      expect(said.mock.calls.at(-1)?.[0]).toContain("T1 re-scoped: removed src/t1.ts; no longer declared to reshape 'Kind', whose file src/t1.ts it gave up; no longer declared to reshape 'Kind.of', whose file src/t1.ts it gave up. ");
     } finally {
       said.mockRestore();
     }

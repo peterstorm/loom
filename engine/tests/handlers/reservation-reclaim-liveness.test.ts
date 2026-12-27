@@ -234,7 +234,7 @@ describe("a gone agent's reservation is reclaimed with its reason", () => {
     ]);
   });
 
-  it("judges the Task's Type Reshapes again only when no agent ran: a lost one may have written the file that uses the new shape (ADR-0168)", async () => {
+  it("judges the Task's Reshapes again only when no agent ran: a lost one may have written the file that uses the new shape (ADR-0168)", async () => {
     mkdirSync(join(root, "src"));
     writeFileSync(join(root, "src", "a.ts"), "type Kind = 1");
     writeFileSync(join(root, "src", "uses.ts"), "switch (x as Kind) {}");

@@ -33,8 +33,9 @@ const GATE_TIMEOUT_MS = 60_000;
 
 afterEach(cleanupOwnerVerificationRepos);
 
-const gate = (repo: OwnerVerificationRepo, runOwnerVerification?: RunOwnerVerification) =>
+const gate = (repo: OwnerVerificationRepo, runOwnerVerification?: RunOwnerVerification, writeLine: (line: string) => void = () => {}) =>
   ensureWaveCompletionSuite({
+    followerPorts: { now: () => 0, writeLine },
     handle: repo.handle,
     manager: repo.manager,
     graph: manifestedGraphFixture(repo.manager.load()),
@@ -88,6 +89,17 @@ describe("FR-002: a stamped graph owing nothing still re-reads the plan the grap
     expect(repo.runnerLaunches()).toEqual([]);
   }, GATE_TIMEOUT_MS);
 
+  it("loom#257: tells when owner verification starts and how it ended, last of the checks", async () => {
+    const told: unknown[] = [];
+    const repo = build({ waveChanges: "unrelated", matrixTest: "discriminating", plan: "missing" });
+    await gate(repo, undefined, (line) => { told.push(JSON.parse(line)); });
+    const position = expect.stringMatching(/^(\d+) of \1$/u);
+    expect(told.slice(-2)).toEqual([
+      expect.objectContaining({ kind: "wave-suite-check-started", check: OWNER_CHECK, position }),
+      expect.objectContaining({ kind: "wave-suite-check-ended", check: OWNER_CHECK, position, outcome: "exit 1" }),
+    ]);
+  }, GATE_TIMEOUT_MS);
+
   it("an owner infrastructure failure never occupies the result slot: a retry runs the check again", async () => {
     const repo = build({ waveChanges: "unrelated", matrixTest: "discriminating", plan: "missing" });
     await blockedDiagnostic(repo);
@@ -135,7 +147,7 @@ describe("FR-004: a graph without the stamp is the pre-feature suite", () => {
     const receipt = graph.active_wave_completion_suite!;
     expect(receipt.checks.map((check) => check.checkId)).toEqual(["loom:full-tier-lint"]);
     expect(receipt.ownerVerification).toBeUndefined();
-    const preFeature = authorizeWaveCompletionSuite(graph.verification_manifest!, graph.active_wave_gate!, receipt.workspaceDigest as ArtifactDigest, null);
+    const preFeature = authorizeWaveCompletionSuite(graph.verification_manifest!, graph.active_wave_gate!, receipt.workspaceDigest as ArtifactDigest, null, []);
     expect(preFeature.ok && preFeature.value.suiteDigest).toBe(receipt.suiteDigest);
     expect(observations(repo)).toEqual([]);
     expect(repo.runnerLaunches()).toEqual([]);
@@ -303,7 +315,7 @@ describe("where a rejected result is published (owner-attempt path versus result
     expect(retried.categories).toEqual(["infrastructure"]);
     const paths = publishedPaths(repo);
     expect(paths).toHaveLength(1);
-    expect(paths[0]).toMatch(/\.owner-infrastructure\/[0-9a-f]{64}\.json$/);
+    expect(paths[0]).toMatch(/^[0-9a-f]{64}\/[0-9a-f]{64}\.owner-infrastructure\/[0-9a-f]{64}\.json$/);
   }, GATE_TIMEOUT_MS);
 });
 

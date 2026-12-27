@@ -87,6 +87,7 @@ export {
   type AcceptanceObservation,
   type AcceptanceReportFacts,
   type FailedReportTestcase,
+  type RecordedAcceptanceVerdict,
   type ReportTestcaseClass,
 } from "./gate";
 export {

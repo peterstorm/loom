@@ -212,3 +212,5 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0197](ADR-0197-a-revised-contract-judges-what-completed-waves-settled.md) | A revised contract judges what completed Waves settled | Accepted (2026-12-26) | closes loom#393; amends ADR-0057 |
 | [ADR-0198](ADR-0198-agy-and-claude-interview-the-user.md) | `agy` and `claude` interview the user | Accepted (2026-12-26) | amends ADR-0196 |
 | [ADR-0199](ADR-0199-the-guards-read-brace-expansion-one-word-at-a-time.md) | The guards read brace expansion one word at a time | Accepted (2026-12-26) | — |
+| [ADR-0200](ADR-0200-a-check-that-ran-out-of-time-decided-nothing.md) | A check that ran out of time decided nothing | Accepted (2026-12-27) | part of loom#257; extends ADR-0111 |
+| [ADR-0201](ADR-0201-one-engine-call-works-on-a-run-at-a-time.md) | One engine call works on a run at a time | Accepted (2026-12-27) | closes loom#539; follows ADR-0123, ADR-0155 |

@@ -59,13 +59,13 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 27 files |
-| `engine/` | The engine: about 790 src files / 210k lines TS; `engine/tests/` holds about 1200 TS files / 326k lines (fixtures and helpers included) | — |
+| `engine/` | The engine: about 880 src files / 223k lines TS; `engine/tests/` holds about 1330 TS files / 349k lines (fixtures and helpers included) | — |
 | `pi/` | Pi adapter: about 63 modules / 18k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 226 docs incl. **197 ADRs** (index test-enforced) | — |
+| `docs/` | 228 docs incl. **199 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -572,7 +572,10 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   affected runner, owner verification, …) — everything enters one **suite digest**, so
   receipt reuse, workspace binding, and replay are uniform for every check. A check whose
   operator declared `unaffectedBy` is answered from its last clean pass while nothing else
-  changed (ADR-0194).
+  changed (ADR-0194). A check stopped at its time limit decided nothing: the gate blocks and
+  a resume runs the suite again in the same run (ADR-0200). The operator can raise the limit of one
+  check for the rest of the run (`orchestration raise-time-limit`); the manifest stays as frozen.
+  While it runs, each check's start and end is told on stderr (`wave-suite-check-started`, …).
 - **Population refuses unprovable rosters (#202, Cause 3a).** Graph invariants that used
   to surface only at settlement or a Wave Gate are checked at population: a Task owing
   red-then-green whose file list holds no file the frozen classification calls a test
@@ -1073,7 +1076,9 @@ identity fails closed; no arbitrary-path write API exists. Durability is the
 re-proved on read; an append is idempotent on its dedup key, so a crash between
 publishing an artifact and journalling resumes by republishing the same bytes and
 journalling once. Retired runs get `abandoned.json` — written once, deleting nothing,
-deliberately not a program event.
+deliberately not a program event. One engine call works on a run at a time: `call.json` names
+it, and a second is refused while its process runs (`orchestration/run-call.ts`, ADR-0201).
+Only `handlers/helpers/one-run-call.ts` makes the `Claimed` run the façade's operations work on.
 
 **Context Packets.** Content-addressed immutable collections: the packet file lists
 section identity (label, length, digest); section bytes live once in `blobs/<digest>`;
@@ -1180,8 +1185,8 @@ typed waiver (`pinning-tests.ts` over the shell's `pinning-test-scan`). Every Ta
 `deleted_files`, the declared paths it removes from the repository (`declared-deletions.ts`, ADR-0134), and `may_change_files`, the declared paths it may rightly leave unchanged, never all of them (`may-change-files.ts`, ADR-0174). Every
 Removal (a symbol or string literal in `removed_symbols`, or a Declared Deletion) holds every file that references
 it, in its own `file_list`, a pending dependency's (one that already ran answers nothing, ADR-0145), or declared deleted by a Task of its Wave or an earlier one; a named removal may waive a reference with a reason,
-a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). Every type a Task reshapes (`reshaped_types`: a new case, constructor component or required member) holds
-the files that depend on its shape in the Task's own `file_list`, declared deleted by a Task of its Wave or an earlier one, or in a typed waiver; a dependency answers nothing
+a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). Every type or function a Task reshapes (`reshaped_types`: a type's new case, constructor component or required member, or a function whose callers must change) holds
+the files that depend on that shape, or spell that function, in the Task's own `file_list`, declared deleted by a Task of its Wave or an earlier one, or in a typed waiver; a dependency answers nothing
 (`type-reshapes.ts` over the same scan, ADR-0168). Population stores the declaration, and registering the Task's first attempt
 judges it again over the files earlier Waves wrote (`reshape-start.ts`); its refusal carries the `rescope-task` command that answers it. `rescope-task` and `withdraw-task`
 apply the Removal rule to the graph they would write, refusing only what the edit introduces
@@ -1368,7 +1373,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (197 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (199 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1681,6 +1686,7 @@ cli-flag-token.ts — the value-is-a-flag rule every engine CLI grammar shares �
 code-pattern-expanders.ts — the patterns a program's own calls expand (`glob.glob`, `globSync`, `Dir[…]`), which the subagent guard judges as globbed words (loom#418, ADR-0147) ·
 compiler-diagnostic-policy.ts — what compiler diagnostics mean to the gate ·
 completion-check-passes.ts — which completion checks a suite may answer from an earlier run's pass (ADR-0194) ·
+completion-time-limits.ts / raise-time-limit.ts — the raised time limits of a run's Wave checks: the field's parser, the limit in force, and the operator's raise (ADR-0200) ·
 completion-suite.ts — pure completion-suite kernel (frozen checks, digest, receipts) ·
 context-packet-decoder.ts — which decoder reads a stored packet, named and never guessed ·
 context-packet-projection.ts — read-model projection of a packet's sections (expected identity supplied by delivery) ·
@@ -1793,7 +1799,7 @@ reopen-scope-end.ts — a Task without its reopen scope and the Proof it then ow
 report-file-attribution.ts/report-run-root.ts — reported↔declared attribution; report root reading ·
 repository-path.ts — host-native path → canonical repo-relative ·
 request-attempt.ts — the Request Attempt Claim: which child answers one issued request attempt, and whether a spawn duplicates it (ADR-0119) ·
-reshape-start.ts — a Task's Type Reshapes judged again before its first attempt, and the `rescope-task` command a refusal carries (loom#375, ADR-0168) ·
+reshape-start.ts — a Task's Reshapes judged again before its first attempt, and the `rescope-task` command a refusal carries (loom#375, ADR-0168) ·
 requirement-coverage.ts — spec index × task claims join ·
 run-memory.ts — when an engine-run command is stopped for the machine's memory ·
 retired-wave-review-runs.ts — retired Wave review runs as protected provenance (ADR-0091) ·
@@ -1806,6 +1812,7 @@ reviewer-contract.ts — reviewer wire definitions only: no issuance, Findings b
 roster-waves.ts — the Wave rules a stored graph and a decompose roster share: no Wave gap, ADR Tasks last ·
 rules-gate.ts — the shared rules-gate decision core ·
 route-reachability.ts — the fail-closed gate before a Pi parent spawns children on a route ·
+run-call.ts — the one engine call that works on a run: its record, and whether another may take the run (ADR-0201) ·
 run-inspection.ts — what a run's own files say about it ·
 attempt-backend.ts — which model answered an attempt, as its harness reported it (ADR-0195) ·
 review-comparison.ts — reviews compared by the model that did them, from what panels said of their criticals (ADR-0195) ·
@@ -1831,7 +1838,7 @@ task-* (artifact-expectation/attribution/dependencies/graph-population/id/implem
 test-evidence.ts/test-file-classification.ts — evidence precedence; the one test-file classifier: test, Test Support File or implementation (INV-2, ADR-0152) ·
 test-support-reach.ts — Test Support Files and the tests that reach them (#264, ADR-0111) ·
 tool-vocabulary.ts — tool and test-runner vocabulary (TEST_COMMAND_PATTERNS, FILE_MODIFYING_TOOLS, SUBAGENT_SPAWN_TOOLS) ·
-type-reshapes.ts — a type that gains a case, a constructor component or a required member travels with the files that depend on its shape (loom#375, ADR-0168) ·
+type-reshapes.ts — a type that gains a case, a constructor component or a required member, or a function whose callers must change, travels with the files that depend on it (loom#375, loom#530, ADR-0168) ·
 type-diagnostics.ts — compiler-in-the-loop advisory diagnostics ·
 unified-diff.ts — deterministic line-based diff ·
 user-decision.ts — the decision input `decide` reads ·
@@ -1840,7 +1847,7 @@ verification-* (manifest, manifest-install, policy, verified-claim-hashes) — m
 test-evidence-{mode,policy,authority}.ts / engine-test-run.ts — the frozen test-evidence mode (#198), the engine-run receipt and its admission (#201) ·
 verify-slice.ts — which part of `npm run verify` one invocation runs ·
 worker-result.ts — backend-neutral WorkerResult envelope, evidence capability marker and exact wire parser ·
-wave-* (21 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
+wave-* (22 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
 wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
 shell-* (13 modules) — the shared bash grammar (see §4.4) ·
@@ -1872,6 +1879,7 @@ task-pending-proof.ts — the pending Proof a Task owes as it stands, for every 
 task-addition.ts — add/withdraw a Task through an audited plan edit (ADR-0086) ·
 task-dependency-edit.ts / task-rescope.ts / task-scope-rules.ts — the audited active-Wave mutation cores (ADR-0081/#202/#203) ·
 wave-plan-edit.ts — the wave_plan_edits audit ·
+wave-suite-progress.ts — the order a completion suite runs in, and its progress lines (loom#257) ·
 wave-review-carry.ts / wave-review-carry-plan.ts / wave-review-carry-audit.ts — restart and succession carry of accepted reviewer slots (ADR-0089, ADR-0091)
 
 ## Appendix B — other engine directories (file-by-file)
@@ -1935,9 +1943,9 @@ pinning-test-scan (the repository's tests that reference each declared file), re
 
 **handlers/helpers/** — the façades: orchestration (status/brief/inspect/start/resume/
 restart/… plus the audited mutations add-task, withdraw-task, add-dependency,
-rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revision, adopt-engine-run-tests, adopt-red-window-waivers, refresh-skeletons, answer-report, hand-report), programs/ (37
+rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revision, adopt-engine-run-tests, raise-time-limit, adopt-red-window-waivers, refresh-skeletons, answer-report, hand-report), programs/ (37
 per-program drivers), security-audit, populate-task-graph, wave-gate-observers,
-complete-orchestration, accept-plan-design-review, mutation-check,
+wave-suite-follower (writes a running suite's progress lines), complete-orchestration, accept-plan-design-review, mutation-check,
 store-*-findings, validate-task-graph, decompose-admission, population-authority, write-verification-manifest, run-tests, report-problem,
 amend-spec, suggest-affected-runner, retro-facts, record-retro, review-backends,
 task-addition-operations, plan-edit-removals (the repository read a plan edit owes for its Removals), plan-edit-collection (the collection question it owes for the test files it adds), and the rest of the whitelisted-helper surface

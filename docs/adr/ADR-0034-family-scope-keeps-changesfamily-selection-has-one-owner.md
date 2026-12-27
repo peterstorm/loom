@@ -135,7 +135,7 @@ Callers in the shipped code:
 | Suite re-authorization for readiness | `engine/src/core/wave-completion-suite-readiness.ts` | through `suite-authority.ts` |
 | Obligations the check runs for | `engine/src/handlers/helpers/wave-completion-suite.ts` | `waveOwnerDuty(...).owed` |
 | Plan drift against the stamp | `engine/src/core/owner-verification/plan-integrity.ts` | `stampAgreement(duty, models)` (unstamped is drift) |
-| Receipt roster validation on read | `engine/src/state-file-wire.ts` | `ownerCheckAuthorityOf(waveOwnerDuty(...))` |
+| Receipt roster validation on read | `engine/src/state-file-wire.ts` | through `suite-authority.ts` |
 | Which owed obligations run mutants | `engine/src/orchestration/owner-verification-runner.ts` | `verifyOwed`, through `verificationRuns` in `core/owner-verification/owed-verification.ts` |
 | Whether population needs an `affectedRunner` | `engine/src/core/task-graph-population.ts` | `verifyOwed` |
 | Reviewer-packet owner map | `engine/src/core/wave-review-authority.ts` | `taskOwnerDuty(...).touched` |

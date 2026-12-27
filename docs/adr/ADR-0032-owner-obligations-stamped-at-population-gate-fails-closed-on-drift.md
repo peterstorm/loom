@@ -109,7 +109,7 @@ which may be none.
 **The wire** (`engine/src/state-file-wire.ts`, `parseOwnerObligations`): an absent field stays absent. A
 present field must be an array, every entry is parsed field by field and built through `ownerObligationOf`
 (so a hand-edited stamp the plan grammar could never derive is refused at load), and an Invariant may appear
-at most once. The parsed stamp feeds the reconstruction of completion-suite authority (`OwnerStampedGraph`), so a
+at most once. The parsed stamp feeds the reconstruction of completion-suite authority (`SuiteAuthorityFields`), so a
 persisted suite receipt is re-proven against the stamp's digest.
 
 **The gate** (`engine/src/handlers/helpers/wave-completion-suite.ts`, `ownerVerificationObservation`):

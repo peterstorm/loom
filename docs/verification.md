@@ -74,6 +74,30 @@ Both runners get the same form checks as a project check:
 
 At its time limit a command's whole process group gets `SIGTERM`, a short grace, then `SIGKILL`. The command itself often ends on the first while a process it started does not (a test runner's workers, Maven's forked JVM). The group's number alone could then name another program's group, so the engine lists the group before the first signal. If the command itself has ended by the end of the grace, the second signal is sent only when a process seen then is still in the group, with the same id and start time; otherwise the check says that it could not confirm the end, and why. While the command itself is still running, the second signal is sent regardless.
 
+A Wave check stopped this way decided nothing ([ADR-0200](adr/ADR-0200-a-check-that-ran-out-of-time-decided-nothing.md)). The gate blocks and names the check and its limit, whatever its report says. Free the machine of other work, then `resume` the same run: the suite runs again, except for the checks a [recorded pass](adr/ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md) answers. A failure another check decided is given in full in the same message, which is the only place it is kept, and is judged again too. When the stopped check had a report to write, the acceptance tests are not judged, and a check whose report may be behind an acceptance failure is run again as well. A check that never finishes within its limit blocks every resume: when it is stopped again on a free machine, it hangs or its limit is too short. The manifest stays frozen, but the operator can [raise the limit of that check](reference/recovery.md#raising-the-time-limit-of-a-wave-check) for the rest of the run.
+
+### Following a running suite
+
+`helper orchestration start wave-gate`, `resume` and `decide` run the completion suite before they print their action, which can take as long as its checks together. Meanwhile they write one JSON line per event on stderr; stdout holds the action alone.
+
+| `kind` | When | Beside `at`, `runId`, `check` and `position` (`"2 of 4"`) |
+|---|---|---|
+| `wave-suite-check-started` | a check starts | `timeLimitMs`, for a check of the manifest |
+| `wave-suite-check-ended` | it ended | `outcome` and `durationMs` |
+| `wave-suite-check-reused` | a [recorded pass](adr/ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md) answers it, so it does not run | `reusedFrom`, the run that ran it |
+
+<!-- wire-example: none — progress lines the engine writes for a person to follow; no Loom parser reads them -->
+```json
+{"kind":"wave-suite-check-started","at":"2026-12-27T03:11:04.000Z","runId":"wave-3","check":"project:tests","position":"2 of 3","timeLimitMs":625000}
+{"kind":"wave-suite-check-ended","at":"2026-12-27T03:21:22.000Z","runId":"wave-3","check":"project:tests","position":"2 of 3","outcome":"exit 0","durationMs":618000}
+```
+
+The engine's lint comes first, then the manifest's checks, then owner verification when the Wave has it. `outcome` says how the process ended (`exit 1`, `exit 0, report missing`, `stopped at its time limit`, `ended by SIGKILL`, `undecided: …`), not whether the gate accepts it: a failing acceptance test can be expected, and a passing one can be missing. A check whose recorded report another check replaced runs after all, under the same position. A suite answered from a stored result runs nothing and writes no line. A line that cannot be written is dropped and changes nothing.
+
+Under Claude Code a Bash call ends after at most 10 minutes, so run the three with the tool's `run_in_background: true` and send both streams to files outside the repository; [`/wave-gate`](../commands/wave-gate.md) has the command. A file that changes inside the repository during the suite blocks it as a drifted workspace. Pi's bash tool has no time limit unless the call names one.
+
+**One call per run at a time.** Two suites in one tree disturb each other, so while a call works on a run, a second `start`, `resume`, `decide`, `submit`, `restart` or `abandon` of it is refused at once ([ADR-0201](adr/ADR-0201-one-engine-call-works-on-a-run-at-a-time.md)). The message names the call, its process and since when, and nothing changes. The results of agents that finish meanwhile are still captured. A call that has ended, in whatever way, holds nothing: the next one takes over. The exception is when the engine cannot tell that it has ended, or cannot read its record: the next call is then refused, and the message names the file to remove once you know that no call works on the run. To end a call that hangs, `kill` the process the message names, and the check it was running, which has a process group of its own and goes on without it. Two different runs in one tree, such as a remediation beside a Wave Gate, are not kept apart: do not run them at the same time.
+
 ### Memory
 
 A mutant, or a mistake in a test, can turn a loop into one that allocates for ever. When memory runs out the kernel ends whatever it picks, often another program of yours. So while a command of the manifest runs, the engine looks four times a second:

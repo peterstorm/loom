@@ -26,7 +26,7 @@ export function acceptedWaveCompletionSuite(
   active: NonNullable<TaskGraph["active_wave_gate"]>,
   manifest: FrozenVerificationManifest = preI6DefaultVerificationManifest(),
 ): AcceptedWaveCompletionReceipt {
-  const authorized = authorizeWaveCompletionSuite(manifest, active, SUITE_WORKSPACE_DIGEST, null);
+  const authorized = authorizeWaveCompletionSuite(manifest, active, SUITE_WORKSPACE_DIGEST, null, []);
   if (!authorized.ok) throw new Error(authorized.error.errors.join("; "));
   const evaluated = evaluateAsRecorded(
     authorized.value,

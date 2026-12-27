@@ -18,6 +18,8 @@ import { reopeningNeedsOf, type RecordedReopenNeeds, type RescopeNeeds } from ".
 import { recordedReclaimOf, type RecordedReclaim } from "./reclaim-reason";
 import { receiptFaultOf } from "./attempt-fault";
 import { environmentEscalationCount } from "./environment-block-cap";
+import type { CompletionTimeLimitRaise } from "./completion-time-limits";
+import type { OrchestrationRunId } from "./orchestration-contract";
 import type { Task, TaskAddedEdit, TaskGraph, TaskWithdrawnEdit } from "../types";
 
 /**
@@ -76,10 +78,8 @@ export type WaveFriction = Readonly<{
   progress: WaveProgress;
   /**
    * Wave Gate runs that completed; runs retired without completing (orphaned
-   * or spec-trace retirements); and distinct runs abandoned, as the audits
-   * that retired them name them (reopenings, added and withdrawn Tasks,
-   * legacy Forward Fixes) plus a live
-   * abandoned tombstone.
+   * or spec-trace retirements); and distinct runs abandoned
+   * (`abandonedRuns`). No run counts as two of them.
    */
   gateRuns: Readonly<{ completed: number; retired: number; abandoned: number }>;
   /** Completed-Wave reopenings for review integrity. */
@@ -118,6 +118,8 @@ export type RetroFacts = Readonly<{
   waves: readonly WaveFriction[];
   /** Times the operator moved the run to another engine revision mid-run. */
   engineRevisionAdoptions: number;
+  /** Each raise of a Wave check's time limit (ADR-0200), oldest first: what the manifest declared was too short. */
+  timeLimitRaises: readonly CompletionTimeLimitRaise[];
 }>;
 
 const freeze = Object.freeze;
@@ -193,6 +195,25 @@ function progressOf(graph: TaskGraph, wave: number): WaveProgress {
 const rosterEdits = (graph: TaskGraph): readonly (TaskAddedEdit | TaskWithdrawnEdit)[] =>
   (graph.wave_plan_edits ?? []).flatMap((edit) => (edit.kind === "task-added" || edit.kind === "task-withdrawn" ? [edit] : []));
 
+/**
+ * The distinct runs of `wave` an operator abandoned: those whose review
+ * authority was retired, by a fresh start among others (loom#529), those an
+ * older graph names only in an audit, and a tombstone nothing has replaced. A
+ * run that counts as retired is left out: the Spec trace migration records the
+ * run it retires in both lists.
+ */
+function abandonedRuns(graph: TaskGraph, wave: number): ReadonlySet<OrchestrationRunId> {
+  const retired = new Set([...(graph.orphaned_wave_gate_history ?? []), ...(graph.spec_trace_wave_gate_retirements ?? [])].map(({ runId }) => runId));
+  const active = graph.active_wave_gate;
+  const audits = [...(graph.task_reopening_history ?? []), ...(graph.forward_fix_history ?? []), ...rosterEdits(graph)];
+  return new Set([
+    ...(graph.retired_wave_review_runs ?? [])
+      .flatMap((run) => (run.wave === wave && run.retirement === "abandoned" ? [run.runId] : [])),
+    ...audits.flatMap((audit) => (audit.wave === wave && audit.abandonedRunId !== null ? [audit.abandonedRunId] : [])),
+    ...(active !== undefined && active.wave === wave && active.terminalOutcome?.kind === "terminal-abandoned" ? [active.runId] : []),
+  ].filter((runId) => !retired.has(runId)));
+}
+
 /** The standing advisory decisions recorded in `wave`, by kind: the latest per advisory counts once, and one a reopening ended not at all. */
 function dispositionTally(graph: TaskGraph, wave: number): Readonly<Record<AdvisoryDecision, number>> {
   const standing = [...standingDispositions(graph).latest.values()].filter((disposition) => disposition.wave === wave);
@@ -212,18 +233,13 @@ export function waveFriction(graph: TaskGraph, wave: number): WaveFriction {
     count(graph.task_reopening_history, (audit) => audit.wave === wave && reopeningNeedsOf(audit) === needs);
   const waveRescopes = (needs: RescopeNeeds): number =>
     count(graph.reopening_rescope_history, (rescope) => rescope.wave === wave && rescope.needs === needs);
-  const active = graph.active_wave_gate;
   return freeze({
     wave,
     progress: progressOf(graph, wave),
     gateRuns: freeze({
       completed: ofWave(graph.wave_gate_history),
       retired: ofWave(graph.orphaned_wave_gate_history) + ofWave(graph.spec_trace_wave_gate_retirements),
-      abandoned: new Set([
-        ...[...(graph.task_reopening_history ?? []), ...(graph.forward_fix_history ?? []), ...rosterEdits(graph)]
-          .flatMap((audit) => (audit.wave === wave && audit.abandonedRunId !== null ? [audit.abandonedRunId] : [])),
-        ...(active !== undefined && active.wave === wave && active.terminalOutcome?.kind === "terminal-abandoned" ? [active.runId] : []),
-      ]).size,
+      abandoned: abandonedRuns(graph, wave).size,
     }),
     waveReopenings: ofWave(graph.wave_reopening_history),
     taskReopenings: ofWave(graph.task_reopening_history),
@@ -259,5 +275,6 @@ export function retroFacts(graph: TaskGraph): RetroFacts {
   return freeze({
     waves: freeze(waves.map((wave) => waveFriction(graph, wave))),
     engineRevisionAdoptions: pin?.kind === "pinned" ? pin.adoptions.length : 0,
+    timeLimitRaises: graph.completion_time_limits ?? [],
   });
 }

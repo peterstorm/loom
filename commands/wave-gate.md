@@ -67,6 +67,53 @@ one `wave-gate-start-roster` JSON line on stderr. `--fresh-review` narrows
 nothing. If a narrowed Task's derived roster moves after the start, it is
 reviewed in full and a `wave-gate-narrowing-widened` JSON line names it.
 
+**How to run them.** `start`, `resume` and `decide` may run the completion
+suite, which can take an hour. They can outlast one Bash call, so under Claude
+Code run each of the three in the background: the Bash tool's own
+`run_in_background: true`, with both streams sent to files outside the
+repository (a file that changes inside it blocks the suite as a drifted
+workspace). First make a directory for them, in a call of its own:
+
+```bash
+mktemp -d
+```
+
+Then write the path it printed in place of `<output-dir>`, in full: a later
+Bash call has none of the variables of an earlier one.
+
+```bash
+bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration resume \
+  --runs-root ".claude/reviews/wave-gate-runs" \
+  --run "<same-run-id>" \
+  > "<output-dir>/action.json" 2> "<output-dir>/progress.jsonl"
+```
+
+`start` and `decide` take the same two redirections before their `<<'JSON'`.
+Each call replaces the files of the one before it. Wait for the tool's
+completion notice; do not poll, and do not wrap the command in `nohup` or
+`setsid`. Then read the action from the first file. When it is empty, the
+notice tells why. With exit status 1 the call was refused, and the end of the
+second file gives the reason. A call that was stopped, or ended with another
+status, was interrupted: no reason is given, and the second file only shows
+how far it came.
+
+Asked how it goes, read the second file: one JSON line when each check starts
+(`wave-suite-check-started`: its position and time limit) and ends
+(`wave-suite-check-ended`: how, and after how long), and one for a check an
+earlier pass answers (`wave-suite-check-reused`). Under Pi a plain call will do:
+its bash tool has no time limit unless the call names one.
+
+**One at a time.** A second call on a run is refused while one still runs
+([ADR-0201](../docs/adr/ADR-0201-one-engine-call-works-on-a-run-at-a-time.md)):
+the message names the call, its process and since when, and nothing changes.
+Wait for the first call; do not end it because it is slow. If it hangs, tell the
+user, who can end it with the command in the message. A call that crashed or was
+killed holds nothing: `resume` the run. If that says `run-call-taken-over` on
+stderr, a check of the lost call may still run beside it. The exception is a
+refusal that says it cannot be told whether the call still runs, or that its
+record cannot be read: tell the user, who can remove the file the message names
+once they know that no call works on the run.
+
 Execute only the one typed action returned by `start`, `resume`, or `decide`:
 
 - `spawn-batch`: spawn every exact request as
@@ -98,6 +145,15 @@ Execute only the one typed action returned by `start`, `resume`, or `decide`:
   accepts is approval (below), and it is refused until every advisory has a
   disposition that closes it.
 - `blocked`: stop and report the diagnostic. Do not bypass or reconstruct it.
+  When it says that a check was stopped at its time limit, that check decided
+  nothing: do not abandon the run for it. Free the machine of other work, then
+  `resume` the same run, which runs the suite again. If the message also lists a
+  failure beside it, repair that one first, the way the message says. If the
+  check is stopped again while the machine is free, stop resuming and report it:
+  the check hangs, or its limit is too short. If it does not hang, ask the user
+  whether to raise the limit, and to what: the limit is theirs. Only after they
+  agree, run the command the message prints, then `resume` the same run:
+  `helper orchestration raise-time-limit --check <check-id> --timeout-ms <n> --reason "<why>"`.
 - Any of them may carry `treeChanges`: files that changed since the last batch
   went out, as described in
   [/review-pr](./review-pr.md#4-execute-returned-actions). Settle each one before
