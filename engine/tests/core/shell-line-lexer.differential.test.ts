@@ -150,7 +150,8 @@ function smallest(line: string): string {
   return kept;
 }
 
-describe.skipIf(MODERN_BASH === null)("no command bash runs is hidden from the guards or the recorder", () => {
+// On Windows bash names itself by a path (`/usr/bin/bash`) that only bash itself can start.
+describe.skipIf(MODERN_BASH === null || process.platform === "win32")("no command bash runs is hidden from the guards or the recorder", () => {
   /** Every reader sees all of `ran`, whatever this bash makes of the line. */
   const expectSeen = (line: string, ran: readonly string[]): void => {
     expect(hiddenOf(line, ran)).toEqual([]);
