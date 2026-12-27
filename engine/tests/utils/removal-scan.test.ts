@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { RemovalReadScope } from "../../src/core/removals";
-import { readRemovalSources } from "../../src/utils/removal-scan";
+import { nothingRead, readRemovalSources } from "../../src/utils/removal-scan";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
 let dirs: string[] = [];
@@ -85,7 +85,9 @@ describe("readRemovalSources", () => {
 
   it("reads nothing, not even the root, when no removal names a family", () => {
     const scope = families();
-    expect(readRemovalSources("/nonexistent-root", scope)).toEqual({ ok: true, value: { scope, texts: new Map() } });
+    const nothing = { ok: true, value: { scope, texts: new Map() } };
+    expect(readRemovalSources("/nonexistent-root", scope)).toEqual(nothing);
+    expect(nothingRead(scope)).toEqual(nothing);
   });
 
   it("omits a file Git lists that is gone from the working tree: it is absent", () => {
@@ -121,7 +123,7 @@ describe("readRemovalSources", () => {
     expect(readRemovalSources(root, families("ecmascript"))).toEqual({
       ok: false,
       error: `file src/escape.ts is a symlink to ${join(outside, "caller.ts")}, outside the repository; ` +
-        "it cannot be scanned, so whether a declared removal or reshape breaks it is unknown",
+        "it cannot be scanned, so what it references is unknown",
     });
   });
 });

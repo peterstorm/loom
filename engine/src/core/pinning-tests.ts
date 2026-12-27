@@ -14,14 +14,18 @@
  * `{path, test, reason}`, saying the test stays green through the change; a
  * waiver must name a file that exists and a test that really pins it.
  *
- * The repository scan is the shell's: this module decides over its result.
+ * The pins come from the repository (`pinningQuestion`): the shell observes the
+ * module configs, the test files the frozen suffixes name and which declared
+ * files exist, and this module finds the pins in them and decides.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
 
 import { match } from "ts-pattern";
+import { isModuleConfig, referenceCorpus, referencesFile, scanFile } from "./file-reference";
 import { isTestFileBySuffixes } from "./test-file-classification";
 import { isRecord, isTrimmedText, surplusKeyOf } from "./plain-record";
+import { NOTHING_NEEDED, type RepositoryQuestion } from "./repository-view";
 import { parseReviewPath } from "./review-path";
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 
@@ -96,7 +100,7 @@ export type PinningTaskView = Readonly<{
   waivers: readonly PinningWaiver[];
 }>;
 
-/** The shell's scan: each declared non-test file's pinning tests, and which declared files exist. */
+/** What the repository says of a roster's pins: each declared non-test file's pinning tests, and which declared files exist. */
 export type PinningObservation = Readonly<{
   /** Declared non-test path → the repository's test files that reference it, sorted. Absent or empty: no pin. */
   pinningTests: ReadonlyMap<string, readonly string[]>;
@@ -110,7 +114,28 @@ export type PinningProblem =
   | Readonly<{ kind: "waiver-not-pinning"; taskId: string; path: string; test: string }>
   | Readonly<{ kind: "waiver-moot"; taskId: string; path: string; test: string }>;
 
-/** The distinct declared files the shell must scan for: every declared path that is not a test, in roster order. */
+/**
+ * Which tests pin each of `declared`, and which of `declared` exist. It needs
+ * the module configs and the test files, and nothing when no file is declared.
+ * Each test's imports resolve against every listed file and those configs; a
+ * test with no text (binary, or gone since the listing) pins nothing.
+ */
+export function pinningQuestion(declared: readonly string[], testFileSuffixes: readonly string[]): RepositoryQuestion<PinningObservation> {
+  const isTest = (path: string): boolean => isTestFileBySuffixes(path, testFileSuffixes);
+  return {
+    need: declared.length === 0 ? NOTHING_NEEDED : { kind: "files", reads: (path) => isModuleConfig(path) || isTest(path), presence: declared },
+    answer: ({ files, texts, present }) => {
+      const corpus = referenceCorpus(files, texts);
+      const tests = [...texts].filter(([path]) => isTest(path)).map(([path, text]) => scanFile(corpus, path, text));
+      return Object.freeze({
+        pinningTests: new Map(declared.map((path) => [path, tests.filter((test) => referencesFile(test, path)).map((test) => test.path).sort()])),
+        presentPaths: present,
+      });
+    },
+  };
+}
+
+/** The distinct declared files whose pins are looked for: every declared path that is not a test, in roster order. */
 export function declaredNonTestPaths(roster: readonly Pick<PinningTaskView, "fileList">[], testFileSuffixes: readonly string[]): readonly string[] {
   return Object.freeze([...new Set(roster.flatMap(({ fileList }) => fileList))]
     .filter((path) => !isTestFileBySuffixes(path, testFileSuffixes)));
