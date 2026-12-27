@@ -5,6 +5,7 @@ import { match } from "ts-pattern";
 import { parseStandaloneReviewerProtocolDescriptor } from "./reviewer-contract";
 import { parseStandaloneReviewerProtocolV3 } from "./standalone-lineage-contract";
 import { compareStrings } from "./ordering";
+import { isRecord } from "./plain-record";
 import {
   canonicalRecord,
   canonicalStructuralEquals,
@@ -626,6 +627,7 @@ function parsedCanonicalStandaloneResult(
     "schema_version", "run_id", "subject_id", "scope", "reviewer_evidence",
     "surviving_critical_findings", "advisory_findings", "refuted_critical_findings", "panel",
     ...versionFields,
+    ...(isRecord(raw) && "restarted_slots" in raw ? ["restarted_slots"] : []),
   ], "standaloneResult");
   if (!record.ok || (record.value.schema_version !== 1 && record.value.schema_version !== 2 && record.value.schema_version !== 3) ||
       (record.value.schema_version === 2 && !parseStandaloneReviewerProtocolDescriptor(record.value.reviewer_protocol).ok) ||

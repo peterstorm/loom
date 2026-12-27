@@ -6,6 +6,7 @@ import { capturedOutcome, verifiedCriticals, type ReviewAdmission, type ReviewAt
 import { success, type DomainResult } from "../core/orchestration-contract/identity";
 import type { AgentRequestAuthority } from "../core/orchestration-contract";
 import { isChildFailure } from "../core/request-attempt";
+import { isLaterAttempt, slotAttemptOrder } from "../core/standalone-slot-restart";
 import { readAttemptBackend } from "./attempt-backend-store";
 import type { RunDirectoryError, RunDirHandle } from "./run-directory-handle";
 
@@ -64,9 +65,9 @@ function readEach<T>(requests: readonly AgentRequestAuthority[], read: (request:
 export function readRunReviews(run: ReviewRun, authority: ReviewRunAuthority): DomainResult<RunReviews, RunDirectoryError> {
   const issued = run.readIssuedRequests();
   if (!issued.ok) return issued;
-  const requests = [...issued.value].sort((one, other) => one.attempt - other.attempt);
+  const requests = [...issued.value].sort((one, other) => slotAttemptOrder(one) - slotAttemptOrder(other));
   const attempts = readEach(requests.filter(isReview), (request) =>
-    readReview(run, authority, request, requests.some(({ slotId, attempt }) => slotId === request.slotId && attempt > request.attempt)));
+    readReview(run, authority, request, requests.some((other) => isLaterAttempt(other, request))));
   if (!attempts.ok) return attempts;
   const ballots = readEach(requests.filter(isBallot), (request) => readBallot(run, request));
   return ballots.ok

@@ -255,7 +255,15 @@ A malformed semantic output gets one retry. Attempt-2 rejection is terminal for 
 bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration restart --runs-root '<runs-root>' --run '<exhausted-run-id>' --new-run <fresh-run-id>
 ```
 
-The engine never records a verdict the reviewer did not give, so the gate stays blocked until that restart's reviewer answers every issued prior. Wave reviewer exhaustion of any kind uses this `orchestration restart` path; standalone runs should remain blocked audit evidence rather than be edited.
+The engine never records a verdict the reviewer did not give, so the gate stays blocked until that restart's reviewer answers every issued prior. Wave reviewer exhaustion of any kind uses this `orchestration restart` path.
+
+A standalone review is restarted in its own run, so its command takes no `--new-run` ([ADR-0204](adr/ADR-0204-an-exhausted-standalone-review-is-restarted-in-its-own-run.md)). The blocked action prints it as `restart`, for an exhausted reviewer (`terminal-blocked`) and for an exhausted verifier (`refutation-verifier-exhausted`):
+
+```bash
+bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration restart --runs-root '<runs-root>' --run '<exhausted-run-id>'
+```
+
+It returns a batch with only the exhausted slots; spawn it and `resume` as usual. Look at why the attempts were refused first: a cause that is still there exhausts the fresh slot too. Never edit the files of the run.
 
 ### Active Wave Gate Run Directory is missing
 

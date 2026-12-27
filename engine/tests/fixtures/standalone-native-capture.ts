@@ -22,7 +22,9 @@ async function nativeBatchCapturer(root: string, harness: "claude" | "pi", sessi
   const dispatch = await import("../../src/handlers/subagent-stop/dispatch");
   let ordinal = 0;
   let redeliver: ((texts?: readonly (readonly string[])[]) => Promise<unknown[]>) | undefined;
-  const capture = async (handle: RunDirHandle, requests: readonly CaptureRequest[], texts: readonly (readonly string[])[]) => {
+  /** `backend` is what a Pi result says of the CLI worker that answered in the place of a Pi child. */
+  const capture = async (handle: RunDirHandle, requests: readonly CaptureRequest[], texts: readonly (readonly string[])[],
+    backend: Readonly<{ backend?: "agy"; evidence?: "agy-result" }> = {}) => {
     const toolCallId = `owned-native-${++ordinal}`;
     // Each scripted reviewer read its whole frozen diff (ADR-0022); empty for runs without a read
     // obligation. A Run whose registration a test deliberately made unreadable gives the reviewer
@@ -39,7 +41,7 @@ async function nativeBatchCapturer(root: string, harness: "claude" | "pi", sessi
       const calls = await emit("tool_call", { toolName: "subagent", toolCallId, input });
       if (calls.some(result => result !== undefined)) throw Error(`native spawn refused: ${JSON.stringify(calls)}`);
       redeliver = (observed = texts) => emit("tool_result", { toolName: "subagent", toolCallId, input, isError: false, content: [],
-        details: { results: input.tasks.map((item, index) => ({ agent: item.agent, task: item.task, exitCode: 0,
+        details: { results: input.tasks.map((item, index) => ({ ...backend, agent: item.agent, task: item.task, exitCode: 0,
           messages: [...piReadMessages(reads[index]), { role: "assistant", content: observed[index].map(text => ({ type: "text", text })) }] })) } });
       return redeliver();
     }

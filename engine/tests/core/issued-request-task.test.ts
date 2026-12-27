@@ -14,6 +14,8 @@ import { describe, expect, it } from "vitest";
 import {
   appendixText,
   issuedRequestInstruction,
+  licensedAppendixKind,
+  refuseInconsistentAppendix,
   taskBindingLine,
   withTaskBinding,
   type IssuedTaskBinding,
@@ -109,6 +111,31 @@ describe("withTaskBinding", () => {
   it("is idempotent in the sense the renderer needs: binding a render cannot change the render", () => {
     const render = "line one\nline two";
     expect(withTaskBinding(render, { kind: "spec-check", wave: 1 }).startsWith(render)).toBe(true);
+  });
+});
+
+describe("the appendix of a restarted reviewer slot's first request (ADR-0204)", () => {
+  const fresh = authority({ program: "standalone-review", slotId: "slot:a:restart-1", requestId: "request:a:restart-1" });
+  const appendix = { kind: "standalone-restart", diagnostic: "both refused", protocolVersion: 2 } as const;
+
+  it("is required there and licensed nowhere else", () => {
+    expect(licensedAppendixKind(fresh)).toBe("standalone-restart");
+    expect(() => refuseInconsistentAppendix(fresh, appendix)).not.toThrow();
+    expect(() => refuseInconsistentAppendix(fresh, { kind: "none" }))
+      .toThrow("request request:a:restart-1 (attempt 1, standalone-review) cannot carry the none appendix: its program licenses only the standalone-restart appendix");
+    const others = [
+      authority({ program: "standalone-review", slotId: "slot:a" }),
+      authority({ program: "refutation-panel", role: "review-verifier-agent", slotId: "slot:a:restart-1" }),
+    ];
+    for (const other of others) {
+      expect(licensedAppendixKind(other)).toBeNull();
+      expect(() => refuseInconsistentAppendix(other, appendix)).toThrow("is attempt 1");
+    }
+    expect(licensedAppendixKind(authority({ program: "standalone-review", slotId: "slot:a:restart-1", attempt: 2 }))).toBe("standalone-retry");
+  });
+
+  it("says why the attempts before the restart were refused", () => {
+    expect(appendixText(emissionRouteFor(REVIEWER_V2), appendix)).toContain('"both refused"');
   });
 });
 

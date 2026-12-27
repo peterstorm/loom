@@ -32,6 +32,40 @@ describe("unansweredAttempts", () => {
     }] });
   });
 
+  describe("of a restarted slot (ADR-0204)", () => {
+    const fresh = (attempt: 1 | 2, restart: number) => request(attempt, {
+      slotId: `slot-1:restart-${restart}`, requestId: `request:reviewer:${attempt}:restart-${restart}`,
+      outputSlot: { kind: "fixed-artifact-slot", path: `transcripts/slot-1:restart-${restart}/attempt-${attempt}.raw` },
+    });
+    const named = (captured: readonly Captured[]) => {
+      const read = unansweredAttempts(run(captured));
+      if (!read.ok) throw new Error(read.error.message);
+      return (read.value ?? []).map(({ requestId }) => requestId);
+    };
+
+    it("compares every refused attempt, of both slots, with the last answer", () => {
+      expect(named([
+        { request: fresh(1, 1), answer: REPORTED }, { request: request(2), answer: REPORTED }, { request: fresh(2, 1), answer: CLEAN }, { request: request(1), answer: REPORTED },
+      ])).toEqual(["request:reviewer:1", "request:reviewer:2", "request:reviewer:1:restart-1"]);
+    });
+
+    it("has nothing to say when the last answer repeats what the slot it replaced reported", () => {
+      expect(named([{ request: request(1), answer: REPORTED }, { request: request(2), answer: CLEAN }, { request: fresh(1, 1), answer: REPORTED }])).toEqual([]);
+    });
+
+    it("reads the last restart's answer as the last", () => {
+      expect(named([{ request: fresh(1, 2), answer: CLEAN }, { request: fresh(1, 1), answer: REPORTED }])).toEqual(["request:reviewer:1:restart-1"]);
+    });
+  });
+
+  it("says nothing of another slot's attempts, and names what it finds in the order of the last answers", () => {
+    const other = (attempt: 1 | 2) => request(attempt, { slotId: "slot-0", requestId: `request:other:${attempt}` });
+    const read = unansweredAttempts(run([
+      { request: request(1), answer: REPORTED }, { request: other(1), answer: REPORTED }, { request: other(2), answer: CLEAN }, { request: request(2), answer: CLEAN },
+    ]));
+    expect(read.ok && read.value?.map(({ requestId }) => requestId)).toEqual(["request:other:1", "request:reviewer:1"]);
+  });
+
   it.each([
     ["a retry that repeats the finding", [{ request: request(1), answer: REPORTED }, { request: request(2), answer: REPORTED }]],
     ["an answer that needed no retry", [{ request: request(1), answer: REPORTED }]],

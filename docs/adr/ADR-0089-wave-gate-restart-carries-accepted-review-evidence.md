@@ -6,6 +6,7 @@ replacement whose predecessor issued the same reviewer protocol. Issue #213, Cau
 Amended by ADR-0091 (2026-11-18): a fresh start after an abandon or a completed-Wave reopen carries
 unchanged Tasks' accepted reviews too, so the last Consequence below no longer holds; and a carry is
 admissible only while the Task's Subject Digest, when the evidence recorded one, is unchanged.
+ADR-0204 (2026-12-27) makes a standalone review the exception: it is restarted in its own run.
 
 ## Context
 A Wave Gate can be restarted only when every reviewer slot without evidence has exhausted attempt 2

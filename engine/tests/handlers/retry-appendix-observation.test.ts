@@ -514,6 +514,55 @@ describe("observeIssuedRetryAppendix and observeRunRetryAppendix route each lice
     expect(await observeIssuedRetryAppendix(handle, attemptTwo, withoutAttemptOne)).toEqual(refusal);
   });
 
+  describe("of a restarted slot (ADR-0204)", () => {
+    /** A run whose slot was restarted twice, every attempt before the last fresh slot refused, reserved latest first. */
+    async function restartedTwice(registration: unknown | null = STANDALONE_V3_REGISTRATION) {
+      const { handle, attemptOne, attemptTwo } = await standaloneRetryUnder(registration);
+      const restarted = (restarts: number, attempt: 1 | 2) => agentRequestAuthority(handle.runId, {
+        requestId: `request:standalone:${attempt}:restart-${restarts}`, slotId: `slot-standalone:restart-${restarts}`,
+        program: "standalone-review", role: "code-reviewer", attempt, contextDigest: digest(`standalone-context:${attempt}:${restarts}`),
+      });
+      const later = [restarted(2, 2), restarted(2, 1), restarted(1, 2), restarted(1, 1)] as const;
+      for (const request of later) value(await handle.reserveRequest(request));
+      await handle.appendEvent(rejectionEvent(handle, attemptTwo, "second refusal"));
+      await handle.appendEvent(rejectionEvent(handle, later[3], "third refusal"));
+      value(await handle.rejectCapture(later[2], "fourth refusal"));
+      return { handle, freshRetry: later[0], fresh: later[1], attemptOne };
+    }
+    const HANDED_OVER = [
+      `Before the restart, attempt 1: ${RECORDED_REJECTION}`, "Before the restart, attempt 2: second refusal",
+      "Before the restart, attempt 3: third refusal", "Before the restart, attempt 4: fourth refusal",
+    ].join("\n\n");
+
+    it("gives the fresh slot's first request every refusal before it, first to last, on both routes", async () => {
+      const { handle, fresh } = await restartedTwice();
+      const appendix = { kind: "standalone-restart", diagnostic: HANDED_OVER, protocolVersion: 3 };
+      expect(await observeRunRetryAppendix(handle, fresh, "standalone-restart", issuedOf(handle))).toEqual({ ok: true, value: appendix });
+      expect(await observeIssuedRetryAppendix(handle, fresh, issuedOf(handle))).toEqual({ ok: true, value: { kind: "observed", appendix } });
+    });
+
+    it("gives its retry its own refusal first, then those before the restart", async () => {
+      const { handle, fresh, freshRetry } = await restartedTwice();
+      await handle.appendEvent(rejectionEvent(handle, fresh, "fifth refusal"));
+      expect(await observeIssuedRetryAppendix(handle, freshRetry, issuedOf(handle))).toEqual({ ok: true, value: {
+        kind: "observed", appendix: { kind: "standalone-retry", diagnostic: `fifth refusal\n\n${HANDED_OVER}`, protocolVersion: 3 },
+      } });
+    });
+
+    it("refuses when a refusal before the restart left no record, or the protocol version is unknown", async () => {
+      const { handle, fresh, freshRetry, attemptOne } = await restartedTwice();
+      await handle.appendEvent(rejectionEvent(handle, fresh, "fifth refusal"));
+      await handle.appendEvent(rejectionEvent(handle, attemptOne, "a second record", 1));
+      for (const request of [fresh, freshRetry]) {
+        expect(await observeIssuedRetryAppendix(handle, request, issuedOf(handle)))
+          .toEqual({ ok: false, error: expect.stringContaining("exactly one rejection is expected") });
+      }
+      const unregistered = await restartedTwice(null);
+      expect(await observeIssuedRetryAppendix(unregistered.handle, unregistered.fresh, issuedOf(unregistered.handle)))
+        .toEqual({ ok: false, error: expect.stringContaining("no registered protocol version") });
+    });
+  });
+
   it("refuses a standalone retry in a run with no standalone registration: its protocol version is unknown", async () => {
     const { handle, attemptTwo } = await standaloneRetryUnder(null);
     expect(await observeRunRetryAppendix(handle, attemptTwo, "standalone-retry", issuedOf(handle)))

@@ -2,7 +2,7 @@
  * The retained predecessor-archive record: the one owner of its shape.
  *
  * A standalone successor packet retains each issued predecessor Context Packet
- * as a `predecessor-context:<role>[:attempt-2]` section whose bytes are one
+ * as a `predecessor-context:<role>[:restart-<n>][:attempt-2]` section whose bytes are one
  * JSON record in exactly one of two encodings:
  *
  * - `published-packet-reference` — current issuance: the exact predecessor

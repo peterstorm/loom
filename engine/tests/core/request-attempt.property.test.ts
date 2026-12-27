@@ -218,6 +218,6 @@ describe("describeDuplicateSpawn", () => {
     expect(describeDuplicateSpawn(request, { kind: "rejected", spawn: child("pi", "p-1"), diagnostic: "no payload" }))
       .toContain("is terminally rejected (Pi child p-1: no payload); resume issues attempt 2 as a new request id");
     expect(describeDuplicateSpawn({ ...request, attempt: 2 }, { kind: "rejected", spawn: null, diagnostic: "no payload" }))
-      .toContain("attempt 2 is terminal; no further issuance is permitted");
+      .toContain("attempt 2 is terminal; no further issuance is permitted in this slot. `orchestration restart` gives an exhausted review slot a fresh one");
   });
 });

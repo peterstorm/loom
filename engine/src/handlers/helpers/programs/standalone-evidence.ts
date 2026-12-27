@@ -9,7 +9,7 @@ import type { FrozenStandaloneReviewAuthority, PreparedStandaloneSuccessor } fro
 import { admitStandaloneSuccessorReviewer } from '../../../core/standalone-successor-reviewer';
 import { standaloneCurrentPanelCriticals } from '../../../core/standalone-refutation-panel';
 import type { IssuedStandaloneReviewerProtocol } from '../../../core/review-output';
-import { canonicalStructuralEquals, isNonEmpty, parseEffectId, sameAgentRequestAuthority, parseIssuedSpawnRequest, boundedThrownCause, type AgentRequestAuthority, type SpawnRequest } from '../../../core/orchestration-contract';
+import { canonicalStructuralEquals, isNonEmpty, parseEffectId, sameAgentRequestAuthority, parseIssuedSpawnRequest, boundedThrownCause, type AgentRequestAuthority, type PublicationAuthorityResolver, type SpawnRequest } from '../../../core/orchestration-contract';
 import {
   aggregateStandaloneReview,
   proveStandaloneRosterCompletion,
@@ -44,7 +44,10 @@ import { admitRecordedReadCoverage } from '../../../orchestration/standalone-rea
 import { boundedStandaloneReadHandle, successorSourceSnapshot } from './standalone-successor-source';
 import { parseRegistration, exactObject, type RegisteredStandaloneProgram } from './registration';
 import { standaloneReviewerProtocolResolver, readRegisteredStandaloneAuthority } from './reviewer-protocol-resolution';
-import { durablePublicationDigest, durableRefutationRequests, publicationResolver } from './durable-requests';
+import { readSlotRestarts } from '../../../orchestration/slot-restart-store';
+import { withVerifierRestarts, type RefutationVerifierPreparation } from '../../../core/refutation-verifiers';
+import { durablePublicationDigest, durableRefutationRequests, publicationResolver, type DurableRequestRecovery } from './durable-requests';
+import { withRestartedRequests } from './slot-restart-requests';
 import { durableRequests, standaloneRetryEffectId } from './standalone-requests';
 import { prepareRefutationVerifiers } from './refutation-verifiers';
 import type { ProgramParse } from './program-result';
@@ -73,6 +76,9 @@ function standalonePanelSources(handle: RunDirHandle, authority: FrozenStandalon
  * `checkpointed` is `null` where the caller holds no panel checkpoint: first
  * aggregation (written only after this preparation) and the
  * checkpoint-independent evidence replay.
+ *
+ * `inForce` is the same panel with the run's recorded verifier restarts in
+ * place (ADR-0204): the one whose verdicts are asked for and counted.
  */
 export function standaloneRefutationPreparation(
   handle: RunDirHandle,
@@ -111,9 +117,28 @@ export function standaloneRefutationPreparation(
     },
   });
   const threshold = defaultRefutationThreshold(lenses.length);
-  const frozen = freezeStandaloneRefutationPanelAuthority({ standaloneAuthority: authority, aggregate, panelAuthority: verifiers.refutationAuthority, threshold });
-  if (!frozen.ok) throw new Error(frozen.error.message);
-  return { brief, lenses, frozen: frozen.value, ...verifiers };
+  const frozenOver = ({ refutationAuthority: panelAuthority }: RefutationVerifierPreparation) => {
+    const frozen = freezeStandaloneRefutationPanelAuthority({ standaloneAuthority: authority, aggregate, panelAuthority, threshold });
+    if (!frozen.ok) throw new Error(frozen.error.message);
+    return frozen.value;
+  };
+  const restarts = readSlotRestarts(handle);
+  if (!restarts.ok) throw new Error(restarts.error);
+  const inForce = withVerifierRestarts(verifiers, restarts.value);
+  if (!inForce.ok) throw new Error(inForce.error.message);
+  return { brief, lenses, frozen: frozenOver(verifiers), ...verifiers, inForce: { ...inForce.value, frozen: frozenOver(inForce.value) } };
+}
+
+/** The panel's published attempt-1 requests as they are in force: its first batch, with each restarted verifier's own request in place. */
+export function durablePanelRequests(
+  handle: RunDirHandle,
+  { inputs, inForce }: ReturnType<typeof standaloneRefutationPreparation>,
+  resolver: PublicationAuthorityResolver,
+): DurableRequestRecovery {
+  const first = durableRefutationRequests(handle, inputs, resolver);
+  return first.kind === "found"
+    ? withRestartedRequests(handle, first.requests, inForce.inputs.map(({ authority }) => authority), resolver)
+    : first;
 }
 
 export type StandaloneEvidenceReplayResult =
@@ -471,17 +496,17 @@ export function replayStandaloneResultFromEvidence(
       reduced = reduceStandaloneReviewMachine(reduced.value, {
         kind: "aggregate-has-criticals",
         aggregate: aggregated.value.aggregate,
-        panelAuthority: preparation.frozen,
-        refutationAuthority: preparation.refutationAuthority,
+        panelAuthority: preparation.inForce.frozen,
+        refutationAuthority: preparation.inForce.refutationAuthority,
       });
       if (!reduced.ok || reduced.value.kind !== "awaiting-refutation") {
         return failed(reduced.ok ? "critical standalone replay did not reach refutation" : reduced.error.message);
       }
-      const durablePanel = durableRefutationRequests(handle, preparation.inputs, resolver);
+      const durablePanel = durablePanelRequests(handle, preparation, resolver);
       if (durablePanel.kind !== "found") {
         return failed(durablePanel.kind === "absent" ? "standalone refutation publication authority is absent" : durablePanel.message);
       }
-      let panelState = startPersistentRefutationPanel(preparation.refutationAuthority).state;
+      let panelState = startPersistentRefutationPanel(preparation.inForce.refutationAuthority).state;
       const panelEvents: PersistentRefutationPanelEvent[] = [];
       for (const request of durablePanel.requests) {
         if (request.authority.attempt !== 1) {
@@ -523,7 +548,7 @@ export function replayStandaloneResultFromEvidence(
           const retryAuthority = submitted.value.action.requests[0];
           // The prepared retry is already the panel's recorded (or freshly
           // minted) authority: compare it as it is, never re-minted.
-          const prepared = preparation.retryInputs.find(({ input }) =>
+          const prepared = preparation.inForce.retryInputs.find(({ input }) =>
             sameAgentRequestAuthority(input.authority, retryAuthority));
           if (prepared === undefined) {
             return failed(`refutation retry ${retryAuthority.requestId} is not exact prepared attempt-2 authority`);
@@ -563,7 +588,7 @@ export function replayStandaloneResultFromEvidence(
       const canonical = refutationPanelCheckpoint(completedPanel.value.state, panelEvents, resolver);
       if (!canonical.ok) return failed(canonical.error.message);
       const refutation = parseStandaloneRefutationCompletion({
-        panelAuthority: preparation.frozen,
+        panelAuthority: preparation.inForce.frozen,
         aggregate: aggregated.value.aggregate,
         completedPanelState: completedPanel.value.state,
         completedPanelCheckpoint: canonical.value,

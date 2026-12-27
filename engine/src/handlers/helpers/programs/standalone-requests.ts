@@ -33,6 +33,7 @@ import { exactUtf8, frozenSourceFile, type FrozenSourceFile } from '../../../cor
 import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from '../../../core/standalone-frozen-source';
 import { standaloneRequestProtocol, type StandaloneReviewerProtocolDescriptor } from '../../../core/reviewer-contract';
 import type { StandaloneDoneState } from '../../../core/standalone-review';
+import { baseIdentity, slotRestarts } from '../../../core/standalone-slot-restart';
 import { spawnGit, type GitSpawn } from '../../../utils/git-execution-policy';
 import { readRunBytesNoFollow } from '../../../utils/no-follow-fs';
 import type { CanonicalRepositoryRoot } from '../../../utils/workspace-digest';
@@ -41,6 +42,7 @@ import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import type { RegisteredReviewProgram } from './registration';
 import { durablePublicationDigest, durableRefutationRequests, type DurableRequestRecovery } from './durable-requests';
 import { publishReviewInitialBatch } from './request-publication';
+import { durableRestartedRequest } from './slot-restart-requests';
 import { freezeDiff, STANDALONE_FROZEN_DIFF_SECTION, type FrozenDiff, type FrozenDiffSide } from '../../../core/standalone-read-coverage';
 import { changedPathUnion } from '../../../core/scope-classification';
 import { baselineBlob, isFileDeletedSince, isSubmodule, reviewBaseline, type DerivedChangedPaths } from './changed-paths';
@@ -256,9 +258,10 @@ export function readPublishedStandaloneResult(handle: RunDirHandle, state: Stand
   }
 }
 
+/** The effect the review's first batch was published under. A restart leaves it as it was: it hashes the ids the slots began with. */
 export function standalonePublicationEffectId(authority: FrozenStandaloneReviewAuthority) {
   return parseEffectId(`effect:standalone-review:${createHash("sha256").update(authority.roster.orderedSlots.map((entry) =>
-    entry.attempts[0].requestId).join("|")).digest("hex")}`);
+    baseIdentity(entry.attempts[0].requestId)).join("|")).digest("hex")}`);
 }
 
 export function durableRequests(
@@ -271,8 +274,13 @@ export function durableRequests(
   if (!effectId.ok) return { kind: "corrupt", message: effectId.error.message };
   const publication = durablePublicationDigest(handle, effectId.value);
   if (publication.kind !== "found") return publication;
-  for (const slot of authority.roster.orderedSlots) {
-    const raw = slot.attempts[0];
+  for (const [batchIndex, { slotId, attempts: [raw] }] of authority.roster.orderedSlots.entries()) {
+    if (slotRestarts(slotId) > 0) {
+      const fresh = durableRestartedRequest(handle, raw, resolver);
+      if (fresh.kind !== "found") return fresh;
+      requests.push(...fresh.requests);
+      continue;
+    }
     const parsed = parseIssuedSpawnRequest(resolver, {
       authority: raw,
       context: {
@@ -285,7 +293,7 @@ export function durableRequests(
         runId: authority.runId,
         effectId: effectId.value,
         publicationDigest: publication.digest,
-        batchIndex: requests.length,
+        batchIndex,
       },
     });
     if (!parsed.ok) return { kind: "corrupt", message: `durable issued request is invalid: ${parsed.error.message}` };

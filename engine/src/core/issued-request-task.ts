@@ -44,12 +44,14 @@ import {
   refutationRetryAppendixFrame,
   securityVerifierRetryAppendixFrame,
   specCheckRetryAppendixFrame,
+  standaloneRestartAppendixFrame,
   standaloneRetryAppendixFrame,
   waveReviewerRetryAppendixFrame,
   type DiagnosticFrame,
   type StandaloneRetryProtocolVersion,
 } from "./reviewer-retry";
 import { REVIEWER_RESULT_INSTRUCTION } from "./spawn-task-text";
+import { slotRestarts } from "./standalone-slot-restart";
 import { VERIFICATION_BRIEF_SECTION, VERIFICATION_RESULT_KIND } from "./security-verification";
 
 /** The attempt-2 Wave reviewer instruction: the packet is re-read, and the child
@@ -137,14 +139,16 @@ export type RetryAppendix =
     kind: "standalone-retry";
     diagnostic: string;
     protocolVersion: StandaloneRetryProtocolVersion;
-  }>;
+  }>
+  /** What a restarted slot's first request says of the refused attempts before it (ADR-0204). */
+  | Readonly<{ kind: "standalone-restart"; diagnostic: string; protocolVersion: StandaloneRetryProtocolVersion }>;
 
 /**
  * The retry appendices whose words are a run-directory fact (a durable
  * rejection record), so a spawn boundary can observe them from the run alone
  * (`observeRunRetryAppendix`) and recompose the whole retry text.
  */
-export type RunObservedRetryAppendixKind = "wave-reviewer-retry" | "refutation-retry" | "standalone-retry";
+export type RunObservedRetryAppendixKind = "wave-reviewer-retry" | "refutation-retry" | "standalone-retry" | "standalone-restart";
 
 /**
  * Every other retry appendix: its diagnostic is a decision under state a
@@ -166,25 +170,28 @@ export type FrameOnlyRetryAppendixKind = Exclude<RetryAppendix["kind"], "none" |
  * silently inherits another program's rejection block.
  */
 export function refuseInconsistentAppendix(authority: AgentRequestAuthority, appendix: RetryAppendix): void {
-  if (authority.attempt === 1) {
+  const licensed = licensedAppendixKind(authority);
+  if (authority.attempt === 1 && licensed === null) {
     if (appendix.kind !== "none") {
       throw new Error(`request ${authority.requestId} is attempt 1: a retry appendix has no representation on a first spawn`);
     }
     return;
   }
-  const licensed = licensedAppendixKind(authority);
   if (licensed === null || appendix.kind !== licensed) {
     const licensedText = licensed === null ? "no retry appendix" : `only the ${licensed} appendix`;
-    throw new Error(`request ${authority.requestId} (attempt 2, ${authority.program}) cannot carry the ${appendix.kind} appendix: its program licenses ${licensedText}`);
+    throw new Error(`request ${authority.requestId} (attempt ${authority.attempt}, ${authority.program}) cannot carry the ${appendix.kind} appendix: its program licenses ${licensedText}`);
   }
 }
 
-/** The ONE retry appendix kind the request's program and slot license, or null
- *  when it licenses none. Every program licenses exactly one, so a set here
- *  would be a state the license cannot have, and `none` is never a license — it
- *  is the absence of one. */
+/** The ONE retry appendix kind the request's program, slot and attempt license,
+ *  or null when they license none. Every request licenses at most one, so a set
+ *  here would be a state the license cannot have, and `none` is never a license
+ *  — it is the absence of one. A first attempt licenses one only for a restarted
+ *  standalone reviewer, whose earlier attempts were refused (ADR-0204). */
 export function licensedAppendixKind(authority: AgentRequestAuthority): Exclude<RetryAppendix["kind"], "none"> | null {
   return match(authority)
+    .with({ program: "standalone-review", attempt: 1 }, ({ slotId }) => slotRestarts(slotId) === 0 ? null : "standalone-restart" as const)
+    .with({ attempt: 1 }, () => null)
     .with({ program: "standalone-review" }, () => "standalone-retry" as const)
     .with({ program: "wave-gate", role: SPEC_CHECK_ROLE }, () => "spec-check-retry" as const)
     .with({ program: "wave-gate" }, () => "wave-reviewer-retry" as const)
@@ -220,6 +227,8 @@ function appendixWords(
       ({ frame: securityVerifierRetryAppendixFrame(), diagnostic }))
     .with({ kind: "standalone-retry" }, ({ diagnostic, protocolVersion }) =>
       ({ frame: standaloneRetryAppendixFrame(route, protocolVersion), diagnostic }))
+    .with({ kind: "standalone-restart" }, ({ diagnostic, protocolVersion }) =>
+      ({ frame: standaloneRestartAppendixFrame(protocolVersion), diagnostic }))
     .exhaustive();
 }
 /**

@@ -469,6 +469,17 @@ describe("canonical remediation authority and path algebra", () => {
     for (const protocol of [WAVE_REVIEWER_PROTOCOL_V5, { ...REVIEWER_PROTOCOL_V6, version: 7 }, null]) expect(refusedAt(protocol)).toBe("sourceResultJson");
   });
 
+  it("reads the result of a restarted review (ADR-0204), and no other field a result does not have", () => {
+    const authority = jsonRoundTrip(registeredAuthority()) as Record<string, unknown> & { sourceResultJson: string };
+    const refusedWith = (more: Readonly<Record<string, unknown>>): string | null => {
+      const parsed = parseRemediationPathAuthority({ ...authority, sourceResultJson: JSON.stringify({ ...JSON.parse(authority.sourceResultJson), ...more }, null, 2) });
+      return parsed.ok ? null : parsed.error.field;
+    };
+    // The result itself is read; only the publication, which named the original bytes, no longer matches.
+    expect(refusedWith({ restarted_slots: [{ slot_id: "slot-1:restart-1", role: "code-reviewer", restarts: 1 }] })).toBe("sourcePublicationAuthority");
+    expect(refusedWith({ restarted: [] })).toBe("sourceResultJson");
+  });
+
   it("rejects self-consistent caller publication JSON unless trusted LC-2 authority resolves it", () => {
     const foreignScope = ["src/caller-fabricated-result.ts"] as const;
     const foreign = value(freezePathAuthority(standaloneInput(foreignScope)));

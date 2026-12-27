@@ -44,6 +44,7 @@ import {
   type SlotId,
 } from "./orchestration-contract";
 import { failure, success } from "./orchestration-contract/identity";
+import { baseIdentity, slotRestarts } from "./standalone-slot-restart";
 
 export const persistentSuccess = <T>(value: T): PersistentPanelResult<T> =>
   Object.freeze({ ok: true, value });
@@ -205,9 +206,13 @@ function rosterAuthorityErrors(
     }
     const semanticEntry = semanticEntries[index];
     if (semanticEntry === undefined) continue;
+    // A restarted verifier (ADR-0204) answers for the same lens: its slot and
+    // both its requests carry one restart after the canonical identity.
+    const restarts = slotRestarts(slot.slotId);
     const bindingMatches = (binding: RefutationVerifierBinding): boolean =>
-      slot.slotId === binding.slotId &&
-      slot.attempts.every((request, attemptIndex) => request.requestId === binding.requestIds[attemptIndex]);
+      baseIdentity(slot.slotId) === binding.slotId &&
+      slot.attempts.every(({ requestId }, attemptIndex) =>
+        baseIdentity(requestId) === binding.requestIds[attemptIndex] && slotRestarts(requestId) === restarts);
     const expected = parseRefutationVerifierBinding(semanticRunId, index + 1, semanticEntry, findingIds);
     if (expected === null) {
       // The semantic entry cannot derive a canonical slot binding (e.g. a

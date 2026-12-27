@@ -96,7 +96,9 @@ describe("a second call", () => {
     ["restart", at("restart", "--new-run", NEXT), ""],
     ["abandon", at("abandon", "--reason", "it hangs"), ""],
     ["recover-orphan", ["recover-orphan", "--runs-root", ROOT, "--run-id", "run.lost", "--wave", "1", "--digest", "a".repeat(64), "--new-run", RUN], ""],
-  ])("%s is refused, names the holder, and leaves every byte as it was", async (_operation, args, stdin) => {
+  ])("%s is refused, names the holder, and leaves every byte as it was", async (operation, args, stdin) => {
+    // What a restart does depends on the program, so it reads that before it takes the run.
+    if (operation === "restart") await registerWaveGate();
     await reserveRequest();
     occupy(RUN);
     const before = everyByte(root);

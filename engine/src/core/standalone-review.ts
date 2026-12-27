@@ -96,6 +96,7 @@ import {
 import {
   fingerprintCapturedReviewerResult, parseCapturedReviewerResult, type CapturedReviewerResult,
 } from "./standalone-reviewer-capture";
+import { restartedSlots, withSlotRestarts, type NamedSlot, type SlotRestart } from "./standalone-slot-restart";
 import { admitStandaloneTranscript } from "./standalone-transcript-admission";
 
 const freeze = <T>(values: readonly T[]): readonly T[] => Object.freeze([...values]);
@@ -1175,6 +1176,14 @@ function prepareResultPublicationIntent(
   });
 }
 
+/** The slots the review's answers came from: its reviewers in roster order, then the panel's verifiers in lens order. */
+function answeredSlots(aggregate: StandaloneReviewAggregate, completion: StandaloneRefutationCompletionReceipt | null): readonly NamedSlot[] {
+  const reviewers = aggregate.reviewerEvidence.map(({ slotId, agent }): NamedSlot => ({ slotId, role: agent }));
+  if (completion === null) return reviewers;
+  const { verifierRoster, lenses } = completion.completedPanelState.authority;
+  return [...reviewers, ...verifierRoster.orderedSlots.map(({ slotId, attempts: [{ role }] }, index): NamedSlot => ({ slotId, role, lens: lenses[index] }))];
+}
+
 /**
  * A finalization with the digest of the panel outcome it proves: the clean
  * outcome when no panel was given, else the panel the finalization carries.
@@ -1185,10 +1194,12 @@ function prepareResultPublicationIntent(
 function finalizeProvenOutcome(
   aggregate: StandaloneReviewAggregate,
   panel: ParsedPanelOutcomes | null,
+  completion: StandaloneRefutationCompletionReceipt | null,
 ): ParseResult<Readonly<{ result: AdjudicatedStandaloneReview; provenOutcomeDigest: string }>> {
   const finalized = finalizeStandaloneReview(aggregate, panel);
   if (!finalized.ok) return finalized;
-  const result = finalized.value;
+  const restarted = nonEmpty(restartedSlots(answeredSlots(aggregate, completion)));
+  const result = restarted === null ? finalized.value : Object.freeze({ ...finalized.value, restartedSlots: restarted });
   if (panel === null) return ok(Object.freeze({ result, provenOutcomeDigest: canonicalDigest({ kind: "clean" }) }));
   if (result.panel === null) return fail(["finalization dropped the proven panel outcome"]);
   return ok(Object.freeze({ result, provenOutcomeDigest: canonicalDigest(panelOutcomeValue(result.panel)) }));
@@ -1200,7 +1211,8 @@ function readyToFinalize(
   aggregate: StandaloneReviewAggregate,
   panel: ParsedPanelOutcomes | null,
 ): StandaloneMachineResult {
-  const proven = finalizeProvenOutcome(aggregate, panel);
+  const completion = event.kind === "refutation-completed" ? event.completion : null;
+  const proven = finalizeProvenOutcome(aggregate, panel, completion);
   if (!proven.ok) {
     return rejectTransition(state, event, "aggregate-route-mismatch", proven.errors.join("; "));
   }
@@ -1219,7 +1231,7 @@ function readyToFinalize(
     kind: "ready-to-finalize" as const,
     aggregate,
     panel: finalized.panel,
-    refutationCompletion: event.kind === "refutation-completed" ? event.completion : null,
+    refutationCompletion: completion,
     rosterDigest: state.completion.rosterDigest,
     reviewerEvidenceDigest: canonicalDigest(finalized.reviewerEvidence),
     aggregateDigest: canonicalDigest(serializeStandaloneAggregate(aggregate)),
@@ -1254,7 +1266,7 @@ export function parseAuthoritativeStandaloneReviewResult(
       ready.completion.rosterDigest !== ready.rosterDigest) {
     return authoritativeResultFailure("frozen roster proof or aggregate digest changed before result publication");
   }
-  const proven = finalizeProvenOutcome(ready.aggregate, ready.panel);
+  const proven = finalizeProvenOutcome(ready.aggregate, ready.panel, ready.refutationCompletion);
   if (!proven.ok || proven.value.result.reviewerEvidence.length === 0 ||
       canonicalDigest(proven.value.result.reviewerEvidence) !== ready.reviewerEvidenceDigest ||
       proven.value.provenOutcomeDigest !== ready.provenOutcomeDigest ||
@@ -1337,7 +1349,14 @@ export type StandaloneReviewMachineEvent =
       diagnostic: InfrastructureRetryDiagnostic;
       intent: EffectIntent;
     }>
-  | Readonly<{ kind: "recovery-receipt-accepted"; receipt: EffectReceipt }>;
+  | Readonly<{ kind: "recovery-receipt-accepted"; receipt: EffectReceipt }>
+  | Readonly<{ kind: "slot-restarted"; restart: SlotRestart }>
+  /** The panel's verifiers as they are now, each recorded restart in place (ADR-0204). */
+  | Readonly<{
+      kind: "verifiers-in-force";
+      panelAuthority: FrozenStandalonePanelAuthority;
+      refutationAuthority: RefutationPanelAuthority;
+    }>;
 
 type StandaloneMachineError = Readonly<{
   kind:
@@ -1365,11 +1384,12 @@ export const STANDALONE_REVIEW_DECLARED_TRANSITIONS = Object.freeze({
     "result-accepted", "result-rejected", "complete-roster-proved", "recoverable-effect-failed",
   ]),
   aggregating: Object.freeze(["aggregate-clean", "aggregate-has-criticals", "recoverable-effect-failed"]),
-  "awaiting-refutation": Object.freeze(["refutation-completed", "recoverable-effect-failed"]),
+  "awaiting-refutation": Object.freeze(["refutation-completed", "verifiers-in-force", "recoverable-effect-failed"]),
   "ready-to-finalize": Object.freeze(["result-published", "recoverable-effect-failed"]),
   "recoverable-blocked": Object.freeze(["recoverable-effect-failed", "recovery-receipt-accepted"]),
   done: Object.freeze([]),
-  "terminal-blocked": Object.freeze([]),
+  // Only an operator's restart gives the exhausted slot a fresh one (ADR-0204); no late input revives the run.
+  "terminal-blocked": Object.freeze(["slot-restarted"]),
 } as const satisfies Readonly<Record<
   StandaloneReviewMachineState["kind"],
   readonly StandaloneReviewMachineEvent["kind"][]
@@ -1426,6 +1446,8 @@ function eventRunId(event: StandaloneReviewMachineEvent): string | null {
     case "result-published": return event.receipt.runId;
     case "recoverable-effect-failed": return event.diagnostic.runId;
     case "recovery-receipt-accepted": return event.receipt.runId;
+    case "slot-restarted": return event.restart.slot.attempts[0].runId;
+    case "verifiers-in-force": return event.panelAuthority.standaloneRunId;
   }
 }
 
@@ -1598,6 +1620,42 @@ function recoverable(
   }));
 }
 
+/** The exhausted slot's fresh one takes its place in the roster and is awaited at attempt 1; every other slot stays as it was. */
+function withRestartedSlot(
+  state: StandaloneTerminalBlockedState,
+  event: Extract<StandaloneReviewMachineEvent, { kind: "slot-restarted" }>,
+): StandaloneMachineResult {
+  const { replaced, slot } = event.restart;
+  if (replaced !== state.failed.slotId) {
+    return rejectTransition(state, event, "unknown-slot", `slot ${replaced} is not the exhausted one, ${state.failed.slotId} is`);
+  }
+  const roster = withSlotRestarts(state.authority.roster, [event.restart]);
+  if (!roster.ok) return rejectTransition(state, event, "roster-mismatch", roster.error);
+  return machineSuccess(canonicalRecord({
+    kind: "awaiting-results",
+    authority: Object.freeze({ ...state.authority, roster: roster.value }),
+    accepted: state.accepted,
+    pending: Object.freeze(state.pending.map((entry) => entry.slotId === replaced
+      ? canonicalRecord({ slotId: slot.slotId, expectedAttempt: 1 as const })
+      : entry)),
+  }));
+}
+
+/** Whether `panelAuthority` is what `refutationAuthority` freezes to for exactly this review's findings. */
+function provesPanel(
+  state: StandaloneAggregatingState | StandaloneAwaitingRefutationState,
+  aggregate: StandaloneReviewAggregate,
+  { panelAuthority, refutationAuthority }: Readonly<{ panelAuthority: FrozenStandalonePanelAuthority; refutationAuthority: RefutationPanelAuthority }>,
+): boolean {
+  const reproved = freezeStandaloneRefutationPanelAuthority({
+    standaloneAuthority: state.authority,
+    aggregate,
+    panelAuthority: refutationAuthority,
+    threshold: panelAuthority.threshold,
+  });
+  return reproved.ok && JSON.stringify(reproved.value) === JSON.stringify(panelAuthority);
+}
+
 /** Exact LC-2 reducer. Undeclared state/event pairs are rejected, never absorbed. */
 export function reduceStandaloneReviewMachine(
   state: StandaloneReviewMachineState,
@@ -1646,13 +1704,7 @@ export function reduceStandaloneReviewMachine(
         return rejectTransition(state, event, "aggregate-route-mismatch", "aggregate-has-criticals requires at least one critical finding");
       }
       if (event.kind === "aggregate-has-criticals") {
-        const reproved = freezeStandaloneRefutationPanelAuthority({
-          standaloneAuthority: state.authority,
-          aggregate: event.aggregate,
-          panelAuthority: event.refutationAuthority,
-          threshold: event.panelAuthority.threshold,
-        });
-        if (!reproved.ok || JSON.stringify(reproved.value) !== JSON.stringify(event.panelAuthority)) {
+        if (!provesPanel(state, event.aggregate, event)) {
           return rejectTransition(state, event, "aggregate-route-mismatch",
             "critical route requires persisted T2 authority matching the exact standalone finding brief");
         }
@@ -1670,6 +1722,12 @@ export function reduceStandaloneReviewMachine(
     }
 
     case "awaiting-refutation":
+      if (event.kind === "verifiers-in-force") {
+        const { panelAuthority, refutationAuthority } = event;
+        return provesPanel(state, state.aggregate, event)
+          ? machineSuccess(canonicalRecord({ ...state, panelAuthority, refutationAuthority }))
+          : rejectTransition(state, event, "aggregate-route-mismatch", "restarted verifiers require panel authority over the exact standalone finding brief");
+      }
       if (event.kind !== "refutation-completed") {
         return rejectTransition(state, event, "undeclared-transition", "awaiting-refutation accepts only refutation-completed");
       }
@@ -1734,8 +1792,11 @@ export function reduceStandaloneReviewMachine(
       }
       return machineSuccess(state.predecessor);
 
-    case "done":
     case "terminal-blocked":
+      if (event.kind === "slot-restarted") return withRestartedSlot(state, event);
+      return rejectTransition(state, event, "undeclared-transition", "terminal states are monotonic and reject late input");
+
+    case "done":
       return rejectTransition(state, event, "undeclared-transition", "terminal states are monotonic and reject late input");
   }
 }

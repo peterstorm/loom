@@ -14,7 +14,7 @@ import type { FrozenStandaloneReviewAuthority, PreparedStandaloneSuccessor, Stan
 import { readSelectedStandaloneDisposition } from "./standalone-disposition-source";
 import { boundedStandaloneReadHandle as boundedSourceHandle, successorSourceSnapshot, standaloneSuccessorPackets, SUCCESSOR_CONTEXT_PAYLOAD_BYTES } from "./standalone-successor-source";
 import type { RegisteredStandaloneSuccessorProgram, StandaloneSuccessorStartInput } from "./standalone-successor-registration";
-import { standaloneReviewerProtocolResolver } from "./reviewer-protocol-resolution";
+import { standaloneAuthorityInForce, standaloneReviewerProtocolResolver } from "./reviewer-protocol-resolution";
 import { canonicalStructuralEquals } from "../../../core/orchestration-contract";
 import { parseStandaloneReviewMachineState } from "../../../core/standalone-review-checkpoint";
 import {
@@ -128,7 +128,7 @@ async function prepareSuccessorSourceWithin(input: StandaloneSuccessorStartInput
   const roster = predecessorAttemptRoster(requests.value, lineage.reviewers);
   if (!roster.ok) return { ok: false as const, message: roster.error };
   const contexts: ByteSection[] = [];
-  for (const { role, attempts } of roster.value) {
+  for (const { attempts } of roster.value) {
     for (const request of attempts) {
       const issued = publishedReviewerRequest(previous.value, request, STANDALONE_LINEAGE_LIMITS.retainedBytes);
       if (!issued.ok) return issued;
@@ -151,7 +151,7 @@ async function prepareSuccessorSourceWithin(input: StandaloneSuccessorStartInput
       }
       // Exact published-byte references avoid recursively embedding predecessor packets.
       // Original files stay mandatory: neither source replay nor the reader can fall back.
-      const label = predecessorContextLabel(role, request.attempt);
+      const label = predecessorContextLabel(request);
       const frozen = frozenPreviousContexts?.find(section => section.label === label);
       if (frozenPreviousContexts !== undefined && frozen === undefined) return { ok: false, message: "missing frozen predecessor context" };
       const archived = predecessorContextSection(label, bytes, frozen, packetPath, purpose);
@@ -251,7 +251,7 @@ async function authenticateRunWithin(sourceRunsRoot: string, sourceRun: string,
     if (!program.ok) return { ok: false, message: program.error.message };
     const registration = parseRegistration(program.value);
     if (!registration.ok) return registration;
-    const authority = parsedAuthority(registration.value);
+    const authority = standaloneAuthorityInForce(handle, registration.value);
     if (!authority.ok) return authority;
     if (serializeStandaloneReviewAuthority(authority.value) !== serializeStandaloneReviewAuthority(source.authority)) {
       return { ok: false, message: "predecessor observation registration changed after result authentication" };
@@ -345,7 +345,7 @@ async function readCompletedStandaloneSource(sourceRunsRoot: string, sourceRun: 
       prepared = successor.value.walked.prepared;
       child = successor.value.traversal;
     }
-    const authority = parsedAuthority(registration.value, prepared);
+    const authority = standaloneAuthorityInForce(handle, registration.value, prepared);
     if (!authority.ok) return authority;
     if (authority.value.runId !== handle.runId) return { ok: false, message: "source registration belongs to another Run" };
     const observed = observeSourceState(handle, registration.value, prepared, authority.value, child);

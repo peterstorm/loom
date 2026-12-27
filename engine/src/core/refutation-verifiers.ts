@@ -34,7 +34,7 @@ import {
   type SemanticAttempt,
   type SlotId,
 } from "./orchestration-contract";
-import type { ContextPacket } from "./context-packets";
+import { reissuedContextPacket, type ContextPacket } from "./context-packets";
 import type { LoomAgentName, PiCatalog, RecordedPiLowering } from "./model-profiles";
 import type { BriefFinding, ReviewLens } from "./review-panel";
 import {
@@ -45,6 +45,7 @@ import {
   type RefutationPanelIssuanceError,
   type RefutationVerifierBinding,
 } from "./panel-authority";
+import { withSlotRestarts, type SlotRestart } from "./standalone-slot-restart";
 
 const VERIFIER_ROLE = "review-verifier-agent" satisfies LoomAgentName;
 
@@ -121,6 +122,37 @@ type Result<T> = DomainResult<T, RefutationVerifierRefusal>;
 const ok = <T>(value: T): Result<T> => Object.freeze({ ok: true, value });
 const refused = <T = never>(kind: RefutationVerifierRefusal["kind"], message: string): Result<T> =>
   Object.freeze({ ok: false, error: Object.freeze({ kind, message }) });
+
+/** `asked` as the request of the slot now in its place: the same packet, issued to that request. */
+function reissuedRequest(asked: ContextPacket, authority: AgentRequestAuthority): Result<PreparedVerifierRequest> {
+  const packet = reissuedContextPacket(asked, authority.requestId);
+  if (!packet.ok) return refused("unbuildable-packet", packet.error.message);
+  return packet.value.digest === authority.contextDigest
+    ? ok(preparedRequest(authority, packet.value))
+    : refused("record-differs", `restarted verifier request ${authority.requestId} was recorded over another Context Packet`);
+}
+
+/**
+ * `prepared` with those of `restarts` that are its verifiers' put in place
+ * (ADR-0204): the panel in force. A fresh verifier is asked what the one it
+ * replaced was asked. Without a restart it is `prepared` itself.
+ */
+export function withVerifierRestarts(
+  prepared: RefutationVerifierPreparation,
+  restarts: readonly SlotRestart[],
+): Result<RefutationVerifierPreparation> {
+  const { runId, identityRunId, findings, lenses, verifierRoster } = prepared.refutationAuthority;
+  const roster = withSlotRestarts(verifierRoster, restarts);
+  if (!roster.ok) return refused("invalid-recorded-slot", roster.error);
+  if (roster.value === verifierRoster) return ok(prepared);
+  const panel = parseRefutationPanelAuthority({ runId, identityRunId, findings, lenses, verifierSlots: roster.value.orderedSlots });
+  if (!panel.ok) return refused("invalid-panel", panel.error.message);
+  const slots = panel.value.verifierRoster.orderedSlots;
+  const first = all(slots.map(({ attempts }, index) => reissuedRequest(prepared.packets[index], attempts[0])));
+  if (!first.ok) return first;
+  const retries = all(slots.map(({ attempts }, index) => reissuedRequest(prepared.retryInputs[index].packet, attempts[1])));
+  return retries.ok ? ok(preparationOf(panel.value, first.value, retries.value)) : retries;
+}
 
 /** Every result's value in order, or the first refusal. */
 function all<T>(results: readonly Result<T>[]): Result<readonly T[]> {
@@ -275,15 +307,26 @@ function preparedRequest(authority: AgentRequestAuthority, packet: ContextPacket
   });
 }
 
-function preparation(refutationAuthority: RefutationPanelAuthority, paired: readonly PairedSlot[]): RefutationVerifierPreparation {
-  const first = paired.map(({ draft, slot }) => preparedRequest(slot.attempts[0], draft.attempts[0].packet));
+/** A panel with each slot's two requests, in lens order. */
+function preparationOf(
+  refutationAuthority: RefutationPanelAuthority,
+  first: readonly PreparedVerifierRequest[],
+  retries: readonly PreparedVerifierRequest[],
+): RefutationVerifierPreparation {
   return Object.freeze({
     refutationAuthority,
     inputs: Object.freeze(first.map(({ input }) => input)),
     packets: Object.freeze(first.map(({ packet }) => packet)),
-    retryInputs: Object.freeze(paired.map(({ draft, slot }) => preparedRequest(slot.attempts[1], draft.attempts[1].packet))),
+    retryInputs: Object.freeze([...retries]),
   });
 }
+
+const preparation = (refutationAuthority: RefutationPanelAuthority, paired: readonly PairedSlot[]): RefutationVerifierPreparation =>
+  preparationOf(
+    refutationAuthority,
+    paired.map(({ draft, slot }) => preparedRequest(slot.attempts[0], draft.attempts[0].packet)),
+    paired.map(({ draft, slot }) => preparedRequest(slot.attempts[1], draft.attempts[1].packet)),
+  );
 
 /** An issuance refusal as the preparation names it: a verifier slot today's catalog would not mint, or an invalid panel. */
 const issuanceRefusal = (error: RefutationPanelIssuanceError): Result<never> =>

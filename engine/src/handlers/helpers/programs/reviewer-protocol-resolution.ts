@@ -14,7 +14,9 @@ import type { ReviewerProtocolFailure } from '../../../core/reviewer-contract';
 import { parseIssuedReviewerProtocol, subjectPriorFindings, type ReviewerProtocolAuthorityResolver, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from '../../../core/review-output';
 import { issuedTaskReviewScope, readWaveReviewContext } from '../../../core/wave-review-authority';
 import type { RegisteredWaveGateProgram } from '../../../core/wave-gate-program';
+import { withSlotRestarts, type SlotRestart } from '../../../core/standalone-slot-restart';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
+import { readSlotRestarts } from '../../../orchestration/slot-restart-store';
 import type { RegisteredStandaloneSuccessorProgram } from './standalone-successor-registration';
 import { parsedAuthority, parseRegisteredFacadeProgram, parseRegistration, sameRegisteredStandalonePrograms, type RegisteredStandaloneProgram } from './registration';
 import { publishedReviewerRequest } from './durable-requests';
@@ -31,7 +33,7 @@ function registeredReviewerSubject(
   packet: ContextPacket,
 ): ProgramParse<ReviewerSubjectBinding> {
   if (registration.kind === "standalone-review") {
-    const authority = parsedAuthority(registration);
+    const authority = standaloneAuthorityInForce(handle, registration);
     if (!authority.ok) return authority;
     const expected = authority.value.roster.orderedSlots.flatMap(({ attempts }) => attempts)
       .find((entry) => entry.requestId === request.requestId);
@@ -137,5 +139,23 @@ export function readRegisteredStandaloneAuthority(
   if (!registered.ok || !supplied.ok || !sameRegisteredStandalonePrograms(registered.value, supplied.value)) {
     return { ok: false, message: "standalone registration differs from independently parsed durable program authority" };
   }
-  return parsedAuthority(registered.value, successor);
+  return standaloneAuthorityInForce(handle, registered.value, successor);
+}
+
+/** The registered authority with the slots `restarts` name put in its roster (ADR-0204); everything else is as registered. */
+export function authorityWithRestarts(authority: FrozenStandaloneReviewAuthority, restarts: readonly SlotRestart[]): ProgramParse<FrozenStandaloneReviewAuthority> {
+  const roster = withSlotRestarts(authority.roster, restarts);
+  return roster.ok ? { ok: true, value: Object.freeze({ ...authority, roster: roster.value }) } : { ok: false, message: roster.error };
+}
+
+/** What a standalone run reviews and by whom, as every reader of it must take it: its registration, and the restarts it records since. */
+export function standaloneAuthorityInForce(
+  handle: Pick<RunDirHandle, "readArtifactBytes">,
+  registration: RegisteredStandaloneProgram,
+  successor?: PreparedStandaloneSuccessor,
+): ProgramParse<FrozenStandaloneReviewAuthority> {
+  const registered = parsedAuthority(registration, successor);
+  if (!registered.ok) return registered;
+  const restarts = readSlotRestarts(handle);
+  return restarts.ok ? authorityWithRestarts(registered.value, restarts.value) : { ok: false, message: restarts.error };
 }

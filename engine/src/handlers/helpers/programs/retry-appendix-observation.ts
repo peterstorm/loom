@@ -32,6 +32,7 @@ import type { ContextPacket } from "../../../core/context-packets";
 import { parseWaveRetryDiagnosticSection, type StandaloneRetryProtocolVersion } from "../../../core/reviewer-retry";
 import { parseSpecCheckOutput, reconcileSpecCheck } from "../../../core/spec-check";
 import type { SpecCheckFloorAuthority } from "../../../core/requirement-coverage";
+import { isLaterAttempt, slotAttemptOrder } from "../../../core/standalone-slot-restart";
 import type { SpecCheck } from "../../../types";
 import type { RunDirHandle } from "../../../orchestration/run-directory-handle";
 import { durableCaptureRejection } from "./durable-requests";
@@ -172,19 +173,49 @@ export async function observeStandaloneRetry(input: {
   if (authority.program !== "standalone-review" || authority.attempt !== 2) {
     return { ok: false, error: `request ${authority.requestId} is not a standalone reviewer retry` };
   }
-  const journal = await durableJournalRejection(handle, STANDALONE_REJECTION_KIND, attemptOne);
+  const refusal = await standaloneRefusal(handle, attemptOne);
+  if (!refusal.ok) return refusal;
+  const earlier = await refusalsBeforeRestart(handle, authority);
+  if (!earlier.ok) return earlier;
+  return { ok: true, value: { kind: "standalone-retry", diagnostic: [refusal.value, ...earlier.value].join("\n\n"), protocolVersion } };
+}
+
+/** Why one standalone attempt was refused: its journal event, else the capture runtime's tombstone, else a refusal to name it. */
+async function standaloneRefusal(handle: RunDirHandle, refused: AgentRequestAuthority): Promise<DomainResult<string, string>> {
+  const journal = await durableJournalRejection(handle, STANDALONE_REJECTION_KIND, refused);
   if (journal.kind === "malformed") return { ok: false, error: journal.message };
-  if (journal.kind === "recorded") {
-    return { ok: true, value: { kind: "standalone-retry", diagnostic: journal.diagnostic, protocolVersion } };
-  }
-  const tombstone = await durableCaptureRejection(handle, attemptOne);
-  if (tombstone !== null) {
-    return { ok: true, value: { kind: "standalone-retry", diagnostic: tombstone, protocolVersion } };
-  }
-  return { ok: false, error:
-    `standalone attempt-1 request ${attemptOne.requestId} has no durable rejection record ` +
+  if (journal.kind === "recorded") return { ok: true, value: journal.diagnostic };
+  const tombstone = await durableCaptureRejection(handle, refused);
+  return tombstone !== null ? { ok: true, value: tombstone } : { ok: false, error:
+    `standalone attempt-${refused.attempt} request ${refused.requestId} has no durable rejection record ` +
     "(no standalone-result-rejected journal event and no capture-rejection tombstone), " +
-    "so attempt 2 cannot name the defect" };
+    "so the request after it cannot name the defect" };
+}
+
+/** Why each attempt before the restart of `request`'s slot was refused, first to last (ADR-0204); none for a slot never restarted. */
+async function refusalsBeforeRestart(handle: RunDirHandle, request: AgentRequestAuthority): Promise<DomainResult<readonly string[], string>> {
+  const issued = handle.readIssuedRequests();
+  if (!issued.ok) return { ok: false, error: `the run's issued requests are unreadable: ${issued.error.message}` };
+  const refused = issued.value
+    .filter((earlier) => earlier.slotId !== request.slotId && isLaterAttempt(request, earlier))
+    .sort((one, other) => slotAttemptOrder(one) - slotAttemptOrder(other));
+  const reasons: string[] = [];
+  for (const [index, attempt] of refused.entries()) {
+    const refusal = await standaloneRefusal(handle, attempt);
+    if (!refusal.ok) return refusal;
+    reasons.push(`Before the restart, attempt ${index + 1}: ${refusal.value}`);
+  }
+  return { ok: true, value: reasons };
+}
+
+/** The appendix of a restarted slot's first request: why every attempt before the restart was refused, with the findings each reported. */
+export async function observeStandaloneRestart(handle: RunDirHandle, request: AgentRequestAuthority): Promise<DomainResult<RetryAppendix, string>> {
+  const protocolVersion = registeredStandaloneProtocolVersion(handle);
+  if (!protocolVersion.ok) return protocolVersion;
+  const refusals = await refusalsBeforeRestart(handle, request);
+  return refusals.ok
+    ? { ok: true, value: { kind: "standalone-restart", diagnostic: refusals.value.join("\n\n"), protocolVersion: protocolVersion.value } }
+    : refusals;
 }
 
 /**
@@ -297,7 +328,6 @@ export async function observeIssuedRetryAppendix(
   request: AgentRequestAuthority,
   issued: readonly AgentRequestAuthority[],
 ): Promise<DomainResult<IssuedRetryAppendix, string>> {
-  if (request.attempt === 1) return NO_APPENDIX;
   const licensed = licensedAppendixKind(request);
   switch (licensed) {
     case null:
@@ -307,7 +337,8 @@ export async function observeIssuedRetryAppendix(
       return { ok: true, value: { kind: "frame-only", license: licensed } };
     case "wave-reviewer-retry":
     case "refutation-retry":
-    case "standalone-retry": {
+    case "standalone-retry":
+    case "standalone-restart": {
       const observed = await observeRunRetryAppendix(handle, request, licensed, issued);
       return observed.ok ? { ok: true, value: { kind: "observed", appendix: observed.value } } : observed;
     }
@@ -338,6 +369,8 @@ export async function observeRunRetryAppendix(
       return observeWaveReviewerRetry(handle, request);
     case "refutation-retry":
       return observeRefutationRetry({ handle, authority: request });
+    case "standalone-restart":
+      return observeStandaloneRestart(handle, request);
     case "standalone-retry": {
       const attemptOne = issued.find((candidate) => candidate.slotId === request.slotId && candidate.attempt === 1);
       if (attemptOne === undefined) {
