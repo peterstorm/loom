@@ -52,19 +52,22 @@ type Lexer = {
   mode: "code" | "template";
 };
 
-/**
- * The first line of `source` when it opens with `marker`, else nothing. The
- * system reads that line, not the language: it names the interpreter, and a
- * comment marker in it is part of a path or an argument.
- */
-const interpreterLine = (source: string, marker: string): string =>
-  source.startsWith(marker) ? source.slice(0, source.search(/\r?\n|$/)) : "";
-
-/** A lexer in code, after the interpreter `line` that `source` starts with, which is kept verbatim. */
-const newLexer = (source: string, line: string): Lexer => ({
-  source, index: line.length, out: line, pendingSpace: false, pendingBreak: false, previous: "", previousWord: "",
+/** A lexer at the start of `source`, in code. */
+const newLexer = (source: string): Lexer => ({
+  source, index: 0, out: "", pendingSpace: false, pendingBreak: false, previous: "", previousWord: "",
   divisionOnLine: false, substitutions: [], mode: "code",
 });
+
+/**
+ * A lexer after the first line of `source`, kept verbatim, when that opens with
+ * `marker`; else at the start. The system reads such a line, not the language:
+ * it names the interpreter, and a comment marker in it is part of a path or an
+ * argument.
+ */
+function lexerAfterInterpreterLine(source: string, marker: string): Lexer {
+  const out = source.startsWith(marker) ? source.slice(0, source.search(/\r?\n|$/)) : "";
+  return { ...newLexer(source), index: out.length, out };
+}
 
 /** The separator the pending whitespace emits before the next token. */
 function pendingSeparator(lexer: Lexer): string {
@@ -198,11 +201,10 @@ function tokenStep(lexer: Lexer, char: string): boolean {
   // A backslash outside a literal is at most an identifier escape, which no
   // comment rule reads alike in every language here: refuse the source.
   if (char === "\\") return false;
+  emitCode(lexer, char);
   // An interpreter line that is not at the very start is an error, and must
   // not strip like one that is.
-  if (char === "#" && source[index + 1] === "!") return false;
-  emitCode(lexer, char);
-  return true;
+  return !(char === "#" && source[index + 1] === "!");
 }
 
 /**
@@ -234,7 +236,7 @@ function tokenStep(lexer: Lexer, char: string): boolean {
  */
 export function commentStrippedSource(source: string): string | null {
   if (UNREAD_LINE_TERMINATOR.test(source)) return null;
-  const lexer = newLexer(source, interpreterLine(source, "#!"));
+  const lexer = lexerAfterInterpreterLine(source, "#!");
   while (lexer.index < source.length) {
     const char = source[lexer.index] as string;
     const next = source[lexer.index + 1] ?? "";
@@ -366,11 +368,11 @@ function luaTokenStep(lexer: Lexer, char: string): boolean {
   }
   // A backslash outside a string is not Lua either.
   if (char === "\\") return false;
+  const isFirst = lexer.out.replace("\uFEFF", "") === "";
+  emitCode(lexer, char);
   // No chunk begins with `#`: it is a first line for the system, but not at
   // the very start, and must not strip like one that is.
-  if (char === "#" && lexer.out.replace("\uFEFF", "") === "") return false;
-  emitCode(lexer, char);
-  return true;
+  return !(char === "#" && isFirst);
 }
 
 /**
@@ -393,7 +395,7 @@ function luaTokenStep(lexer: Lexer, char: string): boolean {
  */
 export function luaCommentStrippedSource(source: string): string | null {
   if (UNREAD_LINE_TERMINATOR.test(source)) return null;
-  const lexer = newLexer(source, interpreterLine(source, "#"));
+  const lexer = lexerAfterInterpreterLine(source, "#");
   while (lexer.index < source.length) {
     const char = source[lexer.index] as string;
     const next = source[lexer.index + 1] ?? "";

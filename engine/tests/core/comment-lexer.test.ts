@@ -93,6 +93,10 @@ describe("commentStrippedSource removes comments and nothing a reader could exec
   ])("refuses an interpreter line %s", (_what, source) => {
     expect(commentStrippedSource(source)).toBeNull();
   });
+
+  it.each(["class A { #b = 1; }", "x = (!a);"])("keeps a `#` and a `!` that are not side by side: %s", (source) => {
+    expect(commentStrippedSource(source)).toBe(source);
+  });
 });
 
 const fragment = fc.constantFrom(
