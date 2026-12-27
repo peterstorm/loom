@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 225 docs incl. **196 ADRs** (index test-enforced) | — |
+| `docs/` | 226 docs incl. **197 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -569,7 +569,8 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   affected runner, owner verification, …) — everything enters one **suite digest**, so
   receipt reuse, workspace binding, and replay are uniform for every check. A check whose
   operator declared `unaffectedBy` is answered from its last clean pass while nothing else
-  changed (ADR-0194).
+  changed (ADR-0194). A check stopped at its time limit decided nothing: the gate blocks and
+  a resume runs the suite again in the same run (ADR-0200).
 - **Population refuses unprovable rosters (#202, Cause 3a).** Graph invariants that used
   to surface only at settlement or a Wave Gate are checked at population: a Task owing
   red-then-green whose file list holds no file the frozen classification calls a test
@@ -1365,7 +1366,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (196 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (197 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.

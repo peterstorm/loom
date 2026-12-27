@@ -118,15 +118,23 @@ export type JudgedSuite = Readonly<{
 }>;
 
 /**
- * Whether `rejection` counts against a check. An acceptance rejection is
- * against every report it may have been read from, whichever check it names,
- * and a result that was not the authorized one is no evidence for any check.
+ * Whether acceptance counts against the report a check produced: an acceptance
+ * rejection is against every report, whichever check it names. Where acceptance
+ * was not judged, a suspect's report could reject the Wave on the next run
+ * without the check being run again (ADR-0200).
  */
+function acceptanceCountsAgainst(rejection: RejectedCompletionSuite, checkId: CompletionCheckId): boolean {
+  return rejection.cause === "infrastructure" && rejection.acceptance.kind === "unjudged"
+    ? rejection.acceptance.suspects.includes(checkId)
+    : rejectionFailures(rejection).semantic.some(({ kind }) => kind === "acceptance-rejected");
+}
+
+/** Whether `rejection` counts against a check. A result that was not the authorized one is no evidence for any check. */
 function rejectionCountsAgainst(rejection: RejectedCompletionSuite, checkId: CompletionCheckId, report: PassingReport): boolean {
   const { authority, infrastructure, semantic } = rejectionFailures(rejection);
   return authority.length > 0 ||
     [...infrastructure, ...semantic].some((failure) => failure.checkId === checkId) ||
-    (report.kind === "produced" && semantic.some(({ kind }) => kind === "acceptance-rejected"));
+    (report.kind === "produced" && acceptanceCountsAgainst(rejection, checkId));
 }
 
 /** Whether the suite holds something against a check: its rejection, or a class-level error in the check's report. */

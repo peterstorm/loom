@@ -385,12 +385,12 @@ describe("evaluateWaveCompletionSuite — the observation is bound to the author
   };
 
   it.each([
-    ["timed out", { timedOut: true, signal: null }],
-    ["signalled", { timedOut: false, signal: "SIGTERM" }],
-    ["timed out and signalled", { timedOut: true, signal: "SIGKILL" }],
-  ] as const)("an owner check outcome that %s is an authority failure, whatever its exit and findings", (_case, process) => {
+    ["timed out", { timedOut: true, signal: null }, ["timeout-without-limit"]],
+    ["signalled", { timedOut: false, signal: "SIGTERM" }, ["owner-verification-mismatch"]],
+    ["timed out and signalled", { timedOut: true, signal: "SIGKILL" }, ["timeout-without-limit", "owner-verification-mismatch"]],
+  ] as const)("an owner check outcome that %s is an authority failure, whatever its exit and findings", (_case, process, kinds) => {
     expect(withOwnerProcess({ timedOut: false, signal: null }).kind).toBe("accepted");
-    expect(mismatch(withOwnerProcess(process))).toEqual(["owner-verification-mismatch"]);
+    expect(mismatch(withOwnerProcess(process))).toEqual(kinds);
   });
 });
 

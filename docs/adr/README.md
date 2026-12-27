@@ -211,3 +211,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0196](ADR-0196-agy-and-claude-write-the-documents-of-planning.md) | `agy` and `claude` write the documents of planning | Accepted (2026-12-26) | amends ADR-0046, ADR-0184, ADR-0186, ADR-0192; amended by ADR-0198 |
 | [ADR-0197](ADR-0197-a-revised-contract-judges-what-completed-waves-settled.md) | A revised contract judges what completed Waves settled | Accepted (2026-12-26) | closes loom#393; amends ADR-0057 |
 | [ADR-0198](ADR-0198-agy-and-claude-interview-the-user.md) | `agy` and `claude` interview the user | Accepted (2026-12-26) | amends ADR-0196 |
+| [ADR-0200](ADR-0200-a-check-that-ran-out-of-time-decided-nothing.md) | A check that ran out of time decided nothing | Accepted (2026-12-27) | part of loom#257; extends ADR-0111 |
