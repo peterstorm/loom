@@ -189,15 +189,15 @@ A packet-bound collection of evidence from the exact expected reviewer roster fo
 _Avoid_: Review Generation, Refutation Panel, reviewer batch (without the binding)
 
 **Subject Digest**:
-The digest of everything a Task's Wave reviewer packets present except its Findings: protocol, roster, description, plan context, Requirement trace, files, Review Generation, proof, test result, owner map, contract surface and the reviewed bytes. A Review Run records it; its acceptance seals it with the Finding IDs it left, active and refuted. An accepted review carries into another run only while it is unchanged (ADR-0091).
+The digest of everything a Task's Wave reviewer packets present except its Findings: protocol, roster, description, plan context, Requirement trace, files, Review Generation, proof, test result, owner map, contract surface and the reviewed bytes. A Review Run records it; its acceptance seals it with the Finding IDs it left, active and refuted. Of the plan document it covers the path; the plan's path and the digest of its bytes are sealed beside it. An accepted review carries into another run only while both are unchanged (ADR-0091).
 _Avoid_: Packet digest (one request's context), workspace head (the bytes alone), authority digest (the whole Wave's snapshot)
 
 **Successor Carry**:
-A fresh Wave Gate start carrying, without reissuing, the whole-roster acceptance of each Task whose Subject Digest is unchanged since the retired run it succeeds (abandoned, or completed and reopened) accepted it. It rests on a protected retired-run record; `--fresh-review` turns it off. A restart's carry of the same evidence is Carried Review Evidence (ADR-0089).
+A fresh Wave Gate start carrying, without reissuing, the whole-roster acceptance of each Task whose Subject Digest and plan are unchanged since the retired run it succeeds (abandoned, or completed and reopened) accepted it. It rests on a protected retired-run record; `--fresh-review` turns it off. A restart's carry of the same evidence is Carried Review Evidence (ADR-0089).
 _Avoid_: Re-review skip, cached review, review reuse
 
 **Review Basis**:
-The accepted review a Task's re-review is judged against: its current-protocol acceptance, or, once a reopening cleared that, the copy the reopening kept (`review_basis`). The next Wave Gate compares the Task's current bytes and context with the basis run's frozen packet to choose its reviewers (ADR-0094). A legacy acceptance is no basis.
+The accepted review a Task's re-review is judged against: its current-protocol acceptance, or, once a reopening cleared that, the copy the reopening kept (`review_basis`). The next Wave Gate compares the Task's current bytes and context with the basis run's frozen packet to choose its reviewers (ADR-0094). It narrows them only while the plan it was sealed to is the current plan. A legacy acceptance is no basis.
 _Avoid_: Baseline (the implementation proof's pre-attempt bytes), previous review
 
 **Change Class**:

@@ -13,13 +13,15 @@
  *   and the State File's (`ReviewBasisReference`); `basisAuthorityOf` and
  *   `basisReferenceOf` are the only conversions, and `holdsBasis` the one
  *   comparison of a Task with a basis.
+ * - `narrowedInstallProblem` holds a narrowed review to the plan its basis read
+ *   when the batch installs.
  *
- * A leaf: findings, the State File boundary, the registration parser, the
- * reopenings and the start's planner read it, and it reads only shapes.
+ * Findings, the State File boundary, the registration parser, the reopenings
+ * and the start's planner read it, and it reads only shapes and the seal leaf.
  *
  * Pure: no I/O.
  */
-import type { Task } from "../types";
+import type { Task, WaveSpecCheckDocumentAuthority } from "../types";
 import { isSha256Hex } from "./digest";
 import {
   NARROWING_CHANGE_CLASSES,
@@ -31,6 +33,7 @@ import {
 } from "./findings-shape";
 import { parseOrchestrationRunId } from "./orchestration-contract";
 import { isExactRecord } from "./plain-record";
+import { describePlanChange, planChangeRemedy, planChangeSince } from "./review-subject";
 
 /**
  * The accepted review a narrowed Task's change was measured against, as a
@@ -127,6 +130,22 @@ export function holdsBasis(task: ReviewedTaskState, basis: ReviewBasisAuthority)
   const held = reviewBasisOf(task);
   return held !== undefined && held.run_id === basis.runId && held.authority_digest === basis.authorityDigest &&
     held.packet_id === basis.packetId && held.head_sha === basis.headSha;
+}
+
+/**
+ * Why the narrowed review of `task` cannot be installed over `plan`, the plan
+ * its packets name, or null (loom#237). The start narrowed it against the plan
+ * its Review Basis read; installed over another, the reviewers it leaves out
+ * would count as having read a plan they never saw. The registration's own
+ * install cannot ask this: it observes no document.
+ */
+export function narrowedInstallProblem(task: ReviewedTaskState & Pick<Task, "id">, plan: WaveSpecCheckDocumentAuthority): string | null {
+  const basis = reviewBasisOf(task);
+  if (basis === undefined) return `Task ${task.id} is narrowed, but holds no Review Basis`;
+  const change = planChangeSince(basis, plan);
+  return change === null
+    ? null
+    : `Task ${task.id} was narrowed against the acceptance of run ${basis.run_id}, and ${describePlanChange(change)}; ${planChangeRemedy(change)}`;
 }
 
 /**

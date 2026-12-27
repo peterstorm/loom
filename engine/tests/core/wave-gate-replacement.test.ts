@@ -12,6 +12,7 @@ import type { TaskGraph } from "../../src/types";
 import { REVIEWER_PROTOCOL_V2, WAVE_REVIEWER_PROTOCOL_V4 } from "../../src/core/reviewer-contract";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { activeWaveGateFixture, graphFixture, protectedGraphFixture } from "../fixtures/task-lifecycle";
+import { NO_WAVE_PLAN } from "../fixtures/wave-plan";
 
 const DIGEST = "a".repeat(64);
 const registration = (overrides: Partial<Extract<RegisteredWaveGateProgram, { schemaVersion: 1 }>> = {}):
@@ -30,7 +31,7 @@ const graph = (overrides: Partial<TaskGraph> = {}): TaskGraph => ({
 describe("prepareExhaustedWaveGateRestart refusal ladder", () => {
   const restart = (state: TaskGraph, previous = registration()) =>
     prepareExhaustedWaveGateRestart(state, "run.previous", previous, "run.next", "/runs", new Set(),
-      { workspaces: [], issuedRosters: new Map() });
+      { workspaces: [], plan: NO_WAVE_PLAN, issuedRosters: new Map() });
 
   it("requires exact protected execute/current_wave authority", () => {
     expect(restart(graph({ current_wave: 2 }))).toEqual({
