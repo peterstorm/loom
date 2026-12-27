@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 231 docs incl. **202 ADRs** (index test-enforced) | — |
+| `docs/` | 232 docs incl. **203 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -293,6 +293,12 @@ the State File through the old contract). Design, verified in source:
   on `&& || ; &` newline, with `|`-linked segments in ONE chain (a pipe carries data — a
   guarded path echoed into `xargs` becomes a write argument two segments later, so the
   chain is one trust unit).
+- **A command is released only when the line is proven to give it nothing guarded** (loom#400, ADR-0205,
+  `isReleased` over `followedValues`): `T=/tmp/s; npm test > $T/out; jq . <state>` runs, because the bindings lead
+  the line, each value is one harmless literal, nothing else on the line can carry anything, and every word of the
+  command is known once the values are written in. A command piped straight into a state read is released by the
+  same proof (`npm test | jq . <state>`). What the proof does not cover is judged as before: `T=$(mktemp -d)`, a
+  binding after another command, a loop or a group around a program.
 - **Rebinding is the gate, not the exception** (`commandNamesRebound` in
   `shell-command-head.ts`, one rule both Bash guards apply): a segment whose command is
   rebound — a function definition, alias, hash, enable, source, trap, mapfile, an eval
@@ -314,8 +320,8 @@ the State File through the old contract). Design, verified in source:
   `'{print $1}'` is a program, and `-f`, `-i inplace`, `--source` and a runtime word are
   refused), `pgrep`/`pidof`, reserved words around a command (`do cat "$f"`,
   `if grep …; then`), bindings of names the shell does not read itself (`NAME=value`,
-  `for`, `read` — a binding line is judged whole, so `$NAME` cannot carry a guarded path
-  into a chain that never names it), a plain **`cd`/`pushd`/`popd`** (ADR-0113: a move
+  `for`, `read` — a binding line is judged whole but for what is released, so `$NAME` cannot
+  carry a guarded path into a chain that never names it), a plain **`cd`/`pushd`/`popd`** (ADR-0113: a move
   that may lead toward guarded state — an unknown or climbing target, a guarded one, an
   ancestor such as `.claude`, a wrapped, escaped or `eval`'d move, or a `..` anywhere on
   the line — puts every chain of the line in scope, as a binding does, so `cd .claude && rm
@@ -391,6 +397,7 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 | `shell-ansi-c.ts` | shared `$'…'` decode | `\x2e`-spelled paths seen by one scanner and not the other |
 | `shell-command.ts` / `shell-command-head.ts` | segment splitting (an `&` or `\|` binds to a redirect only after a `>` the walk read unquoted: `>&`, `>\|`; `readShellOperator` owns that walk for the splitter and the heredoc group walk alike), tokenizer (`( ) { }` standalone so compound syntax never hides a head), wrapper unwrap (`sudo env timeout …`), the read-only head | truncated-body analysis; `echo \>& rm <state>` read as one `echo` |
 | `shell-redirects.ts` | THE one output-redirect scan (`redirectsOf`: file-write, fd-dup, stderr-discard, and the targets a guard cannot name — file-dup, read-write, process-substitution, missing-target); `hasOutputRedirect`, `outputRedirectTargets` and the evidence reader's `redirectTargetsOf` are its projections, each by an exhaustive per-kind table | `>\|` named to the guard, minted as nothing |
+| `shell-followed-values.ts` | the proof that a line's bindings hold where they are read, and the reader of its commands with the values written in (`followedValues`; the state-file guard's alone, ADR-0205) | a scratch directory in a variable refused the program that logs to it (#400) |
 | `shell-heredoc.ts` | opener-line groups (compound-tracking), body data-vs-executed judgment | the heredoc inline-program gap |
 | `shell-inline-program.ts` | THE one reader of an interpreter's inline programs, by its own option grammar (`InlineGrammar`: clusters, attached and repeated programs, letters that take values; ADR-0150) | `perl -lne`, `python3 -Sc`, `bash -ec`, `perl -e a -e b` read as no program: friction on a brace regex, and code never judged (#315) |
 | `shell-match-views.ts` | reveal-monotonic matching views + glob intersection vs a directory | guards missing brace/class/parameter spellings of a path |
@@ -1388,7 +1395,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (202 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (203 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1868,7 +1875,7 @@ worker-result.ts — backend-neutral WorkerResult envelope, evidence capability 
 wave-* (22 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
 wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
-shell-* (13 modules) — the shared bash grammar (see §4.4) ·
+shell-* (16 modules) — the shared bash grammar (see §4.4) ·
 owner-verification/* (24 modules) — obligations, coverage, import graph, per-language readers (Java syntax and reach), a file's syntax problem, mutation plan, outcome, verdict, integrity ·
 acceptance-contract/* (16 modules) — model, tasks, binding, anchor rule, gate, freeze, wire, stop checks, the acceptance trend ·
 orchestration-contract/* (12 modules) — the shared kernel: identity, rosters, artifacts, effects, publication, actions

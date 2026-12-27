@@ -5,7 +5,8 @@ Accepted (2026-12-01). Amends ADR-0067 (the subagent authority guard's assignmen
 substitution's output, a known heredoc word and the state guard's placeholders are tagged word parts rendered by one
 codec, no longer the spellings this record names. Amended by ADR-0120: both guards read every `cd`, `pushd` and
 `popd` through one move resolver, which replaces the detection and admission this record describes for the state
-guard; the scope policy for a move it decided is kept.
+guard; the scope policy for a move it decided is kept. Amended by ADR-0205: on a line that binds a name, the state
+guard no longer judges a command the line is proven to give nothing guarded.
 
 ## Context
 loom#282 collected read-only commands that the two Bash guards refused.

@@ -11,7 +11,8 @@
  * PIPE-CHAIN: segments are split quote-aware on `&&`/`||`/`;`/`&`/newline,
  * with `|`-linked segments grouped into one chain (a pipe carries data — a
  * guarded path echoed into `xargs`/`sh` becomes a write argument two segments
- * later, so the whole chain is one trust unit). Every segment of a chain that
+ * later, so the whole chain is one trust unit, but for a command that starts
+ * it and is given nothing by it: `isReleased`). Every segment of a chain that
  * references a guarded path must be one of:
  *
  *   - a whitelisted helper invocation (`bun <path>/cli.ts helper <name>`,
@@ -32,7 +33,8 @@
  *   - a binding: only `NAME=value` words, `for NAME in …` or `read NAME…`, of
  *     a name the shell does not read itself (SHELL_STATE_NAMES). A line that
  *     binds puts EVERY chain in scope, so `$NAME` cannot carry a guarded path
- *     into a chain that never names it;
+ *     into a chain that never names it; `isReleased` lets out a command whose
+ *     every value is followed (loom#400, ADR-0205);
  *   - a directory change: a segment that only moves (`changesDirectoryOnly`:
  *     `cd`, `pushd` or `popd` in any spelling the one move resolver reads,
  *     loom#282, ADR-0120). It writes nothing, but it re-scopes every relative
@@ -174,6 +176,7 @@ import {
   type SegmentMove,
 } from "./shell-directory-moves";
 import { MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
+import { followedValues, type FollowedReading } from "./shell-followed-values";
 import { plainReading } from "./shell-line-lexer";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
 import { leadingDotPolicyOf, readingBudget, referencesPattern, staticSpelling, type LeadingDotPolicy, type ReadingBudget } from "./shell-match-views";
@@ -574,7 +577,7 @@ const PARENT_SEGMENT = /(?:^|[\s/'"=:])\.\.(?=[/\s'"]|$)/;
  *   guarded path into any chain), or a directory change may lead where a
  *   relative path names guarded state without spelling it (`cd .claude && rm
  *   -rf state`, or a static move and then a `..` climb) — then a chain that
- *   names nothing guarded is judged too;
+ *   names nothing guarded is judged too, unless it is released (`isReleased`);
  * - `relativeTargetsKnown`: no segment changes directory, so a relative
  *   redirect target can still be judged by its text.
  */
@@ -613,8 +616,9 @@ export function stateGuardLineMoves(command: string, flattened: string): readonl
  * Judge every pipe-chain of a flattened guarded line (loom#216: by what each
  * segment can write, not by what it mentions). A line that may rebind a command
  * name trusts no head. Otherwise every segment of an in-scope chain must be a
- * whitelisted helper, a binding, a directory change, or a read whose output
- * redirects all name known, unguarded files. `command` is the line as written,
+ * whitelisted helper, a binding, a directory change, a read whose output
+ * redirects all name known, unguarded files, or a command the line is proven
+ * to give nothing guarded (`isReleased`). `command` is the line as written,
  * `flattened` the same line with each substitution replaced.
  */
 function judgePipeChains(command: string, flattened: string, scope: GuardScope): HookResult {
@@ -625,25 +629,56 @@ function judgePipeChains(command: string, flattened: string, scope: GuardScope):
   // spells (ADR-0142). Cut from the same line at the same spans, so it is chain
   // for chain the chains above; a chain it has no answer for is judged.
   const inert = inertHelperPatterns(flattened);
-  const touchesGuarded = placedPipeChains(flattened)
-    .map((chain) => chain.some(({ start, text }) => scope.guardedState(inert.slice(start, start + text.length))));
+  const placed = placedPipeChains(flattened);
+  const firstTouched = placed
+    .map((chain) => chain.findIndex(({ start, text }) => scope.guardedState(inert.slice(start, start + text.length))));
   const moved = chains.flat().map(({ move }) => move).filter((move) => move.kind !== "stays");
+  const movesTowardGuarded = moved.some((move) => mayLeadTowardGuarded(move, scope)) || (moved.length > 0 && PARENT_SEGMENT.test(flattened));
   const facts: LineFacts = {
-    everyChainInScope: chains.some((chain) => chain.some(({ segment }) => bindingNames(segment) !== null)) ||
-      moved.some((move) => mayLeadTowardGuarded(move, scope)) ||
-      (moved.length > 0 && PARENT_SEGMENT.test(flattened)),
+    everyChainInScope: movesTowardGuarded || placed.flat().some(({ text }) => bindingNames(text) !== null),
     relativeTargetsKnown: moved.length === 0,
   };
+  // A state read saved to a file reaches whatever a later segment reads the file with.
+  const savesGuardedRead = chains.some((chain, index) =>
+    firstTouched[index] !== -1 && chain.slice(firstTouched[index]).some(({ segment }) => hasOutputRedirect(segment)));
+  const followed = movesTowardGuarded || savesGuardedRead
+    ? null
+    : followedValues(command, placed.flat(), (value) => !leadsTowardGuarded(value, scope));
   for (const [index, chain] of chains.entries()) {
+    const touched = firstTouched[index];
     // A chain none of whose segments touch a guarded path is out of scope —
     // `npm install && jq . <state>` must not block on the npm segment —
     // unless a binding or a directory change on the line may carry a guarded
     // path there. (Tested quote-collapsed, like every pattern site.)
-    if (!facts.everyChainInScope && touchesGuarded[index] === false) continue;
-    const refused = chain.find((segmentMove) => !segmentAdmitted(segmentMove, scope, facts));
+    if (touched === -1 && !facts.everyChainInScope) continue;
+    // A pipe carries data to its right only: a command that starts a chain is
+    // given nothing by it, and hands what it prints to a segment judged here.
+    const mayStartFree = touched === 1 || (touched === -1 && chain.length === 1);
+    const refused = chain.find((segmentMove, position) =>
+      !(mayStartFree && position === 0 && isReleased(segmentMove, followed, scope)) && !segmentAdmitted(segmentMove, scope, facts));
     if (refused !== undefined) return blockFor(chain.map(({ segment }) => segment), refused.segment);
   }
   return { kind: "allow" };
+}
+
+/** What a program may read as the edges of a path in one of its words: every character no guarded path is spelled with. */
+const PATH_EDGE = /[^\w./-]+/;
+
+/**
+ * May this command run unjudged, whatever program it is? Only when the line is
+ * followed and its words, with the line's values written in, are all known, and
+ * none of them names guarded state or a directory a word of its own reaches it
+ * from (`make -C .claude`): it then does what the same command does on a line
+ * that binds nothing and pipes nothing. A binding is judged for the name it
+ * binds.
+ */
+function isReleased({ segment }: SegmentMove, followed: FollowedReading | null, scope: GuardScope): boolean {
+  const words = followed === null || bindingNames(segment) !== null ? null : followed(segment);
+  return words !== null && !scope.guardedState(words.join(" ")) && words
+    // A program may take a nested pair of quotes, or fused options, off its word.
+    .flatMap((word) => word.replace(/['"\\]/g, "").split(PATH_EDGE))
+    .flatMap((piece) => [piece, piece.replace(/^-+[A-Za-z]*/, "")])
+    .every((piece) => piece === "" || !leadsTowardGuarded(piece, scope));
 }
 
 /** May this segment of an in-scope chain, making `move`, run? */
@@ -680,13 +715,16 @@ function mayLeadTowardGuarded(move: DirectoryMove, scope: GuardScope): boolean {
   return match(move)
     .with({ kind: "stays" }, () => false)
     .with({ kind: "unknown" }, { kind: "launches", target: null }, () => true)
-    .with({ kind: "moves" }, { kind: "launches", target: P.string }, ({ target }) => {
-      if (/^[-+~]/.test(target)) return true;
-      const path = lexicalPath(target);
-      if (path === "" || path === "/" || path.split("/").includes("..")) return true;
-      return scope.guardedState(target) || scope.guardedState(path) || scope.ancestorOfGuarded(path);
-    })
+    .with({ kind: "moves" }, { kind: "launches", target: P.string }, ({ target }) =>
+      /^[-+~]/.test(target) || leadsTowardGuarded(target, scope))
     .exhaustive();
+}
+
+/** Does `target` name guarded state, a place a relative path reaches it from, or a place the guard cannot tell from one (`.`, `/`, a `..` climb)? */
+function leadsTowardGuarded(target: string, scope: GuardScope): boolean {
+  const path = lexicalPath(target);
+  if (path === "" || path === "/" || path.split("/").includes("..")) return true;
+  return scope.guardedState(target) || scope.guardedState(path) || scope.ancestorOfGuarded(path);
 }
 
 /**

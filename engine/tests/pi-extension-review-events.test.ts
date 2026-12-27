@@ -6968,6 +6968,21 @@ describe("Pi extension tool_call fail-closed backstops", () => {
     }));
   });
 
+  it.each<[last: string, refusals: readonly string[]]>([
+    ["jq . .claude/state/active_task_graph.json", []],
+    ["rm .claude/state/active_task_graph.json", ["loom-guarded state"]],
+  ])("judges a compound command ending in %j segment by segment (loom#400)", async (last, refusals) => {
+    const pi = await extension();
+    const results = await pi.emit("tool_call", {
+      toolName: "bash",
+      toolCallId: "call-compound-bash",
+      input: { command: `T=/tmp/s; npm test > $T/out 2>&1; ${last}` },
+    }, PARENT_CONTEXT);
+
+    expect(results.filter((result) => result !== undefined))
+      .toEqual(refusals.map((reason) => expect.objectContaining({ block: true, reason: expect.stringContaining(reason) })));
+  });
+
   it("REFUSES a subagent spawn whose session id cannot be parsed", async () => {
     const pi = await extension();
     // Lifecycle evidence is keyed by session id and names files under the
