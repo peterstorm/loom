@@ -33,9 +33,10 @@ The engine already holds what it needs to judge the change. The last accepted re
   - an unterminated literal;
   - a quote inside a regular expression;
   - a backslash outside a literal;
-  - a comment on a line where it took a `/` for division.
+  - a comment on a line where it took a `/` for division;
+  - a `#!` that is not at the very start, also after a byte-order mark.
 
-  JSX and TSX, where `//` can be text, are not read. Stripping is idempotent. A property test holds it to the TypeScript parser: a source and its stripped form have the same non-trivia tokens, so a comment-only verdict never hides a token change.
+  A `#!` line at the very start is kept as it is written, so another interpreter line counts as code. JSX and TSX, where `//` can be text, are not read. Stripping is idempotent. A property test holds it to the TypeScript parser: a source that parser reads without a syntax error has the same non-trivia tokens as its stripped form, with the same line breaks between them. So when the source before and the source after both parse, a comment-only verdict never hides a token change. A source with a syntax error has no token stream to compare with: the parser's error recovery can read a comment, or the slash that opens it, as part of a literal, where the lexer still removes it (loom#338).
 - **Role table** (`selectReviewRoles`, returning a tagged `whole` or `narrowed` selection):
   - no basis, unchanged, scope change, context change or any code → the full derived roster;
   - comment-only or doc-only → `comment-analyzer`;
