@@ -954,13 +954,14 @@ classifies the change (`core/review-change.ts`): `unchanged`, `scope-changed`,
 come from a conservative lexer (`core/comment-lexer.ts`, property-tested against the
 TypeScript parser; C-family only, so anything unreadable counts as code). The role table
 (`core/wave-review-roles.ts`): comment- or doc-only → `comment-analyzer`; test-only →
-`code-reviewer` + `pr-test-analyzer`; any code or context change → the full derived roster;
+`code-reviewer` + `pr-test-analyzer`; any code or context change → the full derived roster,
+as is a basis not sealed to the current plan, which the start reports as reason `plan`;
 `architecture-tech-lead` rides the full roster or owns an issued prior Finding. The selection
 is frozen into the registration (`narrowedReviews`, absent when nothing narrowed, so such a
 registration is byte-identical to before), enforced by the locked install (a narrowed Task
 that lost its basis is refused, never silently widened), held to the files it was decided over
-(`judgedHeadSha`, loom#551: a restart drops it, the first batch install refuses it, both through
-`narrowingLapse` in `core/review-narrowing.ts`), recorded on the Review Run and its
+(`judgedHeadSha`, loom#551: a restart drops it and reports why as `narrowing-lapsed`, the first
+batch install refuses it, both through `narrowingLapse` in `core/review-narrowing.ts`), recorded on the Review Run and its
 acceptance, and reported per Task on stderr (`wave-gate-start-roster`). A narrowing that no
 longer fits the derived roster widens to the whole roster — loudly, never silently. A carried
 Task (above) is never narrowed.

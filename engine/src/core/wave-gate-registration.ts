@@ -165,8 +165,8 @@ const withRetiredRun = (graph: TaskGraph, run: RetiringRun, retirement: RetiredW
  * Why `succession` cannot install over `state`, or null. Its predecessor must
  * be the protected one (`successionPredecessorOf`), and each Task it carries
  * must still hold exactly the acceptance it names. Whether that acceptance
- * still judges the Task's bytes and Subject Digest is decided again when the
- * batch installs.
+ * still judges the Task's bytes, plan and Subject Digest is decided again when
+ * the batch installs.
  */
 function successionProblem(state: TaskGraph, wave: number, succession: WaveGateSuccessionAudit): string | null {
   const predecessor = successionPredecessorOf(state, wave);

@@ -16,7 +16,7 @@ import { attributeFindings, claimsOfSeverity, recordReviewRunEvidence, reviewRun
 import type { CurrentAcceptedReviewAuthority, CurrentReviewRun, CurrentReviewRunEvidence, Finding } from "../../src/core/findings-shape";
 import { invalidateTaskReview } from "../../src/core/review-output";
 import { reviewBasisOf } from "../../src/core/review-narrowing";
-import { acceptedSubjectDigest, subjectDigestOf } from "../../src/core/review-subject";
+import { acceptedSubjectDigest, subjectDigestOf, type PlanChange } from "../../src/core/review-subject";
 import { REVIEWER_PAYLOAD_EXAMPLE_V2, reviewerDraftV2Schema, WAVE_REVIEWER_PROTOCOL_V4 } from "../../src/core/reviewer-contract";
 import { reviewedWorkspaceObservation, type ReviewedWorkspaceObservation } from "../../src/core/reviewed-workspace";
 import { renderSettledTypesNotice } from "../../src/core/settled-types-notice";
@@ -54,7 +54,7 @@ import type { Task, TaskCommonMetadata, TaskGraph, WaveSpecCheckDocumentAuthorit
 import { findingId } from "../fixtures/finding-id";
 import { contract, frozenPaths, surface } from "../fixtures/contract-status-fixtures";
 import { value } from "../fixtures/parse-result";
-import { NO_WAVE_PLAN, wavePlan } from "../fixtures/wave-plan";
+import { changedPlan, NO_WAVE_PLAN, wavePlan } from "../fixtures/wave-plan";
 import { activeWaveGateFixture, graphFixture, satisfiedProof, taskFixture } from "../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 
@@ -242,7 +242,8 @@ describe("a fresh start issues a changed Task only the roles its change needs", 
 describe("a narrowed roster rests on the plan the Review Basis read (loom#237)", () => {
   const PLAN = wavePlan("/plan.md");
   const EDITED = wavePlan("/plan.md", "# Plan, edited\n");
-  const CONTEXT_CHANGED = [{ taskId: "T1", kind: "full", roster: BASE_WAVE_REVIEW_AGENTS, reason: { kind: "change", change: { kind: "context-changed" } } }];
+  /** The whole roster, because of the plan rather than the Task's own context. */
+  const wholeOver = (change: PlanChange) => [{ taskId: "T1", kind: "full", roster: BASE_WAVE_REVIEW_AGENTS, reason: { kind: "plan", change } }];
 
   /** What a comment-only fix is issued now that the plan is `now`, over a basis sealed to `sealed`; undefined: never sealed. */
   function rosterOver(holder: "accepted_review_authority" | "review_basis", sealed: WaveSpecCheckDocumentAuthority | undefined, now: WaveSpecCheckDocumentAuthority) {
@@ -258,12 +259,12 @@ describe("a narrowed roster rests on the plan the Review Basis read (loom#237)",
   it.each(["accepted_review_authority", "review_basis"] as const)("narrows over %s only while the plan it was sealed to is the plan as it stands", (holder) => {
     expect(narrowedChoices(rosterOver(holder, PLAN, PLAN))).toEqual([[["comment-analyzer"], ["comment"]]]);
     expect(narrowedChoices(rosterOver(holder, NO_WAVE_PLAN, NO_WAVE_PLAN))).toEqual([[["comment-analyzer"], ["comment"]]]);
-    expect(rosterOver(holder, PLAN, EDITED)).toEqual(CONTEXT_CHANGED);
+    expect(rosterOver(holder, PLAN, EDITED)).toEqual(wholeOver(changedPlan(PLAN, EDITED)));
   });
 
   it.each(["accepted_review_authority", "review_basis"] as const)("never narrows over %s that does not say which plan it read, not even in a Wave with none", (holder) => {
-    expect(rosterOver(holder, undefined, PLAN)).toEqual(CONTEXT_CHANGED);
-    expect(rosterOver(holder, undefined, NO_WAVE_PLAN)).toEqual(CONTEXT_CHANGED);
+    expect(rosterOver(holder, undefined, PLAN)).toEqual(wholeOver({ kind: "not-sealed" }));
+    expect(rosterOver(holder, undefined, NO_WAVE_PLAN)).toEqual(wholeOver({ kind: "not-sealed" }));
   });
 });
 

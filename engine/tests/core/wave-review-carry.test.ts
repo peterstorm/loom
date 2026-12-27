@@ -43,7 +43,7 @@ import { activeWaveGateFixture, graphFixture, taskFixture } from "../fixtures/ta
 import { value } from "../fixtures/parse-result";
 import { withOrigin } from "../fixtures/wave-gate-origin";
 import { dispositionCount } from "../fixtures/disposition-count";
-import { wavePlan } from "../fixtures/wave-plan";
+import { changedPlan, wavePlan } from "../fixtures/wave-plan";
 
 const DIGEST_A = "a".repeat(64);
 const EPOCH_A = "e".repeat(64);
@@ -326,7 +326,7 @@ describe("a restart names each reviewed Task it did not carry, and why", () => {
     const edited = wavePlan("/plan.md", "# Plan, edited\n");
     const prepared = restart(exhaustedWave(), observation({ plan: edited }));
     expect(prepared.registration.restart?.carry).toBeUndefined();
-    expect(prepared.notCarried).toEqual(["T1", "T2"].map((taskId) => ({ taskId, reason: { kind: "plan", sealed: PLAN, plan: edited, alsoDrifted: [] } })));
+    expect(prepared.notCarried).toEqual(["T1", "T2"].map((taskId) => ({ taskId, reason: { kind: "plan", change: changedPlan(PLAN, edited),alsoDrifted: [] } })));
   });
 
   it("reviews evidence that does not say which plan it read in full once, although nothing changed (loom#237)", () => {

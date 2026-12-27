@@ -15,7 +15,8 @@
  *   comparison of a Task with a basis.
  * - `narrowingLapse` is the one rule for whether a narrowed review still holds:
  *   over the plan its basis read and the files it was decided over. A restart
- *   asks it; `narrowedInstallProblem` words it when the batch installs.
+ *   asks it and reports the lapse (`describeNarrowingLapse`);
+ *   `narrowedInstallProblem` refuses it when the batch installs.
  *
  * Findings, the State File boundary, the registration parser, the reopenings,
  * the start's planner, the restart's carry and the batch install read it, and
@@ -134,15 +135,15 @@ export function holdsBasis(task: ReviewedTaskState, basis: ReviewBasisAuthority)
     held.packet_id === basis.packetId && held.head_sha === basis.headSha;
 }
 
-/** What a narrowed review is held to: the head it was decided over, as its registration records it, and the files and plan as they stand. */
-type NarrowingGround = Readonly<{
-  judgedHeadSha: string | undefined;
-  headSha: string;
-  plan: WaveSpecCheckDocumentAuthority;
-}>;
+/** What a registration's narrowed review was decided over: the basis its change was measured against, and the
+ *  head of the reviewed files it was measured on, absent in a registration from before loom#551. */
+type DecidedGround = Readonly<{ basis: ReviewBasisAuthority; judgedHeadSha?: string }>;
 
-/** Why a narrowed review no longer holds. */
-type NarrowingLapse =
+/** The files and the plan as they stand. */
+type StandingGround = Readonly<{ headSha: string; plan: WaveSpecCheckDocumentAuthority }>;
+
+/** Why a narrowed review no longer holds; `basisRunId` is the run whose acceptance it was measured against. */
+export type NarrowingLapse =
   | Readonly<{ kind: "no-basis" }>
   | Readonly<{ kind: "plan"; basisRunId: string; change: PlanChange }>
   /** The registration was written before narrowings recorded their files: nothing shows they are unchanged. */
@@ -150,8 +151,8 @@ type NarrowingLapse =
   | Readonly<{ kind: "files-changed"; basisRunId: string }>;
 
 /**
- * Why the narrowed review of `task` no longer holds over `ground`, or null
- * while it does. The one rule a restart and the batch install both ask. A
+ * Why `review`, the narrowed review of `task`, no longer holds over `now`, or
+ * null while it does. The one rule a restart and the batch install both ask. A
  * narrowing leaves out reviewers because the Review Basis already answered for
  * them and the change since needs no other, so it holds only while:
  * - the basis, and any Review Run issued under it, read the plan as it stands
@@ -161,40 +162,64 @@ type NarrowingLapse =
  *   otherwise a later code change would be read only by the reviewers of a
  *   comment change.
  */
-export function narrowingLapse(task: ReviewedTaskState & Pick<Task, "review_run">, ground: NarrowingGround): NarrowingLapse | null {
+export function narrowingLapse(
+  task: ReviewedTaskState & Pick<Task, "review_run">,
+  review: DecidedGround,
+  now: StandingGround,
+): NarrowingLapse | null {
   const basis = reviewBasisOf(task);
   if (basis === undefined) return Object.freeze({ kind: "no-basis" });
-  const basisRunId = basis.run_id;
+  const basisRunId = review.basis.runId;
   const run = task.review_run;
-  const change = planChangeSince(basis, ground.plan) ??
-    (run === undefined ? null : planChangeSince(run.reviewer_protocol === undefined ? {} : run, ground.plan));
+  const change = planChangeSince(basis, now.plan) ??
+    (run === undefined ? null : planChangeSince(run.reviewer_protocol === undefined ? {} : run, now.plan));
   if (change !== null) return Object.freeze({ kind: "plan", basisRunId, change });
-  if (ground.judgedHeadSha === undefined) return Object.freeze({ kind: "files-not-recorded", basisRunId });
-  return ground.judgedHeadSha === ground.headSha ? null : Object.freeze({ kind: "files-changed", basisRunId });
+  if (review.judgedHeadSha === undefined) return Object.freeze({ kind: "files-not-recorded", basisRunId });
+  return review.judgedHeadSha === now.headSha ? null : Object.freeze({ kind: "files-changed", basisRunId });
 }
 
 /**
- * Why the narrowed review of `task` cannot be installed over `ground`, in the
- * operator's words, or null. Its roster is frozen in the registration, so the
- * install cannot widen it: the run is blocked, and a new start chooses again.
- * The registration's own install cannot ask this: it observes no document and
- * no file.
+ * Why `review` cannot be installed for `task` over `now`, in the operator's
+ * words, or null. Its roster is frozen in the registration, so the install
+ * cannot widen it: the run is blocked, and a new start chooses again. The
+ * registration's own install cannot ask this: it observes no document and no
+ * file.
  */
-export function narrowedInstallProblem(task: ReviewedTaskState & Pick<Task, "id" | "review_run">, ground: NarrowingGround): string | null {
-  const lapse = narrowingLapse(task, ground);
+export function narrowedInstallProblem(
+  task: ReviewedTaskState & Pick<Task, "id" | "review_run">,
+  review: DecidedGround,
+  now: StandingGround,
+): string | null {
+  const lapse = narrowingLapse(task, review, now);
   if (lapse === null) return null;
-  if (lapse.kind === "no-basis") return `Task ${task.id} is narrowed, but holds no Review Basis`;
-  return `Task ${task.id} was narrowed against the acceptance of run ${lapse.basisRunId}, and ${describeLapse(lapse)}`;
+  const problem = `Task ${task.id} ${describeNarrowingLapse(lapse)}`;
+  return lapse.kind === "no-basis" ? problem : `${problem}; ${lapseRemedy(lapse)}`;
 }
 
-/** What happened to a narrowing's ground, and what the operator does about the blocked run. */
-function describeLapse(lapse: Exclude<NarrowingLapse, { kind: "no-basis" }>): string {
+/** What happened to a Task's narrowing, in the operator's words, to follow the Task's name or "it". */
+export function describeNarrowingLapse(lapse: NarrowingLapse): string {
+  if (lapse.kind === "no-basis") return "is narrowed, but holds no Review Basis";
+  return `was narrowed against the acceptance of run ${lapse.basisRunId}, and ${lapsedGround(lapse)}`;
+}
+
+type GroundLapse = Exclude<NarrowingLapse, { kind: "no-basis" }>;
+
+/** What a narrowing rested on that no longer stands. */
+function lapsedGround(lapse: GroundLapse): string {
   switch (lapse.kind) {
-    case "plan": return `${describePlanChange(lapse.change)}; ${planChangeRemedy(lapse.change)}`;
-    case "files-not-recorded":
-      return "its registration does not record the files its reviewers were chosen for; this run is blocked: abandon the run and start again";
-    case "files-changed":
-      return "its reviewed files changed since its reviewers were chosen; this run is blocked: restore the files as they were, or abandon the run and start again";
+    case "plan": return describePlanChange(lapse.change);
+    case "files-not-recorded": return "its registration does not record the files its reviewers were chosen for";
+    case "files-changed": return "its reviewed files changed since its reviewers were chosen";
+    default: return assertNever(lapse);
+  }
+}
+
+/** What the operator does about the run whose first install `lapse` blocks. */
+function lapseRemedy(lapse: GroundLapse): string {
+  switch (lapse.kind) {
+    case "plan": return planChangeRemedy(lapse.change);
+    case "files-not-recorded": return "this run is blocked: abandon the run and start again";
+    case "files-changed": return "this run is blocked: restore the files as they were, or abandon the run and start again";
     default: return assertNever(lapse);
   }
 }

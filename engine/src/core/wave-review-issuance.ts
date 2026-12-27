@@ -25,7 +25,7 @@ import type { ReviewedWorkspaceObservation } from "./reviewed-workspace";
 import type { WaveReviewRole } from "./agent-catalog-projections";
 import { waveReviewerSlotProblem } from "./wave-gate-membership";
 import { carriedAcceptanceProblem, rebindCarriedReviewRun } from "./wave-review-carry";
-import { issuedRoles, issuedTaskReview, judgedHeadShaOf, registeredCarry, registeredIssuance, waveReviewCarryOf } from "./wave-review-carry-plan";
+import { issuedRoles, issuedTaskReview, narrowedReviewOf, registeredCarry, registeredIssuance, waveReviewCarryOf } from "./wave-review-carry-plan";
 import { narrowedInstallProblem, narrowingOf } from "./review-narrowing";
 import { reviewSealOf } from "./review-subject";
 import { dispositionCountOf } from "./disposition-count";
@@ -274,8 +274,9 @@ export function installWaveReviewRunsTransition(
       tasks.push(task);
       continue;
     }
-    const unfounded = narrowing === undefined ? null : narrowedInstallProblem(task,
-      { judgedHeadSha: judgedHeadShaOf(registration, task.id), headSha: bytes.headSha, plan: batch.specCheckDocuments.plan });
+    const narrowed = narrowing === undefined ? undefined : narrowedReviewOf(registration, task.id);
+    const unfounded = narrowed === undefined ? null
+      : narrowedInstallProblem(task, narrowed, { headSha: bytes.headSha, plan: batch.specCheckDocuments.plan });
     if (unfounded !== null) return refuse(unfounded);
     tasks.push({
       ...task,

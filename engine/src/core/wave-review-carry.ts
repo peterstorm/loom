@@ -55,12 +55,13 @@ import {
   type NonEmpty,
 } from "./orchestration-contract";
 import type { ReviewerProtocolDescriptor } from "./reviewer-contract";
-import { narrowingLapse } from "./review-narrowing";
-import { acceptedSubjectDigest, describePlanChange, planChangeRemedy, planChangeSince, reviewSealOf, type PlanChange } from "./review-subject";
+import { describeNarrowingLapse, narrowingLapse, type NarrowingLapse } from "./review-narrowing";
+import { acceptedSubjectDigest, describePlanChange, planChangeRemedy, planChangeSince, reviewSealOf, type ChangedPlan, type PlanChange } from "./review-subject";
 import { admitReviewedWorkspace, type ReviewedWorkspaceObservation } from "./reviewed-workspace";
 import type {
   AcceptedTaskCarry,
   CarriedReviewAuthority,
+  NarrowedTaskReview,
   RegisteredWaveGateProgram,
   WaveGateSuccessionAudit,
   WaveReviewCarry,
@@ -123,8 +124,11 @@ export type NotCarriedReason =
   | Readonly<{ kind: "legacy-acceptance" }>
   /** The evidence was recorded before the plan was sealed: it is reviewed in full once. */
   | Readonly<{ kind: "plan-not-sealed" }>
-  /** The evidence is sealed to `sealed`, and the plan as it stands is `plan`; `alsoDrifted` names what else changed. */
-  | Readonly<{ kind: "plan"; sealed: WaveSpecCheckDocumentAuthority; plan: WaveSpecCheckDocumentAuthority; alsoDrifted: readonly CarryDrift[] }>
+  /** The evidence is sealed to another plan than the one that stands; `alsoDrifted` names what else changed. */
+  | Readonly<{ kind: "plan"; change: ChangedPlan; alsoDrifted: readonly CarryDrift[] }>
+  /** A restart dropped the Task's narrowed review (ADR-0094), so it is issued its whole roster, which its
+   *  evidence does not cover; `alsoDrifted` names what else changed. */
+  | Readonly<{ kind: "narrowing-lapsed"; lapse: NarrowingLapse; alsoDrifted: readonly CarryDrift[] }>
   /** The acceptance was recorded by a run outside the unbroken carrying chain. */
   | Readonly<{ kind: "acceptance-off-lineage"; runId: string }>
   | Readonly<{ kind: "drift"; fields: NonEmpty<CarryDrift> }>;
@@ -162,7 +166,8 @@ export function describeNotCarried(reason: NotCarriedReason): string {
     case "review-unsettled": return "its review was still collecting evidence when its run ended";
     case "legacy-acceptance": return "its acceptance predates the Subject Digest";
     case "plan-not-sealed": return `${describePlanChange(NOT_SEALED)}; it is reviewed in full once`;
-    case "plan": return `${describePlanChange(planChangeOf(reason))}; a review is sealed to the whole plan file, so every Task of the Wave is reviewed again${alsoDriftedIn(reason)}`;
+    case "plan": return `${describePlanChange(reason.change)}; a review is sealed to the whole plan file, so every Task of the Wave is reviewed again${alsoDriftedIn(reason)}`;
+    case "narrowing-lapsed": return `it ${describeNarrowingLapse(reason.lapse)}; its whole roster is issued${alsoDriftedIn(reason)}`;
     case "acceptance-off-lineage": return `its acceptance from run ${reason.runId} is not on the recorded lineage`;
     case "drift": return `drift in ${reason.fields.join(", ")}`;
     default: return assertNever(reason);
@@ -171,11 +176,7 @@ export function describeNotCarried(reason: NotCarriedReason): string {
 
 const NOT_SEALED: PlanChange = Object.freeze({ kind: "not-sealed" });
 
-type PlanReason = Extract<NotCarriedReason, { kind: "plan" }>;
-
-const planChangeOf = ({ sealed, plan }: PlanReason): PlanChange => ({ kind: "changed", sealed, plan });
-
-const alsoDriftedIn = ({ alsoDrifted }: PlanReason): string =>
+const alsoDriftedIn = ({ alsoDrifted }: Readonly<{ alsoDrifted: readonly CarryDrift[] }>): string =>
   alsoDrifted.length === 0 ? "" : `; also drift in ${alsoDrifted.join(", ")}`;
 
 /**
@@ -185,8 +186,7 @@ const alsoDriftedIn = ({ alsoDrifted }: PlanReason): string =>
 function describeInstallRefusal(reason: NotCarriedReason): string {
   if (reason.kind === "plan-not-sealed") return `${describePlanChange(NOT_SEALED)}; ${planChangeRemedy(NOT_SEALED)}`;
   if (reason.kind !== "plan") return describeNotCarried(reason);
-  const change = planChangeOf(reason);
-  return `${describePlanChange(change)}${alsoDriftedIn(reason)}; ${planChangeRemedy(change)}`;
+  return `${describePlanChange(reason.change)}${alsoDriftedIn(reason)}; ${planChangeRemedy(reason.change)}`;
 }
 
 function assertNever(value: never): never {
@@ -240,7 +240,7 @@ function staleReason(
   const change = planChangeSince(seal, plan);
   if (change?.kind === "not-sealed") return Object.freeze({ kind: "plan-not-sealed" });
   const fields = Object.freeze(checks.flatMap(([field, holds]) => (holds ? [] : [field])));
-  if (change !== null) return Object.freeze({ kind: "plan", sealed: change.sealed, plan, alsoDrifted: fields });
+  if (change !== null) return Object.freeze({ kind: "plan", change, alsoDrifted: fields });
   return isNonEmpty(fields) ? Object.freeze({ kind: "drift", fields }) : null;
 }
 
@@ -487,19 +487,49 @@ export type RestartCarryInput = Readonly<{
 }>;
 
 /**
- * The predecessor's narrowed reviews a restart's replacement keeps (ADR-0094):
- * those that still hold over the plan and the files as they stand
- * (`narrowingLapse`). Any other narrowed Task is issued whole, as is one whose
- * files were not observed.
+ * What a restart makes of its predecessor's narrowed reviews (ADR-0094): the
+ * ones its replacement keeps, which still hold over the plan and the files as
+ * they stand (`narrowingLapse`), and why each other one lapsed, by Task. A
+ * lapsed one is issued whole. So is one whose files were not observed; the
+ * carry reports that itself, so it has no lapse here.
  */
-function survivingNarrowing(graph: TaskGraph, previous: WaveReviewNarrowingAudit, observation: RestartCarryObservation): WaveReviewNarrowingAudit {
-  const kept = (previous.narrowedReviews ?? []).filter(({ taskId, judgedHeadSha }) => {
-    const task = graph.tasks.find(({ id }) => id === taskId);
-    const workspace = observation.workspaces.find((candidate) => candidate.taskId === taskId);
-    return task !== undefined && workspace !== undefined &&
-      narrowingLapse(task, { judgedHeadSha, headSha: workspace.headSha, plan: observation.plan }) === null;
+function survivingNarrowing(
+  graph: TaskGraph,
+  previous: WaveReviewNarrowingAudit,
+  observation: RestartCarryObservation,
+): Readonly<{ narrowing: WaveReviewNarrowingAudit; lapses: ReadonlyMap<string, NarrowingLapse> }> {
+  const kept: NarrowedTaskReview[] = [];
+  const lapses = new Map<string, NarrowingLapse>();
+  for (const review of previous.narrowedReviews ?? []) {
+    const task = graph.tasks.find(({ id }) => id === review.taskId);
+    const workspace = observation.workspaces.find(({ taskId }) => taskId === review.taskId);
+    if (task === undefined || workspace === undefined) continue;
+    const lapse = narrowingLapse(task, review, { headSha: workspace.headSha, plan: observation.plan });
+    if (lapse === null) kept.push(review); else lapses.set(review.taskId, lapse);
+  }
+  return Object.freeze({
+    narrowing: isNonEmpty(kept) ? Object.freeze({ narrowedReviews: Object.freeze(kept) }) : Object.freeze({}),
+    lapses,
   });
-  return isNonEmpty(kept) ? Object.freeze({ narrowedReviews: Object.freeze(kept) }) : Object.freeze({});
+}
+
+/**
+ * `task` as a restart reports it when its narrowing lapsed as `lapse`. The
+ * evidence of a narrowed run never covers the whole roster the Task is now
+ * issued, so its drift in roster is the lapse, not a roster that moved, and
+ * the lapse is named instead. A reason that names no drift in roster stands.
+ */
+function lapseNamed(task: TaskNotCarried, lapse: NarrowingLapse | undefined): TaskNotCarried {
+  const drifted = driftOf(task.reason);
+  if (lapse === undefined || !drifted.includes("roster")) return task;
+  const alsoDrifted = Object.freeze(drifted.filter((field) => field !== "roster"));
+  return Object.freeze({ taskId: task.taskId, reason: Object.freeze({ kind: "narrowing-lapsed", lapse, alsoDrifted }) });
+}
+
+/** The facts a not-carried reason says changed. */
+function driftOf(reason: NotCarriedReason): readonly CarryDrift[] {
+  if (reason.kind === "drift") return reason.fields;
+  return reason.kind === "plan" ? reason.alsoDrifted : [];
 }
 
 /**
@@ -512,18 +542,17 @@ function survivingNarrowing(graph: TaskGraph, previous: WaveReviewNarrowingAudit
  */
 export function planRestartCarry(input: RestartCarryInput): RestartCarryPlan {
   const { graph, previous, previousRunId, protocol, observation } = input;
-  const narrowing = survivingNarrowing(graph, previous, observation);
+  const { narrowing, lapses } = survivingNarrowing(graph, previous, observation);
   const context: CarryContext = {
     graph, previous, protocol, workspaces: observation.workspaces, plan: observation.plan, narrowing,
     predecessor: Object.freeze({ runId: previousRunId, authorityDigest: previous.authorityDigest }),
     source: { kind: "restart", issuedRosters: observation.issuedRosters },
   };
   const { carried, notCarried: skipped } = decide(graph, previous.taskIds, (task) => restartTaskCarry(context, task));
-  if (!isNonEmpty(carried)) return Object.freeze({ carry: undefined, narrowing, notCarried: skipped });
   return Object.freeze({
     narrowing,
-    carry: Object.freeze({ lineage: lineageThrough(context), carried: Object.freeze(carried) }),
-    notCarried: skipped,
+    carry: isNonEmpty(carried) ? Object.freeze({ lineage: lineageThrough(context), carried: Object.freeze(carried) }) : undefined,
+    notCarried: Object.freeze(skipped.map((task) => lapseNamed(task, lapses.get(task.taskId)))),
   });
 }
 
@@ -557,9 +586,10 @@ function retiredPredecessorRegistration(input: SuccessorCarryInput): DomainResul
  * the whole-roster acceptance their unchanged subject still holds, from the
  * retired run the start succeeds or from that run's own lineage, and why each
  * other reviewed Task is issued in full. A Task carries whatever its
- * siblings did; only the plan, which they share, stops them together. The
- * succession is undefined when nothing carries, so such a start registers
- * exactly as it did before carry existed.
+ * siblings did; only what they share stops them together: the predecessor's
+ * registration, its reviewer protocol and the plan. The succession is undefined
+ * when nothing carries, so such a start registers exactly as it did before
+ * carry existed.
  */
 export function planSuccessorCarry(input: SuccessorCarryInput): SuccessorCarryPlan {
   const { graph, taskIds, predecessor, protocol, workspaces, plan } = input;

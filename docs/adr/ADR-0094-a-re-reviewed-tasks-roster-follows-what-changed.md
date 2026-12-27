@@ -74,7 +74,7 @@ The engine already holds what it needs to judge the change. The last accepted re
 
 **Decision.** A narrowing asks the same question as a carry, through the same function (`planChangeSince`, core/review-subject.ts): is the plan the Review Basis was sealed to the plan as it stands?
 
-- **At the start**, a basis sealed to another plan, or never sealed to one, is a `context-changed` review: the full derived roster. This holds for a live acceptance and for the `review_basis` a reopening kept, which stores the acceptance whole, its seal included.
+- **At the start**, a basis sealed to another plan, or never sealed to one, gets the full derived roster. The start reports it with reason `plan` and the change, not as `context-changed`: the plan moved, not the Task. This holds for a live acceptance and for the `review_basis` a reopening kept, which stores the acceptance whole, its seal included.
 - **At the batch install**, a narrowed Task whose basis is not sealed to the plan the packets name is refused (`narrowedInstallProblem`), and the run is blocked until the plan is restored or the run abandoned. The registration install cannot ask this, because it observes no document and no file.
 - **At a restart**, the replacement inherits a narrowed review only while both the Task's Review Basis and any Review Run issued under it are sealed to the current plan. Any other narrowed Task is issued its full derived roster.
 
@@ -86,7 +86,7 @@ The engine already holds what it needs to judge the change. The last accepted re
 
 **Decision.** Each entry of `narrowedReviews` records `judgedHeadSha`, the head of the reviewed files its reviewers were chosen for. One function, `narrowingLapse` (core/review-narrowing.ts), decides whether a narrowing still holds: the plan is the one its basis and its Review Run read (the amendment above), and the Task's files are those of `judgedHeadSha`.
 
-- **At a restart**, a narrowed review that no longer holds is dropped, and the Task is issued its full derived roster. The roster is not chosen again there: that needs the basis run's packets, which only a start reads, and a restart is rare. An operator who wants a narrowed roster over the new files abandons the run and starts again.
+- **At a restart**, a narrowed review that no longer holds is dropped, and the Task is issued its full derived roster. The accepted slots of its narrowed run do not cover that roster, so the restart names the lapse as why they did not carry (`narrowing-lapsed`: the plan, the files, or a registration that does not record them), not a drift in roster. Slots whose own run was never sealed to a plan are still reported as that. The roster is not chosen again there: that needs the basis run's packets, which only a start reads, and a restart is rare. An operator who wants a narrowed roster over the new files abandons the run and starts again.
 - **At the first batch install**, it is refused and the run is blocked until the files are restored or the run is abandoned. A new start then chooses again over the current files. The install does not widen the roster itself: the registration has frozen it, and slot membership, retries, completion and replay all read it from there, so a widening known only to the install would make them disagree.
 - **An installed run** is left alone: its reviewers are already out, and its reviewed head binds them to the files they were given.
 

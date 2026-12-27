@@ -15,7 +15,9 @@ import { captureKey } from "../../src/core/harness-capture";
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
 import { REVIEWER_PROTOCOL_V6, WAVE_REVIEWER_PROTOCOL_V5, type ReviewerProtocolDescriptor } from "../../src/core/reviewer-contract";
 import type { NarrowedTaskReview, RegisteredWaveGateProgram } from "../../src/core/wave-gate-program";
-import { acceptedSubjectDigest, subjectDigestOf } from "../../src/core/review-subject";
+import type { NarrowingLapse } from "../../src/core/review-narrowing";
+import { acceptedReviewSeal, acceptedSubjectDigest, subjectDigestOf } from "../../src/core/review-subject";
+import { describeNotCarried, type CarryDrift, type NotCarriedReason } from "../../src/core/wave-review-carry";
 import { prepareExhaustedWaveGateRestart, sameRestartRegistration } from "../../src/core/wave-gate-replacement";
 import { prepareWaveReviewBatch, taskReviewScope } from "../../src/core/wave-review-authority";
 import { installWaveReviewRunsTransition } from "../../src/core/wave-review-issuance";
@@ -29,7 +31,7 @@ import { observedWorkspace } from "../fixtures/reviewed-workspace";
 import { CANONICAL_SPEC } from "../fixtures/spec-index-fixture";
 import { activeWaveGateFixture, fileOf, protectedGraphFixture, siblingTaskFixture } from "../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
-import { wavePlan } from "../fixtures/wave-plan";
+import { changedPlan, wavePlan } from "../fixtures/wave-plan";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -51,9 +53,9 @@ const BASIS: CurrentAcceptedReviewAuthority = {
   reviewer_protocol: REVIEWER_PROTOCOL_V6, subject_digest: acceptedSubjectDigest(subjectDigestOf("T1"), {}), sealed_plan: wavePlan(PLAN, PLAN_TEXT),
 };
 
-/** T1, implemented, holding `findings`. */
-const taskHolding = (findings: readonly Finding[]): Task => siblingTaskFixture({
-  id: "T1", status: "implemented", spec_anchors: [], spec_contributions: [], files_modified: [fileOf("T1")],
+/** `id` (T1 unless told otherwise), implemented, holding `findings`. */
+const taskHolding = (findings: readonly Finding[], id = "T1"): Task => siblingTaskFixture({
+  id, status: "implemented", spec_anchors: [], spec_contributions: [], files_modified: [fileOf(id)],
   test_result: { verdict: "trusted-pass" }, new_tests_written: true, new_test_evidence: "a test", review_status: "pending",
   findings: [...findings], critical_findings: [], advisory_findings: findings.map(({ claim }) => claim),
 });
@@ -61,15 +63,15 @@ const taskHolding = (findings: readonly Finding[]): Task => siblingTaskFixture({
 /** `task`'s reviewed files as observed, each followed by `edit`. */
 const workspace = (task: Task, edit = "") => {
   const scope = taskReviewScope(task);
-  return observedWorkspace("T1", scope, scope.map((path) => ({ path, bytes: Buffer.from(`// ${path}\n${edit}`) })));
+  return observedWorkspace(task.id, scope, scope.map((path) => ({ path, bytes: Buffer.from(`// ${path}\n${edit}`) })));
 };
 
-/** T1 narrowed to `roles` over its unedited files, against a basis the batch does not read. */
-const narrowedTo = (roles: readonly string[]): NarrowedTaskReview => {
+/** `taskId` narrowed to `roles` over its unedited files, against a basis the batch does not read. */
+const narrowedTo = (roles: readonly string[], taskId = "T1"): NarrowedTaskReview => {
   const roster = parseNarrowedWaveReviewRoster(BASE_WAVE_REVIEW_AGENTS, roles);
   if (roster === null) throw new Error("fixture roles must narrow the base five");
-  return { taskId: "T1", roster, from: BASE_WAVE_REVIEW_AGENTS, change: ["comment"],
-    basis: { runId: "run.basis", authorityDigest: DIGEST, packetId: DIGEST, headSha: DIGEST }, judgedHeadSha: workspace(taskHolding([])).headSha };
+  return { taskId, roster, from: BASE_WAVE_REVIEW_AGENTS, change: ["comment"],
+    basis: { runId: "run.basis", authorityDigest: DIGEST, packetId: DIGEST, headSha: DIGEST }, judgedHeadSha: workspace(taskHolding([], taskId)).headSha };
 };
 
 /** `registration` as an engine before loom#551 wrote it: it does not say which files its narrowings were decided over. */
@@ -86,15 +88,16 @@ const registrationNarrowing = (
   authorityDigest: value(parseArtifactDigest(DIGEST)), narrowedReviews: [narrowedTo(roles)],
 });
 
-/** `task` in its protected graph, reopened over `basis`. */
-const graphHolding = (task: Task, basis = BASIS): TaskGraph => {
+/** `tasks` in their protected graph, each reopened over `basis`. */
+const graphOf = (tasks: readonly Task[], basis = BASIS): TaskGraph => {
   const graph = protectedGraphFixture({
     spec_trace_version: 2, current_phase: "execute", verification_manifest: preI6DefaultVerificationManifest(), current_wave: 1, phase_artifacts: {}, skipped_phases: [],
-    spec_file: null, plan_file: PLAN, wave_gates: {}, executing_tasks: [], tasks: [task],
+    spec_file: null, plan_file: PLAN, wave_gates: {}, executing_tasks: [], tasks,
     active_wave_gate: activeWaveGateFixture({ runId: RUN, wave: 1, authorityDigest: DIGEST }),
   });
   return { ...graph, tasks: graph.tasks.map((held) => ({ ...held, review_basis: basis })) };
 };
+const graphHolding = (task: Task, basis = BASIS): TaskGraph => graphOf([task], basis);
 
 /** The observed plan and, when `specFile` names one, the canonical specification. */
 function documents(specFile: string | null = null, planText = PLAN_TEXT) {
@@ -294,34 +297,106 @@ describe("an exhausted restart of a narrowed Wave keeps each Task's narrowed ros
     return prepared.value;
   };
 
-  it.each<[string, Partial<Restart>, string, string]>([
-    ["its reviewed files changed", { observed: (task) => [workspace(task, CODE_EDIT)] }, CODE_EDIT, "drift"],
-    ["its reviewed files were not observed", { observed: () => [] }, "", "workspace-unobserved"],
-    ["the registration does not say which files it was decided over", { registered: withoutJudgedHead }, "", "drift"],
-  ])("drops the narrowed reviews and issues the whole roster when %s (loom#551)", (_case, restart, edit, reason) => {
+  /** T1 is issued whole because its narrowing lapsed, and what else changed beside its roster. */
+  const lapsed = (lapse: NarrowingLapse, alsoDrifted: readonly CarryDrift[] = []): NotCarriedReason => ({ kind: "narrowing-lapsed", lapse, alsoDrifted });
+  const basisRunId = "run.basis";
+  const planEdited = lapsed({ kind: "plan", basisRunId, change: changedPlan(wavePlan(PLAN, PLAN_TEXT), wavePlan(PLAN, EDITED_TEXT)) });
+
+  it.each<[string, Partial<Restart>, string, NotCarriedReason]>([
+    ["its reviewed files changed", { observed: (task) => [workspace(task, CODE_EDIT)] }, CODE_EDIT, lapsed({ kind: "files-changed", basisRunId }, ["head", "subject"])],
+    ["its reviewed files were not observed", { observed: () => [] }, "", { kind: "workspace-unobserved" }],
+    ["the registration does not say which files it was decided over", { registered: withoutJudgedHead }, "", lapsed({ kind: "files-not-recorded", basisRunId })],
+  ])("drops the narrowed reviews and issues the whole roster when %s, and says so (loom#551)", (_case, restart, edit, reason) => {
     const { graph, registration, notCarried } = restartOver(restart);
     expect(registration.narrowedReviews).toBeUndefined();
-    expect(notCarried.map(({ taskId, reason: { kind } }) => [taskId, kind])).toEqual([["T1", reason]]);
+    expect(notCarried).toEqual([{ taskId: "T1", reason }]);
     const batch = value(prepare(graph, registration, value(parseOrchestrationRunId("run.replacement")), null, PLAN_TEXT, edit));
     expect(batch.subjects.map(({ role }) => role)).toEqual(["spec-check-invoker", ...BASE_WAVE_REVIEW_AGENTS]);
   });
 
-  it.each<[string, string, (task: Task) => Task, string]>([
-    ["the plan was edited", EDITED_TEXT, (task) => task, "plan"],
+  it.each<[string, string, (task: Task) => Task, NotCarriedReason]>([
+    ["the plan was edited", EDITED_TEXT, (task) => task, planEdited],
     ["neither the run nor its basis says which plan it read", PLAN_TEXT,
-      (task) => ({ ...task, review_run: unsealed(task.review_run!), review_basis: unsealed(BASIS) }), "plan-not-sealed"],
-    ["the run does not say which plan it read", PLAN_TEXT, (task) => ({ ...task, review_run: unsealed(task.review_run!) }), "plan-not-sealed"],
+      (task) => ({ ...task, review_run: unsealed(task.review_run!), review_basis: unsealed(BASIS) }), { kind: "plan-not-sealed" }],
+    ["the run does not say which plan it read", PLAN_TEXT, (task) => ({ ...task, review_run: unsealed(task.review_run!) }), { kind: "plan-not-sealed" }],
     ["the run is a legacy one, which cannot say", PLAN_TEXT, (task) => {
       const { reviewer_protocol: _protocol, ...legacy } = task.review_run as CurrentReviewRun;
       return { ...task, review_run: legacy } as unknown as Task;
-    }, "drift"],
-    ["the basis does not say which plan it read", PLAN_TEXT, (task) => ({ ...task, review_basis: unsealed(BASIS) }), "drift"],
-  ])("drops the narrowed reviews and issues the whole roster when %s (loom#237)", (_case, planText, change, reason) => {
+    }, { kind: "drift", fields: ["protocol"] }],
+    ["the basis does not say which plan it read", PLAN_TEXT, (task) => ({ ...task, review_basis: unsealed(BASIS) }),
+      lapsed({ kind: "plan", basisRunId, change: { kind: "not-sealed" } })],
+  ])("drops the narrowed reviews and issues the whole roster when %s, and says so (loom#237)", (_case, planText, change, reason) => {
     const { graph, registration, notCarried } = restartOver({ planText, change });
     expect(registration.narrowedReviews).toBeUndefined();
-    expect(notCarried.map(({ taskId, reason: { kind } }) => [taskId, kind])).toEqual([["T1", reason]]);
+    expect(notCarried).toEqual([{ taskId: "T1", reason }]);
     const batch = value(prepare(graph, registration, value(parseOrchestrationRunId("run.replacement")), null, planText));
     expect(batch.subjects.map(({ role }) => role)).toEqual(["spec-check-invoker", ...BASE_WAVE_REVIEW_AGENTS]);
+  });
+
+  it.each<[NotCarriedReason, string]>([
+    [lapsed({ kind: "no-basis" }), "it is narrowed, but holds no Review Basis; its whole roster is issued"],
+    [lapsed({ kind: "files-not-recorded", basisRunId }), "it was narrowed against the acceptance of run run.basis, and " +
+      "its registration does not record the files its reviewers were chosen for; its whole roster is issued"],
+    [lapsed({ kind: "files-changed", basisRunId }, ["head", "subject"]), "it was narrowed against the acceptance of run run.basis, and " +
+      "its reviewed files changed since its reviewers were chosen; its whole roster is issued; also drift in head, subject"],
+    [planEdited, `it was narrowed against the acceptance of run run.basis, and the plan ${PLAN} was edited since its review; its whole roster is issued`],
+  ])("tells the operator why the narrowing lapsed, not that its roster drifted: %j", (reason, sentence) => {
+    expect(describeNotCarried(reason)).toBe(sentence);
+  });
+
+  describe("with a second narrowed Task", () => {
+    const ROLES = ["code-reviewer", "comment-analyzer"] as const;
+    const REPLACEMENT = value(parseOrchestrationRunId("run.replacement"));
+    const registration: RegisteredWaveGateProgram = {
+      ...registrationNarrowing(ROLES), taskIds: ["T1", "T2"], narrowedReviews: [narrowedTo(ROLES), narrowedTo(ROLES, "T2")],
+    };
+    /** Both Tasks' narrowed batch installed, then each brought to its state before the restart by `settle`. */
+    const installedPair = (settle: (task: Task, run: CurrentReviewRun) => Task): TaskGraph => {
+      const graph = graphOf([taskHolding([]), taskHolding([], "T2")]);
+      const workspaces = graph.tasks.map((task) => workspace(task));
+      const batch = value(prepareWaveReviewBatch(RUN, { ...registration, input: { wave: 1 } }, graph, 1, workspaces, documents()));
+      const installed = value(installWaveReviewRunsTransition(graph, { registration, batch, workspaces, specCheckObservation: documents() }));
+      return { ...installed, tasks: installed.tasks.map((task) => settle(task, task.review_run as CurrentReviewRun)) };
+    };
+    const exhaustedAt = (task: Task): Task => ({ ...task, review_run: exhaustedAtLastSlot(task.review_run).run });
+    /** The restart of `graph` over the files `edits` names, and what its first batch issues each Task. */
+    const restarted = (graph: TaskGraph, edits: Readonly<Record<string, string>> = {}) => {
+      const workspaces = graph.tasks.map((task) => workspace(task, edits[task.id]));
+      const exhausted = graph.tasks.flatMap(({ review_run: run }) => (run?.slot_authority ?? []).filter(({ attempted }) => attempted === 2));
+      const prepared = prepareExhaustedWaveGateRestart(graph, RUN, registration, REPLACEMENT, "/runs",
+        new Set(exhausted.map(({ slot_id }) => captureKey(slot_id, 2))),
+        { workspaces, plan: documents().authority.plan, issuedRosters: new Map(graph.tasks.map(({ id }) => [id, ROLES])) });
+      if (!prepared.ok) throw new Error(prepared.message);
+      const batch = value(prepareWaveReviewBatch(REPLACEMENT, { ...prepared.value.registration, input: { wave: 1 } }, prepared.value.graph, 1, workspaces, documents()));
+      return { ...prepared.value, issued: batch.subjects.map((subject) => ["taskId" in subject ? subject.taskId : null, subject.role]) };
+    };
+
+    it("drops only the narrowing that lapsed: its sibling keeps its narrowed roster and its accepted slot", () => {
+      const next = restarted(installedPair(exhaustedAt), { T2: CODE_EDIT });
+      expect(next.registration.narrowedReviews).toEqual([narrowedTo(ROLES)]);
+      expect(next.registration.restart?.carry?.carried).toEqual([{ kind: "accepted-slots", taskId: "T1", agents: ["code-reviewer"] }]);
+      expect(next.notCarried).toEqual([{ taskId: "T2", reason: lapsed({ kind: "files-changed", basisRunId }, ["head", "subject"]) }]);
+      expect(next.issued).toEqual([[null, "spec-check-invoker"], ["T1", "comment-analyzer"], ...BASE_WAVE_REVIEW_AGENTS.map((role) => ["T2", role])]);
+    });
+
+    it("keeps the narrowing of a Task whose whole narrowed roster was accepted, and carries that acceptance beside an exhausted sibling", () => {
+      const graph = installedPair((task, run) => {
+        if (task.id !== "T1") return exhaustedAt(task);
+        const { review_run: _closed, review_basis: _superseded, ...settled } = task;
+        return { ...settled, review_status: "passed", accepted_review_authority: {
+          generation: run.generation, packet_id: run.packet_id, head_sha: run.workspace_head_sha!, scope: run.workspace_scope!, run_id: RUN, authority_digest: DIGEST,
+          reviewer_protocol: run.reviewer_protocol, narrowing: run.narrowing, ...acceptedReviewSeal(run, task),
+        } } as Task;
+      });
+      const next = restarted(graph);
+      expect(next.registration.narrowedReviews).toEqual(registration.narrowedReviews);
+      expect(next.registration.restart?.carry?.carried).toEqual([
+        { kind: "accepted-task", taskId: "T1", roster: ROLES, acceptance: { runId: RUN, authorityDigest: DIGEST } },
+        { kind: "accepted-slots", taskId: "T2", agents: ["code-reviewer"] },
+      ]);
+      expect(next.notCarried).toEqual([]);
+      expect(next.issued).toEqual([[null, "spec-check-invoker"], ["T2", "comment-analyzer"]]);
+    });
   });
 
   it("a replacement registration that differs only in its narrowed reviews is not the same restart registration", () => {

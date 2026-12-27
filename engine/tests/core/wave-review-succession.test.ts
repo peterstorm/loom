@@ -53,7 +53,7 @@ import { ownerObligation } from "../fixtures/owner-obligation";
 import { activeWaveGateFixture, graphFixture, satisfiedProof, taskFixture } from "../fixtures/task-lifecycle";
 import { value } from "../fixtures/parse-result";
 import { withOrigin } from "../fixtures/wave-gate-origin";
-import { NO_WAVE_PLAN, wavePlan } from "../fixtures/wave-plan";
+import { changedPlan, NO_WAVE_PLAN, wavePlan } from "../fixtures/wave-plan";
 
 const V4 = WAVE_REVIEWER_PROTOCOL_V4;
 const PLAN = wavePlan("/plan.md");
@@ -287,7 +287,7 @@ describe("an acceptance carries only onto the plan its review read (loom#237)", 
   it("an edit under a stable path stops every Task of the Wave, each naming the plan", () => {
     const plan = succeed(retiredWave(), { plan: edited });
     expect(plan.succession).toBeUndefined();
-    expect(plan.notCarried).toEqual(TASK_IDS.map((taskId) => ({ taskId, reason: { kind: "plan", sealed: PLAN, plan: edited, alsoDrifted: [] } })));
+    expect(plan.notCarried).toEqual(TASK_IDS.map((taskId) => ({ taskId, reason: { kind: "plan", change: changedPlan(PLAN, edited),alsoDrifted: [] } })));
   });
 
   it("another path with the same bytes stops every Task too, since the packets cite the path", () => {
@@ -295,21 +295,21 @@ describe("an acceptance carries only onto the plan its review read (loom#237)", 
     const plan = succeed(moved);
     expect(plan.succession).toBeUndefined();
     expect(plan.notCarried).toEqual(TASK_IDS.map((taskId) =>
-      ({ taskId, reason: { kind: "plan", sealed: PLAN, plan: planOf(moved), alsoDrifted: ["subject"] } })));
+      ({ taskId, reason: { kind: "plan", change: changedPlan(PLAN, planOf(moved)),alsoDrifted: ["subject"] } })));
   });
 
   it("names what else changed beside the plan", () => {
     const graph = retiredWave();
     const plan = succeed(graph, { plan: edited, workspaces: graph.tasks.map((task) => observe(task, task.id === "T2" ? "changed" : undefined)) });
-    expect(plan.notCarried[1]).toEqual({ taskId: "T2", reason: { kind: "plan", sealed: PLAN, plan: edited, alsoDrifted: ["head", "subject"] } });
+    expect(plan.notCarried[1]).toEqual({ taskId: "T2", reason: { kind: "plan", change: changedPlan(PLAN, edited),alsoDrifted: ["head", "subject"] } });
   });
 
   it("a Wave with no plan carries, until a plan appears; and one sealed to a plan does not carry once it is gone", () => {
     const planless = retiredWave({ graph: { plan_file: null } });
     expect(carriedIds(planless)).toEqual(TASK_IDS);
-    expect(succeed({ ...planless, plan_file: PLAN.path }).notCarried[0]?.reason).toEqual({ kind: "plan", sealed: NO_WAVE_PLAN, plan: PLAN, alsoDrifted: ["subject"] });
+    expect(succeed({ ...planless, plan_file: PLAN.path }).notCarried[0]?.reason).toEqual({ kind: "plan", change: changedPlan(NO_WAVE_PLAN, PLAN),alsoDrifted: ["subject"] });
     expect(succeed({ ...retiredWave(), plan_file: null }).notCarried[0]?.reason)
-      .toEqual({ kind: "plan", sealed: PLAN, plan: NO_WAVE_PLAN, alsoDrifted: ["subject"] });
+      .toEqual({ kind: "plan", change: changedPlan(PLAN, NO_WAVE_PLAN),alsoDrifted: ["subject"] });
   });
 
   it("an acceptance that does not say which plan it read is reviewed once, even though the plan is unchanged; its siblings carry", () => {
@@ -322,10 +322,10 @@ describe("an acceptance carries only onto the plan its review read (loom#237)", 
   });
 
   it("tells the operator which plan changed, that one edit reaches every Task, and what else changed", () => {
-    expect(describeNotCarried({ kind: "plan", sealed: PLAN, plan: edited, alsoDrifted: [] }))
+    expect(describeNotCarried({ kind: "plan", change: changedPlan(PLAN, edited),alsoDrifted: [] }))
       .toBe("the plan /plan.md was edited since its review; a review is sealed to the whole plan file, so every Task of the Wave is reviewed again");
-    expect(describeNotCarried({ kind: "plan", sealed: PLAN, plan: edited, alsoDrifted: ["head", "subject"] })).toMatch(/reviewed again; also drift in head, subject$/);
-    expect(describeNotCarried({ kind: "plan", sealed: PLAN, plan: NO_WAVE_PLAN, alsoDrifted: [] })).toMatch(/^the TaskGraph no longer names the plan \/plan\.md its review read;/);
+    expect(describeNotCarried({ kind: "plan", change: changedPlan(PLAN, edited),alsoDrifted: ["head", "subject"] })).toMatch(/reviewed again; also drift in head, subject$/);
+    expect(describeNotCarried({ kind: "plan", change: changedPlan(PLAN, NO_WAVE_PLAN),alsoDrifted: [] })).toMatch(/^the TaskGraph no longer names the plan \/plan\.md its review read;/);
     expect(describeNotCarried({ kind: "plan-not-sealed" })).toMatch(/nothing shows which plan it read; it is reviewed in full once$/);
   });
 });
