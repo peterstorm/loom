@@ -50,6 +50,12 @@ machine. The code had no fault, and several reports held only passed tests.
   the authorized one (`timeout-without-limit`). Owner verification limits its own test runs and keeps its own findings.
 - **A signal the engine did not send** (`signal-termination`) still decides against the Wave.
 
+## Amendment: a failure the reports show has its own suspects
+Added with the amendment of ADR-0194, whose rule for a rejected acceptance is now the same function (`suspectReports`).
+When the reports show each testcase of a failure going wrong, only the checks whose report holds one of them lose their
+pass, not every check that reports part of the contract. A testcase that is missing or was only skipped keeps the rule
+under Decision.
+
 ## Amendment: the operator raises a limit
 In the run of 10 Waves described under Context, the limits of its two full test suites were 616.8 s and 625.0 s, and a
 passing suite took 618 to 620 s. The limit is frozen with the manifest, so such a check blocked every resume, and only a

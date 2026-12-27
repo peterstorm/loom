@@ -79,6 +79,7 @@ export {
   observeAcceptanceFacts,
   owesAcceptance,
   recordedAcceptanceVerdict,
+  suspectReports,
   renderAcceptanceFailure,
   testcaseAcceptanceFile,
   unprojectableFacts,

@@ -40,8 +40,8 @@ documentation file can be test input. Guessing wrong here would accept a Wave on
   suite looks again after the runs and runs each overtaken check too, until every reused result left has its report.
 - **What is recorded.** Only an exit of 0 with the report its policy asks for. A rejected suite still records the
   checks it holds nothing against, because a gate is often rejected by one check while the slow one passed. It forgets
-  the pass of a check it does hold something against: a failed run, a class-level error, or, for every check with a
-  report, a rejected acceptance. A result that was not the authorized one is no evidence, so it forgets every pass. The
+  the pass of a check it does hold something against: a failed run, a class-level error, or a rejected acceptance its
+  report can be behind (see the amendment). A result that was not the authorized one is no evidence, so it forgets every pass. The
   next run looks at those afresh, so a repaired environment is seen.
 - **Acceptance files always count.** The files of an Acceptance Contract are part of every check's input, whatever its
   operator declared.
@@ -50,6 +50,31 @@ documentation file can be test input. Guessing wrong here would accept a Wave on
   the same rule as the run.
 - **A pass that cannot be recorded blocks the gate**, also when the suite passed. When the suite was rejected, that
   reason comes first. Another suite's newer record is never overwritten.
+
+## Amendment: a rejected acceptance forgets only the passes it can come from
+Added 2026-12-27 for loom#284. At first a rejected acceptance forgot the pass of every check with a report. An acceptance
+test that measures time can fail because the machine was busy. Even in a check of its own, one such failure made the next
+gate run the whole test suite again.
+
+`suspectReports` (`core/acceptance-contract/gate.ts`) now names the checks whose report a failure can come from, and only
+those lose their pass. ADR-0200 uses the same function where acceptance was not judged.
+
+| The failure | Suspect reports |
+|---|---|
+| A due testcase failed, a testcase passed or was skipped in its RED Wave, or a testcase names no anchor | each report that holds the testcase, so both when two do |
+| A due testcase was only skipped, or is in no report | all: another check may be the one that should have run it |
+| A file was not collected, an anchor has no testcase, or no report holds the contract | all |
+| A class-level error or a collection error stands where a due testcase should be | all; the check whose report holds a class-level error loses its pass for that alone |
+| The contract cannot be judged at all | all |
+| Any failure, beside a report that cannot be read | that report too |
+
+With several failures, a report suspect for one of them is suspect. While a stopped check still owes its report, "all"
+means the reports that hold a testcase of the same contract (ADR-0200).
+
+The check a rejection is reported against is only the first with a report, so being named there no longer costs a pass.
+What a gate accepts did not change: the rule decides only what the next gate runs again.
+[An isolated check for a timing-bound acceptance test](../verification.md#an-isolated-check-for-a-timing-bound-acceptance-test)
+builds on it.
 
 ## Consequences
 - A round that changed only declared paths repeats the lint and the undeclared checks, not the slow one.

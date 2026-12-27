@@ -268,8 +268,10 @@ describe("passesAfter: what a suite leaves recorded", () => {
     kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures, acceptance,
     infrastructureFailures: [{ kind: "timed-out", checkId: plain, timeoutMs: quiet.check.timeoutMs }],
   });
-  const acceptanceRejected: CompletionSemanticFailure =
-    { kind: "acceptance-rejected", checkId: plain, failures: [{ kind: "acceptance-unobservable", contract: "CT-1", reason: "no report" }] };
+  const acceptanceRejected = (...suspects: readonly CheckInput[]): CompletionSemanticFailure => ({
+    kind: "acceptance-rejected", checkId: quiet.check.checkId, suspects: suspects.map(({ check }) => check.checkId),
+    failures: [{ kind: "acceptance-unobservable", contract: "CT-1", reason: "no report" }],
+  });
   it.each<[string, CompletionSuiteEvaluation, readonly string[]]>([
     ["another check failed", { kind: "rejected", cause: "semantic", ownerUndecided: null,
       semanticFailures: [{ kind: "non-zero-exit", checkId: plain, exitCode: 1 }] }, ["project:quiet", "project:slow"]],
@@ -279,9 +281,11 @@ describe("passesAfter: what a suite leaves recorded", () => {
       infrastructureFailures: [{ kind: "timed-out", checkId: quiet.check.checkId, timeoutMs: quiet.check.timeoutMs }] }, ["project:slow"]],
     ["the check could not be observed", { kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures: [], acceptance: JUDGED,
       infrastructureFailures: [{ kind: "incomplete-process-observation", checkId: slow.check.checkId }] }, ["project:quiet"]],
-    ["acceptance was rejected, whichever check it names", { kind: "rejected", cause: "semantic", ownerUndecided: null,
-      semanticFailures: [acceptanceRejected] }, ["project:quiet"]],
-    ["acceptance was rejected beside a check that ran out of time", plainStopped(JUDGED, [acceptanceRejected]), ["project:quiet"]],
+    ["acceptance was rejected and the check's report is suspect, whichever check it names", { kind: "rejected", cause: "semantic", ownerUndecided: null,
+      semanticFailures: [acceptanceRejected(slow)] }, ["project:quiet"]],
+    ["acceptance was rejected and neither report is suspect", { kind: "rejected", cause: "semantic", ownerUndecided: null,
+      semanticFailures: [acceptanceRejected()] }, ["project:quiet", "project:slow"]],
+    ["acceptance was rejected beside a check that ran out of time", plainStopped(JUDGED, [acceptanceRejected(slow)]), ["project:quiet"]],
     ["acceptance was not judged and no report is suspect", plainStopped({ kind: "unjudged", suspects: [] }), ["project:quiet", "project:slow"]],
     ["acceptance was not judged and the check's report is suspect", plainStopped({ kind: "unjudged", suspects: [slow.check.checkId] }), ["project:quiet"]],
     ["the result was not the authorized one", { kind: "rejected", cause: "authority",

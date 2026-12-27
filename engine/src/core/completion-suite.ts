@@ -29,6 +29,7 @@ import {
   parseAcceptanceExpectation,
   parseAcceptanceReportFacts,
   recordedAcceptanceVerdict,
+  suspectReports,
   type AcceptanceExpectation,
   type AcceptanceFailure,
   type AcceptanceObservation,
@@ -341,7 +342,13 @@ export type CompletionSemanticFailure =
   | Readonly<{ kind: "signal-termination"; checkId: CompletionCheckId; signal: CompletionSignal }>
   | Readonly<{ kind: "non-zero-exit"; checkId: CompletionCheckId; exitCode: number }>
   | Readonly<{ kind: "missing-report"; checkId: CompletionCheckId; path: ReviewPath }>
-  | Readonly<{ kind: "acceptance-rejected"; checkId: CompletionCheckId; failures: NonEmpty<AcceptanceFailure> }>
+  /** `checkId` is the check it is reported against; `suspects` are those whose report a failure can come from. */
+  | Readonly<{
+      kind: "acceptance-rejected";
+      checkId: CompletionCheckId;
+      failures: NonEmpty<AcceptanceFailure>;
+      suspects: readonly CompletionCheckId[];
+    }>
   | Readonly<{ kind: "owner-verification-rejected"; checkId: CompletionCheckId; failures: NonEmpty<OwnerSemanticFinding> }>;
 
 export type AcceptedWaveCompletionReceipt = Readonly<{
@@ -1633,19 +1640,18 @@ function acceptanceFindings(
   authority: AuthorizedWaveCompletionSuite,
   answers: NonEmpty<CheckAnswer>,
   observation: AcceptanceObservation | undefined,
-  { failures: found, suspects }: RecordedAcceptanceVerdict,
+  { failures: found }: RecordedAcceptanceVerdict,
 ): AcceptanceFindings {
   if (observation === undefined) return { acceptance: ACCEPTANCE_JUDGED, decided: [] };
   const lacksReport = authority.checks.some(({ checkId, reportPolicy }) => reportPolicy.kind === "required-file" &&
     answers.some((answer) => answer.kind === "timed-out" && answer.checkId === checkId));
-  if (lacksReport) {
-    const finished = answers.flatMap((answer) => answer.kind === "ended" ? [answer.check.checkId] : []);
-    return { acceptance: freeze({ kind: "unjudged", suspects: freeze(finished.filter((checkId) => suspects.has(checkId))) }), decided: [] };
-  }
+  const suspected = suspectReports(observation, found, lacksReport);
+  const suspects = freeze(answers.flatMap((answer) => answer.kind === "ended" && suspected.has(answer.check.checkId) ? [answer.check.checkId] : []));
+  if (lacksReport) return { acceptance: freeze({ kind: "unjudged", suspects }), decided: [] };
   const failures = nonEmpty(found);
   return {
     acceptance: ACCEPTANCE_JUDGED,
-    decided: failures === null ? [] : [freeze({ kind: "acceptance-rejected", checkId: acceptanceCheckId(authority, observation.facts), failures })],
+    decided: failures === null ? [] : [freeze({ kind: "acceptance-rejected", checkId: acceptanceCheckId(authority, observation.facts), failures, suspects })],
   };
 }
 

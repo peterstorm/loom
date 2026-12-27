@@ -149,6 +149,9 @@ Execute only the one typed action returned by `start`, `resume`, or `decide`:
   whether to raise the limit, and to what: the limit is theirs. Only after they
   agree, run the command the message prints, then `resume` the same run:
   `helper orchestration raise-time-limit --check <check-id> --timeout-ms <n> --reason "<why>"`.
+  When an acceptance test that measures time failed only because the machine was
+  busy, tell the user about
+  [an isolated check for it](../docs/verification.md#an-isolated-check-for-a-timing-bound-acceptance-test).
 - Any of them may carry `treeChanges`: files that changed since the last batch
   went out, as described in
   [/review-pr](./review-pr.md#4-execute-returned-actions). Settle each one before
