@@ -203,9 +203,9 @@ describe("validateModelBindings", () => {
       expect(errorsOf(result).some((e) => e.length > "Pipeline: AuthoredDag file 'x.json' is not valid JSON:".length + 3)).toBe(true);
     });
 
-    it.each([{ name: "p" }, null, 7, []])("rejects the AuthoredDag %j: it has no nodes array", (dag) => {
+    it.each(['{"name":"p"}', "null", "7", "[]"])("rejects the AuthoredDag %s: it has no nodes array", (dag) => {
       const models: PlanModels = { ...NO_MODELS, pipeline: { dagFile: "x.json", declaredNodes: [] } };
-      expectError(validateModelBindings(models, [], depsWith({ "x.json": JSON.stringify(dag) })), "'nodes' array");
+      expectError(validateModelBindings(models, [], depsWith({ "x.json": dag })), "'nodes' array");
     });
 
     it("accepts a structurally sound AuthoredDag (deep validation is fugue's)", () => {
