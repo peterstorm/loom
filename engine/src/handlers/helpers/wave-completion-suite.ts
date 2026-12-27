@@ -37,17 +37,15 @@ import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
 import { observeAcceptanceContracts, observeFrozenDigests } from "../../orchestration/frozen-path-observation";
 import { observeSettledConformance } from "../../orchestration/settled-conformance-observation";
 import {
-  FULL_TIER_LINT_CHECK_ID_TEXT,
+  FULL_TIER_LINT_CHECK_ID,
   boundedFailureMessage,
   classLevelErrorLines,
   classLevelErrorsOf,
   evaluateWaveCompletionSuite,
-  ownerCheckOf,
   engineCheckResult,
   ownerCheckResult,
   ownerVerificationFindingLines,
   parseAcceptedWaveCompletionReceipt,
-  parseCompletionCheckId,
   parseWaveCompletionSuiteResult,
   publicationSlotOf,
   rejectionFailures,
@@ -74,6 +72,7 @@ import {
   type CompletionCheckPass,
   type ReportDigests,
 } from "../../core/completion-check-passes";
+import { suiteSteps, type OwnerStep, type ProjectStep } from "../../core/wave-suite-progress";
 import { parseManifestedTaskGraph, type ManifestedTaskGraph } from "../../core/manifested-task-graph";
 import { canonicalStructuralEquals } from "../../core/orchestration-contract";
 import {
@@ -97,6 +96,7 @@ import {
 } from "../../utils/workspace-digest";
 import { describeCause } from "../../utils/describe-cause";
 import { runFullTierWaveLint } from "./lint-wave-gate";
+import { followSuite, STDERR_FOLLOWER, type SuiteFollower, type SuiteFollowerPorts } from "./wave-suite-follower";
 
 export type WaveCompletionSuiteFailureCategory =
   | "authority"
@@ -153,6 +153,8 @@ export type EnsureWaveCompletionSuiteInput = Readonly<{
   registration: WaveCompletionRegistration;
   runCompletionCheck?: RunCompletionCheck;
   runOwnerVerification?: RunOwnerVerification;
+  /** The clock and the writer of the suite's progress lines; stderr when omitted. */
+  followerPorts?: SuiteFollowerPorts;
 }>;
 
 /** A suite that did not pass, with what blocked it. */
@@ -302,12 +304,6 @@ function accepted(
   });
 }
 
-function lintCheckId(): CompletionCheckId {
-  const parsed = parseCompletionCheckId(FULL_TIER_LINT_CHECK_ID_TEXT);
-  if (!parsed.ok) throw new Error(parsed.error.errors.join("; "));
-  return parsed.value;
-}
-
 /** The lint check's stored result, and the refusal it produced. The result
  *  keeps only the exit code; the refusal reaches the operator's diagnostic. */
 type ObservedLint = Readonly<{ result: CompletionCheckResult; refusal: string | null }>;
@@ -317,7 +313,6 @@ function observedLintResult(
   wave: number,
   repositoryRoot: string,
 ): ObservedLint {
-  const checkId = lintCheckId();
   const waveTasks = graph.tasks.filter((task) => task.wave === wave);
   const previousCwd = process.cwd();
   const previousProjectDir = process.env.CLAUDE_PROJECT_DIR;
@@ -331,7 +326,7 @@ function observedLintResult(
     if (previousProjectDir === undefined) delete process.env.CLAUDE_PROJECT_DIR;
     else process.env.CLAUDE_PROJECT_DIR = previousProjectDir;
   }
-  return freeze({ result: lintCheckResult(checkId, lint), refusal: lint.kind === "block" ? lint.message : null });
+  return freeze({ result: lintCheckResult(FULL_TIER_LINT_CHECK_ID, lint), refusal: lint.kind === "block" ? lint.message : null });
 }
 
 /** How the lint refusal reads when the gate has no fresh refusal to show (a replayed result). */
@@ -350,9 +345,9 @@ function withLintRefusal(
   refusal: string | null,
 ): WaveCompletionSuiteDiagnostic {
   const { infrastructure, semantic } = rejectionFailures(rejection);
-  if (![...infrastructure, ...semantic].some(({ checkId }) => checkId === lintCheckId())) return shown;
+  if (![...infrastructure, ...semantic].some(({ checkId }) => checkId === FULL_TIER_LINT_CHECK_ID)) return shown;
   const detail = refusal === null ? LINT_REFUSAL_UNAVAILABLE : boundedFailureMessage(refusal, NO_LINT_RESULT);
-  return diagnostic(shown.categories, shown.checkIds, `${shown.message}\n${FULL_TIER_LINT_CHECK_ID_TEXT}: ${detail}`);
+  return diagnostic(shown.categories, shown.checkIds, `${shown.message}\n${FULL_TIER_LINT_CHECK_ID}: ${detail}`);
 }
 
 const NO_LINT_RESULT = "full-tier lint returned no terminal result";
@@ -457,12 +452,13 @@ async function ownerVerificationObservation(
 /** The owner check's result when the suite authorizes it; null otherwise. */
 async function observeOwnerCheck(
   context: SuiteContext,
-  authorized: AuthorizedWaveCompletionSuite,
+  step: OwnerStep | null,
 ): Promise<ObservedOwnerCheck | null> {
-  const check = ownerCheckOf(authorized);
-  if (check === undefined) return null;
-  const observation = await ownerVerificationObservation(context, check);
-  return freeze({ result: ownerCheckResult(check, observation), observation });
+  if (step === null) return null;
+  return context.follower.run(step, async () => {
+    const observation = await ownerVerificationObservation(context, step.check);
+    return freeze({ result: ownerCheckResult(step.check, observation), observation });
+  }, ({ result }) => result.outcome);
 }
 
 type CompletionRepositoryAuthority =
@@ -722,35 +718,39 @@ function alsoUnrecorded(rejected: BlockedSuite, unrecorded: string | null): Bloc
  * Run each check, except one that is `answered` already. A check that runs can
  * replace or remove the report an answer rests on; the overtaken check then runs
  * too, until every answer left still has its report. The results keep the order
- * of `checks`.
+ * of `steps`.
  */
 async function executeProjectChecks(
-  checks: readonly ProjectCommandCheck[],
+  steps: readonly ProjectStep[],
   answered: readonly ReusedCheckResult[],
-  repositoryRoot: CanonicalRepositoryRoot,
-  runCompletionCheck: RunCompletionCheck,
+  { repositoryRoot, runCompletionCheck, follower }: SuiteContext,
 ): Promise<Readonly<{ ok: true; results: readonly CompletionCheckResult[] }> |
   Readonly<{ ok: false; checkId: CompletionCheckId; message: string }>> {
+  for (const step of steps) {
+    const reused = answered.find(({ checkId }) => checkId === step.checkId);
+    if (reused !== undefined) follower.reused(step, reused.reusedFrom);
+  }
   const results = new Map<CompletionCheckId, CompletionCheckResult>(answered.map((reused) => [reused.checkId, reused]));
   let standing = answered;
-  let due = checks.filter(({ checkId }) => !results.has(checkId));
+  let due = steps.filter(({ checkId }) => !results.has(checkId));
   while (due.length > 0) {
-    for (const check of due) {
-      const execution = await runCompletionCheck(check, repositoryRoot);
+    for (const step of due) {
+      const execution = await follower.run(step, () => runCompletionCheck(step.check, repositoryRoot), (ran) =>
+        ran.ok ? ran.value.checkResult.outcome : { kind: "no-outcome", reason: ran.error.kind });
       if (!execution.ok) {
         return {
           ok: false,
-          checkId: check.checkId,
+          checkId: step.checkId,
           message: `${execution.error.kind}: ${execution.error.message}`,
         };
       }
-      results.set(check.checkId, execution.value.checkResult);
+      results.set(step.checkId, execution.value.checkResult);
     }
     const overtaken = overtakenChecks(standing, reportsOnDisk(repositoryRoot, standing.map(({ outcome }) => outcome.report)));
     standing = standing.filter(({ checkId }) => !overtaken.includes(checkId));
-    due = checks.filter(({ checkId }) => overtaken.includes(checkId));
+    due = steps.filter(({ checkId }) => overtaken.includes(checkId));
   }
-  return { ok: true, results: freezeArray(checks.flatMap(({ checkId }) => results.get(checkId) ?? [])) };
+  return { ok: true, results: freezeArray(steps.flatMap(({ checkId }) => results.get(checkId) ?? [])) };
 }
 
 type ReplayedCompletionResult =
@@ -980,6 +980,7 @@ type ProvenSuiteInputs = SuiteWorkspace & Readonly<{
   expectation: AcceptanceExpectation;
   runCompletionCheck: RunCompletionCheck;
   runOwnerVerification: RunOwnerVerification;
+  follower: SuiteFollower;
 }>;
 
 /** Everything one suite execution reads, fixed once the suite is authorized: the Wave and where its result is published included. */
@@ -1054,6 +1055,7 @@ export async function ensureWaveCompletionSuite(
     handle, manager, graph, repositoryRoot, before, digestWithout, expectation,
     runCompletionCheck: input.runCompletionCheck ?? productionRunCompletionCheck,
     runOwnerVerification: input.runOwnerVerification ?? productionRunOwnerVerification,
+    follower: followSuite(input.followerPorts ?? STDERR_FOLLOWER),
   });
 }
 
@@ -1102,9 +1104,9 @@ type ExecutedSuite = Readonly<{
 }>;
 
 /**
- * Run every authorized check against an unchanged workspace: the reserved
- * lint, the project checks a recorded pass does not answer (ADR-0194), and the
- * owner check when the suite authorizes it.
+ * Run every authorized check against an unchanged workspace, in the order of
+ * `suiteSteps`: the reserved lint, the project checks a recorded pass does not
+ * answer (ADR-0194), and the owner check when the suite authorizes it.
  */
 async function runSuiteChecks(
   context: SuiteContext,
@@ -1114,9 +1116,9 @@ async function runSuiteChecks(
   const inputs = checkInputs(authorized, graph.acceptance_contracts ?? [], context.digestWithout);
   const passes = graph.completion_check_passes ?? [];
   const answered = answeredResults(passes, inputs, reportsOnDisk(repositoryRoot, passes.map(({ report }) => report)));
-  const lint = observedLintResult(graph, wave, repositoryRoot);
-  const projectChecks = authorized.checks.filter((check): check is ProjectCommandCheck => check.kind === "project-command");
-  const projectResults = await executeProjectChecks(projectChecks, answered, repositoryRoot, context.runCompletionCheck);
+  const steps = suiteSteps(authorized);
+  const lint = await context.follower.run(steps.lint, () => observedLintResult(graph, wave, repositoryRoot), ({ result }) => result.outcome);
+  const projectResults = await executeProjectChecks(steps.projects, answered, context);
   if (!projectResults.ok) {
     return freeze({ ok: false, error: blocked(
       before,
@@ -1125,7 +1127,7 @@ async function runSuiteChecks(
       `completion check ${projectResults.checkId} infrastructure failure: ${projectResults.message}`,
     ) });
   }
-  const owner = await observeOwnerCheck(context, authorized);
+  const owner = await observeOwnerCheck(context, steps.owner);
   const drift = unchangedWorkspace(graph, repositoryRoot, before);
   if (drift !== null) return freeze({ ok: false, error: drift });
   const reports = readBackReports(repositoryRoot, projectResults.results);

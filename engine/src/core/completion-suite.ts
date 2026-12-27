@@ -615,6 +615,9 @@ function reservedCheckId(text: string): CompletionCheckId {
   return parsed.value;
 }
 
+/** The engine-reserved id of the full-tier lint, which every suite runs, parsed. */
+export const FULL_TIER_LINT_CHECK_ID: CompletionCheckId = reservedCheckId(FULL_TIER_LINT_CHECK_ID_TEXT);
+
 /** The engine-reserved owner-verification check id, parsed (G5b AD-1). */
 export const OWNER_VERIFICATION_CHECK_ID: CompletionCheckId = reservedCheckId(OWNER_VERIFICATION_CHECK_ID_TEXT);
 

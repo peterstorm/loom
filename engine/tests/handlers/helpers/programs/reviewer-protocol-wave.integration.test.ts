@@ -1460,6 +1460,10 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     // The start names the one Task it reviews in full, and why.
     expect(reportedLines(started.stderr)).toContainEqual({ kind: "wave-gate-start-not-carried", runId: "run.second",
       notCarried: [{ taskId: "T6", reason: { kind: "nothing-accepted" } }] });
+    // The suite's progress is told on stderr too; stdout, parsed above, holds the action alone.
+    expect(reportedLines(started.stderr)).toContainEqual(expect.objectContaining({
+      kind: "wave-suite-check-ended", runId: "run.second", check: "loom:full-tier-lint", outcome: "exit 0",
+    }));
     const first = registration(value(openRunDirectory(p.runsRoot, "run.first")));
     expect(registration(next).succession).toEqual({
       previousRunId: "run.first", previousAuthorityDigest: first.authorityDigest, kind: "abandoned",

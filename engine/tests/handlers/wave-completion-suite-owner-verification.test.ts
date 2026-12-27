@@ -33,8 +33,9 @@ const GATE_TIMEOUT_MS = 60_000;
 
 afterEach(cleanupOwnerVerificationRepos);
 
-const gate = (repo: OwnerVerificationRepo, runOwnerVerification?: RunOwnerVerification) =>
+const gate = (repo: OwnerVerificationRepo, runOwnerVerification?: RunOwnerVerification, writeLine: (line: string) => void = () => {}) =>
   ensureWaveCompletionSuite({
+    followerPorts: { now: () => 0, writeLine },
     handle: repo.handle,
     manager: repo.manager,
     graph: manifestedGraphFixture(repo.manager.load()),
@@ -86,6 +87,17 @@ describe("FR-002: a stamped graph owing nothing still re-reads the plan the grap
     expect(await gate(repo)).toMatchObject({ ok: true, value: { disposition: "installed" } });
     expect(observations(repo)).toEqual([expect.objectContaining({ kind: "verified", verdicts: [] })]);
     expect(repo.runnerLaunches()).toEqual([]);
+  }, GATE_TIMEOUT_MS);
+
+  it("loom#257: tells when owner verification starts and how it ended, last of the checks", async () => {
+    const told: unknown[] = [];
+    const repo = build({ waveChanges: "unrelated", matrixTest: "discriminating", plan: "missing" });
+    await gate(repo, undefined, (line) => { told.push(JSON.parse(line)); });
+    const position = expect.stringMatching(/^(\d+) of \1$/u);
+    expect(told.slice(-2)).toEqual([
+      expect.objectContaining({ kind: "wave-suite-check-started", check: OWNER_CHECK, position }),
+      expect.objectContaining({ kind: "wave-suite-check-ended", check: OWNER_CHECK, position, outcome: "exit 1" }),
+    ]);
   }, GATE_TIMEOUT_MS);
 
   it("an owner infrastructure failure never occupies the result slot: a retry runs the check again", async () => {
