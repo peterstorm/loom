@@ -340,6 +340,9 @@ the State File through the old contract). Design, verified in source:
   scope, like their variable spellings. An output still reaches guarded state through the
   text it completes (`.claude/stat$(printf e)`, `$(cat f)/state`) and the text its body
   spells (`$(echo .loom)`) (ADR-0148).
+- **Brace expansion** is read one word at a time, as bash does it (`braceWords`), so a script full of object
+  literals is not refused for its size, and a group inside a function body or a group command is expanded:
+  `{ rm -rf .claude/sta{te,x}; }` names the state directory (ADR-0199).
 - **Substitutions** (`$(…)`, backticks, `<(…)`, `>(…)`) are extracted and recursively
   judged depth-capped, then replaced by placeholders that preserve guarded-token
   status; unbalanced substitution syntax fails closed. A substitution's output is a

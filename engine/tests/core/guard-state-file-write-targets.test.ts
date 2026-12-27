@@ -344,9 +344,9 @@ describe("a launcher's directory decides where its command writes", () => {
  * spells. Bash expands no pattern inside quotes and the engine hands none of
  * its arguments to a shell, so `--remove-file 'scripts/*'` is judged like
  * `--remove-file scripts/x`. The live refusal: four quoted brace lists on one
- * `rescope-task` line exhausted brace expansion, which fails the whole line
- * closed, and `helper orchestration` is no whitelisted helper. Every other
- * reading keeps its verdict.
+ * `rescope-task` line exhausted brace expansion, then read over the whole line,
+ * and `helper orchestration` is no whitelisted helper. Every other reading keeps
+ * its verdict.
  */
 describe("an engine helper's quoted literal glob argument (ADR-0142)", () => {
   const RESCOPE = "bun /home/u/loom/engine/src/cli.ts helper orchestration rescope-task --task T159";
@@ -369,6 +369,8 @@ describe("an engine helper's quoted literal glob argument (ADR-0142)", () => {
   it.each([
     ["single-quoted, the live call", `${RESCOPE} ${removals("'")} --reason "drop glob entries"`],
     ["double-quoted without expansions", `${RESCOPE} ${removals('"')} --reason "drop glob entries"`],
+    // The paths these globs reach are not guarded, and each word is expanded by itself (ADR-0199).
+    ["unquoted, so bash expands them", `${RESCOPE} ${removals("")} --reason "r"`],
     ["a single quoted glob", `${RESCOPE} --remove-file 'src/core/{garmin-*,instagram-*}.ts' --remove-file 'scripts/*' --reason "r"`],
     ["the same call with plain paths", `${RESCOPE} --remove-file src/core/garmin-sync.ts --remove-file scripts/run.ts --reason "r"`],
     ["a quoted pattern spelling guarded state, which the engine never expands", `${RESCOPE} --remove-file '.claude/stat*' --reason r`],
@@ -377,7 +379,7 @@ describe("an engine helper's quoted literal glob argument (ADR-0142)", () => {
   });
 
   it.each([
-    ["unquoted globs: bash expands them before the helper runs", `${RESCOPE} ${removals("")} --reason "r"`],
+    ["an unquoted glob over guarded state beside them", `${RESCOPE} ${removals("")} --remove-file .claude/{stat*,x} --reason "r"`],
     ["a command substitution completing guarded text", `${RESCOPE} --remove-file "$(sed -n 1p file)"/state --reason "r"`],
     ["a command substitution beside quoted globs", `${RESCOPE} ${removals("'")} --remove-file .claude/"$(sed -n 1p file)" --reason "r"`],
     ["a double-quoted glob holding an expansion", `${RESCOPE} --remove-file "$X/.claude/stat*" --reason "r"`],
