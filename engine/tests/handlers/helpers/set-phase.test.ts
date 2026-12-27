@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execSync } from "node:child_process";
 import type { TaskGraph } from "../../../src/types";
+import { CANONICAL_SPEC } from "../../fixtures/spec-index-fixture";
 
 const CLI_PATH = join(__dirname, "../../../src/cli.ts");
 
@@ -117,6 +118,54 @@ describe("set-phase helper", () => {
     const state = readState();
     // architecture artifact should still be present
     expect(state.phase_artifacts.architecture).toBe("/tmp/plan.md");
+  });
+
+  describe("a move forward cannot step over the check a phase ends on (ADR-0202)", () => {
+    const SPEC_DIR = ".claude/specs/run";
+    const PLAN = ".claude/plans/run.md";
+    const TIERLESS_PLAN = "# Plan\n\n## Invariants\n\n### INV-1: X\n\n**Owner module:** none\n**Unowned reason:** r\n";
+
+    function startAt(current_phase: TaskGraph["current_phase"], spec: string, plan: string): void {
+      mkdirSync(join(tmpDir, SPEC_DIR), { recursive: true });
+      mkdirSync(join(tmpDir, ".claude/plans"), { recursive: true });
+      writeFileSync(join(tmpDir, SPEC_DIR, "spec.md"), spec);
+      writeFileSync(join(tmpDir, PLAN), plan);
+      chmodSync(statePath, 0o644);
+      writeFileSync(statePath, JSON.stringify(minimalGraph({ current_phase, spec_dir: SPEC_DIR, phase_artifacts: {} })));
+      chmodSync(statePath, 0o444);
+    }
+
+    it("refuses with every passed document's defect, once each, and stays", () => {
+      startAt("specify", "# spec\n", TIERLESS_PLAN);
+      const { exitCode, stderr } = runSetPhase(["--phase", "decompose"]);
+      expect(exitCode).not.toBe(0);
+      expect(stderr.split("is not a canonical specification")).toHaveLength(2);
+      expect(stderr).toContain("INV-1 (\"X\"): missing '**Tier:**'");
+      expect(readState().current_phase).toBe("specify");
+    });
+
+    it("moves past documents the later phases accept, and judges none the move does not pass", () => {
+      startAt("specify", CANONICAL_SPEC, TIERLESS_PLAN);
+      expect(runSetPhase(["--phase", "architecture"]).exitCode).toBe(0);
+      expect(readState().current_phase).toBe("architecture");
+    });
+
+    // The way out of a run an older engine let past a document this one refuses.
+    it.each([
+      ["plan-alignment", "specify"],
+      ["decompose", "specify"],
+      ["decompose", "architecture"],
+    ] as const)("loops back from %s to %s whatever the documents say", (from, to) => {
+      startAt(from, "# spec\n", TIERLESS_PLAN);
+      expect(runSetPhase(["--phase", to])).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(readState().current_phase).toBe(to);
+    });
+
+    it("returns to decompose once the documents are repaired, without running the phases between again", () => {
+      startAt("architecture", CANONICAL_SPEC, TIERLESS_PLAN.replace("**Owner", "**Tier:** advisory\n**Owner"));
+      expect(runSetPhase(["--phase", "decompose"]).exitCode).toBe(0);
+      expect(readState().current_phase).toBe("decompose");
+    });
   });
 
   it("returns error when no active task graph exists", () => {

@@ -331,9 +331,11 @@ brainstorm → specify → clarify? → architecture → plan alignment → plan
 
 `brainstorm-agent` explores intent, constraints, alternatives, scope; writes `.claude/specs/<date-slug>/brainstorm.md`. Skippable with `--skip-brainstorm` (which also skips specify/clarify via `--skip-specify`). The engine's involvement: the spawn gate checks phase order (an agent is placed in a phase by its *identity*, never its prompt), the direct-edit block confines the agent to its artifact roots, the machine gate (if bound) and the evidence ledger record its reads/writes, and `advance-phase` fires at SubagentStop once the artifact is on disk.
 
+A phase whose document a later phase parses ends only when that parser accepts it (ADR-0202). `observePhaseTransition` asks for both harnesses: specify and clarify parse the spec into its Spec Index, and architecture runs `checkPlanDeclarations`, the part of the plan check that needs no Tasks. Claude Code blocks the stop with the parser's message, up to `PHASE_END_MAX_BLOCKS` times, counted in `*.phase-end-stop-check.json`; then the stop settles as refused, the phase stays, and a note tells the orchestrator. Pi refuses in the tool result.
+
 ### 6.2 Phase 1 — specify
 
-`specify-agent` turns the feature into WHAT/WHY requirements: prioritized user scenarios, `FR-NNN` functional requirements, measurable success criteria, non-functional constraints, out-of-scope boundaries, and `[NEEDS CLARIFICATION]` markers. Writes `.claude/specs/<date-slug>/spec.md`. The spec becomes the **Spec Index** later: `populate-task-graph` proves every Requirement trace against it and refuses ids it does not define as completable FR/AS entries.
+`specify-agent` turns the feature into WHAT/WHY requirements: prioritized user scenarios, `FR-NNN` functional requirements, measurable success criteria, non-functional constraints, out-of-scope boundaries, and `[NEEDS CLARIFICATION]` markers. Writes `.claude/specs/<date-slug>/spec.md`. The phase ends only when the spec parses into its **Spec Index**; later `populate-task-graph` proves every Requirement trace against it and refuses ids it does not define as completable FR/AS entries.
 
 ### 6.3 Phase 2 — clarify
 

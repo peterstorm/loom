@@ -364,6 +364,7 @@ A stop check that fails open, or reports only, leaves a note naming the cause. T
   - A background spawn's PostToolUse fires at launch, before its stop, so its note arrives with the next `Task`/`Agent` result.
   - A claimed sidecar is renamed before it is read, so concurrent hooks never deliver a note twice. An unreadable sidecar is named once and removed. An undelivered note is swept with the other runtime files after the stale-subagent TTL.
   - The shim skips the bun spawn when no note sidecar exists at all.
+  - The same hook delivers a phase that did not end because its document was refused ([ADR-0202](adr/ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md)), under its own heading.
 - **Pi.** The parent settles after the child has ended. Each report line goes to the operator through the extension's operator sink: to the UI when there is one, otherwise to stderr as a `[loom]` line. The lines are also appended under the same heading to the subagent tool result the parent model reads. When settlement raises processing errors, the notes follow the error text that replaces the result.
 
 ### Open Stop Checks

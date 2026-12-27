@@ -8,25 +8,23 @@
  */
 
 import { readFileSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, relative } from "node:path";
 import { match, P } from "ts-pattern";
 import type { HookHandler, HookResult, Phase, TaskGraph } from "../../types";
 import { PHASE_ORDER, observeTaskGraphProjectBoundary } from "../../config";
 import { CLARIFY_THRESHOLD } from "../../core/phase-policy";
 import { PHASE_AGENT_MAP } from "../../core/agent-catalog-projections";
 import { StateManager } from "../../state-manager";
-import { parsePhaseArtifacts } from "../../parsers/parse-phase-artifacts";
+import { parseWrittenPaths } from "../../parsers/parse-phase-artifacts";
 import { parseSubagentLifecycleStdin } from "../../parsers/parse-subagent-lifecycle-input";
 import { stripNamespace } from "../../utils/strip-namespace";
 import { findFile } from "../../utils/find-file";
 import { resolveAgentTranscriptPath, resolveAgentType } from "../../utils/agent-transcript-path";
 import { PLAN_ARTIFACT_ROOT } from "../../core/orchestration-records";
 import {
-  parsePhaseArtifact,
   parseSpecArtifactDirectory,
   projectRootForStateFile,
   resolvesWithin,
-  type ProjectRelativePath,
   type SpecArtifactDirectory,
 } from "../../core/phase-artifact-paths";
 import { passthroughDiagnostic } from "../../utils/hook-diagnostic";
@@ -35,41 +33,19 @@ import { readSettledJsonl } from "../../utils/read-settled-jsonl";
 import { claudeFinalTurnHandedBack, claudeTranscriptCandidates, parseClaudeTranscript } from "../../core/claude-transcript-projection";
 import { captureDecomposeStop, decomposeAnswerOf, type DecomposeAnswer, type DecomposeStopOutcome } from "./decompose-capture-stop";
 import { parseDecomposeAgentId, type AgentLiveness } from "../../core/decompose-capture";
+import {
+  observeLeftArtifacts,
+  phaseArtifactExists,
+  planArtifactDefect,
+  specArtifactDefect,
+  withinBoundary,
+  type LeftArtifacts,
+} from "../helpers/phase-artifact-check";
+import { refusePhaseEnd, releasePhaseAgent } from "./phase-end-hold";
 
 // Re-exported because this module's own containment rule moved to the pure core
 // so the Pi shell could share it verbatim; the name stays importable from here.
 export { resolvesWithin, projectRootForStateFile };
-
-/**
- * Resolve a stored artifact path against the boundary that owns the TaskGraph.
- *
- * Artifacts are stored project-relative; the probe base is the project root
- * derived from the graph's own location (`projectRootForStateFile`), never
- * `process.cwd()` — the orchestrator may be rooted in a different checkout
- * than the run it advances. Absolute paths (test fixtures, session-pointer
- * targets) pass through untouched.
- */
-function withinBoundary(path: string, baseDir: string): string {
-  return isAbsolute(path) ? path : join(baseDir, path);
-}
-
-/** ENOENT is absence and a directory is not a document; every other
- * readability failure reaches the diagnostic boundary. The anchored reader
- * rejects leaf and ancestor symlinks, so lexical containment cannot import
- * bytes from outside the project boundary. */
-function phaseArtifactExists(path: string, baseDir: string): boolean {
-  try {
-    readRunBytesNoFollow(withinBoundary(path, baseDir));
-    return true;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "EISDIR") return false;
-    throw new Error(
-      `cannot access phase artifact ${path}: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
-  }
-}
 
 /** Count NEEDS CLARIFICATION markers; unreadable authority fails the transition.
  *
@@ -89,19 +65,32 @@ export function countMarkers(filePath: string, baseDir: string): number {
   }
 }
 
-/** The two outcomes `readableSpecArtifact` can produce. The declared set
- *  equals the produced set — the helper never returns a full ready
- *  transition — so the specify/clarify call sites narrow on the union's own
- *  `kind` discriminant instead of a typeof convention. */
-type ReadableSpecArtifact =
+/** The outcomes of resolving a phase's artifact. The declared set equals the
+ *  produced set — no resolver returns a full ready transition — so the call
+ *  sites narrow on the union's own `kind` discriminant. */
+type ReadableArtifact =
   | Readonly<{ kind: "ready"; artifact: string }>
   | Readonly<{ kind: "not-ready"; reason: string }>;
+
+/** A resolved artifact the later phase's parser has judged too. */
+type AcceptedArtifact = ReadableArtifact | Readonly<{ kind: "defective"; reason: string }>;
+
+/** Judge a resolved artifact with the later phase's own parser (ADR-0202). */
+function acceptedArtifact(
+  resolved: ReadableArtifact,
+  defectOf: (path: string, baseDir: string) => string | null,
+  baseDir: string,
+): AcceptedArtifact {
+  if (resolved.kind === "not-ready") return resolved;
+  const reason = defectOf(resolved.artifact, baseDir);
+  return reason === null ? resolved : { kind: "defective", reason };
+}
 
 function readableSpecArtifact(
   state: TaskGraph,
   specDir: SpecArtifactDirectory,
   baseDir: string,
-): ReadableSpecArtifact {
+): ReadableArtifact {
   const recorded = state.spec_file;
   if (recorded !== null) {
     if (!resolvesWithin(recorded, specDir, baseDir)) {
@@ -116,6 +105,10 @@ function readableSpecArtifact(
     ? { kind: "ready", artifact: discovered }
     : transitionNotReady(`no readable spec.md is available inside ${specDir}`);
 }
+
+/** The run's spec as population will accept it. */
+const acceptedSpec = (state: TaskGraph, specDir: SpecArtifactDirectory, baseDir: string): AcceptedArtifact =>
+  acceptedArtifact(readableSpecArtifact(state, specDir, baseDir), specArtifactDefect, baseDir);
 
 /**
  * Find an artifact under `specDir` and return it in the form it is STORED in.
@@ -149,7 +142,7 @@ function discoverArtifactWithin(
 function resolvePlanArtifact(
   state: Pick<TaskGraph, "plan_file" | "spec_dir">,
   baseDir: string,
-): ReadableSpecArtifact {
+): ReadableArtifact {
   const recorded = state.plan_file;
   if (recorded && !resolvesWithin(recorded, PLAN_ARTIFACT_ROOT, baseDir)) {
     return transitionNotReady(`plan_file ${recorded} is outside ${PLAN_ARTIFACT_ROOT}`);
@@ -164,6 +157,17 @@ function resolvePlanArtifact(
       `no readable plan artifact is available inside ${PLAN_ARTIFACT_ROOT}` +
       (bySlug === null ? "" : ` (expected ${bySlug}, or a plan the architecture agent wrote)`),
     );
+}
+
+/** The run's one plan as decompose will accept it. Several on disk name no plan, whichever is recorded: none is picked. */
+function acceptedPlan(state: TaskGraph, plans: LeftArtifacts["plans"], baseDir: string): AcceptedArtifact {
+  return plans.length > 1
+    ? {
+        kind: "defective",
+        reason: `this run has ${plans.length} plans on disk: ${plans.join(", ")}. A run has one plan: ` +
+          "keep everything it needs in one of these files and delete the others",
+      }
+    : acceptedArtifact(resolvePlanArtifact(state, baseDir), planArtifactDefect, baseDir);
 }
 
 /** The run's canonical Plan path, named by its spec directory's slug. */
@@ -186,6 +190,8 @@ type NoTransition = Readonly<{ nextPhase?: never; artifact?: never; skipClarify?
 export type PhaseTransitionResolution =
   | Readonly<{ kind: "ready"; nextPhase: Phase; artifact: string; skipClarify?: boolean }>
   | (Readonly<{ kind: "not-ready"; reason: string }> & NoTransition)
+  /** The artifact is there, and the later phase's parser refuses it; `reason` is that parser's message. */
+  | (Readonly<{ kind: "defective"; reason: string }> & NoTransition)
   | (Readonly<{ kind: "awaits-population"; reason: string }> & NoTransition);
 
 /** What a phase agent's result does to the TaskGraph. Both SubagentStop shells
@@ -194,12 +200,15 @@ export type PhaseTransitionResolution =
 export type PhaseResultDecision =
   | Readonly<{ kind: "advance"; transition: Extract<PhaseTransitionResolution, { kind: "ready" }> }>
   | Readonly<{ kind: "refuse"; reason: string }>
+  /** Refused, and the agent that wrote the artifact can repair it: a harness that can hold it open does. */
+  | Readonly<{ kind: "refuse-artifact"; reason: string }>
   | Readonly<{ kind: "note"; reason: string }>;
 
 export const decidePhaseResult = (resolution: PhaseTransitionResolution): PhaseResultDecision =>
   match(resolution)
     .with({ kind: "ready" }, (transition): PhaseResultDecision => ({ kind: "advance", transition }))
     .with({ kind: "not-ready" }, ({ reason }): PhaseResultDecision => ({ kind: "refuse", reason }))
+    .with({ kind: "defective" }, ({ reason }): PhaseResultDecision => ({ kind: "refuse-artifact", reason }))
     .with({ kind: "awaits-population" }, ({ reason }): PhaseResultDecision => ({ kind: "note", reason }))
     .exhaustive();
 
@@ -319,12 +328,16 @@ function phaseAuthorityRefusal(current: Phase, completed: Phase): HookResult | n
  * different checkout than the run being advanced. Requiring the argument makes
  * the omission a compile error instead of a silent cross-checkout drift; there
  * is no cwd default anywhere in this concept.
+ *
+ * `plans` is every plan of the run on disk (`observeLeftArtifacts`). A spec or
+ * plan is ready only when the later phase's parser accepts it (ADR-0202).
  */
 export function observePhaseTransition(
   completedPhase: Phase,
   state: TaskGraph,
   specDir: SpecArtifactDirectory,
   baseDir: string,
+  plans: LeftArtifacts["plans"],
 ): PhaseTransitionObservation {
   const resolution = match(completedPhase)
     .with("brainstorm", () => {
@@ -334,15 +347,15 @@ export function observePhaseTransition(
       return transitionReady("specify", file);
     })
     .with("specify", () => {
-      const spec = readableSpecArtifact(state, specDir, baseDir);
-      if (spec.kind === "not-ready") return spec;
+      const spec = acceptedSpec(state, specDir, baseDir);
+      if (spec.kind !== "ready") return spec;
       const markers = countMarkers(spec.artifact, baseDir);
       if (markers > CLARIFY_THRESHOLD) return transitionReady("clarify", spec.artifact);
       return transitionReady("architecture", spec.artifact, true);
     })
     .with("clarify", () => {
-      const spec = readableSpecArtifact(state, specDir, baseDir);
-      if (spec.kind === "not-ready") return spec;
+      const spec = acceptedSpec(state, specDir, baseDir);
+      if (spec.kind !== "ready") return spec;
       const markers = countMarkers(spec.artifact, baseDir);
       if (markers > 0) {
         return transitionNotReady(`${markers} NEEDS CLARIFICATION marker(s) remain unresolved in ${spec.artifact}`);
@@ -350,8 +363,8 @@ export function observePhaseTransition(
       return transitionReady("architecture", spec.artifact);
     })
     .with("architecture", () => {
-      const plan = resolvePlanArtifact(state, baseDir);
-      if (plan.kind === "not-ready") return plan;
+      const plan = acceptedPlan(state, plans, baseDir);
+      if (plan.kind !== "ready") return plan;
       return state.skipped_phases.includes("plan-alignment")
         ? transitionReady("decompose", plan.artifact)
         : transitionReady("plan-alignment", plan.artifact);
@@ -435,6 +448,7 @@ const handler: HookHandler = async (stdin) => {
     };
   }
   const input = parsedInput.value;
+  const agentId = input.agent_id?.trim() || null;
 
   const completedPhase = PHASE_AGENT_MAP[stripNamespace(resolveAgentType(input))];
   if (!completedPhase) return { kind: "passthrough" };
@@ -491,11 +505,14 @@ const handler: HookHandler = async (stdin) => {
       message: `advance-phase: supplied transcript is unavailable: ${input.agent_transcript_path}`,
     };
   }
+  let left: LeftArtifacts = { updates: {}, plans: [] };
+  // Why a block could not reach the agent; without its transcript nothing proves it still runs.
+  let ended: string | null = "its transcript is unavailable";
   if (transcriptPath) {
-    let artifacts: ReturnType<typeof parsePhaseArtifacts>;
+    let transcript: string;
     try {
-      const transcriptContent = readFileSync(transcriptPath, "utf-8");
-      artifacts = parsePhaseArtifacts(transcriptContent, initialSpecDir.value);
+      transcript = await readSettledJsonl(() => readFileSync(transcriptPath, "utf-8"));
+      ended = claudeFinalTurnHandedBack(parseClaudeTranscript(transcript.split("\n"))) ? "it already handed back" : null;
     } catch (e) {
       return {
         kind: "error",
@@ -504,21 +521,10 @@ const handler: HookHandler = async (stdin) => {
     }
 
     // Observe candidate artifact readability before taking the TaskGraph lock.
-    // Classification precedes every probe, so an out-of-scope path is never
-    // stat'd, and what is stored is the parsed project-relative path, never the
+    // What is stored is the parsed project-relative path, never the
     // transcript's spelling (an absolute path would bind the run to this checkout).
-    const updates: { spec_file?: ProjectRelativePath; plan_file?: ProjectRelativePath } = {};
     try {
-      const spec = artifacts.spec_file ? parsePhaseArtifact(artifacts.spec_file, initialSpecDir.value, artifactBaseDir) : null;
-      if (spec?.kind === "spec" && phaseArtifactExists(spec.path, artifactBaseDir)) {
-        updates.spec_file = spec.path;
-      }
-      const plan = currentState.plan_file === null && artifacts.plan_file
-        ? parsePhaseArtifact(artifacts.plan_file, initialSpecDir.value, artifactBaseDir)
-        : null;
-      if (plan?.kind === "plan" && phaseArtifactExists(plan.path, artifactBaseDir)) {
-        updates.plan_file = plan.path;
-      }
+      left = observeLeftArtifacts(parseWrittenPaths(transcript), currentState.plan_file, initialSpecDir.value, artifactBaseDir);
     } catch (e) {
       return {
         kind: "error",
@@ -539,7 +545,7 @@ const handler: HookHandler = async (stdin) => {
           };
           return s;
         }
-        return Object.keys(updates).length > 0 ? { ...s, ...updates } : s;
+        return Object.keys(left.updates).length > 0 ? { ...s, ...left.updates } : s;
       });
     } catch (e) {
       return {
@@ -570,7 +576,7 @@ const handler: HookHandler = async (stdin) => {
 
   let observation: PhaseTransitionObservation;
   try {
-    observation = observePhaseTransition(completedPhase, state, specDir.value, artifactBaseDir);
+    observation = observePhaseTransition(completedPhase, state, specDir.value, artifactBaseDir, left.plans);
   } catch (error) {
     return {
       kind: "error",
@@ -584,6 +590,10 @@ const handler: HookHandler = async (stdin) => {
         kind: "error",
         message: `advance-phase: ${notReadyDiagnostic(completedPhase, reason)}; phase NOT advanced`,
       }))
+      .with({ kind: "refuse-artifact" }, ({ reason }) => refusePhaseEnd(
+        { sessionId: input.session_id, agentId, phase: completedPhase, ended },
+        notReadyDiagnostic(completedPhase, reason),
+      ))
       .with({ kind: "note" }, ({ reason }) => passthroughDiagnostic(reason))
       .exhaustive();
   }
@@ -631,7 +641,8 @@ const handler: HookHandler = async (stdin) => {
     };
   }
 
-  process.stderr.write(`Phase advanced: ${completedPhase} → ${lockedOutcome.nextPhase}\n`);
+  releasePhaseAgent(input.session_id, agentId);
+  process.stderr.write(`Phase advanced:${completedPhase} → ${lockedOutcome.nextPhase}\n`);
   if (lockedOutcome.skipClarify) {
     process.stderr.write(`  (clarify auto-skipped: markers ≤ ${CLARIFY_THRESHOLD})\n`);
   }

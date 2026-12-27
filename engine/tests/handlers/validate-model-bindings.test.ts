@@ -11,10 +11,12 @@ import { capturing, NO_OBLIGATIONS } from "../fixtures/decompose-capture";
 const populate = capturing(populateHandler);
 import {
   validateModelBindings,
+  checkPlanDeclarations,
   checkPlanModelBindings,
   type ModelBindingDeps,
   type PlanBindingDeps,
 } from "../../src/handlers/helpers/validate-model-bindings";
+import { parseRuleFile } from "../../src/linter/loader";
 import { pathsMatch } from "../../src/core/plan-path-match";
 import { parseTaskVerificationPolicy } from "../../src/core/verification-policy";
 import { artifactDigestOfBytes, sha256Hex } from "../../src/core/digest";
@@ -276,14 +278,23 @@ describe("validateModelBindings", () => {
       expectError(validateModelBindings(models, [], NO_FILES), "cannot read rule file");
     });
 
-    it("rejects a rule file that is not a rule-shaped JSON object", () => {
+    // loom#329 B10: `kind` and `name` alone once passed here, and the rule then
+    // blocked every edit of the first Wave, when the linter could not load it.
+    it.each([
+      ["no 'kind'", JSON.stringify({ pattern: "x" })],
+      ["only 'kind' and 'name'", JSON.stringify({ kind: "regex", name: "inv-1" })],
+      ["a pattern that does not compile", JSON.stringify({ kind: "regex", name: "inv-1", description: "d", extensions: [".ts"], pattern: "(", fixHint: "f", enabled: true })],
+      ["invalid JSON", "{{"],
+    ])("rejects a rule file with %s, in the linter loader's own words", (_name, content) => {
+      let loaderMessage = "";
+      try {
+        parseRuleFile(content, "r.json", "project");
+      } catch (error) {
+        loaderMessage = error instanceof Error ? error.message : String(error);
+      }
+      expect(loaderMessage).toContain("r.json");
       const models: PlanModels = { ...NO_MODELS, invariants: [invariant({ tier: CHECKABLE, ruleFile: "r.json" })] };
-      expectError(validateModelBindings(models, [], depsWith({ "r.json": JSON.stringify({ pattern: "x" }) })), "'kind' and 'name'");
-    });
-
-    it("rejects a rule file with invalid JSON and preserves the parse error", () => {
-      const models: PlanModels = { ...NO_MODELS, invariants: [invariant({ tier: CHECKABLE, ruleFile: "r.json" })] };
-      expectError(validateModelBindings(models, [], depsWith({ "r.json": "{{" })), "not valid JSON:");
+      expect(errorsOf(validateModelBindings(models, [], depsWith({ "r.json": content })))).toEqual([`INV-1: ${loaderMessage}`]);
     });
 
     it("accepts a checkable invariant bound to an existing rule file", () => {
@@ -685,6 +696,69 @@ describe("checkPlanModelBindings (fail-closed entry point)", () => {
 
     expect(reads).toEqual(["plan.md"]);
     expect(check).toMatchObject({ kind: "invalid-bindings", plan: { exportBindings: parsePlanExportBindings(text) } });
+  });
+});
+
+describe("checkPlanDeclarations: what the end of the architecture phase refuses (ADR-0202)", () => {
+  /** One plan-only defect of every kind of model, beside well-formed ones no Task binds yet. */
+  const BROKEN_PLAN = [
+    "# Plan", "",
+    "## Lifecycles", "", "### LC-1: Order", "", "### LC-2: Refund", "", "**Machine file:** `src/refund-machine.ts`", "",
+    "## Pipeline", "", "**AuthoredDag:** `gone.dag.authored.json`", "",
+    "## Invariants", "",
+    "### INV-1: No tier", "", "**Owner module:** none", "**Unowned reason:** a prohibition", "",
+    "### INV-2: No owner", "", "**Tier:** advisory", "",
+    "### INV-3: One path, two roles", "", "**Tier:** advisory", "**Owner module:** `src/a.ts`", "**Sibling entry points:**", "- `src/a.ts`",
+    "**Matrix test:** `tests/a.test.ts`", "",
+    "## Contracts", "",
+    "### CT-1: Payload", "", "**Types file:** none", "**No types reason:** a slice", "**Acceptance tests:**",
+    "- `tests/p.acceptance.test.ts` — AS-001", "**Statement:** s", "",
+    "### CT-2: Same file again", "", "**Types file:** none", "**No types reason:** a slice", "**Acceptance tests:**",
+    "- `tests/p.acceptance.test.ts` — AS-002", "**Statement:** s", "",
+    "### CT-3: No statement", "", "**Types file:** none", "**No types reason:** a slice", "**Acceptance tests:**",
+    "- `tests/q.acceptance.test.ts` — AS-003", "",
+    "## File Structure", "", "**Export bindings:**", "- `src/impl.ts` — CT-9: handle: HandleFn", "",
+    "## Lifecycles:", "",
+  ].join("\n");
+  const deps = depsWith({ "plan.md": BROKEN_PLAN });
+  const defects = checkPlanDeclarations("plan.md", deps);
+
+  it.each([
+    ["a stray heading", "near-miss section heading '## Lifecycles:'"],
+    ["a lifecycle without a machine", "LC-1 (\"Order\"): no '**Machine file:**' declared"],
+    ["an absent AuthoredDag", "cannot read AuthoredDag file 'gone.dag.authored.json'"],
+    ["an invariant without a tier", "INV-1 (\"No tier\"): missing '**Tier:**'"],
+    ["an invariant without an owner", "INV-2 (\"No owner\"): no '**Owner module:**' declared"],
+    ["a path with two roles", "INV-3 (\"One path, two roles\")"],
+    ["a path two contracts freeze", "is frozen by CT-1 and CT-2"],
+    ["a malformed contract", "CT-3 (\"No statement\")"],
+    ["an export binding of an undeclared contract", "Export bindings: "],
+  ])("names %s", (_name, message) => {
+    expect(defects.filter((defect) => defect.includes(message))).toHaveLength(1);
+  });
+
+  it("names nothing a Task roster could still settle", () => {
+    expect(defects.join("\n")).not.toMatch(/file_list|LC-2|no task|depends_on/iu);
+  });
+
+  it.each([
+    ["no Tasks", []],
+    ["a Task that writes everything", [task({ file_list: ["src/refund-machine.ts", "src/a.ts", "tests/a.test.ts", "tests/p.acceptance.test.ts", "src/impl.ts"] })]],
+  ])("is the first part of what population refuses with %s, each defect once: the two cannot disagree", (_name, tasks) => {
+    const later = errorsOf(checkPlanModelBindings("plan.md", tasks, deps));
+    expect(later.slice(0, defects.length)).toEqual(defects);
+    expect(new Set(later).size).toBe(later.length);
+  });
+
+  it("accepts a plan whose only gaps are Tasks", () => {
+    const plan = "# Plan\n\n## Lifecycles\n\n### LC-1: Order\n\n**Machine file:** `src/order-machine.ts`\n";
+    const readable = depsWith({ "plan.md": plan });
+    expect(checkPlanDeclarations("plan.md", readable)).toEqual([]);
+    expectError(checkPlanModelBindings("plan.md", [], readable), "not in any task's file_list");
+  });
+
+  it("refuses a plan it cannot read", () => {
+    expect(checkPlanDeclarations("gone.md", NO_FILES)).toEqual([expect.stringContaining("cannot read plan_file 'gone.md': ENOENT")]);
   });
 });
 

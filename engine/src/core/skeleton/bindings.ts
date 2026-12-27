@@ -298,38 +298,58 @@ export const bindingTaskView = (
  *  path on such a Task contradicts itself. */
 const NON_PRODUCTION_WAIVERS: ReadonlySet<RegressionWaiverReason> = new Set(["documentation-only", "generated-artifact"]);
 
-/** A declared contract with its frozen paths and its contract Task (null when
- *  no single writer resolves; contract binding reports that). */
-type DeclaredContract = Readonly<{ id: string; hasTypes: boolean; frozen: readonly string[]; contractTask: string | null }>;
+/** A well-formed contract with its contract Task (null when no single writer
+ *  resolves; contract binding reports that). */
+type DeclaredContract = Readonly<{ id: string; contractTask: string | null }>;
 
 function declaredContracts(contracts: readonly PlanContract[], tasks: readonly BindingTaskView[]): readonly DeclaredContract[] {
   return contracts.flatMap(({ id, declaration }) => {
     if (declaration.kind === "malformed") return [];
-    const frozen = frozenPaths(declaration);
-    const writer = contractWriter(frozen, tasks);
-    return [{ id, hasTypes: declaration.types.kind === "file", frozen, contractTask: writer.ok ? writer.value : null }];
+    const writer = contractWriter(frozenPaths(declaration), tasks);
+    return [{ id, contractTask: writer.ok ? writer.value : null }];
   });
 }
 
-/** Every graph-shape refusal of one well-formed binding, in a fixed order. */
-function bindingProblems(
-  binding: ExportBinding,
+/** Whether the plan's contracts can bind this path at all: its contract is declared, with a types file. */
+function boundContractProblems({ path, contract }: ExportBinding, contracts: readonly PlanContract[]): readonly BindingProblem[] {
+  const own = contracts.find(({ id }) => id === contract);
+  if (own === undefined) return [{ kind: "unknown-contract", path, contract }];
+  // A malformed contract is reported by contract validation, not here.
+  return own.declaration.kind === "malformed" || own.declaration.types.kind === "file"
+    ? []
+    : [{ kind: "contract-without-types", path, contract }];
+}
+
+/** Every problem of the plan's export bindings that no Task roster could change: the grammar's, and each binding against the plan's contracts. */
+export function bindingDeclarationProblems(
+  declaration: ExportBindingsDeclaration,
   contracts: readonly PlanContract[],
+): readonly BindingProblem[] {
+  return [
+    ...declaration.problems,
+    ...declaration.bindings.flatMap((binding): readonly BindingProblem[] => {
+      const { path } = binding;
+      const frozen = contracts
+        .filter(({ declaration: contract }) =>
+          contract.kind !== "malformed" && frozenPaths(contract).some((frozenPath) => samePlanPath(frozenPath, path)))
+        .map(({ id }): BindingProblem => ({ kind: "frozen-path", path, contract: id }));
+      return [
+        ...(isRepoRelativePlanPath(path) ? [] : [{ kind: "unsafe-path", path } as const]),
+        ...frozen,
+        ...boundContractProblems(binding, contracts),
+      ];
+    }),
+  ];
+}
+
+/** Every way the Tasks fail to hold one well-formed binding, in a fixed order. */
+function bindingHolderProblems(
+  binding: ExportBinding,
   declared: readonly DeclaredContract[],
   tasks: readonly BindingTaskView[],
 ): readonly BindingProblem[] {
   const { path } = binding;
-  const unsafe: readonly BindingProblem[] = isRepoRelativePlanPath(path) ? [] : [{ kind: "unsafe-path", path }];
-  const frozen = declared
-    .filter(({ frozen: paths }) => paths.some((frozenPath) => samePlanPath(frozenPath, path)))
-    .map(({ id }): BindingProblem => ({ kind: "frozen-path", path, contract: id }));
-
   const own = declared.find(({ id }) => id === binding.contract) ?? null;
-  const contractProblems: readonly BindingProblem[] = own !== null
-    ? (own.hasTypes ? [] : [{ kind: "contract-without-types", path, contract: own.id }])
-    // A malformed contract is reported by contract validation, not here.
-    : contracts.some(({ id }) => id === binding.contract) ? [] : [{ kind: "unknown-contract", path, contract: binding.contract }];
-
   const contractTask = own?.contractTask ?? null;
   const listing = tasks.filter(({ file_list }) => file_list.some((file) => samePlanPath(file, path)));
   const onContractTask: readonly BindingProblem[] = own !== null && contractTask !== null && listing.some(({ id }) => id === contractTask)
@@ -347,22 +367,22 @@ function bindingProblems(
   ]);
 
   return [
-    ...unsafe,
-    ...frozen,
-    ...contractProblems,
     ...onContractTask,
     ...(holders.length === 0 ? [{ kind: "unheld-path", path } as const] : []),
     ...holderProblems,
   ];
 }
 
-export const validateExportBindings: ValidateExportBindingsFn = (declaration, contracts, tasks) => {
+/** Every problem of the plan's export bindings that lies in the Task roster. */
+export const bindingRosterProblems: ValidateExportBindingsFn = ({ bindings }, contracts, tasks) => {
   const declared = declaredContracts(contracts, tasks);
-  return [
-    ...declaration.problems,
-    ...declaration.bindings.flatMap((binding) => bindingProblems(binding, contracts, declared, tasks)),
-  ];
+  return bindings.flatMap((binding) => bindingHolderProblems(binding, declared, tasks));
 };
+
+export const validateExportBindings: ValidateExportBindingsFn = (declaration, contracts, tasks) => [
+  ...bindingDeclarationProblems(declaration, contracts),
+  ...bindingRosterProblems(declaration, contracts, tasks),
+];
 
 // ---------------------------------------------------------------------------
 // Rendering and stamp agreement

@@ -61,13 +61,16 @@ const errnoCode = (error: unknown): unknown =>
 /** A counter no block was ever written to: the count every check starts from. */
 export const NO_BLOCKS_ISSUED: StopCheckBlockCount = Object.freeze({ kind: "count", blocks: 0 });
 
+/** What a stop can block over: a stop check, or a phase agent's artifact (ADR-0202). */
+type BlockCounterName = StopCheckName | "phase-end";
+
 /** A block count lives beside the other per-agent runtime files, never in the
  *  TaskGraph. Each check has its own file, so their caps are independent. */
-function counterPath(check: StopCheckName, agentKey: string): string {
+function counterPath(check: BlockCounterName, agentKey: string): string {
   return join(subagentDir(), `${agentKey.replace(/[^A-Za-z0-9._-]/g, "_")}.${check}-stop-check.json`);
 }
 
-function readBlocks(check: StopCheckName, agentKey: string): StopCheckBlockCount {
+function readBlocks(check: BlockCounterName, agentKey: string): StopCheckBlockCount {
   const path = counterPath(check, agentKey);
   let text: string;
   try {
@@ -89,13 +92,20 @@ function readBlocks(check: StopCheckName, agentKey: string): StopCheckBlockCount
     : { kind: "unreadable", reason: `${path} carries no non-negative integer "blocks"` };
 }
 
-function writeBlocks(check: StopCheckName, agentKey: string, blocks: number): void {
+function writeBlocks(check: BlockCounterName, agentKey: string, blocks: number): void {
   const path = counterPath(check, agentKey);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, JSON.stringify({ blocks }), { mode: 0o600 });
 }
 
-const clearCounter = (check: StopCheckName, agentKey: string): void => rmSync(counterPath(check, agentKey), { force: true });
+const clearCounter = (check: BlockCounterName, agentKey: string): void => rmSync(counterPath(check, agentKey), { force: true });
+
+/** How often one phase agent's stop was blocked over its artifact, kept as the stop checks' counts are. */
+export const PHASE_END_BLOCKS = Object.freeze({
+  issued: (agentKey: string): StopCheckBlockCount => readBlocks("phase-end", agentKey),
+  record: (agentKey: string, blocks: number): void => writeBlocks("phase-end", agentKey, blocks),
+  clear: (agentKey: string): void => clearCounter("phase-end", agentKey),
+});
 
 /** The counters as files beside the agent's other runtime files. */
 const FILE_BLOCK_COUNTERS: StopCheckBlockCounters = Object.freeze({

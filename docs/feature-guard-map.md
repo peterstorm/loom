@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 227 docs incl. **198 ADRs** (index test-enforced) | — |
+| `docs/` | 228 docs incl. **199 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1370,7 +1370,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (198 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (199 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1820,6 +1820,7 @@ security-* (adjudication/audit-contract/audit-start/coverage/disposition/finding
 served-model.ts — which model a provider serves right now, decided from what the shell observed ·
 served-model-cause.ts — why a `served` routing target's model is unknown, as one closed union ·
 settled-types-notice.ts — the types files that replaced the plan's sketch of them, said to implementers, Wave reviewers and their verifiers alike (ADR-0169) ·
+phase-end-refusal.ts — a refused phase end: hold the agent open up to the cap, then settle and tell the orchestrator (ADR-0202) ·
 set-phase.ts — the `set-phase` loop-back: an operator moves `current_phase` back, optionally dropping one artifact ·
 sibling-entry-point.ts — the one plan shape the plan model and the owner-verification core share, in a dependency-free leaf ·
 spawn-admission.ts — the pure decision that accepts or blocks one Pi subagent spawn batch before any state mutation ·
@@ -1889,7 +1890,7 @@ spawn-marker expansion (`spawn-markers`: the review request marker, then the bri
 marker), spawn vetoes, transcript events, subagent-authority operations;
 **post-tool-use/** — lint-file, record-evidence, record-orchestration-spawn,
 surface-stop-check-notes, type-diagnostics;
-**subagent-stop/** — dispatch, capture-orchestration-result, advance-phase, decompose-capture-stop (the decompose agent's admitted capture, both harnesses),
+**subagent-stop/** — dispatch, capture-orchestration-result, advance-phase, phase-end-hold (the block, count and note of a refused phase end, ADR-0202), decompose-capture-stop (the decompose agent's admitted capture, both harnesses),
 update-task-status, store-reviewer-findings, store-spec-check-findings, stop-checks
 (one shell, both checks), acceptance-stop-check (shared I/O), java-test-tree (the bounded test-root read, ADR-0111), cleanup-subagent-flag;
 **session-start/** — cleanup-stale-subagents, confine-bash, lint-coverage, resume-after-clear;

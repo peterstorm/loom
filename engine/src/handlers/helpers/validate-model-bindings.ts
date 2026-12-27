@@ -8,8 +8,13 @@
  * declares a model must bind it — a descriptive model with nothing to run is
  * a validation error, not a warning. Near-miss declarations (see
  * PlanModels.strays) are errors too: a typo must not read as an opt-out.
- * `**Export bindings:**` in File Structure are refused by
+ * `**Export bindings:**` in File Structure are refused by the rules of
  * `validateExportBindings` (FR-002) before population stamps them.
+ *
+ * What needs no Tasks is judged twice by one function: `checkPlanDeclarations`
+ * refuses it at the end of the architecture phase (ADR-0202), where the agent
+ * that wrote the plan can still fix it, and `checkPlanModelBindings` again
+ * with the roster.
  *
  * Pure core (`validateModelBindings`) with filesystem access injected via
  * `ModelBindingDeps`; `checkPlanModelBindings` is the shared fail-closed
@@ -24,6 +29,7 @@
 import { match } from "ts-pattern";
 
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   parsePlanDecisions,
   parsePlanModels,
@@ -33,11 +39,18 @@ import {
   type PlanDecision,
   type PlanModels,
 } from "../../core/parse-plan-models";
-import { contractBindingErrors, contractWriter, frozenPaths, type ContractBindingTask } from "../../core/acceptance-contract";
+import { contractDeclarationErrors, contractRosterErrors, contractWriter, frozenPaths, type ContractBindingTask } from "../../core/acceptance-contract";
 import { firstOwingWave, type ScheduledTask } from "../../core/owner-verification/obligations";
 import { dependsOnAny } from "../../core/task-dependencies";
 import { parseVerificationPolicy, type NewTestWaiverReason, type VerificationPolicy } from "../../core/verification-policy";
-import { bindingTaskView, NO_EXPORT_BINDINGS, renderBindingProblem, validateExportBindings } from "../../core/skeleton/bindings";
+import {
+  bindingDeclarationProblems,
+  bindingRosterProblems,
+  bindingTaskView,
+  NO_EXPORT_BINDINGS,
+  renderBindingProblem,
+} from "../../core/skeleton/bindings";
+import { parseRuleFile } from "../../linter/loader";
 import type { ExportBindingsDeclaration } from "../../core/skeleton/types";
 import { artifactDigestOfBytes } from "../../core/digest";
 import type { ArtifactDigest } from "../../core/orchestration-contract/identity";
@@ -72,29 +85,30 @@ export interface PlanBindingDeps extends ModelBindingDeps {
 /** A caught failure's message: the read errors the adapter reports and the JSON parse errors the check reports. */
 const failureMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/**
- * The production filesystem adapter for the binding check. It lives beside
- * the port it implements because three shell callers (populate-task-graph,
- * repair-task-graph, validate-task-graph) each had a byte-identical private
- * copy — three places to fix if the boundary failure shape ever changes.
- */
-export const productionModelBindingDeps: PlanBindingDeps = {
+/** The production filesystem adapter for the binding check, reading each declared path where `locate` places it. */
+const filesystemBindingDeps = (locate: (path: string) => string): PlanBindingDeps => ({
   readFile: (path) => {
     try {
-      return { ok: true, content: readFileSync(path, "utf-8") };
+      return { ok: true, content: readFileSync(locate(path), "utf-8") };
     } catch (error) {
       return { ok: false, error: failureMessage(error) };
     }
   },
   readPlan: (path) => {
     try {
-      return { ok: true, bytes: readFileSync(path) };
+      return { ok: true, bytes: readFileSync(locate(path)) };
     } catch (error) {
       return { ok: false, error: failureMessage(error) };
     }
   },
-  pathPresence: observePathPresence,
-};
+  pathPresence: (path) => observePathPresence(locate(path)),
+});
+
+/** Paths as the helpers read them, from the repository root they are run in. */
+export const productionModelBindingDeps: PlanBindingDeps = filesystemBindingDeps((path) => path);
+
+/** Paths as a SubagentStop reads them: against the project that owns the TaskGraph, wherever the hook runs. */
+export const modelBindingDepsAt = (baseDir: string): PlanBindingDeps => filesystemBindingDeps((path) => resolve(baseDir, path));
 
 function renderOwnershipProblem(problem: OwnershipProblem): string {
   return match(problem)
@@ -262,29 +276,33 @@ function ownerFirstErrors(label: string, roled: readonly RoledTask[]): string[] 
   });
 }
 
+const invariantLabel = ({ id, title }: PlanInvariant): string => `${id} ("${title}")`;
+
+/** One invariant's ownership as the plan declares it: a malformed declaration names its problems, an owned one gives each path one role. */
+const ownershipDeclarationErrors = (inv: PlanInvariant): readonly string[] =>
+  match(inv.ownership)
+    .with({ kind: "unowned" }, () => [])
+    .with({ kind: "malformed" }, ({ problems }) => problems.map((problem) => `${invariantLabel(inv)}: ${renderOwnershipProblem(problem)}`))
+    .with({ kind: "owned" }, (ownership) => duplicateRoleErrors(invariantLabel(inv), declaredRoles(ownership)))
+    .exhaustive();
+
 /**
- * Ownership checks for one invariant: a malformed declaration names its
- * problems; an owned one must name paths that exist or that a task creates,
- * give each path one role, update its matrix test whenever the family
- * changes and by the first Wave that owes it, and build siblings after the owner.
+ * One owned invariant against the Tasks: it must name paths that exist or that
+ * a task creates, update its matrix test whenever the family changes and by
+ * the first Wave that owes it, and build siblings after the owner.
  */
-function ownershipErrors(
+function ownershipRosterErrors(
   inv: PlanInvariant,
-  tasks: readonly Record<string, unknown>[],
+  records: readonly TaskRecord[],
   contractTaskIds: ReadonlySet<string>,
   deps: ModelBindingDeps,
-): string[] {
-  const label = `${inv.id} ("${inv.title}")`;
-  const ownership = inv.ownership;
-  if (ownership.kind === "unowned") return [];
-  if (ownership.kind === "malformed") return ownership.problems.map((problem) => `${label}: ${renderOwnershipProblem(problem)}`);
-
-  const records = taskRecords(tasks);
+): readonly string[] {
+  const { ownership } = inv;
+  if (ownership.kind !== "owned") return [];
+  const label = invariantLabel(inv);
   const roled = records.map((record) => ({ record, roles: invariantRoles(record.files, ownership) }));
-  const declared = declaredRoles(ownership);
   return [
-    ...unresolvedPathErrors(label, declared, records, deps),
-    ...duplicateRoleErrors(label, declared),
+    ...unresolvedPathErrors(label, declaredRoles(ownership), records, deps),
     ...matrixTestErrors(label, ownership, roled, contractTaskIds),
     ...ownerFirstErrors(label, roled),
   ];
@@ -307,10 +325,135 @@ export function plannedContractTasks(
   });
 }
 
-/** The raw roster narrowed to what contract binding reads. */
-function contractBindingTasks(tasks: readonly Record<string, unknown>[]): readonly ContractBindingTask[] {
-  return taskRecords(tasks).map(({ id, files, dependsOn, claims, newTestWaiver: waiver }) =>
+/** The Task records narrowed to what contract binding reads. */
+const contractBindingTasks = (records: readonly TaskRecord[]): readonly ContractBindingTask[] =>
+  records.map(({ id, files, dependsOn, claims, newTestWaiver: waiver }) =>
     ({ id, file_list: files, spec_anchors: claims, depends_on: dependsOn, newTestWaiver: waiver }));
+
+/**
+ * The node ids an AuthoredDag lists, or each malformed one. Narrow
+ * anti-corruption boundary: Loom knows only the node identity field needed for
+ * plan↔sidecar drift checks. Fugue still owns every deeper node-kind/schema invariant.
+ */
+function authoredNodeIds(nodes: readonly unknown[]): Readonly<{ ids: ReadonlySet<string>; errors: readonly string[] }> {
+  const ids = new Set<string>();
+  const errors = nodes.flatMap((node, index): readonly string[] => {
+    if (typeof node !== "object" || node === null || Array.isArray(node)) return [`nodes[${index}] must be an object with a non-empty id`];
+    const id = (node as Record<string, unknown>).id;
+    if (typeof id !== "string" || id.trim() === "" || id.trim() !== id) {
+      return [`nodes[${index}].id must be a non-empty string without surrounding whitespace`];
+    }
+    const duplicate = ids.has(id);
+    ids.add(id);
+    return duplicate ? [`nodes[${index}].id duplicates '${id}'`] : [];
+  });
+  return { ids, errors };
+}
+
+/** What the AuthoredDag file's text gets wrong, by itself and against the nodes the plan's table names. */
+function authoredDagErrors(dagFile: string, content: string, declaredNodes: readonly string[]): readonly string[] {
+  let dag: unknown;
+  try {
+    dag = JSON.parse(content);
+  } catch (e) {
+    return [`Pipeline: AuthoredDag file '${dagFile}' is not valid JSON: ${failureMessage(e)}`];
+  }
+  const nodes = typeof dag === "object" && dag !== null ? (dag as Record<string, unknown>).nodes : undefined;
+  if (!Array.isArray(nodes)) {
+    return [`Pipeline: AuthoredDag file '${dagFile}' must be a JSON object with a 'nodes' array (deep validation is fugue's job — 'fugue new --from' gates codegen)`];
+  }
+  const { ids, errors } = authoredNodeIds(nodes);
+  if (errors.length > 0) return [`Pipeline: AuthoredDag file '${dagFile}' has invalid node identities: ${errors.join("; ")}`];
+  const missing = declaredNodes.filter((node) => !ids.has(node));
+  return missing.length === 0
+    ? []
+    : [`Pipeline: node(s) named in the plan's table are absent from AuthoredDag file '${dagFile}': ${missing.join(", ")} — plan and sidecar have drifted; re-author the sidecar or fix the table`];
+}
+
+function pipelineErrors(pipeline: PlanModels["pipeline"], deps: ModelBindingDeps): readonly string[] {
+  if (pipeline === null) return [];
+  const { dagFile, declaredNodes } = pipeline;
+  if (dagFile === null) {
+    return ["Pipeline section declares no '**AuthoredDag:**' path — a pipeline without an authored DAG is a descriptive model (see references/executable-models.md)"];
+  }
+  const read = deps.readFile(dagFile);
+  return read.ok
+    ? authoredDagErrors(dagFile, read.content, declaredNodes)
+    : [`Pipeline: cannot read AuthoredDag file '${dagFile}': ${read.error} — the architecture phase must author it before decompose`];
+}
+
+/** A checkable invariant's rule file, held to the parse the linter loads it with (`parseRuleFile`). */
+function ruleFileErrors(inv: PlanInvariant, deps: ModelBindingDeps): readonly string[] {
+  const { ruleFile } = inv;
+  if (ruleFile === null) {
+    return [`${invariantLabel(inv)}: tier is 'checkable' but no '**Rule file:**' declared — a checkable invariant must be a lint rule, or be honestly tiered 'advisory'`];
+  }
+  const read = deps.readFile(ruleFile);
+  if (!read.ok) {
+    return [`${inv.id}: cannot read rule file '${ruleFile}': ${read.error} — the architecture phase must write it (validate with the validate-lint-rules helper)`];
+  }
+  try {
+    parseRuleFile(read.content, ruleFile, "project");
+    return [];
+  } catch (e) {
+    return [`${inv.id}: ${failureMessage(e)}`];
+  }
+}
+
+const invariantTierErrors = (inv: PlanInvariant, deps: ModelBindingDeps): readonly string[] =>
+  match(inv.tier)
+    .with({ status: "absent" }, () => [`${invariantLabel(inv)}: missing '**Tier:**' — must be 'checkable' or 'advisory'`])
+    .with({ status: "unrecognized" }, ({ raw }) =>
+      [`${invariantLabel(inv)}: unrecognized '**Tier:**' '${raw}' — must be 'checkable' or 'advisory'`])
+    .with({ status: "ok", tier: "advisory" }, () => inv.ruleFile === null
+      ? []
+      : [`${invariantLabel(inv)}: tier is 'advisory' but declares a '**Rule file:**' — advisory invariants are never enforced; re-tier as 'checkable' or remove the rule file line`])
+    .with({ status: "ok", tier: "checkable" }, () => ruleFileErrors(inv, deps))
+    .exhaustive();
+
+const renderExportBindingProblem = (problem: Parameters<typeof renderBindingProblem>[0]): string =>
+  `Export bindings: ${renderBindingProblem(problem)}`;
+
+/**
+ * Every defect of the plan's models that no Task roster could change: the
+ * declarations themselves and the files the architecture phase writes for
+ * them. The end of that phase refuses on exactly these (ADR-0202), and
+ * `validateModelBindings` reports them again before Tasks are populated.
+ */
+function planDeclarationErrors(models: PlanModels, exportBindings: ExportBindingsDeclaration, deps: ModelBindingDeps): readonly string[] {
+  return [
+    ...models.strays.map((stray) => `Model declaration problem: ${renderStray(stray)}`),
+    ...models.lifecycles.filter(({ machineFile }) => machineFile === null).map(({ id, title }) =>
+      `${id} ("${title}"): no '**Machine file:**' declared — a lifecycle without an executable machine is a descriptive model (see references/executable-models.md)`),
+    ...pipelineErrors(models.pipeline, deps),
+    ...models.invariants.flatMap((inv) => invariantTierErrors(inv, deps)),
+    ...models.invariants.flatMap(ownershipDeclarationErrors),
+    ...contractDeclarationErrors(models.contracts),
+    ...bindingDeclarationProblems(exportBindings, models.contracts).map(renderExportBindingProblem),
+  ];
+}
+
+/** Every way the Task roster fails to bind the plan's well-formed models. */
+function planRosterErrors(
+  models: PlanModels,
+  exportBindings: ExportBindingsDeclaration,
+  records: readonly TaskRecord[],
+  deps: ModelBindingDeps,
+): readonly string[] {
+  const allFiles = records.flatMap(({ files }) => files);
+  const bindingTasks = contractBindingTasks(records);
+  const contractTaskIds = new Set(plannedContractTasks(models, bindingTasks).map(({ contractTask }) => contractTask));
+  const bindingViews = records.map(({ id, files, dependsOn, policy }) =>
+    bindingTaskView({ id, file_list: files, depends_on: dependsOn }, policy));
+  return [
+    ...models.lifecycles.flatMap(({ id, machineFile }) =>
+      machineFile === null || allFiles.some((file) => pathsMatch(file, machineFile))
+        ? []
+        : [`${id}: machine file '${machineFile}' is not in any task's file_list — decompose must emit a task that implements the statechart/reducer`]),
+    ...models.invariants.flatMap((inv) => ownershipRosterErrors(inv, records, contractTaskIds, deps)),
+    ...contractRosterErrors(models.contracts, bindingTasks),
+    ...bindingRosterProblems(exportBindings, models.contracts, bindingViews).map(renderExportBindingProblem),
+  ];
 }
 
 /**
@@ -324,136 +467,10 @@ export function validateModelBindings(
   deps: ModelBindingDeps,
   exportBindings: ExportBindingsDeclaration = NO_EXPORT_BINDINGS,
 ): ValidationResult {
-  const errors: string[] = [];
-  const allFiles = taskRecords(tasks).flatMap(({ files }) => files);
-
-  for (const stray of models.strays) {
-    errors.push(`Model declaration problem: ${renderStray(stray)}`);
-  }
-
-  for (const lc of models.lifecycles) {
-    const machineFile = lc.machineFile;
-    if (machineFile === null) {
-      errors.push(`${lc.id} ("${lc.title}"): no '**Machine file:**' declared — a lifecycle without an executable machine is a descriptive model (see references/executable-models.md)`);
-      continue;
-    }
-    if (!allFiles.some((f) => pathsMatch(f, machineFile))) {
-      errors.push(`${lc.id}: machine file '${machineFile}' is not in any task's file_list — decompose must emit a task that implements the statechart/reducer`);
-    }
-  }
-
-  if (models.pipeline !== null) {
-    const dagFile = models.pipeline.dagFile;
-    if (dagFile === null) {
-      errors.push("Pipeline section declares no '**AuthoredDag:**' path — a pipeline without an authored DAG is a descriptive model (see references/executable-models.md)");
-    } else {
-      const read = deps.readFile(dagFile);
-      if (!read.ok) {
-        errors.push(`Pipeline: cannot read AuthoredDag file '${dagFile}': ${read.error} — the architecture phase must author it before decompose`);
-      } else {
-        let dag: unknown;
-        let parseError: string | null = null;
-        try {
-          dag = JSON.parse(read.content);
-        } catch (e) {
-          parseError = failureMessage(e);
-        }
-        if (parseError !== null) {
-          errors.push(`Pipeline: AuthoredDag file '${dagFile}' is not valid JSON: ${parseError}`);
-        } else if (typeof dag !== "object" || dag === null || Array.isArray(dag) || !Array.isArray((dag as Record<string, unknown>).nodes)) {
-          errors.push(`Pipeline: AuthoredDag file '${dagFile}' must be a JSON object with a 'nodes' array (deep validation is fugue's job — 'fugue new --from' gates codegen)`);
-        } else {
-          // Narrow anti-corruption boundary: Loom knows only the node identity
-          // field needed for plan↔sidecar drift checks. Fugue still owns every
-          // deeper node-kind/schema invariant.
-          const nodeIds = new Set<string>();
-          const nodeErrors: string[] = [];
-          for (const [index, node] of (dag as { nodes: unknown[] }).nodes.entries()) {
-            if (typeof node !== "object" || node === null || Array.isArray(node)) {
-              nodeErrors.push(`nodes[${index}] must be an object with a non-empty id`);
-              continue;
-            }
-            const id = (node as Record<string, unknown>).id;
-            if (typeof id !== "string" || id.trim() === "" || id.trim() !== id) {
-              nodeErrors.push(`nodes[${index}].id must be a non-empty string without surrounding whitespace`);
-              continue;
-            }
-            if (nodeIds.has(id)) nodeErrors.push(`nodes[${index}].id duplicates '${id}'`);
-            nodeIds.add(id);
-          }
-          if (nodeErrors.length > 0) {
-            errors.push(`Pipeline: AuthoredDag file '${dagFile}' has invalid node identities: ${nodeErrors.join("; ")}`);
-          } else {
-            const missing = models.pipeline.declaredNodes.filter((node) => !nodeIds.has(node));
-            if (missing.length > 0) {
-              errors.push(
-                `Pipeline: node(s) named in the plan's table are absent from AuthoredDag file '${dagFile}': ${missing.join(", ")} — plan and sidecar have drifted; re-author the sidecar or fix the table`,
-              );
-            }
-          }
-        }
-      }
-    }
-  }
-
-  for (const inv of models.invariants) {
-    // Three states, three messages: the old `tier: null` conflated "line
-    // missing" with "line present but unrecognized", and the error could
-    // only guess which failure the operator was looking at.
-    const tier = match(inv.tier)
-      .with({ status: "absent" }, () => {
-        errors.push(`${inv.id} ("${inv.title}"): missing '**Tier:**' — must be 'checkable' or 'advisory'`);
-        return null;
-      })
-      .with({ status: "unrecognized" }, ({ raw }) => {
-        errors.push(`${inv.id} ("${inv.title}"): unrecognized '**Tier:**' '${raw}' — must be 'checkable' or 'advisory'`);
-        return null;
-      })
-      .with({ status: "ok" }, ({ tier }) => tier)
-      .exhaustive();
-    if (tier === null) continue;
-    if (tier === "advisory") {
-      if (inv.ruleFile !== null) {
-        errors.push(`${inv.id} ("${inv.title}"): tier is 'advisory' but declares a '**Rule file:**' — advisory invariants are never enforced; re-tier as 'checkable' or remove the rule file line`);
-      }
-      continue;
-    }
-    const ruleFile = inv.ruleFile;
-    if (ruleFile === null) {
-      errors.push(`${inv.id} ("${inv.title}"): tier is 'checkable' but no '**Rule file:**' declared — a checkable invariant must be a lint rule, or be honestly tiered 'advisory'`);
-      continue;
-    }
-    const read = deps.readFile(ruleFile);
-    if (!read.ok) {
-      errors.push(`${inv.id}: cannot read rule file '${ruleFile}': ${read.error} — the architecture phase must write it (validate with the validate-lint-rules helper)`);
-      continue;
-    }
-    let rule: unknown;
-    let parseError: string | null = null;
-    try {
-      rule = JSON.parse(read.content);
-    } catch (e) {
-      parseError = failureMessage(e);
-    }
-    if (parseError !== null) {
-      errors.push(`${inv.id}: rule file '${ruleFile}' is not valid JSON: ${parseError}`);
-    } else if (typeof rule !== "object" || rule === null || Array.isArray(rule) || typeof (rule as Record<string, unknown>).kind !== "string" || typeof (rule as Record<string, unknown>).name !== "string") {
-      errors.push(`${inv.id}: rule file '${ruleFile}' must be a JSON object with 'kind' and 'name' (full fail-closed load happens in the linter)`);
-    }
-  }
-
-  const bindingTasks = contractBindingTasks(tasks);
-  const contractTaskIds = new Set(plannedContractTasks(models, bindingTasks).map(({ contractTask }) => contractTask));
-  for (const inv of models.invariants) errors.push(...ownershipErrors(inv, tasks, contractTaskIds, deps));
-
-  errors.push(...contractBindingErrors(models.contracts, bindingTasks));
-
-  const bindingViews = taskRecords(tasks).map(({ id, files, dependsOn, policy }) =>
-    bindingTaskView({ id, file_list: files, depends_on: dependsOn }, policy));
-  for (const problem of validateExportBindings(exportBindings, models.contracts, bindingViews)) {
-    errors.push(`Export bindings: ${renderBindingProblem(problem)}`);
-  }
-
+  const errors = [
+    ...planDeclarationErrors(models, exportBindings, deps),
+    ...planRosterErrors(models, exportBindings, taskRecords(tasks), deps),
+  ];
   return errors.length === 0 ? ok() : fail(errors);
 }
 
@@ -489,7 +506,39 @@ export type PlanBindingCheck =
   /** Models were declared and every binding validated. */
   | { readonly kind: "validated"; readonly ok: true; readonly plan: ParsedPlan };
 
-const planUnavailable = (error: string): PlanBindingCheck => ({ kind: "plan-unavailable", ok: false, errors: [error] });
+type PlanUnavailable = Extract<PlanBindingCheck, { kind: "plan-unavailable" }>;
+
+const planUnavailable = (error: string): PlanUnavailable => ({ kind: "plan-unavailable", ok: false, errors: [error] });
+
+/** The plan at `planFile`, read once through `deps.readPlan` and parsed, or why it could not be read. */
+function readParsedPlan(planFile: string, deps: PlanBindingDeps): PlanUnavailable | Readonly<{ ok: true; plan: ParsedPlan }> {
+  const read = deps.readPlan(planFile);
+  if (!read.ok) {
+    return planUnavailable(
+      `cannot read plan_file '${planFile}': ${read.error} — executable-model bindings cannot be verified (fix the path or run from the repo root)`,
+    );
+  }
+  const text = Buffer.from(read.bytes).toString("utf-8");
+  return {
+    ok: true,
+    plan: {
+      path: planFile,
+      sha256: artifactDigestOfBytes(read.bytes),
+      models: parsePlanModels(text),
+      exportBindings: parsePlanExportBindings(text),
+      decisions: parsePlanDecisions(text),
+    },
+  };
+}
+
+/**
+ * The part of `checkPlanModelBindings` that needs no Tasks: every defect of
+ * the plan file that only its author can fix. Empty when it has none.
+ */
+export function checkPlanDeclarations(planFile: string, deps: PlanBindingDeps): readonly string[] {
+  const read = readParsedPlan(planFile, deps);
+  return read.ok ? planDeclarationErrors(read.plan.models, read.plan.exportBindings, deps) : read.errors;
+}
 
 /**
  * The fail-closed entry point: read the plan ONCE, through `deps.readPlan`,
@@ -510,22 +559,10 @@ export function checkPlanModelBindings(
   if (typeof planFile !== "string" || planFile.trim().length === 0) {
     return planUnavailable("plan_file must be a non-empty string path — executable-model bindings cannot be verified without the plan");
   }
-  const read = deps.readPlan(planFile);
-  if (!read.ok) {
-    return planUnavailable(
-      `cannot read plan_file '${planFile}': ${read.error} — executable-model bindings cannot be verified (fix the path or run from the repo root)`,
-    );
-  }
-  const text = Buffer.from(read.bytes).toString("utf-8");
-  const models = parsePlanModels(text);
-  const exportBindings = parsePlanExportBindings(text);
-  const plan: ParsedPlan = {
-    path: planFile,
-    sha256: artifactDigestOfBytes(read.bytes),
-    models,
-    exportBindings,
-    decisions: parsePlanDecisions(text),
-  };
+  const read = readParsedPlan(planFile, deps);
+  if (!read.ok) return read;
+  const { plan } = read;
+  const { models, exportBindings } = plan;
   // A model-free plan still validates: a Task may not claim the contract
   // new-test waiver when no contract exists to stand in for its tests.
   const result = validateModelBindings(models, tasks, deps, exportBindings);

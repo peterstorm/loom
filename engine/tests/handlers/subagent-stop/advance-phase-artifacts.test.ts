@@ -16,6 +16,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { CANONICAL_SPEC } from "../../fixtures/spec-index-fixture";
 import advancePhaseHandler from "../../../src/handlers/subagent-stop/advance-phase";
 import { SUBAGENT_DIR } from "../../../src/config";
 import { StateManager } from "../../../src/state-manager";
@@ -41,7 +42,7 @@ function mkState(overrides: Partial<TaskGraph> = {}): TaskGraph {
 const writeLine = (filePath: string): string =>
   JSON.stringify({
     message: { content: [{ type: "tool_use", name: "Write", input: { file_path: filePath } }] },
-  });
+  }) + "\n";
 
 describe("advance-phase artifact authority", () => {
   let tmpDir: string;
@@ -68,11 +69,11 @@ describe("advance-phase artifact authority", () => {
   }
 
   /** A readable spec.md under `relativeDir`, returned as its transcript path. */
-  function plantSpec(relativeDir: string, marker = ""): string {
+  function plantSpec(relativeDir: string, source = CANONICAL_SPEC): string {
     const directory = join(tmpDir, relativeDir);
     mkdirSync(directory, { recursive: true });
     const path = join(directory, "spec.md");
-    writeFileSync(path, `# spec\n${marker}`);
+    writeFileSync(path, source);
     return path;
   }
 
@@ -200,7 +201,7 @@ describe("advance-phase artifact authority", () => {
     mkdirSync(join(graphRoot, specDir), { recursive: true });
     mkdirSync(join(graphRoot, "custom"), { recursive: true });
     mkdirSync(join(runtimeRoot, specDir), { recursive: true });
-    writeFileSync(join(graphRoot, specDir, "spec.md"), "# Graph-owned spec\n");
+    writeFileSync(join(graphRoot, specDir, "spec.md"), CANONICAL_SPEC);
     const foreignSpec = join(runtimeRoot, specDir, "spec.md");
     writeFileSync(foreignSpec, "# Foreign runtime spec\n");
     const transcript = join(runtimeRoot, "transcript.jsonl");

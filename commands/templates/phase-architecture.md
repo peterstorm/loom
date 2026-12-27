@@ -114,7 +114,9 @@ Two things the operator must install before Tasks are populated; say so in the p
 
 ### 7. Write the plan
 
-Read `{loom_dir}/references/plan-template.md` and follow its structure. Write the plan to `.claude/plans/{date_slug}.md`.
+Read `{loom_dir}/references/plan-template.md` and follow its structure. Write the plan to `.claude/plans/{date_slug}.md`, and no other file under `.claude/plans/` but a pipeline's sidecar: a run has one plan.
+
+Loom checks the plan's executable models and rule files when you end. If it refuses, it names each defect: fix them and end again.
 
 Decompose reads these sections:
 

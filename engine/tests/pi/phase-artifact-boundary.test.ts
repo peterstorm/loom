@@ -43,7 +43,7 @@ afterEach(() => {
 const observeTransitionAt = (completedPhase: Phase, state: TaskGraph, baseDir: string) => {
   const parsedSpecDir = parseSpecArtifactDirectory(state.spec_dir);
   return parsedSpecDir.ok
-    ? observePhaseTransition(completedPhase, state, parsedSpecDir.value, baseDir).resolution
+    ? observePhaseTransition(completedPhase, state, parsedSpecDir.value, baseDir, []).resolution
     : ({ kind: "not-ready", reason: parsedSpecDir.message } as const);
 };
 

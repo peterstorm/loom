@@ -25,6 +25,7 @@ import { MISSING_DEPENDS_ON, finalAssistantText, handedBackText, singleTaskPaylo
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 import { decomposeReplyOf, renderDecomposeRetryBlock } from "../../../src/core/decompose-capture";
 import type { JsonValue } from "../../../src/core/review-packet";
+import { CANONICAL_SPEC, specWithMarkers } from "../../fixtures/spec-index-fixture";
 
 /** Minimal TaskGraph for transition tests */
 function mkState(overrides: Partial<TaskGraph> = {}): TaskGraph {
@@ -189,6 +190,11 @@ describe("decidePhaseResult — the one policy both SubagentStop shells apply", 
       { kind: "refuse", reason: "brainstorm.md was not found" },
     ],
     [
+      "a defective artifact refuses the result, as one its agent can repair",
+      { kind: "defective", reason: "INV1: missing '**Tier:**'" },
+      { kind: "refuse-artifact", reason: "INV1: missing '**Tier:**'" },
+    ],
+    [
       "a decompose result awaiting population is only a note",
       { kind: "awaits-population", reason: DECOMPOSE_AWAITS_POPULATION },
       { kind: "note", reason: DECOMPOSE_AWAITS_POPULATION },
@@ -217,7 +223,7 @@ const makeTransitionResolver = (baseDir: () => string) =>
   (completedPhase: Phase, state: TaskGraph): PhaseTransitionResolution => {
     const parsedSpecDir = parseSpecArtifactDirectory(state.spec_dir);
     return parsedSpecDir.ok
-      ? observePhaseTransition(completedPhase, state, parsedSpecDir.value, baseDir()).resolution
+      ? observePhaseTransition(completedPhase, state, parsedSpecDir.value, baseDir(), []).resolution
       : { kind: "not-ready", reason: parsedSpecDir.message };
   };
 
@@ -262,8 +268,7 @@ describe("phase transitions", () => {
   it("specify → architecture when markers ≤ threshold (skip clarify)", () => {
     const specFile = join(tmpDir, ".claude", "specs", "feat", "spec.md");
     mkdirSync(join(tmpDir, ".claude", "specs", "feat"), { recursive: true });
-    const markers = Array.from({ length: CLARIFY_THRESHOLD }, () => "NEEDS CLARIFICATION").join("\n");
-    writeFileSync(specFile, markers);
+    writeFileSync(specFile, specWithMarkers(CLARIFY_THRESHOLD));
 
     const r = resolveTransition("specify", mkState({ spec_file: specFile }));
     expect(r).not.toBeNull();
@@ -274,8 +279,7 @@ describe("phase transitions", () => {
   it("specify → clarify when markers > threshold", () => {
     const specFile = join(tmpDir, ".claude", "specs", "feat", "spec.md");
     mkdirSync(join(tmpDir, ".claude", "specs", "feat"), { recursive: true });
-    const markers = Array.from({ length: CLARIFY_THRESHOLD + 1 }, () => "NEEDS CLARIFICATION").join("\n");
-    writeFileSync(specFile, markers);
+    writeFileSync(specFile, specWithMarkers(CLARIFY_THRESHOLD + 1));
 
     const r = resolveTransition("specify", mkState({ spec_file: specFile }));
     expect(r).not.toBeNull();
@@ -336,7 +340,7 @@ describe("phase transitions", () => {
   it("specify with exactly CLARIFY_THRESHOLD markers → architecture", () => {
     const specFile = join(tmpDir, ".claude", "specs", "feat", "spec.md");
     mkdirSync(join(tmpDir, ".claude", "specs", "feat"), { recursive: true });
-    writeFileSync(specFile, Array.from({ length: CLARIFY_THRESHOLD }, () => "NEEDS CLARIFICATION").join("\n"));
+    writeFileSync(specFile, specWithMarkers(CLARIFY_THRESHOLD));
 
     const r = resolveTransition("specify", mkState({ spec_file: specFile }));
     expect(r!.nextPhase).toBe("architecture");
@@ -345,7 +349,7 @@ describe("phase transitions", () => {
   it("specify with 0 markers → architecture (skip clarify)", () => {
     const specFile = join(tmpDir, ".claude", "specs", "feat", "spec.md");
     mkdirSync(join(tmpDir, ".claude", "specs", "feat"), { recursive: true });
-    writeFileSync(specFile, "All requirements clear.");
+    writeFileSync(specFile, CANONICAL_SPEC);
 
     const r = resolveTransition("specify", mkState({ spec_file: specFile }));
     expect(r!.nextPhase).toBe("architecture");
@@ -357,7 +361,7 @@ describe("phase transitions", () => {
   it("clarify → architecture when all markers resolved (0 remaining)", () => {
     const specFile = join(tmpDir, ".claude", "specs", "feat", "spec.md");
     mkdirSync(join(tmpDir, ".claude", "specs", "feat"), { recursive: true });
-    writeFileSync(specFile, "Clean spec.");
+    writeFileSync(specFile, CANONICAL_SPEC);
 
     const r = resolveTransition("clarify", mkState({ spec_file: specFile }));
     expect(r).not.toBeNull();
@@ -367,7 +371,7 @@ describe("phase transitions", () => {
   it("clarify reports markers still remaining (even below trigger threshold)", () => {
     const specFile = join(tmpDir, ".claude", "specs", "feat", "spec.md");
     mkdirSync(join(tmpDir, ".claude", "specs", "feat"), { recursive: true });
-    writeFileSync(specFile, Array.from({ length: CLARIFY_THRESHOLD }, () => "NEEDS CLARIFICATION").join("\n"));
+    writeFileSync(specFile, specWithMarkers(CLARIFY_THRESHOLD));
 
     expect(resolveTransition("clarify", mkState({ spec_file: specFile }))).toMatchObject({
       kind: "not-ready",
@@ -378,7 +382,7 @@ describe("phase transitions", () => {
   it("clarify reports markers above threshold", () => {
     const specFile = join(tmpDir, ".claude", "specs", "feat", "spec.md");
     mkdirSync(join(tmpDir, ".claude", "specs", "feat"), { recursive: true });
-    writeFileSync(specFile, Array.from({ length: CLARIFY_THRESHOLD + 1 }, () => "NEEDS CLARIFICATION").join("\n"));
+    writeFileSync(specFile, specWithMarkers(CLARIFY_THRESHOLD + 1));
 
     expect(resolveTransition("clarify", mkState({ spec_file: specFile }))).toMatchObject({
       kind: "not-ready",
@@ -812,11 +816,8 @@ describe("panel agents — advance-phase passthrough (never mutates phase)", () 
     const lockedSpec = join(tmpDir, ".claude", "specs", "locked", "spec.md");
     mkdirSync(join(tmpDir, ".claude", "specs", "initial"), { recursive: true });
     mkdirSync(join(tmpDir, ".claude", "specs", "locked"), { recursive: true });
-    writeFileSync(initialSpec, "resolved spec");
-    writeFileSync(
-      lockedSpec,
-      Array.from({ length: CLARIFY_THRESHOLD + 1 }, () => "NEEDS CLARIFICATION").join("\n"),
-    );
+    writeFileSync(initialSpec, CANONICAL_SPEC);
+    writeFileSync(lockedSpec, specWithMarkers(CLARIFY_THRESHOLD + 1));
     await withPhaseState(
       session,
       mkState({ current_phase: "specify", spec_file: initialSpec }),
@@ -850,7 +851,7 @@ describe("panel agents — advance-phase passthrough (never mutates phase)", () 
     const session = `phase-spec-artifact-race-${process.pid}-${Date.now()}`;
     const specFile = join(tmpDir, ".claude", "specs", "race", "spec.md");
     mkdirSync(join(tmpDir, ".claude", "specs", "race"), { recursive: true });
-    writeFileSync(specFile, "resolved spec");
+    writeFileSync(specFile, CANONICAL_SPEC);
     const initial = mkState({ current_phase: "specify", spec_file: specFile });
     await withPhaseState(session, initial, async () => {
       const update = mutateBeforeLockedUpdate(session, (current) => ({ ...current, current_phase: "architecture" }));

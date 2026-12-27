@@ -121,7 +121,7 @@ export {
 } from "./runtime-seams";
 export { acceptanceSupportModules, type ModuleText } from "./support-modules";
 export { parseAcceptanceContracts, parseAcceptanceExpectation, parseAcceptanceReportFacts } from "./wire";
-export { contractBindingErrors, type ContractBindingTask } from "./binding";
+export { contractBindingErrors, contractDeclarationErrors, contractRosterErrors, type ContractBindingTask } from "./binding";
 export {
   judgeStopCheck,
   renderStopCheckBlock,

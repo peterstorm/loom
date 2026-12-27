@@ -523,13 +523,12 @@ describe("reduceLockedPiPhaseResult", () => {
     const specDir = parseSpecArtifactDirectory(SPEC_ARTIFACT_ROOT);
     if (!specDir.ok) throw new Error(specDir.message);
     const baseDir = "/nonexistent-project";
-    const observation = observePhaseTransition("decompose", state, specDir.value, baseDir);
+    const transition = observePhaseTransition("decompose", state, specDir.value, baseDir, []);
 
     const reduced = reduceLockedPiPhaseResult(
       state,
       { agentType: "decompose-agent", completedPhase: "decompose", now: "2026-10-12T00:00:00.000Z", phaseArtifactBaseDir: baseDir },
-      [],
-      observation,
+      { updates: {}, transition },
     );
 
     expect(reduced.state).toEqual(state);

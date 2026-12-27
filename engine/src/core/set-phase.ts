@@ -43,6 +43,10 @@ export function parseSetPhaseArgs(args: readonly string[]): DomainResult<SetPhas
   return success({ phase, clearArtifact });
 }
 
+/** The Phases a move from `current` to `target` leaves behind as done: none for a loop-back. */
+export const passedPhases = (current: Phase, target: LoopBackPhase): readonly Phase[] =>
+  PHASES.slice(PHASES.indexOf(current), PHASES.indexOf(target));
+
 /** The graph at the requested Phase, without the cleared artifact when one is named. */
 export function applySetPhase(state: TaskGraph, request: SetPhaseRequest, updatedAt: string): TaskGraph {
   const { clearArtifact } = request;

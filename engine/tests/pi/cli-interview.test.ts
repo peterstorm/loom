@@ -20,6 +20,7 @@ import { piProcess, type FakePi } from "../fixtures/fake-pi";
 import { committedRepository, write } from "../fixtures/git-repository";
 import { installCliPrograms, PACKAGE } from "../fixtures/installed-cli-programs";
 import { value } from "../fixtures/parse-result";
+import { CANONICAL_SPEC } from "../fixtures/spec-index-fixture";
 import { graphFixture } from "../fixtures/task-lifecycle";
 
 const { temp, piAgentDir, env } = installCliPrograms("loom-cli-interview-");
@@ -72,7 +73,7 @@ const interview = (backend: CliBackend, calls: readonly FakeCall[], relay: Dialo
   return runInteractiveSubagent({ ...task, cwd: root, packageRoot: PACKAGE, piAgentDir, routing: routedTo(backend), relay, ...more },
     { spawnChild: () => { throw new Error("a Pi child was started"); } });
 };
-const document = (content = "# Spec\n"): FakeCall => ({ does: "write", path: join(root, SPEC), content });
+const document = (content = CANONICAL_SPEC): FakeCall => ({ does: "write", path: join(root, SPEC), content });
 const phase = () => JSON.parse(readFileSync(join(root, ".pi/state/active_task_graph.json"), "utf8")) as { current_phase: string; phase_artifacts: Record<string, string> };
 const never: DialogRelay = async () => { throw new Error("the user was asked"); };
 
@@ -98,9 +99,19 @@ describe.each(CLI_BACKENDS)("an interview on %s", (backend) => {
     expect(progress.at(-1)).toMatchObject({ status: "running", agent: "specify-agent", messages: ["AskUserQuestion", "write"].map((name) => ({ role: "assistant", content: [{ type: "toolCall", name }] })) });
 
     await pi.emit("tool_result", { toolName: "loom_interactive_subagent", toolCallId: "call-1", content: [], details: { results: [result] } }, session());
-    expect(readFileSync(join(root, SPEC), "utf8")).toBe("# Spec\n");
+    expect(readFileSync(join(root, SPEC), "utf8")).toBe(CANONICAL_SPEC);
     expect(phase().current_phase).not.toBe("specify");
     expect(phase().phase_artifacts.specify).toBe(SPEC);
+  });
+
+  it("does not end the phase on a document population would refuse, and tells the parent why (ADR-0202)", async () => {
+    const result = await interview(backend, [document("# Spec\n")], never);
+    // One answer per tool_result handler; settlement's replaces what the parent model reads.
+    const answers = await pi.emit("tool_result", { toolName: "loom_interactive_subagent", toolCallId: "call-1", content: [], details: { results: [result] } }, session());
+    expect(answers.filter((answer) => answer !== undefined)).toEqual([
+      { content: [{ type: "text", text: expect.stringContaining("is not a canonical specification") }], isError: true },
+    ]);
+    expect(phase().current_phase).toBe("specify");
   });
 
   it("waits for the user past the time in which it may be silent, and leaves no desk open", async () => {
