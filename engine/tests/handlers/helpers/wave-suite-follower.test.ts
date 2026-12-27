@@ -4,35 +4,55 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { engineCheckResult, parseCompletionCheckId, type CompletionCheckId } from "../../../src/core/completion-suite";
-import { authorizeWaveCompletionSuite } from "../../../src/core/verification-manifest";
-import { followSuite, type SuiteFollowerPorts } from "../../../src/handlers/helpers/wave-suite-follower";
-import { digest } from "../../fixtures/acceptance-fixtures";
-import { frozenDocument } from "../../fixtures/manifest-documents";
+import { FULL_TIER_LINT_CHECK_ID, engineCheckResult } from "../../../src/core/completion-suite";
+import { parseOrchestrationRunId } from "../../../src/core/orchestration-contract";
+import type { SuiteStep } from "../../../src/core/wave-suite-progress";
+import { followSuite } from "../../../src/handlers/helpers/wave-suite-follower";
 import { value } from "../../fixtures/parse-result";
-import { activeWaveGateFixture } from "../../fixtures/task-lifecycle";
 
 const LINT = "loom:full-tier-lint";
-const lintId = (): CompletionCheckId => value(parseCompletionCheckId(LINT));
+const step = (): SuiteStep => ({ runId: value(parseOrchestrationRunId("run.gate")), checkId: FULL_TIER_LINT_CHECK_ID, position: "1 of 1" });
 
-function followed(ports: SuiteFollowerPorts) {
-  const active = activeWaveGateFixture({ runId: "run.gate", wave: 1, authorityDigest: digest("a") });
-  return followSuite(value(authorizeWaveCompletionSuite(frozenDocument({}), active, digest("b"), null, [])), ports);
+/** A clock that reads each of `times` once, in turn. */
+function clock(...times: readonly string[]) {
+  const left = [...times];
+  return () => Date.parse(left.shift() ?? "the clock was read too often");
 }
 
 describe("following a check", () => {
+  it("tells when it started, when it ended and how long it took", async () => {
+    const lines: string[] = [];
+    const now = clock("2026-12-27T03:11:04.000Z", "2026-12-27T03:21:22.500Z");
+    const { run } = followSuite({ now, writeLine: (line) => { lines.push(line); } });
+    await run(step(), () => 1 as const, (exitCode) => engineCheckResult(FULL_TIER_LINT_CHECK_ID, exitCode).outcome);
+    const check = { runId: "run.gate", check: LINT, position: "1 of 1" };
+    expect(lines.map((line): unknown => JSON.parse(line))).toEqual([
+      { kind: "wave-suite-check-started", at: "2026-12-27T03:11:04.000Z", ...check },
+      { kind: "wave-suite-check-ended", at: "2026-12-27T03:21:22.500Z", ...check, outcome: "exit 1", durationMs: 618_500 },
+    ]);
+  });
+
+  it("tells which run's pass answers a check", () => {
+    const lines: string[] = [];
+    const { reused } = followSuite({ now: clock("2026-12-27T03:11:04.000Z"), writeLine: (line) => { lines.push(line); } });
+    reused(step(), value(parseOrchestrationRunId("run.earlier")));
+    expect(lines.map((line): unknown => JSON.parse(line))).toEqual([
+      { kind: "wave-suite-check-reused", at: "2026-12-27T03:11:04.000Z", runId: "run.gate", check: LINT, position: "1 of 1", reusedFrom: "run.earlier" },
+    ]);
+  });
+
   it("answers what the check answered, though no line can be written", async () => {
     const attempts: string[] = [];
-    const { run } = followed({ now: () => 0, writeLine: (line) => { attempts.push(line); throw new Error("EPIPE"); } });
+    const { run } = followSuite({ now: () => 0, writeLine: (line) => { attempts.push(line); throw new Error("EPIPE"); } });
     const answer = { exitCode: 1 as const };
-    expect(await run(lintId(), () => answer, ({ exitCode }) => engineCheckResult(lintId(), exitCode).outcome)).toBe(answer);
+    expect(await run(step(), () => answer, ({ exitCode }) => engineCheckResult(FULL_TIER_LINT_CHECK_ID, exitCode).outcome)).toBe(answer);
     expect(attempts).toHaveLength(2);
   });
 
   it("leaves a check's own fault to the suite, after telling only that it started", async () => {
     const lines: string[] = [];
-    const { run } = followed({ now: () => 0, writeLine: (line) => { lines.push(line); } });
-    await expect(run(lintId(), () => Promise.reject(new Error("the check broke")), () => ({ kind: "no-outcome", reason: "never" })))
+    const { run } = followSuite({ now: () => 0, writeLine: (line) => { lines.push(line); } });
+    await expect(run(step(), () => Promise.reject(new Error("the check broke")), () => ({ kind: "no-outcome", reason: "cancelled" })))
       .rejects.toThrow("the check broke");
     expect(lines).toEqual([expect.stringContaining("wave-suite-check-started")]);
   });
@@ -46,8 +66,9 @@ describe("production's stderr", () => {
     await new Promise((resolve) => process.stdin.once("data", resolve));
     let refused = 0;
     const writeLine = (line) => { try { STDERR_FOLLOWER.writeLine(line); } catch (cause) { refused += 1; throw cause; } };
-    const { run } = followSuite({ runId: "run.gate", checks: [{ kind: "engine-full-tier-lint", checkId: "${LINT}" }] }, { ...STDERR_FOLLOWER, writeLine });
-    const answer = await run("${LINT}", () => "answered", () => ({ kind: "no-outcome", reason: "none" }));
+    const { run } = followSuite({ ...STDERR_FOLLOWER, writeLine });
+    const step = { runId: "run.gate", checkId: "${LINT}", position: "1 of 1" };
+    const answer = await run(step, () => "answered", () => ({ kind: "no-outcome", reason: "cancelled" }));
     await new Promise((resolve) => setTimeout(resolve, 50));
     console.log(JSON.stringify({ answer, refused }));
     process.exit(0);`;

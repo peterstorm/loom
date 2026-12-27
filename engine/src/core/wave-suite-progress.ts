@@ -1,30 +1,62 @@
 /**
- * What an operator who follows a running completion suite is told of each
- * check (loom#257): one JSON line when it starts, when it ends, and when an
- * earlier pass answers it. The lines tell what the process did, not what the
- * gate decides: that is the action on stdout. Pure.
+ * The order a completion suite runs its checks in, and what an operator who
+ * follows it is told of each (loom#257): one JSON line when it starts, when it
+ * ends, and when an earlier pass answers it. The lines tell what the process
+ * did, not what the gate decides: that is the action on stdout. Pure.
  */
 
 import { match } from "ts-pattern";
-import type { AuthorizedWaveCompletionSuite, CompletionCheckId, CompletionProcessOutcome } from "./completion-suite";
+import {
+  FULL_TIER_LINT_CHECK_ID,
+  ownerCheckOf,
+  type AuthorizedWaveCompletionCheck,
+  type AuthorizedWaveCompletionSuite,
+  type CompletionCheckId,
+  type CompletionProcessOutcome,
+  type OwnerVerificationCheck,
+} from "./completion-suite";
 import type { OrchestrationRunId } from "./orchestration-contract";
 
-/** How a check ended: the outcome its process left, or why the runner has none to tell. */
-export type SuiteCheckEnd = CompletionProcessOutcome | Readonly<{ kind: "no-outcome"; reason: string }>;
+type ProjectCommandCheck = Extract<AuthorizedWaveCompletionCheck, { readonly kind: "project-command" }>;
+
+/** One check of a running suite: its place among those that run, and its time limit when it has one. */
+export type SuiteStep = Readonly<{ runId: OrchestrationRunId; checkId: CompletionCheckId; position: string; timeLimitMs?: number }>;
+export type ProjectStep = SuiteStep & Readonly<{ check: ProjectCommandCheck }>;
+export type OwnerStep = SuiteStep & Readonly<{ check: OwnerVerificationCheck }>;
+
+/** The steps of a suite, in the order they run: the lint, the manifest's checks, then owner verification when it is authorized. */
+export type SuiteSteps = Readonly<{ lint: SuiteStep; projects: readonly ProjectStep[]; owner: OwnerStep | null }>;
+
+export function suiteSteps(suite: AuthorizedWaveCompletionSuite): SuiteSteps {
+  const projects = suite.checks.filter((check): check is ProjectCommandCheck => check.kind === "project-command");
+  const owner = ownerCheckOf(suite);
+  const total = 1 + projects.length + (owner === undefined ? 0 : 1);
+  const step = (checkId: CompletionCheckId, place: number): SuiteStep => ({ runId: suite.runId, checkId, position: `${place} of ${total}` });
+  return {
+    lint: step(FULL_TIER_LINT_CHECK_ID, 1),
+    projects: projects.map((check, index) => ({ ...step(check.checkId, index + 2), timeLimitMs: check.timeoutMs, check })),
+    owner: owner === undefined ? null : { ...step(owner.checkId, total), check: owner },
+  };
+}
+
+/** Why the runner has no outcome to tell of a check: the kinds of its failure. */
+export type NoOutcomeReason =
+  | "invalid-runner-authority"
+  | "path-rejected"
+  | "report-reset-failed"
+  | "containment-unsupported"
+  | "cancelled"
+  | "memory-exhausted"
+  | "process-tree-survived"
+  | "termination-unconfirmed";
+
+/** How a check ended: the outcome its process left, or why there is none. */
+export type SuiteCheckEnd = CompletionProcessOutcome | Readonly<{ kind: "no-outcome"; reason: NoOutcomeReason }>;
 
 export type SuiteProgress =
   | Readonly<{ kind: "wave-suite-check-started" }>
   | Readonly<{ kind: "wave-suite-check-ended"; end: SuiteCheckEnd; durationMs: number }>
   | Readonly<{ kind: "wave-suite-check-reused"; reusedFrom: OrchestrationRunId }>;
-
-/** The parts of a suite its lines are written from. */
-export type FollowedSuite = Pick<AuthorizedWaveCompletionSuite, "runId" | "checks">;
-
-/** The suite's checks in the order they run: owner verification comes last. */
-const runOrder = ({ checks }: FollowedSuite) => [
-  ...checks.filter(({ kind }) => kind !== "engine-owner-verification"),
-  ...checks.filter(({ kind }) => kind === "engine-owner-verification"),
-];
 
 function endText(end: SuiteCheckEnd): string {
   if (end.kind === "no-outcome") return `undecided: ${end.reason}`;
@@ -36,23 +68,13 @@ function endText(end: SuiteCheckEnd): string {
   return `exit ${end.exitCode}${kind === "missing" || kind === "unreadable" ? `, report ${kind}` : ""}`;
 }
 
-/** The line that says what became of `checkId` at `atMs` (epoch milliseconds), without its newline. */
-export function suiteProgressLine(suite: FollowedSuite, checkId: CompletionCheckId, progress: SuiteProgress, atMs: number): string {
-  const order = runOrder(suite);
-  const index = order.findIndex((candidate) => candidate.checkId === checkId);
-  const check = order[index];
+/** The line that says what became of a step at `atMs` (epoch milliseconds), without its newline. Total for any time a clock reads. */
+export function suiteProgressLine({ runId, checkId, position, timeLimitMs }: SuiteStep, progress: SuiteProgress, atMs: number): string {
   const details = match(progress)
     // JSON leaves an undefined limit out: the engine's own checks have none.
-    .with({ kind: "wave-suite-check-started" }, () => ({ timeLimitMs: check?.kind === "project-command" ? check.timeoutMs : undefined }))
+    .with({ kind: "wave-suite-check-started" }, () => ({ timeLimitMs }))
     .with({ kind: "wave-suite-check-ended" }, ({ end, durationMs }) => ({ outcome: endText(end), durationMs }))
     .with({ kind: "wave-suite-check-reused" }, ({ reusedFrom }) => ({ reusedFrom }))
     .exhaustive();
-  return JSON.stringify({
-    kind: progress.kind,
-    at: new Date(atMs).toISOString(),
-    runId: suite.runId,
-    check: checkId,
-    position: `${index + 1} of ${order.length}`,
-    ...details,
-  });
+  return JSON.stringify({ kind: progress.kind, at: new Date(atMs).toISOString(), runId, check: checkId, position, ...details });
 }

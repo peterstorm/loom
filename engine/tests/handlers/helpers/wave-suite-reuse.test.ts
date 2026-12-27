@@ -131,7 +131,9 @@ async function suite(repo: Repository, runId: string, { exits = {}, unrunnable, 
   const handle = await gate(repo, runId);
   const lines: string[] = [];
   // Each reading of the clock is a second after the last.
-  const followerPorts = { now: () => 1000 * (lines.length + 1), writeLine: (line: string) => { lines.push(line); } };
+  let seconds = 0;
+  const now = () => { seconds += 1; return 1000 * seconds; };
+  const followerPorts = { now, writeLine: (line: string) => { lines.push(line); } };
   const before = manifestedGraphFixture(repo.manager.load());
   const wave = present("the Wave", before.current_wave);
   const result = await ensureWaveCompletionSuite({
@@ -457,6 +459,30 @@ describe("the progress of a running suite", () => {
     ]);
     // A replayed result runs nothing, so there is nothing to follow.
     expect((await suite(repo, "run.second")).progress).toEqual([]);
+  });
+
+  it("counts up as the checks run, also for one whose id sorts before the lint's", async () => {
+    const { ran, progress } = await suite(repository(frozenDocument({ checks: [checkOf("build", {}), checkOf("project:plain", {})] })), "run.first");
+    expect(ran).toEqual(["build", "project:plain"]);
+    expect(progress).toEqual([
+      ...LINTED,
+      started("build", "2 of 3"), ended("build", "2 of 3", "exit 0"),
+      started("project:plain", "3 of 3"), ended("project:plain", "3 of 3", "exit 0"),
+    ]);
+  });
+
+  it.each([
+    ["finds a violation", "source.ts", "exit 1", "no-console-log"],
+    ["cannot run", "../outside.ts", "undecided: spawn-failed", "ENGINE ERROR"],
+  ])("tells how the lint ended when it %s, and the gate says why", async (_what, modified, outcome, why) => {
+    const repo = repository();
+    repo.write("source.ts", "console.log(\"debug\");\n");
+    await repo.manager.update((graph) => ({ ...graph, tasks: graph.tasks.map((task) => ({ ...task, files_modified: [modified] })) }));
+    const { progress, result } = await suite(repo, "run.first");
+    expect(progress.slice(0, 2)).toEqual([started(LINT, "1 of 3", {}), ended(LINT, "1 of 3", outcome)]);
+    expect(result).toMatchObject({ ok: false, error: { diagnostic: {
+      checkIds: [LINT], message: expect.stringMatching(new RegExp(`\nloom:full-tier-lint: .*WAVE-GATE LINT[^]*${why}`, "u")),
+    } } });
   });
 
   it("ends with the check that could not be run", async () => {

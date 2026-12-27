@@ -87,14 +87,15 @@ describe("guard-state-file — edge cases", () => {
     expect(guardDecision("")).toBe("allow");
   });
 
-  it("allows the call /wave-gate recommends, and reading its progress, and still guards the runs root", () => {
+  it("allows the calls /wave-gate recommends, and reading their progress, and still guards the State File", () => {
     const runbook = readFileSync(join(import.meta.dirname, "../../../../commands/wave-gate.md"), "utf-8");
-    const recommended = [...runbook.matchAll(/^```bash\n([^`]*\.progress\.jsonl"\n)```$/gmu)].map(([, command = ""]) => command);
-    expect(recommended).toHaveLength(1);
-    expect(recommended.map(guardDecision)).toEqual(["allow"]);
-    expect(guardDecision('tail -n 5 "/tmp/run-7.progress.jsonl"')).toBe("allow");
-    const intoTheState = recommended.map((command) => command.replaceAll("/tmp/<same-run-id>.action.json", ".claude/state/active_task_graph.json"));
-    expect(intoTheState.map(guardDecision)).toEqual(["block"]);
+    const recommended = [...runbook.matchAll(/^```bash\n(mktemp -d\n|[^`]*\/progress\.jsonl"\n)```$/gmu)].map(([, command = ""]) => command);
+    expect(recommended).toEqual(["mktemp -d\n", expect.stringContaining(' > "<output-dir>/action.json" 2> "<output-dir>/progress.jsonl"')]);
+    const inPlace = recommended.map((command) => command.replaceAll("<output-dir>", "/tmp/tmp.Xk3v9QmWcZ"));
+    expect(inPlace.map(guardDecision)).toEqual(["allow", "allow"]);
+    expect(guardDecision('tail -n 5 "/tmp/tmp.Xk3v9QmWcZ/progress.jsonl"')).toBe("allow");
+    const intoTheState = recommended.map((command) => command.replaceAll("<output-dir>/action.json", ".claude/state/active_task_graph.json"));
+    expect(intoTheState.map(guardDecision)).toEqual(["allow", "block"]);
   });
 
   it("whitelisted helpers bypass guard even with write patterns", () => {
