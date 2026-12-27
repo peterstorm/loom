@@ -28,6 +28,7 @@ import {
   stripEnvPrefix,
   type SegmentOp,
 } from "../core/shell-command";
+import { plainReading } from "../core/shell-line-lexer";
 import { scanSubstitutions } from "../core/shell-substitution";
 import { headBase, resolvedInterpreter, shellWords, unquote } from "../core/shell-command-head";
 import { inlinePrograms, SH_FAMILY_HEADS } from "../core/shell-inline-program";
@@ -120,8 +121,25 @@ export interface ClassifiedTestCommand {
  * do not count toward positions (a trailing `;` or comment does not demote
  * the test to "not last"); an env-assignment-only segment (`FOO=1`) IS a
  * command — the shell's exit would be the assignment's, not the test's.
+ *
+ * A test run counts only when the command as written and its plain spelling
+ * (ADR-0179) show one in the same place: `npx vitest run # it's` and then `true`
+ * is a sole test to a reader who takes the apostrophe for a quote.
  */
 export function classifyTestCommandDetailed(command: string): ClassifiedTestCommand | null {
+  const plain = plainReading(command);
+  const written = plain.kind === "readable" ? classifyReading(command) : null;
+  if (written === null || plain.text === command) return written;
+  const respelled = classifyReading(plain.text);
+  return respelled !== null && samePlace(written, respelled) ? written : null;
+}
+
+/** Does the exit of the line say the same of both tests? */
+const samePlace = (a: ClassifiedTestCommand, b: ClassifiedTestCommand): boolean =>
+  a.isSole === b.isSole && a.isLast === b.isLast && a.opBefore === b.opBefore && a.opAfter === b.opAfter && a.isBackgrounded === b.isBackgrounded;
+
+/** The test that one spelling of a line runs, placed among the commands that spelling shows. */
+function classifyReading(command: string): ClassifiedTestCommand | null {
   const raw = splitCommandSegmentsWithOps(command);
   // The splitter does not know substitutions: a separator inside `$(…)` or
   // `<(…)` splits the line into "segments" bash never runs at top level, so
