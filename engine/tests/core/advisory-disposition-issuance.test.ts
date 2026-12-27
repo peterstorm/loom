@@ -59,11 +59,11 @@ const registration: RegisteredWaveGateProgram = {
 /** The registration as batch preparation reads it: its Wave proven present. */
 const preparing: WaveReviewRegistrationAuthority = { ...registration, input: { wave: 1 } };
 
-function projectWithPlan(): string {
+function projectWithPlan(plan = "# Plan: dispositions\n"): string {
   const root = canonicalTempDir("loom-disposition-issuance-");
   cleanup.push(root);
   mkdirSync(join(root, ".claude", "plans"), { recursive: true });
-  writeFileSync(join(root, PLAN_FILE), "# Plan: dispositions\n");
+  writeFileSync(join(root, PLAN_FILE), plan);
   return root;
 }
 
@@ -139,6 +139,17 @@ describe("issuance over advisory dispositions", () => {
       .toMatchObject({ dispositions_seen: 2 });
   });
 
+  it("seals the installed run to the plan its packets name, and to null when the Wave has none (ADR-0091)", () => {
+    expect(issue(graphOf(), "v1").installed.tasks[0]!.review_run)
+      .toHaveProperty("plan_digest", documentsOf(projectWithPlan()).authority.plan.contentDigest);
+    const planless = graphOf({ plan_file: null });
+    const documents = observeWaveSpecCheckDocuments({ specFile: null, planFile: null, projectBoundary: { kind: "state-layout", root: projectWithPlan() } });
+    const installed = installWaveReviewRunsTransition(planless, { registration, workspaces: [workspaceOf("v1")], specCheckObservation: documents,
+      batch: value(prepareWaveReviewBatch(RUN_ID, preparing, planless, 1, [workspaceOf("v1")], documents)) });
+    if (!installed.ok) throw new Error(installed.error.message);
+    expect(installed.value.tasks[0]!.review_run).toHaveProperty("plan_digest", null);
+  });
+
   it("gives every reviewer packet the decided-advisories section only when a decision concerns the Task", () => {
     const sections = (batch: WaveRequestBatch): readonly (string | null)[] => batch.packets.flatMap((packet) => {
       const context = readWaveReviewContext([packet], packet.digest);
@@ -187,7 +198,7 @@ describe("a restart over a dismissed advisory carries the accepted slots (ADR-00
     expect(run.prior_finding_ids).toEqual([CRITICAL.id]);
 
     const prepared = prepareExhaustedWaveGateRestart(exhausted, RUN_ID, current, "run.replacement", "/runs",
-      new Set([captureKey(slotId, 2)]), { workspaces: [workspaceOf("v1")], issuedRosters: new Map() });
+      new Set([captureKey(slotId, 2)]), { workspaces: [workspaceOf("v1")], plan: documentsOf(projectWithPlan()).authority.plan, issuedRosters: new Map() });
     if (!prepared.ok) throw new Error(prepared.message);
     const accepted = run.expected_agents.filter((agent) => agent !== exhaustedAgent);
     expect(prepared.value.notCarried).toEqual([]);
@@ -202,6 +213,11 @@ describe("a restart over a dismissed advisory carries the accepted slots (ADR-00
       registration: replacement, batch, workspaces: [workspaceOf("v1")], specCheckObservation: documentsOf(root),
     });
     if (!rebuilt.ok) throw new Error(rebuilt.error.message);
+    // A plan edited after the restart planned the carry: the install refuses the carried slots, naming it.
+    const edited = documentsOf(projectWithPlan("# Plan: edited\n"));
+    const refused = installWaveReviewRunsTransition(prepared.value.graph, { registration: replacement, workspaces: [workspaceOf("v1")], specCheckObservation: edited,
+      batch: value(prepareWaveReviewBatch(replacementId, { ...replacement, input: { wave: 1 } }, prepared.value.graph, 1, [workspaceOf("v1")], edited)) });
+    expect(refused.ok ? "installed" : refused.error.message).toContain(`the plan ${PLAN_FILE} changed since its review`);
     const rebuiltRun = rebuilt.value.tasks[0]!.review_run!;
     expect(rebuiltRun.prior_finding_ids).toEqual(run.prior_finding_ids);
     expect(rebuiltRun.slot_authority!.filter(({ carried_from }) => carried_from !== undefined).map(({ agent }) => agent))

@@ -500,8 +500,9 @@ export function derivedWaveTaskReview(graph: TaskGraph, schemaVersion: 1 | 2, ta
  * contract surfaces its packets carry with the plan file they cite, the
  * settled-types notice, and the reviewed workspace scope and head the frozen
  * source is read from. The notice is left out while there is none, so an
- * acceptance sealed before it existed keeps its digest (ADR-0169). The
- * install records it on the Review Run, and an acceptance seals it with its
+ * acceptance sealed before it existed keeps its digest (ADR-0169). Of the plan
+ * it covers the path only: the digest of the plan's bytes is sealed beside
+ * this one (`ReviewSeal`), so a refusal can name the plan. The install records it on the Review Run, and an acceptance seals it with its
  * Findings (`acceptedSubjectDigest`); a carry is admissible only while it is
  * unchanged. `review` is the Task's `derivedWaveTaskReview`, the derivation
  * its packets are built from.

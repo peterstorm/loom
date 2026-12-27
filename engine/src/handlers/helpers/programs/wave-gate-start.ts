@@ -10,7 +10,8 @@ import { REVIEWER_PROTOCOL_V6 } from '../../../core/reviewer-contract';
 import { observeSettledConformance } from '../../../orchestration/settled-conformance-observation';
 import { openRunDirectory, parseRunDirectoryReference, type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { admitWaveGateRegistration, successionPredecessorOf } from '../../../core/wave-gate-registration';
-import { TASK_GRAPH_PATH } from '../../../config';
+import { observeWavePlan } from '../../../orchestration/wave-spec-check-documents';
+import { observeTaskGraphProjectBoundary, TASK_GRAPH_PATH } from '../../../config';
 import { parseActiveWaveGateRegistration, registerActiveWaveGate, StateManager } from '../../../state-manager';
 import { settledConformanceProblem } from '../../../core/settled-claimants';
 import { deriveWaveStartReadiness } from '../../../core/wave-gate-checks';
@@ -36,7 +37,7 @@ import { runFullTierWaveLint } from '../lint-wave-gate';
 import { preflightWaveGateRuntimeSeams } from '../wave-completion-suite';
 import { failed, type FacadeDriveResult } from './program-result';
 import { parseRegisteredFacadeProgram } from './registration';
-import { reportUncaughtWaveGateFailure, waveBlocked } from './wave-gate-outcome';
+import { reportNotCarried, reportUncaughtWaveGateFailure, waveBlocked } from './wave-gate-outcome';
 import { resumeWaveGateFacade } from './wave-gate';
 
 /** A Wave Gate start that passed its preflight against one TaskGraph snapshot.
@@ -85,8 +86,9 @@ function loadPredecessorRegistration(
 
 /**
  * What a fresh start carries from the retired run it succeeds (ADR-0091):
- * the shell loads the predecessor's registration and the reviewed workspaces,
- * and the pure `planSuccessorCarry` decides. Nothing is planned for
+ * the shell loads the predecessor's registration, the reviewed workspaces and
+ * the plan's current bytes, and the pure `planSuccessorCarry` decides. Refused
+ * when the plan cannot be read. Nothing is planned, and no plan is read, for
  * `--fresh-review`, nor for a Wave with no retired run to succeed.
  */
 function successorCarryOf(
@@ -95,19 +97,22 @@ function successorCarryOf(
   taskIds: readonly string[],
   runsRoot: string,
   options: WaveGateStartOptions,
-): Readonly<{ succession?: WaveGateSuccessionAudit }> & Pick<PreparedWaveGateStart, "notCarried"> {
+): DomainResult<Readonly<{ succession?: WaveGateSuccessionAudit }> & Pick<PreparedWaveGateStart, "notCarried">, string> {
   const predecessor = options.freshReview ? null : successionPredecessorOf(graph, wave);
-  if (predecessor === null) return { notCarried: [] };
+  if (predecessor === null) return { ok: true, value: { notCarried: [] } };
+  const plan = observeWavePlan(graph.plan_file, observeTaskGraphProjectBoundary(TASK_GRAPH_PATH));
+  if (!plan.ok) return plan;
   const reviewed = waveReviewView(graph.tasks.filter(({ id }) => taskIds.includes(id))).reviewed;
-  const plan = planSuccessorCarry({
+  const { succession, notCarried } = planSuccessorCarry({
     graph,
     taskIds,
     protocol: REVIEWER_PROTOCOL_V6,
     predecessor,
     previous: loadPredecessorRegistration(runsRoot, predecessor),
     workspaces: observeReviewedWorkspace(reviewed),
+    plan: plan.value,
   });
-  return { ...(plan.succession === undefined ? {} : { succession: plan.succession }), notCarried: plan.notCarried };
+  return { ok: true, value: { ...(succession === undefined ? {} : { succession }), notCarried } };
 }
 
 /**
@@ -169,9 +174,10 @@ function preflightCode(graph: TaskGraph, wave: number, waveTasks: readonly Task[
  * completed Wave, a mismatched abandoned successor), unmet start prerequisites
  * (executing Tasks, implementation proof, test evidence, new tests), a graph
  * without a frozen Verification Manifest, full-tier lint, a runtime-seam
- * check the gate's completion would refuse (ADR-0140), and settled code that
- * breaks a contract revised since (ADR-0197). Every one of these
- * used to surface only after registration, leaving a run to abandon.
+ * check the gate's completion would refuse (ADR-0140), settled code that
+ * breaks a contract revised since (ADR-0197), and a plan its carry cannot
+ * read. Every one of these used to surface only after registration, leaving a
+ * run to abandon.
  *
  * It also plans the start's Successor Carry from the same snapshot, so the
  * registration freezes it; the locked install re-checks its provenance.
@@ -212,7 +218,9 @@ export function prepareWaveGateFacadeStart(
     if (!manifested.ok) return { ok: false, message: manifested.error };
     const code = preflightCode(graph, wave, waveTasks);
     if (!code.ok) return { ok: false, message: code.error };
-    const { succession, notCarried } = successorCarryOf(graph, wave, taskIds, destination.value.runsRoot, options);
+    const carry = successorCarryOf(graph, wave, taskIds, destination.value.runsRoot, options);
+    if (!carry.ok) return { ok: false, message: `wave ${wave} cannot start its Wave Gate: ${carry.error}` };
+    const { succession, notCarried } = carry.value;
     const rosters = reviewRolesOf(graph, taskIds, destination.value.runsRoot, succession, options);
     const narrowedReviews = narrowedReviewsOf(rosters);
     const fresh = {
@@ -242,17 +250,6 @@ function realRunsRoot(runsRoot: string): string {
   } catch {
     return runsRoot;
   }
-}
-
-/**
- * Name each reviewed Task the start issues in full although it succeeds a
- * retired run, and why its accepted review did not carry, as one JSON line on
- * the start's diagnostic output. The reasons are the start's result, never
- * part of the registration.
- */
-function reportNotCarried(runId: string, notCarried: readonly TaskNotCarried[]): void {
-  if (notCarried.length === 0) return;
-  process.stderr.write(`${JSON.stringify({ kind: "wave-gate-start-not-carried", runId, notCarried })}\n`);
 }
 
 /**
@@ -303,7 +300,7 @@ export async function startWaveGateFacade(
     const stored = await handle.registerProgram(registration);
     if (!stored.ok) return failed(stored.error.message);
     await registerActiveWaveGate(manager, active.value, registration);
-    reportNotCarried(handle.runId, prepared.notCarried);
+    reportNotCarried("start", handle.runId, prepared.notCarried);
     reportRosters(handle.runId, prepared.rosters);
     reportSeamDeferrals(handle.runId, prepared.seamDeferrals);
     return resumeWaveGateFacade(handle, registration);

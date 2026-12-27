@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, relative, resolve } from "node:path";
-import { parseArtifactDigest } from "../core/orchestration-contract";
+import { parseArtifactDigest, type DomainResult } from "../core/orchestration-contract";
 import type { TaskGraphProjectBoundary } from "../config";
 import type { SpecIndexAvailability, WaveSpecCheckObservation } from "../core/wave-review-authority";
 import { projectSpecBytes } from "./spec-index-observation";
@@ -59,6 +59,22 @@ function observeDocument(path: string | null, projectBoundary: TaskGraphProjectB
     authority: Object.freeze({ path, contentDigest: digest.value }),
     bytes,
   });
+}
+
+/**
+ * The Wave's plan as it stands now, or why it cannot be read: what a carry is
+ * planned against, before the run's own batch observes its documents. Only the
+ * plan, so an unreadable spec stays the batch's refusal.
+ */
+export function observeWavePlan(
+  planFile: string | null,
+  projectBoundary: TaskGraphProjectBoundary,
+): DomainResult<WaveSpecCheckDocumentAuthority, string> {
+  try {
+    return { ok: true, value: observeDocument(planFile, projectBoundary).authority };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /** Project the observed spec bytes, never a second read of the same path. */

@@ -29,7 +29,7 @@ import {
   type Phase,
 } from "./types";
 import { repeatedRetiredRun } from "./core/retired-wave-review-runs";
-import { parseSealedSubjectDigest } from "./core/review-subject";
+import { parseReviewSeal, parseSealedSubjectDigest } from "./core/review-subject";
 import { parseReviewNarrowing } from "./core/review-narrowing";
 import {
   findingIdCollisionError,
@@ -2532,16 +2532,15 @@ type StoredAcceptance =
   | Readonly<{ kind: "basis" }>;
 
 const ACCEPTANCE_REQUIRED_FIELDS = ["generation", "packet_id", "head_sha", "scope"] as const;
-const ACCEPTANCE_OPTIONAL_FIELDS = ["run_id", "authority_digest", "reviewer_protocol", "subject_digest", "narrowing"] as const;
+const ACCEPTANCE_OPTIONAL_FIELDS = ["run_id", "authority_digest", "reviewer_protocol", "subject_digest", "plan_digest", "narrowing"] as const;
 
 /**
  * The one rule for a stored review acceptance, under `prefix` and wire name
  * `field`: an exact field set, a supported descriptor with complete run
  * authority on a current one, a canonical sorted unique non-empty scope, and
- * the sealed Subject Digest (ADR-0091) and narrowing (ADR-0094) only on a
- * current one. `stored` says what else the record must agree with. The
- * acceptance is rebuilt from its parsed fields: legacy, or current with its
- * descriptor.
+ * the review seal (ADR-0091) and narrowing (ADR-0094) only on a current one.
+ * `stored` says what else the record must agree with. The acceptance is rebuilt
+ * from its parsed fields: legacy, or current with its descriptor.
  */
 function parseStoredAcceptance(
   raw: unknown,
@@ -2559,8 +2558,8 @@ function parseStoredAcceptance(
   if (descriptor !== null && (!descriptor.ok || raw.run_id === undefined || raw.authority_digest === undefined)) {
     return unsupportedCurrent;
   }
-  const subjectDigest = Object.hasOwn(raw, "subject_digest") ? (current ? parseSealedSubjectDigest(raw.subject_digest) : null) : undefined;
-  if (subjectDigest === null) return parseErr(`${prefix}: ${field}.subject_digest must be a SHA-256 digest on a current acceptance`);
+  const seal = parseReviewSeal(raw, current, parseSealedSubjectDigest);
+  if (!seal.ok) return parseErr(`${prefix}: ${field}.${seal.error} on a current acceptance`);
   const narrowing = Object.hasOwn(raw, "narrowing") ? (current ? parseReviewNarrowing(raw.narrowing) : null) : undefined;
   if (narrowing === null) return parseErr(`${prefix}: ${field}.narrowing must be a narrowing record on a current acceptance`);
   const fields = Object.keys(raw).sort();
@@ -2586,7 +2585,7 @@ function parseStoredAcceptance(
       ...base,
       ...run.value,
       reviewer_protocol: descriptor.value,
-      ...present("subject_digest", subjectDigest),
+      ...seal.value,
       ...present("narrowing", narrowing),
     })
     : unsupportedCurrent;

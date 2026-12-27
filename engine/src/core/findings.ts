@@ -63,7 +63,7 @@ import {
   REVIEWER_PAYLOAD_LIMITS, evidenceVersionOf, reviewerDraftV2Schema, reviewerDraftV6Schema, reviewerPayloadV2Schema, parseWaveReviewerProtocolDescriptor,
   type EvidenceVersion,
 } from "./reviewer-contract";
-import { acceptedSubjectDigest, parseSubjectDigest } from "./review-subject";
+import { acceptedReviewSeal, parseReviewSeal, parseSubjectDigest } from "./review-subject";
 import { parseDispositionCount } from "./disposition-count";
 import { narrowingOf, narrowsRoster, parseReviewNarrowing, parseRoles } from "./review-narrowing";
 import {
@@ -72,10 +72,10 @@ import {
 } from "./prior-assessment-ledger";
 
 // The Finding/ReviewRun/Refutation SHAPES live in ./findings-shape — a leaf
-// volume of this concept (it imports only ./reviewer-contract), so the
-// schema-root Task fields in types.ts can bind the vocabulary without a
-// cycle: types.ts → findings-shape stays one-way, while this behaviour volume
-// keeps its type-only Task/ReviewStatus edge to types.ts. This module owns
+// volume of this concept (it imports only ./reviewer-contract and the shared
+// kernel's digest brand), so the schema-root Task fields in types.ts can bind
+// the vocabulary without a cycle: types.ts → findings-shape stays one-way,
+// while this behaviour volume keeps its type-only Task/ReviewStatus edge to types.ts. This module owns
 // the concept and re-exports the whole shape surface, so "where findings come
 // from" stays one answer and every existing import site keeps working.
 import { FINDING_SEVERITIES } from "./findings-shape";
@@ -1025,9 +1025,8 @@ export function reviewRunError(
   }
   /** What this run's evidence and drafts are stored under; undefined on a historical run. */
   const evidenceVersion = descriptor.ok ? evidenceVersionOf(descriptor.value) : undefined;
-  if (Object.hasOwn(run, "subject_digest") && (!current || parseSubjectDigest(run.subject_digest) === null)) {
-    return `${label}.subject_digest must be a lowercase SHA-256 digest on a current review`;
-  }
+  const seal = parseReviewSeal(run, current, parseSubjectDigest);
+  if (!seal.ok) return `${label}.${seal.error} on a current review`;
   if (Object.hasOwn(run, "dispositions_seen") && (!current || parseDispositionCount(run.dispositions_seen) === null)) {
     return `${label}.dispositions_seen must be a positive integer on a current review`;
   }
@@ -1855,11 +1854,12 @@ function finalizeReviewRun(task: Task, run: ReviewRun): Task {
     resolved,
     true,
   );
-  // The acceptance seals the run's Subject Digest with the Findings it leaves
-  // (ADR-0091), so a later Successor Carry can prove neither changed.
-  const subject = run.reviewer_protocol === undefined || run.subject_digest === undefined
-    ? {}
-    : { subject_digest: acceptedSubjectDigest(run.subject_digest, { findings: active, refuted_findings: task.refuted_findings }) };
+  // The acceptance seals the run's Subject Digest with the Findings it leaves,
+  // and keeps its plan digest (ADR-0091), so a later carry can prove none changed.
+  const current = run.reviewer_protocol === undefined ? {} : {
+    reviewer_protocol: run.reviewer_protocol,
+    ...acceptedReviewSeal(run, { findings: active, refuted_findings: task.refuted_findings }),
+  };
   // A narrowed run's acceptance says so (ADR-0094), so no later run reads it as a whole-roster review.
   const narrowing = narrowingOf(run);
   // A new acceptance is the Task's Review Basis from now on; the basis a
@@ -1880,8 +1880,7 @@ function finalizeReviewRun(task: Task, run: ReviewRun): Task {
         scope: run.workspace_scope,
         run_id: run.wave_gate_run_id,
         authority_digest: run.wave_gate_authority_digest,
-        ...(run.reviewer_protocol === undefined ? {} : { reviewer_protocol: run.reviewer_protocol }),
-        ...subject,
+        ...current,
         ...(narrowing === undefined ? {} : { narrowing }),
       },
     }),

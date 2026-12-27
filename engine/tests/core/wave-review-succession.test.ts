@@ -39,21 +39,27 @@ import {
 import { parseWaveGateSuccessionAudit } from "../../src/core/wave-review-carry-audit";
 import {
   carriedAcceptanceProblem,
+  describeNotCarried,
   planSuccessorCarry,
   waveAcceptanceProblem,
   type CarryDrift,
   type SuccessorCarryInput,
 } from "../../src/core/wave-review-carry";
 import { parseTaskGraph } from "../../src/state-file-wire";
-import type { RetiredWaveReviewRun, Task, TaskCommonMetadata, TaskGraph } from "../../src/types";
+import type { RetiredWaveReviewRun, Task, TaskCommonMetadata, TaskGraph, WaveSpecCheckDocumentAuthority } from "../../src/types";
 import { contract, contractRevision, frozenPaths, surface } from "../fixtures/contract-status-fixtures";
 import { findingFixture } from "../fixtures/finding";
 import { ownerObligation } from "../fixtures/owner-obligation";
 import { activeWaveGateFixture, graphFixture, satisfiedProof, taskFixture } from "../fixtures/task-lifecycle";
 import { value } from "../fixtures/parse-result";
 import { withOrigin } from "../fixtures/wave-gate-origin";
+import { NO_WAVE_PLAN, wavePlan } from "../fixtures/wave-plan";
 
 const V4 = WAVE_REVIEWER_PROTOCOL_V4;
+const PLAN = wavePlan("/plan.md");
+/** The plan `graph` names, holding the bytes every review read; none when it names none. */
+const planOf = (graph: TaskGraph): WaveSpecCheckDocumentAuthority =>
+  graph.plan_file === null ? NO_WAVE_PLAN : { ...PLAN, path: graph.plan_file };
 const ROSTER = BASE_WAVE_REVIEW_AGENTS;
 const DIGEST_A = "a".repeat(64);
 const PACKET = "1".repeat(64);
@@ -78,7 +84,8 @@ const implemented = (id: string, extra: Partial<TaskCommonMetadata> = {}): Task 
 
 /**
  * The acceptance a run recorded of `task` as `graph` presented it: the Subject
- * Digest of its packets, sealed with the Findings the acceptance left.
+ * Digest of its packets, sealed with the Findings the acceptance left, beside
+ * the digest of the plan they named.
  */
 function sealedAcceptance(graph: TaskGraph, task: Task, runId = "run.previous", authorityDigest = DIGEST_A): CurrentAcceptedReviewAuthority {
   const bytes = observe(task);
@@ -88,6 +95,7 @@ function sealedAcceptance(graph: TaskGraph, task: Task, runId = "run.previous", 
     generation: task.review_generation ?? 0, packet_id: PACKET, head_sha: bytes.headSha, scope: bytes.scope,
     run_id: runId, authority_digest: authorityDigest, reviewer_protocol: V4,
     subject_digest: acceptedSubjectDigest(waveTaskSubjectDigest(graph, task, review, V4, bytes), task),
+    plan_digest: planOf(graph).contentDigest,
   };
 }
 
@@ -96,6 +104,7 @@ function retiredWave(seed: Readonly<{ t1?: Partial<TaskCommonMetadata>; graph?: 
   const unsealed: TaskGraph = {
     ...graphFixture(["T1", "T2", "T3", "T4", "T5", "T6"].map((id) => implemented(id, id === "T1" ? seed.t1 : {}))),
     spec_trace_version: 2,
+    plan_file: PLAN.path,
     ...seed.graph,
   };
   return {
@@ -121,6 +130,7 @@ function succeed(graph: TaskGraph, overrides: Partial<SuccessorCarryInput> = {})
     predecessor: PREVIOUS,
     previous: { ok: true, value: previousRegistration() },
     workspaces: graph.tasks.map((task) => observe(task)),
+    plan: planOf(graph),
     ...overrides,
   });
 }
@@ -166,7 +176,7 @@ describe("a fresh start carries every unchanged Task's accepted review from the 
 
   it("an acceptance recorded before the Subject Digest is reviewed in full once, with a typed reason", () => {
     const graph = withTask(retiredWave(), "T1", (task) => {
-      const { subject_digest: _legacy, ...accepted } = task.accepted_review_authority as CurrentAcceptedReviewAuthority;
+      const { subject_digest: _subject, plan_digest: _plan, ...accepted } = task.accepted_review_authority as CurrentAcceptedReviewAuthority;
       return { ...task, accepted_review_authority: accepted };
     });
     expect(succeed(graph).notCarried).toEqual([{ taskId: "T1", reason: { kind: "legacy-acceptance" } }]);
@@ -230,7 +240,7 @@ describe("the Subject Digest: an unchanged subject carries, and any single chang
     // The reviewed scope is file_list ∪ files_modified, so emptying either one alone keeps the scope and bytes.
     { name: "declared files", drift: ["subject"], apply: onT1({ file_list: [] }) },
     { name: "modified files", drift: ["subject"], apply: onT1({ files_modified: [] }) },
-    // The packets cite the plan file, so moving it changes every Task's subject.
+    // The packets cite the plan file, so moving it changes every Task's subject, whatever its bytes.
     { name: "plan file", drift: ["subject"], apply: (graph) => ({ ...graph, plan_file: "/plans/other.md" }), waveWide: true },
     // The roster the Subject Digest binds now has the architecture reviewer.
     { name: "owner map", drift: ["subject"], apply: (graph) => ({ ...graph, owner_obligations: [ownerObligation({
@@ -266,6 +276,51 @@ describe("the Subject Digest: an unchanged subject carries, and any single chang
     const refuted = withTask(accepted, "T1", (task) => ({ ...task, findings: [], critical_findings: [], review_status: "passed",
       refuted_findings: [{ finding: critical, refutations: [{ lens: "reachability", reason: "unreachable" }] }] }));
     expect(carriedIds(refuted)).toContain("T1");
+  });
+});
+
+describe("an acceptance carries only onto the plan bytes its review read (loom#237)", () => {
+  const TASK_IDS = ["T1", "T2", "T3", "T4", "T5", "T6"];
+  const edited = wavePlan("/plan.md", "# Plan, edited\n");
+  const unsealedPlan = (graph: TaskGraph, id: string): TaskGraph => withTask(graph, id, (task) => {
+    const { plan_digest: _plan, ...accepted } = task.accepted_review_authority as CurrentAcceptedReviewAuthority;
+    return { ...task, accepted_review_authority: accepted } as Task;
+  });
+
+  it("an edit under a stable path stops every Task of the Wave, each naming the plan", () => {
+    const plan = succeed(retiredWave(), { plan: edited });
+    expect(plan.succession).toBeUndefined();
+    expect(plan.notCarried).toEqual(TASK_IDS.map((taskId) => ({ taskId, reason: { kind: "plan", plan: edited, alsoDrifted: [] } })));
+  });
+
+  it("names what else changed beside the plan", () => {
+    const graph = retiredWave();
+    const plan = succeed(graph, { plan: edited, workspaces: graph.tasks.map((task) => observe(task, task.id === "T2" ? "changed" : undefined)) });
+    expect(plan.notCarried[1]).toEqual({ taskId: "T2", reason: { kind: "plan", plan: edited, alsoDrifted: ["head", "subject"] } });
+  });
+
+  it("a Wave with no plan carries, until a plan appears; and one sealed to a plan does not carry once it is gone", () => {
+    const planless = retiredWave({ graph: { plan_file: null } });
+    expect(carriedIds(planless)).toEqual(TASK_IDS);
+    expect(succeed({ ...planless, plan_file: PLAN.path }).notCarried[0]?.reason).toEqual({ kind: "plan", plan: PLAN, alsoDrifted: ["subject"] });
+    expect(succeed({ ...retiredWave(), plan_file: null }).notCarried[0]?.reason).toEqual({ kind: "plan", plan: NO_WAVE_PLAN, alsoDrifted: ["subject"] });
+  });
+
+  it("an acceptance that does not say which plan it read is reviewed once, even though the plan is unchanged; its siblings carry", () => {
+    const plan = succeed(unsealedPlan(retiredWave(), "T1"));
+    expect(plan.notCarried).toEqual([{ taskId: "T1", reason: { kind: "plan-not-sealed" } }]);
+    expect(plan.succession?.carry.carried.map(({ taskId }) => taskId)).toEqual(TASK_IDS.slice(1));
+    // Not sealed is not "no plan" either.
+    expect(succeed(unsealedPlan(retiredWave({ graph: { plan_file: null } }), "T1")).notCarried)
+      .toEqual([{ taskId: "T1", reason: { kind: "plan-not-sealed" } }]);
+  });
+
+  it("tells the operator which plan changed, that one edit reaches every Task, and what else changed", () => {
+    expect(describeNotCarried({ kind: "plan", plan: edited, alsoDrifted: [] }))
+      .toBe("the plan /plan.md changed since its review; the plan digest covers the whole file, so every Task of the Wave is reviewed again");
+    expect(describeNotCarried({ kind: "plan", plan: edited, alsoDrifted: ["head", "subject"] })).toMatch(/reviewed again; also drift in head, subject$/);
+    expect(describeNotCarried({ kind: "plan", plan: NO_WAVE_PLAN, alsoDrifted: [] })).toMatch(/^the plan its review read is no longer named by the TaskGraph;/);
+    expect(describeNotCarried({ kind: "plan-not-sealed" })).toMatch(/nothing shows which plan it read; it is reviewed in full once$/);
   });
 });
 
@@ -407,7 +462,7 @@ describe("the State File and registration parse the new authority", () => {
   });
 
   it("a six-reviewer roster derived from an owner map carries with that roster", () => {
-    const owned = (graph: TaskGraph): TaskGraph => ({ ...graph, plan_file: "/plan.md", owner_obligations: [ownerObligation({
+    const owned = (graph: TaskGraph): TaskGraph => ({ ...graph, plan_file: PLAN.path, owner_obligations: [ownerObligation({
       invariant: "INV-1", title: "t1", statement: "Every entry point reads t1 through src/t1.ts.", owner: "src/t1.ts",
       siblings: [], matrixTest: "tests/t1.matrix.test.ts", mutation: { kind: "verify" } })] });
     const unsealed = owned(graphFixture(["T1"].map((id) => implemented(id))));
@@ -453,9 +508,11 @@ describe("an advisory disposition recorded after an acceptance never breaks its 
     expect(waveReviewPriorFindings(before, before.tasks[0]!, bytes.artifacts, "fresh").ids).toEqual([advice.id]);
     expect(waveReviewPriorFindings(after, t1, bytes.artifacts, "fresh").ids).toEqual([]);
     // ...but T1 is issued to no reviewer, and its carried acceptance still holds.
-    expect(carriedAcceptanceProblem(t1, entry,
-      { protocol: V4, roster: review.roster, bytes, subject: waveTaskSubjectDigest(after, t1, review, V4, bytes) }, "succession"))
-      .toBeNull();
+    const terms = { protocol: V4, roster: review.roster, bytes, plan: PLAN, subject: waveTaskSubjectDigest(after, t1, review, V4, bytes) };
+    expect(carriedAcceptanceProblem(t1, entry, terms, "succession")).toBeNull();
+    // The plan edited after the start planned the carry: the install refuses it.
+    expect(carriedAcceptanceProblem(t1, entry, { ...terms, plan: wavePlan("/plan.md", "edited") }, "succession"))
+      .toMatch(/^Task T1 cannot keep the acceptance its succession carried from run run\.previous: the plan \/plan\.md changed/);
   });
 
   it("a Finding added after the acceptance still breaks the seal, disposition or not", () => {

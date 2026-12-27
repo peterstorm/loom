@@ -10,7 +10,8 @@ import { join, resolve } from 'node:path';
 import { parseArtifactDigest, parseOrchestrationRunId } from '../../../core/orchestration-contract';
 import { captureKey } from '../../../core/harness-capture';
 import { inspectRunDirectoryEntry, type RunDirHandle } from '../../../orchestration/run-directory-handle';
-import { TASK_GRAPH_PATH } from '../../../config';
+import { observeWavePlan } from '../../../orchestration/wave-spec-check-documents';
+import { observeTaskGraphProjectBoundary, TASK_GRAPH_PATH, type TaskGraphProjectBoundary } from '../../../config';
 import { StateManager } from '../../../state-manager';
 import { observeGraphActivity } from '../../../machine';
 import type { TaskGraph } from '../../../types';
@@ -23,7 +24,6 @@ import {
   sameRestartRegistration,
   type OrphanedWaveGateRecoveryExpectation,
   type RestartCarryObservation,
-  type TaskNotCarried,
   type WaveGateRestartPreparation,
 } from '../../../core/wave-gate-replacement';
 import type { RegisteredWaveGateProgram } from '../../../core/wave-gate-program';
@@ -33,22 +33,24 @@ import { observeReviewedWorkspace } from '../reviewed-workspace';
 import { durableCaptureRejection } from './durable-requests';
 import { failed, type FacadeDriveResult } from './program-result';
 import { parseRegisteredFacadeProgram } from './registration';
-import { reportUncaughtWaveGateFailure } from './wave-gate-outcome';
+import { reportNotCarried, reportUncaughtWaveGateFailure } from './wave-gate-outcome';
 import { issuedWaveProtocol } from './wave-review-context';
 import { resumeWaveGateFacade } from './wave-gate';
 import type { ResolvedBaseDirectory } from '../../../utils/no-follow-fs';
 
 /**
  * What restart observes for its carry decision (ADR-0089): every reviewed
- * registered Task's current workspace under `root`, and the predecessor's
- * attempt-1 Wave reviewer requests with the batch epoch and Task each loaded
- * context names. `publishedRostersOf` decides which of them published a
- * roster; this shell only loads, and refuses a context it cannot read.
+ * registered Task's current workspace under `root`, the plan's current bytes
+ * under `projectBoundary`, and the predecessor's attempt-1 Wave reviewer
+ * requests with the batch epoch and Task each loaded context names.
+ * `publishedRostersOf` decides which of them published a roster; this shell
+ * only loads, and refuses a context or a plan it cannot read.
  */
 export function observeRestartCarry(
   handle: RunDirHandle,
   graph: TaskGraph,
   registration: RegisteredWaveGateProgram,
+  projectBoundary: TaskGraphProjectBoundary,
   root?: ResolvedBaseDirectory,
 ): Readonly<{ ok: true; value: RestartCarryObservation }> | Readonly<{ ok: false; message: string }> {
   const issued = handle.readIssuedRequests();
@@ -64,21 +66,14 @@ export function observeRestartCarry(
       ? { authority, batchEpoch: context.value.batchEpoch, taskId: context.value.taskRun?.taskId ?? null }
       : { authority, batchEpoch: null, taskId: null });
   }
+  const plan = observeWavePlan(graph.plan_file, projectBoundary);
+  if (!plan.ok) return { ok: false, message: plan.error };
   const reviewed = waveReviewView(graph.tasks.filter(({ id }) => registration.taskIds.includes(id))).reviewed;
   return { ok: true, value: Object.freeze({
     workspaces: observeReviewedWorkspace(reviewed, root),
+    plan: plan.value,
     issuedRosters: publishedRostersOf(candidates, graph.wave_review_epoch?.batchEpoch),
   }) };
-}
-
-/**
- * Name each reviewed Task the restart issues in full, and why its accepted
- * evidence did not carry, as one JSON line on the restart's diagnostic output.
- * The reasons are the restart's result, never part of the registration.
- */
-function reportNotCarried(runId: string, notCarried: readonly TaskNotCarried[]): void {
-  if (notCarried.length === 0) return;
-  process.stderr.write(`${JSON.stringify({ kind: "wave-gate-restart-not-carried", runId, notCarried })}\n`);
 }
 
 async function exhaustedWaveReviewerAttempts(
@@ -192,7 +187,7 @@ export async function restartWaveGateFacade(
     } else {
       const exhausted = await exhaustedWaveReviewerAttempts(previousHandle, before, previousRegistration);
       if (!exhausted.ok) return failed(exhausted.message);
-      const carry = observeRestartCarry(previousHandle, before, previousRegistration);
+      const carry = observeRestartCarry(previousHandle, before, previousRegistration, observeTaskGraphProjectBoundary(TASK_GRAPH_PATH));
       if (!carry.ok) return failed(carry.message);
       const candidate = prepareExhaustedWaveGateRestart(
         before,
@@ -229,7 +224,7 @@ export async function restartWaveGateFacade(
         }
         return { state: transition.value.graph, value: transition.value };
       });
-      reportNotCarried(nextHandle.runId, committed.notCarried);
+      reportNotCarried("restart", nextHandle.runId, committed.notCarried);
       prepared = committed;
     }
     if (prepared.exhaustedSlots.length === 0) {

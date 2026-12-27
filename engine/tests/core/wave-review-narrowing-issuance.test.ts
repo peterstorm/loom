@@ -147,7 +147,7 @@ describe("an exhausted restart of a narrowed Wave keeps each Task's narrowed ros
     const { graph, run, last } = exhaustedNarrowedRun(registration);
     expect(run.expected_agents).toEqual(["code-reviewer", "comment-analyzer"]);
     const prepared = prepareExhaustedWaveGateRestart(graph, RUN, registration, "run.replacement", "/runs",
-      new Set([captureKey(last.slot_id, 2)]), { workspaces: [workspace(graph.tasks[0]!)], issuedRosters: new Map() });
+      new Set([captureKey(last.slot_id, 2)]), { workspaces: [workspace(graph.tasks[0]!)], plan: documents().authority.plan, issuedRosters: new Map() });
     if (!prepared.ok) throw new Error(prepared.message);
     expect(prepared.value.registration.narrowedReviews).toEqual(registration.narrowedReviews);
 
@@ -168,7 +168,7 @@ describe("an exhausted restart of a narrowed Wave keeps each Task's narrowed ros
     const registration = registrationNarrowing(["code-reviewer", "comment-analyzer"]);
     const { graph, last } = exhaustedNarrowedRun(registration);
     const prepared = prepareExhaustedWaveGateRestart(graph, RUN, registration, "run.replacement", "/runs",
-      new Set([captureKey(last.slot_id, 2)]), { workspaces: [workspace(graph.tasks[0]!)], issuedRosters: new Map() });
+      new Set([captureKey(last.slot_id, 2)]), { workspaces: [workspace(graph.tasks[0]!)], plan: documents().authority.plan, issuedRosters: new Map() });
     if (!prepared.ok) throw new Error(prepared.message);
     const replacement = prepared.value.registration;
     expect(sameRestartRegistration(replacement, replacement)).toBe(true);

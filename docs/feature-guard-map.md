@@ -874,7 +874,9 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   (`prepareWaveGateFacadeStart` → `planSuccessorCarry`; `core/wave-review-carry-plan.ts` reads it),
   the install re-checks each carried acceptance against the observed bytes and Subject Digest, and
   completion admits a carried acceptance only from the registration's lineage. A legacy acceptance
-  without a digest is reviewed in full once. An advisory disposition never breaks a carried acceptance
+  without a digest is reviewed in full once. The digest covers the plan's path; the plan's bytes are
+  sealed beside it (`plan_digest`, #237), so an edit to the plan refuses every Task's carry, at a start
+  and at a restart, with a reason that names the plan. An advisory disposition never breaks a carried acceptance
   (the digest covers what packets present apart from Findings) — the two mechanisms compose.
   `start wave-gate --fresh-review` plans nothing and issues every reviewed Task in full.
 - **Standalone read coverage (ADR-0022)**: a standalone reviewer is admitted only

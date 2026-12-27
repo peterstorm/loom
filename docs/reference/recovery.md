@@ -391,7 +391,7 @@ From then on the change applies everywhere:
 - The brief's plan-agreement check replays the audit onto the plan's bindings, so the brief still renders. A plan corrected by hand agrees too.
 - The attempt-2 retry appendix lists a violation of the withdrawn export under its own heading as no longer owed, and no longer demands it. Status, the brief and the spawn gate render that appendix the same way.
 
-Repeating an applied request changes nothing. Re-population drops the audit and stamps the plan's bindings again, so correct the plan too if it will be re-populated. Then dispatch the Task from `helper orchestration brief --task <id>`.
+Repeating an applied request changes nothing. Re-population drops the audit and stamps the plan's bindings again, so correct the plan too if it will be re-populated. That edit has a cost: accepted reviews are sealed to the bytes of the whole plan file, so after any edit to it the next Wave Gate start or restart of the Wave carries none of them and reviews every Task again in full ([ADR-0091](../adr/ADR-0091-a-fresh-wave-gate-carries-unchanged-tasks-accepted-reviews.md)). If the plan will not be re-populated, leave it as it is. Then dispatch the Task from `helper orchestration brief --task <id>`.
 
 ## Adding a Task to the active Wave
 

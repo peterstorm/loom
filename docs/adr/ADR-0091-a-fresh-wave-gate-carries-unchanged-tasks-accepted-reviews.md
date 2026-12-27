@@ -1,7 +1,7 @@
 # ADR-0091: A fresh Wave Gate carries unchanged Tasks' accepted reviews
 
 ## Status
-Accepted (2026-11-18). Amends ADR-0089: its Successor Carry extends the restart's accepted-task carry to a fresh start. Issue #213, Cause 5. Extended by ADR-0094: a Task that does not carry is issued only the reviewers its change since its Review Basis needs; the Subject Digest keeps naming the derived roster, and a narrowed acceptance carries like any other.
+Accepted (2026-11-18). Amends ADR-0089: its Successor Carry extends the restart's accepted-task carry to a fresh start. Issue #213, Cause 5. Extended by ADR-0094: a Task that does not carry is issued only the reviewers its change since its Review Basis needs; the Subject Digest keeps naming the derived roster, and a narrowed acceptance carries like any other. Amended 2026-12-27 (#237): an acceptance is also sealed to the plan's bytes; see the Amendment.
 
 ## Context
 A Wave Gate that ends without completing is succeeded by a fresh `start wave-gate`: after an abandon (usually followed by `reopen-task` and a re-implementation), or after a completed Wave is reopened because some Task's bytes drifted. Every such fresh start issued spec-check plus the full roster of every reviewed Task. In the run behind #213 an advisory round on one Task of six cost 31 requests, 25 of which repeated reviews already accepted against bytes and context that had not changed.
@@ -45,3 +45,20 @@ The restart carry-over (ADR-0089) does not reach this path. It is decided at res
 - A Task accepted before this change is reviewed in full on its next fresh start.
 - A predecessor older than the immediate one is trusted through the predecessor's immutable registration, as a restart's lineage is; only the immediate predecessor is checked against protected state.
 - `review_status: passed` and the abandoned run's acceptance survive the abandon until a successor reviews or reopens the Task.
+
+## Amendment (2026-12-27): an acceptance is sealed to the plan's bytes (#237)
+
+**Problem.** The Subject Digest covers the plan's path, not its bytes. A reviewer packet names the plan document and its digest, and the reviewers read it, so an acceptance could carry past an edit to the plan its reviewers had judged the code against.
+
+**Decision.** The install records the digest of the plan its packets name on each current Review Run (`plan_digest`), and finalisation copies it to the acceptance and so to the Review Basis. Evidence carries only while the plan has those bytes.
+
+- **It is stored beside `subject_digest`, not hashed into it.** Folded in, a plan edit would read as `drift in subject`, and an acceptance recorded before the change could not be told from one whose subject changed. Stored apart, the refusal names the plan.
+- **The stored field has three meanings**, read only through `planSealOf`: absent, the record was never sealed to a plan (`not-sealed`); null, the Wave had no plan (`no-plan`); a digest, sealed to those bytes. A Wave with no plan carries as before, and naming a plan later refuses the carry.
+- **An unsealed record is reviewed in full once** (`plan-not-sealed`). It still loads. The alternative, admitting it as unchanged, saves one review round per Wave but carries a claim nothing proves, for exactly the records this amendment is about. The cost is paid once, because the new acceptance is sealed.
+- **A changed plan has its own reason** (`plan`): it names the plan, says that every Task is reviewed again because the digest covers the whole file, and lists any other drift. `wave-gate-start-not-carried` and `wave-gate-restart-not-carried` carry this sentence in each entry's `message`.
+- **A restart is held to the same rule.** A live gate protects the TaskGraph, not the plan file, so the plan can change between an exhausted run and its replacement. This also ends the restart's tolerance of a whole-roster acceptance without a Subject Digest: it is reviewed in full once, as at a fresh start.
+- **The plan is read where the carry is decided.** Neither the start nor the restart had the plan's digest when it plans the carry; the batch observes it later. Each now observes the plan once at planning, and refuses, changing nothing, when it cannot be read. A start with no predecessor, or with `--fresh-review`, plans no carry and does not read it there. The batch install re-checks each carry against the observation its packets are built from, so an edit between planning and install blocks the run.
+
+**Cost.** Any edit to the plan, a corrected typo included, refuses every Task's carry: the round of #213 returns from 6 requests to 31. How often a plan is edited between two gates of one Wave has not been measured. No engine operation writes the plan, so the cost follows only from edits a person or agent makes. Narrowing the digest to the plan sections a Task cites is left to a follow-up issue; ADR-0094's narrowing is unchanged.
+
+**Runs in flight.** A run keeps the engine it was pinned to (ADR-0115), so its records lack the field until a newer engine installs a run. That engine reads them as `not-sealed`.

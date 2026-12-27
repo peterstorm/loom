@@ -24,10 +24,10 @@ import { REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6
 import { reviewedWorkspaceObservation, type ReviewedWorkspaceObservation } from "../../src/core/reviewed-workspace";
 import { prepareExhaustedWaveGateRestart, sameRestartRegistration, type RestartCarryObservation } from "../../src/core/wave-gate-replacement";
 import type { RegisteredWaveGateProgram, WaveReviewCarryAudit } from "../../src/core/wave-gate-program";
-import { issuedWaveReviewRosters } from "../../src/core/wave-review-authority";
+import { derivedWaveTaskReview, issuedWaveReviewRosters, waveTaskSubjectDigest } from "../../src/core/wave-review-authority";
 import { issuedRoles } from "../../src/core/wave-review-carry-plan";
 import { parseWaveReviewCarryAudit } from "../../src/core/wave-review-carry-audit";
-import { parseSubjectDigest } from "../../src/core/review-subject";
+import { acceptedSubjectDigest } from "../../src/core/review-subject";
 import {
   publishedRostersOf,
   rebindCarriedReviewRun,
@@ -43,6 +43,7 @@ import { activeWaveGateFixture, graphFixture, taskFixture } from "../fixtures/ta
 import { value } from "../fixtures/parse-result";
 import { withOrigin } from "../fixtures/wave-gate-origin";
 import { dispositionCount } from "../fixtures/disposition-count";
+import { wavePlan } from "../fixtures/wave-plan";
 
 const DIGEST_A = "a".repeat(64);
 const EPOCH_A = "e".repeat(64);
@@ -53,8 +54,7 @@ const EPOCH_B = "4".repeat(64);
 const DIGEST_B = "b".repeat(64);
 const ROSTER = BASE_WAVE_REVIEW_AGENTS;
 const EXHAUSTED = ROSTER[2]!;
-/** A Subject Digest for T2's rebinding: the fixture runs predate the digest, so none is compared. */
-const SUBJECT_T2 = parseSubjectDigest("5".repeat(64))!;
+const PLAN = wavePlan("/plan.md");
 
 const hex = (seed: number, length: number): string => seed.toString(16).padStart(length, "0");
 const observe = (taskId: string, scope: readonly string[], content = "export const x = 1;\n"): ReviewedWorkspaceObservation =>
@@ -103,8 +103,29 @@ const implemented = (id: string, extra: Partial<TaskCommonMetadata> = {}): Task 
     status: "implemented", file_list: [`src/${id.toLowerCase()}.ts`], files_modified: [`src/${id.toLowerCase()}.ts`],
     review_generation: 0, findings: [], critical_findings: [], advisory_findings: [], ...extra });
 
-/** Run A's acceptance of T1's whole roster. */
-function acceptanceT1(overrides: Partial<CurrentAcceptedReviewAuthority> = {}): CurrentAcceptedReviewAuthority {
+/** The Subject Digest of `task` as `graph` presents it over the bytes run A reviewed. */
+function subjectOf(graph: TaskGraph, task: Task) {
+  const review = derivedWaveTaskReview(graph, 2, task);
+  if (review.kind !== "roster") throw new Error(`fixture Task ${task.id} must be reviewed`);
+  return waveTaskSubjectDigest(graph, task, review, REVIEWER_PROTOCOL_V6, observe(task.id, [`src/${task.id.toLowerCase()}.ts`]));
+}
+
+/** `task` with its acceptance or Review Run sealed as run A recorded it: at generation 0, over `PLAN`. */
+function sealedByRunA(graph: TaskGraph, task: Task): Task {
+  const subject = subjectOf(graph, { ...task, review_generation: 0 });
+  const { accepted_review_authority: accepted, review_run: run } = task;
+  return {
+    ...task,
+    ...(accepted?.reviewer_protocol === undefined ? {} : { accepted_review_authority:
+      { ...accepted, subject_digest: acceptedSubjectDigest(subject, task), plan_digest: PLAN.contentDigest } }),
+    ...(run?.reviewer_protocol === undefined ? {} : { review_run: { ...run, subject_digest: subject, plan_digest: PLAN.contentDigest } }),
+  } as Task;
+}
+
+/** Run A's acceptance of T1's whole roster, before `sealedByRunA`. */
+function acceptanceT1(
+  overrides: Partial<Pick<CurrentAcceptedReviewAuthority, "run_id" | "authority_digest" | "reviewer_protocol">> = {},
+): CurrentAcceptedReviewAuthority {
   const bytes = observe("T1", ["src/t1.ts"]);
   return { generation: 0, packet_id: PACKET_T1, head_sha: bytes.headSha, scope: bytes.scope,
     run_id: "run.previous", authority_digest: DIGEST_A, reviewer_protocol: REVIEWER_PROTOCOL_V6, ...overrides };
@@ -120,11 +141,13 @@ function exhaustedWave(input: Readonly<{
     review_status: "evidence_capture_failed", review_error: "attempt 2 exhausted", review_evidence_failures: [EXHAUSTED],
     review_run: input.run ?? predecessorRun(ROSTER.filter((agent) => agent !== EXHAUSTED)),
   });
-  return {
+  const unsealed: TaskGraph = {
     ...graphFixture([t1, t2]),
+    plan_file: PLAN.path,
     active_wave_gate: activeWaveGateFixture({ runId: "run.previous", wave: 1, authorityDigest: DIGEST_A }),
     wave_review_epoch: { runId: value(parseOrchestrationRunId("run.previous")), wave: 1, batchEpoch: value(parseArtifactDigest(EPOCH_A)) },
   };
+  return { ...unsealed, tasks: unsealed.tasks.map((task) => sealedByRunA(unsealed, task)) };
 }
 
 const previousRegistration = (reviewerProtocol: ReviewerProtocolDescriptor = REVIEWER_PROTOCOL_V6): RegisteredWaveGateProgram => ({
@@ -133,6 +156,7 @@ const previousRegistration = (reviewerProtocol: ReviewerProtocolDescriptor = REV
 
 const observation = (overrides: Partial<RestartCarryObservation> = {}): RestartCarryObservation => ({
   workspaces: [observe("T1", ["src/t1.ts"]), observe("T2", ["src/t2.ts"])],
+  plan: PLAN,
   issuedRosters: new Map([["T2", ROSTER], ["T1", ROSTER]]),
   ...overrides,
 });
@@ -295,12 +319,30 @@ describe("a restart names each reviewed Task it did not carry, and why", () => {
 
   it("names drift in the reviewed bytes", () => {
     const prepared = restart(exhaustedWave(), observation({ workspaces: [observe("T1", ["src/t1.ts"]), observe("T2", ["src/t2.ts"], "changed")] }));
-    expect(prepared.notCarried).toEqual([{ taskId: "T2", reason: { kind: "drift", fields: ["head"] } }]);
+    expect(prepared.notCarried).toEqual([{ taskId: "T2", reason: { kind: "drift", fields: ["head", "subject"] } }]);
+  });
+
+  it("names the plan for every Task when its bytes changed, for an acceptance and for accepted slots alike (loom#237)", () => {
+    const edited = wavePlan("/plan.md", "# Plan, edited\n");
+    const prepared = restart(exhaustedWave(), observation({ plan: edited }));
+    expect(prepared.registration.restart?.carry).toBeUndefined();
+    expect(prepared.notCarried).toEqual(["T1", "T2"].map((taskId) => ({ taskId, reason: { kind: "plan", plan: edited, alsoDrifted: [] } })));
+  });
+
+  it("reviews evidence that does not say which plan it read in full once, although nothing changed (loom#237)", () => {
+    const without = (field: "plan_digest" | "subject_digest", state: TaskGraph): TaskGraph => JSON.parse(JSON.stringify(state,
+      (key, stored: unknown) => (key === field ? undefined : stored))) as TaskGraph;
+    const planless = without("plan_digest", exhaustedWave());
+    expect(restart(planless).notCarried).toEqual([
+      { taskId: "T1", reason: { kind: "plan-not-sealed" } }, { taskId: "T2", reason: { kind: "plan-not-sealed" } }]);
+    // A record from before the Subject Digest sealed neither.
+    expect(restart(without("subject_digest", planless)).notCarried).toEqual([
+      { taskId: "T1", reason: { kind: "legacy-acceptance" } }, { taskId: "T2", reason: { kind: "plan-not-sealed" } }]);
   });
 
   it("names drift in generation and roster of a whole-roster acceptance", () => {
     expect(restart(exhaustedWave({ t1: { review_generation: 1 } })).notCarried)
-      .toEqual([{ taskId: "T1", reason: { kind: "drift", fields: ["generation"] } }]);
+      .toEqual([{ taskId: "T1", reason: { kind: "drift", fields: ["generation", "subject"] } }]);
     expect(restart(exhaustedWave(), observation({ issuedRosters: new Map([["T1", ARCHITECTURE_LENS_WAVE_REVIEW_AGENTS]]) })).notCarried)
       .toEqual([{ taskId: "T1", reason: { kind: "drift", fields: ["roster"] } }]);
   });
@@ -409,7 +451,7 @@ describe("a chained restart keeps every carried slot's original origin", () => {
     const rebound = value(rebindCarriedReviewRun(t2, carry, {
       runId: nextRunId, authorityDigest: prepared.registration.authorityDigest, protocol: REVIEWER_PROTOCOL_V6,
       generation: 0, packetId, headSha: epoch, bytes: { scope: bytes.scope, headSha: bytes.headSha }, priorFindingIds: [], roster: ROSTER, narrowing: undefined,
-      subject: SUBJECT_T2, issued: issuedRoles(ROSTER, carry).map((agent) => issuedSlot(agent, packetId.charCodeAt(0) * 100 + ROSTER.indexOf(agent))),
+      plan: PLAN, subject: subjectOf(prepared.graph, t2), issued: issuedRoles(ROSTER, carry).map((agent) => issuedSlot(agent, packetId.charCodeAt(0) * 100 + ROSTER.indexOf(agent))),
     }));
     const [first, ...rest] = rebound.slot_authority.map((slot) => (slot.carried_from === undefined ? { ...slot, attempted: 2 as const } : slot));
     return {
@@ -453,7 +495,8 @@ describe("rebinding a carried Task's Review Run into the replacement run", () =>
   const binding: CarriedRunBinding = {
     runId: "run.next", authorityDigest: DIGEST_B, protocol: REVIEWER_PROTOCOL_V6,
     generation: 0, packetId: PACKET_B, headSha: EPOCH_B, bytes: { scope: bytes.scope, headSha: bytes.headSha },
-    priorFindingIds: [], roster: ROSTER, narrowing: undefined, subject: SUBJECT_T2, issued: [freshSlot],
+    priorFindingIds: [], roster: ROSTER, narrowing: undefined, plan: PLAN,
+    subject: subjectOf(exhaustedWave(), exhaustedWave().tasks[1]!), issued: [freshSlot],
   };
   const task = (): Task => exhaustedWave().tasks[1]!;
   const carry = { kind: "accepted-slots" as const, taskId: "T2", agents: accepted as unknown as readonly [string, ...string[]] };
@@ -477,6 +520,12 @@ describe("rebinding a carried Task's Review Run into the replacement run", () =>
     expect(rebindCarriedReviewRun(task(), carry, { ...binding, runId: "run.previous" }).ok).toBe(false);
     expect(rebindCarriedReviewRun(task(), { ...carry, agents: ROSTER as unknown as readonly [string, ...string[]] }, binding).ok).toBe(false);
     expect(rebindCarriedReviewRun(task(), carry, { ...binding, bytes: { ...binding.bytes, headSha: "f".repeat(64) } }).ok).toBe(false);
+  });
+
+  it("seals the rebound run to the Subject Digest and plan its evidence was proven against, and refuses another plan (loom#237)", () => {
+    expect(value(rebindCarriedReviewRun(task(), carry, binding))).toMatchObject({ subject_digest: binding.subject, plan_digest: PLAN.contentDigest });
+    const refused = rebindCarriedReviewRun(task(), carry, { ...binding, plan: wavePlan("/plan.md", "edited") });
+    expect(refused.ok ? "rebound" : refused.error).toContain("carried review evidence no longer judges it: the plan /plan.md changed since its review");
   });
 
   it("keeps the disposition count its packets were rendered over (ADR-0131), and adds none to a run without one", () => {
@@ -517,7 +566,7 @@ describe("rebinding a carried Task's Review Run into the replacement run", () =>
     }))).ok;
     expect(loads({ ...rebound, dispositions_seen: 2 })).toBe(true);
     for (const seen of [0, -1, 1.5, "2"]) expect(loads({ ...rebound, dispositions_seen: seen }), String(seen)).toBe(false);
-    const { reviewer_protocol: _protocol, subject_digest: _subject, ...legacy } = rebound;
+    const { reviewer_protocol: _protocol, subject_digest: _subject, plan_digest: _plan, ...legacy } = rebound;
     expect(reviewRunError({ ...legacy, dispositions_seen: 2 }, 0, [], "run")).toBe("run.dispositions_seen must be a positive integer on a current review");
   });
 });
