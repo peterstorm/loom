@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   currentHostIdentity,
   observeHostProcess,
+  startedProcessIdentity,
   type HostProcessPorts,
 } from "../../src/machine/host-process";
 import type { HostIdentity } from "../../src/core/roster-liveness";
@@ -83,6 +84,19 @@ describe("observeHostProcess", () => {
 
   it("observes this very process as running, through the real ports", () => {
     expect(observeHostProcess(currentHostIdentity())).toEqual({ kind: "running" });
+  });
+});
+
+describe("startedProcessIdentity", () => {
+  it("records the pid and start time of the process it is given", () => {
+    expect(startedProcessIdentity(77, ports({ readStat: (pid) => statLine(pid, "node", String(pid * 2)) })))
+      .toEqual({ pid: 77, start: { kind: "recorded", ticks: "154" } });
+  });
+
+  it("marks an unreadable start time without the roster's warning", () => {
+    const observed = ports({ readStat: throwing("EACCES") });
+    expect(startedProcessIdentity(77, observed)).toEqual({ pid: 77, start: { kind: "unrecorded", why: "unreadable" } });
+    expect(observed.warnings).toEqual([]);
   });
 });
 

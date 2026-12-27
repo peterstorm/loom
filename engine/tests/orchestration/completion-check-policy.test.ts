@@ -9,22 +9,24 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
+import type { ClosedProcessGroupObservation } from "../../src/core/process-group-members";
 import {
   decideEpermEscalation,
   decideSurvivingEscalation,
-  observeClosedProcessGroup,
   waitForClosedProcessGroup,
   waitForProcessGroupGone,
-  type ClosedProcessGroupObservation,
   type EpermEscalationDecision,
   type GroupAuthority,
+  type SurvivingEscalationDecision,
+  type WallClock,
+} from "../../src/orchestration/completion-check-runner";
+import {
+  observeClosedProcessGroup,
   type GroupProbe,
   type LeaderLivenessProbe,
   type LeaderProbe,
   type ProcessGroupProbe,
-  type SurvivingEscalationDecision,
-  type WallClock,
-} from "../../src/orchestration/completion-check-runner";
+} from "../../src/orchestration/process-group-probe";
 
 /** A probe that answers each call from a scripted list in order. */
 const scriptedGroupProbe = (...answers: ProcessGroupProbe[]): GroupProbe => {

@@ -119,7 +119,14 @@ A `note` is the time to [raise the limit](reference/recovery.md#raising-the-time
 
 Under Claude Code a Bash call ends after at most 10 minutes, so run the three with the tool's `run_in_background: true` and send both streams to files outside the repository; [`/wave-gate`](../commands/wave-gate.md) has the command. A file that changes inside the repository during the suite blocks it as a drifted workspace. Pi's bash tool has no time limit unless the call names one.
 
-**One call per run at a time.** Two suites in one tree disturb each other, so while a call works on a run, a second `start`, `resume`, `decide`, `submit`, `restart` or `abandon` of it is refused at once ([ADR-0201](adr/ADR-0201-one-engine-call-works-on-a-run-at-a-time.md)). The message names the call, its process and since when, and nothing changes. The results of agents that finish meanwhile are still captured. A call that has ended, in whatever way, holds nothing: the next one takes over. The exception is when the engine cannot tell that it has ended, or cannot read its record: the next call is then refused, and the message names the file to remove once you know that no call works on the run. To end a call that hangs, `kill` the process the message names, and the check it was running, which has a process group of its own and goes on without it. Two different runs in one tree, such as a remediation beside a Wave Gate, are not kept apart: do not run them at the same time.
+**One call per run at a time.** Two suites in one tree disturb each other, so while a call works on a run, a second `start`, `resume`, `decide`, `submit`, `restart` or `abandon` of it is refused at once ([ADR-0201](adr/ADR-0201-one-engine-call-works-on-a-run-at-a-time.md)). The message names the call, its process and since when, and nothing changes. The results of agents that finish meanwhile are still captured. To end a call that hangs, `kill` the process the message names: it ends the check it runs too, records nothing of it, and gives the run back once the check is gone.
+
+A call that has ended holds nothing: the next one takes over. There are two exceptions:
+
+- A check of that call still runs, or may still run: the call was killed outright (`kill -9`, a crash), or it could not confirm that the check had ended. The next call is refused, and the message names the check's process group and the command that ends it.
+- The engine cannot tell that the call has ended, or cannot read its record. The next call is refused, and the message names the file to remove once you know that no call works on the run.
+
+Two different runs in one tree, such as a remediation beside a Wave Gate, are not kept apart: do not run them at the same time.
 
 ### An isolated check for a timing-bound acceptance test
 

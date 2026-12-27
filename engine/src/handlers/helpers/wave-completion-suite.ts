@@ -76,6 +76,7 @@ import {
 import { suiteSteps, type OwnerStep, type ProjectStep } from "../../core/wave-suite-progress";
 import { parseManifestedTaskGraph, type ManifestedTaskGraph } from "../../core/manifested-task-graph";
 import { canonicalStructuralEquals } from "../../core/orchestration-contract";
+import { CALL_END } from "../../orchestration/call-end";
 import {
   runCompletionCheck as productionRunCompletionCheck,
   type CompletionCheckRunnerResult,
@@ -1206,7 +1207,7 @@ async function executeSuite(
   authorized: AuthorizedWaveCompletionSuite,
 ): Promise<EnsureWaveCompletionSuiteResult> {
   const { handle, manager, graph, repositoryRoot, before, expectation, resultPath } = context;
-  const executed = await runSuiteChecks(context, authorized);
+  const executed = await CALL_END.unlessEnding(() => runSuiteChecks(context, authorized));
   if (!executed.ok) return executed.error;
   const { result, lintRefusal, classLevel, inputs } = executed.value;
   const evaluation = evaluateWaveCompletionSuite(authorized, result, expectation);
