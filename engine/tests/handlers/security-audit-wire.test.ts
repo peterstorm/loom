@@ -8,7 +8,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { HUNTER_ENVELOPE, aNeedsValidationFinding, aSeed, aUnitResult, aVerdict } from "../security/fixtures";
+import { HUNTER_ENVELOPE, aNeedsValidationFinding, aSeed, aSignals, aUnitResult, aVerdict } from "../security/fixtures";
 import {
   SOURCE,
   STARTED,
@@ -40,7 +40,7 @@ describe("the wire", () => {
     ["a bare object with no envelope", {}, ["kind: expected \"security-hunter-result\"", "units: required"]],
     ["an unknown top-level key", { ...HUNTER_ENVELOPE, units: [aUnitResult()], verdicts: [] }, ["verdicts: unknown field"]],
     ["units that are not an array", { ...HUNTER_ENVELOPE, units: { coverageId: "x" } },
-      ["units: expected an array of unit results (empty when only filing findings)"]],
+      ["units: expected an array of unit results"]],
     ["a payload that is not an object", [aUnitResult()], ["$: expected a security-hunter-result object"]],
   ])("refuses %s, naming the envelope it expects, and writes nothing", async (_case, payload, expected) => {
     const run = await startRun(aRun());
@@ -53,11 +53,11 @@ describe("the wire", () => {
     expect(["ledger.json", "findings.json"].map((file) => readFileSync(join(run.out, file), "utf8"))).toEqual(before);
   });
 
-  it("accepts a findings-only result with an empty units list", async () => {
+  it("refuses a findings-only result whose records no unit filed (ADR-0203)", async () => {
     const run = await startRun(aRun());
     const filed = await run.invoke(["submit"], JSON.stringify({ ...HUNTER_ENVELOPE, units: [], findings: [aNeedsValidationFinding()] }));
-    expect(filed.error).toBeNull();
-    expect(run.stdout()).toContain("settled 0 unit(s); run now holds 1 finding record(s)");
+    expect(filed.ok).toBe(false);
+    expect(filed.error).toContain(`findings["${aNeedsValidationFinding().fingerprint}"]: no unit cites this record`);
   });
 
   it("names the offending field when a unit result is malformed", async () => {
@@ -84,7 +84,7 @@ describe("the wire", () => {
 
   it("refuses a --source that is not a commit sha", async () => {
     const run = aRun();
-    const bad = await run.invoke(["start", "--repo", run.out, "--source", "main"], JSON.stringify({ units: [seedFor(0)] }));
+    const bad = await run.invoke(["start", "--repo", run.out, "--source", "main"], JSON.stringify({ units: [seedFor(0)], signals: aSignals() }));
     expect(bad.ok).toBe(false);
     expect(bad.error).toContain("40-character commit sha");
   });
@@ -129,14 +129,22 @@ describe("start payload", () => {
     expect((await run.invoke([...STARTED, "--repo", run.out], "[]")).error).toContain("start input must be an object");
   });
 
-  it("records an explicit diff scope and defaults absent signals to none", async () => {
+  it("lists the signals nobody answered and the defects of the seeds in one refusal (ADR-0203)", async () => {
+    const { servesHttp: _unanswered, ...answered } = aSignals();
+    const run = aRun();
+    const refused = await startWith(run, { units: [{ ...seedFor(0), selected_companion_blocks: ["CLIENT-SIDE.md#dom"] }], signals: answered });
+    expect(refused.error).toContain("start input is malformed —\nsignals.servesHttp: required — write true or false\n");
+    expect(refused.error).toContain('units[0].selected_companion_blocks[0]: CLIENT-SIDE.md has no class section "dom"; write CLIENT-SIDE.md# and one of ');
+    expect(existsSync(join(run.out, "run.json"))).toBe(false);
+  });
+
+  it("records an explicit diff scope, and selects only the base lens when every signal is off", async () => {
     const run = aRun();
     const base = "a".repeat(40);
     const head = "b".repeat(40);
-    expect((await startWith(run, { units: [seedFor(0)], scope: { kind: "diff", baseRef: base, headRef: head } })).error).toBeNull();
+    expect((await startWith(run, { units: [seedFor(0)], scope: { kind: "diff", baseRef: base, headRef: head }, signals: aSignals() })).error).toBeNull();
     const metadata = readRunMetadata(run.out);
     expect(metadata.scope).toEqual({ paths: ["src/subsystem-0/entry.ts"], kind: "diff", baseRef: base, headRef: head });
-    // No signals: only the always-included base lens.
     expect(metadata.selectedCompanions).toEqual(["ATTACK-CLASSES.md"]);
   });
 });

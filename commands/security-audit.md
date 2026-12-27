@@ -52,7 +52,13 @@ wave number; it reads `ledger.json`, `findings.json` and `run.json` itself.
 Pipe its JSON to `merge-critic`. If it lists `reassignIds` or
 `resolvedPriorLeads`, wrap it with `reassignmentReasons` and `priorLeadOwners`
 (doc, "Critic merge"). The critic's document has no field for a reassignment
-reason, so write each one from the unit's ledger record.
+reason, so write each one from the unit's ledger record. A `not_applicable` unit
+it reassigns was never hunted, so its reason is optional; one you give is kept on
+the unit beside the seeder's. Leave out an entry you have no reason for: a blank
+one is refused.
+
+A `not_applicable` unit blocks `publish` until the critic confirms it, so run the
+critic even when every other unit is settled.
 
 - `stop: true`: go on to verification.
 - Otherwise the merge leaves `planned` units. If the budget still holds a
@@ -74,7 +80,9 @@ harness captures each verifier's answer; you do not submit it.
 - `defer` every unit the budget could not reach, with a reason. A deferred unit
   is a disclosed gap; a silent one is a coverage claim the run cannot support.
   A `blocked` unit blocks `publish` and cannot be deferred until a critic
-  reassignment returns it to `planned`.
+  reassignment returns it to `planned`. A `not_applicable` unit no critic
+  confirmed blocks it too: run the critic, or `defer --unit` it when the budget
+  has no critic left.
 - Run `status`. `runStatus` `incomplete` means the run disclosed what it did not
   cover. Report that, never "no critical findings".
 - The audit never patches. `disposition` prints the `standalone-disposition`

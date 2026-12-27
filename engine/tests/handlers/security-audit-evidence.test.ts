@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { sandboxNonce, sandboxReceiptPrefix } from "../../src/core/security-sandbox";
-import { HUNTER_ENVELOPE } from "../security/fixtures";
+import { HUNTER_ENVELOPE, aConfirmedFinding } from "../security/fixtures";
 import { aSandboxReceipt } from "../security/sandbox-fixtures";
 import { PRINTED_HELPER, aRun, assignUnit, isolateSubagentDir, removeRuns, startInvocation, startRun, unitIdFor, writeArtifact } from "./security-audit-harness";
 import type { Invocation, Run } from "./security-audit-run-seam";
@@ -64,7 +64,7 @@ const submitLocal = async (run: Run, artifact: string): Promise<Invocation> =>
       checks: [aLocalCheck(artifact)],
       fingerprints: ["api/login:sqli-email"],
     }],
-    findings: [],
+    findings: [aConfirmedFinding()],
   }));
 
 beforeEach(() => { isolateSubagentDir(); });

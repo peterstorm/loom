@@ -28,9 +28,20 @@ import type { DomainResult } from "../../src/core/orchestration-contract/identit
 import { SECURITY_VERIFICATION_PROGRAM } from "../../src/core/orchestration-contract/programs";
 import { SECURITY_VERIFIER_ROLE } from "../../src/core/security-adjudication";
 import { VERIFICATION_SLOT_PREFIX, verificationRequestIds } from "../../src/core/security-verification";
-import { parseLedger, type CoverageSeed } from "../../src/core/security-coverage";
+import {
+  assignUnits,
+  deferUnit,
+  mergeCritic,
+  parseLedger,
+  recordUnitResult,
+  seedCoverageUnit,
+  type CoverageCriticResult,
+  type CoverageSeed,
+  type CoverageUnit,
+  type UnitResult,
+} from "../../src/core/security-coverage";
 import type { ConfirmedFinding, NeedsValidationFinding, RejectedFinding } from "../../src/core/security-findings";
-import { NO_STACK_SIGNALS, STACK_SIGNAL_NAMES, STACK_SIGNAL_SHAPES, type StackSignals } from "../../src/core/security-lens-select";
+import { STACK_SIGNAL_NAMES, STACK_SIGNAL_SHAPES, type StackSignals } from "../../src/core/security-lens-select";
 
 const clone = <T>(value: T): T => structuredClone(value);
 
@@ -91,8 +102,23 @@ export function aRunMetadata(overrides: Partial<SecurityRunMetadata> = {}): Secu
   }));
 }
 
-/** Repository facts with every signal off: a test turns on exactly the ones it
- *  is about. */
+const NO_STACK_SIGNALS: StackSignals = {
+  languages: [],
+  manifests: [],
+  servesHttp: false,
+  rendersClientSide: false,
+  drivesModelsOrTools: false,
+  usesQueuesOrRpc: false,
+  isolatesTenants: false,
+  deploysInfrastructure: false,
+  hasNativeMemory: false,
+  hasAppOrLocalIpc: false,
+  hasReleasePipelines: false,
+  hasSharedResourcePressure: false,
+};
+
+/** Repository facts with every signal answered and off: a test turns on exactly
+ *  the ones it is about. */
 export function aSignals(overrides: Partial<StackSignals> = {}): StackSignals {
   return { ...NO_STACK_SIGNALS, ...clone(overrides) };
 }
@@ -106,15 +132,23 @@ export const BOOLEAN_SIGNALS: readonly (keyof StackSignals)[] = STACK_SIGNAL_NAM
 // --- Coverage ---
 
 /** A complete canonical-ref tuple. Two calls give the same cell, so a test
- *  that wants a second unit overrides a coordinate. */
-export function aRefs(overrides: Partial<Record<"surface" | "boundary" | "subsystem" | "attack_class" | "lifecycle", string>> = {}): CoverageRefs {
+ *  that wants a second unit overrides a coordinate. The class keeps its literal
+ *  type, so refs over a class no lens defines do not type as a seed's. */
+export function aRefs<const Class extends string = "injection">(
+  overrides: Partial<Record<"surface" | "boundary" | "subsystem" | "lifecycle", string>> & Readonly<{ attack_class?: Class }> = {},
+): CoverageRefs & Readonly<{ attack_class: Class }> {
   return ok(parseCoverageRefs({
     surface: "http-ingress",
     boundary: "api-edge",
     subsystem: "auth",
     attack_class: "injection",
     ...clone(overrides),
-  }));
+  })) as CoverageRefs & Readonly<{ attack_class: Class }>;
+}
+
+/** A parsed critic result that changes nothing: a test names what it does. */
+export function aCriticResult(overrides: Partial<CoverageCriticResult> = {}): CoverageCriticResult {
+  return { missingUnits: [], reassignIds: [], confirmedExclusions: [], resolvedPriorLeads: [], stop: false, ...clone(overrides) };
 }
 
 /** A seed as it arrives on the wire (`start`'s `units` payload). Typed as the
@@ -124,7 +158,7 @@ export function aSeed(overrides: Partial<CoverageSeed> = {}): CoverageSeed {
   return {
     refs: aRefs(),
     starting_paths: ["src/api/login.ts"],
-    ordinary_attack_class_block: "Injection: untrusted input reaching an interpreter without parameterisation.",
+    ordinary_attack_class_block: "ATTACK-CLASSES.md#injection",
     // A unit always names at least one selected block: a unit with no lens
     // behind it is a unit nobody chose, so the ledger requires the choice.
     selected_companion_blocks: ["WEB-PROTOCOL-AND-AUTH.md#browser-session-attack-classes"],
@@ -142,6 +176,43 @@ export function nSeeds(count: number): readonly CoverageSeed[] {
       refs: aRefs({ subsystem: `subsystem-${index}` }),
       starting_paths: [`src/subsystem-${index}/entry.ts`],
     }));
+}
+
+/** One unit in every state a ledger can hold it in, each in its own cell and made
+ *  by the engine's own transitions: any selection of them is a ledger. A status
+ *  whose unit publishes or not by a fact beside it (a deferral's cause, an
+ *  exclusion's confirmation) is there once for each. */
+export function aUnitInEveryState(): Readonly<Record<string, CoverageUnit>> {
+  const seeded = (subsystem: string, overrides: Partial<CoverageSeed> = {}): CoverageUnit =>
+    ok(seedCoverageUnit(aSeed({ refs: aRefs({ subsystem }), ...overrides })));
+  const only = ([unit]: readonly CoverageUnit[]): CoverageUnit => {
+    if (unit === undefined) throw new Error("expected a ledger of one unit");
+    return unit;
+  };
+  const assigned = (subsystem: string): CoverageUnit =>
+    only(ok(assignUnits([seeded(subsystem)], [{ coverageId: seeded(subsystem).coverage_id, agentId: HUNTER_AGENT }])).ledger);
+  const settled = (subsystem: string, outcome: Pick<UnitResult, "status" | "fingerprints" | "unresolved">): CoverageUnit =>
+    only(ok(recordUnitResult([assigned(subsystem)], {
+      coverageId: seeded(subsystem).coverage_id, wave: 1, agentId: HUNTER_AGENT, reviewedPaths: ["src/a.ts"],
+      checks: [{ agent_id: HUNTER_AGENT, reviewed_paths: ["src/a.ts"], invariant: "bound parameters", method: "source", result: "read", artifact: null }],
+      ...outcome,
+    })));
+  const excluded = (subsystem: string): CoverageUnit => seeded(subsystem, { status: "not_applicable", unresolved: ["no browser surface"] });
+  const planned = seeded("deferred");
+  const agreed = excluded("confirmed");
+  return {
+    planned: seeded("planned"),
+    in_progress: assigned("in-progress"),
+    covered: settled("covered", { status: "covered" }),
+    candidate: settled("candidate", { status: "candidate", fingerprints: ["a:1"] }),
+    blocked: settled("blocked", { status: "blocked", unresolved: ["the sink is generated"] }),
+    deferred: only(ok(deferUnit([planned], planned.coverage_id, { cause: "critic_budget_exhausted", reason: "out of budget" }))),
+    "deferred, no cause": seeded("uncaused", { status: "deferred", unresolved: ["the admin surface was unreachable"] }),
+    "deferred, a token among its reasons": seeded("token", { status: "deferred", unresolved: ["validation_budget_exhausted"] }),
+    out_of_scope: seeded("out-of-scope", { status: "out_of_scope", unresolved: ["not ours"] }),
+    not_applicable: excluded("excluded"),
+    "not_applicable, confirmed": only(ok(mergeCritic([agreed], aCriticResult({ confirmedExclusions: [agreed.coverage_id] }), { wave: 1, reassignmentReasons: {} })).ledger),
+  };
 }
 
 // --- Findings ---
