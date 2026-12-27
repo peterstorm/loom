@@ -15,15 +15,11 @@ import { fixturePiAgentDirectory } from "./fixture-pi-agent-directory";
 /** The Loom checkout under test. */
 export const PACKAGE = fileURLToPath(new URL("../../../", import.meta.url));
 
-/**
- * `env` is what makes a run find them, and nothing of the developer's. It leaves TMPDIR
- * alone: a run opens sockets in there, and macOS allows 103 characters for the path of
- * one, of which its own temp folder and the suite's take 72.
- */
+/** `env` is what makes a run find them, and nothing of the developer's. */
 export function installCliPrograms(name: string): Readonly<{ temp: string; piAgentDir: string; env: Readonly<Record<string, string | undefined>> }> {
   const temp = canonicalTempDir(name);
-  const [piAgentDir, home, bin] = [join(temp, "pi-agent"), join(temp, "home"), join(temp, "bin")];
-  for (const directory of [home, bin]) mkdirSync(directory);
+  const [piAgentDir, home, bin, scratch] = [join(temp, "pi-agent"), join(temp, "home"), join(temp, "bin"), join(temp, "tmp")];
+  for (const directory of [home, bin, scratch]) mkdirSync(directory);
   execFileSync("bash", [join(PACKAGE, "scripts/sync-pi-agents.sh")], {
     cwd: PACKAGE, env: { ...process.env, PI_CODING_AGENT_DIR: piAgentDir, HOME: home, PI_PROVIDER: "", PI_MODEL: "" },
   });
@@ -34,7 +30,7 @@ export function installCliPrograms(name: string): Readonly<{ temp: string; piAge
     temp, piAgentDir,
     env: Object.freeze({
       LOOM_STATE_PATH: undefined, LOOM_ORCHESTRATION_RUNS_ROOT: undefined, LOOM_ORCHESTRATION_RUN_DIR: undefined,
-      PI_CODING_AGENT_DIR: piAgentDir, PATH: `${bin}:${process.env.PATH}`, HOME: home,
+      PI_CODING_AGENT_DIR: piAgentDir, PATH: `${bin}:${process.env.PATH}`, HOME: home, TMPDIR: scratch,
       CLAUDE_BIN: undefined, AGY_BIN: undefined, FAKE_CHILD_BREAKS: undefined,
     }),
   });

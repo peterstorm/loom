@@ -24,9 +24,6 @@ import { AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
 import { graphFixture } from "../fixtures/task-lifecycle";
 
 const { temp, env } = installCliPrograms("loom-cli-child-test-");
-/** Apart from other test files, so that what a run leaves in it can be told. */
-const scratch = join(temp, "tmp");
-mkdirSync(scratch);
 
 const PARENT = "019fca39-f989-7510-8e62-50dadbcae001";
 const parent = () => ({ cwd: root, sessionManager: { getSessionId: () => PARENT } });
@@ -52,7 +49,7 @@ beforeEach(async () => {
     verification_manifest: frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] }, affectedRunner: AFFECTED_RUNNER, taskMutationCheck: "off" }),
   }));
   restore = applyEnvOverlayUntilRestored({
-    ...env, TMPDIR: scratch, LOOM_SUBAGENT_DIR: at("subagents"),
+    ...env, LOOM_SUBAGENT_DIR: at("subagents"),
     FAKE_CHILD_CALLS: at("calls"), FAKE_CHILD_HEARD: at("heard"), FAKE_CHILD_LOG: at("log"), ANTHROPIC_API_KEY: "billed", GEMINI_API_KEY: "billed",
   });
   pi = piProcess();

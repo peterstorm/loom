@@ -20,6 +20,7 @@ import { piProcess, type FakePi } from "../fixtures/fake-pi";
 import { committedRepository, write } from "../fixtures/git-repository";
 import { installCliPrograms, PACKAGE } from "../fixtures/installed-cli-programs";
 import { value } from "../fixtures/parse-result";
+import { runTempRoot } from "../fixtures/run-temp-root";
 import { graphFixture } from "../fixtures/task-lifecycle";
 
 const { temp, piAgentDir, env } = installCliPrograms("loom-cli-interview-");
@@ -46,7 +47,8 @@ beforeEach(async () => {
     ...graphFixture([]), current_phase: "specify", phase_artifacts: { brainstorm: `${SPEC_DIR}/brainstorm.md` }, skipped_phases: [], spec_file: null, plan_file: null, spec_dir: SPEC_DIR,
   }));
   restore = applyEnvOverlayUntilRestored({
-    ...env, LOOM_SUBAGENT_DIR: at("subagents"), FAKE_CHILD_CALLS: at("calls"), FAKE_CHILD_HEARD: at("heard"), FAKE_CHILD_LOG: at("log"), MCP_TOOL_TIMEOUT: "1",
+    // Not the folder that `env` names: macOS allows 103 characters for the path of a socket, and that one is too deep.
+    ...env, TMPDIR: runTempRoot(), LOOM_SUBAGENT_DIR: at("subagents"), FAKE_CHILD_CALLS: at("calls"), FAKE_CHILD_HEARD: at("heard"), FAKE_CHILD_LOG: at("log"), MCP_TOOL_TIMEOUT: "1",
   });
   pi = piProcess();
   task = { agent: "specify-agent", task: `Use the specify skill. Ask the user, then write ${SPEC}.` };
