@@ -196,7 +196,8 @@ describe("the recorder mints a ProblemReport from the helper's receipt", () => {
       .map(([quote, pieces]) => `bun ${CLI} helper report-problem ${quote}${pieces.join("")}${quote}`);
     const accepted = fc.sample(line, 20_000).filter((command) => isProblemReportCommand(command, isEngineCli));
     expect(accepted.length).toBeGreaterThan(1_000);
-    const script = 'bun() { :; }; second() { echo "RAN: $line" >&3; }; for line; do eval "$line"; done 3>&1 >/dev/null 2>&1';
+    // The arguments go first: macOS's bash 3.2 copies all of them at each call of a function.
+    const script = 'bun() { :; }; second() { echo "RAN: $line" >&3; }; lines=("$@"); set --; for line in "${lines[@]}"; do eval "$line"; done 3>&1 >/dev/null 2>&1';
     expect(execFileSync("bash", ["-c", script, "bash", ...accepted], { encoding: "utf8" })).toBe("");
   });
 
