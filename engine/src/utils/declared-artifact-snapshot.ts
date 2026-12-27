@@ -16,6 +16,7 @@ import {
 } from "../core/artifact-baseline";
 import { sha256Bytes } from "../core/digest";
 import { isObservableEntry } from "../core/file-list-entry";
+import { scopeCovers } from "../core/path-coverage";
 import type { ReviewPath } from "../core/review-packet";
 import { runGit } from "./git-execution-policy";
 import { gitOutput, revisionTreeLeaves, worktreeLeafBytes, worktreeVisibleLeaves } from "./git-leaves";
@@ -87,6 +88,15 @@ export function captureDeclaredArtifactBaseline(
   artifacts: readonly string[],
 ): DeclaredBaseline {
   return capture(artifacts, (artifact) => snapshotArtifact(root, artifact));
+}
+
+/** The same for an attempt that finds the paths `declared` covers as another tree holds them, and every other artifact as `root` does. */
+export function captureContinuedArtifactBaseline(
+  root: ResolvedBaseDirectory,
+  continued: Readonly<{ root: ResolvedBaseDirectory; declared: readonly string[] }>,
+  artifacts: readonly string[],
+): DeclaredBaseline {
+  return capture(artifacts, (artifact) => snapshotArtifact(scopeCovers(continued.declared, artifact) ? continued.root : root, artifact));
 }
 
 function readArtifactObject(

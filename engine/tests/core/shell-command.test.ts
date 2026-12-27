@@ -1,20 +1,15 @@
 import { describe, it, expect } from "vitest";
 import fc from "fast-check";
 import { shellText } from "../fixtures/shell-text-arbitrary";
-import { read } from "../fixtures/read-text";
-import { readSlice } from "../../src/core/shell-line-lexer";
 import {
-  splitCommandSegments as segmentsOf,
-  splitCommandSegmentsWithOps as segmentsWithOpsOf,
+  splitCommandSegments,
+  splitCommandSegmentsWithOps,
+  stripComment,
   stripEnvPrefix,
   hasUnbalancedQuotes,
   OPERATOR_WALK_START,
   readShellOperator,
 } from "../../src/core/shell-command";
-
-/** The splitter over a command line, read as every caller reads it first. */
-const splitCommandSegments = (line: string) => segmentsOf(read(line));
-const splitCommandSegmentsWithOps = (line: string) => segmentsWithOpsOf(read(line));
 
 /**
  * Direct pins for the extracted command parser (core/shell-command).
@@ -24,9 +19,8 @@ const splitCommandSegmentsWithOps = (line: string) => segmentsWithOpsOf(read(lin
  * regression in the splitter would have surfaced as a misclassified test
  * verdict, not a parser failure. These tests pin the parser's own contract:
  * quote-aware segment splitting, the operator each segment was preceded by,
- * env stripping, and the fail-closed
- * unbalanced-quote refusal. Comments are core/shell-line-lexer's, whose own
- * tests pin them; the splitter takes only text it has read.
+ * comment/env stripping, and the fail-closed
+ * unbalanced-quote refusal.
  */
 
 describe("splitCommandSegmentsWithOps", () => {
@@ -118,6 +112,29 @@ describe("splitCommandSegments", () => {
   });
 });
 
+describe("stripComment", () => {
+  it("strips an unquoted trailing comment (with the separator whitespace)", () => {
+    expect(stripComment("echo hi # there")).toBe("echo hi ");
+  });
+
+  it("strips a whole-line comment to the empty string", () => {
+    expect(stripComment("# c")).toBe("");
+  });
+
+  it("leaves # inside quotes untouched (double and single)", () => {
+    expect(stripComment('echo "a # b"')).toBe('echo "a # b"');
+    expect(stripComment("echo 'a # b'")).toBe("echo 'a # b'");
+  });
+
+  it("leaves # untouched when not at a token start (no preceding whitespace)", () => {
+    expect(stripComment("x#y")).toBe("x#y");
+  });
+
+  it("leaves an escaped # untouched", () => {
+    expect(stripComment("echo a\\#b")).toBe("echo a\\#b");
+  });
+});
+
 describe("stripEnvPrefix", () => {
   it("strips a leading VAR=value assignment", () => {
     expect(stripEnvPrefix("FOO=1 bar x")).toBe("bar x");
@@ -134,17 +151,6 @@ describe("stripEnvPrefix", () => {
 
   it("is escape-aware inside the assignment value", () => {
     expect(stripEnvPrefix("FOO=a\\ b bar")).toBe("bar");
-  });
-
-  it("strips an assignment that appends and one to an array's element", () => {
-    expect(stripEnvPrefix("a+=1 cmd")).toBe("cmd");
-    expect(stripEnvPrefix("a[0]=1 b[i + 1]+=2 c[d[0]]=3 e[']']=4 cmd")).toBe("cmd");
-  });
-
-  it("strips no word that only looks like one", () => {
-    for (const command of ["a[0 cmd", "a[0]b=1 cmd", "a+b=1 cmd", "--a[0]=1 cmd", "a++=1 cmd"]) {
-      expect(stripEnvPrefix(command)).toBe(command);
-    }
   });
 
   it("returns the empty string when the segment is only an assignment", () => {
@@ -202,7 +208,9 @@ const operatorAfterUnquotedGt = (text: string, index: number) => {
 
 /**
  * readShellOperator is the ONE operator table and the one walk that reads it:
- * this pins what each operator does to the segment splitter.
+ * the segment splitter and the heredoc opener-line group walk both consume it,
+ * so this pins what each operator does in both (the group walk cuts on every
+ * separator but `|`).
  */
 describe("readShellOperator", () => {
   it.each([
@@ -269,9 +277,9 @@ describe("readShellOperator", () => {
 });
 
 describe("the splitter and env-prefix strip read the one quote lexer", () => {
-  it("segments and the separators between them rebuild the read command exactly, each starting where it says", () => {
-    fc.assert(fc.property(shellText.map(read), (command) => {
-      const segments = segmentsWithOpsOf(command);
+  it("segments and the separators between them rebuild the command exactly, each starting where it says", () => {
+    fc.assert(fc.property(shellText, (command) => {
+      const segments = splitCommandSegmentsWithOps(command);
       let at = 0;
       segments.forEach(({ text, start, opBefore }, k) => {
         if (k > 0) {
@@ -290,29 +298,21 @@ describe("the splitter and env-prefix strip read the one quote lexer", () => {
     }), { numRuns: 3000 });
   });
 
-  it("a segment holds no separator of its own: re-splitting it cuts nothing", () => {
-    fc.assert(fc.property(shellText.map(read), (command) => {
-      for (const { text, start } of segmentsWithOpsOf(command)) {
-        const piece = readSlice(command, { start, end: start + text.length });
-        expect(segmentsOf(piece)).toEqual([text]);
+  it("a segment holds no separator of its own: re-splitting it yields itself", () => {
+    fc.assert(fc.property(shellText, (command) => {
+      for (const { text } of splitCommandSegmentsWithOps(command)) {
+        expect(splitCommandSegments(text)).toEqual([text]);
       }
     }), { numRuns: 3000 });
   });
 
-  it("text already read is never read again: a `#` left in a piece hides nothing after it", () => {
-    // Cut out of `$[0 ; # ]`, the `#` no longer says it is no comment.
-    const whole = read("$[0 ; # ] | sh");
-    const piece = readSlice(whole, { start: whole.indexOf("#") - 1, end: whole.length });
-    expect(segmentsOf(piece)).toEqual([" # ] ", " sh"]);
-  });
-
   it("stripEnvPrefix returns an idempotent suffix that starts with no assignment, stripping exactly the prefix", () => {
-    const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\+?=|\[)/;
-    fc.assert(fc.property(fc.tuple(fc.constantFrom("", "A=", "A=1 ", "B='x y' ", "C=a\\ b ", "D+=1 ", "E[0 1]=x "), shellText), ([prefix, rest]) => {
+    const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+    fc.assert(fc.property(fc.tuple(fc.constantFrom("", "A=", "A=1 ", "B='x y' ", "C=a\\ b "), shellText), ([prefix, rest]) => {
       const segment = prefix + rest;
       const stripped = stripEnvPrefix(segment);
       expect(segment.endsWith(stripped)).toBe(true);
-      expect(stripped).not.toMatch(/^[A-Za-z_][A-Za-z0-9_]*\+?=/);
+      expect(stripped).not.toMatch(ASSIGNMENT);
       expect(stripEnvPrefix(stripped)).toBe(stripped);
       // The oracle: every prefix but a bare `A=` closes its value at its own
       // unquoted, unescaped trailing space, so what is left is `rest` itself —

@@ -34,6 +34,8 @@ export {
   observeStandaloneRetry,
   observeWaveReviewerRetry,
 } from './retry-appendix-observation';
+// ADR-0195: what a run of any review program registered and accepted, read for the comparison of backends.
+export { readReviewRunAuthority } from './review-run-authority';
 export { reviewerProtocolResolver } from './reviewer-protocol-resolution';
 // loom#258: the one expansion of a `LOOM_REVIEW_REQUEST` spawn marker into the
 // text the engine issued, recomposed from the run — the expansion each

@@ -7,6 +7,7 @@ import {
 } from "../../src/core/agent-catalog-projections";
 import {
   classifyPersistedWaveBatch,
+  issuedTaskReviewScope,
   taskReviewScope,
   waveReviewSubjects,
   type PersistedWaveBatchCandidate,
@@ -26,6 +27,8 @@ describe("taskReviewScope", () => {
     { name: "no paths", task: {}, scope: [] },
   ])("$name", ({ task, scope }) => {
     expect(taskReviewScope(task)).toEqual(scope);
+    // The issued packet spells the same two lists its own way, and is scoped by the same rule.
+    expect(issuedTaskReviewScope({ declaredFiles: task.file_list ?? [], modifiedFiles: task.files_modified ?? [] })).toEqual(scope);
   });
 });
 

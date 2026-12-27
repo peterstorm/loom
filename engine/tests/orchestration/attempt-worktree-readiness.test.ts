@@ -14,7 +14,7 @@ import { attemptBaseRef } from "../../src/core/attempt-worktree";
 import { parseIsoInstant, type ImplementationAttemptAuthority } from "../../src/core/implementation-completion";
 import { CanonicalTaskGraphPath } from "../../src/core/implementation-sidecar-scope";
 import { observeAttemptCodeRoot } from "../../src/orchestration/attempt-code-root";
-import { readyAttemptWorktree } from "../../src/orchestration/attempt-worktree-readiness";
+import { readyAttemptWorktree, treeOfNextAttempt } from "../../src/orchestration/attempt-worktree-readiness";
 import { StateManager } from "../../src/state-manager";
 import { ARMED_ARTIFACT, armedClaudeImplementation, rearmClaudeImplementation, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../fixtures/claude-implementation-attempt";
 import { withEnvOverlaySync } from "../fixtures/env-overlay";
@@ -24,6 +24,7 @@ import { frozenDocument } from "../fixtures/manifest-documents";
 import { settleAttemptFault } from "../../src/core/implementation-application";
 import { environmentFault } from "../../src/core/attempt-fault";
 import { value } from "../fixtures/parse-result";
+import { EMPTY_EPOCH } from "../fixtures/problem-report";
 
 const ENGINE = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const armed: ArmedClaudeImplementation[] = [];
@@ -143,7 +144,7 @@ describe("the lock one attempt's preparation holds", () => {
 async function blockAndRearm(one: ArmedClaudeImplementation, live: ImplementationAttemptAuthority = one.authority): Promise<ImplementationAttemptAuthority> {
   await managerOf(one).update((state) => {
     const now = value(parseIsoInstant(new Date().toISOString(), "now"));
-    const settled = settleAttemptFault(state, live, now, environmentFault("transcript-unavailable", "no transcript"));
+    const settled = settleAttemptFault(state, live, now, environmentFault("transcript-unavailable", "no transcript"), EMPTY_EPOCH);
     if (settled.kind !== "applied") throw new Error(JSON.stringify(settled));
     return settled.state;
   });
@@ -210,6 +211,19 @@ describe("the worktree of a retry", () => {
     const ref = attemptBaseRef({ graph: attemptGraphAt(CanonicalTaskGraphPath(one.statePath)), authorityDigest: one.authority.authorityDigest });
     git(one.root, ["update-ref", ref, "HEAD:.gitignore"]);
     expect(ready(one, worktree(one.root, "agent-2"), retry)).toEqual({ ok: false, error: expect.stringMatching(/^git /) });
+  });
+});
+
+describe("the tree a Task's next attempt finds its files in", () => {
+  it("is a reason, never a throw and never the main tree, when the graph is gone or no longer in a repository", async () => {
+    const one = await arm("on");
+    const [task] = managerOf(one).load().tasks;
+    if (task === undefined) throw new Error("no Task");
+    expect(treeOfNextAttempt(one.statePath, task)).toEqual(OK);
+    rmSync(one.statePath);
+    expect(treeOfNextAttempt(one.statePath, task)).toEqual({ ok: false, error: expect.stringContaining("ENOENT") });
+    rmSync(join(one.root, ".git"), { recursive: true });
+    expect(treeOfNextAttempt(one.statePath, task)).toEqual({ ok: false, error: expect.stringContaining("the protected TaskGraph's repository root is unavailable") });
   });
 });
 

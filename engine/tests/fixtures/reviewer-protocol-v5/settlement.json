@@ -1,0 +1,75 @@
+{
+  "recordedBy": "engine at commit 11cda87e, before Reviewer Protocol v6 existed",
+  "issued": {
+    "id": "T1", "description": "fix review findings", "agent": "code-implementer-agent", "wave": 1, "status": "implemented", "depends_on": [],
+    "review_status": "pending", "review_generation": 3,
+    "findings": [
+      { "protocolVersion": 2, "severity": "critical", "file": "src/x.ts", "line": 12, "claim": "retired: the dissent cites no line", "basis": { "evidence": { "kind": "execution-trace", "preconditions": ["A caller passes null."], "steps": ["The null reaches the write."], "observed": "Null is stored.", "expected": "Null is refused.", "reference": "src/x.ts:12" }, "violatedContract": { "reference": "spec FR-003", "statement": "Null input is refused." }, "consequence": { "affected": "Stored orders", "preconditions": "Any caller", "impact": "Corrupt data", "evidenceLimits": "Static trace only." }, "truthConfidence": 90, "severityRationale": "Corrupts stored data." }, "id": "code-reviewer-1", "agent": "code-reviewer" },
+      { "protocolVersion": 2, "severity": "critical", "file": "src/x.ts", "line": 12, "claim": "kept: the dissent cites a line in prose", "basis": { "evidence": { "kind": "execution-trace", "preconditions": ["A caller passes null."], "steps": ["The null reaches the write."], "observed": "Null is stored.", "expected": "Null is refused.", "reference": "src/x.ts:12" }, "violatedContract": { "reference": "spec FR-003", "statement": "Null input is refused." }, "consequence": { "affected": "Stored orders", "preconditions": "Any caller", "impact": "Corrupt data", "evidenceLimits": "Static trace only." }, "truthConfidence": 90, "severityRationale": "Corrupts stored data." }, "id": "code-reviewer-2", "agent": "code-reviewer" },
+      { "protocolVersion": 2, "severity": "critical", "file": "src/x.ts", "line": 12, "claim": "kept: its owner still sees it", "basis": { "evidence": { "kind": "execution-trace", "preconditions": ["A caller passes null."], "steps": ["The null reaches the write."], "observed": "Null is stored.", "expected": "Null is refused.", "reference": "src/x.ts:12" }, "violatedContract": { "reference": "spec FR-003", "statement": "Null input is refused." }, "consequence": { "affected": "Stored orders", "preconditions": "Any caller", "impact": "Corrupt data", "evidenceLimits": "Static trace only." }, "truthConfidence": 90, "severityRationale": "Corrupts stored data." }, "id": "code-reviewer-3", "agent": "code-reviewer" }
+    ],
+    "critical_findings": ["retired: the dissent cites no line", "kept: the dissent cites a line in prose", "kept: its owner still sees it"],
+    "advisory_findings": [], "refuted_findings": [], "resolved_findings": [],
+    "review_run": {
+      "reviewer_protocol": { "protocol": "loom-reviewer", "version": 5, "rubricVersion": 1, "schemaDigest": "69417355ec8a24907bb3ed4e89b9b1613c1a97997b0b6f89c0151c07efd148d8", "rubricDigest": "4f36c09cc1e7c27e2d8ff36c86ad22c7723c1a4715bd9c198bbed40e2c2f3a6b" },
+      "generation": 3, "packet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expected_agents": ["code-reviewer", "silent-failure-hunter"],
+      "prior_finding_ids": ["code-reviewer-1", "code-reviewer-2", "code-reviewer-3"], "evidence": [],
+      "slot_authority": [
+        { "agent": "code-reviewer", "slot_id": "slot:first", "attempted": 1, "request_id": "request:first:1", "context_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" },
+        { "agent": "silent-failure-hunter", "slot_id": "slot:second", "attempted": 1, "request_id": "request:second:1", "context_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" }
+      ],
+      "workspace_scope": ["src/x.ts"], "workspace_head_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "wave_gate_run_id": "run.current", "wave_gate_authority_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    }
+  },
+  "evidence": [
+    { "protocolVersion": 2, "agent": "code-reviewer", "slot_id": "slot:first", "attempted": 1, "request_id": "request:first:1",
+      "context_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "prior_assessments": [
+        { "finding_id": "code-reviewer-1", "verdict": "resolved_by_remediation", "reason": "The guard refuses null." },
+        { "finding_id": "code-reviewer-2", "verdict": "resolved_by_remediation", "reason": "The guard refuses null." },
+        { "finding_id": "code-reviewer-3", "verdict": "still_present", "reason": "The write is unchanged." }
+      ],
+      "new_findings": [{ "protocolVersion": 2, "severity": "advisory", "file": null, "line": null, "claim": "code-reviewer suggests a name", "reason": "Clearer." }] },
+    { "protocolVersion": 2, "agent": "silent-failure-hunter", "slot_id": "slot:second", "attempted": 1, "request_id": "request:second:1",
+      "context_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "prior_assessments": [
+        { "finding_id": "code-reviewer-1", "verdict": "still_present", "reason": "I did not verify it again." },
+        { "finding_id": "code-reviewer-2", "verdict": "still_present", "reason": "src/x.ts:14 still stores it." },
+        { "finding_id": "code-reviewer-3", "verdict": "resolved_by_remediation", "reason": "The guard refuses null." }
+      ],
+      "new_findings": [{ "protocolVersion": 2, "severity": "advisory", "file": null, "line": null, "claim": "silent-failure-hunter suggests a name", "reason": "Clearer." }] }
+  ],
+  "settled": {
+    "review_status": "blocked", "review_generation": 3,
+    "findings": [
+      { "protocolVersion": 2, "severity": "critical", "file": "src/x.ts", "line": 12, "claim": "kept: the dissent cites a line in prose", "basis": { "evidence": { "kind": "execution-trace", "preconditions": ["A caller passes null."], "steps": ["The null reaches the write."], "observed": "Null is stored.", "expected": "Null is refused.", "reference": "src/x.ts:12" }, "violatedContract": { "reference": "spec FR-003", "statement": "Null input is refused." }, "consequence": { "affected": "Stored orders", "preconditions": "Any caller", "impact": "Corrupt data", "evidenceLimits": "Static trace only." }, "truthConfidence": 90, "severityRationale": "Corrupts stored data." }, "id": "code-reviewer-2", "agent": "code-reviewer" },
+      { "protocolVersion": 2, "severity": "critical", "file": "src/x.ts", "line": 12, "claim": "kept: its owner still sees it", "basis": { "evidence": { "kind": "execution-trace", "preconditions": ["A caller passes null."], "steps": ["The null reaches the write."], "observed": "Null is stored.", "expected": "Null is refused.", "reference": "src/x.ts:12" }, "violatedContract": { "reference": "spec FR-003", "statement": "Null input is refused." }, "consequence": { "affected": "Stored orders", "preconditions": "Any caller", "impact": "Corrupt data", "evidenceLimits": "Static trace only." }, "truthConfidence": 90, "severityRationale": "Corrupts stored data." }, "id": "code-reviewer-3", "agent": "code-reviewer" },
+      { "protocolVersion": 2, "severity": "advisory", "file": null, "line": null, "claim": "code-reviewer suggests a name", "reason": "Clearer.", "id": "code-reviewer-4", "agent": "code-reviewer", "review_generation": 3, "review_packet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      { "protocolVersion": 2, "severity": "advisory", "file": null, "line": null, "claim": "silent-failure-hunter suggests a name", "reason": "Clearer.", "id": "silent-failure-hunter-1", "agent": "silent-failure-hunter", "review_generation": 3, "review_packet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    ],
+    "critical_findings": ["kept: the dissent cites a line in prose", "kept: its owner still sees it"],
+    "advisory_findings": ["code-reviewer suggests a name", "silent-failure-hunter suggests a name"],
+    "refuted_findings": [],
+    "resolved_findings": [
+      { "finding": { "protocolVersion": 2, "severity": "critical", "file": "src/x.ts", "line": 12, "claim": "retired: the dissent cites no line", "basis": { "evidence": { "kind": "execution-trace", "preconditions": ["A caller passes null."], "steps": ["The null reaches the write."], "observed": "Null is stored.", "expected": "Null is refused.", "reference": "src/x.ts:12" }, "violatedContract": { "reference": "spec FR-003", "statement": "Null input is refused." }, "consequence": { "affected": "Stored orders", "preconditions": "Any caller", "impact": "Corrupt data", "evidenceLimits": "Static trace only." }, "truthConfidence": 90, "severityRationale": "Corrupts stored data." }, "id": "code-reviewer-1", "agent": "code-reviewer" },
+        "resolution": {
+          "kind": "resolved_by_remediation", "generation": 3, "packet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "expected_agents": ["code-reviewer", "silent-failure-hunter"],
+          "ledger": "engine-completed",
+          "assessments": [
+            { "finding_id": "code-reviewer-1", "verdict": "resolved_by_remediation", "reason": "The guard refuses null.", "agent": "code-reviewer" },
+            { "finding_id": "code-reviewer-1", "verdict": "still_present", "reason": "I did not verify it again.", "agent": "silent-failure-hunter" }
+          ]
+        } }
+    ],
+    "accepted_review_authority": {
+      "generation": 3, "packet_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "scope": ["src/x.ts"], "run_id": "run.current",
+      "authority_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "reviewer_protocol": { "protocol": "loom-reviewer", "version": 5, "rubricVersion": 1, "schemaDigest": "69417355ec8a24907bb3ed4e89b9b1613c1a97997b0b6f89c0151c07efd148d8", "rubricDigest": "4f36c09cc1e7c27e2d8ff36c86ad22c7723c1a4715bd9c198bbed40e2c2f3a6b" }
+    }
+  }
+}

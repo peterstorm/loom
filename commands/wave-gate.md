@@ -51,7 +51,9 @@ test result, Findings, owner map or contract surface), or that hold no
 acceptance. A Task carries even when a sibling changed. `start` names each
 reviewed Task it reviews in full, and why, in one `wave-gate-start-not-carried`
 JSON line on stderr. Add `--fresh-review` to `start` to carry nothing and
-review every Task in full. The completion suite and spec-check always re-run,
+review every Task in full. The completion suite and spec-check always re-run
+(a check whose manifest entry declares `unaffectedBy` may be answered from its
+last clean pass, ADR-0194),
 and carried Findings reach this run's Refutation Panel and advisory decision.
 
 A Task that does not carry but holds a Review Basis (its last accepted review,
@@ -64,6 +66,53 @@ issued is always added. `start` names each reviewed Task's roster, and why, in
 one `wave-gate-start-roster` JSON line on stderr. `--fresh-review` narrows
 nothing. If a narrowed Task's derived roster moves after the start, it is
 reviewed in full and a `wave-gate-narrowing-widened` JSON line names it.
+
+**How to run them.** `start`, `resume` and `decide` may run the completion
+suite, which can take an hour. They can outlast one Bash call, so under Claude
+Code run each of the three in the background: the Bash tool's own
+`run_in_background: true`, with both streams sent to files outside the
+repository (a file that changes inside it blocks the suite as a drifted
+workspace). First make a directory for them, in a call of its own:
+
+```bash
+mktemp -d
+```
+
+Then write the path it printed in place of `<output-dir>`, in full: a later
+Bash call has none of the variables of an earlier one.
+
+```bash
+bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration resume \
+  --runs-root ".claude/reviews/wave-gate-runs" \
+  --run "<same-run-id>" \
+  > "<output-dir>/action.json" 2> "<output-dir>/progress.jsonl"
+```
+
+`start` and `decide` take the same two redirections before their `<<'JSON'`.
+Each call replaces the files of the one before it. Wait for the tool's
+completion notice; do not poll, and do not wrap the command in `nohup` or
+`setsid`. Then read the action from the first file. When it is empty, the
+notice tells why. With exit status 1 the call was refused, and the end of the
+second file gives the reason. A call that was stopped, or ended with another
+status, was interrupted: no reason is given, and the second file only shows
+how far it came.
+
+Asked how it goes, read the second file: one JSON line when each check starts
+(`wave-suite-check-started`: its position and time limit) and ends
+(`wave-suite-check-ended`: how, and after how long), and one for a check an
+earlier pass answers (`wave-suite-check-reused`). Under Pi a plain call will do:
+its bash tool has no time limit unless the call names one.
+
+**One at a time.** A second call on a run is refused while one still runs
+([ADR-0201](../docs/adr/ADR-0201-one-engine-call-works-on-a-run-at-a-time.md)):
+the message names the call, its process and since when, and nothing changes.
+Wait for the first call; do not end it because it is slow. If it hangs, tell the
+user, who can end it with the command in the message. A call that crashed or was
+killed holds nothing: `resume` the run. If that says `run-call-taken-over` on
+stderr, a check of the lost call may still run beside it. The exception is a
+refusal that says it cannot be told whether the call still runs, or that its
+record cannot be read: tell the user, who can remove the file the message names
+once they know that no call works on the run.
 
 Execute only the one typed action returned by `start`, `resume`, or `decide`:
 
@@ -96,6 +145,22 @@ Execute only the one typed action returned by `start`, `resume`, or `decide`:
   accepts is approval (below), and it is refused until every advisory has a
   disposition that closes it.
 - `blocked`: stop and report the diagnostic. Do not bypass or reconstruct it.
+  When it says that a check was stopped at its time limit, that check decided
+  nothing: do not abandon the run for it. Free the machine of other work, then
+  `resume` the same run, which runs the suite again. If the message also lists a
+  failure beside it, repair that one first, the way the message says. If the
+  check is stopped again while the machine is free, stop resuming and report it:
+  the check hangs, or its limit is too short. If it does not hang, ask the user
+  whether to raise the limit, and to what: the limit is theirs. Only after they
+  agree, run the command the message prints, then `resume` the same run:
+  `helper orchestration raise-time-limit --check <check-id> --timeout-ms <n> --reason "<why>"`.
+  When an acceptance test that measures time failed only because the machine was
+  busy, tell the user about
+  [an isolated check for it](../docs/verification.md#an-isolated-check-for-a-timing-bound-acceptance-test).
+- Any of them may carry `treeChanges`: files that changed since the last batch
+  went out, as described in
+  [/review-pr](./review-pr.md#4-execute-returned-actions). Settle each one before
+  you spawn or resume: a stale completion suite is often one of these files.
 - `done`: when it carries `unansweredFindings` (reported by a refused attempt, not matched to its accepted retry), report each one the result does not already state in other words as unconfirmed, name the transcript to read where `open.kind` is `unread` or `open.unreadable` is above zero, and for `kind: "not-read"` say that it could not be checked, and why. After an `orchestration restart`, a slot carried over from the earlier run is not in it: if that run's status or retry named findings of a refused attempt for the slot, compare them with the result yourself. When it carries `acceptanceStanding`, relay each line, and point out every acceptance test it names as no longer passing: no gate has refused it yet, and it is cheapest to correct now. Check whether this Wave's changes caused it, or a Contract Revision that changed the test. Report the completion receipt and newly protected Wave state, alongside the canonical Project Verification Coverage described below. The receipt alone does not claim every project verification category passed. Also relay the completed Wave's line of the status `retro` report (its friction digest), and when status lists `suggested: /retro --wave <N>` for it, tell the user and offer to run `/retro --wave <N>` now; a suggestion never blocks the next Wave (ADR-0083). After the final Wave, run `/retro` for the whole run (or record a deliberate skip), then retire the orchestration with `bun ${LOOM_DIR}/engine/src/cli.ts helper complete-orchestration`, which refuses until a whole-run retro is recorded. Until then, Loom's guards stay on.
 
 After a harness batch finishes, resume the same run:
@@ -155,11 +220,36 @@ still needs:
   this Wave, record it `deferred` or `dismissed` instead.
 - A deferral written before typed targets (free text) closes nothing; record
   it again with a typed target.
+- A deferral does not bring its file. Before you dispatch the Tasks of the next
+  Wave, run each `rescope-task` command status prints under `deferralScope`.
 - An advisory an earlier Wave deferred to a Task of this Wave is issued again
   here, with its source and reason. Its target Task's brief and reviewers
   carried it. It closes only on a decision recorded in this Wave: `dismissed`
   (naming what resolved it) or `deferred` again. `fixed` is refused for it,
   because its source Task is never reviewed again.
+
+**A later review round defers by default** (ADR-0190). Fixing an advisory costs
+another round, and each round finds new remarks on the last one's fixes. So
+once a reopening of this Wave named a Finding and a fresh gate followed, and
+while the Wave has no open critical, record what is open as deferred with one
+`remaining` entry. The engine sends each advisory to the first pending Task of a
+later Wave that lists its file, else `after-run`, and keeps a fix ordered in
+this round. Tell the operator which
+advisories that defers, and name any you think is a real defect. Fix one only
+when they say so, and quote their words in its `instruction`:
+
+<!-- wire-example: advisory-disposition -->
+```bash
+bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration disposition <<'JSON'
+{"dispositions":[{"finding":"T3:code-reviewer-4","decision":"fixed","reason":"a real race","instruction":"yes, fix the race before we go on"}],"remaining":{"decision":"deferred","reason":"round 2: wording and fixture tidying"}}
+JSON
+```
+
+`fixed` without an `instruction` is refused in such a round, and so is
+`reopen-task --finding` for an advisory with no such `fixed` of this round.
+Never write an `instruction` the operator did not give. In the first round, and
+while a critical is open, decide each advisory by name as above; `remaining` is
+refused there.
 
 A disposition lives on the TaskGraph, not in the run: it survives abandoning
 the run and reopening Tasks, and a decision from an earlier gate of the Wave
@@ -340,6 +430,13 @@ Finding and stuck on `red-then-green-unproven` is re-scoped in place with
 "<the Finding>"` (no `--runs-root`), keeping its attempt history and owed
 retry.
 
+When a scoped attempt shows that its Finding needs an implementation change
+the scope forbids (a tests-only attempt's new test exposes a real bug), widen
+the reopening before dispatching its retry: `rescope-reopening --wave <N>
+--task <task-id> --needs implementation --reason "<what the implementation
+must change>"` (ADR-0189). It spends no attempt. The retry is then a full
+re-implementation that owes red-then-green, and the failing test is its red.
+
 ## Reviewer evidence
 
 Reviewers return one JSON payload; the engine admits or retries it. A
@@ -350,7 +447,7 @@ block.
 audited. Use it only when the operator asks for it: never invoke it
 automatically, and never as a fallback for a reviewer whose output was
 refused. Protocol detail is in
-[standalone review: Reviewer Protocol v2](../docs/standalone-review.md#reviewer-protocol-v2).
+[standalone review: Reviewer Protocol](../docs/standalone-review.md#reviewer-protocol).
 
 ## Completion suite and Project Verification Coverage
 

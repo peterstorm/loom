@@ -57,7 +57,7 @@ import { extractTaskId } from "../../../src/utils/extract-task-id";
 import { preToolUseRewriteResult, type HookHandler, type HookResult, type PreToolUseInput, type SubagentStopInput } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { catalogAuthority } from "../../fixtures/reviewer-request";
-import { parentAnnouncement } from "../../fixtures/facade-parent";
+import { EMPTY_TREE, parentAnnouncement } from "../../fixtures/facade-parent";
 import { stageReviewRequestRun, wiredSpawnVetoRoutes, writeWaveTwoGraph } from "../../fixtures/spawn-marker-fixtures";
 import { whileOrchestrating } from "../../fixtures/orchestration-armed";
 import {
@@ -581,6 +581,7 @@ describe("emission → PreToolUse expansion → capture matcher", () => {
       probe: async () => { throw new Error("a Claude Code parent's batch is never probed"); },
       output: { stdout: (text) => { stdout.push(text); }, stderr: () => undefined },
       reviewRequestExpanders: REVIEW_REQUEST_EXPANDING_HARNESSES,
+      observeTree: EMPTY_TREE,
     };
     expect(await emitRunAction(handle, action, emission)).toEqual({ kind: "allow" });
     const printed = (JSON.parse(stdout.join("")) as { requests: { task: string }[] }).requests.map(({ task }) => task);

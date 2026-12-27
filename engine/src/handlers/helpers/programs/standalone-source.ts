@@ -24,10 +24,12 @@ import {
   prepareStandaloneSuccessor,
   type StandaloneLineageSource,
 } from "../../../core/standalone-review";
+import { STANDALONE_FROZEN_SOURCE_SECTION } from "../../../core/standalone-frozen-source";
 import { serializeStandaloneReviewAuthority } from "../../../core/standalone-review-records";
 import { STANDALONE_LINEAGE_LIMITS, type StandalonePreviousSnapshot } from "../../../core/standalone-lineage-contract";
 import { admitFrozenPredecessorArchive, publishedPacketReference, serializePublishedPacketReference,
-  type PredecessorArchivePurpose, type PredecessorArchiveRecord } from "../../../core/predecessor-archive";
+  type PredecessorArchiveRecord } from "../../../core/predecessor-archive";
+import type { ContextPacketPurpose } from "../../../core/context-packet-decoder";
 import { admitAnchoredRunAuthority, chargePredecessorBytes, enterPredecessorRun, predecessorAttemptRoster, predecessorContextLabel,
   predecessorFrozenSourceText, predecessorReadBound, predecessorTraversal, resumeAfterChildWalk,
   type PredecessorTraversal } from "../../../core/standalone-predecessor-chain";
@@ -69,7 +71,7 @@ const normalized = (traversal: PredecessorTraversal) => predecessorTraversal(tra
 
 /** Preserve the originally issued archive encoding; compressor versions never select new context bytes on resume. */
 function predecessorContextSection(label: string, bytes: Buffer, frozen: ByteSection | undefined,
-  path: string, purpose: PredecessorArchivePurpose): ProgramParse<Readonly<{ section: ByteSection; record: PredecessorArchiveRecord }>> {
+  path: string, purpose: ContextPacketPurpose): ProgramParse<Readonly<{ section: ByteSection; record: PredecessorArchiveRecord }>> {
   const reference = publishedPacketReference(bytes, path, purpose);
   if (frozen === undefined) {
     const section = encodeByteSection(label, serializePublishedPacketReference(reference));
@@ -118,7 +120,7 @@ async function prepareSuccessorSourceWithin(input: StandaloneSuccessorStartInput
   if (!raw.ok) return { ok: false as const, message: raw.error.message };
   const registration = parseRegistration(raw.value);
   if (!registration.ok) return registration;
-  const purpose: PredecessorArchivePurpose = registration.value.schemaVersion === 3 ? "standalone-successor" : "v1-v2";
+  const purpose: ContextPacketPurpose = registration.value.schemaVersion === 3 ? "standalone-successor" : "v1-v2";
   // Retain every issued predecessor attempt's exact packet bytes, including a semantic retry.
   // Unissued historical contexts are not invented or represented as observed publication.
   const requests = previous.value.readIssuedRequests(STANDALONE_LINEAGE_LIMITS.retainedBytes, 128);
@@ -157,7 +159,7 @@ async function prepareSuccessorSourceWithin(input: StandaloneSuccessorStartInput
       contexts.push(archived.value.section);
       if (contexts.length === 1) {
         const sources = [...packet.value.fixedContext, ...packet.value.variableContext]
-          .filter(row => row.label === "standalone-frozen-source").map(row => Uint8Array.from(row.bytes));
+          .filter(row => row.label === STANDALONE_FROZEN_SOURCE_SECTION).map(row => Uint8Array.from(row.bytes));
         const previousSource = encodeByteSection("predecessor-frozen-source",
           predecessorFrozenSourceText(archived.value.record, sources, lineage.snapshot, label, purpose));
         if (!previousSource.ok) return { ok: false, message: previousSource.error.message };
@@ -266,7 +268,7 @@ async function authenticateRunWithin(sourceRunsRoot: string, sourceRun: string,
       for (const slot of source.authority.roster.orderedSlots) {
         const packet = handle.readContext(slot.attempts[0].contextDigest);
         if (!packet.ok) return { ok: false, message: packet.error.message };
-        if (packet.value.fixedContext.some(section => section.label === "standalone-frozen-source")) return observation;
+        if (packet.value.fixedContext.some(section => section.label === STANDALONE_FROZEN_SOURCE_SECTION)) return observation;
       }
       snapshot = Object.freeze(source.result.scope.map(path => Object.freeze({ kind: "historical-unknown" as const, path })));
     }

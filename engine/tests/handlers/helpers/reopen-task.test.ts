@@ -11,12 +11,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createReopenTaskOperation } from "../../../src/handlers/helpers/reopen-task";
 import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestration-operations";
 import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../../src/handler-routes";
+import { settledByAttestation } from "../../fixtures/implementation-settlement";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
-import type { Finding } from "../../../src/types";
+import type { Finding, Task } from "../../../src/types";
 import { findingFixture } from "../../fixtures/finding";
-import { satisfiedProof } from "../../fixtures/task-lifecycle";
+import { printedBy, RESTORED_NOTE, UNRECORDED_NOTE } from "../../fixtures/printed";
+import { satisfiedProof, taskFixture } from "../../fixtures/task-lifecycle";
 
 const cleanup: string[] = [];
 let previousStatePath: string | undefined;
@@ -26,8 +28,12 @@ afterEach(() => {
   for (const path of cleanup.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-/** Wave 1 current with implemented T1 (carrying `findings`) and T2 and no Wave Gate registered. */
-function installState(findings: readonly Finding[] = []): string {
+const T1 = taskFixture({
+  id: "T1", description: "d", agent: "code-implementer-agent", wave: 1, status: "implemented", proof: satisfiedProof([]), depends_on: [],
+});
+
+/** Wave 1 current with an implemented T1 (carrying `findings`) and T2 and no Wave Gate registered. */
+function installState(findings: readonly Finding[] = [], first: Task = T1): string {
   previousStatePath = process.env.LOOM_STATE_PATH;
   const root = canonicalTempDir("loom-reopen-task-");
   cleanup.push(root);
@@ -45,7 +51,7 @@ function installState(findings: readonly Finding[] = []): string {
     wave_gates: { "1": { impl_complete: true, tests_passed: null, reviews_complete: false, blocked: false } },
     tasks: [
       {
-        id: "T1", description: "d", agent: "code-implementer-agent", wave: 1, status: "implemented", proof: satisfiedProof([]), depends_on: [],
+        ...first,
         ...(findings.length === 0 ? {} : { findings, critical_findings: [], advisory_findings: findings.map(({ claim }) => claim) }),
       },
       { id: "T2", description: "d", agent: "code-implementer-agent", wave: 1, status: "implemented", proof: satisfiedProof([]), depends_on: [] },
@@ -96,6 +102,15 @@ describe("reopen-task shell", () => {
       out.mockRestore();
     }
   });
+
+  it.each([["recorded", () => RESTORED_NOTE("T1")], ["unrecorded", () => UNRECORDED_NOTE("T1")]] as const)(
+    "says what a Task that settled by attestation owes again, its replaced policy %s (ADR-0188)", async (policy, note) => {
+      installState([], settledByAttestation(T1, "implemented", policy));
+      const { result, printed } = await printedBy(() => createReopenTaskOperation(quiescentActivity)([...ARGS]));
+      expect(result).toEqual({ kind: "allow" });
+      expect(printed).toContain(note());
+      expect((await printedBy(() => createReopenTaskOperation(quiescentActivity)([...ARGS]))).printed).not.toContain("attestation");
+    });
 
   it("refuses malformed arguments before reading any graph", async () => {
     const result = await createReopenTaskOperation(quiescentActivity)(["--wave", "1", "--reason", "r"]);

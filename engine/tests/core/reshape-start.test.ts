@@ -1,4 +1,4 @@
-/** A Task's Type Reshapes judged again before its first attempt (loom#375, ADR-0168). */
+/** A Task's Reshapes judged again before its first attempt (loom#375, ADR-0168). */
 import { describe, expect, it } from "vitest";
 import { reshapeStartReadScope, reshapeStartRefusals, type BatchStart } from "../../src/core/reshape-start";
 import { reclaimFailureKinds, type JudgedReclaim, type ReclaimReason } from "../../src/core/reclaim-reason";
@@ -6,6 +6,7 @@ import { parseTaskRescopeArgs, rescopeTask } from "../../src/core/task-rescope";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import type { TypeReshape } from "../../src/core/type-reshapes";
 import type { Task, TaskGraph } from "../../src/types";
+import { functionReshape } from "../fixtures/function-reshape";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { completedWaveGateFixture, protectedGraphFixture } from "../fixtures/task-lifecycle";
@@ -85,6 +86,20 @@ describe("what a first attempt may start over", () => {
     const moved = { ...T3, reshaped_types: [kind({ waivers: [{ path: "src/gone.ts", reason: "r" }] })] } as Task;
     expect(refusals(graphOf(moved), { [KIND]: "", "src/uses.ts": "const k: Kind = 1" })).toBeNull();
     expect(refusals(graphOf(moved), { [KIND]: "", "src/early.ts": SWITCH })).toHaveLength(1);
+  });
+
+  it("not one where an earlier Wave wrote a caller of a function whose signature the Task changes, unless it waives it (loom#530)", () => {
+    const reshaping = (waivers: TypeReshape["waivers"]) => i6PlanTask("T3", 2, [KIND, "src/kind.test.ts"], { reshaped_types: [functionReshape("Kind.of", KIND, waivers)] });
+    const files = { [KIND]: "export const of = 1", "src/early.test.ts": "Kind.of(1)" };
+    expect(refusals(graphOf(reshaping([])), files)).toEqual([
+      expect.stringMatching(/^T3 changes how to call 'Kind\.of' in 'src\/kind\.ts', and src\/early\.test\.ts may call it the old way\. .*--add-sealed-file 'src\/early\.test\.ts'/u),
+    ]);
+    expect(refusals(graphOf(reshaping([{ path: "src/early.test.ts", reason: "r" }])), files)).toBeNull();
+  });
+
+  it("a function whose owner no file spells: admission judges the declaration, a start only the files that depend on it", () => {
+    const misspelt = i6PlanTask("T3", 2, [KIND, "src/kind.test.ts"], { reshaped_types: [functionReshape("Knid.of", KIND)] });
+    expect(refusals(graphOf(misspelt), { [KIND]: "export const of = 1", "src/early.ts": "Kind.of(1)" })).toBeNull();
   });
 
   it("names a file two reshapes break once in the command", () => {

@@ -1,6 +1,8 @@
 /** Standalone-only lineage grammar. Parsing establishes data integrity, never publication authority. */
 import { z } from "zod/v4";
-import { boundedText, evidenceSchema, reviewerDraftV2Schema, REVIEWER_IMPACT_RUBRIC_V1, type ReviewerProtocolFailure } from "./reviewer-contract";
+import {
+  boundedText, evidenceSchema, reviewerDraftV2Schema, reviewerDraftV6Schema, REVIEWER_IMPACT_RUBRIC_V1, type ReviewerProtocolFailure,
+} from "./reviewer-contract";
 import { readExactDataRecord } from "./orchestration-contract/bytes";
 import { canonicalRecord, canonicalStructuralEquals, success, failure, type DomainResult, SAFE_AUTHORITY_ID, SHA256_HEX } from "./orchestration-contract/identity";
 import { parseReviewPath } from "./review-packet";
@@ -67,10 +69,12 @@ const findingIdentity = { id: findingId, agent: role };
 const legacyFinding = z.strictObject({ ...findingIdentity, severity: z.enum(["critical", "advisory"]), file: path.nullable(),
   line: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).nullable(), claim: boundedText(4_096),
 }).readonly();
-/** Identity stays outside the unchanged strict v2 draft grammar. */
-const standaloneStoredFindingSchema = z.union([legacyFinding, z.strictObject({
-  protocolVersion: z.literal(2), ...findingIdentity, draft: reviewerDraftV2Schema,
-}).readonly()]);
+/** Identity stays outside the unchanged strict draft grammars: v2's, or v6's for a Finding a v6 review raised (ADR-0182). */
+const standaloneStoredFindingSchema = z.union([
+  legacyFinding,
+  z.strictObject({ protocolVersion: z.literal(2), ...findingIdentity, draft: reviewerDraftV2Schema }).readonly(),
+  z.strictObject({ protocolVersion: z.literal(6), ...findingIdentity, draft: reviewerDraftV6Schema }).readonly(),
+]);
 const standaloneLineageRowSchema = z.strictObject({
   origin: findingOriginSchema, finding: standaloneStoredFindingSchema,
   history: z.array(decision).max(STANDALONE_LINEAGE_LIMITS.historyPerOrigin).readonly(),

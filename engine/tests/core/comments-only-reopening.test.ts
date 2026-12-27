@@ -53,10 +53,13 @@ import {
   type ReopeningRescopeRefusal,
   type ReopeningRescopeRequest,
 } from "../../src/core/reopening-rescope";
+import { parseProblemReportFlags } from "../../src/core/problem-report";
+import { reportFromLiveAttempt } from "../../src/core/problem-report-state";
 import { retroFacts } from "../../src/core/retro-facts";
 import { renderWaveDigest } from "../../src/core/retro-status";
 import { commentFingerprint, type CommentFingerprint } from "../../src/core/reviewed-file";
 import { WAVE_REVIEWER_PROTOCOL_V4 } from "../../src/core/reviewer-contract";
+import { parseTaskId } from "../../src/core/task-id";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
 import {
   parseTaskReopeningArgs,
@@ -81,6 +84,7 @@ import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { contract, surface } from "../fixtures/contract-status-fixtures";
 import { renderI6Brief } from "../fixtures/i6-brief";
+import { settledByAttestation } from "../fixtures/implementation-settlement";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { preI6Graph, preI6Implemented } from "../fixtures/pre-i6-graph";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
@@ -270,8 +274,18 @@ describe("reopenImplementedTasks --needs comments", () => {
     expect(appendix).toContain("`implementation-changes-beyond-comments`");
     expect(appendix).toContain("2. your tests pass, by your final verification run (regression).");
     expect(appendix).toContain("No red-then-green order and no new test is owed");
+
     expect(appendix).toContain(`- \`${IMPL}\` (comments only)`);
     expect(appendix).toContain(`Test files (yours to change):\n- \`${TEST}\``);
+  });
+
+  it("asks for a Problem Report the engine accepts for the scope's own file: an attempt that changes nothing settles without one", () => {
+    const state = committed(graph());
+    const appendix = commentsOnlyDispatchAppendix(SCOPE, { kind: "regression-test-pass" }, []);
+    const kind = /send a `([a-z-]+)` Problem Report/.exec(appendix)?.[1] ?? "none named";
+    const report = value(parseProblemReportFlags({ kind, file: IMPL, statement: "the total itself is wrong", line: undefined, testcase: undefined }));
+    const live = registered(state, authority(state, 1, REVIEWED), REVIEWED);
+    expect(reportFromLiveAttempt(live, value(parseTaskId("T1")), report)).toMatchObject({ ok: true, value: { report: { file: IMPL } } });
   });
 
   it("names how each kind of implementation file may change", () => {
@@ -328,6 +342,7 @@ describe("reopenImplementedTasks --needs comments", () => {
       "T1", "comments-only-no-implementation-files", "--needs tests"],
     ["a waived regression with no test file to run", () => graph([reviewed("T1", [IMPL], WAIVED)]), () => new Map([["T1", observation(REVIEWED, REVIEWED, [IMPL])]]),
       "T1", "comments-only-no-test-files", "no passing run"],
+    ["a waived regression that attest replaced, with no test file to run", () => graph([settledByAttestation(reviewed("T1", [IMPL], WAIVED), "implemented", "recorded")]), () => new Map([["T1", observation(REVIEWED, REVIEWED, [IMPL])]]), "T1", "comments-only-no-test-files", "no passing run"],
     ["a TaskGraph frozen before the Test-File Classification", () => preI6Graph([preI6Implemented("T1")]), () => observed(),
       "T1", "comments-only-unclassified", "Test-File Classification"],
     ["a Distill Task", () => preI6Graph([
@@ -448,7 +463,7 @@ describe("which implementation files changed beyond comments", () => {
   it("fingerprints a repository leaf as the review classifier reads it", () => {
     expect(leafCommentFingerprint(IMPL, { kind: "file", bytes: Buffer.from(LUA) })).toEqual(fingerprint(IMPL, LUA));
     expect(leafCommentFingerprint(IMPL, { kind: "absent" })).toEqual({ kind: "absent" });
-    expect(leafCommentFingerprint(IMPL, { kind: "not-a-regular-file" })).toEqual({ kind: "not-a-file" });
+    expect(leafCommentFingerprint(IMPL, { kind: "not-a-regular-file", holds: "directory" })).toEqual({ kind: "not-a-file" });
   });
 });
 
@@ -559,6 +574,17 @@ describe("a comments-only attempt from reopening to settlement", () => {
     const reverted = settle(registered(retry.state, second, after), second,
       observedBytes(registered(retry.state, second, after), after, { ...REVIEWED, [IMPL]: HEADER_FIX }));
     expect(reverted.transition.kind).toBe("implemented");
+  });
+
+  it("widens after a code change, naming the file the attempt left changed (ADR-0189)", () => {
+    const { state } = settledAt({ ...REVIEWED, [IMPL]: CODE_EDIT });
+    const widening = value(parseReopeningRescopeArgs(["--wave", "1", "--task", "T1", "--needs", "implementation", "--reason", "the total is wrong"]));
+    const outcome = value(rescopePendingReopening(state, widening, undefined));
+    expect(outcome).toMatchObject({ kind: "widened", ended: "comments-only", start: { kind: "judged", changedFiles: [IMPL] } });
+    if (outcome.kind !== "widened") return;
+    expect(byId(outcome.graph, "T1").reopen_scope).toBeUndefined();
+    expect(kinds(byId(outcome.graph, "T1"))).toContain("red-then-green");
+    expectLoads(outcome.graph);
   });
 
   it("fails failing tests and keeps the scope", () => {
@@ -916,6 +942,7 @@ describe("rescopePendingReopening after a comments reopening's scope ended by es
     if (!remediate) return escalated.state;
     const command = remediateImplementationEscalation(byId(escalated.state, "T1"), {
       executing: false, terminalReceiptId: escalated.transition.receipt.receiptId, observedAt: "2026-12-13T00:09:00.000Z",
+      scope: redThenGreenScope(escalated.state.verification_manifest, []),
     });
     if (!command.ok) throw new Error(`expected a remediation, got ${command.error.kind}`);
     return { ...escalated.state, tasks: escalated.state.tasks.map((task) => task.id === "T1" ? command.value.task : task) };
@@ -957,7 +984,7 @@ describe("the State File proves a re-scope", () => {
     ["a reopening position with no audit", (audit) => ({ ...audit, reopening: 5 }), "names no task_reopening_history entry"],
     ["a Task its reopening did not name", (audit) => ({ ...audit, taskId: "T2" }), "did not name T2"],
     ["a Task of another Wave", (audit) => ({ ...audit, wave: 2 }), "not a Task of Wave 2"],
-    ["other needs", (audit) => ({ ...audit, needs: "tests" }), 'needs must be "comments"'],
+    ["other needs", (audit) => ({ ...audit, needs: "tests" }), 'needs must be "implementation", "comments" or "refactor"'],
     ["an unknown field", (audit) => ({ ...audit, extra: true }), "unknown field"],
     ["a blank reason", (audit) => ({ ...audit, reason: " " }), "reason must be"],
   ])("refuses an audit naming %s", (_name, edit, problem) => {
@@ -994,7 +1021,7 @@ describe("operations beside a comments-only Task", () => {
   });
 
   it("is left to its attempt by reconcile", () => {
-    expect(attemptOnlySettlement(byId(committed(graph()), "T1"))).toBe("comments-only-reopening");
+    expect(attemptOnlySettlement(byId(committed(graph()), "T1"), i6RunnerManifest())).toBe("comments-only-reopening");
   });
 
   it("refuses a re-scope of its files, changing nothing", () => {

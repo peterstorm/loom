@@ -5,6 +5,9 @@
 Accepted (2026-11-09). Supersedes the "ballot attribution is self-reported" limit recorded in
 `docs/security-audit.md` (Honest limits) and deferred as cores `architecture-tech-lead-4` in
 review campaign 3 (`run.rf3-cores-policy`). Amends ADR-0066 D2/D3, the verification step only.
+Amended by [ADR-0178](ADR-0178-an-agents-problem-report-is-typed-and-answered.md): D6 admits the sole bare
+`helper report-problem` invocation before it reads the words of its statement as paths, and refuses every other command
+that runs it, since nothing would record the report.
 
 ## Current contract
 

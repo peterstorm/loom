@@ -91,6 +91,12 @@ export type RequestAttemptState =
   | Readonly<{ kind: "captured"; spawn: AttemptSpawn | null }>
   | Readonly<{ kind: "rejected"; spawn: AttemptSpawn | null; diagnostic: string }>;
 
+/** The reason an attempt is rejected with when its child ended without a result, so that no answer was judged. */
+export const CHILD_FAILED_REASON = "agent-failed";
+
+/** Whether a rejection, whose diagnostic opens with its reason, is of a child that ended without a result. */
+export const isChildFailure = (diagnostic: string): boolean => diagnostic.startsWith(`${CHILD_FAILED_REASON}: `);
+
 /** Why a spawn of an attempt is refused: the state it met, which no further spawn may take. */
 export type DuplicateSpawn = Extract<RequestAttemptState, Readonly<{ kind: "live" | "captured" | "rejected" }>>;
 

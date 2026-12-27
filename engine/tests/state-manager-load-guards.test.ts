@@ -29,6 +29,8 @@ import {
 import {
   type AcceptedWaveCompletionReceipt,
 } from "../src/core/completion-suite";
+import { parseTimeLimitRequest, type CompletionTimeLimitRaise } from "../src/core/completion-time-limits";
+import { raiseTimeLimit } from "../src/core/raise-time-limit";
 import { evaluateAsRecorded, greenCompletionSuiteResult } from "./fixtures/completion-suite-evaluation";
 import { canonicalJson } from "../src/core/review-packet";
 import { sha256Hex } from "../src/core/digest";
@@ -626,9 +628,10 @@ function operatorManifest(reportRequired = false): FrozenVerificationManifest {
 
 function acceptedReceipt(
   manifest: FrozenVerificationManifest = defaultVerificationManifest(),
+  raises: readonly CompletionTimeLimitRaise[] = [],
 ): AcceptedWaveCompletionReceipt {
   const active = activeWaveGate();
-  const authority = value(authorizeWaveCompletionSuite(manifest, active, DIGEST("c"), null));
+  const authority = value(authorizeWaveCompletionSuite(manifest, active, DIGEST("c"), null, raises));
   const evaluated = evaluateAsRecorded(authority, greenCompletionSuiteResult(authority, { digest: DIGEST("d"), byteLength: 10 }));
   if (evaluated.kind !== "accepted") throw new Error("fixture evaluation failed");
   return evaluated.receipt;
@@ -913,6 +916,46 @@ describe("parseTaskGraph protected completion authority", () => {
     })).ok).toBe(true);
   });
 
+  describe("under a raised time limit (ADR-0200)", () => {
+    /** The raises of a graph whose one check had its limit of 60000 ms raised to 120000 ms. */
+    const raises = (): readonly CompletionTimeLimitRaise[] => {
+      const before = value(parseTaskGraph(graph({ verification_manifest: operatorManifest() })));
+      const outcome = value(raiseTimeLimit(before, value(parseTimeLimitRequest({ checkId: "project:test", to: 120_000, reason: "the suite grew" }))));
+      if (outcome.kind !== "raised") throw new Error("the fixture raises the limit");
+      return outcome.graph.completion_time_limits ?? [];
+    };
+    const stored = (overrides: Record<string, unknown>) =>
+      graph({ current_wave: 1, active_wave_gate: activeWaveGate(), verification_manifest: operatorManifest(), ...overrides });
+
+    it("loads the raise, frozen, and a suite accepted under it, and refuses one accepted under the limit before it", () => {
+      const completion_time_limits = raises();
+      const loaded = value(parseTaskGraph(stored({
+        completion_time_limits, active_wave_completion_suite: acceptedReceipt(operatorManifest(), completion_time_limits),
+      })));
+      expect(loaded.completion_time_limits).toEqual([{ checkId: "project:test", from: 60_000, to: 120_000, reason: "the suite grew" }]);
+      expect(isDeeplyFrozen(loaded.completion_time_limits)).toBe(true);
+
+      const former = acceptedReceipt(operatorManifest());
+      expect(parseTaskGraph(stored({ active_wave_completion_suite: former })).ok).toBe(true);
+      expect(errorOf(stored({ completion_time_limits, active_wave_completion_suite: former }))).toContain("suiteDigest");
+    });
+
+    it("still loads the suite a completed Wave archived before the raise", () => {
+      expect(parseTaskGraph(graph({
+        verification_manifest: operatorManifest(), completion_time_limits: raises(),
+        wave_gate_history: [completedEntry({ manifest: operatorManifest() })],
+      })).ok).toBe(true);
+    });
+
+    it("refuses a raise of a check the manifest does not have, and one that does not start from the limit before it", () => {
+      const [first] = raises();
+      expect(errorOf(graph({ completion_time_limits: [first] }))).toBe(
+        "completion_time_limits[0]: the frozen Verification Manifest has no Wave check project:test; it has none");
+      expect(errorOf(stored({ completion_time_limits: [first, { ...first, to: 180_000 }] }))).toBe(
+        "completion_time_limits[1]: from must be 120000, the time limit project:test had before it");
+    });
+  });
+
   it("rejects malformed, surplus, and digest-tampered protected fields", () => {
     const manifest = operatorManifest();
     const receipt = acceptedReceipt(manifest);
@@ -998,6 +1041,71 @@ describe("parseTaskGraph protected completion authority", () => {
         active_wave_completion_suite,
       })).ok).toBe(false);
     }
+  });
+
+  const ROSTER_CONFLICT = "active_wave_completion_suite checks must exactly match the verification_manifest roster";
+  const REPORT_CONFLICT = "active_wave_completion_suite check project:test is not one its manifest check authorizes: report-policy-mismatch";
+  const PASS = { kind: "observed", exitCode: 0, timedOut: false, signal: null };
+  const OTHER_REPORT = { kind: "produced", path: ".loom/completion-reports/other.json", digest: DIGEST("c"), byteLength: 1 };
+  const REPORT_PATH = ".loom/completion-reports/completion.json";
+  const UNSUCCESSFUL = "active_wave_completion_suite: acceptedReceipt.checks check project:test is not a successful completion result";
+  it.each<[string, boolean, (check: object) => readonly object[], string]>([
+    ["one check fewer", true, () => [], ROSTER_CONFLICT],
+    ["another check in its place", true, (check) => [{ ...check, checkId: "project:other" }], ROSTER_CONFLICT],
+    ["a required report left out", true, (check) => [{ ...check, outcome: { ...PASS, report: { kind: "not-required" } } }], REPORT_CONFLICT],
+    ["a report at another path", true, (check) => [{ ...check, outcome: { ...PASS, report: OTHER_REPORT } }], REPORT_CONFLICT],
+    ["a report none was asked for", false, (check) => [{ ...check, outcome: { ...PASS, report: OTHER_REPORT } }], REPORT_CONFLICT],
+    ["a check of Task scope", true, (check) => [{ ...check, scope: "task" }],
+      "active_wave_completion_suite: acceptedReceipt.checks check project:test must have wave scope"],
+    ["a check that never started", true, (check) => [{ ...check, outcome: { kind: "spawn-failed", message: "ENOENT" } }],
+      "active_wave_completion_suite: acceptedReceipt.checks check project:test must have an observed successful outcome"],
+    ["a missing report", true, (check) => [{ ...check, outcome: { ...PASS, report: { kind: "missing", path: REPORT_PATH } } }], UNSUCCESSFUL],
+    ["an unreadable report", true, (check) => [{ ...check, outcome: { ...PASS, report: { kind: "unreadable", path: REPORT_PATH, message: "EACCES" } } }], UNSUCCESSFUL],
+  ])("names the conflict of a receipt with %s", (_label, report, changed, message) => {
+    const manifest = operatorManifest(report);
+    const receipt = acceptedReceipt(manifest);
+    const checks = receipt.checks.flatMap((check) => check.checkId === "project:test" ? changed(check) : [check]);
+    expect(errorOf(graph({
+      current_wave: 1,
+      active_wave_gate: activeWaveGate(),
+      verification_manifest: manifest,
+      active_wave_completion_suite: recomputeReceipt({ ...receipt, checks }),
+    }))).toBe(message);
+  });
+
+  describe("a check marked as answered from an earlier pass (ADR-0194)", () => {
+    const projectCheck = (id: string) => ({
+      id, scope: "wave", executable: "bun", args: ["test"], cwd: ".", timeoutMs: 60_000, report: { kind: "not-required" },
+    });
+    const manifest = value(freezeVerificationManifest(new TextEncoder().encode(JSON.stringify({
+      schemaVersion: 2,
+      kind: "loom-verification-manifest",
+      checks: [{ ...projectCheck("project:declared"), unaffectedBy: ["docs"] }, projectCheck("project:undeclared")],
+    }))));
+    const graphReusing = (checkId: string) => {
+      const receipt = acceptedReceipt(manifest);
+      const checks = receipt.checks.map((check) => check.checkId === checkId ? { ...check, reusedFrom: "run.earlier" } : check);
+      return graph({
+        current_wave: 1,
+        active_wave_gate: activeWaveGate(),
+        verification_manifest: manifest,
+        active_wave_completion_suite: recomputeReceipt({ ...receipt, checks }),
+      });
+    };
+
+    it("loads when the check declares unaffectedBy", () => {
+      const parsed = parseTaskGraph(graphReusing("project:declared"));
+      expect(parsed.ok ? "" : parsed.error).toBe("");
+      if (!parsed.ok) return;
+      expect(parsed.value.active_wave_completion_suite?.checks)
+        .toContainEqual(expect.objectContaining({ checkId: "project:declared", reusedFrom: "run.earlier" }));
+    });
+
+    it.each(["loom:full-tier-lint", "project:undeclared"])("refuses %s, which declares none", (checkId) => {
+      expect(errorOf(graphReusing(checkId))).toBe(
+        `active_wave_completion_suite check ${checkId} is not one its manifest check authorizes: unauthorized-reuse`,
+      );
+    });
   });
 });
 

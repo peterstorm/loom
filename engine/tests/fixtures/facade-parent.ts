@@ -19,6 +19,7 @@
  */
 import { join } from "node:path";
 import { vi } from "vitest";
+import type { ObserveTree } from "../../src/orchestration/batch-tree-store";
 import type { EnvironmentOverlay } from "./env-overlay";
 import { fixturePiEnvironment } from "./pi-session";
 
@@ -30,6 +31,9 @@ export const CLAUDE_CODE_PARENT_VARIABLES = ["CLAUDECODE", "CLAUDE_CODE_SESSION_
 
 /** The one Claude Code session id fixture facade children run under. */
 export const FIXTURE_CLAUDE_CODE_SESSION_ID = "8a510c9a-c1fb-4b89-b61f-08ef6a007c78";
+
+/** A repository with no file in it, for a suite whose subject is not what a batch leaves behind (ADR-0181). */
+export const EMPTY_TREE: ObserveTree = (root) => ({ ok: true, value: { root, files: [] } });
 
 const unset = (variables: readonly string[]): EnvironmentOverlay =>
   Object.fromEntries(variables.map((variable) => [variable, undefined]));

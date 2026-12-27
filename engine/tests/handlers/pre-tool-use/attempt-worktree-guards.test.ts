@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SUBAGENT_DIR } from "../../../src/config";
-import { shouldBlockDirectEdit, type AttemptWriteTree, type EditTargets } from "../../../src/core/block-direct-edits";
+import { SESSION_ROSTER, shouldBlockDirectEdit, type AttemptWriteTree, type EditTargets } from "../../../src/core/block-direct-edits";
 import blockDirectEdits from "../../../src/handlers/pre-tool-use/block-direct-edits";
 import guardRedThenGreen from "../../../src/handlers/pre-tool-use/guard-red-then-green";
 import guardSubagentAuthority from "../../../src/handlers/pre-tool-use/guard-subagent-authority";
@@ -287,7 +287,7 @@ describe("shouldBlockDirectEdit with an attempt's worktree", () => {
   const TREE = { kind: "resolved", worktree: "/repo/.claude/worktrees/a", mainTree: "/repo" } as const satisfies AttemptWriteTree;
   const decide = (targets: EditTargets, tree: AttemptWriteTree = TREE) => shouldBlockDirectEdit(
     "Write", sessionIdOf("confined"), () => true, () => [{ agentId: agentIdOf("pi-grant-abcdef0123456789"), agentType: null }],
-    { locateEdit: () => ({ repository: { kind: "resolved", roots: ["/repo"], protectedRoots: ["/loom"] }, targets }), attemptTree: () => tree },
+    { caller: SESSION_ROSTER, locateEdit: () => ({ repository: { kind: "resolved", roots: ["/repo"], protectedRoots: ["/loom"] }, targets }), attemptTree: () => tree },
   );
   const targets = (...paths: [string, ...string[]]): EditTargets => ({ kind: "resolved", paths });
 
@@ -316,6 +316,7 @@ describe("shouldBlockDirectEdit with an attempt's worktree", () => {
     const scoped = (path: string) => shouldBlockDirectEdit(
       "Write", sessionIdOf("confined"), () => true, () => [{ agentId: agentIdOf("pi-grant-abcdef0123456789"), agentType: null }],
       {
+        caller: SESSION_ROSTER,
         locateEdit: () => ({ repository: { kind: "resolved", roots: ["/repo"], protectedRoots: ["/loom"] }, targets: targets(path) }),
         attemptTree: () => TREE, grantScope: () => ({ kind: "resolved", dirs: [`${TREE.worktree}/src`] }),
       },

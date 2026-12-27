@@ -48,7 +48,7 @@ import { ANCHOR_FORM, unanchoredReason } from "./acceptance-contract/anchor-rule
 import { classifyReportTestcase, type AcceptanceExpectation, type ReportTestcaseClass } from "./acceptance-contract/gate";
 import { freeze, nonEmpty } from "./acceptance-contract/kernel";
 import type { NonEmpty } from "./orchestration-contract";
-import { oneLine } from "./rejected-attempt-findings";
+import { oneLine } from "./json-escaped-bytes";
 import { attributeReportedFile } from "./report-file-attribution";
 import { classLevelErrorOf, describeClassLevelError, reportedException, type FailedReportTestcase, type JunitTestcasesResult } from "./structured-test-report";
 import { blocksRemainingLine } from "./task-record";

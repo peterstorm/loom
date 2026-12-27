@@ -17,8 +17,14 @@
 
 import { z } from "zod/v4";
 import { sha256Hex } from "./digest";
-import { REVIEWER_PAYLOAD_SCHEMA_V2, WAVE_REVIEWER_PAYLOAD_SCHEMA_V4, WAVE_REVIEWER_PAYLOAD_SCHEMA_V5, type ReviewerProtocolFailure } from "./reviewer-contract";
-import { parseReviewerPayloadV2, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4, parseWaveReviewerPayloadV5Template } from "./reviewer-protocol";
+import {
+  REVIEWER_PAYLOAD_SCHEMA_V2, REVIEWER_PAYLOAD_SCHEMA_V6, WAVE_REVIEWER_PAYLOAD_SCHEMA_V4, WAVE_REVIEWER_PAYLOAD_SCHEMA_V5,
+  type ReviewerProtocolFailure,
+} from "./reviewer-contract";
+import {
+  parseReviewerPayloadV2, parseReviewerPayloadV6Template, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4,
+  parseWaveReviewerPayloadV5Template,
+} from "./reviewer-protocol";
 import { STANDALONE_REVIEWER_SCHEMA_V3 } from "./standalone-lineage-contract";
 import { JUDGE_VERDICT_SCHEMA_V1, judgeVerdictV1Schema } from "./panel-contract";
 import { REFUTATION_VERDICT_SCHEMA_V1, refutationVerdictV1Schema } from "./review-panel";
@@ -54,14 +60,14 @@ export type EmissionToolName =
  * compound union of the valid pairs would type away the degradation the
  * capability ADT exists to express.
  */
-export type EmissionSchemaVersion = "v2" | "v3" | "v4" | "v5" | "v1";
+export type EmissionSchemaVersion = "v2" | "v3" | "v4" | "v5" | "v6" | "v1";
 
 /** The closed vocabulary as data, for boundary parses of untrusted claimed
  *  version strings (the mint refuses a non-member before any registry lookup).
  *  Its consumers are `issueEmissionBinding`'s boundary parse here and the
  *  panel verdict source record parse (panel-verdict-source), which admits a
  *  durable record's schema version through the same vocabulary. */
-export const EMISSION_SCHEMA_VERSIONS: readonly EmissionSchemaVersion[] = Object.freeze(["v2", "v3", "v4", "v5", "v1"]);
+export const EMISSION_SCHEMA_VERSIONS: readonly EmissionSchemaVersion[] = Object.freeze(["v2", "v3", "v4", "v5", "v6", "v1"]);
 
 /**
  * The emission edge's closed refusal-code vocabulary — parse, don't validate:
@@ -148,7 +154,7 @@ const verdictArgsParser = (schema: z.ZodType): EmissionPayloadParser => (raw: Ui
 /**
  * The frozen registry: each of the three cataloged producer payload kinds
  * mapped to its emission tool spec — reviewer-payload (v2 standalone and
- * Wave, v3 standalone-successor, v4 and v5 Wave — the same parsers the fallback uses), judge-verdict
+ * Wave, v3 standalone-successor, v4 and v5 Wave, v6 standalone and Wave — the same parsers the fallback uses), judge-verdict
  * (v1, the current external snake_case contract of serializeJudgeVerdict),
  * and refutation-verdict (v1, the current external contract of
  * serializeRefutationVerdict). A new producer kind is one entry here plus
@@ -179,6 +185,12 @@ export const EMISSION_TOOL_SPECS = Object.freeze({
       v5: Object.freeze({
         schemaBytes: WAVE_REVIEWER_PAYLOAD_SCHEMA_V5,
         parsePayload: parseWaveReviewerPayloadV5Template,
+      }),
+      // v6 is a family for the same reason (ADR-0182). Its citations need the
+      // request's frozen source too, so admission alone checks them.
+      v6: Object.freeze({
+        schemaBytes: REVIEWER_PAYLOAD_SCHEMA_V6,
+        parsePayload: parseReviewerPayloadV6Template,
       }),
     }),
   }),

@@ -43,6 +43,11 @@ describe("parsePiSubagentResults", () => {
     }));
   });
 
+  it.each(["claude/sonnet:high", 7, null])("hands on the model a result was launched with, whatever it is: %j", (model) => {
+    const [parsed] = parsePiSubagentResults([{ agent: "code-reviewer", task: "Task: T1", exitCode: 0, messages: [], model }]);
+    expect(parsed).toMatchObject({ ok: true, result: { model } });
+  });
+
   it("preserves the worker evidence marker and outcome when a result carries them", () => {
     const [parsed] = parsePiSubagentResults([{
       agent: "code-reviewer",
@@ -76,8 +81,10 @@ describe("parsePiSubagentResults", () => {
     });
 
     const cases: readonly [Record<string, unknown>, string][] = [
-      [{ backend: "claude" }, "backend is \"claude\""],
-      [{ evidence: "claude-transcript" }, "evidence is \"claude-transcript\""],
+      [{ backend: "gemini" }, "backend is \"gemini\""],
+      [{ evidence: "gemini-transcript" }, "evidence is \"gemini-transcript\""],
+      [{ backend: "agy", evidence: "claude-transcript" }, "does not match backend"],
+      [{ backend: "claude", evidence: "agy-transcript" }, "does not match backend"],
       [{ outcome: "done" }, "outcome is \"done\""],
       [{ outcome: 7 }, "outcome is number"],
     ];

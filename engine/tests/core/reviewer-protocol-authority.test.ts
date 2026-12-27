@@ -2,8 +2,11 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import fc from "fast-check";
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ContextPacket } from "../../src/core/context-packets";
 import { REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2 } from "../../src/core/reviewer-contract";
-import { parseOrchestrationRunId, parseRequestId, type SpawnRequest } from "../../src/core/orchestration-contract";
-import { reconcileFindings, makeParsedFindings, type CurrentParsedFindings, resolveReviewFindings, parseIssuedReviewerProtocol, parseReviewerEvidence, resolveIssuedTaskReviewFindings, applyReviewResolution, type IssuedReviewerProtocol, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from "../../src/core/review-output";
+import { nonEmpty, parseOrchestrationRunId, parseRequestId, type SpawnRequest } from "../../src/core/orchestration-contract";
+import { waveReviewerSlotProblem } from "../../src/core/wave-gate-membership";
+import { readWaveReviewContext, waveTaskReviewRoster } from "../../src/core/wave-review-authority";
+import type { ReviewRun, Task, TaskGraph } from "../../src/types";
+import { reconcileFindings, makeParsedFindings, type CurrentParsedFindings, resolveReviewFindings, subjectPriorFindings, parseIssuedReviewerProtocol, parseReviewerEvidence, priorFindingIds, resolveIssuedTaskReviewFindings, applyReviewResolution, type IssuedReviewerProtocol, type IssuedWaveReviewerProtocol, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from "../../src/core/review-output";
 import { makeDraftFinding, mergeFindings, attributeFindings, parseStoredFindings, reviewFindingCounts, recoverViewOnlyClaims } from "../../src/core/findings";
 import { taskFixture } from "../fixtures/task-lifecycle";
 import { findingId } from "../fixtures/finding-id";
@@ -24,11 +27,11 @@ function publish(packet: ContextPacket, kind: ReviewerSubjectBinding["kind"], at
 function fixture(version: 1 | 2 = 2, kind: ReviewerSubjectBinding["kind"] = "standalone-review", attempt: 1 | 2 = 1, priorFindings = prior) {
   const subject: ReviewerSubjectBinding = kind === "standalone-review"
     ? { kind, runId, scope: ["src/a.ts", "src/b.ts"] }
-    : { kind, runId, scope: ["src/a.ts", "src/b.ts"], taskId: "T1", packetId: "a".repeat(64), generation: 3, priorFindingIds: priorFindings.map(({ id }) => id) };
+    : { kind, runId, scope: ["src/a.ts", "src/b.ts"], taskId: "T1", packetId: "a".repeat(64), generation: 3, priorFindings: subjectPriorFindings(priorFindings) };
   const section = kind === "standalone-review"
     ? { runId, scope: subject.scope, role: "code-reviewer", attempt }
     : { runId, wave: 1, authorityDigest: "b".repeat(64), batchEpoch: "c".repeat(64), subject: { role: "code-reviewer", taskId: "T1" },
-        taskRun: { taskId: "T1", generation: 3, packetId: "a".repeat(64), headSha: "c".repeat(64) },
+        taskRun: { taskId: "T1", generation: 3, packetId: "a".repeat(64), headSha: "c".repeat(64), workspaceHeadSha: "c".repeat(64) },
         task: { id: "T1", description: "review", agent: "code-implementer-agent", reviewGeneration: 3, planContext: null,
           specAnchors: [], specContributions: [], declaredFiles: ["src/a.ts"], modifiedFiles: ["src/b.ts"], proof: null, testResult: null, priorFindings },
         specCheckScope: null, packetId: "a".repeat(64), specFile: null, planFile: null };
@@ -47,7 +50,27 @@ function fixture(version: 1 | 2 = 2, kind: ReviewerSubjectBinding["kind"] = "sta
 function payload(subject: ReviewerSubjectBinding, findings: readonly unknown[] = []) {
   return subject.kind === "standalone-review" ? { schemaVersion: 2, kind: subject.kind, findings }
     : { schemaVersion: 2, kind: subject.kind, packetId: subject.packetId, generation: subject.generation,
-        prior_findings: subject.priorFindingIds.map((finding_id) => ({ finding_id, verdict: "still_present", reason: "  remains\n present " })), findings };
+        prior_findings: priorFindingIds(subject).map((finding_id) => ({ finding_id, verdict: "still_present", reason: "  remains\n present " })), findings };
+}
+
+type WaveSubject = Extract<ReviewerSubjectBinding, { kind: "wave-review" }>;
+/** The markers and lifecycle block a v1 Wave reviewer closed its output with, every prior still present. */
+const historicalWaveBinding = (subject: WaveSubject): string =>
+  `\nREVIEW_PACKET_ID: ${subject.packetId}\nREVIEW_GENERATION: ${subject.generation}\n\u0060\u0060\u0060review_lifecycle\n${JSON.stringify({ prior_findings: priorFindingIds(subject).map((finding_id) => ({ finding_id, verdict: "still_present", reason: "old" })) })}\n\u0060\u0060\u0060`;
+
+/** A v1 reviewer's output with one advisory. */
+const historicalAdvisory = (subject: WaveSubject): Uint8Array =>
+  new TextEncoder().encode(`CRITICAL_COUNT: 0\nADVISORY_COUNT: 1\nADVISORY: new claim${historicalWaveBinding(subject)}`);
+
+/** The fixture's Task under a Review Run from before descriptors, waiting for `expected_agents`. */
+const historicalTask = (expected_agents: readonly [string, ...string[]], slots: Pick<Extract<ReviewRun, { reviewer_protocol?: never }>, "slot_authority"> = {}): Task =>
+  taskFixture({ id: "T1", description: "review", agent: "code-implementer-agent", wave: 1, depends_on: [], findings: prior, critical_findings: ["old"], advisory_findings: [], review_generation: 3,
+    review_run: { generation: 3, packet_id: "a".repeat(64), head_sha: "c".repeat(64), expected_agents, prior_finding_ids: prior.map(({ id }) => id), evidence: [], ...slots } });
+
+/** The fixture's authority over a Wave subject, as every Wave consumer takes it. */
+function waveAuthority(f: ReturnType<typeof fixture>): IssuedWaveReviewerProtocol {
+  if (f.authority.subject.kind !== "wave-review") throw new Error("Wave expected");
+  return f.authority as IssuedWaveReviewerProtocol;
 }
 
 for (const kind of ["standalone-review", "wave-review"] as const) describe(`${kind} issuance`, () => {
@@ -66,7 +89,7 @@ for (const kind of ["standalone-review", "wave-review"] as const) describe(`${ki
   it("preserves historical synthetic shortfalls and normalized marker/block multisets under real issuance", () => {
     const f = fixture(1, kind);
     let output = "CRITICAL_COUNT: 3\nADVISORY_COUNT: 0\nCRITICAL: same   claim\nCRITICAL: same   claim";
-    if (f.subject.kind === "wave-review") output += `\nREVIEW_PACKET_ID: ${f.subject.packetId}\nREVIEW_GENERATION: ${f.subject.generation}\n\u0060\u0060\u0060review_lifecycle\n${JSON.stringify({ prior_findings: f.subject.priorFindingIds.map((finding_id) => ({ finding_id, verdict: "still_present", reason: "old" })) })}\n\u0060\u0060\u0060`;
+    if (f.subject.kind === "wave-review") output += historicalWaveBinding(f.subject);
     const legacy = resolveReviewFindings(output, "code-reviewer");
     if (legacy.kind !== "findings") throw new Error("legacy fixture failed");
     const admitted = value(parseReviewerEvidence(f.authority, new TextEncoder().encode(output)));
@@ -209,13 +232,13 @@ describe("Wave current binding and lifecycle", () => {
     const f = fixture(2, "wave-review", 1, priors);
     if (f.subject.kind !== "wave-review") throw new Error("Wave expected");
     // The issued subject's order is authority: a reordered roster is a different subject.
-    expect(parseIssuedReviewerProtocol({ ...f, subject: { ...f.subject, priorFindingIds: [...f.subject.priorFindingIds].reverse() } }).ok).toBe(false);
+    expect(parseIssuedReviewerProtocol({ ...f, subject: { ...f.subject, priorFindings: [...f.subject.priorFindings].reverse() } }).ok).toBe(false);
     const raw = payload(f.subject);
     if (!("prior_findings" in raw)) throw new Error("Wave expected");
     // A payload's order is not: the engine rebuilds the ledger in issued order.
     const reordered = parseReviewerEvidence(f.authority, bytes({ ...raw, prior_findings: [...raw.prior_findings!].reverse() }));
     if (!reordered.ok || reordered.value.kind !== "wave-review") throw new Error("reordered assessments must bind");
-    expect(reordered.value.bound.priorAssessments.map(({ finding_id }) => finding_id)).toEqual(f.subject.priorFindingIds);
+    expect(reordered.value.bound.priorAssessments.map(({ finding_id }) => finding_id)).toEqual(priorFindingIds(f.subject));
   });
 
   it.each(["count", "ID length", "NUL", "surrogate", "minimum payload bytes"])("refuses an unrepresentable current prior roster: %s", (bound) => {
@@ -244,13 +267,11 @@ describe("Wave current binding and lifecycle", () => {
     if (f.subject.kind !== "wave-review") throw new Error("Wave expected");
     const raw = payload(f.subject);
     const missing = parseReviewerEvidence(f.authority, bytes({ ...raw, prior_findings: [] }));
-    expect(missing).toMatchObject({ ok: false, error: { code: "omitted-prior-findings", path: "/prior_findings", omitted: f.subject.priorFindingIds } });
+    expect(missing).toMatchObject({ ok: false, error: { code: "omitted-prior-findings", path: "/prior_findings", omitted: priorFindingIds(f.subject) } });
   });
   it("keeps identical new drafts beside a still-present prior with exact request/context authority", () => {
     const f = fixture(2, "wave-review");
-    if (f.authority.subject.kind !== "wave-review") throw new Error("Wave expected");
-    // Narrowing a nested discriminant requires reconstructing neither authority nor membership.
-    const authority = f.authority as Extract<IssuedReviewerProtocol, { subject: { kind: "wave-review" } }>;
+    const authority = waveAuthority(f);
     const request = authority.request;
     const slot = { agent: request.role, slot_id: request.slotId, attempted: request.attempt, request_id: request.requestId, context_digest: request.contextDigest };
     const task = taskFixture({ id: "T1", description: "review", agent: "code-implementer-agent", wave: 1, depends_on: [], findings: prior, critical_findings: ["old"], advisory_findings: [], review_generation: 3,
@@ -263,5 +284,57 @@ describe("Wave current binding and lifecycle", () => {
     expect(next.accepted_review_authority?.reviewer_protocol).toEqual(REVIEWER_PROTOCOL_V2);
     expect(next.review_run).toBeUndefined();
     expect(task.findings).toEqual(prior);
+  });
+
+  it.each(["no slots", "slots"] as const)("stages a v1 result on a historical run with %s in the shape it always had", (slots) => {
+    const authority = waveAuthority(fixture(1, "wave-review"));
+    const { role: agent, slotId: slot_id, attempt: attempted } = authority.request;
+    const slot = slots === "slots" ? { agent, slot_id, attempted } : undefined;
+    const other = "silent-failure-hunter";
+    const task = historicalTask([agent, other], slot === undefined ? {} : { slot_authority: [slot, { ...slot, agent: other, slot_id: "slot:other" }] });
+    const staged = applyReviewResolution(task, resolveIssuedTaskReviewFindings(authority, historicalAdvisory(authority.subject)), slot);
+    expect(staged.review_run?.evidence).toEqual([{ agent, prior_assessments: [{ finding_id: prior[0]!.id, verdict: "still_present", reason: "old" }],
+      new_findings: [expect.objectContaining({ severity: "advisory", claim: "new claim" })], ...(slot === undefined ? {} : { slot_id, attempted }) }]);
+  });
+
+  it("names the findings a refused current result discards, and refuses a v1 one in the exact words it always did (ADR-0110)", () => {
+    const task = historicalTask(["silent-failure-hunter"]);
+    const refusal = `code-reviewer is not expected by review packet ${"a".repeat(64)}`;
+    const historical = waveAuthority(fixture(1, "wave-review"));
+    expect(applyReviewResolution(task, resolveIssuedTaskReviewFindings(historical, historicalAdvisory(historical.subject))).review_error).toBe(refusal);
+    const current = waveAuthority(fixture(2, "wave-review"));
+    const { review_error } = applyReviewResolution(task, resolveIssuedTaskReviewFindings(current, bytes(payload(current.subject, [{ ...advisory, claim: "new claim" }]))));
+    expect(review_error?.startsWith(`${refusal}\n`)).toBe(true);
+    expect(review_error).toContain("new claim");
+  });
+
+  it("holds a reviewer to the run's exact issued priors whether or not its attempt is checked", () => {
+    const f = fixture(2, "wave-review");
+    const authority = waveAuthority(f);
+    const { request } = authority;
+    const context = readWaveReviewContext([f.packet], f.packet.digest);
+    if (context.kind !== "loaded") throw new Error("the issued packet holds its Wave context");
+    const graphOf = (task: Task) => ({ current_phase: "execute", current_wave: 1, tasks: [task],
+      active_wave_gate: { runId, wave: 1, authorityDigest: "b".repeat(64), terminalOutcome: null },
+      wave_review_epoch: { runId, wave: 1, authorityDigest: "b".repeat(64), batchEpoch: "c".repeat(64) } }) as unknown as TaskGraph;
+    const unreviewed = taskFixture({ id: "T1", description: "review", agent: "code-implementer-agent", wave: 1, depends_on: [],
+      file_list: ["src/a.ts"], files_modified: ["src/b.ts"], findings: prior, critical_findings: ["old"], advisory_findings: [], review_generation: 3 });
+    const review = waveTaskReviewRoster(graphOf(unreviewed), 2, unreviewed);
+    if (review.kind !== "roster") throw new Error("a reviewed Task expected");
+    const slots = nonEmpty(review.roster.map((agent) => ({ agent, slot_id: agent === request.role ? request.slotId : `slot:${agent}`,
+      attempted: request.attempt, request_id: request.requestId, context_digest: request.contextDigest })));
+    if (slots === null) throw new Error("a roster names at least one reviewer");
+    const problem = (prior_finding_ids: readonly string[], checkAttempt: boolean) => {
+      const task: Task = { ...unreviewed, review_run: { reviewer_protocol: REVIEWER_PROTOCOL_V2, generation: 3, packet_id: "a".repeat(64), head_sha: "c".repeat(64),
+        expected_agents: review.roster, prior_finding_ids, evidence: [], slot_authority: slots,
+        workspace_scope: authority.subject.scope, workspace_head_sha: "c".repeat(64), wave_gate_run_id: runId, wave_gate_authority_digest: "b".repeat(64) } };
+      return waveReviewerSlotProblem(graphOf(task), task, context.value, authority, checkAttempt);
+    };
+    for (const checkAttempt of [true, false]) {
+      expect(problem(priorFindingIds(authority.subject), checkAttempt)).toBeNull();
+      for (const ids of [[], ["another-reviewer-1"]]) {
+        expect(problem(ids, checkAttempt)).toBe("current reviewer protocol differs from protected workspace/request/context authority");
+      }
+    }
   });
 });

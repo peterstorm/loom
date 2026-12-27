@@ -18,6 +18,8 @@ describe("advisoryDisposition: the one constructor of a current record", () => {
       target: { kind: "task", taskId: "T4" }, anchor: LINES_ANCHOR,
     }));
     expect(fixed()).toMatchObject({ decision: "fixed", target: null, anchor: null });
+    expect(fixed()).not.toHaveProperty("instruction");
+    expect(disposition({ decision: "fixed", target: null, anchor: null, instruction: "yes, fix it" })).toMatchObject({ decision: "fixed", instruction: "yes, fix it" });
     expect(disposition({ decision: "dismissed", target: null })).toMatchObject({ decision: "dismissed", target: null, anchor: LINES_ANCHOR });
     expect(disposition({ target: { kind: "after-run" } })).toMatchObject({ target: { kind: "after-run" } });
     const spec = { kind: "spec-check-high", claim: "FR-002 is only partly met" } as const;
@@ -43,6 +45,9 @@ describe("advisoryDisposition: the one constructor of a current record", () => {
     ["a deferred Finding without an anchor", { anchor: null }],
     ["a spec-check HIGH with an anchor", { advisory: { kind: "spec-check-high", claim: "c" } }],
     ["a fixed decision with an anchor", { decision: "fixed", target: null }],
+    ["a blank instruction", { decision: "fixed", target: null, anchor: null, instruction: " " }],
+    ["an instruction on a deferral", { instruction: "fix it" }],
+    ["an instruction on a dismissal", { decision: "dismissed", target: null, instruction: "drop it" }],
     ["a malformed anchor digest", { anchor: { ...LINES_ANCHOR, digest: "A".repeat(64) } }],
     ["a lines anchor wider than five lines", { anchor: { ...LINES_ANCHOR, lineCount: 6 } }],
     ["a lines anchor of no lines", { anchor: { ...LINES_ANCHOR, lineCount: 0 } }],
@@ -65,7 +70,7 @@ describe("advisoryDisposition: the one constructor of a current record", () => {
 describe("parseAdvisoryDispositions: the State File field", () => {
   it("is absent when absent, keeps a version 1 record's exact bytes, and round-trips a version 2 record", () => {
     expect(parseAdvisoryDispositions(undefined)).toEqual({ ok: true, value: undefined });
-    const records = [LEGACY, disposition(), fixed()];
+    const records = [LEGACY, disposition(), fixed(), disposition({ decision: "fixed", target: null, anchor: null, instruction: "yes, fix it" })];
     const parsed = value(parseAdvisoryDispositions(JSON.parse(JSON.stringify(records))));
     expect(JSON.stringify(parsed)).toBe(JSON.stringify(records));
   });
@@ -76,6 +81,7 @@ describe("parseAdvisoryDispositions: the State File field", () => {
     ["an unknown field on a current record", [{ ...disposition(), note: "x" }]],
     ["a current record missing its anchor", [{ ...disposition(), anchor: undefined }]],
     ["a version 1 record with a current field", [{ ...LEGACY, advisory: FINDING_REF }]],
+    ["a null instruction", [{ ...fixed(), instruction: null }]],
     ["an unsupported schemaVersion", [{ ...disposition(), schemaVersion: 3 }]],
     ["a current record the constructor refuses", [{ ...disposition(), target: "T4" }]],
     ["a version 1 deferral without its anchor", [{ ...LEGACY, anchor: null }]],

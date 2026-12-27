@@ -83,6 +83,10 @@ settles as implemented.**
   part-way is repaired by settling again, because every path then reads as "base" or as "nothing to do". Only where the Git
   directory is on another filesystem can a crash leave a file of its own, `.loom-staged-leaf`, beside the one it was
   writing. In a declared directory that file reads as a conflict until it is deleted. A conflict is an environment fault naming the paths.
+- **Reconcile.** `helper reconcile-implementation-proof` judges a Task's stored evidence against the main tree. It leaves a
+  Task alone while its attempt runs in a worktree, and after an attempt that was not implemented, and says which: that
+  evidence is about files the main tree does not hold, and what it does hold could satisfy the Proof in their place.
+  A recovery packet (`--packet`) for such a Task is refused (amended 2026-12-26).
 - **Undeclared changes.** They stay in the worktree. A changed file Git does not ignore, outside the declaration, still
   fails the attempt's byte scope. Subtracting siblings' files from that check is no longer needed. No State File, the graph's own or one at another place where Loom looks for one, is an attempt's change, whichever
   tree holds it: none is copied into a worktree, and their places in the main tree are left out of the check. Harness extensions can
@@ -93,9 +97,12 @@ settles as implemented.**
   base stays that of the first attempt. Claude Code deletes the worktree of an agent that changed nothing, so an
   attempt whose worktree is gone left nothing to carry over: the retry continues the newest earlier one that is still
   there, or starts from the main tree. One that is still there but left every declared file as it started is treated the
-  same: its older base would only turn a later edit in the main tree into a conflict.
+  same: its older base would only turn a later edit in the main tree into a conflict. The retry's attempt baseline, which
+  is captured before its worktree exists, is read from the same place, so it is of the bytes the agent finds (amended
+  2026-12-25). It was the main tree's at first: an attestation of an unfinished attempt's work then failed when its agent
+  changed nothing, and passed when it undid that work.
 - **Distill.** The Distill Task runs alone after its siblings and uses the same path. Its restore becomes "install
-  nothing".
+  nothing". Its attempt baseline stays the main tree's on a retry too, so a pass that is not proven is undone whole.
 - **Load.** The runner lock is per tree, so isolated Tasks would run their suites all at once. An agent's worktree therefore
   also needs one of two places the whole machine shares. A tree the Tasks share needs none, even when it is a linked worktree
   or a submodule, so nothing changes for a project that does not isolate its attempts. A stop check that finds no place free is skipped with a note, as when a sibling holds the lock today, and

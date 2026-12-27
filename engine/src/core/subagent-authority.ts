@@ -20,6 +20,9 @@
  *  2. HARNESS ENTRYPOINTS. A Loom CLI hook route (`subagent-stop`,
  *     `post-tool-use`, … — the harness's job, never an agent's) and a nested
  *     harness (`claude`, `pi`, `npx|bunx|pnpm dlx` of either) are refused.
+ *     So is every `helper report-problem` this walk finds (ADR-0178): the
+ *     shell admits the bare one before it asks here, and any other form would
+ *     print a receipt that nothing records.
  *  3. AUTHORITY PATH WRITES. A write onto a registered audit run's authority
  *     entries (`audit-run-authority.ts`), onto the run directory itself or an
  *     ancestor of it (`rm -rf <run>`, `cp x <run>/`, `tar -C <parent>`), or into
@@ -69,9 +72,11 @@
  * read unquoted) are patterns, which may reach above an authority root. A
  * `--flag=` value, a fused short option, a piece a quoted argument separates
  * and a token of code are embedded text: a program may still expand it
- * (`watch "rm -rf …"`, `glob.glob`), so a pattern there names what it matches
- * at or inside a root, but reaches above one only through a substitution's
- * output. A quoted whole word is judged as a pattern: its views are
+ * (`watch "rm -rf …"`), so a pattern there names what it matches at or inside
+ * a root, but reaches above one only through a substitution's output. The
+ * argument of a call known to expand patterns (`glob.glob("/t*")`, `globSync`,
+ * `Dir[…]`: core/code-pattern-expanders) is a pattern like a whole word, and
+ * reaches as one. A quoted whole word is judged as a pattern: its views are
  * quote-collapsed, and a program may expand it itself (`find -path`).
  *
  * Paths are judged against the canonical run directories the registry holds
@@ -116,9 +121,10 @@
  * a path argument, ADR-0150), names spelled in `printf` escapes, a script
  * whose text is runtime-built and then run, a symlink to a run created on the same line with
  * a runtime-built target, an interpreter's own script FILE (only literal
- * code is scanned), and an embedded pattern (`PieceExpansion`) that a program
- * expands itself and that matches only an ANCESTOR of an authority root
- * (`watch "rm -rf /tm*"`, `glob.glob("/tm*")`: one that names a root or what
+ * code is scanned), and an embedded pattern (`PieceExpansion`) that matches
+ * only an ANCESTOR of an authority root and that a program hands to a shell
+ * (`watch "rm -rf /tm*"`) or expands in a way core/code-pattern-expanders does
+ * not read, a pattern built at runtime among them (one that names a root or what
  * is inside one is refused). State an earlier Bash call left behind (`HOME`, `CDPATH`,
  * `IFS`, a `hash`, an alias or a function) reaches a later call only through
  * the shell state Claude Code carries between calls, which this guard refuses
@@ -133,12 +139,13 @@
 import { isAbsolute, normalize } from "node:path";
 import { match, P } from "ts-pattern";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
+import { expandedPatterns } from "./code-pattern-expanders";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
 import { substitutionViews } from "./shell-substitution";
-import { ASSIGNMENT_PATTERN, assignmentWord, type AssignmentWord } from "./shell-assignment";
-import type { SegmentOp } from "./shell-command";
+import { stripComment, type SegmentOp } from "./shell-command";
 import {
   analyzeCommandHead,
+  ASSIGNMENT_WORD,
   commandNamesRebound,
   commandWords,
   hasReadOnlyHead,
@@ -171,13 +178,11 @@ import {
 } from "./shell-directory-moves";
 import {
   MAX_SUBSTITUTION_DEPTH,
-  nestedShellTexts,
   readsProgramFromStdin,
   splitHeredocs,
   type HeredocBody,
   type HeredocCode,
 } from "./shell-heredoc";
-import { readShellText, type ReadText } from "./shell-line-lexer";
 import { inlinePrograms, readInlinePrograms, SH_FAMILY_HEADS } from "./shell-inline-program";
 import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell-path-pieces";
 import {
@@ -359,6 +364,7 @@ type JudgedRefusal =
   | Readonly<{ rule: "authority-helper-operation"; segment: string; helper: AuthorityHelper | "unresolved"; operation: string | null }>
   | Readonly<{ rule: "authority-path-write"; segment: string; path: string }>
   | Readonly<{ rule: "unparseable-authority-command"; segment: string }>
+  | Readonly<{ rule: "composed-problem-report"; segment: string }>
   | Readonly<{ rule: "harness-hook-entrypoint"; segment: string; route: string }>
   | Readonly<{ rule: "nested-harness"; segment: string; harness: string }>
   | Readonly<{ rule: "interpreter-authority-code"; segment: string; reason: string }>
@@ -461,6 +467,16 @@ type HelperInvocation = Readonly<{
   rest: readonly string[];
 }>;
 
+/** One `helper <name> …` a simple command may give the Loom CLI: the raw word naming the helper, and the raw words after it. */
+type HelperCall = Readonly<{ name: string; rest: readonly string[] }>;
+
+/** Every `helper <name> …` a simple command may give the Loom CLI, in order; none when it runs another program. */
+function helperCalls(head: string, args: readonly string[], mode: ScopeMode): readonly HelperCall[] {
+  const cliArgs = loomCliArguments(head, args, mode) ?? [];
+  return cliArgs.slice(0, -1).flatMap((word, index) =>
+    namesLiteral(word, "helper", mode) ? [{ name: cliArgs[index + 1], rest: cliArgs.slice(index + 2) }] : []);
+}
+
 /** The governed helper invocation a simple command makes, or null. */
 function helperInvocation(
   operations: AuthorityHelperOperations,
@@ -468,22 +484,21 @@ function helperInvocation(
   args: readonly string[],
   mode: ScopeMode,
 ): HelperInvocation | null {
-  const cliArgs = loomCliArguments(head, args, mode);
-  if (cliArgs === null) return null;
-  for (let index = 0; index + 1 < cliArgs.length; index++) {
-    if (!namesLiteral(cliArgs[index], "helper", mode)) continue;
-    const helper = helperNamed(cliArgs[index + 1]);
+  for (const { name, rest: [operation, ...rest] } of helperCalls(head, args, mode)) {
+    const helper = helperNamed(name);
     if (helper === null || (mode === "script" && helper === "unresolved")) continue;
-    const operation = cliArgs[index + 2];
-    return {
-      helper,
-      operation: operation ?? null,
-      verdict: operationVerdict(operations, helper, operation),
-      rest: cliArgs.slice(index + 3),
-    };
+    return { helper, operation: operation ?? null, verdict: operationVerdict(operations, helper, operation), rest };
   }
   return null;
 }
+
+/** The helper that prints a Problem Report's receipt (ADR-0178). */
+const PROBLEM_REPORT_HELPER = "report-problem";
+
+/** Does a simple command run `helper report-problem`? A name the shell builds
+ *  at runtime is judged as a governed helper's instead (`helperNamed`). */
+const runsProblemReport = (head: string, args: readonly string[], mode: ScopeMode): boolean =>
+  helperCalls(head, args, mode).some(({ name }) => namesLiteral(name, PROBLEM_REPORT_HELPER, "script"));
 
 // ── Paths ────────────────────────────────────────────────────────────────────
 
@@ -628,7 +643,8 @@ function expandsUnquoted(word: string): boolean {
 /** The authority path a raw word may reach (any view, any piece, as written
  *  or with a bound variable's value in place of its expansion), or null, by
  *  the word's role (`WordRole`) and where it comes from (`WordOrigin`), which
- *  every caller names: a token of code is never a globbed shell word. */
+ *  every caller names: a token of code is never a globbed word, a pattern its
+ *  own call expands is one. */
 function wordTouches(word: string, scope: PathScope, role: WordRole, origin: WordOrigin): string | null {
   const bound = boundSpellings(word, scope);
   // More spellings than the guard builds, or a bound value the line's `IFS`
@@ -805,47 +821,42 @@ function boundSpellings(word: string, scope: PathScope): readonly string[] | nul
 /** The pattern of a plain read of `name`: `$name` or `${name}`. */
 const plainReference = (name: string): string => `\\$(?:\\{${name}\\}|${name}(?![A-Za-z0-9_]))`;
 
-/** One assignment word of a simple command, and how the shell takes it:
+/** One `NAME=value` word of a simple command, and how the shell takes it:
  *  `bare` (the whole command is assignments: they bind for the rest of the
  *  line — a `for NAME in WORDS` header binds NAME to each word alike),
  *  `prefix` (an environment prefix: it binds for its command alone) or
  *  `declaration` (an argument of `export`, `declare`, …: it binds and may
  *  export). */
-type Assignment = AssignmentWord & Readonly<{ form: "bare" | "prefix" | "declaration" }>;
+type Assignment = Readonly<{ name: string; value: string; form: "bare" | "prefix" | "declaration" }>;
 
 /** Builtins whose `NAME=value` arguments are assignments, like a leading one. */
 const DECLARATION_HEADS: ReadonlySet<string> = new Set(["export", "declare", "typeset", "local", "readonly"]);
 
-/** The assignment words a simple command starts with. */
-function leadingAssignments(words: readonly string[]): readonly AssignmentWord[] {
-  const leading: AssignmentWord[] = [];
-  for (const word of words) {
-    const assignment = assignmentWord(word);
-    if (assignment === null) break;
-    leading.push(assignment);
-  }
+/** The leading `NAME=value` words of a simple command. */
+function leadingAssignments(words: readonly string[]): number {
+  let leading = 0;
+  while (leading < words.length && ASSIGNMENT_WORD.test(words[leading])) leading++;
   return leading;
 }
 
 /** Every assignment one simple command makes. */
 function assignmentsOf(words: readonly string[]): readonly Assignment[] {
+  const parse = (word: string, form: Assignment["form"]): Assignment => {
+    const equals = word.indexOf("=");
+    return { name: word.slice(0, equals), value: word.slice(equals + 1), form };
+  };
   const loop = loopHeader(words);
-  if (loop !== null) return loop.values.map((value) => ({ name: loop.name, value, whole: true, form: "bare" }));
+  if (loop !== null) return loop.values.map((value) => ({ name: loop.name, value, form: "bare" }));
   const leading = leadingAssignments(words);
-  if (leading.length === words.length) return leading.map((assignment) => ({ ...assignment, form: "bare" }));
-  const prefix = leading.map((assignment): Assignment => ({ ...assignment, form: "prefix" }));
-  if (!DECLARATION_HEADS.has(unquote(words[leading.length]))) return prefix;
-  const declared = words.slice(leading.length + 1).map(assignmentWord).filter((assignment) => assignment !== null);
-  return [...prefix, ...declared.map((assignment): Assignment => ({ ...assignment, form: "declaration" }))];
+  if (leading === words.length) return words.map((word) => parse(word, "bare"));
+  const prefix = words.slice(0, leading).map((word) => parse(word, "prefix"));
+  if (!DECLARATION_HEADS.has(unquote(words[leading]))) return prefix;
+  return [...prefix, ...words.slice(leading + 1).filter((word) => ASSIGNMENT_WORD.test(word)).map((word) => parse(word, "declaration"))];
 }
 
-/** The value an assignment gives its name, spliceable where the name is read,
- *  or null: `T+=x` and `T[0]=x` leave the name holding more than the value written. */
-const splicedValue = ({ value, whole }: Assignment): string | null => (whole ? spliceable(value) : null);
-
-/** A segment's words as the shell splits them: the ONE tokenising every
- *  per-segment reading shares. */
-const segmentWords = (segment: string): readonly string[] => shellWords(segment.trim());
+/** A segment's words as the shell splits them, its comment dropped: the ONE
+ *  tokenising every per-segment reading shares. */
+const segmentWords = (segment: string): readonly string[] => shellWords(stripComment(segment).trim());
 
 const assignmentsAt = (sites: readonly SegmentSite[]): readonly Assignment[] =>
   sites.flatMap(({ segment }) => assignmentsOf(segmentWords(segment)));
@@ -861,9 +872,8 @@ const assignmentsAt = (sites: readonly SegmentSite[]): readonly Assignment[] =>
  */
 function lineVariables(sites: readonly SegmentSite[], inherited: BoundVariables): BoundVariables {
   const bound = new Map<string, readonly string[]>(inherited);
-  for (const assignment of assignmentsAt(sites)) {
-    const { name } = assignment;
-    const spliced = assignment.form === "prefix" ? null : splicedValue(assignment);
+  for (const { name, value, form } of assignmentsAt(sites)) {
+    const spliced = form === "prefix" ? null : spliceable(value);
     if (spliced !== null) bound.set(name, [...new Set([...(bound.get(name) ?? []), spliced])]);
   }
   return bound;
@@ -884,7 +894,7 @@ const UNSEEN_VARIABLE_READS = /(?:^|[;&|(`\n]|\$\()\s*(?:source|\.)\s|\bset\s+[-
  */
 function readsOnlyPlainly(text: string, name: string): boolean {
   const plain = plainReference(name);
-  if (new RegExp(`(?:^|[\\s;&|(\`])${ASSIGNMENT_PATTERN}\\S*${plain}`).test(text)) return false;
+  if (new RegExp(`(?:^|[\\s;&|(\`])[A-Za-z_][A-Za-z0-9_]*=\\S*${plain}`).test(text)) return false;
   const rest = text.replace(new RegExp(plain, "g"), "")
     .replace(new RegExp(`(?<=^|[\\s;&|(\`])${name}=`, "g"), "")
     .replace(new RegExp(`(?<=^|[\\s;&|(\`])for\\s+${name}(?=\\s|;|$)`, "g"), "for");
@@ -940,7 +950,7 @@ function inertNamesOf(line: ParsedText): ReadonlySet<string> {
   return new Set([...candidates].filter((name) =>
     !SHELL_STATE_NAMES.has(name) &&
     !moveNames.has(name) &&
-    assignments.every((assignment) => assignment.name !== name || (assignment.form === "bare" && splicedValue(assignment) !== null)) &&
+    assignments.every((assignment) => assignment.name !== name || (assignment.form === "bare" && spliceable(assignment.value) !== null)) &&
     readsOnlyPlainly(text, name)));
 }
 
@@ -987,7 +997,7 @@ function withLineShell(line: ParsedText, scope: PathScope): PathScope {
       searchPathRebound: shell.searchPathRebound || mayRebind(command, CD_SEARCH_VARIABLE),
       splittingRebound: shell.splittingRebound || splittingRebound(command, sites),
       separatorsUnreliable: shell.separatorsUnreliable || SEPARATORS_UNRELIABLE.test(command),
-      commandsRebound: shell.commandsRebound || commandNamesRebound(readShellText(command).text),
+      commandsRebound: shell.commandsRebound || commandNamesRebound(command),
     },
   };
 }
@@ -1031,12 +1041,11 @@ function wordRoles(words: readonly string[], inertNames: ReadonlySet<string>): r
     return words.map((_, index) => (index < words.length - loop.values.length ? "names" : valueRole));
   }
   const leading = leadingAssignments(words);
-  const bare = leading.length === words.length;
-  return words.map((_, index): WordRole => {
-    const assignment = leading[index];
-    if (assignment === undefined) return "reaches";
+  const bare = leading === words.length;
+  return words.map((word, index): WordRole => {
+    if (index >= leading) return "reaches";
     if (!bare) return "names";
-    return inertNames.has(assignment.name) ? "binds" : "reaches";
+    return inertNames.has(word.slice(0, word.indexOf("="))) ? "binds" : "reaches";
   });
 }
 
@@ -1047,7 +1056,7 @@ function segmentTouches(segment: string, scope: PathScope, judged: ReadonlySet<s
   const words = segmentWords(segment).filter((word) => !judged.has(unquote(word)));
   const roles = wordRoles(words, scope.shell.inertNames);
   for (const [index, word] of words.entries()) {
-    const touched = wordTouches(word, scope, roles[index] ?? "reaches", "shell-word");
+    const touched = wordTouches(word, scope, roles[index] ?? "reaches", "globbed-word");
     if (touched !== null) return touched;
   }
   const text = words.join(" ");
@@ -1056,11 +1065,18 @@ function segmentTouches(segment: string, scope: PathScope, judged: ReadonlySet<s
 
 /** The authority path a program's code may reach, or null: each of its tokens
  *  (`codeTokens`) judged as an embedded written path (`PieceExpansion`: the
- *  shell globs no code, but the program may) and a root written verbatim
- *  anywhere in it. */
+ *  shell globs no code, but the program may), each pattern an expanding call
+ *  takes (`expandedPatterns`) judged as the globbed word it is to that call,
+ *  and a root written verbatim anywhere in it. A script FILE is judged on what
+ *  it names literally, so its calls expand nothing here. */
 function codeTouches(code: string, scope: PathScope): string | null {
   for (const token of codeTokens(code)) {
     const touched = wordTouches(token, scope, "reaches", "code");
+    if (touched !== null) return touched;
+  }
+  for (const { word, leadingDot } of scope.mode === "typed" ? expandedPatterns(code) : []) {
+    // The call decides whether its wildcards match a leading dot, not the shell's options.
+    const touched = wordTouches(word, { ...scope, policy: leadingDot }, "reaches", "globbed-word");
     if (touched !== null) return touched;
   }
   return textNamesRoot(code, scope);
@@ -1206,7 +1222,7 @@ const GROUPING_WORDS: ReadonlySet<string> = new Set(["(", ")", "{", "}"]);
  *  where a later segment runs no longer follows from the separators. */
 function holdsCompoundSyntax(segment: string): boolean {
   const words = commandWords(segment);
-  const head = words.find((word) => assignmentWord(word) === null);
+  const head = words.find((word) => !ASSIGNMENT_WORD.test(word));
   return words.some((word) => GROUPING_WORDS.has(word)) || (head !== undefined && COMPOUND_WORDS.has(unquote(head)));
 }
 
@@ -1543,12 +1559,15 @@ function fedPrograms(site: SegmentSite, scope: PathScope, filesystem: LiteralFil
 const ENGINE_AUTHORITY_MODULE =
   /handlers\/helpers\/(?:security-audit|orchestration|programs)|handlers\/subagent-stop|handlers\/post-tool-use|handler-routes|orchestration\/(?:capture-attestation-store|security-audit-run-registry|run-directory-handle|harness-capture-runtime|session-run-bindings)/;
 
+/** The words interpreter code spells, whatever quotes, commas or brackets separate them. */
+const codeWords = (code: string): readonly string[] => code.split(/[^A-Za-z0-9_./@:-]+/).filter((token) => token !== "");
+
 /** Why interpreter code may write authority, or null: a literal `helper
  *  security-audit|orchestration <op>` invocation of a write (or unknown)
  *  operation, a CLI entry point followed by a hook route, or an import of an
  *  engine authority module. */
 function codeAuthorityReason(code: string, context: LiteralContext): string | null {
-  const tokens = code.split(/[^A-Za-z0-9_./@:-]+/).filter((token) => token !== "");
+  const tokens = codeWords(code);
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
     const helper = AUTHORITY_HELPERS.find((name) => name === tokens[index + 1]);
@@ -1572,7 +1591,7 @@ const AUTHORITY_TEXT = /security-audit|orchestration|\bhelper\b|cli\.(?:ts|js|mj
 
 function lineMayConcernAuthority(line: string, scope: PathScope): boolean {
   if (AUTHORITY_TEXT.test(line)) return true;
-  return pipeChains(readShellText(line).text).flat().some((segment) => segmentTouches(segment, scope) !== null);
+  return pipeChains(line).flat().some((segment) => segmentTouches(segment, scope) !== null);
 }
 
 /** Harness CLIs a subagent may not launch: a nested harness session is a
@@ -1675,7 +1694,7 @@ type ParsedLine =
       unparseable: boolean;
       /** The line with heredoc bodies stripped but substitutions NOT
        *  flattened — an unclosed substitution truncates the flattened view. */
-      unflattened: ReadText;
+      unflattened: string;
       chains: readonly (readonly SegmentSite[])[];
       /** A program a segment of this line is fed at judgment, parsed one level
        *  deeper through the command's one parser: the same text is one parse
@@ -1725,7 +1744,10 @@ function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
   return {
     kind: "parsed",
     text,
-    nested: nestedShellTexts(heredocs.bodies, views.bodies).map(deeper),
+    nested: [
+      ...heredocs.bodies.flatMap((body) => (body.kind === "shell" ? [body.text] : body.substitutions)),
+      ...views.bodies,
+    ].map(deeper),
     code: heredocs.bodies.filter(isHeredocCode),
     unparseable: heredocs.unparseable || views.unclosed,
     unflattened: heredocs.stripped,
@@ -1777,11 +1799,8 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
   if (line.unparseable) {
     // Judged on the UNFLATTENED text: an unclosed substitution truncates the
     // flattened view at its opener, hiding everything after it — and with it
-    // the separators each segment's own directories follow from. Then on the
-    // whole text without what quotes or groups: bash may drop the line a quote
-    // opens on and run the next one, and no body or comment can be trusted.
-    const views = [...pipeChains(line.unflattened).flat(), line.text.replace(/['"`\\$(){}[\]<>;&|]/g, " ")];
-    const named = views.find((segment) =>
+    // the separators each segment's own directories follow from.
+    const named = pipeChains(line.unflattened).flat().find((segment) =>
       segmentTouches(segment, everywhere) !== null || /security-audit|orchestration/.test(segment));
     if (named !== undefined) return refuseUnparseable(named);
   }
@@ -1832,13 +1851,24 @@ function judgeFedPrograms(line: ParsedText, site: SegmentSite, context: LiteralC
 const heredocProgram = ({ program, interpreter }: HeredocCode): InterpreterCode =>
   ({ kind: "code", text: program, source: `the here-document ${interpreter} reads`, from: "literal" });
 
+/** Does interpreter code run `helper report-problem`: the CLI entry point, then
+ *  both words, as a command line or an argument list spells them? Code that
+ *  only mentions the helper names no entry point before it. */
+function codeRunsProblemReport(code: string): boolean {
+  const tokens = codeWords(code);
+  return tokens.some((token, index) =>
+    CLI_ENTRY.test(headBase(token)) && tokens[index + 1] === "helper" && tokens[index + 2] === PROBLEM_REPORT_HELPER);
+}
+
 /** Judge interpreter code `segment` runs: by its literal authority content
- *  (`codeAuthorityReason`), then by the paths it names (`codeTouches`) — a
- *  script FILE's, as a script names them. Code is never read-only: an
- *  interpreter may write whatever path its code names. */
+ *  (`codeAuthorityReason`), by whether it runs a Problem Report, then by the
+ *  paths it names (`codeTouches`) — a script FILE's, as a script names them.
+ *  Code is never read-only: an interpreter may write whatever path its code
+ *  names. */
 function judgeCode({ text, source, from }: InterpreterCode, segment: string, context: LiteralContext, scope: PathScope): Judged {
   const reason = codeAuthorityReason(text, context);
   if (reason !== null) return { rule: "interpreter-authority-code", segment, reason: `${source}: ${reason}` };
+  if (codeRunsProblemReport(text)) return { rule: "composed-problem-report", segment };
   const path = codeTouches(text, from === "file" ? { ...scope, mode: "script" } : scope);
   return path === null ? null : { rule: "authority-path-write", segment, path };
 }
@@ -1880,9 +1910,10 @@ function judgeSegment(
       refusal: { rule: "authority-helper-operation", segment, helper: invocation.helper, operation: invocation.operation },
     };
   }
+  if (runsProblemReport(head, args, scope.mode)) return { kind: "refused", refusal: { rule: "composed-problem-report", segment } };
 
   const redirectTouch = redirectTargets(segment)
-    .map((target) => wordTouches(target, scope, "reaches", "shell-word"))
+    .map((target) => wordTouches(target, scope, "reaches", "globbed-word"))
     .find((touched) => touched !== null) ?? null;
   // A typed line that may rebind a command name (`hash -p /bin/rm cat`, an
   // alias, a function, `PATH`, a loader variable) may run anything under a
@@ -1974,7 +2005,7 @@ export function decideProtectedPathWrite(command: string, context: ProtectedPath
   const path = match(decision.refusal)
     .with({ rule: P.union("authority-path-write", "unreadable-script") }, (refusal) => refusal.path)
     .with(
-      { rule: P.union("authority-helper-operation", "unparseable-authority-command", "harness-hook-entrypoint", "nested-harness", "interpreter-authority-code") },
+      { rule: P.union("authority-helper-operation", "unparseable-authority-command", "composed-problem-report", "harness-hook-entrypoint", "nested-harness", "interpreter-authority-code") },
       () => null,
     )
     .exhaustive();
@@ -2173,11 +2204,30 @@ export const securityAuditVerifyInvocations = (
   context: SubagentAuthorityContext,
 ): readonly SecurityAuditVerifyInvocation[] => readAuthorityLine(command, context).verifyInvocations();
 
+/** The refusal of a composed Problem Report: this one is to be retried, in the
+ *  form that is recorded, so it does not end as every other refusal does. */
+const composedProblemReport = (segment: DisplayText): string => [
+  "BLOCKED by loom guard-subagent-authority (ADR-0178): this Problem Report would not be recorded.",
+  "Rule: composed-problem-report",
+  `\`helper ${PROBLEM_REPORT_HELPER}\` is recorded only when the call is that one command and nothing else.`,
+  `Offending segment: ${JSON.stringify(segment)}`,
+  "Run it again alone, as your brief prints it: `bun <this engine's cli.ts> helper report-problem …` as the whole command, with the statement in single quotes " +
+    "(write an apostrophe as '\\''). No `cd`, no environment prefix, no pipe, redirect, `;`, `&&`, comment, second line or substitution, and no wrapper, script or other interpreter.",
+].join("\n");
+
 /** The refusal text both harnesses show the subagent: the rule that matched
  *  (by its name), why — with the exact path, helper, route or harness it
  *  judged — the segment, and what to do instead. */
 export function renderSubagentAuthorityRefusal(
   refusal: SubagentAuthorityRefusal,
+  context: Pick<SubagentAuthorityContext, "runs" | "helperOperations">,
+): string {
+  return refusal.rule === "composed-problem-report" ? composedProblemReport(refusal.segment) : renderAuthorityChange(refusal, context);
+}
+
+/** The refusal of a command that may change audit or orchestration authority. */
+function renderAuthorityChange(
+  refusal: Exclude<SubagentAuthorityRefusal, { rule: "composed-problem-report" }>,
   context: Pick<SubagentAuthorityContext, "runs" | "helperOperations">,
 ): string {
   const reason = match(refusal)

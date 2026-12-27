@@ -7,6 +7,7 @@
  * here, never several suite-local copies drifting apart.
  */
 import {
+  EMISSION_TOOL_SPECS,
   issueEmissionBinding,
   type IssuedEmissionBinding,
   type IssuedEmissionBindingOf,
@@ -43,11 +44,19 @@ export const OTHER_CONTEXT_DIGEST: ContextDigest = value(parseContextDigest("dea
 export const REVIEWER_V2 = mintEmissionBinding({ requestId: "request:emission-v2", kind: "reviewer-payload", version: "v2" });
 export const REVIEWER_V3 = mintEmissionBinding({ requestId: "request:emission-v3", kind: "reviewer-payload", version: "v3" });
 export const REVIEWER_V4 = mintEmissionBinding({ requestId: "request:emission-v4", kind: "reviewer-payload", version: "v4" });
+export const REVIEWER_V5 = mintEmissionBinding({ requestId: "request:emission-v5", kind: "reviewer-payload", version: "v5" });
+export const REVIEWER_V6 = mintEmissionBinding({ requestId: "request:emission-v6", kind: "reviewer-payload", version: "v6" });
 export const JUDGE_V1 = mintEmissionBinding({ requestId: "request:emission-judge", kind: "judge-verdict", version: "v1" });
 export const REFUTATION_V1 = mintEmissionBinding({ requestId: "request:emission-refutation", kind: "refutation-verdict", version: "v1" });
 
-/** Every frozen registry cell, as one minted binding each. */
-export const REGISTRY_CELLS: readonly IssuedEmissionBinding[] = [REVIEWER_V2, REVIEWER_V3, REVIEWER_V4, JUDGE_V1, REFUTATION_V1];
+/**
+ * Every frozen registry cell, as one minted binding each, read off the registry
+ * so a new cell reaches every suite that imports it. A suite that needs a
+ * cell's typed spec and schema uses `emission-registry-cells.ts`.
+ */
+export const REGISTRY_CELLS: readonly IssuedEmissionBinding[] = (Object.keys(EMISSION_TOOL_SPECS) as PayloadProducerKindName[]).flatMap((kind) =>
+  Object.keys(EMISSION_TOOL_SPECS[kind].schemaVersions).map((version) =>
+    mintEmissionBinding({ requestId: `request:emission-cell-${kind}-${version}`, kind, version })));
 
 export const emissionRouteFor = (
   binding: IssuedEmissionBinding,
@@ -55,7 +64,7 @@ export const emissionRouteFor = (
 ): IssuedSpawnEmissionRoute => Object.freeze({ kind: "emission", binding, contextDigest });
 
 /** Legal issued-claim construction follows the production ADT: v1 carries no
- *  digest; v2/v3/v4 require the binding's frozen digest. */
+ *  digest; every later version requires the binding's frozen digest. */
 export const claimOf = (
   binding: IssuedEmissionBinding,
   contextDigest: ContextDigest = CONTEXT_DIGEST,

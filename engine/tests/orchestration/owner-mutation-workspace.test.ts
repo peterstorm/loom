@@ -35,7 +35,7 @@ function specOf(repo: OwnerVerificationRepo): MutationWorkspaceSpec {
   return {
     repositoryRoot: canonicalRoot(repo.root),
     ownerPath: pathOf(OWNER_FIXTURE.owner),
-    reportPath: pathOf(OWNER_FIXTURE.report),
+    reportPaths: [pathOf(OWNER_FIXTURE.report)],
     runnerCwd: ".",
   };
 }
@@ -348,6 +348,22 @@ describe("withMutationWorkspace", () => {
       return { before, during };
     });
     expect(result).toEqual({ ok: true, value: { before: false, during: true } });
+  }, TIMEOUT_MS);
+
+  it("deletes every runner's stale report before each run, not only the first one's", async () => {
+    const repo = build();
+    const reports = [OWNER_FIXTURE.report, "reports/other/quick.xml"] as const;
+    const present = (root: string): readonly boolean[] => reports.map((path) => existsSync(join(root, path)));
+    const spec: MutationWorkspaceSpec = { ...specOf(repo), reportPaths: [pathOf(reports[0]), pathOf(reports[1])] };
+    const result = await withMutationWorkspace(spec, async ({ runWithOwner }) => {
+      const leaving = async (root: string): Promise<readonly boolean[]> => {
+        const found = present(root);
+        for (const path of reports) writeFileSync(join(root, path), "left by this run");
+        return [...found, ...present(root)];
+      };
+      return [await runWithOwner({ kind: "baseline" }, leaving), await runWithOwner({ kind: "baseline" }, leaving)];
+    });
+    expect(result).toEqual({ ok: true, value: [[false, false, true, true], [false, false, true, true]] });
   }, TIMEOUT_MS);
 
   it("restores the owner even when the run throws", async () => {

@@ -30,6 +30,7 @@ import type { AgentId } from "../engine/src/machine/evidence";
 import type { PiEvidenceLedgerAddress } from "../engine/src/machine/harness-tool-call-types";
 import { consumePiWriteGrant, isPhaseGrantTaskId } from "./write-grant";
 import type { AttemptWriteTree, CallerWriteMode } from "../engine/src/core/block-direct-edits";
+import { holdsWriteGrant } from "../engine/src/core/pi-write-grant-marker";
 import { callerWriteModeOf } from "../engine/src/handlers/attestation-mode";
 import { observeAttemptWriteTree } from "../engine/src/orchestration/attempt-code-root";
 import { StateManager } from "../engine/src/state-manager";
@@ -69,8 +70,10 @@ export const createPiChildWriteGrants = (): PiChildWriteGrants => Object.freeze(
   rejectedSessions: new Set<string>(),
 });
 
+/** The type of the message that tells a child its write grant was rejected. */
+export const WRITE_GRANT_ERROR = "loom-write-grant-error";
+
 const PI_AGENT_ID_MARKER = /<!-- LOOM_PI_AGENT_ID:([a-z0-9-]+) -->/g;
-const PI_WRITE_GRANT_MARKER = /<!-- LOOM_PI_WRITE_GRANT:[0-9a-f]{64} -->/;
 
 export function rejectedChildWriteGrantBlock(rejected: boolean): Readonly<{ block: true; reason: string }> | null {
   return rejected
@@ -156,7 +159,7 @@ export async function activatePiChildWriteGrant(
   // completes it, read only by the rejection arm below.
   let partialBinding: PartialChildBinding | null = null;
   try {
-    if (!PI_WRITE_GRANT_MARKER.test(event.prompt)) return;
+    if (!holdsWriteGrant(event.prompt)) return;
     const childAgent = piSystemAgentIdentity(event.systemPrompt);
     const grant = consumePiWriteGrant(event.prompt, ctx.cwd, childAgent);
     if (!grant) return;
@@ -206,7 +209,7 @@ async function rejectChildWriteGrant(
     cleanupFailureSuffix(cleanupErrors);
   ports.writeStderr(message + "\n");
   return {
-    message: { customType: "loom-write-grant-error", content: message, display: false },
+    message: { customType: WRITE_GRANT_ERROR, content: message, display: false },
   };
 }
 

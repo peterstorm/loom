@@ -11,22 +11,15 @@
  * over a live gate, so the transition has nothing left to refuse.
  */
 
+import { leaveAttestation } from "./attestation-mode";
 import { distillTasksReopenedWith, isDistillTask } from "./distill-task";
 import { nonEmpty, type DomainResult, type NonEmpty, type OrchestrationRunId } from "./orchestration-contract";
 import type { Phase } from "./phases";
-import {
-  derivePendingTaskProof,
-  isReopenScopedProof,
-  redThenGreenScope,
-  taskRedThenGreenEra,
-  testFileTaskFiles,
-  type RedThenGreenScope,
-} from "./proof-obligations";
+import { isReopenScopedProof, redThenGreenScope, type RedThenGreenScope } from "./proof-obligations";
 import type { ReopenScope } from "./reopen-scope";
 import { retainedReviewBasis } from "./review-narrowing";
-import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectation";
 import { parseTaskId, type TaskId } from "./task-id";
-import { taskVerificationPolicy } from "./verification-policy";
+import { pendingProofUnder } from "./task-pending-proof";
 import { newWaveGate, reconcileWaveBlock } from "./wave-gate-model";
 import { retireUnownedWaveReviewAuthority } from "./wave-gate-registration";
 import type { ReopenedTaskIds, Task, TaskGraph } from "../types";
@@ -48,8 +41,9 @@ import type { ReopenedTaskIds, Task, TaskGraph } from "../types";
  * An attested Task leaves attestation mode here. Every revalidation exists
  * because the Task's bytes may change, and an attestation dispatch forbids any
  * change, so keeping the mode would make the reopened Task unfixable. It gets
- * a fresh pending Proof under its current policy (attestation's, with new
- * tests waived) and its agent's normal declared-artifact expectation.
+ * back the policy `attest` replaced and a fresh pending Proof under it
+ * (`leaveAttestation`, ADR-0188), with its agent's normal declared-artifact
+ * expectation.
  *
  * A scoped reopening, tests-only (ADR-0093) or comments-only (ADR-0149),
  * ends here too, for the same reason: a Task in one has its scope and reopen
@@ -65,27 +59,16 @@ export function returnToRevalidation(
   scope: RedThenGreenScope,
   reopenScope?: ReopenScope,
 ): Task {
-  // The exits from the modes `armImplementationAttestation` (implementation-lifecycle)
-  // and a scoped Task Reopening (task-reopening) enter.
-  const { implementation_attestation: attested, reopen_scope: scoped, reopen_baseline: _baseline, ...unscoped } = task;
-  const rederive = reopenScope !== undefined || attested === true || scoped !== undefined ||
-    isReopenScopedProof(task.proof.obligations);
-  const proof = rederive
-    ? derivePendingTaskProof({
-        verificationPolicy: taskVerificationPolicy(task),
-        declaredArtifacts: task.file_list ?? [],
-        // Read without the attestation and reopening this return ends, so a
-        // Test-File Task leaves either for its own Proof; a new scope wins.
-        ...taskArtifactScope(
-          reopenScope === undefined ? unscoped : { ...unscoped, reopen_scope: reopenScope },
-          testFileTaskFiles(scope, declaredTaskFiles(unscoped)),
-        ),
-        redThenGreen: taskRedThenGreenEra(scope, task.id),
-      })
-    : task.proof;
+  // The exits from attestation mode and from the scope a scoped Task Reopening
+  // (task-reopening) enters.
+  const { reopen_scope: scoped, reopen_baseline: _baseline, ...unscoped } = leaveAttestation(task, scope);
+  const returned: Task = reopenScope === undefined ? unscoped : { ...unscoped, reopen_scope: reopenScope };
+  const rederive = reopenScope !== undefined || scoped !== undefined || isReopenScopedProof(task.proof.obligations);
+  // Derived without the reopening this return ends, so a Test-File Task leaves
+  // it for its own Proof; a new scope wins.
+  const proof = rederive ? pendingProofUnder(returned, scope) : returned.proof;
   return {
-    ...unscoped,
-    ...(reopenScope === undefined ? {} : { reopen_scope: reopenScope }),
+    ...returned,
     // The cleared acceptance stays as the Review Basis (ADR-0094).
     ...retainedReviewBasis(task),
     status: "pending",

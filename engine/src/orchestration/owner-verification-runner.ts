@@ -235,7 +235,7 @@ async function mutationEvidence(input: ObligationRunScope, { obligation, runner 
   if (!planned.ok) return { kind: "infrastructure", failure: planned.error };
   try {
     const ran = await withMutationWorkspace(
-      { repositoryRoot: input.root, ownerPath: ownerPath.value, reportPath: runner.report.path, runnerCwd: runner.cwd },
+      { repositoryRoot: input.root, ownerPath: ownerPath.value, reportPaths: [runner.report.path], runnerCwd: runner.cwd },
       (workspace) => runPlan(
         (owner, limitMs) => input.execute(workspace, shortenedTo(command.value, limitMs), owner),
         obligation.matrixTest,

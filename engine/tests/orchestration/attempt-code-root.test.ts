@@ -12,7 +12,7 @@ import { attemptGraphAt, type AttemptName } from "../../src/core/attempt-name";
 import { attemptBaseRef, attemptTreeOf } from "../../src/core/attempt-worktree";
 import { CanonicalTaskGraphPath } from "../../src/core/implementation-sidecar-scope";
 import { observeAttemptCodeRoot, observeAttemptRepositoryRoot, observeAttemptWriteTree, observeCallerRepositoryRoot } from "../../src/orchestration/attempt-code-root";
-import { codeRootHolding, describePreparationFailure, firstPrepared, prepareAttempt, preparedCodeRoot } from "../../src/orchestration/attempt-worktree";
+import { codeRootHolding, describePreparationFailure, prepareAttempt, preparedCodeRoot, treeToContinue } from "../../src/orchestration/attempt-worktree";
 import { StateManager } from "../../src/state-manager";
 import { ARMED_ARTIFACT, armedClaudeImplementation, REGRESSION_ONLY, type ArmedClaudeImplementation } from "../fixtures/claude-implementation-attempt";
 import { attemptDigest, attemptNamed } from "../fixtures/attempt-code-root";
@@ -52,7 +52,7 @@ function worktree(one: ArmedClaudeImplementation, name = "agent-1"): string {
 function prepare(one: ArmedClaudeImplementation): string {
   const path = worktree(one);
   const result = prepareAttempt({
-    mainTree: mainTreeOf(one), stateFile: one.statePath, worktree: path, declared: [ARMED_ARTIFACT], ignoredFiles: [], unconfinedReported: () => true, attempt: nameOf(one), retries: null,
+    mainTree: mainTreeOf(one), stateFile: one.statePath, worktree: path, declared: [ARMED_ARTIFACT], ignoredFiles: [], unconfinedReported: () => true, attempt: nameOf(one), unfinished: [],
   });
   if (!result.ok) throw new Error(describePreparationFailure(result.error));
   return path;
@@ -193,9 +193,9 @@ describe("looking up a prepared worktree", () => {
     const unlisted = { ok: false, error: { kind: "copy-failed", detail: expect.stringMatching(/^git worktree .*not a git repository/s) } };
     expect(preparedCodeRoot(mainTree, nameOf(one))).toEqual(unlisted);
     expect(codeRootHolding(mainTree, one.root)).toEqual(unlisted);
-    expect(firstPrepared(mainTree, [nameOf(one)])).toEqual(unlisted);
+    expect(treeToContinue(mainTree, [ARMED_ARTIFACT], [nameOf(one)])).toEqual(unlisted);
     // A first attempt has no earlier one to look for, so nothing is listed.
-    expect(firstPrepared(mainTree, [])).toEqual({ ok: true, value: null });
+    expect(treeToContinue(mainTree, [ARMED_ARTIFACT], [])).toEqual({ ok: true, value: null });
   });
 
   it("reports a recorded base that cannot be read, rather than calling the attempt unprepared", async () => {
@@ -214,7 +214,6 @@ describe("a preparation failure as text", () => {
     expect(missing).toEqual({ ok: false, error: { kind: "not-prepared", authorityDigest: attemptDigest("a") } });
     const texts = [
       { kind: "worktree-in-use", path: "/w", detail: "it holds uncommitted changes" },
-      { kind: "failed-attempt-gone", authorityDigest: attemptDigest("b") },
       { kind: "copy-failed", detail: "no space left" },
       { kind: "no-base", ref: "refs/loom/x" },
       { kind: "ignored-directory", path: "out" },
@@ -222,7 +221,6 @@ describe("a preparation failure as text", () => {
     ] as const;
     expect(texts.map(describePreparationFailure)).toEqual([
       "the worktree /w cannot be claimed: it holds uncommitted changes",
-      `the worktree of the failed attempt ${"b".repeat(64)} is gone, and its files with it`,
       "no space left",
       "the attempt's base refs/loom/x is not recorded",
       "Git ignores the declared directory out, so it would not list the files made there",

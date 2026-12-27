@@ -29,13 +29,13 @@ import {
   type RunObservedRetryAppendixKind,
 } from "../../../core/issued-request-task";
 import type { ContextPacket } from "../../../core/context-packets";
-import { parseWaveRetryDiagnosticSection } from "../../../core/reviewer-retry";
+import { parseWaveRetryDiagnosticSection, type StandaloneRetryProtocolVersion } from "../../../core/reviewer-retry";
 import { parseSpecCheckOutput, reconcileSpecCheck } from "../../../core/spec-check";
 import type { SpecCheckFloorAuthority } from "../../../core/requirement-coverage";
 import type { SpecCheck } from "../../../types";
 import type { RunDirHandle } from "../../../orchestration/run-directory-handle";
 import { durableCaptureRejection } from "./durable-requests";
-import { parseRegisteredFacadeProgram } from "./registration";
+import { parseRegisteredFacadeProgram, type RegisteredStandaloneProgram } from "./registration";
 
 /** The packet section `deriveWaveAttemptTwo` appends to a retry packet: the
  *  attempt-1 parser rejection, in the exact bytes `waveRetryDiagnostic`
@@ -166,20 +166,20 @@ export async function observeStandaloneRetry(input: {
   handle: RunDirHandle;
   authority: AgentRequestAuthority;
   attemptOne: AgentRequestAuthority;
-  schemaVersion: 1 | 2 | 3;
+  protocolVersion: StandaloneRetryProtocolVersion;
 }): Promise<DomainResult<Extract<RetryAppendix, { kind: "standalone-retry" }>, string>> {
-  const { handle, authority, attemptOne, schemaVersion } = input;
+  const { handle, authority, attemptOne, protocolVersion } = input;
   if (authority.program !== "standalone-review" || authority.attempt !== 2) {
     return { ok: false, error: `request ${authority.requestId} is not a standalone reviewer retry` };
   }
   const journal = await durableJournalRejection(handle, STANDALONE_REJECTION_KIND, attemptOne);
   if (journal.kind === "malformed") return { ok: false, error: journal.message };
   if (journal.kind === "recorded") {
-    return { ok: true, value: { kind: "standalone-retry", diagnostic: journal.diagnostic, schemaVersion } };
+    return { ok: true, value: { kind: "standalone-retry", diagnostic: journal.diagnostic, protocolVersion } };
   }
   const tombstone = await durableCaptureRejection(handle, attemptOne);
   if (tombstone !== null) {
-    return { ok: true, value: { kind: "standalone-retry", diagnostic: tombstone, schemaVersion } };
+    return { ok: true, value: { kind: "standalone-retry", diagnostic: tombstone, protocolVersion } };
   }
   return { ok: false, error:
     `standalone attempt-1 request ${attemptOne.requestId} has no durable rejection record ` +
@@ -343,9 +343,9 @@ export async function observeRunRetryAppendix(
       if (attemptOne === undefined) {
         return { ok: false, error: `standalone attempt-1 request ${request.slotId} is not among the run's issued requests` };
       }
-      const schemaVersion = registeredStandaloneSchemaVersion(handle);
-      if (!schemaVersion.ok) return schemaVersion;
-      return observeStandaloneRetry({ handle, authority: request, attemptOne, schemaVersion: schemaVersion.value });
+      const protocolVersion = registeredStandaloneProtocolVersion(handle);
+      if (!protocolVersion.ok) return protocolVersion;
+      return observeStandaloneRetry({ handle, authority: request, attemptOne, protocolVersion: protocolVersion.value });
     }
     default: {
       const exhaustive: never = kind;
@@ -354,14 +354,18 @@ export async function observeRunRetryAppendix(
   }
 }
 
-/** The registered standalone program's schema version, which selects the retry
+/** The Reviewer Protocol version a standalone review was registered under: 1 when it carries no descriptor. */
+export const standaloneProtocolVersion = ({ reviewerProtocol }: RegisteredStandaloneProgram): StandaloneRetryProtocolVersion =>
+  reviewerProtocol?.version ?? 1;
+
+/** The registered standalone program's protocol version, which selects the retry
  *  appendix a v1 lineage restates and a current one states fresh. */
-function registeredStandaloneSchemaVersion(handle: RunDirHandle): DomainResult<1 | 2 | 3, string> {
+function registeredStandaloneProtocolVersion(handle: RunDirHandle): DomainResult<StandaloneRetryProtocolVersion, string> {
   const stored = handle.readProgramRegistration(16_777_216);
   if (!stored.ok) return { ok: false, error: `the run's program registration is unreadable: ${stored.error.message}` };
   const parsed = parseRegisteredFacadeProgram(stored.value);
   if (parsed.kind === "invalid") return { ok: false, error: `the run's program registration is invalid: ${parsed.message}` };
   return parsed.kind === "registered" && parsed.program.kind === "standalone-review"
-    ? { ok: true, value: parsed.program.schemaVersion }
-    : { ok: false, error: "the run's registration is not a standalone-review program, so its retry appendix has no registered schema version" };
+    ? { ok: true, value: standaloneProtocolVersion(parsed.program) }
+    : { ok: false, error: "the run's registration is not a standalone-review program, so its retry appendix has no registered protocol version" };
 }

@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { checkImplementationProof, checkReviewedWorkspace } from "../../src/core/wave-gate-checks";
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
+import { RESTORED_NOTE, UNRECORDED_NOTE } from "../fixtures/printed";
+import { settledByAttestation } from "../fixtures/implementation-settlement";
 import { observedWorkspace } from "../fixtures/reviewed-workspace";
 import reopenCompletedWaveHandler, {
   commitCompletedWaveReopening,
@@ -14,6 +16,7 @@ import reopenCompletedWaveHandler, {
   hasLaterWaveProgress,
   hasLaterWaveTaskProgress,
   reopenCompletedWave,
+  waveReopeningMessage,
   type WaveReopeningProof,
 } from "../../src/handlers/helpers/reopen-completed-wave";
 import { parseNewTestEvidence, type Task, type TaskGraph } from "../../src/types";
@@ -82,6 +85,20 @@ const graph = (tasks: readonly Task[] = [task("T19", 3), task("T22", 3), pending
   verification_manifest: preI6DefaultVerificationManifest(),
   wave_gate_history: [{ ...completedWaveGateFixture({ runId: "wave-run", wave: 3, authorityDigest: digest }), completionReceipt: receipt } as never],
 });
+/** An in-memory State File holding `state`. */
+function storeOver(state: TaskGraph) {
+  let current = state;
+  return {
+    current: () => current,
+    store: {
+      updateAndReturn: async <T>(mutate: (state: TaskGraph) => Readonly<{ state: TaskGraph; value: T }>): Promise<T> => {
+        const applied = mutate(current);
+        current = applied.state;
+        return applied.value;
+      },
+    },
+  };
+}
 /** A reopening payload as the helper's parser admits it. */
 const reopenRequest = (raw: Readonly<{ runId: string; wave: number; authorityDigest: string; taskIds: readonly string[] }>) =>
   value(parseReopenRequest(JSON.stringify(raw)));
@@ -283,20 +300,11 @@ describe("reopen completed Wave", () => {
 
   it("returns the exact proof derived and committed from locked state", async () => {
     const locked = graph();
-    let current = locked;
+    const held = storeOver(locked);
     const committedProof = legacyProof;
-    const store = {
-      updateAndReturn: async <T>(
-        mutate: (state: TaskGraph) => Readonly<{ state: TaskGraph; value: T }>,
-      ): Promise<T> => {
-        const applied = mutate(current);
-        current = applied.state;
-        return applied.value;
-      },
-    };
 
     const committed = await commitCompletedWaveReopening(
-      store,
+      held.store,
       request,
       (observed, lockedRequest) => {
         expect(observed).toBe(locked);
@@ -305,24 +313,16 @@ describe("reopen completed Wave", () => {
       },
     );
 
-    expect(committed).toEqual({ kind: "committed", proof: committedProof });
-    expect(current.wave_reopening_history?.[0]).toMatchObject({
+    expect(committed).toEqual({ kind: "committed", proof: committedProof, exits: "" });
+    expect(waveReopeningMessage(3, committed)).toBe("reopened Wave 3 (legacy-workspace-authority-unverifiable); refresh review evidence for T19, T22");
+    expect(held.current().wave_reopening_history?.[0]).toMatchObject({
       proofMode: committed.proof.mode,
       reopenedTaskIds: committed.proof.taskIds,
     });
   });
 
   it("returns immutable committed audit proof on exact replay without recomputing", async () => {
-    let current = reopenCompletedWave(graph(), request, legacyProof);
-    const store = {
-      updateAndReturn: async <T>(
-        mutate: (state: TaskGraph) => Readonly<{ state: TaskGraph; value: T }>,
-      ): Promise<T> => {
-        const applied = mutate(current);
-        current = applied.state;
-        return applied.value;
-      },
-    };
+    const { store } = storeOver(reopenCompletedWave(graph(), request, legacyProof));
     let proveCalled = false;
 
     const replay = await commitCompletedWaveReopening(store, request, () => {
@@ -332,6 +332,17 @@ describe("reopen completed Wave", () => {
 
     expect(proveCalled).toBe(false);
     expect(replay).toEqual({ kind: "already-committed", proof: legacyProof });
+    expect(waveReopeningMessage(3, replay)).toBe("completed Wave reopening already committed");
+  });
+
+  it("says what the reopened Tasks that settled by attestation owe again (ADR-0188)", async () => {
+    const { store } = storeOver(graph([
+      settledByAttestation(task("T19", 3), "completed", "recorded"), settledByAttestation(task("T22", 3), "completed", "unrecorded"), pendingTask("T23", 4),
+    ]));
+    const lines = waveReopeningMessage(3, await commitCompletedWaveReopening(store, request, () => legacyProof)).split("\n");
+    expect(lines).toEqual([
+      expect.stringContaining("refresh review evidence for T19, T22"), expect.stringContaining(RESTORED_NOTE("T19")), expect.stringContaining(UNRECORDED_NOTE("T22")),
+    ]);
   });
 
   it("reopens only the derived Tasks, retains historical evidence, and requires fresh task revalidation", () => {

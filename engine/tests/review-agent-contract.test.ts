@@ -6,7 +6,11 @@ import { REVIEW_SUB_AGENTS, BASE_WAVE_REVIEW_AGENTS, isReviewAgent } from "../sr
 import { resolveReviewFindings, resolveTaskReviewFindings } from "../src/core/review-output";
 import type { ReviewRun } from "../src/types";
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ContextPacket } from "../src/core/context-packets";
-import { REVIEWER_PROTOCOL_V2 } from "../src/core/reviewer-contract";
+import { frozenSourceFile } from "../src/core/frozen-source-file";
+import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../src/core/standalone-frozen-source";
+import {
+  REVIEWER_PAYLOAD_SCHEMA_V6, REVIEWER_PROTOCOL_V6, REVIEWER_WIRE_CONTRACT_EXAMPLE_V6, reviewerPayloadSchemaV6For, standaloneRequestProtocol,
+} from "../src/core/reviewer-contract";
 import { parseIssuedReviewerProtocol, parseReviewerEvidence } from "../src/core/review-output";
 import { createPublicationAuthorityResolver, parseAgentRequestAuthority, parseIssuedSpawnRequest, parseOrchestrationRunId, parseRequestId } from "../src/core/orchestration-contract";
 import { resolveAgentPolicy, resolveModelProfile, lowerModelProfile } from "../src/core/model-profiles";
@@ -179,17 +183,21 @@ describe("every archived v1 REVIEW_SUB_AGENT retains the Machine Summary contrac
   });
 });
 
+/** `scope` as its packet freezes it: each file has `lines` lines. */
+const frozenSource = (scope: readonly string[], lines: number) => value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION,
+  renderStandaloneFrozenSource("a".repeat(40), scope.map((path) => frozenSourceFile(path, Buffer.from("a line\n".repeat(lines)))))));
+
 /** Independent in-memory publication bytes, parsed by the real issuance boundary. */
-function issuedContract(role: string, version: 1 | 2, scope: readonly string[] = ["src/x.ts"]) {
+function issuedContract(role: string, version: 1 | 6, scope: readonly string[] = ["src/x.ts"], lines = 100) {
   const runId = value(parseOrchestrationRunId(`run.shim.${role}.${version}`));
   const policy = value(resolveAgentPolicy(role));
   const profile = value(resolveModelProfile(policy.profile));
   const input = {
     requestId: value(parseRequestId(`request:${role}:${version}`)), role, requiredSkill: policy.requiredSkill ?? "none",
-    fixedContext: [value(encodeByteSection("standalone-review-authority", JSON.stringify({ runId, role, attempt: 1, scope })))],
+    fixedContext: [value(encodeByteSection("standalone-review-authority", JSON.stringify({ runId, role, attempt: 1, scope }))), frozenSource(scope, lines)],
     variableContext: [],
   };
-  const packet = value<ContextPacket>(version === 2 ? buildReviewerContextPacket(input, REVIEWER_PROTOCOL_V2)
+  const packet = value<ContextPacket>(version === 6 ? buildReviewerContextPacket(input, standaloneRequestProtocol(REVIEWER_PROTOCOL_V6))
     : buildContextPacket({ ...input, outputContract: "Return the Loom Machine Summary." }));
   const authority = value(parseAgentRequestAuthority({
     runId, requestId: packet.requestId, slotId: `slot:${role}`, program: "standalone-review", role, attempt: 1,
@@ -205,8 +213,8 @@ function issuedContract(role: string, version: 1 | 2, scope: readonly string[] =
   const request = value(parseIssuedSpawnRequest(resolver, { authority, context, issuance: {
     schemaVersion: 1, kind: "issued-spawn-request-proof", runId, effectId: content.effectId, publicationDigest: receipt.publicationDigest, batchIndex: 0,
   } }));
-  const registration = version === 2
-    ? { schemaVersion: 2 as const, runId, program: "standalone-review" as const, reviewerProtocol: REVIEWER_PROTOCOL_V2 }
+  const registration = version === 6
+    ? { schemaVersion: 2 as const, runId, program: "standalone-review" as const, reviewerProtocol: REVIEWER_PROTOCOL_V6 }
     : { schemaVersion: 1 as const, runId, program: "standalone-review" as const };
   return value(parseIssuedReviewerProtocol({ request, packet, registration, subject: { kind: "standalone-review", runId, scope } }));
 }
@@ -223,7 +231,7 @@ function fencedSection(markdown: string, label: string): string {
 }
 
 describe("all seven issued reviewer shims select packet authority before current guidance", () => {
-  it.each([...REVIEW_SUB_AGENTS])("%s stamped example is admitted under an issued v2 packet whose scope holds its files", (role) => {
+  it.each([...REVIEW_SUB_AGENTS])("%s stamped example is admitted under an issued v6 packet whose scope holds the lines it cites", (role) => {
     const markdown = currentAgentFile(role);
     const region = value(extractWireContractRegion(markdown));
     const example = fencedSection(region, EXAMPLE_SECTION);
@@ -231,20 +239,26 @@ describe("all seven issued reviewer shims select packet authority before current
     // frozen scope contains them, exactly like a reviewer's own payload.
     const located = (JSON.parse(example) as { findings: { file: string }[] }).findings.map(({ file }) => file);
     expect(located.length).toBeGreaterThan(0);
-    expect(parseReviewerEvidence(issuedContract(role, 2), new TextEncoder().encode(example)).ok).toBe(false);
-    const issued = issuedContract(role, 2, [...new Set(located)]);
+    const scope = [...new Set(located)];
+    expect(parseReviewerEvidence(issuedContract(role, 6), new TextEncoder().encode(example)).ok).toBe(false);
+    expect(parseReviewerEvidence(issuedContract(role, 6, scope, 41), new TextEncoder().encode(example)))
+      .toMatchObject({ ok: false, error: { code: "invalid-citation", path: "/findings/0/basis/evidence/reference" } });
+    const issued = issuedContract(role, 6, scope, 42);
     const schema = orFail(compactSchemaOf(markdownSource(`agents/${role}.md wire-contract region`, region)), describeCompactSchemaError);
     const packetSchema = issued.packet.fixedContext.find(({ label }) => label === "reviewer-payload-schema");
     const packetRubric = issued.packet.fixedContext.find(({ label }) => label === "reviewer-impact-rubric");
     expect(packetSchema).toBeDefined();
     expect(packetRubric).toBeDefined();
-    // The stamped copy is minified; the packet section is the issued bytes.
-    // They are the same schema value, and the packet copy governs.
-    expect(schema.value).toEqual(JSON.parse(new TextDecoder().decode(Uint8Array.from(packetSchema!.bytes))));
+    // The stamped copy is the whole v6 family, minified: a file is stamped once
+    // for both kinds of review. The packet section is the issued standalone arm
+    // alone, and it governs.
+    expect(schema.value).toEqual(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V6));
+    expect(new TextDecoder().decode(Uint8Array.from(packetSchema!.bytes))).toBe(reviewerPayloadSchemaV6For({ kind: "standalone-review" }));
     expect(region.split("## reviewer-impact-rubric\n\n")[1] + "\n")
       .toBe(new TextDecoder().decode(Uint8Array.from(packetRubric!.bytes)));
     const admitted = value(parseReviewerEvidence(issued, new TextEncoder().encode(example)));
-    expect(admitted.protocolVersion).toBe(2);
+    expect(JSON.parse(example)).toEqual(REVIEWER_WIRE_CONTRACT_EXAMPLE_V6);
+    expect(admitted.protocolVersion).toBe(6);
     expect(admitted.findings.criticalCount).toBe(1);
     expect(admitted.findings.drafts[0]?.basis).toEqual(JSON.parse(example).findings[0].basis);
     expect(parseReviewerEvidence(issued, new TextEncoder().encode("CRITICAL_COUNT: 0\nADVISORY_COUNT: 0")).ok).toBe(false);

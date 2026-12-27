@@ -12,7 +12,8 @@
  *  - the emission-tool-call frames and the walk's own incompleteness
  *    (`claudeEmissionScan`, TOLERANT, counting what it cannot classify);
  *  - every successful tool result's text (`claudeToolOutputs`, the read-coverage
- *    observation's input, ADR-0022).
+ *    observation's input, ADR-0022);
+ *  - the models its answers name (`claudeAnswerModels`, ADR-0195).
  *
  * The emission family is the frozen registry's ONE classification
  * (`emissionToolFamily`, core/emission-tool), the same the Pi adapter uses.
@@ -353,6 +354,15 @@ export function claudeTranscriptSpawnPrompt(transcript: ClaudeTranscript): Claud
  *  `is_error` result delivered nothing the Agent can be credited with reading. */
 export function claudeToolOutputs(transcript: ClaudeTranscript): readonly string[] {
   return transcript.walk.toolOutputs;
+}
+
+/** The model each assistant message of the conversation names, in order, as the harness wrote it (ADR-0195). */
+export function claudeAnswerModels({ lines }: ClaudeTranscript): readonly unknown[] {
+  return lines.flatMap((line) => {
+    if (line.kind === "json-error" || claudeRecordKind(line.value) === "harness") return [];
+    const message = isRecord(line.value) ? line.value.message : undefined;
+    return isRecord(message) && message.role === "assistant" ? [message.model] : [];
+  });
 }
 
 /** What the frame scan attributes to each observed call: the correlated

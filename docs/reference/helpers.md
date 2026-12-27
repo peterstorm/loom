@@ -15,6 +15,7 @@ These helpers print what the engine already knows. Use them before a mutating op
 | `helper orchestration inspect` | what state one run is in | [below](#inspecting-one-run) |
 | `helper contract-status` | where each Acceptance Contract stands | [below](#where-does-each-acceptance-contract-stand) |
 | `helper retro-facts [--wave <N>] [--graph <path>]` | the friction the run recorded, per Wave, and which Waves crossed a retro threshold, as JSON (ADR-0083) | [Operations](../operations.md#retrospectives) |
+| `helper review-backends [--repo <directory>] [--json]` | how the reviews of each model turned out, over every run kept in the repository's worktrees (ADR-0195) | [below](#which-model-reviews-best) |
 | `helper stop-check-plan --task <id>` | what the stop checks would run for a Task | [below](#what-will-the-stop-checks-run-at-a-tasks-stop) |
 | `helper red-then-green-status --task <id>` | where a Task stands on red-then-green (I6) | [below](#where-does-a-task-stand-on-i6) |
 | `scripts/ledger-epoch.ts` | the facts one attempt recorded | [below](#reading-an-attempts-ledger-epoch) |
@@ -22,6 +23,7 @@ These helpers print what the engine already knows. Use them before a mutating op
 | `helper lint-wave-gate` | the full-tier lint refusal a replayed rejection no longer carries | [Operations](../operations.md#wave-gate-full-tier-lint-refuses-imports-the-branch-allows) |
 | `helper suggest-affected-runner [--preset <id>]` | the `affectedRunner` to declare, detected from the repository's `package.json` and lockfile, as a manifest fragment to paste | [Verification](../verification.md#declaring-the-affected-runner) |
 | `helper run-tests --files <path>...` | the engine test run: the frozen `affectedRunner` over the named test files, ending with the receipt line the evidence ledger records. In a TaskGraph with engine-run test evidence it is the only run settlement counts. Not read-only: the runner writes its report | [Verification](../verification.md#red-then-green-i6-what-a-run-must-be) |
+| `helper report-problem --task <id> --kind bug\|scope-need\|contract-wrong --file <path> --statement <text>` | nothing: an implementation agent states a problem it may not repair, and the last output line is the receipt the evidence ledger records. It must be the whole Bash command; a subagent's call in any other form is refused before it runs. It reads the State File and writes nothing | [Verification](../verification.md#problem-reports) |
 | `helper mutation-check --task <id>` | which changed lines a Task's tests do not answer. Not read-only: it writes one runtime record and only reads the real workspace | [Verification](../verification.md#task-mutation-check) |
 | `helper owner-check --task <id>` | the Wave Gate's owner verification over the owned invariants a Task writes, before it stops: a sibling the matrix test misses, a mutant of the owner it lets survive. Not read-only: it writes one runtime record and only reads the real workspace | [Verification](../verification.md#task-owner-check) |
 | `helper change-check [--base <ref>] [--fix] [--title <text>]` | whether a diff passes the implementation checks, with no TaskGraph: lint, typecheck, affected tests, mutation and, with `--fix` or a pull request title that declares a fix, a fix proof. Exits 0 passed (or excepted by the newest commit's `Change-Gate-Exception` trailer), 2 failed, 1 undecided. Not read-only: it writes one receipt outside the repository | [Verification](../verification.md#the-change-gate) |
@@ -36,7 +38,7 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
   --runs-root <root> --run <run-directory> [--json]
 ```
 
-It reports the registered program, the machine state read through that program’s own checkpoint shape, every issued slot with its attempt, capture status and the diagnostic that refused it, the event tail, and any abandonment marker. Facts it cannot read are reported as `unavailable` with the cause, never defaulted — so an unreadable checkpoint is distinguishable from a run that never wrote one. Prefer it over hand-reading `authority.json`, `program.json`, `checkpoint.json`, and `events/`. Like `status`, it stays available during a Pi runtime-revision skew, because it is exactly what diagnosing that skew needs.
+It reports the registered program, the machine state read through that program’s own checkpoint shape, every issued slot with its attempt, capture status, the model that answered it (where the run recorded one, ADR-0195) and the diagnostic that refused it, the event tail, and any abandonment marker. Facts it cannot read are reported as `unavailable` with the cause, never defaulted — so an unreadable checkpoint is distinguishable from a run that never wrote one. Prefer it over hand-reading `authority.json`, `program.json`, `checkpoint.json`, and `events/`. Like `status`, it stays available during a Pi runtime-revision skew, because it is exactly what diagnosing that skew needs.
 
 For standalone review, `inspect` calls `inspectStandaloneFacade`, re-proving
 independent registration, issued protocol, publication, checkpoint and actual
@@ -48,6 +50,26 @@ not `artifacts/result.json`. JSON inspection retains its existing shape; no
 summary artifact or model-authored arithmetic becomes authority.
 
 For a standalone review, `inspect` also takes `--lineage` (with the three `--disposition*` flags) and `--replay`; see [Immediate advisory publication](../standalone-review.md#immediate-advisory-publication) and [Native delivery, replay and remediation](../standalone-review.md#native-delivery-replay-and-remediation). Across a branch's review-and-fix passes, `inspect --runs-root <root> --convergence --round <run>...` reports whether the rounds still converge; see [Fix Round convergence](../standalone-review.md#fix-round-convergence).
+
+## Which model reviews best?
+
+```bash
+bun "$LOOM_DIR/engine/src/cli.ts" helper review-backends [--repo <directory>] [--json]
+```
+
+It reads every run in the `reviews` folder of `.claude` and `.pi` in each worktree of the repository (by default the one you are in) and prints a row per model and, under it, one per reviewer:
+
+| Column | Counts |
+|---|---|
+| `accepted` | answers Loom accepted |
+| `refused` | answers Loom did not accept, on a first or a last attempt |
+| `failed` | attempts whose child ended without an answer: it failed, was stopped, or could not start |
+| `criticals` | criticals in the accepted answers |
+| `survived`, `refuted` | what a finished Refutation Panel said of them, also one of a later Wave Gate that carried the review |
+| `unverified` | criticals no panel finished over, or that two answers of one reviewer role filed alike |
+| `advisories` | advisories in the accepted answers |
+
+`not recorded` is every review made before Loom recorded its model, or whose harness named none. The models did not review the same changes, so compare them over many reviews. An answer nobody decided about, as in a review that was abandoned, is not counted. Runs of a removed worktree are gone, and a copy of a run made elsewhere is counted and not read. A run that cannot be read is named with the reason. It is a pure read. See [ADR-0195](../adr/ADR-0195-a-run-records-which-model-answered.md).
 
 ## Where does each Acceptance Contract stand?
 
@@ -202,6 +224,7 @@ bun "$LOOM_DIR/scripts/ledger-epoch.ts" --session <session-id> --agent <agent-id
 - `#N FileWrite <path> (via tool)` or `(via shell)`: a write through an edit tool, or one a shell command minted (such as `mv`, `cp` or a redirect).
 - `#N FileRead <path>`.
 - `#N SandboxRun exit <code>`: the sandbox receipt of a sandboxed Bash command (a security-audit child's observed run).
+- `#N ProblemReport <task> <kind> <place>`, followed by its statement on an indented line: what the agent said with `helper report-problem` ([Problem Reports](../verification.md#problem-reports)). The place is the file, with the line or the testcase when the report names one.
 - `#N TestRun <command>`, followed by indented detail lines:
   - `exit <code>`, or `exit none recorded` when the ledger holds no exit code for the run;
   - `no structured report` when no runner report was parsed for the run, or `report <source>: total <t>, failed <f>` when one was, followed by:

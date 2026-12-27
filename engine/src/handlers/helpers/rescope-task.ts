@@ -1,8 +1,9 @@
 /**
  * `helper orchestration rescope-task` (loom#198, Cause 3): add files to, or
  * remove files from, one pending Task's `file_list`, declare listed files
- * deleted (ADR-0134), waive files for the types it reshapes (ADR-0168), or mark
- * files that may stay unchanged (ADR-0174), audited as a `WavePlanEdit`. A thin shell over the pure `rescopeTask`:
+ * deleted (ADR-0134), waive files for the types and functions it reshapes
+ * (ADR-0168), or mark files that may stay unchanged (ADR-0174), audited as a
+ * `WavePlanEdit`. A thin shell over the pure `rescopeTask`:
  *
  * 1. refuse while a subagent is active;
  * 2. read the added files at the Task's `start_sha` when its population
@@ -30,6 +31,7 @@ import {
   type TaskRescope,
 } from "../../core/task-rescope";
 import { planEditRemovalRefusal } from "../../core/plan-edit-removals";
+import { reshapedName } from "../../core/type-reshapes";
 import { StateManager } from "../../state-manager";
 import type { HookResult, TaskGraph } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
@@ -68,9 +70,9 @@ function outcomeMessage(outcome: TaskRescope): string {
     ...(sealed.length === 0 ? [] : [`sealed by a completed Wave: ${sealed.join(", ")}`]),
     ...(removed.length === 0 ? [] : [`removed ${removed.join(", ")}`]),
     ...(deleted.length === 0 ? [] : [`declared deleted ${deleted.join(", ")}`]),
-    ...(waived.length === 0 ? [] : [`waived for the types it reshapes: ${waived.join(", ")}`]),
+    ...(waived.length === 0 ? [] : [`waived for what it reshapes: ${waived.join(", ")}`]),
     ...(mayChange.length === 0 ? [] : [`may now stay unchanged: ${mayChange.join(", ")}`]),
-    ...outcome.droppedReshapes.map(({ type, path }) => `no longer declared to reshape '${type}', whose file ${path} it gave up`),
+    ...outcome.droppedReshapes.map((reshape) => `no longer declared to reshape '${reshapedName(reshape)}', whose file ${reshape.path} it gave up`),
   ].join("; ");
   return `${taskId} re-scoped: ${changes}. Dispatch it from helper orchestration brief --task ${taskId}.\n`;
 }

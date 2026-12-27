@@ -27,6 +27,7 @@ import {
   type WithdrawTask,
   type WithdrawTaskRequest,
 } from "../../core/task-addition";
+import { attestationExitNote } from "../../core/attestation-mode";
 import type { DomainResult } from "../../core/orchestration-contract";
 import { planEditRemovalRefusal } from "../../core/plan-edit-removals";
 import { StateManager } from "../../state-manager";
@@ -80,7 +81,7 @@ function rosterOperation<Request, Outcome>(
       const sources = observePlanEditRemovals(manager.getPath(), loaded, previewed);
       if (!sources.ok) return { kind: "error", message: `${spec.command} could not run, and nothing changed: ${sources.error}` };
       const collection = await observePlanEditCollection(manager.getPath(), loaded, previewed, probe);
-      const { outcome, notices } = await manager.updateAndReturn((locked) => {
+      const { outcome, notices, exits } = await manager.updateAndReturn((locked) => {
         // An observed active subagent is a refusal; a probe that cannot answer
         // propagates as a failure, not as a refusal.
         const activity = subagentActive(statePath);
@@ -97,9 +98,10 @@ function rosterOperation<Request, Outcome>(
         if (orphaning !== null) throw new PlanChangeRefused(orphaning);
         const { refusals, notices } = judgePlanEditCollection(locked, written ?? locked, collection);
         if (refusals.length > 0) throw new PlanChangeRefused({ kind: "test-file-uncollected", message: refusals.join("; ") });
-        return { state: written ?? locked, value: { outcome: decided.value, notices } };
+        const state = written ?? locked;
+        return { state, value: { outcome: decided.value, notices, exits: attestationExitNote(locked.tasks, state.tasks) } };
       });
-      process.stdout.write(spec.report(outcome) + notices.map((notice) => `${renderCollectionNotice(notice)}\n`).join(""));
+      process.stdout.write(spec.report(outcome) + exits + notices.map((notice) => `${renderCollectionNotice(notice)}\n`).join(""));
       return { kind: "allow" };
     } catch (error) {
       if (error instanceof PlanChangeRefused) {

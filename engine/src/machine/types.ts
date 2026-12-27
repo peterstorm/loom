@@ -16,6 +16,7 @@ export type { TestReportSummary } from "../core/structured-test-report";
 import type { SandboxReceipt } from "../core/security-sandbox";
 import type { RecordedComparisons } from "../core/testcase-comparison";
 import type { RunScope } from "../core/run-scope";
+import type { ReportedProblem } from "../core/problem-report";
 
 /**
  * Provenance of a FileWrite: "tool" = the harness's own file-modifying tools
@@ -94,7 +95,14 @@ export type Evidence =
    * saying "reproduced" mints nothing, so "reproduced locally" stays a
    * `needs_validation` blocker until a receipt exists.
    */
-  | { readonly kind: "SandboxRun"; readonly receipt: SandboxReceipt };
+  | { readonly kind: "SandboxRun"; readonly receipt: SandboxReceipt }
+  /**
+   * What the agent of an implementation attempt reported through `helper
+   * report-problem` (ADR-0178), minted from that helper's receipt. The fact is
+   * that it was reported, not that it is true: settlement copies it into the
+   * TaskGraph, and no guard, Proof or verdict reads it.
+   */
+  | { readonly kind: "ProblemReport"; readonly reported: ReportedProblem };
 
 /** One FileWrite fact. */
 export type FileWriteFact = Extract<Evidence, { kind: "FileWrite" }>;

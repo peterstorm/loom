@@ -1,6 +1,6 @@
 ---
 name: review-and-fix
-version: "9.1.0"
+version: "9.2.0"
 description: "Review a PR, adjudicate critical findings, remediate, validate, and install an exact verified Git index."
 ---
 
@@ -79,7 +79,7 @@ printed and never retyped. Send one entry of its `spawnChunks` per message
 Claude Code and Pi capture each reviewer's final
 bytes themselves. On another harness, hand them to the engine with
 `helper orchestration submit`
-([standalone review: read coverage](../../docs/standalone-review.md#read-coverage-reviewer-protocol-v4)).
+([standalone review: read coverage](../../docs/standalone-review.md#read-coverage)).
 Then resume until `done`:
 
 ```bash
@@ -107,6 +107,10 @@ report its reason and read the refused attempts' transcripts. Tell the user what
 you found, and never call the review clean while one is unchecked.
 One that holds is fixed like any defect you find: name it in the plan's text,
 not as a Finding of the result.
+
+An action may also carry `treeChanges`: files that changed while its reviewers
+were out. Settle each one as `/review-pr` step 4 says before you edit or stage
+anything, so that a file a reviewer left never enters the fix.
 
 Take counts and Finding details from the engine's inspection, never from
 arithmetic of your own:
@@ -476,8 +480,12 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper branch-review
   criticals are in, with two reviewers, and asks for criticals alone. Then ask
   again.
 - **Exit 2, a full review is owed**: no earlier review can vouch for the rest of
-  the change. Run Phase 1 again on the branch. When the answer names files the
-  branch does not change, pass `files`: the changed files and those.
+  the change, or a Fix Review cannot start, and the answer says why. Run Phase 1 again with the
+  printed input. When the answer prints several, the change is too large for one
+  review: start each unchanged, in a fresh run of its own.
+- **Exit 2, no review can read a file**: make the change to it smaller or take it
+  out of the branch. Otherwise the branch stays unreviewed: tell the user which
+  file and why, and leave the decision to merge to them.
 - **Exit 2, criticals stand**: repair them. A critical a Fix Review found starts
   the next Fix Round, from Phase 2: its `round` is `later`, naming the previous
   policy publication.

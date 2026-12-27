@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
+import { standalonePayload } from "../../../fixtures/cited-review";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import { captureNativeReview } from "../../../fixtures/native-review-capture";
 import { captureClaudeResult, claudeFinalPayloadCandidates } from "../../../../src/handlers/subagent-stop/capture-orchestration-result";
 import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
 import { captureKey } from "../../../../src/core/harness-capture";
+import { REVIEWER_WIRE_CONTRACT_EXAMPLE_V6 } from "../../../../src/core/reviewer-contract";
 import { STANDALONE_REVIEWER_ROLES } from "../../../../src/core/standalone-review-scope";
 import { graphFixture, taskFixture, trustedPassEvidence } from "../../../fixtures/task-lifecycle";
 import { evaluateTaskProof } from "../../../../src/core/proof-obligations";
@@ -25,7 +27,23 @@ import { issuedWaveReviewerPayload } from "../../../fixtures/wave-reviewer-paylo
 const packageRoot = fileURLToPath(new URL("../../../../../", import.meta.url));
 const roots: string[] = [];
 afterEach(() => { disposeFixturePiSessions(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
-const empty = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+const empty = standalonePayload();
+const [criticalExample] = REVIEWER_WIRE_CONTRACT_EXAMPLE_V6.findings;
+/** A complete critical whose evidence cites line 99 of a file the fixture froze with one line. */
+const inventedCitation = { ...criticalExample, file: "src/a.ts", line: 1, basis: { ...criticalExample.basis,
+  evidence: { ...criticalExample.basis?.evidence, reference: { kind: "line", file: "src/a.ts", line: 99 } } } };
+/** Each way a reviewer can end without an admitted payload: the final messages it leaves, and the retry's diagnosis of them. */
+const FAILURES: readonly Readonly<{ failure: string; payloads: readonly string[]; diagnosis: string }>[] = [
+  { failure: "missing", payloads: [], diagnosis: "result carried no final text payload" },
+  { failure: "ambiguous", payloads: [empty, empty], diagnosis: "exactly one is required" },
+  { failure: "duplicate-json", payloads: ['{"schemaVersion":6,"kind":"standalone-review","findings":[],"findings":[]}'], diagnosis: "Duplicate decoded object member name." },
+  { failure: "missing-basis", diagnosis: "basis",
+    payloads: [standalonePayload([{ severity: "critical", file: "src/a.ts", line: 1, claim: "Scripted invalid critical floor fixture" }])] },
+  { failure: "foreign-path", diagnosis: "findings[0].file is outside the frozen review scope: foreign.ts",
+    payloads: [standalonePayload([{ severity: "advisory", file: "foreign.ts", line: 1, claim: "Scripted foreign location", reason: "Negative admission fixture" }])] },
+  { failure: "invented-citation", payloads: [standalonePayload([inventedCitation])],
+    diagnosis: "findings[0] evidence.reference cites src/a.ts:99: src/a.ts has 1 line(s) in the frozen snapshot, so it has no line 99" },
+];
 type Action = Readonly<{ kind: string; requests?: readonly Readonly<{ authority: AgentRequestAuthority; task: string }>[] }>;
 function fixture() {
   const root = canonicalTempDir("loom-p4-native-");
@@ -120,17 +138,12 @@ describe("registered native reviewer protocol closure (scripted fixture payloads
     if (replay.ok) expect(Buffer.from(replay.json)).toEqual(bytes);
   });
 
-  it.each((["claude", "pi"] as const).flatMap((harness) => ["missing", "ambiguous", "missing-basis", "foreign-path", "duplicate-json"].map((failure) => ({ harness, failure }))))(
-    "$harness $failure exhausts attempt two without synthetic product Findings or sibling loss", async ({ harness, failure }) => {
+  it.each((["claude", "pi"] as const).flatMap((harness) => FAILURES.map((row) => ({ harness, ...row }))))(
+    "$harness $failure exhausts attempt two without synthetic product Findings or sibling loss", async ({ harness, failure, payloads, diagnosis }) => {
       const root = fixture(); const { initial, handle } = await start(root);
       for (const { authority } of initial.requests!.slice(1)) {
         expect((await captureNativeReview(root, handle, authority, harness, [empty])).captured).toBe(true);
       }
-      const payloads = failure === "missing" ? [] : failure === "ambiguous" ? [empty, empty] : [failure === "duplicate-json"
-        ? '{"schemaVersion":2,"kind":"standalone-review","findings":[],"findings":[]}'
-        : JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [failure === "missing-basis"
-          ? { severity: "critical", file: "src/a.ts", line: 1, claim: "Scripted invalid critical floor fixture" }
-          : { severity: "advisory", file: "foreign.ts", line: 1, claim: "Scripted foreign location", reason: "Negative admission fixture" }] })];
       let request = initial.requests![0]!.authority;
       for (const attempt of [1, 2]) {
         const capture = await captureNativeReview(root, handle, request, harness, payloads);
@@ -138,6 +151,7 @@ describe("registered native reviewer protocol closure (scripted fixture payloads
         const next = await resume(root, handle);
         if (attempt === 1) {
           expect(next.requests).toHaveLength(1);
+          expect(next.requests![0]!.task).toContain(diagnosis);
           request = next.requests![0]!.authority;
           expect(request.attempt).toBe(2);
         } else expect(next.kind).toBe("blocked");
@@ -261,7 +275,7 @@ async function resumeWave(root: string, handle: RunDirHandle): Promise<Action> {
   if (!resumed.ok) throw new Error(resumed.message);
   return resumed.action as Action;
 }
-/** The empty-roster payload the request's issued descriptor admits (v4 for a freshly started Wave Gate). */
+/** The empty-roster payload the request's issued descriptor admits (v6 for a freshly started Wave Gate). */
 function wavePayload(handle: RunDirHandle, request: AgentRequestAuthority): string {
   return issuedWaveReviewerPayload(value(handle.readContext(request.contextDigest)), { prior_findings: [], findings: [] });
 }

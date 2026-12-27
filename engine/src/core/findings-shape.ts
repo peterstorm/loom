@@ -13,7 +13,7 @@
  * reviewer wire contract that defines the current draft shape.
  */
 
-import type { ReviewerDraftV2, ReviewerProtocolDescriptor } from "./reviewer-contract";
+import type { PriorFindingVerdictV6, ReviewerDraftV2, ReviewerDraftV6, ReviewerProtocolDescriptor } from "./reviewer-contract";
 // --- Finding / Review Run / Refutation vocabulary (the concept's shape) ---
 //
 // Moved here from types.ts (atl-2). Re-exported by types.ts; these are the
@@ -42,8 +42,11 @@ export interface LegacyDraftFinding {
   readonly claim: string;
 }
 
-/** Exact current wire data plus its engine-owned durable discriminator. */
-export type CurrentDraftFinding = ReviewerDraftV2 & Readonly<{ protocolVersion: 2 }>;
+/** Exact v2, v4 or v5 wire data plus its engine-owned durable discriminator: free-text references. */
+export type UncitedDraftFinding = ReviewerDraftV2 & Readonly<{ protocolVersion: 2 }>;
+/** Exact v6 wire data plus its discriminator: references are typed citations (ADR-0182). */
+export type CitedDraftFinding = ReviewerDraftV6 & Readonly<{ protocolVersion: 6 }>;
+export type CurrentDraftFinding = UncitedDraftFinding | CitedDraftFinding;
 export type DraftFinding = LegacyDraftFinding | CurrentDraftFinding;
 declare const FINDING_ID: unique symbol;
 /**
@@ -65,12 +68,26 @@ export type Finding = DraftFinding & FindingIdentity;
 export const PRIOR_FINDING_VERDICTS = ["resolved_by_remediation", "still_present"] as const;
 export type PriorFindingVerdict = (typeof PRIOR_FINDING_VERDICTS)[number];
 
-/** One reviewer's explicit assessment of one finding that pre-dates the run. */
+/**
+ * One reviewer's explicit assessment of one finding that pre-dates the run, as
+ * protocols v1 to v5 carry it: its evidence, if any, is in the prose of `reason`.
+ */
 export interface JudgedPriorFindingAssessment {
   readonly finding_id: string;
   readonly verdict: PriorFindingVerdict;
   readonly reason: string;
+  readonly fixedAt?: never;
+  readonly counterEvidence?: never;
 }
+
+/**
+ * One reviewer's assessment under protocol v6 (ADR-0182): each verdict carries
+ * the citations admission checked against the frozen scope.
+ */
+export type CitedPriorFindingAssessment = Readonly<{ finding_id: string }> & (
+  | (Extract<PriorFindingVerdictV6, { verdict: "resolved_by_remediation" }> & Readonly<{ counterEvidence?: never }>)
+  | (Extract<PriorFindingVerdictV6, { verdict: "still_present" }> & Readonly<{ fixedAt?: never }>)
+);
 
 /**
  * The engine's sentence on a prior Finding a reviewer's payload left out. It is
@@ -98,10 +115,15 @@ export type NotAssessedPriorFinding = Readonly<{
   finding_id: string;
   verdict: "not_assessed";
   reason: typeof NOT_ASSESSED_REASON;
+  fixedAt?: never;
+  counterEvidence?: never;
 }> & { readonly [NOT_ASSESSED]: true };
 
-/** One entry of a reviewer's Prior Assessment Ledger: judged, or recorded as not assessed. */
-export type PriorFindingAssessment = JudgedPriorFindingAssessment | NotAssessedPriorFinding;
+/** One entry of a v2, v4 or v5 run's ledger: judged, or recorded as not assessed. */
+export type EngineCompletedAssessment = JudgedPriorFindingAssessment | NotAssessedPriorFinding;
+
+/** One entry of a reviewer's Prior Assessment Ledger, whatever protocol its run was issued under. */
+export type PriorFindingAssessment = EngineCompletedAssessment | CitedPriorFindingAssessment;
 
 /**
  * A Wave reviewer slot whose final attempt left issued prior Findings without a
@@ -122,8 +144,9 @@ export type StoredPriorUnassessed = Readonly<{
 
 /**
  * A reviewer's ledger as its Review Run evidence keeps it. A historical (v1)
- * run never had its ledger completed, so its entries are judged only; a current
- * run's ledger is engine-completed and may hold `not_assessed` records.
+ * run never had its ledger completed, so its entries are judged only; a v2, v4
+ * or v5 run's ledger is engine-completed and may hold `not_assessed` records; a
+ * v6 run's entries all carry their citations.
  */
 interface ReviewRunEvidenceBase<A extends PriorFindingAssessment> {
   readonly agent: string;
@@ -154,14 +177,19 @@ export type SlotBoundReviewRunEvidence = Readonly<ReviewRunEvidenceBase<JudgedPr
  * whole-run finalization or the narrower incomplete-run retirement path, which
  * preserves accepted new Findings while withholding prior-Finding resolutions. */
 export type LegacyReviewRunEvidence = UnboundReviewRunEvidence | SlotBoundReviewRunEvidence;
-export type CurrentReviewRunEvidence = Readonly<ReviewRunEvidenceBase<PriorFindingAssessment> & {
+/** The exact issued slot attempt a current reviewer's evidence was accepted under. */
+type CurrentEvidenceSlot = Readonly<{ slot_id: string; attempted: 1 | 2; request_id: string; context_digest: string }>;
+/** Evidence of a run issued under v2, v4 or v5. */
+export type UncitedReviewRunEvidence = CurrentEvidenceSlot & Readonly<ReviewRunEvidenceBase<EngineCompletedAssessment> & {
   protocolVersion: 2;
-  new_findings: readonly CurrentDraftFinding[];
-  slot_id: string;
-  attempted: 1 | 2;
-  request_id: string;
-  context_digest: string;
+  new_findings: readonly UncitedDraftFinding[];
 }>;
+/** Evidence of a run issued under v6 (ADR-0182). */
+export type CitedReviewRunEvidence = CurrentEvidenceSlot & Readonly<ReviewRunEvidenceBase<CitedPriorFindingAssessment> & {
+  protocolVersion: 6;
+  new_findings: readonly CitedDraftFinding[];
+}>;
+export type CurrentReviewRunEvidence = UncitedReviewRunEvidence | CitedReviewRunEvidence;
 export type ReviewRunEvidence = LegacyReviewRunEvidence | CurrentReviewRunEvidence;
 
 /** Engine-issued semantic-slot authority for one member of an active Review
@@ -280,9 +308,14 @@ export type LegacyReviewRun = Readonly<ReviewRunBase & ReviewRunWorkspaceAuthori
   evidence: readonly LegacyReviewRunEvidence[];
   slot_authority?: readonly [LegacyReviewRunSlotAuthority, ...LegacyReviewRunSlotAuthority[]];
 }>;
-export type CurrentReviewRun = Readonly<ReviewRunBase & Extract<ReviewRunWorkspaceAuthority, { workspace_scope: readonly string[] }> & {
-  reviewer_protocol: ReviewerProtocolDescriptor;
-  evidence: readonly CurrentReviewRunEvidence[];
+/**
+ * A current run issued under descriptor `D`, with the one kind of evidence
+ * that descriptor stores (`evidenceVersionOf`), so a run cannot mix versions.
+ */
+type CurrentReviewRunOf<D extends ReviewerProtocolDescriptor, E extends CurrentReviewRunEvidence> =
+  Readonly<ReviewRunBase & Extract<ReviewRunWorkspaceAuthority, { workspace_scope: readonly string[] }> & {
+  reviewer_protocol: D;
+  evidence: readonly E[];
   slot_authority: readonly [CurrentReviewRunSlotAuthority, ...CurrentReviewRunSlotAuthority[]];
   /**
    * The Subject Digest of what this run's packets present (ADR-0091): every
@@ -303,6 +336,11 @@ export type CurrentReviewRun = Readonly<ReviewRunBase & Extract<ReviewRunWorkspa
    */
   narrowing?: ReviewNarrowing;
 }>;
+/** A run issued under v2, v4 or v5. */
+export type UncitedReviewRun = CurrentReviewRunOf<Exclude<ReviewerProtocolDescriptor, { version: 6 }>, UncitedReviewRunEvidence>;
+/** A run issued under v6 (ADR-0182). */
+export type CitedReviewRun = CurrentReviewRunOf<Extract<ReviewerProtocolDescriptor, { version: 6 }>, CitedReviewRunEvidence>;
+export type CurrentReviewRun = UncitedReviewRun | CitedReviewRun;
 export type ReviewRun = LegacyReviewRun | CurrentReviewRun;
 
 type AcceptedReviewAuthorityBase = Readonly<{
@@ -360,15 +398,17 @@ type FindingResolutionBase = Readonly<{
 
 /**
  * A resolution's votes: the ledger entries of the run that retired its Finding,
- * so their shape follows that run, not the Finding (ADR-0110). A current run's
- * ledger is engine-completed (`ledger: "engine-completed"`) and may hold
+ * so their shape follows that run, not the Finding (ADR-0110). A v2, v4 or v5
+ * run's ledger is engine-completed (`ledger: "engine-completed"`) and may hold
  * `not_assessed` votes, whatever protocol the retired Finding was raised
- * under. A resolution without the stamp, which a historical run or an engine
- * before ADR-0110 wrote, holds judged votes only.
+ * under. A v6 run's is `cited`: every vote carries its citations (ADR-0182). A
+ * resolution without the stamp, which a historical run or an engine before
+ * ADR-0110 wrote, holds judged votes only.
  */
 export type ResolutionLedger =
   | Readonly<{ ledger?: never; assessments: NonEmptyPriorAssessments<JudgedPriorFindingAssessment> }>
-  | Readonly<{ ledger: "engine-completed"; assessments: NonEmptyPriorAssessments }>;
+  | Readonly<{ ledger: "engine-completed"; assessments: NonEmptyPriorAssessments<EngineCompletedAssessment> }>
+  | Readonly<{ ledger: "cited"; assessments: NonEmptyPriorAssessments<CitedPriorFindingAssessment> }>;
 
 /** Why a previously valid finding left the active set after implementation. */
 export type FindingResolution = FindingResolutionBase & ResolutionLedger;

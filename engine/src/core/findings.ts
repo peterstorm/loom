@@ -59,12 +59,16 @@ import { isNoFindingSentinel } from "../utils/no-finding-sentinel";
 import { isExactGitSha } from "./git-sha";
 import { isRecord } from "./plain-record";
 import { scopeCovers } from "./path-coverage";
-import { reviewerDraftV2Schema, reviewerPayloadV2Schema, parseWaveReviewerProtocolDescriptor } from "./reviewer-contract";
+import {
+  REVIEWER_PAYLOAD_LIMITS, evidenceVersionOf, reviewerDraftV2Schema, reviewerDraftV6Schema, reviewerPayloadV2Schema, parseWaveReviewerProtocolDescriptor,
+  type EvidenceVersion,
+} from "./reviewer-contract";
 import { acceptedSubjectDigest, parseSubjectDigest } from "./review-subject";
 import { parseDispositionCount } from "./disposition-count";
 import { narrowingOf, narrowsRoster, parseReviewNarrowing, parseRoles } from "./review-narrowing";
 import {
-  parseCompletedLedgerEntry, parseHistoricalAssessment, parseStoredPriorAssessments, parseStoredPriorUnassessed, parseWireAssessment, settlePriorUnassessed,
+  parseCitedAssessment, parseCompletedLedgerEntry, parseHistoricalAssessment, parseStoredPriorAssessments, parseStoredPriorUnassessed, parseWireAssessment,
+  settlePriorUnassessed, type StoredLedgerProtocol,
 } from "./prior-assessment-ledger";
 
 // The Finding/ReviewRun/Refutation SHAPES live in ./findings-shape — a leaf
@@ -76,8 +80,13 @@ import {
 // from" stays one answer and every existing import site keeps working.
 import { FINDING_SEVERITIES } from "./findings-shape";
 import type {
+  CitedDraftFinding,
+  CitedReviewRun,
+  CurrentReviewRun,
   CurrentReviewRunEvidence,
+  JudgedPriorFindingAssessment,
   LegacyDraftFinding,
+  UncitedDraftFinding,
   DraftFinding,
   Finding,
   FindingId,
@@ -99,6 +108,8 @@ export { FINDING_SEVERITIES, NOT_ASSESSED_REASON, PRIOR_FINDING_VERDICTS } from 
 export type {
   AcceptedReviewAuthority,
   CarriedReviewRunSlotAuthority,
+  CitedDraftFinding,
+  CitedPriorFindingAssessment,
   CurrentAcceptedReviewAuthority,
   CurrentDraftFinding,
   CurrentReviewRun,
@@ -357,13 +368,13 @@ export function attributeFindings(
     const id = parseFindingId(`${safe}-${startOrdinal + index}`);
     if (id === null) throw new Error("finding identity minting produced an invalid id");
     let preserved: DraftFinding | null = draft;
-    if (draft.protocolVersion === 2) preserved = "id" in draft ? parseStoredFinding(draft) : parseStoredDraft(draft);
+    if (draft.protocolVersion !== undefined) preserved = "id" in draft ? parseStoredFinding(draft) : parseStoredDraft(draft);
     if (preserved === null) throw new Error("finding attribution requires a valid current draft");
     const identity: FindingIdentity = provenance === undefined
       ? { id, agent }
       : { id, agent, review_generation: provenance.generation, review_packet_id: provenance.packetId };
     const finding = { ...preserved, ...identity };
-    return preserved.protocolVersion === 2 ? Object.freeze(finding) : finding;
+    return preserved.protocolVersion === undefined ? finding : Object.freeze(finding);
   });
 }
 
@@ -486,12 +497,12 @@ function readStoredFinding(raw: unknown): Finding | null {
   }
   if ((reviewGeneration === undefined) !== (packetId === undefined)) return null;
   if (draft === null) return null;
-  const agent = draft.protocolVersion === 2 ? record.agent : record.agent.trim();
+  const agent = draft.protocolVersion === undefined ? record.agent.trim() : record.agent;
   const identity: FindingIdentity = reviewGeneration === undefined
     ? { id, agent }
     : { id, agent, review_generation: reviewGeneration, review_packet_id: packetId as string };
   const finding = { ...draft, ...identity };
-  return draft.protocolVersion === 2 ? Object.freeze(finding) : finding;
+  return draft.protocolVersion === undefined ? finding : Object.freeze(finding);
 }
 
 /** The one definition of a well-formed stored refutation record. */
@@ -542,9 +553,10 @@ function parseResolutionAssessments<A extends PriorFindingAssessment>(
 
 /**
  * A resolution's assessments under the ledger of the run that retired its
- * Finding (ADR-0110): an engine-completed ledger (a current run, stamped)
+ * Finding (ADR-0110): an engine-completed ledger (a v2, v4 or v5 run, stamped)
  * admits the engine's `not_assessed` record whatever protocol the Finding was
- * raised under. An unstamped resolution was written by a historical run or
+ * raised under, and a `cited` one (v6) only verdicts with their citations. An
+ * unstamped resolution was written by a historical run or
  * before ADR-0110, so its votes are judged only, read as its Finding's
  * protocol was then: exactly for a current Finding, leniently for a historical one.
  */
@@ -557,8 +569,12 @@ function parseResolutionLedger(
     const assessments = parseResolutionAssessments(raw, parseCompletedLedgerEntry);
     return assessments === null ? null : { ledger: "engine-completed", assessments };
   }
+  if (stamp === "cited") {
+    const assessments = parseResolutionAssessments(raw, parseCitedAssessment);
+    return assessments === null ? null : { ledger: "cited", assessments };
+  }
   if (stamp !== undefined) return null;
-  const assessments = parseResolutionAssessments(raw, finding.protocolVersion === 2 ? parseWireAssessment : parseHistoricalAssessment);
+  const assessments = parseResolutionAssessments(raw, finding.protocolVersion === undefined ? parseHistoricalAssessment : parseWireAssessment);
   return assessments === null ? null : { assessments };
 }
 
@@ -898,14 +914,23 @@ export function currentFindingAuthorityError(task: Record<string, unknown>): str
     : null;
 }
 
+function parseUncitedDraft(wire: unknown): UncitedDraftFinding | null {
+  const parsed = reviewerDraftV2Schema.safeParse(wire);
+  return parsed.success ? Object.freeze({ protocolVersion: 2, ...parsed.data }) : null;
+}
+
+function parseCitedDraft(wire: unknown): CitedDraftFinding | null {
+  const parsed = reviewerDraftV6Schema.safeParse(wire);
+  return parsed.success ? Object.freeze({ protocolVersion: 6, ...parsed.data }) : null;
+}
+
 function parseStoredDraft(raw: unknown): DraftFinding | null {
   if (!isRecord(raw)) return null;
   const record = raw as Record<string, unknown>;
   if (hasReservedFindingFields(record)) {
-    if (record.protocolVersion !== 2 || !Object.hasOwn(record, "protocolVersion")) return null;
-    const { protocolVersion: _version, ...wire } = record;
-    const parsed = reviewerDraftV2Schema.safeParse(wire);
-    return parsed.success ? Object.freeze({ protocolVersion: 2, ...parsed.data }) : null;
+    const { protocolVersion, ...wire } = record;
+    if (protocolVersion === 6) return parseCitedDraft(wire);
+    return protocolVersion === 2 ? parseUncitedDraft(wire) : null;
   }
   const severity = parseFindingSeverity(record.severity);
   if (severity === null || typeof record.claim !== "string") return null;
@@ -917,12 +942,24 @@ function parseStoredDraft(raw: unknown): DraftFinding | null {
   return draft;
 }
 
-function parseCurrentRunEvidence(raw: Record<string, unknown> | ReviewRunEvidence, packetId: unknown, generation: unknown): CurrentReviewRunEvidence | null {
-  if (raw.protocolVersion !== 2 || Object.keys(raw).length !== 8 ||
+/** A current run's stored evidence, exactly as the evidence version its descriptor selects wrote it. */
+function parseCurrentRunEvidence(
+  raw: Record<string, unknown> | ReviewRunEvidence, version: EvidenceVersion, packetId: unknown, generation: unknown,
+): CurrentReviewRunEvidence | null {
+  if (raw.protocolVersion !== version || Object.keys(raw).length !== 8 ||
       !["protocolVersion", "agent", "slot_id", "attempted", "request_id", "context_digest", "prior_assessments", "new_findings"].every((key) => Object.hasOwn(raw, key)) ||
       typeof raw.agent !== "string" || typeof raw.slot_id !== "string" || typeof raw.request_id !== "string" ||
       typeof raw.context_digest !== "string" || (raw.attempted !== 1 && raw.attempted !== 2) || !Array.isArray(raw.new_findings)) return null;
   const drafts = raw.new_findings.map(parseStoredDraft);
+  if (version === 6) {
+    const cited = drafts.flatMap((draft) => draft?.protocolVersion === 6 ? [draft] : []);
+    const citedAssessments = parseStoredPriorAssessments(raw.prior_assessments, "cited");
+    if (citedAssessments === null || cited.length !== drafts.length || cited.length > REVIEWER_PAYLOAD_LIMITS.findings) return null;
+    return Object.freeze({ protocolVersion: 6, agent: raw.agent, slot_id: raw.slot_id, attempted: raw.attempted,
+      request_id: raw.request_id, context_digest: raw.context_digest,
+      prior_assessments: citedAssessments, new_findings: Object.freeze(cited),
+    });
+  }
   if (drafts.some((draft) => draft?.protocolVersion !== 2)) return null;
   // The engine completes a current ledger (ADR-0110), so its entries are exact
   // wire assessments or the engine's own `not_assessed` record.
@@ -961,6 +998,15 @@ function priorSelectionError(priorIds: readonly string[], active: readonly Findi
   return next === priorIds.length ? null : "must select active findings in their active order";
 }
 
+/** Whether a current run stores cited evidence. A descriptor nested in the run does not narrow the run by itself, so this states the v6 a {@link CitedReviewRun} is typed by. */
+const isCitedRun = (run: CurrentReviewRun): run is CitedReviewRun => run.reviewer_protocol.version === 6;
+
+/** How a run's stored ledgers are read, from the version its evidence is stored under. */
+function storedLedgerProtocol(version: EvidenceVersion | undefined): StoredLedgerProtocol {
+  if (version === undefined) return "historical";
+  return version === 6 ? "cited" : "current";
+}
+
 /** Prove the packet-bound in-progress review run before the Task cast. */
 export function reviewRunError(
   raw: unknown,
@@ -972,10 +1018,13 @@ export function reviewRunError(
   if (!isRecord(raw)) return `${label} must be an object`;
   const run = raw as Record<string, unknown>;
   const current = Object.hasOwn(run, "reviewer_protocol");
-  if (current && (!parseWaveReviewerProtocolDescriptor(run.reviewer_protocol).ok ||
+  const descriptor = parseWaveReviewerProtocolDescriptor(run.reviewer_protocol);
+  if (current && (!descriptor.ok ||
       !parseOrchestrationRunId(run.wave_gate_run_id).ok || run.workspace_scope === undefined || run.slot_authority === undefined)) {
     return `${label} current review requires supported descriptor, workspace and slots`;
   }
+  /** What this run's evidence and drafts are stored under; undefined on a historical run. */
+  const evidenceVersion = descriptor.ok ? evidenceVersionOf(descriptor.value) : undefined;
   if (Object.hasOwn(run, "subject_digest") && (!current || parseSubjectDigest(run.subject_digest) === null)) {
     return `${label}.subject_digest must be a lowercase SHA-256 digest on a current review`;
   }
@@ -1073,11 +1122,10 @@ export function reviewRunError(
       return `${evidenceLabel} must be an object`;
     }
     const evidence = rawEvidence as Record<string, unknown>;
-    if (current && !parseCurrentRunEvidence(evidence, run.packet_id, run.generation)) {
+    if (evidenceVersion !== undefined && !parseCurrentRunEvidence(evidence, evidenceVersion, run.packet_id, run.generation)) {
       return `${evidenceLabel} current evidence is malformed`;
     }
-    if (current ? evidence.protocolVersion !== 2 :
-        ["protocolVersion", "request_id", "context_digest"].some((key) => Object.hasOwn(evidence, key))) {
+    if (!current && ["protocolVersion", "request_id", "context_digest"].some((key) => Object.hasOwn(evidence, key))) {
       return `${evidenceLabel} protocol must match Review Run authority`;
     }
     if (typeof evidence.agent !== "string" || !expectedAgents.includes(evidence.agent)) {
@@ -1102,7 +1150,7 @@ export function reviewRunError(
       }
     }
     if (!Array.isArray(evidence.prior_assessments)) return `${evidenceLabel}.prior_assessments must be an array`;
-    const assessments = parseStoredPriorAssessments(evidence.prior_assessments, current ? "current" : "historical");
+    const assessments = parseStoredPriorAssessments(evidence.prior_assessments, storedLedgerProtocol(evidenceVersion));
     if (assessments === null) return `${evidenceLabel}.prior_assessments is malformed`;
     const ids = assessments.map((assessment) => assessment.finding_id);
     if (ids.length !== priorIds.length || ids.some((id, at) => id !== priorIds[at])) {
@@ -1110,7 +1158,7 @@ export function reviewRunError(
     }
     if (!Array.isArray(evidence.new_findings) || evidence.new_findings.some((rawDraft) => {
       const draft = parseStoredDraft(rawDraft);
-      return draft === null || (draft.protocolVersion === 2) !== current ||
+      return draft === null || draft.protocolVersion !== evidenceVersion ||
         (current && draft.file !== null && !scopeCovers(run.workspace_scope as readonly string[], draft.file));
     })) {
       return `${evidenceLabel}.new_findings must be well-formed draft findings`;
@@ -1396,9 +1444,9 @@ function viewOnlyClaims(
   // turning one critical the panel must refute into two. `collapseWhitespace` is
   // idempotent, so a view that is already normalized is unaffected.
   const remaining = (view: readonly string[] | undefined, severity: FindingSeverity) => removeOnce(
-    removeOnce(view ?? [], claimsOfSeverity(findings.filter((finding) => finding.protocolVersion === 2), severity))
+    removeOnce(view ?? [], claimsOfSeverity(findings.filter((finding) => finding.protocolVersion !== undefined), severity))
       .map(collapseWhitespace),
-    claimsOfSeverity(findings.filter((finding) => finding.protocolVersion !== 2), severity),
+    claimsOfSeverity(findings.filter((finding) => finding.protocolVersion === undefined), severity),
   );
   return { critical: remaining(criticalView, "critical"), advisory: remaining(advisoryView, "advisory") };
 }
@@ -1599,7 +1647,7 @@ function appendAttributedNewFindings(
       if (requireEvidence) throw new Error(`review run for task ${task.id} is missing evidence from ${agent}`);
       continue;
     }
-    const genuinelyNew = evidence.protocolVersion === 2 ? evidence.new_findings : evidence.new_findings.filter((draft) =>
+    const genuinelyNew = evidence.protocolVersion !== undefined ? evidence.new_findings : evidence.new_findings.filter((draft) =>
       !priorFindings.some((finding) => sameFindingContent(finding, draft))
     );
     next = [...next, ...attributeFindings(
@@ -1637,17 +1685,27 @@ export function preserveAcceptedReviewRunFindings(task: Task): Task {
   };
 }
 
-/** Concrete counter-evidence: a `file.ext:line` reference in a dissenting reason. */
+/** Concrete counter-evidence in an uncited dissent: a `file.ext:line` reference in its reason. */
 const COUNTER_EVIDENCE = /[\w./-]+\.[A-Za-z0-9]+:\d+/u;
 
-type RetirementVote = Readonly<{ agent: string; verdict: PriorFindingAssessment["verdict"]; reason: string }>;
+type WithoutFindingId<A> = A extends PriorFindingAssessment ? Omit<A, "finding_id"> : never;
+/** One reviewer's assessment of the prior Finding being retired, which the caller has already selected. */
+type RetirementVote = WithoutFindingId<FindingResolutionAssessment>;
 
 /**
  * What one vote does to a prior Finding's retirement: resolve it, dispute it
- * with concrete counter-evidence, or neither (a dissent without a
- * `file.ext:line` reference, or the engine's `not_assessed` default).
+ * with concrete counter-evidence, or neither (an uncited dissent whose reason
+ * holds no `file.ext:line` reference, or the engine's `not_assessed` default).
  */
 type VoteWeight = "resolves" | "counter-evidence" | "no-weight";
+
+/**
+ * What a dissent of protocols v1 to v5 weighs, whose evidence is prose. A v6
+ * dissent never reaches it: its counter-evidence is a checked citation
+ * (ADR-0182), which {@link JudgedPriorFindingAssessment} cannot hold.
+ */
+const uncitedDissentWeight = ({ reason }: WithoutFindingId<JudgedPriorFindingAssessment>): VoteWeight =>
+  COUNTER_EVIDENCE.test(reason) ? "counter-evidence" : "no-weight";
 
 /**
  * Total over the verdicts: a new verdict is a compile error at the `never`
@@ -1655,17 +1713,17 @@ type VoteWeight = "resolves" | "counter-evidence" | "no-weight";
  * module sits in the audited reviewer-codec closure, which grants no package
  * beyond zod and jsonc-parser.
  */
-function voteWeight({ verdict, reason }: RetirementVote): VoteWeight {
-  switch (verdict) {
+function voteWeight(vote: RetirementVote): VoteWeight {
+  switch (vote.verdict) {
     case "resolved_by_remediation": return "resolves";
-    case "still_present": return COUNTER_EVIDENCE.test(reason) ? "counter-evidence" : "no-weight";
+    case "still_present": return vote.counterEvidence !== undefined ? "counter-evidence" : uncitedDissentWeight(vote);
     case "not_assessed": return "no-weight";
-    default: return assertNever(verdict);
+    default: return assertNever(vote);
   }
 }
 
-function assertNever(verdict: never): never {
-  throw new Error(`unreachable prior-assessment verdict: ${JSON.stringify(verdict)}`);
+function assertNever(vote: never): never {
+  throw new Error(`unreachable prior-assessment verdict: ${JSON.stringify(vote)}`);
 }
 
 /** Whether the votes came from a run's whole derived roster or a narrowed part of it (ADR-0094). */
@@ -1676,9 +1734,10 @@ export type RetirementRoster = "whole" | "narrowed";
  *
  * The reviewer role that raised the finding owns the verdict: it retires when
  * the owner marks it `resolved_by_remediation` and no other reviewer's
- * `still_present` cites concrete counter-evidence (a `file.ext:line`
- * reference). A bare "not re-verified" or a file name without a line does not
- * keep a remediated finding alive — that is how out-of-scope reviewers
+ * `still_present` carries concrete counter-evidence: a v6 vote's citations,
+ * which admission checked (ADR-0182), or a `file.ext:line` reference in an
+ * older vote's reason. There, a bare "not re-verified" or a file name without
+ * a line does not keep a remediated finding alive — that is how out-of-scope reviewers
  * carried fixed findings across generations under unanimity. A finding whose
  * owner is not on the roster (recovered view claims, operator overrides) still
  * needs every reviewer to resolve it — on a whole roster. A narrowed roster
@@ -1702,7 +1761,7 @@ export function priorFindingRetires(owner: string, votes: readonly RetirementVot
 function retirementVotes(run: ReviewRun, findingId: string): readonly RetirementVote[] | null {
   const votes = run.evidence.flatMap((evidence) => {
     const assessment = evidence.prior_assessments.find(({ finding_id }) => finding_id === findingId);
-    return assessment === undefined ? [] : [{ agent: evidence.agent, verdict: assessment.verdict, reason: assessment.reason }];
+    return assessment === undefined ? [] : [{ ...assessment, agent: evidence.agent }];
   });
   return votes.length === run.evidence.length ? votes : null;
 }
@@ -1737,13 +1796,18 @@ function rosterVotes<A extends PriorFindingAssessment>(
 
 /**
  * The ledger a retiring run leaves on its resolution. It follows the run
- * (ADR-0110): a current run's ledger is engine-completed and says so, whatever
- * protocol the retired Finding was raised under.
+ * (ADR-0110): a v6 run's ledger is cited (ADR-0182), a v2, v4 or v5 run's is
+ * engine-completed, and each says so, whatever protocol the retired Finding was
+ * raised under.
  */
 function retiringLedger(run: ReviewRun, findingId: string): ResolutionLedger | null {
   if (run.reviewer_protocol === undefined) {
     const judged = rosterVotes(run.expected_agents, run.evidence, findingId);
     return judged === null ? null : { assessments: judged };
+  }
+  if (isCitedRun(run)) {
+    const cited = rosterVotes(run.expected_agents, run.evidence, findingId);
+    return cited === null ? null : { ledger: "cited", assessments: cited };
   }
   const completed = rosterVotes(run.expected_agents, run.evidence, findingId);
   return completed === null ? null : { ledger: "engine-completed", assessments: completed };
@@ -1842,6 +1906,15 @@ function clearReviewEvidenceFailure(task: Task, agent: string): ReviewEvidenceCl
   };
 }
 
+/** `run` with one more reviewer's evidence, or null when it is not evidence of the version the run stores. */
+function withCurrentEvidence(run: CurrentReviewRun, raw: ReviewRunEvidence): CurrentReviewRun | null {
+  const evidence = parseCurrentRunEvidence(raw, evidenceVersionOf(run.reviewer_protocol), run.packet_id, run.generation);
+  if (isCitedRun(run)) {
+    return evidence?.protocolVersion === 6 ? Object.freeze({ ...run, evidence: Object.freeze([...run.evidence, evidence]) }) : null;
+  }
+  return evidence?.protocolVersion === 2 ? Object.freeze({ ...run, evidence: Object.freeze([...run.evidence, evidence]) }) : null;
+}
+
 /** Stage one reviewer atomically; activate changes only after the full roster lands. */
 export function recordReviewRunEvidence(
   task: Task,
@@ -1896,14 +1969,14 @@ export function recordReviewRunEvidence(
   }
   let nextRun: ReviewRun;
   if (run.reviewer_protocol !== undefined) {
-    const parsedEvidence = parseCurrentRunEvidence(evidence, run.packet_id, run.generation);
-    if (parsedEvidence === null) return { ok: false, error: "current review requires current evidence" };
+    const staged = withCurrentEvidence(run, evidence);
+    if (staged === null) return { ok: false, error: "current review requires current evidence" };
     const currentSlot = run.slot_authority.find((candidate) => candidate.agent === evidence.agent);
     if (currentSlot === undefined || evidence.request_id !== currentSlot.request_id ||
         evidence.context_digest !== currentSlot.context_digest) {
       return { ok: false, error: "current evidence does not match issued request/context" };
     }
-    nextRun = Object.freeze({ ...run, evidence: Object.freeze([...run.evidence, parsedEvidence]) });
+    nextRun = staged;
   } else {
     if (evidence.protocolVersion !== undefined) return { ok: false, error: "legacy review cannot accept current evidence" };
     nextRun = { ...run, evidence: [...run.evidence, evidence] };

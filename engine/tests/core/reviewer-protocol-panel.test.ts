@@ -14,6 +14,7 @@ import {
 } from "../../src/core/standalone-refutation-panel";
 import { canonicalDigest } from "../../src/core/digest";
 import { type StandaloneReviewAggregate } from "../../src/core/standalone-review-model";
+import { citedDraft } from "../fixtures/cited-review";
 import { findingId } from "../fixtures/finding-id";
 import { value } from "../fixtures/parse-result";
 
@@ -116,6 +117,24 @@ describe("current brief and independently frozen parent authority refuse downgra
     expect(parseCurrentBriefFinding(entry).ok).toBe(false);
   });
 
+  it("reads back exactly the entry it projected, and nothing that is not a brief entry of a versioned Finding", () => {
+    const projected = projectFindingForPanel("T1", current());
+    const entry = JSON.parse(JSON.stringify(projected));
+    expect(value(parseCurrentBriefFinding(entry))).toEqual(projected);
+    const { protocolVersion: _version, ...unversioned } = entry;
+    // A stored Finding's own provenance is well formed, and still no part of a brief.
+    const stored = { ...entry, review_generation: 1, review_packet_id: "a".repeat(64) };
+    for (const raw of [null, "T1:code-reviewer-1", [entry], unversioned, stored, { ...entry, extra: true }]) {
+      expect(parseCurrentBriefFinding(raw)).toEqual({ ok: false, errors: ["current Finding must be an exact versioned data record"] });
+    }
+    expect(parseCurrentBriefFinding({ ...entry, claim: "" }))
+      .toEqual({ ok: false, errors: ["current Finding draft or nested basis is malformed"] });
+  });
+
+  it("projects no current Finding that is not a valid one", () => {
+    expect(() => projectFindingForPanel("T1", { ...current(), claim: "" })).toThrow("current panel projection requires a valid Finding");
+  });
+
   it("refuses changed or wholly stripped basis against parent projection even with recomputed self-digests", () => {
     const aggregate: StandaloneReviewAggregate = { schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V2,
       runId: "run.source", subjectId: "standalone-review", scope: ["src/x.ts"], reviewerEvidence: [], findings: [current()] };
@@ -140,20 +159,39 @@ describe("current brief and independently frozen parent authority refuse downgra
     }
   });
 
+  const lenses = ["reproduction", "intent", "blast-radius"];
+  /** One refutation of three: the Finding survives under the majority (2) and under a raised bar (3) alike. */
+  const survivingOutcome = (critical: Finding, claim: string, threshold: number) => ({ lenses, threshold, surviving: 1, refuted: 0, outcomes: [{
+    finding_id: `${STANDALONE_REVIEW_SUBJECT}:${critical.id}`, task_id: STANDALONE_REVIEW_SUBJECT,
+    claim, survives: true, refuted_by: ["reproduction"], reasoning: ["cannot trigger"],
+    upheld_by: ["intent", "blast-radius"], uncertain_from: [],
+  }] });
+
   it("refuses panel outcomes held to any bar but the roster's strict majority", () => {
-    const criticals = [current()];
-    const panelFindings = canonicalStandalonePanelFindings(criticals);
-    const lenses = ["reproduction", "intent", "blast-radius"];
-    // One refutation of three survives under the majority (2) and under a raised
-    // bar (3) alike, so only the stated threshold differs between the two.
-    const outcomes = (threshold: number) => ({ lenses, threshold, surviving: 1, refuted: 0, outcomes: [{
-      finding_id: `${STANDALONE_REVIEW_SUBJECT}:${criticals[0]!.id}`, task_id: STANDALONE_REVIEW_SUBJECT,
-      claim: panelFindings[0]!.claim, survives: true, refuted_by: ["reproduction"], reasoning: ["cannot trigger"],
-      upheld_by: ["intent", "blast-radius"], uncertain_from: [],
-    }] });
-    expect(value(parseStandalonePanelOutcomes(outcomes(2), criticals, panelFindings, lenses)).threshold).toBe(2);
-    const raised = parseStandalonePanelOutcomes(outcomes(3), criticals, panelFindings, lenses);
+    const critical = current();
+    const panelFindings = canonicalStandalonePanelFindings([critical]);
+    const parsed = (threshold: number) =>
+      parseStandalonePanelOutcomes(survivingOutcome(critical, panelFindings[0]!.claim, threshold), [critical], panelFindings, lenses);
+    expect(value(parsed(2)).threshold).toBe(2);
+    const raised = parsed(3);
     expect(raised.ok).toBe(false);
     expect(!raised.ok && raised.errors.join("\n")).toContain("outcomes.threshold must be the strict majority 2 of its 3 lenses");
+  });
+
+  it("holds a v6 claim to its exact bytes, padding included, in the panel's outcomes (ADR-0182)", () => {
+    const [critical] = attributeFindings([{ protocolVersion: 6, ...citedDraft({ ...example, claim: hostile }) }], "code-reviewer");
+    if (critical === undefined) throw new Error("critical fixture required");
+    const panelFindings = canonicalStandalonePanelFindings([critical]);
+    const parsed = (claim: string) => parseStandalonePanelOutcomes(survivingOutcome(critical, claim, 2), [critical], panelFindings, lenses);
+    expect(value(parsed(hostile)).outcomes.map(({ claim }) => claim)).toEqual([hostile]);
+    const trimmed = parsed(hostile.trim());
+    expect(!trimmed.ok && trimmed.errors.join("\n")).toContain("claim does not match canonical panel finding");
+  });
+
+  it("reads a historical claim without the padding around it, whose canonical form never had any", () => {
+    const panelFindings = canonicalStandalonePanelFindings([legacy]);
+    const parsed = (claim: string) => parseStandalonePanelOutcomes(survivingOutcome(legacy, claim, 2), [legacy], panelFindings, lenses);
+    expect(value(parsed("\n old  claim ")).outcomes.map(({ claim }) => claim)).toEqual(["old  claim"]);
+    expect(parsed("another claim").ok).toBe(false);
   });
 });

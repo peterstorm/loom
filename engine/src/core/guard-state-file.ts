@@ -87,19 +87,11 @@
  * are named here, and tests/core/guard-state-file-walkers.test.ts pins the
  * contracts an independent reference walker would catch if any of them drift:
  *
- *  - readShellText (core/shell-line-lexer) — where bash is in a whole command
- *    text: its comments (blanked once, here, or kept without what they open
- *    where the walk is not certain of them; the text it returns is a ReadText,
- *    the only text the segment splitter takes), its here-documents and the
- *    pipe-chain of the line that owns each, and the close of every span
- *    (closingParen, closingBrace, closingDoubleQuote), a comment, `case`
- *    pattern or here-document inside it included. closingBacktick is no walk:
- *    bash ends backticks at the first unescaped one, whatever stands before it.
  *  - lexShellQuotes / scanUnquoted (core/shell-quoting) — THE quote lexer
- *    (`"` `'` `` ` `` and `$'` regions, `\` escapes except in single quotes),
- *    each region ending where the walk above closes it. Every command-level
- *    scan visits it: the segment splitter, findSubstitutions, stripEnvPrefix,
- *    shellWords / commandWords, splitFusedRedirect, redirectsOf, segmentInvokesHelper (through shellWords) and the evidence
+ *    (`"` `'` `` ` `` regions, `\` escapes except in single quotes). Every
+ *    command-level scan walks it: the segment splitter, stripComment,
+ *    stripEnvPrefix, shellWords / commandWords, splitFusedRedirect,
+ *    redirectsOf, segmentInvokesHelper (through shellWords) and the evidence
  *    scanner's word reader. A new command-level scan supplies a visitor; it
  *    never writes a quote loop.
  *  - redirectsOf (core/shell-redirects) — THE output-redirect scan, a typed
@@ -108,16 +100,20 @@
  *    the guard and the ledger cannot disagree on which redirects a segment
  *    has.
  *  - findSubstitutions (core/shell-substitution) — the ONE shared substitution
- *    traversal, over lexShellQuotes (a `'` inside `"…"` is literal;
+ *    traversal (quote state `'"' | "'" | null`; a `'` inside `"…"` is literal;
  *    `$(…)`/backticks stay LIVE inside double quotes; `<(…)`/`>(…)` is live
  *    only unquoted); scanSubstitutions is one walk rendered once. Shared by
  *    blankSubstitutions + flattenSubstitutions so the two views cannot
  *    diverge, by the subagent guard's opaque and known views, and by
  *    test-evidence classification so the guard and the evidence ledger agree
  *    on substitution spans.
- *  - staticHeredocCat (core/shell-substitution) — reads `$(cat <<'D' … D)`;
- *    scanSubstitutions reports such a span standing as a whole double-quoted
- *    word as a `known-word` context — the only case whose output the guard treats as known. Each output stands
+ *  - findClosingParen / findClosingBacktick (core/shell-substitution) and
+ *    findClosingBrace — span closers, quote-aware; used by every scanner that
+ *    must skip a whole span. findClosingParen first tries staticHeredocCat:
+ *    `$(cat <<'D' … D)` closes at its exact span (the body is data, so its
+ *    quotes and parens never count), and scanSubstitutions reports such a
+ *    span standing as a whole double-quoted word as a `known-word` context —
+ *    the only case whose output the guard treats as known. Each output stands
  *    in the rebuilt text as a tagged word part (core/shell-word-parts), never
  *    as a spelling a later walker could read as literal text.
  *  - commandWords / splitFusedRedirect / unquote — the simple-command
@@ -130,8 +126,11 @@
  *    `launches` (a launcher's directory, where only the launched command
  *    runs). Both Bash guards read every `cd`/`pushd`/`popd`, `eval`'d, timed
  *    and launched move through it; each judges where the move leads.
- *  - splitHeredocs / scanHeredocBodySubstitutions — the heredoc pre-pass and
- *    the guards' entry to the grammar; bodies are data unless the owning group EXECUTES
+ *  - openerLineGroups — heredoc opener-line group cut at depth 0 on
+ *    `; && || &` with compound tracking ({ }, ( ), if/fi, while…done,
+ *    case…esac, [[ ]]); pipe members stay in ONE group.
+ *  - scanPastHeredocSpans / parseHeredocDelimiter / scanHeredocBodySubstitutions
+ *    — the heredoc pre-pass; bodies are data unless the owning group EXECUTES
  *    stdin (commandsExecuteStdin, which recurses into
  *    inline `-c` programs because they inherit the command's stdin).
  *  - unquoted-heredoc bodies are scanned quote-INSENSITIVELY (only `\`
@@ -147,7 +146,7 @@ import type { HookResult } from "../types";
 import { findSubstitutions, scanSubstitutions, substitutionOutput, type SubstitutionContext } from "./shell-substitution";
 import { displayText, holdsAnyTag, literalFields, literalText, tagAt, wordParts, type LiteralFields, type LiteralText, type WordPart } from "./shell-word-parts";
 import { guardedDirsOf, protectedDirsOf, type GuardedLocations } from "./guarded-locations";
-import { stripEnvPrefix } from "./shell-command";
+import { stripComment, stripEnvPrefix } from "./shell-command";
 import {
   bindingNames,
   commandNamesRebound,
@@ -171,10 +170,9 @@ import {
   type SegmentMove,
 } from "./shell-directory-moves";
 import { MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
-import type { ReadText } from "./shell-line-lexer";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
-import { leadingDotPolicyOf, referencesPattern, staticSpelling, type LeadingDotPolicy } from "./shell-match-views";
-import { CONTINUE, lexShellQuotes, type ShellQuote, type ShellQuoteToken } from "./shell-quoting";
+import { leadingDotPolicyOf, readingBudget, referencesPattern, staticSpelling, type LeadingDotPolicy, type ReadingBudget } from "./shell-match-views";
+import { CONTINUE, lexShellQuotes, type ShellQuoteToken } from "./shell-quoting";
 
 /** The helpers whose own segment may write guarded state (never a protected
  *  directory) — matched by `segmentInvokesHelper` below. */
@@ -228,14 +226,14 @@ function blockFor(chain: readonly string[], segment: string): HookResult {
 /**
  * The engine helper a simple-command segment invokes, or null. The only
  * documented invocation shape is `bun <path>/cli.ts helper <name>` — matched
- * word-by-word at the segment HEAD (after env-prefix stripping), so a
- * helper name appearing anywhere else in the segment (echo argument, path
- * component) never matches. The words are the shell's (`shellWords`),
+ * word-by-word at the segment HEAD (after comment/env-prefix stripping), so a
+ * helper name appearing anywhere else in the segment (echo argument, comment,
+ * path component) never matches. The words are the shell's (`shellWords`),
  * and a word holding whitespace (`"/a b/cli.ts"`, `${X:-a b}`) never matches:
  * an allowlist admits only what every reading of the line agrees on.
  */
 function engineHelperOf(segment: string): string | null {
-  const tokens = shellWords(stripEnvPrefix(segment.trim())).slice(0, 4).map(unquote);
+  const tokens = shellWords(stripEnvPrefix(stripComment(segment).trim())).slice(0, 4).map(unquote);
   if (tokens.some((token) => /\s/.test(token))) return null;
   const head = tokens[0] ?? "";
   const headBase = head.slice(head.lastIndexOf("/") + 1);
@@ -256,7 +254,7 @@ const PATTERN_SYNTAX = /[*?[\]{}]/;
 const INERT = "\uFFFD";
 
 /** One quoted region of a helper segment while it is walked: its quote, whether it is literal, and its pattern characters. */
-type QuotedRegion = { readonly quote: Exclude<ShellQuote, "`">; literal: boolean; readonly positions: number[] };
+type QuotedRegion = { readonly quote: "'" | '"'; literal: boolean; readonly positions: number[] };
 
 /** Does this unit of a double-quoted region expand at runtime (`$`, a backtick, an escape, a substitution's output)? */
 const expandsInDoubleQuotes = (token: ShellQuoteToken): boolean =>
@@ -307,16 +305,14 @@ const soleHelperInvocation = (chain: readonly PlacedSegment[]): chain is readonl
  * backtick, backslash or substitution output. Bash never expands a pattern
  * inside quotes, and the engine parses its own arguments and hands none to a
  * shell, so such a word is the literal it spells: `--remove-file 'scripts/*'`
- * is the entry `scripts/*`, judged like the plain `--remove-file scripts/x`,
- * and a forty-way quoted brace list no longer exhausts brace expansion and
- * fails the whole line closed. Every other reading is unchanged: an unquoted
- * glob, a quoted pattern handed to any other command (`bash -c`, `find -path`,
- * a Git pathspec, each of which expands it itself) or piped on from the
- * helper, a substitution, and a literal guarded spelling
- * (`'.claude/state/x'`, still matched as written). Position preserving, one
+ * is the entry `scripts/*`, judged like the plain `--remove-file scripts/x`.
+ * Every other reading is unchanged: an unquoted glob, a quoted pattern handed to
+ * any other command (`bash -c`, `find -path`, a Git pathspec, each of which
+ * expands it itself) or piped on from the helper, a substitution, and a literal
+ * guarded spelling (`'.claude/state/x'`, still matched as written). Position preserving, one
  * code unit for one, so segment spans keep their offsets.
  */
-export function inertHelperPatterns(text: ReadText): string {
+export function inertHelperPatterns(text: string): string {
   const inert = new Set(placedPipeChains(text)
     .filter(soleHelperInvocation)
     .flatMap(([{ text: segment, start }]) => literalQuotedPatternPositions(segment).map((index) => start + index)));
@@ -368,12 +364,14 @@ const toSegments = (dir: string): readonly string[] => dir.split("/").filter((s)
  * a state directory but never the file literal — so only a dir match catches
  * it. The protected dirs (subagent, machine definitions) are additionally
  * never helper-writable. `policy` defaults to the fail-closed leading-dot
- * policy for callers judging a fragment without its line. The locations are
- * read as outside text first (`LiteralLocations`).
+ * policy for callers judging a fragment without its line. Everything the scope
+ * is asked spends from one `budget`. The locations are read as outside text
+ * first (`LiteralLocations`).
  */
 export function guardScope(
   locations: LiteralLocations,
   policy: LeadingDotPolicy = "wildcards-match",
+  budget: ReadingBudget = readingBudget(),
 ): GuardScope {
   const guardedDirs = guardedDirsOf(locations);
   const protectedDirs = protectedDirsOf(locations);
@@ -385,8 +383,8 @@ export function guardScope(
   const protectedSegments = protectedDirs.map(toSegments);
   const insideSubagentDir = wordParts(`${locations.subagentDir}/`);
   return {
-    guardedState: (text) => referencesPattern(text, statePattern, guardedSegments, policy),
-    protectedDir: (text) => referencesPattern(text, protectedPattern, protectedSegments, policy),
+    guardedState: (text) => referencesPattern(text, statePattern, guardedSegments, policy, budget),
+    protectedDir: (text) => referencesPattern(text, protectedPattern, protectedSegments, policy, budget),
     ancestorOfGuarded: (path) => guardedSegments.some((dir) => endsWithLeadingPart(toSegments(path), dir)),
     protectedPlaceholder: (output) => [...insideSubagentDir, output],
   };
@@ -407,7 +405,7 @@ interface FlattenedCommand {
   /** Substitution bodies, outermost-first — each is judged as its own line. */
   readonly bodies: readonly string[];
   /** The line with each substitution replaced by a token-preserving placeholder. */
-  readonly flattened: ReadText;
+  readonly flattened: string;
 }
 
 /** Placeholder for an extracted substitution: preserves the body's guarded-
@@ -466,7 +464,7 @@ function placeholderFor(body: string, scope: GuardScope, context: SubstitutionCo
  * leading-dot policy is the fail-closed one).
  */
 export function flattenSubstitutions(
-  command: ReadText,
+  command: string,
   scope: GuardScope,
 ): FlattenedCommand | null {
   const scan = scanSubstitutions(command, (body, context) => placeholderFor(body, scope, context));
@@ -489,12 +487,6 @@ export function guardStateFileDecision(command: string, configured: GuardedLocat
 /** The decision for a command line read as outside text: the grammar's entry. */
 const decide = (line: LiteralText, scope: GuardScope): HookResult => decideAt(line, 0, scope);
 
-/** Does text no reader follows name guarded state, read as words or with the
- *  characters that quote or nest it gone? The word reading alone drops what
- *  stands in an expansion (`${a['$(rm …)']}`). */
-const namesGuardedAnywhere = (command: string, scope: GuardScope): boolean =>
-  scope.guardedState(command) || scope.guardedState(command.replace(/["'\\]/g, "").replace(/[`$(){}]/g, " "));
-
 /** The decision for guard text at a nesting depth: the line at 0, and each
  *  body cut from it (a heredoc's, a substitution's) one level deeper. */
 function decideAt(command: string, depth: number, scope: GuardScope): HookResult {
@@ -506,21 +498,18 @@ function decideAt(command: string, depth: number, scope: GuardScope): HookResult
   // command whose only writes are unguarded. Live parts of unquoted bodies
   // come back through `bodies` below.
   const hd = splitHeredocs(command);
-  // Text that does not parse has no body and no comment to trust: the whole of it counts.
-  if (hd.unparseable && namesGuardedAnywhere(command, scope)) return BLOCK;
+  if (hd.unparseable && scope.guardedState(hd.stripped)) return BLOCK;
 
-  // Nested too deep to judge: whatever it names counts.
-  if (depth > MAX_SUBSTITUTION_DEPTH) return namesGuardedAnywhere(command, scope) ? BLOCK : { kind: "allow" };
-
-  // Every command the line runs in a text of its own is judged BEFORE the
-  // front gate, which reads the line as words and may drop the text one stands
-  // in (`cat << EOF` with `$(rm .claude/state/…)` in its body, `${x:?$(rm …)}`).
-  // Quoted DATA bodies contribute nothing; a body a shell or another
-  // interpreter runs is judged here as the whole text it is, quoted or not:
-  // its substitutions are inside that text.
-  const flat = flattenSubstitutions(hd.stripped, scope);
-  for (const body of [...hd.bodies.map(({ text }) => text), ...(flat?.bodies ?? [])]) {
-    if (decideAt(body, depth + 1, scope).kind === "block") return BLOCK;
+  // Unquoted-heredoc bodies: substitutions execute, the rest is data. These
+  // are judged BEFORE the stripped-text front gate so a body substitution
+  // (`$(rm .claude/state/…)` inside `cat << EOF … EOF`) cannot hide behind a
+  // stripped text that otherwise references nothing guarded. Quoted bodies
+  // contribute nothing (opaque data). A body another interpreter runs is
+  // judged here as the whole text it is, like a shell's: its substitutions
+  // are inside that text.
+  if (depth > MAX_SUBSTITUTION_DEPTH) return BLOCK;
+  for (const body of hd.bodies) {
+    if (decideAt(body.text, depth + 1, scope).kind === "block") return BLOCK;
   }
 
   // Lines that never reference a guarded path are not this guard's business.
@@ -533,7 +522,12 @@ function decideAt(command: string, depth: number, scope: GuardScope): HookResult
   // An engine helper's quoted literal argument is the literal it spells (ADR-0142, `inertHelperPatterns`).
   if (!scope.guardedState(inertHelperPatterns(hd.stripped))) return { kind: "allow" };
 
+  const flat = flattenSubstitutions(hd.stripped, scope);
   if (flat === null) return BLOCK;
+  for (const body of flat.bodies) {
+    if (decideAt(body, depth + 1, scope).kind === "block") return BLOCK;
+  }
+
   return judgePipeChains(command, flat.flattened, scope);
 }
 
@@ -591,7 +585,7 @@ const moveBindingsOf = (command: string): MoveBindings => ({
  * same moves (`readAuthorityLine`); a property holds the two to the same
  * answer (tests/core/shell-directory-moves-agreement.property.test.ts).
  */
-export function stateGuardLineMoves(command: string, flattened: ReadText): readonly (readonly SegmentMove[])[] {
+export function stateGuardLineMoves(command: string, flattened: string): readonly (readonly SegmentMove[])[] {
   const bindings = moveBindingsOf(command);
   return pipeChains(flattened).map((chain) => chain.map((segment) => ({ segment, move: directoryMove(segment, bindings) })));
 }
@@ -604,7 +598,7 @@ export function stateGuardLineMoves(command: string, flattened: ReadText): reado
  * redirects all name known, unguarded files. `command` is the line as written,
  * `flattened` the same line with each substitution replaced.
  */
-function judgePipeChains(command: string, flattened: ReadText, scope: GuardScope): HookResult {
+function judgePipeChains(command: string, flattened: string, scope: GuardScope): HookResult {
   if (commandNamesRebound(flattened)) return REBOUND_BLOCK;
   const chains = stateGuardLineMoves(command, flattened);
   // Which chains touch a guarded path, each segment read as the scope test

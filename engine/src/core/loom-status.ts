@@ -13,6 +13,8 @@
  */
 
 import { match, P } from "ts-pattern";
+import { deferralScopeStatus, renderDeferralScope, type DeferralScopeStatus } from "./deferral-scope";
+import { problemReportsStatus, renderProblemReports, type ProblemReportsStatus } from "./problem-report-state";
 import { renderRetroStatus, retroStatusReport, type RetroStatusReport } from "./retro-status";
 import type {
   CanonicalStatusFacts,
@@ -122,6 +124,10 @@ export type LoomStatusDocument = LoomStatus & Readonly<{
   retro: RetroStatusReport;
   /** The stop checks the current Wave's stops let through without an answer (ADR-0171); never blocking. */
   openStopChecks: OpenStopChecksReport;
+  /** The Problem Reports no one has answered (ADR-0178), of every Wave. Each holds one Wave's gate: that of the Task it is handed to, else the one it was made in. */
+  problemReports: ProblemReportsStatus;
+  /** The files advisories deferred to the current Wave's pending Tasks name and those Tasks do not list (ADR-0193). */
+  deferralScope: DeferralScopeStatus;
 }>;
 
 const SKELETONS_NOT_OBSERVED: SkeletonStatusReport =
@@ -844,6 +850,8 @@ export function deriveLoomStatusFromParsedGraph(
     skeletons,
     retro: retroStatusReport(parsed),
     openStopChecks: deps.openStopChecks ?? openStopChecksNotObserved("status was derived without reading them"),
+    problemReports: problemReportsStatus(parsed),
+    deferralScope: deferralScopeStatus(parsed),
   });
 }
 
@@ -912,7 +920,7 @@ function projectCoverageDiagnostic(status: LoomStatus): readonly string[] {
 
 /** Versioned human renderer over the same values used by the JSON renderer. */
 export function renderLoomStatusHuman(document: LoomStatusDocument): string {
-  const { ownerVerification, skeletons, retro, openStopChecks, ...status } = document;
+  const { ownerVerification, skeletons, retro, openStopChecks, problemReports, deferralScope, ...status } = document;
   const fact = (name: keyof CanonicalStatusFacts): string => {
     const value = status.facts[name];
     return value.kind === "known"
@@ -938,6 +946,8 @@ export function renderLoomStatusHuman(document: LoomStatusDocument): string {
     ...renderSkeletonStatus(skeletons),
     ...renderRetroStatus(retro),
     ...renderOpenStopChecks(openStopChecks),
+    ...renderProblemReports(problemReports),
+    ...renderDeferralScope(deferralScope),
     `- nextAction: ${status.next.action.kind}`,
     `- nextActionPayload: ${JSON.stringify(status.next.action)}`,
     "- reasons:",

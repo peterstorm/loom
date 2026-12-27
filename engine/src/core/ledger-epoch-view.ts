@@ -14,6 +14,7 @@
 
 import { match } from "ts-pattern";
 import type { DomainResult } from "./orchestration-contract/identity";
+import { problemReportPlace } from "./problem-report";
 import { describeUnboundedRun, sandboxWithinLimits, type SandboxReceipt } from "./security-sandbox";
 import type { TestFileResult, TestReportSummary } from "./structured-test-report";
 import {
@@ -115,6 +116,10 @@ function renderFact(event: Evidence, position: number): readonly string[] {
     .with({ kind: "SandboxRun" }, ({ receipt }) => [
       `#${position} SandboxRun exit ${receipt.exit === null ? "none recorded" : receipt.exit}`,
       ...renderSandboxReceipt(receipt),
+    ])
+    .with({ kind: "ProblemReport" }, ({ reported: { taskId, report } }) => [
+      `#${position} ProblemReport ${taskId} ${report.kind} ${problemReportPlace(report)}`,
+      `${DETAIL}${report.statement}`,
     ])
     .exhaustive();
 }

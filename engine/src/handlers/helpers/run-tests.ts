@@ -143,7 +143,7 @@ async function runBaselineArmIsolated(
   if (!ownerPath.ok) return couldNot(ownerPath.errors.join("; "));
   try {
     const ran = await withMutationWorkspace(
-      { repositoryRoot: root, ownerPath: ownerPath.value, reportPath: runner.report.path, runnerCwd: runner.cwd },
+      { repositoryRoot: root, ownerPath: ownerPath.value, reportPaths: [runner.report.path], runnerCwd: runner.cwd },
       (workspace) => runOnce(workspace, command.value, Object.freeze({ kind: "mutant", text })),
     );
     return ran.ok ? ran.value : couldNot(`${ran.error.kind}: ${ran.error.detail}`);

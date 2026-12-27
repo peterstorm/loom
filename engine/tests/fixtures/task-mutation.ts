@@ -38,6 +38,8 @@ export type MutationManifestOverrides = Readonly<{
   taskMutationCheck?: TaskMutationCheckSetting;
   /** `AFFECTED_RUNNER` by default; `undefined` freezes a manifest with no affected runner. */
   affectedRunner?: AffectedRunnerDeclaration | undefined;
+  /** The operator's acceptance runner; none by default. */
+  acceptanceRunner?: AffectedRunnerDeclaration;
   /** The affected runner's cwd; the runner's own by default. */
   cwd?: string;
   /** The frozen Test-File Classification; `.test.ts` by default. */

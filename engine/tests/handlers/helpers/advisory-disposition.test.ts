@@ -14,14 +14,17 @@ import { newWaveGate } from "../../../src/core/wave-gate-model";
 import { createAdvisoryDispositionOperation, type ReviewedWorkspaceObserver } from "../../../src/handlers/helpers/advisory-disposition";
 import { ORCHESTRATION_OPERATIONS } from "../../../src/handlers/helpers/orchestration-operations";
 import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../../src/handler-routes";
-import type { TaskGraph } from "../../../src/types";
+import { parseOrchestrationRunId } from "../../../src/core/orchestration-contract";
+import { parseTaskId } from "../../../src/core/task-id";
+import { reopenedTaskIds } from "../../../src/core/task-revalidation";
+import type { TaskGraph, TaskReopeningAudit } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { findingFixture } from "../../fixtures/finding";
 import { i6PlanTask } from "../../fixtures/i6-plan-task";
 import { i6RunnerManifest } from "../../fixtures/i6-runner-manifest";
 import { value } from "../../fixtures/parse-result";
 import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
-import { protectedGraphFixture } from "../../fixtures/task-lifecycle";
+import { activeWaveGateFixture, protectedGraphFixture } from "../../fixtures/task-lifecycle";
 
 const cleanup: string[] = [];
 let previousStatePath: string | undefined;
@@ -34,8 +37,23 @@ afterEach(() => {
 
 const ADVICE = findingFixture("code-reviewer-1", "advisory", "src/t1.ts");
 
+/** The reopening that spent Wave 1's first fix round. */
+const FIRST_ROUND: TaskReopeningAudit = {
+  schemaVersion: 1, kind: "implemented-tasks-reopened", wave: 1, reason: "fix it",
+  ...value(reopenedTaskIds([value(parseTaskId("T1"))], [])),
+  abandonedRunId: value(parseOrchestrationRunId("run.first")),
+  findings: [{ taskId: value(parseTaskId("T1")), findingId: ADVICE.id }],
+};
+
+/** Wave 1 under its second gate, that round spent. */
+const LATER_ROUND: Partial<TaskGraph> = {
+  active_wave_gate: activeWaveGateFixture({ runId: "run.second", wave: 1, authorityDigest: "a".repeat(64), revision: 1 }),
+  task_reopening_history: [FIRST_ROUND],
+};
+const REMAINING = JSON.stringify({ dispositions: [], remaining: { decision: "deferred", reason: "round 2" } });
+
 /** Wave 1 current: T1 carries one advisory, T2 none; T3 is a pending Task of Wave 2. */
-function installState(): string {
+function installState(extra: Partial<TaskGraph> = {}): string {
   previousStatePath = process.env.LOOM_STATE_PATH;
   const root = canonicalTempDir("loom-advisory-disposition-");
   cleanup.push(root);
@@ -59,6 +77,7 @@ function installState(): string {
       i6PlanTask("T2", 1, ["src/t2.ts", "src/t2.test.ts"]),
       i6PlanTask("T3", 2, ["src/t3.ts", "src/t3.test.ts"]),
     ],
+    ...extra,
   });
   writeFileSync(statePath, JSON.stringify(graph));
   process.env.LOOM_STATE_PATH = statePath;
@@ -117,6 +136,37 @@ describe("disposition shell", () => {
     };
     expect(await createAdvisoryDispositionOperation(quiescentActivity, recording)(STDIN)).toEqual({ kind: "allow" });
     expect(seen).toEqual(["T1"]);
+  });
+
+  it("refuses to defer the rest in the first review round, without writing", async () => {
+    const statePath = installState();
+    const before = readFileSync(statePath, "utf8");
+    expect(await createAdvisoryDispositionOperation(quiescentActivity, observer("v1"))(REMAINING)).toMatchObject({
+      kind: "error", message: expect.stringContaining("decide each advisory by name"),
+    });
+    expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
+  it("defers all that is open in a later round, over the workspaces of the Tasks that raised it", async () => {
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const statePath = installState(LATER_ROUND);
+    expect(await createAdvisoryDispositionOperation(quiescentActivity, observer("v1"))(REMAINING)).toEqual({ kind: "allow" });
+    expect(written(statePath).advisory_dispositions).toMatchObject([
+      { advisory: { taskId: "T1", findingId: "code-reviewer-1" }, decision: "deferred", reason: "round 2", target: { kind: "after-run" } },
+    ]);
+  });
+
+  it("refuses to defer the rest when the round has no default any more under the lock", async () => {
+    const statePath = installState(LATER_ROUND);
+    const { task_reopening_history: _spent, ...firstRound } = JSON.parse(readFileSync(statePath, "utf8"));
+    const overtaken: ReviewedWorkspaceObserver = (tasks) => {
+      writeFileSync(statePath, JSON.stringify(firstRound));
+      return observer("v1")(tasks);
+    };
+    expect(await createAdvisoryDispositionOperation(quiescentActivity, overtaken)(REMAINING)).toMatchObject({
+      kind: "error", message: expect.stringContaining("decide each advisory by name"),
+    });
+    expect(written(statePath)).toEqual(firstRound);
   });
 
   it("refuses malformed input before reading any graph", async () => {

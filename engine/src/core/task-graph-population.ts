@@ -51,7 +51,7 @@ import {
   type SpecIndexAvailability,
 } from "./requirement-coverage";
 import { nonEmpty } from "./orchestration-contract";
-import { reshapedTypes, reshapedTypesField, type TypeReshape } from "./type-reshapes";
+import { reshapesField, reshapesOf, type Reshape } from "./type-reshapes";
 
 /** Agent-authored Task fields admitted by the decompose contract. */
 export type AuthoredTask = Readonly<
@@ -72,8 +72,8 @@ export type AuthoredTask = Readonly<
     deleted_files?: readonly string[];
     /** The May-Change Files it authored (ADR-0174), `[]` or absent for none; population stores them only when non-empty. */
     may_change_files?: readonly string[];
-    /** The Type Reshapes it authored (ADR-0168), `[]` or absent for none; population stores them only when non-empty. */
-    reshaped_types?: readonly TypeReshape[];
+    /** The Reshapes it authored (ADR-0168), `[]` or absent for none; population stores them only when non-empty. */
+    reshaped_types?: readonly Reshape[];
   }
 >;
 
@@ -418,8 +418,8 @@ type RoleTaskFields = Readonly<{
   deletedFiles: readonly string[];
   /** The May-Change Files among `fileList` (loom#366); none for a Distill Task, which owes no change at all. */
   mayChange: readonly string[];
-  /** The types it reshapes (loom#375); none for a Distill Task. */
-  reshapes: readonly TypeReshape[];
+  /** The types and functions it reshapes (loom#375, loom#530); none for a Distill Task. */
+  reshapes: readonly Reshape[];
   /** The declared-artifact baseline captured at population; undefined leaves the first registration to stamp it. */
   proofBaseline: readonly DeclaredArtifactBaseline[] | undefined;
 }>;
@@ -444,7 +444,7 @@ function authoredTaskFields(
     fileList: task.file_list,
     deletedFiles: declaredDeletions(task),
     mayChange: mayChangeFiles(task),
-    reshapes: reshapedTypes(task),
+    reshapes: reshapesOf(task),
     proofBaseline: proofBoundary.kind === "captured" ? proofBoundary.baselines.get(task.id) : undefined,
   };
 }
@@ -507,7 +507,7 @@ function populatedTask(source: PopulatedTaskSource, proofBoundary: PopulationPro
     file_list: Object.freeze([...fields.fileList]),
     ...deletedFilesField(fields.deletedFiles),
     ...mayChangeFilesField(fields.mayChange),
-    ...reshapedTypesField(fields.reshapes),
+    ...reshapesField(fields.reshapes),
     ...(proofBaseline === undefined ? {} : { artifact_baseline: proofBaseline }),
     ...(proofBoundary.kind === "captured" ? { start_sha: proofBoundary.revision } : {}),
     proof: derivePendingTaskProof({
@@ -624,6 +624,7 @@ export const JOINED_TASK_FIELDS = Object.freeze({
   implementation_retry_history_start: "absent",
   implementation_retry_predecessor_receipt_id: "absent",
   implementation_attestation: "absent",
+  attestation_replaced_policy: "absent",
   reopen_scope: "absent",
   reopen_baseline: "absent",
   implementation_attempt_history: "empty",
@@ -757,6 +758,8 @@ export function populateTaskGraph(
     waves.map((wave) => [String(wave), newWaveGate()] as const),
   ));
   const {
+    completion_check_passes: _staleCompletionCheckPasses,
+    completion_time_limits: _staleCompletionTimeLimits,
     active_wave_completion_suite: _staleCompletionSuite,
     active_wave_gate: _staleActiveWaveGate,
     wave_review_epoch: _staleWaveReviewEpoch,
@@ -775,6 +778,7 @@ export function populateTaskGraph(
     wave_plan_edits: _staleWavePlanEdits,
     retro_records: _staleRetroRecords,
     advisory_dispositions: _staleAdvisoryDispositions,
+    problem_report_handovers: _staleProblemReportHandovers,
     spec_index_observation: _staleSpecIndexObservation,
     proof_boundary_observation: _staleProofBoundaryObservation,
     acceptance_contracts: _staleAcceptanceContracts,

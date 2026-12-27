@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
+import { standalonePayload } from "./fixtures/cited-review";
 import { withEnvOverlay } from "./fixtures/env-overlay";
 import { recordedSubagentEvent, replayRecordedEvent } from "./fixtures/pi-recorded/recorded-subagent-result";
 import { derivePendingTaskProof, evaluateTaskProof } from "../src/core/proof-obligations";
@@ -36,6 +37,7 @@ import { waveGateAuthorityDigest } from "../src/core/wave-review-authority";
 import { waveRequests } from "../src/handlers/helpers/programs/wave-review-requests";
 import type { AgentRequestAuthority } from "../src/core/orchestration-contract";
 import { fsSessionRegistry, TASK_GRAPH_POINTER_LEASES_SUFFIX } from "../src/machine";
+import { readAttemptBackend } from "../src/orchestration/attempt-backend-store";
 import { openRunDirectory, type RunDirHandle } from "../src/orchestration/run-directory-handle";
 import { buildContextPacket, encodeByteSection, type ByteSection, type ContextPacket } from "../src/orchestration/context-packets";
 import { registerSessionRunBinding } from "../src/orchestration/session-run-bindings";
@@ -651,7 +653,7 @@ async function piCaptureModules() {
       toolCallId: unknown,
       resultIndex: number,
       agentType: string,
-      worker: Readonly<{ evidence: string; messages: unknown }>,
+      worker: Readonly<{ evidence: string; messages: unknown; model?: unknown }>,
       runBinding?: unknown,
     ) => Promise<{ kind: string; reason?: string; message?: string }>;
   };
@@ -939,6 +941,8 @@ describe("Pi extension review tool_result integration", () => {
 
     expect(responses).not.toContainEqual(expect.objectContaining({ isError: true }));
     expect(readFileSync(join(staged.runDir, staged.transcriptPath), "utf-8")).toBe(event.payload);
+    // The recorded messages name no model, so it is the one Pi was launched with, less its thinking level.
+    expect(readAttemptBackend(staged.handle, staged.request)).toEqual({ kind: "known", model: { provider: "desktop-vllm", model: "glm-5.3-flash-spark-tp2-v14" } });
   });
 
   it("captures Pi tool_result bytes identically for a stored authority recorded under the retired qualified-local-review profile (FR-012)", async () => {
@@ -973,8 +977,11 @@ describe("Pi extension review tool_result integration", () => {
         "call-malformed-transcript",
         0,
         "code-reviewer",
-        { evidence: "pi-transcript", messages: [null] },
+        { evidence: "pi-transcript", messages: [null], model: "claude/sonnet:high" },
       );
+
+      // Who gave an answer nobody could use is what a comparison needs most.
+      expect(readAttemptBackend(staged.handle, staged.request)).toEqual({ kind: "known", model: { provider: "claude", model: "sonnet" } });
 
       expect(outcome).toEqual({
         kind: "terminal-rejection",
@@ -2312,7 +2319,7 @@ describe("Pi extension review tool_result integration", () => {
     expect(call).toEqual([undefined]);
     expect(input.task).not.toBe(request.task);
 
-    const expected = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+    const expected = standalonePayload();
     const responses = await pi.emit("tool_result", {
       toolName: "subagent",
       toolCallId,

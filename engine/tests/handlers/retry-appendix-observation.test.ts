@@ -235,17 +235,17 @@ describe("observeStandaloneRetry", () => {
   it("names the defect the discovering pass appended to the run journal", async () => {
     const { handle, attemptOne, attemptTwo } = await stagedStandalone();
     await handle.appendEvent(rejectionEvent(handle, attemptOne, RECORDED_REJECTION));
-    expect(await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, schemaVersion: 2 }))
-      .toEqual({ ok: true, value: { kind: "standalone-retry", diagnostic: RECORDED_REJECTION, schemaVersion: 2 } });
+    expect(await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, protocolVersion:2 }))
+      .toEqual({ ok: true, value: { kind: "standalone-retry", diagnostic: RECORDED_REJECTION, protocolVersion: 2 } });
   });
 
   it("prefers the journal record over the capture runtime's tombstone", async () => {
     const { handle, attemptOne, attemptTwo } = await stagedStandalone();
     await handle.appendEvent(rejectionEvent(handle, attemptOne, RECORDED_REJECTION));
     value(await handle.rejectCapture(attemptOne, "no-final-payload: result carried no final text payload"));
-    const observed = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, schemaVersion: 3 });
+    const observed = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, protocolVersion:3 });
     expect(observed).toEqual({ ok: true, value: {
-      kind: "standalone-retry", diagnostic: RECORDED_REJECTION, schemaVersion: 3,
+      kind: "standalone-retry", diagnostic: RECORDED_REJECTION, protocolVersion: 3,
     } });
   });
 
@@ -253,15 +253,15 @@ describe("observeStandaloneRetry", () => {
     const { handle, attemptOne, attemptTwo } = await stagedStandalone();
     const tombstone = "no-final-payload: result carried no final text payload";
     value(await handle.rejectCapture(attemptOne, tombstone));
-    expect(await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, schemaVersion: 1 }))
-      .toEqual({ ok: true, value: { kind: "standalone-retry", diagnostic: tombstone, schemaVersion: 1 } });
+    expect(await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, protocolVersion:1 }))
+      .toEqual({ ok: true, value: { kind: "standalone-retry", diagnostic: tombstone, protocolVersion: 1 } });
   });
 
   it("refuses two rejection records for one request rather than choosing between them", async () => {
     const { handle, attemptOne, attemptTwo } = await stagedStandalone();
     await handle.appendEvent(rejectionEvent(handle, attemptOne, RECORDED_REJECTION, 0));
     await handle.appendEvent(rejectionEvent(handle, attemptOne, "a different defect", 1));
-    const observed = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, schemaVersion: 2 });
+    const observed = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, protocolVersion:2 });
     expect(observed.ok).toBe(false);
     if (observed.ok) return;
     expect(observed.error).toContain("exactly one rejection is expected");
@@ -270,7 +270,7 @@ describe("observeStandaloneRetry", () => {
   it("refuses a rejection record that carries no diagnostic", async () => {
     const { handle, attemptOne, attemptTwo } = await stagedStandalone();
     await handle.appendEvent(rejectionEvent(handle, attemptOne, "   "));
-    const observed = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, schemaVersion: 2 });
+    const observed = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, protocolVersion:2 });
     expect(observed.ok).toBe(false);
     if (observed.ok) return;
     expect(observed.error).toContain("carries no diagnostic");
@@ -278,7 +278,7 @@ describe("observeStandaloneRetry", () => {
 
   it("refuses when neither durable record exists, naming both that were read", async () => {
     const { handle, attemptOne, attemptTwo } = await stagedStandalone();
-    const observed = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, schemaVersion: 2 });
+    const observed = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, protocolVersion:2 });
     expect(observed.ok).toBe(false);
     if (observed.ok) return;
     expect(observed.error).toContain("no standalone-result-rejected journal event");
@@ -287,7 +287,7 @@ describe("observeStandaloneRetry", () => {
 
   it("refuses a request that is not a standalone reviewer retry", async () => {
     const { handle, attemptOne } = await stagedStandalone();
-    const observed = await observeStandaloneRetry({ handle, authority: attemptOne, attemptOne, schemaVersion: 2 });
+    const observed = await observeStandaloneRetry({ handle, authority: attemptOne, attemptOne, protocolVersion:2 });
     expect(observed.ok).toBe(false);
     if (observed.ok) return;
     expect(observed.error).toContain("is not a standalone reviewer retry");
@@ -388,10 +388,10 @@ describe("a fresh handle over the same run derives the same bytes", () => {
   it("the standalone retry's words survive a re-open", async () => {
     const { handle, attemptOne, attemptTwo } = await stagedStandalone();
     await handle.appendEvent(rejectionEvent(handle, attemptOne, RECORDED_REJECTION));
-    const first = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, schemaVersion: 2 });
+    const first = await observeStandaloneRetry({ handle, authority: attemptTwo, attemptOne, protocolVersion:2 });
     if (!first.ok) throw new Error(first.error);
     const reopened = value(openRegisteredRunDirectory(handle.identity.runsRoot, basename(handle.runDirectory)));
-    const second = await observeStandaloneRetry({ handle: reopened, authority: attemptTwo, attemptOne, schemaVersion: 2 });
+    const second = await observeStandaloneRetry({ handle: reopened, authority: attemptTwo, attemptOne, protocolVersion:2 });
     if (!second.ok) throw new Error(second.error);
     expect(appendixText(EXTRACTION, second.value)).toBe(appendixText(EXTRACTION, first.value));
     // The composed words are the journal's sentence, not merely equal to a
@@ -481,13 +481,13 @@ describe("observeIssuedRetryAppendix and observeRunRetryAppendix route each lice
   });
 
   /** Both routes give `appendix` for `attemptTwo`. */
-  async function expectStandaloneAppendix(handle: RunDirHandle, attemptTwo: AgentRequestAuthority, schemaVersion: 1 | 2 | 3) {
-    const appendix = { kind: "standalone-retry", diagnostic: RECORDED_REJECTION, schemaVersion };
+  async function expectStandaloneAppendix(handle: RunDirHandle, attemptTwo: AgentRequestAuthority, protocolVersion: 1 | 3) {
+    const appendix = { kind: "standalone-retry", diagnostic: RECORDED_REJECTION, protocolVersion };
     expect(await observeRunRetryAppendix(handle, attemptTwo, "standalone-retry", issuedOf(handle))).toEqual({ ok: true, value: appendix });
     expect(await observeIssuedRetryAppendix(handle, attemptTwo, issuedOf(handle))).toEqual({ ok: true, value: { kind: "observed", appendix } });
   }
 
-  it("observes a standalone retry of a v1 lineage under its registered schema version", async () => {
+  it("observes a standalone retry of a v1 lineage under its registered protocol version", async () => {
     const repository = nativeLegacyRepository("retry-routing");
     cleanup.push(repository);
     const runsRoot = mkdtempSync(join(tmpdir(), "loom-standalone-v1-routing-"));
@@ -501,7 +501,7 @@ describe("observeIssuedRetryAppendix and observeRunRetryAppendix route each lice
     await expectStandaloneAppendix(handle, attemptTwo, 1);
   }, 60_000);
 
-  it("observes a standalone retry of a current lineage under its registered schema version", async () => {
+  it("observes a standalone retry of a current lineage under its registered protocol version", async () => {
     const { handle, attemptTwo } = await standaloneRetryUnder(STANDALONE_V3_REGISTRATION);
     await expectStandaloneAppendix(handle, attemptTwo, 3);
   });
@@ -514,9 +514,9 @@ describe("observeIssuedRetryAppendix and observeRunRetryAppendix route each lice
     expect(await observeIssuedRetryAppendix(handle, attemptTwo, withoutAttemptOne)).toEqual(refusal);
   });
 
-  it("refuses a standalone retry in a run with no standalone registration: its schema version is unknown", async () => {
+  it("refuses a standalone retry in a run with no standalone registration: its protocol version is unknown", async () => {
     const { handle, attemptTwo } = await standaloneRetryUnder(null);
     expect(await observeRunRetryAppendix(handle, attemptTwo, "standalone-retry", issuedOf(handle)))
-      .toEqual({ ok: false, error: "the run's registration is not a standalone-review program, so its retry appendix has no registered schema version" });
+      .toEqual({ ok: false, error: "the run's registration is not a standalone-review program, so its retry appendix has no registered protocol version" });
   });
 });

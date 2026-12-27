@@ -14,6 +14,7 @@ import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capt
 import { openRunDirectory } from "../../src/orchestration/run-directory-handle";
 import { ORCHESTRATION_RUNS_SUFFIX, readSessionRunBindings } from "../../src/orchestration/session-run-bindings";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { standalonePayload } from "../fixtures/cited-review";
 import { collectedChild } from "../fixtures/collected-child";
 import { git } from "../fixtures/git-repository";
 
@@ -33,7 +34,7 @@ import { git } from "../fixtures/git-repository";
  */
 
 const cli = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
-const EMPTY_REVIEW = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+const EMPTY_REVIEW = standalonePayload();
 const ENV_KEYS = [RUNS_ROOT_ENV, RUN_DIR_ENV, "LOOM_SUBAGENT_DIR", "LOOM_STATE_PATH"] as const;
 const roots: string[] = [];
 let previousEnv: readonly (readonly [string, string | undefined])[];

@@ -14,6 +14,7 @@ import { AGENT_COMMAND_EVIDENCE } from "../../src/core/test-evidence-policy";
 import { AGENT_COMMAND_ORIGIN, type Evidence, type TestRunOrigin } from "../../src/machine/types";
 import { engineRunOrigin, engineRunPolicy } from "../fixtures/engine-run-policy";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
+import { NO_REPORTS } from "../fixtures/problem-report";
 import { specCheckFooter } from "../fixtures/spec-check-footer";
 import { parseTaskGraph } from "../../src/state-manager";
 import { resolveReviewFindings, reviewResolutionLog, type ReviewResolution } from "../../src/core/review-output";
@@ -195,7 +196,7 @@ describe("renderExactPiSettlement", () => {
     if (application.kind !== "applied") return;
     const settlement = "retry-required: test-result-missing, new-tests-not-observed, " +
       "task-byte-scope-violation (outside the declared files: .tmp-pi-leak.ts, foreign.ts)";
-    expect(renderExactPiSettlement("T1", ["prior"], { application }))
+    expect(renderExactPiSettlement("T1", ["prior"], { application: { ...application, reports: NO_REPORTS } }))
       .toEqual(outcome(["prior", `loom(pi): T1 settlement: ${settlement}`]));
     expect(application.state.tasks[0]?.failure_reason).toBe(settlement);
   });

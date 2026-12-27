@@ -32,6 +32,7 @@ import {
   settleImplementationAttempt,
   type ImplementationAttemptAuthority,
 } from "../../src/core/implementation-completion";
+import { EMPTY_EPOCH } from "../fixtures/problem-report";
 import { taskFixture, graphFixture, observedEvidence, trustedPassEvidence } from "../fixtures/task-lifecycle";
 import { deriveImplementationRetryDisposition } from "../../src/core/implementation-retry";
 import { capturedSpecCheck } from "../../src/core/spec-check";
@@ -287,6 +288,7 @@ describe("modern implementation attempt registration", () => {
         second.authorities[0]!,
         infrastructureAt.value,
         environmentFault("agent-process-failed", "temporary model transport failure"),
+        EMPTY_EPOCH,
       );
       if (applied.kind === "error") throw new Error(JSON.stringify(applied.error));
       return applied.state;

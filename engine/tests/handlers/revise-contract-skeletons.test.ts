@@ -347,6 +347,7 @@ describe("revisionOutcomeMessage", () => {
     expect(revisionOutcomeMessage({
       contract: "CT-1",
       revision: { revision: 2, reason: "r", previous: [], paths: [], revalidatedTaskIds: [] } as never,
+      settledClaimantIds: [],
       refreshed: [],
       staleSkeletons: [],
       bindingProblems: [],
@@ -358,6 +359,7 @@ describe("revisionOutcomeMessage", () => {
     const message = revisionOutcomeMessage({
       contract: "CT-1",
       revision: { revision: 1, reason: "r", previous: [], paths: [], revalidatedTaskIds: ["T4"] } as never,
+      settledClaimantIds: [],
       refreshed: [PATHS.tsQuotes],
       staleSkeletons: [PATHS.tsPricing],
       bindingProblems: [{ kind: "missing-alias", alias: "ParseOrderFn", path: PATHS.tsPricing, typesFile: TS_CONTRACT.types }],

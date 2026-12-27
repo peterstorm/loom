@@ -37,6 +37,7 @@ import {
   parseRegisteredSecurityVerificationProgram,
   parseSecurityVerificationStart,
   parseVerificationResult,
+  parseBriefAudit,
   parseVerificationResultWire,
   planVerificationStart,
   recordedVerifierSlot,
@@ -589,5 +590,14 @@ describe("capture attestations", () => {
     expect(parseCaptureAttestation(name, bytes.replace("\"digest\":\"c", "\"digest\":\"Z")).ok).toBe(false);
     expect(parseCaptureAttestation(name, `${JSON.stringify({ ...attestation, extra: 1 })}\n`).ok).toBe(false);
     fc.assert(fc.property(fc.string(), (text) => { expect(parseCaptureAttestation(name, text).ok).toBe(text === bytes); }));
+  });
+});
+
+describe("the audited source a brief names", () => {
+  it("is read back from the section's text, and never guessed", () => {
+    expect(parseBriefAudit(JSON.stringify({ schemaVersion: 1, audit: { runId: "r", target: "/repo", commit: "c" } }))).toEqual({ ok: true, value: { target: "/repo", commit: "c" } });
+    for (const text of ["", "{", "[]", "{}", '{"audit":{}}', '{"audit":{"target":"/repo"}}', '{"audit":{"target":"","commit":"c"}}']) {
+      expect(parseBriefAudit(text).ok).toBe(false);
+    }
   });
 });

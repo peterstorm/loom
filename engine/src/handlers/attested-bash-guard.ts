@@ -9,7 +9,7 @@
  * observes the rest: the attempt's code root, found from the TaskGraph the mode
  * was read from, which places the scope (`placeAttestedScope`), the authority context
  * the subagent authority guard judges every command in, and whether the
- * command is the bare engine test run. The decision is the pure
+ * command is a bare engine test run or Problem Report. The decision is the pure
  * `attestedBashRefusal`.
  *
  * Fail closed, as the edit guard does: a caller whose binding is pending or
@@ -26,7 +26,7 @@ import {
 } from "../core/attestation-writes";
 import { unboundBindingRefusal, type CallerAttempt } from "../core/block-direct-edits";
 import type { SubagentAuthorityContext } from "../core/subagent-authority";
-import { isEngineTestRunCommand } from "../machine/extract-evidence";
+import { isEngineTestRunCommand, isProblemReportCommand } from "../machine/extract-evidence";
 
 /**
  * What the shell observes, as ports a test replaces. The authority context
@@ -66,8 +66,9 @@ export function attestedBashBlock(
   const scope = placeAttestedScope(mode.scope, root.root, ports.spellings);
   if (!scope.ok) return unobservableWriteModeRefusal(taskId, `the scope cannot be placed: ${scope.error}`, "the command");
   const callCwd = typeof cwd === "string" ? cwd : root.root;
-  const parsed: AttestedBashCommand = isEngineTestRunCommand(command, (word) => ports.isEngineCli(callCwd, word))
-    ? { kind: "engine-test-run" }
+  const isEngineCli = (word: string): boolean => ports.isEngineCli(callCwd, word);
+  const parsed: AttestedBashCommand = isEngineTestRunCommand(command, isEngineCli) || isProblemReportCommand(command, isEngineCli)
+    ? { kind: "engine-helper" }
     : { kind: "shell", text: command };
   return attestedBashRefusal(taskId, parsed, ports.authorityContext(cwd), scope.value);
 }

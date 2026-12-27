@@ -354,6 +354,90 @@ describe("accepted Wave completion receipt parsing", () => {
   });
 });
 
+describe("a check no receipt may record", () => {
+  const REPORT = requiredFilePolicy().path;
+  const suite = () => authorityFor([lintCheck, projectCheck("project:a"), projectCheck("project:b"), projectCheck("project:test", "required")]);
+  const green = { kind: "observed", exitCode: 0, timedOut: false, signal: null };
+  const produced = { kind: "produced", path: REPORT, digest: digest("d"), byteLength: 1_024 };
+  const spawnFailed = { kind: "spawn-failed", message: "ENOENT" };
+  const unreadable = { kind: "unreadable", path: REPORT, message: "EACCES" };
+  /** `checks` with the outcome of each named one replaced. */
+  const withOutcomes = (checks: readonly CompletionCheckResult[], outcomes: Readonly<Record<string, object>>) =>
+    checks.map((check) => ({ ...check, outcome: outcomes[check.checkId] ?? check.outcome }));
+  const evaluateWith = (outcomes: Readonly<Record<string, object>>) =>
+    evaluateAsRecorded(suite(), passingResult(suite(), withOutcomes(acceptedReceiptFor(suite()).checks, outcomes)));
+  const receiptErrors = (checks: readonly unknown[]) => {
+    const parsed = parseAcceptedWaveCompletionReceipt({ ...acceptedReceiptFor(suite()), checks });
+    return parsed.ok ? [] : parsed.error.errors;
+  };
+  const NOT_SUCCESSFUL = "acceptedReceipt.checks check project:test is not a successful completion result";
+  const NOT_OBSERVED = "acceptedReceipt.checks check project:test must have an observed successful outcome";
+
+  it.each<[string, object, "semantic" | "infrastructure", object, string]>([
+    ["ran out of time", { ...green, timedOut: true, report: produced }, "infrastructure", { kind: "timed-out", timeoutMs: 60_000 }, NOT_SUCCESSFUL],
+    ["ran out of time, and ended by the kill without a report",
+      { ...green, exitCode: 9, timedOut: true, signal: "SIGTERM", report: { kind: "missing", path: REPORT } }, "infrastructure",
+      { kind: "timed-out", timeoutMs: 60_000 }, NOT_SUCCESSFUL],
+    ["was killed", { ...green, exitCode: null, signal: "SIGKILL", report: produced }, "semantic", { kind: "signal-termination", signal: "SIGKILL" }, NOT_SUCCESSFUL],
+    ["exited non-zero", { ...green, exitCode: 2, report: produced }, "semantic", { kind: "non-zero-exit", exitCode: 2 }, NOT_SUCCESSFUL],
+    ["left no report", { ...green, report: { kind: "missing", path: REPORT } }, "semantic", { kind: "missing-report", path: REPORT }, NOT_SUCCESSFUL],
+    ["did not start", spawnFailed, "infrastructure", spawnFailed, NOT_OBSERVED],
+    ["has no known end", { ...green, exitCode: null, report: produced }, "infrastructure", { kind: "incomplete-process-observation" }, NOT_SUCCESSFUL],
+    ["left an unreadable report", { ...green, report: unreadable }, "infrastructure",
+      { kind: "report-unreadable", path: REPORT, message: "EACCES" }, NOT_SUCCESSFUL],
+  ])("is one that %s: the evaluator rejects it, and the receipt parser refuses it", (_label, outcome, cause, failure, error) => {
+    const outcomes = { "project:test": outcome };
+    const evaluated = evaluateWith(outcomes);
+    if (evaluated.kind !== "rejected") throw new Error("the suite was accepted");
+    expect(evaluated.cause).toBe(cause);
+    expect(rejectionFailures(evaluated)).toEqual({ authority: [], infrastructure: [], semantic: [], [cause]: [{ checkId: "project:test", ...failure }] });
+    expect(receiptErrors(withOutcomes(acceptedReceiptFor(suite()).checks, outcomes))).toEqual([error]);
+  });
+
+  const failed = { ...green, exitCode: 1, report: { kind: "not-required" } };
+  const killed = { ...failed, signal: "SIGTERM" };
+  const DECIDED = [
+    { kind: "non-zero-exit", checkId: FULL_TIER_LINT_CHECK_ID_TEXT, exitCode: 1 },
+    { kind: "signal-termination", checkId: "project:b", signal: "SIGTERM" },
+    { kind: "non-zero-exit", checkId: "project:b", exitCode: 1 },
+  ];
+  it("lists every decided failure in check order", () => {
+    expect(evaluateWith({ [FULL_TIER_LINT_CHECK_ID_TEXT]: failed, "project:b": killed })).toEqual({
+      kind: "rejected", cause: "semantic", semanticFailures: DECIDED, ownerUndecided: null, suspects: [],
+    });
+  });
+  it("lets the checks that could not be observed decide the cause, and keeps the decided failures beside them", () => {
+    const outcomes = { [FULL_TIER_LINT_CHECK_ID_TEXT]: failed, "project:a": spawnFailed, "project:b": killed, "project:test": { ...green, report: unreadable } };
+    expect(evaluateWith(outcomes)).toEqual({
+      kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures: DECIDED, acceptance: "judged", suspects: [],
+      infrastructureFailures: [
+        { kind: "spawn-failed", checkId: "project:a", message: "ENOENT" },
+        { kind: "report-unreadable", checkId: "project:test", path: REPORT, message: "EACCES" },
+      ],
+    });
+  });
+
+  it("is refused by the receipt parser for its scope, whatever its outcome, and beside the faults of the roster", () => {
+    const { checks } = acceptedReceiptFor(suite());
+    const WRONG_SCOPE = "acceptedReceipt.checks check project:test must have wave scope";
+    const taskScoped = (outcomes: Readonly<Record<string, object>> = {}) =>
+      withOutcomes(checks, outcomes).map((check) => check.checkId === "project:test" ? { ...check, scope: "task" } : check);
+    expect(receiptErrors(taskScoped())).toEqual([WRONG_SCOPE]);
+    expect(receiptErrors(taskScoped({ "project:test": { ...green, exitCode: 1, report: produced } }))).toEqual([WRONG_SCOPE, NOT_SUCCESSFUL]);
+    expect(receiptErrors(taskScoped({ "project:test": spawnFailed }))).toEqual([WRONG_SCOPE, NOT_OBSERVED]);
+    const [, ...withoutLint] = taskScoped();
+    expect(receiptErrors([...withoutLint, checks[1]])).toEqual([
+      WRONG_SCOPE,
+      "acceptedReceipt.checks repeats check ids: project:a",
+      "acceptedReceipt.checks must contain the reserved loom:full-tier-lint check",
+    ]);
+    expect(receiptErrors([])).toEqual([
+      "acceptedReceipt.checks must be non-empty",
+      "acceptedReceipt.checks must contain the reserved loom:full-tier-lint check",
+    ]);
+  });
+});
+
 describe("canonical exact Wave suite authority", () => {
   it("accepts every exact roster permutation with identical ordering and digest", () => {
     fc.assert(fc.property(uniqueCheckIds, fc.integer(), (ids, seed) => {
@@ -407,6 +491,12 @@ describe("canonical exact Wave suite authority", () => {
       authorityDigest: digest("a"), manifestDigest: digest("b"), workspaceDigest: digest("c"),
       checks: [lintCheck, lintCheck],
     }).ok).toBe(false);
+  });
+
+  it("names each repeated check id once, in check-id order", () => {
+    const [a, b] = [projectCheck("project:a"), projectCheck("project:b")];
+    const parsed = completionSuiteDigest([b, lintCheck, b, a, b, a]);
+    expect(parsed.ok ? [] : parsed.error.errors).toEqual(["checks repeats check ids: project:a, project:b"]);
   });
 
   it("rehydrates only when the canonical suite digest still matches", () => {
@@ -495,7 +585,7 @@ describe("pure completion-suite evaluator properties", () => {
     );
   });
 
-  it("rejects timeout even when the observed process later exits zero", () => {
+  it("refuses a result in which a check without a time limit ran out of time", () => {
     const authority = authorityFor([lintCheck]);
     const result = passingResult(authority, [{
       checkId: authority.checks[0].checkId,
@@ -505,14 +595,10 @@ describe("pure completion-suite evaluator properties", () => {
         report: { kind: "not-required" },
       },
     }]);
-    const evaluated = evaluateAsRecorded(authority, result);
-    expect(evaluated.kind).toBe("rejected");
-    if (evaluated.kind === "rejected") {
-      const failures = rejectionFailures(evaluated);
-      expect(failures.authority).toEqual([]);
-      expect(failures.infrastructure).toEqual([]);
-      expect(failures.semantic.map((failure) => failure.kind)).toContain("timed-out");
-    }
+    expect(evaluateAsRecorded(authority, result)).toEqual({
+      kind: "rejected", cause: "authority",
+      authorityFailures: [{ kind: "timeout-without-limit", checkId: FULL_TIER_LINT_CHECK_ID_TEXT }],
+    });
   });
 
   it("classifies spawn failure only as infrastructure", () => {
@@ -620,7 +706,7 @@ describe("pure completion-suite evaluator properties", () => {
     }
   });
 
-  it("retains orthogonal timeout, signal, exit, and report failures", () => {
+  it("retains orthogonal signal, exit, and report failures", () => {
     const authority = authorityFor([lintCheck, projectCheck("project:test", "required")]);
     const checks = (passingResult(authority) as { checks: readonly CompletionCheckResult[] }).checks.map((check) =>
       check.checkId === "project:test"
@@ -629,7 +715,7 @@ describe("pure completion-suite evaluator properties", () => {
             outcome: {
               kind: "observed" as const,
               exitCode: 9,
-              timedOut: true,
+              timedOut: false,
               signal: "SIGTERM" as const,
               report: { kind: "missing" as const, path: ".loom/completion-reports/completion.json" },
             },
@@ -639,7 +725,7 @@ describe("pure completion-suite evaluator properties", () => {
     expect(evaluated.kind).toBe("rejected");
     if (evaluated.kind === "rejected") {
       expect(rejectionFailures(evaluated).semantic.map((failure) => failure.kind)).toEqual([
-        "timed-out", "signal-termination", "non-zero-exit", "missing-report",
+        "signal-termination", "non-zero-exit", "missing-report",
       ]);
     }
   });

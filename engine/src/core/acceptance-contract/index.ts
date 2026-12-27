@@ -79,6 +79,7 @@ export {
   observeAcceptanceFacts,
   owesAcceptance,
   recordedAcceptanceVerdict,
+  suspectReports,
   renderAcceptanceFailure,
   testcaseAcceptanceFile,
   unprojectableFacts,
@@ -87,6 +88,7 @@ export {
   type AcceptanceObservation,
   type AcceptanceReportFacts,
   type FailedReportTestcase,
+  type RecordedAcceptanceVerdict,
   type ReportTestcaseClass,
 } from "./gate";
 export {

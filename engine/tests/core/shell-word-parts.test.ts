@@ -25,7 +25,6 @@ import {
   type LeadingDotPolicy,
 } from "../../src/core/shell-match-views";
 import { scanSubstitutions, substitutionOutput } from "../../src/core/shell-substitution";
-import { read } from "../fixtures/read-text";
 import {
   displayFields,
   displayText,
@@ -169,7 +168,7 @@ describe("word parts codec", () => {
     const text = tagText(tag);
     expect(shellWords(`cat a${text}b c`)).toEqual(["cat", `a${text}b`, "c"]);
     expect(shellWords(`cat "${text}"`)).toEqual(["cat", `"${text}"`]);
-    expect(pipeChains(read(`cat a${text}b > x${text} && ls`))).toEqual([[`cat a${text}b > x${text}`], ["ls"]]);
+    expect(pipeChains(`cat a${text}b > x${text} && ls`)).toEqual([[`cat a${text}b > x${text}`], ["ls"]]);
     expect(/[\s|&;<>()$`\\"'*?[\]{}~#=!]/.test(text)).toBe(false);
   });
 });
@@ -484,7 +483,7 @@ describe("substitutionOutput", () => {
   ])("stands %s as its part", (_label, expected) => {
     const body = expected.kind === "known-word" ? "hello" : "--output=x";
     const seen: WordPart[] = [];
-    scanSubstitutions(read(`gh pr create --body "$(cat <<'EOF'\n${body}\nEOF\n)"`), (_body, context) => {
+    scanSubstitutions(`gh pr create --body "$(cat <<'EOF'\n${body}\nEOF\n)"`, (_body, context) => {
       seen.push(substitutionOutput(context));
       return [];
     });
@@ -493,7 +492,7 @@ describe("substitutionOutput", () => {
 
   it("stands every other substitution as the opaque part", () => {
     const seen: WordPart[] = [];
-    scanSubstitutions(read("a $(b) `c` <(d) \"$(cat <<'E'\nx\nE\n)\"/y"), (_body, context) => {
+    scanSubstitutions("a $(b) `c` <(d) \"$(cat <<'E'\nx\nE\n)\"/y", (_body, context) => {
       seen.push(substitutionOutput(context));
       return [];
     });

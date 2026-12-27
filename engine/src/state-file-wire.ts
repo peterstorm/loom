@@ -129,16 +129,16 @@ import {
   type ReopenScopeKind,
   reopenProofScopeReopening,
   reopenScopeKind,
-  reopeningNeedsOf,
+  RESCOPE_NEEDS,
   type ReopenProofScope,
-  type RescopedReopenNeeds,
+  type RecordedReopenNeeds,
 } from "./core/reopen-scope";
-import { scopeGrantsOf, unpairedScopeGrant } from "./core/reopen-scope-standing";
+import { latestScopeOf, unpairedScopeGrant } from "./core/reopen-scope-standing";
 import { reopenedFindingName } from "./core/reopening-findings";
 import { parseDispositionCount } from "./core/disposition-count";
 import { classifyTaskFiles } from "./core/test-file-classification";
 import { parseDeclaredArtifactBaseline, type DeclaredArtifactBaseline } from "./core/artifact-baseline";
-import { parseStoredReshapedTypes } from "./core/type-reshapes";
+import { parseStoredReshapes } from "./core/type-reshapes";
 import { declaredAsGone, declaredDeletions, parseStoredDeletedFiles } from "./core/declared-deletions";
 import { parseStoredMayChangeFiles } from "./core/may-change-files";
 import {
@@ -169,6 +169,16 @@ import {
 import { retroRecordEntry, retroScopeKnown } from "./core/retro-record";
 import { parsePhaseArtifactRelocation } from "./core/phase-artifact-relocation";
 import { parseAdvisoryDispositions } from "./core/advisory-disposition-wire";
+import {
+  parseProblemReportAnswer,
+  parseProblemReportHandover,
+  parseProblemReportRecord,
+  unfixedRepeatError,
+  type ProblemReportAnswer,
+  type ProblemReportHandover,
+  type ProblemReportRecord,
+} from "./core/problem-report-record";
+import { strandedReportError } from "./core/problem-report-holds";
 import { dependencyCycles } from "./core/task-dependencies";
 import {
   amendmentHistoryError,
@@ -181,6 +191,7 @@ import {
   DISTILL_PASS,
   isDistillVerificationPolicy,
   parseTaskVerificationPolicy,
+  parseVerificationPolicy,
   serializeVerificationPolicy,
   type ParsedTaskVerificationPolicy,
   type VerificationPolicy,
@@ -190,9 +201,11 @@ import { declaredTaskFiles, taskArtifactScope } from "./core/task-artifact-expec
 import { MAX_TASK_REOPENING_REASON_LENGTH, sweptDistillTaskIdsOf } from "./core/task-reopening";
 import { reopenedTaskIds, type ReopenedTaskIdsRefusal } from "./core/task-revalidation";
 import {
+  acceptedRosterConflict,
   isProtectedVerificationPath,
   parseAcceptedWaveCompletionReceipt,
   type AcceptedWaveCompletionReceipt,
+  type AuthorizedWaveCompletionSuite,
 } from "./core/completion-suite";
 import {
   canonicalArtifactBaselineDigest,
@@ -212,7 +225,6 @@ import {
 } from "./core/implementation-retry";
 import { parseTaskId, type TaskId } from "./core/task-id";
 import {
-  authorizeWaveCompletionSuite,
   parseFrozenVerificationManifest,
   type FrozenVerificationManifest,
 } from "./core/verification-manifest";
@@ -228,12 +240,10 @@ import {
   type AcceptanceContract,
   type ContractWriterProblem,
 } from "./core/acceptance-contract";
-import {
-  ownerCheckAuthorityOf,
-  parseOwnerObligations,
-  waveOwnerDuty,
-  type OwnerCheckAuthority,
-} from "./core/owner-verification/obligations";
+import { parseOwnerObligations } from "./core/owner-verification/obligations";
+import { authorizeGraphCompletionSuite, type SuiteAuthorityFields } from "./core/owner-verification/suite-authority";
+import { parseCompletionCheckPasses } from "./core/completion-check-passes";
+import { parseCompletionTimeLimitRaise, type CompletionTimeLimitRaise } from "./core/completion-time-limits";
 import { aliasClassClashes, aliasCollisions, parseContractId, parseIdentifier } from "./core/skeleton/bindings";
 import { skeletonLanguageOf } from "./core/skeleton/language";
 import type {
@@ -1269,7 +1279,7 @@ function parseTaskReopeningAudit(
 ): ParseResult<TaskReopeningAudit> {
   if (!isRecord(raw)) return parseErr(`${label} must be an object`);
   const record = raw as Record<string, unknown>;
-  const fieldsError = exactFieldsError(record, TASK_REOPENING_AUDIT_FIELDS, [SWEPT_DISTILL_TASK_IDS_FIELD, "needs", "findings", "dispositionsSeen"], label);
+  const fieldsError = exactFieldsError(record, TASK_REOPENING_AUDIT_FIELDS, [SWEPT_DISTILL_TASK_IDS_FIELD, "needs", "findings", "dispositionsSeen", "specCheckCritical"], label);
   if (fieldsError !== null) return parseErr(fieldsError);
   if (record.schemaVersion !== 1 || record.kind !== "implemented-tasks-reopened") {
     return parseErr(`${label} has invalid schema or kind`);
@@ -1298,6 +1308,8 @@ function parseTaskReopeningAudit(
   }
   const grounds = parseReopeningGrounds(record, label, reopenedIds.value);
   if (!grounds.ok) return grounds;
+  const { specCheckCritical } = record;
+  if (specCheckCritical !== undefined && specCheckCritical !== true) return parseErr(`${label}.specCheckCritical must be true when present`);
   return parseOk(Object.freeze({
     schemaVersion: 1,
     kind: "implemented-tasks-reopened",
@@ -1307,6 +1319,7 @@ function parseTaskReopeningAudit(
     abandonedRunId: abandonedRunId === null ? null : abandonedRunId.value,
     ...(needs === undefined ? {} : { needs }),
     ...grounds.value,
+    ...(specCheckCritical === true ? { specCheckCritical } : {}),
   }));
 }
 
@@ -1330,15 +1343,18 @@ function parseTaskReopeningHistory(
 const PENDING_REOPENING_RESCOPE_FIELDS = ["schemaVersion", "kind", "wave", "taskId", "reopening", "needs", "reason"] as const;
 
 /**
- * One re-scope of a pending reopening to comments only (ADR-0149) or to a
- * refactor (ADR-0151): exact fields, a Task of its Wave, and a `reopening`
- * position whose audit is a reopening of that Wave that named the Task. A
- * re-scope grants the Task a scope; a grant after the first of its reopening
- * (a scoped reopening's own needs count as its first) replaces a scope that
- * ended, and a granted scope ends with the Task pending only by an
- * escalation of that reopening's own lineage, so each re-grant pairs with
- * one (`unpairedScopeGrant`, the rule `rescope-reopening` applies, ADR-0159).
- * The operation answers a repeat whose scope is in force without writing.
+ * One re-scope of a pending reopening to comments only (ADR-0149), to a
+ * refactor (ADR-0151) or to a full re-implementation (ADR-0189): exact fields,
+ * a Task of its Wave, and a `reopening` position whose audit is a reopening of
+ * that Wave that named the Task. A narrowing grants the Task a scope (a scoped
+ * reopening's own needs count as its first). A widening grants none and ends
+ * the grant directly before it, so there must be one. A grant that directly
+ * follows another replaces a scope that ended, and unless it was widened a
+ * granted scope ends with the Task pending only by an escalation of that
+ * reopening's own lineage, so each such re-grant pairs with one
+ * (`unpairedScopeGrant`, the rule `rescope-reopening` applies, ADR-0159).
+ * The operation answers a repeat of the latest re-scope, while what it did
+ * still stands, without writing.
  */
 function parsePendingReopeningRescope(
   raw: unknown,
@@ -1352,8 +1368,8 @@ function parsePendingReopeningRescope(
   const fieldsError = exactFieldsError(record, PENDING_REOPENING_RESCOPE_FIELDS, [], label);
   if (fieldsError !== null) return parseErr(fieldsError);
   if (record.schemaVersion !== 1 || record.kind !== "pending-reopening-rescoped") return parseErr(`${label} has invalid schema or kind`);
-  const needs = record.needs;
-  if (needs !== "comments" && needs !== "refactor") return parseErr(`${label}.needs must be "comments" or "refactor"`);
+  const needs = RESCOPE_NEEDS.find((known) => known === record.needs);
+  if (needs === undefined) return parseErr(`${label}.needs must be "implementation", "comments" or "refactor"`);
   const wave = parseIntegerBound(record.wave, `${label}.wave`, 1, "an integer >= 1 within the safe-integer range");
   if (!wave.ok) return parseErr(wave.error);
   const taskId = parseTaskIdAt(record.taskId, `${label}.taskId`);
@@ -1370,6 +1386,9 @@ function parsePendingReopeningRescope(
   }
   const reason = parseBoundedReason(record.reason, label);
   if (!reason.ok) return reason;
+  if (needs === "implementation" && latestScopeOf(audit, reopening.value, taskId.value, earlier).kind !== "granted") {
+    return parseErr(`${label} widens ${taskId.value}'s reopening ${reopening.value}, which had granted it no scope to end`);
+  }
   const parsed: PendingReopeningRescopeAudit = Object.freeze({
     schemaVersion: 1,
     kind: "pending-reopening-rescoped",
@@ -2115,6 +2134,7 @@ const STORED_TASK_FIELDS: Readonly<Partial<Record<string, true>>> = Object.freez
   artifact_baseline_recovered_from: true, recovered_artifact_writes: true, start_sha: true, failure_reason: true,
   retry_count: true, implementation_retry_protocol: true, implementation_retry_history_start: true,
   implementation_retry_predecessor_receipt_id: true, implementation_attestation: true, reopen_scope: true,
+  attestation_replaced_policy: true,
   reopen_baseline: true, implementation_attempt_history: true, skeleton_outcomes: true, status: true, proof: true,
   revalidation_required: true,
 } as const satisfies { readonly [Field in keyof Task]-?: true });
@@ -2177,7 +2197,7 @@ function parseStoredString(raw: unknown, field: string, label: string): ParseRes
     : parseErr(`${label}: ${field} must be a string when present, got ${JSON.stringify(raw)}`);
 }
 
-/** A stored Task's names, Wave, dependencies and files, with its Declared Deletions, May-Change Files and Type Reshapes. */
+/** A stored Task's names, Wave, dependencies and files, with its Declared Deletions, May-Change Files and Reshapes. */
 type StoredTaskShape = Pick<Task,
   "description" | "agent" | "wave" | "depends_on" | "file_list" | "deleted_files" | "may_change_files" | "reshaped_types" | "files_modified">;
 
@@ -2201,7 +2221,7 @@ function parseStoredTaskShape(t: Readonly<Record<string, unknown>>, label: strin
   if (!deletedFiles.ok) return parseErr(deletedFiles.error);
   const mayChange = parseStoredMayChangeFiles(t.may_change_files, label, { fileList: fileList.value ?? [], deleted: deletedFiles.value ?? [] });
   if (!mayChange.ok) return parseErr(mayChange.error);
-  const reshapes = parseStoredReshapedTypes(t.reshaped_types, fileList.value ?? [], label);
+  const reshapes = parseStoredReshapes(t.reshaped_types, fileList.value ?? [], label);
   if (!reshapes.ok) return parseErr(reshapes.error);
   if (filesModified !== undefined && !isStringArray(filesModified)) {
     return parseErr(`${label}: files_modified must be an array of strings when present`);
@@ -2941,8 +2961,8 @@ function settledReopenScope(
  * swept Distill Task) and backs the scope (a tests-only scope a `needs:
  * "tests"` audit; a comments-only or refactor one an audit that recorded its
  * needs, or one that `reopening_rescope_history` re-scoped to that needs
- * for this Task, ADR-0159), and its
- * file lists are exactly the frozen Test-File Classification of the Task's
+ * for this Task, ADR-0159), no later re-scope of that reopening replaced or
+ * widened it (ADR-0189), and its file lists are exactly the frozen Test-File Classification of the Task's
  * `file_list`. The first violation, or null.
  */
 function reopenScopeLinkError(
@@ -2990,20 +3010,24 @@ function scopeLinkError(
   rescopes: readonly PendingReopeningRescopeAudit[],
   manifest: FrozenVerificationManifest | undefined,
 ): string | null {
-  if (claimed.testsOnly !== undefined) return testsOnlyLinkError(parsed, claimed.testsOnly, audit, manifest);
+  if (latestScopeOf(audit, reopenProofScopeReopening(claimed), parsed.id, rescopes).kind === "widened") {
+    return " names a reopening that was widened to a full re-implementation for this Task, which ended the scope";
+  }
+  if (claimed.testsOnly !== undefined) return testsOnlyLinkError(parsed, claimed.testsOnly, audit, rescopes, manifest);
   if (claimed.commentsOnly !== undefined) return commentsOnlyLinkError(parsed, claimed.commentsOnly, audit, rescopes, manifest);
   return refactorLinkError(parsed, claimed.refactor, audit, rescopes, manifest);
 }
 
-/** Whether a reopening backs a scope that needs `needs`: it recorded those needs, or it was re-scoped to them for this Task (ADR-0159). */
+/** Whether a reopening backs a scope that needs `needs`: the last scope it gave this Task, by its own needs or a re-scope (ADR-0159), is that one. */
 function backsScope(
   audit: TaskReopeningAudit,
-  needs: RescopedReopenNeeds,
+  needs: RecordedReopenNeeds,
   reopening: number,
   taskId: string,
   rescopes: readonly PendingReopeningRescopeAudit[],
 ): boolean {
-  return scopeGrantsOf(audit, reopening, taskId, rescopes).includes(needs);
+  const latest = latestScopeOf(audit, reopening, taskId, rescopes);
+  return latest.kind === "granted" && latest.needs === needs;
 }
 
 /** A refactor scope's backing and classification check (ADR-0151), as a suffix of its label, or null. */
@@ -3028,9 +3052,10 @@ function testsOnlyLinkError(
   parsed: ParsedTask,
   claimed: TestsOnlyScope,
   audit: TaskReopeningAudit,
+  rescopes: readonly PendingReopeningRescopeAudit[],
   manifest: FrozenVerificationManifest | undefined,
 ): string | null {
-  if (reopeningNeedsOf(audit) !== "tests") return ` names a reopening that did not record needs "tests"`;
+  if (!backsScope(audit, "tests", claimed.reopening, parsed.id, rescopes)) return ` names a reopening that did not record needs "tests"`;
   const frozen = classifyTestsOnlyScope(parsed.file_list ?? [], manifest, claimed.reopening, declaredAsGone(parsed));
   return frozen.ok && canonicalStructuralEquals(frozen.value, claimed)
     ? null
@@ -3161,8 +3186,30 @@ const isTaskStatus = (raw: unknown): raw is TaskStatus => (TASK_STATUSES as read
 
 /** The policy, attestation and review-state fields a stored Task's status is proven beside. */
 type StoredStatusFields = Partial<Pick<Task,
-  "verification_policy" | "new_tests_required" | "implementation_attestation" | "review_status" | "review_generation"
+  | "verification_policy" | "new_tests_required" | "implementation_attestation" | "attestation_replaced_policy"
+  | "review_status" | "review_generation"
 >>;
+
+/**
+ * The policy `attest` replaced (ADR-0188), or undefined on a Task armed before
+ * it was recorded. It belongs to attestation mode, and is a policy the Task
+ * could carry itself: never the Distill Task's engine-only one.
+ */
+function parseReplacedPolicy(
+  t: Readonly<Record<string, unknown>>,
+  label: string,
+): ParseResult<Task["attestation_replaced_policy"]> {
+  const raw = t.attestation_replaced_policy;
+  if (raw === undefined) return parseOk(undefined);
+  if (t.implementation_attestation !== true) {
+    return parseErr(`${label}: attestation_replaced_policy belongs to attestation mode and cannot stand without implementation_attestation`);
+  }
+  const replaced = toParseResult(parseVerificationPolicy(raw, `${label}: attestation_replaced_policy`));
+  if (!replaced.ok) return replaced;
+  return claimsDistillPassWaiver(replaced.value)
+    ? parseErr(`${label}: attestation_replaced_policy carries ${DISTILL_PASS}, which belongs to a Distill Task alone`)
+    : parseOk(serializeVerificationPolicy(replaced.value));
+}
 
 /** Status, verification policy, attestation, review status/generation/run and revalidation, each proven alone. */
 function parseStoredTaskStatus(
@@ -3181,6 +3228,8 @@ function parseStoredTaskStatus(
   if (attestation === true && newTests.kind !== "waived") {
     return parseErr(`${label}: attestation mode requires a verification policy that waives new tests — the dispatched child must not author new work`);
   }
+  const replaced = parseReplacedPolicy(t, label);
+  if (!replaced.ok) return replaced;
   const reviewState = parseStoredReviewState(t, label);
   if (!reviewState.ok) return reviewState;
   if (t.revalidation_required !== undefined && t.revalidation_required !== true) {
@@ -3200,6 +3249,7 @@ function parseStoredTaskStatus(
         : {}),
       ...present("new_tests_required", legacyNewTests),
       ...(attestation === true ? { implementation_attestation: true as const } : {}),
+      ...present("attestation_replaced_policy", replaced.value),
       ...reviewState.value,
     },
   });
@@ -3805,8 +3855,10 @@ function parseTaskGraphWaveGates(obj: Record<string, unknown>): ParseResult<Read
   return parseOk(Object.fromEntries(parsed));
 }
 
-/** The Wave Gate authority's wire fields: registrations, review epoch and the active Wave's completion suite. */
-type TaskGraphAuthority = Pick<TaskGraph, "active_wave_gate" | "wave_gate_history" | "wave_review_epoch" | "active_wave_completion_suite">;
+/** The Wave Gate authority's wire fields: registrations, review epoch, the active Wave's completion suite, and the
+ *  completion checks' recorded passes, which outlive a run (ADR-0194). */
+type TaskGraphAuthority = Pick<TaskGraph,
+  "active_wave_gate" | "wave_gate_history" | "wave_review_epoch" | "active_wave_completion_suite" | "completion_check_passes">;
 
 function parseVerificationManifestField(raw: unknown): ParseResult<FrozenVerificationManifest | undefined> {
   if (raw === undefined) return parseOk(undefined);
@@ -3867,18 +3919,26 @@ function parseEngineRevisionField(raw: unknown): ParseResult<EngineRevisionPin |
   }));
 }
 
+/** The frozen Verification Manifest, what is parsed against it, and the engine revision pin. */
+type FrozenVerificationFields = Pick<TaskGraph, "verification_manifest" | "completion_time_limits" | "test_evidence" | "engine_revision">;
+
 /**
  * What a graph froze before its Tasks are proven: the Verification Manifest,
- * the test-evidence mode bound to it (loom#198; parsed against the manifest it
- * names, so a graph never loads a mode its own manifest cannot run), and the
+ * the raises of its checks' time limits (ADR-0200) and the test-evidence mode
+ * bound to it (loom#198), both parsed against that manifest, so a graph never
+ * loads a raise of a check it does not have or a mode it cannot run, and the
  * Acceptance Contracts' shape.
  */
 function parseFrozenVerificationFields(obj: Record<string, unknown>): ParseResult<Readonly<{
-  fields: Pick<TaskGraph, "verification_manifest" | "test_evidence" | "engine_revision">;
+  fields: FrozenVerificationFields;
   contractShapes: readonly AcceptanceContract[] | undefined;
 }>> {
   const verificationManifest = parseVerificationManifestField(obj.verification_manifest);
   if (!verificationManifest.ok) return verificationManifest;
+  const checks = verificationManifest.value?.projectChecks ?? [];
+  const timeLimits = parseOptionalLog<CompletionTimeLimitRaise>(obj.completion_time_limits, "completion_time_limits",
+    (entry, label, earlier) => labelled(label, parseCompletionTimeLimitRaise(entry, checks, earlier)));
+  if (!timeLimits.ok) return timeLimits;
   const testEvidence = parseTestEvidenceField(obj.test_evidence, verificationManifest.value);
   if (!testEvidence.ok) return testEvidence;
   const engineRevision = parseEngineRevisionField(obj.engine_revision);
@@ -3888,6 +3948,7 @@ function parseFrozenVerificationFields(obj: Record<string, unknown>): ParseResul
   return parseOk({
     fields: {
       ...present("verification_manifest", verificationManifest.value),
+      ...present("completion_time_limits", timeLimits.value),
       ...present("test_evidence", testEvidence.value),
       ...present("engine_revision", engineRevision.value),
     },
@@ -3895,56 +3956,30 @@ function parseFrozenVerificationFields(obj: Record<string, unknown>): ParseResul
   });
 }
 
-/** The graph fields the owner check's authority derives from: the contracts
- *  name the Tasks whose stubs owe nothing (`owesInWave`). */
-type OwnerStampedGraph = Pick<TaskGraph, "tasks" | "owner_obligations" | "acceptance_contracts">;
+/** The parsed fields a persisted suite's authority is derived from again; the manifest may still be absent. */
+type StoredSuiteAuthority = SuiteAuthorityFields & Pick<TaskGraph, "verification_manifest">;
 
-function completionRosterConflict(
-  receipt: AcceptedWaveCompletionReceipt,
-  manifest: FrozenVerificationManifest,
-  active: ActiveWaveGateRegistration,
-  owner: OwnerCheckAuthority | null,
-): string | null {
-  const authorized = authorizeWaveCompletionSuite(manifest, active, receipt.workspaceDigest, owner);
-  if (!authorized.ok) {
-    return `active_wave_completion_suite authority cannot be reconstructed: ${authorized.error.errors.join("; ")}`;
-  }
-  if (receipt.suiteDigest !== authorized.value.suiteDigest) {
+function completionRosterConflict(receipt: AcceptedWaveCompletionReceipt, authorized: AuthorizedWaveCompletionSuite): string | null {
+  if (receipt.suiteDigest !== authorized.suiteDigest) {
     return "active_wave_completion_suite.suiteDigest does not match verification_manifest authority";
   }
-  if (receipt.checks.length !== authorized.value.checks.length) {
-    return "active_wave_completion_suite checks must exactly match the verification_manifest roster";
-  }
-  for (let index = 0; index < authorized.value.checks.length; index += 1) {
-    const expected = authorized.value.checks[index];
-    const actual = receipt.checks[index];
-    if (actual.checkId !== expected.checkId || actual.scope !== expected.scope) {
-      return "active_wave_completion_suite checks must exactly match the verification_manifest roster";
-    }
-    if (actual.outcome.kind !== "observed") {
-      return `active_wave_completion_suite check ${actual.checkId} is not an observed success`;
-    }
-    const reportMatches = expected.reportPolicy.kind === "not-required"
-      ? actual.outcome.report.kind === "not-required"
-      : actual.outcome.report.kind === "produced" && actual.outcome.report.path === expected.reportPolicy.path;
-    if (!reportMatches) {
-      return `active_wave_completion_suite check ${actual.checkId} contradicts its manifest report policy`;
-    }
-  }
-  return null;
+  const conflict = acceptedRosterConflict(authorized, receipt.checks);
+  if (conflict === null) return null;
+  return conflict.kind === "different-roster"
+    ? "active_wave_completion_suite checks must exactly match the verification_manifest roster"
+    : `active_wave_completion_suite check ${conflict.checkId} is not one its manifest check authorizes: ${conflict.kind}`;
 }
 
 function parseActiveWaveCompletionSuiteField(
   raw: unknown,
-  activeWaveGate: ActiveWaveGateRegistration | undefined,
-  verificationManifest: FrozenVerificationManifest | undefined,
-  stamped: OwnerStampedGraph,
+  stored: StoredSuiteAuthority,
 ): ParseResult<AcceptedWaveCompletionReceipt | undefined> {
   if (raw === undefined) return parseOk(undefined);
   const parsed = parseAcceptedWaveCompletionReceipt(raw);
   if (!parsed.ok) {
     return toParseResult(parsed, "active_wave_completion_suite");
   }
+  const { active_wave_gate: activeWaveGate, verification_manifest: verificationManifest } = stored;
   if (activeWaveGate === undefined || activeWaveGate.terminalOutcome !== null) {
     return parseErr("active_wave_completion_suite requires a nonterminal active_wave_gate");
   }
@@ -3964,17 +3999,18 @@ function parseActiveWaveCompletionSuiteField(
   if (receipt.manifestDigest !== verificationManifest.manifestDigest) {
     return parseErr("active_wave_completion_suite.manifestDigest must match verification_manifest authority");
   }
-  // The owner check joins the roster exactly as the gate authorized it: from the
-  // graph's own stamp, for the active Wave (AD-1).
-  const owner = ownerCheckAuthorityOf(waveOwnerDuty(stamped, activeWaveGate.wave));
-  const rosterConflict = completionRosterConflict(receipt, verificationManifest, activeWaveGate, owner);
+  // The roster is authorized exactly as the gate authorized it: from the graph's
+  // own stamp and raised limits, for the active Wave (AD-1), never from the receipt.
+  const authorized = authorizeGraphCompletionSuite({ ...stored, verification_manifest: verificationManifest }, receipt.workspaceDigest);
+  const rosterConflict = authorized.ok
+    ? completionRosterConflict(receipt, authorized.value)
+    : `active_wave_completion_suite authority cannot be reconstructed: ${authorized.error.errors.join("; ")}`;
   return rosterConflict === null ? parseOk(receipt) : parseErr(rosterConflict);
 }
 
 function parseTaskGraphAuthorityFields(
   obj: Record<string, unknown>,
-  verificationManifest: FrozenVerificationManifest | undefined,
-  stamped: OwnerStampedGraph,
+  fields: Omit<StoredSuiteAuthority, "active_wave_gate">,
 ): ParseResult<TaskGraphAuthority> {
   const registrations = parseWaveGateRegistrations(obj);
   if (!registrations.ok) return parseErr(registrations.error);
@@ -3995,15 +4031,16 @@ function parseTaskGraphAuthorityFields(
   }
   const activeWaveCompletionSuite = parseActiveWaveCompletionSuiteField(
     obj.active_wave_completion_suite,
-    activeWaveGate,
-    verificationManifest,
-    stamped,
+    { ...fields, ...present("active_wave_gate", activeWaveGate) },
   );
   if (!activeWaveCompletionSuite.ok) return parseErr(activeWaveCompletionSuite.error);
+  const passes = obj.completion_check_passes === undefined ? parseOk(undefined) : parseCompletionCheckPasses(obj.completion_check_passes);
+  if (!passes.ok) return parseErr(passes.error);
   return parseOk({
     ...registrations.value,
     ...present("wave_review_epoch", waveReviewEpoch.value),
     ...present("active_wave_completion_suite", activeWaveCompletionSuite.value),
+    ...present("completion_check_passes", passes.value),
   });
 }
 
@@ -4012,8 +4049,42 @@ type TaskGraphHistory = Pick<TaskGraph,
   | "wave_reopening_history" | "task_reopening_history" | "reopening_rescope_history" | "forward_fix_history" | "forward_fix_withdrawals"
   | "retro_records" | "advisory_dispositions" | "orphaned_wave_gate_history" | "spec_trace_wave_gate_retirements"
   | "retired_wave_review_runs" | "spec_trace_amendments" | "spec_amendments" | "wave_plan_edits"
-  | "phase_artifact_relocations"
+  | "phase_artifact_relocations" | "problem_reports" | "problem_report_handovers" | "problem_report_answers"
 >;
+
+/**
+ * The Problem Reports, their handovers and their answers (ADR-0178, ADR-0193).
+ * No roster check on a report: it outlives its Task, so it may name one a
+ * re-population or a withdrawal removed. The Task an open report is handed to
+ * must be on the roster, because that Task's Wave gate is what the report holds.
+ */
+function parseProblemReportLogs(
+  obj: Record<string, unknown>,
+  tasks: readonly ParsedTask[],
+): ParseResult<Pick<TaskGraph, "problem_reports" | "problem_report_handovers" | "problem_report_answers">> {
+  const records = parseOptionalLog<ProblemReportRecord>(obj.problem_reports, "problem_reports",
+    (entry, label, earlier) => labelled(label, parseProblemReportRecord(entry, earlier)));
+  if (!records.ok) return records;
+  const handovers = parseOptionalLog<ProblemReportHandover>(obj.problem_report_handovers, "problem_report_handovers",
+    (entry, label) => labelled(label, parseProblemReportHandover(entry, records.value ?? [])));
+  if (!handovers.ok) return handovers;
+  const answers = parseOptionalLog<ProblemReportAnswer>(obj.problem_report_answers, "problem_report_answers",
+    (entry, label, earlier) => labelled(label, parseProblemReportAnswer(entry, earlier, records.value ?? [])));
+  if (!answers.ok) return answers;
+  const repeat = unfixedRepeatError(records.value ?? [], answers.value ?? []);
+  if (repeat !== null) return parseErr(repeat);
+  const stranded = strandedReportError({
+    problem_reports: records.value,
+    problem_report_handovers: handovers.value,
+    problem_report_answers: answers.value,
+  }, tasks.map(({ id }) => id));
+  if (stranded !== null) return parseErr(stranded);
+  return parseOk({
+    ...present("problem_reports", records.value),
+    ...present("problem_report_handovers", handovers.value),
+    ...present("problem_report_answers", answers.value),
+  });
+}
 
 function activeWaveGateRetirementConflict(
   activeWaveGate: ActiveWaveGateRegistration | undefined,
@@ -4079,13 +4150,15 @@ function parseTaskGraphLinkedHistory(
   if (!audits.ok) return audits;
   const retirements = parseTaskGraphRetirementLogs(obj, authority, tasks);
   if (!retirements.ok) return retirements;
+  const problemReports = parseProblemReportLogs(obj, tasks);
+  if (!problemReports.ok) return problemReports;
   const scopeLink = reopenScopeLinkError(
     tasks,
     audits.value.task_reopening_history ?? [],
     audits.value.reopening_rescope_history ?? [],
     verificationManifest,
   );
-  return scopeLink === null ? parseOk({ ...audits.value, ...retirements.value }) : parseErr(scopeLink);
+  return scopeLink === null ? parseOk({ ...audits.value, ...retirements.value, ...problemReports.value }) : parseErr(scopeLink);
 }
 
 /**
@@ -4724,7 +4797,10 @@ const STORED_TASK_GRAPH_FIELDS: ReadonlySet<string> = new Set(Object.keys({
   plan_design_review: true, decompose_capture: true, plan_title: true, tasks: true, current_wave: true, executing_tasks: true,
   wave_gates: true, github_issue: true, github_repo: true, spec_check: true, wave_review_epoch: true,
   verification_manifest: true, test_evidence: true, engine_revision: true, wave_plan_edits: true,
-  retro_records: true, advisory_dispositions: true, active_wave_completion_suite: true, active_wave_gate: true,
+  retro_records: true, advisory_dispositions: true, problem_reports: true, problem_report_answers: true,
+  problem_report_handovers: true,
+  completion_check_passes: true, completion_time_limits: true,
+  active_wave_completion_suite: true, active_wave_gate: true,
   wave_gate_history: true, wave_reopening_history: true, task_reopening_history: true, reopening_rescope_history: true,
   forward_fix_history: true,
   forward_fix_withdrawals: true, orphaned_wave_gate_history: true, spec_trace_wave_gate_retirements: true,
@@ -4817,7 +4893,7 @@ export function parseTaskGraph(raw: unknown): ParseResult<ParsedTaskGraph> {
   if (!obligations.ok) return obligations;
   const skeletons = parseTaskGraphSkeletonFields(raw, obligations.value.acceptance_contracts, tasks.value.tasks);
   if (!skeletons.ok) return skeletons;
-  const authority = parseTaskGraphAuthorityFields(raw, manifest, { tasks: tasks.value.tasks, ...obligations.value });
+  const authority = parseTaskGraphAuthorityFields(raw, { ...verification, tasks: tasks.value.tasks, ...obligations.value });
   if (!authority.ok) return authority;
   const history = parseTaskGraphLinkedHistory(raw, authority.value, tasks.value.tasks, manifest);
   if (!history.ok) return history;
@@ -4841,7 +4917,7 @@ export function parseTaskGraph(raw: unknown): ParseResult<ParsedTaskGraph> {
 
 /** The TaskGraph fields the section parsers install, each from its parsed value. */
 type InstalledTaskGraphFields = TaskGraphDocuments & Pick<ParsedTaskGraph, "tasks" | "spec_trace_version" | "executing_tasks"> &
-  TaskGraphGating & Pick<TaskGraph, "verification_manifest" | "test_evidence" | "engine_revision"> & TaskGraphAuthority &
+  TaskGraphGating & FrozenVerificationFields & TaskGraphAuthority &
   TaskGraphHistory & Pick<TaskGraph, "acceptance_contracts" | "owner_obligations"> & TaskGraphSkeletons;
 
 /**

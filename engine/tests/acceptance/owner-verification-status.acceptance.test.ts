@@ -251,7 +251,7 @@ function persistedResult(
     boundMs: 1_500_000,
     verdicts,
   };
-  const authority = value(authorizeWaveCompletionSuite(MANIFEST, registration, WORKSPACE, owner));
+  const authority = value(authorizeWaveCompletionSuite(MANIFEST, registration, WORKSPACE, owner, []));
   const raw = {
     kind: "wave-completion-suite-result",
     runId: authority.runId,

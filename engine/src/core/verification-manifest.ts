@@ -16,6 +16,7 @@ import {
   type ReportPolicy,
   type RepositoryRelativePath,
 } from "./completion-suite";
+import { withRaisedLimit, type CompletionTimeLimitRaise } from "./completion-time-limits";
 import {
   parseArtifactDigest,
   type ArtifactDigest,
@@ -81,6 +82,8 @@ export type VerificationManifestCheck = Readonly<{
   cwd: RepositoryRelativePath;
   timeoutMs: CompletionTimeoutMs;
   report: ReportPolicy;
+  /** Schema 2: the paths that cannot affect the check (ADR-0194). */
+  unaffectedBy?: ProjectWaveCompletionCheck["unaffectedBy"];
 }>;
 
 /** The one whole argument the acceptance runner's file list replaces. */
@@ -124,6 +127,9 @@ export type AcceptanceRunner = Readonly<{
  *  shape and form checks, capped at `MAX_AFFECTED_RUNNER_TIMEOUT_MS`. CT-2's
  *  types file re-exports it. */
 export type AffectedRunner = AcceptanceRunner;
+
+/** A runner that runs one test file by itself. It has no `cwd`: it launches where the affected runner it stands beside does. */
+export type FileRunner = Omit<AcceptanceRunner, "cwd">;
 
 type VerificationManifestBase = Readonly<{
   kind: typeof VERIFICATION_MANIFEST_KIND;
@@ -347,6 +353,7 @@ function projectCheck(check: VerificationManifestCheck): ProjectWaveCompletionCh
     cwd: check.cwd,
     timeoutMs: check.timeoutMs,
     reportPolicy: check.report,
+    ...(check.unaffectedBy === undefined ? {} : { unaffectedBy: check.unaffectedBy }),
   });
 }
 
@@ -359,11 +366,14 @@ function sourceCheck(check: ProjectWaveCompletionCheck): VerificationManifestChe
     cwd: check.cwd,
     timeoutMs: check.timeoutMs,
     report: check.reportPolicy,
+    ...(check.unaffectedBy === undefined ? {} : { unaffectedBy: check.unaffectedBy }),
   });
 }
 
-function parseCheck(raw: unknown, path: string): Parsed<VerificationManifestCheck> {
-  const record = exactRecord(raw, ["id", "scope", "executable", "args", "cwd", "timeoutMs", "report"], path);
+/** `optionalKeys`: the check keys beyond the fixed ones that the document's schema admits. */
+function parseCheck(raw: unknown, path: string, optionalKeys: readonly "unaffectedBy"[]): Parsed<VerificationManifestCheck> {
+  const declared = declaredKeys(raw, optionalKeys);
+  const record = exactRecord(raw, ["id", "scope", "executable", "args", "cwd", "timeoutMs", "report", ...declared], path);
   if (!record.ok) return record;
   const authorized = parseAuthorizedWaveCompletionCheck({
     kind: "project-command",
@@ -374,6 +384,7 @@ function parseCheck(raw: unknown, path: string): Parsed<VerificationManifestChec
     cwd: record.value.cwd,
     timeoutMs: record.value.timeoutMs,
     reportPolicy: record.value.report,
+    ...(declared.length === 0 ? {} : { unaffectedBy: record.value.unaffectedBy }),
   }, path);
   if (!authorized.ok) return failure(authorized.error.errors);
   if (authorized.value.kind !== "project-command") {
@@ -741,8 +752,8 @@ const canonicalTestFiles = (testFiles: FrozenTestFiles | null): FrozenTestFiles 
     ? testFilesOf("engine-default", ENGINE_DEFAULT_TEST_FILES.suffixes, testFiles.supportRoots ?? null)
     : testFiles;
 
-function parseChecks(raw: unknown, path: string): Parsed<readonly VerificationManifestCheck[]> {
-  const collected = collectDenseArray(raw, path, (value, elementPath) => toElementResult(parseCheck(value, elementPath)));
+function parseChecks(raw: unknown, path: string, optionalKeys: readonly "unaffectedBy"[]): Parsed<readonly VerificationManifestCheck[]> {
+  const collected = collectDenseArray(raw, path, (value, elementPath) => toElementResult(parseCheck(value, elementPath, optionalKeys)));
   if (collected.kind === "not-array") return failure([`${path} must be an array`]);
   const checks = collected.values;
   const errors = [...collected.errors];
@@ -815,7 +826,7 @@ function parseDocument(raw: unknown): Parsed<VerificationManifest> {
   if (record.value.kind !== VERIFICATION_MANIFEST_KIND) {
     errors.push(`verificationManifest.kind must equal ${VERIFICATION_MANIFEST_KIND}`);
   }
-  const checks = parseChecks(record.value.checks, "verificationManifest.checks");
+  const checks = parseChecks(record.value.checks, "verificationManifest.checks", runnerSchema ? ["unaffectedBy"] : []);
   const optional = parseSourceOptionalFields(record.value, declared);
   const { acceptance, affected, suffixes, supportRoots, distillPass, taskMutationCheck, attemptWorktrees } = optional;
   errors.push(...errorsOf(checks, acceptance, affected, suffixes, supportRoots, distillPass, taskMutationCheck, attemptWorktrees));
@@ -913,6 +924,7 @@ function manifestAuthorityJson(
     reportPolicy: check.reportPolicy.kind === "not-required"
       ? { kind: check.reportPolicy.kind }
       : { kind: check.reportPolicy.kind, path: check.reportPolicy.path },
+    ...(check.unaffectedBy === undefined ? {} : { unaffectedBy: check.unaffectedBy }),
   }));
   return {
     source: source.kind === "engine-default"
@@ -1286,12 +1298,17 @@ const engineOwnerCheck = (owner: OwnerCheckAuthority) => freeze({
  * byte-identical to the pre-owner-verification roster (FR-004). The parameter
  * is required, so no caller can drop a stamped graph's owner check by
  * omission.
+ *
+ * `raises` is the graph's `completion_time_limits`, required for the same
+ * reason: each project check is authorized under its raised limit, so the
+ * suite digest covers the limit in force (ADR-0200).
  */
 export function authorizeWaveCompletionSuite(
   frozenManifestAuthority: FrozenVerificationManifest,
   active: ActiveWaveCompletionAuthority,
   workspaceDigest: unknown,
   owner: OwnerCheckAuthority | null,
+  raises: readonly CompletionTimeLimitRaise[],
 ): Parsed<AuthorizedWaveCompletionSuite> {
   return total(() => {
     const manifest = parseFrozenVerificationManifest(frozenManifestAuthority);
@@ -1303,7 +1320,11 @@ export function authorizeWaveCompletionSuite(
       authorityDigest: active.authorityDigest,
       manifestDigest: manifest.value.manifestDigest,
       workspaceDigest,
-      checks: [ENGINE_LINT_CHECK, ...(owner === null ? [] : [engineOwnerCheck(owner)]), ...manifest.value.projectChecks],
+      checks: [
+        ENGINE_LINT_CHECK,
+        ...(owner === null ? [] : [engineOwnerCheck(owner)]),
+        ...manifest.value.projectChecks.map((check) => withRaisedLimit(check, raises)),
+      ],
     });
     return suite.ok ? success(suite.value) : failure(suite.error.errors);
   });

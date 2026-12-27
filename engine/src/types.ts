@@ -16,8 +16,10 @@ import type {
 import type { ImplementationAttemptContext } from "./core/implementation-retry";
 import type { StoredVerificationPolicy } from "./core/verification-policy";
 import type { DeclaredArtifactBaseline } from "./core/artifact-baseline";
-import type { RecordedReopenNeeds, ReopenScope, RescopedReopenNeeds } from "./core/reopen-scope";
+import type { RecordedReopenNeeds, ReopenScope, RescopeNeeds } from "./core/reopen-scope";
 import type { IssuedReviewPacketRegistration } from "./core/review-packet";
+import type { CompletionCheckPass } from "./core/completion-check-passes";
+import type { CompletionTimeLimitRaise } from "./core/completion-time-limits";
 import type {
   AcceptedWaveCompletionReceipt,
   CompletionCheckId,
@@ -36,8 +38,9 @@ import type { MutationPolicy, OwnerObligation } from "./core/owner-verification/
 import type { SiblingEntryPoint } from "./core/sibling-entry-point";
 import type { InvariantId } from "./core/invariant-id";
 import type { TaskId } from "./core/task-id";
-import type { TypeReshape } from "./core/type-reshapes";
+import type { Reshape } from "./core/type-reshapes";
 import type { AdvisoryDisposition } from "./core/advisory-disposition-shape";
+import type { ProblemReportAnswer, ProblemReportHandover, ProblemReportRecord } from "./core/problem-report-record";
 import type { ProjectRelativePath } from "./core/phase-artifact-paths";
 // The G2 values (AD-4) are owned by their dependency-free leaf, which imports
 // nothing from this file, so the canonical Task and TaskGraph declare them.
@@ -269,12 +272,15 @@ export type EngineRevisionPin =
   | Readonly<{ schemaVersion: 1; kind: "self-hosted" }>;
 export type {
   AcceptedReviewAuthority,
+  CitedDraftFinding,
+  CitedPriorFindingAssessment,
   CurrentAcceptedReviewAuthority,
   CurrentDraftFinding,
   CurrentReviewRun,
   CurrentReviewRunEvidence,
   CurrentReviewRunSlotAuthority,
   DraftFinding,
+  EngineCompletedAssessment,
   Finding,
   FindingIdentity,
   FindingResolution,
@@ -302,6 +308,7 @@ export type {
   ReviewRunSlotAuthority,
   SlotBoundReviewRunEvidence,
   UnboundReviewRunEvidence,
+  UncitedDraftFinding,
 } from "./core/findings-shape";
 
 export interface RecoveredArtifactWriteEvidence {
@@ -423,12 +430,12 @@ interface TaskCommonMetadataBase {
    */
   readonly may_change_files?: OrchestrationNonEmpty<string>;
   /**
-   * The Type Reshapes this Task declared (loom#375, ADR-0168), judged again
-   * before its first attempt. Non-empty when present; each `path` is in
-   * `file_list` (`parseStoredReshapedTypes` proves it on load). Absent is none,
+   * The Reshapes this Task declared, each a type or a function (loom#375,
+   * loom#530, ADR-0168), judged again before its first attempt. Non-empty when present; each `path` is in
+   * `file_list` (`parseStoredReshapes` proves it on load). Absent is none,
    * as on every graph stored before the field existed.
    */
-  readonly reshaped_types?: OrchestrationNonEmpty<TypeReshape>;
+  readonly reshaped_types?: OrchestrationNonEmpty<Reshape>;
   /** Test outcome + trust provenance; absent until an impl agent completes. */
   readonly test_result?: TaskTestResult;
   readonly test_evidence?: string;
@@ -580,6 +587,12 @@ interface TaskCommonMetadataBase {
    */
   readonly implementation_attestation?: true;
   /**
+   * The verification policy `attest` replaced, put back when the Task leaves
+   * attestation mode (ADR-0188). Belongs to a Task in the mode; absent on one
+   * an engine before the record armed.
+   */
+  readonly attestation_replaced_policy?: StoredVerificationPolicy;
+  /**
    * A scoped reopening in force: tests only (ADR-0093, `reopen-task --needs
    * tests`) or comments only (ADR-0149, `--needs comments`, or a pending
    * reopening re-scoped by `rescope-reopening`). Either carries the Task's
@@ -591,7 +604,8 @@ interface TaskCommonMetadataBase {
    * tests; neither owes an I6 order. Absent is a full re-implementation.
    * Load-locked to its Proof's obligations, to that audit (or its re-scope)
    * and to the frozen classification; cleared when the reopened lineage
-   * settles implemented or escalated.
+   * settles implemented or escalated, or when the operator widens the
+   * reopening (ADR-0189).
    */
   readonly reopen_scope?: ReopenScope;
   /**
@@ -876,24 +890,30 @@ export type TaskReopeningAudit = Readonly<{
    *  reopening overrode, a later one is a new decision. Only beside
    *  `findings`; absent when there was no record. */
   dispositionsSeen?: DispositionCount;
+  /** Whether the Wave's spec-check, which this reopening cleared, held a
+   *  critical: the rest of the round is decided as the round of a critical
+   *  (ADR-0190). Absent when it held none. */
+  specCheckCritical?: true;
 }> & ReopenedTaskIds;
 
 /** Immutable audit of one Task, reopened and still pending its retry as a
  * full re-implementation (its reopening granted no scope, or the scope it
  * granted ended by escalation, ADR-0159), that the operator re-scoped to
  * comments only (ADR-0149) or to a refactor (ADR-0151) (`helper orchestration
- * rescope-reopening`). It names the reopening it narrows by its position in
- * `task_reopening_history`, which stays as it was: the reopening happened, and
- * this audit is what lets the Task's scoped `reopen_scope` cite it. */
+ * rescope-reopening`), or one still scoped that the operator widened to a full
+ * re-implementation (ADR-0189). It names the reopening it re-scopes by its
+ * position in `task_reopening_history`, which stays as it was: the reopening
+ * happened, and this audit is what lets the Task's scoped `reopen_scope` cite
+ * it, or accounts for the scope a widening ended. */
 export type PendingReopeningRescopeAudit = Readonly<{
   schemaVersion: 1;
   kind: "pending-reopening-rescoped";
   wave: number;
   taskId: TaskId;
-  /** The `task_reopening_history` position of the reopening narrowed. */
+  /** The `task_reopening_history` position of the reopening re-scoped. */
   reopening: number;
-  /** The scope the pending reopening was narrowed to. */
-  needs: RescopedReopenNeeds;
+  /** The scope the pending reopening was narrowed to; `implementation` ended the scope in force. */
+  needs: RescopeNeeds;
   /** The operator's non-blank reason, at most 512 characters. */
   reason: string;
 }>;
@@ -1120,8 +1140,8 @@ export type TaskRescopedEdit = Readonly<{
    *  file-list order. Omitted, never empty, when none was (including audits
    *  written before this field existed). */
   deleted?: OrchestrationNonEmpty<string>;
-  /** Files newly waived for every type the Task reshapes (`--waive-file`, loom#375), in request
-   *  order. Omitted, never empty, when none was. */
+  /** Files newly waived for every type and function the Task reshapes (`--waive-file`,
+   *  loom#375), in request order. Omitted, never empty, when none was. */
   waived?: OrchestrationNonEmpty<string>;
   /** Paths newly declared May-Change Files (`--may-change-file`, loom#366), in file-list order.
    *  Omitted, never empty, when none was. */
@@ -1703,6 +1723,26 @@ export interface TaskGraph {
    *  decision (`standingDispositions`, ADR-0176).
    *  Re-population drops them with the Tasks they named. */
   readonly advisory_dispositions?: readonly AdvisoryDisposition[];
+  /** What implementation agents reported through `helper report-problem` and
+   *  their settlements collected (ADR-0178), append-only and oldest first.
+   *  Kept by a Task's reset and by re-population, so a record may name a Task
+   *  the roster no longer holds. */
+  readonly problem_reports?: readonly ProblemReportRecord[];
+  /** The Tasks the operator handed open Problem Reports to
+   *  (`orchestration hand-report`, ADR-0193), append-only: the latest one of a
+   *  report stands. Re-population drops them with the Tasks they named. */
+  readonly problem_report_handovers?: readonly ProblemReportHandover[];
+  /** The operator's one answer to each answered Problem Report
+   *  (`orchestration answer-report`), append-only. Kept as the reports are. */
+  readonly problem_report_answers?: readonly ProblemReportAnswer[];
+  /** The last clean pass of each completion check whose operator declared what
+   *  cannot affect it, kept across Wave Gate runs so a later suite need not
+   *  run it again (ADR-0194). Dropped by re-population. */
+  readonly completion_check_passes?: readonly CompletionCheckPass[];
+  /** The operator's raises of the Wave checks' time limits
+   *  (`orchestration raise-time-limit`, ADR-0200), append-only: the last raise
+   *  of a check stands for the rest of the run. Dropped by re-population. */
+  readonly completion_time_limits?: readonly CompletionTimeLimitRaise[];
   /** Accepted quiescent-Wave result bound to the exact active registration. */
   readonly active_wave_completion_suite?: AcceptedWaveCompletionReceipt;
   /** Parser-proven protected registration; absent until a Wave Gate is explicitly registered. */
@@ -1715,10 +1755,11 @@ export interface TaskGraph {
    *  for re-implementation (`helper orchestration reopen-task`). Dropped by
    *  re-population. */
   readonly task_reopening_history?: readonly TaskReopeningAudit[];
-  /** Append-only audit of pending reopenings the operator re-scoped to
-   *  comments only or a refactor (`helper orchestration rescope-reopening`,
-   *  ADR-0149, ADR-0151, ADR-0159).
-   *  Dropped by re-population with the reopenings it narrows. */
+  /** Append-only audit of pending reopenings the operator re-scoped
+   *  (`helper orchestration rescope-reopening`): narrowed to comments only or
+   *  a refactor (ADR-0149, ADR-0151, ADR-0159), or widened to a full
+   *  re-implementation, which ends a scope and grants none (ADR-0189).
+   *  Dropped by re-population with the reopenings it re-scopes. */
   readonly reopening_rescope_history?: readonly PendingReopeningRescopeAudit[];
   /** Append-only audit of Forward Fix Tasks appended to the active Wave by the
    *  retired add-forward-fix (ADR-0086; read, never written); each audit holds

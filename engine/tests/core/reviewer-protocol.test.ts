@@ -2,14 +2,15 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { z } from "zod/v4";
 import {
-  STANDALONE_V3_ENVELOPE_HINT, findingsEntryDraft, parseReviewerPayloadV2, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4, parseWaveReviewerPayloadV5,
+  CITING_FIELDS, STANDALONE_V3_ENVELOPE_HINT, citationFormsText, findingsEntryDraft, parseReviewerPayloadV2, parseReviewerPayloadV6, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4, parseWaveReviewerPayloadV5,
   renderReviewerPayloadDiagnostic, renderReviewerWireContract, withoutNullAdvisoryBases,
 } from "../../src/core/reviewer-protocol";
 import { REVIEWER_WIRE_CONTRACT_EXAMPLE_V3, STANDALONE_SUCCESSOR_ROSTER_RULE } from "../../src/core/standalone-lineage-contract";
 import {
-  REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PAYLOAD_LIMITS,
+  CITATION_FORMS, REVIEWER_PROTOCOL_V2, REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PAYLOAD_LIMITS,
   REVIEWER_PAYLOAD_SCHEMA_V2, REVIEWER_IMPACT_RUBRIC_V1, REVIEWER_WIRE_CONTRACT_EXAMPLE_V2, reviewerPayloadV2Schema,
-  WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5,
+  REVIEWER_PAYLOAD_SCHEMA_V6, REVIEWER_WIRE_CONTRACT_EXAMPLE_V6,
+  WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V6,
   type FindingBasis, type ReviewerDraftV2, type ReviewerPayloadV2, type ReviewerProtocolFailure,
 } from "../../src/core/reviewer-contract";
 import { sha256Hex } from "../../src/core/digest";
@@ -352,34 +353,40 @@ describe("authoritative generated wire contract", () => {
     // The schema is shown minified (the packet section keeps the issued
     // bytes): the same value, in the one compact spelling.
     const schema = orFail(compactSchemaOf(source), describeCompactSchemaError);
-    expect(schema.value).toEqual(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V2));
-    // One compact schema, then the examples in section order: standalone v2,
-    // Wave v5 (ADR-0128), Wave v4 (ADR-0084), standalone successor v3.
+    expect(schema.value).toEqual(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V6));
+    // One compact schema, then the examples in section order: standalone v6,
+    // Wave v6 (ADR-0182), Wave v5 (ADR-0128), Wave v4 (ADR-0084), standalone
+    // successor v3. v2 has no example: its section states how it differs.
     expect(json).toEqual([
       schema.text,
-      JSON.stringify(REVIEWER_WIRE_CONTRACT_EXAMPLE_V2, null, 2),
+      JSON.stringify(REVIEWER_WIRE_CONTRACT_EXAMPLE_V6, null, 2),
+      JSON.stringify(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V6, null, 2),
       JSON.stringify(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5, null, 2),
       JSON.stringify(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, null, 2),
       JSON.stringify(REVIEWER_WIRE_CONTRACT_EXAMPLE_V3, null, 2),
     ]);
     // Every reviewer spawn pays for the fragment. The pin stops the
-    // pretty-printed schema, or a second (v3 or v4) schema, from creeping in:
-    // the successor section adds only its shape, roster rule and example
-    // (issue #185), and the Wave v4 section only its heading and example
-    // (ADR-0084), and the Wave v5 section only its keyed shape, omission rule
-    // and example (ADR-0128). Measured at 14138 bytes once the v4 section
-    // landed, past the former 13 KiB pin, and at 16153 once v5 landed beside
-    // it (v4 stays while a Wave Gate registered under it can still issue).
-    expect(bytes(rendered).length).toBeLessThanOrEqual(16 * 1024);
+    // pretty-printed schema, or a second schema, from creeping in: the
+    // successor section adds only its shape, roster rule and example (issue
+    // #185), and the v5 and v4 Wave sections only how they differ from v6 and
+    // their examples (ADR-0128, ADR-0084; both stay while a Wave Gate
+    // registered under them can still issue). Measured at 16153 bytes before
+    // v6 and at 23547 with it (ADR-0182): 3869 of those are the compact v6
+    // schema's typed citations and its two arms, over the v2 schema's one.
+    expect(bytes(rendered).length).toBeLessThanOrEqual(23 * 1024);
     expect(rendered).toContain(STANDALONE_SUCCESSOR_ROSTER_RULE);
-    expect(parseReviewerPayloadV2(bytes(json[1]))).toEqual({ ok: true, value: REVIEWER_WIRE_CONTRACT_EXAMPLE_V2 });
-    expect(parseWaveReviewerPayloadV5(bytes(json[2]), ["code-reviewer-1"])).toEqual({ ok: true, value: WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5 });
-    expect(parseWaveReviewerPayloadV4(bytes(json[3]))).toEqual({ ok: true, value: WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4 });
-    expect(parseStandaloneReviewerPayloadV3(bytes(json[4]))).toEqual({ ok: true, value: REVIEWER_WIRE_CONTRACT_EXAMPLE_V3 });
+    expect(parseReviewerPayloadV6(bytes(json[1]), { kind: "standalone-review" })).toEqual({ ok: true, value: REVIEWER_WIRE_CONTRACT_EXAMPLE_V6 });
+    expect(parseReviewerPayloadV6(bytes(json[2]), { kind: "wave-review", priorRoster: ["code-reviewer-1", "code-reviewer-2"] }))
+      .toEqual({ ok: true, value: WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V6 });
+    expect(parseWaveReviewerPayloadV5(bytes(json[3]), ["code-reviewer-1"])).toEqual({ ok: true, value: WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5 });
+    expect(parseWaveReviewerPayloadV4(bytes(json[4]))).toEqual({ ok: true, value: WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4 });
+    expect(parseStandaloneReviewerPayloadV3(bytes(json[5]))).toEqual({ ok: true, value: REVIEWER_WIRE_CONTRACT_EXAMPLE_V3 });
+    deepFrozen(REVIEWER_WIRE_CONTRACT_EXAMPLE_V6);
+    deepFrozen(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V6);
     deepFrozen(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5);
     deepFrozen(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4);
-    // Neither Wave example carries packet identity: the issued subject binds it.
-    for (const wave of [json[2], json[3]]) {
+    // No Wave example carries packet identity: the issued subject binds it.
+    for (const wave of [json[2], json[3], json[4]]) {
       expect(wave).not.toContain("packetId");
       expect(wave).not.toContain("generation");
     }
@@ -394,10 +401,41 @@ describe("authoritative generated wire contract", () => {
     const [shownCritical, shownAdvisory] = REVIEWER_WIRE_CONTRACT_EXAMPLE_V2.findings;
     expect(shownCritical).toEqual({ ...REVIEWER_PAYLOAD_EXAMPLE_V2.findings[0], file: shownCritical?.file, line: shownCritical?.line });
     expect(shownAdvisory?.severity).toBe("advisory");
-    for (const finding of REVIEWER_WIRE_CONTRACT_EXAMPLE_V2.findings) {
+    for (const finding of [...REVIEWER_WIRE_CONTRACT_EXAMPLE_V2.findings, ...REVIEWER_WIRE_CONTRACT_EXAMPLE_V6.findings]) {
       expect(finding.file).not.toBeNull();
       expect(finding.line).not.toBeNull();
     }
+  });
+  it("says of every citation form whether it is verified or checked by form only (ADR-0182)", () => {
+    const line = (lead: string): string => renderReviewerWireContract().split("\n").find((candidate) => candidate.startsWith(lead)) ?? "";
+    const named = (text: string): ReadonlySet<string> => new Set([...text.matchAll(/`([a-z-]+)`/g)].map(([, name]) => name!));
+    const verified = named(line("- Verified: "));
+    const formOnly = named(line("- By form only: "));
+    const kinds = new Set(Object.values(CITATION_FORMS).flatMap((forms) => forms.map(({ kind }) => kind)));
+    for (const kind of kinds) expect(verified.has(kind) || formOnly.has(kind), kind).toBe(true);
+    // A document outside the scope and a requirement without an issued list are the two forms checked either way.
+    expect([...kinds].filter((kind) => verified.has(kind) && formOnly.has(kind)).sort()).toEqual(["document", "requirement"]);
+    expect(formOnly).toContain("outside-scope");
+    expect(formOnly).toContain("unanchored");
+  });
+  it("states a verdict's limit on outside-scope beside that form, in both verdict fields and in no other (ADR-0182)", () => {
+    const limited = '{"kind":"outside-scope","file":"src/caller.ts","line":7} (only the prior Finding\'s own file, when the frozen source has no entry for it)';
+    expect(CITING_FIELDS.filter((field) => citationFormsText(field).includes(limited))).toEqual(["fixedAt", "counterEvidence"]);
+    for (const field of ["fixedAt", "counterEvidence"] as const) expect(renderReviewerWireContract()).toContain(citationFormsText(field));
+  });
+  it("says that a verdict takes a list of citations and a reference exactly one (ADR-0182)", () => {
+    const lists = CITING_FIELDS.filter((field) => citationFormsText(field).startsWith("a non-empty list of {"));
+    expect(lists).toEqual(["fixedAt", "counterEvidence"]);
+    expect(CITING_FIELDS.filter((field) => citationFormsText(field).startsWith("one of {"))).toEqual(CITING_FIELDS.filter((field) => !lists.includes(field)));
+  });
+  it("says what each check does not show, and how a request's version is read", () => {
+    const rendered = renderReviewerWireContract();
+    // Absence of the text shows neither that it was ever there nor that this fix removed it.
+    expect(rendered).toContain("`removed-code` (only that the file no longer has the text, line endings ignored: copy it from the old source yourself)");
+    expect(rendered).toContain("(an ATX `#` heading outside code blocks)");
+    expect(rendered).toContain("The schemaVersion 6 `reviewer-payload-schema` section");
+    expect(rendered).toContain("an older request's packet carries an older schema");
+    expect(rendered).toContain("A request has the `schemaVersion` its packet's `reviewer-payload-schema` names.");
   });
   it("generates strict objects and explains byte/cross-field/issuance constraints", () => {
     const schema = JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V2);
@@ -413,7 +451,7 @@ describe("authoritative generated wire contract", () => {
 });
 
 describe("reviewer payload rejection diagnostics", () => {
-  type Defect = Exclude<ReviewerProtocolFailure, { code: "omitted-prior-findings" }>;
+  type Defect = Exclude<ReviewerProtocolFailure, { code: "omitted-prior-findings" | "invalid-citation" }>;
   const failure = (
     partial: Pick<Defect, "message"> & Partial<Defect>,
   ): Defect => ({
@@ -478,6 +516,42 @@ describe("reviewer payload rejection diagnostics", () => {
     );
     // Bounded: a refinement that interpolates payload text cannot grow the preamble.
     expect(bytes(refused.error.message).length).toBeLessThanOrEqual(2_048);
+  });
+
+  const waveV6 = (prior_findings: unknown) => bytes(JSON.stringify({ schemaVersion: 6, kind: "wave-review", prior_findings, findings: [] }));
+  const cited = { verdict: "resolved_by_remediation", reason: "Fixed.", fixedAt: [CITATION_FORMS.fixedAt[0]] };
+  const roster = { kind: "wave-review", priorRoster: ["p-1", "p-2"] } as const;
+  const refusalOf = (parsed: ReturnType<typeof parseReviewerPayloadV6 | typeof parseReviewerPayloadV2>): ReviewerProtocolFailure => {
+    if (parsed.ok) throw new Error("expected whole-response refusal");
+    return parsed.error;
+  };
+
+  it("names the forms a v6 citing field takes, and no form in an older version, whose references are free text (ADR-0182)", () => {
+    const [v6Critical] = REVIEWER_WIRE_CONTRACT_EXAMPLE_V6.findings;
+    const withReference = (finding: typeof v6Critical | typeof critical, reference: unknown) =>
+      [{ ...finding, basis: { ...finding!.basis, evidence: { ...finding!.basis!.evidence, reference } } }];
+    const v6 = refusalOf(parseReviewerPayloadV6(bytes(JSON.stringify({ schemaVersion: 6, kind: "standalone-review",
+      findings: withReference(v6Critical, "src/a.ts:2") })), { kind: "standalone-review" }));
+    expect(v6.path).toBe("/findings/0/basis/evidence/reference");
+    expect(v6.message.endsWith(` "evidence.reference" takes ${citationFormsText("evidence.reference")}.`)).toBe(true);
+    const v2 = refusalOf(parseReviewerPayloadV2(bytes(JSON.stringify(standalone(withReference(critical, " "))))));
+    expect(v2.path).toBe("/findings/0/basis/evidence/reference");
+    expect(v2.message).not.toContain(" takes ");
+  });
+
+  it("refuses a v6 payload under the contract of its own review, and types an omission only for a Wave's roster (ADR-0182)", () => {
+    expect(refusalOf(parseReviewerPayloadV6(waveV6([]), roster)).message).toContain("the issued Wave v6 schema");
+    expect(refusalOf(parseReviewerPayloadV6(waveV6({}), { kind: "standalone-review" })).message).toContain("the issued standalone v6 schema");
+    expect(refusalOf(parseReviewerPayloadV6(waveV6({ "p-2": cited }), roster)))
+      .toMatchObject({ code: "omitted-prior-findings", path: "/prior_findings", omitted: ["p-1"] });
+  });
+
+  it.each<[string, unknown, string]>([
+    ["an answered ID whose verdict is text", { "p-1": "fixed" }, "/prior_findings/p-1"],
+    ["an answered ID whose verdict cites nothing", { "p-1": { ...cited, fixedAt: undefined } }, "/prior_findings/p-1/fixedAt"],
+    ["an ID that was not issued", { "p-1": cited, "p-3": cited }, "/prior_findings"],
+  ])("refuses %s as that defect, although another issued ID is left out", (_name, prior_findings, path) => {
+    expect(refusalOf(parseReviewerPayloadV6(waveV6(prior_findings), roster))).toMatchObject({ code: "invalid-payload", path });
   });
 
   it("names the whole successor envelope when a v3 payload is wrong at its top level (issue #185)", () => {

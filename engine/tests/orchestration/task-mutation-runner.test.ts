@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { emptyAcceptanceExpectation } from "../../src/core/acceptance-contract";
 import { applyMutant, MUTANT_CAP_PER_CHANGE, MUTANT_CAP_PER_TASK, taskMutants } from "../../src/core/owner-verification/mutation-plan";
 import type { MatrixTestRun } from "../../src/core/owner-verification/types";
+import type { FileRunner } from "../../src/core/verification-manifest";
 import {
   KILLING_TEST,
   mutantsByFile,
@@ -51,6 +52,7 @@ import {
   cleanupTaskMutationRepos,
   GUARDED_IMPL,
   LEDGER,
+  ledgerRunner,
   ledgerTestText,
   taskMutationRepo,
   type TaskMutationRepo,
@@ -295,22 +297,27 @@ describe("the limits runs get (ADR-0172)", () => {
 });
 
 describe("admitQuickTests", () => {
-  /** Candidates that each take `ms` of one shared clock and leave `run`. */
+  /** Candidates that each need `ms` of one shared clock and then leave `run`; one still running at its limit is stopped there. `untilMs` counts from the start. */
   const admit = async (tests: readonly Readonly<{ path: string; ms: number; run?: MatrixTestRun }>[], limitMs = 1_000, untilMs = 60_000) => {
-    let clock = 0;
-    const tried: string[] = [];
+    const start = 1_000_000;
+    let clock = start;
+    const tried: (readonly [string, number])[] = [];
     const result = await admitQuickTests(tests.map(({ path, ms, run = GREEN }) => ({
-      path, use: () => path, runAlone: async () => { tried.push(path); clock += ms; return run; },
-    })), NO_CONTRACTS, { limitMs, togetherMs: 1_500, untilMs, now: () => clock });
-    return { ...result, tried };
+      path, use: () => path, runAlone: async (allowedMs) => {
+        tried.push([path, allowedMs]);
+        clock += Math.min(ms, allowedMs);
+        return ms > allowedMs ? { kind: "timed-out", elapsedMs: allowedMs } : run;
+      },
+    })), NO_CONTRACTS, { limitMs, togetherMs: 1_500, untilMs: start + untilMs, now: () => clock });
+    return { ...result, tried, elapsedMs: clock - start };
   };
 
   it("admits only tests that pass alone, fastest first, and says why each other one is not", async () => {
     expect(await admit([
-      { path: "slow", ms: 500 }, { path: "red", ms: 1, run: KILLED }, { path: "empty", ms: 1, run: reported([]) }, { path: "late", ms: 1, run: TIMED_OUT }, { path: "fast", ms: 10 },
+      { path: "slow", ms: 500 }, { path: "red", ms: 1, run: KILLED }, { path: "empty", ms: 1, run: reported([]) }, { path: "unread", ms: 1, run: NO_REPORT }, { path: "late", ms: 1_001 }, { path: "fast", ms: 10 },
     ])).toMatchObject({
       admitted: ["fast", "slow"],
-      leftOut: ["red (fails alone)", "empty (runs no test alone)", "late (the unmutated run exceeded its time limit after 1000 ms)"],
+      leftOut: ["red (fails alone)", "empty (runs no test alone)", expect.stringMatching(/^unread \(.*report/), "late (still running alone after 1000 ms)"],
     });
   });
 
@@ -319,10 +326,42 @@ describe("admitQuickTests", () => {
       .toMatchObject({ admitted: ["d", "b", "a"], leftOut: ["c (faster ones fill the 1500 ms)"] });
   });
 
+  it("tries each test briefly before it gives any the whole limit, so slow ones cannot keep a fast one from being tried", async () => {
+    const slow = ["s1", "s2", "s3"].map((path) => ({ path, ms: 5_000 }));
+    // One after another at the whole limit, the slow three would leave no time for the fast one.
+    expect(await admit([...slow, { path: "fast", ms: 50 }], 1_000, 3_000)).toEqual({
+      admitted: ["fast"],
+      leftOut: ["s3 (still running alone after 167 ms, and no time to try it longer)", "s1 (still running alone after 1000 ms)", "s2 (still running alone after 1000 ms)"],
+      tried: [["s1", 167], ["s2", 167], ["s3", 167], ["fast", 167], ["s1", 1_000], ["s2", 1_000]],
+      elapsedMs: 2_551,
+    });
+  });
+
+  it("goes on after half the time with the tests it had not reached, and then with those that were too slow", async () => {
+    const slow = ["s1", "s2", "s3", "s4", "s5", "s6"].map((path) => ({ path, ms: 5_000 }));
+    const short = slow.map(({ path }) => [path, 100]);
+    // Six short trials fill the first 600 ms exactly, so the fast test is first met with the whole limit, before any slow one is.
+    const { tried, admitted } = await admit([...slow, { path: "fast", ms: 50 }], 600, 1_200);
+    expect({ tried, admitted }).toEqual({ tried: [...short, ["fast", 600]], admitted: ["fast"] });
+    // One millisecond less in that half, and the sixth slow test is not reached either.
+    expect((await admit([...slow, { path: "fast", ms: 50 }], 600, 1_198)).tried).toEqual([...short.slice(0, 5), ["s6", 600]]);
+  });
+
   it("tries none once the time left cannot hold it", async () => {
-    expect(await admit([{ path: "a", ms: 600 }, { path: "b", ms: 100 }], 1_000, 1_599))
-      .toEqual({ admitted: ["a"], leftOut: ["b (no time to try it alone)"], tried: ["a"] });
-    expect(await admit([{ path: "a", ms: 600 }, { path: "b", ms: 100 }], 1_000, 1_600)).toMatchObject({ tried: ["a", "b"] });
+    const [a, b] = [{ path: "a", ms: 600 }, { path: "b", ms: 100 }];
+    // At 333 ms the first round, which ends halfway, cannot hold its 167 ms limit; at 334 ms it holds one trial. Neither leaves room for the whole limit.
+    expect(await admit([a, b], 1_000, 333)).toEqual({ admitted: [], leftOut: ["a (no time to try it alone)", "b (no time to try it alone)"], tried: [], elapsedMs: 0 });
+    expect(await admit([a, b], 1_000, 334)).toMatchObject({ tried: [["a", 167]], leftOut: ["b (no time to try it alone)", "a (still running alone after 167 ms, and no time to try it longer)"] });
+  });
+
+  it("property: the trials never outlast the time they are given, and each test is admitted or said why not", async () => {
+    const tests = fc.array(fc.integer({ min: 1, max: 3_000 }), { maxLength: 12 }).map((all) => all.map((ms, index) => ({ path: `t${index}`, ms })));
+    await fc.assert(fc.asyncProperty(tests, fc.integer({ min: 6, max: 2_000 }), fc.integer({ min: 0, max: 10_000 }), async (candidates, limitMs, untilMs) => {
+      const { admitted, leftOut, tried, elapsedMs } = await admit(candidates, limitMs, untilMs);
+      expect(elapsedMs).toBeLessThanOrEqual(untilMs);
+      expect([...admitted, ...leftOut.map((why) => why.split(" ")[0])].toSorted()).toEqual(candidates.map(({ path }) => path).toSorted());
+      expect(tried.every(([, allowedMs]) => allowedMs <= limitMs)).toBe(true);
+    }));
   });
 });
 
@@ -481,6 +520,9 @@ function mutateChange(at: TaskMutationRepo, overrides: Partial<ChangedLineMutati
   }, execute);
 }
 
+/** The changed tests asked first, by the fixture's own runner unless another is named. */
+const quickFirst = (quickLimitMs: number, fileRunner: FileRunner = ledgerRunner()): MutationOrder => ({ kind: "quick-tests-first", fileRunner, quickLimitMs, togetherMs: 60_000 });
+
 describe("helper mutation-check over a real repository", () => {
   it("names the guard a weak test leaves standing, with the test that kills it, and records the survivors", async () => {
     const at = taskMutationRepo({ tests: "weak" });
@@ -586,7 +628,7 @@ describe("helper mutation-check over a real repository", () => {
 
   it("judges a change whose budget is shorter than the runner's own limit, as long as it holds a measured one (ADR-0172)", async () => {
     const within = (budgetMs: number) => mutateChange(taskMutationRepo({ tests: "weak" }), {
-      order: { kind: "quick-tests-first", quickLimitMs: 1_000, togetherMs: 60_000 }, longestRunMs: 200_000, budgetMs, now: () => 0,
+      order: quickFirst(1_000), longestRunMs: 200_000, budgetMs, now: () => 0,
     });
     expect((await within(100_000)).kind).toBe("survivors");
     expect(await within(29_999)).toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/it needs 30000 ms\); judged 0 of \d+ mutant\(s\)$/) });
@@ -594,29 +636,52 @@ describe("helper mutation-check over a real repository", () => {
 
   it("is unavailable, naming the files, when the runner cannot be authorized to run over them", async () => {
     expect(await mutateChange(taskMutationRepo({ tests: "weak" }), { longestRunMs: 0 }))
-      .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^the affectedRunner cannot run over src\/ledger\.mjs, src\/ledger\.test\.mjs: .+; judged 0 of \d+ mutant/) });
+      .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^the runner cannot run over src\/ledger\.mjs, src\/ledger\.test\.mjs: .+; judged 0 of \d+ mutant/) });
   });
 
   it("gives every launched command its limit: the trial, each mutant's measured one, and the runner's own for the worktree's first run and the unmutated one (ADR-0172)", async () => {
     const launched: (readonly [string, number])[] = [];
     const result = await mutateChange(taskMutationRepo({ tests: "weak" }), {
-      order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 }, longestRunMs: 240_000, now: () => 0,
+      order: quickFirst(20_000), longestRunMs: 240_000, now: () => 0,
     }, (workspace, command, variant) => { launched.push([variant.kind, command.timeoutMs]); return runOnce(workspace, command, variant); });
     expect(result.kind).toBe("survivors");
     const quick = taskMutationMutants(result);
-    expect(launched.slice(0, 1 + quick)).toEqual([["baseline", 20_000], ["mutant", 240_000], ...Array.from({ length: quick - 1 }, () => ["mutant", 30_000])]);
+    expect(launched.slice(0, 1 + quick)).toEqual([["baseline", 3_334], ["mutant", 240_000], ...Array.from({ length: quick - 1 }, () => ["mutant", 30_000])]);
     // The weak test lets the guard's removal live, so the wide run is asked too.
     const [unmutated, ...mutants] = launched.slice(1 + quick);
     expect(unmutated).toEqual(["baseline", 240_000]);
     expect(new Set(mutants.map(([kind, limitMs]) => `${kind} ${limitMs}`))).toEqual(new Set(["mutant 30000"]));
   });
 
+  it("tries and asks the changed tests through the order's own runner, and only the wide run through the affected one", async () => {
+    const at = taskMutationRepo({ tests: "weak" });
+    const report = ".loom/completion-reports/one-file.junit.xml";
+    const stale = join(tempDir(), "stale");
+    at.write("scripts/one-file.mjs", readFileSync(join(at.root, LEDGER.runner), "utf8").replace(LEDGER.report, report)
+      .replace("process.exit(", `writeFileSync(${JSON.stringify(stale)}, "", { flag: "a" });\nprocess.exit(`)
+      .replace("mkdirSync(dirname(REPORT)", `if (existsSync(REPORT)) writeFileSync(${JSON.stringify(stale)}, "a report was there", { flag: "a" });\nmkdirSync(dirname(REPORT)`));
+    const launched: (readonly string[])[] = [];
+    const runner = ledgerRunner({ args: ["scripts/one-file.mjs", "{files}"], report: { kind: "required-file", path: report } });
+    const result = await mutateChange(at, { order: quickFirst(20_000, runner) }, (workspace, command, variant) => {
+      launched.push([variant.kind, ...command.args]);
+      return runOnce(workspace, command, variant);
+    });
+    expect(result).toEqual(await mutateChange(at));
+    const alone = ["scripts/one-file.mjs", LEDGER.test];
+    const wide = [LEDGER.runner, LEDGER.impl, LEDGER.test];
+    const quick = taskMutationMutants(result);
+    expect(launched.slice(0, 2 + quick)).toEqual([["baseline", ...alone], ...Array.from({ length: quick }, () => ["mutant", ...alone]), ["baseline", ...wide]]);
+    expect(new Set(launched.slice(2 + quick).map((run) => run.join(" ")))).toEqual(new Set([["mutant", ...wide].join(" ")]));
+    // Its own report is cleared before each of its runs too.
+    expect(readFileSync(stale, "utf8")).toBe("");
+  });
+
   it.each([
     ["the quick limit", { quickLimitMs: 0, longestRunMs: 30_000 }],
     ["the longest run", { quickLimitMs: 20_000, longestRunMs: 0 }],
   ])("is unavailable, naming the test, when a quick test's command cannot be authorized within %s", async (_label, { quickLimitMs, longestRunMs }) => {
-    expect(await mutateChange(taskMutationRepo({ tests: "weak" }), { order: { kind: "quick-tests-first", quickLimitMs, togetherMs: 60_000 }, longestRunMs }))
-      .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^the affectedRunner cannot run over src\/ledger\.test\.mjs: /) });
+    expect(await mutateChange(taskMutationRepo({ tests: "weak" }), { order: quickFirst(quickLimitMs), longestRunMs }))
+      .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^the runner cannot run over src\/ledger\.test\.mjs: /) });
   });
 
   it("is unavailable, naming the rule, for a changed file whose path no worktree can be asked for", async () => {
@@ -634,7 +699,7 @@ describe("helper mutation-check over a real repository", () => {
     const tests = [LEDGER.test, "src/alone.test.mjs"];
     const affected = await mutateChange(at, { tests });
     expect(affected.kind).toBe("survivors");
-    const order: MutationOrder = { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 };
+    const order: MutationOrder = quickFirst(20_000);
     expect(await mutateChange(at, { tests, order })).toEqual(affected);
     let readings = 0;
     // Trying the two tests reads the clock five times after the start; then no run fits.
@@ -653,14 +718,14 @@ describe("helper mutation-check over a real repository", () => {
     let readings = 0;
     // The start, the trials' deadline and the first trial read the clock four times; then no trial fits.
     const now = () => { readings += 1; return readings <= 4 ? 0 : 300_000; };
-    expect(await mutateChange(at, { base, tests: ["src/a.test.mjs", "src/gone.test.mjs", LEDGER.test], order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 }, now }))
+    expect(await mutateChange(at, { base, tests: ["src/a.test.mjs", "src/gone.test.mjs", LEDGER.test], order: quickFirst(20_000), now }))
       .toMatchObject({ kind: "unavailable", reason: expect.stringContaining("changed tests not asked first: src/a.test.mjs (no time to try it alone), src/gone.test.mjs (no time to try it alone)") });
   });
 
   it.each([LEDGER.impl, LEDGER.test])("is unavailable, naming the file, when the changed %s cannot be read", async (path) => {
     const at = taskMutationRepo({ tests: "strong" });
     chmodSync(join(at.root, path), 0o000);
-    expect(await mutateChange(at, { order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 } }))
+    expect(await mutateChange(at, { order: quickFirst(20_000) }))
       .toMatchObject({ kind: "unavailable", reason: expect.stringContaining(`${path} cannot be read: `) });
   });
 
@@ -713,7 +778,7 @@ process.exit(`)}`);
     // The quick run names the test alone; the affected run names the mutated file too, and there the runner leaves no report.
     const unseal = sealWorktrees(at, { when: "process.argv.length > 3", then: "rmSync(REPORT);" });
     try {
-      const result = await mutateChange(at, { order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 } });
+      const result = await mutateChange(at, { order: quickFirst(20_000) });
       expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^worktree-failed: .*; judged [12] of 3 mutant\(s\); let live by the changed tests asked first, [^:]*: src\/ledger\.mjs:2:3 guard-removal/s) });
     } finally {
       unseal();
@@ -750,7 +815,7 @@ process.exit(`)}`);
     let ms = 0;
     // Each reading is later than the last by less, so the test tried last is the fastest.
     const now = () => { ms += Math.max(1, 1_000 - ms / 10); return ms; };
-    const result = await mutateChange(at, { tests: [LEDGER.test, "src/other.test.mjs"], order: { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 }, now });
+    const result = await mutateChange(at, { tests: [LEDGER.test, "src/other.test.mjs"], order: quickFirst(20_000), now });
     expect(result.kind).toBe("clean");
     const runs = readFileSync(asked, "utf8").trim().split("\n");
     expect(runs.slice(0, 2)).toEqual([LEDGER.test, "src/other.test.mjs"]);
@@ -761,7 +826,7 @@ process.exit(`)}`);
     const at = taskMutationRepo({ tests: "strong" });
     // It calls the guard while it is loaded, so a mutant of the guard keeps it from loading.
     at.write("src/early.test.mjs", 'import { debit } from "./ledger.mjs";\nlet refused = false;\ntry { debit(10, 0); } catch { refused = true; }\nif (!refused || debit(10, 3) !== 7) throw new Error("cannot load");\nexport const cases = [{ name: "loads", run: () => {} }];\n');
-    const order: MutationOrder = { kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 };
+    const order: MutationOrder = quickFirst(20_000);
     const alone = await mutateChange(at, { tests: ["src/early.test.mjs"], mutantCap: MUTANT_CAP_PER_CHANGE, order });
     expect(alone.kind).toBe("clean");
     expect(alone).toEqual(await mutateChange(at, { tests: ["src/early.test.mjs"], mutantCap: MUTANT_CAP_PER_CHANGE }));
@@ -772,8 +837,8 @@ process.exit(`)}`);
     const under = (order: MutationOrder) => mutateChange(at, { order });
     const affected = await under({ kind: "affected-only" });
     expect(affected.kind).toBe("survivors");
-    expect(await under({ kind: "quick-tests-first", quickLimitMs: 1, togetherMs: 60_000 })).toEqual(affected);
-    expect(await under({ kind: "quick-tests-first", quickLimitMs: 20_000, togetherMs: 60_000 })).toEqual(affected);
+    expect(await under(quickFirst(1))).toEqual(affected);
+    expect(await under(quickFirst(20_000))).toEqual(affected);
   });
 
   it("never throws: a repository whose worktrees cannot be made is an unavailable result", async () => {

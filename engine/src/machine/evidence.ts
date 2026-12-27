@@ -15,6 +15,7 @@ import { parseSandboxReceiptValue } from "../core/security-sandbox";
 import { parseEngineRunBinding } from "../core/engine-test-run";
 import { parseRecordedComparisons, UNREADABLE_COMPARISONS, type RecordedComparisons } from "../core/testcase-comparison";
 import { hasExactKeys, isRecord } from "../core/plain-record";
+import { parseReportedProblem } from "../core/problem-report";
 import { parseRunScope, unobserved } from "../core/run-scope";
 import type { HostIdentity } from "../core/roster-liveness";
 export { judgeTestRun, type TrustedTestVerdict } from "./test-report";
@@ -499,6 +500,10 @@ function parseEvent(raw: unknown): Evidence | null {
       // an unknown field or a false literal invalidates the whole fact.
       const receipt = parseSandboxReceiptValue(o.receipt);
       return receipt.ok ? { kind: "SandboxRun", receipt: receipt.value } : null;
+    })
+    .with("ProblemReport", () => {
+      const reported = parseReportedProblem(o.reported);
+      return reported.ok ? { kind: "ProblemReport", reported: reported.value } : null;
     })
     .otherwise(() => null);
 }

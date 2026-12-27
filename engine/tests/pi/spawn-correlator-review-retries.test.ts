@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
 import type { AdmittedSpawnItem } from "../../src/core/spawn-admission";
+import { REVIEWER_PROTOCOL_V6 } from "../../src/core/reviewer-contract";
 import { waveGateAuthorityDigest } from "../../src/core/wave-review-authority";
 import { parsedAuthority, parseRegistration } from "../../src/handlers/helpers/programs/registration";
 import { publicationResolver } from "../../src/handlers/helpers/programs/durable-requests";
@@ -37,6 +38,7 @@ import { expandPiReviewRequest, recordPiSpawnCorrelators } from "../../../pi/rev
 import { renderReviewRequestMarker } from "../../src/core/review-request-marker";
 import { piSpawnRosterId } from "../../../pi/tool-input";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { standalonePayload } from "../fixtures/cited-review";
 import { withEnvOverlay } from "../fixtures/env-overlay";
 import { FIXTURE_CLAUDE_CODE_SESSION_ID, parentAnnouncement } from "../fixtures/facade-parent";
 import { committedRepository } from "../fixtures/git-repository";
@@ -127,7 +129,7 @@ function rewriteOneByte(task: string, needle: string): string {
 }
 
 describe("Pi dispatches a standalone reviewer retry only against its journaled rejection", () => {
-  const EMPTY = JSON.stringify({ schemaVersion: 2, kind: "standalone-review", findings: [] });
+  const EMPTY = standalonePayload();
   const UNOBSERVED = "read coverage was not observed";
 
   /** A fresh code review of `src/a.ts`, started by the production facade. */
@@ -157,6 +159,8 @@ describe("Pi dispatches a standalone reviewer retry only against its journaled r
     const retry = resumed.action.requests.find(({ authority }) => authority.role === "code-reviewer" && authority.attempt === 2);
     if (retry === undefined) throw new Error("resume issued no code-reviewer attempt-2 retry");
     expect(retry.task).toContain(UNOBSERVED);
+    // The run is registered under v6, so its retry states the citation rule beside the other two (ADR-0182).
+    expect(retry.task).toContain("Every citation is checked as well");
     return Object.freeze({ handle, request: retry.authority, task: retry.task });
   }
 
@@ -193,7 +197,7 @@ describe("Pi dispatches a standalone reviewer retry only against its journaled r
     const request = published.request.authority;
     const task = await inRepository(repository, async () => renderIssuedRequestTask({
       handle, authority: request, emissionAuthority: registration,
-      appendix: { kind: "standalone-retry", diagnostic: UNOBSERVED, schemaVersion: registration.schemaVersion },
+      appendix: { kind: "standalone-retry", diagnostic: UNOBSERVED, protocolVersion: REVIEWER_PROTOCOL_V6.version },
     }).task);
     expect(task).toContain(UNOBSERVED);
 

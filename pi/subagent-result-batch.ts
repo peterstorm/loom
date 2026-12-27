@@ -11,7 +11,8 @@
 import { isRecord } from "../engine/src/core/plain-record";
 import {
   WORKER_BACKENDS,
-  WORKER_EVIDENCE_CAPABILITIES,
+  isEvidenceOf,
+  WORKER_EVIDENCE,
   WORKER_OUTCOMES,
   type WorkerBackend,
   type WorkerEvidenceCapability,
@@ -26,6 +27,8 @@ export type PiSubagentResult = Readonly<{
   stopReason?: string;
   /** Harness-supplied cause line; absent on pi versions that do not emit it. */
   errorMessage?: unknown;
+  /** The provider and model the launcher started it on; read only to note who answered (ADR-0195). */
+  model?: unknown;
   messages: unknown;
   /** Present on non-Pi worker results; a Pi-native result omits it and is pi-transcript. */
   backend?: WorkerBackend;
@@ -68,7 +71,7 @@ const isWorkerBackend = (value: unknown): value is WorkerBackend =>
   typeof value === "string" && (WORKER_BACKENDS as readonly string[]).includes(value);
 
 const isWorkerEvidenceCapability = (value: unknown): value is WorkerEvidenceCapability =>
-  value === WORKER_EVIDENCE_CAPABILITIES.pi || value === WORKER_EVIDENCE_CAPABILITIES.agy;
+  (WORKER_EVIDENCE as readonly unknown[]).includes(value);
 
 const isWorkerOutcome = (value: unknown): value is WorkerOutcome =>
   typeof value === "string" && (WORKER_OUTCOMES as readonly string[]).includes(value);
@@ -92,11 +95,11 @@ function optionalEvidenceOf(record: Record<string, unknown>): OptionalEvidence |
   let evidence: WorkerEvidenceCapability | undefined;
   if (rawEvidence !== undefined) {
     if (!isWorkerEvidenceCapability(rawEvidence)) {
-      return `evidence is ${wireValue(rawEvidence)}, expected ${Object.values(WORKER_EVIDENCE_CAPABILITIES).join("|")} or absent`;
+      return `evidence is ${wireValue(rawEvidence)}, expected ${WORKER_EVIDENCE.join("|")} or absent`;
     }
     evidence = rawEvidence;
   }
-  if (backend !== undefined && evidence !== undefined && evidence !== WORKER_EVIDENCE_CAPABILITIES[backend]) {
+  if (backend !== undefined && evidence !== undefined && !isEvidenceOf(backend, evidence)) {
     return `evidence ${wireValue(evidence)} does not match backend ${wireValue(backend)}`;
   }
   const rawOutcome = record.outcome;
@@ -139,6 +142,7 @@ export function parsePiSubagentResults(raw: readonly unknown[]): readonly PiSuba
         exitCode: record.exitCode,
         ...(record.stopReason === undefined ? {} : { stopReason: record.stopReason as string }),
         ...(record.errorMessage === undefined ? {} : { errorMessage: record.errorMessage }),
+        ...(record.model === undefined ? {} : { model: record.model }),
         messages: record.messages,
         ...optionalEvidence,
       }),

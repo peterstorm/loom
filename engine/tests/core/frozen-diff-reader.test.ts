@@ -9,6 +9,7 @@ import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import {
   FROZEN_DIFF_PAGE_UNITS, STANDALONE_FROZEN_DIFF_SECTION, freezeDiff, observeReadCoverage, readCoverageGaps,
 } from "../../src/core/standalone-read-coverage";
+import { renderStandaloneFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { value } from "../fixtures/parse-result";
 
@@ -28,13 +29,14 @@ const DIFF = freezeDiff({ baseRevision: "base", headRevision: "head", files: [
   { path: "src/same.ts", base: { kind: "text", text: "same\n" }, head: { kind: "text", text: "same\n" } },
 ] });
 
-function fixture() {
+const EMPTY_SOURCE = value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, renderStandaloneFrozenSource("head", [])));
+
+function fixture(frozen = DIFF) {
   const root = canonicalTempDir("loom-diff-reader-");
   roots.push(root);
-  const source = value(encodeByteSection("standalone-frozen-source", JSON.stringify({ schemaVersion: 1, headRevision: "head", files: [] })));
-  const diff = value(encodeByteSection(STANDALONE_FROZEN_DIFF_SECTION, JSON.stringify(DIFF)));
+  const diff = value(encodeByteSection(STANDALONE_FROZEN_DIFF_SECTION, JSON.stringify(frozen)));
   const packet = value(buildReviewerContextPacket({ requestId: value(parseRequestId("request:diff-reader")), role: "code-reviewer",
-    requiredSkill: "none", fixedContext: [source, diff], variableContext: [] }, REVIEWER_PROTOCOL_V2));
+    requiredSkill: "none", fixedContext: [EMPTY_SOURCE, diff], variableContext: [] }, REVIEWER_PROTOCOL_V2));
   const path = join(root, "packet.json");
   writeFileSync(path, JSON.stringify(packet));
   const args = ["--packet", path, "--request", packet.requestId, "--digest", packet.digest, "--role", packet.role, "--skill", "none"];
@@ -82,6 +84,18 @@ describe("frozen diff reader pages", () => {
     expect(run([...args, "--section", "standalone-frozen-source", "--limit", "4097"]).status).toBe(1);
   });
 
+  it("tells a page too large to print to ask for less, and a smaller page of the same text is read", () => {
+    const controls = freezeDiff({ baseRevision: DIFF.baseRevision, headRevision: DIFF.headRevision, files: [
+      { path: "src/controls.txt", base: { kind: "absent" }, head: { kind: "text", text: "\u0001".repeat(FROZEN_DIFF_PAGE_UNITS) } }] });
+    const { args } = fixture(controls);
+    const refused = run([...args, "--diff", "src/controls.txt"]);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("failed (selection): the page exceeds the output bound");
+    expect(refused.stderr).toContain("--limit");
+    const smaller = run([...args, "--diff", "src/controls.txt", "--limit", "4096"]);
+    expect(smaller.status, smaller.stderr).toBe(0);
+  });
+
   it("indexes the frozen diff section without rendering its text", () => {
     const { args } = fixture();
     const browsed = run([...args, "--section", STANDALONE_FROZEN_DIFF_SECTION, "--limit", "4096"]);
@@ -95,9 +109,8 @@ describe("frozen diff reader pages", () => {
   it("refuses --diff on a packet without a frozen diff", () => {
     const root = canonicalTempDir("loom-diff-reader-");
     roots.push(root);
-    const source = value(encodeByteSection("standalone-frozen-source", JSON.stringify({ schemaVersion: 1, headRevision: "head", files: [] })));
     const packet = value(buildReviewerContextPacket({ requestId: value(parseRequestId("request:no-diff")), role: "code-reviewer",
-      requiredSkill: "none", fixedContext: [source], variableContext: [] }, REVIEWER_PROTOCOL_V2));
+      requiredSkill: "none", fixedContext: [EMPTY_SOURCE],variableContext: [] }, REVIEWER_PROTOCOL_V2));
     const path = join(root, "packet.json");
     writeFileSync(path, JSON.stringify(packet));
     const refused = run(["--packet", path, "--request", packet.requestId, "--digest", packet.digest, "--role", packet.role, "--skill", "none", "--diff", "src/big.ts"]);

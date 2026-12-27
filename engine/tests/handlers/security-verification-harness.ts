@@ -22,7 +22,7 @@ import { recordClaudeSpawnCorrelation } from "../../src/handlers/post-tool-use/r
 import { captureClaudeResult } from "../../src/handlers/subagent-stop/capture-orchestration-result";
 import { isWireRecord } from "../../src/core/security-audit-contract";
 import { parseRegisteredSecurityVerificationProgram, parseSecurityVerificationStart, type SecurityVerificationStart } from "../../src/core/security-verification";
-import { parentAnnouncement, FIXTURE_CLAUDE_CODE_SESSION_ID } from "../fixtures/facade-parent";
+import { EMPTY_TREE, parentAnnouncement, FIXTURE_CLAUDE_CODE_SESSION_ID } from "../fixtures/facade-parent";
 import { deliverClaudeSubagentStop } from "../fixtures/claude-native-capture";
 import { isJsonArray } from "../fixtures/json-wire";
 import type { FacadeAction } from "../../src/handlers/helpers/programs/program-result";
@@ -106,6 +106,7 @@ export async function facade(args: readonly string[], stdin = ""): Promise<Reado
     probe: async () => ({ kind: "refused", reason: "unused" }),
     output: { stdout: (text) => { printed.push(text); }, stderr: () => undefined },
     reviewRequestExpanders: REVIEW_REQUEST_EXPANDING_HARNESSES,
+    observeTree: EMPTY_TREE,
   };
   const result = await orchestrationHandler(() => emission)(stdin, [...args]);
   if (result?.kind === "error") return { action: null, error: String(result.message) };

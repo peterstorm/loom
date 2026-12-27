@@ -2,11 +2,21 @@
 
 This guide covers what a reviewer returns and how the engine admits it, read coverage, standalone lineage (advisory disposition and successor review), the plan design review gate, and remediation. The parent runbooks are `/review-pr`, `/review-and-fix` and `/wave-gate`; they carry only what a parent acts on. The Run Directory commands (`start`, `resume`, `decide`, `inspect`) are in [Operations](operations.md#run-directory-operations).
 
-## Reviewer Protocol v2
+## Reviewer Protocol
 
-Fresh standalone reviews issue Reviewer Protocol v2 ([ADR-0009](adr/ADR-0009-versioned-reviewer-protocol.md)). Fresh Wave Gate reviews, and their restart and orphan-recovery replacements, issue Wave Reviewer Protocol v5 ([ADR-0128](adr/ADR-0128-an-issued-prior-closes-only-on-an-admitted-answer-and-exhaustion-blocks.md), building on v4's [ADR-0084](adr/ADR-0084-wave-reviewer-payloads-carry-no-packet-identity.md)). A Wave Gate registered before ADR-0128 keeps v4, and one registered before ADR-0084 keeps v2, until it ends; a replacement of either issues v5. There is no protocol flag: the registration kind selects the descriptor, and only an explicit [successor review](#explicit-successor-review) input selects v3. An operator never writes a reviewer payload. This section says what the engine admits, so that a refusal can be read.
+Fresh standalone reviews, fresh Wave Gate reviews, and the restart and orphan-recovery replacements of a Wave Gate issue Reviewer Protocol v6 ([ADR-0182](adr/ADR-0182-a-reviewers-citation-is-typed-and-checked-at-admission.md)). It adds typed citations to v2 ([ADR-0009](adr/ADR-0009-versioned-reviewer-protocol.md)) and to the Wave's v5 ([ADR-0128](adr/ADR-0128-an-issued-prior-closes-only-on-an-admitted-answer-and-exhaustion-blocks.md), building on v4's [ADR-0084](adr/ADR-0084-wave-reviewer-payloads-carry-no-packet-identity.md)). A review registered under an earlier version keeps it until it ends: v2 for a standalone review, and v5, v4 or v2 for a Wave Gate. A Wave Gate's replacement issues v6. There is no protocol flag: the registration kind selects the descriptor, and only an explicit [successor review](#explicit-successor-review) input selects v3. An operator never writes a reviewer payload. This section says what the engine admits, so that a refusal can be read.
 
-**What a reviewer returns.** Every reviewer reads its issued Context Packet first. The packet's independent registration and publication joins, and its exact `reviewer-payload-schema` and `reviewer-impact-rubric` bytes, select admission; the engine never sniffs the output. The reviewer emits exactly one JSON object with `findings`: no fences, narrative, Machine Summary, tallies, new IDs or second lifecycle object. A Wave reviewer also gives each issued prior ID exactly one verdict of its own. Under v5 `prior_findings` is an object keyed by the issued IDs, which the request's schema requires, and the task prints the skeleton; an omitted, unissued or repeated prior ID is refused on every attempt ([ADR-0128](adr/ADR-0128-an-issued-prior-closes-only-on-an-admitted-answer-and-exhaustion-blocks.md)). Under Reviewer Protocol v4 and v5 it copies no packet identity: the engine binds the Review Packet ID and Review Generation from the issued request ([ADR-0084](adr/ADR-0084-wave-reviewer-payloads-carry-no-packet-identity.md)); a Wave Gate registered under v2 still echoes `packetId` and `generation`. Empty `findings` reports no new finding and retires nothing by itself: a prior Finding retires only on a `resolved_by_remediation` vote under the retirement rule ([remediation-aware reviews](workflows.md#remediation-aware-reviews)), never on an omitted one, nor on a `not_assessed` vote that evidence stored before ADR-0128 may hold. Its owner's vote retires it unless another reviewer's `still_present` cites `file.ext:line` counter-evidence; a Finding whose owner is off the roster needs `resolved_by_remediation` from every reviewer of a complete, un-narrowed roster.
+**What a reviewer returns.** Every reviewer reads its issued Context Packet first. The packet's independent registration and publication joins, and its exact `reviewer-payload-schema` and `reviewer-impact-rubric` bytes, select admission; the engine never sniffs the output. The reviewer emits exactly one JSON object with `findings`: no fences, narrative, Machine Summary, tallies, new IDs or second lifecycle object. A Wave reviewer also gives each issued prior ID exactly one verdict of its own. Since v5 `prior_findings` is an object keyed by the issued IDs, which the request's schema requires, and the task prints the skeleton; an omitted, unissued or repeated prior ID is refused on every attempt ([ADR-0128](adr/ADR-0128-an-issued-prior-closes-only-on-an-admitted-answer-and-exhaustion-blocks.md)). Since Reviewer Protocol v4 it copies no packet identity: the engine binds the Review Packet ID and Review Generation from the issued request ([ADR-0084](adr/ADR-0084-wave-reviewer-payloads-carry-no-packet-identity.md)); a Wave Gate registered under v2 still echoes `packetId` and `generation`. Empty `findings` reports no new finding and retires nothing by itself: a prior Finding retires only on a `resolved_by_remediation` vote under the retirement rule ([remediation-aware reviews](workflows.md#remediation-aware-reviews)), never on an omitted one, nor on a `not_assessed` vote that evidence stored before ADR-0128 may hold. Its owner's vote retires it unless another reviewer's `still_present` counts: an admitted v6 one always does, one stored under an earlier version only when its reason cites `file.ext:line`. A Finding whose owner is off the roster needs `resolved_by_remediation` from every reviewer of a complete, un-narrowed roster.
+
+**What a citation is.** Under v6 `evidence.reference`, `violatedContract.reference`, `fixedAt` and `counterEvidence` hold typed citations, and the engine checks each one against what the review was issued ([ADR-0182](adr/ADR-0182-a-reviewers-citation-is-typed-and-checked-at-admission.md) has the table):
+
+- `line` names a file of the frozen scope and a line that exists in it.
+- `absent-file` names a file of the scope that the frozen snapshot found missing. A verdict or a finding's evidence may use it.
+- `removed-code`, only in `fixedAt`, quotes code the fix deleted. It is refused while the file still contains that text. That shows the text is not there now, not that it ever was.
+- `outside-scope` names a file the scope does not hold. The engine has no bytes of it, so only its form is checked. A verdict may use it only for the file the prior Finding itself names, and only when the frozen source has no entry for that file.
+- `document`, `requirement` and `unanchored` name the violated contract: a Markdown heading, a specification ID, or a rule that has neither. The heading is checked in a file of the frozen scope, and the ID against the list a Wave review is issued. A document outside the scope, an ID in a review without a list (every standalone review) and an `unanchored` source are checked by form only.
+
+One citation that does not hold refuses the whole payload with the code `invalid-citation`. The refusal counts the wrong ones and names as many as fit 2,048 bytes, for example `prior Finding <id> fixedAt[0] cites src/x.ts:40: src/x.ts has 1 line(s) in the frozen snapshot, so it has no line 40`, and the retry shows it to the reviewer. A second failure exhausts the slot; no citation is ever admitted with less weight.
 
 **What a finding carries.**
 
@@ -29,11 +39,11 @@ Fresh standalone reviews issue Reviewer Protocol v2 ([ADR-0009](adr/ADR-0009-ver
 
 A verifier's task carries `LOOM_CONTEXT_PATH`, and for a schema-3 successor panel `LOOM_CONTEXT_VIEW_PATH`. The packet's `outputContract` names the lens; its one authority section (`refutation-authority` for a standalone review, `wave-refutation-authority` for a Wave Gate) carries the lens name and the findings. A Wave Gate's packet also carries `settled-types` when types files have replaced the plan's text ([ADR-0169](adr/ADR-0169-a-settled-types-file-replaces-the-plans-sketch-of-it.md)). The lens definition is not in the packet: the verifier agent carries every lens's section, stamped from `references/review-lenses.md` by `scripts/stamp-wire-contract.ts`, and applies the one it was issued. Nothing substitutes lens text into a task.
 
-### Read coverage (Reviewer Protocol v4)
+### Read coverage
 
 See [ADR-0022](adr/ADR-0022-engine-observed-standalone-read-coverage.md). Every
 fresh standalone review registers `readCoverage: loom-standalone-read-coverage v1`
-beside the unchanged v2 payload descriptor. A reviewer's result is admitted only
+beside the payload descriptor, v6 for a fresh review. A reviewer's result is admitted only
 after the engine itself observed that the reviewer was shown every unit of the
 scope's frozen diff. Issued v2 registrations without the policy, successor v3 and
 Wave Gate keep their exact admission.
@@ -75,11 +85,11 @@ Wave Gate keep their exact admission.
 
 ### Reading a Context Packet
 
-All seven reviewer tasks carry a concrete `LOOM_CONTEXT_READ_COMMAND`: a shell-quoted `bun` invocation of the admitted package's `scripts/read-context-packet.ts`, with the actual immutable `LOOM_CONTEXT_PATH` and the expected request, digest, role and Skill. The reviewer runs it with Claude `Bash` or Pi `bash`; no `readContextPacket` harness tool exists. Schema 1 and schema 2 both use this reader without changing their frozen context bytes.
+All seven reviewer tasks carry a concrete `LOOM_CONTEXT_READ_COMMAND`: a shell-quoted `bun` invocation of the admitted package's `scripts/read-context-packet.ts`, with the actual immutable `LOOM_CONTEXT_PATH`. The packet's file name is its digest, which covers its request, role and Skill, so the command names nothing else (ADR-0187); a command issued before that names all four, and each must agree. A failed read says whether the command was mistyped, the appended selection was wrong, or the packet cannot be read. The context is unavailable only when it says the last, or when an exact copy of the command still fails. The reviewer runs it with Claude `Bash` or Pi `bash`; no `readContextPacket` harness tool exists. Schema 1 and schema 2 both use this reader without changing their frozen context bytes.
 
 - **Paging.** The command first returns a bounded section index. Append `--section LABEL` to browse decoded sections or `--file EXACT_SOURCE_PATH` for frozen source text, then `--offset N --limit 4096` to continue. Text offsets count UTF-16 units; index offsets count section entries, at most 32 per page.
 - **What a section shows.** Section browsing omits source contents and binary/base64 fields, and keeps binary/absent path, digest and length metadata.
-- **Wave packets.** Fresh Wave v2 Task-reviewer packets carry one `wave-frozen-source` section built from the same dirty/untracked/absent artifact snapshot as `workspaceHeadSha`. Each Task packet contains only that Task's declared/modified review scope. Spec-check packets receive no source, and already-issued Wave packets stay byte-immutable.
+- **Wave packets.** Fresh Wave Task-reviewer packets carry one `wave-frozen-source` section built from the same dirty/untracked/absent artifact snapshot as `workspaceHeadSha`. Each Task packet contains only that Task's declared/modified review scope. Spec-check packets receive no source, and already-issued Wave packets stay byte-immutable.
 - **Binary files.** Wave and standalone v1/v2 binary-file selection, and any invalid UTF-8, fail. Standalone v3 frozen source uses a binary representation for byte fidelity, and an explicit `--file` selection returns it when fatal UTF-8 decoding succeeds.
 - **Bounds.** The 128 MiB input limit is a legacy v1/v2-selection ceiling; successor Context Packets are bounded smaller by the protocol. The 48 KiB output limit is a helper resource bound, not a change to protocol admission.
 - **Safety.** The reader uses no-follow regular-file reads, fatal UTF-8, the packet parser and expected-identity checks. Missing tools or paths, unsafe filesystem entries, invalid digests or identity, and invalid page bounds fail visibly. References remain data: no execution, network, frozen-file writes, Run/state/index mutation or authority minting. Supplied expected IDs are not independent publication proof; that proof belongs to engine delivery.
@@ -298,10 +308,23 @@ its review read that is still changed.
 Otherwise it exits 2 and names what is owed. A Fix Review is asked for only when
 it would read every owed file; otherwise a full review is. A Fix Review reads the Runs it
 names, so when one of them is gone, or more than 16 would have to be named, the
-answer asks for a full review too. It names any owed file the branch does not
-change, to add to that review's `files`: a named file the change left alone is
-shown whole, so its reviewers must read it. When a Fix Review is owed it prints the start
-input, ready to paste:
+answer asks for a full review too. An owed file the branch does not change is
+named in that review's `files`: a named file the change left alone is
+shown whole, so its reviewers must read it. A finished review that read an unread
+file but is of a kind that does not count is named, with the kinds that do.
+
+The answer prints the start input of every review it asks for, ready to paste. It
+takes a Fix Review through the preflight `start` runs, and measures every review's
+files as `start` does ([read coverage](#read-coverage)). When a
+Fix Review would be refused, for its size or its foundation, the answer says why
+and asks for a full review instead. A change too
+large for one full review is split into full reviews of the owed files, one input
+per line, each for a run of its own; parts already read are not asked for again.
+A file whose own diff is over the budget, a symlink and a submodule can be read by
+no review: the answer names it and why. A file whose place a directory took is a
+deleted file, and so is each file of a directory whose place a file took. Such a branch reads as reviewed only once
+the change to that file is smaller or gone; merging it unread is the operator's
+decision. A Fix Review's input looks like this:
 
 <!-- wire-example: standalone-review-start -->
 ```json
@@ -318,8 +341,9 @@ input, ready to paste:
   merge of the default branch brought in are left out. Each critical's file is in
   scope too, even when the change left it alone; such a file is shown whole, as
   if added, because its diff is empty. The engine derives the scope; the input
-  cannot name files. There is no upper size: a large feature committed after a
-  review is read by these two reviewers alone, so run a full review instead.
+  cannot name files. The read-coverage budget is the only size limit: a large
+  feature that still fits it is read by these two reviewers alone, so run a full
+  review instead.
 - **Reviewers.** `code-reviewer` and `silent-failure-hunter`, whatever the fix
   touches. Their packets carry a `fix-review-lens` section: the criticals the
   change had to repair, and the instruction to report criticals only.
@@ -346,8 +370,8 @@ input, ready to paste:
 What it does not see: a Wave Gate's review, so a branch built by `/loom` reads as
 unreviewed. A review whose head is the branch point read uncommitted work, perhaps
 of another branch cut there, so it counts only while the change still holds bytes
-it read. A review refuses to start on a symlink, so a branch that adds or changes
-one never reads as reviewed. Without a main branch to compare with, as in a
+it read. A review refuses to start on a symlink or a submodule, so a branch that
+adds or changes one never reads as reviewed. Without a main branch to compare with, as in a
 shallow clone, the answer is undecided (exit 1). After history is rewritten, a
 critical is forgotten once its file's bytes change at all, or when it is in a file
 the branch does not change; the review of the new bytes is not told of it. Records
@@ -534,7 +558,7 @@ heap bound; JSON, byte arrays, repeated authenticated reads and native input can
 allocate more. Legacy reader ceiling remains 128 MiB; the remediation report and journal budgets
 ([Enrolling a critical-repair check](verification.md#enrolling-a-critical-repair-check)) are unchanged.
 
-Independent standalone issuance remains v2, and Wave issuance is v5 ([ADR-0128](adr/ADR-0128-an-issued-prior-closes-only-on-an-admitted-answer-and-exhaustion-blocks.md); v4 was [ADR-0084](adr/ADR-0084-wave-reviewer-payloads-carry-no-packet-identity.md)). V1/v2 initial publication,
+Independent standalone and Wave issuance are both v6 ([ADR-0182](adr/ADR-0182-a-reviewers-citation-is-typed-and-checked-at-admission.md)). A successor review stays v3, whose references are free text; it carries a v6 Finding as its predecessor recorded it. V1/v2 initial publication,
 outstanding attempt 1, new attempt 2, already-published attempt-2 recovery and exact
 packet/result/receipt history remain under their issued contracts.
 

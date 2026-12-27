@@ -42,7 +42,9 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 // Engine core — harness-agnostic, no Claude Code dependency (these do fs I/O)
 import {
+  SESSION_ROSTER,
   shouldBlockDirectEdit,
+  type DirectEditReach,
   unresolvedTargets,
   type EditSite,
   type EditTargets,
@@ -100,11 +102,7 @@ import {
   LOOM_INTERACTIVE_SUBAGENT_TOOL,
   registerInteractiveSubagentTool,
 } from "./interactive-subagent";
-import {
-  LOOM_AGY_WORKER_TOOL,
-  agyWorkerPolicyRefusalForInput,
-  registerAgyWorkerTool,
-} from "./agy-worker-tool";
+import { registerCliWorkerPort } from "./cli-worker-port";
 import { observeSpawnBatchGraph } from "./spawn-graph";
 import { renderTaskImplementationBrief } from "../engine/src/orchestration/implementation-brief";
 import { installedLoomPackageRoot } from "../engine/src/utils/loom-package-root";
@@ -169,8 +167,7 @@ const PI_RESOURCE_CACHE = join(resolvePiAgentDirectory(process.env, homedir()), 
 const writeStderrLine = (line: string): void => { process.stderr.write(`${line}\n`); };
 const isPiSpawnTool = (toolName: string): boolean =>
   toolName === "subagent" ||
-  toolName === LOOM_INTERACTIVE_SUBAGENT_TOOL ||
-  toolName === LOOM_AGY_WORKER_TOOL;
+  toolName === LOOM_INTERACTIVE_SUBAGENT_TOOL;
 
 /**
  * Fail-closed path existence check. Returns `true` (assume active) for any
@@ -275,13 +272,14 @@ export default function (
   startupSweepSource: PiStartupSweepSource = productionPiStartupSweeps,
   qualifyIssuedRoute: PiIssuedReviewRouteQualifier = qualifyPiIssuedReviewRequest,
   observeCheckout: PiCheckoutObserver = observePackageCheckout,
+  /** Pi's own children may also write what no orchestration is concerned with (ADR-0046). */
+  reach: DirectEditReach = "guarded-area",
 ) {
   assertAnchoredFilesystemPlatformSupported();
   // Resolved when the factory starts, not at module import: the Pi session
   // under test may select a different PI_CODING_AGENT_DIR.
   const piAgentDir = resolvePiAgentDirectory(process.env, homedir());
   registerInteractiveSubagentTool(pi, PACKAGE_ROOT, piAgentDir);
-  registerAgyWorkerTool(pi, piAgentDir);
   // The per-factory session aggregates every handler below shares.
   const parentSessions = createPiParentSessions();
   const childWriteGrants = createPiChildWriteGrants();
@@ -309,10 +307,9 @@ export default function (
   });
   const reviewWitnesses = createTrustedReviewWitnesses();
   publishLoomReviewAuthorityBridge(globalThis, { verify: reviewWitnesses.verify });
-  const emissionLaunchBridge = registerPiEmissionLaunchBridge(
-    pi.events as unknown as PiSubagentLaunchEventBus | undefined,
-    observeCheckout,
-  );
+  const launcherEvents = pi.events as unknown as PiSubagentLaunchEventBus | undefined;
+  const emissionLaunchBridge = registerPiEmissionLaunchBridge(launcherEvents, observeCheckout);
+  registerCliWorkerPort(launcherEvents);
 
   // ─── Resource Discovery ───────────────────────────────────────────────
   // The package.json "pi" manifest declares NO raw skills or prompt
@@ -395,12 +392,6 @@ export default function (
         if (!compatibility.ok) return { block: true, reason: compatibility.message };
       }
 
-      if (event.toolName === LOOM_AGY_WORKER_TOOL) {
-        currentGuard = "agy-worker-agent-policy";
-        const refusal = agyWorkerPolicyRefusalForInput(event.input);
-        if (refusal !== null) return { block: true, reason: `BLOCKED: ${refusal}` };
-      }
-
       const sessionId = ctx.sessionManager.getSessionId() ?? "unknown";
       const safeSessionId = parseSessionId(sessionId);
       const graphIsActive = pathExistsFailClosed(taskGraphPath()) ||
@@ -421,11 +412,13 @@ export default function (
           sessionId,
           () => graphIsActive,
           activeRosterProbe,
-          // No ArtifactWriteRequest: Pi cannot name the calling agent here.
-          // Phase/panel writers are admitted as scoped write-grant holders and
-          // confined by core to their grant's scope dirs. No binding probe:
-          // Pi binds implementation authority at spawn.
+          // Pi cannot name the calling agent here, and need not: a child is its
+          // session's only one. Phase/panel writers are admitted as scoped
+          // write-grant holders and confined by core to their grant's scope
+          // dirs; implementation authority is bound at spawn.
           {
+            caller: SESSION_ROSTER,
+            reach,
             locateEdit: () => piEditSite(safeSessionId, event.input, ctx.cwd),
             grantScope: () => grantWriteScope(granted?.scopeDirs, granted?.grantCwd, ctx.cwd),
             attemptTree: () => grantAttemptTree(granted),

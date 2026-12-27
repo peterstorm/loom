@@ -32,7 +32,9 @@ import type {
   SpecCheckHighRef,
 } from "./advisory-disposition-shape";
 import { advisoryIdentity, dispositionIdentity, findingRef } from "./advisory-disposition-wire";
+import { advisoryDefault, fixStands, type RoundRecords } from "./advisory-fix-round";
 import { parseFindingId } from "./findings";
+import { openReportsHandedTo, type HandedReport, type ProblemReportLog } from "./problem-report-holds";
 import type { ReviewedArtifact } from "./reviewed-workspace";
 import { parseTaskId, type TaskId } from "./task-id";
 import type { Finding, Task, TaskGraph } from "../types";
@@ -364,25 +366,29 @@ export type FixedAdvisory = Readonly<{
   reason: string;
 }>;
 
-/** The advisories routed to one Task's implementation (ADR-0131): those deferred to it, and its own recorded `fixed`. */
+/** What was routed to one Task's implementation: the advisories deferred to it, its own whose `fixed` stands (ADR-0131), and the Problem Reports handed to it (ADR-0193). */
 export type TaskAdvisoryObligations = Readonly<{
   deferred: readonly InboundDeferral[];
   fixed: readonly FixedAdvisory[];
+  reports: readonly HandedReport[];
 }>;
 
 /**
  * What `task`'s brief carries so a deferral or a fix never depends on a
- * hand-written note: every advisory a deferral routed to it, and every one of
- * its own active advisories whose standing decision is `fixed`.
+ * hand-written note: every advisory a deferral routed to it, every one of its
+ * own active advisories whose latest decision is a `fixed` that stands in this
+ * review round (`fixStands`, ADR-0190), and every open Problem Report handed to
+ * it.
  */
 export function taskAdvisoryObligations(
-  graph: Pick<TaskGraph, "tasks"> & DecisionRecords,
+  graph: RoundRecords & ProblemReportLog,
   task: Task,
 ): TaskAdvisoryObligations {
+  const standard = advisoryDefault(graph, task.wave);
   const standing = standingDispositions(graph).latest;
   const fixed = taskAdvisories([task]).flatMap(({ identity, subject }): readonly FixedAdvisory[] => {
     const decided = standing.get(identity);
-    if (decided?.decision !== "fixed") return [];
+    if (decided?.decision !== "fixed" || !fixStands(graph, standard, identity)) return [];
     const { reason } = decided;
     return [match(subject)
       .with({ kind: "finding" }, ({ finding }) => freeze({ identity, file: finding.file, line: finding.line, claim: finding.claim, reason }))
@@ -392,5 +398,6 @@ export function taskAdvisoryObligations(
   return freeze({
     deferred: freeze(inboundDeferrals(graph, task.wave).filter(({ targetTaskId }) => targetTaskId === task.id)),
     fixed: freeze(fixed),
+    reports: openReportsHandedTo(graph, task.id),
   });
 }

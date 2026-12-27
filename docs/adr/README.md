@@ -23,7 +23,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0006](ADR-0006-lc1-reaches-production-by-projection.md) | LC-1 reaches production by projection, not by checkpoint | Accepted | — |
 | [ADR-0007](ADR-0007-curated-public-surface.md) | A facade publishes a curated Public Surface, not the union of its volumes | Accepted | — |
 | [ADR-0008](ADR-0008-versioned-defect-family-installation-authority.md) | Version Defect-Family evidence at the verified-index installation seam | Accepted | — |
-| [ADR-0009](ADR-0009-versioned-reviewer-protocol.md) | Version reviewer evidence at issued protocol authority | Accepted (2026-09-10) | Wave packet/generation join superseded by ADR-0084; prior roster rule amended by ADR-0110 |
+| [ADR-0009](ADR-0009-versioned-reviewer-protocol.md) | Version reviewer evidence at issued protocol authority | Accepted (2026-09-10) | Wave packet/generation join superseded by ADR-0084; prior roster rule amended by ADR-0110; amended by ADR-0182 |
 | [ADR-0010](ADR-0010-standalone-finding-lineage.md) | Explicit standalone Finding and disposition lineage | Accepted (2026-09-16) | — |
 | [ADR-0011](ADR-0011-type-driven-fp-approach-and-panel-provenance.md) | Retain the selected type-driven FP approach and panel provenance | Accepted | — |
 | [ADR-0012](ADR-0012-preferred-strict-sampling-with-exact-route-qualification.md) | Preferred strict sampling, with exact-route qualification | Accepted | — |
@@ -81,8 +81,8 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0064](ADR-0064-bun-reports-file-identity-and-console-collection-errors.md) | Bun reports — file identity from the `file` attribute, collection errors from the console | Accepted (2026-11-09) | — |
 | [ADR-0065](ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md) | The manifest helper compares authority, not bytes, and replaces it only before population | Accepted (2026-11-10) | — |
 | [ADR-0066](ADR-0066-security-audit-is-a-registered-program.md) | Security audit is a registered program, not a skill-side workflow | Accepted (2026-11-07) | — |
-| [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113, ADR-0117, ADR-0120, ADR-0147 |
-| [ADR-0068](ADR-0068-the-distill-pass-is-an-engine-added-task-per-wave.md) | The distill pass is an engine-added Task per Wave | Accepted (2026-11-11) | amended by ADR-0130, ADR-0177 |
+| [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113, ADR-0117, ADR-0120, ADR-0147, ADR-0178 |
+| [ADR-0068](ADR-0068-the-distill-pass-is-an-engine-added-task-per-wave.md) | The distill pass is an engine-added Task per Wave | Accepted (2026-11-11) | amended by ADR-0130, ADR-0177, ADR-0178 |
 | [ADR-0069](ADR-0069-the-contract-task-wave-review-judges-the-contract-surface.md) | The Contract Task's Wave review judges the contract surface | Accepted (2026-11-12) | amended by ADR-0114 |
 | [ADR-0070](ADR-0070-the-plan-design-review-gates-decompose.md) | The plan design review gates decompose | Accepted (2026-11-12) | — |
 | [ADR-0071](ADR-0071-the-task-mutation-check-names-surviving-mutants-before-the-stop.md) | The Task mutation check names surviving mutants before the stop | Accepted (2026-11-12) | amended by ADR-0172 |
@@ -99,7 +99,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0082](ADR-0082-a-package-manifest-and-its-lockfile-belong-to-one-task.md) | A package manifest and its lockfile belong to one Task | Accepted (2026-11-17) | amended by ADR-0137 |
 | [ADR-0083](ADR-0083-a-run-records-its-friction-and-a-retro-reads-it-first.md) | A run records its friction, and a retro reads it first | Accepted (2026-11-17) | — |
 | [ADR-0084](ADR-0084-wave-reviewer-payloads-carry-no-packet-identity.md) | Wave reviewer payloads carry no packet identity; the issued subject binds it | Accepted (2026-11-17) | partly supersedes ADR-0009; restart reissue bullet superseded by ADR-0089; prior roster bullet amended by ADR-0110 |
-| [ADR-0085](ADR-0085-an-attesting-attempt-cannot-write.md) | An attesting attempt cannot write | Accepted (2026-11-18) | amended by ADR-0127 |
+| [ADR-0085](ADR-0085-an-attesting-attempt-cannot-write.md) | An attesting attempt cannot write | Accepted (2026-11-18) | amended by ADR-0127, ADR-0178 |
 | [ADR-0086](ADR-0086-a-task-joins-the-active-wave-through-a-plan-edit.md) | A Task joins the active Wave through a plan edit | Accepted (2026-11-18) | supersedes the Forward Fix fallback of ADR-0077; amended by ADR-0132, ADR-0146 |
 | [ADR-0087](ADR-0087-the-spec-is-amended-by-an-audited-operation.md) | The spec is amended by an audited operation | Accepted (2026-11-18) | — |
 | [ADR-0088](ADR-0088-acceptance-tests-run-through-declared-runtime-seams.md) | Acceptance tests run through declared runtime seams | Accepted (2026-11-18) | amended by ADR-0109, ADR-0140 |
@@ -141,7 +141,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0125](ADR-0125-word-tags-are-reserved-code-units-no-outside-text-can-spell.md) | Word tags are reserved code units no outside text can spell | Accepted (2026-12-03) | closes loom#314; amends ADR-0117, ADR-0120 |
 | [ADR-0126](ADR-0126-an-omitted-issued-prior-refuses-attempt-one-and-only-the-final-attempt-records-it-not-assessed.md) | An omitted issued prior refuses attempt 1, and only the final attempt records it not assessed | Accepted (2026-12-04) | closes loom#299; amends ADR-0110; superseded by ADR-0128 |
 | [ADR-0127](ADR-0127-a-test-run-is-evidence-only-for-the-bytes-it-ran-over.md) | A test run is evidence only for the bytes it ran over | Accepted (2026-12-05) | closes loom#323; amends ADR-0085, ADR-0124; amended by ADR-0154, ADR-0158 |
-| [ADR-0128](ADR-0128-an-issued-prior-closes-only-on-an-admitted-answer-and-exhaustion-blocks.md) | An issued prior closes only on an admitted answer, and exhaustion blocks | Accepted (2026-12-05) | supersedes ADR-0126 and ADR-0110's prior roster decision; refines loom#299 |
+| [ADR-0128](ADR-0128-an-issued-prior-closes-only-on-an-admitted-answer-and-exhaustion-blocks.md) | An issued prior closes only on an admitted answer, and exhaustion blocks | Accepted (2026-12-05) | supersedes ADR-0126 and ADR-0110's prior roster decision; refines loom#299; amended by ADR-0182 |
 | [ADR-0129](ADR-0129-a-decomposition-is-admitted-only-when-every-obligation-is-answered.md) | A decomposition is admitted only when every obligation is answered | Accepted (2026-12-06) | applies ADR-0128's rule to decomposition; closes loom#328 and loom#300; amended by ADR-0133, ADR-0134 |
 | [ADR-0130](ADR-0130-exhausting-environment-blocks-escalates-and-an-agents-own-fault-is-a-semantic-failure.md) | Exhausting environment blocks escalates, and an agent's own fault is a semantic failure | Accepted (2026-12-06) | applies ADR-0128's rule to infrastructure blocks; part of loom#332 (C3); amends ADR-0068, ADR-0123 |
 | [ADR-0131](ADR-0131-advisory-and-spec-decisions-are-typed-records-that-close-only-on-what-they-name.md) | Advisory and spec decisions are typed records that close only on what they name | Accepted (2026-12-07) | applies loom#336; closes loom#330 (A1, A6, A7, D7), loom#249 and loom#319; amends ADR-0090 |
@@ -191,4 +191,26 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0175](ADR-0175-a-declared-test-file-must-be-one-the-runner-collects.md) | A declared test file must be one the runner collects | Accepted (2026-12-24) | closes loom#367; amends ADR-0129 |
 | [ADR-0176](ADR-0176-a-reopening-names-its-findings-by-id.md) | A reopening names its Findings by id | Accepted (2026-12-24) | first part of loom#331; amends ADR-0045, ADR-0090 |
 | [ADR-0177](ADR-0177-a-distill-pass-fails-over-a-red-baseline.md) | A distill pass fails over a red baseline | Accepted (2026-12-24) | part of loom#331 (C5); amends ADR-0068 |
-| [ADR-0179](ADR-0179-one-walk-reads-a-command-line-as-bash-does.md) | One walk reads a command line as bash does | Accepted (2026-12-25) | extends ADR-0147 |
+| [ADR-0178](ADR-0178-an-agents-problem-report-is-typed-and-answered.md) | An agent's problem report is typed, and answered | Accepted (2026-12-24) | part of loom#331 (C5); amends ADR-0067, ADR-0068, ADR-0085 |
+| [ADR-0180](ADR-0180-a-routing-target-may-list-backends-to-try-in-order.md) | A routing target may list backends to try in order | Accepted (2026-12-25) | amends ADR-0023 |
+| [ADR-0181](ADR-0181-what-changed-while-a-batch-was-out-is-named.md) | What changed while a batch was out is named | Accepted (2026-12-25) | closes loom#481 |
+| [ADR-0182](ADR-0182-a-reviewers-citation-is-typed-and-checked-at-admission.md) | A reviewer's citation is typed, and checked at admission | Accepted (2026-12-25) | part of loom#331 (A4, A10); amends ADR-0009, ADR-0128 |
+| [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md) | `agy` and `claude` run read-only subagents | Accepted (2026-12-25) | amends ADR-0180 |
+| [ADR-0184](ADR-0184-claude-runs-implementers.md) | `claude` runs implementers | Accepted (2026-12-26) | amends ADR-0183 |
+| [ADR-0185](ADR-0185-a-contract-revision-records-only-tests-that-load.md) | A Contract Revision records only tests that load | Accepted (2026-12-26) | closes loom#376; adds to ADR-0057 |
+| [ADR-0186](ADR-0186-agy-runs-implementers.md) | `agy` runs implementers | Accepted (2026-12-26) | amends ADR-0184 |
+| [ADR-0187](ADR-0187-a-refused-packet-read-says-whose-fault-it-is.md) | A refused packet read says whose fault it is | Accepted (2026-12-26) | closes loom#508; amends ADR-0022 |
+| [ADR-0188](ADR-0188-a-task-leaves-attestation-with-the-policy-it-entered-with.md) | A Task leaves attestation with the policy it entered with | Accepted (2026-12-26) | closes loom#396; amends ADR-0081, ADR-0086 |
+| [ADR-0189](ADR-0189-a-scoped-reopening-widens-without-spending-an-attempt.md) | A scoped reopening widens without spending an attempt | Accepted (2026-12-26) | closes loom#395; amends ADR-0093, ADR-0149, ADR-0151, ADR-0159 |
+| [ADR-0190](ADR-0190-a-later-wave-gate-round-defers-its-advisories.md) | A later Wave Gate round defers its advisories | Accepted (2026-12-26) | first part of loom#256; amends ADR-0131, ADR-0176 |
+| [ADR-0191](ADR-0191-the-operator-chooses-backends-by-kind-of-work.md) | The operator chooses backends by kind of work | Accepted (2026-12-26) | amends ADR-0180 |
+| [ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md) | `agy` and `claude` run reviewers and Agents that run commands | Accepted (2026-12-26) | amends ADR-0183, ADR-0184, ADR-0186 |
+| [ADR-0193](ADR-0193-a-problem-report-is-handed-to-the-task-that-repairs-it.md) | A problem report is handed to the task that repairs it | Accepted (2026-12-26) | closes loom#398; amends ADR-0131, ADR-0178 |
+| [ADR-0194](ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md) | A completion check is not repeated for paths that cannot affect it | Accepted (2026-12-26) | second part of loom#256 |
+| [ADR-0195](ADR-0195-a-run-records-which-model-answered.md) | A run records which model answered each attempt | Accepted (2026-12-26) | follows ADR-0191, ADR-0192 |
+| [ADR-0196](ADR-0196-agy-and-claude-write-the-documents-of-planning.md) | `agy` and `claude` write the documents of planning | Accepted (2026-12-26) | amends ADR-0046, ADR-0184, ADR-0186, ADR-0192; amended by ADR-0198 |
+| [ADR-0197](ADR-0197-a-revised-contract-judges-what-completed-waves-settled.md) | A revised contract judges what completed Waves settled | Accepted (2026-12-26) | closes loom#393; amends ADR-0057 |
+| [ADR-0198](ADR-0198-agy-and-claude-interview-the-user.md) | `agy` and `claude` interview the user | Accepted (2026-12-26) | amends ADR-0196 |
+| [ADR-0199](ADR-0199-the-guards-read-brace-expansion-one-word-at-a-time.md) | The guards read brace expansion one word at a time | Accepted (2026-12-26) | — |
+| [ADR-0200](ADR-0200-a-check-that-ran-out-of-time-decided-nothing.md) | A check that ran out of time decided nothing | Accepted (2026-12-27) | part of loom#257; extends ADR-0111 |
+| [ADR-0201](ADR-0201-one-engine-call-works-on-a-run-at-a-time.md) | One engine call works on a run at a time | Accepted (2026-12-27) | closes loom#539; follows ADR-0123, ADR-0155 |

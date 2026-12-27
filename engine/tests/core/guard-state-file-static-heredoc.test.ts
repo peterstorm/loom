@@ -11,11 +11,9 @@
 import { describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { guardStateFileDecision } from "../../src/core/guard-state-file";
-import { scanSubstitutions, staticHeredocCat } from "../../src/core/shell-substitution";
-import { closingParen } from "../../src/core/shell-line-lexer";
+import { findClosingParen, scanSubstitutions, staticHeredocCat } from "../../src/core/shell-substitution";
 import { defaultGuardedLocations, heredocWord } from "../fixtures/guard-decision";
 import { MODERN_BASH } from "../fixtures/modern-bash";
-import { read } from "../fixtures/read-text";
 
 const decision = (command: string) => guardStateFileDecision(command, defaultGuardedLocations()).kind;
 
@@ -25,7 +23,7 @@ describe("staticHeredocCat (pure)", () => {
     const start = command.indexOf("$(") + 2;
     const found = staticHeredocCat(command, start);
     expect(found).toEqual({ literal: "it's (a) `body`", close: command.indexOf(')"') });
-    expect(closingParen(command, start)).toBe(found?.close);
+    expect(findClosingParen(command, start)).toBe(found!.close);
   });
 
   it("strips leading tabs for <<- and accepts a double-quoted delimiter", () => {
@@ -48,7 +46,7 @@ describe("staticHeredocCat (pure)", () => {
   it("reports a known word only for a quoted cat heredoc that is a whole double-quoted word", () => {
     const contexts = (command: string) => {
       const seen: string[] = [];
-      scanSubstitutions(read(command), (_body, context) => {
+      scanSubstitutions(command, (_body, context) => {
         seen.push(context.kind === "known-word" ? `known:${context.literal}` : "opaque");
         return [];
       });

@@ -329,7 +329,7 @@ describe("INV-3 sibling rows — suite authorization, readiness and the State Fi
 
   /** An accepted receipt minted under `owner`, whose observation verifies exactly `owner.owed`. */
   function receiptUnder(owner: OwnerCheckAuthority | null, manifest: FrozenVerificationManifest = MANIFEST) {
-    const suite = labelledValue("suite", authorizeWaveCompletionSuite(manifest, ACTIVE, WORKSPACE, owner));
+    const suite = labelledValue("suite", authorizeWaveCompletionSuite(manifest, ACTIVE, WORKSPACE, owner, []));
     const unchanged = labelledValue("unchanged run", verifiedMutationOf({
       killed: 0, timedOut: 0, invalid: 0, survivors: [], unmutated: 0, ownerChangedInWave: false,
     }));

@@ -16,7 +16,7 @@ import { describe, it, expect, afterAll, beforeEach, vi } from "vitest";
 import { join } from "node:path";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { SUBAGENT_DIR } from "../../../src/config";
-import { shouldBlockDirectEdit } from "../../../src/core/block-direct-edits";
+import { SESSION_ROSTER, shouldBlockDirectEdit } from "../../../src/core/block-direct-edits";
 import { activeRosterProbe } from "../../../src/handlers/pre-tool-use/block-direct-edits";
 import markActive, {
   observeActiveTaskGraph,
@@ -255,7 +255,7 @@ describe("mark-subagent-active — roster failure is contained, never silent", (
     expect(parsedSession).not.toBeNull();
     if (parsedSession === null) return;
     expect(activeRosterProbe(parsedSession)).toBeNull();
-    expect(shouldBlockDirectEdit("Edit", s, () => true, activeRosterProbe).kind).toBe("block");
+    expect(shouldBlockDirectEdit("Edit", s, () => true, activeRosterProbe, { caller: SESSION_ROSTER }).kind).toBe("block");
   });
 
   it("reports an unproven rollback when strict roster removal itself fails", async () => {
@@ -287,7 +287,7 @@ describe("mark-subagent-active — roster failure is contained, never silent", (
     ]));
     // This is why the failed rollback is security-sensitive: the ghost row is
     // still interpreted as an active implementation-role write authority.
-    expect(shouldBlockDirectEdit("Edit", s, () => true, activeRosterProbe).kind).toBe("allow");
+    expect(shouldBlockDirectEdit("Edit", s, () => true, activeRosterProbe, { caller: SESSION_ROSTER }).kind).toBe("allow");
   });
 
   it("an inaccessible TaskGraph blocks before publishing any cross-repo pointer", async () => {

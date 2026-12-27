@@ -149,8 +149,8 @@
         "run",
         "test:report",
         "--",
-        "tests/pi/agy-worker-brief.test.ts",
-        "tests/pi/agy-worker-e2e.test.ts",
+        "tests/pi/cli-worker-brief.test.ts",
+        "tests/pi/cli-worker-e2e.test.ts",
         "--outputFile=../.loom/completion-reports/agy-worker-brief-repair.xml"
       ],
       "cwd": "engine",
@@ -261,24 +261,144 @@
       }
     },
     {
-      "id": "project:shell-reading-repair",
+      "id": "project:problem-report-repair",
       "scope": "wave",
       "executable": "npm",
       "args": [
         "run",
         "test:report",
         "--",
-        "tests/core/shell-line-lexer.test.ts",
-        "tests/core/shell-line-lexer.differential.test.ts",
-        "tests/core/shell-comment-consumers.test.ts",
-        "tests/core/shell-substitution-views.test.ts",
-        "--outputFile=../.loom/completion-reports/shell-reading-repair.xml"
+        "tests/core/problem-report.test.ts",
+        "tests/core/subagent-authority.test.ts",
+        "tests/handlers/helpers/problem-report-helpers.test.ts",
+        "--outputFile=../.loom/completion-reports/problem-report-repair.xml"
       ],
       "cwd": "engine",
       "timeoutMs": 300000,
       "report": {
         "kind": "required-file",
-        "path": ".loom/completion-reports/shell-reading-repair.xml"
+        "path": ".loom/completion-reports/problem-report-repair.xml"
+      }
+    },
+    {
+      "id": "project:branch-review-plan-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/branch-review-plan.test.ts",
+        "tests/core/branch-review.test.ts",
+        "tests/handlers/helpers/branch-review.integration.test.ts",
+        "tests/handlers/helpers/programs/branch-review-judgment.integration.test.ts",
+        "--outputFile=../.loom/completion-reports/branch-review-plan-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/branch-review-plan-repair.xml"
+      }
+    },
+    {
+      "id": "project:packet-reader-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/context-read-refusal.test.ts",
+        "tests/core/context-packet-projection.test.ts",
+        "tests/orchestration/context-reader-command.test.ts",
+        "--outputFile=../.loom/completion-reports/packet-reader-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/packet-reader-repair.xml"
+      }
+    },
+    {
+      "id": "project:attestation-exit-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/attestation-mode.test.ts",
+        "tests/core/comments-only-reopening.test.ts",
+        "tests/handlers/helpers/remediate-implementation-escalation.test.ts",
+        "tests/handlers/helpers/reopen-task.test.ts",
+        "tests/handlers/helpers/revise-contract.test.ts",
+        "tests/handlers/reopen-completed-wave.test.ts",
+        "--outputFile=../.loom/completion-reports/attestation-exit-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/attestation-exit-repair.xml"
+      }
+    },
+    {
+      "id": "project:comments-escape-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/comments-only-reopening.test.ts",
+        "tests/core/problem-report-state.test.ts",
+        "--outputFile=../.loom/completion-reports/comments-escape-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/comments-escape-repair.xml"
+      }
+    },
+    {
+      "id": "project:contract-revision-last-wave-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/contract-revision.test.ts",
+        "tests/handlers/settled-conformance.test.ts",
+        "--outputFile=../.loom/completion-reports/contract-revision-last-wave-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/contract-revision-last-wave-repair.xml"
+      }
+    },
+    {
+      "id": "project:code-pattern-names-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/code-pattern-expanders.test.ts",
+        "tests/core/subagent-authority.test.ts",
+        "--outputFile=../.loom/completion-reports/code-pattern-names-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/code-pattern-names-repair.xml"
       }
     }
   ],

@@ -54,7 +54,9 @@ import { checkFixRoundCorrection } from "./fix-round-disposition";
 import { fail, isRecord, ok, type ParseResult } from "./panel-kernel";
 import type { RefutationPanelAuthority } from "./panel-authority";
 import type { IssuedStandaloneReviewerProtocol, ParsedFindings, ReviewerProtocolAuthorityResolver } from "./review-output";
-import { STANDALONE_REVIEW_SUBJECT, parseReviewerProtocolDescriptorV2, type ReviewerProtocolFailure } from "./reviewer-contract";
+import {
+  STANDALONE_REVIEW_SUBJECT, evidenceVersionOf, parseStandaloneReviewerProtocolDescriptor, type ReviewerProtocolFailure,
+} from "./reviewer-contract";
 import { parseBoundedReviewerJson, parseStandaloneReviewerPayloadV3 } from "./reviewer-protocol";
 import {
   STANDALONE_ASSESSMENT_ROSTER_SECTION, STANDALONE_LINEAGE_LIMITS, STANDALONE_REVIEWER_PROTOCOL_V3,
@@ -377,7 +379,7 @@ export function parseStandaloneAggregate(raw: unknown, proof?: Readonly<{
     "aggregate",
   ).filter((error) => raw.schema_version !== 1 || error !== "aggregate.reviewer_evidence is required");
   if (raw.schema_version !== 1 && raw.schema_version !== 2) errors.push("aggregate.schema_version must be 1 or 2");
-  const descriptor = raw.schema_version === 2 ? parseReviewerProtocolDescriptorV2(raw.reviewer_protocol) : null;
+  const descriptor = raw.schema_version === 2 ? parseStandaloneReviewerProtocolDescriptor(raw.reviewer_protocol) : null;
   if (descriptor !== null && !descriptor.ok) errors.push(descriptor.error.message);
   const runId = typeof raw.run_id === "string" ? raw.run_id.trim() : "";
   if (runId === "") errors.push("aggregate.run_id must be non-empty");
@@ -388,7 +390,9 @@ export function parseStandaloneAggregate(raw: unknown, proof?: Readonly<{
   const findingError = findingsUnionError(raw.findings, "aggregate.findings");
   if (findingError !== null) errors.push(findingError);
   const findings = parseStoredFindings(raw.findings);
-  if (findings.some((finding) => (finding.protocolVersion === 2) !== (raw.schema_version === 2))) {
+  // A refused descriptor names no version, and its own error is already recorded.
+  const evidenceVersion = descriptor?.ok ? evidenceVersionOf(descriptor.value) : undefined;
+  if (descriptor?.ok !== false && findings.some(({ protocolVersion }) => protocolVersion !== evidenceVersion)) {
     errors.push("aggregate Finding protocol differs from aggregate authority");
   }
   if (scope.ok) errors.push(...findingScopeErrors(scope.value, findings, "aggregate.findings"));

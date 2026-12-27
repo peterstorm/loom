@@ -30,7 +30,7 @@ The pins govern the shipped directory under any spelling, including a symlink to
 
 ## The evidence ledger
 
-The ledger holds facts only. There are four kinds:
+The ledger holds facts only. There are five kinds:
 
 | Fact | Minted from |
 |---|---|
@@ -38,6 +38,7 @@ The ledger holds facts only. There are four kinds:
 | `FileWrite` | an Edit, Write or MultiEdit call (`via: "tool"`), or a shell write the command text names (`via: "shell"`) |
 | `TestRun` | a Bash command with a test runner at head position: the real exit status plus a parsed report (Vitest or Jest JSON through `--outputFile` or stdout; JUnit XML from a JVM runner's conventional report directory, an explicit Bun `--reporter-outfile`, or `.loom/completion-reports/` for a JavaScript runner) |
 | `SandboxRun` | a security sandbox receipt, minted only from the simple command that ran the sandbox script with its own `--nonce` |
+| `ProblemReport` | the receipt a sole bare `helper report-problem` prints last. The fact is that the agent stated the problem, not that the problem is there: it advances no phase and no judgment reads it ([ADR-0178](../docs/adr/ADR-0178-an-agents-problem-report-is-typed-and-answered.md)) |
 
 Judgments such as passed, trusted or red-then-green are computed from the facts when they are read and are never stored. Transcript text never becomes a ledger fact; when no trusted ledger verdict exists, completion may use a separately labelled, explicitly untrusted transcript fallback.
 

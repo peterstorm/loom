@@ -25,10 +25,10 @@
  * test file is no longer one its runs must pass once settlement sees it gone.
  * A removed path's declaration goes with it.
  *
- * `--waive-file` waives a file for every type the Task reshapes (ADR-0168):
- * the answer to a start refused over a file the change cannot break
- * (`reshape-start.ts`). A Task that no longer lists a type's defining file no
- * longer reshapes that type, and one that takes a waived file no longer waives
+ * `--waive-file` waives a file for every type and function the Task reshapes
+ * (ADR-0168): the answer to a start refused over a file the change cannot
+ * break (`reshape-start.ts`). A Task that no longer lists the defining file of
+ * one no longer reshapes it, and one that takes a waived file no longer waives
  * it (`rescopedReshapes`).
  *
  * `--may-change-file` marks a path of the resulting file list a May-Change
@@ -64,7 +64,7 @@ import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectatio
 import { parseTaskId, type TaskId } from "./task-id";
 import { reopenableWave, waveReopeningRefusalMessage } from "./task-revalidation";
 import { renderTaskScopeProblem, taskTestFileProblem } from "./task-scope-rules";
-import { rescopedReshapes, reshapedTypes, reshapedTypesField, waives, type TypeReshape } from "./type-reshapes";
+import { rescopedReshapes, reshapesField, reshapesOf, waives, type Reshape } from "./type-reshapes";
 import { taskVerificationPolicy } from "./verification-policy";
 import { parsePlanEditReason, taskRescopedEdit } from "./wave-plan-edit";
 import type { Task, TaskGraph, TaskRescopedEdit } from "../types";
@@ -84,7 +84,7 @@ export type TaskRescopeRequest = Readonly<{
   remove: readonly string[];
   /** Paths to declare as Declared Deletions (ADR-0134); each must be in the resulting file list. */
   delete: readonly string[];
-  /** Files to waive for every type the Task reshapes (ADR-0168); none may be in the resulting file list. */
+  /** Files to waive for every type and function the Task reshapes (ADR-0168); none may be in the resulting file list. */
   waive: readonly string[];
   /** Paths to declare May-Change Files (ADR-0174); each must be in the resulting file list. */
   mayChange: readonly string[];
@@ -115,7 +115,7 @@ export type TaskRescopeRefusal = Readonly<{
     | "path-not-removable"
     /** A `--delete-file` path the resulting file list does not hold (ADR-0134). */
     | "path-not-deletable"
-    /** A `--waive-file` path of a Task that reshapes no type, or one the resulting file list holds (ADR-0168). */
+    /** A `--waive-file` path of a Task that reshapes no type or function, or one the resulting file list holds (ADR-0168). */
     | "path-not-waivable"
     /** A `--may-change-file` path outside the resulting file list or declared deleted, or a file list left with no file that must change (ADR-0174). */
     | "path-not-may-change"
@@ -140,8 +140,8 @@ export type TaskRescope =
     kind: "rescoped";
     graph: TaskGraph;
     audit: TaskRescopedEdit;
-    /** The declarations that left with their defining files: no later start judges those types for this Task. */
-    droppedReshapes: readonly TypeReshape[];
+    /** The declarations that left with their defining files: no later start judges them for this Task. */
+    droppedReshapes: readonly Reshape[];
   }>
   | Readonly<{ kind: "unchanged"; taskId: TaskId }>;
 
@@ -340,12 +340,12 @@ function removeRefusal(graph: TaskGraph, path: string): string | null {
   return bound === undefined ? null : `${path} is bound to ${bound.contract} by the plan's export bindings; re-plan the binding first`;
 }
 
-/** The precondition refusals shared with Task reopening, in this operation's words. */
-function waveRefusal(graph: TaskGraph): DomainResult<never, TaskRescopeRefusal> | null {
+/** Why no Task can be re-scoped now, whichever it is, or null: the preconditions shared with Task reopening, in this operation's words. */
+export function waveRefusal(graph: TaskGraph): TaskRescopeRefusal | null {
   const reopenable = reopenableWave(graph);
   return reopenable.ok
     ? null
-    : refuse(reopenable.error.kind, waveReopeningRefusalMessage(reopenable.error, "re-scoping a Task", "re-scope"));
+    : freeze({ kind: reopenable.error.kind, message: waveReopeningRefusalMessage(reopenable.error, "re-scoping a Task", "re-scope") });
 }
 
 /**
@@ -370,7 +370,7 @@ type RescopedFiles = Readonly<{
   fileList: readonly string[];
   deleted: readonly string[];
   mayChange: readonly string[];
-  reshapes: readonly TypeReshape[];
+  reshapes: readonly Reshape[];
 }>;
 
 /**
@@ -398,7 +398,7 @@ function rescopedMayChange(
 }
 
 /**
- * The Task with its new file list, Declared Deletions, May-Change Files and Type Reshapes: a Proof re-derived
+ * The Task with its new file list, Declared Deletions, May-Change Files and Reshapes: a Proof re-derived
  * for it, the population baseline extended by `observed` (absent when the
  * Task had none), the attempt baseline cleared, and recorded skeleton
  * outcomes of removed paths dropped. A tests-only (ADR-0093) or refactor
@@ -430,7 +430,7 @@ function rescopedTask(
     file_list: freeze(fileList),
     ...deletedFilesField(deleted),
     ...mayChangeFilesField(mayChange),
-    ...reshapedTypesField(reshapes),
+    ...reshapesField(reshapes),
     ...(artifactBaseline === undefined ? {} : { artifact_baseline: artifactBaseline }),
     ...(task.skeleton_outcomes === undefined
       ? {}
@@ -490,37 +490,13 @@ function rescopedReopenScope(
 }
 
 /**
- * Re-scope one pending Task. `observed` are the added files as the shell read
- * them at the revision `rescopeBaselineDuty` named; they must be read at the
- * Task's `start_sha` and cover every added path when the Task carries a
- * population baseline. Idempotent: a request whose additions are all present,
- * whose removals are all absent, whose deletions are all declared, whose
- * waivers are all recorded and whose May-Change Files are all marked changes
- * nothing.
+ * `task` as one a re-scope may edit, whatever the paths, or why it is none:
+ * it is pending, its Wave is not completed, and no engine-derived scope,
+ * attestation or reopening baseline fixes its file list. A Problem Report's
+ * recovery asks here too (ADR-0178), so it offers no re-scope the Task's own
+ * state refuses.
  */
-export function rescopeTask(
-  graph: TaskGraph,
-  request: TaskRescopeRequest,
-  observed: ObservedBaselines | null,
-): DomainResult<TaskRescope, TaskRescopeRefusal> {
-  const blocked = waveRefusal(graph);
-  if (blocked !== null) return blocked;
-  const task = graph.tasks.find(({ id }) => id === request.taskId);
-  if (task === undefined) return refuse("unknown-task", `${request.taskId} is not in the TaskGraph`);
-  const unknown = unknownRemovals(graph, task, request);
-  if (unknown.length > 0) return refuse("path-not-removable", `${unknown.join(", ")} ${unknown.length === 1 ? "is" : "are"} not in ${task.id}'s file_list`);
-  const current = task.file_list ?? [];
-  const additions = newAdditions(task, request);
-  const added = additions.map(({ path }) => path);
-  const removed = current.filter((path) => request.remove.includes(path));
-  const alreadyDeleted = declaredDeletions(task);
-  const declaring = request.delete.filter((path) => !alreadyDeleted.includes(path));
-  const declaredReshapes = reshapedTypes(task);
-  const waiving = request.waive.filter((path) => declaredReshapes.length === 0 || declaredReshapes.some((reshape) => !waives(reshape, path)));
-  const marking = request.mayChange.filter((path) => !mayChangeFiles(task).includes(path));
-  if ([added, removed, declaring, waiving, marking].every((paths) => paths.length === 0)) {
-    return freeze({ ok: true as const, value: freeze({ kind: "unchanged" as const, taskId: request.taskId }) });
-  }
+export function rescopableTask(graph: TaskGraph, task: Task): DomainResult<PendingTask, TaskRescopeRefusal> {
   if (task.status !== "pending") return refuse("not-pending", `${task.id} is ${task.status}; only a pending Task is re-scoped (reopen it first)`);
   const completedWaves = new Set((graph.wave_gate_history ?? []).map(({ wave }) => wave));
   if (completedWaves.has(task.wave) || task.wave < (graph.current_wave ?? task.wave)) {
@@ -539,6 +515,44 @@ export function rescopeTask(
       `${task.id} is reopened for ${refactor ? "a refactor" : "tests only"} and an attempt already measures from its reopen ` +
       "baseline; a re-scope would move what that baseline covers, so let the lineage settle first");
   }
+  return freeze({ ok: true as const, value: task });
+}
+
+/**
+ * Re-scope one pending Task. `observed` are the added files as the shell read
+ * them at the revision `rescopeBaselineDuty` named; they must be read at the
+ * Task's `start_sha` and cover every added path when the Task carries a
+ * population baseline. Idempotent: a request whose additions are all present,
+ * whose removals are all absent, whose deletions are all declared, whose
+ * waivers are all recorded and whose May-Change Files are all marked changes
+ * nothing.
+ */
+export function rescopeTask(
+  graph: TaskGraph,
+  request: TaskRescopeRequest,
+  observed: ObservedBaselines | null,
+): DomainResult<TaskRescope, TaskRescopeRefusal> {
+  const blocked = waveRefusal(graph);
+  if (blocked !== null) return freeze({ ok: false as const, error: blocked });
+  const task = graph.tasks.find(({ id }) => id === request.taskId);
+  if (task === undefined) return refuse("unknown-task", `${request.taskId} is not in the TaskGraph`);
+  const unknown = unknownRemovals(graph, task, request);
+  if (unknown.length > 0) return refuse("path-not-removable", `${unknown.join(", ")} ${unknown.length === 1 ? "is" : "are"} not in ${task.id}'s file_list`);
+  const current = task.file_list ?? [];
+  const additions = newAdditions(task, request);
+  const added = additions.map(({ path }) => path);
+  const removed = current.filter((path) => request.remove.includes(path));
+  const alreadyDeleted = declaredDeletions(task);
+  const declaring = request.delete.filter((path) => !alreadyDeleted.includes(path));
+  const declaredReshapes = reshapesOf(task);
+  const waiving = request.waive.filter((path) => declaredReshapes.length === 0 || declaredReshapes.some((reshape) => !waives(reshape, path)));
+  const marking = request.mayChange.filter((path) => !mayChangeFiles(task).includes(path));
+  if ([added, removed, declaring, waiving, marking].every((paths) => paths.length === 0)) {
+    return freeze({ ok: true as const, value: freeze({ kind: "unchanged" as const, taskId: request.taskId }) });
+  }
+  const standing = rescopableTask(graph, task);
+  if (!standing.ok) return standing;
+  const pending = standing.value;
   for (const { path, sealed } of additions) {
     const refusal = pathAdmissionRefusal(graph, task, path, sealed, RESCOPE_FLAGS);
     if (refusal !== null) return refuse("path-not-addable", refusal);
@@ -556,7 +570,7 @@ export function rescopeTask(
   }
   const reshapes = rescopedReshapes(declaredReshapes, fileList, { paths: waiving, reason: request.reason });
   if (waiving.length > 0 && reshapes.length === 0) {
-    return refuse("path-not-waivable", `${task.id} reshapes no type, so it has no waiver to record`);
+    return refuse("path-not-waivable", `${task.id} reshapes no type or function, so it has no waiver to record`);
   }
   const held = waiving.filter((path) => fileList.includes(path));
   if (held.length > 0) {
@@ -572,12 +586,12 @@ export function rescopeTask(
     { manifest: graph.verification_manifest, contracts: graph.acceptance_contracts ?? [] },
   );
   if (scopeProblem !== null) return refuse("unprovable-scope", renderTaskScopeProblem(scopeProblem));
-  const unobserved = baselineRefusal(task, added, observed);
+  const unobserved = baselineRefusal(pending, added, observed);
   if (unobserved !== null) return refuse("baseline-unobserved", unobserved);
   const reopenScope = rescopedReopenScope(graph, task, files);
   if (!reopenScope.ok) return reopenScope;
   const tasks = graph.tasks.map((candidate) =>
-    (candidate.id === task.id ? rescopedTask(graph, task, files, observed, reopenScope.value) : candidate));
+    (candidate.id === task.id ? rescopedTask(graph, pending, files, observed, reopenScope.value) : candidate));
   // Only a set this edit touches: a live graph may predate ADR-0082, and an
   // unrelated re-scope must not have to repair a split it did not make.
   const touched = new Set([...added, ...removed].flatMap((path) => coupledSetKey(path) ?? []));

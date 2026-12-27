@@ -7,6 +7,7 @@ import {
 } from "../../src/core/implementation-completion";
 import { taskFixture } from "../fixtures/task-lifecycle";
 import { slot } from "../fixtures/pi-reserved-slot";
+import { EMPTY_EPOCH } from "../fixtures/problem-report";
 import type { TaskGraph } from "../../src/types";
 import { parseTaskGraph, type ParsedTaskGraph } from "../../src/state-manager";
 import {
@@ -102,6 +103,7 @@ describe("Pi exact implementation authority correlation", () => {
         implementationAuthority: attempt,
       }),
       now: "2026-08-24T00:01:00.000Z",
+      readLedger: () => EMPTY_EPOCH,
       projectBoundary: { kind: "state-layout", root: process.cwd() },
     });
 
@@ -162,6 +164,7 @@ describe("Pi exact implementation authority correlation", () => {
         implementationAuthority: oldAttempt,
       }),
       now: "2026-08-24T00:01:00.000Z",
+      readLedger: () => EMPTY_EPOCH,
       projectBoundary: { kind: "state-layout", root: process.cwd() },
     });
 

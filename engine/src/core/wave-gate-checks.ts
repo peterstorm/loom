@@ -35,6 +35,7 @@ import { describeTestFilesPassGap } from "./test-files-pass";
 import { renderProjectVerificationCoverage } from "./verification-manifest";
 import { deriveWaveCompletionSuiteReadiness } from "./wave-completion-suite-readiness";
 import type { ManifestedTaskGraph } from "./manifested-task-graph";
+import { openProblemReportsReason } from "./problem-report-state";
 import { canonicalRecord, type NonEmpty, nonEmptyOf } from "./orchestration-contract";
 import type { FrozenPathObservations } from "./acceptance-contract";
 import { waveReviewStanding, waveReviewView } from "./wave-review-authority";
@@ -425,7 +426,15 @@ function waveStartPrerequisiteChecks(state: TaskGraph, waveTasks: readonly Task[
     checkImplementationProof(waveTasks),
     checkTestEvidence(waveTasks),
     checkNewTests(waveTasks),
+    ...openProblemReportFailures(state, waveTasks),
   ]);
+}
+
+/** The Wave's open Problem Reports as one failed check (ADR-0178). A Wave with none has no such check, so its gate reads as it did before reports existed. */
+function openProblemReportFailures(state: TaskGraph, waveTasks: readonly Task[]): readonly GateCheck[] {
+  const wave = waveTasks.at(0)?.wave;
+  const reason = wave === undefined ? null : openProblemReportsReason(state, wave);
+  return reason === null ? [] : [fail(reason)];
 }
 
 export type WaveStartReadiness =

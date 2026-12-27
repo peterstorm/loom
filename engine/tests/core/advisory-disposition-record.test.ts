@@ -19,10 +19,10 @@ describe("parseDispositionInput: the operation's stdin", () => {
     expect(parseDispositionInput(JSON.stringify({ dispositions: [
       { finding: "T1:code-reviewer-1", decision: "deferred", reason: "later", target: "T4" },
       { finding: spec, decision: "dismissed", reason: "false positive" },
-    ] }))).toEqual({ ok: true, value: [
+    ] }))).toEqual({ ok: true, value: { remaining: null, named: [
       { identity: "T1:code-reviewer-1", decision: "deferred", reason: "later", target: "T4" },
       { identity: spec, decision: "dismissed", reason: "false positive", target: null },
-    ] });
+    ] } });
   });
 
   it.each<[string, string]>([

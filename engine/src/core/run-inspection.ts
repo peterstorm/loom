@@ -21,6 +21,7 @@
  */
 
 import { match } from "ts-pattern";
+import { backendLabel, type AttemptBackend } from "./attempt-backend";
 import { captureKey, type CaptureKey } from "./harness-capture";
 import { compareStrings } from "./ordering";
 import type { AgentRequestAuthority } from "./orchestration-contract";
@@ -84,6 +85,8 @@ export type RunInspectionObservation = Readonly<{
   markerRejections: ObservedFact<ReadonlyMap<string, string>>;
   events: ObservedFact<readonly InspectedEvent[]>;
   abandonment: ObservedFact<InspectedAbandonment | null>;
+  /** Who answered each request (ADR-0195), by request id; one the run says nothing of is absent. */
+  backends: ReadonlyMap<string, AttemptBackend>;
 }>;
 
 export type SlotCapture = "captured" | "rejected" | "awaited";
@@ -95,6 +98,8 @@ export type InspectedSlot = Readonly<{
   attempt: 1 | 2;
   capture: SlotCapture;
   diagnostic: string | null;
+  /** The model that answered, or null when the run says nothing of it: nobody did yet, or it predates ADR-0195. */
+  backend: AttemptBackend | null;
 }>;
 
 export type InspectedEventSummary = Readonly<{
@@ -219,6 +224,7 @@ function inspectSlots(
   captured: ReadonlySet<CaptureKey>,
   markers: ReadonlyMap<string, string>,
   events: readonly InspectedEvent[],
+  backends: ReadonlyMap<string, AttemptBackend>,
 ): readonly InspectedSlot[] {
   const fromEvents = eventRejections(events);
   return Object.freeze([...requests]
@@ -239,6 +245,8 @@ function inspectSlots(
         attempt: request.attempt,
         capture,
         diagnostic: capture === "rejected" ? diagnostic : null,
+        // A withdrawn child may have left a record, but the attempt is still to be answered.
+        backend: capture === "awaited" ? null : backends.get(request.requestId) ?? null,
       });
     }));
 }
@@ -332,7 +340,7 @@ function deriveState(
 }
 
 function deriveSlots(observation: RunInspectionObservation): ObservedFact<readonly InspectedSlot[]> {
-  const { requests, capturedAttempts, markerRejections, events } = observation;
+  const { requests, capturedAttempts, markerRejections, events, backends } = observation;
   if (requests.kind === "unavailable") return requests;
   if (capturedAttempts.kind === "unavailable") {
     return unavailable(`captured attempts are unavailable: ${capturedAttempts.reason}`);
@@ -342,6 +350,7 @@ function deriveSlots(observation: RunInspectionObservation): ObservedFact<readon
     capturedAttempts.value,
     markerRejections.kind === "observed" ? markerRejections.value : new Map(),
     events.kind === "observed" ? events.value : [],
+    backends,
   ));
 }
 
@@ -381,6 +390,7 @@ export function renderRunInspectionHuman(inspection: RunInspection): string {
     const width = Math.max(0, ...inspection.slots.value.map(({ slotId }) => slotId.length));
     for (const slot of inspection.slots.value) {
       lines.push(`  ${slot.slotId.padEnd(width)}  attempt ${slot.attempt}  ${slot.capture.padEnd(8)}  ${slot.role}` +
+        (slot.backend === null ? "" : `  on ${backendLabel(slot.backend)}`) +
         (slot.diagnostic === null ? "" : `\n  ${" ".repeat(width)}  ${slot.diagnostic}`));
     }
   }

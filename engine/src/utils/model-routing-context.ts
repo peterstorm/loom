@@ -18,12 +18,14 @@ import { join } from "node:path";
 import {
   parseModelRef,
   parseModelRoutingConfig,
-  servedProvidersFor,
-  type ModelRef,
+  providersToObserve,
   type ModelRoutingConfig,
   type PiRoutingContext,
 } from "../core/model-routing";
+import type { ModelRef } from "../core/model-reference";
+import { parseSessionBackends, SESSION_BACKENDS_VARIABLE } from "../core/session-backends";
 import { piHomeAgentDirectory, resolvePiAgentDirectory } from "../core/pi-agent-directory";
+import { observeBackends } from "./backend-observation";
 import { observePathPresence } from "./path-presence";
 import { LIVE_SERVED_PROBE_PORTS, observeServedModels, type ServedProbePorts } from "./served-model-probe";
 
@@ -80,7 +82,8 @@ export function parentModelRefFromEnv(env: NodeJS.ProcessEnv = process.env): Mod
  * The routing context for a parsed config and parent: the providers of the
  * served targets this parent can reach are probed once, here, with the
  * provider keys `models.json` in `agentDir` declares — so every launch
- * resolved from the context agrees on what each served target stands for.
+ * resolved from the context agrees on what each served target stands for. The
+ * backends its lists and the session's choice may use are observed here once too.
  */
 export function observeRoutingContext(
   config: ModelRoutingConfig | null,
@@ -89,10 +92,13 @@ export function observeRoutingContext(
   env: Readonly<Record<string, string | undefined>>,
   ports: ServedProbePorts,
 ): PiRoutingContext {
+  const session = parseSessionBackends(env[SESSION_BACKENDS_VARIABLE]);
+  const providers = providersToObserve(config, parentRef, session);
   return Object.freeze({
     config,
     parentRef,
-    served: observeServedModels(servedProvidersFor(config, parentRef), agentDir, env, ports),
+    served: observeServedModels(providers.served, agentDir, env, ports),
+    backends: observeBackends(providers.logins, agentDir, env, session),
   });
 }
 

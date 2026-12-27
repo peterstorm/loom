@@ -189,8 +189,8 @@ export function payload(handle: RunDirHandle, request: AgentRequestAuthority, fi
   const context = readWaveReviewContext([packet], packet.digest);
   if (context.kind !== "loaded" || context.value.task === null || context.value.taskRun === null) throw new Error("expected issued Task context");
   const priors = context.value.task.priorFindings.map(({ id }) => ({ finding_id: id, verdict, reason: "  verified against issued bytes\nexact reason  " }));
-  // The issued descriptor selects the envelope (ADR-0084): v4 for a Wave Gate
-  // registered now, v2 for one registered before it.
+  // The issued descriptor selects the envelope: v6 for a Wave Gate registered
+  // now (ADR-0182), its own for one registered before it.
   if (packet.schemaVersion === 2) return issuedWaveReviewerPayload(packet, { prior_findings: priors, findings });
   return ["### Machine Summary", `REVIEW_GENERATION: ${context.value.taskRun.generation}`, `REVIEW_PACKET_ID: ${context.value.packetId}`,
     "CRITICAL_COUNT: 0", "ADVISORY_COUNT: 0", "```findings", "[]", "```", "```review_lifecycle", JSON.stringify({ prior_findings: priors }), "```"].join("\n");

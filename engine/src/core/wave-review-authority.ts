@@ -1,3 +1,4 @@
+import { match } from "ts-pattern";
 import { sha256Hex } from "./digest";
 import { rejudgeClaimsOf } from "./spec-rejudgement";
 import type {
@@ -70,6 +71,7 @@ import {
 } from "./orchestration-contract";
 import { admitReviewedWorkspace, type ReviewedArtifact, type ReviewedWorkspaceObservation } from "./reviewed-workspace";
 import { issuedPriorFindings } from "./advisory-disposition";
+import { CITABLE_REQUIREMENTS_SECTION, renderCitableRequirements } from "./citable-source";
 import { waveFrozenSource, WAVE_FROZEN_SOURCE_SECTION } from "./wave-frozen-source";
 import { taskOwnerDuty } from "./owner-verification/obligations";
 import { isOwnerMapRole, OWNER_MAP_SECTION, renderOwnerMapSection } from "./owner-verification/owner-map";
@@ -130,6 +132,11 @@ export type WaveReviewRegistrationAuthority = Readonly<{
 export function taskReviewScope(task: Pick<Task, "file_list" | "files_modified">): readonly string[] {
   return [...new Set([...(task.file_list ?? []), ...(task.files_modified ?? [])])].sort();
 }
+
+/** {@link taskReviewScope} of the Task as its issued Context Packet states it: what an issued Wave subject is scoped to. */
+export const issuedTaskReviewScope = ({ declaredFiles, modifiedFiles }: Readonly<{
+  declaredFiles: readonly string[]; modifiedFiles: readonly string[];
+}>): readonly string[] => Object.freeze(taskReviewScope({ file_list: [...declaredFiles], files_modified: [...modifiedFiles] }));
 
 /**
  * The test-file suffixes a Wave review classes reviewed files by: the graph's
@@ -1275,6 +1282,19 @@ function narrowedOwnerProblem(
 }
 
 /**
+ * The specification IDs a v6 reviewer may cite (ADR-0182): one section when
+ * the run is a v6 one with a Spec Index, none otherwise, so an older run's
+ * packets keep their bytes. Text under a fixed label always encodes, so a
+ * refusal here is an engine defect: it throws.
+ */
+function citableRequirementsSections(protocol: RegisteredReviewerProtocol, specIndex: SpecIndexAvailability): readonly ByteSection[] {
+  if (protocol.reviewerProtocol?.version !== 6 || specIndex.kind !== "indexed") return [];
+  return match(encodeByteSection(CITABLE_REQUIREMENTS_SECTION, renderCitableRequirements(specIndex.index)))
+    .with({ ok: true }, ({ value }) => Object.freeze([value]))
+    .otherwise((refused) => { throw new Error(`the ${CITABLE_REQUIREMENTS_SECTION} section did not encode: ${JSON.stringify(refused)}`); });
+}
+
+/**
  * The sole Wave review authority derivation.
  *
  * The shell contributes only the exact registered run and byte observations.
@@ -1462,6 +1482,7 @@ export function prepareWaveReviewBatch(
   // gate completes or in a Contract Revision, which a live gate refuses, so a
   // batch rebuilt while it collects renders the same text.
   const settledTypes = settledTypesSections(registration.schemaVersion, graph.acceptance_contracts ?? []);
+  const citableRequirements = citableRequirementsSections(registration, specCheckObservation.specIndex);
 
   const subjects = waveReviewSubjects(issuedRosters);
   const requests: IssuedWaveReviewRequest[] = [];
@@ -1503,7 +1524,7 @@ export function prepareWaveReviewBatch(
       : admitted.find(({ task: candidate }) => candidate.id === subject.taskId) ?? null;
     const task = reviewedTask?.task ?? null;
     // One list for both: the subject's prior roster is read back from the
-    // section, and a v5 request carries exactly these IDs as the roster its
+    // section, and a v5 or v6 request carries exactly these IDs as the roster its
     // schema requires (ADR-0128).
     const priorFindings = task === null || reviewedTask === null
       ? [] : waveReviewPriorFindings(graph, task, reviewedTask.workspace.artifacts, "installed").findings;
@@ -1561,6 +1582,7 @@ export function prepareWaveReviewBatch(
       ...(ownerMapSection === null ? [] : [ownerMapSection]),
       ...(contractSurfaceSection === null ? [] : [contractSurfaceSection]),
       ...settledTypes,
+      ...(subject.taskId === null ? [] : citableRequirements),
       ...(decidedSection === null ? [] : [decidedSection.value]),
       ...(coverageSection === null ? [] : [coverageSection.value]),
     ];

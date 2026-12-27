@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   REVIEWER_PROTOCOL_V2, REVIEWER_IMPACT_RUBRIC_V1, REVIEWER_OUTPUT_CONTRACT,
-  REVIEWER_PAYLOAD_SCHEMA_V2, parseReviewerProtocolDescriptorV2, reviewerEmissionToolContract,
+  REVIEWER_PAYLOAD_SCHEMA_V2, REVIEWER_PAYLOAD_SCHEMA_V6, parseStandaloneReviewerProtocolDescriptor, reviewerEmissionToolContract,
 } from "../../src/core/reviewer-contract";
 import {
   renderReviewerWireContract, renderReviewerWireInstructions,
@@ -15,6 +15,7 @@ import { sha256Hex } from "../../src/core/digest";
 import {
   parseContextDigest, parseRequestId,
 } from "../../src/core/orchestration-contract/identity";
+import { REGISTRY_CELLS } from "../fixtures/issued-emission";
 import { compactSchemaOf, describeCompactSchemaError } from "../support/compact-schema";
 import { markdown } from "../../src/linter/markdown";
 import { orFail } from "../support/or-fail";
@@ -58,10 +59,6 @@ const mustMint = (issued: {
   if (!minted.ok) throw new Error(`fixture binding refused: ${minted.error.code} — ${minted.error.message}`);
   return minted.value;
 };
-
-/** Every supported registry cell, as one binding round-trip case. */
-const REGISTRY_CELLS: readonly IssuedEmissionBinding[] = (Object.keys(EMISSION_TOOL_SPECS) as Array<keyof typeof EMISSION_TOOL_SPECS>)
-  .flatMap((kind) => Object.keys(EMISSION_TOOL_SPECS[kind].schemaVersions).map((version) => mustMint({ kind, version })));
 
 describe("newly issued emission-enabled wire instructions (FR-020/AS-012)", () => {
   it("names the exact tool as the primary final action, forbids same-spawn re-emission, and names extraction as the fallback — every supported kind/version", () => {
@@ -164,7 +161,7 @@ describe("archived issued contracts are not rewritten (FR-020/AS-012)", () => {
   });
 
   it("the current descriptor admits exactly the frozen bytes and refuses any rewrite (exact before/after)", () => {
-    const admitted = parseReviewerProtocolDescriptorV2(REVIEWER_PROTOCOL_V2);
+    const admitted = parseStandaloneReviewerProtocolDescriptor(REVIEWER_PROTOCOL_V2);
     expect(admitted.ok).toBe(true);
     if (!admitted.ok) return;
     expect(admitted.value).toBe(REVIEWER_PROTOCOL_V2);
@@ -176,7 +173,7 @@ describe("archived issued contracts are not rewritten (FR-020/AS-012)", () => {
         ...REVIEWER_PROTOCOL_V2,
         [key]: original.startsWith("0") ? `1${original.slice(1)}` : `0${original.slice(1)}`,
       };
-      const refused = parseReviewerProtocolDescriptorV2(rewritten);
+      const refused = parseStandaloneReviewerProtocolDescriptor(rewritten);
       expect(refused.ok, key).toBe(false);
       if (!refused.ok) expect(refused.error.code).toBe("unsupported-protocol");
     }
@@ -191,13 +188,13 @@ describe("archived issued contracts are not rewritten (FR-020/AS-012)", () => {
     expect(sha256Hex(REVIEWER_IMPACT_RUBRIC_V1)).toBe(REVIEWER_PROTOCOL_V2.rubricDigest);
     const fragment = renderReviewerWireContract();
     const schema = orFail(compactSchemaOf(markdown("renderReviewerWireContract()", fragment)), describeCompactSchemaError);
-    expect(schema.value).toEqual(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V2));
+    expect(schema.value).toEqual(JSON.parse(REVIEWER_PAYLOAD_SCHEMA_V6));
     expect(fragment.endsWith(REVIEWER_IMPACT_RUBRIC_V1)).toBe(true);
     // One schema section: the output contract names it, its heading opens it,
     // its one sentence says it is the packet's section in compact form, and
-    // the Wave line names the packet's section once more as the authority on
-    // which Wave envelope (v2, v4 or v5) applies; the v5 section names it
-    // once more as the schema that requires every issued prior key (ADR-0128).
+    // the line under the example names the packet's section once more as what
+    // tells a request's schemaVersion; the v6 section names it once more as the
+    // schema that requires every issued prior key (ADR-0128).
     expect([...fragment.matchAll(/## reviewer-payload-schema\n/g)]).toHaveLength(1);
     expect([...fragment.matchAll(/reviewer-payload-schema/g)]).toHaveLength(5);
     expect(REVIEWER_OUTPUT_CONTRACT).toBe(

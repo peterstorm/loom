@@ -12,12 +12,11 @@ import { changedPathUnion } from '../../../core/scope-classification';
 import type { StandalonePublicationReference } from '../../../core/standalone-lineage-contract';
 import type { BranchReviewLedger } from '../../../orchestration/branch-review-ledger';
 import { describeCause } from '../../../utils/describe-cause';
-import { spawnGit, type GitSpawn } from '../../../utils/git-execution-policy';
 import { resolveCanonicalGitRepositoryRoot } from '../../../utils/workspace-digest';
-import { observeBranch } from './branch-review-judgment';
 import { readReviewOf, type ReadReview } from './branch-review-record';
 import { branchPoint, bytesAt, deriveChangedPathsAfter, type DerivedChangedPaths } from './changed-paths';
 import { failed, type ProgramParse } from './program-result';
+import { gitAt, observeBranch } from './observed-branch';
 import type { FixReviewStartInput } from './registration';
 import type { ReviewLens } from './standalone-requests';
 import { readAuthenticatedStandaloneRun } from './standalone-source';
@@ -62,7 +61,7 @@ export async function prepareFixReviewStart(input: FixReviewStartInput, ledger: 
   try {
     const root = resolveCanonicalGitRepositoryRoot(cwd);
     if (!root.ok) return failed(`no Git repository was found from ${cwd}: ${JSON.stringify(root.error)}`);
-    const spawn: GitSpawn = (args, options) => spawnGit(args, { cwd: root.value, ...options });
+    const spawn = gitAt(root.value);
     const answered = await readAnsweredReviews(input.since);
     if (!answered.ok) return answered;
     const reviewedHead = answered.value[0].record.headRevision;

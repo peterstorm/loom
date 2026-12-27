@@ -47,7 +47,7 @@ function harnessWorktree(mainTree: string, name: string): string {
 }
 
 const preparing = (mainTree: CanonicalRepositoryRoot, over: Partial<AttemptPreparation> = {}): AttemptPreparation => ({
-  mainTree, stateFile: join(mainTree, ".claude/state/active_task_graph.json"), worktree: over.worktree ?? harnessWorktree(mainTree, "one"), declared: ["src/a.ts"], ignoredFiles: [], attempt: FIRST, retries: null, unconfinedReported: () => true, ...over,
+  mainTree, stateFile: join(mainTree, ".claude/state/active_task_graph.json"), worktree: over.worktree ?? harnessWorktree(mainTree, "one"), declared: ["src/a.ts"], ignoredFiles: [], attempt: FIRST, unfinished: [], unconfinedReported: () => true, ...over,
 });
 
 function prepared(preparation: AttemptPreparation) {
@@ -480,15 +480,14 @@ describe("prepareAttempt", () => {
     expect(readlinkSync(join(store, "own"))).toBe(join(mainTree, "packages/own"));
   });
 
-  it("refuses a retry of an attempt that has no base, and records none for the retry", () => {
+  it("passes over an attempt that was never fully prepared, whose agent could write nothing", () => {
     const mainTree = repository();
-    prepared(preparing(mainTree));
+    write(prepared(preparing(mainTree)), "src/a.ts", "half copied\n");
     git(mainTree, ["update-ref", "-d", baseRef(FIRST)]);
 
-    expect(prepareAttempt(preparing(mainTree, {
-      worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, retries: FIRST.authorityDigest,
-    }))).toEqual({ ok: false, error: { kind: "no-base", ref: baseRef(FIRST) } });
-    expect(bases(mainTree)).toBe("");
+    const retry = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, unfinished: [FIRST] }));
+    expect(read(retry, "src/a.ts")).toBe("a v1\n");
+    expect(bases(mainTree)).toBe(`${baseRef(SECOND)}\n`);
   });
 
   it("gives a retry the failed attempt's declared files, over today's main tree, and keeps the first base", () => {
@@ -499,7 +498,7 @@ describe("prepareAttempt", () => {
     write(mainTree, "src/dependency.ts", "installed since\n");
 
     const retry = preparing(mainTree, {
-      worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, retries: FIRST.authorityDigest,
+      worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, unfinished: [FIRST],
     });
     const codeRoot = prepared(retry);
     expect([read(codeRoot, "src/a.ts"), read(codeRoot, "src/b.ts"), read(codeRoot, "src/dependency.ts")])
@@ -514,7 +513,7 @@ describe("prepareAttempt", () => {
     write(prepared(preparing(mainTree)), "src/a.ts", "first try\n");
     write(mainTree, "src/a.ts", "someone else's\n");
 
-    const codeRoot = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, retries: FIRST.authorityDigest }));
+    const codeRoot = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, unfinished: [FIRST] }));
     expect(read(codeRoot, "src/a.ts")).toBe("first try\n");
     expect(installAttempt({ mainTree, codeRoot, declared: ["src/a.ts"], attempt: SECOND }))
       .toEqual({ ok: true, value: { kind: "conflict", paths: ["src/a.ts"] } });
@@ -537,15 +536,15 @@ describe("prepareAttempt", () => {
     }
   });
 
-  it("refuses a retry whose failed worktree is gone, and changes nothing", () => {
+  it("starts a retry from the main tree when the failed worktree is gone", () => {
     const mainTree = repository();
-    rmSync(prepared(preparing(mainTree)), { recursive: true });
-    const worktree = harnessWorktree(mainTree, "two");
-    const [listed, recorded] = [worktrees(mainTree), bases(mainTree)];
+    const failed = prepared(preparing(mainTree));
+    write(failed, "src/a.ts", "lost with it\n");
+    rmSync(failed, { recursive: true });
+    write(mainTree, "src/a.ts", "a v2\n");
 
-    expect(prepareAttempt(preparing(mainTree, { worktree, attempt: SECOND, retries: FIRST.authorityDigest })))
-      .toEqual({ ok: false, error: { kind: "failed-attempt-gone", authorityDigest: FIRST.authorityDigest } });
-    expect([worktrees(mainTree), bases(mainTree)]).toEqual([listed, recorded]);
+    const retry = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, unfinished: [FIRST] }));
+    expect(read(retry, "src/a.ts")).toBe("a v2\n");
   });
 
   it("refuses a retry whose failed worktree lost its Git file, and never takes the repository around it for the attempt", () => {
@@ -553,7 +552,7 @@ describe("prepareAttempt", () => {
     const failed = prepared(preparing(mainTree));
     rmSync(join(failed, ".git"));
 
-    expect(prepareAttempt(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, retries: FIRST.authorityDigest })))
+    expect(prepareAttempt(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, unfinished: [FIRST] })))
       .toMatchObject({ ok: false, error: { kind: "not-a-worktree", path: failed } });
   });
 
@@ -565,7 +564,7 @@ describe("prepareAttempt", () => {
     prepared(preparing(mainTree, { worktree: failed }));
     rmSync(join(failed, ".git"));
 
-    expect(prepareAttempt(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, retries: FIRST.authorityDigest })))
+    expect(prepareAttempt(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, unfinished: [FIRST] })))
       .toEqual({ ok: false, error: { kind: "not-a-worktree", path: failed, detail: `Git takes it for ${around}` } });
   });
 
@@ -575,7 +574,7 @@ describe("prepareAttempt", () => {
     write(prepared(preparing(mainTree, { declared: ["pkg"] })), "pkg/.gitignore", "notes\n");
 
     const codeRoot = prepared(preparing(mainTree, {
-      worktree: harnessWorktree(mainTree, "two"), declared: ["pkg"], attempt: SECOND, retries: FIRST.authorityDigest,
+      worktree: harnessWorktree(mainTree, "two"), declared: ["pkg"], attempt: SECOND, unfinished: [FIRST],
     }));
     expect(read(codeRoot, "pkg/notes")).toBe("untracked\n");
     expect(installAttempt({ mainTree, codeRoot, declared: ["pkg"], attempt: SECOND })).toEqual({ ok: true, value: { kind: "install", paths: ["pkg/.gitignore"] } });
@@ -586,7 +585,7 @@ describe("prepareAttempt", () => {
     const mainTree = repository();
     write(prepared(preparing(mainTree)), "src/b.ts", "not one of its files\n");
     write(mainTree, "src/a.ts", "a person's edit since\n");
-    const retry = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, retries: FIRST.authorityDigest }));
+    const retry = prepared(preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, unfinished: [FIRST] }));
     expect(read(retry, "src/a.ts")).toBe("a person's edit since\n");
     write(retry, "src/a.ts", "on top of it\n");
     expect(installAttempt({ mainTree, codeRoot: retry, declared: ["src/a.ts"], attempt: SECOND })).toMatchObject({ ok: true, value: { kind: "install" } });
@@ -596,7 +595,7 @@ describe("prepareAttempt", () => {
   it("answers for a prepared retry without its failed attempt, which may be swept by then", () => {
     const mainTree = repository();
     prepared(preparing(mainTree));
-    const retry = preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, retries: FIRST.authorityDigest });
+    const retry = preparing(mainTree, { worktree: harnessWorktree(mainTree, "two"), attempt: SECOND, unfinished: [FIRST] });
     const codeRoot = prepared(retry);
     expect(sweepAttempts(mainTree, FIRST.graph, new Set([SECOND.authorityDigest]))).toEqual([]);
 

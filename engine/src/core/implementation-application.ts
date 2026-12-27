@@ -35,22 +35,21 @@ import { compareStrings } from "./ordering";
 import { fail, type ParseResult } from "./parse-result";
 import { isRecord } from "./plain-record";
 import { changedBeyondComments, type CommentScopeFile } from "./reopen-scope";
+import { withoutReopenScope } from "./reopen-scope-end";
 import { parseCommentFingerprint, type CommentFingerprint } from "./reviewed-file";
 import { samePlanPath } from "./plan-path-match";
 import { environmentFault, type AttemptFault, type EnvironmentFault } from "./attempt-fault";
 import { ENVIRONMENT_BLOCK_CAP, type EnvironmentBlockStanding } from "./environment-block-cap";
 import {
-  derivePendingTaskProof,
   frozenRedThenGreenEra,
   redThenGreenScope,
-  taskRedThenGreenEra,
-  testFileTaskFiles,
   testFileTaskOfProof,
   type ContractTaskObservation,
   type ProofEvaluationPolicy,
   type RedThenGreenScope,
 } from "./proof-obligations";
-import type { RedThenGreenObservation } from "./red-then-green-types";
+import { collectProblemReports, type CollectedReports } from "./problem-report-collection";
+import type { LedgerObservation, RedThenGreenObservation } from "./red-then-green-types";
 import type { ChangedFileLint } from "./changed-file-lint";
 import type { TestFilesPassObservation } from "./test-files-pass";
 import type { DistillBaselineObservation } from "./distill-baseline";
@@ -59,10 +58,9 @@ import { invalidateTaskReview } from "./review-output";
 import { parseReviewPath, type ReviewPath } from "./review-packet";
 import { isUntouchedSkeleton } from "./skeleton/outcomes";
 import type { SkeletonRecord } from "./skeleton/types";
-import { declaredTaskFiles, proofArtifactChanges, taskArtifactScope } from "./task-artifact-expectation";
+import { proofArtifactChanges, taskArtifactScope } from "./task-artifact-expectation";
 import type { FrozenTestFiles } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
-import { taskVerificationPolicy } from "./verification-policy";
 import { newWaveGate, reconcileWaveBlock } from "./wave-gate-model";
 
 const freeze = <const T extends object>(value: T): Readonly<T> => Object.freeze(value);
@@ -657,32 +655,6 @@ const RETIRED_ATTEMPT_BOUNDARY = Object.freeze({
   repository_baseline: undefined,
 });
 
-/**
- * The Task once its scoped lineage settled terminally (ADR-0093, ADR-0149,
- * ADR-0151): no scope, and, after an escalation, a fresh pending Proof derived
- * from the Task's policy, era and files, so it owes I6 unless the Task is a
- * Test-File Task, and `remediate` dispatches a full re-implementation instead
- * of a third scoped attempt. A Test-File Task instead gets its Test-File Task Proof
- * (ADR-0144), which is not a reopening's: it names no reopening and owes no
- * `implementation-files-unchanged`. The escalation receipt keeps what failed.
- */
-function withoutReopenScope(task: Task, scope: RedThenGreenScope): Task {
-  if (task.reopen_scope === undefined) return task;
-  const { reopen_scope: _ended, reopen_baseline: _endedBaseline, ...rest } = task;
-  if (task.status !== "pending") return rest;
-  return {
-    ...rest,
-    status: "pending",
-    proof: derivePendingTaskProof({
-      verificationPolicy: taskVerificationPolicy(task),
-      declaredArtifacts: task.file_list ?? [],
-      ...taskArtifactScope(rest, testFileTaskFiles(scope, declaredTaskFiles(rest))),
-      redThenGreen: taskRedThenGreenEra(scope, task.id),
-    }),
-    revalidation_required: true,
-  };
-}
-
 function transitionedTask(
   task: Task,
   transition: Exclude<ImplementationCompletionTransition, { kind: "ignored" }>,
@@ -692,7 +664,8 @@ function transitionedTask(
   const settled = settledTask(task, transition, facts);
   // A reopen scope lasts for the reopened lineage: a retry or an
   // infrastructure block keeps it, so attempt 2 is judged under the same
-  // scope and measured from the same baseline.
+  // scope and measured from the same baseline. An escalation ends it, so
+  // `remediate` dispatches a full re-implementation, not a third scoped attempt.
   return transition.kind === "implemented" || transition.kind === "escalation-required"
     ? withoutReopenScope(settled, scope)
     : settled;
@@ -906,20 +879,46 @@ function settleUnobservedAttempt(
     : invalidObservationResult(state, parsed.error.errors);
 }
 
+type Applied = Extract<ImplementationSettlementApplicationResult, { kind: "applied" }>;
+
+/**
+ * A settlement with its attempt's Problem Reports collected (ADR-0178), and
+ * what became of them. A harness reports only this one, so no settlement
+ * message can be printed for an attempt whose ledger nobody looked at.
+ */
+export type ReportedSettlementApplication =
+  | (Applied & Readonly<{ reports: CollectedReports }>)
+  | Exclude<ImplementationSettlementApplicationResult, Applied>;
+
+/** `application` with the attempt's Problem Reports collected from its `ledger`. One that settled nothing collects nothing. */
+export function withProblemReports(
+  application: ImplementationSettlementApplicationResult,
+  authority: ImplementationAttemptAuthority,
+  ledger: LedgerObservation,
+): ReportedSettlementApplication {
+  if (application.kind !== "applied") return application;
+  const { graph, reports } = collectProblemReports(application.state, authority, ledger);
+  return freeze({ ...application, state: graph, reports });
+}
+
 /**
  * Pure shared settlement of an attempt that cannot be settled on observed
  * evidence (ADR-0130), by who caused it. An environment fault is an
  * `infrastructure-blocked` settlement on the same fault's unavailable byte
  * observation (`settleEnvironmentBlock`). An agent fault is a semantic failure
  * that consumes the attempt; its bytes are never read.
+ *
+ * It takes the attempt's `ledger` for its Problem Reports alone: an attempt
+ * that could not be judged still says what it found.
  */
 export function settleAttemptFault(
   state: TaskGraph,
   authority: ImplementationAttemptAuthority,
   observedAt: IsoInstant,
   fault: AttemptFault,
-): ImplementationSettlementApplicationResult {
-  return fault.party === "agent"
+  ledger: LedgerObservation,
+): ReportedSettlementApplication {
+  const application = fault.party === "agent"
     ? settleUnobservedAttempt(
         state,
         authority,
@@ -927,6 +926,7 @@ export function settleAttemptFault(
         unavailableTaskLocalByteObservation(BYTES_UNREAD_AFTER_AGENT_FAULT),
       )
     : settleEnvironmentBlock(state, authority, observedAt, fault, unavailableTaskLocalByteObservation(fault));
+  return withProblemReports(application, authority, ledger);
 }
 
 /**

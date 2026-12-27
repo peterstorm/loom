@@ -89,6 +89,10 @@ export type LoomCommands = Readonly<{
    *  mints its TestRun only from this exact bare form: nothing may be
    *  prefixed, chained, piped or redirected around it. */
   runTests: (files: readonly string[]) => string;
+  /** The Problem Report of Task `taskId`'s agent (ADR-0178), up to its kind,
+   *  file and statement, which the agent adds. The evidence recorder mints the
+   *  report only from the bare form, as it does an engine test run. */
+  reportProblem: (taskId: string) => string;
   /** How the parent obtains the receipt binding for one of `owner`'s artifacts
    *  in the run at `runDir` (a hunter cannot derive the nonce itself): the line
    *  `assign` prints under each minted owner. `<file>` is the one word left for
@@ -130,6 +134,7 @@ export function loomCommands(root: LoomPackageRoot): LoomCommands {
     mutationCheck: (taskId: string) => `${helper} mutation-check --task ${quoteShellArgument(taskId)}`,
     ownerCheck: (taskId: string) => `${helper} owner-check --task ${quoteShellArgument(taskId)}`,
     runTests: (files: readonly string[]) => `${helper} run-tests${files.map((file) => ` --files ${quoteShellArgument(file)}`).join("")}`,
+    reportProblem: (taskId: string) => `${helper} report-problem --task ${quoteShellArgument(taskId)}`,
     auditNonce: (runDir: string, owner: SecurityAgentId) =>
       `${helper} security-audit nonce --out ${quoteShellArgument(runDir)} --artifact agents/${owner}/artifacts/<file>`,
     verificationImport: (locator: string, run: string) =>

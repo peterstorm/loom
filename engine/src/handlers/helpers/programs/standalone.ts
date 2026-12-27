@@ -15,7 +15,7 @@ export { replayStandaloneCliCaptures, replayStandaloneResultFromEvidence, readSt
 export type { StandaloneCaptureWitness, StandaloneEvidenceReplayResult } from './standalone-evidence';
 import { parseRunDirectoryReference } from '../../../orchestration/run-directory-handle';
 import { publishStandalonePanelView } from '../../../orchestration/standalone-panel-context';
-import { REVIEWER_PROTOCOL_V2 } from '../../../core/reviewer-contract';
+import { REVIEWER_PROTOCOL_V6 } from '../../../core/reviewer-contract';
 import { batchPublicationIdentity, type AgentRequestAuthority, type SpawnRequest, type PublicationAuthorityResolver, type SemanticAttempt } from '../../../core/orchestration-contract';
 import { decideAttemptOneSlots } from '../../../core/standalone-attempt-admission';
 import {
@@ -38,18 +38,18 @@ import { readRunBytesNoFollow, writeRunBytesExclusiveNoFollow } from '../../../u
 import { captureKey } from '../../../core/harness-capture';
 import { type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { standaloneReviewerProtocolResolver, readRegisteredStandaloneAuthority } from './reviewer-protocol-resolution';
-import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, safeScope, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart, type ReviewLens } from './standalone-requests';
-import { deriveChangedPaths, gitText, metadata, reviewBaseline, type DerivedChangedPaths } from './changed-paths';
+import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart, type ReviewLens } from './standalone-requests';
+import { deriveChangedPaths, gitText, metadata, type DerivedChangedPaths } from './changed-paths';
 import type { PreparedFixReview } from './fix-review-start';
 import type { PreparedContractReview } from './contract-review';
-import { changedPathUnion, deriveReviewScope, recordsOnlyRefusal } from '../../../core/scope-classification';
+import { deriveReviewScope, recordsOnlyRefusal } from '../../../core/scope-classification';
 import { STANDALONE_READ_COVERAGE_V1, readCoverageBudgetProblem } from '../../../core/standalone-read-coverage';
 import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '../../../core/reviewer-retry';
 import { durableCaptureRejection, durablePublishedReceipt, durablePublicationDigest, durableRefutationRequests, publicationResolver } from './durable-requests';
 import { executableRefutationRequests, appendRefutationRejection, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry } from './refutation-requests';
 import { failed, type FacadeDriveResult, type ProgramParse } from './program-result';
 import { renderIssuedRequestBatch } from './spawn-task';
-import { observeStandaloneRetry } from './retry-appendix-observation';
+import { observeStandaloneRetry, standaloneProtocolVersion } from './retry-appendix-observation';
 import type { RetryAppendix } from '../../../core/issued-request-task';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
 import type { BranchReviewStartInput, FreshReviewStartInput, RegisteredStandaloneProgram } from './registration';
@@ -198,12 +198,6 @@ function freshScope(files: readonly string[] | null, changed: DerivedChangedPath
   return parsed.ok ? { ok: true as const, scope: parsed.value } : { ok: false as const, message: parsed.errors.join("; ") };
 }
 
-/** The scoped files the change left alone, which are shown whole: an empty diff would oblige nobody to read one the operator named or a critical is in. */
-function untouchedBy(changed: DerivedChangedPaths, scope: readonly string[]): readonly string[] {
-  const paths = changedPathUnion(changed.authority);
-  return scope.filter((path) => !paths.includes(path));
-}
-
 async function startFreshReview(
   handle: RunDirHandle,
   input: FreshReviewStartInput,
@@ -220,8 +214,9 @@ async function startFreshReview(
     // each reviewer must be engine-observed reading the scope's whole frozen
     // diff. A scope too large for one reviewer to read is refused here, before
     // anything is registered or issued.
-    const packetSet = standalonePackets(handle.runId, reviewMetadata, scope, changed.authority.head_revision,
-      standaloneReadCoverageStart(input.kind, reviewBaseline(changed), untouchedBy(changed, scope)), lens);
+    const reviewerProtocol = REVIEWER_PROTOCOL_V6;
+    const packetSet = standalonePackets(handle.runId, reviewMetadata, scope, changed.authority.head_revision, reviewerProtocol,
+      standaloneReadCoverageStart(input.kind, changed, scope), lens);
     const budget = packetSet.frozenDiff === null ? "read-coverage frozen diff was not built" : readCoverageBudgetProblem(packetSet.frozenDiff);
     if (budget !== null) return failed(budget);
     const prepared = prepareFreshStandaloneReview({
@@ -229,13 +224,13 @@ async function startFreshReview(
       ...(named === null ? {} : { explicitScope: scope }),
       changedPaths: changed.authority,
       reviewMetadata: preparationMetadata(reviewMetadata),
-      scopeSafety: safeScope(scope),
+      scopeSafety: packetSet.scopeSafety,
       reviewerContexts: packetSet.contexts,
     });
     if (!prepared.ok) return failed(prepared.error.errors.join("; "));
     const registration: RegisteredStandaloneProgram = Object.freeze({
       schemaVersion: 2,
-      reviewerProtocol: REVIEWER_PROTOCOL_V2,
+      reviewerProtocol,
       readCoverage: STANDALONE_READ_COVERAGE_V1,
       kind: "standalone-review",
       input,
@@ -839,7 +834,7 @@ async function resumeAwaitingResults(
           handle,
           authority: request.authority,
           attemptOne: attemptOne.authority,
-          schemaVersion: activeAuthority.schemaVersion,
+          protocolVersion: standaloneProtocolVersion(registration),
         });
         if (!observed.ok) return failed(observed.error);
         appendix = observed.value;

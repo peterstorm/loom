@@ -107,7 +107,7 @@ function acceptedReceipt(
   reportDigest = digest("c"),
   reportByteLength = 10,
 ): AcceptedWaveCompletionReceipt {
-  const authority = value(authorizeWaveCompletionSuite(manifest, registration, workspaceDigest, null));
+  const authority = value(authorizeWaveCompletionSuite(manifest, registration, workspaceDigest, null, []));
   const evaluated = evaluateAsRecorded(
     authority,
     greenCompletionSuiteResult(authority, { digest: reportDigest, byteLength: reportByteLength }),
@@ -157,7 +157,7 @@ function observedResult(
     >;
   }>,
 ): WaveCompletionResultObservation {
-  const authority = value(authorizeWaveCompletionSuite(manifest, registration, digest("b"), null));
+  const authority = value(authorizeWaveCompletionSuite(manifest, registration, digest("b"), null, []));
   const result: WaveCompletionSuiteResult = {
     kind: "wave-completion-suite-result",
     runId: authority.runId,
@@ -357,40 +357,52 @@ describe("Wave completion suite gate readiness", () => {
     });
   });
 
+  const OTHER_REGISTRATION = "accepted suite does not match the active Wave Gate run/Wave/revision/authority";
+  const OTHER_ROSTER = "accepted suite does not match the exact protected completion roster";
   it.each<readonly [
     string,
     (body: Omit<AcceptedWaveCompletionReceipt, "resultDigest">) => Readonly<Record<string, JsonValue>>,
     string,
   ]>([
-    ["run", (body) => ({ ...body, runId: "run.other" }), "run/Wave/revision/authority"],
-    ["Wave", (body) => ({ ...body, wave: body.wave + 1 }), "run/Wave/revision/authority"],
-    ["revision", (body) => ({ ...body, revision: body.revision + 1 }), "run/Wave/revision/authority"],
-    ["registration authority", (body) => ({ ...body, authorityDigest: digest("d") }), "run/Wave/revision/authority"],
-    ["manifest", (body) => ({ ...body, manifestDigest: digest("d") }), "manifest digest"],
-    ["suite digest", (body) => ({ ...body, suiteDigest: digest("d") }), "exact protected completion roster"],
+    ["run", (body) => ({ ...body, runId: "run.other" }), OTHER_REGISTRATION],
+    ["Wave", (body) => ({ ...body, wave: body.wave + 1 }), OTHER_REGISTRATION],
+    ["revision", (body) => ({ ...body, revision: body.revision + 1 }), OTHER_REGISTRATION],
+    ["registration authority", (body) => ({ ...body, authorityDigest: digest("d") }), OTHER_REGISTRATION],
+    ["manifest", (body) => ({ ...body, manifestDigest: digest("d") }),
+      "accepted suite manifest digest does not match protected verification_manifest"],
+    ["suite digest", (body) => ({ ...body, suiteDigest: digest("d") }), OTHER_ROSTER],
     ["missing project check", (body) => ({
       ...body, checks: body.checks.filter((check) => check.checkId !== "project:test"),
-    }), "exact protected completion roster"],
+    }), OTHER_ROSTER],
     ["same-size wrong roster", (body) => ({
       ...body, checks: body.checks.map((check) => check.checkId === "project:test"
         ? { ...check, checkId: "project:other" } : check),
-    }), "exact protected completion roster"],
+    }), OTHER_ROSTER],
+    // A receipt holds its checks in id order, so this one stands ahead of the lint.
+    ["check order", (body) => ({
+      ...body, checks: [...body.checks].reverse().map((check) => check.checkId === "project:test"
+        ? { ...check, checkId: "a:sorts-before-the-lint" } : check),
+    }), OTHER_ROSTER],
+    ["undeclared reuse", (body) => ({
+      ...body, checks: body.checks.map((check) => check.checkId === "project:test"
+        ? { ...check, reusedFrom: "run.earlier" } : check),
+    }), "accepted suite check project:test is not one its manifest check authorizes: unauthorized-reuse"],
     ["required report omitted", (body) => ({
       ...body, checks: body.checks.map((check) => check.checkId === "project:test"
         ? { ...check, outcome: { ...check.outcome, report: { kind: "not-required" } } } : check),
-    }), "project:test contradicts its report policy"],
+    }), "accepted suite check project:test is not one its manifest check authorizes: report-policy-mismatch"],
     ["wrong report path", (body) => ({
       ...body, checks: body.checks.map((check) => check.checkId === "project:test"
         ? { ...check, outcome: { ...check.outcome, report: {
             kind: "produced", path: ".loom/completion-reports/other.json", digest: digest("c"), byteLength: 10,
           } } } : check),
-    }), "project:test contradicts its report policy"],
+    }), "accepted suite check project:test is not one its manifest check authorizes: report-policy-mismatch"],
     ["unexpected reserved-check report", (body) => ({
       ...body, checks: body.checks.map((check) => check.checkId === "loom:full-tier-lint"
         ? { ...check, outcome: { ...check.outcome, report: {
             kind: "produced", path: ".loom/completion-reports/other.json", digest: digest("c"), byteLength: 10,
           } } } : check),
-    }), "loom:full-tier-lint contradicts its report policy"],
+    }), "accepted suite check loom:full-tier-lint is not one its manifest check authorizes: report-policy-mismatch"],
   ])("refuses a parsed accepted receipt with mismatched %s authority", (_label, mutate, diagnostic) => {
     const manifest = manifestWithReport();
     const receipt = value(parseAcceptedWaveCompletionReceipt(acceptedReceipt(manifest)));
@@ -410,7 +422,7 @@ describe("Wave completion suite gate readiness", () => {
     expect(deriveWaveCompletionSuiteReadiness(mismatched, 1, workspace("b"))).toMatchObject({
       kind: "required",
       reason: "accepted-suite-invalid",
-      detail: expect.stringContaining(diagnostic),
+      detail: diagnostic,
       acceptedResultDigest: changed.resultDigest,
       projectVerificationCoverage: { kind: "configured", checkIds: ["project:test"] },
     });
@@ -654,7 +666,7 @@ describe("INV-3: readiness of a stamped graph re-authorizes the owner check from
   it("a persisted rejected result is judged against the roster carrying the owner check", () => {
     const state = stampedGraph([OWNER]);
     const result = resultFor(state, 7);
-    const unstampedSuite = value(authorizeWaveCompletionSuite(manifestWithReport(), registration, digest("b"), null));
+    const unstampedSuite = value(authorizeWaveCompletionSuite(manifestWithReport(), registration, digest("b"), null, []));
     expect(result.suiteDigest).not.toBe(unstampedSuite.suiteDigest);
     expect(result.checks.map(({ checkId }) => checkId)).toContain("loom:owner-verification");
     expect(deriveWaveCompletionSuiteReadiness(state, 1, workspace("b"), observed(result))).toEqual({

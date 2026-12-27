@@ -8,8 +8,6 @@
  * copy, a runner or a report that fails says nothing about the plan.
  */
 
-import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { beneathCwd } from "../core/affected-stop-check-types";
 import {
   controlFiles,
@@ -28,6 +26,7 @@ import { describeCause } from "../utils/describe-cause";
 import { listRepositoryFiles } from "../utils/repository-files";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../utils/workspace-digest";
 import { runProjectCommandAt } from "./completion-check-runner";
+import { replaceInCopy } from "./isolated-copy-files";
 import { matrixTestRunOf, runnerCommandWithin } from "./mutation-run-steps";
 import { withIsolatedWorktree } from "./owner-mutation-workspace";
 
@@ -41,31 +40,11 @@ export type ProbeCollection = (
   files: readonly string[],
 ) => Promise<CollectionObservation>;
 
-/** Refuse a file beneath a linked directory: writing it would leave the copy for wherever the link leads. */
-function assertNoLinkedParent(copy: string, file: string): void {
-  for (let parent = dirname(file); parent !== "."; parent = dirname(parent)) {
-    if (lstatSync(join(copy, parent), { throwIfNoEntry: false })?.isSymbolicLink() === true) {
-      throw new Error(`${parent}, above ${file}, is a symbolic link`);
-    }
-  }
-}
-
-function writeUnloadable(copy: string, files: readonly string[]): void {
-  for (const file of files) {
-    assertNoLinkedParent(copy, file);
-    const target = join(copy, file);
-    // A link would be written through, to whatever it names.
-    rmSync(target, { force: true });
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, UNLOADABLE_TEST);
-  }
-}
-
 async function runUnloadable(copy: CanonicalRepositoryRoot, runner: AffectedRunner, files: NonEmpty<string>, timeoutMs: number): Promise<CollectionRun> {
   if (timeoutMs <= 0) return { kind: "unread", reason: "the runner did not finish in time" };
   const command = runnerCommandWithin(runner, files, Math.min(timeoutMs, runner.timeoutMs));
   if (!command.ok) return { kind: "unread", reason: `the runner's command cannot be formed: ${command.error}` };
-  writeUnloadable(copy, files);
+  for (const file of files) replaceInCopy(copy, file, UNLOADABLE_TEST);
   const started = Date.now();
   const execution = await runProjectCommandAt(command.value, copy);
   return readCollectionRun(matrixTestRunOf(execution, Date.now() - started, copy), files);

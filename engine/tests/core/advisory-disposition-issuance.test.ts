@@ -12,9 +12,8 @@ import { advisoryDisposition } from "../../src/core/advisory-disposition-wire";
 import { dispositionAnchor } from "../../src/core/advisory-anchor";
 import { DECIDED_ADVISORIES_SECTION } from "../../src/core/decided-advisories-section";
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
-import type { CurrentReviewRun, CurrentReviewRunEvidence, CurrentReviewRunSlotAuthority } from "../../src/core/findings-shape";
 import { captureKey } from "../../src/core/harness-capture";
-import { REVIEWER_PROTOCOL_V2, WAVE_REVIEWER_PROTOCOL_V5 } from "../../src/core/reviewer-contract";
+import { REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6 } from "../../src/core/reviewer-contract";
 import { prepareExhaustedWaveGateRestart } from "../../src/core/wave-gate-replacement";
 import type { RegisteredWaveGateProgram } from "../../src/core/wave-gate-program";
 import {
@@ -28,6 +27,7 @@ import { installWaveReviewRunsTransition } from "../../src/core/wave-review-issu
 import { observeWaveSpecCheckDocuments } from "../../src/orchestration/wave-spec-check-documents";
 import type { Task, TaskGraph } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { exhaustedAtLastSlot } from "../fixtures/exhausted-review-run";
 import { findingFixture } from "../fixtures/finding";
 import { value } from "../fixtures/parse-result";
 import { observedWorkspace } from "../fixtures/reviewed-workspace";
@@ -166,7 +166,7 @@ describe("issuance over advisory dispositions", () => {
 });
 
 describe("a restart over a dismissed advisory carries the accepted slots (ADR-0089, ADR-0090)", () => {
-  const current: RegisteredWaveGateProgram = { ...registration, reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5 };
+  const current: RegisteredWaveGateProgram = { ...registration, reviewerProtocol: REVIEWER_PROTOCOL_V6 };
 
   /** Issue under `registration` over the `v1` bytes, then accept every slot of T1's run but the last, which exhausts attempt 2. */
   function exhaustedAfterIssue(graph: TaskGraph, under: RegisteredWaveGateProgram) {
@@ -176,18 +176,9 @@ describe("a restart over a dismissed advisory carries the accepted slots (ADR-00
       registration: under, batch, workspaces: [workspaceOf("v1")], specCheckObservation: documentsOf(root),
     });
     if (!installed.ok) throw new Error(installed.error.message);
-    const run = installed.value.tasks[0]!.review_run;
-    if (run?.reviewer_protocol === undefined) throw new Error("T1 must hold a current Review Run");
-    const [first, ...rest] = run.slot_authority;
-    const exhaustedAgent = (rest[rest.length - 1] ?? first).agent;
-    const exhaust = (slot: CurrentReviewRunSlotAuthority): CurrentReviewRunSlotAuthority =>
-      (slot.agent === exhaustedAgent ? { ...slot, attempted: 2 } : slot);
-    const evidence: readonly CurrentReviewRunEvidence[] = run.slot_authority.filter(({ agent }) => agent !== exhaustedAgent)
-      .map((slot) => ({ protocolVersion: 2, agent: slot.agent, slot_id: slot.slot_id, attempted: slot.attempted,
-        request_id: slot.request_id, context_digest: slot.context_digest, prior_assessments: [], new_findings: [] }));
-    const t1Run: CurrentReviewRun = { ...run, evidence, slot_authority: [exhaust(first), ...rest.map(exhaust)] };
-    const exhausted: TaskGraph = { ...installed.value, tasks: [{ ...installed.value.tasks[0]!, review_run: t1Run }] };
-    return { exhausted, run: t1Run, exhaustedAgent, slotId: (rest[rest.length - 1] ?? first).slot_id };
+    const { run, last } = exhaustedAtLastSlot(installed.value.tasks[0]!.review_run);
+    const exhausted: TaskGraph = { ...installed.value, tasks: [{ ...installed.value.tasks[0]!, review_run: run }] };
+    return { exhausted, run, exhaustedAgent: last.agent, slotId: last.slot_id };
   }
 
   it("rebuilds the replacement's run with the carried run's prior ids, carrying every accepted slot", () => {

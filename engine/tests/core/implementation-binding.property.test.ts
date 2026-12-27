@@ -9,7 +9,8 @@
  *    refusal and never a guess;
  *  - only `bound` admits a write, and a calling implementation Agent is judged
  *    by its OWN binding — a bound sibling never lends it authority;
- *  - a harness that supplies no binding probe (Pi) keeps role admission.
+ *  - no other row on the roster changes the answer to a named caller;
+ *  - a harness that names no caller (Pi) keeps role admission.
  */
 
 import { describe, expect, it } from "vitest";
@@ -21,6 +22,7 @@ import {
 } from "../../src/core/implementation-binding";
 import {
   implementationWriteVerdict,
+  SESSION_ROSTER,
   shouldBlockDirectEdit,
   type ActiveRosterEntry,
 } from "../../src/core/block-direct-edits";
@@ -141,7 +143,7 @@ const entry = (agentId: string, agentType: string | null): ActiveRosterEntry =>
 const SESSION = "binding-core-session";
 const PROJECT = "/project";
 
-describe("shouldBlockDirectEdit with a binding probe (Claude Code)", () => {
+describe("shouldBlockDirectEdit with a named caller (Claude Code)", () => {
   const rosterOfBindings = fc.array(binding, { minLength: 1, maxLength: 5 });
 
   it("a calling implementation Agent is admitted by its own binding alone", () => {
@@ -153,49 +155,40 @@ describe("shouldBlockDirectEdit with a binding probe (Claude Code)", () => {
         "Edit", SESSION, () => true,
         () => ids.map((id) => entry(id, "code-implementer-agent")),
         {
-          artifactWrite: { callerAgentId: caller, targetPath: `${PROJECT}/src/a.ts`, projectRoot: PROJECT },
-          implementationBinding: (agentId) => stateOf.get(agentId)!,
+          caller: {
+            kind: "named",
+            request: { callerAgentId: caller, targetPath: `${PROJECT}/src/a.ts`, projectRoot: PROJECT },
+            binding: stateOf.get(caller)!,
+          },
         },
       );
       expect(result.kind).toBe(stateOf.get(caller)!.kind === "bound" ? "allow" : "block");
     }));
   });
 
-  it("an uncalled pending or refused row never admits anyone; a bound row keeps the roster-wide admission", () => {
-    fc.assert(fc.property(rosterOfBindings, (states) => {
-      const ids = states.map((_, index) => `a-${index}`);
-      const stateOf = new Map(ids.map((id, index) => [id, states[index]!]));
-      const result = shouldBlockDirectEdit(
-        "Write", SESSION, () => true,
-        () => ids.map((id) => entry(id, "code-implementer-agent")),
-        {
-          artifactWrite: { callerAgentId: null, targetPath: `${PROJECT}/src/a.ts`, projectRoot: PROJECT },
-          implementationBinding: (agentId) => stateOf.get(agentId)!,
+  it("who else is running never changes the answer to a named caller", () => {
+    const row = fc.record({
+      id: fc.stringMatching(/^b-[a-z0-9]{1,6}$/),
+      role: fc.constantFrom("code-implementer-agent", "ts-test-agent", "code-reviewer", "specify-agent", null),
+    });
+    const role = fc.constantFrom("code-implementer-agent", "code-reviewer", "specify-agent", "main", "unlisted");
+    fc.assert(fc.property(fc.array(row, { maxLength: 5 }), role, binding, (others, callerRole, callerBinding) => {
+      const own = callerRole === "main" || callerRole === "unlisted" ? [] : [entry("a-0", callerRole)];
+      const decide = (rows: readonly ActiveRosterEntry[]) => shouldBlockDirectEdit("Write", SESSION, () => true, () => rows, {
+        caller: {
+          kind: "named",
+          request: { callerAgentId: callerRole === "main" ? null : "a-0", targetPath: `${PROJECT}/src/a.ts`, projectRoot: PROJECT },
+          binding: callerRole === "code-implementer-agent" ? callerBinding : null,
         },
-      );
-      expect(result.kind).toBe(states.some((state) => state.kind === "bound") ? "allow" : "block");
+      });
+      expect(decide([...others.map(({ id, role: other }) => entry(id, other)), ...own])).toEqual(decide(own));
     }));
   });
 
-  it("without a probe (Pi), implementation roles and write grants still admit by role", () => {
-    expect(shouldBlockDirectEdit("Edit", SESSION, () => true, () => [entry("a-0", "code-implementer-agent")]).kind)
+  it("without a named caller (Pi), implementation roles and write grants still admit by role", () => {
+    expect(shouldBlockDirectEdit("Edit", SESSION, () => true, () => [entry("a-0", "code-implementer-agent")], { caller: SESSION_ROSTER }).kind)
       .toBe("allow");
-    expect(shouldBlockDirectEdit("Edit", SESSION, () => true, () => [entry("pi-grant-abcdef0123456789", null)]).kind)
+    expect(shouldBlockDirectEdit("Edit", SESSION, () => true, () => [entry("pi-grant-abcdef0123456789", null)], { caller: SESSION_ROSTER }).kind)
       .toBe("allow");
-  });
-
-  it("the probe never gates non-implementation callers or Pi write grants", () => {
-    const refusedEverywhere = (): ImplementationBinding => ({ kind: "refused", reason: "never asked" });
-    expect(shouldBlockDirectEdit(
-      "Write", SESSION, () => true,
-      () => [entry("w-1", "specify-agent")],
-      {
-        artifactWrite: { callerAgentId: "w-1", targetPath: `${PROJECT}/.claude/specs/x/spec.md`, projectRoot: PROJECT },
-        implementationBinding: refusedEverywhere,
-      },
-    ).kind).toBe("allow");
-    expect(shouldBlockDirectEdit(
-      "Edit", SESSION, () => true, () => [entry("pi-grant-abcdef0123456789", null)], { implementationBinding: refusedEverywhere },
-    ).kind).toBe("allow");
   });
 });

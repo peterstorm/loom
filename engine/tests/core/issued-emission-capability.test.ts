@@ -60,6 +60,8 @@ import {
   REVIEWER_V2,
   REVIEWER_V3,
   REVIEWER_V4,
+  REVIEWER_V5,
+  REVIEWER_V6,
   spawnItem,
 } from "../fixtures/issued-emission";
 import { value } from "../fixtures/parse-result";
@@ -109,19 +111,21 @@ const issuedPiRoute = (provider: string, model: string) => Object.freeze({
  *  the requalification guard (pinned to the retained evidence) must move. */
 const qualifiedRoute = issuedPiRoute(DESKTOP_VLLM_ROUTE.provider, DESKTOP_VLLM_ROUTE.model);
 
-/** The archived schema-1 reviewer claim for the v2 fixture's request, built
- *  through the production claim constructor — one archived claim every
- *  archived-route test shares. */
 /** The current registered reviewer programs, each carrying its (registration
  *  schema, descriptor version) pair as ONE literal value, so only a pair the
- *  engine's union admits (schema 2 ↔ v2|v4, schema 3 ↔ v3) compiles. */
+ *  engine's union admits (schema 2 ↔ v2|v4|v5|v6, schema 3 ↔ v3) compiles. */
 const CURRENT_REVIEWER_PROGRAMS = [
   { program: { schemaVersion: 2, reviewerProtocol: { version: 2, schemaDigest: REVIEWER_V2.schemaDigest } }, binding: REVIEWER_V2 },
   { program: { schemaVersion: 2, reviewerProtocol: { version: 4, schemaDigest: REVIEWER_V4.schemaDigest } }, binding: REVIEWER_V4 },
+  { program: { schemaVersion: 2, reviewerProtocol: { version: 5, schemaDigest: REVIEWER_V5.schemaDigest } }, binding: REVIEWER_V5 },
+  { program: { schemaVersion: 2, reviewerProtocol: { version: 6, schemaDigest: REVIEWER_V6.schemaDigest } }, binding: REVIEWER_V6 },
   { program: { schemaVersion: 3, reviewerProtocol: { version: 3, schemaDigest: REVIEWER_V3.schemaDigest } }, binding: REVIEWER_V3 },
 ] as const;
 
-const ARCHIVED_V1_CLAIM: IssuedProducerClaim = issuedReviewerPayloadClaim(
+/** The archived schema-1 reviewer claim for the v2 fixture's request, built
+ *  through the production claim constructor — one archived claim every
+ *  archived-route test shares. */
+const ARCHIVED_V1_CLAIM:IssuedProducerClaim = issuedReviewerPayloadClaim(
   { schemaVersion: 1 },
   { requestId: REVIEWER_V2.requestId, contextDigest: CONTEXT_DIGEST },
 );
@@ -612,14 +616,14 @@ describe("expected spawn emission capability", () => {
 
 describe("request emission routes", () => {
 
-  it("closes issued claim typing and renders genuine v1/v2/v3/v4 protocol paths", () => {
+  it("closes issued claim typing and renders every genuine protocol path (v1 to v6)", () => {
     type ClaimAuthority = Readonly<{
       requestId: RequestId;
       contextDigest: ContextDigest;
       producerKind: "reviewer-payload";
     }>;
     expectTypeOf<IssuedProducerClaim["requestId"]>().toEqualTypeOf<RequestId>();
-    expectTypeOf<Extract<IssuedProducerClaim, { version: "v2" | "v3" | "v4" | "v5" }>["schemaDigest"]>()
+    expectTypeOf<Extract<IssuedProducerClaim, { version: "v2" | "v3" | "v4" | "v5" | "v6" }>["schemaDigest"]>()
       .toEqualTypeOf<ArtifactDigest>();
     expectTypeOf<ClaimAuthority & { version: "v2" }>().not.toMatchTypeOf<IssuedProducerClaim>();
     expectTypeOf<ClaimAuthority & { version: "v1"; schemaDigest: string }>()
@@ -890,9 +894,8 @@ describe("request emission routes", () => {
     expect(projectEmissionTaskText(route, base)).toEqual({ descriptor: "", instruction: base, decision: route });
   });
 
-  it("projects explicit v2/v3/v4 capability simulations through the issued core route without a production render override", () => {
-    const instructions = ["review current payload", "review Wave v4 payload", "review successor payload"] as const;
-    const cases = CURRENT_REVIEWER_PROGRAMS.map((current, index) => ({ ...current, instruction: instructions[index]! }));
+  it("projects every current reviewer version's capability simulation (v2 to v6) through the issued core route without a production render override", () => {
+    const cases = CURRENT_REVIEWER_PROGRAMS.map((current) => ({ ...current, instruction: `review ${current.binding.version} payload` }));
 
     for (const testCase of cases) {
       const claim = issuedReviewerPayloadClaim(
@@ -943,7 +946,7 @@ describe("request emission routes", () => {
 
 describe("one closed emission-route vocabulary (T6)", () => {
   it("issues the request programs' own decision as spawn authority and projection input, with no translation", () => {
-    for (const binding of [REVIEWER_V2, REVIEWER_V3, REVIEWER_V4]) {
+    for (const binding of [REVIEWER_V2, REVIEWER_V3, REVIEWER_V4, REVIEWER_V5, REVIEWER_V6]) {
       const route = qualifyIssuedSpawnEmissionRoute(claimOf(binding), qualifiedRoute, true, null);
       expect(route).toEqual({ kind: "emission", binding, contextDigest: CONTEXT_DIGEST });
       expect(route).toEqual(decideRequestEmissionRoute(claimOf(binding), providedEmissionCapability(binding.schemaDigest)));

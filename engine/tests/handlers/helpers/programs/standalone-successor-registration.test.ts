@@ -92,5 +92,11 @@ describe("explicit bounded successor registration ingress", () => {
     for (const hostile of ["abc", 42, {}, null, [300], [1, -1], [1, undefined]]) {
       expect(parseStandaloneSuccessorRegistration(registration(hostile)).ok, JSON.stringify(hostile)).toBe(false);
     }
+    // A section of another label, or with a field a section does not have, is no frozen source whatever its bytes hold.
+    const source = registration(section.value.bytes).currentSource;
+    for (const currentSource of [{ ...source, label: "standalone-review-authority" }, { ...source, extra: true }]) {
+      expect(parseStandaloneSuccessorRegistration({ ...registration(section.value.bytes), currentSource }))
+        .toEqual({ ok: false, message: "invalid bounded frozen successor source section" });
+    }
   });
 });

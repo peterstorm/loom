@@ -47,6 +47,7 @@ import {
   standaloneRetryAppendixFrame,
   waveReviewerRetryAppendixFrame,
   type DiagnosticFrame,
+  type StandaloneRetryProtocolVersion,
 } from "./reviewer-retry";
 import { REVIEWER_RESULT_INSTRUCTION } from "./spawn-task-text";
 import { VERIFICATION_BRIEF_SECTION, VERIFICATION_RESULT_KIND } from "./security-verification";
@@ -135,7 +136,7 @@ export type RetryAppendix =
   | Readonly<{
     kind: "standalone-retry";
     diagnostic: string;
-    schemaVersion: 1 | 2 | 3;
+    protocolVersion: StandaloneRetryProtocolVersion;
   }>;
 
 /**
@@ -217,8 +218,8 @@ function appendixWords(
       ({ frame: refutationRetryAppendixFrame(), diagnostic }))
     .with({ kind: "security-verifier-retry" }, ({ diagnostic }) =>
       ({ frame: securityVerifierRetryAppendixFrame(), diagnostic }))
-    .with({ kind: "standalone-retry" }, ({ diagnostic, schemaVersion }) =>
-      ({ frame: standaloneRetryAppendixFrame(route, schemaVersion), diagnostic }))
+    .with({ kind: "standalone-retry" }, ({ diagnostic, protocolVersion }) =>
+      ({ frame: standaloneRetryAppendixFrame(route, protocolVersion), diagnostic }))
     .exhaustive();
 }
 /**

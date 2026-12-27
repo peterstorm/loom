@@ -46,7 +46,37 @@ export type PriorRosterOmission = Readonly<{
   byteOffset?: never;
 }>;
 
-export type ReviewerProtocolFailure = ReviewerProtocolDefect | PriorRosterOmission;
+/**
+ * Where a citation stands in a v6 payload: the claim it backs, the field that
+ * holds it and, for a verdict's list, its index. The JSON pointer and the words
+ * of a refusal are both rendered from this, in review-citation.ts.
+ */
+export type CitationPlace =
+  | Readonly<{ kind: "prior-finding"; findingId: string; field: VerdictCitingField; index: number }>
+  | Readonly<{ kind: "new-finding"; finding: number; field: FindingCitingField }>;
+
+/** One citation of a v6 payload the engine's own bytes refute (ADR-0182): where it stands, the citation itself and what is wrong with it. */
+export type CitationDefect = Readonly<{ place: CitationPlace; citation: ReviewCitation; problem: string }>;
+
+/**
+ * The refusal of a payload whose citations do not hold. `defects` holds every
+ * one, in payload order. `message` lists those that fit its byte budget and
+ * counts the rest, so a retry of a payload with very many may not be told each.
+ * Built only by `invalidCitations` in review-citation.ts.
+ */
+export type InvalidCitations = Readonly<{
+  kind: "reviewer-protocol-failed";
+  code: "invalid-citation";
+  path: string;
+  message: string;
+  defects: NonEmpty<CitationDefect>;
+  omitted?: never;
+  byteOffset?: never;
+}>;
+
+export type ReviewerProtocolFailure = ReviewerProtocolDefect | PriorRosterOmission | InvalidCitations;
+/** The codes of a defect that carries nothing beyond its pointer and message. */
+export type ReviewerProtocolDefectCode = ReviewerProtocolDefect["code"];
 
 /** The one constructor of {@link PriorRosterOmission}. */
 export function priorRosterOmission(omitted: NonEmpty<string>): PriorRosterOmission {
@@ -68,43 +98,49 @@ const concise = boundedText(REVIEWER_PAYLOAD_LIMITS.concise);
 const reference = boundedText(REVIEWER_PAYLOAD_LIMITS.reference);
 const narrative = boundedText(REVIEWER_PAYLOAD_LIMITS.narrative);
 const traceEntries = z.tuple([narrative]).rest(narrative).check(z.maxLength(REVIEWER_PAYLOAD_LIMITS.traceEntries)).readonly();
-export const evidenceSchema = z.discriminatedUnion("kind", [
+/*
+ * One finding's grammar, built over what its two references are: free text up
+ * to v5, a typed citation from v6 (ADR-0182). The v2 schemas below are these
+ * builders over the free-text reference, so their bytes stay the frozen ones.
+ */
+const evidenceOver = <R extends z.ZodType>(cited: R) => z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("reproduction"), execution: z.enum(["not-executed", "reviewer-reported"]),
-    setup: narrative, input: narrative, observed: narrative, expected: narrative, reference,
+    setup: narrative, input: narrative, observed: narrative, expected: narrative, reference: cited,
   }).readonly(),
   z.strictObject({
     kind: z.literal("execution-trace"), preconditions: traceEntries, steps: traceEntries,
-    observed: narrative, expected: narrative, reference,
+    observed: narrative, expected: narrative, reference: cited,
   }).readonly(),
 ]);
-export type ReviewerEvidence = z.infer<typeof evidenceSchema>;
-
-const basisSchema = z.strictObject({
-  evidence: evidenceSchema,
-  violatedContract: z.strictObject({ reference, statement: narrative }).readonly(),
+const basisOver = <E extends z.ZodType, C extends z.ZodType>(evidence: E, contract: C) => z.strictObject({
+  evidence,
+  violatedContract: z.strictObject({ reference: contract, statement: narrative }).readonly(),
   consequence: z.strictObject({ affected: narrative, preconditions: narrative, impact: narrative, evidenceLimits: narrative }).readonly(),
   truthConfidence: z.number().min(0).max(100),
   severityRationale: concise,
 }).readonly();
+
+export const evidenceSchema = evidenceOver(reference);
+export type ReviewerEvidence = z.infer<typeof evidenceSchema>;
+const basisSchema = basisOver(evidenceSchema, reference);
 export type FindingBasis = z.infer<typeof basisSchema>;
 
+const isCanonicalReviewPath = (path: string): boolean => parseReviewPath(path).ok;
 const location = {
-  file: reference.refine((path) => {
-    const parsed = parseReviewPath(path);
-    return parsed.ok && parsed.value === path;
-  }).describe(`1–${REVIEWER_PAYLOAD_LIMITS.reference} UTF-8 bytes; canonical parseReviewPath repository-relative POSIX path; must belong to issued frozen scope (checked by ingress).`).nullable(),
+  file: reference.refine(isCanonicalReviewPath).describe(`1–${REVIEWER_PAYLOAD_LIMITS.reference} UTF-8 bytes; canonical parseReviewPath repository-relative POSIX path; must belong to issued frozen scope (checked by ingress).`).nullable(),
   line: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).nullable(),
   claim: concise,
 };
 const locationIsConsistent = (draft: Readonly<{ file: string | null; line: number | null }>): boolean =>
   draft.file !== null || draft.line === null;
-export const reviewerDraftV2Schema = z.discriminatedUnion("severity", [
-  z.strictObject({ severity: z.literal("critical"), ...location, basis: basisSchema })
+const draftOver = <B extends z.ZodType>(basis: B) => z.discriminatedUnion("severity", [
+  z.strictObject({ severity: z.literal("critical"), ...location, basis })
     .refine(locationIsConsistent, { path: ["line"] }).describe("A null file requires a null line.").readonly(),
-  z.strictObject({ severity: z.literal("advisory"), ...location, reason: concise, basis: basisSchema.optional() })
+  z.strictObject({ severity: z.literal("advisory"), ...location, reason: concise, basis: basis.optional() })
     .refine(locationIsConsistent, { path: ["line"] }).describe("A null file requires a null line. Optional basis must be complete, never null.").readonly(),
 ]);
+export const reviewerDraftV2Schema = draftOver(basisSchema);
 export type ReviewerDraftV2 = z.infer<typeof reviewerDraftV2Schema>;
 
 const findings = z.array(reviewerDraftV2Schema).max(REVIEWER_PAYLOAD_LIMITS.findings).readonly();
@@ -189,6 +225,134 @@ export function waveReviewerPayloadV5Schema(issuedPriorFindingIds: readonly stri
     .describe("Exactly the issued prior Finding IDs as keys, each required: give each one its verdict and reason. No other key."));
 }
 
+/*
+ * Typed citations (ADR-0182): what a v6 reviewer points at, in a form the
+ * engine can check against the request it issued. The grammar is here; the
+ * check against the issued scope, the frozen bytes and the Spec Index is
+ * `citationDefects` in review-citation.ts, which admission runs on every
+ * attempt. Each description states what that check requires, so the schema a
+ * reviewer reads is the rule its answer is held to.
+ */
+const citedFile = reference.refine(isCanonicalReviewPath).describe("Canonical repository-relative POSIX path.");
+const citedLine = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const lineCitationSchema = z.strictObject({ kind: z.literal("line"), file: citedFile, line: citedLine }).readonly()
+  .describe("A line of a file in the frozen scope. Refused when the file is not in the scope or has no such line.");
+const absentFileCitationSchema = z.strictObject({ kind: z.literal("absent-file"), file: citedFile }).readonly()
+  .describe("A file of the frozen scope that does not exist, for a deleted or missing file. Refused when the file exists.");
+const removedCodeCitationSchema = z.strictObject({ kind: z.literal("removed-code"), file: citedFile, text: concise }).readonly()
+  .describe("Code the fix deleted from a file of the frozen scope, copied exactly as it was. Refused when the file still contains it.");
+const outsideScopeCitationSchema = z.strictObject({ kind: z.literal("outside-scope"), file: citedFile, line: citedLine.nullable() }).readonly()
+  .describe("A place in a file outside the frozen scope, never a scoped file; null line only when no line applies. " +
+    "In fixedAt and counterEvidence: only the prior Finding's own file, when the frozen source has no entry for it.");
+const documentCitationSchema = z.strictObject({ kind: z.literal("document"), file: citedFile, section: reference }).readonly()
+  .describe("A section of a rule or other document, by its heading text without the leading # marks. When the document is in the frozen scope, it must have that ATX (#) heading.");
+const requirementCitationSchema = z.strictObject({ kind: z.literal("requirement"), id: z.string().regex(/^(?:FR|AS|OOS)-\d{3}$/) }).readonly()
+  .describe("A specification entry by its ID, such as FR-001, AS-001 or OOS-001. When the packet has a citable-requirements section, the ID must be listed there.");
+const unanchoredCitationSchema = z.strictObject({ kind: z.literal("unanchored"), source: reference }).readonly()
+  .describe("Only for a contract with no address in a repository: language, library or protocol semantics, or the issued Task description. Name it.");
+
+/** A non-empty list, its lower bound also in the schema's bytes, where a tuple alone states no `minItems`. */
+const citationList = <C extends z.ZodType>(citation: C) =>
+  z.tuple([citation]).rest(citation).check(z.minLength(1), z.maxLength(REVIEWER_PAYLOAD_LIMITS.traceEntries)).readonly();
+const fixCitationSchema = z.discriminatedUnion("kind", [
+  lineCitationSchema, removedCodeCitationSchema, absentFileCitationSchema, outsideScopeCitationSchema,
+]);
+const evidenceCitationSchema = z.discriminatedUnion("kind", [lineCitationSchema, absentFileCitationSchema, outsideScopeCitationSchema]);
+const fixedAtSchema = citationList(fixCitationSchema).describe("Where the fix is.");
+const counterEvidenceSchema = citationList(evidenceCitationSchema).describe("Where the defect still shows.");
+const contractCitationSchema = z.discriminatedUnion("kind", [
+  lineCitationSchema, documentCitationSchema, requirementCitationSchema, outsideScopeCitationSchema, unanchoredCitationSchema,
+]);
+export type EvidenceCitation = z.infer<typeof evidenceCitationSchema>;
+export type ContractCitation = z.infer<typeof contractCitationSchema>;
+const reviewCitationSchema = z.union([fixCitationSchema, contractCitationSchema]);
+/** Every citation form a v6 payload can carry. */
+export type ReviewCitation = z.infer<typeof reviewCitationSchema>;
+
+/** One parsed example of each citation form. */
+const CITATION_EXAMPLES: readonly ReviewCitation[] = Object.freeze([
+  { kind: "line", file: "src/a.ts", line: 42 },
+  { kind: "absent-file", file: "src/deleted.ts" },
+  { kind: "removed-code", file: "src/a.ts", text: "the exact deleted code" },
+  { kind: "document", file: "rules/architecture.md", section: "Heading text" },
+  { kind: "requirement", id: "FR-001" },
+  { kind: "outside-scope", file: "src/caller.ts", line: 7 },
+  { kind: "unanchored", source: "ECMAScript Array.prototype.sort" },
+].map((example) => reviewCitationSchema.parse(example)));
+const examplesAdmittedBy = (field: z.ZodType): readonly ReviewCitation[] =>
+  Object.freeze(CITATION_EXAMPLES.filter((example) => field.safeParse(example).success));
+
+/**
+ * An example of every form each citing field admits, selected by that field's
+ * own schema. The wire contract, the task text and a refusal's hint render it,
+ * so no wording can offer a form admission refuses.
+ */
+export const CITATION_FORMS = Object.freeze({
+  fixedAt: examplesAdmittedBy(fixCitationSchema),
+  counterEvidence: examplesAdmittedBy(evidenceCitationSchema),
+  "evidence.reference": examplesAdmittedBy(evidenceCitationSchema),
+  "violatedContract.reference": examplesAdmittedBy(contractCitationSchema),
+});
+/** The v6 payload fields that hold citations: a verdict's lists, then a finding's two references. */
+export type CitingField = keyof typeof CITATION_FORMS;
+export type VerdictCitingField = "fixedAt" | "counterEvidence";
+export type FindingCitingField = Exclude<CitingField, VerdictCitingField>;
+
+const evidenceV6Schema = evidenceOver(evidenceCitationSchema);
+export type ReviewerEvidenceV6 = z.infer<typeof evidenceV6Schema>;
+const basisV6Schema = basisOver(evidenceV6Schema, contractCitationSchema);
+export type FindingBasisV6 = z.infer<typeof basisV6Schema>;
+/** A v6 finding: a v2 finding whose two references are typed citations. */
+export const reviewerDraftV6Schema = draftOver(basisV6Schema);
+export type ReviewerDraftV6 = z.infer<typeof reviewerDraftV6Schema>;
+const findingsV6 = z.array(reviewerDraftV6Schema).max(REVIEWER_PAYLOAD_LIMITS.findings).readonly();
+
+/** One prior Finding's verdict in a v6 payload: each verdict carries the citations that back it. */
+export const priorFindingVerdictV6Schema = z.discriminatedUnion("verdict", [
+  z.strictObject({ verdict: z.literal("resolved_by_remediation"), reason: narrative, fixedAt: fixedAtSchema }).readonly(),
+  z.strictObject({ verdict: z.literal("still_present"), reason: narrative, counterEvidence: counterEvidenceSchema }).readonly(),
+]);
+export type PriorFindingVerdictV6 = z.infer<typeof priorFindingVerdictV6Schema>;
+
+const standaloneReviewerPayloadV6Schema = z.strictObject({
+  schemaVersion: z.literal(6), kind: z.literal(STANDALONE_REVIEW_SUBJECT), findings: findingsV6,
+}).readonly();
+const waveV6Envelope = <P extends z.ZodType>(priorFindings: P) => z.strictObject({
+  schemaVersion: z.literal(6), kind: z.literal("wave-review"), prior_findings: priorFindings, findings: findingsV6,
+}).readonly();
+const WAVE_BINDING_RULE = "The engine binds the Review Packet ID and Review Generation from the issued request; never include them.";
+
+/**
+ * The Reviewer Protocol v6 schema family (ADR-0182): one arm for a Wave review
+ * and one for an independent standalone review. This generic form is what the
+ * v6 descriptor's `schemaDigest` binds and what the emission tool registers. A
+ * request is issued only its own arm ({@link reviewerPayloadV6Schema}).
+ */
+export const reviewerPayloadV6TemplateSchema = z.discriminatedUnion("kind", [
+  standaloneReviewerPayloadV6Schema,
+  waveV6Envelope(z.record(reference, priorFindingVerdictV6Schema).readonly()
+    .describe("Keyed by issued prior Finding ID. The issued request's schema names every issued ID as a required key and admits no other key.")),
+]).describe(wholePayloadLimits);
+export type ReviewerPayloadV6 = z.infer<typeof reviewerPayloadV6TemplateSchema>;
+export type StandaloneReviewerPayloadV6 = Extract<ReviewerPayloadV6, { kind: typeof STANDALONE_REVIEW_SUBJECT }>;
+export type WaveReviewerPayloadV6 = Extract<ReviewerPayloadV6, { kind: "wave-review" }>;
+
+/**
+ * The review one v6 request belongs to: a standalone review, which issues no
+ * prior Findings, or a Wave review over its issued prior Finding IDs.
+ */
+export type ReviewRosterV6 =
+  | Readonly<{ kind: typeof STANDALONE_REVIEW_SUBJECT }>
+  | Readonly<{ kind: "wave-review"; priorRoster: readonly string[] }>;
+
+/** The schema ONE v6 request issues: its own arm, a Wave arm keyed by exactly its issued prior Finding IDs. */
+export function reviewerPayloadV6Schema(roster: ReviewRosterV6): z.ZodType<ReviewerPayloadV6> {
+  if (roster.kind === STANDALONE_REVIEW_SUBJECT) return standaloneReviewerPayloadV6Schema.describe(wholePayloadLimits);
+  return waveV6Envelope(z.strictObject(Object.fromEntries(roster.priorRoster.map((id) => [id, priorFindingVerdictV6Schema]))).readonly()
+    .describe("Exactly the issued prior Finding IDs as keys, each required: give each one its verdict, its reason and its citations. No other key."),
+  ).describe(`${wholePayloadLimits} ${WAVE_BINDING_RULE}`);
+}
+
 const jsonSchemaBytes = (schema: z.ZodType): string => JSON.stringify(z.toJSONSchema(schema, {
   target: "draft-2020-12", io: "output", unrepresentable: "throw", cycles: "throw", reused: "ref",
 }), null, 2);
@@ -196,6 +360,14 @@ export const REVIEWER_PAYLOAD_SCHEMA_V2 = jsonSchemaBytes(reviewerPayloadV2Schem
 export const WAVE_REVIEWER_PAYLOAD_SCHEMA_V4 = jsonSchemaBytes(waveReviewerPayloadV4Schema);
 /** The v5 schema family's bytes: what the v5 descriptor digests and the emission tool registers. */
 export const WAVE_REVIEWER_PAYLOAD_SCHEMA_V5 = jsonSchemaBytes(waveReviewerPayloadV5TemplateSchema);
+
+/** The v6 schema family's bytes: what the v6 descriptor digests and the emission tool registers. */
+export const REVIEWER_PAYLOAD_SCHEMA_V6 = jsonSchemaBytes(reviewerPayloadV6TemplateSchema);
+
+/** The exact `reviewer-payload-schema` bytes a v6 request of `roster` carries. */
+export function reviewerPayloadSchemaV6For(roster: ReviewRosterV6): string {
+  return jsonSchemaBytes(reviewerPayloadV6Schema(roster));
+}
 
 /** The exact `reviewer-payload-schema` bytes a v5 request over `issuedPriorFindingIds` carries. */
 export function waveReviewerPayloadSchemaV5For(issuedPriorFindingIds: readonly string[]): string {
@@ -282,8 +454,26 @@ export type WaveReviewerProtocolDescriptorV5 = Readonly<{
   protocol: "loom-reviewer"; version: 5; rubricVersion: 1;
   schemaDigest: ArtifactDigest; rubricDigest: ArtifactDigest;
 }>;
+/** The v6 descriptor: Wave and independent standalone review (ADR-0182). Its
+ *  digest binds the v6 schema family; each request's packet carries its own
+ *  arm of it. */
+export type ReviewerProtocolDescriptorV6 = Readonly<{
+  protocol: "loom-reviewer"; version: 6; rubricVersion: 1;
+  schemaDigest: ArtifactDigest; rubricDigest: ArtifactDigest;
+}>;
 /** Every descriptor a schema-2 registration can carry; `version` selects the decoder. */
-export type ReviewerProtocolDescriptor = ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4 | WaveReviewerProtocolDescriptorV5;
+export type ReviewerProtocolDescriptor =
+  ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4 | WaveReviewerProtocolDescriptorV5 | ReviewerProtocolDescriptorV6;
+/** What an independent standalone review can be registered under: v4 and v5 are Wave-only. */
+export type StandaloneReviewerProtocolDescriptor = ReviewerProtocolDescriptorV2 | ReviewerProtocolDescriptorV6;
+
+/**
+ * The `protocolVersion` that evidence admitted under a descriptor is stored
+ * with: 2 for the free-text references of v2, v4 and v5, 6 for typed citations.
+ */
+export type EvidenceVersion = 2 | 6;
+const EVIDENCE_VERSIONS = Object.freeze({ 2: 2, 4: 2, 5: 2, 6: 6 } as const) satisfies Readonly<Record<ReviewerProtocolDescriptor["version"], EvidenceVersion>>;
+export const evidenceVersionOf = ({ version }: ReviewerProtocolDescriptor): EvidenceVersion => EVIDENCE_VERSIONS[version];
 
 export const REVIEWER_PROTOCOL_V2: ReviewerProtocolDescriptorV2 = canonicalRecord({
   protocol: "loom-reviewer", version: 2, rubricVersion: 1,
@@ -300,36 +490,64 @@ export const WAVE_REVIEWER_PROTOCOL_V5: WaveReviewerProtocolDescriptorV5 = canon
   schemaDigest: sha256Hex(WAVE_REVIEWER_PAYLOAD_SCHEMA_V5) as ArtifactDigest,
   rubricDigest: sha256Hex(REVIEWER_IMPACT_RUBRIC_V1) as ArtifactDigest,
 });
+export const REVIEWER_PROTOCOL_V6: ReviewerProtocolDescriptorV6 = canonicalRecord({
+  protocol: "loom-reviewer", version: 6, rubricVersion: 1,
+  schemaDigest: sha256Hex(REVIEWER_PAYLOAD_SCHEMA_V6) as ArtifactDigest,
+  rubricDigest: sha256Hex(REVIEWER_IMPACT_RUBRIC_V1) as ArtifactDigest,
+});
 
 /**
- * A v5 Wave request's protocol (ADR-0128): its descriptor and the issued prior
- * Finding IDs its request schema is built over. The roster is a required part
- * of a v5 request, so no v5 packet can be built or read without the roster it
- * binds; v2 and v4 issue one schema to every request and take none.
+ * A keyed request's protocol: its descriptor and the issued prior Finding IDs
+ * its request schema is built over (v5, ADR-0128; v6, ADR-0182). The roster is
+ * a required part of a keyed Wave request, so no packet of one can be built or
+ * read without the roster it binds; v2 and v4 issue one schema to every request
+ * and take none. A v6 request says which review it belongs to, so a standalone
+ * one, which issues no prior Findings, is never a Wave one that lost its roster.
  */
 export type WaveRequestProtocolV5 = Readonly<{
   version: 5;
   descriptor: WaveReviewerProtocolDescriptorV5;
   priorRoster: readonly string[];
 }>;
+export type RequestProtocolV6 = Readonly<{ version: 6; descriptor: ReviewerProtocolDescriptorV6; review: ReviewRosterV6 }>;
 
-/** What one reviewer request is issued under: a roster-free descriptor, or a v5 descriptor with its roster. */
-export type ReviewerRequestProtocol = ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4 | WaveRequestProtocolV5;
+/** What one reviewer request is issued under: a roster-free descriptor, a v5 request over its roster, or a v6 request of its review. */
+export type ReviewerRequestProtocol =
+  ReviewerProtocolDescriptorV2 | WaveReviewerProtocolDescriptorV4 | WaveRequestProtocolV5 | RequestProtocolV6;
+
+/** The review a v6 request over `priorRoster` belongs to. */
+export const waveReviewRoster = (priorRoster: readonly string[]): ReviewRosterV6 =>
+  Object.freeze({ kind: "wave-review", priorRoster: Object.freeze([...priorRoster]) });
+/** The review an independent standalone v6 request belongs to. */
+export const STANDALONE_REVIEW_ROSTER: ReviewRosterV6 = Object.freeze({ kind: STANDALONE_REVIEW_SUBJECT });
 
 /**
  * The one mapping from a Wave registration's descriptor and a request's issued
- * prior Finding IDs to the protocol the request is issued under: v5 binds the
- * roster, v2 and v4 ignore it. Issuance and every read of a stored v5 packet
- * go through it, so the roster has one owner.
+ * prior Finding IDs to the protocol the request is issued under: v5 and v6
+ * bind the roster, v2 and v4 ignore it. Issuance and every read of a stored
+ * keyed packet go through it, so the roster has one owner.
  */
 export function waveRequestProtocol(descriptor: ReviewerProtocolDescriptor, priorRoster: readonly string[]): ReviewerRequestProtocol {
-  return descriptor.version === 5
-    ? Object.freeze({ version: 5, descriptor, priorRoster: Object.freeze([...priorRoster]) })
-    : descriptor;
+  switch (descriptor.version) {
+    case 2:
+    case 4: return descriptor;
+    case 5: return Object.freeze({ version: 5, descriptor, priorRoster: Object.freeze([...priorRoster]) });
+    case 6: return requestProtocolV6(descriptor, waveReviewRoster(priorRoster));
+    default: return unsupportedVersion(descriptor);
+  }
 }
 
+/** The protocol an independent standalone review's request is issued under. */
+export function standaloneRequestProtocol(descriptor: StandaloneReviewerProtocolDescriptor): ReviewerRequestProtocol {
+  return descriptor.version === 6 ? requestProtocolV6(descriptor, STANDALONE_REVIEW_ROSTER) : descriptor;
+}
+
+/** The protocol a v6 request of `review` is issued under. */
+export const requestProtocolV6 = (descriptor: ReviewerProtocolDescriptorV6, review: ReviewRosterV6): RequestProtocolV6 =>
+  Object.freeze({ version: 6, descriptor, review });
+
 /**
- * A stored v5 packet's `priorRoster` field, or null when it is not one: an
+ * A stored keyed packet's `priorRoster` field, or null when it is not one: an
  * array of distinct strings, no more than a request may issue. Whether each ID
  * can be carried by a payload is the issued subject's question, asked at
  * admission against the roster this binds.
@@ -342,23 +560,41 @@ export function parseWavePriorRoster(raw: unknown): readonly string[] | null {
 }
 
 /**
+ * A stored v6 packet's `review` field, or null when it is not one: a standalone
+ * review without a roster, or a Wave review with a well-formed one.
+ */
+export function parseReviewRosterV6(raw: unknown): ReviewRosterV6 | null {
+  const record = readExactDataRecord(raw, ["kind", "priorRoster"], "review of a v6 request");
+  if (!record.ok) return null;
+  const { kind, priorRoster } = record.value;
+  if (kind === STANDALONE_REVIEW_SUBJECT) return Object.hasOwn(record.value, "priorRoster") ? null : STANDALONE_REVIEW_ROSTER;
+  const roster = kind === "wave-review" ? parseWavePriorRoster(priorRoster) : null;
+  return roster === null ? null : waveReviewRoster(roster);
+}
+
+/**
  * The fixed packet sections a request protocol issues: its schema and the
- * shared rubric. v2 and v4 issue the same bytes to every request; v5 issues the
- * schema over the request's own roster (ADR-0128). A plain switch, not
- * ts-pattern: this contract leaf is audited to import nothing beyond zod and
- * its sibling modules.
+ * shared rubric. v2 and v4 issue the same bytes to every request; v5 and a v6
+ * Wave request issue the schema over the request's own roster (ADR-0128), and a
+ * v6 standalone request issues its own arm. A plain switch, not ts-pattern:
+ * this contract leaf is audited to import nothing beyond zod and its sibling
+ * modules.
  */
 export function reviewerFixedSections(protocol: ReviewerRequestProtocol): typeof REVIEWER_FIXED_SECTIONS {
   switch (protocol.version) {
     case 2: return REVIEWER_FIXED_SECTIONS;
     case 4: return WAVE_REVIEWER_FIXED_SECTIONS_V4;
-    case 5: return Object.freeze([
-      Object.freeze({ label: "reviewer-payload-schema", text: waveReviewerPayloadSchemaV5For(protocol.priorRoster) }),
-      Object.freeze({ label: "reviewer-impact-rubric", text: REVIEWER_IMPACT_RUBRIC_V1 }),
-    ]);
+    case 5: return requestFixedSections(waveReviewerPayloadSchemaV5For(protocol.priorRoster));
+    case 6: return requestFixedSections(reviewerPayloadSchemaV6For(protocol.review));
     default: return unsupportedVersion(protocol);
   }
 }
+
+/** The fixed sections of a request whose schema is its own. */
+const requestFixedSections = (schema: string): typeof REVIEWER_FIXED_SECTIONS => Object.freeze([
+  Object.freeze({ label: "reviewer-payload-schema", text: schema }),
+  Object.freeze({ label: "reviewer-impact-rubric", text: REVIEWER_IMPACT_RUBRIC_V1 }),
+]);
 
 const unsupportedVersion = (descriptor: never): never => {
   throw new Error(`unreachable reviewer descriptor version: ${JSON.stringify(descriptor)}`);
@@ -375,20 +611,20 @@ function exactDescriptor<D extends ReviewerProtocolDescriptor>(raw: unknown, sup
   return record.ok && Object.entries(supported).every(([key, value]) => record.value[key] === value) ? supported : null;
 }
 
-/** Exact v2 bytes only: what standalone review and every standalone result admit. */
-export function parseReviewerProtocolDescriptorV2(raw: unknown): DomainResult<ReviewerProtocolDescriptorV2, ReviewerProtocolFailure> {
-  const v2 = exactDescriptor(raw, REVIEWER_PROTOCOL_V2);
-  return v2 === null
+/** Exact v2 or v6 bytes: what independent standalone review and every standalone result admit. */
+export function parseStandaloneReviewerProtocolDescriptor(raw: unknown): DomainResult<StandaloneReviewerProtocolDescriptor, ReviewerProtocolFailure> {
+  const descriptor = exactDescriptor(raw, REVIEWER_PROTOCOL_V2) ?? exactDescriptor(raw, REVIEWER_PROTOCOL_V6);
+  return descriptor === null
     ? unsupportedDescriptor("Reviewer descriptor must identify the exact supported schema and rubric bytes.")
-    : success(v2);
+    : success(descriptor);
 }
 
-/** Exact v2, v4 or v5 bytes: what a Wave Gate registration and its Task review state admit. */
+/** Exact v2, v4, v5 or v6 bytes: what a Wave Gate registration and its Task review state admit. */
 export function parseWaveReviewerProtocolDescriptor(raw: unknown): DomainResult<ReviewerProtocolDescriptor, ReviewerProtocolFailure> {
   const descriptor = exactDescriptor(raw, REVIEWER_PROTOCOL_V2) ?? exactDescriptor(raw, WAVE_REVIEWER_PROTOCOL_V4) ??
-    exactDescriptor(raw, WAVE_REVIEWER_PROTOCOL_V5);
+    exactDescriptor(raw, WAVE_REVIEWER_PROTOCOL_V5) ?? exactDescriptor(raw, REVIEWER_PROTOCOL_V6);
   return descriptor === null
-    ? unsupportedDescriptor("Wave reviewer descriptor must identify the exact supported v2, v4 or v5 schema and rubric bytes.")
+    ? unsupportedDescriptor("Wave reviewer descriptor must identify the exact supported v2, v4, v5 or v6 schema and rubric bytes.")
     : success(descriptor);
 }
 
@@ -396,7 +632,7 @@ export function parseWaveReviewerProtocolDescriptor(raw: unknown): DomainResult<
 export function parseReviewerProtocolDescriptorFor(
   program: ReviewerProgram, raw: unknown,
 ): DomainResult<ReviewerProtocolDescriptor, ReviewerProtocolFailure> {
-  return program === "wave-gate" ? parseWaveReviewerProtocolDescriptor(raw) : parseReviewerProtocolDescriptorV2(raw);
+  return program === "wave-gate" ? parseWaveReviewerProtocolDescriptor(raw) : parseStandaloneReviewerProtocolDescriptor(raw);
 }
 
 /** Executable example; it cannot silently diverge from the actual admission schema. */
@@ -455,5 +691,55 @@ export const WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5: WaveReviewerPayloadV5 = wav
   prior_findings: { "code-reviewer-1": {
     verdict: "resolved_by_remediation", reason: "The remediation added the authorization check before the write.",
   } },
+  findings: [REVIEWER_WIRE_CONTRACT_EXAMPLE_V2.findings[1]],
+});
+
+/**
+ * The standalone v6 example the stamped Wire Contract shows (ADR-0182): the v2
+ * example's critical with its two references as typed citations, and its
+ * advisory. Parsed by the schema a standalone request issues.
+ */
+export const REVIEWER_WIRE_CONTRACT_EXAMPLE_V6: ReviewerPayloadV6 = reviewerPayloadV6Schema({ kind: STANDALONE_REVIEW_SUBJECT }).parse({
+  schemaVersion: 6, kind: STANDALONE_REVIEW_SUBJECT, findings: [{
+    severity: "critical", file: "src/orders/update-order.ts", line: 42,
+    claim: "Supported input can be accepted without the required authorization check.",
+    basis: {
+      evidence: {
+        kind: "execution-trace", preconditions: ["An unauthenticated caller reaches the supported entry point."],
+        steps: ["Trace the entry point to the write without encountering authorization."],
+        observed: "Predicted unauthorized write; not executed.", expected: "Reject before writing.",
+        reference: { kind: "line", file: "src/orders/update-order.ts", line: 42 },
+      },
+      violatedContract: {
+        reference: { kind: "document", file: "docs/security.md", section: "Authorization" }, statement: "Writes require authorization.",
+      },
+      consequence: {
+        affected: "Stored user data", preconditions: "Unauthenticated supported request", impact: "Unauthorized modification",
+        evidenceLimits: "Static trace only; no execution receipt.",
+      },
+      truthConfidence: 80, severityRationale: "The reachable authorization violation blocks safe delivery.",
+    },
+  }, REVIEWER_WIRE_CONTRACT_EXAMPLE_V2.findings[1]],
+});
+
+/**
+ * The Wave v6 example the stamped Wire Contract shows (ADR-0182): one issued
+ * prior Finding of each verdict, with its citations, and one new finding.
+ * Parsed by the schema a request issued those two IDs would carry.
+ */
+export const WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V6: ReviewerPayloadV6 = reviewerPayloadV6Schema({
+  kind: "wave-review", priorRoster: ["code-reviewer-1", "code-reviewer-2"],
+}).parse({
+  schemaVersion: 6, kind: "wave-review",
+  prior_findings: {
+    "code-reviewer-1": {
+      verdict: "resolved_by_remediation", reason: "The remediation added the authorization check before the write.",
+      fixedAt: [{ kind: "line", file: "src/orders/update-order.ts", line: 40 }],
+    },
+    "code-reviewer-2": {
+      verdict: "still_present", reason: "The failed write is still reported as a success.",
+      counterEvidence: [{ kind: "line", file: "src/orders/update-order.ts", line: 63 }],
+    },
+  },
   findings: [REVIEWER_WIRE_CONTRACT_EXAMPLE_V2.findings[1]],
 });

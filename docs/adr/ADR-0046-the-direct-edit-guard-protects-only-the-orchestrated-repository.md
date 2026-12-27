@@ -4,7 +4,8 @@
 Accepted (2026-10-25). Fixes the guard-scope defect on branch `fix/direct-edit-guard-scope`. Amended
 (2026-10-25, PR 137 remediation): Loom's protected directories stay guarded wherever they lie. Amended
 (2026-11-01, #138): one shared session-graph resolver for both harnesses, and scoped-grant confinement
-decided in core.
+decided in core. Amended (2026-12-25): on Claude Code a write inside is judged by the caller's own roster
+row; see [Whose write it is](#whose-write-it-is).
 
 ## Context
 `block-direct-edits` refuses the parent session's Edit/Write/MultiEdit while a TaskGraph is live, so
@@ -104,12 +105,34 @@ them is allowed before any admission runs.**
   inside. A write into a protected directory is placed inside, so the grant's scope confines it too. A
   scoped target that cannot be canonicalised (a symlink loop, or a dangling symlink a write would follow
   out) is refused, where the former extension-side check walked through a dangling link.
-- **Unchanged inside the repository**: roster admission, the implementation binding, artifact-writer roots,
+- **Unchanged inside the repository**: roster admission (since amended for Claude Code, see
+  [Whose write it is](#whose-write-it-is)), the implementation binding, artifact-writer roots,
   the invalid-session-id block and malformed-input fail-closed behavior. The State File always lies inside
   its own Orchestrated Repository, and Bash writes to it remain the separate state-file guard's concern.
 - **Nested worktrees** (for example `<root>/.claude/worktrees/agent-*`) lie inside the root by path and stay
   guarded. Exempting them would take a per-target Git probe, and the conservative answer costs only a
   refusal.
+
+### Whose write it is
+A calling implementation Agent was always judged by its own binding. Until 2026-12-25, though, every other
+caller was admitted whenever *any* implementation Agent on the session's roster was bound. The rule dates from when the guard could not name the caller. Claude Code names it: PreToolUse
+carries `agent_id` on a subagent's call and none on the main agent's. Yet while one implementation Agent ran,
+the main agent, a reviewer and a phase agent outside its roots could all edit the orchestrated repository.
+Nothing recorded such an edit as anyone's: it moved the main tree under running attempts, and no Task's proof
+covered it.
+
+**A caller the harness can name is judged by its own roster row, and by nothing else.** An implementation
+Agent writes once its own attempt is bound; a phase or panel writer writes inside its role's roots; the main
+agent, a read-only role and a caller the roster does not know write nothing. Each harness must state whose
+authority decides (`DirectEditCaller`, a required input): `named`, with the caller's request and its own
+binding, or `session-roster`. A Claude Code call site that forgot the caller would not compile. When the
+project root cannot be resolved the request says so (`projectRoot: null`, no artifact write) and still names
+the caller. The binding is a value inside the named caller, so core cannot ask about another Agent's.
+
+Pi answers `session-roster` and behaves as before. Each Pi child is a session of its own, so its session's roster names that child alone. The
+parent's roster rows carry neither a role nor a grant, and admit nobody.
+
+This guard sees file tools only. What the main agent's Bash may write is a separate question (loom#259).
 
 ## Consequences
 

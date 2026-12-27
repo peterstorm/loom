@@ -1,6 +1,7 @@
 import { argumentValue } from "./cli-args";
 import { StateManager } from "../../state-manager";
 import { taskGraphPath } from "../../config";
+import { attestationExitNote } from "../../core/attestation-mode";
 import { newWaveGate, reconcileWaveBlock } from "../../core/wave-gate-model";
 import { retireReopenedWaveReview } from "../../core/wave-gate-registration";
 import { parseReopenRequest, type ReopenRequest } from "../../core/wave-reopening-request";
@@ -246,7 +247,15 @@ export function reopenCompletedWave(
 
 type WaveReopeningCommit =
   | Readonly<{ kind: "already-committed"; proof: WaveReopeningProof }>
-  | Readonly<{ kind: "committed"; proof: WaveReopeningProof }>;
+  /** `exits` says which reopened Tasks left attestation mode, or is empty. */
+  | Readonly<{ kind: "committed"; proof: WaveReopeningProof; exits: string }>;
+
+/** What the operator reads of a committed or replayed reopening of `wave`. */
+export const waveReopeningMessage = (wave: number, commit: WaveReopeningCommit): string =>
+  commit.kind === "already-committed"
+    ? "completed Wave reopening already committed"
+    : `reopened Wave ${wave} (${commit.proof.mode}); refresh review evidence for ${commit.proof.taskIds.join(", ")}` +
+      (commit.exits === "" ? "" : `\n${commit.exits.trimEnd()}`);
 
 /** Commit and return one proof derived from the same locked graph. */
 export function commitCompletedWaveReopening(
@@ -273,10 +282,8 @@ export function commitCompletedWaveReopening(
       };
     }
     const proof = prove(locked, request);
-    return {
-      state: reopenCompletedWave(locked, request, proof),
-      value: Object.freeze({ kind: "committed", proof }),
-    };
+    const state = reopenCompletedWave(locked, request, proof);
+    return { state, value: Object.freeze({ kind: "committed", proof, exits: attestationExitNote(locked.tasks, state.tasks) }) };
   });
 }
 
@@ -312,13 +319,7 @@ const handler: HookHandler = async (stdin, args) => {
       request,
       (locked, lockedRequest) => packetReopeningProof(locked, lockedRequest, runsRoot),
     );
-    return committed.kind === "already-committed"
-      ? { kind: "passthrough", systemMessage: "completed Wave reopening already committed" }
-      : {
-          kind: "passthrough",
-          systemMessage: `reopened Wave ${request.wave} (${committed.proof.mode}); ` +
-            `refresh review evidence for ${committed.proof.taskIds.join(", ")}`,
-        };
+    return { kind: "passthrough", systemMessage: waveReopeningMessage(request.wave, committed) };
   } catch (error) {
     return { kind: "error", message: `[loom] reopen-completed-wave: ${formatWaveReopeningError(error)}` };
   }

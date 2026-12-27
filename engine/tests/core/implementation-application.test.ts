@@ -10,7 +10,7 @@ import {
   NAMED_SCOPE_VIOLATION_PATHS,
   NO_ENGINE_SKELETONS,
   normalizeImplementationEvidence,
-  settleAttemptFault,
+  settleAttemptFault as settleReportedFault,
   settleEnvironmentBlock,
   settleObservedImplementation,
   unavailableTaskLocalByteObservation,
@@ -20,6 +20,7 @@ import {
 import {
   createImplementationAttemptAuthority,
   type ImplementationAttemptAuthority,
+  type IsoInstant,
 } from "../../src/core/implementation-completion";
 import {
   NO_CONTRACT_TASK_OBSERVATION,
@@ -38,13 +39,18 @@ import { authorizeImplementationSpawn, deriveImplementationRetryDisposition } fr
 import type { Task, TaskGraph } from "../../src/types";
 import { NEW_TEST_EVIDENCE_NOT_WRITTEN, parseNewTestEvidence } from "../../src/types";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
-import { agentFault, environmentFault } from "../../src/core/attempt-fault";
+import { agentFault, environmentFault, type AttemptFault } from "../../src/core/attempt-fault";
+import { EMPTY_EPOCH, NO_REPORTS } from "../fixtures/problem-report";
+
+/** A fault's settlement for an attempt that made no Problem Report. */
+const settleAttemptFault = (state: TaskGraph, attempt: ImplementationAttemptAuthority, observedAt: IsoInstant, fault: AttemptFault) =>
+  settleReportedFault(state, attempt, observedAt, fault, EMPTY_EPOCH);
 
 /** An environment fault's settlement with `detail`, as every shell that cannot observe an attempt settles one. */
 const settleEnvironmentFault = (
   state: TaskGraph,
   attempt: ImplementationAttemptAuthority,
-  observedAt: Parameters<typeof settleAttemptFault>[2],
+  observedAt: IsoInstant,
   detail: string,
   bytes?: TaskLocalByteObservation,
 ) => {
@@ -939,7 +945,7 @@ describe("attempt faults (ADR-0130)", () => {
     const fault = environmentFault("evidence-ledger-unreadable", "ledger line 4 is corrupt");
     const observedAt = "2026-08-24T00:20:00.000Z" as never;
     expect(settleAttemptFault(initial, attempt, observedAt, fault))
-      .toEqual(settleEnvironmentBlock(initial, attempt, observedAt, fault, unavailableTaskLocalByteObservation(fault)));
+      .toEqual({ ...settleEnvironmentBlock(initial, attempt, observedAt, fault, unavailableTaskLocalByteObservation(fault)), reports: NO_REPORTS });
   });
 
   it("environmentBlockDetail names each distinct environment fault behind a block, and nothing for any other application", () => {

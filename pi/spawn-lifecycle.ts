@@ -65,8 +65,6 @@ import {
 import { alignPiImplementationAuthorities } from "./reserved-results";
 import { issuePiWriteGrant } from "./write-grant";
 import { LOOM_INTERACTIVE_SUBAGENT_TOOL } from "./interactive-subagent";
-import { LOOM_AGY_WORKER_TOOL } from "./agy-worker-tool";
-import { agyWorkerRequestRefusal } from "./agy-worker-brief";
 import { childShellFault } from "./child-shell";
 import {
   associatePiSpawnLifecycle,
@@ -247,10 +245,10 @@ async function reserveFromLedger(
   if (emissionEnabledItems.length > 0) {
     enterGuard("emission-launcher-capability");
     if (event.toolName !== "subagent") {
-      const reason = event.toolName === LOOM_AGY_WORKER_TOOL
-        ? "Emission-enabled requests require the installed normal subagent launcher; loom_agy_worker cannot provision the emission readiness barrier."
-        : "Emission-enabled requests require the installed normal subagent launcher; interactive transport cannot provision the readiness barrier.";
-      return { block: true, reason };
+      return {
+        block: true,
+        reason: "Emission-enabled requests require the installed normal subagent launcher; interactive transport cannot provision the readiness barrier.",
+      };
     }
     const launcherCapability = emissionLaunchBridge.probe();
     if (launcherCapability.kind === "unavailable") {
@@ -259,13 +257,6 @@ async function reserveFromLedger(
         reason: `Emission-enabled spawn refused: ${launcherCapability.reason}. ` +
           "Inspect/install/reload the shared launcher before retrying; Loom will not silently send a JSON-only prompt.",
       };
-    }
-  }
-  if (event.toolName === LOOM_AGY_WORKER_TOOL) {
-    enterGuard("agy-worker-request");
-    for (const { item } of admission.itemAdmissions) {
-      const reason = agyWorkerRequestRefusal(item.agent, item.task);
-      if (reason !== null) return { block: true, reason };
     }
   }
   const needsTaskGraphLifecycle = admission.needsTaskGraphLifecycle;

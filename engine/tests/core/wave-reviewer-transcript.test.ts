@@ -13,6 +13,7 @@ import {
 import { lowerModelProfile, resolveAgentPolicy, resolveModelProfile } from "../../src/core/model-profiles";
 import {
   applyReviewResolution,
+  subjectPriorFindings,
   parseIssuedReviewerProtocol,
   parseReviewerEvidence,
   resolveIssuedTaskReviewFindings,
@@ -72,7 +73,7 @@ function publish(packet: ContextPacket, attempt: 1 | 2): SpawnRequest {
 
 function issuedWaveProtocol(version: 1 | 2, attempt: 1 | 2 = 1): IssuedWaveReviewerProtocol {
   const subject: ReviewerSubjectBinding = {
-    kind: "wave-review", runId, scope: [...SCOPE], taskId: "T1", packetId: PACKET, generation: GENERATION, priorFindingIds: [PRIOR_ID],
+    kind: "wave-review", runId, scope: [...SCOPE], taskId: "T1", packetId: PACKET, generation: GENERATION, priorFindings: subjectPriorFindings(prior),
   };
   const section = { runId, wave: 1, authorityDigest: AUTHORITY_DIGEST, batchEpoch: HEAD, subject: { role: ROLE, taskId: "T1" },
     taskRun: { taskId: "T1", generation: GENERATION, packetId: PACKET, headSha: HEAD },

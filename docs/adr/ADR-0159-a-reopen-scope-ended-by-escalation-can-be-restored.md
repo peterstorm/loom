@@ -58,7 +58,7 @@ the operator that remediating had ended the scope.
 
   A granted scope ends with the Task pending only by an escalation, so `unaccounted` is a state the engine does
   not write.
-- **`rescope-reopening`** (`rescopableReopening`, `core/reopening-rescope.ts`) accepts `full` and
+- **`rescope-reopening`** (`rescopePendingReopening`, `core/reopening-rescope.ts`) accepts `full` and
   `ended-by-escalation`, and narrows the Task exactly as it narrows a full reopening. It refuses `in-force` as
   `already-scoped`, `not-reopened` as before, and `unaccounted` as `reopening-scoped`, naming the grants and
   escalations and telling the operator to reopen instead. Every other precondition stays: quiescence, the Task

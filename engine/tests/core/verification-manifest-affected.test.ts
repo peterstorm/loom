@@ -167,7 +167,7 @@ describe("wave-completion-suite-readiness under a graph frozen with the pre-feat
   const workspaceDigest = "b".repeat(64) as ArtifactDigest;
 
   function receiptUnder(manifest: FrozenVerificationManifest): AcceptedWaveCompletionReceipt {
-    const authority = authorizeWaveCompletionSuite(manifest, registration, workspaceDigest, null);
+    const authority = authorizeWaveCompletionSuite(manifest, registration, workspaceDigest, null, []);
     if (!authority.ok) throw new Error(authority.error.errors.join("; "));
     const evaluated = evaluateAsRecorded(authority.value, {
       kind: "wave-completion-suite-result",
@@ -406,7 +406,7 @@ describe("an accepted receipt's project coverage leaves out every reserved check
   function ownerStampedReceipt(checks: readonly unknown[]): AcceptedWaveCompletionReceipt {
     const manifest = freezeVerificationManifest(new TextEncoder().encode(JSON.stringify({ schemaVersion: 1, kind: "loom-verification-manifest", checks })));
     if (!manifest.ok) throw new Error(manifest.error.errors.join("; "));
-    const authority = authorizeWaveCompletionSuite(manifest.value, registration, workspaceDigest, owner);
+    const authority = authorizeWaveCompletionSuite(manifest.value, registration, workspaceDigest, owner, []);
     if (!authority.ok) throw new Error(authority.error.errors.join("; "));
     const evaluated = evaluateAsRecorded(authority.value, {
       kind: "wave-completion-suite-result",

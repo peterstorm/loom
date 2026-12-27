@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
 import { collectedChild } from "../../../fixtures/collected-child";
+import { printedOperationArgs } from "../../../fixtures/shell-arguments";
 import { executingGraphFixture, satisfiedProof } from "../../../fixtures/task-lifecycle";
 import { afterEach, describe, expect, it } from "vitest";
 import { disposeFixturePiSessions, fixturePiEnvironment } from "../../../fixtures/pi-session";
@@ -34,7 +35,7 @@ function write(root: string, path: string, contents: string): void {
   writeFileSync(absolute, contents);
 }
 
-function operatorManifest(roster: "empty" | "sentinel" = "sentinel") {
+function operatorManifest(roster: "empty" | "sentinel" = "sentinel", timeoutMs = 5_000) {
   const parsed = freezeVerificationManifest(new TextEncoder().encode(JSON.stringify({
     schemaVersion: 1,
     kind: "loom-verification-manifest",
@@ -44,7 +45,7 @@ function operatorManifest(roster: "empty" | "sentinel" = "sentinel") {
       executable: "node",
       args: ["sentinel.mjs"],
       cwd: ".",
-      timeoutMs: 5_000,
+      timeoutMs,
       report: { kind: "required-file", path: ".loom/completion-reports/sentinel.txt" },
     }],
   })));
@@ -56,6 +57,8 @@ function repository(options: Readonly<{
   manifest?: FrozenVerificationManifest;
   executing?: boolean;
   suiteOutcome?: "accepted" | "nonzero" | "missing-report";
+  /** How long the sentinel works before it writes its report. */
+  sentinelDelayMs?: number;
 }> = {}): string {
   const root = canonicalTempDir("loom-wave-facade-suite-");
   roots.push(root);
@@ -68,6 +71,7 @@ function repository(options: Readonly<{
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 const state = JSON.parse(readFileSync(".claude/state/active_task_graph.json", "utf8"));
 if (state.active_wave_completion_suite !== undefined) process.exit(9);
+await new Promise((done) => setTimeout(done, ${options.sentinelDelayMs ?? 0}));
 const outcome = ${JSON.stringify(options.suiteOutcome ?? "accepted")};
 if (outcome !== "missing-report") {
   mkdirSync(".loom/completion-reports", { recursive: true });
@@ -295,7 +299,36 @@ describe("Wave Gate façade completion-suite integration", () => {
       facts: { waveCompletionSuiteReadiness: { kind: "known", value: { kind: "accepted" } } },
     });
     expect(sentinelCount(root)).toBe(1);
+
+    // A file a reviewer leaves is named on the next action, wherever the gate is resumed from (ADR-0181).
+    expect(resumedSuite).not.toHaveProperty("treeChanges");
+    write(root, "page.json", "");
+    expect(await resume(root, runId, outside)).toMatchObject({ treeChanges: {
+      kind: "changed", changes: [{ path: "page.json", change: "added" }], whileOut: expect.arrayContaining([expect.objectContaining({ role: "code-reviewer" })]) } });
+    rmSync(join(root, "page.json"));
+    expect(await resume(root, runId, outside)).not.toHaveProperty("treeChanges");
   });
+
+  it("accepts the Wave in the same run once the limit its check was stopped at is raised (loom#257)", async () => {
+    const root = repository({ manifest: operatorManifest("sentinel", 1_000), sentinelDelayMs: 2_500 });
+    const runId = "run.raised-limit";
+    const stopped = await start(root, runId);
+    expect(stopped).toMatchObject({ kind: "blocked", diagnostic: { categories: ["infrastructure"], checkIds: ["project:sentinel"] } });
+    const gate = graph(root).active_wave_gate;
+
+    // The command as the message prints it, the operator's own limit and reason filled in.
+    const [option, checkId, limit] = printedOperationArgs(JSON.stringify(stopped), "raise-time-limit");
+    expect([option, checkId, limit]).toEqual(["--check", "project:sentinel", "--timeout-ms"]);
+    expect(await invokeCli(root, ["raise-time-limit", "--check", "project:sentinel", "--timeout-ms", "60000", "--reason", "it needs 2.5 s"]))
+      .toContain("may run for 60000 ms instead of 1000 ms");
+    expect(await cli(root, ["status", "--json"])).toMatchObject({ facts: { waveCompletionSuiteReadiness: { value: { kind: "required" } } } });
+
+    const resumed = await resume(root, runId);
+    expect(resumed, JSON.stringify(resumed)).toMatchObject({ kind: "spawn-batch" });
+    expect(graph(root)).toMatchObject({ active_wave_gate: gate, active_wave_completion_suite: { runId } });
+    expect(await cli(root, ["status", "--json"])).toMatchObject({ facts: { waveCompletionSuiteReadiness: { value: { kind: "accepted" } } } });
+    expect(sentinelCount(root)).toBe(1);
+  }, 60_000);
 
   it.each([
     ["nonzero", "non-zero-exit", 1],

@@ -1,4 +1,4 @@
-/** The repository read behind a start with Type Reshapes, and the registration that asks it (loom#375, ADR-0168). */
+/** The repository read behind a start with Reshapes, and the registration that asks it (loom#375, ADR-0168). */
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -58,7 +58,7 @@ describe("starting a Task that reshapes a type", () => {
   it("is refused when the repository cannot be read, naming why", () => {
     const root = canonicalTempDir("loom-reshape-start-none-");
     roots.push(root);
-    expect(reshapeStartRefusal(join(root, "absent"), graph, { taskIds: ["T1"], reclaims: new Map() })).toMatch(/^the repository cannot be read for the types T1 reshape: ./u);
+    expect(reshapeStartRefusal(join(root, "absent"), graph, { taskIds: ["T1"], reclaims: new Map() })).toMatch(/^the repository cannot be read for the types and functions T1 reshape: ./u);
   });
 
   it("reads no repository when no Task it starts reshapes a type", () => {

@@ -21,6 +21,7 @@ import type { Task, TaskGraph } from "../../src/types";
 import { renderI6Brief } from "../fixtures/i6-brief";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
+import { NO_REPORTS } from "../fixtures/problem-report";
 import { attemptAuthority, observedImplementation } from "../fixtures/settlement-attempt";
 import { indexedSpec, specDefining } from "../fixtures/spec-index-fixture";
 import { protectedGraphFixture, shownRedThenGreen, trustedPassEvidence } from "../fixtures/task-lifecycle";
@@ -119,7 +120,7 @@ describe("an attempt that did its work and left bun.lock alone", () => {
   };
 
   it("is told two commands, and the engine takes both: the finished work needs no second implementation", () => {
-    const remedy = settlementRemedy("T1", { state: after, transition }) ?? "";
+    const remedy = settlementRemedy("T1", { state: after, transition, reports: NO_REPORTS }) ?? "";
     const [, rescope = "", attest = ""] = /(rescope-task .*'); then .*(attest .*')$/.exec(remedy) ?? [];
     const operands = (command: string) => [...command.matchAll(/(--[a-z-]+) '([^']*)'/g)].flatMap(([, flag = "", value = ""]) => [flag, value]);
     const request = parseTaskRescopeArgs(operands(rescope));
@@ -134,7 +135,7 @@ describe("an attempt that did its work and left bun.lock alone", () => {
 
   it("is told neither when the file left alone is one the Task declared deleted: the engine would refuse to mark it", () => {
     const deleting = { ...after, tasks: after.tasks.map((task): Task => ({ ...task, deleted_files: ["bun.lock"] })) };
-    expect(settlementRemedy("T1", { state: deleting, transition })).toBeNull();
+    expect(settlementRemedy("T1", { state: deleting, transition, reports: NO_REPORTS })).toBeNull();
     const request = parseTaskRescopeArgs(["--task", "T1", "--may-change-file", "bun.lock", "--reason", "why"]);
     if (!request.ok) throw new Error(request.error);
     expect(rescopeTask(deleting, request.value, null)).toMatchObject({ ok: false, error: { kind: "path-not-may-change" } });

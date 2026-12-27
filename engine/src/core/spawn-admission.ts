@@ -109,7 +109,7 @@ function transportAdmission(
     return block(
       "interactive-transport",
       `BLOCKED: ${interactiveItems.map(({ agent }) => agent).join(", ")} requires live user questions. ` +
-        "Use Loom's loom_interactive_subagent Pi tool so the same child Agent can question the parent TUI over RPC.",
+        "Use Loom's loom_interactive_subagent Pi tool so the same child Agent can question the user in the parent TUI.",
     );
   }
   return transport === "interactive-rpc" && (items.length !== 1 || interactiveItems.length !== items.length)

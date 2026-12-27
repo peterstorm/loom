@@ -11,6 +11,7 @@ import {
   SPEC_CHECK_RETRY_TAIL,
   specCheckRetryAppendixFrame,
   standaloneRetryAppendixFrame,
+  type StandaloneRetryProtocolVersion,
   WAVE_RETRY_FIXED_TAIL,
   WAVE_RETRY_PREAMBLE,
   WAVE_REVIEWER_RETRY_REASON_BYTES,
@@ -179,6 +180,37 @@ describe("standaloneRetryAppendixFrame", () => {
     // The successor rule sits between the shared rules and the closing action, which is unchanged.
     expect(successor.endsWith(`This is your final attempt. ${REVIEWER_EXTRACTION_RETRY_INSTRUCTION}`)).toBe(true);
     expect(successor.startsWith(current.slice(0, current.indexOf("This is your final attempt.")))).toBe(true);
+  });
+
+  describe("states exactly the rules of the version it retries, and no other's", () => {
+    /** Every rule an appendix can state, by a sentence only it has. */
+    const RULES = {
+      machineSummary: "1. End with a `### Machine Summary` block",
+      strictScope: "2. Every structured finding must name a path strictly inside the frozen scope.",
+      scope: "1. Every finding's file is either null or a path inside the frozen scope.",
+      schema: "2. The payload conforms exactly to the issued reviewer-payload-schema and reviewer-impact-rubric.",
+      citations: "Every citation is checked as well: it holds against the frozen scope, or the whole payload is refused.",
+      successorEnvelope: 'A successor payload also has "schemaVersion": 3 and "kind": "standalone-successor-review".',
+      successorRoster: STANDALONE_SUCCESSOR_ROSTER_RULE,
+      finalAttempt: `This is your final attempt. ${REVIEWER_EXTRACTION_RETRY_INSTRUCTION}`,
+    } as const;
+
+    it.each<[StandaloneRetryProtocolVersion, readonly (keyof typeof RULES)[]]>([
+      [1, ["machineSummary", "strictScope"]],
+      [2, ["scope", "schema", "finalAttempt"]],
+      [3, ["scope", "schema", "successorEnvelope", "successorRoster", "finalAttempt"]],
+      [6, ["scope", "schema", "citations", "finalAttempt"]],
+    ])("v%i", (version, stated) => {
+      const appendix = frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, version), "bad payload");
+      const found = Object.entries(RULES).filter(([, sentence]) => appendix.includes(sentence))
+        .sort(([, left], [, right]) => appendix.indexOf(left) - appendix.indexOf(right)).map(([name]) => name);
+      expect(found).toEqual(stated);
+    });
+
+    it("v6 differs from v2 only by the citation rule, a paragraph of its own before the closing action (ADR-0182)", () => {
+      const [cited, uncited] = ([6, 2] as const).map((version) => frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, version), "bad citation"));
+      expect(cited).toBe(uncited!.replace(RULES.finalAttempt, `${RULES.citations}\n\n${RULES.finalAttempt}`));
+    });
   });
 
   it("keeps the archived schema-1 retry wording whatever the route", () => {

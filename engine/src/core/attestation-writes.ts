@@ -38,8 +38,8 @@ export type ObservedTasks =
 /**
  * The paths an attesting attempt holds still, repository-relative: `held`,
  * never empty, or `empty`, its own state, for a Task that holds no file. The
- * Bash guard refuses every command of an empty scope but the bare engine
- * test run, so an attesting attempt is never silently unguarded.
+ * Bash guard refuses every command of an empty scope but a bare engine
+ * helper, so an attesting attempt is never silently unguarded.
  */
 export type AttestedScope =
   | Readonly<{ kind: "held"; paths: NonEmpty<string> }>
@@ -104,9 +104,14 @@ export function placeAttestedScope(
 
 const isAbsoluteScopePath = (path: string): path is AbsoluteScopePath => path.startsWith("/");
 
-/** An attesting attempt's Bash command: the bare engine test run (`isEngineTestRunCommand`), or any other shell text. */
+/**
+ * An attesting attempt's Bash command: a bare engine helper that reads the
+ * scope and writes nothing in it, or any other shell text. The helpers are the
+ * engine test run (`isEngineTestRunCommand`) and the Problem Report
+ * (`isProblemReportCommand`, ADR-0178), which names a file without opening it.
+ */
 export type AttestedBashCommand =
-  | Readonly<{ kind: "engine-test-run" }>
+  | Readonly<{ kind: "engine-helper" }>
   | Readonly<{ kind: "shell"; text: string }>;
 
 /** The write mode of Task `taskId` in the observed TaskGraph. */
@@ -123,7 +128,7 @@ export function taskWriteMode(observed: ObservedTasks, taskId: string): TaskWrit
 const ATTESTATION_REMEDY =
   "No red run is owed, and the previous attempt's failure kinds are not this attempt's to satisfy: leave every file of " +
   "the Task as it was when this attempt began, run its tests over those bytes, and report what you find. If the code " +
-  "is wrong, say so in your result instead of editing; the orchestrator reopens the Task for a real attempt.";
+  "is wrong, report it with the brief's `helper report-problem` command and say so in your result instead of editing; the orchestrator reopens the Task for a real attempt.";
 
 /** The refusal an attesting attempt's write meets, naming its Task. */
 export const attestationWriteRefusal = (taskId: string): string =>
@@ -134,10 +139,11 @@ export const attestationWriteRefusal = (taskId: string): string =>
  * The refusal of an attesting attempt's Bash command that may write, move,
  * delete or restore a file of its scope, or null when it may run.
  *
- * The bare engine test run names the Task's test files and reads them; it
- * passes. Any other command over a held scope is judged by the subagent
- * authority guard's protected-path judgment (`decideProtectedPathWrite`),
- * which fails closed on a command it cannot read as leaving the scope alone.
+ * The bare engine test run names the Task's test files and reads them, and the
+ * bare Problem Report opens none; both pass. Any other command over a held
+ * scope is judged by the subagent authority guard's protected-path judgment
+ * (`decideProtectedPathWrite`), which fails closed on a command it cannot read
+ * as leaving the scope alone.
  * An empty scope holds no file to judge a command against, so every other
  * command is refused, saying so. The authority guard's own rules are the
  * authority pass's to apply, before this one.
@@ -148,11 +154,11 @@ export function attestedBashRefusal(
   context: ProtectedPathContext,
   scope: PlacedAttestedScope,
 ): string | null {
-  if (command.kind === "engine-test-run") return null;
+  if (command.kind === "engine-helper") return null;
   if (scope.kind === "empty") {
     return `BLOCKED: ${taskId} is in attestation mode, but its attempt holds no file (no declared file, no earlier ` +
       "modified file and no attempt-baseline artifact), so no command can be judged against its bytes: only the bare " +
-      "engine test run (`helper run-tests`) runs. Report this to the orchestrator: an attesting Task with no file has " +
+      "engine test run (`helper run-tests`) and the bare problem report (`helper report-problem`) run. Report this to the orchestrator: an attesting Task with no file has " +
       "nothing to attest.";
   }
   const write = decideProtectedPathWrite(command.text, context, scope.paths);

@@ -220,9 +220,9 @@ export type AcceptanceJudgment = Readonly<{
 export const sameTestcase = (left: TestcaseRef, right: TestcaseRef): boolean =>
   left.file === right.file && left.name === right.name;
 
-/** The anchors a testcase decides among those its own acceptance file declares. */
-const decidedAnchors = (expected: ContractGateExpectation, testcase: TestcaseRef): readonly string[] =>
-  testcaseAnchors(testcase.name, expected.files.find(({ path }) => path === testcase.file)?.anchors ?? []);
+/** The anchors a testcase decides among those its own file declares, of a contract's acceptance `files`. */
+export const decidedAnchors = (files: readonly ContractAcceptanceFile[], testcase: TestcaseRef): readonly string[] =>
+  testcaseAnchors(testcase.name, files.find(({ path }) => path === testcase.file)?.anchors ?? []);
 
 /** The real (collected) testcases of one contract's files that name an
  *  anchor, deduplicated, in report order. */
@@ -230,7 +230,7 @@ export function observedRoster(expected: ContractGateExpectation, observed: read
   const roster: AcceptanceTestcase[] = [];
   for (const testcase of observed) {
     if (testcase.collectionError || roster.some((entry) => sameTestcase(entry, testcase))) continue;
-    const anchors = nonEmpty(decidedAnchors(expected, testcase));
+    const anchors = nonEmpty(decidedAnchors(expected.files, testcase));
     if (anchors !== null) roster.push(freeze({ file: testcase.file, name: testcase.name, anchors }));
   }
   return roster;
@@ -328,7 +328,7 @@ export function isExpectedRedAcceptanceFailure(
   const expected = expectation.contracts.find(({ files }) => files.some(({ path }) => path === testcase.file));
   if (expected === undefined) return false;
   if (expected.phase === "red") return true;
-  const anchors = decidedAnchors(expected, testcase);
+  const anchors = decidedAnchors(expected.files, testcase);
   return anchors.length > 0 && !isDue(expected, anchors, expectation.wave);
 }
 
@@ -477,13 +477,55 @@ export type RecordedAcceptanceVerdict = Readonly<{
   failures: readonly AcceptanceFailure[];
 }>;
 
+/**
+ * The testcases that went wrong, when the reports show each of them doing so;
+ * else null. A due testcase that no report shows failing was skipped or never
+ * ran, and another check may be the one that should have run it.
+ */
+const shownTestcases = (failure: AcceptanceFailure, observed: readonly ObservedAcceptanceTestcase[]): readonly TestcaseRef[] | null =>
+  match(failure)
+    .returnType<readonly TestcaseRef[] | null>()
+    .with({ kind: "acceptance-not-red" }, ({ testcases }) => testcases)
+    .with({ kind: "acceptance-testcase-unanchored" }, (testcase) => [testcase])
+    .with({ kind: "acceptance-not-green" }, ({ testcases }) =>
+      testcases.every((entry) => observed.some((testcase) => sameTestcase(testcase, entry) && testcase.outcome === "failed")) ? testcases : null)
+    .with({ kind: P.union(
+      "acceptance-unobservable", "acceptance-not-observed", "acceptance-file-not-collected",
+      "acceptance-anchor-untested", "acceptance-testcase-missing",
+    ) }, () => null)
+    .exhaustive();
+
+/**
+ * The checks whose report an acceptance failure of the observation can come
+ * from (ADR-0194, ADR-0200). A failure the reports show comes from those that
+ * hold its testcases, and a report that cannot be read may hold any failure.
+ * Otherwise nothing tells which report should have shown the testcase, so it
+ * can be any of them. While a stopped check still owes its report
+ * (`isReportOwed`), the testcase is expected there, and only the reports that
+ * hold a testcase of the same contract are suspect (and any that cannot be
+ * read).
+ */
+export function suspectReports({ expectation, facts }: AcceptanceObservation, isReportOwed: boolean): ReadonlySet<string> {
+  const { failures } = judgeAcceptance(expectation, facts);
+  const observed = facts.flatMap((fact) => fact.kind === "projected" ? fact.testcases : []);
+  const canHold = (fact: AcceptanceReportFacts, failure: AcceptanceFailure): boolean => {
+    if (fact.kind === "unprojectable") return true;
+    const shown = shownTestcases(failure, observed);
+    if (shown !== null) return fact.testcases.some((testcase) => shown.some((entry) => sameTestcase(testcase, entry)));
+    if (!isReportOwed) return true;
+    const files = expectation.contracts.find(({ contract }) => contract === failure.contract)?.files ?? [];
+    return fact.testcases.some(({ file }) => files.some(({ path }) => path === file));
+  };
+  return new Set(facts.filter((fact) => failures.some((failure) => canHold(fact, failure))).map(({ checkId }) => checkId));
+}
+
 /** What a recorded acceptance observation decides — the one judgment the
  *  completion-suite evaluator and receipt parser share. An absent observation,
  *  a gate owing no contract anything, excuses nothing and records nothing. */
 export function recordedAcceptanceVerdict(acceptance: AcceptanceObservation | undefined): RecordedAcceptanceVerdict {
   if (acceptance === undefined) return freeze({ excused: new Set<string>(), failures: Object.freeze([]) });
-  const judgment = judgeAcceptance(acceptance.expectation, acceptance.facts);
-  return freeze({ excused: new Set(judgment.excusedCheckIds), failures: judgment.failures });
+  const { excusedCheckIds, failures } = judgeAcceptance(acceptance.expectation, acceptance.facts);
+  return freeze({ excused: new Set(excusedCheckIds), failures });
 }
 
 /** One-line operator rendering of an acceptance failure. */

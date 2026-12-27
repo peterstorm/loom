@@ -1,6 +1,4 @@
-import { assignmentPrefix } from "./shell-assignment";
-import type { ReadText } from "./shell-line-lexer";
-import { CONTINUE, openQuoteAfter, scanUnquoted, skip } from "./shell-quoting";
+import { CONTINUE, halt, openQuoteAfter, scanUnquoted, skip } from "./shell-quoting";
 
 /** Shell separator between two simple-command segments. */
 export type SegmentOp = "&&" | "||" | ";" | "|" | "&";
@@ -15,11 +13,9 @@ export type CommandSegment = Readonly<{
 
 /**
  * Split command text on shell separators while preserving quoted separators
- * and the operator that preceded each segment. The text is read already
- * (`ReadText`, core/shell-line-lexer): its comments are gone, so a `#` in it is
- * text and a quote in a comment hides no separator.
+ * and the operator that preceded each segment.
  */
-export function splitCommandSegmentsWithOps(command: ReadText): readonly CommandSegment[] {
+export function splitCommandSegmentsWithOps(command: string): readonly CommandSegment[] {
   const segments: CommandSegment[] = [];
   let start = 0;
   let pendingOp: SegmentOp | null = null;
@@ -68,10 +64,10 @@ export type OperatorRead = Readonly<{ operator: ShellOperator | null; walk: Oper
 
 /**
  * Read the operator, if any, at `index` — a character the caller's walk reads
- * UNQUOTED — and advance the walk past it. The segment splitter above reads
- * its operators here, handing back the walk each call returned. (The
- * pipe-chain a here-document belongs to is cut by the line's own walk,
- * core/shell-line-lexer, which knows compounds.)
+ * UNQUOTED — and advance the walk past it. Every walker that cuts a command
+ * line (the segment splitter above and the heredoc opener-line group walk in
+ * core/shell-heredoc) reads its operators here, handing back the walk each
+ * call returned; the walkers differ only in which spans they skip unread.
  *
  * The walk owns the one rule its callers used to copy: a `&` or `|` binds to a
  * redirect only right after a `>` the walk itself read unquoted (never one
@@ -97,7 +93,7 @@ export function readShellOperator(text: string, index: number, walk: OperatorWal
  *  - `>|` — a clobbering output redirect: its `|` binds;
  *  - `&` — background: separates;
  *  - `|&` — pipes stderr too: separates as `|` spanning two characters;
- *  - `|` — a pipe: separates as `|`;
+ *  - `|` — a pipe: separates as `|` (a group walk keeps pipe members together);
  *  - `;` and newline — separate as `;`, one character each (`;;` is two).
  */
 function shellOperatorAt(text: string, index: number, afterRedirect: boolean): ShellOperator | null {
@@ -121,7 +117,7 @@ function shellOperatorAt(text: string, index: number, afterRedirect: boolean): S
 }
 
 /** Segment texts only, for callers that do not need exit-status ownership. */
-export function splitCommandSegments(command: ReadText): readonly string[] {
+export function splitCommandSegments(command: string): readonly string[] {
   return splitCommandSegmentsWithOps(command).map(({ text }) => text);
 }
 
@@ -137,5 +133,22 @@ export function hasUnbalancedQuotes(segment: string): boolean {
   return openQuoteAfter(segment, 0) !== null;
 }
 
-/** Strip leading shell environment assignments (`assignmentPrefix`) from a simple command. */
-export const stripEnvPrefix = (segment: string): string => assignmentPrefix(segment).rest;
+/** Strip a trailing unquoted shell comment. */
+export function stripComment(segment: string): string {
+  return scanUnquoted<string>(segment, 0, (char, index) =>
+    char === "#" && (index === 0 || /\s/.test(segment[index - 1]))
+      ? halt(segment.slice(0, index))
+      : CONTINUE) ?? segment;
+}
+
+/** Strip leading shell environment assignments from a simple command. */
+export function stripEnvPrefix(segment: string): string {
+  let rest = segment;
+  for (;;) {
+    const assignment = rest.match(/^[A-Za-z_][A-Za-z0-9_]*=/);
+    if (!assignment) return rest;
+    const valueEnd = scanUnquoted<number>(rest, assignment[0].length, (char, index) =>
+      /\s/.test(char) ? halt(index) : CONTINUE) ?? rest.length;
+    rest = rest.slice(valueEnd).trimStart();
+  }
+}

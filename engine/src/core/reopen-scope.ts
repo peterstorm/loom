@@ -58,6 +58,10 @@ export type RecordedReopenNeeds = Exclude<ReopenNeeds, "implementation">;
 export const RESCOPED_REOPEN_NEEDS = ["comments", "refactor"] as const;
 export type RescopedReopenNeeds = (typeof RESCOPED_REOPEN_NEEDS)[number];
 
+/** What `rescope-reopening --needs` names: a scope to narrow to, or `implementation`, which widens: it ends the scope in force (ADR-0189). */
+export const RESCOPE_NEEDS = ["implementation", ...RESCOPED_REOPEN_NEEDS] as const;
+export type RescopeNeeds = (typeof RESCOPE_NEEDS)[number];
+
 /** What a reopening audit says it needed: `implementation` when it records none. */
 export const reopeningNeedsOf = (audit: Readonly<{ needs?: RecordedReopenNeeds }>): ReopenNeeds =>
   audit.needs ?? "implementation";
@@ -468,7 +472,8 @@ export function testsOnlyDispatchAppendix(scope: TestsOnlyScope, passProof: Test
       "fails the attempt as `implementation-files-changed`. A write you fully revert leaves no difference;",
     `3. ${testsOnlyPassLine(passProof)}`,
     "No red-then-green order is owed, so no production edit is ever needed. If the Finding cannot be closed without changing production code, " +
-      "stop and say so in your report: the orchestrator reopens the Task for a full re-implementation.",
+      "leave the test that shows it failing, change no implementation file, and stop and say so in your report: the orchestrator widens " +
+      "the reopening to a full re-implementation, whose red that test already is.",
     "",
     "Test files (yours to change):",
     bullets(scope.testFiles, "None."),
@@ -505,8 +510,8 @@ export function commentsOnlyDispatchAppendix(scope: CommentsOnlyScope, passProof
     "No red-then-green order and no new test is owed: a comment edit changes no behaviour, so edit the comment directly, with no red run first, " +
       "and do not write a test that asserts comment text. A failure kind an attempt before this scope recorded (such as " +
       "`red-then-green-unproven`) is not this attempt's to satisfy: only the two proofs above settle it, and no baseline restore is owed. " +
-      "Your test files may change. If the Finding cannot be closed by editing comments, " +
-      "stop and say so in your report: the orchestrator reopens the Task for a full re-implementation.",
+      "Your test files may change. If the Finding cannot be closed by editing comments, send a `bug` Problem Report naming the file whose code must change, and stop: " +
+      "an attempt that changes nothing can settle, so only that report shows that the Finding still needs a full re-implementation.",
     "",
     "Implementation files (comments only):",
     ...scope.implementationFiles.map(commentScopeFileLine),
@@ -541,7 +546,7 @@ export function refactorDispatchAppendix(scope: RefactorScope, passProof: TestsO
       "write a test that only asserts the new shape. A failure kind an attempt before this scope recorded (such as " +
       "`red-then-green-unproven`) is not this attempt's to satisfy: only the proofs above settle it. Your test files may change, " +
       "and the next Wave Gate reads what they assert. If the tests are red before your change, or the Finding cannot be closed " +
-      "without changing behaviour, stop and say so in your report: the orchestrator reopens the Task for a full re-implementation.",
+      "without changing behaviour, stop and say so in your report: the orchestrator widens the reopening to a full re-implementation.",
     "",
     "Implementation files (yours to change, after the green):",
     bullets(scope.implementationFiles, "None."),

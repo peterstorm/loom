@@ -167,6 +167,10 @@ describe("answer-only agy result evidence", () => {
     expect(resultEvidenceCapabilityOf({ backend: "pi", evidence: "pi-transcript" })).toBe("pi-transcript");
     expect(resultEvidenceCapabilityOf({ evidence: "agy-result" })).toBe("agy-result");
     expect(resultEvidenceCapabilityOf({ backend: "agy" })).toBe("agy-result");
+    expect(resultEvidenceCapabilityOf({ backend: "claude" })).toBe("claude-result");
+    expect(resultEvidenceCapabilityOf({ backend: "claude", evidence: "claude-transcript" })).toBe("claude-transcript");
+    expect(resultEvidenceCapabilityOf({ backend: "claude", evidence: "pi-transcript" })).toBe("claude-result");
+    expect(resultEvidenceCapabilityOf({ backend: "agy", evidence: "claude-transcript" })).toBe("agy-result");
   });
 
   it("settles answer-only roles without a run binding and refuses transcript-dependent appliers", () => {
@@ -187,10 +191,10 @@ describe("answer-only agy result evidence", () => {
         notice: refusal,
       });
       expect(refusal).toEqual({
-        stderr: `loom(pi): ${agentType} agy result carries answer-only evidence, not a Pi transcript — ` +
-          `${role} settlement was not attempted; protected state unchanged; use subagent`,
-        processingError: `${agentType} agy result carries answer-only evidence, not a Pi transcript — ` +
-          `${role} settlement was not attempted; protected state unchanged; use subagent`,
+        stderr: `loom(pi): ${agentType} result carries answer-only evidence, not a Pi transcript — ` +
+          `${role} settlement was not attempted; protected state unchanged; run it on a Pi backend`,
+        processingError: `${agentType} result carries answer-only evidence, not a Pi transcript — ` +
+          `${role} settlement was not attempted; protected state unchanged; run it on a Pi backend`,
       });
     }
   });

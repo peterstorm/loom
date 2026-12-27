@@ -10,7 +10,8 @@
 import { captureKey } from "../core/harness-capture";
 import { nonEmpty, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
 import type { AgentRequestAuthority } from "../core/orchestration-contract";
-import { locationText, oneLine, unansweredFindings, type UnansweredFindings } from "../core/rejected-attempt-findings";
+import { oneLine } from "../core/json-escaped-bytes";
+import { locationText, unansweredFindings, type UnansweredFindings } from "../core/rejected-attempt-findings";
 import type { RunDirectoryError, RunDirHandle } from "./run-directory-handle";
 
 /** One refused reviewer attempt, where the run keeps its answer, and what its own slot's retry does not account for. */

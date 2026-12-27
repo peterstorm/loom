@@ -124,7 +124,7 @@ A plan may declare **Acceptance Contracts**. Each contract's Task writes a decla
 
 Each Task is reviewed by `code-reviewer`, `silent-failure-hunter`, `pr-test-analyzer`, `type-design-analyzer` and `comment-analyzer`; `pr-test-analyzer` is left out for a Task whose files are all documents ([ADR-0114](docs/adr/ADR-0114-a-first-reviews-roster-follows-what-the-tasks-scope-holds.md)), and `architecture-tech-lead` joins for a Task that touches an owned Invariant's family or writes an Acceptance Contract's types file. A re-reviewed Task is issued only the reviewers its change needs, judged against its last accepted review ([Feature & Guard Map](docs/feature-guard-map.md) §4.9).
 
-Reviewers return one JSON object. The engine assigns Finding ids and counts; a critical must state its evidence. Malformed output is recorded as a failed review, never as a Finding. The reviewer protocol is versioned and machine-stamped into the reviewer definitions: a Wave Gate registered now issues protocol v4, in which the engine itself binds the Review Packet ID and Review Generation (a mistyped hash can no longer exhaust a final attempt); a fresh standalone review admits protocol v2 bytes; a run started under an older protocol finishes under it. Details: [standalone review → Reviewer Protocol v2](docs/standalone-review.md#reviewer-protocol-v2).
+Reviewers return one JSON object. The engine assigns Finding ids and counts; a critical must state its evidence. Malformed output is recorded as a failed review, never as a Finding. The reviewer protocol is versioned and machine-stamped into the reviewer definitions: a Wave Gate or a fresh standalone review registered now issues protocol v6, in which every place, rule and specification ID a reviewer cites is a typed value. Where the engine holds the frozen bytes or the issued ID list, it checks the citation, and a citation that does not hold refuses the payload; a place outside the scope and an unanchored source are not verified. In a Wave Gate the engine itself binds the Review Packet ID and Review Generation (a mistyped hash can no longer exhaust a final attempt). A run started under an older protocol finishes under it. Details: [standalone review → Reviewer Protocol](docs/standalone-review.md#reviewer-protocol).
 
 **The Refutation Panel** adjudicates critical Findings. Default panel size is 3; every verifier applies one assigned lens to every critical. The refutation-lens catalog is `reproduction`, `intent`, `blast-radius`, `security`, and `test-coverage`; baseline selection always includes reproduction and intent. A strict majority must refute; ties keep the Finding. A clean rerun cannot erase an old blocker by omission: every reviewer must assess every earlier Finding before it can be resolved.
 
@@ -200,4 +200,9 @@ npm run verify
 
 ## License
 
-MIT
+Apache License 2.0. See [LICENSE](LICENSE).
+
+These bundled parts are third-party work and stay under the MIT License:
+
+- `references/security-lenses/` and `engine/tests/fixtures/security/upstream/`, from Cloudflare. See [ATTRIBUTION.md](references/security-lenses/ATTRIBUTION.md) and the [upstream license](engine/tests/fixtures/security/upstream/LICENSE).
+- `skills/vercel-react-best-practices/`, from Vercel.

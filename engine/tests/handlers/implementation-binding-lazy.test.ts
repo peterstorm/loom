@@ -306,6 +306,19 @@ describe("parallel implementers of one type", () => {
 
     expect(pending).toMatchObject({ kind: "block", message: expect.stringContaining("not yet available") });
   });
+
+  it("a bound implementer lends write authority to neither the main agent nor a reviewer", async () => {
+    writeGraph(["T1"]);
+    await start("a-1");
+    writeTranscript("a-1", "Task ID: T1");
+    await quietly(() => markActive(JSON.stringify({ session_id: session, agent_id: "r-1", agent_type: "loom:code-reviewer" }), []));
+    expect(await blockDirectEdits(toolInput("Edit", "a-1"), [])).toEqual({ kind: "allow" });
+
+    for (const caller of [null, "r-1"]) {
+      expect(await blockDirectEdits(toolInput("Edit", caller), []), String(caller))
+        .toMatchObject({ kind: "block", message: expect.stringContaining("Direct edits not allowed") });
+    }
+  });
 });
 
 describe("unprovable bindings refuse writes with the reason", () => {

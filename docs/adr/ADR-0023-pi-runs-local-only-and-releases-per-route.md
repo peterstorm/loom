@@ -25,6 +25,15 @@ capture reads the emission decision spawn admission recorded instead of re-resol
 served target without a thinking level is documented as the launcher's parent level, not always the
 parent session's.
 
+Amended (2026-12-25): decision 3. A rule's `workload`, `profile` and `agent` now decide Loom's launch route
+as they decide the launcher's. Loom resolved every child without them, so a rule scoped to one Agent sent the
+child to one route while the gate probed, and the generated-agent check expected, another. The resolver now
+requires them.
+
+Amended (2026-12-25) by [ADR-0180](ADR-0180-a-routing-target-may-list-backends-to-try-in-order.md): decisions 3 and 6. The
+operator may write a `firstAvailable` list, whose first available backend is the launch route, and a provider Pi is signed
+in to is admitted without a listing. Without such a list or rule, Pi still runs local models only.
+
 ## Context
 
 Grammar-constrained emission is Pi-only: Claude Code has no Loom extension seam for the frozen emission
@@ -128,7 +137,7 @@ Three things followed from the earlier cloud-default catalog:
    routing context (`PiRoutingContext.served`) by the same observation and resolve the target through the
    same `resolveAgentLaunchBinding`.
    - **The observation.** For each provider a rule that can match the observed parent serves
-     (`servedProvidersFor`), the shell (`utils/served-model-probe.ts`) reads `baseUrl` and the declared
+     (`providersToObserve`), the shell (`utils/served-model-probe.ts`) reads `baseUrl` and the declared
      model ids from Pi's `models.json` in the active agent directory, picks the key Pi 1.5.2 sends a custom
      provider (`core/provider-key.ts`: an `api_key` credential stored in `auth.json` wins, its template
      reading the entry's `env` before the environment; a stored credential without a key — `oauth`, or
