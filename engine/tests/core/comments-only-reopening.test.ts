@@ -266,7 +266,7 @@ describe("reopenImplementedTasks --needs comments", () => {
   });
 
   it("tells the dispatched implementer which edits are allowed and that no red-then-green is owed", () => {
-    const derivation = deriveTaskImplementationDispatch(byId(committed(graph()), "T1"), undefined);
+    const derivation = deriveTaskImplementationDispatch(byId(committed(graph()), "T1"), graph());
     if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
     const appendix = derivation.dispatch.promptAppendix ?? "";
     expect(appendix).toContain("## Comments-only reopening (BINDING, ADR-0149)");
@@ -633,7 +633,7 @@ describe("ADR-0152: a comments-only reopening of a Task that declares a Test Sup
     const state = committed(fixturedGraph());
     const t1 = byId(state, "T1");
     expect(t1.reopen_scope).toEqual(SCOPE);
-    const derivation = deriveTaskImplementationDispatch(t1, undefined);
+    const derivation = deriveTaskImplementationDispatch(t1, state);
     if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
     expect(derivation.dispatch.promptAppendix?.split("Test support files (yours to change")[1]).toContain(`\`${FIXTURE}\``);
     const parsed = roundTrip(state);
@@ -840,7 +840,7 @@ describe("rescopePendingReopening: the recovery for a pending full reopening of 
     expectLoads(outcome.graph);
 
     // The retry is still owed, now under the comments-only appendix.
-    const derivation = deriveTaskImplementationDispatch(t1, undefined);
+    const derivation = deriveTaskImplementationDispatch(t1, outcome.graph);
     if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
     expect(derivation.dispatch.kind).toBe("retry-implementation");
     expect(derivation.dispatch.promptAppendix).toContain("## Comments-only reopening (BINDING, ADR-0149)");
@@ -871,7 +871,7 @@ describe("rescopePendingReopening: the recovery for a pending full reopening of 
     const outcome = rescoped(committed(graph(), request()), REVIEWED);
     expect(outcome.kind).toBe("rescoped");
     if (outcome.kind === "rescoped") {
-      expect(deriveTaskImplementationDispatch(byId(outcome.graph, "T1"), undefined)).toMatchObject({ kind: "dispatch", dispatch: { kind: "initial-implementation" } });
+      expect(deriveTaskImplementationDispatch(byId(outcome.graph, "T1"), outcome.graph)).toMatchObject({ kind: "dispatch", dispatch: { kind: "initial-implementation" } });
       expectLoads(outcome.graph);
     }
   });

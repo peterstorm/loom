@@ -6,10 +6,12 @@ import { tmpdir } from "node:os";
 import {
   acquireLock,
   acquireLockSync,
+  LockPlatformUnsupportedError,
   observeStaleLock,
   releaseLock,
   retireObservedStaleLock,
   stealStaleLock,
+  withLock,
   withLockSync,
 } from "../../src/utils/lock";
 import { LockContentionError } from "../../src/utils/lock-contention";
@@ -21,6 +23,9 @@ function makeTmpDir(): string {
   return dir;
 }
 
+/** A case that takes the lock: win32 is refused at every entry point (loom#410). */
+const onPosix = it.skipIf(process.platform === "win32");
+
 describe("lock", () => {
   let tmpDir: string;
 
@@ -28,7 +33,7 @@ describe("lock", () => {
     if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("acquires and releases lock", async () => {
+  onPosix("acquires and releases lock", async () => {
     tmpDir = makeTmpDir();
     const lockFile = join(tmpDir, "test");
 
@@ -39,7 +44,7 @@ describe("lock", () => {
     expect(existsSync(`${lockFile}.lock`)).toBe(false);
   });
 
-  it("holds and releases the same protocol synchronously", () => {
+  onPosix("holds and releases the same protocol synchronously", () => {
     tmpDir = makeTmpDir();
     const lockFile = join(tmpDir, "sync");
 
@@ -49,7 +54,7 @@ describe("lock", () => {
     expect(existsSync(`${lockFile}.lock`)).toBe(false);
   });
 
-  it("recovers stale lock from dead process", async () => {
+  onPosix("recovers stale lock from dead process", async () => {
     tmpDir = makeTmpDir();
     const lockFile = join(tmpDir, "stale");
     const lockDir = `${lockFile}.lock`;
@@ -65,7 +70,7 @@ describe("lock", () => {
     releaseLock(lockFile);
   });
 
-  it("recovers stale lock with missing pid file", async () => {
+  onPosix("recovers stale lock with missing pid file", async () => {
     tmpDir = makeTmpDir();
     const lockFile = join(tmpDir, "no-pid");
     const lockDir = `${lockFile}.lock`;
@@ -79,7 +84,7 @@ describe("lock", () => {
     releaseLock(lockFile);
   });
 
-  it("a non-EEXIST mkdir failure surfaces immediately instead of spinning through retries", async () => {
+  onPosix("a non-EEXIST mkdir failure surfaces immediately instead of spinning through retries", async () => {
     tmpDir = makeTmpDir();
     // Parent dir of the lock does not exist → mkdirSync throws ENOENT,
     // which no amount of retrying can fix. Before the fix this spun through
@@ -151,8 +156,58 @@ describe("lock", () => {
   );
 });
 
-// POSIX only, like the other contended cases here: on win32 a rename onto a held
-// lock directory fails EPERM, which tryBirthLock does not read as "held".
+describe("on win32 (loom#410)", () => {
+  /** What `act` threw or rejected with while this process reads as running on `platform`; null when it succeeded. */
+  const failureOn = async (platform: NodeJS.Platform, act: () => unknown): Promise<unknown> => {
+    const host = Object.getOwnPropertyDescriptor(process, "platform");
+    if (host === undefined) throw new Error("process.platform has no descriptor");
+    Object.defineProperty(process, "platform", { ...host, value: platform });
+    try {
+      await act();
+      return null;
+    } catch (error) {
+      return error;
+    } finally {
+      Object.defineProperty(process, "platform", host);
+    }
+  };
+
+  it("every entry point refuses the platform by type, before anything is created and without entering the locked work", async () => {
+    const dir = makeTmpDir();
+    const lockFile = join(dir, "refused");
+    const work = vi.fn();
+    try {
+      for (const enter of [
+        () => acquireLock(lockFile),
+        () => acquireLockSync(lockFile),
+        () => withLock(lockFile, work),
+        () => withLockSync(lockFile, work),
+      ]) {
+        const refused = await failureOn("win32", enter);
+        expect(refused).toBeInstanceOf(LockPlatformUnsupportedError);
+        expect(refused).toMatchObject({
+          name: "LockPlatformUnsupportedError",
+          platform: "win32",
+          message: "Loom orchestration requires POSIX directory-rename locks; platform win32 is unsupported",
+        });
+      }
+      expect(work).not.toHaveBeenCalled();
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("acquireLock rejects rather than throwing", async () => {
+    let returned: unknown;
+    const thrown = await failureOn("win32", () => {
+      returned = acquireLock(join(tmpdir(), "never-created")).then(() => null, (error: unknown) => error);
+    });
+    expect(thrown).toBeNull();
+    expect(await returned).toBeInstanceOf(LockPlatformUnsupportedError);
+  });
+});
+
 describe.skipIf(process.platform === "win32")("waiting on a held lock (loom#399, ADR-0155)", () => {
   let tmpDir: string;
 
@@ -354,7 +409,7 @@ describe("generation-addressed stale-lock retirement", () => {
     }
   });
 
-  it("a generation claim rejects replacement between owner read and PID probing", async () => {
+  onPosix("a generation claim rejects replacement between owner read and PID probing", async () => {
     tmpDir = makeTmpDir();
     const lockFile = join(tmpDir, "release-race");
     const lockDir = `${lockFile}.lock`;
@@ -387,7 +442,7 @@ describe("generation-addressed stale-lock retirement", () => {
     }
   });
 
-  it("a delayed third contender cannot displace the fresh holder", async () => {
+  onPosix("a delayed third contender cannot displace the fresh holder", async () => {
     tmpDir = makeTmpDir();
     const lockFile = join(tmpDir, "three-contenders");
     const lockDir = `${lockFile}.lock`;
@@ -419,7 +474,7 @@ describe("generation-addressed stale-lock retirement", () => {
 });
 
 describe("withLockSync with a wait of its own", () => {
-  it("gives up when that wait is over, not when the ordinary one is", () => {
+  onPosix("gives up when that wait is over, not when the ordinary one is", () => {
     const dir = makeTmpDir();
     const lock = join(dir, "held");
     try {

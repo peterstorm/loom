@@ -29,7 +29,7 @@ export function renderI6Brief(task: Task, overrides: Partial<ImplementationBrief
   const template = readFileSync(join(LOOM_PACKAGE_ROOT, IMPLEMENTATION_BRIEF_TEMPLATE), "utf8");
   const rules: ReadonlyMap<RuleDocument, string> = new Map(RULE_DOCUMENTS.map((name) =>
     [name, readFileSync(join(LOOM_PACKAGE_ROOT, "rules", name), "utf8")] as const));
-  const derivation = deriveTaskImplementationDispatch(task, undefined);
+  const derivation = deriveTaskImplementationDispatch(task, { verification_manifest: i6RunnerManifest() });
   if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
   const rendered = renderImplementationBrief({
     template, task, dispatch: derivation.dispatch, verificationManifest: i6RunnerManifest(),

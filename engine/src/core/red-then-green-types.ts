@@ -36,16 +36,22 @@ export type { TestFileResult, TestReportFiles } from "./structured-test-report";
  * Declared Deletions the caller reads as gone (loom#340): no run must pass
  * them. `createdImplementationFiles` are the implementation files the Task
  * creates (FR-007a): those its Task-level `artifact_baseline` records as
- * missing, in `file_list` order. `classifyTaskFiles` builds the lists
- * together, so the created files are always implementation files.
+ * missing, in `file_list` order.
+ *
+ * Only `classifyTaskFiles` makes one, so the lists always partition one
+ * `file_list` and the created files are always implementation files: neither a
+ * literal nor a spread of another classification has this type.
  */
-export type TestFileClassification = Readonly<{
+export type TestFileClassification = ClassifiedFiles & Readonly<{
   testFiles: readonly string[];
   deletedTestFiles: readonly string[];
   testSupportFiles: readonly string[];
   implementationFiles: readonly string[];
   createdImplementationFiles: readonly string[];
 }>;
+
+/** A type-only mark. A private member, because a spread drops it, where it would copy a brand property. */
+declare class ClassifiedFiles { private readonly classifiedFiles: true }
 
 // --- The epoch ledger the settlement shell observes ---
 

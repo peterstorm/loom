@@ -682,7 +682,7 @@ describe("a Distill Task attempt whose starting code was red (ADR-0177)", () => 
   /** `settled`'s graph with T3 dispatched again as `attempt`, under the appendix its lineage owes now. */
   function dispatchedAgain(state: TaskGraph, attempt: ImplementationAttemptAuthority): TaskGraph {
     const task = passTask(state);
-    const derivation = deriveTaskImplementationDispatch(task, undefined);
+    const derivation = deriveTaskImplementationDispatch(task, state);
     if (derivation.kind !== "dispatch") throw new Error(`fixture: T3 is owed no dispatch (${derivation.kind})`);
     const prompt = `Task ID: T3\n${derivation.dispatch.promptAppendix ?? ""}`;
     const admission = authorizeImplementationSpawn(task, prompt, undefined);
@@ -705,7 +705,7 @@ describe("a Distill Task attempt whose starting code was red (ADR-0177)", () => 
   };
 
   it("tells the retry which files were red, and that it must run them first", () => {
-    const derivation = deriveTaskImplementationDispatch(passTask(first("appendix", [RED]).settled.application.state), undefined);
+    const derivation = deriveTaskImplementationDispatch(passTask(first("appendix", [RED]).settled.application.state), {});
 
     expect(derivation).toMatchObject({ kind: "dispatch" });
     const appendix = derivation.kind === "dispatch" ? derivation.dispatch.promptAppendix : null;

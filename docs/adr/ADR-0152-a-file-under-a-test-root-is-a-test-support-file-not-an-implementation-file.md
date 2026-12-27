@@ -67,14 +67,18 @@ declares `testSupportRoots` but no `testFileSuffixes` freezes the engine-default
 - no roots at all in a manifest with no operator file (the population default), which declares nothing.
 
 **One reader.** `testFileClassOf(path, testFiles)` answers `test`, `test-support` or `implementation`, with the
-suffix rule first. `classifyTaskFiles` gains `testSupportFiles`. Every reader that holds the frozen classification
-asks one of the two:
+suffix rule first. `classifyTaskFiles` gains `testSupportFiles`, and it is the only constructor of a
+`TestFileClassification`: a literal or a changed copy does not typecheck, so the lists always partition one `file_list`
+(loom#392). Every reader that holds the frozen classification asks one of the two:
 
 - **Distill scope:** the Distill Task's scope is its Wave's implementation files only (the alert-bridge symptom).
 - **Reopen scopes:** the tests-only, comments-only and refactor scopes list test and implementation files only.
   `partitionsFileList` reads a `ScopedFileList` (the `file_list`, its Declared Deletions and its Test Support Files,
   built by `scopedFileListOf` from the frozen era), so no caller can transpose the lists. A settled comments-only
-  scope's test files exclude the support files.
+  scope's test files exclude the support files. A dispatch names a scoped Task's Test Support Files, as the files it may
+  change that the scope does not list. `deriveTaskImplementationDispatch` takes the graph and reads them from its frozen
+  era with the same `testSupportFilesOf`, instead of inferring them from what the stored lists leave out (loom#392). It
+  leaves out a Test Support File the Task deletes, which has nothing left to change.
 - **I6, the green baseline and the in-flight guard:** a write to a Test Support File is not an implementation write.
 - **The brief and status:** the I6 section and the Red-Then-Green Status list the Test Support Files.
 

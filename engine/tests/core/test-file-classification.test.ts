@@ -35,6 +35,7 @@ import {
   type TestSupportRoot,
 } from "../../src/core/test-file-classification";
 import { declaredAsGone } from "../../src/core/declared-deletions";
+import type { TestFileClassification } from "../../src/core/red-then-green-types";
 import type { FrozenStopCheckManifestFields, FrozenTestFiles } from "../../src/core/affected-stop-check-types";
 import {
   defaultVerificationManifest,
@@ -117,6 +118,18 @@ describe("INV-2: the owner module", () => {
       testSupportFiles: [],
       createdImplementationFiles: [],
     });
+  });
+
+  it("is the only constructor: neither a literal nor a changed copy is a TestFileClassification (loom#392)", () => {
+    const classified = classifyTaskFiles(["src/a.ts", "src/a.test.ts"], ENGINE_DEFAULT_TEST_FILES, undefined, NOTHING_GONE);
+    // @ts-expect-error a literal's lists were never partitioned from one file_list
+    const literal: TestFileClassification = {
+      testFiles: ["src/a.ts"], deletedTestFiles: [], testSupportFiles: [], implementationFiles: ["src/a.ts"], createdImplementationFiles: ["src/b.ts"],
+    };
+    // @ts-expect-error a spread keeps the lists and drops what the constructor proved of them
+    const copy: TestFileClassification = { ...classified, implementationFiles: [] };
+    expect([literal, copy]).not.toContainEqual(classified);
+    expect(Object.isFrozen(classified)).toBe(true);
   });
 
   it("FR-013: the classification is a partition of file_list, in file_list order, decided by the suffix match", () => {

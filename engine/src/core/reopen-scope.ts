@@ -386,8 +386,10 @@ const bullets = (paths: readonly string[], none: string): string =>
 
 /**
  * The Test Support Files of `fileList` under the frozen era (ADR-0152): the
- * entries a reopen scope lists as neither a test nor an implementation file.
- * None before I6 or under a classification frozen with no support root.
+ * entries a reopen scope lists as neither a test nor an implementation file,
+ * deleted ones included. The stored partition is proven with it, and a dispatch
+ * names what it returns, less the Declared Deletions. None before I6 or under a
+ * classification frozen with no support root.
  */
 export function testSupportFilesOf(fileList: readonly string[], era: FrozenRedThenGreenEra): readonly string[] {
   return era.kind === "not-owed"
@@ -413,19 +415,6 @@ export const scopedFileListOf = (
   deleted: readonly string[],
   era: FrozenRedThenGreenEra,
 ): ScopedFileList => Object.freeze({ fileList, deleted, support: testSupportFilesOf(fileList, era) });
-
-/**
- * The Test Support Files a stored scope leaves out of both its lists, as a
- * dispatch names them: the `file_list` entries in neither list that are not
- * Declared Deletions. The scope's parse proved its lists partition the rest.
- */
-export function reopenScopeSupportFiles(scope: ReopenScope, fileList: readonly string[], deleted: readonly string[]): readonly string[] {
-  const listed = new Set<string>([
-    ...scope.testFiles,
-    ...(isCommentsOnlyScope(scope) ? scope.implementationFiles.map(({ path }) => path) : scope.implementationFiles),
-  ]);
-  return Object.freeze(fileList.filter((file) => !listed.has(file) && !deleted.includes(file)));
-}
 
 /** The dispatch section naming a scope's Test Support Files, or nothing when it has none, so a scope without them reads as before. */
 const supportFilesSection = (supportFiles: readonly string[]): readonly string[] =>
