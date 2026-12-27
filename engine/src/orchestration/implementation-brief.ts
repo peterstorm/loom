@@ -157,7 +157,7 @@ export function renderTaskImplementationBrief(
     // registration refuses it, by this same rule.
     const hold = dispatchHoldOf(graph, new Set(graph.executing_tasks ?? []), task);
     if (hold !== null) return { ok: false, error: dispatchHoldMessage(taskId, hold) };
-    const derivation = deriveTaskImplementationDispatch(task, graph.export_bindings);
+    const derivation = deriveTaskImplementationDispatch(task, graph);
     if (derivation.kind === "escalated") {
       return { ok: false, error: `Task ${taskId} reached terminal implementation escalation (${derivation.failureKinds.join(", ")}); it is owed no dispatch` };
     }

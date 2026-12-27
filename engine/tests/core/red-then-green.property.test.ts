@@ -21,6 +21,8 @@ import type {
 } from "../../src/core/red-then-green-types";
 import type { Evidence } from "../../src/machine/types";
 import { AGENT_COMMAND_EVIDENCE } from "../../src/core/test-evidence-policy";
+import { classifiedFiles, suffixed } from "../fixtures/classified-files";
+import { operatorManifest } from "../fixtures/i6-runner-manifest";
 import {
   CLASSIFIED,
   CREATES_IMPL,
@@ -274,7 +276,7 @@ describe("judgeRedThenGreen: worked cases", () => {
   it("AS-018: JVM class identities attribute to the Task's JVM test file", () => {
     const test = "src/test/java/com/example/LedgerTest.java";
     const main = "src/main/java/com/example/Ledger.java";
-    const jvm: TestFileClassification = { testFiles: [test], deletedTestFiles: [], testSupportFiles: [], implementationFiles: [main], createdImplementationFiles: [] };
+    const jvm = classifiedFiles([test, main], { testFiles: suffixed("Test.java") });
     const events: readonly Evidence[] = [
       testRun("mvn test", 1, [failing("com.example.LedgerTest")]),
       { kind: "FileWrite", path: main, via: "tool" },
@@ -322,11 +324,8 @@ describe("readImplementationEpoch: a run that shows no file never qualifies, and
 
 describe("loom#379, ADR-0152: a Test Support File write leaves the I6 order untouched", () => {
   /** The same Task under a frozen support root: its fixture is a Test Support File, not an implementation file. */
-  const SUPPORTED: TestFileClassification = Object.freeze({
-    ...CLASSIFIED,
-    testSupportFiles: Object.freeze([FIXTURE]),
-    implementationFiles: Object.freeze([IMPL]),
-  });
+  const { testFiles } = operatorManifest({ schemaVersion: 2, testSupportRoots: ["engine/tests/fixtures"] });
+  const SUPPORTED = classifiedFiles([TEST_A, TEST_B, IMPL, FIXTURE], { testFiles });
   const judged = (steps: readonly Step[], classification: TestFileClassification) =>
     judge(renderAll(steps), classification, ROOT, false, AGENT_COMMAND_EVIDENCE);
   /** What the order reads of an observation, without the run positions a removed step shifts. */

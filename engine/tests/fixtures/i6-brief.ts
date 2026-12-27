@@ -29,10 +29,11 @@ export function renderI6Brief(task: Task, overrides: Partial<ImplementationBrief
   const template = readFileSync(join(LOOM_PACKAGE_ROOT, IMPLEMENTATION_BRIEF_TEMPLATE), "utf8");
   const rules: ReadonlyMap<RuleDocument, string> = new Map(RULE_DOCUMENTS.map((name) =>
     [name, readFileSync(join(LOOM_PACKAGE_ROOT, "rules", name), "utf8")] as const));
-  const derivation = deriveTaskImplementationDispatch(task, undefined);
+  const verificationManifest = i6RunnerManifest();
+  const derivation = deriveTaskImplementationDispatch(task, { verification_manifest: verificationManifest });
   if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
   const rendered = renderImplementationBrief({
-    template, task, dispatch: derivation.dispatch, verificationManifest: i6RunnerManifest(),
+    template, task, dispatch: derivation.dispatch, verificationManifest,
     planFile: null, spec: { kind: "unavailable", reason: { kind: "no-spec-file" } }, rules, roster: [task],
     ownership: planOwnership(), contracts: [], repositoryRoot: "/repo", restoreSource: UNREAD_RESTORE_SOURCE, commands: loomCommandsAt("/loom"),
     operatorNotes: [], advisories: NO_TASK_ADVISORIES, reopenedFindings: [], frozenSignatures: unobservedSkeletons(graphFixture([task])),

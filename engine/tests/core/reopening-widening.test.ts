@@ -119,7 +119,7 @@ describe("rescopePendingReopening --needs implementation", () => {
     expect(reopenScopeStanding(outcome.graph, after)).toEqual({ kind: "full", reopening: 0 });
     expectLoads(outcome.graph);
 
-    const derivation = deriveTaskImplementationDispatch(after, undefined);
+    const derivation = deriveTaskImplementationDispatch(after, outcome.graph);
     if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
     expect(derivation.dispatch.kind).toBe("retry-implementation");
     expect(derivation.dispatch.promptAppendix).not.toContain("Tests-only reopening");
@@ -142,7 +142,7 @@ describe("rescopePendingReopening --needs implementation", () => {
     const { graph } = outcome;
     expect(outcome.start).toEqual({ kind: "unattempted" });
     expect(wideningReport(outcome)).toContain("It runs a failing test before its first implementation write. Its attempt history");
-    expect(deriveTaskImplementationDispatch(byId(graph, "T1"), undefined))
+    expect(deriveTaskImplementationDispatch(byId(graph, "T1"), graph))
       .toMatchObject({ kind: "dispatch", dispatch: { kind: "initial-implementation", promptAppendix: null } });
     expectLoads(graph);
   });

@@ -297,7 +297,7 @@ const retrying = (task: Task): Task => ({
 });
 
 const appendixOf = (task: Task): string => {
-  const derivation = deriveTaskImplementationDispatch(task, undefined);
+  const derivation = deriveTaskImplementationDispatch(task, {});
   if (derivation.kind !== "dispatch" || derivation.dispatch.promptAppendix === null) {
     throw new Error(`fixture Task must be owed a dispatch with an appendix, got ${derivation.kind}`);
   }
@@ -308,14 +308,14 @@ describe("a Distill Task's dispatch carries the distill appendix (ADR-0068 §8)"
   const pass = distill(SCOPE);
 
   it("is the whole appendix of its initial dispatch", () => {
-    expect(deriveTaskImplementationDispatch(pass, undefined)).toEqual({
+    expect(deriveTaskImplementationDispatch(pass, {})).toEqual({
       kind: "dispatch",
       dispatch: { kind: "initial-implementation", taskId: "T9", semanticAttempt: 1, promptAppendix: distillPromptAppendix(pass) },
     });
   });
 
   it("follows the retry context on a retry dispatch", () => {
-    const derivation = deriveTaskImplementationDispatch(retrying(pass), undefined);
+    const derivation = deriveTaskImplementationDispatch(retrying(pass), {});
     expect(derivation).toMatchObject({ kind: "dispatch", dispatch: { kind: "retry-implementation", semanticAttempt: 2 } });
     const [retryLine, ...rest] = appendixOf(retrying(pass)).split("\n");
     expect(retryLine).toMatch(/^LOOM_IMPLEMENTATION_RETRY_CONTEXT: \{/);
@@ -323,7 +323,7 @@ describe("a Distill Task's dispatch carries the distill appendix (ADR-0068 §8)"
   });
 
   it("is absent from every other Task's dispatch", () => {
-    expect(deriveTaskImplementationDispatch(sibling("T1"), undefined)).toMatchObject({ dispatch: { promptAppendix: null } });
+    expect(deriveTaskImplementationDispatch(sibling("T1"), {})).toMatchObject({ dispatch: { promptAppendix: null } });
     expect(appendixOf(retrying(sibling("T1")))).not.toContain(DISTILL_APPENDIX_HEADER);
   });
 });

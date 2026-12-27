@@ -341,7 +341,7 @@ function pendingTaskOf(task: Task, wave: number, needs: RescopeNeeds): DomainRes
 
 /** Why `task`'s lineage owes no dispatch a re-scope could change, or null when it owes one. */
 function lineageRefusal(graph: TaskGraph, task: PendingTask): DomainResult<never, ReopeningRescopeRefusal> | null {
-  const derivation = deriveTaskImplementationDispatch(task, graph.export_bindings);
+  const derivation = deriveTaskImplementationDispatch(task, graph);
   if (derivation.kind === "dispatch") return null;
   const why = derivation.kind === "escalated"
     ? `its lineage reached terminal escalation ${derivation.receiptId}; remediate it first (helper orchestration remediate)`

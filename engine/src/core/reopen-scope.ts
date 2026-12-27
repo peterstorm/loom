@@ -41,7 +41,7 @@ import {
   type TestsOnlyPassProof,
   type TestsOnlyScope,
 } from "./proof-obligations";
-import type { DeclaredAsGone } from "./declared-deletions";
+import { declaredDeletions, retainedFiles, type DeclaredAsGone } from "./declared-deletions";
 import { fingerprintChangeClass, parseCommentFingerprint, reviewedFileClass, type CommentFingerprint } from "./reviewed-file";
 import { classifyTaskFiles, testFileClassOf } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
@@ -386,14 +386,26 @@ const bullets = (paths: readonly string[], none: string): string =>
 
 /**
  * The Test Support Files of `fileList` under the frozen era (ADR-0152): the
- * entries a reopen scope lists as neither a test nor an implementation file.
- * None before I6 or under a classification frozen with no support root.
+ * entries a reopen scope lists as neither a test nor an implementation file,
+ * deleted ones included. The stored partition is proven with it. None before I6
+ * or under a classification frozen with no support root.
  */
 export function testSupportFilesOf(fileList: readonly string[], era: FrozenRedThenGreenEra): readonly string[] {
   return era.kind === "not-owed"
     ? Object.freeze([])
     : Object.freeze(fileList.filter((file) => testFileClassOf(file, era.testFiles) === "test-support"));
 }
+
+/**
+ * The Test Support Files `task` may change: all of them but its Declared
+ * Deletions, which it only deletes (loom#392). What every instruction that
+ * tells an implementer to change its support files names: a reopened Task's
+ * dispatch and the brief's I6 section.
+ */
+export const changeableSupportFilesOf = (
+  task: Readonly<{ file_list?: readonly string[]; deleted_files?: readonly string[] }>,
+  era: FrozenRedThenGreenEra,
+): readonly string[] => retainedFiles(testSupportFilesOf(task.file_list ?? [], era), declaredDeletions(task));
 
 /**
  * A Task's `file_list` as a reopen scope partitions it: its entries, its
@@ -413,19 +425,6 @@ export const scopedFileListOf = (
   deleted: readonly string[],
   era: FrozenRedThenGreenEra,
 ): ScopedFileList => Object.freeze({ fileList, deleted, support: testSupportFilesOf(fileList, era) });
-
-/**
- * The Test Support Files a stored scope leaves out of both its lists, as a
- * dispatch names them: the `file_list` entries in neither list that are not
- * Declared Deletions. The scope's parse proved its lists partition the rest.
- */
-export function reopenScopeSupportFiles(scope: ReopenScope, fileList: readonly string[], deleted: readonly string[]): readonly string[] {
-  const listed = new Set<string>([
-    ...scope.testFiles,
-    ...(isCommentsOnlyScope(scope) ? scope.implementationFiles.map(({ path }) => path) : scope.implementationFiles),
-  ]);
-  return Object.freeze(fileList.filter((file) => !listed.has(file) && !deleted.includes(file)));
-}
 
 /** The dispatch section naming a scope's Test Support Files, or nothing when it has none, so a scope without them reads as before. */
 const supportFilesSection = (supportFiles: readonly string[]): readonly string[] =>
