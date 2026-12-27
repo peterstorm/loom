@@ -60,6 +60,7 @@ const REJECTIONS: Readonly<Record<RejectedCompletionSuite["cause"], RejectedComp
     infrastructureFailures: [{ kind: "incomplete-process-observation", checkId: OTHER }],
     ownerUndecided: null,
     semanticFailures: [nonZeroExit],
+    acceptance: { kind: "unjudged", suspects: [MAVEN] },
   },
   "owner-undecided": { kind: "rejected", cause: "owner-undecided", ownerUndecided },
   semantic: { kind: "rejected", cause: "semantic", semanticFailures: [nonZeroExit], ownerUndecided: null },
@@ -93,17 +94,19 @@ describe("withClassLevelErrors", () => {
       infrastructureFailures: [classLevel],
       ownerUndecided: null,
       semanticFailures: [nonZeroExit],
+      acceptance: { kind: "judged" },
     });
     expect(publicationSlotOf(REJECTIONS.semantic)).toBe("result-slot");
     expect(publicationSlotOf(reclassified)).toBe("none");
     expect(classLevelErrorLines(reclassified)).toEqual([`project:maven-verify: ${READER_IT_LINE}`]);
   });
 
-  it("adds class-level errors after an infrastructure rejection's own failures, and keeps an undecided owner check", () => {
+  it("adds class-level errors after an infrastructure rejection's own failures, and keeps an unjudged acceptance and an undecided owner check", () => {
     expect(withClassLevelErrors(REJECTIONS.infrastructure, [classLevel])).toMatchObject({
       cause: "infrastructure",
       infrastructureFailures: [{ kind: "incomplete-process-observation" }, classLevel],
       semanticFailures: [nonZeroExit],
+      acceptance: { kind: "unjudged", suspects: [MAVEN] },
     });
     expect(withClassLevelErrors(REJECTIONS["owner-undecided"], [classLevel])).toEqual({
       kind: "rejected",
@@ -111,6 +114,7 @@ describe("withClassLevelErrors", () => {
       infrastructureFailures: [classLevel],
       ownerUndecided,
       semanticFailures: [],
+      acceptance: { kind: "judged" },
     });
   });
 

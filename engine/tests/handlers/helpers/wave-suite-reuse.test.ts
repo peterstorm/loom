@@ -405,12 +405,44 @@ describe("a reused check under an Acceptance Contract", () => {
     expect(second.receipt?.acceptance?.facts).toHaveLength(1);
   });
 
+  const TWO_REPORTS = frozenDocument({ checks: [
+    checkOf("project:contracts", { report: { kind: "required-file", path: ".loom/completion-reports/contracts.xml" } }),
+    checkOf("project:slow", { report: { kind: "required-file", path: REPORT }, unaffectedBy: ["docs"] }),
+  ] });
+  const undecidedReport = (outcome: string) => junit(`<testcase classname="${ACCEPTANCE_FILE}" name="payload &gt; AS-001: decides AS-001">${outcome}</testcase>`);
+  const SKIPPED = undecidedReport("<skipped/>");
+
+  it.each([
+    ["skipped", SKIPPED],
+    ["failed", undecidedReport('<failure message="expected" type="AssertionError">expected</failure>')],
+    ["unreported", "<testsuites/>"],
+  ])("is run again when it left a due acceptance test %s while the check that must report them ran out of time", async (_label, report) => {
+    const repo = repository(TWO_REPORTS, FROZEN);
+    const first = await suite(repo, "run.first", { stopped: "project:contracts", report });
+    expect(first.result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["infrastructure"], checkIds: ["project:contracts"] } } });
+    expect(first.passes).toBeUndefined();
+    const resumed = await suite(repo, "run.first", { report: GREEN });
+    expect(resumed.result).toMatchObject({ ok: true });
+    expect(resumed.ran).toEqual(["project:contracts", "project:slow"]);
+  });
+
+  it("names the acceptance test its report skipped when a check without a report ran out of time", async () => {
+    const { result, passes } = await suite(repository(DECLARED, FROZEN), "run.first", { stopped: "project:plain", report: SKIPPED });
+    expect(result).toMatchObject({ ok: false, error: { diagnostic: {
+      categories: ["infrastructure"], checkIds: ["project:plain"],
+      message: "Wave completion suite infrastructure failure: timed-out\n" +
+        "  - project:plain: stopped at its time limit of 1000 ms, so it decided nothing\n" +
+        "  - a check that ran out of time blocks the gate until it finishes: free the machine of other work, then resume this run, " +
+        "which runs the suite again\n" +
+        "  - project:slow: failed beside it (acceptance-rejected), and is judged again too\n" +
+        `  - CT-1: due acceptance testcases are not passing: 'payload > AS-001: decides AS-001' (${ACCEPTANCE_FILE})`,
+    } } });
+    expect(passes).toBeUndefined();
+  });
+
   it("keeps its pass when the check that must report the acceptance tests ran out of time", async () => {
-    const repo = repository(frozenDocument({ checks: [
-      checkOf("project:contracts", { report: { kind: "required-file", path: ".loom/completion-reports/contracts.xml" } }),
-      checkOf("project:slow", { report: { kind: "required-file", path: REPORT }, unaffectedBy: ["docs"] }),
-    ] }), FROZEN);
-    const first = await suite(repo, "run.first", { stopped: "project:contracts" });
+    const repo = repository(TWO_REPORTS, FROZEN);
+    const first = await suite(repo, "run.first", { stopped: "project:contracts", report: junit('<testcase classname="tests/other.test.ts" name="plain"/>') });
     expect(first.result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["infrastructure"], checkIds: ["project:contracts"] } } });
     expect(first.passes).toMatchObject([{ checkId: "project:slow" }]);
     const resumed = await suite(repo, "run.first", { report: GREEN });

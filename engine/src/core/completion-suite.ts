@@ -33,6 +33,7 @@ import {
   type AcceptanceFailure,
   type AcceptanceObservation,
   type AcceptanceReportFacts,
+  type RecordedAcceptanceVerdict,
 } from "./acceptance-contract";
 import { allOk, canonicalStructuralEquals, concatNonEmpty, isNonEmpty, mapNonEmpty, nonEmpty, nonEmptyOf } from "./orchestration-contract";
 import {
@@ -363,6 +364,18 @@ export type AcceptedWaveCompletionReceipt = Readonly<{
 export type OwnerUndecidedFailure = Extract<CompletionInfrastructureFailure, { readonly kind: "owner-verification-infrastructure" }>;
 
 /**
+ * Whether an infrastructure rejection says all acceptance has to say:
+ * - `judged`: its failures are among the decided ones, and none there means
+ *   that acceptance holds nothing against the Wave (or the gate owes none);
+ * - `unjudged`: a check that must write a report ran out of time, so a testcase
+ *   no report holds says nothing yet. `suspects` are the checks that finished
+ *   and whose report may still count against the Wave.
+ */
+export type SuiteAcceptance =
+  | Readonly<{ kind: "judged" }>
+  | Readonly<{ kind: "unjudged"; suspects: readonly CompletionCheckId[] }>;
+
+/**
  * A rejected suite, classified once by what decided it (#132). Every case
  * carries at least one failure, so a rejection with nothing to say cannot be
  * written:
@@ -384,6 +397,7 @@ export type RejectedCompletionSuite =
       infrastructureFailures: NonEmpty<Exclude<CompletionInfrastructureFailure, OwnerUndecidedFailure>>;
       ownerUndecided: OwnerUndecidedFailure | null;
       semanticFailures: readonly CompletionSemanticFailure[];
+      acceptance: SuiteAcceptance;
     }>
   | Readonly<{ kind: "rejected"; cause: "owner-undecided"; ownerUndecided: OwnerUndecidedFailure }>
   | Readonly<{
@@ -463,19 +477,21 @@ export function withClassLevelErrors(
     others: readonly Exclude<CompletionInfrastructureFailure, OwnerUndecidedFailure>[],
     ownerUndecided: OwnerUndecidedFailure | null,
     semanticFailures: readonly CompletionSemanticFailure[],
+    acceptance: SuiteAcceptance,
   ): RejectedCompletionSuite => freeze({
     kind: "rejected",
     cause: "infrastructure",
     infrastructureFailures: concatNonEmpty(others, classLevel),
     ownerUndecided,
     semanticFailures: freezeArray(semanticFailures),
+    acceptance,
   });
   return match(rejection)
     .with({ cause: "authority" }, (authority): RejectedCompletionSuite => authority)
-    .with({ cause: "infrastructure" }, ({ infrastructureFailures, ownerUndecided, semanticFailures }) =>
-      infrastructure(infrastructureFailures, ownerUndecided, semanticFailures))
-    .with({ cause: "owner-undecided" }, ({ ownerUndecided }) => infrastructure([], ownerUndecided, []))
-    .with({ cause: "semantic" }, ({ semanticFailures, ownerUndecided }) => infrastructure([], ownerUndecided, semanticFailures))
+    .with({ cause: "infrastructure" }, ({ infrastructureFailures, ownerUndecided, semanticFailures, acceptance }) =>
+      infrastructure(infrastructureFailures, ownerUndecided, semanticFailures, acceptance))
+    .with({ cause: "owner-undecided" }, ({ ownerUndecided }) => infrastructure([], ownerUndecided, [], ACCEPTANCE_JUDGED))
+    .with({ cause: "semantic" }, ({ semanticFailures, ownerUndecided }) => infrastructure([], ownerUndecided, semanticFailures, ACCEPTANCE_JUDGED))
     .exhaustive();
 }
 
@@ -494,23 +510,33 @@ export const classLevelErrorLines = (rejection: RejectedCompletionSuite): readon
 const TIMED_OUT_REMEDY = "a check that ran out of time blocks the gate until it finishes: free the machine of other work, then resume this run, " +
   "which runs the suite again";
 
+const ACCEPTANCE_UNJUDGED = "the acceptance tests were not judged, because a check that must write a report did not finish";
+
 /**
  * What the diagnostic says of the checks that ran out of time: each with its
- * limit, what helps, and the failures decided beside them, which a resume
- * alone may not clear. None when no check did.
+ * limit, what helps, the failures decided beside them, which a resume alone
+ * may not clear, and whether acceptance is still to be judged. None when no
+ * check did.
  */
 export function timedOutLines(rejection: RejectedCompletionSuite): readonly string[] {
   const { infrastructure, semantic } = rejectionFailures(rejection);
   const stopped = infrastructure.flatMap((failure) =>
     failure.kind === "timed-out" ? [`${failure.checkId}: stopped at its time limit of ${failure.timeoutMs} ms, so it decided nothing`] : []);
   if (stopped.length === 0) return [];
-  return [...stopped, TIMED_OUT_REMEDY, ...semantic.map(({ checkId, kind }) => `${checkId}: failed beside it (${kind}), and is judged again too`)];
+  const isUnjudged = rejection.cause === "infrastructure" && rejection.acceptance.kind === "unjudged";
+  return [
+    ...stopped,
+    TIMED_OUT_REMEDY,
+    ...semantic.map(({ checkId, kind }) => `${checkId}: failed beside it (${kind}), and is judged again too`),
+    ...(isUnjudged ? [ACCEPTANCE_UNJUDGED] : []),
+  ];
 }
 
 type Parsed<T> = DomainResult<T, CompletionSuiteParseError>;
 
 const freeze = <const T extends object>(value: T): Readonly<T> => Object.freeze(value);
 const freezeArray = <T>(values: readonly T[]): readonly T[] => Object.freeze([...values]);
+const ACCEPTANCE_JUDGED: SuiteAcceptance = freeze({ kind: "judged" });
 const success = <T>(value: T): Parsed<T> => freeze({ ok: true, value });
 const failure = <T>(errors: readonly string[]): Parsed<T> => freeze({
   ok: false,
@@ -1449,12 +1475,14 @@ const semanticRejection = (
 /**
  * The rejection failed checks make: `infrastructure` when one could not be
  * observed, else `semantic`. `decided` and `ownerUndecided` are what the
- * acceptance verdict and the owner check found beside them.
+ * acceptance verdict and the owner check found beside them, and `acceptance`
+ * says whether there was such a verdict.
  */
 function checksRejection(
   failures: NonEmpty<CheckProcessFailure>,
   decided: readonly CompletionSemanticFailure[],
   ownerUndecided: OwnerUndecidedFailure | null,
+  acceptance: SuiteAcceptance,
 ): RejectedCompletionSuite {
   const deciding = failures.find(isUnobserved) ?? failures[0];
   const others = failures.filter((failure) => failure !== deciding);
@@ -1462,7 +1490,7 @@ function checksRejection(
   return isUnobserved(deciding)
     ? freeze({
         kind: "rejected", cause: "infrastructure", infrastructureFailures: nonEmptyOf(deciding, ...others.filter(isUnobserved)),
-        ownerUndecided, semanticFailures: freezeArray(semantic),
+        ownerUndecided, semanticFailures: freezeArray(semantic), acceptance,
       })
     : semanticRejection(nonEmptyOf(deciding, ...semantic), ownerUndecided);
 }
@@ -1586,23 +1614,31 @@ function acceptanceCheckId(
   return (observed ?? reporting ?? authority.checks[0]).checkId;
 }
 
+type AcceptanceFindings = Readonly<{ acceptance: SuiteAcceptance; decided: readonly CompletionSemanticFailure[] }>;
+
 /**
- * What acceptance decided against the Wave. Nothing when a check that must
- * write a report ran out of time: that report may be missing or cut short, so
- * a testcase it lacks says nothing, and the next run judges acceptance anew.
+ * What acceptance decided against the Wave, if it was judged. It is not when a
+ * check that must write a report ran out of time: that report may be missing or
+ * cut short, and the next run judges acceptance anew.
  */
 function acceptanceFindings(
   authority: AuthorizedWaveCompletionSuite,
   answers: NonEmpty<CheckAnswer>,
-  facts: readonly AcceptanceReportFacts[],
-  found: readonly AcceptanceFailure[],
-): readonly CompletionSemanticFailure[] {
-  const failures = nonEmpty(found);
+  observation: AcceptanceObservation | undefined,
+  { failures: found, suspects }: RecordedAcceptanceVerdict,
+): AcceptanceFindings {
+  if (observation === undefined) return { acceptance: ACCEPTANCE_JUDGED, decided: [] };
   const lacksReport = authority.checks.some(({ checkId, reportPolicy }) => reportPolicy.kind === "required-file" &&
     answers.some((answer) => answer.kind === "timed-out" && answer.checkId === checkId));
-  return failures === null || lacksReport
-    ? []
-    : [freeze({ kind: "acceptance-rejected", checkId: acceptanceCheckId(authority, facts), failures })];
+  if (lacksReport) {
+    const finished = answers.flatMap((answer) => answer.kind === "ended" ? [answer.check.checkId] : []);
+    return { acceptance: freeze({ kind: "unjudged", suspects: freeze(finished.filter((checkId) => suspects.has(checkId))) }), decided: [] };
+  }
+  const failures = nonEmpty(found);
+  return {
+    acceptance: ACCEPTANCE_JUDGED,
+    decided: failures === null ? [] : [freeze({ kind: "acceptance-rejected", checkId: acceptanceCheckId(authority, observation.facts), failures })],
+  };
 }
 
 /**
@@ -1646,9 +1682,9 @@ export function evaluateWaveCompletionSuite(
       ? refused([answer])
       : acceptCheck(answer.check, verdict.excused.has(answer.check.checkId) || answer.check.checkId === OWNER_VERIFICATION_CHECK_ID)));
   const owner = ownerFindings(result.value.ownerVerification);
-  const acceptance = acceptanceFindings(authority.value, roster.answers, result.value.acceptance?.facts ?? [], verdict.failures);
-  const decided = [...acceptance, ...owner.decided];
-  if (!checks.ok) return checksRejection(flatNonEmpty(checks.error), decided, owner.undecided);
+  const { acceptance, decided: againstAcceptance } = acceptanceFindings(authority.value, roster.answers, result.value.acceptance, verdict);
+  const decided = [...againstAcceptance, ...owner.decided];
+  if (!checks.ok) return checksRejection(flatNonEmpty(checks.error), decided, owner.undecided, acceptance);
   if (isNonEmpty(decided)) return semanticRejection(decided, owner.undecided);
   if (owner.undecided !== null) return freeze({ kind: "rejected", cause: "owner-undecided", ownerUndecided: owner.undecided });
   return freeze({ kind: "accepted", receipt: acceptedReceipt(authority.value, result.value, checks.value) });

@@ -471,19 +471,33 @@ export function acceptanceObservation(
     : undefined;
 }
 
-/** The checks whose non-zero exit an observation excuses, and the failures it records. */
+/** The checks whose non-zero exit an observation excuses, the failures it records, and the checks whose report those can come from. */
 export type RecordedAcceptanceVerdict = Readonly<{
   excused: ReadonlySet<string>;
   failures: readonly AcceptanceFailure[];
+  suspects: ReadonlySet<string>;
 }>;
+
+/**
+ * Whether one of `failures` can come from this report: its testcases cannot be
+ * read, or it holds one of a contract that failed. A passing testcase counts
+ * too, because the report may be the one that lacks what the contract misses.
+ */
+function isSuspect({ contracts }: AcceptanceExpectation, failures: readonly AcceptanceFailure[], fact: AcceptanceReportFacts): boolean {
+  if (fact.kind === "unprojectable") return failures.length > 0;
+  const failed = contracts.filter(({ contract }) => failures.some((failure) => failure.contract === contract));
+  return fact.testcases.some(({ file }) => failed.some(({ files }) => files.some(({ path }) => path === file)));
+}
 
 /** What a recorded acceptance observation decides — the one judgment the
  *  completion-suite evaluator and receipt parser share. An absent observation,
  *  a gate owing no contract anything, excuses nothing and records nothing. */
 export function recordedAcceptanceVerdict(acceptance: AcceptanceObservation | undefined): RecordedAcceptanceVerdict {
-  if (acceptance === undefined) return freeze({ excused: new Set<string>(), failures: Object.freeze([]) });
-  const judgment = judgeAcceptance(acceptance.expectation, acceptance.facts);
-  return freeze({ excused: new Set(judgment.excusedCheckIds), failures: judgment.failures });
+  if (acceptance === undefined) return freeze({ excused: new Set<string>(), failures: Object.freeze([]), suspects: new Set<string>() });
+  const { expectation, facts } = acceptance;
+  const { excusedCheckIds, failures } = judgeAcceptance(expectation, facts);
+  const suspects = facts.filter((fact) => isSuspect(expectation, failures, fact)).map(({ checkId }) => checkId);
+  return freeze({ excused: new Set(excusedCheckIds), failures, suspects: new Set(suspects) });
 }
 
 /** One-line operator rendering of an acceptance failure. */

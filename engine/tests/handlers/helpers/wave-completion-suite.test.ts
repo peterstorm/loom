@@ -293,6 +293,8 @@ function fixture(mode: string, report = true): Fixture {
  *  whose own rule code differs from the runtime's (issue #57 D6). */
 type LintTarget = "clean" | "refused" | "refused-under-skew";
 
+const NOISY_SOURCE = "export function noisy(): void {\n  console.log(\"debug\");\n}\n";
+
 function lintFixture(target: Exclude<LintTarget, "clean">): Fixture {
   return buildFixture("success", true, null, target);
 }
@@ -312,7 +314,7 @@ function buildFixture(mode: string, report: boolean, stage: ContractStage | null
   write(root, ".gitignore", ".loom/bin/\n.loom/completion-reports/\n");
   write(root, "source.ts", "export const value = 1;\n");
   write(root, "completion-check.mjs", completionScript());
-  if (lint !== "clean") write(root, "src/noisy.ts", "export function noisy(): void {\n  console.log(\"debug\");\n}\n");
+  if (lint !== "clean") write(root, "src/noisy.ts", NOISY_SOURCE);
   if (lint === "refused-under-skew") write(root, "engine/src/linter/index.ts", "export const branchRules = true;\n");
   if (stage !== null) {
     write(root, ACCEPTANCE_FILE, ACCEPTANCE_SOURCE);
@@ -733,7 +735,8 @@ describe("modern Wave completion suite shell", () => {
       message: "Wave completion suite infrastructure failure: timed-out\n" +
         "  - project:completion: stopped at its time limit of 5000 ms, so it decided nothing\n" +
         "  - a check that ran out of time blocks the gate until it finishes: free the machine of other work, then resume this run, " +
-        "which runs the suite again",
+        "which runs the suite again\n" +
+        "  - the acceptance tests were not judged, because a check that must write a report did not finish",
     } } });
     expect(f.handle.readArtifactBytes(resultArtifactRelativePath(f))).toEqual({ ok: true, value: null });
     expect(f.manager.load().active_wave_completion_suite).toBeUndefined();
@@ -896,6 +899,15 @@ describe("modern Wave completion suite shell", () => {
     if (replayed.ok) throw new Error("a replayed rejection must still block");
     expect(replayed.error.diagnostic.checkIds).toEqual(["loom:full-tier-lint"]);
     expect(replayed.error.diagnostic.message).toContain("run `helper lint-wave-gate` for the refusal");
+  });
+
+  it("names why the full-tier lint itself could not run", async () => {
+    const f = fixture("success");
+    await f.manager.update((graph) => ({ ...graph, tasks: graph.tasks.map((task) => ({ ...task, files_modified: ["../outside.ts"] })) }));
+    expect(await ensure(f)).toMatchObject({ ok: false, error: { diagnostic: {
+      categories: ["infrastructure"], checkIds: ["loom:full-tier-lint"],
+      message: expect.stringMatching(/^Wave completion suite infrastructure failure: spawn-failed\nloom:full-tier-lint: 🚫 WAVE-GATE LINT ENGINE ERROR: .*must identify a file inside the repository/u),
+    } } });
   });
 
   it("names lint runtime skew when the gated Loom checkout's rules differ from the loaded runtime's", async () => {
@@ -1294,6 +1306,27 @@ describe("modern Wave completion suite shell", () => {
           expect(result.ok, attempt).toBe(false);
           expect(result.ok ? "" : result.error.diagnostic.message).toContain(named);
         }
+      });
+
+      it("names it, the failed test and the lint's refusal beside a check that could not be observed, as that result is published nowhere", async () => {
+        const f = await settledClaimant("junit:AS-001=pass,AS-002=fail,AS-003=fail", "export const early = 1;\n");
+        write(f.root, "src/noisy.ts", NOISY_SOURCE);
+        await f.manager.update((graph) => ({ ...graph, tasks: graph.tasks.map((task) => task.id === "T2" ? { ...task, files_modified: ["src/noisy.ts"] } : task) }));
+        const unobserved: RunCompletionCheck = async (check, root) => {
+          const run = await productionRunCompletionCheck(check, root);
+          if (!run.ok || run.value.checkResult.outcome.kind !== "observed") return run;
+          const { checkResult } = run.value;
+          return { ok: true, value: { ...run.value, checkResult: { ...checkResult, outcome: { ...run.value.checkResult.outcome, exitCode: null } } } };
+        };
+        const result = await ensure(f, unobserved);
+        expect(result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["infrastructure"], checkIds: ["project:completion"] } } });
+        const message = result.ok ? "" : result.error.diagnostic.message;
+        expect(message).toContain("Wave completion suite infrastructure failure: incomplete-process-observation\n" +
+          `  - CT-1: due acceptance testcases are not passing: 'payload > AS-003: decides AS-003' (${ACCEPTANCE_FILE})\n` +
+          "  - CT-1: T0 claimed it in completed Wave 1. Abandon this Wave Gate run, then change the file that is wrong: ");
+        expect(message).toContain("\nloom:full-tier-lint: 🚫 WAVE-GATE LINT");
+        expect(message).toContain("no-console-log");
+        expect(f.handle.readArtifactBytes(resultArtifactRelativePath(f))).toEqual({ ok: true, value: null });
       });
     });
 

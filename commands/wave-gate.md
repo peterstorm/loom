@@ -99,9 +99,12 @@ Execute only the one typed action returned by `start`, `resume`, or `decide`:
   disposition that closes it.
 - `blocked`: stop and report the diagnostic. Do not bypass or reconstruct it.
   When it says that a check was stopped at its time limit, that check decided
-  nothing: do not abandon the run. Free the machine of other work, then
+  nothing: do not abandon the run for it. Free the machine of other work, then
   `resume` the same run, which runs the suite again. If the message also lists a
-  failure beside it, repair that one first.
+  failure beside it, repair that one first, the way the message says. If the
+  check is stopped again while the machine is free, stop resuming and report it:
+  the check hangs, or its limit is too short, and the limit is frozen with the
+  manifest.
 - Any of them may carry `treeChanges`: files that changed since the last batch
   went out, as described in
   [/review-pr](./review-pr.md#4-execute-returned-actions). Settle each one before

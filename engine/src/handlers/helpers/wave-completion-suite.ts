@@ -339,17 +339,20 @@ const LINT_REFUSAL_UNAVAILABLE =
   "the stored completion result keeps only the lint's exit code; run `helper lint-wave-gate` for the refusal";
 
 /**
- * A rejection that failed the full-tier lint, with the lint's refusal attached
- * (bounded like any stored failure) — or, for a replayed result, the command
- * that reproduces it. Every other rejection is returned unchanged. Pure.
+ * The diagnostic `shown` for a rejection, with the full-tier lint's refusal
+ * attached when the lint failed (bounded like any stored failure), or, for a
+ * replayed result, the command that reproduces it. The rejection is asked, as
+ * the diagnostic of an infrastructure failure does not name every failed check.
  */
-export function withLintRefusal(
-  rejection: WaveCompletionSuiteDiagnostic,
+function withLintRefusal(
+  shown: WaveCompletionSuiteDiagnostic,
+  rejection: RejectedCompletionSuite,
   refusal: string | null,
 ): WaveCompletionSuiteDiagnostic {
-  if (!rejection.checkIds.some((checkId) => checkId === lintCheckId())) return rejection;
+  const { infrastructure, semantic } = rejectionFailures(rejection);
+  if (![...infrastructure, ...semantic].some(({ checkId }) => checkId === lintCheckId())) return shown;
   const detail = refusal === null ? LINT_REFUSAL_UNAVAILABLE : boundedFailureMessage(refusal, NO_LINT_RESULT);
-  return diagnostic(rejection.categories, rejection.checkIds, `${rejection.message}\n${FULL_TIER_LINT_CHECK_ID_TEXT}: ${detail}`);
+  return diagnostic(shown.categories, shown.checkIds, `${shown.message}\n${FULL_TIER_LINT_CHECK_ID_TEXT}: ${detail}`);
 }
 
 const NO_LINT_RESULT = "full-tier lint returned no terminal result";
@@ -736,6 +739,14 @@ type ReplayedCompletionResult =
   | Readonly<{ kind: "semantic-rejected"; diagnostic: WaveCompletionSuiteDiagnostic }>
   | Readonly<{ kind: "artifact-conflict"; checkIds: readonly CompletionCheckId[]; message: string }>;
 
+/** What acceptance and the owner check hold against the Wave, in full: each acceptance failure with the settled Tasks that can repair it, then the owner check's findings. */
+const decidedFailureLines = (graph: TaskGraph, rejection: RejectedCompletionSuite): readonly string[] => [
+  ...rejectionFailures(rejection).semantic.flatMap((failure) => failure.kind === "acceptance-rejected"
+    ? [...failure.failures.map(renderAcceptanceFailure), ...settledClaimantLines(graph, failure.failures)]
+    : []),
+  ...ownerVerificationFindingLines(rejection),
+];
+
 function evaluationDiagnostic(graph: TaskGraph, evaluation: RejectedCompletionSuite): WaveCompletionSuiteDiagnostic {
   const { authority, infrastructure, semantic } = rejectionFailures(evaluation);
   const categories: WaveCompletionSuiteFailureCategory[] = [];
@@ -767,29 +778,26 @@ function evaluationDiagnostic(graph: TaskGraph, evaluation: RejectedCompletionSu
     ...infrastructure.map((failure) => failure.kind),
     ...semantic.map((failure) => failure.kind),
   ];
-  const acceptance = semantic.flatMap((failure) =>
-    failure.kind === "acceptance-rejected" ? [...failure.failures.map(renderAcceptanceFailure), ...settledClaimantLines(graph, failure.failures)] : []);
   const mismatches = authority.flatMap((failure) =>
     failure.kind === "owner-verification-mismatch" ? [`${failure.checkId}: ${failure.reason}`] : []);
   return diagnostic(
     categories,
     checkIds,
-    `Wave completion suite rejected: ${failureKinds.join(", ")}` +
-      detailLines([...acceptance, ...mismatches, ...ownerVerificationFindingLines(evaluation)]),
+    `Wave completion suite rejected: ${failureKinds.join(", ")}` + detailLines([...mismatches, ...decidedFailureLines(graph, evaluation)]),
   );
 }
 
 const detailLines = (lines: readonly string[]): string =>
   lines.length === 0 ? "" : `\n${lines.map((line) => `  - ${line}`).join("\n")}`;
 
-function infrastructureEvaluationDiagnostic(evaluation: RejectedCompletionSuite): WaveCompletionSuiteDiagnostic {
+function infrastructureEvaluationDiagnostic(graph: TaskGraph, evaluation: RejectedCompletionSuite): WaveCompletionSuiteDiagnostic {
   const { infrastructure } = rejectionFailures(evaluation);
   return diagnostic(
     ["infrastructure"],
     infrastructure.map((failure) => failure.checkId),
     `Wave completion suite infrastructure failure: ${infrastructure
       .map((failure) => failure.kind)
-      .join(", ")}` + detailLines([...timedOutLines(evaluation), ...classLevelErrorLines(evaluation), ...ownerVerificationFindingLines(evaluation)]),
+      .join(", ")}` + detailLines([...timedOutLines(evaluation), ...classLevelErrorLines(evaluation), ...decidedFailureLines(graph, evaluation)]),
   );
 }
 
@@ -807,10 +815,12 @@ function readSlotAt(handle: RunDirHandle, path: string): DomainResult<ResultSlot
 /** Whether `bytes` are the authorized suite's result, and a check in it ran out of time. */
 function holdsTimedOutResult(bytes: Uint8Array, authority: AuthorizedWaveCompletionSuite, expectation: AcceptanceExpectation): boolean {
   const parsed = parsePersistedCompletionResultBytes(bytes, "persisted completion result");
-  if (parsed.kind === "unavailable") return false;
-  const evaluation = evaluateWaveCompletionSuite(authority, parsed.result, expectation);
-  return evaluation.kind === "rejected" && rejectionFailures(evaluation).infrastructure.some(({ kind }) => kind === "timed-out");
+  const evaluation = parsed.kind === "observed" ? evaluateWaveCompletionSuite(authority, parsed.result, expectation) : null;
+  return evaluation?.kind === "rejected" && rejectionFailures(evaluation).infrastructure.some(({ kind }) => kind === "timed-out");
 }
+
+/** What the paths of every result of the authorized suite at this workspace begin with. */
+const resultBase = ({ suiteDigest, workspaceDigest }: AuthorizedWaveCompletionSuite): string => `completion-suites/${suiteDigest}/${workspaceDigest}`;
 
 /**
  * The suite's result slot at this workspace. An engine from before ADR-0200
@@ -823,10 +833,9 @@ function readResultSlot(
   authority: AuthorizedWaveCompletionSuite,
   expectation: AcceptanceExpectation,
 ): DomainResult<ResultSlot, UnreadableSlot> {
-  const base = `completion-suites/${authority.suiteDigest}/${authority.workspaceDigest}`;
-  const slot = readSlotAt(handle, `${base}.json`);
+  const slot = readSlotAt(handle, `${resultBase(authority)}.json`);
   return slot.ok && slot.value.bytes !== null && holdsTimedOutResult(slot.value.bytes, authority, expectation)
-    ? readSlotAt(handle, `${base}.after-timeout.json`)
+    ? readSlotAt(handle, `${resultBase(authority)}.after-timeout.json`)
     : slot;
 }
 
@@ -836,7 +845,7 @@ function readResultSlot(
  * an identical repeated failure re-publishes the identical record.
  */
 function ownerAttemptArtifactPath(authority: AuthorizedWaveCompletionSuite, bytes: readonly number[]): string {
-  return `completion-suites/${authority.suiteDigest}/${authority.workspaceDigest}.owner-infrastructure/${sha256Bytes(Uint8Array.from(bytes))}.json`;
+  return `${resultBase(authority)}.owner-infrastructure/${sha256Bytes(Uint8Array.from(bytes))}.json`;
 }
 
 function replayCompletionResult(
@@ -865,7 +874,7 @@ function replayCompletionResult(
   });
   // The slot holds only what `publicationSlotOf` sends there: anything else found in it is a conflict.
   return publicationSlotOf(evaluation) === "result-slot"
-    ? freeze({ kind: "semantic-rejected", diagnostic: rejectedDiagnostic })
+    ? freeze({ kind: "semantic-rejected", diagnostic: withLintRefusal(rejectedDiagnostic, evaluation, null) })
     : conflict();
 }
 
@@ -1055,8 +1064,8 @@ async function runAuthorizedSuite(proven: ProvenSuiteInputs): Promise<EnsureWave
     return installAcceptedReceiptAndVerifyWorkspace(manager, graph, replayed.receipt, repositoryRoot, before);
   }
   if (replayed.kind === "semantic-rejected") {
-    const rejection = withLintRefusal(replayed.diagnostic, null);
-    return blocked(before, rejection.categories, rejection.checkIds, rejection.message);
+    const { categories, checkIds, message } = replayed.diagnostic;
+    return blocked(before, categories, checkIds, message);
   }
   return blocked(before, ["artifact"], replayed.checkIds, `${resultPath}: ${replayed.message}`);
 }
@@ -1192,15 +1201,13 @@ async function rejectSuite(
   lintRefusal: string | null,
 ): Promise<BlockedSuite> {
   const { handle, graph, before, resultPath } = context;
-  const blockedBy = (rejected: WaveCompletionSuiteDiagnostic): BlockedSuite =>
-    blocked(before, rejected.categories, rejected.checkIds, rejected.message);
+  const shown = rejection.cause === "infrastructure" ? infrastructureEvaluationDiagnostic(graph, rejection) : evaluationDiagnostic(graph, rejection);
+  const { categories, checkIds, message } = withLintRefusal(shown, rejection, lintRefusal);
+  const rejected = blocked(before, categories, checkIds, message);
   const slot = publicationSlotOf(rejection);
-  if (slot === "none") {
-    return blockedBy(rejection.cause === "infrastructure" ? infrastructureEvaluationDiagnostic(rejection) : evaluationDiagnostic(graph, rejection));
-  }
+  if (slot === "none") return rejected;
   const bytes = canonicalResultBytes(result);
   const destination = slot === "owner-attempt" ? ownerAttemptArtifactPath(authorized, bytes) : resultPath;
   const failed = await publishResult(handle, destination, bytes);
-  if (failed !== null) return blocked(before, ["artifact"], [], failed);
-  return blockedBy(withLintRefusal(evaluationDiagnostic(graph, rejection), lintRefusal));
+  return failed === null ? rejected : blocked(before, ["artifact"], [], failed);
 }

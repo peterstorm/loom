@@ -30,13 +30,19 @@ machine. The code had no fault, and several reports held only passed tests.
 - **The message** names each such check and its limit, says that it decided nothing, and says what to do: free the
   machine of other work and resume the run.
 - **A failure decided beside it** (another check exited non-zero) does not make the rejection final. This is the
-  precedence infrastructure already has: on a loaded machine that failure may have the same cause. The message lists it,
-  so the operator can repair it instead of waiting for another run.
+  precedence infrastructure already has: on a loaded machine that failure may have the same cause. The message gives it
+  in full (each failed acceptance test and who can repair it, the lint's refusal), because the result is stored nowhere.
+  The operator can then repair it instead of waiting for another run.
 - **Acceptance.** When the stopped check had a report to write, acceptance is not judged: a testcase that a missing or
-  partial report lacks says nothing. A report an earlier run left is not taken for this run's, as before: the runner
+  partial report lacks says nothing. The rejection records that as `unjudged`, so that it cannot be read as acceptance
+  that found nothing wrong, and the message says it. A report an earlier run left is not taken for this run's, as before: the runner
   reads only a report that changed since the check started.
 - **Recorded passes** (ADR-0194). The clean passes of the other reusable checks stay recorded, so the next run skips
-  them. The stopped check loses its own.
+  them. The stopped check loses its own. Where acceptance was not judged and a contract has a failure so far, a
+  check also loses its pass when its report holds a testcase of that contract, or when no testcase can be read from it.
+  Otherwise the next run could reject the Wave for good on that report without running the check again. A passing testcase
+  is enough: that report may be the one that lacks what the contract misses. A report that holds only other tests keeps
+  its pass.
 - **A result an older engine published.** Its slot can hold a timeout, and a slot is never rewritten. The gate and
   status then use a second slot beside it (`<workspace digest>.after-timeout.json`), so that run can be resumed too. Only
   a result of the authorized suite is set aside this way. Any other conflict still blocks.
@@ -49,3 +55,8 @@ machine. The code had no fault, and several reports held only passed tests.
 - A check whose limit is too short, or that hangs, blocks until it finishes within its limit. The limit is frozen with
   the manifest.
 - A Wave with a real failure beside a timeout is run again before it is rejected for good.
+- A slow check that reports part of a contract's tests, or whose report is not JUnit, is run again when the check with
+  the missing tests ran out of time.
+- A check that should have reported a contract's tests, and exited 0 with only other tests, keeps its pass. The next run
+  can then reject the Wave because no report ran them, without running that check again: nothing in its report tells it
+  from an unrelated one.

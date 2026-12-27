@@ -303,7 +303,7 @@ describe("where a rejected result is published (owner-attempt path versus result
     expect(retried.categories).toEqual(["infrastructure"]);
     const paths = publishedPaths(repo);
     expect(paths).toHaveLength(1);
-    expect(paths[0]).toMatch(/\.owner-infrastructure\/[0-9a-f]{64}\.json$/);
+    expect(paths[0]).toMatch(/^[0-9a-f]{64}\/[0-9a-f]{64}\.owner-infrastructure\/[0-9a-f]{64}\.json$/);
   }, GATE_TIMEOUT_MS);
 });
 

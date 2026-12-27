@@ -19,7 +19,9 @@ import {
   parseCompletionCheckId,
   parseCompletionCheckResult,
   type CompletionCheckResult,
+  type CompletionSemanticFailure,
   type CompletionSuiteEvaluation,
+  type SuiteAcceptance,
 } from "../../src/core/completion-suite";
 import { parseArtifactDigest, parseOrchestrationRunId } from "../../src/core/orchestration-contract";
 import { evaluateAsRecorded, greenCompletionSuiteResult } from "../fixtures/completion-suite-evaluation";
@@ -261,17 +263,27 @@ describe("passesAfter: what a suite leaves recorded", () => {
   });
 
   const plain = value(parseCompletionCheckId("project:plain"));
+  const JUDGED: SuiteAcceptance = { kind: "judged" };
+  const plainStopped = (acceptance: SuiteAcceptance, semanticFailures: readonly CompletionSemanticFailure[] = []): CompletionSuiteEvaluation => ({
+    kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures, acceptance,
+    infrastructureFailures: [{ kind: "timed-out", checkId: plain, timeoutMs: quiet.check.timeoutMs }],
+  });
+  const acceptanceRejected: CompletionSemanticFailure =
+    { kind: "acceptance-rejected", checkId: plain, failures: [{ kind: "acceptance-unobservable", contract: "CT-1", reason: "no report" }] };
   it.each<[string, CompletionSuiteEvaluation, readonly string[]]>([
     ["another check failed", { kind: "rejected", cause: "semantic", ownerUndecided: null,
       semanticFailures: [{ kind: "non-zero-exit", checkId: plain, exitCode: 1 }] }, ["project:quiet", "project:slow"]],
     ["the check itself failed", { kind: "rejected", cause: "semantic", ownerUndecided: null,
       semanticFailures: [{ kind: "signal-termination", checkId: quiet.check.checkId, signal: "SIGKILL" }] }, ["project:slow"]],
-    ["the check ran out of time", { kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures: [],
+    ["the check ran out of time", { kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures: [], acceptance: JUDGED,
       infrastructureFailures: [{ kind: "timed-out", checkId: quiet.check.checkId, timeoutMs: quiet.check.timeoutMs }] }, ["project:slow"]],
-    ["the check could not be observed", { kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures: [],
+    ["the check could not be observed", { kind: "rejected", cause: "infrastructure", ownerUndecided: null, semanticFailures: [], acceptance: JUDGED,
       infrastructureFailures: [{ kind: "incomplete-process-observation", checkId: slow.check.checkId }] }, ["project:quiet"]],
     ["acceptance was rejected, whichever check it names", { kind: "rejected", cause: "semantic", ownerUndecided: null,
-      semanticFailures: [{ kind: "acceptance-rejected", checkId: plain, failures: [{ kind: "acceptance-unobservable", contract: "CT-1", reason: "no report" }] }] }, ["project:quiet"]],
+      semanticFailures: [acceptanceRejected] }, ["project:quiet"]],
+    ["acceptance was rejected beside a check that ran out of time", plainStopped(JUDGED, [acceptanceRejected]), ["project:quiet"]],
+    ["acceptance was not judged and no report is suspect", plainStopped({ kind: "unjudged", suspects: [] }), ["project:quiet", "project:slow"]],
+    ["acceptance was not judged and the check's report is suspect", plainStopped({ kind: "unjudged", suspects: [slow.check.checkId] }), ["project:quiet"]],
     ["the result was not the authorized one", { kind: "rejected", cause: "authority",
       authorityFailures: [{ kind: "acceptance-expectation-mismatch" }] }, []],
   ])("when %s", (_label, evaluation, expected) => {
