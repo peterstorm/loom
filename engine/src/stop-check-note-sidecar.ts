@@ -8,11 +8,12 @@
  * instead. An undelivered sidecar is swept with the other runtime files after
  * `SILENCE_HORIZON_MS`.
  *
- * The channel carries one more note: a hook the State File refused for an
+ * The channel carries two more notes. A hook the State File refused for an
  * engine-revision mismatch (loom#245) leaves one sidecar per Agent (or one
  * for the orchestrator's own hooks), so the latest refusal of each replaces
- * the earlier one. Every sidecar is one closed union, told apart by its
- * `kind` tag; a sidecar written before the tag existed is a stop-check note.
+ * the earlier one. A phase whose end settled refused (ADR-0202) leaves one
+ * per Phase. Every sidecar is one closed union, told apart by its `kind` tag;
+ * a sidecar written before the tag existed is a stop-check note.
  */
 
 import { randomUUID } from "node:crypto";
@@ -21,6 +22,8 @@ import { join } from "node:path";
 import { subagentDir } from "./config";
 import { parseStopCheckNote, STOP_CHECK_NOTE_KIND, type StopCheckNote } from "./core/stop-check-note";
 import { parseEngineRevisionRefusalNote, type EngineRevisionRefusalNote } from "./core/engine-revision-refusal-note";
+import { parsePhaseRefusalNote, type PhaseRefusalNote } from "./core/phase-end-refusal";
+import type { Phase } from "./core/phases";
 import { STOP_CHECK_NOTE_SUFFIX, sidecarKey } from "./machine/evidence";
 
 const describe = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
@@ -84,24 +87,39 @@ export function publishEngineRevisionRefusalNote(
   return publishSidecar(engineRevisionRefusalNotePath(sessionId, note.agentId, directory), directory, JSON.stringify(note));
 }
 
-/** What one drain delivered: the stop-check notes, the refusal notes, and each sidecar it could not read. */
+/** Where a phase's refused end waits: one per Phase, so the latest refusal replaces the earlier. No Agent's key holds its ".". */
+const phaseRefusalNotePath = (sessionId: string, phase: Phase, directory: string): string =>
+  join(directory, `${sessionPrefix(sessionId)}phase-refused.${phase}${STOP_CHECK_NOTE_SUFFIX}`);
+
+/** Keep a phase's refused end for the orchestrator (ADR-0202). Total. */
+export function publishPhaseRefusalNote(
+  sessionId: string,
+  note: PhaseRefusalNote,
+  directory: string = subagentDir(),
+): PublishedNote {
+  return publishSidecar(phaseRefusalNotePath(sessionId, note.phase, directory), directory, JSON.stringify(note));
+}
+
+/** What one drain delivered: each kind of note, and each sidecar it could not read. */
 export type DrainedNotes = Readonly<{
   notes: readonly StopCheckNote[];
   refusals: readonly EngineRevisionRefusalNote[];
+  phaseRefusals: readonly PhaseRefusalNote[];
   faults: readonly string[];
 }>;
 
 /** What one sidecar holds: a closed union, told apart by the note's `kind` tag. */
 export type SidecarNote =
   | Readonly<{ kind: "stop-check"; note: StopCheckNote }>
-  | Readonly<{ kind: "engine-revision-refused"; note: EngineRevisionRefusalNote }>;
+  | Readonly<{ kind: "engine-revision-refused"; note: EngineRevisionRefusalNote }>
+  | Readonly<{ kind: "phase-refused"; note: PhaseRefusalNote }>;
 
 /** The tag of a sidecar's JSON: its `kind`, a missing one being a stop-check note's; null for any other. */
 function sidecarTag(raw: unknown): SidecarNote["kind"] | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const { kind } = raw as Readonly<{ kind?: unknown }>;
   if (kind === undefined || kind === STOP_CHECK_NOTE_KIND) return "stop-check";
-  return kind === "engine-revision-refused" ? kind : null;
+  return kind === "engine-revision-refused" || kind === "phase-refused" ? kind : null;
 }
 
 /** One sidecar's JSON as the note it holds, parsed by its tag, or null when it holds none. */
@@ -116,6 +134,10 @@ export function parseSidecarNote(raw: unknown): SidecarNote | null {
     }
     case "engine-revision-refused": {
       const note = parseEngineRevisionRefusalNote(raw);
+      return note === null ? null : Object.freeze({ kind: tag, note });
+    }
+    case "phase-refused": {
+      const note = parsePhaseRefusalNote(raw);
       return note === null ? null : Object.freeze({ kind: tag, note });
     }
     default:
@@ -139,12 +161,13 @@ export function drainStopCheckNotes(sessionId: string, directory: string = subag
     names = readdirSync(directory);
   } catch (error) {
     return errnoCode(error) === "ENOENT"
-      ? { notes: [], refusals: [], faults: [] }
-      : { notes: [], refusals: [], faults: [`${directory}: ${describe(error)}`] };
+      ? { notes: [], refusals: [], phaseRefusals: [], faults: [] }
+      : { notes: [], refusals: [], phaseRefusals: [], faults: [`${directory}: ${describe(error)}`] };
   }
   const prefix = sessionPrefix(sessionId);
   const notes: StopCheckNote[] = [];
   const refusals: EngineRevisionRefusalNote[] = [];
+  const phaseRefusals: PhaseRefusalNote[] = [];
   const faults: string[] = [];
   for (const name of [...names].filter((entry) => entry.startsWith(prefix) && entry.endsWith(STOP_CHECK_NOTE_SUFFIX)).sort()) {
     const path = join(directory, name);
@@ -159,6 +182,7 @@ export function drainStopCheckNotes(sessionId: string, directory: string = subag
       const sidecar = parseSidecarNote(JSON.parse(readFileSync(claimed, "utf8")) as unknown);
       if (sidecar === null) faults.push(`${path} holds no stop-check note`);
       else if (sidecar.kind === "stop-check") notes.push(sidecar.note);
+      else if (sidecar.kind === "phase-refused") phaseRefusals.push(sidecar.note);
       else refusals.push(sidecar.note);
     } catch (error) {
       faults.push(`${path}: ${describe(error)}`);
@@ -166,5 +190,5 @@ export function drainStopCheckNotes(sessionId: string, directory: string = subag
       rmSync(claimed, { force: true });
     }
   }
-  return { notes, refusals, faults };
+  return { notes, refusals, phaseRefusals, faults };
 }

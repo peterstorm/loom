@@ -17,7 +17,8 @@ import { stopCheckExpectation } from "../../src/core/acceptance-contract/stop-ch
 import { renderStopCheckPlan, stopCheckPlanView } from "../../src/core/acceptance-contract/stop-check-plan";
 import { STOP_CHECK_ON, UNKNOWN_TASK_PREFIX } from "../../src/core/stop-check-plan-types";
 import { acceptanceRunnerCheck, type FrozenVerificationManifest } from "../../src/core/verification-manifest";
-import { UNKEPT_BLOCK_COUNTERS, type StopCheckShellPorts } from "../../src/handlers/subagent-stop/acceptance-stop-check";
+import type { StopCheckShellPorts } from "../../src/handlers/subagent-stop/acceptance-stop-check";
+import { UNKEPT_BLOCK_COUNTERS } from "../../src/handlers/subagent-stop/stop-block-counters";
 import { runStopChecks } from "../../src/handlers/subagent-stop/stop-checks";
 import type { StopChecksOutcome } from "../../src/core/affected-stop-check-types";
 import { NO_CHANGED_FILES } from "../../src/core/changed-files";

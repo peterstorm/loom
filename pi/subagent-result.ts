@@ -19,7 +19,7 @@ import { settleAttemptFault } from "../engine/src/core/implementation-applicatio
 import { environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
 import { settlementRemedy } from "../engine/src/core/settlement-remedy";
 import type { LedgerObservation } from "../engine/src/core/red-then-green-types";
-import { observePhaseTransition } from "../engine/src/handlers/subagent-stop/advance-phase";
+import { isPhaseResultEligible, observePhaseEnd, type JudgedPhaseEnd } from "../engine/src/handlers/helpers/phase-end-judgement";
 import {
   constrainReviewResolutionToScope,
   resolveTaskReviewFindings,
@@ -76,7 +76,6 @@ import {
   type PiTestEvidence,
   observeImplementationTranscript,
   outcome,
-  preparePiPhaseResult,
   processingFailure,
   reduceLockedPiPhaseResult,
   reduceLockedReviewEvidence,
@@ -436,29 +435,26 @@ type PhaseAgentPiResultArgs = Readonly<{
   phaseArtifactBaseDir: string;
 }>;
 
+/** What an eligible phase agent left, judged as the later phase will; null for a stale or future result.
+ *  Throws on a corrupt `spec_dir` and on an artifact that cannot be read. */
+function observePiPhaseEnd(state: TaskGraph, args: PhaseAgentPiResultArgs, writtenPaths: readonly string[]): JudgedPhaseEnd | null {
+  const { completedPhase, phaseArtifactBaseDir } = args;
+  if (!isPhaseResultEligible(state.current_phase, completedPhase)) return null;
+  const specDir = parseSpecArtifactDirectory(state.spec_dir);
+  if (!specDir.ok) throw new Error(specDir.message);
+  const end = observePhaseEnd({ completedPhase, state, writtenPaths, specDir: specDir.value, baseDir: phaseArtifactBaseDir });
+  if (end.kind !== "judged") throw end.cause;
+  return end;
+}
+
 /** Route the written phase artifacts and advance the phase under the lock. */
 async function settlePiPhaseResult(
   args: PhaseAgentPiResultArgs,
   writtenPaths: readonly string[],
 ): Promise<PiResultOutcome> {
   try {
-    const observedState = args.store.load();
-    const prepared = preparePiPhaseResult(
-      observedState,
-      args.completedPhase,
-      writtenPaths,
-      args.phaseArtifactBaseDir,
-    );
-    const observation = prepared.kind === "eligible"
-      ? (() => {
-          const specDir = parseSpecArtifactDirectory(prepared.state.spec_dir);
-          if (!specDir.ok) throw new Error(specDir.message);
-          return observePhaseTransition(args.completedPhase, prepared.state, specDir.value,
-            args.phaseArtifactBaseDir);
-        })()
-      : null;
-    return await args.store.updateAndReturn((locked) =>
-      reduceLockedPiPhaseResult(locked, args, writtenPaths, observation));
+    const observed = observePiPhaseEnd(args.store.load(), args, writtenPaths);
+    return await args.store.updateAndReturn((locked) => reduceLockedPiPhaseResult(locked, args, observed));
   } catch (error) {
     const diagnostic = `phase state commit failed: ${describeCause(error)}`;
     return outcome([`loom: ${diagnostic}`], [diagnostic]);
