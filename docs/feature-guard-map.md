@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 230 docs incl. **201 ADRs** (index test-enforced) | — |
+| `docs/` | 231 docs incl. **202 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1043,6 +1043,13 @@ killed" — both engine-observed.
   - a **coverage-ledger state machine** (`security-coverage.ts`): the one place
     coverage is assigned; hunters are issued **per coverage unit** across 13 vendored
     security lenses; "we looked at everything" is replaced by enumerated cells;
+  - **entries name only what exists** (ADR-0203): attack classes and lens blocks are
+    parsed against the vendored lenses (`security-lens-index.ts`), every stack signal is
+    asked for by name, a submit's fingerprints and units are checked in both directions
+    before anything is recorded (`security-submission.ts`), and a `not_applicable` cell
+    stays open until the critic confirms it;
+  - **one projection of a run's standing** (`security-run-report.ts`): an open run is
+    told what blocks it and what to do; a published run is told facts only;
   - hunters run Read/Glob/Grep/Bash only, with **sandboxed** impact proof
     (`scripts/security-sandbox.sh`; the sandbox contract is typed in
     `security-sandbox.ts`): a receipt says the limits held, bound to the artifact by
@@ -1374,7 +1381,7 @@ roster-provability checks.
 - **About 1160 executed test files** (326k lines of TS under `engine/tests/`,
   fixtures and helpers included) — most under `engine/tests/`
   (by directory, about: core 480, handlers 240, pi 70, linter 45, orchestration 65,
-  utils 40, machine 35, acceptance 20, security 20, …)
+  utils 40, machine 35, acceptance 20, security 23, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
@@ -1382,7 +1389,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (201 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (202 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.

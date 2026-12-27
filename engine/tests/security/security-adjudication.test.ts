@@ -43,9 +43,9 @@ const wire = (fingerprint: string, overrides: Parameters<typeof aVerdict>[0] = {
 /** Ballots as adjudication receives them: through the ballot parser. */
 const ballots = (...wires: readonly VerdictWire[]): readonly VerificationVerdict[] => ok(parseVerificationVerdicts(wires));
 
-/** One planned, unassigned unit for the `/export` idor cell. */
+/** One planned, unassigned unit for the `/export` access-control cell. */
 const seededUnit = () => ok(seedCoverageUnit(aSeed({
-  refs: aRefs({ surface: "http:GET /export", boundary: "tenant", subsystem: "reports", attack_class: "idor" }),
+  refs: aRefs({ surface: "http:GET /export", boundary: "tenant", subsystem: "reports", attack_class: "access-control" }),
   starting_paths: ["src/export.ts"],
   ordinary_attack_class_block: null,
   selected_companion_blocks: [],
@@ -186,15 +186,16 @@ describe("huntingProfiles", () => {
 });
 
 describe("adjudicateRun", () => {
-  it("names every reason a run may not publish, deriving hunt profile and settlement from the ledger", () => {
+  it("names every claim that keeps a run from publishing, deriving the hunt profile from the ledger", () => {
     const blockers = (ledger: CoverageLedger, verdicts: readonly VerificationVerdict[]) =>
-      ok(adjudicateRun({ ledger, findings: findings(["a:1"]), verdicts })).blockers;
+      ok(adjudicateRun({ ledger, findings: findings(["a:1"]), verdicts })).claimBlockers;
     expect(blockers(HUNTED, [])).toEqual(["confirmed claim a:1 has no verification verdict"]);
-    expect(blockers(ledgerOwnedBy(HUNTER_AGENT, false), ballots(wire("a:1")))).toEqual(["coverage ledger still has planned, in-progress or blocked units"]);
     expect(blockers(HUNTED_ON_THE_VERIFIER_PROFILE, ballots(wire("a:1")))).toEqual([
       "confirmed claim a:1 was verified only on the hunt profile refutation",
     ]);
     expect(blockers(HUNTED, ballots(wire("a:1")))).toEqual([]);
+    // What the ledger itself holds back is `reportRun`'s (security-run-report.test.ts).
+    expect(blockers(ledgerOwnedBy(HUNTER_AGENT, false), ballots(wire("a:1")))).toEqual([]);
   });
 
   it("refuses rather than adjudicates when an owner cannot be placed", () => {

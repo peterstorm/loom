@@ -14,16 +14,18 @@ import { parseSecurityFindings, type SecurityFinding } from "../../src/core/secu
 import {
   assignUnits,
   coverageSettled,
+  reportedRunStatus,
   deferPlannedUnits,
   mergeCritic,
   recordUnitResult,
   runStatusOf,
   seedCoverageUnit,
-  unitOfFingerprint,
+  unitsOfFingerprint,
   type CoverageLedger,
+  type CoverageUnit,
 } from "../../src/core/security-coverage";
 import { securityDisposition } from "../../src/core/security-disposition";
-import { HUNTER_AGENT as HUNTER, aCommitId, aRefs, aRunMetadata, ok } from "./fixtures";
+import { HUNTER_AGENT as HUNTER, aCommitId, aCriticResult, aRefs, aRunMetadata, aSeed, ok } from "./fixtures";
 import {
   derivePublication,
   renderFindingsDetail,
@@ -106,10 +108,10 @@ const deferReason = "budget_cannot_reserve_critics_and_validation";
 
 /** One unit, planned until a test settles it. */
 const planned = (): CoverageLedger => [ok(seedCoverageUnit({
-  refs: aRefs({ surface: "http:GET /reports/:id/export", boundary: "tenant isolation", subsystem: "reporting", attack_class: "authorization-gap" }),
+  refs: aRefs({ surface: "http:GET /reports/:id/export", boundary: "tenant isolation", subsystem: "reporting", attack_class: "access-control" }),
   starting_paths: ["src/reports/export.ts"],
   ordinary_attack_class_block: "ATTACK-CLASSES.md#access-control",
-  selected_companion_blocks: ["DATA-ISOLATION-AND-LIFECYCLE.md#tenant-and-object-isolation"],
+  selected_companion_blocks: ["DATA-ISOLATION-AND-LIFECYCLE.md#tenant-and-object-isolation-attack-classes"],
   excluded_blocks: [],
   prior: null,
 }))];
@@ -181,6 +183,7 @@ describe("report derivation", () => {
       findings: [],
     });
     expect(report).toContain("Run status: incomplete");
+    expect(report).toContain("This is a partial pass: the units without a hunt result are listed below and are not evidence of coverage.");
     expect(report).toContain(deferReason);
     expect(report).toContain("deferred");
   });
@@ -192,6 +195,62 @@ describe("report derivation", () => {
     expect(recorded).toContain(`\`${deferReason}\`.**`);
     expect(recorded).toContain(`(deferred, \`${deferReason}\`): the export endpoint was unreachable`);
     expect(recorded).not.toContain("inferred");
+  });
+
+  it("still says a run is a partial pass while a deferred unit names no cause (ADR-0131)", () => {
+    const uncaused = [ok(seedCoverageUnit(aSeed({ status: "deferred", unresolved: ["the export endpoint was unreachable"] })))];
+    expect(reportOf({ metadata: { ...metadata, ...reportedRunStatus(uncaused) }, ledger: uncaused, findings: [] }))
+      .toContain("**Run status: incomplete — a deferred unit names no cause.** This is a partial pass:");
+    // A complete run has no such notice: its posture follows the header.
+    expect(reportOf({ metadata: aRunMetadata({ runStatus: "complete" }), ledger: ledger(), findings: [] }))
+      .toMatch(/\n- Selected lenses: [^\n]*\n\n## Security posture\n/);
+  });
+
+  it("says a deferred unit was hunted when a critic had sent it back, and how often", () => {
+    /** The run after one more hunt of its unit, reassigned again by a critic. */
+    const huntedAgain = (run: CoverageLedger, wave: number): CoverageLedger => {
+      const id = run[0]!.coverage_id;
+      const { ledger: inFlight, assigned } = ok(assignUnits(run, [{ coverageId: id, agentId: HUNTER }]));
+      const agentId = assigned[0]!.ownerId;
+      const settled = ok(recordUnitResult(inFlight, {
+        coverageId: id, wave, agentId, status: "covered", reviewedPaths: ["src/reports/export.ts"],
+        checks: [{ agent_id: agentId, reviewed_paths: ["src/reports/export.ts"], invariant: "tenant predicate present", method: "source", result: "present", artifact: null }],
+      }));
+      return ok(mergeCritic(settled, aCriticResult({ reassignIds: [id] }), { wave, reassignmentReasons: { [id]: "the sink was never read" } })).ledger;
+    };
+    const line = (run: CoverageLedger): string =>
+      reportOf({ metadata, ledger: ok(deferPlannedUnits(run, { cause: deferReason, reason: "out of budget" })), findings: [] })
+        .split("Units without a hunt result:\n\n")[1]!.split("\n")[0]!;
+    const once = huntedAgain(planned(), 1);
+    const id = once[0]!.coverage_id;
+    expect(line(planned())).toBe(`- \`${id}\` (deferred, \`${deferReason}\`): out of budget`);
+    expect(line(once)).toBe(`- \`${id}\` (hunted in 1 earlier attempt, then deferred, \`${deferReason}\`): out of budget`);
+    expect(line(huntedAgain(once, 2))).toBe(`- \`${id}\` (hunted in 2 earlier attempts, then deferred, \`${deferReason}\`): out of budget`);
+  });
+
+  it("lists every unit without a hunt result with who settled it, and counts the exclusions in the posture (ADR-0203)", () => {
+    const [hunted] = ledger();
+    const start = (subsystem: string, status: "not_applicable" | "out_of_scope" | "planned", reason: string) =>
+      ok(seedCoverageUnit(aSeed({ refs: aRefs({ subsystem }), status, unresolved: status === "planned" ? [] : [reason] })));
+    const [agreed, unasked, outside, waiting] = [
+      start("a", "not_applicable", "no browser surface"), start("b", "not_applicable", "no queue"),
+      start("c", "out_of_scope", "vendored code"), start("d", "planned", ""),
+    ];
+    const confirmed = ok(mergeCritic([agreed], aCriticResult({ confirmedExclusions: [agreed.coverage_id] }), { wave: 3, reassignmentReasons: {} })).ledger;
+    const report = reportOf({ metadata, ledger: [...confirmed, unasked, outside, waiting, hunted!], findings: [] });
+    expect(report).toContain([
+      "Units without a hunt result:",
+      "",
+      `- \`${agreed.coverage_id}\` (not_applicable, confirmed by the critic of wave 3): no browser surface`,
+      `- \`${unasked.coverage_id}\` (not_applicable, confirmed by no critic): no queue`,
+      `- \`${outside.coverage_id}\` (out_of_scope): vendored code`,
+      "",
+    ].join("\n"));
+    expect(report).toContain("0 deferred, 0 blocked, 2 excluded as not applicable and never hunted.");
+    // An older deferral that recorded no cause is listed by its status alone.
+    const uncaused = ok(seedCoverageUnit(aSeed({ status: "deferred", unresolved: ["out of time"] })));
+    expect(reportOf({ metadata, ledger: [uncaused], findings: [] })).toContain(`(deferred): out of time`);
+    expect(reportOf({ metadata, ledger: ledger(), findings: [] })).toContain("Units without a hunt result:\n\n_None: every unit has a hunt result or may still get one._");
   });
 
   it("prints a diff scope by its two commits", () => {
@@ -233,7 +292,7 @@ describe("fingerprint ownership survives a reassignment", () => {
   const reassigned = (): CoverageLedger => {
     const settled = ledger();
     const [unit] = settled;
-    return ok(mergeCritic(settled, { missingUnits: [], reassignIds: [unit!.coverage_id], resolvedPriorLeads: [], stop: false }, {
+    return ok(mergeCritic(settled, aCriticResult({ reassignIds: [unit!.coverage_id] }), {
       wave: 1,
       reassignmentReasons: { [unit!.coverage_id]: "the tenant predicate needs a second look" },
     })).ledger;
@@ -242,8 +301,18 @@ describe("fingerprint ownership survives a reassignment", () => {
   it("finds the unit that filed a fingerprint in an archived attempt", () => {
     const after = reassigned();
     expect(after[0]!.result_fingerprints).toEqual([]);
-    expect(unitOfFingerprint(after, "authz:1")?.coverage_id).toBe(after[0]!.coverage_id);
-    expect(unitOfFingerprint(after, "never:filed")).toBeNull();
+    expect(unitsOfFingerprint(after, "authz:1")).toEqual([after[0]]);
+    expect(unitsOfFingerprint(after, "never:filed")).toEqual([]);
+  });
+
+  it("names every boundary the record's units stand on, each once, and unmapped when it has no unit", () => {
+    const [unit] = ledger();
+    // Three units cite one record: two of them on one boundary.
+    const at = (surface: string, boundary: string): CoverageUnit => ({ ...unit!, surface, boundary });
+    const row = (units: CoverageLedger) => reportOf({ metadata, ledger: units, findings: parse([CONFIRMED]) });
+    expect(row([unit!, at("queue", "worker"), at("cron", "worker")])).toContain("| tenant isolation, worker |");
+    // A record filed before `submit` asked for its unit (ADR-0203).
+    expect(row(planned())).toContain("| unmapped |");
   });
 
   it("keeps the finding's boundary in the report instead of printing it unmapped", () => {
