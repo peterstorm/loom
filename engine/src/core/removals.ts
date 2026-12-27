@@ -48,8 +48,8 @@
  * A named declaration is checked too: the defining file must exist and spell
  * the name, so a misspelt symbol is refused instead of scanning for nothing.
  *
- * The shell reads what `removalReadScope` names (`removalNeed`); this module
- * decides everything over the texts it read.
+ * The shell reads what `removalReadScope` names (`removalQuestion`); this
+ * module decides everything over the texts it read.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
@@ -60,7 +60,7 @@ import { referenceCorpus, referencesFile, scanFile, type ScannedFile } from "./f
 import { isRecord, isTrimmedText, surplusKeyOf } from "./plain-record";
 import { isOrchestrationRecordPath } from "./orchestration-records";
 import { parseReviewPath } from "./review-path";
-import { NOTHING_NEEDED, type RepositoryNeed } from "./repository-view";
+import { NOTHING_NEEDED, type RepositoryQuestion } from "./repository-view";
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 
 /** A file that spells a removed name but that the change cannot break, and why. */
@@ -343,23 +343,26 @@ const describesRun = (path: string): boolean => engineOwnedPathClass(path) !== n
 export const isRemovalSource = (scope: RemovalReadScope, path: string): boolean =>
   !describesRun(path) && (scope.kind === "every-text-file" || scope.families.has(referenceFamilyOf(path)));
 
-/** What a read of `scope` needs of the repository: the text of each file the scope names. */
-export const removalNeed = (scope: RemovalReadScope): RepositoryNeed =>
-  (readsNothing(scope) ? NOTHING_NEEDED : { kind: "files", reads: (path) => isRemovalSource(scope, path), presence: [] });
+declare const IN_SCOPE: unique symbol;
 
 /**
- * The shell's read: the scope it read and every repository text file in it,
- * path → text. That coverage is the contract `removalProblems` relies on: a
- * defining file is always of a family the scope names, so one absent here is
- * absent from the repository. The texts may hold more families than one
- * removal's, and files outside the scope that another rule needed; the rule
- * keeps only its own.
+ * A read scope and every repository text file in it, path → text, and no
+ * other (`removalSources`). That coverage is the contract `removalProblems`
+ * relies on: a defining file is always of a family the scope names, so one
+ * absent here is absent from the repository. The texts may hold more families
+ * than one removal's; the rule keeps only its own.
  */
-export type RemovalSources = Readonly<{ scope: RemovalReadScope; texts: ReadonlyMap<string, string> }>;
+export type RemovalSources = Readonly<{ scope: RemovalReadScope; texts: ReadonlyMap<string, string>; [IN_SCOPE]: true }>;
 
-/** The texts of a read that its scope names: all a rule judges. */
-export const textsInScope = ({ scope, texts }: RemovalSources): ReadonlyMap<string, string> =>
-  new Map([...texts].filter(([path]) => isRemovalSource(scope, path)));
+/** The sources of `scope` among the `texts` read for it, which may hold files that only another rule needed. */
+export const removalSources = (scope: RemovalReadScope, texts: ReadonlyMap<string, string>): RemovalSources =>
+  Object.freeze({ scope, texts: new Map([...texts].filter(([path]) => isRemovalSource(scope, path))) }) as RemovalSources;
+
+/** The sources of `scope`. It needs the text of each file the scope names, and nothing when it names none. */
+export const removalQuestion = (scope: RemovalReadScope): RepositoryQuestion<RemovalSources> => ({
+  need: readsNothing(scope) ? NOTHING_NEEDED : { kind: "files", reads: (path) => isRemovalSource(scope, path), presence: [] },
+  answer: ({ texts }) => removalSources(scope, texts),
+});
 
 export type RemovalProblem =
   | Readonly<{ kind: "defining-file-absent"; taskId: string; removal: NamedRemoval }>
@@ -481,9 +484,8 @@ export function judgedRemovals(roster: readonly RemovalTaskView[]): readonly Jud
  * file that references any removal is in its scope (`judgedRemovals`) or
  * waived.
  */
-export function removalProblems(roster: readonly RemovalTaskView[], sources: RemovalSources): readonly RemovalProblem[] {
+export function removalProblems(roster: readonly RemovalTaskView[], { texts }: RemovalSources): readonly RemovalProblem[] {
   const judged = judgedRemovals(roster);
-  const texts = textsInScope(sources);
   const scanned = (): readonly ScannedFile[] => {
     const corpus = referenceCorpus(texts.keys(), texts);
     return [...texts].map(([path, text]) => scanFile(corpus, path, text));

@@ -61,7 +61,6 @@ import {
   parseWaivers,
   referenceFamilyOf,
   spellsSymbol,
-  textsInScope,
   type ReferenceWaiver,
   type RemovalSources,
   type WaiverDefect,
@@ -353,8 +352,7 @@ function problemsOf(
  * Task says, and every file that depends on the change is in that Task's
  * `file_list`, deleted by its Wave, or waived.
  */
-export function reshapeProblems(roster: readonly ReshapeTaskView[], sources: RemovalSources): readonly ReshapeProblem[] {
-  const texts = textsInScope(sources);
+export function reshapeProblems(roster: readonly ReshapeTaskView[], { texts }: RemovalSources): readonly ReshapeProblem[] {
   return Object.freeze(roster.filter(({ reshapes }) => reshapes.length > 0).flatMap((holder) => {
     const scope = scopeOf(holder, roster);
     return holder.reshapes.flatMap((reshape) => problemsOf(holder, reshape, scope, texts));
@@ -370,8 +368,7 @@ export type UnansweredReshape = Readonly<{ reshape: Reshape; references: NonEmpt
  * files that depend on it, and a waiver that answers nothing breaks nobody. A
  * name an earlier Wave renamed is spelled by none, so nothing is found for it.
  */
-export function unansweredReshapes(holder: ReshapeTaskView, roster: readonly ReshapeTaskView[], sources: RemovalSources): readonly UnansweredReshape[] {
-  const texts = textsInScope(sources);
+export function unansweredReshapes(holder: ReshapeTaskView, roster: readonly ReshapeTaskView[], { texts }: RemovalSources): readonly UnansweredReshape[] {
   const scope = scopeOf(holder, roster);
   return holder.reshapes.flatMap((reshape) => {
     const { unreached } = judgeDependents(reshape, scope, texts);

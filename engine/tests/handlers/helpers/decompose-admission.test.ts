@@ -249,9 +249,9 @@ describe("admitDecomposition", () => {
 });
 
 /**
- * What admission decided over one tree before its scans became one repository
- * observation (loom#349): the expected refusals were recorded with two scans,
- * so they hold the one observation to the same decisions.
+ * The decisions admission reaches over one unchanging tree: which pinning,
+ * Removal and Reshape refusals each roster gets, and which unreadable files
+ * make admission unavailable for it (loom#349).
  */
 describe("the decisions over an unchanging tree", () => {
   type TaskFields = Readonly<Record<string, JsonValue>>;
@@ -362,7 +362,7 @@ describe("one repository observation per admission (loom#349)", () => {
     expect([...asked].sort()).toEqual(["list", "read src/t1.ts", "read tests/t1.test.ts", "read tsconfig.json"]);
   });
 
-  // With a scan for each rule, a test written after the pinning scan was a caller of the removal that pinned nothing.
+  // Were each rule to read for itself, a test written between the reads would call the removed symbol yet pin nothing.
   it.each([
     { change: "gains a test that names the file", mutate: (root: string) => writeFileSync(join(root, "tests/late.test.ts"), TREE["tests/t1.test.ts"]) },
     { change: "loses the test and the file", mutate: (root: string) => { for (const path of Object.keys(TREE)) rmSync(join(root, path), { force: true }); } },

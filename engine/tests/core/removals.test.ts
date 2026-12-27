@@ -7,14 +7,16 @@ import {
   readScopeCovers,
   readScopeWith,
   referenceFamilyOf,
-  removalNeed,
   removalProblems,
+  removalQuestion,
   removalReadScope,
+  removalSources,
   renderRemovalProblem,
   spellsSymbol,
   type NamedRemoval,
   type ReferenceWaiver,
   type Removal,
+  type RemovalReadScope,
   type RemovalSources,
   type RemovalTaskView,
   type TaskProgress,
@@ -38,7 +40,7 @@ const task = (
 ): RemovalTaskView => ({ id, wave, progress, dependsOn, fileList, removals });
 
 /** Every text file read, as a roster with a Declared Deletion owes. */
-const read = (texts: ReadonlyMap<string, string>): RemovalSources => ({ scope: { kind: "every-text-file" }, texts });
+const read = (texts: ReadonlyMap<string, string>): RemovalSources => removalSources({ kind: "every-text-file" }, texts);
 
 /** alert-bridge Wave 10, T39: the catalogue rename that left every caller of the old names out of scope. */
 const CATALOGUE = read(new Map([
@@ -423,11 +425,21 @@ describe("removalReadScope", () => {
     expect(readScopeCovers(both, every)).toBe(false);
   });
 
-  it("needs of the repository the text of each file it names, and nothing when it names none", () => {
-    const need = removalNeed({ kind: "families", families: new Set(["ecmascript"]) });
-    expect(need.kind === "files" && { reads: ["src/a.ts", "src/A.java", ".claude/state/a.ts"].filter(need.reads), presence: need.presence })
-      .toEqual({ reads: ["src/a.ts"], presence: [] });
-    expect(removalNeed({ kind: "families", families: new Set() })).toEqual({ kind: "nothing" });
+});
+
+describe("removalQuestion", () => {
+  const scope: RemovalReadScope = { kind: "families", families: new Set(["ecmascript"]) };
+  const PATHS = ["src/a.ts", "src/A.java", ".claude/state/a.ts"];
+
+  it("needs the text of each file its scope names, and nothing when it names none", () => {
+    const { need } = removalQuestion(scope);
+    expect(need.kind === "files" && { reads: PATHS.filter(need.reads), presence: need.presence }).toEqual({ reads: ["src/a.ts"], presence: [] });
+    expect(removalQuestion({ kind: "families", families: new Set() }).need).toEqual({ kind: "nothing" });
+  });
+
+  it("answers with its scope and the files in it, never one that only another rule needed", () => {
+    const view = { files: PATHS, texts: new Map(PATHS.map((path) => [path, "a"])), present: new Set<string>() };
+    expect(removalQuestion(scope).answer(view)).toEqual({ scope, texts: new Map([["src/a.ts", "a"]]) });
   });
 });
 

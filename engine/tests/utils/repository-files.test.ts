@@ -9,15 +9,15 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
-import { NOTHING_NEEDED, NOTHING_SEEN, type RepositoryNeed } from "../../src/core/repository-view";
+import { NOTHING_NEEDED, NOTHING_SEEN, type RepositoryQuestion, type RepositoryView } from "../../src/core/repository-view";
 import {
   isWalkSkippedDirectory,
   MAX_SCANNED_FILE_BYTES,
   observeRepository,
   WALK_SKIPPED_DIRECTORIES,
+  type RepositoryAnswer,
   type RepositoryDisk,
   type RepositoryFile,
-  type RepositoryObservation,
 } from "../../src/utils/repository-files";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
@@ -42,11 +42,13 @@ function tree(files: Readonly<Record<string, string | Buffer>>, git: boolean): s
   return root;
 }
 
-const needing = (reads: (path: string) => boolean, presence: readonly string[] = []): RepositoryNeed => ({ kind: "files", reads, presence });
+/** A question that needs these files and answers with the view it was given. */
+const needing = (reads: (path: string) => boolean, presence: readonly string[] = []): RepositoryQuestion<RepositoryView> =>
+  ({ need: { kind: "files", reads, presence }, answer: (view) => view });
 const isSource = (path: string): boolean => path.endsWith(".ts");
 const SOURCES = needing(isSource);
 
-const textsOf = (seen: RepositoryObservation): Readonly<Record<string, string>> | string =>
+const textsOf = (seen: RepositoryAnswer<RepositoryView>): Readonly<Record<string, string>> | string =>
   (seen.ok ? Object.fromEntries(seen.value.texts) : seen.error);
 
 const FILES = { "src/a.ts": "a\n", "src/b.ts": "b\n", "docs/notes.md": "notes\n" };
@@ -64,7 +66,7 @@ describe("observeRepository", () => {
   });
 
   it("does not look at the repository when nothing is needed", () => {
-    expect(observeRepository("/nonexistent-root", NOTHING_NEEDED)).toEqual({ ok: true, value: NOTHING_SEEN });
+    expect(observeRepository("/nonexistent-root", { need: NOTHING_NEEDED, answer: (view) => view })).toEqual({ ok: true, value: NOTHING_SEEN });
   });
 
   it("holds no text for a binary file, whatever its size, and says it exists", () => {

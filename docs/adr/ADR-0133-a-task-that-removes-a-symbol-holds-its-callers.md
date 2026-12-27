@@ -8,7 +8,8 @@ fourteen.
 Amended by [ADR-0143](ADR-0143-a-removal-travels-with-the-files-that-reference-it.md) (2026-12-10): a symbol is one
 of three kinds of Removal (with a string literal and a Declared Deletion), judged by one rule over one read. A file
 a Task of the same Wave or an earlier one deletes is in scope, and an Orchestration Record is never a reference. The modules below are now
-`core/removals.ts` (`parseRemovedSymbols`, `removalProblems`, `removalReadScope`) and `utils/removal-scan.ts`.
+`core/removals.ts` (`parseRemovedSymbols`, `removalProblems`, `removalReadScope`) and `utils/repository-files.ts` (`observeRepository`);
+`utils/removal-scan.ts` reads for plan edits and a Task's start.
 
 ## Context
 alert-bridge's stateless-noc run (69 Tasks, 12 Waves) took 54 Wave Plan Edits. Several were the same repair:

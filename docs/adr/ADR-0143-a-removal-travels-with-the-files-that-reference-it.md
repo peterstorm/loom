@@ -99,7 +99,7 @@ by hand, after every Task has settled.
 - **An import resolves to at most one file, against the corpus.** A file removal has no waiver, so a false match
   would force a Task to list a file it never changes, which is loom#366's declared-artifact-not-changed trap. So
   every specifier resolves the way TypeScript would, against the repository files the rule already holds (the
-  `ReferenceCorpus`: the texts the Removal read, or the pinning scan's listing), to one file or none:
+  `ReferenceCorpus`: for a Removal the texts of its scope, for the pinning tests every listed file), to one file or none:
   - **Relative.** Against the importing file's directory, the first of: the path itself; its extensions, where a
     `.js`, `.jsx`, `.mjs` or `.cjs` specifier names its `.ts`/`.tsx`, `.tsx`, `.mts` or `.cts` source before the
     file it spells, as TypeScript does; then the directory's `index` file. `./config` names config.ts when it
@@ -125,10 +125,10 @@ by hand, after every Task has settled.
   directories do not spell, a Kotlin or Scala top-level declaration other than the one the file's stem names, a
   directory or glob that covers the file without spelling it, or any other language's module system. Those
   references are missed, as every reference was before this ADR; none needs a waiver.
-- **The Pinning Test rule shares the precision.** Its scan now reads the repository's module configs and resolves
-  against its listing, so a test importing `./config` pins config.ts and no longer config/index.ts as well, and an
-  `@/` import pins only what the mapping or a unique suffix names. A config it cannot read fails the scan closed,
-  as an unreadable test does.
+- **The Pinning Test rule shares the precision.** It asks the repository for the module configs too
+  (`pinningQuestion` in `core/pinning-tests.ts`) and resolves against every listed file, so a test importing
+  `./config` pins config.ts and no longer config/index.ts as well, and an `@/` import pins only what the mapping or a
+  unique suffix names. A config that cannot be read makes admission unavailable, as an unreadable test does.
 - **A literal removal is a string-literal member that is not an identifier** (`"output-read"`, `"a.b"`). Its text
   is trimmed, on one line, and has no quote or backslash. A member that is an identifier (`"pending"`) is refused at
   parse, naming `{"symbol": …}` as the declaration: a TypeScript use may spell it unquoted (`Kind.pending`, an enum
@@ -138,13 +138,14 @@ by hand, after every Task has settled.
 - **An Orchestration Record is never a reference.** The engine's own state, Run Directories and completion reports
   (`engineOwnedPathClass`), and the specs, plans and retrospectives under `.claude/specs`, `.claude/plans` and
   .claude/retros, describe the change rather than depend on it. Every plan of a deletion names the deleted file, so
-  without this exclusion no deletion could be admitted. The rule applies it itself, not only the reader, so a
-  caller that hands it a record still reads none.
-- **One read, scoped by what the roster removes** (`removalReadScope`, `utils/removal-scan.ts`). A roster that
-  removes nothing reads nothing. Named removals read their families. Any file removal reads every repository text
-  file, Git's tracked and untracked files or a bounded walk outside Git, through the one
-  observation admission makes for the pinning tests too (`observeRepository`, loom#349). A file whose first 8000 bytes hold a NUL is binary and is skipped, whatever its size,
-  so a large image never makes admission unavailable. A text file over 4 MiB, a non-regular file or a symlink out of
+  without this exclusion no deletion could be admitted. What the rule judges is built by one constructor
+  (`removalSources`) that applies it, not only the reader, so a caller that hands it a record still reads none.
+- **One read, scoped by what the roster removes** (`removalReadScope` and `removalQuestion` in `core/removals.ts`).
+  A roster that removes nothing reads nothing for this rule. Admission reads through `observeRepository` in
+  `utils/repository-files.ts`; `utils/removal-scan.ts` serves plan edits and a Task's start. Named removals
+  read their families. Any file removal reads every repository text file, Git's tracked and untracked files or a
+  bounded walk outside Git, in the one observation admission makes for the pinning tests too (loom#349). A file whose
+  first 8000 bytes hold a NUL is binary and is skipped, whatever its size, so a large image never makes admission unavailable. A text file over 4 MiB, a non-regular file or a symlink out of
   the repository still makes admission unavailable, never reading as referencing nothing. The read is a value
   (`RemovalSources`) that carries the scope it covers.
 - **Admission refuses with the remedy.** A file removal's refusal names the deleting Task, the deleted file and

@@ -1803,7 +1803,7 @@ red-then-green-wording.ts, the one spelling of red the brief and the feedback sh
 refutation-verifiers.ts — refutation panel verifier authority ·
 remediation-machine.ts — scope authority, exclusions, audit/stage/install lifecycle ·
 removals.ts — a Removal (symbol, string literal, Declared Deletion) travels with every file that references it, or a typed waiver for a named one (loom#346, loom#365, loom#373, ADR-0133, ADR-0143, ADR-0145) ·
-repository-view.ts — what the rules of one judgement need of the repository, united, and the one view they all select from (loom#349) ·
+repository-view.ts — a rule's question to the repository: what it needs, held with how it answers, and asked together with the others from one view (loom#349) ·
 reopen-scope.ts — the Reopen Scope: what a Task Reopening says the Finding needs (ADR-0093) ·
 reopen-scope-standing.ts — how the scope a reopening granted a Task stands: none, in force, ended by escalation, or unaccounted, by the one rule that pairs each ended grant no widening ended with an escalation of its reopening's lineage, which the State File applies too (ADR-0159, ADR-0189) ·
 reopen-scope-end.ts — a Task without its reopen scope and the Proof it then owes, for a terminal settlement and a widening (ADR-0189) ·

@@ -22,7 +22,7 @@
 
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, type Stats } from "node:fs";
 import { join, relative, isAbsolute } from "node:path";
-import { NOTHING_SEEN, type RepositoryNeed, type RepositoryView } from "../core/repository-view";
+import { NOTHING_SEEN, type RepositoryNeed, type RepositoryQuestion, type RepositoryView } from "../core/repository-view";
 import { runGit } from "./git-execution-policy";
 
 /** The largest file a scan reads; a larger one is refused, never skipped. */
@@ -180,14 +180,21 @@ export const repositoryDisk: RepositoryDisk = Object.freeze({
   exists: (root: string, path: string) => existsSync(join(root, path)),
 });
 
-export type RepositoryObservation = Readonly<{ ok: true; value: RepositoryView }> | ScanRefusal;
+/** The answer to a question, or why the repository could not be observed for it. */
+export type RepositoryAnswer<T> = Readonly<{ ok: true; value: T }> | ScanRefusal;
+
+/** Answer `question` from one observation of the repository at `root`, made for exactly what it needs. */
+export function observeRepository<T>(root: string, question: RepositoryQuestion<T>, disk: RepositoryDisk = repositoryDisk): RepositoryAnswer<T> {
+  const seen = observe(root, question.need, disk);
+  return seen.ok ? { ok: true, value: question.answer(seen.value) } : seen;
+}
 
 /**
- * Observe what `need` names of the repository at `root`: one listing, then
- * each file at most once. A file that was read is present or gone as that read
- * found it and is not looked at again, so one view never says both.
+ * What `need` names of the repository at `root`: one listing, then each file
+ * at most once. A file that was read is present or gone as that read found it
+ * and is not looked at again, so one view never says both.
  */
-export function observeRepository(root: string, need: RepositoryNeed, disk: RepositoryDisk = repositoryDisk): RepositoryObservation {
+function observe(root: string, need: RepositoryNeed, disk: RepositoryDisk): RepositoryAnswer<RepositoryView> {
   if (need.kind === "nothing") return { ok: true, value: NOTHING_SEEN };
   const listing = disk.list(root);
   if (!listing.ok) return listing;

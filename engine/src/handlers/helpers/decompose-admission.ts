@@ -13,11 +13,10 @@
  *    Task fields, every field answered, then the rules over the roster that
  *    parsed (ids, dependencies, the Spec Trace, Judged Paths, coupled sets,
  *    Waves);
- * 2. observe what the parsed roster is judged against: the run's plan and its
- *    executable-model bindings, and the repository, observed once for every
- *    rule that judges the roster by its files (`admissionNeed`, loom#349);
- * 3. hand both to the pure `decideDecomposition` (core), which names every
- *    remaining defect.
+ * 2. observe the run's plan and its executable-model bindings;
+ * 3. answer the pure `decideDecomposition` (core), which names every remaining
+ *    defect, from one observation of the repository for every rule that judges
+ *    the roster by its files (`observeRepository`, loom#349).
  *
  * `admitCollectedDecomposition`, which the three callers use, then asks the
  * project's affected runner whether it collects each declared test file
@@ -32,7 +31,7 @@
  */
 
 import { match } from "ts-pattern";
-import { admissionNeed, decideDecomposition } from "../../core/decompose-admission";
+import { decideDecomposition } from "../../core/decompose-admission";
 import {
   parseDecomposeEnvelope,
   parseDecomposeInput,
@@ -175,15 +174,14 @@ export function admitDecomposition(
         };
   }
   const plan = bindings.plan;
-  const { testFileSuffixes } = authority;
-  const seen = observeRepository(authority.projectRoot, admissionNeed(decompose, testFileSuffixes), disk);
-  if (!seen.ok) return { kind: "unavailable", cause: `the repository cannot be read for the files that reference what the plan changes: ${seen.error}` };
-  const verdict = decideDecomposition(decompose, {
+  const decision = decideDecomposition(decompose, {
     bindingErrors: bindings.ok ? [] : bindings.errors,
     issued: { decisions: plan.decisions, pipeline: plan.models.pipeline === null ? null : { nodes: plan.models.pipeline.declaredNodes } },
-    testFileSuffixes,
-    repository: seen.value,
+    testFileSuffixes: authority.testFileSuffixes,
   });
+  const decided = observeRepository(authority.projectRoot, decision, disk);
+  if (!decided.ok) return { kind: "unavailable", cause: `the repository cannot be read for the files that reference what the plan changes: ${decided.error}` };
+  const verdict = decided.value;
   return verdict.ok ? { kind: "admitted", reply, decompose, plan } : { kind: "refused", defects: verdict.defects };
 }
 

@@ -2,9 +2,8 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
   declaredNonTestPaths,
-  observePins,
   parsePinningWaivers,
-  pinningNeed,
+  pinningQuestion,
   pinningTestProblems,
   renderPinningProblem,
   type PinningObservation,
@@ -136,20 +135,20 @@ describe("pinningTestProblems over generated rosters and reference graphs", () =
   });
 });
 
-describe("pinningNeed", () => {
-  it("needs nothing when no non-test file is declared", () => {
-    expect(pinningNeed([], suffixes)).toBe(NOTHING_NEEDED);
+describe("pinningQuestion", () => {
+  it("needs nothing when no non-test file is declared, and finds no pin in that", () => {
+    const { need, answer } = pinningQuestion([], suffixes);
+    expect(need).toBe(NOTHING_NEEDED);
+    expect(answer(NOTHING_SEEN)).toEqual({ pinningTests: new Map(), presentPaths: new Set() });
   });
 
   it("needs the module configs, the test files, and whether each declared file exists", () => {
-    const need = pinningNeed(["src/a.ts"], suffixes);
+    const { need } = pinningQuestion(["src/a.ts"], suffixes);
     const reads = ["tsconfig.json", "pkg/jsconfig.base.json", "tests/a.test.ts", "src/a.ts", "package.json"];
     expect(need.kind === "files" && { reads: reads.filter(need.reads), presence: need.presence })
       .toEqual({ reads: ["tsconfig.json", "pkg/jsconfig.base.json", "tests/a.test.ts"], presence: ["src/a.ts"] });
   });
-});
 
-describe("observePins", () => {
   const view = (texts: Readonly<Record<string, string>>, unread: readonly string[], present: readonly string[] = []): RepositoryView =>
     ({ files: [...unread, ...Object.keys(texts)], texts: new Map(Object.entries(texts)), present: new Set(present) });
 
@@ -160,7 +159,7 @@ describe("observePins", () => {
       "src/other.test.ts": "it(\"is unrelated\", () => {});\n",
       "src/caller.ts": "exec(\"scripts/verify.sh\");\n",
     }, ["scripts/verify.sh"], ["scripts/verify.sh"]);
-    expect(observePins(seen, ["scripts/verify.sh", "scripts/new.sh"], suffixes)).toEqual({
+    expect(pinningQuestion(["scripts/verify.sh", "scripts/new.sh"], suffixes).answer(seen)).toEqual({
       pinningTests: new Map([["scripts/verify.sh", ["scripts/__tests__/verify-shell.test.ts", "scripts/z.test.ts"]], ["scripts/new.sh", []]]),
       presentPaths: new Set(["scripts/verify.sh"]),
     });
@@ -171,16 +170,13 @@ describe("observePins", () => {
       "tsconfig.json": "{ // aliases\n  \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } } }\n",
       "src/config.test.ts": "import { config } from \"./config\";\nimport { flag } from \"@/flag\";\n",
     }, ["src/config.ts", "src/config/index.ts", "lib/flag.ts", "src/flag.ts"]);
-    expect(Object.fromEntries(observePins(seen, ["src/config.ts", "src/config/index.ts", "src/flag.ts", "lib/flag.ts"], suffixes).pinningTests)).toEqual({
+    const { pinningTests } = pinningQuestion(["src/config.ts", "src/config/index.ts", "src/flag.ts", "lib/flag.ts"], suffixes).answer(seen);
+    expect(Object.fromEntries(pinningTests)).toEqual({
       "src/config.ts": ["src/config.test.ts"],
       "src/config/index.ts": [],
       "src/flag.ts": ["src/config.test.ts"],
       "lib/flag.ts": [],
     });
-  });
-
-  it("finds no pin when nothing was seen", () => {
-    expect(observePins(NOTHING_SEEN, [], suffixes)).toEqual({ pinningTests: new Map(), presentPaths: new Set() });
   });
 });
 
