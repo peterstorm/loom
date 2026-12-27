@@ -231,6 +231,10 @@ type OptionalForm = Readonly<{ kind: "colonless-default" | "alternate"; at: numb
  */
 type RevealChoice = (form: OptionalForm) => boolean;
 
+/** What a quoted or escaped character contributes to a view: itself, unless the caller tells it from an unquoted one. */
+type QuotedCharacter = (character: string) => string;
+const AS_WRITTEN: QuotedCharacter = (character) => character;
+
 /** Every variable unset: a colonless default yields its word, an alternate
  *  form nothing. The evidence reader's one view. */
 const UNSET_VIEW: RevealChoice = ({ kind }) => kind === "colonless-default";
@@ -252,6 +256,7 @@ function wordContribution(
   text: string,
   pe: Extract<ParamExpansion, { kind: "word" }>,
   reveal: RevealChoice,
+  quoted: QuotedCharacter,
   base: number,
 ): string {
   const at = base + pe.wordStart;
@@ -259,7 +264,7 @@ function wordContribution(
   if (pe.form === "alternate") shown = reveal({ kind: "alternate", at });
   else if (pe.colonless) shown = reveal({ kind: "colonless-default", at });
   return shown
-    ? normalizeShellSpanInternal(text.slice(pe.wordStart, pe.end - 1), 0, "matching-view", reveal, at).value
+    ? normalizeShellSpanInternal(text.slice(pe.wordStart, pe.end - 1), 0, "matching-view", reveal, quoted, at).value
     : "";
 }
 
@@ -268,7 +273,8 @@ function wordContribution(
  * bash produces, applying every quote/escape/ANSI-C rule exactly once. The
  * decisions here are the shared contract; callers differ only by `mode` (see
  * NormalizeMode), which selects where a span ends and whether backticks quote,
- * and by `reveal`, which selects the variable state. `base` is where `text`
+ * and by `reveal`, which selects the variable state, and `quoted`, which says
+ * what a quoted character stands as. `base` is where `text`
  * starts in the text the walk began on (non-zero only inside a revealed word),
  * so every optional form is named by one index at any depth. Caveat: for
  * double-quoted `\c` where `c` is a non-special char, bash KEEPS the backslash
@@ -281,6 +287,7 @@ function normalizeShellSpanInternal(
   start: number,
   mode: NormalizeMode,
   reveal: RevealChoice,
+  quoted: QuotedCharacter,
   base: number,
 ): NormalizedSpan {
   const redirectWord = mode === "redirect-word";
@@ -292,7 +299,7 @@ function normalizeShellSpanInternal(
     if (quote !== null) {
       if (quote !== "'" && c === "\\") {
         if (text[i + 1] === "\n") { i++; continue; } // line continuation: drop both
-        value += text[i + 1] ?? ""; // escape: drop backslash, keep char
+        value += quoted(text[i + 1] ?? ""); // escape: drop backslash, keep char
         i++;
         continue;
       }
@@ -304,18 +311,18 @@ function normalizeShellSpanInternal(
       if (c === "$" && quote === '"') {
         const pe = paramExpansionEnd(text, i);
         if (pe.kind === "word") {
-          value += wordContribution(text, pe, reveal, base);
+          value += wordContribution(text, pe, reveal, quoted, base);
           i = pe.end - 1; continue;
         }
         if (pe.kind === "empty") { i = pe.end - 1; continue; }
       }
-      value += c;
+      value += quoted(c);
       continue;
     }
     if (c === "$" && text[i + 1] === "'") {
       const close = findAnsiCClose(text, i + 2);
       const bodyEnd = close === -1 ? text.length : close;
-      value += decodeAnsiC(text.slice(i + 2, bodyEnd));
+      value += [...decodeAnsiC(text.slice(i + 2, bodyEnd))].map(quoted).join("");
       i = close === -1 ? text.length : close; // for-loop i++ steps past the close / ends
       continue;
     }
@@ -329,7 +336,7 @@ function normalizeShellSpanInternal(
       // `$name`/`${…}`: delete to unset→empty; word forms contribute `w` per
       // family and `reveal` (see wordContribution).
       if (pe.kind === "word") {
-        value += wordContribution(text, pe, reveal, base);
+        value += wordContribution(text, pe, reveal, quoted, base);
         i = pe.end - 1; continue;
       }
       if (pe.kind === "empty") { i = pe.end - 1; continue; }
@@ -337,7 +344,7 @@ function normalizeShellSpanInternal(
     }
     if (c === "\\") {
       if (text[i + 1] === "\n") { i++; continue; } // line continuation: drop both
-      value += text[i + 1] ?? ""; // escape: drop backslash, keep char
+      value += quoted(text[i + 1] ?? ""); // escape: drop backslash, keep char
       i++;
       continue;
     }
@@ -358,7 +365,7 @@ function normalizeShellSpanInternal(
  * backtick quotes.
  */
 export function normalizeShellSpan(text: string, start: number): NormalizedSpan {
-  return normalizeShellSpanInternal(text, start, "redirect-word", UNSET_VIEW, 0);
+  return normalizeShellSpanInternal(text, start, "redirect-word", UNSET_VIEW, AS_WRITTEN, 0);
 }
 
 /** Every optional form the matching view of `text` from `start` can ask about:
@@ -368,7 +375,7 @@ function optionalForms(text: string, start: number): readonly number[] {
   normalizeShellSpanInternal(text, start, "matching-view", ({ at }) => {
     forms.add(at);
     return true;
-  }, 0);
+  }, AS_WRITTEN, 0);
   return [...forms];
 }
 
@@ -381,12 +388,13 @@ function optionalForms(text: string, start: number): readonly number[] {
  * independent deliberately over-approximates bash variables that repeat:
  * extra views can only arm a guard, never conceal a real output. `null` means
  * the requested bound cannot cover the cross-product and callers must fail
- * closed.
+ * closed. `quoted` says what a quoted or escaped character stands as.
  */
 export function normalizeShellVariants(
   text: string,
   start: number,
   maxVariants: number,
+  quoted: QuotedCharacter = AS_WRITTEN,
 ): readonly string[] | null {
   const forms = optionalForms(text, start);
   const variantCount = 2 ** forms.length;
@@ -395,7 +403,7 @@ export function normalizeShellVariants(
   const values = new Set<string>();
   for (let view = 0; view < variantCount; view += 1) {
     const revealed = new Set(forms.filter((_, bit) => Math.floor(view / 2 ** bit) % 2 === 1));
-    values.add(normalizeShellSpanInternal(text, start, "matching-view", ({ at }) => revealed.has(at), 0).value);
+    values.add(normalizeShellSpanInternal(text, start, "matching-view", ({ at }) => revealed.has(at), quoted, 0).value);
   }
   return Object.freeze([...values]);
 }
