@@ -18,6 +18,7 @@ import { claudePendingToolCall, type PendingToolCall } from "../../src/core/harn
 import { pendingWriteFacts } from "../../src/machine/tool-evidence-recorder";
 import type { Evidence, PendingWrites } from "../../src/machine/types";
 import { AGENT_COMMAND_ORIGIN } from "../../src/machine/types";
+import { classifiedFiles } from "./classified-files";
 
 export const ROOT = "/repo";
 export const TEST_A = "engine/tests/core/ledger.test.ts";
@@ -32,17 +33,11 @@ export const REPORTED_B = "tests/core/replay.test.ts";
 export const REPORTED_UNRELATED = "tests/core/audit.test.ts";
 
 /** The Task edits only files that existed at its first artifact baseline (FR-007). */
-export const CLASSIFIED: TestFileClassification = Object.freeze({
-  testFiles: Object.freeze([TEST_A, TEST_B]),
-  deletedTestFiles: Object.freeze([]),
-  testSupportFiles: Object.freeze([]),
-  implementationFiles: Object.freeze([IMPL, FIXTURE]),
-  createdImplementationFiles: Object.freeze([]),
-});
+export const CLASSIFIED = classifiedFiles([TEST_A, TEST_B, IMPL, FIXTURE]);
 /** The same Task, creating its implementation module (FR-007a). */
-export const CREATES_IMPL: TestFileClassification = Object.freeze({ ...CLASSIFIED, createdImplementationFiles: Object.freeze([IMPL]) });
+export const CREATES_IMPL = classifiedFiles([TEST_A, TEST_B, IMPL, FIXTURE], { created: [IMPL] });
 export const classifiedFor = (creates: boolean): TestFileClassification => creates ? CREATES_IMPL : CLASSIFIED;
-export const NO_TEST_FILES: TestFileClassification = Object.freeze({ ...CLASSIFIED, testFiles: Object.freeze([]) });
+export const NO_TEST_FILES = classifiedFiles([IMPL, FIXTURE]);
 
 // --- Fact rendering ---
 

@@ -5,6 +5,8 @@
  * implementation change, and the stored partition leaves it out by name.
  */
 
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { declaredAsGone } from "../../src/core/declared-deletions";
@@ -16,13 +18,18 @@ import {
   parseReopenScope,
   partitionsFileList,
   reopenScopeDispatchAppendix,
-  reopenScopeSupportFiles,
   testSupportFilesOf,
   type ReopenScope,
 } from "../../src/core/reopen-scope";
 import { REQUIRED_VERIFICATION_POLICY } from "../../src/core/verification-policy";
+import { classifyImplementationWindow } from "../../src/core/implementation-window";
+import { SPAWN_WIDTH } from "../../src/core/spawn-width";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
-import type { TaskGraph } from "../../src/types";
+import { renderTaskImplementationBrief } from "../../src/orchestration/implementation-brief";
+import type { Task, TaskGraph } from "../../src/types";
+import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { noAgentsNow } from "../fixtures/graph-agents";
 import { operatorManifest } from "../fixtures/i6-runner-manifest";
 import {
   byId,
@@ -103,7 +110,6 @@ describe("the stored partition", () => {
       ].flatMap((result) => (result.ok ? [result.value] : []));
       for (const scope of scopes) {
         expect(parseReopenScope(JSON.parse(JSON.stringify(scope)), { fileList, deleted: [], support })).toEqual({ ok: true, value: scope });
-        expect(reopenScopeSupportFiles(scope, fileList, [])).toEqual(support);
       }
     }), { numRuns: 200 });
   });
@@ -113,7 +119,7 @@ describe("the dispatch appendix", () => {
   const scope = scopeOf(classifyRefactorScope(FILE_LIST, JAVA, 0, NONE_GONE));
 
   it("names the Test Support Files a scope leaves out, as files the attempt may change", () => {
-    const appendix = reopenScopeDispatchAppendix(scope, PASS, reopenScopeSupportFiles(scope, FILE_LIST, []));
+    const appendix = reopenScopeDispatchAppendix(scope, PASS, testSupportFilesOf(FILE_LIST, frozenRedThenGreenEra(JAVA)));
     expect(appendix).toContain(
       "Test support files (yours to change: no run executes them, and a change to one is never an implementation change, ADR-0152):\n" +
         `- \`${FIXTURE}\``,
@@ -132,6 +138,13 @@ describe("a scoped reopening of a Task that declares a Test Support File, throug
   const files = [ORDER, FIXTURES, ORDER_TEST] as const;
   const state = (): TaskGraph => reopeningGraph([implemented("T1", files), implemented("T2", PAY_FILES)], { verification_manifest: manifest });
 
+  /** The files the dispatch of `task` lists as Test Support Files, one bullet a line; undefined when it has no such section. */
+  const supportSection = (task: Task, graph: TaskGraph): string | undefined => {
+    const derivation = deriveTaskImplementationDispatch(task, graph);
+    if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
+    return derivation.dispatch.promptAppendix?.split(/^Test support files \(yours to change.*\n/mu)[1];
+  };
+
   it.each<[string, Readonly<Record<string, unknown>>]>([
     ["tests-only", { testFiles: [ORDER_TEST], implementationFiles: [ORDER], reopening: 0 }],
     ["refactor", { needs: "refactor", implementationFiles: [ORDER], testFiles: [ORDER_TEST], reopening: 0 }],
@@ -140,11 +153,44 @@ describe("a scoped reopening of a Task that declares a Test Support File, throug
     const reopened = committed(state());
     const t1 = byId(reopened, "T1");
     expect(t1.reopen_scope).toEqual(expected);
-    const derivation = deriveTaskImplementationDispatch(t1, undefined);
-    if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
-    expect(derivation.dispatch.promptAppendix).toContain(`Test support files (yours to change`);
-    expect(derivation.dispatch.promptAppendix?.split("Test support files")[1]).toContain(`\`${FIXTURES}\``);
+    expect(supportSection(t1, reopened)).toBe(`- \`${FIXTURES}\``);
     expectScopedRoundTrip(reopened);
+  });
+
+  it.each(["tests", "refactor"])("the surfaces that offer a %s dispatch name the fixture: the implementation window and the rendered brief (loom#392)", (needs) => {
+    const { committed } = reopeningOperations(reopenRequest(needs, ["T1"], "r"));
+    const reopened = committed(state());
+    const listed = `Test support files (yours to change: no run executes them, and a change to one is never an implementation change, ADR-0152):\n- \`${FIXTURES}\``;
+
+    const window = classifyImplementationWindow(reopened, noAgentsNow(), [], SPAWN_WIDTH["claude-code"]);
+    if (window.kind !== "window" || window.recovery.kind !== "spawn-wave-implementation") throw new Error(`expected an offer, got ${JSON.stringify(window)}`);
+    expect(window.recovery.dispatches.map(({ taskId }) => taskId)).toEqual(["T1"]);
+    expect(window.recovery.dispatches[0].promptAppendix).toContain(listed);
+
+    const root = canonicalTempDir("loom-reopened-support-");
+    try {
+      const graphPath = join(root, ".claude", "state", "active_task_graph.json");
+      mkdirSync(dirname(graphPath), { recursive: true });
+      writeFileSync(graphPath, JSON.stringify(reopened));
+      const brief = renderTaskImplementationBrief(graphPath, LOOM_PACKAGE_ROOT, { taskId: "T1", operatorNotes: [] });
+      expect(brief.ok ? brief.value.prompt : brief.error).toContain(listed);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves a fixture the Task deletes out of the dispatch: there is nothing in it to change (loom#392)", () => {
+    const { committed } = reopeningOperations(reopenRequest("refactor", ["T1"], "r"));
+    const builders = "src/fixtures/builders.ts";
+    const deleting = (deleted_files: readonly [string, ...string[]]): TaskGraph => committed(reopeningGraph(
+      [{ ...implemented("T1", [...files, builders]), deleted_files }, implemented("T2", PAY_FILES)], { verification_manifest: manifest },
+    ));
+    const one = deleting([FIXTURES]);
+    expect(supportSection(byId(one, "T1"), one)).toBe(`- \`${builders}\``);
+    expectScopedRoundTrip(one);
+    const both = deleting([FIXTURES, builders]);
+    expect(supportSection(byId(both, "T1"), both)).toBeUndefined();
+    expectScopedRoundTrip(both);
   });
 
   it("refuses a stored scope that lists the fixture as an implementation file", () => {

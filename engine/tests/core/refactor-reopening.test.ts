@@ -183,7 +183,8 @@ describe("reopenImplementedTasks --needs refactor", () => {
   });
 
   it("tells the dispatched implementer the green-first order, both file lists and that no red is owed", () => {
-    const derivation = deriveTaskImplementationDispatch(byId(committed(graph()), "T1"), undefined);
+    const state = committed(graph());
+    const derivation = deriveTaskImplementationDispatch(byId(state, "T1"), state);
     if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
     const appendix = derivation.dispatch.promptAppendix ?? "";
     expect(appendix).toContain("## Refactor reopening (BINDING, ADR-0151)");
@@ -671,7 +672,7 @@ describe("rescopePendingReopening --needs refactor: the recovery for a pending f
     expect(outcome.graph.reopening_rescope_history).toEqual([outcome.audit]);
     expectLoads(outcome.graph);
 
-    const derivation = deriveTaskImplementationDispatch(t1, undefined);
+    const derivation = deriveTaskImplementationDispatch(t1, outcome.graph);
     if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
     expect(derivation.dispatch.kind).toBe("retry-implementation");
     expect(derivation.dispatch.promptAppendix).toContain("## Refactor reopening (BINDING, ADR-0151)");
@@ -752,7 +753,7 @@ describe("rescopePendingReopening after a scoped reopening's scope ended by esca
     expect(reopenScopeStanding(outcome.graph, restored)).toMatchObject({ kind: "in-force", reopening: 0 });
     expectLoads(outcome.graph);
 
-    const derivation = deriveTaskImplementationDispatch(restored, undefined);
+    const derivation = deriveTaskImplementationDispatch(restored, outcome.graph);
     if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
     expect(derivation.dispatch.promptAppendix).toContain("## Refactor reopening (BINDING, ADR-0151)");
 

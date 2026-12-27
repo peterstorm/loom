@@ -121,7 +121,7 @@ const task = (overrides: Partial<Parameters<typeof taskFixture>[0]> = {}): Task 
 });
 
 const dispatchFor = (value: Task): WaveImplementationDispatch => {
-  const derivation = deriveTaskImplementationDispatch(value, undefined);
+  const derivation = deriveTaskImplementationDispatch(value, {});
   if (derivation.kind !== "dispatch") throw new Error(`fixture Task must be owed a dispatch, got ${derivation.kind}`);
   return derivation.dispatch;
 };

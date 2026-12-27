@@ -1,6 +1,6 @@
 /**
- * Cross-platform file locking
- * Uses rename-based dir locking (atomic on all platforms):
+ * POSIX file locking between processes (win32 is refused, loom#410)
+ * Uses rename-based dir locking (atomic on POSIX):
  * - BIRTH is atomic: the pid file is staged in a private temp dir and
  *   renameSync'd onto the lock path, so no contender can ever observe a
  *   pid-less live lock (the old mkdir-then-write window read as "stale").
@@ -326,17 +326,38 @@ function attemptLock(lockDir: string): LockAttempt<void> {
 
 const lockFileIdentity = (lockFile: string): LockIdentity => ({ kind: "lock-file", path: lockFile });
 
+/** A lock asked for on a platform whose rename cannot tell a held lock from a refused one: thrown before anything is created. */
+export class LockPlatformUnsupportedError extends Error {
+  override readonly name = "LockPlatformUnsupportedError";
+
+  constructor(readonly platform: NodeJS.Platform) {
+    super(`Loom orchestration requires POSIX directory-rename locks; platform ${platform} is unsupported`);
+  }
+}
+
+/**
+ * Refuse win32, where a rename onto a held lock directory fails with the
+ * `EPERM` a real permission failure has, so a wait could not start (loom#410).
+ * The CLI and the Pi extension refuse it at their start already.
+ */
+function assertLockPlatformSupported(): void {
+  if (process.platform === "win32") throw new LockPlatformUnsupportedError(process.platform);
+}
+
 /**
  * Acquire the lock, waiting while it changes hands (ADR-0155); `policy` is
- * the production one unless a test needs a faster give-up.
+ * the production one unless a test needs a faster give-up. Async, so a refusal
+ * of the platform rejects as every other failure does.
  */
-export function acquireLock(lockFile: string, policy: LockWaitPolicy = LOCK_WAIT_POLICY): Promise<void> {
+export async function acquireLock(lockFile: string, policy: LockWaitPolicy = LOCK_WAIT_POLICY): Promise<void> {
+  assertLockPlatformSupported();
   const lockDir = `${lockFile}.lock`;
   return waitForLock(lockFileIdentity(lockFile), () => attemptLock(lockDir), policy);
 }
 
 /** Acquire the same cross-process lock for a synchronous shell boundary. */
 export function acquireLockSync(lockFile: string, policy: LockWaitPolicy = LOCK_WAIT_POLICY): void {
+  assertLockPlatformSupported();
   const lockDir = `${lockFile}.lock`;
   waitForLockSync(lockFileIdentity(lockFile), () => attemptLock(lockDir), policy);
 }

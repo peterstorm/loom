@@ -79,6 +79,7 @@ import { SUBAGENT_DIR } from "../../src/config";
 import type { ImplementationAuthorityObservation } from "../../src/implementation-attempt-sidecar";
 import { recordedTaskGraphPath } from "../fixtures/claude-implementation-attempt";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { classifiedFiles } from "../fixtures/classified-files";
 import { declaredDeletionRoots } from "../fixtures/declared-deletion-roots";
 import { manifestedGraphFixture } from "../fixtures/task-lifecycle";
 import {
@@ -674,7 +675,7 @@ const RULES: ReadonlyMap<RuleDocument, string> = new Map(RULE_DOCUMENTS.map((nam
   [name, readFileSync(join(LOOM_PACKAGE_ROOT, "rules", name), "utf8")] as const));
 
 function briefInput(graph: TaskGraph, task: Task, overrides: Partial<ImplementationBriefInput> = {}): ImplementationBriefInput {
-  const derivation = deriveTaskImplementationDispatch(task, undefined);
+  const derivation = deriveTaskImplementationDispatch(task, graph);
   if (derivation.kind !== "dispatch") throw new Error(`fixture Task must be owed a dispatch, got ${derivation.kind}`);
   return {
     template: TEMPLATE,
@@ -928,10 +929,7 @@ describe("the implementation brief states I6 up front and names the repair on re
       expect(() => readFileSync(join(repository, FILES[1]))).toThrow(/ENOENT/);
       expect(readFileSync(join(repository, EARLIER), "utf8")).toBe("earlier wave\n");
       // The brief built from that read never names the kept file in its command, and tells the agent to show red by a test.
-      const remedy = redThenGreenRemedy(task, {
-        testFiles: [LEDGER_TEST], deletedTestFiles: [], testSupportFiles: [], implementationFiles: [...FILES, EARLIER],
-        createdImplementationFiles: [FILES[1]],
-      }, ["proof:red-then-green-unproven:red-missing"], { repositoryRoot: repository, roster: [task], restoreSource: source }).join("\n");
+      const remedy = redThenGreenRemedy(task, classifiedFiles([LEDGER_TEST, ...FILES, EARLIER], { created: [FILES[1]] }), ["proof:red-then-green-unproven:red-missing"], { repositoryRoot: repository, roster: [task], restoreSource: source }).join("\n");
       expect(remedy).toContain(baselineRestoreCommand(repairOf(start), repository));
       expect(remedy).toContain(`\`${EARLIER}\` (your proof baseline records it, but \`${start}\` does not hold it)`);
       expect(remedy).toContain("add a test that fails against its current bytes");

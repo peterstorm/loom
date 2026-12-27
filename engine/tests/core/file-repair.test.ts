@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fileOwners, repairByAddedTask, repairInWave } from "../../src/core/file-repair";
 import { problemReportRecovery } from "../../src/core/problem-report-state";
 import type { Task, TaskGraph } from "../../src/types";
+import { implementationEscalatedLineage } from "../fixtures/implementation-escalation";
 import { recordOf, reportOf } from "../fixtures/problem-report";
 import { completedWaveGateFixture, protectedGraphFixture, satisfiedProof, taskFixture } from "../fixtures/task-lifecycle";
 
@@ -36,6 +37,16 @@ describe("repairInWave", () => {
   it("says the brief waits when the owner is not dispatched now", () => {
     expect(repairInWave({ ...graph(), executing_tasks: ["T3"] }, 2, "src/owed.ts")).toBe(
       "T3 lists the file and has no dispatch owed now; once status owes it: helper orchestration brief --task T3 --note '<what to change in src/owed.ts>'");
+  });
+
+  it("says the brief waits when the owner's lineage escalated: only a remediation makes status owe it a dispatch", () => {
+    const { retry, escalation } = implementationEscalatedLineage();
+    const escalated: Task = {
+      ...task("T1", 2, "pending", "src/owed.ts"),
+      implementation_attempt_history: [retry, escalation], implementation_retry_protocol: 2, implementation_retry_history_start: 0,
+    };
+    expect(repairInWave({ ...graph(), tasks: [escalated] }, 2, "src/owed.ts")).toBe(
+      "T1 lists the file and has no dispatch owed now; once status owes it: helper orchestration brief --task T1 --note '<what to change in src/owed.ts>'");
   });
 
   it("is none for a file only another Wave lists, or a completed Task", () => {

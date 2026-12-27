@@ -26,6 +26,18 @@ describe("the I6 brief section over Test Support Files", () => {
     expect(prompt).toContain("writing a test file, or a test support file listed below, never does.");
   });
 
+  it("leaves a fixture the Task deletes out of the files to change freely, and the section out when it deletes them all (loom#392)", () => {
+    const ROWS = "test/fixtures/ledger-totals.ts";
+    const deleting = (deleted_files: readonly [string, ...string[]]): string =>
+      renderI6Brief(i6PlanTask("T1", 1, [IMPL, FIXTURE, ROWS, TEST], { deleted_files }), {
+        verificationManifest: operatorManifest({ schemaVersion: 2, testSupportRoots: ["test/fixtures"] }),
+      });
+    const one = deleting([FIXTURE]);
+    expect(sectionAfter(one, SUPPORT_HEADING).split("\n").slice(1)).toEqual([`- ${ROWS}`]);
+    expect(one).toContain(`${FIXTURE} — delete this file`);
+    expect(deleting([FIXTURE, ROWS])).not.toContain(SUPPORT_HEADING);
+  });
+
   it("names no support section, and keeps the fixture an implementation file, under a classification with no root", () => {
     const prompt = renderI6Brief(i6PlanTask("T1", 1, [IMPL, FIXTURE, TEST]), { verificationManifest: i6RunnerManifest() });
     expect(prompt).not.toContain(SUPPORT_HEADING);
