@@ -77,8 +77,7 @@ describe("coverage settlement", () => {
     expect(JSON.parse(run.stdout())).toMatchObject({ runStatus: "incomplete", incompleteReason: null });
     const refused = await run.invoke(["publish"]);
     expect(refused.ok).toBe(false);
-    expect(refused.error).toContain("1 deferred unit(s) name no cause");
-    expect(refused.error).toContain(unitIdFor(0));
+    expect(refused.error).toContain(`publish refused:\n  - coverage ledger holds deferred units that name no cause: ${unitIdFor(0)} — record each one's cause with \`defer --unit`);
     expect((await run.invoke(["defer", "--unit", unitIdFor(0), "--cause", "critic_budget_exhausted", "--reason", "re-caused"])).error).toBeNull();
     expect(readLedger(run.out)[0]).toMatchObject({ status: "deferred", deferral_cause: "critic_budget_exhausted" });
     const published = await run.invoke(["publish"]);
@@ -202,7 +201,7 @@ describe("merge-critic", () => {
     expect(run.stdout()).toContain("confirmed 1 exclusion(s)");
     expect((await run.invoke(["publish"])).error).toBeNull();
     expect(readFileSync(join(run.out, "REPORT.md"), "utf8"))
-      .toContain(`Units never hunted:\n\n- \`${unitIdFor(0)}\` (not_applicable, confirmed by the critic of wave 1): no browser surface`);
+      .toContain(`Units without a hunt result:\n\n- \`${unitIdFor(0)}\` (not_applicable, confirmed by the critic of wave 1): no browser surface`);
   });
 
   it("refuses a malformed critic document, naming the field", async () => {

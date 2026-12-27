@@ -47,7 +47,7 @@ import {
   positiveIntegerSchema,
   type WireViolation,
 } from "./security-audit-contract";
-import { catalogAgentOfOwner, coverageBlockers, type CoverageLedger } from "./security-coverage";
+import { catalogAgentOfOwner, type CoverageLedger } from "./security-coverage";
 import {
   sortByFingerprint,
   type ConfirmedFinding,
@@ -277,15 +277,15 @@ const toRejected = (finding: ConfirmedFinding, verdict: VerificationVerdict): Re
   reason: verdict.reason,
 });
 
-/** The full decision about a run: findings and blockers come from ONE
+/** The full decision about a run's claims: findings and blockers come from ONE
  *  computation, so they cannot disagree. */
 export type RunAdjudication = Readonly<{
   adjudication: Adjudication;
   /** The document `publish` writes: adjudicated records plus untouched passthroughs. */
   findings: readonly SecurityFinding[];
-  /** Blocking reasons that prevent publication. Empty means the run may publish
-   *  what it has. */
-  blockers: readonly string[];
+  /** Why confirmed claims keep the run from publishing. What its coverage adds,
+   *  and what a published run makes of both, is `reportRun`'s. */
+  claimBlockers: readonly string[];
 }>;
 
 /** Why a confirmed claim failed to earn a ballot, in the words the operator reads
@@ -331,10 +331,9 @@ export function huntingProfiles(ledger: CoverageLedger): DomainResult<readonly L
 }
 
 /**
- * Adjudicate a run ONCE, from its own records. The two facts INV-S3 rests on —
- * which profiles hunted and whether coverage settled — are derived HERE from the
- * ledger, not handed in by a caller, so the independence rule and its
- * fail-closed refusal live in one tested place.
+ * Adjudicate a run ONCE, from its own records. The fact INV-S3 rests on — which
+ * profiles hunted — is derived HERE from the ledger, not handed in by a caller,
+ * so the independence rule and its fail-closed refusal live in one tested place.
  */
 export function adjudicateRun(
   input: Readonly<{ ledger: CoverageLedger; findings: readonly SecurityFinding[]; verdicts: readonly VerificationVerdict[] }>,
@@ -342,12 +341,11 @@ export function adjudicateRun(
   const huntProfiles = huntingProfiles(input.ledger);
   if (!huntProfiles.ok) return huntProfiles;
   const adjudication = adjudicateCandidates({ findings: input.findings, verdicts: input.verdicts, huntProfiles: huntProfiles.value });
-  const blockers = [...adjudication.gaps.map(blockerFor), ...coverageBlockers(input.ledger)];
   const passthrough = input.findings.filter((finding) => finding.verdict !== "confirmed");
   return success({
     adjudication,
     findings: sortByFingerprint([...adjudication.confirmed, ...adjudication.demoted, ...adjudication.rejected, ...passthrough]),
-    blockers,
+    claimBlockers: adjudication.gaps.map(blockerFor),
   });
 }
 

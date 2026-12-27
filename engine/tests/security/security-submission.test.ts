@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 import { assignUnits, mergeCritic, parseCoverageSeeds, parseHunterResult, unitsOfFingerprint, type CoverageLedger, type HunterResult } from "../../src/core/security-coverage";
 import type { SecurityFinding } from "../../src/core/security-findings";
 import { admitSubmission } from "../../src/core/security-submission";
-import { HUNTER_AGENT, HUNTER_ENVELOPE, aConfirmedFinding, aNeedsValidationFinding, aRejectedFinding, aUnitResult, nSeeds, ok } from "./fixtures";
+import { HUNTER_AGENT, HUNTER_ENVELOPE, aConfirmedFinding, aCriticResult, aNeedsValidationFinding, aRejectedFinding, aUnitResult, nSeeds, ok } from "./fixtures";
 
 const SQLI = aConfirmedFinding().fingerprint;
 const LEAD = aNeedsValidationFinding().fingerprint;
@@ -70,9 +70,7 @@ describe("INV-B2: a filed record belongs to a unit", () => {
     const filed = ok(admitSubmission(run, result([candidate(run, 0, [SQLI])], [aConfirmedFinding()])));
     expect(ok(admitSubmission(filed, result([], [aConfirmedFinding()]))).findings).toEqual(filed.findings);
     const id = run.ledger[0]!.coverage_id;
-    const reassigned = ok(mergeCritic(filed.ledger,
-      { missingUnits: [], reassignIds: [id], confirmedExclusions: [], resolvedPriorLeads: [], stop: false },
-      { wave: 1, reassignmentReasons: { [id]: "walk it again" } }));
+    const reassigned = ok(mergeCritic(filed.ledger, aCriticResult({ reassignIds: [id] }), { wave: 1, reassignmentReasons: { [id]: "walk it again" } }));
     expect(admitSubmission({ ...filed, ledger: reassigned.ledger }, result([], [aConfirmedFinding()])).ok).toBe(true);
   });
 
@@ -108,7 +106,7 @@ describe("an absorbed record is cited as the one the run keeps", () => {
     const first = ok(admitSubmission(run, result([candidate(run, 0, [SQLI])], [aConfirmedFinding()])));
     const second = ok(admitSubmission(first, result([candidate(run, 1, [twin.fingerprint])], [twin])));
     expect(second.ledger[1]!.result_fingerprints).toEqual([SQLI]);
-    // Cited only by its own fingerprint's keeper: still no orphan.
+    // This submit cites neither record, but the one the twin is absorbed into has its unit.
     expect(mismatches(first, result([covered(run, 1)], [twin]))).toEqual([]);
   });
 });

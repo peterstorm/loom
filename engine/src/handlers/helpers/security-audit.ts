@@ -86,8 +86,6 @@ import {
   HUNTER_RESULT_KIND,
   admitArtifactNonce,
   assignUnits,
-  coverageComplete,
-  coverageSettled,
   deferPlannedUnits,
   deferUnit,
   mergeCritic,
@@ -95,8 +93,6 @@ import {
   parseCriticResult,
   parseHunterResult,
   parseLedger,
-  reportedRunStatus,
-  runStatusOf,
   summarizeCoverage,
   type CoverageLedger,
   type UnattributedDeferrals,
@@ -104,6 +100,7 @@ import {
 } from "../../core/security-coverage";
 import { parseSecurityFindings, type Absorption, type SecurityFinding } from "../../core/security-findings";
 import { adjudicateRun } from "../../core/security-adjudication";
+import { reportRun, type PublicationStanding, type RunReport } from "../../core/security-run-report";
 import {
   importVerificationResult,
   planVerificationStart,
@@ -371,12 +368,12 @@ function openRun(store: Store, operation: SecurityAuditOperation): DomainResult<
   const run = readRun(store);
   if (!run.ok) return run;
   return run.value.published
-    ? failure(
-      `run ${run.value.runId} in ${store.out} is published — \`${operation}\` would change a run whose records are already committed. ` +
-        "A published run is not re-opened; start a new run with `start --force`.",
-    )
+    ? failure(`run ${run.value.runId} in ${store.out} is published — \`${operation}\` would change a run whose records are already committed. ${NOT_REOPENED}`)
     : run;
 }
+
+/** The way forward from a published run, wherever an operation refuses one. */
+const NOT_REOPENED = "A published run is not re-opened; start a new run with `start --force`.";
 
 // --- Flags ---
 
@@ -496,7 +493,7 @@ function runStart(store: Store, args: readonly string[], stdin: string): DomainR
     budget,
     sourceRef: revision.value,
   }, payload, ledger);
-  if (!derived.ok) return failure(unattributedRefusal("start", derived.error));
+  if (!derived.ok) return failure(unattributedRefusal(derived.error));
   const started = derived.value;
   const selfCheck = parseSecurityRunMetadata(started.metadata);
   if (!selfCheck.ok) return failure(`run metadata is malformed —\n${describeAuditRefusal(selfCheck.error)}`);
@@ -866,11 +863,12 @@ async function runVerify(store: Store, args: readonly string[], stdin: string): 
   return success(`imported ${imported.value.added} bound verdict(s) from ${source.value.registration.runId}; run now holds ${imported.value.verdicts.length}`);
 }
 
-type Adjudicated = Readonly<{ findings: readonly SecurityFinding[]; blockers: readonly string[] }>;
+type Adjudicated = Readonly<{ findings: readonly SecurityFinding[]; report: RunReport }>;
 
 /**
- * Adjudicate one snapshot. One call site, so `findings`, `publish` and
- * `status` cannot disagree about what the ballots mean.
+ * Adjudicate one snapshot, and say what the run reports of itself. One call
+ * site, so `findings`, `publish` and `status` cannot disagree about what the
+ * ballots mean, or about what an open and a published run are held to.
  *
  * `verdicts.json` is a CACHE (ADR-0067, amended): before any ballot is
  * counted, every verification run it names is re-proven — registered under
@@ -891,8 +889,25 @@ async function adjudicate(snapshot: AuditSnapshot): Promise<DomainResult<Adjudic
         "the run cannot prove verifier independence",
     );
   }
-  return success({ findings: decision.value.findings, blockers: [...cache.blockers, ...decision.value.blockers] });
+  return success({
+    findings: decision.value.findings,
+    report: reportRun(snapshot.run, snapshot.ledger, [...cache.blockers, ...decision.value.claimBlockers]),
+  });
 }
+
+/** Publication as both JSON documents carry it: each list is empty for the run
+ *  it does not describe. */
+const publicationFields = (publication: PublicationStanding) => ({
+  publicationBlockers: publication.state === "open" ? publication.blockers : [],
+  publicationDisclosures: publication.state === "published" ? publication.disclosures : [],
+});
+
+/** What the `findings` prose adds below the report. */
+const publicationSection = ({ publicationBlockers, publicationDisclosures }: ReturnType<typeof publicationFields>): readonly string[] =>
+  [
+    { heading: "## Publication blockers", lines: publicationBlockers },
+    { heading: "## Not supported by the run's records today", lines: publicationDisclosures },
+  ].flatMap(({ heading, lines }) => (lines.length === 0 ? [] : [heading, ...lines.map((line) => `- ${line}`)]));
 
 async function runFindings(store: Store, args: readonly string[]): Promise<DomainResult<string, string>> {
   const flags = parseFlags(args, ["--out", "--json"]);
@@ -903,45 +918,51 @@ async function runFindings(store: Store, args: readonly string[]): Promise<Domai
   if (!snapshot.ok) return snapshot;
   const adjudicated = await adjudicate(snapshot.value);
   if (!adjudicated.ok) return adjudicated;
+  const { findings, report } = adjudicated.value;
+  const standing = publicationFields(report.publication);
 
   if (hasFlag(args, "--json")) {
     // The JSON channel carries the refusal too: a bare array cannot distinguish
     // "no candidates" from "every confirmed claim is unverified", and the
     // second is the fact a machine caller most needs.
-    return success(json({ findings: adjudicated.value.findings, publicationBlockers: adjudicated.value.blockers }));
+    return success(json({ findings, ...standing }));
   }
   const publication = derivePublication({
-    metadata: snapshot.value.run,
+    metadata: { ...snapshot.value.run, ...report.status },
     ledger: snapshot.value.ledger,
-    findings: adjudicated.value.findings,
+    findings,
     locator: store.out,
     commands: LOOM_COMMANDS,
   });
   if (!publication.ok) return failure(`the run's disposition cannot be derived — ${publication.error.message}`);
-  return success([
-    publication.value.documents["REPORT.md"],
-    ...(adjudicated.value.blockers.length === 0 ? [] : [
-      "## Publication blockers",
-      ...adjudicated.value.blockers.map((blocker) => `- ${blocker}`),
-    ]),
-  ].join("\n"));
+  return success([publication.value.documents["REPORT.md"], ...publicationSection(standing)].join("\n"));
+}
+
+/** Why `publish` refuses a run, or null when nothing holds it back. A published
+ *  run is told what its records no longer support, never to repair it: every
+ *  operation that could would refuse. */
+function publishRefusal(runId: string, publication: PublicationStanding): string | null {
+  const refused = (heading: string, lines: readonly string[]): string => [heading, ...lines.map((line) => `  - ${line}`)].join("\n");
+  if (publication.state === "open") {
+    return publication.blockers.length === 0 ? null : refused("publish refused:", publication.blockers);
+  }
+  return publication.disclosures.length === 0
+    ? null
+    : refused(`publish refused: run ${runId} is already published. ${NOT_REOPENED} Its committed records stand, but cannot be published again:`, publication.disclosures);
 }
 
 /**
  * A deferral that names no cause (a ledger written before causes were typed,
  * or a seed that gives prose only, ADR-0131) leaves settled coverage without an
- * incomplete reason, and none is inferred: `publish` and `start` refuse, naming
- * each such unit. `publish` says to record its cause with `defer`; `start` says
- * to seed the cause among the unit's `unresolved` facts.
+ * incomplete reason, and none is inferred: `start` refuses, naming each such
+ * unit, and says to seed the cause among its `unresolved` facts. On a stored
+ * ledger it is a publication blocker of the core's (`publicationGaps`).
  */
-function unattributedRefusal(command: "start" | "publish", { coverageIds }: UnattributedDeferrals): string {
-  const remedy = command === "publish"
-    ? "Record each one's cause with `security-audit defer --unit <id> --cause <token> --reason <text>`"
-    : "Seed each one with its cause among its `unresolved` facts";
+function unattributedRefusal({ coverageIds }: UnattributedDeferrals): string {
   return [
-    `${command} refused: ${coverageIds.length} deferred unit(s) name no cause, so the run has no incomplete reason:`,
+    `start refused: ${coverageIds.length} deferred unit(s) name no cause, so the run has no incomplete reason:`,
     ...coverageIds.map((unit) => `  - ${unit}`),
-    `${remedy}; the tokens are ${SECURITY_INCOMPLETE_REASONS.join(", ")}.`,
+    `Seed each one with its cause among its \`unresolved\` facts; the tokens are ${SECURITY_INCOMPLETE_REASONS.join(", ")}.`,
   ].join("\n");
 }
 
@@ -952,16 +973,15 @@ async function runPublish(store: Store, args: readonly string[]): Promise<Domain
   if (!snapshot.ok) return snapshot;
   const adjudicated = await adjudicate(snapshot.value);
   if (!adjudicated.ok) return adjudicated;
-  if (adjudicated.value.blockers.length > 0) {
-    return failure(["publish refused:", ...adjudicated.value.blockers.map((blocker) => `  - ${blocker}`)].join("\n"));
-  }
-
-  // One derivation from the ledger, and no invented reason: `runStatusOf` owns
-  // both fields (`start` and `status` read the same function).
   const { run, ledger } = snapshot.value;
-  const status = runStatusOf(ledger);
-  if (!status.ok) return failure(unattributedRefusal("publish", status.error));
-  const metadata: SecurityRunMetadata = { ...run, ...status.value, published: true };
+  const { report } = adjudicated.value;
+  const refusal = publishRefusal(run.runId, report.publication);
+  if (refusal !== null) return failure(refusal);
+
+  // The status committed is the one `status` reports, never a second derivation.
+  // An open run without a blocker has one to commit: it settled, and every
+  // deferral names its cause.
+  const metadata: SecurityRunMetadata = { ...run, ...report.status, published: true };
   // Parse what we are about to write. Every reader parses these records, so a
   // publish that wrote bytes its own reader refuses would report success a step
   // before the failure.
@@ -973,7 +993,6 @@ async function runPublish(store: Store, args: readonly string[]): Promise<Domain
   // rather than published with the handoff reduced to an error sentence.
   const publication = derivePublication({ metadata, ledger, findings: records.value, locator: store.out, commands: LOOM_COMMANDS });
   if (!publication.ok) return failure(`publish refused: the run's disposition cannot be derived — ${publication.error.message}`);
-  const complete = status.value.runStatus === "complete";
   // Commit order: prose, then records, then `run.json` LAST. The `published`
   // flag is the commit point, so a write that fails part-way leaves the run
   // visibly unpublished rather than half-published.
@@ -988,8 +1007,8 @@ async function runPublish(store: Store, args: readonly string[]): Promise<Domain
   return success([
     `published ${records.value.length} record(s) to ${store.out}`,
     `confirmed ${confirmed}; needs_validation ${leads}`,
-    `coverage ${complete ? "complete" : `incomplete (${status.value.incompleteReason})`}`,
-    ...(complete ? [] : ["", "An incomplete run reports its gaps; it never claims coverage it did not reach."]),
+    `coverage ${report.complete ? "complete" : `incomplete (${report.status.incompleteReason})`}`,
+    ...(report.complete ? [] : ["", "An incomplete run reports its gaps; it never claims coverage it did not reach."]),
   ].join("\n"));
 }
 
@@ -1073,29 +1092,26 @@ async function verificationStatus(snapshot: AuditSnapshot): Promise<DomainResult
 }
 
 /** The status document: one projection of the snapshot and its adjudication, so
- *  the JSON and the prose cannot describe different runs. An open run's status is
- *  DERIVED from the ledger (`reportedRunStatus`), because `run.json`'s copy is
- *  only as current as the `start` that wrote it. A published run is closed, so
- *  its status is the one `publish` committed: a rule added since (ADR-0203) does
- *  not reopen it. */
+ *  the JSON and the prose cannot describe different runs. What an open and a
+ *  published run report of themselves is the core's (`reportRun`). */
 function statusDocument(snapshot: AuditSnapshot, adjudicated: Adjudicated, verification: VerificationStatus) {
   const { run, ledger } = snapshot;
+  const { report } = adjudicated;
   const summary = summarizeCoverage(ledger);
-  const status = run.published ? run : reportedRunStatus(ledger);
   const count = (verdict: SecurityFinding["verdict"]): number =>
     adjudicated.findings.filter((finding) => finding.verdict === verdict).length;
   return {
     runId: run.runId,
     profile: run.profile,
     source: run.sourceRef,
-    runStatus: status.runStatus,
-    incompleteReason: status.incompleteReason,
+    runStatus: report.status.runStatus,
+    incompleteReason: report.status.incompleteReason,
     lanes: run.selectedCompanions,
     coverage: {
       total: summary.total,
       byStatus: summary.byStatus,
-      settled: coverageSettled(ledger),
-      complete: coverageComplete(ledger),
+      settled: report.settled,
+      complete: report.complete,
     },
     findings: {
       records: snapshot.findings.length,
@@ -1104,10 +1120,20 @@ function statusDocument(snapshot: AuditSnapshot, adjudicated: Adjudicated, verif
       needsValidation: count("needs_validation"),
       rejected: count("rejected"),
     },
-    publicationBlockers: adjudicated.blockers,
+    ...publicationFields(report.publication),
     published: run.published,
     verification,
   };
+}
+
+/** Publication as the `status` prose prints it. */
+function publicationLines(publication: PublicationStanding): readonly string[] {
+  if (publication.state === "open") {
+    return publication.blockers.length === 0
+      ? ["publication: ready"]
+      : ["publication: blocked", ...publication.blockers.map((blocker) => `  - ${blocker}`)];
+  }
+  return ["publication: published", ...publication.disclosures.map((fact) => `  - ${fact}`)];
 }
 
 async function runStatus(store: Store, args: readonly string[]): Promise<DomainResult<string, string>> {
@@ -1131,9 +1157,7 @@ async function runStatus(store: Store, args: readonly string[]): Promise<DomainR
       .map(([name, count]) => `  ${name}: ${count}`),
     `findings: ${status.findings.records} record(s), ${status.findings.verdicts} verdict(s)`,
     `  confirmed ${status.findings.confirmed}; needs_validation ${status.findings.needsValidation}; rejected ${status.findings.rejected}`,
-    ...(status.publicationBlockers.length === 0
-      ? ["publication: ready"]
-      : ["publication: blocked", ...status.publicationBlockers.map((blocker) => `  - ${blocker}`)]),
+    ...publicationLines(adjudicated.value.report.publication),
     ...(status.verification === null ? [] : [
       ...status.verification.retiredRuns.map(({ run, reason }) => `verification run ${run} is retired: ${reason}`),
       `verification: ${status.verification.awaitingBallots} confirmed claim(s) await a bound ballot; start their verification run with`,

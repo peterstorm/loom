@@ -61,8 +61,10 @@ export type ReportInput = Readonly<{
 export type DetailInput = Pick<ReportInput, "metadata" | "findings">;
 
 /** Each boundary a unit that filed the fingerprint stands on, as the ledger's
- *  `unitsOfFingerprint` answers. `unmapped` when none did: `submit` refuses such
- *  a record, so only a run filed before it checked can print it (ADR-0203). */
+ *  `unitsOfFingerprint` answers. `unmapped` when none did. Only confirmed records
+ *  and leads are printed with a boundary, and `submit` refuses either without a
+ *  unit, so only a run filed before it checked prints `unmapped`. A `rejected`
+ *  record may have no unit; it is printed by fingerprint alone (ADR-0203). */
 const boundaryOf = (ledger: CoverageLedger, fingerprint: string): string =>
   [...new Set(unitsOfFingerprint(ledger, fingerprint).map((unit) => unit.boundary))].join(", ") || "unmapped";
 
@@ -100,10 +102,13 @@ const coverageTable = (ledger: CoverageLedger): string => {
 
 /** The incomplete-run notice. The token is upstream's closed vocabulary: the
  *  cause the first deferred unit recorded (ADR-0131). Each deferral's own
- *  cause and reason are listed under "Units never hunted". */
+ *  cause and reason are listed under "Units without a hunt result". An open run
+ *  may hold a deferral that names no cause yet; it is no less a partial pass. */
 const incompleteNotice = (metadata: SecurityRunMetadata): string => {
-  if (metadata.runStatus !== "incomplete" || metadata.incompleteReason === null) return "";
-  return `\n**Run status: incomplete — \`${metadata.incompleteReason}\`.** This is a partial pass: the units never hunted are listed below and are not evidence of coverage.\n`;
+  const reason = metadata.incompleteReason === null ? "a deferred unit names no cause" : `\`${metadata.incompleteReason}\``;
+  return metadata.runStatus === "incomplete"
+    ? `\n**Run status: incomplete — ${reason}.** This is a partial pass: the units without a hunt result are listed below and are not evidence of coverage.\n`
+    : "";
 };
 
 const confirmedTable = (confirmed: readonly ConfirmedFinding[], ledger: CoverageLedger): string =>
@@ -148,22 +153,30 @@ const needsValidationTable = (needsValidation: readonly NeedsValidationFinding[]
         ),
       ].join("\n");
 
-/** Why a unit was never hunted, as the report labels it, or null for one that
- *  was or still may be. An exclusion says whether a critic agreed with it. */
-const neverHuntedAs = (unit: CoverageUnit): string | null =>
+/** A deferral's label. One a critic had reassigned was hunted before it was
+ *  deferred, and its archived attempts say how often. */
+const deferredAs = ({ deferral_cause: cause, attempts }: Extract<CoverageUnit, Readonly<{ status: "deferred" }>>): string => {
+  const deferred = cause === undefined ? "deferred" : `deferred, \`${cause}\``;
+  return attempts.length === 0 ? deferred : `hunted in ${attempts.length} earlier ${attempts.length === 1 ? "attempt" : "attempts"}, then ${deferred}`;
+};
+
+/** Why a unit ended without a hunt result, as the report labels it, or null for
+ *  one that has a result or may still get one. An exclusion says whether a critic
+ *  agreed with it. */
+const withoutResultAs = (unit: CoverageUnit): string | null =>
   match(unit)
-    .with({ status: "deferred" }, ({ deferral_cause: cause }) => (cause === undefined ? "deferred" : `deferred, \`${cause}\``))
+    .with({ status: "deferred" }, deferredAs)
     .with({ status: "out_of_scope" }, () => "out_of_scope")
     .with({ status: "not_applicable" }, ({ exclusion_confirmed_wave: wave }) =>
       `not_applicable, ${wave === undefined ? "confirmed by no critic" : `confirmed by the critic of wave ${wave}`}`)
     .with({ status: P.union("planned", "in_progress", "covered", "candidate", "blocked") }, () => null)
     .exhaustive();
 
-const neverHuntedSection = (ledger: CoverageLedger): string =>
+const withoutResultSection = (ledger: CoverageLedger): string =>
   ledger.flatMap((unit) => {
-    const label = neverHuntedAs(unit);
+    const label = withoutResultAs(unit);
     return label === null ? [] : [`- \`${unit.coverage_id}\` (${label}): ${unit.unresolved.join("; ")}`];
-  }).join("\n") || "_None: every unit was hunted or still may be._";
+  }).join("\n") || "_None: every unit has a hunt result or may still get one._";
 
 /** The run's identifying header lines, ending on the incomplete-run notice. */
 const runHeader = (metadata: SecurityRunMetadata): readonly string[] => [
@@ -231,9 +244,9 @@ export function renderReport(input: ReportInput): string {
     "",
     `Final coverage critic: ${criticVerdict(input.criticStop)}.`,
     "",
-    "Units never hunted:",
+    "Units without a hunt result:",
     "",
-    neverHuntedSection(ledger),
+    withoutResultSection(ledger),
     "",
     rejectedNote(rejected),
     "",

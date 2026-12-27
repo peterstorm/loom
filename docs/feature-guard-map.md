@@ -1048,6 +1048,8 @@ killed" — both engine-observed.
     asked for by name, a submit's fingerprints and units are checked in both directions
     before anything is recorded (`security-submission.ts`), and a `not_applicable` cell
     stays open until the critic confirms it;
+  - **one projection of a run's standing** (`security-run-report.ts`): an open run is
+    told what blocks it and what to do; a published run is told facts only;
   - hunters run Read/Glob/Grep/Bash only, with **sandboxed** impact proof
     (`scripts/security-sandbox.sh`; the sandbox contract is typed in
     `security-sandbox.ts`): a receipt says the limits held, bound to the artifact by
@@ -1377,7 +1379,7 @@ roster-provability checks.
 - **About 1160 executed test files** (326k lines of TS under `engine/tests/`,
   fixtures and helpers included) — most under `engine/tests/`
   (by directory, about: core 480, handlers 240, pi 70, linter 45, orchestration 65,
-  utils 40, machine 35, acceptance 20, security 20, …)
+  utils 40, machine 35, acceptance 20, security 23, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker

@@ -186,21 +186,16 @@ describe("huntingProfiles", () => {
 });
 
 describe("adjudicateRun", () => {
-  it("names every reason a run may not publish, deriving hunt profile and settlement from the ledger", () => {
+  it("names every claim that keeps a run from publishing, deriving the hunt profile from the ledger", () => {
     const blockers = (ledger: CoverageLedger, verdicts: readonly VerificationVerdict[]) =>
-      ok(adjudicateRun({ ledger, findings: findings(["a:1"]), verdicts })).blockers;
+      ok(adjudicateRun({ ledger, findings: findings(["a:1"]), verdicts })).claimBlockers;
     expect(blockers(HUNTED, [])).toEqual(["confirmed claim a:1 has no verification verdict"]);
-    expect(blockers(ledgerOwnedBy(HUNTER_AGENT, false), ballots(wire("a:1")))).toEqual(["coverage ledger still has planned, in-progress or blocked units"]);
     expect(blockers(HUNTED_ON_THE_VERIFIER_PROFILE, ballots(wire("a:1")))).toEqual([
       "confirmed claim a:1 was verified only on the hunt profile refutation",
     ]);
     expect(blockers(HUNTED, ballots(wire("a:1")))).toEqual([]);
-    // Every blocker at once, the ledger's own after the claims' (ADR-0203).
-    const excluded = ok(seedCoverageUnit(aSeed({ status: "not_applicable", unresolved: ["no browser surface"] })));
-    expect(blockers([...HUNTED, excluded], [])).toEqual([
-      "confirmed claim a:1 has no verification verdict",
-      expect.stringContaining(`not_applicable units no critic confirmed: ${excluded.coverage_id}`),
-    ]);
+    // What the ledger itself holds back is `reportRun`'s (security-run-report.test.ts).
+    expect(blockers(ledgerOwnedBy(HUNTER_AGENT, false), ballots(wire("a:1")))).toEqual([]);
   });
 
   it("refuses rather than adjudicates when an owner cannot be placed", () => {

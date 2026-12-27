@@ -22,7 +22,10 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { isWireRecord } from "../../src/core/security-audit-contract";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { isWireRecord, parseWire } from "../../src/core/security-audit-contract";
+import { lensBlockSchema } from "../../src/core/security-lens-index";
 import {
   HUNTER_RESULT_KEYS,
   HUNTER_RESULT_KIND,
@@ -174,6 +177,19 @@ describe("the critic doc documents the wire `merge-critic` parses", () => {
     expect(accepted.stop).toBe(true);
     expect(parseCriticResult({ ...block, kind: "coverage-critic" }).ok).toBe(false);
     expect(parseCriticResult({ ...block, schemaVersion: 2 }).ok).toBe(false);
+  });
+});
+
+describe("every lens block a doc spells out is one a seed and a proposal may name (ADR-0203)", () => {
+  const ROOT = join(import.meta.dirname, "..", "..", "..");
+  /** `<LENS>.md#<class>`; one that opens with `<` is a placeholder, not an example. */
+  const EXAMPLE = /(?<![<A-Z0-9-])[A-Z][A-Z0-9-]*\.md#[A-Za-z0-9-]*/g;
+
+  it.each(["agents/security-critic-agent.md", "skills/security-audit/SKILL.md"])("%s", (doc) => {
+    const examples = readFileSync(join(ROOT, doc), "utf8").match(EXAMPLE) ?? [];
+    // One base entry and one companion section at least: a reworded doc must not pass by showing none.
+    expect(examples.length).toBeGreaterThanOrEqual(2);
+    expect(examples.map((block) => parseWire(lensBlockSchema, block))).toEqual(examples.map((value) => ({ ok: true, value })));
   });
 });
 

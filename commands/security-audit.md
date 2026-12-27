@@ -53,7 +53,9 @@ Pipe its JSON to `merge-critic`. If it lists `reassignIds` or
 `resolvedPriorLeads`, wrap it with `reassignmentReasons` and `priorLeadOwners`
 (doc, "Critic merge"). The critic's document has no field for a reassignment
 reason, so write each one from the unit's ledger record. A `not_applicable` unit
-it reassigns was never hunted and needs no reason.
+it reassigns was never hunted, so its reason is optional; one you give is kept on
+the unit beside the seeder's. Leave out an entry you have no reason for: a blank
+one is refused.
 
 A `not_applicable` unit blocks `publish` until the critic confirms it, so run the
 critic even when every other unit is settled.

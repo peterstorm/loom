@@ -14,6 +14,7 @@ import { parseSecurityFindings, type SecurityFinding } from "../../src/core/secu
 import {
   assignUnits,
   coverageSettled,
+  reportedRunStatus,
   deferPlannedUnits,
   mergeCritic,
   recordUnitResult,
@@ -182,7 +183,7 @@ describe("report derivation", () => {
       findings: [],
     });
     expect(report).toContain("Run status: incomplete");
-    expect(report).toContain("This is a partial pass: the units never hunted are listed below and are not evidence of coverage.");
+    expect(report).toContain("This is a partial pass: the units without a hunt result are listed below and are not evidence of coverage.");
     expect(report).toContain(deferReason);
     expect(report).toContain("deferred");
   });
@@ -196,7 +197,38 @@ describe("report derivation", () => {
     expect(recorded).not.toContain("inferred");
   });
 
-  it("lists every unit never hunted with who settled it, and counts the exclusions in the posture (ADR-0203)", () => {
+  it("still says a run is a partial pass while a deferred unit names no cause (ADR-0131)", () => {
+    const uncaused = [ok(seedCoverageUnit(aSeed({ status: "deferred", unresolved: ["the export endpoint was unreachable"] })))];
+    expect(reportOf({ metadata: { ...metadata, ...reportedRunStatus(uncaused) }, ledger: uncaused, findings: [] }))
+      .toContain("**Run status: incomplete — a deferred unit names no cause.** This is a partial pass:");
+    // A complete run has no such notice: its posture follows the header.
+    expect(reportOf({ metadata: aRunMetadata({ runStatus: "complete" }), ledger: ledger(), findings: [] }))
+      .toMatch(/\n- Selected lenses: [^\n]*\n\n## Security posture\n/);
+  });
+
+  it("says a deferred unit was hunted when a critic had sent it back, and how often", () => {
+    /** The run after one more hunt of its unit, reassigned again by a critic. */
+    const huntedAgain = (run: CoverageLedger, wave: number): CoverageLedger => {
+      const id = run[0]!.coverage_id;
+      const { ledger: inFlight, assigned } = ok(assignUnits(run, [{ coverageId: id, agentId: HUNTER }]));
+      const agentId = assigned[0]!.ownerId;
+      const settled = ok(recordUnitResult(inFlight, {
+        coverageId: id, wave, agentId, status: "covered", reviewedPaths: ["src/reports/export.ts"],
+        checks: [{ agent_id: agentId, reviewed_paths: ["src/reports/export.ts"], invariant: "tenant predicate present", method: "source", result: "present", artifact: null }],
+      }));
+      return ok(mergeCritic(settled, aCriticResult({ reassignIds: [id] }), { wave, reassignmentReasons: { [id]: "the sink was never read" } })).ledger;
+    };
+    const line = (run: CoverageLedger): string =>
+      reportOf({ metadata, ledger: ok(deferPlannedUnits(run, { cause: deferReason, reason: "out of budget" })), findings: [] })
+        .split("Units without a hunt result:\n\n")[1]!.split("\n")[0]!;
+    const once = huntedAgain(planned(), 1);
+    const id = once[0]!.coverage_id;
+    expect(line(planned())).toBe(`- \`${id}\` (deferred, \`${deferReason}\`): out of budget`);
+    expect(line(once)).toBe(`- \`${id}\` (hunted in 1 earlier attempt, then deferred, \`${deferReason}\`): out of budget`);
+    expect(line(huntedAgain(once, 2))).toBe(`- \`${id}\` (hunted in 2 earlier attempts, then deferred, \`${deferReason}\`): out of budget`);
+  });
+
+  it("lists every unit without a hunt result with who settled it, and counts the exclusions in the posture (ADR-0203)", () => {
     const [hunted] = ledger();
     const start = (subsystem: string, status: "not_applicable" | "out_of_scope" | "planned", reason: string) =>
       ok(seedCoverageUnit(aSeed({ refs: aRefs({ subsystem }), status, unresolved: status === "planned" ? [] : [reason] })));
@@ -207,7 +239,7 @@ describe("report derivation", () => {
     const confirmed = ok(mergeCritic([agreed], aCriticResult({ confirmedExclusions: [agreed.coverage_id] }), { wave: 3, reassignmentReasons: {} })).ledger;
     const report = reportOf({ metadata, ledger: [...confirmed, unasked, outside, waiting, hunted!], findings: [] });
     expect(report).toContain([
-      "Units never hunted:",
+      "Units without a hunt result:",
       "",
       `- \`${agreed.coverage_id}\` (not_applicable, confirmed by the critic of wave 3): no browser surface`,
       `- \`${unasked.coverage_id}\` (not_applicable, confirmed by no critic): no queue`,
@@ -218,7 +250,7 @@ describe("report derivation", () => {
     // An older deferral that recorded no cause is listed by its status alone.
     const uncaused = ok(seedCoverageUnit(aSeed({ status: "deferred", unresolved: ["out of time"] })));
     expect(reportOf({ metadata, ledger: [uncaused], findings: [] })).toContain(`(deferred): out of time`);
-    expect(reportOf({ metadata, ledger: ledger(), findings: [] })).toContain("Units never hunted:\n\n_None: every unit was hunted or still may be._");
+    expect(reportOf({ metadata, ledger: ledger(), findings: [] })).toContain("Units without a hunt result:\n\n_None: every unit has a hunt result or may still get one._");
   });
 
   it("prints a diff scope by its two commits", () => {

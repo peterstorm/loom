@@ -51,11 +51,21 @@ not be types. The written table is held to the vendored documents by a test.
 - **Exclusions.** A `not_applicable` unit holds `exclusion_confirmed_wave` once a critic confirmed it. Until then it
   awaits a decision, so the run is `in_progress` and `publish` names it. There are three ways on:
   - the critic lists it in `confirmedExclusions`, a required list of its document;
-  - the critic lists it in `reassignIds`, and it is planned and hunted. There is no attempt to archive, so it needs no
-    reason;
+  - the critic lists it in `reassignIds`, and it is planned and hunted. There is no attempt to archive, so its reason
+    is optional;
   - `defer --unit` records it as a gap with a cause, for a run with no budget left for the critic.
 
-  The report lists every `not_applicable` unit as never hunted, with its reason and the critic's answer.
+  In the last two the unit keeps a `former_exclusion`: what its seeder said, which critic had agreed, and why a critic
+  sent it to a hunter. A reassignment reason the ledger could record nowhere is refused, not dropped.
+
+  The report lists every unit that ended without a hunt result, with its reason: a `not_applicable` one with the
+  critic's answer, a deferred one with the number of earlier attempts that hunted it.
+- **Excluded blocks.** `start` and `merge-critic` refuse a new unit that excludes its own ordinary block. A stored
+  ledger is not held to this, and upstream does not check it either.
+- **Published runs** (`core/security-run-report.ts`). One projection decides what a run reports of itself, for
+  `status`, `findings` and `publish`. An open run is judged by its ledger and told what to do, also when the one thing
+  missing is a deferred unit's cause: `status` calls a run ready only if `publish` accepts its coverage. A published run reports
+  what it committed, and is told facts only, because every operation that could act on them refuses it.
 
 ## Consequences
 - **Stored ledgers still read.** `parseLedger` does not apply the lens index. What an old entry becomes:
@@ -63,8 +73,9 @@ not be types. The written table is held to the vendored documents by a test.
     proposal is refused.
   - A record no unit cites still prints `unmapped`. Filing it again is refused unless a unit of that submit cites it.
   - A `not_applicable` unit has no confirmation, so an open run is `in_progress` until one of the three ways above is
-    taken. A run that was already published keeps its records and its recorded status. Publishing it a second time is
-    refused.
+    taken. A run that was already published keeps its records and its recorded status, and says that nobody confirmed
+    the exclusion. Publishing it a second time is refused.
+  - A unit that excludes its own ordinary block keeps both entries, and is hunted under that block.
 - A result that only files findings is refused, unless a unit already cites them. A late finding needs its unit
   reassigned and hunted again.
 - A critic's document without `confirmedExclusions` is refused. An empty list says that it confirmed none.
