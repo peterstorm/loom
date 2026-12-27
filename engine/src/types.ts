@@ -42,6 +42,7 @@ import type { Reshape } from "./core/type-reshapes";
 import type { AdvisoryDisposition } from "./core/advisory-disposition-shape";
 import type { ProblemReportAnswer, ProblemReportHandover, ProblemReportRecord } from "./core/problem-report-record";
 import type { ProjectRelativePath } from "./core/phase-artifact-paths";
+import type { WaveSpecCheckDocumentAuthority } from "./core/wave-spec-check-document";
 // The G2 values (AD-4) are owned by their dependency-free leaf, which imports
 // nothing from this file, so the canonical Task and TaskGraph declare them.
 import type { BoundExport, ExportBinding, ExportBindingChange, PathSkeletonOutcome, SkeletonRecord } from "./core/skeleton/persisted";
@@ -1621,9 +1622,7 @@ export type WaveSpecCheckSlotAuthority = Readonly<{
   readonly attempted: 1 | 2;
 }>;
 
-export type WaveSpecCheckDocumentAuthority =
-  | Readonly<{ path: null; contentDigest: null }>
-  | Readonly<{ path: string; contentDigest: ArtifactDigest }>;
+export type { WaveSpecCheckDocumentAuthority };
 
 export type WaveSpecCheckDocumentsAuthority = Readonly<{
   readonly spec: WaveSpecCheckDocumentAuthority;

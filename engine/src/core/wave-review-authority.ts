@@ -6,11 +6,17 @@ import type {
   ReviewRun,
   Task,
   TaskGraph,
-  WaveSpecCheckDocumentAuthority,
   WaveReviewEpochAuthority,
   WaveSpecCheckDocumentsAuthority,
 } from "../types";
 export type { WaveSpecCheckDocumentAuthority, WaveSpecCheckDocumentsAuthority } from "../types";
+import {
+  parseWaveSpecCheckDocumentAuthority,
+  sameWaveDocument,
+  specCheckDocumentFieldRejection,
+  type WaveSpecCheckDocumentRejection,
+} from "./wave-spec-check-document";
+export { parseWaveSpecCheckDocumentAuthority, type WaveSpecCheckDocumentParse, type WaveSpecCheckDocumentRejection } from "./wave-spec-check-document";
 import { parseStoredFindings } from "./findings";
 import {
   frozenRedThenGreenEra,
@@ -500,11 +506,13 @@ export function derivedWaveTaskReview(graph: TaskGraph, schemaVersion: 1 | 2, ta
  * contract surfaces its packets carry with the plan file they cite, the
  * settled-types notice, and the reviewed workspace scope and head the frozen
  * source is read from. The notice is left out while there is none, so an
- * acceptance sealed before it existed keeps its digest (ADR-0169). The
- * install records it on the Review Run, and an acceptance seals it with its
- * Findings (`acceptedSubjectDigest`); a carry is admissible only while it is
- * unchanged. `review` is the Task's `derivedWaveTaskReview`, the derivation
- * its packets are built from.
+ * acceptance sealed before it existed keeps its digest (ADR-0169). Of the plan
+ * it covers the path only: the plan and the digest of its bytes are sealed
+ * beside this one (`ReviewSeal`), so a refusal can name the plan. The install
+ * records it on the Review Run, and an acceptance seals it with its Findings
+ * (`acceptedSubjectDigest`); a carry is admissible only while it is unchanged.
+ * `review` is the Task's `derivedWaveTaskReview`, the derivation its packets
+ * are built from.
  */
 export function waveTaskSubjectDigest(
   graph: Pick<TaskGraph, "plan_file" | "acceptance_contracts">,
@@ -794,19 +802,6 @@ const parseStringArray = (raw: unknown): readonly string[] | null =>
  * fields are returned in required-field order. Neither transport accepts an
  * optional field.
  */
-export type WaveSpecCheckDocumentRejection =
-  | Readonly<{ kind: "not-an-object" }>
-  | Readonly<{ kind: "unknown-fields"; fields: readonly string[] }>
-  | Readonly<{ kind: "missing-fields"; fields: readonly string[] }>
-  | Readonly<{ kind: "path-not-string-or-null" }>
-  | Readonly<{ kind: "path-blank" }>
-  | Readonly<{ kind: "null-lockstep" }>
-  | Readonly<{ kind: "invalid-digest"; message: string }>;
-
-export type WaveSpecCheckDocumentParse =
-  | Readonly<{ ok: true; value: WaveSpecCheckDocumentAuthority }>
-  | Readonly<{ ok: false; rejection: WaveSpecCheckDocumentRejection }>;
-
 export type WaveSpecCheckDocumentsRejection =
   | Readonly<{ kind: "not-an-object" }>
   | Readonly<{ kind: "unknown-fields"; fields: readonly string[] }>
@@ -816,53 +811,6 @@ export type WaveSpecCheckDocumentsRejection =
 export type WaveSpecCheckDocumentsParse =
   | Readonly<{ ok: true; value: WaveSpecCheckDocumentsAuthority }>
   | Readonly<{ ok: false; rejection: WaveSpecCheckDocumentsRejection }>;
-
-/** The three field-set rejections the two authority levels share. */
-type WaveSpecCheckFieldsRejection =
-  | Readonly<{ kind: "not-an-object" }>
-  | Readonly<{ kind: "unknown-fields"; fields: readonly string[] }>
-  | Readonly<{ kind: "missing-fields"; fields: readonly string[] }>;
-
-const specCheckDocumentFieldRejection = (
-  raw: unknown,
-  required: readonly string[],
-): WaveSpecCheckFieldsRejection | null => {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return Object.freeze({ kind: "not-an-object" });
-  }
-  const record = raw as Record<string, unknown>;
-  const unknownFields = Object.keys(record).filter((field) => !required.includes(field));
-  if (unknownFields.length > 0) return Object.freeze({ kind: "unknown-fields", fields: Object.freeze(unknownFields) });
-  const missingFields = required.filter((field) => !Object.hasOwn(record, field));
-  if (missingFields.length > 0) return Object.freeze({ kind: "missing-fields", fields: Object.freeze(missingFields) });
-  return null;
-};
-
-export function parseWaveSpecCheckDocumentAuthority(raw: unknown): WaveSpecCheckDocumentParse {
-  const shape = specCheckDocumentFieldRejection(raw, ["path", "contentDigest"]);
-  if (shape !== null) return { ok: false, rejection: shape };
-  const record = raw as Record<string, unknown>;
-  if (record.path !== null && typeof record.path !== "string") {
-    return { ok: false, rejection: Object.freeze({ kind: "path-not-string-or-null" }) };
-  }
-  // A blank path can never name a document: the shell mints this authority
-  // from a real read at a real path, and `null` is the explicit no-document
-  // state — so blank is only hand-edit or corruption, not an alternate
-  // spelling of either legitimate arm.
-  if (typeof record.path === "string" && record.path.trim() === "") {
-    return { ok: false, rejection: Object.freeze({ kind: "path-blank" }) };
-  }
-  if ((record.path === null) !== (record.contentDigest === null)) {
-    return { ok: false, rejection: Object.freeze({ kind: "null-lockstep" }) };
-  }
-  if (record.path === null) {
-    return { ok: true, value: Object.freeze({ path: null, contentDigest: null }) };
-  }
-  const digest = parseArtifactDigest(record.contentDigest);
-  return digest.ok
-    ? { ok: true, value: Object.freeze({ path: record.path, contentDigest: digest.value }) }
-    : { ok: false, rejection: Object.freeze({ kind: "invalid-digest", message: digest.error.message }) };
-}
 
 export function parseWaveSpecCheckDocumentsAuthority(raw: unknown): WaveSpecCheckDocumentsParse {
   const shape = specCheckDocumentFieldRejection(raw, ["spec", "plan"]);
@@ -889,8 +837,7 @@ export function waveSpecCheckDocumentsMatch(
   right: WaveSpecCheckDocumentsAuthority | null | undefined,
 ): boolean {
   if (left === null || left === undefined || right === null || right === undefined) return false;
-  return left.spec.path === right.spec.path && left.spec.contentDigest === right.spec.contentDigest &&
-    left.plan.path === right.plan.path && left.plan.contentDigest === right.plan.contentDigest;
+  return sameWaveDocument(left.spec, right.spec) && sameWaveDocument(left.plan, right.plan);
 }
 
 function hasDuplicates(values: readonly string[]): boolean {

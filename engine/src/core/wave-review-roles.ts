@@ -8,11 +8,12 @@
  * Directory and observes the current reviewed workspace; this module proves
  * the packets are the basis's, builds the before/after view and asks the
  * Change Class classifier and the role table (core/review-change.ts).
- * Anything unproven is a full review.
+ * Anything unproven is a full review. So is every review over a basis sealed to
+ * another plan than the one that stands now, or never sealed to one (loom#237).
  *
  * Pure: no I/O.
  */
-import type { Task, TaskGraph } from "../types";
+import type { Task, TaskGraph, WaveSpecCheckDocumentAuthority } from "../types";
 import { carriesArchitectureLens, parseWaveReviewRoster, type WaveReviewRoster } from "./agent-catalog-projections";
 import type { ContextPacket } from "./context-packets";
 import { CONTRACT_SURFACE_ROLES, CONTRACT_SURFACE_SECTION, renderContractSurfaceSection } from "./contract-surface-section";
@@ -29,6 +30,7 @@ import {
 } from "./review-change";
 import { reviewFileContentOfBytes, type ReviewFileContent } from "./reviewed-file";
 import { basisAuthorityOf, reviewBasisOf } from "./review-narrowing";
+import { planChangeSince } from "./review-subject";
 import { admitReviewedWorkspace, type ReviewedWorkspaceObservation } from "./reviewed-workspace";
 import { renderSettledTypesNotice, SETTLED_TYPES_SECTION } from "./settled-types-notice";
 import { parseWaveFrozenSource, WAVE_FROZEN_SOURCE_SECTION, type WaveFrozenSource } from "./wave-frozen-source";
@@ -191,7 +193,11 @@ export type ReviewRolesInput = BasisReadOptions & Readonly<{
   workspaces: readonly ReviewedWorkspaceObservation[];
   /** Each consulted Task's basis as the shell read it (`basisReadOf`). */
   bases: ReadonlyMap<string, BasisObservation>;
+  /** The Wave's plan as it stands now. */
+  plan: WaveSpecCheckDocumentAuthority;
 }>;
+
+const CONTEXT_CHANGED: ReviewChange = Object.freeze({ kind: "context-changed" });
 
 const full = (task: Task, roster: WaveReviewRoster, reason: FullRosterReason): TaskRosterChoice =>
   Object.freeze({ taskId: task.id, kind: "full", roster, reason: Object.freeze(reason) });
@@ -321,7 +327,10 @@ function consultedChoice(
   const observation = input.workspaces.find(({ taskId }) => taskId === task.id);
   const workspace = observation === undefined ? null : admitReviewedWorkspace(task.id, taskReviewScope(task), observation);
   if (workspace === null || !workspace.ok) return full(task, derived, { kind: "workspace-unobserved" });
-  const change = reviewChangeOf(graph, beforeSide(read.value, basis), afterSide(graph, task, review, workspace.value));
+  // The plan is context every packet points at, and the packets compared below show only its path.
+  const change = planChangeSince(basis, input.plan) === null
+    ? reviewChangeOf(graph, beforeSide(read.value, basis), afterSide(graph, task, review, workspace.value))
+    : CONTEXT_CHANGED;
   const owners = waveReviewPriorFindings(graph, task, workspace.value.artifacts, "fresh").findings.map(({ agent }) => agent);
   const selection = selectReviewRoles(derived, change, owners);
   if (selection.kind === "whole") return full(task, derived, { kind: "change", change });

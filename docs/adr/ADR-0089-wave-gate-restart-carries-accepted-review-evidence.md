@@ -5,7 +5,8 @@ Accepted (2026-11-18). Partly supersedes ADR-0084: its "every request is reissue
 replacement whose predecessor issued the same reviewer protocol. Issue #213, Cause 1(b).
 Amended by ADR-0091 (2026-11-18): a fresh start after an abandon or a completed-Wave reopen carries
 unchanged Tasks' accepted reviews too, so the last Consequence below no longer holds; and a carry is
-admissible only while the Task's Subject Digest, when the evidence recorded one, is unchanged.
+admissible only while the Task's Subject Digest is unchanged. ADR-0091's 2026-12-27 amendment (#237) adds
+the bytes of the plan, and reissues in full, once, evidence that recorded neither.
 ADR-0204 (2026-12-27) makes a standalone review the exception: it is restarted in its own run.
 
 ## Context

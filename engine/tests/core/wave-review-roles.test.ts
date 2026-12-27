@@ -16,6 +16,7 @@ import { attributeFindings, claimsOfSeverity, recordReviewRunEvidence, reviewRun
 import type { CurrentAcceptedReviewAuthority, CurrentReviewRun, CurrentReviewRunEvidence, Finding } from "../../src/core/findings-shape";
 import { invalidateTaskReview } from "../../src/core/review-output";
 import { reviewBasisOf } from "../../src/core/review-narrowing";
+import { acceptedSubjectDigest, subjectDigestOf } from "../../src/core/review-subject";
 import { REVIEWER_PAYLOAD_EXAMPLE_V2, reviewerDraftV2Schema, WAVE_REVIEWER_PROTOCOL_V4 } from "../../src/core/reviewer-contract";
 import { reviewedWorkspaceObservation, type ReviewedWorkspaceObservation } from "../../src/core/reviewed-workspace";
 import { renderSettledTypesNotice } from "../../src/core/settled-types-notice";
@@ -49,10 +50,11 @@ import {
   type ReviewRolesInput,
 } from "../../src/core/wave-review-roles";
 import { parseRegisteredFacadeProgram } from "../../src/handlers/helpers/programs/registration";
-import type { Task, TaskCommonMetadata, TaskGraph } from "../../src/types";
+import type { Task, TaskCommonMetadata, TaskGraph, WaveSpecCheckDocumentAuthority } from "../../src/types";
 import { findingId } from "../fixtures/finding-id";
 import { contract, frozenPaths, surface } from "../fixtures/contract-status-fixtures";
 import { value } from "../fixtures/parse-result";
+import { NO_WAVE_PLAN, wavePlan } from "../fixtures/wave-plan";
 import { activeWaveGateFixture, graphFixture, satisfiedProof, taskFixture } from "../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 
@@ -85,11 +87,12 @@ const observe = (task: Task, files: Readonly<Record<string, string>>): ReviewedW
 const BEFORE = { "src/t1.ts": SOURCE, "src/t1.test.ts": TEST };
 const COMMENT_EDIT = { ...BEFORE, "src/t1.ts": SOURCE.replace("Adds one.", "Adds exactly one.") };
 
-/** The acceptance a basis run recorded of `task` over `files`. */
+/** The acceptance a basis run recorded of `task` over `files`, in a Wave with no plan. */
 function basisAcceptance(task: Task, files: Readonly<Record<string, string>> = BEFORE, narrowing?: CurrentAcceptedReviewAuthority["narrowing"]): CurrentAcceptedReviewAuthority {
   const bytes = observe(task, files);
   return { generation: 0, packet_id: PACKET, head_sha: bytes.headSha, scope: bytes.scope, run_id: "run.previous",
-    authority_digest: DIGEST_A, reviewer_protocol: V4, ...(narrowing === undefined ? {} : { narrowing }) };
+    authority_digest: DIGEST_A, reviewer_protocol: V4, subject_digest: acceptedSubjectDigest(subjectDigestOf(task.id), task), sealed_plan: NO_WAVE_PLAN,
+    ...(narrowing === undefined ? {} : { narrowing }) };
 }
 
 /** What the shell would read from the basis run's packets of `task` over `files`. */
@@ -108,7 +111,7 @@ function plan(task: Task, now: Readonly<Record<string, string>>, overrides: Part
   const reopened: Task = { ...task, review_basis: basisAcceptance(task) };
   return planReviewRoles({
     graph: graphFixture([reopened]), taskIds: ["T1"], carried: new Set(), freshReview: false,
-    workspaces: [observe(reopened, now)], bases: new Map([["T1", { ok: true, value: basisView(reopened) }]]),
+    workspaces: [observe(reopened, now)], bases: new Map([["T1", { ok: true, value: basisView(reopened) }]]), plan: NO_WAVE_PLAN,
     ...overrides,
   });
 }
@@ -151,7 +154,7 @@ describe("a fresh start issues a changed Task only the roles its change needs", 
     const reopened = reopenedBy(task);
     const planOf = (subject: Task, now: Readonly<Record<string, string>>) => planReviewRoles({
       graph: graphFixture([subject]), taskIds: ["T1"], carried: new Set(), freshReview: false,
-      workspaces: [observe(subject, now)], bases: new Map([["T1", { ok: true, value: basisView(subject, luaBefore) }]]),
+      workspaces: [observe(subject, now)], bases: new Map([["T1", { ok: true, value: basisView(subject, luaBefore) }]]), plan: NO_WAVE_PLAN,
     });
     const planFor = (now: Readonly<Record<string, string>>) => planOf(reopened, now);
     const header = { ...luaBefore, "lua/review.lua": LUA.replace("--- Review submission planning.", "--- Plans a review's submission.\n-- Pure.") };
@@ -230,8 +233,36 @@ describe("a fresh start issues a changed Task only the roles its change needs", 
     const reopened: Task = { ...implemented(), review_basis: basisAcceptance(implemented(), BEFORE,
       { from: BASE_WAVE_REVIEW_AGENTS, change: ["comment"], basis: { run_id: "run.older", authority_digest: DIGEST_A, packet_id: PACKET, head_sha: DIGEST_A } }) };
     expect(narrowedChoices(planReviewRoles({ graph: graphFixture([reopened]), taskIds: ["T1"], carried: new Set(), freshReview: false,
-      workspaces: [observe(reopened, COMMENT_EDIT)], bases: new Map([["T1", { ok: true, value: commentOnly }]]) })))
+      workspaces: [observe(reopened, COMMENT_EDIT)], bases: new Map([["T1", { ok: true, value: commentOnly }]]), plan: NO_WAVE_PLAN })))
       .toEqual([[["comment-analyzer"], ["comment"]]]);
+  });
+});
+
+describe("a narrowed roster rests on the plan the Review Basis read (loom#237)", () => {
+  const PLAN = wavePlan("/plan.md");
+  const EDITED = wavePlan("/plan.md", "# Plan, edited\n");
+  const CONTEXT_CHANGED = [{ taskId: "T1", kind: "full", roster: BASE_WAVE_REVIEW_AGENTS, reason: { kind: "change", change: { kind: "context-changed" } } }];
+
+  /** What a comment-only fix is issued now that the plan is `now`, over a basis sealed to `sealed`; undefined: never sealed. */
+  function rosterOver(holder: "accepted_review_authority" | "review_basis", sealed: WaveSpecCheckDocumentAuthority | undefined, now: WaveSpecCheckDocumentAuthority) {
+    const { sealed_plan: _none, ...unsealed } = basisAcceptance(implemented());
+    const task = { ...implemented(), [holder]: sealed === undefined ? unsealed : { ...unsealed, sealed_plan: sealed } } as Task;
+    // The basis packets name the path the TaskGraph names now, so only the seal can tell the plans apart.
+    return planReviewRoles({
+      graph: { ...graphFixture([task]), plan_file: now.path }, taskIds: ["T1"], carried: new Set(), freshReview: false, plan: now,
+      workspaces: [observe(task, COMMENT_EDIT)], bases: new Map([["T1", { ok: true, value: { ...basisView(task), planFile: now.path } }]]),
+    });
+  }
+
+  it.each(["accepted_review_authority", "review_basis"] as const)("narrows over %s only while the plan it was sealed to is the plan as it stands", (holder) => {
+    expect(narrowedChoices(rosterOver(holder, PLAN, PLAN))).toEqual([[["comment-analyzer"], ["comment"]]]);
+    expect(narrowedChoices(rosterOver(holder, NO_WAVE_PLAN, NO_WAVE_PLAN))).toEqual([[["comment-analyzer"], ["comment"]]]);
+    expect(rosterOver(holder, PLAN, EDITED)).toEqual(CONTEXT_CHANGED);
+  });
+
+  it.each(["accepted_review_authority", "review_basis"] as const)("never narrows over %s that does not say which plan it read, not even in a Wave with none", (holder) => {
+    expect(rosterOver(holder, undefined, PLAN)).toEqual(CONTEXT_CHANGED);
+    expect(rosterOver(holder, undefined, NO_WAVE_PLAN)).toEqual(CONTEXT_CHANGED);
   });
 });
 
@@ -414,7 +445,7 @@ describe("the Review Basis survives a reopening", () => {
     expect(invalidateTaskReview(task).accepted_review_authority).toBeUndefined();
     expect(returnToRevalidation(task, redThenGreenScope(undefined, [])).review_basis).toEqual(accepted);
     expect(reviewBasisOf(invalidateTaskReview(invalidateTaskReview(task)))).toEqual(accepted);
-    const { reviewer_protocol: _protocol, subject_digest: _subject, ...legacy } = accepted;
+    const { reviewer_protocol: _protocol, subject_digest: _subject, sealed_plan: _plan, ...legacy } = accepted;
     const legacyTask: Task = { ...implemented(), accepted_review_authority: legacy };
     expect(Object.hasOwn(invalidateTaskReview(legacyTask), "review_basis")).toBe(false);
   });
