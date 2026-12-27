@@ -112,8 +112,7 @@ export function issuedDescriptorWavePayload(
 ): string {
   switch (descriptor.version) {
     case 6:
-      // A getter, so the place is still asked for only by a verdict.
-      return waveReviewerPayload({ version: 6, get place() { return issued.place(); }, body });
+      return waveEnvelope(6, null, citedBody(body, issued.place));
     case 5:
       return waveReviewerPayload({ version: 5, body });
     case 4:

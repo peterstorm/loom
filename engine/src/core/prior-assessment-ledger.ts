@@ -324,7 +324,12 @@ type StoredEntries = Readonly<{
 }>;
 export type StoredLedgerProtocol = keyof StoredEntries;
 
-/** Each ingress beside the one parser of what it wrote, so none can read another's entries. */
+/**
+ * Each protocol beside the parser of what its ingress wrote; the type ties each
+ * parser's result to its protocol. The historical parser is lenient and also
+ * takes judged entries of the other two, so the caller must take the protocol
+ * from the run, never from which parse succeeds.
+ */
 const STORED_ENTRY_PARSERS: { readonly [P in StoredLedgerProtocol]: (raw: unknown) => StoredEntries[P] | null } = Object.freeze({
   cited: parseCitedAssessment, current: parseCompletedLedgerEntry, historical: parseHistoricalAssessment,
 });

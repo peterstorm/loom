@@ -24,7 +24,7 @@ it then met the same packet.
 ## Decision
 - `parseIssuedReviewerProtocol` reads what a v6 packet's citations are checked against, and refuses with
   `authority-unavailable` when it cannot. The issued protocol carries the result as `citable`.
-- The run stops with the reason. No attempt is used, no Finding changes, and the captured answer stays for a resume.
+- The run stops with the reason, which names the request, its role and the Context Packet. No attempt is used, no Finding changes, and the captured answer stays for a resume.
 - Versions 1 to 5 carry no `citable`. They have no citation to check.
 
 ## Consequences

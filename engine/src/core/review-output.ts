@@ -231,7 +231,11 @@ function packetBindsRoster(packet: ReviewerContextPacketV2, subject: ReviewerSub
 const subjectReviewRoster = (subject: ReviewerSubjectBinding): ReviewRosterV6 =>
   subject.kind === "wave-review" ? waveReviewRoster(priorFindingIds(subject)) : STANDALONE_REVIEW_ROSTER;
 
-/** What `packet` makes of its request's protocol. A v6 packet is read for what its citations are checked against, and refused when that cannot be read. */
+/**
+ * What `packet` makes of its request's protocol. A v6 packet is read for what
+ * its citations are checked against, and refused when that cannot be read. The
+ * refusal names the request, because callers pass on its message alone.
+ */
 function issuedProtocolVersion(packet: ContextPacket, subject: ReviewerSubjectBinding): DomainResult<IssuedProtocolVersion, ReviewerProtocolFailure> {
   if (packet.schemaVersion !== 2) return { ok: true, value: { protocolVersion: 1, packet } };
   const { reviewerProtocol } = packet;
@@ -239,7 +243,8 @@ function issuedProtocolVersion(packet: ContextPacket, subject: ReviewerSubjectBi
   const citable = issuedCitableSource(packet, subject);
   return citable.ok
     ? { ok: true, value: { protocolVersion: 2, packet, reviewerProtocol, citable: citable.value } }
-    : protocolFailure("authority-unavailable", "/packet", citable.error);
+    : protocolFailure("authority-unavailable", "/packet",
+      `${citable.error} (request ${packet.requestId}, role ${packet.role}, Context Packet ${packet.digest})`);
 }
 
 /**

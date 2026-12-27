@@ -438,7 +438,7 @@ describe("authoritative generated wire contract", () => {
   it("says what each check does not show, and how a request's version is read", () => {
     const rendered = renderReviewerWireContract();
     // Absence of the text shows neither that it was ever there nor that this fix removed it.
-    expect(rendered).toContain("`removed-code` (only that the file no longer has the text, line endings ignored: copy it from the old source yourself)");
+    expect(rendered).toContain("`removed-code` (only that the file no longer has the text, line endings and a leading byte order mark ignored: copy it from the old source yourself)");
     expect(rendered).toContain("The schemaVersion 6 `reviewer-payload-schema` section");
     expect(rendered).toContain("an older request's packet carries an older schema");
     expect(rendered).toContain("A request has the `schemaVersion` its packet's `reviewer-payload-schema` names.");

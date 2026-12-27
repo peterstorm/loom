@@ -58,16 +58,12 @@ export type CitationPlace =
 /** One citation of a v6 payload the engine's own bytes refute (ADR-0182): where it stands, the citation itself and what is wrong with it. */
 export type CitationDefect = Readonly<{ place: CitationPlace; citation: ReviewCitation; problem: string }>;
 
-declare const invalidCitationsBrand: unique symbol;
 /**
  * The refusal of a payload whose citations do not hold. `defects` holds every
  * one, in payload order. `message` lists those that fit its byte budget and
  * counts the rest, so a retry of a payload with very many may not be told each.
- * Its brand is minted by `invalidCitations` in review-citation.ts alone, so its
- * message and its pointer are always those of its defects.
  */
-export type InvalidCitations = Readonly<{
-  [invalidCitationsBrand]: true;
+export type InvalidCitationsFields = Readonly<{
   kind: "reviewer-protocol-failed";
   code: "invalid-citation";
   path: string;
@@ -76,6 +72,15 @@ export type InvalidCitations = Readonly<{
   omitted?: never;
   byteOffset?: never;
 }>;
+
+declare const invalidCitationsBrand: unique symbol;
+/**
+ * {@link InvalidCitationsFields} as `invalidCitations` in review-citation.ts
+ * built them, with the message and the pointer of their defects. The brand
+ * stops only a value written from scratch: a spread copy keeps it, so no copy
+ * may change `message`, `path` or `defects`.
+ */
+export type InvalidCitations = InvalidCitationsFields & Readonly<{ [invalidCitationsBrand]: true }>;
 
 export type ReviewerProtocolFailure = ReviewerProtocolDefect | PriorRosterOmission | InvalidCitations;
 /** The codes of a defect that carries nothing beyond its pointer and message. */

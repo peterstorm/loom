@@ -167,13 +167,15 @@ describe("admission of a v6 payload", () => {
     const { fixedContext: [authority], ...input } = wavePacketInput(priors, 1, SOURCE);
     const joined = (descriptor: typeof REVIEWER_PROTOCOL_V6 | typeof WAVE_REVIEWER_PROTOCOL_V5) => {
       const packet = value(buildReviewerContextPacket({ ...input, fixedContext: [authority!] }, waveRequestProtocol(descriptor, [first, second])));
-      return joinWavePacket(packet, priors, 1, descriptor, SOURCE);
+      return { packet, join: joinWavePacket(packet, priors, 1, descriptor, SOURCE) };
     };
-    expect(joined(REVIEWER_PROTOCOL_V6)).toEqual({ ok: false, error: {
+    const { packet, join } = joined(REVIEWER_PROTOCOL_V6);
+    expect(join).toEqual({ ok: false, error: {
       kind: "reviewer-protocol-failed", code: "authority-unavailable", path: "/packet",
-      message: "the reviewer packet carries no readable frozen source to check citations against: it carries none" } });
+      message: "the reviewer packet carries no readable frozen source to check citations against: it carries none " +
+        `(request ${input.requestId}, role ${input.role}, Context Packet ${packet.digest})` } });
     // A version without citations has nothing to read, and is issued as before.
-    expect(value(joined(WAVE_REVIEWER_PROTOCOL_V5))).not.toHaveProperty("citable");
+    expect(value(joined(WAVE_REVIEWER_PROTOCOL_V5).join)).not.toHaveProperty("citable");
   });
 
   it("refuses a payload its schema refuses as that defect, and one that only leaves a prior out as that omission", () => {
@@ -198,7 +200,8 @@ describe("admission of a v6 payload", () => {
 
   it("gives a standalone request no authority either when its frozen source cannot be read (ADR-0206)", () => {
     expect(standaloneAuthority("{}")).toMatchObject({ ok: false, error: { code: "authority-unavailable", path: "/packet",
-      message: "the reviewer packet carries no readable frozen source to check citations against: standalone-frozen-source has an invalid schema" } });
+      message: expect.stringMatching(new RegExp("^the reviewer packet carries no readable frozen source to check citations against: " +
+        "standalone-frozen-source has an invalid schema \\(request request:standalone, role code-reviewer, Context Packet [0-9a-f]{64}\\)$")) } });
   });
 
   it("resolves no Task's findings from a standalone review's authority", () => {

@@ -28,8 +28,8 @@ import { canonicalRecord, type NonEmpty } from "./orchestration-contract/identit
 import { scopeCovers } from "./path-coverage";
 import {
   CITATION_FORMS,
-  type CitationDefect, type CitationPlace, type InvalidCitations, type PriorFindingVerdictV6, type ReviewCitation,
-  type ReviewerDraftV6,
+  type CitationDefect, type CitationPlace, type InvalidCitations, type InvalidCitationsFields,
+  type PriorFindingVerdictV6, type ReviewCitation, type ReviewerDraftV6,
 } from "./reviewer-contract";
 
 type ContentOf<F> = F extends FrozenSourceFile ? Omit<F, "path" | "digest" | "byteLength"> : never;
@@ -304,10 +304,12 @@ function defectList([first, ...others]: NonEmpty<CitationDefect>, budget: number
  */
 export function invalidCitations(defects: NonEmpty<CitationDefect>, beside: string | null = null): InvalidCitations {
   const lead = beside === null ? "" : `${escapedWithin(oneLine(beside), BESIDE_BYTES)}; `;
-  return canonicalRecord({
+  // Checked as fields first: the cast adds the brand and nothing else.
+  const fields: InvalidCitationsFields = {
     kind: "reviewer-protocol-failed", code: "invalid-citation", path: citationPointer(defects[0].place),
     message: `${lead}${defects.length} citation(s) do not hold against what this review was issued. ` +
       `Correct each one; never invent a place. ${defectList(defects, DEFECT_LIST_BYTES - escapedByteLength(lead))}`,
     defects,
-  }) as InvalidCitations;
+  };
+  return canonicalRecord(fields) as InvalidCitations;
 }

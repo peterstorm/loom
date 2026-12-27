@@ -546,7 +546,7 @@ const CITATION_WIRE_SECTION = [
   CITATION_RULE,
   [
     "- Verified: `line`, `absent-file` (the frozen source must list the file as absent; a path without an entry is refused), " +
-      "`removed-code` (only that the file no longer has the text, line endings ignored: copy it from the old source yourself), " +
+      "`removed-code` (only that the file no longer has the text, line endings and a leading byte order mark ignored: copy it from the old source yourself), " +
       "a scoped `document` (a .md, .mdx or .markdown file that is text, with that ATX `#` heading outside code blocks), and `requirement` when the packet has a `citable-requirements` section.",
     "- By form only: `outside-scope` (never a path in the frozen scope, but for the exception of a verdict below), any other `document`, `unanchored`, and `requirement` without that section.",
   ].join("\n"),
