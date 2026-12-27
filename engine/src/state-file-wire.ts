@@ -2532,7 +2532,7 @@ type StoredAcceptance =
   | Readonly<{ kind: "basis" }>;
 
 const ACCEPTANCE_REQUIRED_FIELDS = ["generation", "packet_id", "head_sha", "scope"] as const;
-const ACCEPTANCE_OPTIONAL_FIELDS = ["run_id", "authority_digest", "reviewer_protocol", "subject_digest", "plan_digest", "narrowing"] as const;
+const ACCEPTANCE_OPTIONAL_FIELDS = ["run_id", "authority_digest", "reviewer_protocol", "subject_digest", "sealed_plan", "narrowing"] as const;
 
 /**
  * The one rule for a stored review acceptance, under `prefix` and wire name

@@ -4,7 +4,7 @@ import { parseArtifactDigest } from "../../src/core/orchestration-contract";
 import type { WaveSpecCheckDocumentAuthority } from "../../src/types";
 import { value } from "./parse-result";
 
-export type NamedPlan = Extract<WaveSpecCheckDocumentAuthority, Readonly<{ path: string }>>;
+type NamedPlan = Extract<WaveSpecCheckDocumentAuthority, Readonly<{ path: string }>>;
 
 export const wavePlan = (path: string, content = "# Plan\n"): NamedPlan =>
   ({ path, contentDigest: value(parseArtifactDigest(sha256Hex(content))) });

@@ -10,12 +10,12 @@
  * Task/ReviewStatus edge to types.ts and re-exports this whole surface.
  *
  * Pure module: no I/O, no clock, no randomness. No imports except the
- * reviewer wire contract that defines the current draft shape and the shared
- * kernel's digest brand.
+ * reviewer wire contract that defines the current draft shape and the leaf that
+ * owns a Wave document's shape.
  */
 
-import type { ArtifactDigest } from "./orchestration-contract/identity";
 import type { PriorFindingVerdictV6, ReviewerDraftV2, ReviewerDraftV6, ReviewerProtocolDescriptor } from "./reviewer-contract";
+import type { WaveSpecCheckDocumentAuthority } from "./wave-spec-check-document";
 // --- Finding / Review Run / Refutation vocabulary (the concept's shape) ---
 //
 // Moved here from types.ts (atl-2). Re-exported by types.ts; these are the
@@ -274,14 +274,15 @@ export type SealedSubjectDigest = string & { readonly [SEALED_SUBJECT_DIGEST]: t
  * What a current Review Run (`D` its Subject Digest) or acceptance (`D` the
  * sealed one) records of what its reviewers were shown, as the State File
  * stores it (ADR-0091). A record from before the Subject Digest has neither
- * field. `plan_digest` is the digest of the whole plan file the packets named,
- * or null for a Wave with no plan; it is absent on a record from before
- * loom#237, which says nothing about the plan. Read it through `planSealOf`
- * (core/review-subject), never by testing the field: absent is not null.
+ * field. `sealed_plan` is the plan the packets named, its path and the digest
+ * of the whole file, both null for a Wave with no plan. It is absent only on a
+ * record from before loom#237, which says nothing about the plan; every new run
+ * is sealed through `reviewSealOf` (core/review-subject), which needs it.
+ * `planSealOf` there interprets it: absent is not "no plan".
  */
 export type ReviewSeal<D> =
-  | Readonly<{ subject_digest?: never; plan_digest?: never }>
-  | Readonly<{ subject_digest: D; plan_digest?: ArtifactDigest | null }>;
+  | Readonly<{ subject_digest?: never; sealed_plan?: never }>
+  | Readonly<{ subject_digest: D; sealed_plan?: WaveSpecCheckDocumentAuthority }>;
 
 /**
  * How many `advisory_dispositions` records a Review Run's packets were rendered

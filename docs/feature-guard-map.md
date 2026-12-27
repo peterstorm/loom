@@ -881,10 +881,12 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   (`prepareWaveGateFacadeStart` → `planSuccessorCarry`; `core/wave-review-carry-plan.ts` reads it),
   the install re-checks each carried acceptance against the observed bytes and Subject Digest, and
   completion admits a carried acceptance only from the registration's lineage. A legacy acceptance
-  without a digest is reviewed in full once. The digest covers the plan's path; the plan's bytes are
-  sealed beside it (`plan_digest`, #237), so an edit to the plan refuses every Task's carry, at a start
-  and at a restart, with a reason that names the plan. An advisory disposition never breaks a carried acceptance
-  (the digest covers what packets present apart from Findings) — the two mechanisms compose.
+  without a digest is reviewed in full once. The digest covers the plan's path; the plan's path and
+  bytes are sealed beside it (`sealed_plan`, #237), so an edit to the plan refuses every Task's carry
+  and every narrowed roster (ADR-0094), at a start, at a restart and at the batch install, with a
+  reason that names the plan (`planChangeSince`, `core/review-subject.ts`). An advisory disposition
+  never breaks a carried acceptance (the digest covers what packets present apart from Findings) —
+  the two mechanisms compose.
   `start wave-gate --fresh-review` plans nothing and issues every reviewed Task in full.
 - **Standalone read coverage (ADR-0022)**: a standalone reviewer is admitted only
   after the engine observed it read the whole frozen diff. Coverage is **per-attempt**
@@ -1856,7 +1858,7 @@ verification-* (manifest, manifest-install, policy, verified-claim-hashes) — m
 test-evidence-{mode,policy,authority}.ts / engine-test-run.ts — the frozen test-evidence mode (#198), the engine-run receipt and its admission (#201) ·
 verify-slice.ts — which part of `npm run verify` one invocation runs ·
 worker-result.ts — backend-neutral WorkerResult envelope, evidence capability marker and exact wire parser ·
-wave-* (22 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, review authority/issuance/roles, carry, transcripts, status facts ·
+wave-* (23 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, spec-check document, review authority/issuance/roles, carry, transcripts, status facts ·
 wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
 shell-* (13 modules) — the shared bash grammar (see §4.4) ·

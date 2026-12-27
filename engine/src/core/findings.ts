@@ -72,12 +72,13 @@ import {
 } from "./prior-assessment-ledger";
 
 // The Finding/ReviewRun/Refutation SHAPES live in ./findings-shape — a leaf
-// volume of this concept (it imports only ./reviewer-contract and the shared
-// kernel's digest brand), so the schema-root Task fields in types.ts can bind
-// the vocabulary without a cycle: types.ts → findings-shape stays one-way,
-// while this behaviour volume keeps its type-only Task/ReviewStatus edge to types.ts. This module owns
-// the concept and re-exports the whole shape surface, so "where findings come
-// from" stays one answer and every existing import site keeps working.
+// volume of this concept (it imports only ./reviewer-contract and the leaf
+// that owns a Wave document's shape), so the schema-root Task fields in
+// types.ts can bind the vocabulary without a cycle: types.ts → findings-shape
+// stays one-way, while this behaviour volume keeps its type-only
+// Task/ReviewStatus edge to types.ts. This module owns the concept and
+// re-exports the whole shape surface, so "where findings come from" stays one
+// answer and every existing import site keeps working.
 import { FINDING_SEVERITIES } from "./findings-shape";
 import type {
   CitedDraftFinding,
@@ -1855,7 +1856,7 @@ function finalizeReviewRun(task: Task, run: ReviewRun): Task {
     true,
   );
   // The acceptance seals the run's Subject Digest with the Findings it leaves,
-  // and keeps its plan digest (ADR-0091), so a later carry can prove none changed.
+  // and keeps its sealed plan (ADR-0091), so a later carry can prove none changed.
   const current = run.reviewer_protocol === undefined ? {} : {
     reviewer_protocol: run.reviewer_protocol,
     ...acceptedReviewSeal(run, { findings: active, refuted_findings: task.refuted_findings }),

@@ -1052,7 +1052,7 @@ describe("registered Wave reviewer protocol", () => {
       const accepted = task.accepted_review_authority;
       if (accepted?.reviewer_protocol === undefined) throw new Error("fixture must have genuine accepted current authority");
       // The review seal is current-only authority too (ADR-0091), so it goes with the descriptor.
-      const { reviewer_protocol: _removed, subject_digest: _sealed, plan_digest: _plan, ...missing } = accepted;
+      const { reviewer_protocol: _removed, subject_digest: _sealed, sealed_plan: _plan, ...missing } = accepted;
       return { ...task, accepted_review_authority: missing };
     }) }));
     await capture(handle, action.requests![0]!.authority, specCheckFooter());
@@ -1307,13 +1307,18 @@ describe("Wave Gate restart carries accepted review evidence", () => {
     expect(withoutCompletionSuite(readFileSync(p.statePath))).toEqual(withoutCompletionSuite(before));
   }, 120_000);
 
-  it("the first install refuses the carry when the plan was edited after the restart, naming the plan, and writes no review state (loom#237)", async () => {
+  it("the first install refuses the carry when the plan was edited after the restart, writes no review state, and goes on once the plan is restored (loom#237)", async () => {
     const { p, next } = await restartedBeforeFirstResume();
-    writeFileSync(join(p.root, "plan.md"), "# Another plan\n");
+    const planPath = join(p.root, "plan.md");
+    const reviewed = readFileSync(planPath);
+    writeFileSync(planPath, "# Another plan\n");
     const before = readFileSync(p.statePath);
     expect(await resume(p, next)).toMatchObject({ kind: "blocked", diagnostic: { message: expect.stringMatching(
-      /Task T1 cannot keep the acceptance its restart carried from run run\.current: the plan \S*plan\.md changed since its review/) } });
+      /Task T1 cannot keep the acceptance its restart carried from run run\.current: the plan \S*plan\.md was edited since its review; this run is blocked: restore the plan as it was, or abandon the run and start again$/) } });
     expect(withoutCompletionSuite(readFileSync(p.statePath))).toEqual(withoutCompletionSuite(before));
+    // What the sentence tells the operator to do is enough.
+    writeFileSync(planPath, reviewed);
+    expect((await resume(p, next)).kind).toBe("spawn-batch");
   }, 120_000);
 
   const restartCli = (p: ReturnType<typeof project>, previous: RunDirHandle) =>
@@ -1322,6 +1327,7 @@ describe("Wave Gate restart carries accepted review evidence", () => {
   it("a restart after a plan edit issues every reviewed Task in full and names the plan; one whose plan is gone is refused (loom#237)", async () => {
     const { p, previous } = await exhausted();
     const planPath = join(p.root, "plan.md");
+    const sealed = value(observeWavePlan(graph(p).plan_file, { kind: "state-layout", root: p.root }));
     rmSync(planPath);
     const unreadable = await restartCli(p, previous);
     expect(`${unreadable.stdout}${unreadable.stderr}`).toContain("cannot read Wave spec-check document");
@@ -1332,8 +1338,8 @@ describe("Wave Gate restart carries accepted review evidence", () => {
     expect(restarted.status, restarted.stderr).toBe(0);
     const plan = value(observeWavePlan(graph(p).plan_file, { kind: "state-layout", root: p.root }));
     expect(reportedLines(restarted.stderr)).toContainEqual({ kind: "wave-gate-restart-not-carried", runId: "run.restarted",
-      notCarried: ["T1", "T2"].map((taskId) => ({ taskId, reason: { kind: "plan", plan, alsoDrifted: [] },
-        message: `the plan ${plan.path} changed since its review; the plan digest covers the whole file, so every Task of the Wave is reviewed again` })) });
+      notCarried: ["T1", "T2"].map((taskId) => ({ taskId, reason: { kind: "plan", sealed, plan, alsoDrifted: [] },
+        message: `the plan ${plan.path} was edited since its review; a review is sealed to the whole plan file, so every Task of the Wave is reviewed again` })) });
     expect((JSON.parse(restarted.stdout) as Action).requests).toHaveLength(1 + 2 * BASE_WAVE_REVIEW_AGENTS.length);
   }, 120_000);
 
@@ -1586,6 +1592,18 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     expect(await resume(p, next)).toEqual(done);
   }, 180_000);
 
+  it("ADR-0094: a doc-comment fix is reviewed by the whole roster when the plan was edited since its Review Basis (loom#237)", async () => {
+    const p = await abandonedAdvisoryRound();
+    await reopenAndReimplement(p, "T5", "/** The T5 constant. */\nexport const t5 = 1;\n");
+    writeFileSync(join(p.root, "plan.md"), "# Another plan\n");
+    const started = await startCli(p, "run.second");
+    expect(started.status, started.stderr).toBe(0);
+    expect(reportedLines(started.stderr)).toContainEqual({ kind: "wave-gate-start-roster", runId: "run.second", rosters: SIX.map((taskId) =>
+      ({ taskId, kind: "full", roster: BASE_WAVE_REVIEW_AGENTS, reason: { kind: "change", change: { kind: "context-changed" } } })) });
+    expect(registration(value(openRunDirectory(p.runsRoot, "run.second"))).narrowedReviews).toBeUndefined();
+    expect((JSON.parse(started.stdout) as Action).requests).toHaveLength(1 + SIX.length * BASE_WAVE_REVIEW_AGENTS.length);
+  }, 180_000);
+
   it("ADR-0094: T6's open code-reviewer advisory forces code-reviewer onto its comment-only fix, which retires it", async () => {
     const p = await abandonedAdvisoryRound();
     await reopenAndReimplement(p, "T6", "// the T6 constant\nexport const t6 = 1;\n");
@@ -1697,12 +1715,15 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     const planPath = join(p.root, "plan.md");
     const reviewed = value(observeWavePlan(planPath, { kind: "state-layout", root: p.root }));
     expect(graph(p).tasks.map(({ accepted_review_authority: accepted }) => accepted)).toEqual(
-      SIX.map(() => expect.objectContaining({ run_id: "run.first", plan_digest: reviewed.contentDigest })));
+      SIX.map(() => expect.objectContaining({ run_id: "run.first", sealed_plan: reviewed })));
 
     rmSync(planPath);
     const unreadable = await startCli(p, "run.unreadable-plan");
     expect(unreadable.status).not.toBe(0);
     expect(`${unreadable.stdout}${unreadable.stderr}`).toContain("wave 1 cannot start its Wave Gate: cannot read Wave spec-check document");
+    expect(existsSync(join(p.runsRoot, "run.unreadable-plan"))).toBe(false);
+    // A start that carries nothing names the plan in its packets too, so it is refused as early.
+    expect((await startCli(p, "run.unreadable-plan", ["--fresh-review"])).status).not.toBe(0);
     expect(existsSync(join(p.runsRoot, "run.unreadable-plan"))).toBe(false);
 
     writeFileSync(planPath, "# Another plan\n");
@@ -1711,16 +1732,16 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     expect((JSON.parse(started.stdout) as Action).requests).toHaveLength(1 + SIX.length * BASE_WAVE_REVIEW_AGENTS.length);
     const plan = value(observeWavePlan(planPath, { kind: "state-layout", root: p.root }));
     expect(reportedLines(started.stderr)).toContainEqual({ kind: "wave-gate-start-not-carried", runId: "run.second",
-      notCarried: SIX.map((taskId) => ({ taskId, reason: { kind: "plan", plan, alsoDrifted: [] },
-        message: `the plan ${planPath} changed since its review; the plan digest covers the whole file, so every Task of the Wave is reviewed again` })) });
+      notCarried: SIX.map((taskId) => ({ taskId, reason: { kind: "plan", sealed: reviewed, plan, alsoDrifted: [] },
+        message: `the plan ${planPath} was edited since its review; a review is sealed to the whole plan file, so every Task of the Wave is reviewed again` })) });
   }, 180_000);
 
-  it("acceptances an earlier engine recorded without a plan digest load, and are reviewed in full once (loom#237)", async () => {
+  it("acceptances an earlier engine recorded without a sealed plan load, and are reviewed in full once (loom#237)", async () => {
     const p = await abandonedAdvisoryRound();
     // Each acceptance exactly as an engine before the field stored it.
     await new StateManager(p.statePath).update((locked) => ({ ...locked, tasks: locked.tasks.map((task) => {
       if (task.accepted_review_authority?.reviewer_protocol === undefined) throw new Error(`${task.id} must hold a current acceptance`);
-      const { plan_digest: _plan, ...accepted } = task.accepted_review_authority;
+      const { sealed_plan: _plan, ...accepted } = task.accepted_review_authority;
       return { ...task, accepted_review_authority: accepted as typeof task.accepted_review_authority };
     }) }));
     const started = await startCli(p, "run.second");

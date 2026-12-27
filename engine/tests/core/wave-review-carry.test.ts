@@ -117,8 +117,8 @@ function sealedByRunA(graph: TaskGraph, task: Task): Task {
   return {
     ...task,
     ...(accepted?.reviewer_protocol === undefined ? {} : { accepted_review_authority:
-      { ...accepted, subject_digest: acceptedSubjectDigest(subject, task), plan_digest: PLAN.contentDigest } }),
-    ...(run?.reviewer_protocol === undefined ? {} : { review_run: { ...run, subject_digest: subject, plan_digest: PLAN.contentDigest } }),
+      { ...accepted, subject_digest: acceptedSubjectDigest(subject, task), sealed_plan: PLAN } }),
+    ...(run?.reviewer_protocol === undefined ? {} : { review_run: { ...run, subject_digest: subject, sealed_plan: PLAN } }),
   } as Task;
 }
 
@@ -326,13 +326,13 @@ describe("a restart names each reviewed Task it did not carry, and why", () => {
     const edited = wavePlan("/plan.md", "# Plan, edited\n");
     const prepared = restart(exhaustedWave(), observation({ plan: edited }));
     expect(prepared.registration.restart?.carry).toBeUndefined();
-    expect(prepared.notCarried).toEqual(["T1", "T2"].map((taskId) => ({ taskId, reason: { kind: "plan", plan: edited, alsoDrifted: [] } })));
+    expect(prepared.notCarried).toEqual(["T1", "T2"].map((taskId) => ({ taskId, reason: { kind: "plan", sealed: PLAN, plan: edited, alsoDrifted: [] } })));
   });
 
   it("reviews evidence that does not say which plan it read in full once, although nothing changed (loom#237)", () => {
-    const without = (field: "plan_digest" | "subject_digest", state: TaskGraph): TaskGraph => JSON.parse(JSON.stringify(state,
+    const without = (field: "sealed_plan" | "subject_digest", state: TaskGraph): TaskGraph => JSON.parse(JSON.stringify(state,
       (key, stored: unknown) => (key === field ? undefined : stored))) as TaskGraph;
-    const planless = without("plan_digest", exhaustedWave());
+    const planless = without("sealed_plan", exhaustedWave());
     expect(restart(planless).notCarried).toEqual([
       { taskId: "T1", reason: { kind: "plan-not-sealed" } }, { taskId: "T2", reason: { kind: "plan-not-sealed" } }]);
     // A record from before the Subject Digest sealed neither.
@@ -523,9 +523,10 @@ describe("rebinding a carried Task's Review Run into the replacement run", () =>
   });
 
   it("seals the rebound run to the Subject Digest and plan its evidence was proven against, and refuses another plan (loom#237)", () => {
-    expect(value(rebindCarriedReviewRun(task(), carry, binding))).toMatchObject({ subject_digest: binding.subject, plan_digest: PLAN.contentDigest });
+    expect(value(rebindCarriedReviewRun(task(), carry, binding))).toMatchObject({ subject_digest: binding.subject, sealed_plan: PLAN });
     const refused = rebindCarriedReviewRun(task(), carry, { ...binding, plan: wavePlan("/plan.md", "edited") });
-    expect(refused.ok ? "rebound" : refused.error).toContain("carried review evidence no longer judges it: the plan /plan.md changed since its review");
+    expect(refused.ok ? "rebound" : refused.error).toBe("Task T2 carried review evidence no longer judges it: the plan /plan.md was edited since its review; " +
+      "this run is blocked: restore the plan as it was, or abandon the run and start again");
   });
 
   it("keeps the disposition count its packets were rendered over (ADR-0131), and adds none to a run without one", () => {
@@ -566,7 +567,7 @@ describe("rebinding a carried Task's Review Run into the replacement run", () =>
     }))).ok;
     expect(loads({ ...rebound, dispositions_seen: 2 })).toBe(true);
     for (const seen of [0, -1, 1.5, "2"]) expect(loads({ ...rebound, dispositions_seen: seen }), String(seen)).toBe(false);
-    const { reviewer_protocol: _protocol, subject_digest: _subject, plan_digest: _plan, ...legacy } = rebound;
+    const { reviewer_protocol: _protocol, subject_digest: _subject, sealed_plan: _plan, ...legacy } = rebound;
     expect(reviewRunError({ ...legacy, dispositions_seen: 2 }, 0, [], "run")).toBe("run.dispositions_seen must be a positive integer on a current review");
   });
 });

@@ -139,15 +139,15 @@ describe("issuance over advisory dispositions", () => {
       .toMatchObject({ dispositions_seen: 2 });
   });
 
-  it("seals the installed run to the plan its packets name, and to null when the Wave has none (ADR-0091)", () => {
+  it("seals the installed run to the plan its packets name, and to no plan when the Wave has none (ADR-0091)", () => {
     expect(issue(graphOf(), "v1").installed.tasks[0]!.review_run)
-      .toHaveProperty("plan_digest", documentsOf(projectWithPlan()).authority.plan.contentDigest);
+      .toHaveProperty("sealed_plan", documentsOf(projectWithPlan()).authority.plan);
     const planless = graphOf({ plan_file: null });
     const documents = observeWaveSpecCheckDocuments({ specFile: null, planFile: null, projectBoundary: { kind: "state-layout", root: projectWithPlan() } });
     const installed = installWaveReviewRunsTransition(planless, { registration, workspaces: [workspaceOf("v1")], specCheckObservation: documents,
       batch: value(prepareWaveReviewBatch(RUN_ID, preparing, planless, 1, [workspaceOf("v1")], documents)) });
     if (!installed.ok) throw new Error(installed.error.message);
-    expect(installed.value.tasks[0]!.review_run).toHaveProperty("plan_digest", null);
+    expect(installed.value.tasks[0]!.review_run).toHaveProperty("sealed_plan", { path: null, contentDigest: null });
   });
 
   it("gives every reviewer packet the decided-advisories section only when a decision concerns the Task", () => {
@@ -217,7 +217,7 @@ describe("a restart over a dismissed advisory carries the accepted slots (ADR-00
     const edited = documentsOf(projectWithPlan("# Plan: edited\n"));
     const refused = installWaveReviewRunsTransition(prepared.value.graph, { registration: replacement, workspaces: [workspaceOf("v1")], specCheckObservation: edited,
       batch: value(prepareWaveReviewBatch(replacementId, { ...replacement, input: { wave: 1 } }, prepared.value.graph, 1, [workspaceOf("v1")], edited)) });
-    expect(refused.ok ? "installed" : refused.error.message).toContain(`the plan ${PLAN_FILE} changed since its review`);
+    expect(refused.ok ? "installed" : refused.error.message).toContain(`the plan ${PLAN_FILE} was edited since its review; this run is blocked`);
     const rebuiltRun = rebuilt.value.tasks[0]!.review_run!;
     expect(rebuiltRun.prior_finding_ids).toEqual(run.prior_finding_ids);
     expect(rebuiltRun.slot_authority!.filter(({ carried_from }) => carried_from !== undefined).map(({ agent }) => agent))

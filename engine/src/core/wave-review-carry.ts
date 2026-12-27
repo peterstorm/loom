@@ -55,7 +55,8 @@ import {
   type NonEmpty,
 } from "./orchestration-contract";
 import type { ReviewerProtocolDescriptor } from "./reviewer-contract";
-import { acceptedSubjectDigest, planSealOf } from "./review-subject";
+import { reviewBasisOf } from "./review-narrowing";
+import { acceptedSubjectDigest, describePlanChange, planChangeRemedy, planChangeSince, reviewSealOf, type PlanChange } from "./review-subject";
 import { admitReviewedWorkspace, type ReviewedWorkspaceObservation } from "./reviewed-workspace";
 import type {
   AcceptedTaskCarry,
@@ -122,8 +123,8 @@ export type NotCarriedReason =
   | Readonly<{ kind: "legacy-acceptance" }>
   /** The evidence was recorded before the plan was sealed: it is reviewed in full once. */
   | Readonly<{ kind: "plan-not-sealed" }>
-  /** The evidence is sealed to other plan bytes than `plan`, the plan as it stands; `alsoDrifted` names what else changed. */
-  | Readonly<{ kind: "plan"; plan: WaveSpecCheckDocumentAuthority; alsoDrifted: readonly CarryDrift[] }>
+  /** The evidence is sealed to `sealed`, and the plan as it stands is `plan`; `alsoDrifted` names what else changed. */
+  | Readonly<{ kind: "plan"; sealed: WaveSpecCheckDocumentAuthority; plan: WaveSpecCheckDocumentAuthority; alsoDrifted: readonly CarryDrift[] }>
   /** The acceptance was recorded by a run outside the unbroken carrying chain. */
   | Readonly<{ kind: "acceptance-off-lineage"; runId: string }>
   | Readonly<{ kind: "drift"; fields: NonEmpty<CarryDrift> }>;
@@ -131,9 +132,14 @@ export type NotCarriedReason =
 /** One reviewed Task a run did not carry, and why. */
 export type TaskNotCarried = Readonly<{ taskId: string; reason: NotCarriedReason }>;
 
-/** A restart's carry decision: the audit it records, and every reviewed Task issued in full with its reason. */
+/**
+ * A restart's carry decision: the audit it records, the narrowed reviews its
+ * replacement still issues (ADR-0094), and every reviewed Task that carries
+ * nothing with its reason.
+ */
 export type RestartCarryPlan = Readonly<{
   carry: WaveReviewCarryAudit | undefined;
+  narrowing: WaveReviewNarrowingAudit;
   notCarried: readonly TaskNotCarried[];
 }>;
 
@@ -143,7 +149,7 @@ export type SuccessorCarryPlan = Readonly<{
   notCarried: readonly TaskNotCarried[];
 }>;
 
-/** The operator-facing sentence for a not-carried reason. */
+/** The operator-facing sentence for a not-carried reason, where a start or restart then reviews the Task again. */
 export function describeNotCarried(reason: NotCarriedReason): string {
   switch (reason.kind) {
     case "predecessor-protocol": return "its predecessor registered another reviewer protocol";
@@ -155,21 +161,32 @@ export function describeNotCarried(reason: NotCarriedReason): string {
     case "fully-accepted-run": return "its Review Run already accepted every slot";
     case "review-unsettled": return "its review was still collecting evidence when its run ended";
     case "legacy-acceptance": return "its acceptance predates the Subject Digest";
-    case "plan-not-sealed": return "its review was recorded before reviews were sealed to the plan's bytes, so nothing shows which plan it read; it is reviewed in full once";
-    case "plan": return describePlanChange(reason);
+    case "plan-not-sealed": return `${describePlanChange(NOT_SEALED)}; it is reviewed in full once`;
+    case "plan": return `${describePlanChange(planChangeOf(reason))}; a review is sealed to the whole plan file, so every Task of the Wave is reviewed again${alsoDriftedIn(reason)}`;
     case "acceptance-off-lineage": return `its acceptance from run ${reason.runId} is not on the recorded lineage`;
     case "drift": return `drift in ${reason.fields.join(", ")}`;
     default: return assertNever(reason);
   }
 }
 
-/** The plan-change sentence: which plan, why one edit reaches every Task, and what else changed. */
-function describePlanChange({ plan, alsoDrifted }: Extract<NotCarriedReason, { kind: "plan" }>): string {
-  const changed = plan.path === null
-    ? "the plan its review read is no longer named by the TaskGraph"
-    : `the plan ${plan.path} changed since its review`;
-  const also = alsoDrifted.length === 0 ? "" : `; also drift in ${alsoDrifted.join(", ")}`;
-  return `${changed}; the plan digest covers the whole file, so every Task of the Wave is reviewed again${also}`;
+const NOT_SEALED: PlanChange = Object.freeze({ kind: "not-sealed" });
+
+type PlanReason = Extract<NotCarriedReason, { kind: "plan" }>;
+
+const planChangeOf = ({ sealed, plan }: PlanReason): PlanChange => ({ kind: "changed", sealed, plan });
+
+const alsoDriftedIn = ({ alsoDrifted }: PlanReason): string =>
+  alsoDrifted.length === 0 ? "" : `; also drift in ${alsoDrifted.join(", ")}`;
+
+/**
+ * The same reason where the first install refuses evidence its registration
+ * already carries: no review follows, so a plan reason names the way out.
+ */
+function describeInstallRefusal(reason: NotCarriedReason): string {
+  if (reason.kind === "plan-not-sealed") return `${describePlanChange(NOT_SEALED)}; ${planChangeRemedy(NOT_SEALED)}`;
+  if (reason.kind !== "plan") return describeNotCarried(reason);
+  const change = planChangeOf(reason);
+  return `${describePlanChange(change)}${alsoDriftedIn(reason)}; ${planChangeRemedy(change)}`;
 }
 
 function assertNever(value: never): never {
@@ -220,11 +237,10 @@ function staleReason(
   plan: WaveSpecCheckDocumentAuthority,
   checks: readonly (readonly [CarryDrift, boolean])[],
 ): NotCarriedReason | null {
-  const sealed = planSealOf(seal);
-  if (sealed.kind === "not-sealed") return Object.freeze({ kind: "plan-not-sealed" });
+  const change = planChangeSince(seal, plan);
+  if (change?.kind === "not-sealed") return Object.freeze({ kind: "plan-not-sealed" });
   const fields = Object.freeze(checks.flatMap(([field, holds]) => (holds ? [] : [field])));
-  const samePlan = sealed.kind === "no-plan" ? plan.path === null : plan.contentDigest === sealed.contentDigest;
-  if (!samePlan) return Object.freeze({ kind: "plan", plan, alsoDrifted: fields });
+  if (change !== null) return Object.freeze({ kind: "plan", sealed: change.sealed, plan, alsoDrifted: fields });
   return isNonEmpty(fields) ? Object.freeze({ kind: "drift", fields }) : null;
 }
 
@@ -332,8 +348,9 @@ type CarryContext = Readonly<{
   /**
    * The narrowed reviews the new run issues (ADR-0094), which decide the
    * roster each Task's evidence is judged against: a restart's replacement
-   * inherits its predecessor's; a succession is planned before any Task is
-   * narrowed, and a carried Task is never narrowed.
+   * keeps those of its predecessor's that still hold (`survivingNarrowing`); a
+   * succession is planned before any Task is narrowed, and a carried Task is
+   * never narrowed.
    */
   narrowing: WaveReviewNarrowingAudit;
   predecessor: CarriedReviewAuthority;
@@ -470,6 +487,23 @@ export type RestartCarryInput = Readonly<{
 }>;
 
 /**
+ * The predecessor's narrowed reviews a restart's replacement keeps (ADR-0094).
+ * A narrowing leaves out reviewers because the Review Basis already answered
+ * for them, so it holds only while the basis, and the run issued under it, are
+ * sealed to the plan as it stands. Otherwise the Task is issued whole.
+ */
+function survivingNarrowing(graph: TaskGraph, previous: WaveReviewNarrowingAudit, plan: WaveSpecCheckDocumentAuthority): WaveReviewNarrowingAudit {
+  const readPlan = (record: ReviewSeal<unknown> | undefined): boolean => record !== undefined && planChangeSince(record, plan) === null;
+  const kept = (previous.narrowedReviews ?? []).filter(({ taskId }) => {
+    const task = graph.tasks.find(({ id }) => id === taskId);
+    const run = task?.review_run;
+    return task !== undefined && readPlan(reviewBasisOf(task)) &&
+      (run === undefined || (run.reviewer_protocol !== undefined && readPlan(run)));
+  });
+  return isNonEmpty(kept) ? Object.freeze({ narrowedReviews: Object.freeze(kept) }) : Object.freeze({});
+}
+
+/**
  * What each reviewed Task of an exhausted run carries into its replacement,
  * and why each other reviewed Task is issued in full. The audit is undefined
  * when nothing carries. A predecessor that issued another protocol carries
@@ -479,14 +513,16 @@ export type RestartCarryInput = Readonly<{
  */
 export function planRestartCarry(input: RestartCarryInput): RestartCarryPlan {
   const { graph, previous, previousRunId, protocol, observation } = input;
+  const narrowing = survivingNarrowing(graph, previous, observation.plan);
   const context: CarryContext = {
-    graph, previous, protocol, workspaces: observation.workspaces, plan: observation.plan, narrowing: previous,
+    graph, previous, protocol, workspaces: observation.workspaces, plan: observation.plan, narrowing,
     predecessor: Object.freeze({ runId: previousRunId, authorityDigest: previous.authorityDigest }),
     source: { kind: "restart", issuedRosters: observation.issuedRosters },
   };
   const { carried, notCarried: skipped } = decide(graph, previous.taskIds, (task) => restartTaskCarry(context, task));
-  if (!isNonEmpty(carried)) return Object.freeze({ carry: undefined, notCarried: skipped });
+  if (!isNonEmpty(carried)) return Object.freeze({ carry: undefined, narrowing, notCarried: skipped });
   return Object.freeze({
+    narrowing,
     carry: Object.freeze({ lineage: lineageThrough(context), carried: Object.freeze(carried) }),
     notCarried: skipped,
   });
@@ -598,7 +634,7 @@ export function rebindCarriedReviewRun(
     protocol: binding.protocol, roster: binding.roster, bytes: binding.bytes,
     plan: binding.plan, subject: binding.subject, priorFindingIds: binding.priorFindingIds,
   });
-  if (!accepted.ok) return refuse(`carried review evidence no longer judges it: ${describeNotCarried(accepted.error)}`);
+  if (!accepted.ok) return refuse(`carried review evidence no longer judges it: ${describeInstallRefusal(accepted.error)}`);
   if (!canonicalStructuralEquals(accepted.value, carry.agents)) {
     return refuse("holds accepted slots other than the ones its restart carried");
   }
@@ -637,7 +673,7 @@ export function rebindCarriedReviewRun(
     workspace_head_sha: binding.bytes.headSha,
     wave_gate_run_id: binding.runId,
     wave_gate_authority_digest: binding.authorityDigest,
-    subject_digest: binding.subject, plan_digest: binding.plan.contentDigest,
+    ...reviewSealOf(binding),
     ...(binding.narrowing === undefined ? {} : { narrowing: binding.narrowing }),
   }) };
 }
@@ -657,7 +693,7 @@ export function carriedAcceptanceProblem(
   const carriable = carriableAcceptance(task, carry.acceptance, carry.roster, terms);
   return carriable.ok
     ? null
-    : `Task ${task.id} cannot keep the acceptance its ${kind} carried from run ${carry.acceptance.runId}: ${describeNotCarried(carriable.error)}`;
+    : `Task ${task.id} cannot keep the acceptance its ${kind} carried from run ${carry.acceptance.runId}: ${describeInstallRefusal(carriable.error)}`;
 }
 
 /**

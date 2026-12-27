@@ -26,7 +26,8 @@ import type { WaveReviewRole } from "./agent-catalog-projections";
 import { waveReviewerSlotProblem } from "./wave-gate-membership";
 import { carriedAcceptanceProblem, rebindCarriedReviewRun } from "./wave-review-carry";
 import { issuedRoles, issuedTaskReview, registeredCarry, registeredIssuance, waveReviewCarryOf } from "./wave-review-carry-plan";
-import { narrowingOf } from "./review-narrowing";
+import { narrowedInstallProblem, narrowingOf } from "./review-narrowing";
+import { reviewSealOf } from "./review-subject";
 import { dispositionCountOf } from "./disposition-count";
 import type { RegisteredWaveGateProgram } from "./wave-gate-program";
 import {
@@ -104,12 +105,12 @@ export function waveBatchSpecCheckAuthority(batch: WaveRequestBatch): DomainResu
  * name their origin; its other agents take this batch's fresh slots. Either
  * way the carried evidence must still judge the Task's current bytes, plan and
  * Subject Digest, or the install is refused. A freshly installed current run
- * records the Subject Digest its packets present and the digest of the plan
- * they name.
+ * is sealed to the Subject Digest its packets present and the plan they name.
  *
  * A Task the registration narrowed (ADR-0094) installs a Review Run whose
  * roster is the narrowed roster and which records how it was narrowed; every
- * roster comparison here is against that issued roster.
+ * roster comparison here is against that issued roster. It is refused when the
+ * plan is no longer the one its Review Basis read (loom#237).
  */
 export function installWaveReviewRunsTransition(
   locked: TaskGraph,
@@ -272,6 +273,8 @@ export function installWaveReviewRunsTransition(
       tasks.push(task);
       continue;
     }
+    const unfounded = narrowing === undefined ? null : narrowedInstallProblem(task, batch.specCheckDocuments.plan);
+    if (unfounded !== null) return refuse(unfounded);
     tasks.push({
       ...task,
       review_status: "pending" as const,
@@ -291,8 +294,7 @@ export function installWaveReviewRunsTransition(
               reviewer_protocol: current.protocol,
               slot_authority: currentSlots,
               ...(narrowing === undefined ? {} : { narrowing }),
-              subject_digest: current.subject,
-              plan_digest: batch.specCheckDocuments.plan.contentDigest,
+              ...reviewSealOf({ subject: current.subject, plan: batch.specCheckDocuments.plan }),
             }),
         ...(dispositionsSeen === null ? {} : { dispositions_seen: dispositionsSeen }),
         workspace_scope: bytes.scope,
