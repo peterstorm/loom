@@ -534,8 +534,7 @@ function ownCommandsRun(text: string, depth: number): StdinRun {
     // checks both bind to the RESOLVED interpreter — a wrapper front
     // (`sudo bash -c 'sh'`, `env -S 'bash -c "sh"'`) must not hide the
     // interpreter the stdin actually reaches.
-    const unwrapped = resolvedCommand(analyzed);
-    if (unwrapped === null) continue;
+    const unwrapped = resolvedCommand(analyzed) ?? analyzed;
     const resolved = { ...unwrapped, head: withoutQuotes(unwrapped.head) };
     const own = ownStdinRun(resolved);
     if (own === null) continue;
@@ -586,7 +585,6 @@ const DEFINED = /\bfunction[ \t]+([^\s(){}]+)|(?<![^\s;&|(){}'"])([^\s;&|(){}<>'
 
 function functionsOf(text: string): Functions {
   const names = new Set([...text.matchAll(DEFINED)].map((found) => found[1] ?? found[2] ?? ""));
-  if (names.size === 0) return NO_FUNCTIONS;
   let known: StdinRun | null = null;
   return { names, run: () => (known ??= commandsExecuteStdin(splitCalling(text, NO_FUNCTIONS).stripped, 0)) };
 }
@@ -594,7 +592,6 @@ function functionsOf(text: string): Functions {
 /** What the functions that `reader` may call run of its stdin: a shell, if one is among the words they are given
  *  (`g() { "$@"; }; g sh`). */
 function functionsRun(reader: string, functions: Functions): StdinRun {
-  if (functions.names.size === 0) return DATA_RUN;
   const commands = withoutDefinition(reader);
   const words = [...commands.split(/[\s;&|(){}<>]+/).map(withoutQuotes), ...commands.split(/[\s;&|(){}<>'"\\]+/)];
   if (!words.some((word) => functions.names.has(word))) return DATA_RUN;
@@ -615,8 +612,7 @@ function heredocFeeds(line: string, functions: Functions): FeedAt {
   const groups = openerLineGroups(line);
   const known = new Map<OpenerGroup, HeredocFeed>();
   return (openerPos) => {
-    const group = groups.find(({ start, end }) => openerPos >= start && openerPos <= end);
-    if (group === undefined) return DATA_RUN;
+    const group = groups.reduce((owner, next) => (next.start <= openerPos ? next : owner));
     const feed = known.get(group) ?? groupFeed(line.slice(group.start, group.end), functions);
     known.set(group, feed);
     return feed;

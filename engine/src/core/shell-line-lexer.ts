@@ -646,10 +646,9 @@ function fusedFrame(walk: Walk, i: number): Frame {
   return substitution(i - 2, "rejected");
 }
 
-/** Does the `$(` at `opener`, closing at `close`, read `$((…))` as arithmetic: is the inner pair closed by the `)`
+/** Does the `$((` at `opener`, closing at `close`, read as arithmetic: is the inner pair closed by the `)`
  *  next to the last one, and does what it holds pair up? */
 function readsAsArithmetic(walk: Walk, opener: number, close: number): boolean {
-  if (walk.text[opener + 2] !== "(") return false;
   if (closeWithin(walk, opener + 3, arithmeticParens()) !== close - 1) return false;
   return pairsUp(walk, { start: opener + 3, end: close - 1 });
 }

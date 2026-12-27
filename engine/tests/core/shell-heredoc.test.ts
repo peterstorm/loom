@@ -13,10 +13,18 @@
  * shape here is a plain object.
  */
 import { describe, expect, it } from "vitest";
-import { splitHeredocs } from "../../src/core/shell-heredoc";
+import { executedShellTexts, splitHeredocs } from "../../src/core/shell-heredoc";
 import { OPAQUE } from "../fixtures/word-tags";
 
 const bodiesOf = (line: string): readonly object[] => splitHeredocs(line).bodies;
+
+describe("the shell texts a command runs", () => {
+  const nested = (depth: number): string => `${"$(".repeat(depth)}echo x > a.ts${")".repeat(depth)}`;
+
+  it.each([1, 10, 150])("show what stands %i substitutions deep, each read or, past the budget, as written", (depth) => {
+    expect(executedShellTexts(nested(depth)).some((text) => text.includes("> a.ts"))).toBe(true);
+  });
+});
 
 describe("a here-document body is what the program reading it makes of it", () => {
   it.each<[string, string, readonly object[]]>([

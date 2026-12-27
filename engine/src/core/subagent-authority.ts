@@ -1703,7 +1703,7 @@ type ParsedLine =
       text: string;
       /** The same line in its plain spelling (ADR-0179), when that is another text and this parse is of the line as
        *  written. Every judgment reads both. */
-      plain: ParsedLine | null;
+      plain: ParsedText | null;
       /** Every spelling to search for a protected name when bash may not parse the line; none when it does. */
       unreadable: readonly string[];
       /** Heredoc bodies a shell executes, the substitutions in every other
@@ -1749,7 +1749,7 @@ function lineParser(): (line: LiteralText) => ParsedLine {
     const key = `${depth}:${text}`;
     const known = parsed.get(key);
     if (known !== undefined) return known;
-    const line = parseReadings(text, depth, parse);
+    const line = parseLine(text, depth, parse);
     parsed.set(key, line);
     return line;
   };
@@ -1757,21 +1757,19 @@ function lineParser(): (line: LiteralText) => ParsedLine {
 }
 
 /** One line at `depth` as written, with its plain spelling beside it. */
-function parseReadings(text: string, depth: number, parse: LineParser): ParsedLine {
-  const line = parseLine(text, depth, parse);
-  if (line.kind !== "parsed") return line;
+function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
+  if (text.trim() === "") return { kind: "blank", text };
+  if (depth > MAX_SUBSTITUTION_DEPTH) return { kind: "too-deep", text };
   const plain: PlainReading = plainReading(text);
   return {
-    ...line,
-    plain: plain.text === text ? null : parseLine(plain.text, depth, parse),
+    ...parseSpelling(text, depth, parse),
+    plain: plain.text === text ? null : parseSpelling(plain.text, depth, parse),
     unreadable: plain.kind === "unreadable" ? plain.spellings : NO_SPELLINGS,
   };
 }
 
 /** One spelling of a line at `depth`, each line nested in it parsed through `parse`. */
-function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
-  if (text.trim() === "") return { kind: "blank", text };
-  if (depth > MAX_SUBSTITUTION_DEPTH) return { kind: "too-deep", text };
+function parseSpelling(text: string, depth: number, parse: LineParser): ParsedText {
   const heredocs = splitHeredocs(text);
   // One walk, one cut (loom#286 item 3): the line is cut on its opaque view
   // only, and each segment's known view is the same span of the same walk's

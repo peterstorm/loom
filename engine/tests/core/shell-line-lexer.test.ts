@@ -9,6 +9,24 @@ import { describe, expect, it } from "vitest";
 import { plainReading, readingSteps } from "../../src/core/shell-line-lexer";
 import { markedLine } from "../fixtures/shell-line-grammar";
 
+/** An operator where a line starts, which bash rejects but in the one condition of the grammar that has it. */
+const LEADING_OPERATOR = /(?<!\\)\n(?! && b \]\])(?: ?[&|]| ;|;(?!;))/;
+
+describe("the generated lines", () => {
+  it("put no operator after a command that ends its own line (property)", () => {
+    fc.assert(fc.property(markedLine, (line) => {
+      expect(line).not.toMatch(LEADING_OPERATOR);
+    }), { numRuns: 300 });
+  });
+
+  it("mark a command's end with the number at its start, and do mark some (property)", () => {
+    fc.assert(fc.property(markedLine, (line) => {
+      for (const { index, 1: number } of line.matchAll(/ T([0-9]+)_/g)) expect(line.slice(0, index)).toContain(`echo M${number}_`);
+    }), { numRuns: 300 });
+    expect(fc.sample(markedLine, 100).filter((line) => / T[0-9]+_/.test(line)).length).toBeGreaterThan(10);
+  });
+});
+
 const spelled = (line: string): string => plainReading(line).text;
 const readable = (line: string): boolean => plainReading(line).kind === "readable";
 
@@ -194,6 +212,16 @@ describe("what a reading may cost", () => {
     expect(readable(nested(3000))).toBe(false);
   });
 
+  it("counts a step for each character it reads", () => expect(["", "ls", "ls -l"].map(readingSteps)).toEqual([0, 2, 5]));
+
+  const documents = (depth: number): string => (depth === 0 ? "x" : `$((cat <<E\n${documents(depth - 1)}\nE\n) )`);
+  it.each([
+    ["a here-document", documents(12)],
+    ["backticks", `${"$((".repeat(12)}\`echo ${"x".repeat(50)}\`${"))".repeat(12)}`],
+  ])("does not read %s again for each walk that passes over it", (_name, line) => {
+    expect(readingSteps(line) / line.length).toBeLessThan(STEPS_PER_CHARACTER / 4);
+  });
+
   it("leaves what a person writes far inside the bound", () => {
     const arithmetic = "echo $((1 + $((2 * $((3 - $((4 / $((5))))))))))";
     const substitutions = `echo ${"$(echo ".repeat(12)}x${")".repeat(12)}`;
@@ -239,6 +267,7 @@ describe("a here-document", () => {
     ["a tabbed terminator", "cat <<-E\n\tx\n\tE\nls"],
     ["two of them", "cat <<A <<B\na\nA\nb\nB\nls"],
     ["one that ends with the text", "cat <<E\nx\nE"],
+    ["one that its body never ends", "cat <<E\nx\nls"],
     ["a here-string", "cat <<<E\nls\nE"],
     ["one behind a comment that names another", "cat <<E «# <<F it's»\nx\nE\nls"],
   ])("keeps %s", (_name, line) => expectSpelled(line));
@@ -263,6 +292,8 @@ describe("a here-document", () => {
     ["a line that a continued one makes no terminator", "cat <<E\nx\\\nE\nE\nls", "cat <<E\nxE\nE\nls"],
     ["a terminator that a `)` is fused to", "x=$(cat <<E\nx\nE); ls", "x=$(cat <<E0 \nx\nE0\n); ls"],
     ["one that its body never ends", "cat <<E;ls\nx", "cat <<E0 ;ls\nx"],
+    ["the same where quotes hide the continued line that makes it so", "cat <<E\n$(echo 'a\\\nE\n')\nls", "cat <<E0 \n$(echo 'a\\\nE\n')\nls"],
+    ["one in what looks like arithmetic, which is walked more than once", "x=$((cat <<E;ls\nx\nE\n) )", "x=$( (cat <<E0 ;ls\nx\nE0\n) )"],
     ["a delimiter whose first spellings the text holds", "cat <<E;ls\nE0 E1\nE\nls", "cat <<E2 ;ls\nE0 E1\nE2\nls"],
     ["the tabs of its terminator", "cat <<-E;ls\n\tx\n\tE\nls", "cat <<-E0 ;ls\n\tx\nE0\nls"],
   ])("spells %s plainly", (_name, line, plain) => expect(plainReading(line)).toEqual({ kind: "readable", text: plain }));

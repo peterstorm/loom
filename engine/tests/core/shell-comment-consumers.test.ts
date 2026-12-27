@@ -28,6 +28,7 @@ const HIDING: readonly (readonly [name: string, line: (command: string) => strin
   ["a comment with an apostrophe", (command) => `echo hi # it's\n${command}`],
   ["a comment with a double quote, CRLF", (command) => `echo hi # say "\r\n${command}`],
   ["a comment that ends in a backslash", (command) => `echo hi # it's \\\n${command}`],
+  ["a comment behind a here-string, which has no body", (command) => `cat <<<E\n# it's\n${command}`],
   ["a comment that names a here-document", (command) => `echo hi # <<E\n${command}`],
   ["a comment with a `)` inside a substitution", (command) => `echo $(echo a # )\n${command})`],
   ["an escaped quote in an ANSI-C word", (command) => `echo $'\\'' ; ${command} #'`],
@@ -41,6 +42,7 @@ const HIDING: readonly (readonly [name: string, line: (command: string) => strin
   ["a `${ …; }` that holds it", (command) => `echo \${ ${command}; }`],
   ["a `${|…; }` that holds it", (command) => `echo \${| ${command}; }`],
   ["a `#` in arithmetic that holds it", (command) => `echo $((1 + #$(${command})\n1))`],
+  ["what looks like arithmetic but for a parenthesis in a comment", (command) => `echo $((echo a \`: #(\`); ${command})`],
   ["an error word that holds it", (command) => `: \${x:?$(${command})}`],
   ["a pattern substitution that holds it", (command) => `: "\${x//$(${command})/y}"`],
   ["a here-document's odd quote, in a substitution", (command) => `x=$(cat <<E\nit's\nE\n); ${command}`],
@@ -100,6 +102,7 @@ const HIDING: readonly (readonly [name: string, line: (command: string) => strin
   ["a shell in a substitution of a group", (command) => `{ echo $(sh); } <<E\n${command}\nE`],
   ["the same in a program", (command) => `bash -c "echo \\$(sh)" <<E\n${command}\nE`],
   ["the same in backticks in a function", (command) => `g() { echo \`sh\`; }; g <<E\n${command}\nE`],
+  ["a shell that the arithmetic of a program runs, which no reader follows", (command) => `bash -c "let 'a[\\$(sh)]=1'" <<'E'\n${command}\nE`],
   ["a shell that a text for `eval` starts", (command) => `eval 'x=1; sh' <<E\n${command}\nE`],
   ["a shell that a program in quotes names in quotes", (command) => `bash -c "\\"sh\\"" <<E\n${command}\nE`],
   ["a shell whose name is quoted in part", (command) => `s'h' <<E\n${command}\nE`],
@@ -394,6 +397,12 @@ describe("a path that a printed parent folds onto what a guard holds", () => {
   ])("and no other is: %s", (_name, command) => {
     expect(guardDecision(command)).toBe("allow");
     expect(authority(command)).toBeNull();
+  });
+
+  it("is refused by both guards when it may fold in more ways than are tried", () => {
+    const path = `${"a/$(x)/".repeat(40)}b`;
+    expect(guardDecision(`rm ${path}`)).toBe("block");
+    expect(authority(`rm ${path}`)).not.toBeNull();
   });
 
   it("shows a written file whose name a command completes as a refusal would", () => {
