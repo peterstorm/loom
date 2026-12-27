@@ -54,7 +54,7 @@ describe("what stood at the path, as recorded", () => {
     expect(parseFoundInstead(found)).toBe(found);
   });
 
-  it.each([undefined, null, "", "empty", ["nothing"]])("is refused when it is %j", (raw) => {
+  it.each([{ raw: undefined }, { raw: null }, { raw: "" }, { raw: "empty" }, { raw: ["nothing"] }])("is refused when it is not one of these: %j", ({ raw }) => {
     expect(parseFoundInstead(raw)).toBeNull();
   });
 });
