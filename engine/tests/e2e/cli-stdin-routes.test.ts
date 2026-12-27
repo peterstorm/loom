@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { KNOWN_HANDLERS, routeConsumesStdin } from "../../src/handler-routes";
 import { parseOrchestrationOperation } from "../../src/handlers/helpers/orchestration-operations";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
-import { aSeed } from "../security/fixtures";
+import { aSeed, aSignals } from "../security/fixtures";
 
 const CLI_PATH = join(__dirname, "../../src/cli.ts");
 const root = canonicalTempDir("loom-cli-stdin-");
@@ -103,7 +103,7 @@ describe("a flags-only operation with an inherited open stdin", () => {
     const out = join(root, "security-run");
     const seeding = spawnCli(
       ["helper", "security-audit", "start", "--out", out, "--repo", root, "--source", "0".repeat(40)],
-      JSON.stringify({ units: [aSeed()] }),
+      JSON.stringify({ units: [aSeed()], signals: aSignals() }),
     );
     expect(await waitForExit(seeding, 20_000)).toBe("exited");
     expect(seeding.exitCode, "start must succeed before status proves anything").toBe(0);

@@ -21,10 +21,11 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 
+import { P, match } from "ts-pattern";
 import type { LoomCommands } from "./loom-cli-command";
 import type { SecurityRunMetadata } from "./security-audit-contract";
 import { success, type DomainResult } from "./orchestration-contract/identity";
-import { summarizeCoverage, unitOfFingerprint, type CoverageLedger } from "./security-coverage";
+import { summarizeCoverage, unitsOfFingerprint, type CoverageLedger, type CoverageUnit } from "./security-coverage";
 import {
   renderDispositionHandoff,
   securityDisposition,
@@ -59,10 +60,13 @@ export type ReportInput = Readonly<{
 /** What the detail documents read: the run's name and its records. */
 export type DetailInput = Pick<ReportInput, "metadata" | "findings">;
 
-/** The boundary of the unit that filed a fingerprint — live or archived, as
- *  the ledger's `unitOfFingerprint` answers — or `unmapped` when none did. */
+/** Each boundary a unit that filed the fingerprint stands on, as the ledger's
+ *  `unitsOfFingerprint` answers. `unmapped` when none did. Only confirmed records
+ *  and leads are printed with a boundary, and `submit` refuses either without a
+ *  unit, so only a run filed before it checked prints `unmapped`. A `rejected`
+ *  record may have no unit; it is printed by fingerprint alone (ADR-0203). */
 const boundaryOf = (ledger: CoverageLedger, fingerprint: string): string =>
-  unitOfFingerprint(ledger, fingerprint)?.boundary ?? "unmapped";
+  [...new Set(unitsOfFingerprint(ledger, fingerprint).map((unit) => unit.boundary))].join(", ") || "unmapped";
 
 const cell = (text: string): string => text.replace(/\|/g, "\\|").replace(/\s+/g, " ").trim();
 
@@ -98,10 +102,13 @@ const coverageTable = (ledger: CoverageLedger): string => {
 
 /** The incomplete-run notice. The token is upstream's closed vocabulary: the
  *  cause the first deferred unit recorded (ADR-0131). Each deferral's own
- *  cause and reason are listed under "Deferred and out-of-scope units". */
+ *  cause and reason are listed under "Units without a hunt result". An open run
+ *  may hold a deferral that names no cause yet; it is no less a partial pass. */
 const incompleteNotice = (metadata: SecurityRunMetadata): string => {
-  if (metadata.runStatus !== "incomplete" || metadata.incompleteReason === null) return "";
-  return `\n**Run status: incomplete — \`${metadata.incompleteReason}\`.** This is a partial pass: deferred and out-of-scope units are listed below and are not evidence of coverage.\n`;
+  const reason = metadata.incompleteReason === null ? "a deferred unit names no cause" : `\`${metadata.incompleteReason}\``;
+  return metadata.runStatus === "incomplete"
+    ? `\n**Run status: incomplete — ${reason}.** This is a partial pass: the units without a hunt result are listed below and are not evidence of coverage.\n`
+    : "";
 };
 
 const confirmedTable = (confirmed: readonly ConfirmedFinding[], ledger: CoverageLedger): string =>
@@ -146,15 +153,30 @@ const needsValidationTable = (needsValidation: readonly NeedsValidationFinding[]
         ),
       ].join("\n");
 
-const deferredSection = (ledger: CoverageLedger): string => {
-  const deferred = ledger.filter((unit) => unit.status === "deferred" || unit.status === "out_of_scope");
-  return deferred.length === 0
-    ? "_No deferred or out-of-scope units._"
-    : deferred.map((unit) => {
-        const cause = unit.status === "deferred" && unit.deferral_cause !== undefined ? `, \`${unit.deferral_cause}\`` : "";
-        return `- \`${unit.coverage_id}\` (${unit.status}${cause}): ${unit.unresolved.join("; ")}`;
-      }).join("\n");
+/** A deferral's label. One a critic had reassigned was hunted before it was
+ *  deferred, and its archived attempts say how often. */
+const deferredAs = ({ deferral_cause: cause, attempts }: Extract<CoverageUnit, Readonly<{ status: "deferred" }>>): string => {
+  const deferred = cause === undefined ? "deferred" : `deferred, \`${cause}\``;
+  return attempts.length === 0 ? deferred : `hunted in ${attempts.length} earlier ${attempts.length === 1 ? "attempt" : "attempts"}, then ${deferred}`;
 };
+
+/** Why a unit ended without a hunt result, as the report labels it, or null for
+ *  one that has a result or may still get one. An exclusion says whether a critic
+ *  agreed with it. */
+const withoutResultAs = (unit: CoverageUnit): string | null =>
+  match(unit)
+    .with({ status: "deferred" }, deferredAs)
+    .with({ status: "out_of_scope" }, () => "out_of_scope")
+    .with({ status: "not_applicable" }, ({ exclusion_confirmed_wave: wave }) =>
+      `not_applicable, ${wave === undefined ? "confirmed by no critic" : `confirmed by the critic of wave ${wave}`}`)
+    .with({ status: P.union("planned", "in_progress", "covered", "candidate", "blocked") }, () => null)
+    .exhaustive();
+
+const withoutResultSection = (ledger: CoverageLedger): string =>
+  ledger.flatMap((unit) => {
+    const label = withoutResultAs(unit);
+    return label === null ? [] : [`- \`${unit.coverage_id}\` (${label}): ${unit.unresolved.join("; ")}`];
+  }).join("\n") || "_None: every unit has a hunt result or may still get one._";
 
 /** The run's identifying header lines, ending on the incomplete-run notice. */
 const runHeader = (metadata: SecurityRunMetadata): readonly string[] => [
@@ -200,7 +222,8 @@ export function renderReport(input: ReportInput): string {
     "## Security posture",
     "",
     `${confirmed.length} confirmed, ${needsValidation.length} needing validation, ${rejected.length} rejected. ` +
-      `${summary.byStatus.covered} of ${summary.total} coverage units are covered; ${summary.byStatus.deferred} deferred, ${summary.byStatus.blocked} blocked.`,
+      `${summary.byStatus.covered} of ${summary.total} coverage units are covered; ${summary.byStatus.deferred} deferred, ${summary.byStatus.blocked} blocked, ` +
+      `${summary.byStatus.not_applicable} excluded as not applicable and never hunted.`,
     "",
     "## Confirmed findings",
     "",
@@ -221,9 +244,9 @@ export function renderReport(input: ReportInput): string {
     "",
     `Final coverage critic: ${criticVerdict(input.criticStop)}.`,
     "",
-    "Deferred and out-of-scope units:",
+    "Units without a hunt result:",
     "",
-    deferredSection(ledger),
+    withoutResultSection(ledger),
     "",
     rejectedNote(rejected),
     "",

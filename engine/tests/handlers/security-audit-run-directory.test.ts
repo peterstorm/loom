@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSecurityAuditHandler } from "../../src/handlers/helpers/security-audit";
 import { registeredSecurityAuditRuns } from "../../src/orchestration/security-audit-run-registry";
-import { aVerdict } from "../security/fixtures";
+import { aSignals, aVerdict } from "../security/fixtures";
 import { STARTED, aRun, claimPayload, isolateSubagentDir, readLedger, removeRuns, seedFor, startRun, unitIdFor } from "./security-audit-harness";
 import { invokeAt as invokeCli } from "./security-audit-run-seam";
 
@@ -156,7 +156,7 @@ describe("a run directory under a symlinked base (/var → /private/var)", () =>
     return { error: invocation.error, printed };
   };
   const startAt = (out: string, extra: readonly string[] = []) =>
-    invokeAt(out, [...STARTED, "--repo", scratch, ...extra], JSON.stringify({ units: [seedFor(0)] }));
+    invokeAt(out, [...STARTED, "--repo", scratch, ...extra], JSON.stringify({ units: [seedFor(0)], signals: aSignals() }));
 
   it("start, assign, submit and status succeed through the aliased spelling, under one canonical locator", async () => {
     // `folders/T` does not exist yet: the base is created, then resolved.

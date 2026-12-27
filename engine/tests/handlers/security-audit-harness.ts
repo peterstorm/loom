@@ -23,7 +23,8 @@ import { parseSecurityFindings, type SecurityFinding } from "../../src/core/secu
 import { readRunDocument } from "../../src/handlers/helpers/security-audit-run";
 import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
 import { isJsonArray } from "../fixtures/json-wire";
-import { HUNTER_ENVELOPE, aConfirmedFinding, aUnitResult, nSeeds, ok } from "../security/fixtures";
+import type { StackSignals } from "../../src/core/security-lens-select";
+import { HUNTER_ENVELOPE, aConfirmedFinding, aSignals, aUnitResult, nSeeds, ok } from "../security/fixtures";
 import { invokeAt, type Run } from "./security-audit-run-seam";
 import { verifyWith } from "./security-verification-harness";
 
@@ -151,8 +152,8 @@ export type StartOptions = Readonly<{
   repo?: string;
   /** `--source`, the pinned commit (default: `SOURCE`). */
   source?: string;
-  /** Stack signals for lens selection (default: none). */
-  signals?: Readonly<Record<string, unknown>>;
+  /** The stack signals that are on (default: none); every other one is sent as off. */
+  signals?: Partial<StackSignals>;
   /** The budget profile (default: `standard`). */
   profile?: SecurityProfile;
   /** Extra flags after the start argv (`--force`, `--budget 12`, …). */
@@ -162,7 +163,7 @@ export type StartOptions = Readonly<{
 /** The `start` invocation (argv and payload) a test run starts with. */
 export const startInvocation = (run: Run, options: StartOptions = {}): Readonly<{ args: readonly string[]; stdin: string }> => ({
   args: [...startArgv(options.profile ?? "standard", options.source), "--repo", options.repo ?? run.out, ...(options.flags ?? [])],
-  stdin: JSON.stringify({ units: options.units ?? [seedFor(0)], ...(options.signals === undefined ? {} : { signals: options.signals }) }),
+  stdin: JSON.stringify({ units: options.units ?? [seedFor(0)], signals: aSignals(options.signals) }),
 });
 
 /** Start `run`; a refused start throws. */

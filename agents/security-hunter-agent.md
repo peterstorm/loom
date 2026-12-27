@@ -106,8 +106,8 @@ needs one, say so in a check's `result` rather than silently widening.
 
 Return exactly one JSON object and nothing else: the security-hunter result.
 Any other `kind` or `schemaVersion`, and any top-level key besides these four,
-is refused. `units` is required (an empty list when you only file records);
-`findings` is optional. The example uses the first-attempt owner id; write the
+is refused. `units` is required and holds your unit's result; `findings` is
+optional. The example uses the first-attempt owner id; write the
 one in your brief.
 
 <!-- wire-example: security-hunter-result -->
@@ -147,6 +147,15 @@ your tools and the sandbox could not produce. `fingerprints` belongs to
 `reviewedPaths` entry needs a check that owns it. A `source` check has a null
 `artifact`; a `local` check names the receipt file, which the parent reads and
 judges.
+
+`fingerprints` and `findings` must match, or the whole result is refused:
+
+- every fingerprint you list has its record in `findings`, unless the run
+  already holds that record;
+- every `confirmed` or `needs_validation` record is listed in your unit's
+  `fingerprints`, so a unit that files one is `candidate`;
+- a `rejected` record goes in `findings` beside your unit's result. A `covered`
+  unit does not list it.
 
 Every `findings` entry is the upstream report record for its verdict, not the
 code-review shape (`file`/`line`/`claim`/`basis`). The keys per verdict are

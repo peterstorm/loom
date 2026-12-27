@@ -34,9 +34,22 @@ the script's absolute path are spelled by `loomCommands` (`auditNonce`,
 
 A hunter returns `{ "schemaVersion": 1, "kind": "security-hunter-result",
 "units", "findings" }` — not a reviewer payload. A fingerprint the run already
-holds, re-filed with different content, is refused. Owners:
+holds, re-filed with different content, is refused, and so is a fingerprint with
+no record or a record with no unit (ADR-0203). Owners:
 `parseHunterResult` in `engine/src/core/security-coverage.ts`,
-`fileCandidates` in `engine/src/core/security-findings.ts`.
+`fileCandidates` in `engine/src/core/security-findings.ts`,
+`admitSubmission` in `engine/src/core/security-submission.ts`.
+
+## Attack classes and blocks have one spelling
+
+A unit's attack class is a bold entry of `ATTACK-CLASSES.md` or a class section
+of a companion lens. Its name is the heading without the `subagent_type` note,
+lowercased and hyphenated; a block is `<LENS.md>#<that name>`
+(`CLIENT-SIDE.md#dom-and-object-state-attack-classes`). `start` and
+`merge-critic` refuse any other text. When a vendored lens gains or renames a
+heading, its table changes with it. Owner: `LENS_CLASSES` in
+`engine/src/core/security-lens-index.ts`, held equal to these files by
+`engine/tests/security/security-lens-index.test.ts`.
 
 ## Home is attested by observation
 
