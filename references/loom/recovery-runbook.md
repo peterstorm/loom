@@ -83,7 +83,7 @@ bun {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-task \
   --reason "<why the Task's file list changes>"
 ```
 
-A file a completed Wave sealed joins only through `--add-sealed-file`. A Task whose attempt deletes a test file the plan retires declares it with `--delete-file` (a Declared Deletion, ADR-0134): once the file is gone, no run owes it. A spawn refused because files depend on a type the Task reshapes names the command that takes them: with the user's approval, run it, and waive with `--waive-file` only a file the change cannot break (ADR-0168). A package manifest and its lockfile belong to one Task: move a member off the Task that holds it first, then add the whole set to the Task that takes it. Then dispatch the Task from its brief. The full contract is in `docs/reference/recovery.md` (Re-scoping a pending Task).
+A file a completed Wave sealed joins only through `--add-sealed-file`. A Task whose attempt deletes a test file the plan retires declares it with `--delete-file` (a Declared Deletion, ADR-0134): once the file is gone, no run owes it. A spawn refused because files depend on a type or function the Task reshapes names the command that takes them: with the user's approval, run it, and waive with `--waive-file` only a file the change cannot break (ADR-0168). A package manifest and its lockfile belong to one Task: move a member off the Task that holds it first, then add the whole set to the Task that takes it. Then dispatch the Task from its brief. The full contract is in `docs/reference/recovery.md` (Re-scoping a pending Task).
 
 ## A reopened comment fix fails red-then-green
 
