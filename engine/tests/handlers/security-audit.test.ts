@@ -28,8 +28,9 @@ import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../src/handle
 import { SECURITY_AUDIT_OPERATIONS, SECURITY_AUDIT_OPERATION_ORDER, parseSecurityAuditOperation, securityAuditOperationWrites } from "../../src/handlers/helpers/security-audit-operations";
 import { SECURITY_AUDIT_LIMITS } from "../../src/core/security-audit-contract";
 import type { SecurityFinding } from "../../src/core/security-findings";
-import { nSeeds } from "../security/fixtures";
-import { SOURCE, SQLI, aRun, claimPayload, isolateSubagentDir, readClaims, readLedger, readPublished, readRunMetadata, removeRuns, seedFor, startInvocation, startRun, unitIdFor } from "./security-audit-harness";
+import { seedCoverageUnit, sortLedger } from "../../src/core/security-coverage";
+import { aRefs, aSeed, aSignals, aUnitInEveryState, nSeeds, ok } from "../security/fixtures";
+import { SOURCE, SQLI, aRun, claimPayload, isolateSubagentDir, publishedRun, readClaims, readLedger, readPublished, readRunMetadata, removeRuns, seedFor, startInvocation, startRun, unitIdFor, writeArtifact } from "./security-audit-harness";
 import { verifyWith } from "./security-verification-harness";
 
 beforeEach(() => { isolateSubagentDir(); });
@@ -75,7 +76,7 @@ describe("a full run", () => {
 
     const started = await run.invoke(
       ["start", "--repo", run.out, "--source", SOURCE, "--profile", "standard", "--budget", "12"],
-      JSON.stringify({ units: [seedFor(0)], signals: { languages: ["typescript"], servesHttp: true } }),
+      JSON.stringify({ units: [seedFor(0)], signals: aSignals({ languages: ["typescript"], servesHttp: true }) }),
     );
     expect(started.error).toBeNull();
 
@@ -145,7 +146,7 @@ describe("budget", () => {
     const run = aRun();
     const tooSmall = await run.invoke(
       ["start", "--repo", run.out, "--source", SOURCE, "--budget", "1"],
-      JSON.stringify({ units: nSeeds(SECURITY_AUDIT_LIMITS.units > 4 ? 4 : 2) }),
+      JSON.stringify({ units: nSeeds(SECURITY_AUDIT_LIMITS.units > 4 ? 4 : 2), signals: aSignals() }),
     );
     expect(tooSmall.ok).toBe(false);
     expect(tooSmall.error ?? "").toContain("budget");
@@ -199,6 +200,93 @@ describe("status derives the run's status from the ledger", () => {
     const report = JSON.parse(run.stdout()) as { runStatus: string; incompleteReason: string | null };
     expect(report.runStatus).toBe("incomplete");
     expect(report.incompleteReason).toBe("critic_budget_exhausted");
+  });
+
+  it("reports a published run as it was committed, though a rule added since would hold an open run back (ADR-0203)", async () => {
+    // A run published before exclusions needed a critic: complete, one of its
+    // units excluded on its seeder's word alone.
+    const run = await publishedRun();
+    const [hunted] = readLedger(run.out);
+    const excluded = ok(seedCoverageUnit(aSeed({ refs: aRefs({ subsystem: "worker" }), status: "not_applicable", unresolved: ["no browser surface"] })));
+    writeArtifact(run, "ledger.json", JSON.stringify(sortLedger([hunted, excluded])));
+    const printed = async (...args: readonly string[]): Promise<string> => {
+      expect((await run.invoke(args)).error).toBeNull();
+      return run.stdout();
+    };
+    const FACT = `coverage ledger still has not_applicable units no critic confirmed: ${excluded.coverage_id}`;
+    const committed = { publicationBlockers: [], publicationDisclosures: [FACT] };
+    expect(JSON.parse(await printed("status", "--json")))
+      .toMatchObject({ runStatus: "complete", incompleteReason: null, coverage: { settled: true, complete: true }, ...committed });
+    expect(JSON.parse(await printed("findings", "--json"))).toMatchObject(committed);
+    // A fact, and nothing a published run would refuse to do about it.
+    expect(await printed("status")).toContain(`\npublication: published\n  - ${FACT}\n`);
+    expect((await printed("findings")).trimEnd().endsWith(`\n## Not supported by the run's records today\n- ${FACT}`)).toBe(true);
+    const again = await run.invoke(["publish"]);
+    expect(again.error).toBe([
+      `publish refused: run ${readRunMetadata(run.out).runId} is already published. A published run is not re-opened; start a new run with \`start --force\`. ` +
+        "Its committed records stand, but cannot be published again:",
+      `  - ${FACT}`,
+    ].join("\n"));
+
+    // The same ledger under an open run is still in progress, and is told what to do.
+    writeArtifact(run, "run.json", JSON.stringify({ ...readRunMetadata(run.out), published: false }));
+    const blocked = [expect.stringContaining(`${FACT} — merge a critic result`)];
+    expect(JSON.parse(await printed("status", "--json")))
+      .toMatchObject({ runStatus: "in_progress", coverage: { settled: false, complete: false }, publicationBlockers: blocked, publicationDisclosures: [] });
+    expect(await printed("status")).toContain(`\npublication: blocked\n  - ${FACT} — merge`);
+    expect(await printed("findings")).toContain(`\n## Publication blockers\n- ${FACT} — merge`);
+    expect((await run.invoke(["publish"])).error).toContain(`publish refused:\n  - ${FACT} — merge`);
+  }, 30_000);
+
+  it("answers `status` and `publish` alike for a unit in any state: ready is published, a blocker is refused in the same words", async () => {
+    const run = await startRun(aRun());
+    const open = readRunMetadata(run.out);
+    const ready: string[] = [];
+    for (const [state, unit] of Object.entries(aUnitInEveryState())) {
+      writeArtifact(run, "ledger.json", JSON.stringify([unit]));
+      writeArtifact(run, "run.json", JSON.stringify(open));
+      expect((await run.invoke(["status", "--json"])).error, state).toBeNull();
+      const { publicationBlockers, runStatus, incompleteReason } = JSON.parse(run.stdout());
+      const published = await run.invoke(["publish"]);
+      expect(published.error, state).toBe(
+        publicationBlockers.length === 0 ? null : ["publish refused:", ...publicationBlockers.map((blocker: string) => `  - ${blocker}`)].join("\n"),
+      );
+      if (!published.ok) continue;
+      ready.push(state);
+      expect(readRunMetadata(run.out), state).toMatchObject({ published: true, runStatus, incompleteReason });
+      const complete = incompleteReason === null;
+      expect(run.stdout(), state).toContain(`\ncoverage ${complete ? "complete" : `incomplete (${incompleteReason})`}`);
+      expect(run.stdout().includes("An incomplete run reports its gaps"), state).toBe(!complete);
+    }
+    expect(ready).toEqual(["covered", "candidate", "deferred", "deferred, a token among its reasons", "out_of_scope", "not_applicable, confirmed"]);
+  }, 30_000);
+
+  it("still reports and publishes a stored run whose unit excludes its own ordinary block (ADR-0203)", async () => {
+    const run = await startRun(aRun());
+    const { covered } = aUnitInEveryState();
+    const excluded_blocks = [{ block: covered!.ordinary_attack_class_block, reason: "no interpreter" }];
+    writeArtifact(run, "ledger.json", JSON.stringify([{ ...covered, excluded_blocks }]));
+    expect((await run.invoke(["status"])).error).toBeNull();
+    expect(run.stdout()).toContain("\npublication: ready");
+    expect((await run.invoke(["publish"])).error).toBeNull();
+    expect(readFileSync(join(run.out, "REPORT.md"), "utf8")).toContain("1 of 1 coverage units are covered");
+    expect((await run.invoke(["findings"])).error).toBeNull();
+    expect(readLedger(run.out)[0]).toMatchObject({ excluded_blocks });
+  });
+
+  it("prints an open run that nothing holds back as ready, and its findings with the status its ledger has now", async () => {
+    const run = await startRun(aRun());
+    expect((await run.invoke(["defer", "--cause", "critic_budget_exhausted", "--reason", "out of budget"])).error).toBeNull();
+    expect((await run.invoke(["status"])).error).toBeNull();
+    expect(run.stdout()).toContain("\npublication: ready");
+    expect((await run.invoke(["findings"])).error).toBeNull();
+    expect(run.stdout()).toContain("**Run status: incomplete — `critic_budget_exhausted`.**");
+    expect(run.stdout()).not.toContain("## Publication blockers");
+    expect((await run.invoke(["publish"])).error).toBeNull();
+    expect((await run.invoke(["status"])).error).toBeNull();
+    expect(run.stdout().trimEnd().endsWith("\npublication: published")).toBe(true);
+    // Its records still support it, so publishing them again changes nothing.
+    expect((await run.invoke(["publish"])).error).toBeNull();
   });
 
   it("reports an unset budget and an empty run without inventing numbers", async () => {
