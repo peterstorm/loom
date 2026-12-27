@@ -11,7 +11,8 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { execFileSync } from "node:child_process";
-import { segmentGlobMatches } from "../../src/core/shell-match-views";
+import { foldedPaths, segmentGlobMatches } from "../../src/core/shell-match-views";
+import { OPAQUE_PART, renderWordParts } from "../../src/core/shell-word-parts";
 import { MODERN_BASH } from "../fixtures/modern-bash";
 
 /** Characters a body and a literal are drawn from: none is a quote, `]`, `/` or `.`. */
@@ -61,5 +62,38 @@ describe("a reversed range is empty", () => {
     ["the class #315 tripped on", "['output-read', false]", ["tmp", "claude-subagents"], false],
   ] as const)("%s", (_label, glob, literals, matches) => {
     for (const literal of literals) expect(segmentGlobMatches(glob, literal, "explicit-only"), literal).toBe(matches);
+  });
+});
+
+describe("every path a path may be once its dots are folded", () => {
+  const printed = renderWordParts([OPAQUE_PART]);
+
+  it.each<[string, readonly string[]]>([
+    ["a/b", ["a/b"]],
+    ["a/./b/../c", ["a/c"]],
+    ["../a/../../b", ["../../b"]],
+    ["a/../b", ["/b"]],
+    ["/a/../../b", ["/../b"]],
+    ["a//b", ["a/b"]],
+    ["./a", ["./a"]],
+    ["a/.*/b", ["a/.*/b", "/b"]],
+    ["a/*/b", ["a/*/b"]],
+  ])("%s", (path, folded) => expect(foldedPaths(path)).toEqual(folded));
+
+  it("a printed segment before a name is itself, or as many parents as there are above it", () => {
+    expect(foldedPaths(`/a/b/${printed}/c`)).toEqual([`/a/b/${printed}/c`, "/a/c", "/c"]);
+    expect(foldedPaths(`a/.${printed}/c`)).toEqual([`a/.${printed}/c`, "/c"]);
+    expect(foldedPaths(`../${printed}/c`)).toEqual([`../${printed}/c`]);
+    expect(foldedPaths(`/a/${printed}/../c`)).toEqual(["/a/c", "/../c"]);
+  });
+
+  it("one with nothing named after it is only itself", () => {
+    for (const path of [`/a/${printed}`, `/a/${printed}/*`, `/a/${printed}/.`, `/a/${printed}x/b`]) expect(foldedPaths(path)).toEqual([path.replace(/\/\.$/, "")]);
+  });
+
+  it("fails closed past its bound, and not before", () => {
+    const path = (count: number): string => `${`a/${printed}/`.repeat(count)}b`;
+    expect(foldedPaths(path(6))).not.toBeNull();
+    expect(foldedPaths(path(40))).toBeNull();
   });
 });

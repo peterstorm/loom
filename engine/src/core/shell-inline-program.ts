@@ -19,7 +19,7 @@
  * Pure.
  */
 
-import { unquote } from "./shell-command-head";
+import { analyzeCommandHead, evaluatedText, resolvedCommand, unquote, withoutQuotes } from "./shell-command-head";
 
 /** Shell-family interpreters: `-c` takes the program from the first operand. */
 export const SH_FAMILY_HEADS: ReadonlySet<string> = new Set(["bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "csh", "tcsh"]);
@@ -28,8 +28,8 @@ export const SH_FAMILY_HEADS: ReadonlySet<string> = new Set(["bash", "sh", "zsh"
 const AWK_HEADS: readonly string[] = ["awk", "gawk", "mawk", "nawk", "busybox-awk"];
 
 /**
- * One program an interpreter takes inline: its text as the interpreter
- * receives it (one layer of quotes stripped, `unquote`), and the raw argument
+ * One program an interpreter takes inline: its text with one layer of quotes
+ * off (`unquote`; `receivedPrograms` reads them all), and the raw argument
  * word that holds it — the word after the option, or the option's own cluster
  * when the program is attached (`-e'…'`).
  */
@@ -200,6 +200,20 @@ export function readInlinePrograms(head: string, args: readonly string[]): Inlin
     index = last;
   }
   return { programs: reader.programs, programOption: reader.programOption };
+}
+
+/**
+ * The shell programs a segment's command runs from its own words, each as the
+ * shell that runs it receives it (`withoutQuotes`): `bash -c "…"` and `eval …`,
+ * behind any wrapper. `InlineProgram.text` has one layer of quotes off, which
+ * leaves `\"` in the program of `bash -c "echo \"it's\""`.
+ */
+export function receivedPrograms(segment: string): readonly string[] {
+  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
+  if (analyzed === null) return [];
+  const { head, args } = resolvedCommand(analyzed) ?? analyzed;
+  if (head === "eval") return [evaluatedText(args)];
+  return SH_FAMILY_HEADS.has(head) ? inlinePrograms(head, args).map(({ word }) => withoutQuotes(word)) : [];
 }
 
 /** One reading in progress: the programs taken so far, whether an

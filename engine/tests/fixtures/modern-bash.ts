@@ -25,3 +25,16 @@ function modernBashPath(): string | null {
 }
 
 export const MODERN_BASH = modernBashPath();
+
+/** Does `bash` run the command of `${ command; }`? Asked of the shell itself,
+ *  not its version: 5.3 does, and every bash before it calls that a bad substitution. */
+function runsCommandBraces(bash: string): boolean {
+  try {
+    return execFileSync(bash, ["-c", 'printf %s "${ printf ran; }"'], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }) === "ran";
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `MODERN_BASH` has `${ command; }`; a test that expects it to run one asks this first. */
+export const COMMAND_BRACES = MODERN_BASH !== null && runsCommandBraces(MODERN_BASH);
