@@ -96,6 +96,22 @@ describe("a progress line", () => {
       .toMatchObject({ kind: "wave-suite-check-ended", outcome, durationMs: 618_000 });
   });
 
+  const noteOf = (step: SuiteStep, end: SuiteCheckEnd, durationMs: number): unknown =>
+    JSON.parse(lineOf(step, { kind: "wave-suite-check-ended", end, durationMs })).note;
+
+  it("says that a check that took nine tenths of its limit or more has little room", () => {
+    expect(noteOf(slow(), observed, 562_500)).toBe("took 562500 ms of its limit of 625000 ms, so a busier machine may stop it: " +
+      "the user can raise the limit for the Waves after this one (raise-time-limit, docs/reference/recovery.md)");
+    expect(noteOf(slow(), { ...observed, exitCode: 3 }, 618_000)).toContain("took 618000 ms");
+    expect(noteOf(slow(), observed, 562_499)).toBeUndefined();
+  });
+
+  it("says nothing of room when the limit stopped the check, when it has no outcome, or when it has no limit", () => {
+    expect(noteOf(slow(), { ...observed, exitCode: null, timedOut: true, signal: "SIGTERM" }, 625_100)).toBeUndefined();
+    expect(noteOf(slow(), { kind: "no-outcome", reason: "memory-exhausted" }, 625_000)).toBeUndefined();
+    expect(noteOf(stepsOf([]).lint, observed, 625_000)).toBeUndefined();
+  });
+
   it("is one line for any exit code, duration and time, and never throws", () => {
     fc.assert(fc.property(fc.integer(), fc.maxSafeNat(), fc.date({ noInvalidDate: true }), (exitCode, durationMs, at) => {
       const line = suiteProgressLine(slow(), { kind: "wave-suite-check-ended", end: { ...observed, exitCode }, durationMs }, at.getTime());

@@ -68,12 +68,23 @@ function endText(end: SuiteCheckEnd): string {
   return `exit ${end.exitCode}${kind === "missing" || kind === "unreadable" ? `, report ${kind}` : ""}`;
 }
 
+/** From this share of its limit on, a check that ended by itself is close enough to be stopped the next time the machine is busier. */
+const LITTLE_ROOM = 0.9;
+
+/** That a check's time limit leaves it little room, while there is still time to raise it; undefined when it has room, or did not end by itself. */
+function roomNote(end: SuiteCheckEnd, durationMs: number, timeLimitMs: number | undefined): string | undefined {
+  if (timeLimitMs === undefined || end.kind !== "observed" || end.timedOut || durationMs < timeLimitMs * LITTLE_ROOM) return undefined;
+  return `took ${durationMs} ms of its limit of ${timeLimitMs} ms, so a busier machine may stop it: the user can raise the limit ` +
+    "for the Waves after this one (raise-time-limit, docs/reference/recovery.md)";
+}
+
 /** The line that says what became of a step at `atMs` (epoch milliseconds), without its newline. Total for any time a clock reads. */
 export function suiteProgressLine({ runId, checkId, position, timeLimitMs }: SuiteStep, progress: SuiteProgress, atMs: number): string {
   const details = match(progress)
-    // JSON leaves an undefined limit out: the engine's own checks have none.
+    // JSON leaves an undefined field out: the engine's own checks have no limit, and most checks no note.
     .with({ kind: "wave-suite-check-started" }, () => ({ timeLimitMs }))
-    .with({ kind: "wave-suite-check-ended" }, ({ end, durationMs }) => ({ outcome: endText(end), durationMs }))
+    .with({ kind: "wave-suite-check-ended" }, ({ end, durationMs }) =>
+      ({ outcome: endText(end), durationMs, note: roomNote(end, durationMs, timeLimitMs) }))
     .with({ kind: "wave-suite-check-reused" }, ({ reusedFrom }) => ({ reusedFrom }))
     .exhaustive();
   return JSON.stringify({ kind: progress.kind, at: new Date(atMs).toISOString(), runId, check: checkId, position, ...details });

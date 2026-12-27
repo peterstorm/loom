@@ -25,6 +25,7 @@ import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseEngineTestRunReceipt } from "../../../src/core/engine-test-run";
+import { REPORT_REMEDY } from "../../../src/core/missing-report";
 import { isRecord } from "../../../src/core/plain-record";
 import type { StopCheckCommand } from "../../../src/core/affected-stop-check-types";
 import { createRunTestsHandler, PRODUCTION_RUN_TESTS_PORTS, RUNNER_LOCK_WAIT_MS, type RunTestsPorts } from "../../../src/handlers/helpers/run-tests";
@@ -188,9 +189,11 @@ describe("helper run-tests: a finished run", () => {
     expect(receipt.ok && receipt.value.report).toMatchObject({ source: "runner-crash", total: 1, failed: 1 });
   });
 
-  it("a runner that exits 0 without a report yields a receipt with no report", async () => {
-    const { stdout } = await helper(workspace(), undefined, { bytes: null });
+  it("a runner that exits 0 without a report yields a receipt with no report, and stderr names the path it must write", async () => {
+    const { stdout, stderr } = await helper(workspace(), undefined, { bytes: null });
     expect(parseEngineTestRunReceipt(stdout)).toMatchObject({ ok: true, value: { exit: 0, report: null } });
+    expect(stderr).toContain(`run-tests: the runner wrote no report: no new report is at ${AFFECTED_REPORT}; `);
+    expect(stderr).toContain(`${REPORT_REMEDY}\n`);
   });
 
   it("a report that is not well-formed XML is named on stderr, defect and place, and the run counts as having no readable report", async () => {

@@ -75,6 +75,7 @@ import {
   parsedRun,
   SPELL_WRITES_AS_GIVEN,
 } from "../fixtures/stop-check-runners";
+import { describeMissingReport } from "../../src/core/missing-report";
 import { TASK_RECORD_CHECK_OFF } from "../../src/core/task-record";
 import { STILL_FAILED, undecided, type OpenStopCheck } from "../../src/core/open-stop-checks";
 import { heldReservation, holding } from "../fixtures/graph-agents";
@@ -160,6 +161,7 @@ type Run =
   | Readonly<{ kind: "timed-out" }>
   | Readonly<{ kind: "killed" }>
   | Readonly<{ kind: "no-report" }>
+  | Readonly<{ kind: "unreadable-report"; message: string }>
   | Readonly<{ kind: "start-failed" }>
   | Readonly<{ kind: "did-not-complete" }>
   | Readonly<{ kind: "report-rewritten" }>
@@ -232,6 +234,10 @@ function fakePorts(root: ReturnType<typeof repositoryRoot>, options: FakeOptions
           return runnerResult(command, junit([failing("src/partial.test.ts", "partial")]), { signal: "SIGTERM" });
         case "no-report":
           return runnerResult(command, null);
+        case "unreadable-report":
+          return parsedRun({ checkId: command.checkId, scope: "wave", outcome: {
+            kind: "observed", ...CLEAN_EXIT, report: { kind: "unreadable", path: AFFECTED_REPORT, message: run.message },
+          } });
         case "report-rewritten":
           return runnerResult(command, junit([passing("src/ledger.test.ts", LEDGER_TEST)]), { digestOf: junit([failing("src/ledger.test.ts", LEDGER_TEST)]) });
         case "not-junit":
@@ -655,6 +661,13 @@ describe("runStopChecks: failing open", () => {
     expect(fake.locks).toMatchObject({ acquired: 1, released: 1 });
   });
 
+  it("names the path of a report that cannot be read, and why", async () => {
+    const root = repositoryRoot();
+    const fake = fakePorts(root, { affected: { kind: "unreadable-report", message: "EACCES" } });
+    const outcome = await runStopChecks(input(manifest({ affected: true }), "T3", observed(changed(root, "src/ledger.ts"))), fake.ports);
+    expect(textOf(outcome)).toContain(`${AFFECTED_NOTE_TEXT["no-readable-report"]} (${AFFECTED_REPORT} could not be read: EACCES)`);
+  });
+
   it.each<[string, readonly Testcase[], number]>([
     ["every reported test passed", [passing("src/ledger.test.ts", LEDGER_TEST)], 1],
     ["it reported no test", [], 7],
@@ -822,7 +835,7 @@ describe("runStopChecks: what a stop leaves open (ADR-0171)", () => {
   it("keeps each check that did not decide, with its reason and none of its note's framing", async () => {
     const { calls } = await kept({ acceptance: { kind: "no-report" }, affected: { kind: "killed" } });
     expect(calls).toEqual([[
-      { check: "acceptance", standing: undecided("the runner produced no report (missing)") },
+      { check: "acceptance", standing: undecided(`the runner produced no report (${describeMissingReport({ path: ACCEPTANCE_REPORT })})`) },
       { check: "affected", standing: undecided("the affected runner was killed (SIGTERM)") },
     ]]);
   });

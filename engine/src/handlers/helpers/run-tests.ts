@@ -323,7 +323,7 @@ function finishedRun(
         scope: graph.scope,
       }),
       current: text === null ? null : readTestReportText(text),
-      reportNotice: engineRunReportNotice(report),
+      reportNotice: outcome.report.kind === "not-required" ? null : engineRunReportNotice(report, outcome.report),
     }),
   };
 }

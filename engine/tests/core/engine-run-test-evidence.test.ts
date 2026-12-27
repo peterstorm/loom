@@ -15,6 +15,7 @@ import {
   readEngineRunReport,
   type EngineTestRunReceipt,
 } from "../../src/core/engine-test-run";
+import { REPORT_REMEDY } from "../../src/core/missing-report";
 import {
   adoptEngineRunTestEvidence,
   engineRunTestEvidence,
@@ -240,12 +241,13 @@ describe("the ledger's engine-run scope, read back (ADR-0127)", () => {
 
 describe("readEngineRunReport: what a finished engine run yields", () => {
   const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+  const left = { path: ".loom/completion-reports/affected.junit.xml", found: "nothing" } as const;
 
   it("is the runner's JUnit report, whatever the exit", () => {
     const junit = text(junitReport([{ file: TEST_A, name: "t", outcome: "failed" }]));
     const read = readEngineRunReport([TEST_A], 1, junit);
     expect(read).toMatchObject({ kind: "summarized", summary: { source: "junit-xml", total: 1, failed: 1 } });
-    expect(engineRunReportNotice(read)).toBeNull();
+    expect(engineRunReportNotice(read, left)).toBeNull();
   });
 
   it("is the runner's Vitest JSON report, read as the format it is", () => {
@@ -257,17 +259,32 @@ describe("readEngineRunReport: what a finished engine run yields", () => {
     const crash = readEngineRunReport([TEST_A], 1, null);
     expect(crash).toMatchObject({ kind: "absent", summary: { source: "runner-crash", total: 1, failed: 1 } });
     expect(crash.summary?.files).toEqual({ kind: "recorded", results: [expect.objectContaining({ file: TEST_A, collectionError: true })] });
-    expect(engineRunReportNotice(crash)).toBeNull();
+    // The runner's own output explains a crash, so no remedy follows.
+    expect(engineRunReportNotice(crash, left)).toBe(`the runner wrote no report: nothing is at ${left.path}; the run counts as a runner crash`);
   });
 
-  it("is nothing when the runner exited 0 without one: an exit alone proves nothing", () => {
-    expect(readEngineRunReport([TEST_A], 0, null)).toEqual({ kind: "absent", summary: null });
+  it("is nothing when the runner exited 0 without one: an exit alone proves nothing, and the notice says what to do", () => {
+    const absent = readEngineRunReport([TEST_A], 0, null);
+    expect(absent).toEqual({ kind: "absent", summary: null });
+    expect(engineRunReportNotice(absent, { ...left, found: "stale-file" })).toBe(
+      `the runner wrote no report: the file at ${left.path} is from before the run; ` +
+      `the run counts as having no readable report, which proves nothing: ${REPORT_REMEDY}`,
+    );
+  });
+
+  it("is nothing when the report is empty, and the notice says that it is, not that its format is unknown", () => {
+    const empty = readEngineRunReport([TEST_A], 0, " \n");
+    expect(empty).toEqual({ kind: "empty", summary: null });
+    expect(engineRunReportNotice(empty, left)).toBe(
+      `the runner's report ${left.path} is empty; the run counts as having no readable report, which proves nothing: ${REPORT_REMEDY}`,
+    );
+    expect(readEngineRunReport([TEST_A], 1, "")).toMatchObject({ kind: "empty", summary: { source: "runner-crash" } });
   });
 
   it("names why a report it left yields no summary, and counts the run as a crash or as no report", () => {
     const unrecognized = readEngineRunReport([TEST_A], 1, "not a report");
     expect(unrecognized).toMatchObject({ kind: "refused", refusal: { kind: "unrecognized" }, summary: { source: "runner-crash" } });
-    expect(engineRunReportNotice(unrecognized))
+    expect(engineRunReportNotice(unrecognized, left))
       .toBe("the runner's report is neither Vitest JSON nor JUnit XML; the run counts as a runner crash");
     const notWellFormed = '<testsuite tests="1">\n<testcase classname="c" name="a"><system-out>\uFFFF</system-out></testcase>\n</testsuite>';
     const malformed = readEngineRunReport([TEST_A], 0, notWellFormed);
@@ -276,7 +293,7 @@ describe("readEngineRunReport: what a finished engine run yields", () => {
       refusal: { kind: "malformed-xml", defect: { kind: "illegal-character", codePoint: 0xffff, line: 2, column: 46 } },
       summary: null,
     });
-    expect(engineRunReportNotice(malformed)).toBe(
+    expect(engineRunReportNotice(malformed, left)).toBe(
       "the runner's report is not well-formed XML: U+FFFF at line 2, column 46 is not an XML 1.0 character; " +
       "the run counts as having no readable report",
     );

@@ -44,6 +44,7 @@ import {
   toElementResult,
   type UnknownRecord,
 } from "./plain-record";
+import { describeMissingReport, parseFoundInstead, type FoundInstead } from "./missing-report";
 import { parseUnaffectedBy, type UnaffectedPath } from "./unaffected-paths";
 import type { InvariantId } from "./invariant-id";
 import { parseOwedInvariantIds, parseOwnerVerificationObservation, type OwnerVerificationParseError } from "./owner-verification/parse";
@@ -129,7 +130,7 @@ export type CompletionReportOutcome =
       digest: ArtifactDigest;
       byteLength: number;
     }>
-  | Readonly<{ kind: "missing"; path: ReviewPath }>
+  | Readonly<{ kind: "missing"; path: ReviewPath; found?: FoundInstead }>
   | Readonly<{ kind: "unreadable"; path: ReviewPath; message: FailureMessage }>;
 export type CompletionScope = "task" | "wave";
 
@@ -340,7 +341,7 @@ export type ClassLevelErrorFailure = Readonly<{ kind: "class-level-error"; check
 export type CompletionSemanticFailure =
   | Readonly<{ kind: "signal-termination"; checkId: CompletionCheckId; signal: CompletionSignal }>
   | Readonly<{ kind: "non-zero-exit"; checkId: CompletionCheckId; exitCode: number }>
-  | Readonly<{ kind: "missing-report"; checkId: CompletionCheckId; path: ReviewPath }>
+  | Readonly<{ kind: "missing-report"; checkId: CompletionCheckId; path: ReviewPath; found?: FoundInstead }>
   | Readonly<{ kind: "acceptance-rejected"; checkId: CompletionCheckId; failures: NonEmpty<AcceptanceFailure> }>
   | Readonly<{ kind: "owner-verification-rejected"; checkId: CompletionCheckId; failures: NonEmpty<OwnerSemanticFinding> }>;
 
@@ -506,6 +507,11 @@ export function classLevelErrorsOf(checkId: CompletionCheckId, projection: Junit
 export const classLevelErrorLines = (rejection: RejectedCompletionSuite): readonly string[] =>
   rejectionFailures(rejection).infrastructure.flatMap((failure) =>
     failure.kind === "class-level-error" ? failure.errors.map((error) => `${failure.checkId}: ${describeClassLevelError(error)}`) : []);
+
+/** One line per check that left no new report: what is at its path instead, and what to do. */
+export const missingReportLines = (rejection: RejectedCompletionSuite): readonly string[] =>
+  rejectionFailures(rejection).semantic.flatMap((failure) =>
+    failure.kind === "missing-report" ? [`${failure.checkId}: ${describeMissingReport(failure)}`] : []);
 
 const TIMED_OUT_REMEDY = "a check that ran out of time blocks the gate until it finishes: free the machine of other work, then resume this run, " +
   "which runs the suite again";
@@ -1015,12 +1021,16 @@ function parseReportOutcome(raw: unknown, path: string): Parsed<CompletionReport
     return record.ok ? success(freeze({ kind: "not-required" })) : record;
   }
   if (raw.kind === "missing") {
-    const record = exactRecord(raw, ["kind", "path"], path);
+    const saysFound = Object.hasOwn(raw, "found");
+    const record = exactRecord(raw, ["kind", "path", ...(saysFound ? ["found"] : [])], path);
     if (!record.ok) return record;
     const reportPath = parseReportPath(record.value.path, `${path}.path`);
-    return reportPath.ok
-      ? success(freeze({ kind: "missing", path: reportPath.value }))
-      : reportPath;
+    if (!reportPath.ok) return reportPath;
+    if (!saysFound) return success(freeze({ kind: "missing", path: reportPath.value }));
+    const found = parseFoundInstead(record.value.found);
+    return found === null
+      ? failure([`${path}.found must be nothing, stale-file, or not-a-file`])
+      : success(freeze({ kind: "missing", path: reportPath.value, found }));
   }
   if (raw.kind === "unreadable") {
     const record = exactRecord(raw, ["kind", "path", "message"], path);
@@ -1242,7 +1252,7 @@ function judgeTermination(
 
 const reportFailure = (checkId: CompletionCheckId, report: Exclude<CompletionReportOutcome, PassingReport>): CheckProcessFailure =>
   report.kind === "missing"
-    ? freeze({ kind: "missing-report", checkId, path: report.path })
+    ? freeze({ ...report, kind: "missing-report", checkId })
     : freeze({ kind: "report-unreadable", checkId, path: report.path, message: report.message });
 
 /**

@@ -3,7 +3,8 @@ import { legacyStandaloneContext, legacyFixtureReviewerProtocols } from "../fixt
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { MAX_STRUCTURED_REPORT_BYTES, parseReportCounts, readTestReport, reportCounts } from "../../src/core/structured-test-report";
-import { remediationCheckObservedEvent, replayRemediationCheckObservedEvent } from "../../src/handlers/helpers/programs/remediation-events";
+import { describeMissingReport } from "../../src/core/missing-report";
+import { remediationCheckObservedEvent,replayRemediationCheckObservedEvent } from "../../src/handlers/helpers/programs/remediation-events";
 import {
   authorizeRemediationChecks,
   compareCandidateRepositoryWitnesses,
@@ -716,6 +717,25 @@ describe("report observation resource limits", () => {
       ...execution, report: { ...execution.report, bytes: oversized },
     }, witness, witness).report).toMatchObject({ kind: "unreadable" });
     expect(copied).toBe(false);
+  });
+
+  it("ends a repair whose check wrote no report, naming the path and what to do", () => {
+    const witness = candidate();
+    const check = authorization(selectedPlan(), witness);
+    const { path } = check.command.reportPolicy;
+    const event = remediationCheckObservedEvent({
+      kind: "remediation-check-execution",
+      checkId: check.command.checkId, scope: check.scope, manifestDigest: check.manifestDigest, authorityDigest: check.authorityDigest,
+      process: { kind: "observed", exitCode: 0, timedOut: false, signal: null },
+      report: { outcome: { kind: "missing", path, found: "nothing" } },
+      diagnostics: { stdoutTail: "", stderrTail: "", stdoutTruncated: false, stderrTruncated: false },
+    }, witness, witness);
+    expect(replayRemediationCheckObservedEvent(event, check, witness)).toEqual({ ok: true, value: {
+      kind: "terminal-failure", checkId: check.command.checkId,
+      message: `required structured report is missing: ${describeMissingReport({ path })}`,
+    } });
+    expect(replayRemediationCheckObservedEvent({ ...event, report: { kind: "missing", path: 7 } }, check, witness))
+      .toMatchObject({ ok: false, error: { message: "missing remediation report requires a path" } });
   });
 });
 

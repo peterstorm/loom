@@ -14,6 +14,7 @@ import {
   type AuthorizedWaveCompletionCheck,
   type CompletionCheckResult,
 } from "../../../src/core/completion-suite";
+import { describeMissingReport } from "../../../src/core/missing-report";
 import { evaluateAsRecorded } from "../../fixtures/completion-suite-evaluation";
 import { parseArtifactDigest } from "../../../src/core/orchestration-contract";
 import { derivePendingTaskProof, redThenGreenEra } from "../../../src/core/proof-obligations";
@@ -680,6 +681,16 @@ describe("modern Wave completion suite shell", () => {
       });
       expect(f.manager.load().active_wave_completion_suite).toBeUndefined();
     }
+  });
+
+  it("says of a missing report what is at its path and what to do, also when the stored result answers", async () => {
+    const f = fixture("missing-report");
+    const report = describeMissingReport({ path: ".loom/completion-reports/result.txt", found: "nothing" });
+    const blocked = { ok: false, error: { diagnostic: {
+      message: `Wave completion suite rejected: missing-report\n  - project:completion: ${report}`,
+    } } };
+    expect(await ensure(f)).toMatchObject(blocked);
+    expect(await ensure(f)).toMatchObject(blocked);
   });
 
   it("leaves infrastructure failures unpublished so environment repair can retry", async () => {

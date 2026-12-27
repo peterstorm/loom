@@ -30,6 +30,7 @@ import type { OwnerInfrastructureFailure } from "../core/owner-verification/type
 import type { RepositoryRelativePath } from "../core/completion-suite";
 import type { ReviewPath } from "../core/review-packet";
 import { describeCause } from "../utils/describe-cause";
+import { ensureDirectoryNoFollow, removeRunRegularFileNoFollow } from "../utils/no-follow-fs";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../utils/workspace-digest";
 import { absolute, copyMainTree, git, removeWorktree } from "./main-tree-copy";
 
@@ -107,10 +108,11 @@ function workspaceAt(root: CanonicalRepositoryRoot, ownerPath: ReviewPath, repor
     root,
     runWithOwner: async <R>(variant: OwnerVariant, execute: (at: CanonicalRepositoryRoot) => Promise<R>): Promise<R> => {
       for (const report of reports) {
-        rmSync(report, { force: true });
         // The report directory is usually ignored, so the overlay never brings it;
         // a runner that does not create it (Bun's JUnit reporter) would exit 0 reportless.
-        mkdirSync(dirname(report), { recursive: true });
+        // A link the overlay did bring could lead out of the copy, so neither step follows one.
+        ensureDirectoryNoFollow(dirname(report));
+        removeRunRegularFileNoFollow(report);
       }
       let value: R;
       try {

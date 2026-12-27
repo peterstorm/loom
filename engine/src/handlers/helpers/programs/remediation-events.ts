@@ -7,6 +7,7 @@ import {
 } from "../../../core/defect-family-accounting";
 import type { ArtifactDigest, DomainResult } from "../../../core/orchestration-contract";
 import { sha256Bytes } from "../../../core/digest";
+import { describeMissingReport } from "../../../core/missing-report";
 import { MAX_STRUCTURED_REPORT_BYTES, readTestReport, reportCounts } from "../../../core/structured-test-report";
 import type {
   RemediationCheckExecution,
@@ -183,7 +184,11 @@ export function replayRemediationCheckObservedEvent(
     : reportKind === "unreadable" ? ["kind", "path", "message"] : ["kind", "path"];
   const report = exactRecord(event.value.report, reportFields, "remediation check event.report");
   if (!report.ok) return report;
-  if (report.value.kind === "missing") return terminal(authorized.command.checkId, "required structured report is missing or stale");
+  if (report.value.kind === "missing") {
+    return typeof report.value.path === "string"
+      ? terminal(authorized.command.checkId, `required structured report is missing: ${describeMissingReport({ path: report.value.path })}`)
+      : failure("missing remediation report requires a path");
+  }
   if (report.value.kind === "unreadable") return terminal(authorized.command.checkId, "required structured report was unreadable");
   if (report.value.kind !== "produced" || report.value.encoding !== "base64" || typeof report.value.bytes !== "string") {
     return failure("produced remediation report encoding is invalid");

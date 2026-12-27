@@ -1717,6 +1717,7 @@ scope-tree.ts — declared paths as one Git tree ·
 attempt-installation.ts — which of an attempt's files reach the main tree ·
 backend-availability.ts — which backends a `firstAvailable` routing target may use (ADR-0180) ·
 session-backends.ts — the backends the operator chose for a session, by kind of work and by Agent, and how they layer on a list (ADR-0191) ·
+missing-report.ts — what is at a report's path instead of a new report, and the one remedy every diagnostic gives (loom#240) ·
 model-reference.ts — a model by provider and id, and the thinking levels Pi runs one at ·
 attempt-worktree.ts — an attempt's name in Git's locks and refs, and what claiming or sweeping its worktree does ·
 distill-task.ts — the one engine-added Task a Wave carries (ADR-0068) ·

@@ -100,8 +100,9 @@ how far it came.
 Asked how it goes, read the second file: one JSON line when each check starts
 (`wave-suite-check-started`: its position and time limit) and ends
 (`wave-suite-check-ended`: how, and after how long), and one for a check an
-earlier pass answers (`wave-suite-check-reused`). Under Pi a plain call will do:
-its bash tool has no time limit unless the call names one.
+earlier pass answers (`wave-suite-check-reused`). A line with a `note` says that
+the check nearly ran out of time: relay it when the gate is done. Under Pi a
+plain call will do: its bash tool has no time limit unless the call names one.
 
 **One at a time.** A second call on a run is refused while one still runs
 ([ADR-0201](../docs/adr/ADR-0201-one-engine-call-works-on-a-run-at-a-time.md)):
