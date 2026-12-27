@@ -15,17 +15,19 @@ import { COMMAND_BRACES } from "./modern-bash";
 const WORDS = [
   "a#b", "$#", "${#x}", "${x#y}", "\\#", "'#'", "'it # s'", `"it's # x"`, `"$'x'"`, "$'\\''", "$'\\\\'", "$'a # \\' b'", `$"it's"`,
   "\\'", `\\"`, "\\ #x", "$$'x'", "\\$'x'", "${x:- #}", `"\${x:-'}'}"`, "${x:-$'\\'}'}", "$((16#ff))", "$((1 + 2))", "$[16#f + 1]", "a\\\nb", "{#",
+  "${x:-;: }", "${x:-a\n: }", "${x%; : }", "${x:-a & : }", "$[1 && 2]", `"\${x:-"a; : "}"`, `"\${x:-"a #"}"`, "a\r#b", "\\ # x",
 ];
 /** Comment text: whatever would open or close something outside a comment. */
 const COMMENTS = ["it's", `say "`, ")", "`", "$(", "${", "<<E", "\\", "$'", "'", "}", "))", "]]", "esac", "x # y", "\r"];
 /** How a comment starts: after a blank, or at the start of a word a backslash-newline is no part of. */
-const COMMENT_OPENERS = [" #", " # ", "\t#", " \\\n#", ";#", " &#", " |#"];
+const COMMENT_OPENERS = [" #", " # ", "\t#", " \\\n#", ";#", " &#", " |#", " 2>&-#", " <&-#"];
 /** What may stand between two commands, or, last, end one. */
 const SEPARATORS = [" ; ", "\n", " && ", " | ", " & ", ";", "\n\n", " ||\n", " && \\\n  ", " \\\n| ", " &\\\n& "];
 /** A here-document's delimiter word, its body, and the line that ends it. */
 const HEREDOCS = [
   ["E", "it's # a \" body", "E"], ["'E'", "$( ` '", "E"], ["\\E", "# ' \"", "E"], ["$'E'", "\\", "E"],
   ["-E", "\t# it's", "E"], ["-E", "x '", "\t\tE"], ["-'E'", "\t$( '", "\tE"], ["E", "x '", "E\\\n"], ["EE", "it's", "E\\\nE"],
+  ['"E\\\nF"', "it's", "EF"], ['E"\\\n"', "' x", "E"],
 ] as const;
 /** What a comment may hold that a reader who takes it for text runs on from, over the lines below. */
 const RUNS_ON = ["$(: <<E", "$(: <<'E'", "<(: <<E", "x $((", "${x/a/", "${x:+", "$[", "\"$(: <<E", "`: <<E", "( : <<E", "{ $(: <<E", "$(: # <<E"];
@@ -49,7 +51,7 @@ const CONDITIONS = [
 /** Commands that run no `echo` of their own, with a `#` that starts no comment: arithmetic bash
  *  evaluates to an error or never reaches, and reserved words where a command's name is due. */
 const SPANS = [
-  "((1 #))", "((1 | 2 #))", "((1 << 2))", "((1 & (2 | 3) #))", "x=1 [[ || ((1 #))", "x=1 case || ((1 #))", "x=1 y=2 [[ | ((1 #))",
+  "for ((;0; #)); do :; done", "a[1 && 2]=1", "((1 #))", "((1 | 2 #))", "((1 << 2))", "((1 & (2 | 3) #))", "x=1 [[ || ((1 #))", "x=1 case || ((1 #))", "x=1 y=2 [[ | ((1 #))",
   ": || echo $[0 ; # ]", ": || echo $[1 | (2 #) ]", ": || echo $((1 #))", ": || a[0 ; # ]=1", ": || echo ${x: #}", ": ${x:-a | #}",
 ];
 /** A `case` up to an arm that runs. */
@@ -73,7 +75,7 @@ const { line } = fc.letrec<{ line: string; command: string; word: string }>((tie
   const after = (openings: readonly string[], wrap: (opening: string, line: string) => string) =>
     ({ arbitrary: fc.tuple(fc.constantFrom(...openings), tie("line")).map(([opening, held]) => wrap(opening, held)), weight: 1 });
   return {
-    line: fc.array(fc.tuple(tie("command"), fc.constantFrom(...SEPARATORS)), { minLength: 1, maxLength: 4 }).map(joined),
+    line: fc.array(fc.tuple(tie("command"), fc.constantFrom(...SEPARATORS)), { minLength: 1, maxLength: 3 }).map(joined),
     word: fc.oneof(
       { withCrossShrink: true, maxDepth: 3 },
       { arbitrary: fc.constantFrom(...WORDS), weight: 8 },
@@ -87,7 +89,7 @@ const { line } = fc.letrec<{ line: string; command: string; word: string }>((tie
     ),
     command: fc.oneof(
       { withCrossShrink: true, maxDepth: 3 },
-      { arbitrary: fc.array(tie("word"), { maxLength: 3 }).map((words) => ["echo M", ...words].join(" ")), weight: 6 },
+      { arbitrary: fc.array(tie("word"), { maxLength: 2 }).map((words) => ["echo MT", ...words, "T"].join(" ")), weight: 6 },
       { arbitrary: fc.tuple(tie("word"), fc.constantFrom(...COMMENT_OPENERS), fc.constantFrom(...COMMENTS))
         .map(([word, opener, comment]) => `echo M ${word}${opener}${comment}\n${opener.endsWith("|#") ? "echo M\n" : ""}`), weight: 4 },
       { arbitrary: fc.constantFrom(...COMMENTS).map((comment) => `# ${comment}\necho M`), weight: 1 },
@@ -107,13 +109,23 @@ const { line } = fc.letrec<{ line: string; command: string; word: string }>((tie
   };
 });
 
-/** A line of the grammar, each `echo M` with a number of its own (`echo M3_`),
- *  so a hidden command is told from its neighbours. */
+/** `text` with each `echo M` numbered (`echo M3_`), and the last word of one that has it alike (`T3_`): commands nest, so
+ *  an open one's last word is the next to come. */
+function numbered(text: string): string {
+  const open: number[] = [];
+  let next = 0;
+  return text.replace(/echo MT?| T(?![0-9_])/g, (found) => {
+    if (found === " T") return ` T${open.pop() ?? ""}_`;
+    if (found === "echo MT") open.push(next);
+    return `echo M${next++}_`;
+  });
+}
+
+/** A line of the grammar, each `echo M` with a number of its own, so a hidden
+ *  command is told from its neighbours. The end of a command may be marked too
+ *  (`echo M3_ ${x:- #} T3_`): a reader may lose its place inside one. */
 export const markedLine: fc.Arbitrary<string> = fc.oneof(
   { withCrossShrink: true },
   { arbitrary: line, weight: QUOTED_SHARE - 1 },
   { arbitrary: fc.tuple(line, fc.constantFrom(...QUOTED)).map(([before, quoted]) => before + quoted), weight: 1 },
-).map((text) => {
-  let next = 0;
-  return text.replace(/echo M/g, () => `echo M${next++}_`);
-});
+).map(numbered);

@@ -9,8 +9,9 @@
  * empty directory with an empty `PATH`.
  *
  * Each guard is asked its own question, through its own entry point: the line
- * with ONE marker bash ran respelled as a removal of what the guard holds. That
- * line is text to the guard and never reaches bash.
+ * with ONE marker bash ran respelled as a removal of what the guard holds, named
+ * right after `rm`, then at the command's end, then as a redirect there. That line
+ * is text to the guard and never reaches bash.
  *
  * A line bash rejects counts for nothing. One the walk calls unreadable every
  * guard must still refuse, but the recorder cannot tell; the property bounds how
@@ -37,6 +38,7 @@ import { analyzeCommandHead } from "../../src/core/shell-command-head";
 import { executedShellTexts } from "../../src/core/shell-heredoc";
 import { plainReading } from "../../src/core/shell-line-lexer";
 import { normalizeShellSpan } from "../../src/core/shell-normalize";
+import { extractShellWriteTargets } from "../../src/core/shell-write-targets";
 import { decideSubagentAuthority } from "../../src/core/subagent-authority";
 import { PROTECTED, PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
@@ -74,6 +76,12 @@ function removing(line: string, marker: string, path: string): string {
   return line.replace(command, () => `rm -rf ${path} `);
 }
 
+/** `line` with `path` named, or written to, at the end of its command `marker`; none when that end is not marked. */
+function reachingAtEnd(line: string, marker: string, path: string): readonly string[] {
+  const end = ` T${marker.slice(1)}`;
+  return line.includes(end) ? [removing(line, marker, "x").replace(end, () => ` ${path}`), line.replace(end, () => ` >${path}`)] : [];
+}
+
 /** Up to `ASKED` of `markers`, spread over all of them. */
 const spread = (markers: readonly string[]): readonly string[] =>
   markers.filter((_marker, at) => at % Math.ceil(markers.length / ASKED) === 0);
@@ -84,9 +92,14 @@ function hiddenOf(line: string, ran: readonly string[]): readonly string[] {
   const unrecorded = view.kind === "unreadable" ? [] : ran.filter((marker) => !view.markers.includes(marker));
   return [
     ...unrecorded.map((marker) => `${marker} from the write recorder`),
-    ...spread(ran).filter((marker) => guardDecision(removing(line, marker, GUARDED)) !== "block")
+    ...spread(ran).filter((marker) => view.kind === "read" &&
+      !reachingAtEnd(line, marker, "end.ts").slice(1).every((writing) => extractShellWriteTargets(writing).includes("end.ts")))
+      .map((marker) => `${marker}'s last redirect from the write recorder`),
+    ...spread(ran).filter((marker) => [removing(line, marker, GUARDED), ...reachingAtEnd(line, marker, GUARDED)]
+      .some((asked) => guardDecision(asked) !== "block"))
       .map((marker) => `${marker} from the state-file guard`),
-    ...spread(ran).filter((marker) => decideSubagentAuthority(removing(line, marker, PROTECTED), PROTECTED_DIR_CONTEXT).kind !== "refuse")
+    ...spread(ran).filter((marker) => [removing(line, marker, PROTECTED), ...reachingAtEnd(line, marker, PROTECTED)]
+      .some((asked) => decideSubagentAuthority(asked, PROTECTED_DIR_CONTEXT).kind !== "refuse"))
       .map((marker) => `${marker} from the authority guard`),
   ];
 }

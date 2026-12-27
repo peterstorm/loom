@@ -141,7 +141,7 @@ import { match, P } from "ts-pattern";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
 import { expandedPatterns } from "./code-pattern-expanders";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
-import { substitutionViews } from "./shell-substitution";
+import { staticHeredocCat, substitutionViews } from "./shell-substitution";
 import { stripComment, type SegmentOp } from "./shell-command";
 import { plainReading, type PlainReading } from "./shell-line-lexer";
 import {
@@ -162,6 +162,7 @@ import {
   splitFusedRedirect,
   unquote,
   viewedPipeChains,
+  withoutQuotes,
   withoutReservedWords,
 } from "./shell-command-head";
 import {
@@ -184,7 +185,7 @@ import {
   type HeredocBody,
   type HeredocCode,
 } from "./shell-heredoc";
-import { inlinePrograms, readInlinePrograms, SH_FAMILY_HEADS } from "./shell-inline-program";
+import { inlinePrograms, readInlinePrograms, receivedPrograms, SH_FAMILY_HEADS } from "./shell-inline-program";
 import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell-path-pieces";
 import {
   collapseVariants,
@@ -201,6 +202,7 @@ import {
 } from "./shell-match-views";
 import {
   displayFields,
+  KNOWN_WORD_PART,
   literalFields,
   literalText,
   tagMeaning,
@@ -1405,6 +1407,15 @@ function executedPrograms(head: string, args: readonly string[]): ExecutedProgra
   return none;
 }
 
+/** The commands `xargs` or `find -exec` runs, their words with the quotes that `executedPrograms` no longer sees:
+ *  `xargs bash -c "echo \"it's\"; …"` hands on one program word. */
+function quotedCommands(segment: string): readonly string[] {
+  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
+  if (analyzed === null) return [];
+  const { head, args } = resolvedCommand(analyzed) ?? analyzed;
+  return head === "xargs" || head === "find" ? executedPrograms(head, args).programs : [];
+}
+
 // ── Programs a segment is FED (scripts, pipes, here-strings, interpreters) ───
 
 /** Interpreters whose program fed through stdin is scanned for authority code. */
@@ -1505,7 +1516,7 @@ function shellScriptWord(args: readonly string[]): string | null {
 /** The text of every here-string (`<<< word`) of a segment. */
 const hereStrings = (segment: string): readonly string[] =>
   redirectOperands(segment).flatMap(({ operator, operand }) =>
-    operator === "<<<" && operand !== undefined ? [unquote(operand)] : []);
+    operator === "<<<" && operand !== undefined ? [...new Set([unquote(operand), withoutQuotes(operand)])] : []);
 
 /** The files a segment's `<` input redirects read (`< f`, `0<f`). */
 const inputRedirectFiles = (segment: string): readonly string[] =>
@@ -1765,6 +1776,7 @@ function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
   // known view — a substitution's output never cuts a line.
   const views = substitutionViews(heredocs.stripped);
   const deeper = (program: string): ParsedLine => parse(program, depth + 1);
+  const literals = views.bodies.flatMap((body) => staticHeredocCat(`${body})`, 0)?.literal ?? []);
   return {
     kind: "parsed",
     text,
@@ -1781,16 +1793,23 @@ function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
       const chain = viewed.map(({ text: segment }) => segment);
       return viewed.map(({ text: segment, known, opBefore, opAfter }, index): SegmentSite => {
         const command = segmentCommand(segment);
-        const { programs, words } = executedPrograms(command.head, command.args);
+        const executed = executedPrograms(command.head, command.args);
+        const programs = new Set([...executed.programs, ...receivedPrograms(segment), ...quotedCommands(segment), ...(runsKnownWord(known, command.head) ? literals : [])]);
         return {
           segment, known, opBefore, opAfter, chain, index, command, inlineCode: inlineCodeOf(command),
-          move: writtenMove(segment), executed: { programs: programs.map(deeper), words },
+          move: writtenMove(segment), executed: { programs: [...programs].map(deeper), words: executed.words },
         };
       });
     }),
     fed: deeper,
   };
 }
+
+/** Does the shell or `eval` of a segment run a `cat` of a quoted here-document (`bash -c "$(cat <<'E'…)"`, `bash <<< …`),
+ *  whose text the line knows? `segment` shows such an output by its tag. */
+const runsKnownWord = (segment: string, head: string): boolean =>
+  [...receivedPrograms(segment), ...(SH_FAMILY_HEADS.has(head) ? hereStrings(segment) : [])]
+    .some((program) => wordParts(program).some((part) => part === KNOWN_WORD_PART));
 
 type SegmentFacts = Readonly<{
   segment: string;

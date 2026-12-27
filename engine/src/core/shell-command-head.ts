@@ -31,6 +31,7 @@ import { isReadOnlyAwkInvocation } from "./read-only-awk";
 import { FILTER_INERT_ENVIRONMENT, isReadOnlyFilterInvocation } from "./read-only-filters";
 import { GH_INERT_ENVIRONMENT, isReadOnlyGhInvocation } from "./read-only-gh";
 import { isReadOnlyGitInvocation } from "./read-only-git";
+import { decodeAnsiC } from "./shell-ansi-c";
 import { plainReading } from "./shell-line-lexer";
 import { CONTINUE, halt, scanUnquoted, skip } from "./shell-quoting";
 import { collapseVariants, hasRuntimePart, literalSpelling, staticSpelling } from "./shell-match-views";
@@ -58,6 +59,24 @@ export function unquote(token: string): string {
   }
   return token;
 }
+
+/** A quoted span or an escape of a word: what `'…'`, `$'…'`, `"…"` or a backslash holds, in that order. */
+const QUOTED_UNIT = /'([^']*)'|\$'((?:[^'\\]|\\[^])*)'|\$?"((?:[^"\\]|\\[^])*)"|\\([^])/g;
+
+/**
+ * The text of `word` once bash has removed its quotes, every expansion in it left as written: what a shell receives
+ * as its program (`bash -c "echo \"it's\""` runs `echo "it's"`). Where `unquote` takes one pair of quotes off for a
+ * judgment by name, this reads them all.
+ */
+export const withoutQuotes = (word: string): string =>
+  word.replace(QUOTED_UNIT, (_, literal?: string, ansi?: string, double?: string, escaped?: string) => {
+    if (ansi !== undefined) return decodeAnsiC(ansi);
+    if (double !== undefined) return double.replace(/\\([$`"\\\n])/g, (_unit, kept: string) => (kept === "\n" ? "" : kept));
+    return literal ?? (escaped === "\n" ? "" : escaped ?? "");
+  });
+
+/** `eval`'s program: its words, each without its quotes, joined. */
+export const evaluatedText = (words: readonly string[]): string => words.map(withoutQuotes).join(" ");
 
 /**
  * The command NAME one head word resolves to: one layer of surrounding quotes
@@ -258,8 +277,9 @@ function segmentRebinds(segment: string, depth: number): boolean {
   const { head, args } = resolvedCommand(analyzed) ?? analyzed;
   if (REBINDING_HEADS.has(head)) return true;
   if (head !== "eval") return false;
-  const program = args.join(" ");
-  return hasRuntimePart(program) || reboundAt(program, depth + 1);
+  const words = analyzeCommandHead(segment, "as-bash-splits");
+  const received = words === null ? "" : evaluatedText((resolvedCommand(words) ?? words).args);
+  return [...new Set([args.join(" "), received])].some((program) => hasRuntimePart(program) || reboundAt(program, depth + 1));
 }
 
 /** A name word directly followed by `(` `)` (`cat()`, `cat ( )`), or the
@@ -287,6 +307,12 @@ export function withoutReservedWords(segment: string): string {
     rest = next;
   }
 }
+
+/** What opens a function's definition, up to its body: `g() `, `function g `. */
+const DEFINITION = /^\s*(?:function\s+[^\s(){}]+(?:\s*\(\s*\))?|[^\s(){}]+\s*\(\s*\))\s*/;
+
+/** `segment` without the definition its command opens: `g() { sh` runs `sh` when it is called. */
+export const withoutDefinition = (segment: string): string => segment.replace(DEFINITION, "");
 
 /** A shell variable name. */
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;

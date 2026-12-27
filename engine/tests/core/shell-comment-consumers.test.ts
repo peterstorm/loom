@@ -50,16 +50,37 @@ const HIDING: readonly (readonly [name: string, line: (command: string) => strin
   ["a shift with nothing on either side", (command) => `((<<))\n${command}`],
   ["quotes in quotes in quotes", (command) => `echo "$(echo "$(echo "it's")" ; ${command})"`],
   ["a `case` in a substitution", (command) => `echo $(case x in x)\n${command};; esac)`],
+  // Text of a word that a scanner takes for the end of a command or for a comment, and what is hidden stands after it.
+  ["a `#` in a default value", (command) => `: \${x:- #} && ${command}`],
+  ["a `#` after an escaped blank", (command) => `: a\\ #b && ${command}`],
+  ["a `#` after a carriage return", (command) => `: a\r# && ${command}`],
+  ["a `;` and a `#` in arithmetic", (command) => `((1; #1)) || ${command}`],
+  ["a `#` in the header of a counting loop", (command) => `for ((;; #)) do ${command}; break; done`],
+  ["the same with braces for its body", (command) => `for((;;#)){ ${command};break; }`],
+  ["a condition with no `;` before its `then`", (command) => `if [[ a ]] then ${command}; fi`],
+  ["a subshell with none before its `then` and its `else`", (command) => `if (false) then (:) else ${command}; fi`],
+  ["a loop's name with none before its `do`", (command) => `for x do ${command}; done`],
+  ["a comment fused to a closed descriptor", (command) => `true >&-# it's\n${command}`],
+  ["a here-document in what looks like arithmetic", (command) => `((: <<'E'\n${command}\nE\n) )`],
   // A here-document's delimiter ends where a word does, and holds what a word may.
   ["a delimiter fused to a `;`", (command) => `cat <<E;${command}\nx\nE`],
   ["a delimiter that holds arithmetic", (command) => `cat <<$[a b]\nx\n$[a b]\n${command}`],
   ["a delimiter that holds a process substitution", (command) => `cat <<a<(b c)\nx\na<(b c)\n${command}`],
+  ["a delimiter whose quotes join lines", (command) => `cat <<"E\\\nF"\nx\nEF\n${command}`],
+  ["one that quotes nothing else", (command) => `cat <<E"\\\n"\nx\nE\n${command}`],
   ["a delimiter that holds backticks", (command) => `cat <<\`a b\`\nx\n\`a b\`\n${command}`],
   // A here-document's line goes on over a newline that stands in a quote or a substitution.
   ["a quoted newline before the here-document that a shell reads", (command) => `sh -s 'a\nb' <<E\n${command}\nE`],
   ["the same after it", (command) => `sh <<E -s "a\nb"\n${command}\nE`],
   ["a substitution over lines before it", (command) => `sh -s "$(\necho a\n)" <<E\n${command}\nE`],
   ["a here-document in that substitution", (command) => `sh -s "$(cat <<'A'\nx\nA\n)" <<E\n${command}\nE`],
+  ["a shell in a function that the line defines", (command) => `g() { sh <<'E'\n${command}\nE\n}; g`],
+  ["the same in a subshell for its body", (command) => `g() ( sh <<E\n${command}\nE\n); g`],
+  ["the same after `function`", (command) => `function g { sh <<E\n${command}\nE\n}; g`],
+  ["a call of a function whose shell reads its stdin", (command) => `g() { sh; }; g <<E\n${command}\nE`],
+  ["the same through another function", (command) => `f() { sh; }\ng() {\n  f\n}\ng <<E\n${command}\nE`],
+  ["a shell whose name is quoted in part", (command) => `s'h' <<E\n${command}\nE`],
+  ["a shell whose descriptor closes before its here-document", (command) => `sh<&-<<E\n${command}\nE`],
   ["a quoted newline before a later command of the line", (command) => `cat <<E "a\nb"; ${command}\nx\nE`],
   ["a quoted line that is the delimiter", (command) => `cat <<E "a\nE\n"\nx\nE\n${command}`],
   // A comment the walk is not certain of opens nothing that reaches past its line.
@@ -75,6 +96,86 @@ const HIDING: readonly (readonly [name: string, line: (command: string) => strin
   ["a here-document ended by a tabbed delimiter", (command) => `cat <<-E\n\tx\n\tE\n${command}`],
   ["a here-document whose end is fused to the `)` around it", (command) => `x=$(cat <<E\nbody\nE); ${command}`],
 ];
+
+/** Text of a word that a scanner cut the command at: what the command names after it was no argument of it. */
+const CUTTING = [
+  "${x:- #}", "${x- #}", "${x:-'a' #}", "${x:-\n#}", "a\\ #b", "\\ #", "a\r#", "a\u00a0#", "${x:-;cat }", "${x:-a & echo }", "${x:-a\ncat }", "${x%; cat }",
+  "${x:1 && cat }", "$[1 && cat ]", "@(a; cat )", "\"${x:-\"a; cat \"}\"", "\"${x:-\"a\ncat \"}\"", "\"${x:-\"a #\"}\"",
+];
+
+describe.each(CUTTING)("a command with the word %j", (word) => {
+  it("reaches what it names after it, to every guard and the recorder", () => {
+    expect(guardDecision(`rm ${word} ${GUARDED}`)).toBe("block");
+    expect(guardDecision(`echo ${word} >${GUARDED}`)).toBe("block");
+    expect(authority(`rm ${word} ${PROTECTED}`)).not.toBeNull();
+    expect(authority(`echo ${word} >${PROTECTED}`)).not.toBeNull();
+    expect(extractShellWriteTargets(`echo ${word} >a.ts`)).toContain("a.ts");
+    expect(extractShellWriteTargets(`tee ${word} a.ts`)).toContain("a.ts");
+  });
+
+  it("is no test run for what the word holds, and one for what follows it", () => {
+    expect(classifyTestCommandDetailed(`: ${word.replace(/cat|echo/, "npx vitest run")}`)).toBeNull();
+    expect(authority(`echo ${word} `)).toBeNull();
+    expect(guardDecision(`echo ${word} `)).toBe("allow");
+  });
+});
+
+it.each([
+  ["an array's line", "a=(x\nnpx vitest run )"],
+  ["an array's line after a comment", "a=(x # it's\nnpx vitest run )"],
+  ["arithmetic", "((1;npx vitest run ))"],
+])("%s is no test run", (_name, command) => expect(classifyTestCommandDetailed(command)).toBeNull());
+
+/** A shell receives its program without the quotes that the line has around it. */
+describe("a program in quotes that hold quotes", () => {
+  it.each([
+    ["`bash -c`", (command: string) => `bash -c "echo \\"it's\\"; ${command}"`],
+    ["`bash -c` behind a wrapper", (command: string) => `env X=1 bash -lc "echo \\"it's\\"; ${command}"`],
+    ["`bash -c`, in several quotes", (command: string) => `bash -c 'echo '\\''"'\\'' ; ${command}'`],
+    ["`bash -c`, with an ANSI-C word in it", (command: string) => `bash -c "echo \\$'\\\\'' ; ${command}"`],
+    ["`eval`", (command: string) => `eval "echo \\"it's\\"; ${command}"`],
+    ["`eval` of several words", (command: string) => `eval '#' $'\\n' ${command}`],
+    ["`xargs`", (command: string) => `echo a | xargs bash -c "echo \\"it's\\"; ${command}"`],
+    ["`find -exec`", (command: string) => `find . -exec bash -c "echo \\"it's\\"; ${command}" \\;`],
+    ["a here-string", (command: string) => `bash <<< "echo \\"it's\\"; ${command}"`],
+    ["a here-document that `cat` prints for `bash -c`", (command: string) => `bash -c "$(cat <<'E'\n${command}\nE\n)"`],
+    ["the same for `eval`", (command: string) => `eval "$(cat <<'E'\n${command}\nE\n)"`],
+    ["the same for a here-string", (command: string) => `bash <<< "$(cat <<'E'\n${command}\nE\n)"`],
+  ])("is judged as the shell receives it: %s", (_name, line) => {
+    expect(authority(line(`rm -rf ${PROTECTED}`))).not.toBeNull();
+    expect(guardDecision(line(`rm ${GUARDED}`))).toBe("block");
+    expect(authority(line("date"))).toBeNull();
+  });
+
+  it("is no program where it is an argument of one", () => {
+    expect(authority(`bash -c date _ "$(cat <<'E'\nrm -rf ${PROTECTED}\nE\n)"`)).toBeNull();
+  });
+});
+
+it("a here-document that no function of the text runs is data", () => {
+  const usage = (reader: string): string => `usage() { ${reader} <<E\nrm ${GUARDED}\nE\n}; sh; usage`;
+  expect(guardDecision(usage("cat"))).toBe("allow");
+  expect(guardDecision(usage("sh"))).toBe("block");
+});
+
+describe("a long command is read in time that its length bounds", () => {
+  const many = (text: string, count: number): string => text.repeat(count);
+  it.each([
+    ["one word", `echo ${many("Ab9+", 25_000)} | base64 -d > out`],
+    ["arithmetic in arithmetic", `echo ${many("$((", 80)}1${many("))", 80)}`],
+    ["subshells in what looks like arithmetic", `echo ${many("$((echo ", 80)}x${many(") )", 80)}`],
+    ["here-documents on one line", `cat ${many("<<E ", 2_000)}`],
+    ["functions that call one another", `${Array.from({ length: 60 }, (_, k) => `f${k}() { f${k + 1} <<E; f${k + 2} <<E; }`).join("\n")}\nf0 <<E\nx\nE`],
+    ["segments that a command prints", `ls ${many("a/$(x)/b ", 1_000)}`],
+  ])("%s", (_name, command) => {
+    const from = performance.now();
+    extractShellWriteTargets(command);
+    guardDecision(`${command}\nls .claude/state`);
+    authority(command);
+    // Each once took from 8 seconds to longer than anyone waited; now well under one.
+    expect(performance.now() - from).toBeLessThan(8_000);
+  });
+});
 
 /** Arithmetic that runs a substitution although single quotes stand around it. No reader follows one
  *  there, so each guard refuses the line; the recorder cannot say that it does not parse. */
@@ -211,6 +312,13 @@ describe("the writes a line makes below its top level", () => {
     ["to an ANSI-C word", "tee $'a.ts'"],
   ])("are minted %s", (_name, command) => {
     expect(extractShellWriteTargets(command)).toContain("a.ts");
+  });
+
+  it.each([
+    ["in a loop", "for x in a; do tee a.ts; done"], ["in a branch", "if true; then cp b.ts a.ts; fi"], ["in a group", "{ tee a.ts; }"],
+    ["in a subshell", "(cp b.ts a.ts)"], ["in a function", "g() { tee a.ts; }"], ["behind a wrapper", "sudo -u x env Y=1 tee a.ts"], ["in a `case`", "case x in x) mv b.ts a.ts;; esac"],
+  ])("are minted when `tee`, `cp` or `mv` stands %s", (_name, command) => {
+    expect(extractShellWriteTargets(command)).toEqual(["a.ts"]);
   });
 
   // A write too many costs a report its trust; a write missed grants it.

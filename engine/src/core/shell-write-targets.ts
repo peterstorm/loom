@@ -6,6 +6,7 @@
  */
 
 import { splitCommandSegments, stripComment, stripEnvPrefix } from "./shell-command";
+import { analyzeCommandHead, resolvedCommand, withoutDefinition, withoutQuotes } from "./shell-command-head";
 import { executedShellTexts } from "./shell-heredoc";
 import { CONTINUE, halt, lexShellQuotes } from "./shell-quoting";
 import { redirectTargetsOf } from "./shell-redirects";
@@ -34,11 +35,26 @@ function wordsBeforeRedirect(segment: string): string[] {
   return words;
 }
 
-/** Collect `tee [-a] file…` targets in one segment (flags skipped, `--` ends them). */
-function collectTeeTargets(segment: string, out: string[]): void {
-  const words = wordsBeforeRedirect(stripEnvPrefix(segment.trim()));
-  if (words.length === 0) return;
+/**
+ * The words of the command that a segment runs, in each way it is found: the
+ * segment's own first words, and what the head walker finds behind syntax and
+ * wrappers (`do tee f`, `(cp a b)`, `sudo tee f`, `g() { tee f`).
+ */
+function commandsOf(segment: string): readonly (readonly string[])[] {
+  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
+  const command = analyzed === null ? null : resolvedCommand(analyzed) ?? analyzed;
+  const body = withoutDefinition(segment);
+  return [
+    wordsBeforeRedirect(stripEnvPrefix(segment.trim())),
+    ...(command === null ? [] : [[command.head, ...command.args].map(withoutQuotes)]),
+    ...(body === segment ? [] : commandsOf(body)),
+  ];
+}
+
+/** Collect `tee [-a] file…` targets of one command's words (flags skipped, `--` ends them). */
+function collectTeeTargets(words: readonly string[], out: string[]): void {
   const head = words[0];
+  if (head === undefined) return;
   if (head !== "tee" && !head.endsWith("/tee")) return;
   let flagsDone = false;
   for (const w of words.slice(1)) {
@@ -105,7 +121,7 @@ function moveCopyOperands(args: readonly string[]): Readonly<{ operands: readonl
 }
 
 /**
- * Collect the destinations of a literal `mv`, `git mv` or `cp` in one segment
+ * Collect the destinations of a `mv`, `git mv` or `cp` from one command's words
  * (FR-034): the paths the command creates, so a renamed or copied file
  * appears under its NEW path. Options are skipped (`--` ends them), and an
  * option's separate value is never read as a path.
@@ -116,8 +132,8 @@ function moveCopyOperands(args: readonly string[]): Readonly<{ operands: readonl
  * Purely textual: `mv a existing-dir` names `existing-dir` itself, not
  * `existing-dir/a`, which only over-mints. A source is not a write.
  */
-function collectMoveCopyTargets(segment: string, out: string[]): void {
-  const args = moveCopyArguments(wordsBeforeRedirect(stripEnvPrefix(segment.trim())));
+function collectMoveCopyTargets(words: readonly string[], out: string[]): void {
+  const args = moveCopyArguments(words);
   if (args === null) return;
   const { operands, targetDirectory } = moveCopyOperands(args);
   if (targetDirectory !== null) {
@@ -196,8 +212,10 @@ export function extractShellWriteTargets(command: string): string[] {
   for (const raw of [command, ...executedShellTexts(command)].flatMap(splitCommandSegments)) {
     const segment = stripComment(raw);
     targets.push(...redirectTargetsOf(segment));
-    collectTeeTargets(segment, targets);
-    collectMoveCopyTargets(segment, targets);
+    for (const words of commandsOf(segment)) {
+      collectTeeTargets(words, targets);
+      collectMoveCopyTargets(words, targets);
+    }
   }
   // A substitution's output has no spelling of its own: a target shows it as a refusal does (`displayText`).
   return [...new Set(targets.map(displayText))].filter((target) => !isDeviceStreamPath(target));

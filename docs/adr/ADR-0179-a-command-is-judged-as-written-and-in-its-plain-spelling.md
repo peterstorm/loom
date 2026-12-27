@@ -14,6 +14,8 @@ else. Bash knows more, and each difference hid the command behind it from every 
 - `cat <<E;any command`. The delimiter was read up to the next blank, so the rest of the line was part of it.
 - `sh -s 'a`, a newline, `b' <<E`, then a script. The here-document's line was taken to start at the quoted newline, so
   nothing said that `sh` reads the script.
+- `rm -rf ${x:-;cat } <path>` and `rm -rf ${x:- #} <path>`. The `;` and the `#` are text of a word, and a scanner ended
+  the command at each.
 - `.claude/a/$(echo ..)/state`. The printed segment was read as a name, never as a parent.
 
 An ordinary comment with an apostrophe was enough. The write recorder minted no write for such a command, and the test
@@ -29,8 +31,8 @@ recorder credited the exit of a later command to the tests.
    - Cons: whatever the walk has wrong is allowed, where the old reading may have refused it. Each review round found
      another such form: a loop with no `in`, a delimiter that holds an expansion.
 3. **Judge two readings, the old one and one in a plain spelling, and refuse when either is refused (chosen).**
-   - Pros: a mistake in the new reading can refuse too much, and never allow what was refused. The scanners stay as they
-     are, since the text they get is one they read right.
+   - Pros: a mistake in the new reading can refuse too much, and never allow what was refused. The scanners learn no rule
+     of bash: what they would misread is escaped, quoted or moved before they see it.
    - Cons: a harmless command the old reading refuses for an odd comment stays refused, and a command whose plain
      spelling differs is judged twice.
 
@@ -43,6 +45,11 @@ either is refused.**
   rule of bash it follows. Most commands hold none of them, and their plain spelling is the text itself.
 - It is asked wherever a whole text enters a guard: a command, a here-document's body a shell reads, a substitution's
   body, the program of a `bash -c`, an `eval`. A piece cut from a line is never respelled.
+- **A program is read as its shell receives it** (`receivedPrograms`): `bash -c "echo \"it's\"; …"` hands on
+  `echo "it's"; …`. It was read with the inner backslashes still there. The text that `cat` of a quoted here-document
+  prints for such a program is read too.
+- **A here-document is read by whatever its command runs**, a function that the text defines included
+  (`g() { sh; }; g <<E`).
 - **A comment wrongly seen hides every command after it on its line, so one is blanked only where the walk is certain.**
   Everything open around it is plain command text: a line, a substitution, a subshell, a group, a loop, an `if`.
   Elsewhere (a condition, an array, a `case`, an expansion, what bash may read otherwise) its words stay and are judged,
@@ -52,10 +59,12 @@ either is refused.**
   them blanks. Both guards search the same ones, and refuse a name they protect anywhere in them. An unreadable
   program inside a readable line does its worst: it reads its stdin as commands, and rebinds every name.
 - What a reading costs is bounded by the length of the text: 200 levels of nesting, 64 steps a character. Text past
-  either bound is unreadable.
+  either bound is unreadable. The recorder reads every text a command runs, up to 64 times the command's length; past
+  that it takes the texts still waiting as they are written.
 
 **The recorders use the two readings each in its own safe direction.** `extractShellWriteTargets` records a write that
-either shows: a write too many costs a report its trust, a write missed grants it. A test run counts only when both show
+either shows, by a `tee`, `cp` or `mv` behind syntax and wrappers too (`do tee f`): a write too many costs a report its
+trust, a write missed grants it. A test run counts only when both show
 it, in the same place among the commands of the line; Pi credits a run's exit through a `tail` only when both show that
 pipe.
 
@@ -73,14 +82,16 @@ expansion may drop the text a command ran inside it (`: ${x:?$(rm …)}`).
   state-file guard refuses 5 more and the authority guard 21 more: commands a comment or a continued line had hidden,
   and commands bash rejects or reads otherwise than their author meant (backticks between double quotes).
 - `tests/core/shell-line-lexer.differential.test.ts` holds the readings to real bash: over generated lines, no command
-  bash traces is hidden from the state-file guard, the authority guard or the write recorder.
+  bash traces is hidden from the state-file guard, the authority guard or the write recorder, by its name or by what it
+  names after every other word.
 
 **Negative:**
 - A harmless command refused today for an odd comment or quote stays refused.
 - A test run the old reading does not see is not credited: `# it's the suite`, then the tests on a line with another
   apostrophe in a comment.
 - Some valid but rare text is refused when it names a protected path: an operator or an extended glob in an array, a
-  here-document closed on its opener's line inside `$(…)`, a substitution in single quotes in arithmetic.
+  here-document closed on its opener's line inside `$(…)`, a substitution in single quotes in arithmetic, a process
+  substitution in `"${x-<(…)}"`, a here-document in a `((` that opens a subshell.
 
 **Known gaps (not addressed):**
 - A variable that holds `..` or part of a name. The state-file guard reads words as written, without values.
@@ -90,4 +101,4 @@ expansion may drop the text a command ran inside it (`: ${x:?$(rm …)}`).
   (`test -v 'a[$(cmd)]'`, `read`, `printf -v`, `declare`), and a value an arithmetic expression reads later.
 - In text that parses, the word normalizer drops the replacement of `${x/a/<path>}`, so the state-file guard does not see
   a path spelled there.
-- A command name the shell builds from an expansion (`${x:-echo a}`), already among the authority guard's gaps.
+- A command name the shell builds from an expansion (`${x:-echo a}`, `sh$x <<E`), already among the authority guard's gaps.

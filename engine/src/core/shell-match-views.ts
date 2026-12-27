@@ -811,17 +811,20 @@ function doubleQuotedValue(word: string, start: number): Readonly<{ value: strin
  * gate must see either spelling as that dir (loom#282). Lexical, so a symlink
  * before a `..` may resolve elsewhere; that only reveals a name the kernel
  * would not reach. referencesPattern tests these views BESIDE the unfolded one,
- * never instead of it, so folding cannot hide a mention. One view per way its
- * paths may fold (`foldedPaths`); null when there are too many.
+ * never instead of it, so folding cannot hide a mention. The first is the view
+ * with each path folded; every other way a path may fold (`foldedPaths`) stands
+ * alone. Null when one may fold in too many.
  */
 function foldDotSegments(view: string): readonly string[] | null {
-  const views: string[] = [];
-  for (const { 0: path, index } of view.matchAll(/\S*[/]\S*/g)) {
-    const folded = foldedPaths(path);
+  const others: string[] = [];
+  let first = "";
+  for (const path of view.split(/(\s+)/)) {
+    const folded = path.includes("/") ? foldedPaths(path) : [path];
     if (folded === null) return null;
-    views.push(...folded.map((one) => `${view.slice(0, index)}${one}${view.slice(index + path.length)}`));
+    first += folded[0] ?? "";
+    others.push(...folded.slice(1));
   }
-  return views;
+  return [first, ...others];
 }
 
 /** How many ways one path may fold before its reading fails closed. */

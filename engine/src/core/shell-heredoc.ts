@@ -22,9 +22,10 @@
 import { match } from "ts-pattern";
 import { findClosingBacktick, findClosingParen, scanSubstitutions } from "./shell-substitution";
 import { OPERATOR_WALK_START, readShellOperator, splitCommandSegmentsWithOps, type ShellOperator } from "./shell-command";
-import { analyzeCommandHead, headBase, resolvedCommand, resolvedInterpreter, unquote } from "./shell-command-head";
-import { inlinePrograms, readInlinePrograms, SH_FAMILY_HEADS } from "./shell-inline-program";
+import { analyzeCommandHead, headBase, resolvedCommand, resolvedInterpreter, unquote, withoutDefinition, withoutQuotes } from "./shell-command-head";
+import { inlinePrograms, readInlinePrograms, receivedPrograms, SH_FAMILY_HEADS } from "./shell-inline-program";
 import { plainReading } from "./shell-line-lexer";
+import { CONTINUE, halt, scanUnquoted } from "./shell-quoting";
 import { OPAQUE_PART, renderWordParts } from "./shell-word-parts";
 
 /** A substitution's output as the code an interpreter receives shows it: the
@@ -51,7 +52,7 @@ interface HeredocOpener {
   readonly quoted: boolean;
   /** `<<-`: leading tabs are stripped from body and terminator lines. */
   readonly minus: boolean;
-  /** Who reads the body (`heredocFeed`): a shell or another interpreter runs
+  /** Who reads the body (`heredocFeeds`): a shell or another interpreter runs
    *  it as a program — even under a QUOTED delimiter — or it is data. */
   readonly feed: HeredocFeed;
 }
@@ -498,15 +499,16 @@ function textReadsStdinViaSubstitution(text: string): boolean {
 function commandsExecuteStdin(text: string, depth: number): StdinRun {
   if (depth > MAX_SUBSTITUTION_DEPTH) return SHELL_RUN; // recursion bound: fail closed
   const commands = splitCommandSegmentsWithOps(text)
-    .map((s) => s.text)
+    .flatMap((s) => [...new Set([s.text, withoutDefinition(s.text)])])
     .filter((t) => t.trim() !== "");
   let readsStdin = false;
   let executesVar = false;
   let run: StdinRun = DATA_RUN;
   for (const raw of commands) {
     if (textReadsStdinViaSubstitution(raw)) readsStdin = true;
-    const analyzed = analyzeCommandHead(raw, "head-judgment");
-    if (analyzed === null) continue;
+    const written = analyzeCommandHead(raw, "head-judgment");
+    if (written === null) continue;
+    const analyzed = { ...written, head: withoutQuotes(written.head) };
     const { head, args } = analyzed;
     if (READER_HEADS.has(head)) { readsStdin = true; continue; }
     if (EXECUTOR_HEADS.has(head)) {
@@ -529,7 +531,7 @@ function commandsExecuteStdin(text: string, depth: number): StdinRun {
     const own = ownStdinRun(resolved);
     if (own === null) continue;
     // An interpreter whose own stdin is data may still run it through its inline program.
-    const runs = own.kind === "data" ? inlineProgramRun(resolved, depth) : own;
+    const runs = own.kind === "data" ? inlineProgramRun(resolved, raw, depth) : own;
     if (runs === "executes-variable") { executesVar = true; continue; }
     run = strongest(run, runs);
     if (run.kind === "shell") return run;
@@ -547,10 +549,10 @@ function commandsExecuteStdin(text: string, depth: number): StdinRun {
  *  OUTER interpreter's stdin is data (`bash -c 'sh file.sh'` feeds the
  *  script's stdin and stays data). Verified against real bash: each such
  *  recurrence executes the body. */
-function inlineProgramRun(resolved: ResolvedCommand, depth: number): StdinRun | "executes-variable" {
+function inlineProgramRun(resolved: ResolvedCommand, segment: string, depth: number): StdinRun | "executes-variable" {
   if (inlineProgramIsVariable(resolved.head, resolved.args)) return "executes-variable";
-  return inlinePrograms(resolved.head, resolved.args)
-    .reduce<StdinRun>((run, program) => strongest(run, programRun(resolved.head, program.text, depth + 1)), DATA_RUN);
+  const programs = new Set([...inlinePrograms(resolved.head, resolved.args).map(({ text }) => text), ...receivedPrograms(segment)]);
+  return [...programs].reduce<StdinRun>((run, program) => strongest(run, programRun(resolved.head, program, depth + 1)), DATA_RUN);
 }
 
 /** What one inline program of `head` runs of its stdin, read as written and in its plain spelling (ADR-0179). A
@@ -562,24 +564,75 @@ function programRun(head: string, program: string, depth: number): StdinRun {
   return plain.text === program ? written : strongest(written, commandsExecuteStdin(plain.text, depth));
 }
 
-/** Who runs the body of the heredoc opener at `openerPos`: its pipe-chain
+/** Where the body of each function that a text defines opens, by the function's name; one may be defined twice. */
+type FunctionBodies = Readonly<{ text: string; opens: ReadonlyMap<string, readonly number[]> }>;
+
+const NO_FUNCTIONS: FunctionBodies = Object.freeze({ text: "", opens: new Map() });
+
+function functionBodies(text: string): FunctionBodies {
+  const opens = new Map<string, number[]>();
+  for (const found of text.matchAll(/(?:\bfunction[ \t]+([^\s(){}]+)(?:[ \t]*\([ \t]*\))?|(?<![^\s;&|(){}])([^\s;&|(){}<>'"$`]+)[ \t]*\([ \t]*\))\s*(?=[{(])/g)) {
+    const name = found[1] ?? found[2] ?? "";
+    opens.set(name, [...(opens.get(name) ?? []), found.index + found[0].length]);
+  }
+  return { text, opens };
+}
+
+/** The bodies of the functions that `reader` may call, and that those may, each without its own here-documents: a
+ *  function's commands read the stdin it is called with. */
+function functionsCalled(reader: string, { text, opens }: FunctionBodies): readonly string[] {
+  if (opens.size === 0) return [];
+  const called = new Set<string>();
+  const texts = [withoutDefinition(reader)];
+  for (const commands of texts) {
+    for (const word of commands.split(/[\s;&|(){}<>'"\\]+/)) {
+      if (called.has(word)) continue;
+      called.add(word);
+      for (const open of opens.get(word) ?? []) texts.push(splitCalling(text.slice(open, bodyEnd(text, open)), NO_FUNCTIONS).stripped);
+    }
+  }
+  return texts.slice(1);
+}
+
+/** Just past the `}` or `)` that closes the one at `open`, or the text's end. */
+function bodyEnd(text: string, open: number): number {
+  const close = text[open] === "{" ? "}" : ")";
+  let depth = 0;
+  return scanUnquoted<number>(text, open, (char, index) => {
+    if (char === text[open]) depth++;
+    if (char === close) depth--;
+    return depth === 0 ? halt(index + 1) : CONTINUE;
+  }) ?? text.length;
+}
+
+/** Who runs the body of the here-document that opens at an index of its line. */
+type FeedAt = (openerPos: number) => HeredocFeed;
+
+/** Who runs the body of each heredoc opener of `line`, a group judged once: its pipe-chain
  *  group's stdin run. Pipe-linked members share the body's fate
  *  (`cat << 'X' | bash` really runs the body under bash); `&&`/`;`/`&` at
  *  depth 0 cut the group (`cat << 'A' && bash << 'B'` — A is data, B is a
  *  script), but compound internals never do (`{ cat << 'X'; } | bash` and
  *  `while read l; do eval \"$l\"; done << 'X'` still execute).
  *  Quote/substitution-aware so `echo "a|bash"` never classifies. */
-function heredocFeed(line: string, openerPos: number): HeredocFeed {
-  for (const group of openerLineGroups(line)) {
-    if (openerPos < group.start || openerPos > group.end) continue;
-    // Depth 0: the group slice is the TOP of the stdin-execution check —
-    // pipe members share the body's fate, and recursion into inline `-c`
-    // programs starts from here (see commandsExecuteStdin).
-    const reader = line.slice(group.start, group.end);
-    const run = commandsExecuteStdin(reader, 0);
-    return run.kind === "code" ? { ...run, reader: reader.trim() } : run;
-  }
-  return DATA_RUN;
+function heredocFeeds(line: string, functions: FunctionBodies): FeedAt {
+  const groups = openerLineGroups(line);
+  const known = new Map<OpenerGroup, HeredocFeed>();
+  return (openerPos) => {
+    const group = groups.find(({ start, end }) => openerPos >= start && openerPos <= end);
+    if (group === undefined) return DATA_RUN;
+    const feed = known.get(group) ?? groupFeed(line.slice(group.start, group.end), functions);
+    known.set(group, feed);
+    return feed;
+  };
+}
+
+function groupFeed(reader: string, functions: FunctionBodies): HeredocFeed {
+  // Depth 0: the group slice is the TOP of the stdin-execution check —
+  // pipe members share the body's fate, and recursion into inline `-c`
+  // programs starts from here (see commandsExecuteStdin).
+  const run = commandsExecuteStdin([reader, ...functionsCalled(reader, functions)].join("\n"), 0);
+  return run.kind === "code" ? { ...run, reader: reader.trim() } : run;
 }
 
 /**
@@ -604,7 +657,10 @@ function heredocFeed(line: string, openerPos: number): HeredocFeed {
  * `$(…)`/backtick, or an unclosed substitution inside an unquoted body) —
  * the caller fails closed on those exactly as flattenSubstitutions does.
  */
-export function splitHeredocs(text: string): HeredocSplit {
+export const splitHeredocs = (text: string): HeredocSplit => splitCalling(text, functionBodies(text));
+
+/** The same for a text whose commands may call `functions`. */
+function splitCalling(text: string, functions: FunctionBodies): HeredocSplit {
   const n = text.length;
   const bodies: HeredocBody[] = [];
   let stripped = "";
@@ -624,7 +680,9 @@ export function splitHeredocs(text: string): HeredocSplit {
     const lineEndAt = lineEnd === -1 ? n : lineEnd;
     const bodyStart = lineEndAt < n ? lineEndAt + 1 : n;
 
-    const collected = collectLineOpeners(text, openerPos, lineStart, lineEndAt);
+    const feeds = heredocFeeds(text.slice(lineStart, lineEndAt), functions);
+    const feedAt: FeedAt = (at) => feeds(at - lineStart);
+    const collected = collectLineOpeners(text, openerPos, lineEndAt, feedAt);
     if (collected.kind === "unparseable") {
       unparseable = true;
       stripped += text.slice(pos, lineEndAt) + (lineEndAt < n ? "\n" : "");
@@ -637,7 +695,7 @@ export function splitHeredocs(text: string): HeredocSplit {
     if (lineEndAt < n) stripped += "\n";
 
     if (collected.dangling) {
-      const harvest = danglingHeredocRemainder(text, bodyStart, lineStart, lineEndAt, collected.cursor);
+      const harvest = danglingHeredocRemainder(text, bodyStart, feedAt(collected.cursor));
       if (harvest.unclosed) unparseable = true;
       bodies.push(...harvest.bodies);
       break;
@@ -661,12 +719,19 @@ export function splitHeredocs(text: string): HeredocSplit {
  * is not followed. It answers for a text that does not parse too, as far as its
  * pieces read. Two spellings of one text mostly hold the same nested ones, so
  * each is read once. A plain spelling is not respelled: every text still to be
- * read nests less deep than the one that held it, so the reading ends.
+ * read nests less deep than the one that held it, so the reading ends; past
+ * `READINGS_PER_CHARACTER` the texts still waiting are given as written.
  */
 export function executedShellTexts(command: string): readonly string[] {
   const texts = new Set<string>();
   const waiting = new Set([command]);
+  let budget = READINGS_PER_CHARACTER * (command.length + 1);
   for (const written of waiting) {
+    budget -= written.length;
+    if (budget < 0) {
+      texts.add(written);
+      continue;
+    }
     for (const text of new Set([written, plainReading(written).text])) {
       const { shown, nested } = readOneText(text);
       texts.add(shown);
@@ -675,6 +740,9 @@ export function executedShellTexts(command: string): readonly string[] {
   }
   return [...texts];
 }
+
+/** How often a command's length may be read for the texts it runs: far more than any nesting in use. */
+const READINGS_PER_CHARACTER = 64;
 
 /** One shell text without its here-documents and with each substitution opaque, and the shell texts it runs. */
 function readOneText(text: string): Readonly<{ shown: string; nested: readonly string[] }> {
@@ -703,13 +771,10 @@ interface HeredocSplit {
 function danglingHeredocRemainder(
   text: string,
   bodyStart: number,
-  lineStart: number,
-  lineEndAt: number,
-  cursor: number,
+  feed: HeredocFeed,
 ): BodyHarvest {
   const rest = text.slice(bodyStart);
   if (rest === "") return { bodies: [], unclosed: false };
-  const feed = heredocFeed(text.slice(lineStart, lineEndAt), cursor - lineStart);
   return heredocBodyContribution(rest, { feed, quoted: false });
 }
 
@@ -722,8 +787,7 @@ type LineOpeners =
 
 /** Collect EVERY heredoc opener on this line: bodies attach in order to the
  *  lines that follow, so they must all be known before consumption. */
-function collectLineOpeners(text: string, firstOpener: number, lineStart: number, lineEndAt: number): LineOpeners {
-  const openerLine = text.slice(lineStart, lineEndAt);
+function collectLineOpeners(text: string, firstOpener: number, lineEndAt: number, feedAt: FeedAt): LineOpeners {
   const openers: HeredocOpener[] = [];
   let cur = firstOpener;
   while (cur < lineEndAt) {
@@ -735,7 +799,7 @@ function collectLineOpeners(text: string, firstOpener: number, lineStart: number
       delimiter: word.delimiter,
       quoted: word.quoted,
       minus: word.minus,
-      feed: heredocFeed(openerLine, cur - lineStart),
+      feed: feedAt(cur),
     });
     const more = scanPastHeredocSpans(text, word.end, lineEndAt);
     if (more.unparseable) return { kind: "unparseable" };

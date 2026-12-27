@@ -37,37 +37,37 @@ describe("where a comment starts", () => {
     ["after a quoted operator", "echo '> # x' «# it's»"],
     ["after a `[` that opens no subscript: an argument's", "ls a[0 «# it's»\nx=1 ls a[0 «# it's»"],
     ["the same behind a redirect", "ls>f a[0 «# it's»"],
-    ["the same in a redirect's own operand", ">a[0 «# it's»\nls >|a[0 «# it's»\n>&a[0 «# it's»\n<&a[0 «# it's»"],
+    ["the same in a redirect's own operand", ">a[0 «# it's»\nls >|a[0 «# it's»\n>&a[0 «# it's»\n‹<&→ 0>&›a[0 «# it's»"],
   ])("%s", (_name, line) => expectSpelled(line));
 
   it("after a backslash-newline that follows a blank", () => expect(spelled("a \\\n#x'")).toBe("a    "));
   it("there too when the comment ends in a backslash, which joins nothing", () => expect(spelled("a \\\n# b\\\nrm x")).toBe("a     \nrm x"));
 
   it.each([
-    ["inside a word", "a#b $# ${#x} ${x#y} ${x:- #} $((16#ff)) {#"],
+    ["inside a word", "a#b $# ${#x} ${x#y} ${x:- ‹#→\\#›} $((16#ff)) {#"],
     ["escaped or quoted", "\\# '#' \"#\" ‹$'#'→'#'› ' #' \" # \""],
-    ["after an escaped blank", "a\\ #b"],
-    ["after a blank that is no shell blank", "a\r#b \u00a0#b \v#b"],
+    ["after an escaped blank", "a\\ ‹#→\\#›b"],
+    ["after a blank that is no shell blank", "a\r‹#→\\#›b \u00a0‹#→\\#›b \v‹#→\\#›b"],
     ["after the `)` of a substitution, which ends no word", "$(x)#y <(x)#y"],
-    ["in arithmetic", "((1 + #\n2)) $((1 + #\n2)) $[1 + #\n2]"],
-    ["in an assignment's subscript", "a[k #]=1 b=([k #]=1)"],
-    ["in a regular expression's group", "[[ x =~ ( #) ]]"],
-    ["in a regular expression's group after a `|`, which ends no word of it", "[[ a =~ x|( #) ]]; ls 'b'"],
-    ["the same in a function's body", "function f { [[ a =~ x|( #) ]]; ls 'b'; }"],
-    ["in an extended glob", "ls @(a| #b)"],
-    ["in arithmetic after a command named `[[`: no word is reserved after an assignment", "x=1 [[ || ((1 #)); ls 'b'"],
-    ["the same after a redirect", ">f [[ || ((1 #)); ls 'b'"],
+    ["in arithmetic", "((1 + ‹#\n→\\# ›2)) $((1 + ‹#\n→\\# ›2)) $[1 + ‹#\n→\\# ›2]"],
+    ["in an assignment's subscript", "a[k ‹#→\\#›]=1 b=([k ‹#→\\#›]=1)"],
+    ["in a regular expression's group", "[[ x =~ ( ‹#→\\#›) ]]"],
+    ["in a regular expression's group after a `|`, which ends no word of it", "[[ a =~ x‹|→\\|›( ‹#→\\#›) ]]; ls 'b'"],
+    ["the same in a function's body", "function f { [[ a =~ x‹|→\\|›( ‹#→\\#›) ]]; ls 'b'; }"],
+    ["in an extended glob", "ls @(a‹|→\\|› ‹#→\\#›b)"],
+    ["in arithmetic after a command named `[[`: no word is reserved after an assignment", "x=1 [[ || ((1 ‹#→\\#›)); ls 'b'"],
+    ["the same after a redirect", ">f [[ || ((1 ‹#→\\#›)); ls 'b'"],
     ["behind a regular expression's group", "[[ a =~ (x)#b ]]"],
-    ["in arithmetic inside arithmetic", "((1 + $( ((2 #{\n)) )))"],
-    ["in an assignment's subscript after two others", "c=1 b=1 a[k #]=2"],
-    ["in one after a redirect with a descriptor", "2>f a[k #]=1; {fd}>f a[k #]=1"],
+    ["in arithmetic inside arithmetic", "((1 + $( ((2 ‹#→\\#›{‹\n→ ›)) )))"],
+    ["in an assignment's subscript after two others", "c=1 b=1 a[k ‹#→\\#›]=2"],
+    ["in one after a redirect with a descriptor", "2>f a[k ‹#→\\#›]=1; {fd}>f a[k ‹#→\\#›]=1"],
   ])("not %s", (_name, line) => expectSpelled(line));
 
   /** `[[ a =~ x|( #) ]]` is a condition only where a command starts; read as words it holds a comment. */
-  const condition = "[[ a =~ x|( #) ]]";
+  const condition = "[[ a =~ x‹|→\\|›( ‹#→\\#›) ]]";
   it.each([
-    ["the condition of an `if`, with no `;`", `if [[ a ]] then ${condition}; fi`],
-    ["a counting loop's header", `for ((i=0;i<1;i++)) do ${condition}; done`],
+    ["the condition of an `if`, with no `;`", `if [[ a ]] ‹then→;then› ${condition}; fi`],
+    ["a counting loop's header", `for ((i=0‹;→\\;›i<1‹;→\\;›i++)) ‹do→;do› ${condition}; done`],
     ["the pattern of a `case` arm", `case x in (x) ${condition};; esac`],
     ["a function's name, a blank before its `()`", `f () { ${condition}; }`],
     ["a redirect with no operand, which ends with its line", `ls >\n${condition}`],
@@ -104,7 +104,7 @@ describe("where a comment starts", () => {
  *  one its words stay visible, and nothing in it reaches past its line. */
 describe("a comment the walk is not certain of", () => {
   it.each([
-    ["in an array", "a=(1 ‹# it's )→# it s ;›\n 2)"],
+    ["in an array", "a=(1 ‹# it's )\n→  it s   ›2)"],
     ["in a condition", "[[ a && ‹# it's ]]→# it s   ›\n b ]]"],
     ["in a condition's group", "[[ ( a ‹# it's ]]→# it s   ›\n) ]]"],
     ["in a case body", "case a in (a) ‹# it's rm→# it s rm›\n ls;; esac"],
@@ -314,7 +314,7 @@ describe("a line that opens a here-document holds no other newline", () => {
     ["in the body of another", "cat <<E\n$(sh \"$(\nls)\" <<F\nx\nF\n)\nE", "cat <<E\n$(: $(\nls)\nsh \"$(:)\" <<F\nx\nF\n)\nE"],
   ])("%s", (_name, line, plain) => expect(plainReading(line)).toEqual({ kind: "readable", text: plain }));
 
-  it("and other lines keep theirs", () => expectSpelled("a 'b\nc' \"d\ne\" $(\nls) ${x:-a\nb} $((1 +\n2))"));
+  it("and other lines keep theirs", () => expectSpelled("a 'b\nc' \"d\ne\" $(\nls) \"${x:-a\nb}\""));
 });
 
 describe("what the guards' grammar reads otherwise", () => {
@@ -343,6 +343,45 @@ describe("what the guards' grammar reads otherwise", () => {
 
   it("leaves the same alone where nothing misreads it", () => {
     expectSpelled("a \"it's (b) \\\" $(echo x)\" $(echo \"it's\") 'a\"b\\' $((1 + 2)) ((1)) \"$'x'\" $(echo 'a\"b' \"(\") \\` '`'");
+  });
+
+  /** Text of a word to bash, and the end of a command or a comment to a scanner that knows quotes alone. */
+  it.each([
+    ["an expansion", "${x:-a‹;→\\;› b ‹&→\\&›‹&→\\&› c ‹|→\\|› d‹\n→ ›e}"],
+    ["arithmetic", "((a ‹&→\\&›‹&→\\&› b ‹|→\\|› c)) $[1 ‹|→\\|› 2]"],
+    ["a subscript", "a[1 ‹&→\\&›‹&→\\&› b]=1"],
+    ["an extended glob", "ls @(a‹;→\\;› b)"],
+    ["quotes within the quotes of an expansion", "\"${x:-\"a‹;→\"\\;\"› b‹\n→\"$'\\n'\"›c‹#→\"\\#\"›\"}\""],
+    ["an array, whose lines are one command", "a=(1‹\n→ ›2)"],
+  ])("escapes what ends a command in %s", (_name, line) => expectSpelled(line));
+
+  it("leaves what double quotes hold already, and what a substitution there does too", () => {
+    expectSpelled("\"${x:-a; b | c #}\" \"$(echo \"a; b #\")\"");
+  });
+
+  it.each([
+    ["closing a descriptor, which is whole", "a 2>&-« »« #x»", "a 2>&-   #x"],
+  ])("knows a redirect %s", () => {
+    expect(spelled("a 2>&-#x'\nb")).toBe("a 2>&-    \nb");
+    expect(spelled(">&-ls <&-")).toBe(">&- ls  0>&- ");
+    expect(spelled("ls 3<&4 <&5")).toBe("ls 3>&4  0>&5");
+    expect(spelled("ls &># it's\nls")).toBe("ls &>      \nls");
+  });
+
+  it("refuses the here-document of what looks like arithmetic, whose body bash runs", () => {
+    expect(readable("((: <<'E'\nls\nE\n) )")).toBe(false);
+    expect(readable("((: <<< x) )")).toBe(true);
+    expect(readable("( (: <<'E'\nls\nE\n) )")).toBe(true);
+  });
+
+  it("refuses a process substitution in an expansion between double quotes, which bash may run", () => {
+    expect(readable("echo \"${x-<(ls)}\"")).toBe(false);
+    expect(readable("echo ${x-<(ls)}")).toBe(true);
+  });
+
+  it("joins the lines of a double-quoted delimiter, and refuses another that spans them", () => {
+    expect(spelled("cat <<\"A\\\nB\"\nx\nAB\nls")).toBe("cat <<'E0' \nx\nE0\nls");
+    expect(readable("cat <<'A\nB'\nx\nAB\nls")).toBe(false);
   });
 
   it("spells a readable text as a readable one (property)", () => {

@@ -1,6 +1,6 @@
 /**
- * The plain spelling of a command text (`plainReading`, ADR-0179): the same
- * commands to bash, written so that the guards' grammar reads them as bash does.
+ * The plain spelling of a command text (`plainReading`, ADR-0179): the commands
+ * bash runs in it, written so that the guards' grammar finds the same ones.
  *
  * That grammar (core/shell-heredoc, core/shell-substitution, core/shell-command)
  * is a set of scanners, each of which knows quotes and little else. They
@@ -20,8 +20,13 @@
  *    own backslashes gone; a `$((` or `((` that opens a subshell is `$( (` or `( (`;
  *  - `$'…'` is the word it decodes to; a quote, a parenthesis or a backslash
  *    quoted within double quotes that hold another quote is a backslash and it;
- *  - a `case` pattern has its opening `(`; a `<<` that opens no here-document is
- *    `\<\<`;
+ *  - a `case` pattern has its opening `(`; a `;`, `&`, `|` or `<<` that is text of an
+ *    expansion, a pattern, a subscript or arithmetic is escaped, and so is a `#`
+ *    that opens no comment after a blank (`${x:- #}`, `a\ #b`); a newline there, or
+ *    in `a=(…)`, is a blank;
+ *  - a `then`, `do`, `else` or `{` right after a compound (`for ((;;)) do`) has a
+ *    `;` before it;
+ *  - `<&` is `0>&`, and a blank follows `>&-`;
  *  - a here-document has a delimiter of one plain word, alone on the body's last
  *    line; inside a substitution, its body pairs up its quotes and parentheses;
  *  - the line that opens one holds no other newline: a quoted one is `$'\n'`, and
@@ -56,6 +61,9 @@
  *    the offset of `${x:…}`, and in a subscript that `let` or `[[ … -eq … ]]`
  *    evaluates. No scanner follows that, so the text is `unclosed`. In a
  *    regex group or an extended glob quotes do quote (`PairHolds`).
+ *  - A `((` that turns out to open a subshell runs the body of a here-document in
+ *    it as commands: such a text is `unclosed`.
+ *  - `>&-` and `<&-` are whole: a `#` or a word right after them starts anew.
  *  - `!(` where a command may start is a negated subshell, or, with extended globs on,
  *    a pattern: the text does not say, so the walk is not certain in it, and a
  *    comment there that opens anything leaves the text `unclosed`.
@@ -109,14 +117,16 @@ type HeredocOperator = Readonly<{
   /** `<<-`: leading tabs are stripped from body and terminator lines. */
   minus: boolean;
   /** The delimiter with its quotes removed, and whether any of it was quoted
-   *  (the body is then literal). Null when the operator has no word: a syntax
-   *  error to bash. */
+   *  (the body is then literal). Null when the operator has no word, a syntax
+   *  error to bash, or one that spans lines. */
   word: Readonly<{ delimiter: string; quoted: boolean }> | null;
 }>;
 
 /**
- * A command text in its plain spelling: a text that runs the same commands and
- * holds none of what the guards' grammar reads differently (above).
+ * A command text in its plain spelling: a text that runs the same commands on
+ * the same paths, with what the guards' grammar is known to read differently
+ * (above) spelled so that it does not. It is for reading, never for running: an
+ * escaped `|` is no operator of arithmetic any more.
  * `unreadable` when bash may not parse the text as this walk did: a
  * substitution, an expansion or a condition never closes, or closes on a
  * here-document bash versions read differently; an array holds an operator;
@@ -194,6 +204,8 @@ type CommandFrame = {
   evaluates: boolean;
   /** The next word is a redirect's operand. */
   redirected: boolean;
+  /** A compound command has just closed: a `then` or `do` may follow with no `;` before it. */
+  closed: boolean;
   /** Open `case`s: their patterns end in a `)` that closes nothing. */
   cases: number;
   /** Open `{ …; }` groups: their `}` does not close a `${ …; }` around them. */
@@ -279,7 +291,7 @@ const patternGroup = (): PairFrame => pair("group", "(", ")");
 type FrameContext = Pick<CommandFrame, "opener" | "nested" | "doubt" | "line" | "condition" | "position">;
 
 const commandFrame = (shape: CommandShape, context: FrameContext): CommandFrame =>
-  ({ kind: "command", shape, ...context, wordFrom: null, previousWord: "", evaluates: false, redirected: false, cases: 0, groups: 0 });
+  ({ kind: "command", shape, ...context, wordFrom: null, previousWord: "", evaluates: false, redirected: false, closed: false, cases: 0, groups: 0 });
 
 const wholeLine = (): CommandFrame =>
   commandFrame("line", { opener: 0, nested: false, doubt: "none", line: newLine(0), condition: false, position: "command" });
@@ -317,6 +329,9 @@ function isPlain(frame: Frame): boolean {
 /** Reserved words the next word is still read as a command or a reserved word after. */
 const COMMAND_FOLLOWS: ReadonlySet<string> =
   new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "-p", "--", "fi", "done", "esac", "}"]);
+/** Words that close a compound, and those that open the next list of commands of one. */
+const CLOSES_COMPOUND: ReadonlySet<string> = new Set(["]]", "}", "fi", "done", "esac"]);
+const OPENS_LIST: ReadonlySet<string> = new Set(["then", "do", "else", "elif", "{"]);
 /** Loops that take a name before their `in` or `do`. */
 const NAMES_A_VARIABLE: ReadonlySet<string> = new Set(["for", "select"]);
 /** Where a `(` may start a subshell. */
@@ -386,7 +401,8 @@ function step(walk: Walk, frame: Frame, i: number): number {
 /**
  * One unit between double quotes. The guards' grammar looks for the end of a span by quotes alone, blind to what
  * nests: in `"$("it's")"` it takes the `'` for unquoted. So a quote or a parenthesis that stands in quotes within
- * quotes is spelled by a backslash, which every reader skips.
+ * quotes is spelled by a backslash, which every reader skips; and so is what ends a command or opens a comment, within
+ * the quotes of the same word (`"${x:-"a; b"}"`).
  */
 function doubleQuotedStep(walk: Walk, i: number): number {
   const { text, stack } = walk;
@@ -396,8 +412,10 @@ function doubleQuotedStep(walk: Walk, i: number): number {
     stack.pop();
     return i + 1;
   }
-  if (char === "\n") breaksLine(walk, i, `"$'\\n'"`);
-  if (/['()]/.test(char) && quotedAround(walk, stack.length - 1)) respell(walk, i, i + 1, `"\\${char}"`);
+  const reopened = betweenDoubleQuotes(stack.slice(0, -1));
+  if (char === "\n" && reopened) respell(walk, i, i + 1, `"$'\\n'"`);
+  else if (char === "\n") breaksLine(walk, i, `"$'\\n'"`);
+  if (/['()]/.test(char) ? quotedAround(walk, stack.length - 1) : reopened && /[;&|#]/.test(char)) respell(walk, i, i + 1, `"\\${char}"`);
   return expansion(walk, i) ?? i + 1;
 }
 
@@ -455,24 +473,37 @@ function pairStep(walk: Walk, frame: PairFrame, i: number): number {
     frame.depth++;
     return i + 1;
   }
-  const plain = plainlyHeld(walk, i);
-  if (plain !== null) return plain;
+  if (spellsHeld(walk, i)) return i + 1;
   const next = quotedOrExpansion(walk, i) ?? i + 1;
   if (frame.holds !== "group" && LIVE_IN_ARITHMETIC.test(singleQuoted(walk.text.slice(i, next)))) walk.unclosed = true;
   return next;
 }
 
-/** Past what the guards' grammar would take, in text bash reads to its close, for a here-document or a line's end; null
- *  when neither stands at `i`. */
-function plainlyHeld(walk: Walk, i: number): number | null {
-  if (walk.text[i] === "\n") {
-    breaksLine(walk, i, " ");
-    return i + 1;
+/**
+ * Is the character at `i`, in text bash reads to its close, one the guards' grammar would end a line or a command at,
+ * open a comment at, or take for a here-document's? It is spelled so that it does not: a newline as a blank, another
+ * escaped. Between double quotes that grammar sees a quoted word already, but for a newline before a here-document.
+ */
+function spellsHeld(walk: Walk, i: number): boolean {
+  const { text, stack } = walk;
+  const char = text.charAt(i);
+  const quoted = betweenDoubleQuotes(stack);
+  if (char === "\n") {
+    if (quoted) breaksLine(walk, i, " ");
+    else respell(walk, i, i + 1, " ");
+    return true;
   }
-  if (!walk.text.startsWith("<<", i)) return null;
-  respell(walk, i, i + 2, "\\<\\<");
-  return i + 2;
+  const held = /[;&|]/.test(char) || (char === "<" && (text[i + 1] === "<" || text[i - 1] === "<")) || looksLikeComment(text, i);
+  if (held && !quoted) respell(walk, i, i + 1, `\\${char}`);
+  return held;
 }
+
+/** Is there a `#` at `i` where the guards' grammar opens a comment: after whatever JavaScript calls a blank? */
+const looksLikeComment = (text: string, i: number): boolean => text[i] === "#" && /\s/.test(text.charAt(i - 1));
+
+/** Do double quotes stand open in the word that `stack` ends in, within its innermost command text? */
+const betweenDoubleQuotes = (stack: readonly Frame[]): boolean =>
+  stack.slice(stack.findLastIndex(({ kind }) => kind === "command") + 1).includes(DOUBLE);
 
 /** One unit of a `${…}`: past its name, a `[` opens a subscript, and a `:` that
  *  starts no `:-`, `:=`, `:?` or `:+` an offset, arithmetic to the `}`. */
@@ -494,7 +525,9 @@ function parameterStep(walk: Walk, frame: ParameterFrame, i: number): number {
     stack.push(pair("arithmetic", null, "}"));
     return i + 1;
   }
-  return plainlyHeld(walk, i) ?? quotedOrExpansion(walk, i) ?? i + 1;
+  // Bash runs some of these between double quotes too (`"${x-<(<<"";cmd…`), where the guards' grammar sees none.
+  if (/[<>]/.test(text.charAt(i)) && text[i + 1] === "(" && betweenDoubleQuotes(stack)) walk.unclosed = true;
+  return spellsHeld(walk, i) ? i + 1 : quotedOrExpansion(walk, i) ?? i + 1;
 }
 
 /** What bash expands in arithmetic although single quotes stand around it. */
@@ -566,8 +599,7 @@ function backticks(walk: Walk, i: number): number {
   const close = closingBacktick(text, i + 1);
   if (close === -1) walk.unclosed = true;
   if (close === -1 || !whole) return pastQuote(text, close);
-  const inner = stack.slice(stack.findLastIndex(({ kind }) => kind === "command") + 1);
-  const body = plainText(backtickBody(text.slice(i + 1, close), inner.includes(DOUBLE)), work, [...around, ...stack]);
+  const body = plainText(backtickBody(text.slice(i + 1, close), betweenDoubleQuotes(stack)), work, [...around, ...stack]);
   if (body.unclosed) walk.unclosed = true;
   closeSpan(walk, i, close + 1);
   // A here-document's last line holds nothing but its delimiter.
@@ -697,6 +729,7 @@ const inRegex = (frame: CommandFrame): boolean => frame.condition && frame.previ
 function regexUnit(walk: Walk, frame: CommandFrame, i: number): number {
   frame.wordFrom ??= i;
   if (walk.text[i] === "(") walk.stack.push(patternGroup());
+  else respell(walk, i, i + 1, "\\|");
   return i + 1;
 }
 
@@ -735,8 +768,12 @@ function comment(walk: Walk, start: number): number {
   const newlineAt = walk.text.indexOf("\n", start);
   const end = newlineAt === -1 ? walk.text.length : newlineAt;
   const written = walk.text.slice(start, end);
+  const frame = walk.stack.at(-1);
   walk.comments.push(start);
-  if (walk.stack.every(isPlain)) {
+  if (frame?.kind === "command" && frame.shape === "array") {
+    // The array goes on over the newline (`newline`), so nothing that ends a word may stay but a blank.
+    respell(walk, start, end, openingNothing(written).replace(/[;&|<>#]/g, " "));
+  } else if (walk.stack.every(isPlain)) {
     respell(walk, start, end, " ".repeat(written.length));
   } else if (!CLOSES_ALL_IT_OPENS.test(written)) {
     if (walk.stack.some((frame) => frame.kind === "command" && frame.doubt === "pattern")) walk.unclosed = true;
@@ -774,6 +811,7 @@ const openingNothing = (text: string): string =>
 function startCommand(frame: CommandFrame): void {
   frame.evaluates = false;
   frame.redirected = false;
+  frame.closed = false;
   if (!frame.condition) frame.position = "command";
 }
 
@@ -782,6 +820,9 @@ function endWord(walk: Walk, frame: CommandFrame, end: number): void {
   const start = frame.wordFrom;
   if (start === null) return;
   const word = walk.text.slice(start, end);
+  // The guards' grammar finds the command after a `then` or a `do` by the `;` before it, which bash allows there.
+  if ((frame.closed || frame.position === "loop") && OPENS_LIST.has(word)) respell(walk, start, start, ";");
+  frame.closed = false;
   frame.wordFrom = null;
   // A `case` pattern's `)` closes nothing, unless a `(` stands before the pattern, which bash allows.
   if (frame.position === "pattern" && word !== "esac") respell(walk, start, start, "(");
@@ -793,7 +834,7 @@ function endWord(walk: Walk, frame: CommandFrame, end: number): void {
   frame.previousWord = word;
   if (frame.condition) {
     frame.condition = word !== "]]";
-    if (!frame.condition) startCommand(frame);
+    if (!frame.condition) endCompound(frame);
     return;
   }
   // `builtin let` and `\let` are `let` too; an argument spelled like it costs nothing.
@@ -801,6 +842,13 @@ function endWord(walk: Walk, frame: CommandFrame, end: number): void {
   if (RESERVED_AT.has(frame.position)) countCompound(frame, word);
   if (word === "esac" && (frame.position === "command" || frame.position === "pattern") && frame.cases > 0) frame.cases--;
   frame.position = positionAfter(frame.position, word);
+  frame.closed = CLOSES_COMPOUND.has(word);
+}
+
+/** A compound command ends: a word that opens a list, or an operator, comes next. */
+function endCompound(frame: CommandFrame): void {
+  startCommand(frame);
+  frame.closed = !frame.condition;
 }
 
 /** Open or close the compound that `word` does where a command may start. */
@@ -856,6 +904,7 @@ function wordUnit(walk: Walk, frame: CommandFrame, i: number): number {
     walk.stack.push(substitution(i));
     return i + 2;
   }
+  if (looksLikeComment(text, i)) respell(walk, i, i + 1, "\\#");
   const next = quotedOrExpansion(walk, i) ?? i + 1;
   if (evaluatesWord(frame) && runsQuotedSubscript(walk, frame.wordFrom, { start: i, end: next })) walk.unclosed = true;
   return next;
@@ -890,12 +939,21 @@ function opensSubscript({ text }: Walk, frame: CommandFrame, i: number): boolean
 /** The redirect operator at `i`: past it, and past a here-document's delimiter word. */
 function redirect(walk: Walk, frame: CommandFrame, i: number): number {
   const { text } = walk;
-  if (frame.wordFrom !== null && DESCRIPTOR.test(text.slice(frame.wordFrom, i))) frame.wordFrom = null;
+  const described = frame.wordFrom !== null && DESCRIPTOR.test(text.slice(frame.wordFrom, i));
+  if (described) frame.wordFrom = null;
   endWord(walk, frame, i);
   if (text.startsWith("<<", i) && text[i + 2] !== "<") {
     const opened = heredocOperator(walk, i);
     frame.line.pending.push(opened);
     return opened.end;
+  }
+  // `<&` is `0>&`, and the guards' grammar knows the `&` of the second for no operator.
+  if (text.startsWith("<&", i)) respell(walk, i, i + 1, described ? ">" : " 0>");
+  if (/^[<>]&-/.test(text.slice(i, i + 3))) {
+    // Closing a descriptor is all of a redirect: a word or a comment may follow at once.
+    respell(walk, i + 3, i + 3, " ");
+    if (frame.position === "command") frame.position = "assigned";
+    return i + 3;
   }
   frame.redirected = true;
   if (text.startsWith("<<<", i)) return i + 3;
@@ -912,13 +970,23 @@ function openParen(walk: Walk, frame: CommandFrame, i: number): number {
     return i + 1;
   }
   if (!frame.condition && isArithmetic(walk, i)) {
-    startCommand(frame);
+    endCompound(frame);
     walk.stack.push(arithmeticParens(2));
     return i + 2;
   }
-  if (walk.text[i + 1] === "(") respell(walk, i + 1, i + 1, " ");
+  if (walk.text[i + 1] === "(") {
+    // Bash read this for arithmetic first, and does not find a here-document's body there again: it runs it.
+    if (holdsHeredoc(walk, i)) walk.unclosed = true;
+    respell(walk, i + 1, i + 1, " ");
+  }
   walk.stack.push(subshell(frame, i, subshellDoubt(walk, frame, word, i)));
   return i + 1;
+}
+
+/** May the `((` at `i`, which is no arithmetic, hold a here-document? */
+function holdsHeredoc(walk: Walk, i: number): boolean {
+  const close = closeWithin(walk, i + 1, arithmeticParens());
+  return /(?<!<)<<(?!<)/.test(walk.text.slice(i, close === -1 ? undefined : close));
 }
 
 /** How else bash may take the subshell the `(` at `i` opens behind `word`. */
@@ -962,7 +1030,9 @@ function closeParen(walk: Walk, frame: CommandFrame, i: number): number {
   walk.stack.pop();
   const parent = walk.stack.at(-1);
   if (frame.shape === "subshell") {
-    if (parent?.kind === "command") startCommand(parent);
+    // With nothing in it, it was the `()` of a function's name.
+    const named = walk.text.slice(frame.opener + 1, i).trim() === "";
+    if (parent?.kind === "command") (named ? startCommand : endCompound)(parent);
   } else if (frame.shape === "substitution") {
     // `$(cat <<EOF)`: bash 5.3 reads the body after the outer line, an older one has none.
     if (frame.line.pending.length > 0) walk.unclosed = true;
@@ -978,6 +1048,11 @@ function newline(walk: Walk, frame: CommandFrame, i: number): number {
   endWord(walk, frame, i);
   if (frame.position !== "case-in" && frame.position !== "pattern") startCommand(frame);
   const { line } = frame;
+  if (frame.shape === "array" && line.pending.length === 0) {
+    // One command, whose line goes on: what follows is no command of its own.
+    respell(walk, i, i + 1, " ");
+    return i + 1;
+  }
   const next = line.pending.length === 0 ? i + 1 : readBodies(walk, frame, i);
   line.from = next;
   line.breaks.length = 0;
@@ -1119,7 +1194,7 @@ function bodyLine(text: string, start: number, quoted: boolean): Readonly<{ line
 
 const DELIMITER_END = /[ \t\n;&|()<>]/;
 /** The characters a backslash escapes inside double quotes. */
-const DOUBLE_QUOTE_ESCAPE = /\\([$`"\\])/g;
+const DOUBLE_QUOTE_ESCAPE = /\\([$`"\\])|\\\n/g;
 
 /** Does a `<(` or `>(` open at `i`? */
 const opensProcess = (text: string, i: number): boolean => /[<>]/.test(text.charAt(i)) && text[i + 1] === "(";
@@ -1144,7 +1219,8 @@ function heredocOperator(walk: Walk, start: number): HeredocOperator {
     quoted ||= piece.quoted;
     i = piece.end;
   }
-  if (i === wordStart) return { start, end: operatorEnd, minus, word: null };
+  // No line is a delimiter that holds a newline, and bash joins the lines of some.
+  if (i === wordStart || delimiter.includes("\n")) return { start, end: operatorEnd, minus, word: null };
   return { start, end: i, minus, word: { delimiter, quoted } };
 }
 
@@ -1164,7 +1240,7 @@ function delimiterPiece(walk: Walk, i: number): DelimiterPiece | null {
   if (char === "$" && next === "'") return span(findAnsiCClose(text, i + 2), i + 2, decodeAnsiC, true);
   if (char === '"' || (char === "$" && next === '"')) {
     const start = char === "$" ? i + 2 : i + 1;
-    return span(closeWithin(walk, start, DOUBLE), start, (inner) => inner.replace(DOUBLE_QUOTE_ESCAPE, "$1"), true);
+    return span(closeWithin(walk, start, DOUBLE), start, (inner) => inner.replace(DOUBLE_QUOTE_ESCAPE, (_, kept: string | undefined) => kept ?? ""), true);
   }
   const opener = char === "`" ? char : text.slice(i, i + 2);
   if (opener === "`") return span(closingBacktick(text, i + 1), i, (inner) => `${inner}\``, false);
