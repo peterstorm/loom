@@ -9,7 +9,9 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CALL_END } from "../../src/orchestration/call-end";
+import { obeyed } from "../fixtures/ended-call";
 import { parseReviewPath, type ReviewPath } from "../../src/core/review-packet";
 import { withMutationWorkspace, type MutationWorkspaceSpec } from "../../src/orchestration/owner-mutation-workspace";
 import {
@@ -350,6 +352,18 @@ describe("withMutationWorkspace", () => {
     expect(result).toEqual({ ok: true, value: { before: false, during: true } });
   }, TIMEOUT_MS);
 
+  it("makes no report directory through a link that leads out of the copy, and does not run", async () => {
+    const repo = build();
+    const spec: MutationWorkspaceSpec = { ...specOf(repo), reportPaths: [pathOf("linked/reports/run.xml")] };
+    let ran = false;
+    await expect(withMutationWorkspace(spec, async ({ root, runWithOwner }) => {
+      symlinkSync(repo.root, join(root, "linked"));
+      return runWithOwner({ kind: "baseline" }, async () => { ran = true; });
+    })).rejects.toThrow(/ELOOP|ENOTDIR/u);
+    expect(ran).toBe(false);
+    expect(existsSync(join(repo.root, "reports"))).toBe(false);
+  }, TIMEOUT_MS);
+
   it("deletes every runner's stale report before each run, not only the first one's", async () => {
     const repo = build();
     const reports = [OWNER_FIXTURE.report, "reports/other/quick.xml"] as const;
@@ -403,10 +417,11 @@ describe("withMutationWorkspace", () => {
     const repo = build();
     const before = repo.workspaceBytes();
     let opened = "";
+    const exploded = new Error("use exploded");
     await expect(withMutationWorkspace(specOf(repo), async (workspace) => {
       opened = workspace.root;
-      throw new Error("use exploded");
-    })).rejects.toThrow("use exploded");
+      throw exploded;
+    })).rejects.toBe(exploded);
     expect(opened).not.toBe("");
     expect(existsSync(opened)).toBe(false);
     expect(repo.worktrees()).toEqual([repo.root]);
@@ -428,8 +443,7 @@ describe("withMutationWorkspace", () => {
     try {
       expect(thrown).toBeInstanceOf(Error);
       const error = thrown as Error;
-      expect(error.message).toContain("use exploded");
-      expect(error.message).toMatch(/could not be removed/);
+      expect(error.message).toMatch(/^use exploded; the isolated copy could not be removed: .*stuck/su);
       expect(error.cause).toBe(exploded);
       expect(existsSync(opened)).toBe(true);
     } finally {
@@ -449,6 +463,55 @@ describe("withMutationWorkspace", () => {
     if (result.ok) return;
     expect(result.error.kind).toBe("worktree-failed");
     expect(result.error.detail).toMatch(/^the isolated copy could not be made: /);
-    expect(result.error.detail).not.toContain("cleanup:");
+    expect(result.error.detail).not.toContain("could not be removed");
+  }, TIMEOUT_MS);
+
+  it.each([
+    ["cannot be filled", "overlaying the main tree failed", (repo: OwnerVerificationRepo) => {
+      writeFileSync(join(repo.root, "zz-unreadable"), "", { mode: 0o000 });
+      return specOf(repo);
+    }],
+    ["has no owner that can be read", "the isolated copy's owner could not be read", (repo: OwnerVerificationRepo) => ({ ...specOf(repo), ownerPath: pathOf("src") })],
+  ])("an isolated copy that %s, and cannot be removed either, says both", async (_what, first, specFor) => {
+    const repo = build();
+    // Git runs this filter in the copy while it checks the files out.
+    execFileSync("git", ["-C", repo.root, "config", "filter.stuck.smudge", "mkdir -p stuck && touch stuck/pinned.txt && chmod 500 stuck && cat"]);
+    mkdirSync(join(repo.root, ".git", "info"), { recursive: true });
+    writeFileSync(join(repo.root, ".git", "info", "attributes"), "* filter=stuck\n");
+    const result = await withMutationWorkspace(specFor(repo), async () => {});
+    const detail = result.ok ? "" : result.error.detail;
+    expect(detail).toMatch(new RegExp(`^${first}: .*; the isolated copy could not be removed: removing /`, "su"));
+    const [, left = ""] = /removing (\S+) failed/u.exec(detail) ?? [];
+    chmodSync(join(left, "stuck"), 0o700);
+    rmSync(left, { recursive: true });
+  }, TIMEOUT_MS);
+
+  // Last, because the call of this file's modules stays ended.
+  it("is removed when a signal ends the call that uses it, and what cannot be removed is said", async () => {
+    const [repo, stuckRepo] = [build(), build()];
+    const { signal, status, said } = obeyed(CALL_END);
+    const stuck = new Promise<string>((resolve) => {
+      void withMutationWorkspace(specOf(stuckRepo), async ({ root }) => {
+        mkdirSync(join(root, "stuck"));
+        writeFileSync(join(root, "stuck", "file"), "");
+        chmodSync(join(root, "stuck"), 0o500);
+        resolve(root);
+        await new Promise(() => {});
+      });
+    });
+    const stuckRoot = await stuck;
+    void withMutationWorkspace(specOf(repo), async () => { signal(); await new Promise(() => {}); });
+    try {
+      expect(await status).toBe(143);
+      expect(repo.worktrees()).toEqual([repo.root]);
+      expect(said()).toEqual([
+        { kind: "call-end-incomplete", reason: expect.stringMatching(/^the isolated copy could not be removed: .*stuck/su) },
+        expect.objectContaining({ kind: "call-ended-by-signal", signal: "SIGTERM" }),
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+      chmodSync(join(stuckRoot, "stuck"), 0o700);
+      rmSync(stuckRoot, { recursive: true, force: true });
+    }
   }, TIMEOUT_MS);
 });

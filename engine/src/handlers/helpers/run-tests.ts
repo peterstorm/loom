@@ -64,7 +64,9 @@ import {
   formatEngineTestRunReceipt,
   readEngineRunReport,
   type EngineTestRunReceipt,
+  type LeftReport,
 } from "../../core/engine-test-run";
+import type { CompletionReportOutcome } from "../../core/completion-suite";
 import { readTestReportText, type TestReportRead } from "../../core/structured-test-report";
 import { armObservationOf, armsTheRunPassed, baselineArmObservation, baselineArmOf, baselineArmPlan } from "../../core/baseline-arm";
 import { unobservedArm, type ArmObservation, type TestcaseComparison } from "../../core/testcase-comparison";
@@ -243,10 +245,11 @@ function runnerOutput(run: CompletionCheckRunnerResult): string {
 
 /**
  * One finished run, before its baseline arms: every receipt field but
- * `testcases`, which only the arms decide, and the read of the report the
- * runner wrote (null when it wrote none).
+ * `testcases`, which only the arms decide. `current` is the read of the report
+ * the runner wrote (null when it wrote none), and `reportNotice` is what the
+ * operator is told when no summary comes from it (`engineRunReportNotice`),
+ * null when one does.
  */
-/** `reportNotice`: why the report the runner left yields no summary (`engineRunReportNotice`), or null. */
 type FinishedRun = Readonly<{
   receipt: Omit<EngineTestRunReceipt, "testcases">;
   current: TestReportRead | null;
@@ -292,6 +295,22 @@ function scopeOfCaptures(before: ReturnType<typeof captured>, after: ReturnType<
   return runScopeOf(before.baseline, after.baseline);
 }
 
+/** What the runner left at its report path, or why the run proves nothing. */
+function leftReport(root: AttemptRepositoryRoot, report: CompletionReportOutcome, ports: RunTestsPorts): Readonly<{ ok: true; left: LeftReport }> | Refusal {
+  return match(report)
+    .returnType<Readonly<{ ok: true; left: LeftReport }> | Refusal>()
+    .with({ kind: "missing" }, (left) => ({ ok: true, left }))
+    .with({ kind: "produced" }, (produced) => {
+      const read = readBackReport(root, produced, ports);
+      return read.ok
+        ? { ok: true, left: { kind: "text", path: produced.path, text: read.text } }
+        : refuse(`${read.reason}; a run without its report proves nothing`);
+    })
+    .with({ kind: "unreadable" }, ({ message }) => refuse(`the runner's report could not be read: ${message}`))
+    .with({ kind: "not-required" }, () => refuse("the runner was asked for no report; a run without its report proves nothing"))
+    .exhaustive();
+}
+
 /** One finished run, or why the run proves nothing. */
 function finishedRun(
   run: CompletionCheckRunnerResult,
@@ -305,12 +324,10 @@ function finishedRun(
   if (outcome.timedOut) return refuse("the runner timed out; a partial run proves nothing");
   if (outcome.signal !== null) return refuse(`the runner was killed by ${outcome.signal}; a partial run proves nothing`);
   if (outcome.exitCode === null) return refuse("the runner's exit is unknown");
-  if (outcome.report.kind === "unreadable") return refuse(`the runner's report could not be read: ${outcome.report.message}`);
-  const readBack = outcome.report.kind === "produced" ? readBackReport(graph.root, outcome.report, ports) : null;
-  if (readBack !== null && !readBack.ok) return refuse(`${readBack.reason}; a run without its report proves nothing`);
-  // Only a runner that wrote no report at all reaches here without text.
-  const text = readBack?.text ?? null;
-  const report = readEngineRunReport(files, outcome.exitCode, text);
+  const observed = leftReport(graph.root, outcome.report, ports);
+  if (!observed.ok) return observed;
+  const { left } = observed;
+  const report = readEngineRunReport(files, outcome.exitCode, left);
   return {
     ok: true,
     finished: Object.freeze({
@@ -322,7 +339,7 @@ function finishedRun(
         report: report.summary,
         scope: graph.scope,
       }),
-      current: text === null ? null : readTestReportText(text),
+      current: left.kind === "text" ? readTestReportText(left.text) : null,
       reportNotice: engineRunReportNotice(report),
     }),
   };

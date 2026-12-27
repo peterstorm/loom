@@ -70,6 +70,27 @@ Both runners get the same form checks as a project check:
 - `report` is a `required-file` beneath `.loom/completion-reports/`; the affected runner's is a JUnit report. Its path must differ from every Wave check's, and the two runners' paths must differ from each other.
 - `timeoutMs` is at most 240000 for each runner, inside the SubagentStop hook's 300 s timeout. A change set touching a hub module can select thousands of related tests (Loom's own `handler-routes.ts` took 138 s). Because the affected runner launches only when the time left holds its whole timeout, its `timeoutMs` plus the acceptance run's actual duration must fit in 270 s. Loom's own manifest declares 200000, which leaves 70 s for the acceptance run.
 
+### When a report is missing
+
+Just before it runs a command of the manifest, Loom creates the directory of its `report`, when it is not there yet, one component at a time and inside the repository only. You never create it, and it does not count as a change to the workspace. A link on the way is refused, and the command does not run (`path-rejected`).
+
+A command with a `required-file` report that ends without a new file at that path has proved nothing, whatever its exit status. A Wave check is then rejected as `missing-report`, a stop check decides nothing, and `helper run-tests` prints a receipt whose report is null, or a runner crash after a non-zero exit. The message says what is at the path:
+
+| Message | Cause |
+|---|---|
+| `nothing is at <path>` | The command wrote no report, or wrote it elsewhere. |
+| `the file at <path> is from before the run` | The same, and an older report is still there. |
+| `what is at <path> is not a regular file` | Usually a directory of that name is in the way. Remove it. |
+| `the runner's report <path> is empty` | `helper run-tests` only: the runner opened the file and wrote nothing. |
+
+The rest of the message depends on how the command ended. After exit code 0 it says what the command must do. A command that failed may never have come to its report, so its own output is what explains it: the gate and the stop checks then give the exit code or the signal instead, a stop check with the end of the output, and `helper run-tests` prints the output and counts a runner crash. A Wave check accepts an empty file as its report, unless acceptance tests are judged from it. To correct a command that exits 0:
+
+- Its reporter must write to exactly the path under `report`. That path counts from the repository root, but a relative path in `args` counts from `cwd`: with `"cwd": "engine"`, start it with `../`.
+- The runner may need its reporter named as well as the file (`--reporter=junit` for Vitest and Bun).
+- Run the command by hand from its `cwd` and look for the file.
+
+A manifest is frozen at population, so a corrected one takes effect with the next TaskGraph.
+
 ### Stopping a command
 
 At its time limit a command's whole process group gets `SIGTERM`, a short grace, then `SIGKILL`. The command itself often ends on the first while a process it started does not (a test runner's workers, Maven's forked JVM). The group's number alone could then name another program's group, so the engine lists the group before the first signal. If the command itself has ended by the end of the grace, the second signal is sent only when a process seen then is still in the group, with the same id and start time; otherwise the check says that it could not confirm the end, and why. While the command itself is still running, the second signal is sent regardless.
@@ -83,20 +104,29 @@ A Wave check stopped this way decided nothing ([ADR-0200](adr/ADR-0200-a-check-t
 | `kind` | When | Beside `at`, `runId`, `check` and `position` (`"2 of 4"`) |
 |---|---|---|
 | `wave-suite-check-started` | a check starts | `timeLimitMs`, for a check of the manifest |
-| `wave-suite-check-ended` | it ended | `outcome` and `durationMs` |
+| `wave-suite-check-ended` | it ended | `outcome` and `durationMs`; `note`, when it exited by itself, not by a signal, but took nine tenths of its limit or more |
 | `wave-suite-check-reused` | a [recorded pass](adr/ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md) answers it, so it does not run | `reusedFrom`, the run that ran it |
 
 <!-- wire-example: none — progress lines the engine writes for a person to follow; no Loom parser reads them -->
 ```json
 {"kind":"wave-suite-check-started","at":"2026-12-27T03:11:04.000Z","runId":"wave-3","check":"project:tests","position":"2 of 3","timeLimitMs":625000}
-{"kind":"wave-suite-check-ended","at":"2026-12-27T03:21:22.000Z","runId":"wave-3","check":"project:tests","position":"2 of 3","outcome":"exit 0","durationMs":618000}
+{"kind":"wave-suite-check-ended","at":"2026-12-27T03:21:22.000Z","runId":"wave-3","check":"project:tests","position":"2 of 3","outcome":"exit 0","durationMs":618000,"note":"took 618000 ms of its limit of 625000 ms, so a busier machine may stop it: the user can raise the limit for the Waves after this one (raise-time-limit, docs/reference/recovery.md)"}
 ```
 
 The engine's lint comes first, then the manifest's checks, then owner verification when the Wave has it. `outcome` says how the process ended (`exit 1`, `exit 0, report missing`, `stopped at its time limit`, `ended by SIGKILL`, `undecided: …`), not whether the gate accepts it: a failing acceptance test can be expected, and a passing one can be missing. A check whose recorded report another check replaced runs after all, under the same position. A suite answered from a stored result runs nothing and writes no line. A line that cannot be written is dropped and changes nothing.
 
+A `note` is the time to [raise the limit](reference/recovery.md#raising-the-time-limit-of-a-wave-check), before a busier machine stops the check. Raise it once this Wave's gate is done: while the suite is accepted the command is refused, and a raise during a run makes the suite run again. The duration stands in this line only; Loom records it nowhere.
+
 Under Claude Code a Bash call ends after at most 10 minutes, so run the three with the tool's `run_in_background: true` and send both streams to files outside the repository; [`/wave-gate`](../commands/wave-gate.md) has the command. A file that changes inside the repository during the suite blocks it as a drifted workspace. Pi's bash tool has no time limit unless the call names one.
 
-**One call per run at a time.** Two suites in one tree disturb each other, so while a call works on a run, a second `start`, `resume`, `decide`, `submit`, `restart` or `abandon` of it is refused at once ([ADR-0201](adr/ADR-0201-one-engine-call-works-on-a-run-at-a-time.md)). The message names the call, its process and since when, and nothing changes. The results of agents that finish meanwhile are still captured. A call that has ended, in whatever way, holds nothing: the next one takes over. The exception is when the engine cannot tell that it has ended, or cannot read its record: the next call is then refused, and the message names the file to remove once you know that no call works on the run. To end a call that hangs, `kill` the process the message names, and the check it was running, which has a process group of its own and goes on without it. Two different runs in one tree, such as a remediation beside a Wave Gate, are not kept apart: do not run them at the same time.
+**One call per run at a time.** Two suites in one tree disturb each other, so while a call works on a run, a second `start`, `resume`, `decide`, `submit`, `restart` or `abandon` of it is refused at once ([ADR-0201](adr/ADR-0201-one-engine-call-works-on-a-run-at-a-time.md)). The message names the call, its process and since when, and nothing changes. The results of agents that finish meanwhile are still captured. To end a call that hangs, `kill` the process the message names: it ends the check it runs too, records nothing of it, and gives the run back once the check is gone.
+
+A call that has ended holds nothing: the next one takes over. There are two exceptions:
+
+- A check of that call still runs, or may still run: the call was killed outright (`kill -9`, a crash), or it could not confirm that the check had ended. The next call is refused, and the message names the check's process group and the command that ends it.
+- The engine cannot tell that the call has ended, or cannot read its record. The next call is refused, and the message names the file to remove once you know that no call works on the run.
+
+Two different runs in one tree, such as a remediation beside a Wave Gate, are not kept apart: do not run them at the same time.
 
 ### An isolated check for a timing-bound acceptance test
 
@@ -141,7 +171,7 @@ When only the timing-bound test fails, the main check keeps its pass. The next g
 }
 ```
 
-**Bun:** the same two checks with `"executable": "bun"` and these arguments. Bun does not create the report's directory, so make sure it exists.
+**Bun:** the same two checks with `"executable": "bun"` and these arguments. Bun does not create the report's directory, but Loom does ([When a report is missing](#when-a-report-is-missing)).
 
 <!-- wire-example: none — two argument lists of a check, not a whole manifest -->
 ```json
@@ -288,7 +318,7 @@ A Node JUnit alternative is also parser-valid:
 }
 ```
 
-These are alternatives, not commands Loom adds automatically. The operator must choose a real repository test and ensure the selected fixed command produces the exact configured path. That path must be below `.loom/completion-reports/`, untracked, and Git-ignored; the config neither creates the report nor ignores it. `helper write-verification-manifest` refuses a manifest whose report paths are not Git-ignored and names the rule to add, because a report a stop check writes during an attempt would otherwise be judged as that Task's out-of-scope write. Do not add a generic root task runner solely for enrollment.
+These are alternatives, not commands Loom adds automatically. The operator must choose a real repository test and ensure the selected fixed command produces the exact configured path. That path must be below `.loom/completion-reports/`, untracked, and Git-ignored; Loom creates its directory ([When a report is missing](#when-a-report-is-missing)), but neither the report nor the ignore rule. `helper write-verification-manifest` refuses a manifest whose report paths are not Git-ignored and names the rule to add, because a report a stop check writes during an attempt would otherwise be judged as that Task's out-of-scope write. Do not add a generic root task runner solely for enrollment.
 
 Critical remediation selects check IDs from the operator-owned `.loom/verification-manifest.json`. The selected fixed executable/argv must itself create a **new** report at the **exact** configured path on every run. The file must be a fresh parseable JUnit XML or Vitest/Jest JSON report beneath `.loom/completion-reports/`, remain untracked, and be Git-ignored. A normal process exit is insufficient: the parsed report must show more than zero executed tests, zero failures, and not an all-skipped run.
 
@@ -452,6 +482,7 @@ A stop check that fails open, or reports only, leaves a note naming the cause. T
   - A background spawn's PostToolUse fires at launch, before its stop, so its note arrives with the next `Task`/`Agent` result.
   - A claimed sidecar is renamed before it is read, so concurrent hooks never deliver a note twice. An unreadable sidecar is named once and removed. An undelivered note is swept with the other runtime files after the stale-subagent TTL.
   - The shim skips the bun spawn when no note sidecar exists at all.
+  - The same hook delivers a phase that did not end because its document was refused ([ADR-0202](adr/ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md)), under its own heading.
 - **Pi.** The parent settles after the child has ended. Each report line goes to the operator through the extension's operator sink: to the UI when there is one, otherwise to stderr as a `[loom]` line. The lines are also appended under the same heading to the subagent tool result the parent model reads. When settlement raises processing errors, the notes follow the error text that replaces the result.
 
 ### Open Stop Checks

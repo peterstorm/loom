@@ -43,6 +43,8 @@ Do not ask about implementation (tech stack, APIs, database schema, frameworks, 
 
 Write `.claude/specs/{date_slug}/spec.md` in one pass. The format and content rules are the preloaded `specify` skill's (which reads `references/spec-template.md`). Put no implementation hints in it.
 
+Loom parses the spec when you end. If it refuses, it names the defect: fix the spec and end again.
+
 ### 4. Present a summary
 
 - Path to the spec file

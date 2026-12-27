@@ -382,15 +382,15 @@ describe("validateExportBindings — FR-002 refusals", () => {
       .toEqual([{ kind: "bound-on-waived-task", path: "src/order/generated.ts", task: "T7", reason: "generated-artifact" }]);
   });
 
-  it("names every problem of every binding in plan order", () => {
+  it("names every problem of every binding: the plan's own first, then the Tasks', each in plan order", () => {
     expect(validate(
       "- `src/order/early.ts` — CT-1: a: AFn",
       "- `src/order/docs.ts` — CT-9: b: BFn",
       "- `src/x.ts` — CT-1: c-d: CFn",
     )).toEqual([
       malformed("src/x.ts", "- `src/x.ts` — CT-1: c-d: CFn", "invalid-identifier"),
-      { kind: "holder-not-after-contract", path: "src/order/early.ts", task: "T5", contractTask: "T1" },
       { kind: "unknown-contract", path: "src/order/docs.ts", contract: "CT-9" },
+      { kind: "holder-not-after-contract", path: "src/order/early.ts", task: "T5", contractTask: "T1" },
       { kind: "bound-on-waived-task", path: "src/order/docs.ts", task: "T6", reason: "documentation-only" },
     ]);
   });

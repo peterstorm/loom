@@ -410,7 +410,7 @@ describe("applyPhaseAgentPiResult", () => {
     }
   });
 
-  it("records the reported spec path but rejects advancement when the artifact is absent", async () => {
+  it("neither records nor advances on a written spec that is not there any more, as Claude Code does", async () => {
     const store = fakeStore(graph({ current_phase: "specify", spec_dir: ".claude/specs/run" } as Partial<TaskGraph>));
     const applied = await applyPhaseAgentPiResult({
       store,
@@ -422,9 +422,9 @@ describe("applyPhaseAgentPiResult", () => {
     });
 
     expect(applied.processingErrors).toEqual([
-      expect.stringContaining("phase transition is not ready: recorded spec_file"),
+      expect.stringContaining("phase transition is not ready: no readable spec.md is available"),
     ]);
-    expect(store.current().spec_file).toBe(".claude/specs/run/spec.md");
+    expect(store.current().spec_file).toBeNull();
   });
 
   it("does NOT record a traversal path the substring test used to accept", async () => {

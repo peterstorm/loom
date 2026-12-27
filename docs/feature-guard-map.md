@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 229 docs incl. **200 ADRs** (index test-enforced) | — |
+| `docs/` | 230 docs incl. **201 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1088,8 +1088,9 @@ re-proved on read; an append is idempotent on its dedup key, so a crash between
 publishing an artifact and journalling resumes by republishing the same bytes and
 journalling once. Retired runs get `abandoned.json` — written once, deleting nothing,
 deliberately not a program event. One engine call works on a run at a time: `call.json` names
-it, and a second is refused while its process runs (`orchestration/run-call.ts`, ADR-0201).
-Only `handlers/helpers/one-run-call.ts` makes the `Claimed` run the façade's operations work on.
+it, and a second is refused while its process runs, or a command it left behind
+(`orchestration/run-call.ts`, ADR-0201). A signal that ends a call ends its command first, and
+nothing of that command is recorded (`orchestration/call-end.ts`). While a command may still run, the record stays, however the call ended. Only `handlers/helpers/one-run-call.ts` makes the `Claimed` run the façade's operations work on.
 
 **Context Packets.** Content-addressed immutable collections: the packet file lists
 section identity (label, length, digest); section bytes live once in `blobs/<digest>`;
@@ -1384,7 +1385,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (200 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (201 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1731,6 +1732,7 @@ scope-tree.ts — declared paths as one Git tree ·
 attempt-installation.ts — which of an attempt's files reach the main tree ·
 backend-availability.ts — which backends a `firstAvailable` routing target may use (ADR-0180) ·
 session-backends.ts — the backends the operator chose for a session, by kind of work and by Agent, and how they layer on a list (ADR-0191) ·
+missing-report.ts — what is at a report's path instead of a new report, and the one remedy every diagnostic gives (loom#240) ·
 model-reference.ts — a model by provider and id, and the thinking levels Pi runs one at ·
 attempt-worktree.ts — an attempt's name in Git's locks and refs, and what claiming or sweeping its worktree does ·
 distill-task.ts — the one engine-added Task a Wave carries (ADR-0068) ·
@@ -1794,7 +1796,7 @@ problem-report-brief.ts — what an implementation brief says of Problem Reports
 problem-report-collection.ts — how a settlement copies its attempt's reports from the ledger into the graph (ADR-0178) ·
 problem-report-record.ts — the stored report and its answer: the derived id and the State File parsers (ADR-0178) ·
 problem-report-state.ts — which reports are open, what answers one, which hold a Wave Gate, and the recovery status shows (ADR-0178) ·
-process-group-members.ts — whether a process group is still a command's own once its leader has ended (loom#279) ·
+process-group-members.ts — the number of a command's process group, and whether the group is still the command's own once its leader has ended (loom#279) ·
 project-command-environment.ts — the environment one project command runs under, as the harness set it ·
 provider-key.ts — which key Pi would send to a custom provider ·
 read-only-git.ts — which git invocations write nothing outside .git ·
@@ -1823,6 +1825,7 @@ reviewer-contract.ts — reviewer wire definitions only: no issuance, Findings b
 roster-waves.ts — the Wave rules a stored graph and a decompose roster share: no Wave gap, ADR Tasks last ·
 rules-gate.ts — the shared rules-gate decision core ·
 route-reachability.ts — the fail-closed gate before a Pi parent spawns children on a route ·
+call-end.ts — which signals end an engine call, and with what exit status (ADR-0201) ·
 run-call.ts — the one engine call that works on a run: its record, and whether another may take the run (ADR-0201) ·
 run-inspection.ts — what a run's own files say about it ·
 attempt-backend.ts — which model answered an attempt, as its harness reported it (ADR-0195) ·
@@ -1834,7 +1837,8 @@ security-* (adjudication/audit-contract/audit-start/coverage/disposition/finding
 served-model.ts — which model a provider serves right now, decided from what the shell observed ·
 served-model-cause.ts — why a `served` routing target's model is unknown, as one closed union ·
 settled-types-notice.ts — the types files that replaced the plan's sketch of them, said to implementers, Wave reviewers and their verifiers alike (ADR-0169) ·
-set-phase.ts — the `set-phase` loop-back: an operator moves `current_phase` back, optionally dropping one artifact ·
+phase-end-refusal.ts — a refused phase end: hold the agent open up to the cap, then settle and tell the orchestrator (ADR-0202) ·
+set-phase.ts — the `set-phase` move: back is the loop-back, always allowed; forward only past documents the later phase's parser accepts (ADR-0202); optionally dropping one artifact ·
 sibling-entry-point.ts — the one plan shape the plan model and the owner-verification core share, in a dependency-free leaf ·
 spawn-admission.ts — the pure decision that accepts or blocks one Pi subagent spawn batch before any state mutation ·
 spawn-emission-gate.ts — the façade's emission gate: the verdict on a Pi parent's spawn batch ·
@@ -1903,9 +1907,9 @@ spawn-marker expansion (`spawn-markers`: the review request marker, then the bri
 marker), spawn vetoes, transcript events, subagent-authority operations;
 **post-tool-use/** — lint-file, record-evidence, record-orchestration-spawn,
 surface-stop-check-notes, type-diagnostics;
-**subagent-stop/** — dispatch, capture-orchestration-result, advance-phase, decompose-capture-stop (the decompose agent's admitted capture, both harnesses),
+**subagent-stop/** — dispatch, capture-orchestration-result, advance-phase, phase-end-hold (the block, count and note of a refused phase end, ADR-0202), decompose-capture-stop (the decompose agent's admitted capture, both harnesses),
 update-task-status, store-reviewer-findings, store-spec-check-findings, stop-checks
-(one shell, both checks), acceptance-stop-check (shared I/O), java-test-tree (the bounded test-root read, ADR-0111), cleanup-subagent-flag;
+(one shell, both checks), acceptance-stop-check (shared I/O), stop-block-counters (how often a stop was blocked, per agent and check), java-test-tree (the bounded test-root read, ADR-0111), cleanup-subagent-flag;
 **session-start/** — cleanup-stale-subagents, confine-bash, lint-coverage, resume-after-clear;
 **subagent-start/** — mark-subagent-active (binding + machine + attempt, four jobs).
 
@@ -1928,7 +1932,7 @@ mutation-run-steps, owner-mutation-workspace, test-collection-probe (the affecte
 skeleton-{materialization,observation,refresh,revision,writer},
 frozen-{path,surface}-observation, artifact-probe, spec-index-observation,
 context/stored-context-packets, context-reader-command, standalone-{panel-context,read-coverage-evidence},
-completion-check-runner, run-memory-watch (what a command holds, looked at while it runs), process-group-look (who is in a command's group), process-listing (every process, from /proc or ps), git-remediation, claude-run-authority,
+completion-check-runner, call-end (a signal ends the call and the command it runs), run-memory-watch (what a command holds, looked at while it runs), process-group-look (who is in a command's group), process-group-probe (whether a command's group is gone, and a signal to it), process-listing (every process, from /proc or ps), git-remediation, claude-run-authority,
 claude-transcript-file, distill-snapshot (git adapter), scope-tree-store (paths as a Git tree), main-tree-copy (a worktree holding what the main tree holds), attempt-base (what an attempt started from), attempt-installer (an attempt into the main tree), attempt-worktree (prepare and sweep), implementation-brief (shell),
 repository-leaf, session-run-bindings, wave-spec-check-documents,
 contract-{conformance-observation,stub-materialization}, remediation-candidate.
@@ -1959,6 +1963,7 @@ per-program drivers), security-audit, populate-task-graph, wave-gate-observers,
 wave-suite-follower (writes a running suite's progress lines), complete-orchestration, accept-plan-design-review, mutation-check,
 store-*-findings, validate-task-graph, decompose-admission, population-authority, write-verification-manifest, run-tests, report-problem,
 amend-spec, suggest-affected-runner, retro-facts, record-retro, review-backends,
+phase-end-judgement (whether a phase may end, for both harnesses and set-phase, ADR-0202), phase-artifact-check (what an agent left, and the later parser's verdict on it),
 task-addition-operations, plan-edit-removals (the repository read a plan edit owes for its Removals), plan-edit-collection (the collection question it owes for the test files it adds), and the rest of the whitelisted-helper surface
 (handlers/ also gained attestation-mode.ts for the enforced-attestation read).
 

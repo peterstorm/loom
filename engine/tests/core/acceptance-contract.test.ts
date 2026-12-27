@@ -4,7 +4,8 @@ import {
   acceptanceContractsFromPlan,
   acceptanceExpectation,
   classifyReportTestcase,
-  contractBindingErrors,
+  contractDeclarationErrors,
+  contractRosterErrors,
   contractClaimants,
   contractRole,
   contractWriter,
@@ -147,7 +148,40 @@ describe("redWindowTaskIds — the Tasks a red acceptance suite would fail", () 
   });
 });
 
-describe("contractBindingErrors — the Task graph binds every contract", () => {
+const MALFORMED_CONTRACT: PlanContract = {
+  id: "CT-0", title: "Slice", declaration: { kind: "malformed", problems: [{ kind: "missing-types" }, { kind: "missing-statement" }] },
+};
+
+describe("contractDeclarationErrors — what a plan's contracts get wrong whatever the Tasks", () => {
+  const again = (id: string, path: string): PlanContract => ({
+    id, title: "Again",
+    declaration: {
+      kind: "declared", types: { kind: "file", path }, acceptance: [{ path: `tests/${id}.acceptance.test.ts`, anchors: ["AS-005"] }],
+      supportedDomain: null, entryPoint: null, runtimeSeams: [], statement: "s",
+    },
+  });
+
+  it("finds nothing in contracts that freeze different paths", () => {
+    expect(contractDeclarationErrors([PLAN_CONTRACT, again("CT-2", "src/other-contract.ts")])).toEqual([]);
+  });
+
+  it("names every problem of a malformed contract, and still judges the others", () => {
+    expect(contractDeclarationErrors([MALFORMED_CONTRACT, PLAN_CONTRACT, again("CT-2", TYPES)])).toEqual([
+      expect.stringMatching(/^CT-0 \("Slice"\): no '\*\*Types file:\*\*' declared/u),
+      expect.stringMatching(/^CT-0 \("Slice"\): no '\*\*Statement:\*\*'/u),
+      expect.stringContaining(`CT-2 ("Again"): '${TYPES}' is frozen by CT-1 and CT-2`),
+    ]);
+  });
+
+  it("names the first contract that froze a path, however each spells it", () => {
+    expect(contractDeclarationErrors([again("CT-1", TYPES), again("CT-2", `./${TYPES}`), again("CT-3", TYPES)])).toEqual([
+      `CT-2 ("Again"): '${TYPES}' is frozen by CT-1 and CT-2 — a frozen path belongs to one contract`,
+      `CT-3 ("Again"): '${TYPES}' is frozen by CT-1 and CT-3 — a frozen path belongs to one contract`,
+    ]);
+  });
+});
+
+describe("contractRosterErrors — the Task graph binds every contract", () => {
   const view = (id: string, overrides: Partial<ContractBindingTask> = {}): ContractBindingTask =>
     ({ id, file_list: [], spec_anchors: [], depends_on: [], newTestWaiver: null, ...overrides });
   const bound = [
@@ -157,14 +191,22 @@ describe("contractBindingErrors — the Task graph binds every contract", () => 
   ];
 
   it("accepts a graph where every claimant waits for the contract Task, directly or transitively", () => {
-    expect(contractBindingErrors([PLAN_CONTRACT], bound)).toEqual([]);
+    expect(contractRosterErrors([PLAN_CONTRACT], bound)).toEqual([]);
   });
 
   it("names a claimant that does not wait for the contract Task, and a covered Requirement no Task claims", () => {
-    const errors = contractBindingErrors([PLAN_CONTRACT], [bound[0]!, view("T2", { spec_anchors: ["AS-003"] })]);
+    const errors = contractRosterErrors([PLAN_CONTRACT], [bound[0]!, view("T2", { spec_anchors: ["AS-003"] })]);
     expect(errors).toEqual([
       expect.stringContaining("T2 claims AS-003, which CT-1 covers, but does not depend on its contract task T1"),
       expect.stringContaining("AS-004 is decided by CT-1's acceptance tests but no task claims it"),
+    ]);
+  });
+
+  it("leaves a malformed contract to its declaration, and still binds the others", () => {
+    expect(contractRosterErrors([MALFORMED_CONTRACT, PLAN_CONTRACT], bound.slice(1))).toEqual([
+      expect.stringContaining(`CT-1 ("Payload ingestion"): '${TYPES}' is in no task's file_list`),
+      expect.stringContaining(`CT-1 ("Payload ingestion"): '${ACCEPTANCE}' is in no task's file_list`),
+      expect.stringContaining("T3 waives new tests as covered-by-acceptance-contract"),
     ]);
   });
 });

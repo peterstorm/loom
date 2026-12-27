@@ -108,6 +108,8 @@ Variable values:
 
 The hooks refuse a spawn whose prerequisite phase is not complete and advance `current_phase` when a phase agent's artifact is on disk. You do not set the phase yourself, except for the loop-backs below.
 
+A phase also stays where it is when Loom refuses the document: a spec that is no canonical specification, a plan or rule file with a defect, or more than one plan. The refusal reaches you with the agent's result. Re-spawn that phase's agent with the refusal appended to its prompt; do not move the phase forward by hand.
+
 ## Your duties between phases
 
 **After Phase 0.** Read `brainstorm.md`, present its summary, and ask: "Approach: {selected approach}. Proceed to specification?" Under Pi this checkpoint is also where the user confirms the approach, because the brainstorm agent cannot ask. If the user wants changes, re-spawn `brainstorm-agent` with the feedback as `{prior_context}`.

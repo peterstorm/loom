@@ -58,6 +58,17 @@ const newLexer = (source: string): Lexer => ({
   divisionOnLine: false, substitutions: [], mode: "code",
 });
 
+/**
+ * A lexer after the first line of `source`, kept verbatim, when that opens with
+ * `marker`; else at the start. The system reads such a line, not the language:
+ * it names the interpreter, and a comment marker in it is part of a path or an
+ * argument.
+ */
+function lexerAfterInterpreterLine(source: string, marker: string): Lexer {
+  const out = source.startsWith(marker) ? source.slice(0, source.search(/\r?\n|$/)) : "";
+  return { ...newLexer(source), index: out.length, out };
+}
+
 /** The separator the pending whitespace emits before the next token. */
 function pendingSeparator(lexer: Lexer): string {
   if (lexer.out === "") return "";
@@ -191,15 +202,17 @@ function tokenStep(lexer: Lexer, char: string): boolean {
   // comment rule reads alike in every language here: refuse the source.
   if (char === "\\") return false;
   emitCode(lexer, char);
-  return true;
+  // An interpreter line that is not at the very start is an error, and must
+  // not strip like one that is.
+  return !(char === "#" && source[index + 1] === "!");
 }
 
 /**
  * `source` with its comments removed and the whitespace between code tokens
  * normalised, or null when the source cannot be read with certainty.
  *
- * Strings, template literals and regular expressions are kept verbatim. A
- * removed block comment leaves a line break if it spanned one, otherwise a
+ * Strings, template literals, regular expressions and a `#!` line at the very
+ * start are kept verbatim. A removed block comment leaves a line break if it spanned one, otherwise a
  * space, so automatic semicolon insertion reads the result as it read the
  * source. Between code tokens a run of blanks becomes one space, a run of
  * line breaks one line break, and blanks at a line's start or end vanish;
@@ -211,15 +224,19 @@ function tokenStep(lexer: Lexer, char: string): boolean {
  * carriage return, U+2028, U+2029); an unterminated string, template, regular
  * expression or block comment; a quote inside a regular expression, or a
  * slash in one that would open a comment were its `/` a division; a
- * backslash outside a literal; and a comment or template literal on a line
+ * backslash outside a literal; a `#!` outside a literal that is not at the very
+ * start, a byte-order mark before it included; and a comment or template literal on a line
  * where an earlier `/` was read as a division, since that `/` may have opened
  * a regular expression holding the comment's marker or the backtick. A `/`
  * after `++` or `--` is read as a division. Idempotent: a stripped source strips to
- * itself, and it keeps exactly the tokens the TypeScript parser reads.
+ * itself. For a source the TypeScript parser reads without a syntax error it
+ * keeps exactly the tokens that parser reads, and whether a line break precedes
+ * each. On any other source the parser's error recovery may read a literal
+ * where this lexer reads a comment.
  */
 export function commentStrippedSource(source: string): string | null {
   if (UNREAD_LINE_TERMINATOR.test(source)) return null;
-  const lexer = newLexer(source);
+  const lexer = lexerAfterInterpreterLine(source, "#!");
   while (lexer.index < source.length) {
     const char = source[lexer.index] as string;
     const next = source[lexer.index + 1] ?? "";
@@ -351,8 +368,11 @@ function luaTokenStep(lexer: Lexer, char: string): boolean {
   }
   // A backslash outside a string is not Lua either.
   if (char === "\\") return false;
+  const isFirst = lexer.out.replace("\uFEFF", "") === "";
   emitCode(lexer, char);
-  return true;
+  // No chunk begins with `#`: it is a first line for the system, but not at
+  // the very start, and must not strip like one that is.
+  return !(char === "#" && isFirst);
 }
 
 /**
@@ -364,16 +384,18 @@ function luaTokenStep(lexer: Lexer, char: string): boolean {
  * (`[[`, `[==[`) follows, closed by the bracket of the same level, else a line
  * comment. Short strings (with their escapes) and long strings are kept
  * verbatim, so a `--` inside one is string text. A removed long comment leaves
- * a line break if it spanned one, otherwise a space.
+ * a line break if it spanned one, otherwise a space. A first line that starts
+ * with `#`, which Lua skips when it loads a file, is kept verbatim.
  *
  * Null for a source holding a lone carriage return, U+2028 or U+2029; an
  * unterminated short string, long string or long comment; a short string
  * holding a line break (the `\z` escape included); `[=` that opens no long
- * bracket; and a backslash outside a string. Idempotent.
+ * bracket; a backslash outside a string; and a `#` that comes first but not at
+ * the very start, a byte-order mark before it included. Idempotent.
  */
 export function luaCommentStrippedSource(source: string): string | null {
   if (UNREAD_LINE_TERMINATOR.test(source)) return null;
-  const lexer = newLexer(source);
+  const lexer = lexerAfterInterpreterLine(source, "#");
   while (lexer.index < source.length) {
     const char = source[lexer.index] as string;
     const next = source[lexer.index + 1] ?? "";

@@ -108,19 +108,22 @@ how far it came.
 Asked how it goes, read the second file: one JSON line when each check starts
 (`wave-suite-check-started`: its position and time limit) and ends
 (`wave-suite-check-ended`: how, and after how long), and one for a check an
-earlier pass answers (`wave-suite-check-reused`). Under Pi a plain call will do:
-its bash tool has no time limit unless the call names one.
+earlier pass answers (`wave-suite-check-reused`). A line with a `note` says that
+the check nearly ran out of time: relay it when the gate is done. Under Pi a
+plain call will do: its bash tool has no time limit unless the call names one.
 
 **One at a time.** A second call on a run is refused while one still runs
 ([ADR-0201](../docs/adr/ADR-0201-one-engine-call-works-on-a-run-at-a-time.md)):
 the message names the call, its process and since when, and nothing changes.
 Wait for the first call; do not end it because it is slow. If it hangs, tell the
-user, who can end it with the command in the message. A call that crashed or was
-killed holds nothing: `resume` the run. If that says `run-call-taken-over` on
-stderr, a check of the lost call may still run beside it. The exception is a
-refusal that says it cannot be told whether the call still runs, or that its
-record cannot be read: tell the user, who can remove the file the message names
-once they know that no call works on the run.
+user, who can end it, and the check it runs, with the command in the message. A
+call that has ended, crashed or was killed holds nothing once its check is gone:
+`resume` the run. Two refusals need the user. One says that a command of the run
+still runs, or may still run: they can wait for it or end it with the command in
+the message. The other
+says it cannot be told whether the call still runs, or that its record cannot be
+read: they can remove the file the message names once they know that no call
+works on the run.
 
 Execute only the one typed action returned by `start`, `resume`, or `decide`:
 

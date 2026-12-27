@@ -83,7 +83,7 @@ bun engine/src/cli.ts <hook-type> <handler> [arguments]
 | `lint-coverage.sh` | SessionStart: startup, clear | Tells the model and the user when the session's project has no lint setup or a rule family neither configured nor declined ([ADR-0075](adr/ADR-0075-every-rule-family-is-on-or-declined.md)). Silent for a repository on the user's ignore list; never blocks |
 | `dispatch.sh` | SubagentStop | Runs the stop checks, then routes by agent type to the handlers below (`engine/src/handlers/subagent-stop/`) |
 | ↳ `capture-orchestration-result` | via dispatch, first | Request-bound capture of an engine-issued agent's result into its Run Directory |
-| ↳ `advance-phase` | via dispatch | Advances `current_phase` once the phase's artifact is on disk, and records `spec_file` and `plan_file` |
+| ↳ `advance-phase` | via dispatch | Advances `current_phase` once the phase's artifact is on disk and the later phase's parser accepts it (ADR-0202), and records `spec_file` and `plan_file` |
 | ↳ `update-task-status` | via dispatch | Settles an implementation attempt: implemented, retry-required, escalation-required or infrastructure-blocked |
 | ↳ `store-reviewer-findings` | via dispatch | Parses review findings |
 | ↳ `store-spec-check-findings` | via dispatch | Parses spec-check findings |
@@ -109,7 +109,7 @@ Important parser boundaries include:
 
 - `runtime-compatibility.ts` — binds fresh Pi-launched CLI mutators to the exact extension/engine bytes loaded in memory;
 - `state-manager.ts` — parses the complete protected TaskGraph before use;
-- `parsers/parse-phase-artifacts.ts` — derives phase artifacts from completed Agent output;
+- `parsers/parse-phase-artifacts.ts` — reads the files a completed Agent wrote, from which its phase artifacts are derived;
 - `core/parse-plan-models.ts` — parses exact lifecycle, pipeline, invariant (including ownership), and contract declarations;
 - `core/acceptance-contract/wire.ts` — parses persisted Acceptance Contracts and their freeze, and the gate expectation and per-check report facts a suite result or receipt records (`core/completion-suite.ts` parses the observation envelope around them);
 - `core/completion-check-passes.ts` — parses the recorded passes of completion checks and decides which a suite may reuse (ADR-0194);

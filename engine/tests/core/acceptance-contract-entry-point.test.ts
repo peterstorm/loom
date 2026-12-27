@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acceptanceContractsFromPlan, contractBindingErrors, type ContractBindingTask } from "../../src/core/acceptance-contract";
+import {
+  acceptanceContractsFromPlan,
+  contractDeclarationErrors,
+  contractRosterErrors,
+  type ContractBindingTask,
+} from "../../src/core/acceptance-contract";
 import validateTaskGraph from "../../src/handlers/helpers/validate-task-graph";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { parsePlanModels } from "../../src/core/parse-plan-models";
@@ -63,27 +68,27 @@ describe("**Entry point:** parsing", () => {
     expect(models.strays).toContainEqual({ kind: "misplaced-label", label: "Entry point", home: "Contracts" });
   });
 
-  it("renders a frozen entry point as a binding error", () => {
+  it("renders a frozen entry point as a declaration error", () => {
     const frozen = contractsOf([...base, `**Entry point:** \`${ACCEPTANCE}\``, "**Statement:** Wins."].join("\n"));
-    expect(contractBindingErrors(frozen, [contractTask])).toEqual([
+    expect(contractDeclarationErrors(frozen)).toEqual([
       expect.stringContaining(`'**Entry point:** ${ACCEPTANCE}' is a frozen path`),
     ]);
   });
 });
 
-describe("contractBindingErrors — claimants wait for the entry point", () => {
+describe("contractRosterErrors — claimants wait for the entry point", () => {
   it("accepts claimants that write the entry point or wait for its writer", () => {
     const tasks = [
       contractTask,
       view("T2", { spec_anchors: ["AS-003"], depends_on: ["T1"], file_list: [ROUTE] }),
       view("T3", { spec_anchors: ["AS-004"], depends_on: ["T2"] }),
     ];
-    expect(contractBindingErrors([CONTRACT], tasks)).toEqual([]);
+    expect(contractRosterErrors([CONTRACT], tasks)).toEqual([]);
   });
 
   it("accepts a directory artifact that covers the entry point", () => {
     const tasks = [contractTask, view("T2", { spec_anchors: ["AS-003", "AS-004"], depends_on: ["T1"], file_list: ["engine/src"] })];
-    expect(contractBindingErrors([CONTRACT], tasks)).toEqual([]);
+    expect(contractRosterErrors([CONTRACT], tasks)).toEqual([]);
   });
 
   it("names a claimant that runs before the entry point exists — the G1 pilot's T2", () => {
@@ -92,14 +97,14 @@ describe("contractBindingErrors — claimants wait for the entry point", () => {
       view("T2", { spec_anchors: ["AS-003"], depends_on: ["T1"] }),
       view("T3", { spec_anchors: ["AS-004"], depends_on: ["T2"], file_list: [ROUTE] }),
     ];
-    expect(contractBindingErrors([CONTRACT], tasks)).toEqual([
+    expect(contractRosterErrors([CONTRACT], tasks)).toEqual([
       expect.stringContaining(`T2 claims AS-003 but neither writes the entry point '${ROUTE}' nor depends on T3`),
     ]);
   });
 
   it("names an entry point no Task writes", () => {
     const tasks = [contractTask, view("T2", { spec_anchors: ["AS-003", "AS-004"], depends_on: ["T1"] })];
-    expect(contractBindingErrors([CONTRACT], tasks)).toEqual([
+    expect(contractRosterErrors([CONTRACT], tasks)).toEqual([
       expect.stringContaining(`entry point '${ROUTE}' is in no task's file_list`),
     ]);
   });
@@ -107,7 +112,7 @@ describe("contractBindingErrors — claimants wait for the entry point", () => {
   it("checks nothing extra when the contract names no entry point", () => {
     const withoutEntry = { ...CONTRACT, declaration: { ...CONTRACT.declaration, entryPoint: null } } as PlanContract;
     const tasks = [contractTask, view("T2", { spec_anchors: ["AS-003", "AS-004"], depends_on: ["T1"] })];
-    expect(contractBindingErrors([withoutEntry], tasks)).toEqual([]);
+    expect(contractRosterErrors([withoutEntry], tasks)).toEqual([]);
   });
 
   it("errs exactly when the claimant precedes the entry point's writer on a dependency chain", () => {
@@ -124,7 +129,7 @@ describe("contractBindingErrors — claimants wait for the entry point", () => {
             depends_on: n === 1 ? [] : [`T${n - 1}`],
           });
         });
-        const errors = contractBindingErrors([CONTRACT], chain);
+        const errors = contractRosterErrors([CONTRACT], chain);
         expect(errors.some((error) => error.includes("neither writes the entry point"))).toBe(claimantAt < writerAt);
       }));
   });
@@ -139,7 +144,7 @@ describe("the entry point never counts the contract Task as its writer", () => {
       view("T2", { spec_anchors: ["AS-003"], depends_on: ["T1"] }),
       view("T3", { spec_anchors: ["AS-004"], depends_on: ["T1"], file_list: [ROUTE] }),
     ];
-    expect(contractBindingErrors([CONTRACT], tasks)).toEqual([
+    expect(contractRosterErrors([CONTRACT], tasks)).toEqual([
       expect.stringContaining(`T2 claims AS-003 but neither writes the entry point '${ROUTE}' nor depends on T3`),
     ]);
   });
@@ -149,7 +154,7 @@ describe("the entry point never counts the contract Task as its writer", () => {
       view("T1", { file_list: [TYPES, ACCEPTANCE, ROUTE] }),
       view("T2", { spec_anchors: ["AS-003", "AS-004"], depends_on: ["T1"] }),
     ];
-    expect(contractBindingErrors([CONTRACT], tasks)).toEqual([
+    expect(contractRosterErrors([CONTRACT], tasks)).toEqual([
       expect.stringContaining(`entry point '${ROUTE}' is in no task's file_list other than the contract task's`),
     ]);
   });

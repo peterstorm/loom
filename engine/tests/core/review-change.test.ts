@@ -70,6 +70,14 @@ describe("classifyReviewChange names what changed since the basis", () => {
       .toEqual({ kind: "changed", classes: ["comment"] });
   });
 
+  it("another interpreter line is code, also where it differs in what would be a comment", () => {
+    const changed = (before: string, next: string): ReviewChange =>
+      classifyReviewChange(after({ "src/a.ts": before + SOURCE }), after({ "src/a.ts": next + SOURCE }), DEFAULT_TEST_FILE_SUFFIXES);
+    expect(changed("#!/bin/a // b\n", "#!/bin/a // c\n")).toEqual({ kind: "changed", classes: ["code"] });
+    expect(changed("#!/bin/a\n", "\n#!/bin/a\n")).toEqual({ kind: "changed", classes: ["code"] });
+    expect(changed("#!/bin/a\n", "#!/bin/a\n// c\n")).toEqual({ kind: "changed", classes: ["comment"] });
+  });
+
   it("a code edit is code", () => {
     expect(classify(after({ "src/a.ts": SOURCE.replace("x + 1", "x + 2") })))
       .toEqual({ kind: "changed", classes: ["code"] });
