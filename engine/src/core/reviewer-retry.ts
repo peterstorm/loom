@@ -96,6 +96,11 @@ const lineFrame = (
 /** The Reviewer Protocol versions a standalone review can be registered under; 1 is a registration without a descriptor. */
 export type StandaloneRetryProtocolVersion = 1 | 2 | 3 | 6;
 
+/** The rule each current version's retry adds to the shared two, or null. A new version has to say which. */
+const VERSION_RETRY_RULE: Readonly<Record<Exclude<StandaloneRetryProtocolVersion, 1>, string | null>> = Object.freeze({
+  2: null, 3: SUCCESSOR_STANDALONE_RETRY_RULE, 6: CITED_STANDALONE_RETRY_RULE,
+});
+
 /**
  * The standalone retry appendix: a current attempt states the rules the
  *  admission enforces, an archived v1 one restates the Machine Summary and
@@ -126,12 +131,12 @@ export function standaloneRetryAppendixFrame(
       "2. Every structured finding must name a path strictly inside the frozen scope.",
     ]);
   }
+  const added = VERSION_RETRY_RULE[protocolVersion];
   return lineFrame([
     "", "Your previous attempt was rejected by the engine's admission check.",
   ], [
     "", CURRENT_STANDALONE_RETRY_RULES, "",
-    ...(protocolVersion === 6 ? [CITED_STANDALONE_RETRY_RULE, ""] : []),
-    ...(protocolVersion === 3 ? [SUCCESSOR_STANDALONE_RETRY_RULE, ""] : []),
+    ...(added === null ? [] : [added, ""]),
     `This is your final attempt. ${reviewerRetryInstruction(route)}`,
   ], jsonDiagnostic);
 }

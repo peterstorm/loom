@@ -15,7 +15,10 @@ import fc from "fast-check";
 import type { ContextPacket } from "../../src/core/context-packets";
 import type { Finding } from "../../src/core/findings-shape";
 import { STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
-import { REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_PAYLOAD_EXAMPLE_V2, type ReviewerDraftV2 } from "../../src/core/reviewer-contract";
+import {
+  REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_PAYLOAD_EXAMPLE_V2,
+  type ReviewerDraftV2, type ReviewerDraftV6, type StandaloneReviewerProtocolDescriptor,
+} from "../../src/core/reviewer-contract";
 import { acceptedAgentResult, createPublicationAuthorityResolver, parseArtifactRef, parseEffectId, parseIssuedSpawnRequest, prepareInitialBatchPublicationIntent } from "../../src/core/orchestration-contract";
 import { capturedReviewerResultFromBytes } from "../../src/core/standalone-reviewer-capture";
 import { parseStandaloneReviewAuthority } from "../../src/core/standalone-review-preparation";
@@ -34,11 +37,13 @@ import { value } from "../fixtures/parse-result";
 const bytes = (raw: unknown) => Buffer.from(JSON.stringify(raw));
 const hash = (raw: Uint8Array) => createHash("sha256").update(raw).digest("hex");
 
-/** Every descriptor a schema-2 standalone run can have been registered under, and how each writes a finding (ADR-0182). */
-const PROTOCOLS = [
-  { descriptor: REVIEWER_PROTOCOL_V2, written: (draft: ReviewerDraftV2) => draft },
-  { descriptor: REVIEWER_PROTOCOL_V6, written: citedDraft },
-] as const;
+/** Every descriptor a schema-2 standalone run can have been registered under, and how each writes a finding (ADR-0182). A new version does not compile until it is here. */
+const PROTOCOLS = Object.values({
+  2: { descriptor: REVIEWER_PROTOCOL_V2, written: (draft: ReviewerDraftV2) => draft },
+  6: { descriptor: REVIEWER_PROTOCOL_V6, written: citedDraft },
+} satisfies Record<StandaloneReviewerProtocolDescriptor["version"], Readonly<{
+  descriptor: StandaloneReviewerProtocolDescriptor; written: (draft: ReviewerDraftV2) => ReviewerDraftV2 | ReviewerDraftV6;
+}>>);
 type Protocol = (typeof PROTOCOLS)[number];
 
 function fixture({ descriptor }: Protocol, name = "run.current-publication") {

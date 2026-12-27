@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { z } from "zod/v4";
 import {
-  CITING_FIELDS, STANDALONE_V3_ENVELOPE_HINT, citationFormsText, findingsEntryDraft, parseReviewerPayloadV2, parseReviewerPayloadV6, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4, parseWaveReviewerPayloadV5,
+  CITING_FIELDS, STANDALONE_V3_ENVELOPE_HINT, STANDALONE_V6_ENVELOPE_HINT, citationFormsText, findingsEntryDraft, parseReviewerPayloadV2, parseReviewerPayloadV6, parseStandaloneReviewerPayloadV3, parseWaveReviewerPayloadV4, parseWaveReviewerPayloadV5,
   renderReviewerPayloadDiagnostic, renderReviewerWireContract, withoutNullAdvisoryBases,
 } from "../../src/core/reviewer-protocol";
 import { REVIEWER_WIRE_CONTRACT_EXAMPLE_V3, STANDALONE_SUCCESSOR_ROSTER_RULE } from "../../src/core/standalone-lineage-contract";
@@ -373,7 +373,14 @@ describe("authoritative generated wire contract", () => {
     // registered under them can still issue). Measured at 16153 bytes before
     // v6 and at 23547 with it (ADR-0182): 3869 of those are the compact v6
     // schema's typed citations and its two arms, over the v2 schema's one.
-    expect(bytes(rendered).length).toBeLessThanOrEqual(23 * 1024);
+    // The rest of the bound is the exact rule of each citation form (loom#489),
+    // because a citation that breaks one costs its reviewer an attempt.
+    expect(bytes(rendered).length).toBeLessThanOrEqual(23 * 1024 + 256);
+    for (const rule of [
+      "`absent-file` (the frozen source must list the file as absent; a path without an entry is refused)",
+      "a scoped `document` (a .md, .mdx or .markdown file that is text, with that ATX `#` heading outside code blocks)",
+      "`outside-scope` (never a path in the frozen scope, but for the exception of a verdict below)",
+    ]) expect(rendered).toContain(rule);
     expect(rendered).toContain(STANDALONE_SUCCESSOR_ROSTER_RULE);
     expect(parseReviewerPayloadV6(bytes(json[1]), { kind: "standalone-review" })).toEqual({ ok: true, value: REVIEWER_WIRE_CONTRACT_EXAMPLE_V6 });
     expect(parseReviewerPayloadV6(bytes(json[2]), { kind: "wave-review", priorRoster: ["code-reviewer-1", "code-reviewer-2"] }))
@@ -432,7 +439,6 @@ describe("authoritative generated wire contract", () => {
     const rendered = renderReviewerWireContract();
     // Absence of the text shows neither that it was ever there nor that this fix removed it.
     expect(rendered).toContain("`removed-code` (only that the file no longer has the text, line endings ignored: copy it from the old source yourself)");
-    expect(rendered).toContain("(an ATX `#` heading outside code blocks)");
     expect(rendered).toContain("The schemaVersion 6 `reviewer-payload-schema` section");
     expect(rendered).toContain("an older request's packet carries an older schema");
     expect(rendered).toContain("A request has the `schemaVersion` its packet's `reviewer-payload-schema` names.");
@@ -537,6 +543,29 @@ describe("reviewer payload rejection diagnostics", () => {
     const v2 = refusalOf(parseReviewerPayloadV2(bytes(JSON.stringify(standalone(withReference(critical, " "))))));
     expect(v2.path).toBe("/findings/0/basis/evidence/reference");
     expect(v2.message).not.toContain(" takes ");
+    const contract = { ...v6Critical!.basis!, violatedContract: { ...v6Critical!.basis!.violatedContract, reference: "Task" } };
+    expect(refusalOf(parseReviewerPayloadV6(bytes(JSON.stringify({ schemaVersion: 6, kind: "standalone-review",
+      findings: [{ ...v6Critical, basis: contract }] })), { kind: "standalone-review" })).message)
+      .toMatch(/ "violatedContract\.reference" takes one of .*"unanchored"/);
+  });
+
+  it.each(["fixedAt", "counterEvidence"] as const)("names the forms a verdict's %s takes, and only for a defect in that field", (field) => {
+    const verdict = { verdict: field === "fixedAt" ? "resolved_by_remediation" : "still_present", reason: "Read it.", [field]: ["src/a.ts:2"] };
+    const hint = ` "${field}" takes ${citationFormsText(field)}.`;
+    const inField = refusalOf(parseReviewerPayloadV6(waveV6({ "p-1": verdict }), { kind: "wave-review", priorRoster: ["p-1"] }));
+    expect(inField.path).toBe(`/prior_findings/p-1/${field}/0`);
+    expect(inField.message.endsWith(hint)).toBe(true);
+    // A prior Finding whose ID spells the field: its defect is in the reason.
+    const beside = refusalOf(parseReviewerPayloadV6(waveV6({ [field]: { ...verdict, reason: "", [field]: [CITATION_FORMS[field][0]] } }),
+      { kind: "wave-review", priorRoster: [field] }));
+    expect(beside.path).toBe(`/prior_findings/${field}/reason`);
+    expect(beside.message).not.toContain(" takes ");
+  });
+
+  it("names the whole standalone v6 envelope when its payload is wrong at the top level", () => {
+    const refusal = refusalOf(parseReviewerPayloadV6(bytes(JSON.stringify(standalone())), { kind: "standalone-review" }));
+    expect(refusal).toMatchObject({ code: "invalid-payload", path: "/schemaVersion" });
+    expect(refusal.message.endsWith(` ${STANDALONE_V6_ENVELOPE_HINT}`)).toBe(true);
   });
 
   it("refuses a v6 payload under the contract of its own review, and types an omission only for a Wave's roster (ADR-0182)", () => {

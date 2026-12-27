@@ -4,8 +4,8 @@
  * readiness, startup and launch-bridge suites, and the emission-child harness).
  * They are listed by hand, because each cell's exact type is what these suites
  * use; `emission-tool-provisioning.test.ts` fails when the list and the
- * registry differ. `issued-emission.ts` reads the same cells off the registry
- * as minted bindings, for a suite that needs only those.
+ * registry differ. `REGISTRY_BINDINGS` of `issued-emission.ts` holds the same
+ * cells as minted bindings, for a suite that needs only those.
  *
  * A cell is a (kind, version) pair the frozen registry actually carries, with
  * its tool spec and its own version-keyed schema record. `RegistryCell` is a

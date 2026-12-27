@@ -77,10 +77,10 @@ import { refusalDiagnostic, type RefusedAttemptSource } from "./rejected-attempt
 import {
   parseReviewerProtocolDescriptorFor, priorRosterOmission, REVIEWER_PAYLOAD_LIMITS, STANDALONE_REVIEW_ROSTER, waveReviewRoster,
   type EvidenceVersion, type ReviewerDraftV2, type ReviewerPayloadV6, type ReviewerProtocolDefectCode,
-  type ReviewerProtocolDescriptor, type ReviewerProtocolFailure, type ReviewRosterV6,
+  type ReviewerProtocolDescriptor, type ReviewerProtocolDescriptorV6, type ReviewerProtocolFailure, type ReviewRosterV6,
 } from "./reviewer-contract";
 import { issuedCitableSource, type IssuedPriorFinding } from "./citable-source";
-import { citationDefects, invalidCitations } from "./review-citation";
+import { citationDefects, invalidCitations, type CitableSource } from "./review-citation";
 import {
   acceptedAgentResult, boundedThrownCause, canonicalStructuralEquals, nonEmpty,
   type AgentRequestAuthority, type DomainResult, type NonEmpty, type OrchestrationRunId, type SpawnRequest,
@@ -120,9 +120,12 @@ export type ReviewerProtocolRegistration =
 
 declare const issuedReviewerProtocolBrand: unique symbol;
 type IssuedProtocolMembership = Readonly<{ [issuedReviewerProtocolBrand]: true }>;
+/** A v6 request also carries what its citations are checked against, read from its packet once, by the join that mints it (ADR-0206). */
 type IssuedProtocolVersion =
-  | Readonly<{ protocolVersion: 1; packet: LegacyContextPacket; reviewerProtocol?: never }>
-  | Readonly<{ protocolVersion: 2; packet: ReviewerContextPacketV2; reviewerProtocol: ReviewerProtocolDescriptor }>;
+  | Readonly<{ protocolVersion: 1; packet: LegacyContextPacket; reviewerProtocol?: never; citable?: never }>
+  | Readonly<{ protocolVersion: 2; packet: ReviewerContextPacketV2; citable?: never;
+      reviewerProtocol: Exclude<ReviewerProtocolDescriptor, ReviewerProtocolDescriptorV6> }>
+  | Readonly<{ protocolVersion: 2; packet: ReviewerContextPacketV2; citable: CitableSource; reviewerProtocol: ReviewerProtocolDescriptorV6 }>;
 export type IssuedStandaloneReviewerProtocol = IssuedProtocolMembership & IssuedProtocolVersion & Readonly<{
   request: AgentRequestAuthority; subject: Extract<ReviewerSubjectBinding, { kind: "standalone-review" }>;
 }>;
@@ -228,7 +231,23 @@ function packetBindsRoster(packet: ReviewerContextPacketV2, subject: ReviewerSub
 const subjectReviewRoster = (subject: ReviewerSubjectBinding): ReviewRosterV6 =>
   subject.kind === "wave-review" ? waveReviewRoster(priorFindingIds(subject)) : STANDALONE_REVIEW_ROSTER;
 
-/** Joins a real publication-issued request to independently parsed registration and exact packet bytes. */
+/** What `packet` makes of its request's protocol. A v6 packet is read for what its citations are checked against, and refused when that cannot be read. */
+function issuedProtocolVersion(packet: ContextPacket, subject: ReviewerSubjectBinding): DomainResult<IssuedProtocolVersion, ReviewerProtocolFailure> {
+  if (packet.schemaVersion !== 2) return { ok: true, value: { protocolVersion: 1, packet } };
+  const { reviewerProtocol } = packet;
+  if (reviewerProtocol.version !== 6) return { ok: true, value: { protocolVersion: 2, packet, reviewerProtocol } };
+  const citable = issuedCitableSource(packet, subject);
+  return citable.ok
+    ? { ok: true, value: { protocolVersion: 2, packet, reviewerProtocol, citable: citable.value } }
+    : protocolFailure("authority-unavailable", "/packet", citable.error);
+}
+
+/**
+ * Joins a real publication-issued request to independently parsed registration
+ * and exact packet bytes. A packet the engine cannot read is refused here,
+ * where every caller stops the run, and never as the reviewer's answer, which
+ * would cost it an attempt (ADR-0206).
+ */
 export function parseIssuedReviewerProtocol(input: Readonly<{
   request: SpawnRequest; packet: ContextPacket; registration: ReviewerProtocolRegistration; subject: ReviewerSubjectBinding;
 }>): DomainResult<IssuedReviewerProtocol, ReviewerProtocolFailure> {
@@ -267,11 +286,10 @@ export function parseIssuedReviewerProtocol(input: Readonly<{
           (packet.schemaVersion === 2 && !currentPriorRosterIsRepresentable(subject, packet.reviewerProtocol))))) {
       return protocolFailure("authority-mismatch", "/subject", "published subject must match full scope and ordered prior roster");
     }
-    const version: IssuedProtocolVersion = packet.schemaVersion === 2
-      ? { protocolVersion: 2, packet, reviewerProtocol: packet.reviewerProtocol }
-      : { protocolVersion: 1, packet };
+    const version = issuedProtocolVersion(packet, subject);
+    if (!version.ok) return version;
     // The private membership is minted only after the full publication/context/registration join.
-    const authority = Object.freeze({ request, subject, ...version }) as IssuedReviewerProtocol;
+    const authority = Object.freeze({ request, subject, ...version.value }) as IssuedReviewerProtocol;
     issuedReviewerProtocols.add(authority);
     return Object.freeze({ ok: true, value: authority });
   } catch (thrown) {
@@ -348,12 +366,11 @@ function decodePayloadV2(rawBytes: Uint8Array): DomainResult<UncitedPayload, Rev
 }
 
 type CurrentIssuedProtocol = Extract<IssuedReviewerProtocol, { protocolVersion: 2 }>;
+type CitingIssuedProtocol = Extract<CurrentIssuedProtocol, { citable: CitableSource }>;
 
 /** Why `payload`'s citations do not hold against what `authority` issued, or null when every one does (ADR-0182). */
-function citationRefusal({ packet, subject }: CurrentIssuedProtocol, payload: ReviewerPayloadV6): DomainResult<never, ReviewerProtocolFailure> | null {
-  const source = issuedCitableSource(packet, subject);
-  if (!source.ok) return protocolFailure("authority-unavailable", "/packet", source.error);
-  const defects = nonEmpty(citationDefects(payload, source.value));
+function citationRefusal({ citable, subject }: CitingIssuedProtocol, payload: ReviewerPayloadV6): DomainResult<never, ReviewerProtocolFailure> | null {
+  const defects = nonEmpty(citationDefects(payload, citable));
   // A retry is the last attempt, so a finding placed outside the scope is named beside the citations, not after them.
   return defects === null ? null
     : Object.freeze({ ok: false, error: invalidCitations(defects, outOfScopeFinding(payload.findings, subject.scope)?.message) });
@@ -364,7 +381,7 @@ function citationRefusal({ packet, subject }: CurrentIssuedProtocol, payload: Re
  * whose only schema defect is leaving issued IDs out has its citations
  * checked too, so attempt 1's refusal can name both.
  */
-function decodeCitedPayload(authority: CurrentIssuedProtocol, rawBytes: Uint8Array): DomainResult<CitedPayload, ReviewerProtocolFailure> {
+function decodeCitedPayload(authority: CitingIssuedProtocol, rawBytes: Uint8Array): DomainResult<CitedPayload, ReviewerProtocolFailure> {
   const exact = parseReviewerPayloadV6(rawBytes, subjectReviewRoster(authority.subject));
   const parsed = !exact.ok && exact.error.code === "omitted-prior-findings" ? parseReviewerPayloadV6Template(rawBytes) : exact;
   if (!parsed.ok) return parsed;
@@ -383,16 +400,16 @@ function parseCurrentReviewerEvidence(
   rawBytes: Uint8Array,
 ): DomainResult<CurrentStandaloneReviewerEvidence | CurrentWaveReviewerEvidence, ReviewerProtocolFailure> {
   const { subject } = authority;
+  if (authority.citable !== undefined) {
+    const cited = decodeCitedPayload(authority, rawBytes);
+    return cited.ok ? admitPayload(subject, cited.value) : cited;
+  }
   const uncited = (decoded: DomainResult<UncitedPayload, ReviewerProtocolFailure>) => decoded.ok ? admitPayload(subject, decoded.value) : decoded;
   return match(authority.reviewerProtocol.version)
     .with(2, () => uncited(decodePayloadV2(rawBytes)))
     .with(4, () => uncited(decodeWavePayloadV4(rawBytes)))
     // v5 is Wave-only (`parseReviewerProtocolDescriptorFor`): a standalone subject issues no roster.
     .with(5, () => uncited(decodeWavePayloadV5(rawBytes, subject.kind === "wave-review" ? priorFindingIds(subject) : [])))
-    .with(6, () => {
-      const cited = decodeCitedPayload(authority, rawBytes);
-      return cited.ok ? admitPayload(subject, cited.value) : cited;
-    })
     .exhaustive();
 }
 

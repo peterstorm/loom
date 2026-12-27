@@ -58,13 +58,16 @@ export type CitationPlace =
 /** One citation of a v6 payload the engine's own bytes refute (ADR-0182): where it stands, the citation itself and what is wrong with it. */
 export type CitationDefect = Readonly<{ place: CitationPlace; citation: ReviewCitation; problem: string }>;
 
+declare const invalidCitationsBrand: unique symbol;
 /**
  * The refusal of a payload whose citations do not hold. `defects` holds every
  * one, in payload order. `message` lists those that fit its byte budget and
  * counts the rest, so a retry of a payload with very many may not be told each.
- * Built only by `invalidCitations` in review-citation.ts.
+ * Its brand is minted by `invalidCitations` in review-citation.ts alone, so its
+ * message and its pointer are always those of its defects.
  */
 export type InvalidCitations = Readonly<{
+  [invalidCitationsBrand]: true;
   kind: "reviewer-protocol-failed";
   code: "invalid-citation";
   path: string;
