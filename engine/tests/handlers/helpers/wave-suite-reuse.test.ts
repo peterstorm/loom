@@ -148,6 +148,11 @@ function rewrite({ manager }: Repository, change: (graph: TaskGraph) => object):
   chmodSync(path, 0o444);
 }
 
+/** How the message says a check stopped at the fixture's limit of 1000 ms gets a longer one. */
+const raiseLine = (checkId: string) =>
+  `  - ${checkId}: if a free machine does not help and the check does not hang, ask the user to raise its limit, then resume this run: ` +
+  `helper orchestration raise-time-limit --check ${checkId} --timeout-ms <more than 1000> --reason '<why>'`;
+
 const BOTH = ["project:plain", "project:slow"];
 
 describe("a completion check answered from its last clean pass", () => {
@@ -300,6 +305,7 @@ describe("a completion check answered from its last clean pass", () => {
         "  - project:slow: stopped at its time limit of 1000 ms, so it decided nothing\n" +
         "  - a check that ran out of time blocks the gate until it finishes: free the machine of other work, then resume this run, " +
         "which runs the suite again\n" +
+        `${raiseLine("project:slow")}\n` +
         "  - project:plain: failed beside it (non-zero-exit), and is judged again too",
     } } });
     const resumed = await suite(repo, "run.first", { exits: { "project:plain": 1 } });
@@ -346,7 +352,7 @@ describe("a completion check answered from its last clean pass", () => {
     const otherManifest = (graph: TaskGraph) => ({ ...graph, verification_manifest: manifestOf({ unaffectedBy: ["docs", "*.md"] }) });
     const { result, passes } = await suite(repo, "run.first", { duringRun: () => rewrite(repo, otherManifest) });
     expect(result).toMatchObject({ ok: false, error: { diagnostic: {
-      categories: ["state"], message: `${NOT_RECORDED}protected Wave registration or verification manifest changed meanwhile`,
+      categories: ["state"], message: `${NOT_RECORDED}protected Wave registration, verification manifest or time limits changed meanwhile`,
     } } });
     expect(passes).toBeUndefined();
   });
@@ -359,6 +365,24 @@ describe("a completion check answered from its last clean pass", () => {
     const { result, passes } = await suite(repo, "run.first", { duringRun: () => rewrite(repo, anotherGate) });
     expect(result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["state"], message: expect.stringContaining(message) } } });
     expect(passes).toBeUndefined();
+  });
+
+  it.each([
+    ["its pass, when a check declares what cannot affect it", DECLARED, `${NOT_RECORDED}protected Wave registration, verification manifest or time limits changed meanwhile`],
+    ["its receipt, when none does", manifestOf({}), "protected Wave registration, verification manifest or time limits changed before receipt installation"],
+  ])("blocks on recording %s, when a time limit was raised while it ran, and a resume of the same run accepts", async (_label, manifest, message) => {
+    const repo = repository(manifest);
+    const raised = (graph: TaskGraph) => ({
+      ...graph, completion_time_limits: [{ checkId: "project:slow", from: 1000, to: 2000, reason: "the suite grew" }],
+    });
+    const overtaken = await suite(repo, "run.first", { duringRun: (checkId) => { if (checkId === "project:slow") rewrite(repo, raised); } });
+    expect(overtaken.result).toMatchObject({ ok: false, error: { diagnostic: { categories: ["state"], message } } });
+    expect(overtaken.passes).toBeUndefined();
+    expect(overtaken.receipt).toBeUndefined();
+
+    const resumed = await suite(repo, "run.first");
+    expect(resumed.result).toMatchObject({ ok: true, value: { disposition: "installed" } });
+    expect(resumed.ran).toEqual(BOTH);
   });
 
   it("names what rejected the suite before a pass it could not record", async () => {
@@ -434,6 +458,7 @@ describe("a reused check under an Acceptance Contract", () => {
         "  - project:plain: stopped at its time limit of 1000 ms, so it decided nothing\n" +
         "  - a check that ran out of time blocks the gate until it finishes: free the machine of other work, then resume this run, " +
         "which runs the suite again\n" +
+        `${raiseLine("project:plain")}\n` +
         "  - project:slow: failed beside it (acceptance-rejected), and is judged again too\n" +
         `  - CT-1: due acceptance testcases are not passing: 'payload > AS-001: decides AS-001' (${ACCEPTANCE_FILE})`,
     } } });

@@ -29,6 +29,8 @@ import {
 import {
   type AcceptedWaveCompletionReceipt,
 } from "../src/core/completion-suite";
+import { parseTimeLimitRequest, type CompletionTimeLimitRaise } from "../src/core/completion-time-limits";
+import { raiseTimeLimit } from "../src/core/raise-time-limit";
 import { evaluateAsRecorded, greenCompletionSuiteResult } from "./fixtures/completion-suite-evaluation";
 import { canonicalJson } from "../src/core/review-packet";
 import { sha256Hex } from "../src/core/digest";
@@ -626,9 +628,10 @@ function operatorManifest(reportRequired = false): FrozenVerificationManifest {
 
 function acceptedReceipt(
   manifest: FrozenVerificationManifest = defaultVerificationManifest(),
+  raises: readonly CompletionTimeLimitRaise[] = [],
 ): AcceptedWaveCompletionReceipt {
   const active = activeWaveGate();
-  const authority = value(authorizeWaveCompletionSuite(manifest, active, DIGEST("c"), null));
+  const authority = value(authorizeWaveCompletionSuite(manifest, active, DIGEST("c"), null, raises));
   const evaluated = evaluateAsRecorded(authority, greenCompletionSuiteResult(authority, { digest: DIGEST("d"), byteLength: 10 }));
   if (evaluated.kind !== "accepted") throw new Error("fixture evaluation failed");
   return evaluated.receipt;
@@ -911,6 +914,46 @@ describe("parseTaskGraph protected completion authority", () => {
       active_wave_gate: activeWaveGate(),
       active_wave_completion_suite: receipt,
     })).ok).toBe(true);
+  });
+
+  describe("under a raised time limit (ADR-0200)", () => {
+    /** The raises of a graph whose one check had its limit of 60000 ms raised to 120000 ms. */
+    const raises = (): readonly CompletionTimeLimitRaise[] => {
+      const before = value(parseTaskGraph(graph({ verification_manifest: operatorManifest() })));
+      const outcome = value(raiseTimeLimit(before, value(parseTimeLimitRequest({ checkId: "project:test", to: 120_000, reason: "the suite grew" }))));
+      if (outcome.kind !== "raised") throw new Error("the fixture raises the limit");
+      return outcome.graph.completion_time_limits ?? [];
+    };
+    const stored = (overrides: Record<string, unknown>) =>
+      graph({ current_wave: 1, active_wave_gate: activeWaveGate(), verification_manifest: operatorManifest(), ...overrides });
+
+    it("loads the raise, frozen, and a suite accepted under it, and refuses one accepted under the limit before it", () => {
+      const completion_time_limits = raises();
+      const loaded = value(parseTaskGraph(stored({
+        completion_time_limits, active_wave_completion_suite: acceptedReceipt(operatorManifest(), completion_time_limits),
+      })));
+      expect(loaded.completion_time_limits).toEqual([{ checkId: "project:test", from: 60_000, to: 120_000, reason: "the suite grew" }]);
+      expect(isDeeplyFrozen(loaded.completion_time_limits)).toBe(true);
+
+      const former = acceptedReceipt(operatorManifest());
+      expect(parseTaskGraph(stored({ active_wave_completion_suite: former })).ok).toBe(true);
+      expect(errorOf(stored({ completion_time_limits, active_wave_completion_suite: former }))).toContain("suiteDigest");
+    });
+
+    it("still loads the suite a completed Wave archived before the raise", () => {
+      expect(parseTaskGraph(graph({
+        verification_manifest: operatorManifest(), completion_time_limits: raises(),
+        wave_gate_history: [completedEntry({ manifest: operatorManifest() })],
+      })).ok).toBe(true);
+    });
+
+    it("refuses a raise of a check the manifest does not have, and one that does not start from the limit before it", () => {
+      const [first] = raises();
+      expect(errorOf(graph({ completion_time_limits: [first] }))).toBe(
+        "completion_time_limits[0]: the frozen Verification Manifest has no Wave check project:test; it has none");
+      expect(errorOf(stored({ completion_time_limits: [first, { ...first, to: 180_000 }] }))).toBe(
+        "completion_time_limits[1]: from must be 120000, the time limit project:test had before it");
+    });
   });
 
   it("rejects malformed, surplus, and digest-tampered protected fields", () => {

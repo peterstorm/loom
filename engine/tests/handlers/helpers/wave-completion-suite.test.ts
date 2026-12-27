@@ -558,6 +558,7 @@ function resultArtifactAuthority(f: Fixture) {
     graph.active_wave_gate,
     workspace.workspaceDigest,
     null,
+    [],
   );
   if (!authorized.ok) throw new Error(authorized.error.errors.join("; "));
   return authorized.value;
@@ -736,6 +737,8 @@ describe("modern Wave completion suite shell", () => {
         "  - project:completion: stopped at its time limit of 5000 ms, so it decided nothing\n" +
         "  - a check that ran out of time blocks the gate until it finishes: free the machine of other work, then resume this run, " +
         "which runs the suite again\n" +
+        "  - project:completion: if a free machine does not help and the check does not hang, ask the user to raise its limit, then resume this run: " +
+        "helper orchestration raise-time-limit --check project:completion --timeout-ms <more than 5000> --reason '<why>'\n" +
         "  - the acceptance tests were not judged, because a check that must write a report did not finish",
     } } });
     expect(f.handle.readArtifactBytes(resultArtifactRelativePath(f))).toEqual({ ok: true, value: null });

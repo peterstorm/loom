@@ -277,10 +277,10 @@ complete      decide        disposition    remediate     attest
 reopen-task   rescope-task  add-dependency amend-export-binding
 add-task      withdraw-task relocate-phase-artifacts
 refresh-skeletons adopt-red-window-waivers rescope-reopening
-answer-report hand-report
+answer-report hand-report   raise-time-limit
 ```
 
-`status`, `brief`, `inspect` are read-only. `restart` is the exhausted-Wave-reviewer path; `recover-orphan` rebuilds a Wave Gate whose Run Directory vanished; `abandon` retires a run; the seven before `refresh-skeletons` are audited protected-state edits (plan edits, reopenings) described in [Recovery operations](reference/recovery.md); `refresh-skeletons` rewrites untouched engine skeletons after an engine update (ADR-0138); `adopt-red-window-waivers` gives a pending Task an older engine added inside an Acceptance Contract's red window the waiver `add-task` now stamps (ADR-0146); `rescope-reopening` re-scopes a pending full reopening of a comment fix to comments only, or of a behaviour-preserving fix to a refactor, keeping its attempt history, and restores such a scope that an escalation ended (ADR-0149, ADR-0151, ADR-0159); `answer-report` records the operator's one answer to a Problem Report (ADR-0178); `hand-report` hands an open one to the pending Task that repairs it (ADR-0193).
+`status`, `brief`, `inspect` are read-only. `restart` is the exhausted-Wave-reviewer path; `recover-orphan` rebuilds a Wave Gate whose Run Directory vanished; `abandon` retires a run; the seven before `refresh-skeletons` are audited protected-state edits (plan edits, reopenings) described in [Recovery operations](reference/recovery.md); `refresh-skeletons` rewrites untouched engine skeletons after an engine update (ADR-0138); `adopt-red-window-waivers` gives a pending Task an older engine added inside an Acceptance Contract's red window the waiver `add-task` now stamps (ADR-0146); `rescope-reopening` re-scopes a pending full reopening of a comment fix to comments only, or of a behaviour-preserving fix to a refactor, keeping its attempt history, and restores such a scope that an escalation ended (ADR-0149, ADR-0151, ADR-0159); `answer-report` records the operator's one answer to a Problem Report (ADR-0178); `hand-report` hands an open one to the pending Task that repairs it (ADR-0193); `raise-time-limit` raises the time limit of one Wave check for the rest of the run (ADR-0200).
 
 ### 5.2 The four actions
 

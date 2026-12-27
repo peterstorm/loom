@@ -512,21 +512,26 @@ const TIMED_OUT_REMEDY = "a check that ran out of time blocks the gate until it 
 
 const ACCEPTANCE_UNJUDGED = "the acceptance tests were not judged, because a check that must write a report did not finish";
 
+/** What to do when a free machine does not help: the limit is the operator's, so the command that raises it needs their yes. */
+const raiseRemedy = ({ checkId, timeoutMs }: CheckTimedOutFailure): string =>
+  `${checkId}: if a free machine does not help and the check does not hang, ask the user to raise its limit, then resume this run: ` +
+  `helper orchestration raise-time-limit --check ${checkId} --timeout-ms <more than ${timeoutMs}> --reason '<why>'`;
+
 /**
  * What the diagnostic says of the checks that ran out of time: each with its
- * limit, what helps, the failures decided beside them, which a resume alone
- * may not clear, and whether acceptance is still to be judged. None when no
- * check did.
+ * limit, what helps, how each limit is raised, the failures decided beside
+ * them, which a resume alone may not clear, and whether acceptance is still to
+ * be judged. None when no check did.
  */
 export function timedOutLines(rejection: RejectedCompletionSuite): readonly string[] {
   const { infrastructure, semantic } = rejectionFailures(rejection);
-  const stopped = infrastructure.flatMap((failure) =>
-    failure.kind === "timed-out" ? [`${failure.checkId}: stopped at its time limit of ${failure.timeoutMs} ms, so it decided nothing`] : []);
+  const stopped = infrastructure.flatMap((failure) => failure.kind === "timed-out" ? [failure] : []);
   if (stopped.length === 0) return [];
   const isUnjudged = rejection.cause === "infrastructure" && rejection.acceptance.kind === "unjudged";
   return [
-    ...stopped,
+    ...stopped.map(({ checkId, timeoutMs }) => `${checkId}: stopped at its time limit of ${timeoutMs} ms, so it decided nothing`),
     TIMED_OUT_REMEDY,
+    ...stopped.map(raiseRemedy),
     ...semantic.map(({ checkId, kind }) => `${checkId}: failed beside it (${kind}), and is judged again too`),
     ...(isUnjudged ? [ACCEPTANCE_UNJUDGED] : []),
   ];
@@ -740,7 +745,7 @@ function parseArgs(raw: unknown, path: string): Parsed<readonly string[]> {
   return errors.length === 0 ? success(freezeArray(args)) : failure(errors);
 }
 
-function parseTimeoutMs(raw: unknown, path: string): Parsed<CompletionTimeoutMs> {
+export function parseCompletionTimeoutMs(raw: unknown, path: string): Parsed<CompletionTimeoutMs> {
   return typeof raw === "number" && Number.isSafeInteger(raw) &&
     raw >= MIN_COMPLETION_CHECK_TIMEOUT_MS && raw <= MAX_COMPLETION_CHECK_TIMEOUT_MS
     ? success(raw as CompletionTimeoutMs)
@@ -816,7 +821,7 @@ function parseProjectAuthorizedCheck(raw: UnknownRecord, path: string): Parsed<A
   const executable = parseExecutable(record.value.executable, `${path}.executable`);
   const args = parseArgs(record.value.args, `${path}.args`);
   const cwd = parseWorkingDirectory(record.value.cwd, `${path}.cwd`);
-  const timeoutMs = parseTimeoutMs(record.value.timeoutMs, `${path}.timeoutMs`);
+  const timeoutMs = parseCompletionTimeoutMs(record.value.timeoutMs, `${path}.timeoutMs`);
   const reportPolicy = parseReportPolicy(record.value.reportPolicy, `${path}.reportPolicy`);
   const unaffectedBy = declaresUnaffected ? parseUnaffectedBy(record.value.unaffectedBy, `${path}.unaffectedBy`) : null;
   const parsed = [id, executable, args, cwd, timeoutMs, reportPolicy];

@@ -103,8 +103,10 @@ Execute only the one typed action returned by `start`, `resume`, or `decide`:
   `resume` the same run, which runs the suite again. If the message also lists a
   failure beside it, repair that one first, the way the message says. If the
   check is stopped again while the machine is free, stop resuming and report it:
-  the check hangs, or its limit is too short, and the limit is frozen with the
-  manifest.
+  the check hangs, or its limit is too short. If it does not hang, ask the user
+  whether to raise the limit, and to what: the limit is theirs. Only after they
+  agree, run the command the message prints, then `resume` the same run:
+  `helper orchestration raise-time-limit --check <check-id> --timeout-ms <n> --reason "<why>"`.
 - Any of them may carry `treeChanges`: files that changed since the last batch
   went out, as described in
   [/review-pr](./review-pr.md#4-execute-returned-actions). Settle each one before

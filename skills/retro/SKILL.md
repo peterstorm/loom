@@ -22,7 +22,8 @@ bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" helper retro-facts [--wave <N>]
 
 It prints, per Wave, the gate runs, reopenings, plan edits (added and withdrawn Tasks included), legacy Forward Fixes, retries, escalations, remediations,
 Finding counts and the Tasks with friction and their failure kinds, the reservation reclaims with the reason each
-recorded (ADR-0123), plus which Waves crossed a retro threshold.
+recorded (ADR-0123), plus which Waves crossed a retro threshold. For the run it lists each raised time limit of a Wave
+check (`timeLimitRaises`, ADR-0200): the manifest's limit was too short, so propose a better one for the manifest.
 After `complete-orchestration` the live graph is gone; pass `--graph <archived completed_task_graph-*.json>`.
 
 Then read the **why** behind each fact, and only then:

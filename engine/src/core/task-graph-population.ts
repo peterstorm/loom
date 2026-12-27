@@ -759,6 +759,7 @@ export function populateTaskGraph(
   ));
   const {
     completion_check_passes: _staleCompletionCheckPasses,
+    completion_time_limits: _staleCompletionTimeLimits,
     active_wave_completion_suite: _staleCompletionSuite,
     active_wave_gate: _staleActiveWaveGate,
     wave_review_epoch: _staleWaveReviewEpoch,

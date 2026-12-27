@@ -61,6 +61,7 @@ const LOGS = [
   ["forward_fix_withdrawals", "forward_fix_withdrawals[0] must be an object"],
   ["wave_gate_history", "wave_gate_history[0]: wave_gate_history entry must be an object"],
   ["wave_reopening_history", "wave_reopening_history[0] must be an object"],
+  ["completion_time_limits", "completion_time_limits[0]: must have exactly checkId, from, to, reason"],
 ] as const;
 
 describe("the TaskGraph's append-only logs", () => {

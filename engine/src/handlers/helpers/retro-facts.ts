@@ -70,6 +70,7 @@ export function createRetroFactsHandler(write: (text: string) => void = toStdout
       graph: path,
       wave: digest,
       engineRevisionAdoptions: facts.engineRevisionAdoptions,
+      timeLimitRaises: facts.timeLimitRaises,
       suggestion: suggestions.find((entry) => entry.wave === wave) ?? null,
     }, null, 2)}\n`);
     return { kind: "passthrough" };

@@ -59,7 +59,7 @@ Two persistence domains carry all authority:
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 27 files |
-| `engine/` | The engine: about 790 src files / 210k lines TS; `engine/tests/` holds about 1200 TS files / 326k lines (fixtures and helpers included) | — |
+| `engine/` | The engine: about 880 src files / 210k lines TS; `engine/tests/` holds about 1330 TS files / 326k lines (fixtures and helpers included) | — |
 | `pi/` | Pi adapter: about 63 modules / 18k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
@@ -570,7 +570,8 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   receipt reuse, workspace binding, and replay are uniform for every check. A check whose
   operator declared `unaffectedBy` is answered from its last clean pass while nothing else
   changed (ADR-0194). A check stopped at its time limit decided nothing: the gate blocks and
-  a resume runs the suite again in the same run (ADR-0200).
+  a resume runs the suite again in the same run (ADR-0200). The operator can raise the limit of one
+  check for the rest of the run (`orchestration raise-time-limit`); the manifest stays as frozen.
 - **Population refuses unprovable rosters (#202, Cause 3a).** Graph invariants that used
   to surface only at settlement or a Wave Gate are checked at population: a Task owing
   red-then-green whose file list holds no file the frozen classification calls a test
@@ -1679,6 +1680,7 @@ cli-flag-token.ts — the value-is-a-flag rule every engine CLI grammar shares �
 code-pattern-expanders.ts — the patterns a program's own calls expand (`glob.glob`, `globSync`, `Dir[…]`), which the subagent guard judges as globbed words (loom#418, ADR-0147) ·
 compiler-diagnostic-policy.ts — what compiler diagnostics mean to the gate ·
 completion-check-passes.ts — which completion checks a suite may answer from an earlier run's pass (ADR-0194) ·
+completion-time-limits.ts / raise-time-limit.ts — the raised time limits of a run's Wave checks: the field's parser, the limit in force, and the operator's raise (ADR-0200) ·
 completion-suite.ts — pure completion-suite kernel (frozen checks, digest, receipts) ·
 context-packet-decoder.ts — which decoder reads a stored packet, named and never guessed ·
 context-packet-projection.ts — read-model projection of a packet's sections (expected identity supplied by delivery) ·
@@ -1933,7 +1935,7 @@ pinning-test-scan (the repository's tests that reference each declared file), re
 
 **handlers/helpers/** — the façades: orchestration (status/brief/inspect/start/resume/
 restart/… plus the audited mutations add-task, withdraw-task, add-dependency,
-rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revision, adopt-engine-run-tests, adopt-red-window-waivers, refresh-skeletons, answer-report, hand-report), programs/ (37
+rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revision, adopt-engine-run-tests, raise-time-limit, adopt-red-window-waivers, refresh-skeletons, answer-report, hand-report), programs/ (37
 per-program drivers), security-audit, populate-task-graph, wave-gate-observers,
 complete-orchestration, accept-plan-design-review, mutation-check,
 store-*-findings, validate-task-graph, decompose-admission, population-authority, write-verification-manifest, run-tests, report-problem,

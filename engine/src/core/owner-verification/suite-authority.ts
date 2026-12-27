@@ -23,10 +23,11 @@ const freeze = <const T extends object>(value: T): Readonly<T> => Object.freeze(
 
 /**
  * The completion suite the graph's active Wave owes at `workspaceDigest`:
- * the graph's frozen manifest, its active registration, and the owner check
- * exactly when the graph carries the `owner_obligations` stamp. The graph is a
- * `ManifestedTaskGraph`, so its manifest is proven before this is reached;
- * refused only when the graph has no active Wave Gate registration.
+ * the graph's frozen manifest under the time limits the operator raised, its
+ * active registration, and the owner check exactly when the graph carries the
+ * `owner_obligations` stamp. The graph is a `ManifestedTaskGraph`, so its
+ * manifest is proven before this is reached; refused only when the graph has no
+ * active Wave Gate registration.
  */
 export function authorizeGraphCompletionSuite(
   graph: ManifestedTaskGraph,
@@ -47,5 +48,6 @@ export function authorizeGraphCompletionSuite(
     active,
     workspaceDigest,
     ownerCheckAuthorityOf(waveOwnerDuty(graph, active.wave)),
+    graph.completion_time_limits ?? [],
   );
 }

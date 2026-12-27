@@ -30,7 +30,7 @@ import { retroRecordEntry } from "../../src/core/retro-record";
 import type { RetroRecord, RetroScope, Task, TaskGraph, TaskReopeningAudit } from "../../src/types";
 import { implementationEscalatedTaskFields } from "../fixtures/implementation-escalation";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
-import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
+import { i6RunnerManifest, operatorManifest } from "../fixtures/i6-runner-manifest";
 import { retireReopenedWaveReview, supersedeAbandonedWaveGateReview } from "../../src/core/wave-gate-registration";
 import { activeWaveGateFixture, completedWaveGateFixture, protectedGraphFixture } from "../fixtures/task-lifecycle";
 
@@ -98,6 +98,15 @@ describe("retroFacts", () => {
       },
     });
     expect(retroFacts(pinned).engineRevisionAdoptions).toBe(2);
+  });
+
+  it("lists the raised time limits of the run's checks, and none for a run without a raise", () => {
+    expect(retroFacts(graph()).timeLimitRaises).toEqual([]);
+    const raises = [{ checkId: "project:test", from: 1_000, to: 2_000, reason: "a passing suite takes 1.5 s" }];
+    const verification_manifest = operatorManifest({ schemaVersion: 2, checks: [
+      { id: "project:test", scope: "wave", executable: "npm", args: ["test"], cwd: ".", timeoutMs: 1_000, report: { kind: "not-required" } },
+    ] });
+    expect(retroFacts(graph({ verification_manifest, completion_time_limits: raises })).timeLimitRaises).toEqual(raises);
   });
 
   it("counts an abandoned run once across the audits that name it, retired runs, withdrawals, and leaves Distill Tasks out", () => {
@@ -308,7 +317,7 @@ describe("waveRetroTriggers", () => {
   });
 
   it("joins an engine move to the active Wave's suggestion", () => {
-    const suggestions = retroSuggestions({ waves: [quiet(1, "completed"), quiet(2)], engineRevisionAdoptions: 1 });
+    const suggestions = retroSuggestions({ waves: [quiet(1, "completed"), quiet(2)], engineRevisionAdoptions: 1, timeLimitRaises: [] });
     expect(suggestions).toEqual([{ wave: 2, triggers: [{ kind: "engine-changed", adoptions: 1 }] }]);
     expect(describeRetroTrigger(suggestions[0]!.triggers[0])).toBe("the engine revision moved 1 time under the run");
   });
@@ -317,7 +326,7 @@ describe("waveRetroTriggers", () => {
     const escalated = (wave: number, progress: WaveFriction["progress"]): WaveFriction => ({
       ...quiet(wave, progress), escalations: 1, tasks: [{ ...retroFacts(graph()).waves[1]!.tasks[0]!, wave }],
     });
-    const facts = { waves: [escalated(1, "completed"), escalated(2, "completed"), escalated(3, "active")], engineRevisionAdoptions: 0 };
+    const facts = { waves: [escalated(1, "completed"), escalated(2, "completed"), escalated(3, "active")], engineRevisionAdoptions: 0, timeLimitRaises: [] };
     expect(retroSuggestions(facts).map(({ wave }) => wave)).toEqual([1, 2, 3]);
     expect(freshRetroSuggestions(facts, undefined).map(({ wave }) => wave)).toEqual([2, 3]);
     expect(freshRetroSuggestions(facts, [waveRetro(1)]).map(({ wave }) => wave)).toEqual([2, 3]);

@@ -205,6 +205,7 @@ import {
   isProtectedVerificationPath,
   parseAcceptedWaveCompletionReceipt,
   type AcceptedWaveCompletionReceipt,
+  type AuthorizedWaveCompletionSuite,
 } from "./core/completion-suite";
 import {
   canonicalArtifactBaselineDigest,
@@ -227,6 +228,7 @@ import {
   authorizeWaveCompletionSuite,
   parseFrozenVerificationManifest,
   type FrozenVerificationManifest,
+  type VerificationManifestResult,
 } from "./core/verification-manifest";
 import { parseWaveReviewerProtocolDescriptor } from "./core/reviewer-contract";
 import { parseTestEvidenceField } from "./core/test-evidence-authority";
@@ -244,9 +246,9 @@ import {
   ownerCheckAuthorityOf,
   parseOwnerObligations,
   waveOwnerDuty,
-  type OwnerCheckAuthority,
 } from "./core/owner-verification/obligations";
 import { parseCompletionCheckPasses } from "./core/completion-check-passes";
+import { parseCompletionTimeLimitRaise, type CompletionTimeLimitRaise } from "./core/completion-time-limits";
 import { aliasClassClashes, aliasCollisions, parseContractId, parseIdentifier } from "./core/skeleton/bindings";
 import { skeletonLanguageOf } from "./core/skeleton/language";
 import type {
@@ -3922,18 +3924,26 @@ function parseEngineRevisionField(raw: unknown): ParseResult<EngineRevisionPin |
   }));
 }
 
+/** The frozen Verification Manifest, what is parsed against it, and the engine revision pin. */
+type FrozenVerificationFields = Pick<TaskGraph, "verification_manifest" | "completion_time_limits" | "test_evidence" | "engine_revision">;
+
 /**
  * What a graph froze before its Tasks are proven: the Verification Manifest,
- * the test-evidence mode bound to it (loom#198; parsed against the manifest it
- * names, so a graph never loads a mode its own manifest cannot run), and the
+ * the raises of its checks' time limits (ADR-0200) and the test-evidence mode
+ * bound to it (loom#198), both parsed against that manifest, so a graph never
+ * loads a raise of a check it does not have or a mode it cannot run, and the
  * Acceptance Contracts' shape.
  */
 function parseFrozenVerificationFields(obj: Record<string, unknown>): ParseResult<Readonly<{
-  fields: Pick<TaskGraph, "verification_manifest" | "test_evidence" | "engine_revision">;
+  fields: FrozenVerificationFields;
   contractShapes: readonly AcceptanceContract[] | undefined;
 }>> {
   const verificationManifest = parseVerificationManifestField(obj.verification_manifest);
   if (!verificationManifest.ok) return verificationManifest;
+  const checks = verificationManifest.value?.projectChecks ?? [];
+  const timeLimits = parseOptionalLog<CompletionTimeLimitRaise>(obj.completion_time_limits, "completion_time_limits",
+    (entry, label, earlier) => labelled(label, parseCompletionTimeLimitRaise(entry, checks, earlier)));
+  if (!timeLimits.ok) return timeLimits;
   const testEvidence = parseTestEvidenceField(obj.test_evidence, verificationManifest.value);
   if (!testEvidence.ok) return testEvidence;
   const engineRevision = parseEngineRevisionField(obj.engine_revision);
@@ -3943,6 +3953,7 @@ function parseFrozenVerificationFields(obj: Record<string, unknown>): ParseResul
   return parseOk({
     fields: {
       ...present("verification_manifest", verificationManifest.value),
+      ...present("completion_time_limits", timeLimits.value),
       ...present("test_evidence", testEvidence.value),
       ...present("engine_revision", engineRevision.value),
     },
@@ -3954,13 +3965,13 @@ function parseFrozenVerificationFields(obj: Record<string, unknown>): ParseResul
  *  name the Tasks whose stubs owe nothing (`owesInWave`). */
 type OwnerStampedGraph = Pick<TaskGraph, "tasks" | "owner_obligations" | "acceptance_contracts">;
 
+/** What the suite of the active Wave is authorized from beside its registration: the manifest and the raised time limits. */
+type SuiteVerificationFields = Pick<TaskGraph, "verification_manifest" | "completion_time_limits">;
+
 function completionRosterConflict(
   receipt: AcceptedWaveCompletionReceipt,
-  manifest: FrozenVerificationManifest,
-  active: ActiveWaveGateRegistration,
-  owner: OwnerCheckAuthority | null,
+  authorized: VerificationManifestResult<AuthorizedWaveCompletionSuite>,
 ): string | null {
-  const authorized = authorizeWaveCompletionSuite(manifest, active, receipt.workspaceDigest, owner);
   if (!authorized.ok) {
     return `active_wave_completion_suite authority cannot be reconstructed: ${authorized.error.errors.join("; ")}`;
   }
@@ -3977,7 +3988,7 @@ function completionRosterConflict(
 function parseActiveWaveCompletionSuiteField(
   raw: unknown,
   activeWaveGate: ActiveWaveGateRegistration | undefined,
-  verificationManifest: FrozenVerificationManifest | undefined,
+  verification: SuiteVerificationFields,
   stamped: OwnerStampedGraph,
 ): ParseResult<AcceptedWaveCompletionReceipt | undefined> {
   if (raw === undefined) return parseOk(undefined);
@@ -3998,6 +4009,7 @@ function parseActiveWaveCompletionSuiteField(
   if (mismatches.length > 0) {
     return parseErr(`active_wave_completion_suite must match active_wave_gate: ${mismatches.join(", ")}`);
   }
+  const { verification_manifest: verificationManifest, completion_time_limits: raises = [] } = verification;
   if (verificationManifest === undefined) {
     return parseErr("active_wave_completion_suite requires verification_manifest authority");
   }
@@ -4007,13 +4019,14 @@ function parseActiveWaveCompletionSuiteField(
   // The owner check joins the roster exactly as the gate authorized it: from the
   // graph's own stamp, for the active Wave (AD-1).
   const owner = ownerCheckAuthorityOf(waveOwnerDuty(stamped, activeWaveGate.wave));
-  const rosterConflict = completionRosterConflict(receipt, verificationManifest, activeWaveGate, owner);
+  const authorized = authorizeWaveCompletionSuite(verificationManifest, activeWaveGate, receipt.workspaceDigest, owner, raises);
+  const rosterConflict = completionRosterConflict(receipt, authorized);
   return rosterConflict === null ? parseOk(receipt) : parseErr(rosterConflict);
 }
 
 function parseTaskGraphAuthorityFields(
   obj: Record<string, unknown>,
-  verificationManifest: FrozenVerificationManifest | undefined,
+  verification: SuiteVerificationFields,
   stamped: OwnerStampedGraph,
 ): ParseResult<TaskGraphAuthority> {
   const registrations = parseWaveGateRegistrations(obj);
@@ -4036,7 +4049,7 @@ function parseTaskGraphAuthorityFields(
   const activeWaveCompletionSuite = parseActiveWaveCompletionSuiteField(
     obj.active_wave_completion_suite,
     activeWaveGate,
-    verificationManifest,
+    verification,
     stamped,
   );
   if (!activeWaveCompletionSuite.ok) return parseErr(activeWaveCompletionSuite.error);
@@ -4805,7 +4818,7 @@ const STORED_TASK_GRAPH_FIELDS: ReadonlySet<string> = new Set(Object.keys({
   verification_manifest: true, test_evidence: true, engine_revision: true, wave_plan_edits: true,
   retro_records: true, advisory_dispositions: true, problem_reports: true, problem_report_answers: true,
   problem_report_handovers: true,
-  completion_check_passes: true,
+  completion_check_passes: true, completion_time_limits: true,
   active_wave_completion_suite: true, active_wave_gate: true,
   wave_gate_history: true, wave_reopening_history: true, task_reopening_history: true, reopening_rescope_history: true,
   forward_fix_history: true,
@@ -4899,7 +4912,7 @@ export function parseTaskGraph(raw: unknown): ParseResult<ParsedTaskGraph> {
   if (!obligations.ok) return obligations;
   const skeletons = parseTaskGraphSkeletonFields(raw, obligations.value.acceptance_contracts, tasks.value.tasks);
   if (!skeletons.ok) return skeletons;
-  const authority = parseTaskGraphAuthorityFields(raw, manifest, { tasks: tasks.value.tasks, ...obligations.value });
+  const authority = parseTaskGraphAuthorityFields(raw, verification, { tasks: tasks.value.tasks, ...obligations.value });
   if (!authority.ok) return authority;
   const history = parseTaskGraphLinkedHistory(raw, authority.value, tasks.value.tasks, manifest);
   if (!history.ok) return history;
@@ -4923,7 +4936,7 @@ export function parseTaskGraph(raw: unknown): ParseResult<ParsedTaskGraph> {
 
 /** The TaskGraph fields the section parsers install, each from its parsed value. */
 type InstalledTaskGraphFields = TaskGraphDocuments & Pick<ParsedTaskGraph, "tasks" | "spec_trace_version" | "executing_tasks"> &
-  TaskGraphGating & Pick<TaskGraph, "verification_manifest" | "test_evidence" | "engine_revision"> & TaskGraphAuthority &
+  TaskGraphGating & FrozenVerificationFields & TaskGraphAuthority &
   TaskGraphHistory & Pick<TaskGraph, "acceptance_contracts" | "owner_obligations"> & TaskGraphSkeletons;
 
 /**

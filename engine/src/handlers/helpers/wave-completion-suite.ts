@@ -638,10 +638,17 @@ function withoutActiveReceipt(graph: TaskGraph): TaskGraph {
   return withoutReceipt;
 }
 
-/** Whether the State File still holds the gate and the manifest the suite was run under. */
+/**
+ * Whether the State File still holds the gate, the manifest and the time limits
+ * the suite was run under. A limit raised while the suite ran leaves its result
+ * without authority, so a resume runs it again (ADR-0200).
+ */
 const holdsSuiteAuthority = (locked: TaskGraph, graph: TaskGraph): boolean =>
   canonicalStructuralEquals(locked.active_wave_gate, graph.active_wave_gate) &&
-  canonicalStructuralEquals(locked.verification_manifest, graph.verification_manifest);
+  canonicalStructuralEquals(locked.verification_manifest, graph.verification_manifest) &&
+  canonicalStructuralEquals(locked.completion_time_limits, graph.completion_time_limits);
+
+const SUITE_AUTHORITY_CHANGED = "protected Wave registration, verification manifest or time limits changed";
 
 async function clearStaleReceipt(
   manager: StateManager,
@@ -650,7 +657,7 @@ async function clearStaleReceipt(
   const expectedReceipt = graph.active_wave_completion_suite;
   await manager.update((locked) => {
     if (!holdsSuiteAuthority(locked, graph)) {
-      throw new Error("protected Wave registration or verification manifest changed before stale receipt clearing");
+      throw new Error(`${SUITE_AUTHORITY_CHANGED} before stale receipt clearing`);
     }
     if (locked.active_wave_completion_suite === undefined) return locked;
     if (!canonicalStructuralEquals(locked.active_wave_completion_suite, expectedReceipt)) {
@@ -681,7 +688,7 @@ async function recordPasses({ manager, graph }: SuiteContext, passes: readonly C
   if (canonicalStructuralEquals(startedFrom, passes)) return null;
   try {
     await manager.update((locked) => {
-      if (!holdsSuiteAuthority(locked, graph)) throw new Error("protected Wave registration or verification manifest changed meanwhile");
+      if (!holdsSuiteAuthority(locked, graph)) throw new Error(`${SUITE_AUTHORITY_CHANGED} meanwhile`);
       const { completion_check_passes: recorded = [], ...others } = locked;
       if (!canonicalStructuralEquals(recorded, startedFrom)) throw new Error("another suite recorded passes meanwhile");
       return passes.length === 0 ? others : { ...others, completion_check_passes: passes };
@@ -906,7 +913,7 @@ async function installAcceptedReceipt(
   const expectedContracts = graph.acceptance_contracts;
   await manager.update((locked) => {
     if (!holdsSuiteAuthority(locked, graph)) {
-      throw new Error("protected Wave registration or verification manifest changed before receipt installation");
+      throw new Error(`${SUITE_AUTHORITY_CHANGED} before receipt installation`);
     }
     if (!canonicalStructuralEquals(locked.acceptance_contracts, expectedContracts)) {
       throw new Error("protected acceptance contracts changed before receipt installation");
