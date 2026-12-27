@@ -142,8 +142,8 @@ by hand, after every Task has settled.
   caller that hands it a record still reads none.
 - **One read, scoped by what the roster removes** (`removalReadScope`, `utils/removal-scan.ts`). A roster that
   removes nothing reads nothing. Named removals read their families. Any file removal reads every repository text
-  file, Git's tracked and untracked files or a bounded walk outside Git, through the listing and guarded read the
-  pinning scan already shares. A file whose first 8000 bytes hold a NUL is binary and is skipped, whatever its size,
+  file, Git's tracked and untracked files or a bounded walk outside Git, through the one
+  observation admission makes for the pinning tests too (`observeRepository`, loom#349). A file whose first 8000 bytes hold a NUL is binary and is skipped, whatever its size,
   so a large image never makes admission unavailable. A text file over 4 MiB, a non-regular file or a symlink out of
   the repository still makes admission unavailable, never reading as referencing nothing. The read is a value
   (`RemovalSources`) that carries the scope it covers.

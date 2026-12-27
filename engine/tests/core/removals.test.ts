@@ -7,6 +7,7 @@ import {
   readScopeCovers,
   readScopeWith,
   referenceFamilyOf,
+  removalNeed,
   removalProblems,
   removalReadScope,
   renderRemovalProblem,
@@ -420,6 +421,13 @@ describe("removalReadScope", () => {
     expect(readScopeCovers(both, ecmascript)).toBe(true);
     expect(readScopeCovers(ecmascript, both)).toBe(false);
     expect(readScopeCovers(both, every)).toBe(false);
+  });
+
+  it("needs of the repository the text of each file it names, and nothing when it names none", () => {
+    const need = removalNeed({ kind: "families", families: new Set(["ecmascript"]) });
+    expect(need.kind === "files" && { reads: ["src/a.ts", "src/A.java", ".claude/state/a.ts"].filter(need.reads), presence: need.presence })
+      .toEqual({ reads: ["src/a.ts"], presence: [] });
+    expect(removalNeed({ kind: "families", families: new Set() })).toEqual({ kind: "nothing" });
   });
 });
 

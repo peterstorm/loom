@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   admitDecomposition,
@@ -19,6 +19,7 @@ import { productionModelBindingDeps } from "../../../src/handlers/helpers/valida
 import { decomposeReplyOf } from "../../../src/core/decompose-capture";
 import type { JsonValue } from "../../../src/core/review-packet";
 import { DEFAULT_TEST_FILE_SUFFIXES } from "../../../src/core/test-file-classification";
+import { repositoryDisk, type RepositoryDisk } from "../../../src/utils/repository-files";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { MISSING_DEPENDS_ON, NO_OBLIGATIONS, singleTaskPayload } from "../../fixtures/decompose-capture";
 
@@ -212,7 +213,7 @@ describe("admitDecomposition", () => {
     const removing = { depends_on: [], removed_symbols: [{ symbol: "hysteresis", path: "src/t1.ts", waivers: [] }] };
     expect(admit(singleTaskPayload(plan, removing), authority)).toEqual({
       kind: "unavailable",
-      cause: "reading the files a declared removal or reshape can break failed: file src/generated.ts is larger than 4194304 bytes and cannot be scanned",
+      cause: "the repository cannot be read for the files that reference what the plan changes: file src/generated.ts is larger than 4194304 bytes and cannot be scanned",
     });
   });
 
@@ -242,8 +243,139 @@ describe("admitDecomposition", () => {
     const { plan, authority } = repository(MODEL_FREE, { "tests/huge.test.ts": "x".repeat(4 * 1024 * 1024 + 1) });
     expect(admit(singleTaskPayload(plan), authority)).toEqual({
       kind: "unavailable",
-      cause: "pinning-test scan failed: test file tests/huge.test.ts is larger than 4194304 bytes and cannot be scanned",
+      cause: "the repository cannot be read for the files that reference what the plan changes: file tests/huge.test.ts is larger than 4194304 bytes and cannot be scanned",
     });
+  });
+});
+
+/**
+ * What admission decided over one tree before its scans became one repository
+ * observation (loom#349): the expected refusals were recorded with two scans,
+ * so they hold the one observation to the same decisions.
+ */
+describe("the decisions over an unchanging tree", () => {
+  type TaskFields = Readonly<Record<string, JsonValue>>;
+
+  /** The refusals of a roster, each up to its remedy: the Task, what it declares and the files that reference it. */
+  const headlines = (payload: JsonValue, authority: AdmissionAuthority): readonly string[] | string => {
+    const admission = admit(payload, authority);
+    if (admission.kind === "unavailable") return admission.kind;
+    return admission.kind === "refused" ? admission.defects.map((defect) => defect.split(/: the Task |; |\. Add each/u)[0]) : [];
+  };
+
+  const REMOVES_FLAG = { removed_symbols: [{ symbol: "flag", path: "src/flag.ts", waivers: [] }] };
+
+  /** Tests that pin through an alias, a spelled path, a symlink and an ignored file, beside files with no text and files that describe a run. */
+  function mixedRepository() {
+    const { root, plan, authority } = repository(MODEL_FREE, {
+      ".gitignore": "generated/\n",
+      "tsconfig.json": "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } } }\n",
+      "src/flag.ts": "export const flag = 1;\n",
+      "lib/flag.ts": "export const other = 2;\n",
+      "src/user.ts": "import { flag } from \"@/flag\";\nexport const user = flag;\n",
+      "tests/flag.test.ts": "import { flag } from \"@/flag\";\nflag;\n",
+      "tests/binary.test.ts": "\0 src/flag.ts flag\n",
+      "tests/gone.test.ts": "readFileSync(\"src/flag.ts\"); flag;\n",
+      "shared/pin.txt": "src/flag.ts\n",
+      "generated/out.ts": "export const out = 1;\n",
+      "tests/out.test.ts": "readFileSync(\"generated/out.ts\");\n",
+      ".claude/state/probe.test.ts": "readFileSync(\"src/flag.ts\"); flag;\n",
+      "docs/notes.md": "src/flag.ts holds the flag\n",
+    });
+    symlinkSync("../shared/pin.txt", join(root, "tests/linked.test.ts"));
+    execFileSync("git", ["add", "tests"], { cwd: root });
+    unlinkSync(join(root, "tests/gone.test.ts"));
+    return { root, plan, authority };
+  }
+
+  const PINS = ".claude/state/probe.test.ts, tests/flag.test.ts, tests/linked.test.ts";
+
+  it.each<{ roster: string; fields: TaskFields; refusals: readonly string[] }>([
+    { roster: "changes files, one of them ignored by Git", fields: { file_list: ["src/flag.ts", "generated/out.ts", "src/new.ts"] }, refusals: [
+      `Task T1 declares 'src/flag.ts', which ${PINS} reference, but no such test is in T1's file_list or in an earlier Wave's Task`,
+      "Task T1 declares 'generated/out.ts', which tests/out.test.ts references, but no such test is in T1's file_list or in an earlier Wave's Task",
+    ] },
+    { roster: "removes a symbol", fields: { file_list: ["src/flag.ts"], ...REMOVES_FLAG }, refusals: [
+      `Task T1 declares 'src/flag.ts', which ${PINS} reference, but no such test is in T1's file_list or in an earlier Wave's Task`,
+      "Task T1 removes 'flag' from 'src/flag.ts', but src/user.ts, tests/flag.test.ts, tests/linked.test.ts spell it and are in no file_list of T1 or a Task it depends on",
+    ] },
+    { roster: "deletes a file", fields: { file_list: ["src/flag.ts", "tests/flag.test.ts"], deleted_files: ["src/flag.ts"] }, refusals: [
+      "Task T1 deletes 'src/flag.ts', but docs/notes.md, shared/pin.txt, src/user.ts, tests/linked.test.ts reference it and are in no file_list of T1 or a pending Task it depends on, and deleted by no Task of Wave 1 or earlier",
+    ] },
+    { roster: "reshapes a function", fields: { file_list: ["src/flag.ts", "tests/flag.test.ts"], reshaped_types: [{ function: "flag", path: "src/flag.ts", waivers: [] }] }, refusals: [
+      "Task T1 changes how to call 'flag' in 'src/flag.ts', and these files, in neither T1's file_list nor the deleted_files of a Task of Wave 1 or earlier, may call it the old way: src/user.ts, tests/linked.test.ts",
+    ] },
+    { roster: "holds everything its change reaches", fields: { file_list: ["src/flag.ts", "src/user.ts", "tests/flag.test.ts", "tests/linked.test.ts"], ...REMOVES_FLAG }, refusals: [] },
+  ])("a roster that $roster", ({ fields, refusals }) => {
+    const { plan, authority } = mixedRepository();
+    expect(headlines(singleTaskPayload(plan, { depends_on: [], ...fields }), authority)).toEqual(refusals);
+  });
+
+  const HUGE = "x".repeat(4 * 1024 * 1024 + 1);
+  const ONLY_A_TEST = { file_list: ["tests/helper.test.ts"] };
+  const REMOVES_FROM_A_TEST = { ...ONLY_A_TEST, removed_symbols: [{ symbol: "helper", path: "tests/helper.test.ts", waivers: [] }] };
+
+  it.each<{ roster: string; unread: string; fields: TaskFields; decision: readonly string[] | "unavailable" }>([
+    { roster: "changes a source file", unread: "tests/huge.test.ts", fields: { file_list: ["src/t1.ts"] }, decision: "unavailable" },
+    { roster: "changes a source file", unread: "tsconfig.json", fields: { file_list: ["src/t1.ts"] }, decision: "unavailable" },
+    { roster: "changes a source file", unread: "src/huge.ts", fields: { file_list: ["src/t1.ts"] }, decision: [] },
+    { roster: "changes only a test", unread: "tests/huge.test.ts", fields: ONLY_A_TEST, decision: [] },
+    { roster: "removes a symbol from a test", unread: "tests/huge.test.ts", fields: REMOVES_FROM_A_TEST, decision: "unavailable" },
+    { roster: "removes a symbol from a test", unread: "tsconfig.json", fields: REMOVES_FROM_A_TEST, decision: [] },
+    { roster: "deletes a test", unread: "docs/huge.md", fields: { ...ONLY_A_TEST, deleted_files: ["tests/helper.test.ts"] }, decision: "unavailable" },
+  ])("a roster that $roster beside $unread, which is too large to read", ({ unread, fields, decision }) => {
+    const { plan, authority } = repository(MODEL_FREE, { "tests/helper.test.ts": "export const helper = 1;\n", [unread]: HUGE });
+    expect(headlines(singleTaskPayload(plan, { depends_on: [], ...fields }), authority)).toEqual(decision);
+  });
+});
+
+describe("one repository observation per admission (loom#349)", () => {
+  /** The production disk, recording each question and running `after` once it is answered. */
+  function watched(after: (question: string) => void = () => {}) {
+    const asked: string[] = [];
+    const noting = <T,>(question: string, answer: T): T => {
+      asked.push(question);
+      after(question);
+      return answer;
+    };
+    const disk: RepositoryDisk = {
+      list: (root) => noting("list", repositoryDisk.list(root)),
+      read: (root, path) => noting(`read ${path}`, repositoryDisk.read(root, path)),
+      exists: (root, path) => noting(`exists ${path}`, repositoryDisk.exists(root, path)),
+    };
+    return { asked, disk };
+  }
+
+  const TREE = {
+    "src/t1.ts": "export function hysteresis(): number { return 3; }\n",
+    "tests/t1.test.ts": "import { hysteresis } from \"../src/t1\";\nhysteresis();\n",
+  };
+  const removing = (plan: string) => decomposeReplyOf(singleTaskPayload(plan, {
+    depends_on: [], removed_symbols: [{ symbol: "hysteresis", path: "src/t1.ts", waivers: [] }],
+  }));
+
+  it("lists once and reads a test both rules judge once", () => {
+    const { plan, authority } = repository(MODEL_FREE, { ...TREE, "tsconfig.json": "{}\n", "docs/notes.md": "hysteresis\n" });
+    const { asked, disk } = watched();
+    expect(admitDecomposition(removing(plan), authority, disk)).toMatchObject({ kind: "refused", defects: { length: 2 } });
+    expect(asked[0]).toBe("list");
+    expect([...asked].sort()).toEqual(["list", "read src/t1.ts", "read tests/t1.test.ts", "read tsconfig.json"]);
+  });
+
+  // With a scan for each rule, a test written after the pinning scan was a caller of the removal that pinned nothing.
+  it.each([
+    { change: "gains a test that names the file", mutate: (root: string) => writeFileSync(join(root, "tests/late.test.ts"), TREE["tests/t1.test.ts"]) },
+    { change: "loses the test and the file", mutate: (root: string) => { for (const path of Object.keys(TREE)) rmSync(join(root, path), { force: true }); } },
+  ])("decides every rule over the tree as it was read, when the tree $change once it was", ({ mutate }) => {
+    const { root, plan, authority } = repository(MODEL_FREE, TREE);
+    const unchanged = admitDecomposition(removing(plan), authority);
+    const { asked, disk } = watched(() => {
+      if (asked.filter((question) => question.startsWith("read ")).length === Object.keys(TREE).length) mutate(root);
+    });
+
+    expect(admitDecomposition(removing(plan), authority, disk)).toEqual(unchanged);
+    expect(unchanged).toMatchObject({ kind: "refused", defects: { length: 2 } });
+    expect(admitDecomposition(removing(plan), authority)).not.toEqual(unchanged);
   });
 });
 

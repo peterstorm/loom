@@ -1183,18 +1183,19 @@ input. Proven non-empty lists (`nonEmptyOf`) replace every `as NonEmpty` cast.
 **Decompose Admission (ADR-0129, ADR-0133, ADR-0134, loom#328, loom#300, loom#346, loom#340).** The decompose payload is admitted
 where it is produced: the decompose agent's stop (Claude `advance-phase` → `decompose-capture-stop`;
 Pi `applyDecomposePiResult`) runs `admitDecomposition` and records the outcome as the TaskGraph's
-`decompose_capture`. Admission parses the reply once, observes the run's recorded plan and the
-pinning scan in the shell, and decides in the pure `decompose-admission.ts`. Every field of every
+`decompose_capture`. Admission parses the reply once, observes in the shell the run's recorded plan and,
+once for all its rules, the repository (`observeRepository`: one listing, each file read at most once, loom#349), and
+decides in the pure `decompose-admission.ts`. Every field of every
 Task is required and no other is admitted (`DECOMPOSE_TASK_FIELDS`); a verification waiver must
 agree with each path's class; every plan `AD-N` needs its ADR Task and every pipeline node its Task
 (`plan-obligations.ts`); each declared file a test references travels with one of those tests or a
-typed waiver (`pinning-tests.ts` over the shell's `pinning-test-scan`). Every Task answers
+typed waiver (`pinning-tests.ts`). Every Task answers
 `deleted_files`, the declared paths it removes from the repository (`declared-deletions.ts`, ADR-0134), and `may_change_files`, the declared paths it may rightly leave unchanged, never all of them (`may-change-files.ts`, ADR-0174). Every
 Removal (a symbol or string literal in `removed_symbols`, or a Declared Deletion) holds every file that references
 it, in its own `file_list`, a pending dependency's (one that already ran answers nothing, ADR-0145), or declared deleted by a Task of its Wave or an earlier one; a named removal may waive a reference with a reason,
-a deleted file may not (`removals.ts` over `removal-scan`, ADR-0133, ADR-0143). Every type or function a Task reshapes (`reshaped_types`: a type's new case, constructor component or required member, or a function whose callers must change) holds
+a deleted file may not (`removals.ts`, ADR-0133, ADR-0143). Every type or function a Task reshapes (`reshaped_types`: a type's new case, constructor component or required member, or a function whose callers must change) holds
 the files that depend on that shape, or spell that function, in the Task's own `file_list`, declared deleted by a Task of its Wave or an earlier one, or in a typed waiver; a dependency answers nothing
-(`type-reshapes.ts` over the same scan, ADR-0168). Population stores the declaration, and registering the Task's first attempt
+(`type-reshapes.ts` over the same files, ADR-0168). Population stores the declaration, and registering the Task's first attempt
 judges it again over the files earlier Waves wrote (`reshape-start.ts`); its refusal carries the `rescope-task` command that answers it. `rescope-task` and `withdraw-task`
 apply the Removal rule to the graph they would write, refusing only what the edit introduces
 (`plan-edit-removals.ts`). A reply admitted so far, and an `add-task` or `rescope-task` edit, is then asked about its test
@@ -1801,6 +1802,7 @@ red-then-green-wording.ts, the one spelling of red the brief and the feedback sh
 refutation-verifiers.ts — refutation panel verifier authority ·
 remediation-machine.ts — scope authority, exclusions, audit/stage/install lifecycle ·
 removals.ts — a Removal (symbol, string literal, Declared Deletion) travels with every file that references it, or a typed waiver for a named one (loom#346, loom#365, loom#373, ADR-0133, ADR-0143, ADR-0145) ·
+repository-view.ts — what the rules of one judgement need of the repository, united, and the one view they all select from (loom#349) ·
 reopen-scope.ts — the Reopen Scope: what a Task Reopening says the Finding needs (ADR-0093) ·
 reopen-scope-standing.ts — how the scope a reopening granted a Task stands: none, in force, ended by escalation, or unaccounted, by the one rule that pairs each ended grant no widening ended with an escalation of its reopening's lineage, which the State File applies too (ADR-0159, ADR-0189) ·
 reopen-scope-end.ts — a Task without its reopen scope and the Proof it then owes, for a terminal settlement and a widening (ADR-0189) ·
@@ -1946,8 +1948,8 @@ claude-config-dir, emission-environment, find-file, frontmatter, hook-diagnostic
 loom-package-root, model-routing-context, persisted-output, pi-auth-store,
 read-settled-jsonl, read-transcript-with-retry, render-pi-agent, route-endpoint,
 secret-json-file, served-model-probe, strip-namespace, describe-cause, extract-task-id,
-file-absence, runtime-baseline-restore, repository-files (the repository listing and the fail-closed text read the two admission scans share),
-pinning-test-scan (the repository's tests that reference each declared file), removal-scan (the repository files a declared Removal can break: its families' sources, or every text file once a file is deleted, never a binary file, an engine-owned path or an Orchestration Record), declared-deletion-observation (which Declared Deletions are gone, by `lstat` under the absence rule, and a Task's files as settlement and the I6 feedback both judge them, ADR-0134).
+file-absence, runtime-baseline-restore, repository-files (the one repository observation admission's rules share: one listing, each needed file read at most once, fail closed),
+removal-scan (the same observation for a plan edit or a Task's start alone: the repository files a declared Removal can break: its families' sources, or every text file once a file is deleted, never a binary file, an engine-owned path or an Orchestration Record), declared-deletion-observation (which Declared Deletions are gone, by `lstat` under the absence rule, and a Task's files as settlement and the I6 feedback both judge them, ADR-0134).
 
 **handlers/helpers/** — the façades: orchestration (status/brief/inspect/start/resume/
 restart/… plus the audited mutations add-task, withdraw-task, add-dependency,

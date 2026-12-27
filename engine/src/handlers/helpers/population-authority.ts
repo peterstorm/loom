@@ -166,7 +166,7 @@ function prepareVerificationManifest(projectRoot: string): PreparedManifest {
 /** What admission and population observe of the repository, once, before reading a payload. */
 export type PopulationAuthority = Readonly<{
   repositoryRoot: CanonicalGitRootObservation;
-  /** The project root the manifest was read from and the pinning scan reads. */
+  /** The project root the manifest was read from and admission observes the repository below. */
   projectRoot: string;
   manifest: I6EraVerificationManifest;
 }>;

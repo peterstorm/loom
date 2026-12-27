@@ -48,8 +48,8 @@
  * A named declaration is checked too: the defining file must exist and spell
  * the name, so a misspelt symbol is refused instead of scanning for nothing.
  *
- * The shell reads what `removalReadScope` names (`utils/removal-scan.ts`);
- * this module decides everything over the texts it read.
+ * The shell reads what `removalReadScope` names (`removalNeed`); this module
+ * decides everything over the texts it read.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
@@ -60,6 +60,7 @@ import { referenceCorpus, referencesFile, scanFile, type ScannedFile } from "./f
 import { isRecord, isTrimmedText, surplusKeyOf } from "./plain-record";
 import { isOrchestrationRecordPath } from "./orchestration-records";
 import { parseReviewPath } from "./review-path";
+import { NOTHING_NEEDED, type RepositoryNeed } from "./repository-view";
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 
 /** A file that spells a removed name but that the change cannot break, and why. */
@@ -342,12 +343,17 @@ const describesRun = (path: string): boolean => engineOwnedPathClass(path) !== n
 export const isRemovalSource = (scope: RemovalReadScope, path: string): boolean =>
   !describesRun(path) && (scope.kind === "every-text-file" || scope.families.has(referenceFamilyOf(path)));
 
+/** What a read of `scope` needs of the repository: the text of each file the scope names. */
+export const removalNeed = (scope: RemovalReadScope): RepositoryNeed =>
+  (readsNothing(scope) ? NOTHING_NEEDED : { kind: "files", reads: (path) => isRemovalSource(scope, path), presence: [] });
+
 /**
  * The shell's read: the scope it read and every repository text file in it,
  * path → text. That coverage is the contract `removalProblems` relies on: a
  * defining file is always of a family the scope names, so one absent here is
  * absent from the repository. The texts may hold more families than one
- * removal's; the rule keeps only its own.
+ * removal's, and files outside the scope that another rule needed; the rule
+ * keeps only its own.
  */
 export type RemovalSources = Readonly<{ scope: RemovalReadScope; texts: ReadonlyMap<string, string> }>;
 
