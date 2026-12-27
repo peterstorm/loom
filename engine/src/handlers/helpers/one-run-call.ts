@@ -33,18 +33,20 @@ export function abandonedRunRefusal(handle: RunDirHandle): string | null {
 
 const say = (notice: object): void => { process.stderr.write(`${JSON.stringify(notice)}\n`); };
 
+/** Whether the run is known to be abandoned: a marker nobody can read does not tell. */
+function isAbandoned(handle: RunDirHandle): boolean {
+  const abandonment = handle.readAbandonment();
+  return abandonment.ok && abandonment.value !== null;
+}
+
 /**
  * Whether the record is needed after the call, so that the next one does not
  * start a suite beside a command that may still run: one of this call, or one
  * of the call before that `abandon` went past. Nobody works on a run that is
  * abandoned, so the second needs it only when the abandonment failed.
  */
-function isRecordNeeded(handle: RunDirHandle, why: RunCallTake): boolean {
-  if (CALL_END.leftCommands().length > 0) return true;
-  if (commandsCarriedOver(why).length === 0) return false;
-  const abandonment = handle.readAbandonment();
-  return !abandonment.ok || abandonment.value === null;
-}
+const isRecordNeeded = (handle: RunDirHandle, why: RunCallTake): boolean =>
+  CALL_END.leftCommands().length > 0 || (commandsCarriedOver(why).length > 0 && !isAbandoned(handle));
 
 /**
  * What the call owes the run it has. Its record names each command it starts,

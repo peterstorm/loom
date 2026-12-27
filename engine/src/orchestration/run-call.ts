@@ -206,9 +206,9 @@ function claimWithoutRecord(operation: RunCallOperation, observed: RunCallObserv
  * else happens: only a call that took the run from this one replaces it too.
  */
 const replaceRunCall = (runDirectory: string, record: string, next: string): boolean => inDirectory(runDirectory, (directory) => {
-  if (recordText(directory) !== record) return false;
-  writeDirectoryFileAtomicNoFollow(directory, RUN_CALL_FILE, next);
-  return true;
+  const isOurs = recordText(directory) === record;
+  if (isOurs) writeDirectoryFileAtomicNoFollow(directory, RUN_CALL_FILE, next);
+  return isOurs;
 });
 
 /** Remove the record, unless it is no longer this call's. */
