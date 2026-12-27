@@ -20,6 +20,7 @@ import { newWaveGate } from "../../src/core/wave-gate-model";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import type { DeclaredArtifactBaseline } from "../../src/core/artifact-baseline";
 import type { Task, TaskGraph } from "../../src/types";
+import { functionReshape } from "../fixtures/function-reshape";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
 import { MAX_PLAN_EDIT_REASON_LENGTH, taskRescopedEdit, type TaskRescopedEditInput } from "../../src/core/wave-plan-edit";
@@ -740,7 +741,7 @@ describe("rescopeTask: --waive-file answers a start refused for a reshaped type 
   });
 
   it("waives for, keeps and drops a function as it does a type (loom#530)", () => {
-    const charge = { function: "Shape.of", path: "src/shape.ts", waivers: [] };
+    const charge = functionReshape("Shape.of", "src/shape.ts");
     const mixed = graph({}, [task("T2", 1, FILES, { reshaped_types: [kind, charge] })]);
     expect(byId(committed(mixed, waiving("T2", "--waive-file", "src/b.ts")), "T2").reshaped_types?.[1])
       .toEqual({ ...charge, waivers: [{ path: "src/b.ts", reason: "only logs it" }] });

@@ -15,6 +15,7 @@ import { newWaveGate } from "../../../src/core/wave-gate-model";
 import type { Task, TaskGraph } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { engineRunTestEvidence, POPULATION_ADOPTION } from "../../../src/core/test-evidence-authority";
+import { functionReshape } from "../../fixtures/function-reshape";
 import { i6RunnerManifest } from "../../fixtures/i6-runner-manifest";
 import { value } from "../../fixtures/parse-result";
 import { collectingAllBut, collectionUndetermined } from "../../fixtures/test-collection";
@@ -153,7 +154,7 @@ describe("rescope-task shell", () => {
 
   it("says which type and function the Task no longer reshapes when it gives up their file", async () => {
     installState(pendingTask("T1", ["src/t1.ts", "src/t1.test.ts"], {
-      reshaped_types: [{ type: "Kind", path: "src/t1.ts", change: "case", waivers: [] }, { function: "Kind.of", path: "src/t1.ts", waivers: [] }],
+      reshaped_types: [{ type: "Kind", path: "src/t1.ts", change: "case", waivers: [] }, functionReshape("Kind.of", "src/t1.ts")],
     }));
     const said = vi.spyOn(process.stdout, "write").mockReturnValue(true);
     try {

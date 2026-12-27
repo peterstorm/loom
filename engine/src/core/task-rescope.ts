@@ -64,7 +64,7 @@ import { declaredTaskFiles, taskArtifactScope } from "./task-artifact-expectatio
 import { parseTaskId, type TaskId } from "./task-id";
 import { reopenableWave, waveReopeningRefusalMessage } from "./task-revalidation";
 import { renderTaskScopeProblem, taskTestFileProblem } from "./task-scope-rules";
-import { rescopedReshapes, reshapedTypes, reshapedTypesField, waives, type Reshape } from "./type-reshapes";
+import { rescopedReshapes, reshapesField, reshapesOf, waives, type Reshape } from "./type-reshapes";
 import { taskVerificationPolicy } from "./verification-policy";
 import { parsePlanEditReason, taskRescopedEdit } from "./wave-plan-edit";
 import type { Task, TaskGraph, TaskRescopedEdit } from "../types";
@@ -398,7 +398,7 @@ function rescopedMayChange(
 }
 
 /**
- * The Task with its new file list, Declared Deletions, May-Change Files and Type Reshapes: a Proof re-derived
+ * The Task with its new file list, Declared Deletions, May-Change Files and Reshapes: a Proof re-derived
  * for it, the population baseline extended by `observed` (absent when the
  * Task had none), the attempt baseline cleared, and recorded skeleton
  * outcomes of removed paths dropped. A tests-only (ADR-0093) or refactor
@@ -430,7 +430,7 @@ function rescopedTask(
     file_list: freeze(fileList),
     ...deletedFilesField(deleted),
     ...mayChangeFilesField(mayChange),
-    ...reshapedTypesField(reshapes),
+    ...reshapesField(reshapes),
     ...(artifactBaseline === undefined ? {} : { artifact_baseline: artifactBaseline }),
     ...(task.skeleton_outcomes === undefined
       ? {}
@@ -544,7 +544,7 @@ export function rescopeTask(
   const removed = current.filter((path) => request.remove.includes(path));
   const alreadyDeleted = declaredDeletions(task);
   const declaring = request.delete.filter((path) => !alreadyDeleted.includes(path));
-  const declaredReshapes = reshapedTypes(task);
+  const declaredReshapes = reshapesOf(task);
   const waiving = request.waive.filter((path) => declaredReshapes.length === 0 || declaredReshapes.some((reshape) => !waives(reshape, path)));
   const marking = request.mayChange.filter((path) => !mayChangeFiles(task).includes(path));
   if ([added, removed, declaring, waiving, marking].every((paths) => paths.length === 0)) {

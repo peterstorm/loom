@@ -1,4 +1,4 @@
-/** The repository read behind a start with Type Reshapes, and the registration that asks it (loom#375, ADR-0168). */
+/** The repository read behind a start with Reshapes, and the registration that asks it (loom#375, ADR-0168). */
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

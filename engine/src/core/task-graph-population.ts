@@ -51,7 +51,7 @@ import {
   type SpecIndexAvailability,
 } from "./requirement-coverage";
 import { nonEmpty } from "./orchestration-contract";
-import { reshapedTypes, reshapedTypesField, type Reshape } from "./type-reshapes";
+import { reshapesField, reshapesOf, type Reshape } from "./type-reshapes";
 
 /** Agent-authored Task fields admitted by the decompose contract. */
 export type AuthoredTask = Readonly<
@@ -72,7 +72,7 @@ export type AuthoredTask = Readonly<
     deleted_files?: readonly string[];
     /** The May-Change Files it authored (ADR-0174), `[]` or absent for none; population stores them only when non-empty. */
     may_change_files?: readonly string[];
-    /** The Type Reshapes it authored (ADR-0168), `[]` or absent for none; population stores them only when non-empty. */
+    /** The Reshapes it authored (ADR-0168), `[]` or absent for none; population stores them only when non-empty. */
     reshaped_types?: readonly Reshape[];
   }
 >;
@@ -444,7 +444,7 @@ function authoredTaskFields(
     fileList: task.file_list,
     deletedFiles: declaredDeletions(task),
     mayChange: mayChangeFiles(task),
-    reshapes: reshapedTypes(task),
+    reshapes: reshapesOf(task),
     proofBaseline: proofBoundary.kind === "captured" ? proofBoundary.baselines.get(task.id) : undefined,
   };
 }
@@ -507,7 +507,7 @@ function populatedTask(source: PopulatedTaskSource, proofBoundary: PopulationPro
     file_list: Object.freeze([...fields.fileList]),
     ...deletedFilesField(fields.deletedFiles),
     ...mayChangeFilesField(fields.mayChange),
-    ...reshapedTypesField(fields.reshapes),
+    ...reshapesField(fields.reshapes),
     ...(proofBaseline === undefined ? {} : { artifact_baseline: proofBaseline }),
     ...(proofBoundary.kind === "captured" ? { start_sha: proofBoundary.revision } : {}),
     proof: derivePendingTaskProof({

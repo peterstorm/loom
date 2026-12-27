@@ -429,9 +429,9 @@ interface TaskCommonMetadataBase {
    */
   readonly may_change_files?: OrchestrationNonEmpty<string>;
   /**
-   * The Type Reshapes this Task declared, each a type or a function (loom#375,
+   * The Reshapes this Task declared, each a type or a function (loom#375,
    * loom#530, ADR-0168), judged again before its first attempt. Non-empty when present; each `path` is in
-   * `file_list` (`parseStoredReshapedTypes` proves it on load). Absent is none,
+   * `file_list` (`parseStoredReshapes` proves it on load). Absent is none,
    * as on every graph stored before the field existed.
    */
   readonly reshaped_types?: OrchestrationNonEmpty<Reshape>;

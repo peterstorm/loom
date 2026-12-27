@@ -2,15 +2,15 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
-  parseReshapedTypes,
+  parseReshapes,
   renderReshapeProblem,
   reshapeProblems,
-  type FunctionReshape,
   type Reshape,
   type ReshapeTaskView,
   type ShapeChange,
   type TypeReshape,
 } from "../../src/core/type-reshapes";
+import { functionReshape } from "../fixtures/function-reshape";
 
 const KIND = "src/main/RoundKind.java";
 const TYPES = "src/types.ts";
@@ -18,8 +18,8 @@ const TYPES = "src/types.ts";
 const reshape = (type: string, path: string, change: ShapeChange, waived: readonly string[] = []): TypeReshape =>
   ({ type, path, change, waivers: waived.map((waivedPath) => ({ path: waivedPath, reason: "it has a default arm" })) });
 
-const calling = (name: string, path: string, waived: readonly string[] = []): FunctionReshape =>
-  ({ function: name, path, waivers: waived.map((waivedPath) => ({ path: waivedPath, reason: "it only names it in a comment" })) });
+const calling = (name: string, path: string, waived: readonly string[] = []): Reshape =>
+  functionReshape(name, path, waived.map((waivedPath) => ({ path: waivedPath, reason: "it only names it in a comment" })));
 
 const holding = (reshapes: readonly Reshape[], over: Partial<ReshapeTaskView> = {}): ReshapeTaskView =>
   ({ id: "T2", wave: 2, fileList: reshapes.map(({ path }) => path), deletedFiles: [], reshapes, ...over });
@@ -111,6 +111,52 @@ describe("what depends on a function", () => {
       "lua/name.lua": "Session.new()",
       "lua/alias.lua": "local R = require('review') R.new()",
     })).toEqual(["lua/apart.lua", "tests/helper.lua"]);
+  });
+
+  it("on the JVM: a caller, and a test in another JVM language that only imports it, but no file of another family", () => {
+    expect(brokenBy(calling("Charge.card", "src/main/Charge.java"), {
+      "src/main/Charge.java": "final class Charge { static void card(Order order) {} }",
+      "src/main/Orders.java": "Charge.card(order);",
+      "src/test/OrdersTest.kt": "import shop.Charge.card",
+      "web/charge.ts": "Charge.card(order);",
+    })).toEqual(["src/main/Orders.java", "src/test/OrdersTest.kt"]);
+  });
+});
+
+describe("an owner no file of the family spells", () => {
+  const LUA = "lua/review.lua";
+  const judged = (name: string, files: Readonly<Record<string, string>>, defining = "function M.new(deps) end") =>
+    problems([holding([calling(name, LUA)])], { [LUA]: defining, ...files });
+
+  it("is refused when other files of it spell the bare name, and they alone are named", () => {
+    const files = { "lua/b.lua": "Review.new()", "lua/a.lua": "R.new()", "lua/other.lua": "Review.open()", "src/a.ts": "Reveiw.new()" };
+    const [problem, ...rest] = judged("Reveiw.new", files);
+    expect(rest).toEqual([]);
+    expect(problem).toMatchObject({ kind: "owner-not-spelled", taskId: "T2", bareNameIn: ["lua/a.lua", "lua/b.lua"] });
+    expect(problem === undefined ? "" : renderReshapeProblem(problem)).toBe(
+      "Task T2 changes how to call 'Reveiw.new' in 'lua/review.lua', but no file of its language spells the owner 'Reveiw', while these spell 'new': " +
+        "lua/a.lua, lua/b.lua. Correct the owner, or, when callers bind it to another name, declare the bare name 'new'",
+    );
+  });
+
+  it("is the one problem said of the entry, whatever it waives", () => {
+    expect(problems([holding([calling("Reveiw.new", LUA, ["lua/a.lua"])])], { [LUA]: "function M.new() end", "lua/a.lua": "R.new()" }))
+      .toMatchObject([{ kind: "owner-not-spelled" }]);
+  });
+
+  it.each([[5, "f5.lua. Correct"], [7, "f5.lua and 2 more. Correct"]])("names five files at most: of %i", (count, end) => {
+    const files = Object.fromEntries(Array.from({ length: count }, (_, index) => [`f${index + 1}.lua`, "R.new()"]));
+    expect(judged("Reveiw.new", files).map(renderReshapeProblem)).toEqual([expect.stringContaining(`: f1.lua, f2.lua, f3.lua, f4.lua, ${end}`)]);
+  });
+
+  it("is no problem when the defining file spells it, another file does, or none spells the bare name", () => {
+    expect(judged("Review.new", { "lua/a.lua": "R.new()" }, "local Review = {} function Review.new() end")).toEqual([]);
+    expect(judged("Review.new", { "lua/a.lua": "R.new()", "lua/b.lua": "Review.open()" })).toEqual([]);
+    expect(judged("Review.new", { "lua/a.lua": "R.open()" })).toEqual([]);
+  });
+
+  it("is never said of a name declared bare, whose callers are asked for", () => {
+    expect(judged("new", { "lua/a.lua": "R.new()" })).toMatchObject([{ kind: "references-out-of-scope", references: ["lua/a.lua"] }]);
   });
 });
 
@@ -233,9 +279,9 @@ describe("a declaration that does not hold", () => {
   });
 });
 
-describe("parseReshapedTypes", () => {
+describe("parseReshapes", () => {
   const entry = { type: "RoundKind", path: KIND, change: "case", waivers: [] };
-  const parse = (raw: unknown) => parseReshapedTypes(raw, "Task T2", [KIND]);
+  const parse = (raw: unknown) => parseReshapes(raw, "Task T2", [KIND]);
 
   it("reads a declaration, and one type changed in two ways", () => {
     const waivers = [{ path: "src/main/A.java", reason: "it has a default arm" }];
@@ -266,10 +312,10 @@ describe("parseReshapedTypes", () => {
   });
 });
 
-describe("parseReshapedTypes: a function", () => {
+describe("parseReshapes: a function", () => {
   const PATH = "src/charge.ts";
   const entry = { function: "chargeCard", path: PATH, waivers: [] };
-  const parse = (raw: unknown) => parseReshapedTypes(raw, "Task T2", [PATH]);
+  const parse = (raw: unknown) => parseReshapes(raw, "Task T2", [PATH]);
 
   it.each([["chargeCard"], ["Review.new"], ["Dir::glob"], ["$q._run"]])("reads %s as declared", (name) => {
     const waivers = [{ path: "src/a.ts", reason: "only a comment names it" }];
@@ -303,11 +349,24 @@ describe("parseReshapedTypes: a function", () => {
 
   it("names every defect of one entry, a path that is none among them", () => {
     const parsed = parse([{ function: null, path: "../x", waivers: null }]);
-    expect(parsed.ok ? [] : parsed.errors).toEqual([expect.stringContaining(".function"), expect.stringContaining(".path"), expect.stringContaining(".waivers")]);
+    expect(parsed.ok ? [] : parsed.errors).toEqual([
+      expect.stringContaining(".function"), expect.stringContaining(".path must be canonical and must not contain traversal segments"), expect.stringContaining(".waivers"),
+    ]);
+  });
+
+  it("makes the only function names there are, and no entry that is a type and a function at once", () => {
+    const declared = calling("Review.new", PATH);
+    const type = reshape("Review", PATH, "case");
+    // @ts-expect-error -- a string becomes a function's name only in the parser
+    const unparsed: Reshape = { function: "a b", path: PATH, waivers: [] };
+    // @ts-expect-error -- one entry reshapes a type or a function
+    const mixed: Reshape = { ...type, function: declared.function };
+    expect([unparsed, mixed]).toHaveLength(2);
+    expect([declared, type].map((entry) => Object.keys(entry))).toEqual([["function", "path", "waivers"], ["type", "path", "change", "waivers"]]);
   });
 
   it("reads one function in two files as two", () => {
     const two = [entry, { ...entry, path: "src/b.ts" }];
-    expect(parseReshapedTypes(two, "Task T2", [PATH, "src/b.ts"])).toEqual({ ok: true, value: two });
+    expect(parseReshapes(two, "Task T2", [PATH, "src/b.ts"])).toEqual({ ok: true, value: two });
   });
 });

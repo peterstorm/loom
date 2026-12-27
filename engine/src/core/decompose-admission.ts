@@ -1,7 +1,7 @@
 /**
  * Decompose admission's decision: given a parsed decomposition and what the
  * shell observed of the run (the plan's binding verdict and obligations, the
- * repository's pinning tests, the files a declared Removal or Type Reshape can
+ * repository's pinning tests, the files a declared Removal or Reshape can
  * break), every defect that keeps it from being installed, or none (ADR-0129,
  * loom#328, loom#300, loom#346, loom#365, loom#375).
  *
@@ -67,18 +67,18 @@ const removalView = (task: DecomposeTask): RemovalTaskView => ({
   removals: [...task.removed_symbols, ...fileRemovals(task.deleted_files)],
 });
 
-/** A Task's Type Reshapes, with what may answer them. */
+/** A Task's Reshapes, with what may answer them. */
 const reshapeView = (task: DecomposeTask): ReshapeTaskView =>
   ({ id: task.id, wave: task.wave, fileList: task.file_list, deletedFiles: task.deleted_files, reshapes: task.reshaped_types });
 
-/** The repository files the shell reads for the roster's Removals and Type Reshapes. */
+/** The repository files the shell reads for the roster's Removals and Reshapes. */
 export const removalScanScope = (decompose: DecomposeInput): RemovalReadScope =>
   readScopeWith(removalReadScope(decompose.tasks.map(removalView)), decompose.tasks.flatMap((task) => task.reshaped_types.map(({ path }) => path)));
 
 /**
  * Every defect of a parsed decomposition against its evidence: the binding
  * errors, then the unanswered, doubled or unissued plan obligations, then the
- * pinning problems, then the Removal problems, then the Type Reshape problems.
+ * pinning problems, then the Removal problems, then the Reshape problems.
  * Each check reads its own declarations, so no defect is named twice.
  */
 export function decideDecomposition(decompose: DecomposeInput, evidence: AdmissionEvidence): DecompositionVerdict {

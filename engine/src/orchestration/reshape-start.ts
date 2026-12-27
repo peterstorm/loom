@@ -1,5 +1,5 @@
 /**
- * The repository read behind a Task's start with Type Reshapes (loom#375,
+ * The repository read behind a Task's start with Reshapes (loom#375,
  * ADR-0168): it reads what `reshapeStartReadScope` names below the
  * repository's root and hands it to the pure `reshapeStartRefusals`.
  *

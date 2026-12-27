@@ -71,8 +71,8 @@ ADR-0133 and ADR-0143 cover the other half: a name or file that goes. Nothing as
 changing: a required parameter is added, parameters are reordered, or the return type or error mode is another. In one
 run a constructor function gained a required dependency, and the shared test helper that calls it was in no Task's list.
 
-- **A second entry shape, not a second field.** Such a function, method or constructor function is declared in
-  `reshaped_types` as exactly `{function, path, waivers}`. The `function` key tells the two shapes apart, as `literal`
+- **A second entry shape, not a second field.** Each entry is a Reshape: a Type Reshape as above, or a Function Reshape,
+  which declares such a function, method or constructor function as exactly `{function, path, waivers}`. The `function` key tells the two shapes apart, as `literal`
   does in `removed_symbols`. Entries of types keep their meaning and their stored form.
 - **`function` is the name as callers spell it**: one identifier, or an owner and a name joined by `.` or `::`
   (`Review.new`, `Dir::glob`). The two separators name one function, so declaring both is a repeat.
@@ -82,12 +82,18 @@ run a constructor function gained a required dependency, and the shared test hel
   A file that only mentions it is waived: a needless waiver costs one line, a missed caller costs a Wave.
 - **The defining file must spell the name, not the owner.** A Lua module defines `function M.new` and its callers write
   `Review.new`.
-- **Everything else is the rule above**: who answers, the refusals, the storage, the judgement before the first
+- **Everything else is the rule above**: who answers, the other refusals, the storage, the judgement before the first
   attempt, and `--waive-file`.
 
-What stays missed: a caller that binds the owner to another name or calls the method on an instance and never spells the
-owner (declare the bare method name for those), a misspelt owner, which no file spells, and a name that is no ASCII
-identifier (a Ruby `valid?` is declared as `valid`).
+- **An owner no file spells is refused at admission.** When neither the defining file nor any other file of the family
+  spells the owner, while other files spell the bare name, the declaration would find nothing: the owner is misspelt, or
+  every caller binds it to another name. The refusal names those files, five at most, and says to correct the owner or
+  declare the bare name. The judgement before the first attempt counts files only, as for a type, and does not repeat it.
+
+What stays missed: a caller that never spells the owner, because it binds it to another name or calls the method on an
+instance, while some other file does spell it (declare the bare method name for those); and a misspelt owner that some
+file of the family happens to spell. A name with a letter outside ASCII cannot be declared. A Ruby `valid?` can, as
+`valid`, which also finds the files that spell a bare `valid`.
 
 ## Consequences
 - The three Tasks above are refused at decompose, with the files named, where those files already exist, and before

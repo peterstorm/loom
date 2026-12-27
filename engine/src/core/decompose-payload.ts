@@ -43,7 +43,7 @@ import { parsePinningWaivers, type PinningWaiver } from "./pinning-tests";
 import { isRecord } from "./plain-record";
 import { DOC_SUFFIXES, reviewedFileClass } from "./reviewed-file";
 import { parseRemovedSymbols, type NamedRemoval } from "./removals";
-import { parseReshapedTypes, type Reshape } from "./type-reshapes";
+import { parseReshapes, type Reshape } from "./type-reshapes";
 import type { AuthoredTask } from "./task-graph-population";
 import { parseTaskId } from "./task-id";
 import {
@@ -122,7 +122,7 @@ export type DecomposeEnvelope = Readonly<Record<string, unknown>> & Readonly<{ t
 
 /**
  * One admitted decompose Task: the authored Task population installs, with
- * every field answered (its Declared Deletions, May-Change Files and Type
+ * every field answered (its Declared Deletions, May-Change Files and
  * Reshapes included, `[]` for none), plus the decompose-time answers population checks but does not
  * persist (judged paths, plan obligations, pinning waivers, removed symbols).
  */
@@ -379,7 +379,7 @@ export function parseDecomposeTask(raw: unknown, index: number, context: Decompo
     plan_obligations: planObligations,
     pinning_waivers: parsePinningWaivers(raw.pinning_waivers, label, declared, context.testFileSuffixes),
     removed_symbols: parseRemovedSymbols(raw.removed_symbols, label, declared),
-    reshaped_types: parseReshapedTypes(raw.reshaped_types, label, declared),
+    reshaped_types: parseReshapes(raw.reshaped_types, label, declared),
     deleted_files: deletedFiles,
     may_change_files: parseMayChangeFiles(raw.may_change_files, label, { fileList: declared, deleted: deletedFiles.ok ? deletedFiles.value : [] }),
   }, { before: unknownFields, after: [...roleErrors, ...classErrors] });
