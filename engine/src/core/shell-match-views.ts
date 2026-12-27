@@ -54,12 +54,14 @@ const unmarked = (view: string): string =>
  */
 function quotedBothWays(text: string, budget: ReadingBudget): readonly string[] | null {
   const cost = (text.length + 1) * NORMALIZED_COST;
-  const affordable = Math.min(MAX_PARAMETER_VIEWS, Math.floor(budget.charactersLeft / cost));
-  const live = normalizeShellVariants(text, 0, affordable);
-  if (live === null || !spend(budget, live.length * cost)) return null;
-  if (!/[{}[]/.test(text)) return live;
-  const asText = normalizeShellVariants(text, 0, affordable, marked);
-  return asText !== null && spend(budget, asText.length * cost) ? [...new Set([...live, ...asText])] : null;
+  const variants = (quoted?: typeof marked): readonly string[] | null => {
+    const affordable = Math.min(MAX_PARAMETER_VIEWS, Math.floor(budget.charactersLeft / cost));
+    const views = normalizeShellVariants(text, 0, affordable, quoted);
+    return views !== null && spend(budget, views.length * cost) ? views : null;
+  };
+  const live = variants();
+  const asText = /[{}[]/.test(text) ? variants(marked) : [];
+  return live === null || asText === null ? null : [...new Set([...live, ...asText])];
 }
 
 /** How many spellings the brace groups of one WORD may multiply to before its
@@ -71,9 +73,9 @@ const MAX_BRACE_VIEWS = 256;
  *  nothing. */
 const MAX_SPELLED_CHARACTERS = 128_000_000;
 
-/** What matching one word costs, ending one part of a word, and normalizing one character, each as so many characters spelled out. */
+/** What matching one word costs, one step of reading a word, and normalizing one character, each as so many characters spelled out. */
 const WORD_COST = 32;
-const PART_COST = 512;
+const STEP_COST = 128;
 const NORMALIZED_COST = 4;
 
 /** What is left of one decision's reading. Every view the decision reads spends from the same budget. */
@@ -153,7 +155,7 @@ function sequenceOptions(content: string): readonly string[] | null {
  * Every text a piece of a line can expand to, by what may still join it to its
  * neighbours. A text without a blank (`solid`) joins on both sides. Any other
  * joins with the word before its first blank (`heads`) and the one after its
- * last (`tails`); a word between two blanks is whole, and is found at once.
+ * last (`tails`). A word between two blanks begins a part of its own.
  */
 type Fragments = Readonly<{ solid: ReadonlySet<string>; heads: ReadonlySet<string>; tails: ReadonlySet<string> }>;
 
@@ -161,24 +163,6 @@ const NONE: ReadonlySet<string> = new Set();
 const solidly = (...texts: readonly string[]): Fragments => ({ solid: new Set(texts), heads: NONE, tails: NONE });
 const NOTHING_WRITTEN = solidly("");
 const BLANK_WRITTEN: Fragments = { solid: NONE, heads: new Set([""]), tails: new Set([""]) };
-
-const charactersOf = (texts: ReadonlySet<string>): number => [...texts].reduce((total, text) => total + text.length, 0);
-
-/** Each of `a` followed by each of `b`; null when choices on both sides multiply past the bound, or the budget is spent. */
-function eachThenEach(budget: ReadingBudget, a: ReadonlySet<string>, b: ReadonlySet<string>): ReadonlySet<string> | null {
-  if (a.size > 1 && b.size > 1 && a.size * b.size > MAX_BRACE_VIEWS) return null;
-  const cost = charactersOf(a) * b.size + charactersOf(b) * a.size + a.size * b.size * WORD_COST;
-  return spend(budget, cost) ? new Set([...a].flatMap((left) => [...b].map((right) => left + right))) : null;
-}
-
-/** What any of the `parts` can expand to. Null when the budget is spent. */
-function anyOf(budget: ReadingBudget, parts: readonly Fragments[]): Fragments | null {
-  const cost = parts.reduce((total, { solid, heads, tails }) =>
-    total + charactersOf(solid) + charactersOf(heads) + charactersOf(tails) + (solid.size + heads.size + tails.size) * WORD_COST, 0);
-  if (!spend(budget, cost)) return null;
-  const all = (kind: keyof Fragments): ReadonlySet<string> => new Set(parts.flatMap((part) => [...part[kind]]));
-  return { solid: all("solid"), heads: all("heads"), tails: all("tails") };
-}
 
 /** A brace group of a text: the `}` that ends it, and what it counts through when it is a sequence. */
 type BraceGroup = Readonly<{ close: number; sequence: readonly string[] | null }>;
@@ -239,14 +223,35 @@ function bracesOf(text: string): Braces {
   return { groups, droppable };
 }
 
-/** The reading of one text: its braces, where the parts of its words begin, the words found, and what it may still spend. */
-type Reading = Readonly<{
-  text: string;
-  braces: Braces;
-  starts: Set<number>;
-  words: Set<string>;
-  budget: ReadingBudget;
-}>;
+/** The reading of one text: its braces, where the parts of its words begin, the words found, what it may still spend, and
+ *  whether it went past a bound. What is read after that counts for nothing. */
+type Reading = {
+  readonly text: string;
+  readonly braces: Braces;
+  readonly starts: Set<number>;
+  readonly words: Set<string>;
+  readonly budget: ReadingBudget;
+  isPastBound: boolean;
+};
+
+const charactersOf = (texts: ReadonlySet<string>): number => [...texts].reduce((total, text) => total + text.length, 0);
+
+/** Each of `a` followed by each of `b`. Nothing when choices on both sides multiply past the bound, or the budget is spent. */
+function eachThenEach(reading: Reading, a: ReadonlySet<string>, b: ReadonlySet<string>): ReadonlySet<string> {
+  const isProduct = a.size > 1 && b.size > 1 && a.size * b.size > MAX_BRACE_VIEWS;
+  const cost = charactersOf(a) * b.size + charactersOf(b) * a.size + a.size * b.size * WORD_COST;
+  if (isProduct || !spend(reading.budget, cost)) {
+    reading.isPastBound = true;
+    return NONE;
+  }
+  return new Set([...a].flatMap((left) => [...b].map((right) => left + right)));
+}
+
+/** What any of the `parts` can expand to. */
+function anyOf(parts: readonly Fragments[]): Fragments {
+  const all = (kind: keyof Fragments): ReadonlySet<string> => new Set(parts.flatMap((part) => [...part[kind]]));
+  return { solid: all("solid"), heads: all("heads"), tails: all("tails") };
+}
 
 /** A comma group being read: the `}` that ends it, what stands before it, and the options read so far. */
 type OpenGroup = Readonly<{ close: number; before: Fragments; options: Fragments[] }>;
@@ -330,53 +335,46 @@ function openClasses(texts: ReadonlySet<string>): ReadonlySet<string> {
   return new Set([...classes].map(([before, written]) => before + written));
 }
 
-/** `word` goes on with `next`; the words this completes are found. False past either bound. */
-function append({ budget, words }: Reading, word: WordReading, next: Fragments): boolean {
-  const solid = eachThenEach(budget, word.here.solid, next.solid);
-  const heads = eachThenEach(budget, word.here.solid, next.heads);
-  const tails = eachThenEach(budget, word.here.tails, next.solid);
-  const completed = eachThenEach(budget, word.here.tails, next.heads);
-  if (solid === null || heads === null || tails === null || completed === null) return false;
-  for (const found of completed) words.add(found);
-  const here = anyOf(budget, [{ solid, heads, tails }, { solid: NONE, heads: word.here.heads, tails: next.tails }]);
-  if (here === null) return false;
-  word.here = here;
-  return true;
+/** `word` goes on with `next`. */
+function append(reading: Reading, word: WordReading, next: Fragments): void {
+  const { solid, heads, tails } = word.here;
+  // Where this is more than is left, the texts spelled out below are past the bound.
+  spend(reading.budget, STEP_COST);
+  word.here = anyOf([
+    { solid: eachThenEach(reading, solid, next.solid), heads: eachThenEach(reading, solid, next.heads), tails: next.tails },
+    { solid: NONE, heads: eachThenEach(reading, heads, NOTHING_WRITTEN.solid), tails: eachThenEach(reading, tails, next.solid) },
+  ]);
 }
 
 /** Appends the text up to `end`, and goes on from `next`. */
-function appendText(reading: Reading, word: WordReading, end: number, next: number): boolean {
-  const written = solidly(reading.text.slice(word.readTo, end));
+function appendText(reading: Reading, word: WordReading, end: number, next: number): void {
+  append(reading, word, solidly(reading.text.slice(word.readTo, end)));
   word.readTo = next;
-  return append(reading, word, written);
 }
 
 /** A group begins at `index`: a sequence is appended whole, a list is opened. */
-function readGroup(reading: Reading, word: WordReading, index: number, { close, sequence }: BraceGroup): boolean {
-  if (!appendText(reading, word, index, sequence === null ? index + 1 : close + 1)) return false;
+function readGroup(reading: Reading, word: WordReading, index: number, { close, sequence }: BraceGroup): void {
+  appendText(reading, word, index, sequence === null ? index + 1 : close + 1);
   if (sequence !== null) return append(reading, word, solidly(...sequence));
   word.open.push({ close, before: word.here, options: [] });
   word.here = NOTHING_WRITTEN;
-  return true;
 }
 
 /** An option of the innermost group `group` ends at `index`, and the group with it when that is its `}`. */
-function readOption(reading: Reading, word: WordReading, index: number, group: OpenGroup): boolean {
-  if (!appendText(reading, word, index, index + 1)) return false;
+function readOption(reading: Reading, word: WordReading, index: number, group: OpenGroup): void {
+  appendText(reading, word, index, index + 1);
   group.options.push(word.here);
   word.here = NOTHING_WRITTEN;
-  if (index !== group.close) return true;
+  if (index !== group.close) return;
   word.open.pop();
-  const chosen = anyOf(reading.budget, group.options);
   word.here = group.before;
-  return chosen !== null && append(reading, word, chosen);
+  append(reading, word, anyOf(group.options));
 }
 
-/** The word ends at `index`: all it can be is found. */
-function endWord(reading: Reading, word: WordReading, index: number): boolean {
-  if (!appendText(reading, word, index, index)) return false;
+/** The word, or a part of it, ends at `index`: all it can be is found. */
+function endWord(reading: Reading, word: WordReading, index: number): void {
+  appendText(reading, word, index, index);
   for (const found of [word.here.solid, word.here.heads, word.here.tails]) for (const text of found) reading.words.add(text);
-  return true;
 }
 
 /**
@@ -392,9 +390,9 @@ const isEmptyBraces = ({ text }: Reading, word: WordReading, index: number): boo
  * Finds what the word that begins at `start` can be, as far as its `extent`. A
  * blank or a metacharacter inside a group was quoted, or it ends the word and
  * the group is none, so both are read: the group goes on, and the word is read
- * by itself up to there (`s[{t,x]ate }` holds one class). False past either bound.
+ * by itself up to there (`s[{t,x]ate }` holds one class).
  */
-function readWord(reading: Reading, start: number, extent: Extent, emptyBraces: "group" | "text" = "group"): boolean {
+function readWord(reading: Reading, start: number, extent: Extent, emptyBraces: "group" | "text" = "group"): void {
   const { text, braces: { groups, droppable }, starts } = reading;
   const word: WordReading = { open: [], here: NOTHING_WRITTEN, readTo: start };
   let isCut = false;
@@ -402,53 +400,53 @@ function readWord(reading: Reading, start: number, extent: Extent, emptyBraces: 
   const marks = new RegExp(MARKS);
   marks.lastIndex = start;
   for (const { index, 0: mark } of text.matchAll(marks)) {
+    if (reading.isPastBound) return;
     const outer = word.open.at(-1);
     const after = index + mark.length;
     const isBlank = extent !== "text" && BEGINS_BLANK.test(mark);
     if (outer === undefined && (isBlank || (extent === "part" && index > start && PART_END.test(mark)))) {
       starts.add(isBlank ? after : index);
-      if (isBlank) return endWord(reading, word, index);
       // A part keeps the comma on either side of it: `.*` in `s,.*,x,` is no word, and no guarded name.
-      if (!spend(reading.budget, PART_COST) || !endWord(reading, word, mark === "," ? after : index)) return false;
-      word.here = { solid: openClasses(word.here.solid), heads: NONE, tails: NONE };
-      if (word.here.solid.size === 0) return true;
+      endWord(reading, word, mark === "," ? after : index);
+      word.here = { solid: isBlank ? NONE : openClasses(word.here.solid), heads: NONE, tails: NONE };
+      if (word.here.solid.size === 0) return;
       continue;
     }
     if (outer !== undefined && mark !== "," && PART_END.test(mark)) {
       starts.add(after);
-      if (!isCut && !readAlone(reading, start, index)) return false;
+      if (!isCut) readAlone(reading, start, index);
       isCut = true;
     }
     const group = groups.get(index);
-    let readable = true;
     if (group !== undefined) {
       // To bash, a group that would end outside the one it stands in is text of that one.
       if (outer !== undefined && group.close >= outer.close) continue;
       if (isEmptyBraces(reading, word, index)) {
         if (emptyBraces === "text") continue;
-        if (!isReadAgain && !readWord(reading, start, extent, "text")) return false;
+        if (!isReadAgain) readWord(reading, start, extent, "text");
         isReadAgain = true;
       }
-      readable = readGroup(reading, word, index, group);
-    } else if (droppable.has(index)) {
-      readable = appendText(reading, word, index, after) && append(reading, word, solidly("", mark));
-    } else if (isBlank) {
-      readable = appendText(reading, word, index, after) && append(reading, word, BLANK_WRITTEN);
+      readGroup(reading, word, index, group);
     } else if (outer !== undefined && (mark === "," || index === outer.close)) {
-      // A comma of a deeper level stands in a deeper group, so a comma met here is this group's.
-      readable = readOption(reading, word, index, outer);
+      // A comma of a deeper level stands in a deeper group, so a comma met here is this group's. And its `}` ends it, though
+      // a droppable `{` before that may claim it too.
+      readOption(reading, word, index, outer);
+    } else if (droppable.has(index)) {
+      appendText(reading, word, index, after);
+      append(reading, word, solidly("", mark));
+    } else if (isBlank) {
+      appendText(reading, word, index, after);
+      append(reading, word, BLANK_WRITTEN);
     }
-    if (!readable) return false;
   }
-  return endWord(reading, word, text.length);
+  endWord(reading, word, text.length);
 }
 
 /** Reads the text from `start` to `end` by itself: a `}` after it ends none of its groups. */
-function readAlone({ text, words, budget }: Reading, start: number, end: number): boolean {
-  if (!spend(budget, (end - start) * NORMALIZED_COST)) return false;
-  const alone = braceWords(text.slice(start, end), budget);
-  for (const word of alone ?? []) words.add(word);
-  return alone !== null;
+function readAlone(reading: Reading, start: number, end: number): void {
+  const alone = braceWords(reading.text.slice(start, end), reading.budget, "part");
+  if (alone === null) reading.isPastBound = true;
+  for (const word of alone ?? []) reading.words.add(word);
 }
 
 /**
@@ -462,13 +460,13 @@ function readAlone({ text, words, budget }: Reading, start: number, end: number)
  * inside what looks like a group: `{x sta{b},te}` holds `state`. Null past
  * either bound: the caller fails closed.
  */
-function braceWords(text: string, budget: ReadingBudget, asOneWord = false): ReadonlySet<string> | null {
-  const reading: Reading = { text, braces: bracesOf(text), starts: new Set([0]), words: new Set(), budget };
+function braceWords(text: string, budget: ReadingBudget, extent: "part" | "text"): ReadonlySet<string> | null {
+  const isAffordable = spend(budget, text.length * NORMALIZED_COST);
+  const reading: Reading = { text, braces: bracesOf(text), starts: new Set([0]), words: new Set(), budget, isPastBound: !isAffordable };
   // A Set hands out what is added to it while it is walked.
-  for (const start of reading.starts) if (!readWord(reading, start, asOneWord ? "text" : "part")) return null;
-  if (asOneWord) return reading.words;
-  for (const start of wordsWithParents(text)) if (!readWord(reading, start, "whole")) return null;
-  return reading.words;
+  for (const start of reading.starts) readWord(reading, start, extent);
+  if (extent === "part") for (const start of wordsWithParents(text)) readWord(reading, start, "whole");
+  return reading.isPastBound ? null : reading.words;
 }
 
 /**
@@ -477,7 +475,7 @@ function braceWords(text: string, budget: ReadingBudget, asOneWord = false): Rea
  * Null past either bound.
  */
 export function expandBraces(word: string): string[] | null {
-  const expanded = braceWords(word, readingBudget(), true);
+  const expanded = braceWords(word, readingBudget(), "text");
   return expanded && [...expanded];
 }
 
@@ -523,7 +521,7 @@ export function wordViews(word: string): readonly string[] | null {
   if (variants === null) return null;
   const views = new Set<string>();
   for (const variant of variants) {
-    const expanded = braceWords(variant, budget, true);
+    const expanded = braceWords(variant, budget, "text");
     if (expanded === null) return null;
     for (const view of expanded) views.add(unmarked(view));
   }
@@ -860,17 +858,14 @@ function wordReferences(
   policy: LeadingDotPolicy,
 ): boolean {
   // `s[x[t]ate` is one class, which revealing `[t]` would break: the word is read as written too.
-  for (const revealed of new Set([word, collapseSingleCharClass(word)])) {
+  return [...new Set([word, collapseSingleCharClass(word)])].some((revealed) => {
     // Bash collapses a run of `/` in a path to one (`/tmp//claude-subagents`
     // → `/tmp/claude-subagents`); reveal it so a doubled slash can't hide the
     // guarded dir literal. Reveal-monotonic — only ever joins path parts.
     const view = revealed.replace(/\/{2,}/g, "/");
-    for (const spelled of new Set([view, foldDotSegments(view)])) {
-      if (pattern.test(unmarked(spelled))) return true;
-      if (globTokens(spelled).some((token) => tokenGlobHitsGuardedDir(token, dirs, policy))) return true;
-    }
-  }
-  return false;
+    return [...new Set([view, foldDotSegments(view)])].some((spelled) =>
+      pattern.test(unmarked(spelled)) || globTokens(spelled).some((token) => tokenGlobHitsGuardedDir(token, dirs, policy)));
+  });
 }
 
 /**
@@ -903,13 +898,13 @@ export function referencesPattern(
   // unbounded parameter view set fails closed, exactly like brace expansion.
   const variantGroups = [text, renderSubstitutions(found, BLANK), renderSubstitutions(found, WILDCARD)]
     .map((base) => quotedBothWays(base, budget));
-  const asOneWord = dirs.some((dir) => dir.some((segment) => PART_END.test(segment)));
+  const extent = dirs.some((dir) => dir.some((segment) => PART_END.test(segment))) ? "text" : "part";
   // The views share most of their words, and each is matched once.
   const words = new Set<string>();
   for (const group of variantGroups) {
     if (group === null) return true;
     for (const base of group) {
-      const found = braceWords(base, budget, asOneWord);
+      const found = braceWords(base, budget, extent);
       if (found === null) return true;
       // What was quoted still counts within a bracket class.
       for (const word of found) words.add(word.includes("[") ? word : unmarked(word));

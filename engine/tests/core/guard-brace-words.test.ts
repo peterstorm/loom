@@ -12,6 +12,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { guardScope, guardStateFileDecision } from "../../src/core/guard-state-file";
 import { expandBraces, readingBudget, referencesPattern, wordViews, type ReadingBudget } from "../../src/core/shell-match-views";
+import { normalizeShellSpan } from "../../src/core/shell-normalize";
 import { literalFields } from "../../src/core/shell-word-parts";
 import { LOCATIONS } from "../fixtures/guard-differential/verdicts";
 import { MODERN_BASH } from "../fixtures/modern-bash";
@@ -139,6 +140,7 @@ describe("a quoted character is text to bash", () => {
     ["an ANSI-C quoted brace", "rm -rf .claude/sta{$'{',te}"],
     ["a quoted blank in a bracket class", "rm -rf .claude/s[' 't]ate"],
     ["a quoted list, which an inner shell expands", "bash -c 'rm -rf .claude/sta{te,x}'"],
+    ["the same with blanks that the inner shell reads as text", "bash -c 'rm -rf .claude/sta{te/x\\ y,te/z\\ w}'"],
   ])("blocks %s", (_label, command) => {
     expect(stateDecision(command)).toBe("block");
   });
@@ -147,6 +149,9 @@ describe("a quoted character is text to bash", () => {
     expect(new Set(wordViews("sta{'{',te}"))).toEqual(new Set(["sta{", "sta{te", "state"]));
     expect(wordViews("'{a}'")).toEqual(["{a}"]);
     expect(wordViews("'a b,c'")).toEqual(["a b,c"]);
+    expect(wordViews('"a\\"{b"')).toEqual(['a"{b']);
+    expect(wordViews("$'a\\x7bb'")).toEqual(["a{b"]);
+    expect(wordViews('"${x:-a}{b"')).toEqual(["a{b"]);
   });
 });
 
@@ -158,6 +163,7 @@ describe("a bracket class is read as bash reads it, wherever its parts come from
     ".claude/s[]t,]ate", ".claude/s[]t]ate", ".claude/[!],]tate", ".claude/s[^]]ate", ".lo[],o]m", ".loo[],m]",
     ".claude/s[[:alpha:]]ate", ".claude/s[[:alpha:],x]ate", ".claude/s[[.t.],x]ate", ".claude/s[x[:t]ate", ".claude/s[[:t]ate", ".claude/s[t[:]ate",
     ".claude/s[{t,x},]ate", ".claude/s[\\!-u]ate",
+    ".claude/s[taxa]ate", ".claude/s[t..]ate", ".claude/s[[axat]ate",
     ".claude/s[x\\],t]ate", ".claude/s[x']',t]ate", ".claude/s[\\!t]ate", ".claude/s[\\^t]ate", ".claude/s[t\\-a]ate",
   ])("blocks rm -rf %s", (word) => {
     expect(stateDecision(`rm -rf ${word}`)).toBe("block");
@@ -195,6 +201,10 @@ describe("braces that bash 5.2 drops and bash 5.3 keeps", () => {
     expect(stateDecision(command)).toBe("block");
   });
 
+  it("do not keep the group around them from ending", () => {
+    expect(stateDecision("rm -rf {,.,{a}..{{b,c}}}loom")).toBe("block");
+  });
+
   it("are read both ways", () => {
     expect(new Set(expandBraces("a{b..{c,d}}e"))).toEqual(new Set(["ab..ce", "ab..de", "a{b..ce", "a{b..de", "ab..c}e", "ab..d}e", "a{b..c}e", "a{b..d}e"]));
     expect(names("a{b..'c,'}d", "ab")).toBe(true);
@@ -213,6 +223,10 @@ describe("a {} is text where bash begins to read", () => {
   ])("%s", (_label, command) => {
     expect(stateDecision(command)).toBe("block");
   });
+});
+
+it("a redirect's target is read without a mark for what was quoted", () => {
+  expect(normalizeShellSpan("'a{b' c", 0)).toEqual({ value: "a{b", end: 5 });
 });
 
 describe("other spellings of a guarded name in one word", () => {
@@ -270,6 +284,8 @@ for (const mode of cases) { const next = lamps.map((lamp) => step(lamp, mode)); 
       .map((reason): [string, string] => [`the same where a finding ends in ${reason}`, `echo '${JSON.stringify({
         findings: Array.from({ length: 12 }, (_, line) => ({ severity: "advisory", file: "src/a.ts", line, claim: "m[a,b] is read twice", reason })),
       })}' > report.json`]),
+    ["a function that takes many objects apart", `node -e "function f(g) { ${"const {a, b} = g(); ".repeat(9)}return [a, b]; }"`],
+    ["one line of JSON whose only blank is near its end", `echo '{${Array.from({ length: 9 }, (_, index) => `"k${index}":{"x":1,"y":2},`).join("")} "z":1}' > a.json`],
     ["many brace lists, each in its own word", `cp ${Array.from({ length: 40 }, (_, index) => `src/{a,b,c}${index}.ts`).join(" ")} dist/`],
   ])("allows %s", (_label, command) => {
     expect(stateDecision(command)).toBe("allow");
@@ -325,12 +341,12 @@ describe("a reading past its bounds fails closed", () => {
     };
     const plain = spentOn("x".repeat(10_000));
     expect(plain).toBeGreaterThan(3 * 4 * 10_000);
-    expect(plain).toBeLessThan(5 * 4 * 10_000);
+    expect(plain).toBeLessThan(8 * 4 * 10_000);
     expect(spentOn(`'{'${"x".repeat(10_000)}`)).toBeGreaterThan(1.9 * plain);
   });
 
   // A reading that takes cubic time needs more than a minute for these, and the test's own time limit fails it.
-  it.each(["/[,a", "[", "[,", "[[:", "[:a", "x[a]", "[1,2],", "{a,[", "{[,x},", "{},", "/../,", ";a/../b"])(
+  it.each(["/[,a", "[", "[[:", "[:a", "x[a]", "[1,2],", "{},", "/../,", ";a/../b"])(
     "12,000 characters of %s do not keep the guard reading", (piece) => {
       expect(stateDecision(`rm -rf .loom; echo ${piece.repeat(12_000 / piece.length)}`)).toBe("block");
     });
@@ -339,6 +355,31 @@ describe("a reading past its bounds fails closed", () => {
     const enoughForOnePass = { charactersLeft: 20_000_000 };
     expect(names(`echo [${'"ab",'.repeat(4_000)}`, "guarded", [], { ...enoughForOnePass })).toBe(false);
     expect(names(`echo ${'["a/b",'.repeat(4_000)}`, "guarded", [], { ...enoughForOnePass })).toBe(false);
+  });
+
+  it("a reading past its budget stops there", () => {
+    const nested = `${"{a, ".repeat(50_000)}${"}".repeat(50_000)}`;
+    for (const text of [nested, ...["{[,x},", "[,", "{a,[", "{a, ", "{},"].map((piece) => piece.repeat(100_000 / piece.length))]) {
+      expect(names(`echo ${text}`, "guarded", [], { charactersLeft: 3_000_000 }), text.slice(0, 12)).toBe(true);
+    }
+  });
+
+  it("each step of a reading is charged", () => {
+    const budget = { charactersLeft: 10_000_000 };
+    expect(names(",".repeat(1_000), "guarded", [], budget)).toBe(false);
+    expect(10_000_000 - budget.charactersLeft).toBeGreaterThan(1_000 * 128);
+  });
+
+  it("a word that ends inside a group counts as a reference when its own groups are too many", () => {
+    expect(names(`{a/../${"{b,c},".repeat(9)}d e}`, "guarded")).toBe(true);
+    expect(names(`{a/../${"{b,c},".repeat(7)}d e}`, "guarded")).toBe(false);
+  });
+
+  it("a word with several {} is read a second time once", () => {
+    const text = "{},}".repeat(6);
+    const enough = { charactersLeft: 1_000_000 };
+    expect(names(text, "guarded", [], enough)).toBe(false);
+    expect(1_000_000 - enough.charactersLeft).toBeLessThan(55_000);
   });
 
   it("one long list is no product", () => {
