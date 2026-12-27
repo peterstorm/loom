@@ -5,8 +5,8 @@
  */
 
 import { writeSync } from "node:fs";
-import type { CompletionCheckId, ReusedCheckResult } from "../../core/completion-suite";
-import { suiteProgressLine, type FollowedSuite, type SuiteCheckEnd, type SuiteProgress } from "../../core/wave-suite-progress";
+import type { OrchestrationRunId } from "../../core/orchestration-contract";
+import { suiteProgressLine, type SuiteCheckEnd, type SuiteProgress, type SuiteStep } from "../../core/wave-suite-progress";
 
 /** The clock (epoch milliseconds), and where a line goes; a test hands in fakes. */
 export type SuiteFollowerPorts = Readonly<{ now: () => number; writeLine: (line: string) => void }>;
@@ -23,28 +23,30 @@ export const STDERR_FOLLOWER: SuiteFollowerPorts = Object.freeze({
 
 export type SuiteFollower = Readonly<{
   /** Run one check, and tell when it starts and how it ended. */
-  run: <T>(checkId: CompletionCheckId, check: () => T | Promise<T>, endOf: (observed: T) => SuiteCheckEnd) => Promise<T>;
-  /** Tell that an earlier pass answers a check. */
-  reused: (result: ReusedCheckResult) => void;
+  run: <T>(step: SuiteStep, check: () => T | Promise<T>, endOf: (observed: T) => SuiteCheckEnd) => Promise<T>;
+  /** Tell that the pass of an earlier run answers a check. */
+  reused: (step: SuiteStep, reusedFrom: OrchestrationRunId) => void;
 }>;
 
-export function followSuite(suite: FollowedSuite, { now, writeLine }: SuiteFollowerPorts): SuiteFollower {
-  const tell = (checkId: CompletionCheckId, progress: SuiteProgress, atMs: number): void => {
+export function followSuite({ now, writeLine }: SuiteFollowerPorts): SuiteFollower {
+  const tell = (step: SuiteStep, progress: SuiteProgress, atMs: number): void => {
+    // Outside the `try`: building the line is total, so a throw there would be a bug, not a reader that is gone.
+    const line = suiteProgressLine(step, progress, atMs);
     try {
-      writeLine(suiteProgressLine(suite, checkId, progress, atMs));
+      writeLine(line);
     } catch {
       // Nobody reads the progress; the action on stdout still says what the suite decided.
     }
   };
   return Object.freeze({
-    run: async <T>(checkId: CompletionCheckId, check: () => T | Promise<T>, endOf: (observed: T) => SuiteCheckEnd): Promise<T> => {
+    run: async <T>(step: SuiteStep, check: () => T | Promise<T>, endOf: (observed: T) => SuiteCheckEnd): Promise<T> => {
       const startedMs = now();
-      tell(checkId, { kind: "wave-suite-check-started" }, startedMs);
+      tell(step, { kind: "wave-suite-check-started" }, startedMs);
       const observed = await check();
       const endedMs = now();
-      tell(checkId, { kind: "wave-suite-check-ended", end: endOf(observed), durationMs: endedMs - startedMs }, endedMs);
+      tell(step, { kind: "wave-suite-check-ended", end: endOf(observed), durationMs: endedMs - startedMs }, endedMs);
       return observed;
     },
-    reused: ({ checkId, reusedFrom }: ReusedCheckResult): void => { tell(checkId, { kind: "wave-suite-check-reused", reusedFrom }, now()); },
+    reused: (step: SuiteStep, reusedFrom: OrchestrationRunId): void => { tell(step, { kind: "wave-suite-check-reused", reusedFrom }, now()); },
   });
 }

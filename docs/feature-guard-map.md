@@ -1873,7 +1873,7 @@ task-pending-proof.ts — the pending Proof a Task owes as it stands, for every 
 task-addition.ts — add/withdraw a Task through an audited plan edit (ADR-0086) ·
 task-dependency-edit.ts / task-rescope.ts / task-scope-rules.ts — the audited active-Wave mutation cores (ADR-0081/#202/#203) ·
 wave-plan-edit.ts — the wave_plan_edits audit ·
-wave-suite-progress.ts — the progress lines of a running completion suite (loom#257) ·
+wave-suite-progress.ts — the order a completion suite runs in, and its progress lines (loom#257) ·
 wave-review-carry.ts / wave-review-carry-plan.ts / wave-review-carry-audit.ts — restart and succession carry of accepted reviewer slots (ADR-0089, ADR-0091)
 
 ## Appendix B — other engine directories (file-by-file)
