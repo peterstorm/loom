@@ -51,8 +51,9 @@ machine. The code had no fault, and several reports held only passed tests.
 - **A signal the engine did not send** (`signal-termination`) still decides against the Wave.
 
 ## Amendment: the operator raises a limit
-In the same run the limits were 616.8 s and 625.0 s, and a passing suite took 618 to 620 s. The limit is frozen with the
-manifest, so such a check blocked every resume, and only a new population could change it.
+In the run of 10 Waves described under Context, the limits of its two full test suites were 616.8 s and 625.0 s, and a
+passing suite took 618 to 620 s. The limit is frozen with the manifest, so such a check blocked every resume, and only a
+new population could change it.
 
 `helper orchestration raise-time-limit --check <id> --timeout-ms <n> --reason <text>` raises the limit of one Wave check
 for the rest of the run.
@@ -66,8 +67,9 @@ for the rest of the run.
   in force changes nothing.
 - **Not over an accepted suite.** While the active Wave holds an accepted suite a raise is refused, because its receipt
   would no longer match, and nothing needs the raise. Archived suites of completed Waves still load.
-- **While a gate runs its suite** a raise is allowed. That suite then cannot store its result or its passes, and a
-  resume runs it again under the new limit.
+- **While a gate runs its suite** a raise is allowed. That suite then records no receipt and no passes in the State File.
+  A result it publishes to the Run Directory lies under the old suite digest and is not replayed, so a resume runs the
+  suite again under the new limit.
 - **The run stays the same.** The gate's registration does not depend on the suite digest: raise, then resume.
 - **The operator decides.** The timeout message prints the command with the check filled in, and the model asks the user
   first. No subagent may call it. It does not wait for subagents to stop, because no limit here judges their work.
@@ -80,8 +82,8 @@ higher limit chosen by the engine (a check that hangs would cost ever more, and 
 
 ## Consequences
 - A loaded machine costs a resume, not a gate.
-- A check whose limit is too short, or that hangs, blocks until it finishes within its limit, or until the operator
-  raises the limit.
+- A check that hangs blocks until it is fixed. A check whose limit is too short blocks until the operator raises the limit
+  and a resumed run finishes within it.
 - A Wave with a real failure beside a timeout is run again before it is rejected for good.
 - A slow check that reports part of a contract's tests, or whose report is not JUnit, is run again when the check with
   the missing tests ran out of time.

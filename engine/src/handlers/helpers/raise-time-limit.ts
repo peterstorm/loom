@@ -5,8 +5,10 @@
  *
  * A thin shell over the pure `raiseTimeLimit`: parse the flags, then decide and
  * commit in one StateManager update. It does not wait for active subagents, as
- * no subagent's work is judged by these limits. A gate that is running its
- * suite meanwhile refuses that suite's result and runs it again on a resume.
+ * no subagent's work is judged by these limits. A suite that runs during the
+ * raise records no receipt and no passes in the State File, and a resume runs it
+ * again. A result it publishes to the Run Directory lies under the old suite
+ * digest, so it is not replayed.
  */
 
 import { taskGraphPath } from "../../config";

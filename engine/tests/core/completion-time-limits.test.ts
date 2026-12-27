@@ -63,7 +63,15 @@ describe("what a raise may ask for", () => {
     expect(Object.isFrozen(request("project:slow", 1))).toBe(true);
   });
 
-  const NOT_A_LIMIT = "the new time limit must be an integer from 1 through 86400000";
+  it("carries a reason only the parser mints", () => {
+    const { checkId, to } = request("project:slow", 2_000);
+    // Compile-time only (typechecked by `tsc -p engine`): any other text is no reason.
+    // @ts-expect-error -- a plain string is not a TimeLimitReason
+    const unparsed: TimeLimitRequest = { checkId, to, reason: "why" };
+    expect(value(parseTimeLimitRequest(unparsed))).toEqual(unparsed);
+  });
+
+  const NOT_A_LIMIT ="the new time limit must be an integer from 1 through 86400000";
   const NOT_A_REASON = "the reason must be one trimmed line of at most 500 characters";
   it.each<[string, object, string]>([
     ["a limit above the manifest's own maximum", { to: LONGEST + 1 }, NOT_A_LIMIT],

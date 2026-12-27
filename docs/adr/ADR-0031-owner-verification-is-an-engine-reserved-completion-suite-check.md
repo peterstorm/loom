@@ -104,16 +104,16 @@ exactly when the TaskGraph carries the `owner_obligations` stamp.**
 - `ownerCheckAuthorityOf(waveOwnerDuty(graph, wave))` in `engine/src/core/owner-verification/obligations.ts` is the one place
   that decides the authority (INV-3, AD-4). It is `null` exactly when the graph has no stamp. Otherwise it
   is the stamp's `obligationsDigest` and the ids of the duty's `owed` obligations, which is an empty list
-  when the Wave changed no owned family. It has two callers. `authorizeGraphCompletionSuite` in
+  when the Wave changed no owned family. It has one caller. `authorizeGraphCompletionSuite` in
   `engine/src/core/owner-verification/suite-authority.ts` is the one authorize-from-TaskGraph function: the
-  gate helper (`engine/src/handlers/helpers/wave-completion-suite.ts`, authorizing the suite it runs) and
+  gate helper (`engine/src/handlers/helpers/wave-completion-suite.ts`, authorizing the suite it runs),
   readiness (`engine/src/core/wave-completion-suite-readiness.ts`, re-authorizing for readiness and status)
-  both call it. `engine/src/state-file-wire.ts` re-derives the authority from the stamp when an installed
+  and the State File loader (`engine/src/state-file-wire.ts`) all call it. The loader does so when an installed
   receipt loads, on purpose: a receipt must not certify its own roster. The runner
   (`engine/src/orchestration/owner-verification-runner.ts`) receives from the gate an `OwedVerification` (the
   owed obligations and the authorized digest) and records that digest, never re-deriving it (PR #131 review
   remediation). They all read the same graph, so they cannot disagree; and `authorizeWaveCompletionSuite` takes the authority as a required parameter with no default, so no caller can
-  drop it by omission (a test pins its arity at 4 and a `@ts-expect-error` on the three-argument call).
+  drop it by omission (a test pins its arity at 5 and a `@ts-expect-error` on the three-argument call).
 - **Deviation from the plan:** the plan placed `OwnerCheckAuthority` in `obligations.ts`. It ships in its own
   leaf module, `engine/src/core/owner-check-authority.ts`, and `obligations.ts` re-exports it.
   `verification-manifest.ts` (which `types.ts` imports) and `obligations.ts` (which imports `types.ts`) both

@@ -366,7 +366,7 @@ A plan may declare that an Invariant is owned by one function, with the sibling 
 
 ```text
 plan ─parsePlanModels─► obligationsFromInvariants (ownerObligationOf) ─► owner_obligations (stamped at population, [] included)
-Wave Gate ─ ensureWaveCompletionSuite ─ authorizeGraphCompletionSuite(graph, workspaceDigest)   (readiness calls the same)
+Wave Gate ─ ensureWaveCompletionSuite ─ authorizeGraphCompletionSuite(graph, workspaceDigest)   (readiness and the State File loader call the same)
   ownerCheckAuthorityOf(waveOwnerDuty(graph, wave)) ── null (no stamp: older graph) ──► suite roster and digest unchanged
         │ non-null
         ▼

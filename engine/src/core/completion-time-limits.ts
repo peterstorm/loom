@@ -17,12 +17,16 @@ import { parseCompletionCheckId, parseCompletionTimeoutMs, type CompletionCheckI
 import { parseErr, parseOk, toParseResult, type LineParseResult } from "./parse-result";
 import { isExactRecord, isTrimmedText } from "./plain-record";
 
+declare const TIME_LIMIT_REASON: unique symbol;
+/** Why a limit was raised: one trimmed line of bounded length. Minted only by the parser here. */
+export type TimeLimitReason = string & { readonly [TIME_LIMIT_REASON]: true };
+
 /** One raise the operator made: the limit the check had, the one it has since, and why. */
 export type CompletionTimeLimitRaise = Readonly<{
   checkId: CompletionCheckId;
   from: CompletionTimeoutMs;
   to: CompletionTimeoutMs;
-  reason: string;
+  reason: TimeLimitReason;
 }>;
 
 /** What the operator asks for: the raise without the limit it starts from. */
@@ -54,17 +58,20 @@ export function limitedCheck(
   return parseErr(`the frozen Verification Manifest has no Wave check ${checkId}; ${known}`);
 }
 
+const parseTimeLimitReason = (raw: unknown): LineParseResult<TimeLimitReason> =>
+  isTrimmedText(raw) && !/[\r\n]/.test(raw) && raw.length <= MAX_TIME_LIMIT_REASON_LENGTH
+    ? parseOk(raw as TimeLimitReason)
+    : parseErr(`the reason must be one trimmed line of at most ${MAX_TIME_LIMIT_REASON_LENGTH} characters`);
+
 /** Parse what a raise asks for, from the command line or the State File. */
 export function parseTimeLimitRequest(raw: Readonly<{ checkId: unknown; to: unknown; reason: unknown }>): LineParseResult<TimeLimitRequest> {
   const checkId = toParseResult(parseCompletionCheckId(raw.checkId, "the check"));
   if (!checkId.ok) return checkId;
   const to = toParseResult(parseCompletionTimeoutMs(raw.to, "the new time limit"));
   if (!to.ok) return to;
-  const { reason } = raw;
-  if (!isTrimmedText(reason) || /[\r\n]/.test(reason) || reason.length > MAX_TIME_LIMIT_REASON_LENGTH) {
-    return parseErr(`the reason must be one trimmed line of at most ${MAX_TIME_LIMIT_REASON_LENGTH} characters`);
-  }
-  return parseOk(Object.freeze({ checkId: checkId.value, to: to.value, reason }));
+  const reason = parseTimeLimitReason(raw.reason);
+  if (!reason.ok) return reason;
+  return parseOk(Object.freeze({ checkId: checkId.value, to: to.value, reason: reason.value }));
 }
 
 /** The raise of `check` that `request` asks for, or why it is none. */

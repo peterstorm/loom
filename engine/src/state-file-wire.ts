@@ -225,10 +225,8 @@ import {
 } from "./core/implementation-retry";
 import { parseTaskId, type TaskId } from "./core/task-id";
 import {
-  authorizeWaveCompletionSuite,
   parseFrozenVerificationManifest,
   type FrozenVerificationManifest,
-  type VerificationManifestResult,
 } from "./core/verification-manifest";
 import { parseWaveReviewerProtocolDescriptor } from "./core/reviewer-contract";
 import { parseTestEvidenceField } from "./core/test-evidence-authority";
@@ -242,11 +240,8 @@ import {
   type AcceptanceContract,
   type ContractWriterProblem,
 } from "./core/acceptance-contract";
-import {
-  ownerCheckAuthorityOf,
-  parseOwnerObligations,
-  waveOwnerDuty,
-} from "./core/owner-verification/obligations";
+import { parseOwnerObligations } from "./core/owner-verification/obligations";
+import { authorizeGraphCompletionSuite, type SuiteAuthorityFields } from "./core/owner-verification/suite-authority";
 import { parseCompletionCheckPasses } from "./core/completion-check-passes";
 import { parseCompletionTimeLimitRaise, type CompletionTimeLimitRaise } from "./core/completion-time-limits";
 import { aliasClassClashes, aliasCollisions, parseContractId, parseIdentifier } from "./core/skeleton/bindings";
@@ -3961,24 +3956,14 @@ function parseFrozenVerificationFields(obj: Record<string, unknown>): ParseResul
   });
 }
 
-/** The graph fields the owner check's authority derives from: the contracts
- *  name the Tasks whose stubs owe nothing (`owesInWave`). */
-type OwnerStampedGraph = Pick<TaskGraph, "tasks" | "owner_obligations" | "acceptance_contracts">;
+/** The parsed fields a persisted suite's authority is derived from again; the manifest may still be absent. */
+type StoredSuiteAuthority = SuiteAuthorityFields & Pick<TaskGraph, "verification_manifest">;
 
-/** What the suite of the active Wave is authorized from beside its registration: the manifest and the raised time limits. */
-type SuiteVerificationFields = Pick<TaskGraph, "verification_manifest" | "completion_time_limits">;
-
-function completionRosterConflict(
-  receipt: AcceptedWaveCompletionReceipt,
-  authorized: VerificationManifestResult<AuthorizedWaveCompletionSuite>,
-): string | null {
-  if (!authorized.ok) {
-    return `active_wave_completion_suite authority cannot be reconstructed: ${authorized.error.errors.join("; ")}`;
-  }
-  if (receipt.suiteDigest !== authorized.value.suiteDigest) {
+function completionRosterConflict(receipt: AcceptedWaveCompletionReceipt, authorized: AuthorizedWaveCompletionSuite): string | null {
+  if (receipt.suiteDigest !== authorized.suiteDigest) {
     return "active_wave_completion_suite.suiteDigest does not match verification_manifest authority";
   }
-  const conflict = acceptedRosterConflict(authorized.value, receipt.checks);
+  const conflict = acceptedRosterConflict(authorized, receipt.checks);
   if (conflict === null) return null;
   return conflict.kind === "different-roster"
     ? "active_wave_completion_suite checks must exactly match the verification_manifest roster"
@@ -3987,15 +3972,14 @@ function completionRosterConflict(
 
 function parseActiveWaveCompletionSuiteField(
   raw: unknown,
-  activeWaveGate: ActiveWaveGateRegistration | undefined,
-  verification: SuiteVerificationFields,
-  stamped: OwnerStampedGraph,
+  stored: StoredSuiteAuthority,
 ): ParseResult<AcceptedWaveCompletionReceipt | undefined> {
   if (raw === undefined) return parseOk(undefined);
   const parsed = parseAcceptedWaveCompletionReceipt(raw);
   if (!parsed.ok) {
     return toParseResult(parsed, "active_wave_completion_suite");
   }
+  const { active_wave_gate: activeWaveGate, verification_manifest: verificationManifest } = stored;
   if (activeWaveGate === undefined || activeWaveGate.terminalOutcome !== null) {
     return parseErr("active_wave_completion_suite requires a nonterminal active_wave_gate");
   }
@@ -4009,25 +3993,24 @@ function parseActiveWaveCompletionSuiteField(
   if (mismatches.length > 0) {
     return parseErr(`active_wave_completion_suite must match active_wave_gate: ${mismatches.join(", ")}`);
   }
-  const { verification_manifest: verificationManifest, completion_time_limits: raises = [] } = verification;
   if (verificationManifest === undefined) {
     return parseErr("active_wave_completion_suite requires verification_manifest authority");
   }
   if (receipt.manifestDigest !== verificationManifest.manifestDigest) {
     return parseErr("active_wave_completion_suite.manifestDigest must match verification_manifest authority");
   }
-  // The owner check joins the roster exactly as the gate authorized it: from the
-  // graph's own stamp, for the active Wave (AD-1).
-  const owner = ownerCheckAuthorityOf(waveOwnerDuty(stamped, activeWaveGate.wave));
-  const authorized = authorizeWaveCompletionSuite(verificationManifest, activeWaveGate, receipt.workspaceDigest, owner, raises);
-  const rosterConflict = completionRosterConflict(receipt, authorized);
+  // The roster is authorized exactly as the gate authorized it: from the graph's
+  // own stamp and raised limits, for the active Wave (AD-1), never from the receipt.
+  const authorized = authorizeGraphCompletionSuite({ ...stored, verification_manifest: verificationManifest }, receipt.workspaceDigest);
+  const rosterConflict = authorized.ok
+    ? completionRosterConflict(receipt, authorized.value)
+    : `active_wave_completion_suite authority cannot be reconstructed: ${authorized.error.errors.join("; ")}`;
   return rosterConflict === null ? parseOk(receipt) : parseErr(rosterConflict);
 }
 
 function parseTaskGraphAuthorityFields(
   obj: Record<string, unknown>,
-  verification: SuiteVerificationFields,
-  stamped: OwnerStampedGraph,
+  fields: Omit<StoredSuiteAuthority, "active_wave_gate">,
 ): ParseResult<TaskGraphAuthority> {
   const registrations = parseWaveGateRegistrations(obj);
   if (!registrations.ok) return parseErr(registrations.error);
@@ -4048,9 +4031,7 @@ function parseTaskGraphAuthorityFields(
   }
   const activeWaveCompletionSuite = parseActiveWaveCompletionSuiteField(
     obj.active_wave_completion_suite,
-    activeWaveGate,
-    verification,
-    stamped,
+    { ...fields, ...present("active_wave_gate", activeWaveGate) },
   );
   if (!activeWaveCompletionSuite.ok) return parseErr(activeWaveCompletionSuite.error);
   const passes = obj.completion_check_passes === undefined ? parseOk(undefined) : parseCompletionCheckPasses(obj.completion_check_passes);
@@ -4912,7 +4893,7 @@ export function parseTaskGraph(raw: unknown): ParseResult<ParsedTaskGraph> {
   if (!obligations.ok) return obligations;
   const skeletons = parseTaskGraphSkeletonFields(raw, obligations.value.acceptance_contracts, tasks.value.tasks);
   if (!skeletons.ok) return skeletons;
-  const authority = parseTaskGraphAuthorityFields(raw, verification, { tasks: tasks.value.tasks, ...obligations.value });
+  const authority = parseTaskGraphAuthorityFields(raw, { ...verification, tasks: tasks.value.tasks, ...obligations.value });
   if (!authority.ok) return authority;
   const history = parseTaskGraphLinkedHistory(raw, authority.value, tasks.value.tasks, manifest);
   if (!history.ok) return history;

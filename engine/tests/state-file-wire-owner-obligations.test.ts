@@ -249,6 +249,6 @@ describe("active_wave_completion_suite on the State File wire re-derives the own
     const parsed = parseTaskGraph(viaDisk(build()));
     expect(parsed.ok).toBe(false);
     if (parsed.ok) return;
-    expect(parsed.error).toContain("active_wave_completion_suite.suiteDigest does not match verification_manifest authority");
+    expect(parsed.error).toBe("active_wave_completion_suite.suiteDigest does not match verification_manifest authority");
   });
 });

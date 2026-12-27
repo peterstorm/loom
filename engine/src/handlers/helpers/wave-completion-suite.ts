@@ -638,25 +638,33 @@ function withoutActiveReceipt(graph: TaskGraph): TaskGraph {
   return withoutReceipt;
 }
 
-/**
- * Whether the State File still holds the gate, the manifest and the time limits
- * the suite was run under. A limit raised while the suite ran leaves its result
- * without authority, so a resume runs it again (ADR-0200).
- */
-const holdsSuiteAuthority = (locked: TaskGraph, graph: TaskGraph): boolean =>
-  canonicalStructuralEquals(locked.active_wave_gate, graph.active_wave_gate) &&
-  canonicalStructuralEquals(locked.verification_manifest, graph.verification_manifest) &&
-  canonicalStructuralEquals(locked.completion_time_limits, graph.completion_time_limits);
+/** What identifies the suite a run authorized; its receipt carries the same digests. */
+type SuiteIdentity = Pick<AuthorizedWaveCompletionSuite, "manifestDigest" | "suiteDigest" | "workspaceDigest">;
 
-const SUITE_AUTHORITY_CHANGED = "protected Wave registration, verification manifest or time limits changed";
+/**
+ * Whether the State File still holds the gate of `graph` and still authorizes
+ * `suite`. A limit raised while the suite ran changes its digest, so its result
+ * has no authority and a resume runs it again (ADR-0200). The suite digest
+ * covers only the checks; the manifest digest covers what else is frozen.
+ */
+function holdsSuiteAuthority(locked: TaskGraph, graph: TaskGraph, suite: SuiteIdentity): boolean {
+  const manifested = parseManifestedTaskGraph(locked);
+  const authorized = manifested.ok ? authorizeGraphCompletionSuite(manifested.value, suite.workspaceDigest) : manifested;
+  return authorized.ok &&
+    canonicalStructuralEquals(locked.active_wave_gate, graph.active_wave_gate) &&
+    authorized.value.manifestDigest === suite.manifestDigest &&
+    authorized.value.suiteDigest === suite.suiteDigest;
+}
+
+const SUITE_AUTHORITY_CHANGED = "protected Wave registration, verification manifest, time limits or owner obligations changed";
 
 async function clearStaleReceipt(
   manager: StateManager,
   graph: TaskGraph,
+  expectedReceipt: AcceptedWaveCompletionReceipt,
 ): Promise<void> {
-  const expectedReceipt = graph.active_wave_completion_suite;
   await manager.update((locked) => {
-    if (!holdsSuiteAuthority(locked, graph)) {
+    if (!holdsSuiteAuthority(locked, graph, expectedReceipt)) {
       throw new Error(`${SUITE_AUTHORITY_CHANGED} before stale receipt clearing`);
     }
     if (locked.active_wave_completion_suite === undefined) return locked;
@@ -683,12 +691,16 @@ function reportsOnDisk(root: CanonicalRepositoryRoot, reports: readonly PassingR
  * the State File it ran under. Null on success, else what was not recorded and
  * why: a pass another suite recorded meanwhile is never overwritten.
  */
-async function recordPasses({ manager, graph }: SuiteContext, passes: readonly CompletionCheckPass[]): Promise<string | null> {
+async function recordPasses(
+  { manager, graph }: SuiteContext,
+  suite: SuiteIdentity,
+  passes: readonly CompletionCheckPass[],
+): Promise<string | null> {
   const startedFrom = graph.completion_check_passes ?? [];
   if (canonicalStructuralEquals(startedFrom, passes)) return null;
   try {
     await manager.update((locked) => {
-      if (!holdsSuiteAuthority(locked, graph)) throw new Error(`${SUITE_AUTHORITY_CHANGED} meanwhile`);
+      if (!holdsSuiteAuthority(locked, graph, suite)) throw new Error(`${SUITE_AUTHORITY_CHANGED} meanwhile`);
       const { completion_check_passes: recorded = [], ...others } = locked;
       if (!canonicalStructuralEquals(recorded, startedFrom)) throw new Error("another suite recorded passes meanwhile");
       return passes.length === 0 ? others : { ...others, completion_check_passes: passes };
@@ -912,7 +924,7 @@ async function installAcceptedReceipt(
 ): Promise<void> {
   const expectedContracts = graph.acceptance_contracts;
   await manager.update((locked) => {
-    if (!holdsSuiteAuthority(locked, graph)) {
+    if (!holdsSuiteAuthority(locked, graph, receipt)) {
       throw new Error(`${SUITE_AUTHORITY_CHANGED} before receipt installation`);
     }
     if (!canonicalStructuralEquals(locked.acceptance_contracts, expectedContracts)) {
@@ -1025,9 +1037,10 @@ export async function ensureWaveCompletionSuite(
   if (unfit !== null) return unfit;
   if (reusableReceipt(graph, before, expectation) !== null) return accepted("reused", before);
 
-  if (graph.active_wave_completion_suite !== undefined) {
+  const stale = graph.active_wave_completion_suite;
+  if (stale !== undefined) {
     try {
-      await clearStaleReceipt(manager, graph);
+      await clearStaleReceipt(manager, graph, stale);
     } catch (cause) {
       return blocked(before, ["state"], [], describeCause(cause));
     }
@@ -1189,7 +1202,7 @@ async function executeSuite(
   if (!executed.ok) return executed.error;
   const { result, lintRefusal, classLevel, inputs } = executed.value;
   const evaluation = evaluateWaveCompletionSuite(authorized, result, expectation);
-  const unrecorded = await recordPasses(context, passesAfter({ runId: authorized.runId, inputs, results: result.checks, evaluation, classLevel }));
+  const unrecorded = await recordPasses(context, authorized, passesAfter({ runId: authorized.runId, inputs, results: result.checks, evaluation, classLevel }));
   if (evaluation.kind === "rejected") {
     return alsoUnrecorded(await rejectSuite(context, authorized, withClassLevelErrors(evaluation, classLevel), result, lintRefusal), unrecorded);
   }

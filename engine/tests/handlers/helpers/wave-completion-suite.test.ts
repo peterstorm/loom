@@ -984,6 +984,24 @@ describe("modern Wave completion suite shell", () => {
     expect(reportCount(f.root)).toBe(1);
   });
 
+  it("clears no stale receipt, and runs no check, once the gate moved on", async () => {
+    const f = fixture("success");
+    expect(await ensure(f)).toMatchObject({ ok: true, value: { disposition: "installed" } });
+    write(f.root, "source.ts", "export const value = 4;\n");
+    const staleGraph = manifestedGraphFixture(f.manager.load());
+    await f.manager.update(({ active_wave_completion_suite: _receipt, ...locked }) => advanceActiveRegistration(locked));
+
+    const result = await ensureWaveCompletionSuite({
+      handle: f.handle, manager: f.manager, graph: staleGraph, registration: f.registration,
+      runCompletionCheck: async () => { throw new Error("no check may run"); },
+    });
+    expect(result).toMatchObject({ ok: false, error: { diagnostic: {
+      categories: ["state"],
+      message: "protected Wave registration, verification manifest, time limits or owner obligations changed before stale receipt clearing",
+    } } });
+    expect(reportCount(f.root)).toBe(1);
+  });
+
   it("rejects receipt installation after a fake check advances protected state", async () => {
     const f = fixture("success");
     const runCompletionCheck = successfulFakeCompletionCheck(async () => {

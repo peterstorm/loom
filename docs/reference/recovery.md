@@ -57,7 +57,7 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration raise-time-limit \
 
 The blocked gate's message prints the command with the check filled in. The new limit holds for the rest of the run, in later Waves too. The manifest does not change: the raise is appended to `completion_time_limits` with the limit before it and the reason. Correct the manifest as well, for the next population.
 
-It refuses outside execute, for a check the frozen manifest does not have, for a limit that is not above the one in force or is above 86400000 ms, for a reason that is not one line of at most 500 characters, and while the active Wave's completion suite is accepted. The limit in force again changes nothing. A suite that is running during the raise stores no result: resume, and it runs under the new limit. The check's [recorded pass](../adr/ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md) no longer counts after a raise, so it runs once more.
+It refuses outside execute, for a check the frozen manifest does not have, for a limit below the one in force or above 86400000 ms, for a reason that is not one line of at most 500 characters, and while the active Wave's completion suite is accepted. Repeating the limit in force changes nothing. A suite that is running during the raise records no receipt and no passes in the State File. A result it publishes to the Run Directory lies under the old suite digest and is not replayed. Resume, and the suite runs under the new limit. The check's [recorded pass](../adr/ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md) no longer counts after a raise, so it runs once more.
 
 ## The engine changed under a live orchestration
 
