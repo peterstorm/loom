@@ -6,6 +6,7 @@ import {
   MIN_COMPLETION_CHECK_TIMEOUT_MS,
   completionSuiteDigest,
   createAuthorizedWaveCompletionSuite,
+  missingReportLines,
   parseAcceptedWaveCompletionReceipt,
   parseAuthorizedWaveCompletionCheck,
   parseAuthorizedWaveCompletionSuite,
@@ -22,6 +23,7 @@ import {
   type AcceptedWaveCompletionReceipt,
   type CompletionCheckResult,
 } from "../../src/core/completion-suite";
+import { describeMissingReport } from "../../src/core/missing-report";
 import { evaluateAsRecorded } from "../fixtures/completion-suite-evaluation";
 import { canonicalJson } from "../../src/core/review-packet";
 import { sha256Hex } from "../../src/core/digest";
@@ -373,6 +375,9 @@ describe("a check no receipt may record", () => {
   const NOT_SUCCESSFUL = "acceptedReceipt.checks check project:test is not a successful completion result";
   const NOT_OBSERVED = "acceptedReceipt.checks check project:test must have an observed successful outcome";
 
+  const MISSING = { kind: "missing", path: REPORT } as const;
+  const CLEAN = { exitCode: 0, signal: null } as const;
+
   it.each<[string, object, "semantic" | "infrastructure", object, string]>([
     ["ran out of time", { ...green, timedOut: true, report: produced }, "infrastructure", { kind: "timed-out", timeoutMs: 60_000 }, NOT_SUCCESSFUL],
     ["ran out of time, and ended by the kill without a report",
@@ -380,7 +385,9 @@ describe("a check no receipt may record", () => {
       { kind: "timed-out", timeoutMs: 60_000 }, NOT_SUCCESSFUL],
     ["was killed", { ...green, exitCode: null, signal: "SIGKILL", report: produced }, "semantic", { kind: "signal-termination", signal: "SIGKILL" }, NOT_SUCCESSFUL],
     ["exited non-zero", { ...green, exitCode: 2, report: produced }, "semantic", { kind: "non-zero-exit", exitCode: 2 }, NOT_SUCCESSFUL],
-    ["left no report", { ...green, report: { kind: "missing", path: REPORT } }, "semantic", { kind: "missing-report", path: REPORT }, NOT_SUCCESSFUL],
+    ["left no report", { ...green, report: MISSING }, "semantic", { kind: "missing-report", report: MISSING, end: CLEAN }, NOT_SUCCESSFUL],
+    ["left its report as it was before the run", { ...green, report: { ...MISSING, found: "stale-file" } }, "semantic",
+      { kind: "missing-report", report: { ...MISSING, found: "stale-file" }, end: CLEAN }, NOT_SUCCESSFUL],
     ["did not start", spawnFailed, "infrastructure", spawnFailed, NOT_OBSERVED],
     ["has no known end", { ...green, exitCode: null, report: produced }, "infrastructure", { kind: "incomplete-process-observation" }, NOT_SUCCESSFUL],
     ["left an unreadable report", { ...green, report: unreadable }, "infrastructure",
@@ -392,6 +399,39 @@ describe("a check no receipt may record", () => {
     expect(evaluated.cause).toBe(cause);
     expect(rejectionFailures(evaluated)).toEqual({ authority: [], infrastructure: [], semantic: [], [cause]: [{ checkId: "project:test", ...failure }] });
     expect(receiptErrors(withOutcomes(acceptedReceiptFor(suite()).checks, outcomes))).toEqual([error]);
+  });
+
+  it("has a line in the diagnostic when it left no report, and only then", () => {
+    const linesOf = (outcome: object) => {
+      const evaluated = evaluateWith({ "project:test": outcome });
+      return evaluated.kind === "rejected" ? missingReportLines(evaluated) : null;
+    };
+    const nothing = { ...MISSING, found: "nothing" } as const;
+    expect(linesOf({ ...green, report: nothing })).toEqual([`project:test: ${describeMissingReport(nothing, CLEAN)}`]);
+    expect(linesOf({ ...green, exitCode: 2, report: produced })).toEqual([]);
+  });
+
+  it.each<[Readonly<{ exitCode: number | null; signal: string | null }>, string]>([
+    [{ exitCode: 2, signal: null }, "the command ended with exit code 2, and its own output explains it"],
+    [{ exitCode: null, signal: "SIGKILL" }, "the command was ended by SIGKILL, and its own output explains it"],
+  ])("is sent to its own output, not to its report path, when it left no report and ended by %j", (end, why) => {
+    const evaluated = evaluateWith({ "project:test": { ...green, ...end, report: { ...MISSING, found: "nothing" } } });
+    expect(evaluated.kind === "rejected" ? missingReportLines(evaluated) : null).toEqual([`project:test: nothing is at ${REPORT}; ${why}`]);
+  });
+
+  it.each(["empty", null, undefined])("cannot say that %j was found instead of its report", (found) => {
+    expect(parseCompletionReportOutcome({ kind: "missing", path: REPORT, found }))
+      .toMatchObject({ ok: false, error: { errors: ["report.found must be nothing, stale-file, or not-a-file"] } });
+  });
+
+  it.each([
+    ["without saying what was found", {}],
+    ["saying what was found", { found: "stale-file" }],
+  ])("cannot be missing at a path outside the repository, %s", (_label, found) => {
+    expect(parseCompletionReportOutcome({ kind: "missing", path: "../completion.json", ...found })).toEqual({
+      ok: false,
+      error: { kind: "invalid-completion-suite", errors: ["report.path must be canonical and must not contain traversal segments"] },
+    });
   });
 
   const failed = { ...green, exitCode: 1, report: { kind: "not-required" } };
@@ -634,7 +674,8 @@ describe("pure completion-suite evaluator properties", () => {
       expect(failures.authority).toEqual([]);
       expect(failures.infrastructure).toEqual([]);
       expect(failures.semantic).toContainEqual({
-        kind: "missing-report", checkId: "project:test", path: ".loom/completion-reports/completion.json",
+        kind: "missing-report", checkId: "project:test",
+        report: { kind: "missing", path: ".loom/completion-reports/completion.json" }, end: { exitCode: 0, signal: null },
       });
     }
   });

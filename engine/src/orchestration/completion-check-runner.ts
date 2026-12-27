@@ -17,6 +17,7 @@ import type {
   ProjectCommandAuthority,
   RemediationCheckScope,
 } from "../core/defect-family-accounting";
+import type { FoundInstead } from "../core/missing-report";
 import { parseArtifactDigest } from "../core/orchestration-contract";
 import {
   MAX_STRUCTURED_REPORT_BYTES,
@@ -330,9 +331,9 @@ type CollectedReport =
   | Exclude<CompletionReportOutcome, { readonly kind: "produced" }>
   | StableProducedReport;
 
-function missingReport(check: RunnerCommand): CollectedReport {
+function missingReport(check: RunnerCommand, found: FoundInstead): CollectedReport {
   if (check.reportPolicy.kind === "not-required") return Object.freeze({ kind: "not-required" });
-  return Object.freeze({ kind: "missing", path: check.reportPolicy.path });
+  return Object.freeze({ kind: "missing", path: check.reportPolicy.path, found });
 }
 
 function unreadableReport(check: RunnerCommand, cause: unknown): CollectedReport {
@@ -356,9 +357,10 @@ function observeReportAfterClose(
   try {
     inspectRepositoryPath(root, check.reportPolicy.path, "completion report path");
     const firstStat = lstatIfPresent(absolute);
-    if (firstStat === null || !firstStat.isFile()) return missingReport(check);
+    if (firstStat === null) return missingReport(check, "nothing");
+    if (!firstStat.isFile()) return missingReport(check, "not-a-file");
     const first = snapshot(firstStat);
-    if (!changedSince(before, first)) return missingReport(check);
+    if (!changedSince(before, first)) return missingReport(check, "stale-file");
 
     const readBytes = readRunBytesNoFollow(absolute, maximumBytes);
     const finalStat = lstatIfPresent(absolute);

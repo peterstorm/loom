@@ -350,6 +350,18 @@ describe("withMutationWorkspace", () => {
     expect(result).toEqual({ ok: true, value: { before: false, during: true } });
   }, TIMEOUT_MS);
 
+  it("makes no report directory through a link that leads out of the copy, and does not run", async () => {
+    const repo = build();
+    const spec: MutationWorkspaceSpec = { ...specOf(repo), reportPaths: [pathOf("linked/reports/run.xml")] };
+    let ran = false;
+    await expect(withMutationWorkspace(spec, async ({ root, runWithOwner }) => {
+      symlinkSync(repo.root, join(root, "linked"));
+      return runWithOwner({ kind: "baseline" }, async () => { ran = true; });
+    })).rejects.toThrow(/ELOOP|ENOTDIR/u);
+    expect(ran).toBe(false);
+    expect(existsSync(join(repo.root, "reports"))).toBe(false);
+  }, TIMEOUT_MS);
+
   it("deletes every runner's stale report before each run, not only the first one's", async () => {
     const repo = build();
     const reports = [OWNER_FIXTURE.report, "reports/other/quick.xml"] as const;

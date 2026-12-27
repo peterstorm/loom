@@ -24,6 +24,7 @@
 
 import { match } from "ts-pattern";
 import { hasExactKeys, isRecord, type UnknownRecord } from "./plain-record";
+import { missingReportFact, REPORT_REMEDY, type MissingReport } from "./missing-report";
 import { readReceiptLine } from "./receipt-line";
 import {
   describeTestRunSummaryRefusal,
@@ -203,9 +204,14 @@ export function parseEngineTestRunReceipt(stdout: string): EngineTestRunReceiptP
 }
 
 /**
- * The report one finished engine run yields, from the runner's exit and the
- * text of the report it left at the manifest's report path (null when it left
- * none). `summary` is what the receipt carries:
+ * What a finished runner left at the manifest's report path: the text of its
+ * report, or no new report.
+ */
+export type LeftReport = Readonly<{ kind: "text"; path: string; text: string }> | MissingReport;
+
+/**
+ * The report one finished engine run yields, from the runner's exit and what
+ * it left at its report path. `summary` is what the receipt carries:
  * - `summarized`: the report itself, when it parses as JUnit XML or Vitest
  *   JSON, whatever the exit: the judge reads failing testcases and the exit
  *   together;
@@ -213,7 +219,8 @@ export function parseEngineTestRunReceipt(stdout: string): EngineTestRunReceiptP
  *   (`TestRunSummaryRefusal`, worded by `describeTestRunSummaryRefusal`), so
  *   the operator learns what is wrong with it rather than only that it is
  *   unreadable;
- * - `absent`: the runner left no report.
+ * - `empty`: the runner left a file with nothing in it, at `path`;
+ * - `absent`: the runner left no report, and `missing` says what is there.
  * Without a summarized report, `summary` is a `runner-crash` summary when the
  * runner exited non-zero, so a red whose runner could not even load the files
  * still counts under the collection-error rule and can never be a green; and
@@ -222,30 +229,40 @@ export function parseEngineTestRunReceipt(stdout: string): EngineTestRunReceiptP
 export type EngineRunReport =
   | Readonly<{ kind: "summarized"; summary: TestReportSummary }>
   | Readonly<{ kind: "refused"; refusal: TestRunSummaryRefusal; summary: TestReportSummary | null }>
-  | Readonly<{ kind: "absent"; summary: TestReportSummary | null }>;
+  | Readonly<{ kind: "empty"; path: string; summary: TestReportSummary | null }>
+  | Readonly<{ kind: "absent"; missing: MissingReport; summary: TestReportSummary | null }>;
 
 /** A report read in the format it is (any format, when it is no report): never refused as the other one. */
 const ownFormatSummary = (read: TestReportRead): TestRunSummaryRead =>
   readTestRunSummary(read, read.kind === "report" || read.kind === "ambiguous" ? read.report.source : "junit-xml");
 
-export function readEngineRunReport(files: readonly string[], exit: number, reportText: string | null): EngineRunReport {
+export function readEngineRunReport(files: readonly string[], exit: number, left: LeftReport): EngineRunReport {
   const crash = exit === 0 ? null : runnerCrashSummary(files);
-  if (reportText === null) return Object.freeze({ kind: "absent", summary: crash });
-  const summary = ownFormatSummary(readTestReportText(reportText));
+  if (left.kind === "missing") return Object.freeze({ kind: "absent", missing: left, summary: crash });
+  if (left.text.trim() === "") return Object.freeze({ kind: "empty", path: left.path, summary: crash });
+  const summary = ownFormatSummary(readTestReportText(left.text));
   return summary.ok
     ? Object.freeze({ kind: "summarized", summary: summary.value })
     : Object.freeze({ kind: "refused", refusal: summary.error, summary: crash });
 }
 
+/** What a run without a summarized report counts as. */
+const countsAs = (summary: TestReportSummary | null): string =>
+  `the run counts as ${summary === null ? "having no readable report" : "a runner crash"}`;
+
+/** The same for a run that wrote no report; the remedy only after exit 0, because a crash is explained by the runner's own output. */
+const withoutReport = (fact: string, summary: TestReportSummary | null): string =>
+  `${fact}; ${countsAs(summary)}${summary === null ? `, which proves nothing: ${REPORT_REMEDY}` : ""}`;
+
 /**
- * What the operator is told about a report the run left that no summary comes
- * from: why, and what the run counts as instead. Null when the report was
- * summarized or there was none.
+ * What the operator is told when no summary comes from the run: why, and what
+ * the run counts as instead. Null when the report was summarized.
  */
 export const engineRunReportNotice = (report: EngineRunReport): string | null =>
   match(report)
     .with({ kind: "refused" }, ({ refusal, summary }) =>
-      `the runner's report ${describeTestRunSummaryRefusal(refusal)}; ` +
-      `the run counts as ${summary === null ? "having no readable report" : "a runner crash"}`)
-    .with({ kind: "summarized" }, { kind: "absent" }, () => null)
+      `the runner's report ${describeTestRunSummaryRefusal(refusal)}; ${countsAs(summary)}`)
+    .with({ kind: "empty" }, ({ path, summary }) => withoutReport(`the runner's report ${path} is empty`, summary))
+    .with({ kind: "absent" }, ({ missing, summary }) => withoutReport(`the runner wrote no report: ${missingReportFact(missing)}`, summary))
+    .with({ kind: "summarized" }, () => null)
     .exhaustive();
