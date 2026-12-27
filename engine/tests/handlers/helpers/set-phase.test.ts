@@ -1,9 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, chmodSync, rmSync } from "node:fs";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, chmodSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execSync } from "node:child_process";
+import setPhase from "../../../src/handlers/helpers/set-phase";
+import { StateManager } from "../../../src/state-manager";
 import type { TaskGraph } from "../../../src/types";
+import { CANONICAL_SPEC } from "../../fixtures/spec-index-fixture";
 
 const CLI_PATH = join(__dirname, "../../../src/cli.ts");
 
@@ -117,6 +120,97 @@ describe("set-phase helper", () => {
     const state = readState();
     // architecture artifact should still be present
     expect(state.phase_artifacts.architecture).toBe("/tmp/plan.md");
+  });
+
+  describe("a move forward cannot step over the check a phase ends on (ADR-0202)", () => {
+    const SPEC_DIR = ".claude/specs/run";
+    const PLAN = ".claude/plans/run.md";
+    const TIERLESS_PLAN = "# Plan\n\n## Invariants\n\n### INV-1: X\n\n**Owner module:** none\n**Unowned reason:** r\n";
+
+    function startAt(current_phase: TaskGraph["current_phase"], spec: string, plan: string, overrides: Partial<TaskGraph> = {}): void {
+      mkdirSync(join(tmpDir, SPEC_DIR), { recursive: true });
+      mkdirSync(join(tmpDir, ".claude/plans"), { recursive: true });
+      writeFileSync(join(tmpDir, SPEC_DIR, "spec.md"), spec);
+      writeFileSync(join(tmpDir, PLAN), plan);
+      chmodSync(statePath, 0o644);
+      writeFileSync(statePath, JSON.stringify(minimalGraph({ current_phase, spec_dir: SPEC_DIR, phase_artifacts: {}, ...overrides })));
+      chmodSync(statePath, 0o444);
+    }
+
+    it("refuses with every passed document's defect, once each, and stays", () => {
+      startAt("specify", "# spec\n", TIERLESS_PLAN);
+      const { exitCode, stderr } = runSetPhase(["--phase", "decompose"]);
+      expect(exitCode).not.toBe(0);
+      expect(stderr.split("is not a canonical specification")).toHaveLength(2);
+      expect(stderr).toContain("INV-1 (\"X\"): missing '**Tier:**'");
+      expect(readState().current_phase).toBe("specify");
+    });
+
+    it("moves past documents the later phases accept, and judges none the move does not pass", () => {
+      startAt("specify", CANONICAL_SPEC, TIERLESS_PLAN);
+      expect(runSetPhase(["--phase", "architecture"]).exitCode).toBe(0);
+      expect(readState().current_phase).toBe("architecture");
+    });
+
+    // The way out of a run an older engine let past a document this one refuses.
+    it.each([
+      ["plan-alignment", "specify"],
+      ["decompose", "specify"],
+      ["decompose", "architecture"],
+    ] as const)("loops back from %s to %s whatever the documents say", (from, to) => {
+      startAt(from, "# spec\n", TIERLESS_PLAN);
+      expect(runSetPhase(["--phase", to])).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(readState().current_phase).toBe(to);
+    });
+
+    it("refuses, writing nothing, when the recorded spec cannot be read", () => {
+      startAt("specify", CANONICAL_SPEC, TIERLESS_PLAN, { spec_file: `${SPEC_DIR}/spec.md` });
+      const spec = join(tmpDir, SPEC_DIR, "spec.md");
+      rmSync(spec);
+      symlinkSync(spec, spec);
+      const { exitCode, stderr } = runSetPhase(["--phase", "architecture"]);
+      expect(exitCode).not.toBe(0);
+      expect(stderr).toContain("set-phase: cannot judge the phases before architecture: cannot access phase artifact");
+      expect(readState().current_phase).toBe("specify");
+    });
+
+    it("refuses to move forward from a corrupt spec_dir, and still loops back from it", () => {
+      startAt("architecture", CANONICAL_SPEC, TIERLESS_PLAN, { spec_dir: "../elsewhere" });
+      const { exitCode, stderr } = runSetPhase(["--phase", "decompose"]);
+      expect(exitCode).not.toBe(0);
+      expect(stderr).toContain("spec_dir ../elsewhere is outside .claude/specs");
+      expect(readState().current_phase).toBe("architecture");
+      expect(runSetPhase(["--phase", "specify"]).exitCode).toBe(0);
+    });
+
+    it.each<readonly [string, Partial<TaskGraph>]>([
+      ["phase", { current_phase: "architecture" }],
+      ["recorded spec", { spec_file: `${SPEC_DIR}/other/spec.md` }],
+    ])("writes nothing when the %s changed after it was judged", async (_name, change) => {
+      startAt("specify", CANONICAL_SPEC, TIERLESS_PLAN);
+      const mgr = StateManager.fromPath(statePath);
+      if (mgr === null) throw new Error("the graph must load");
+      const commit = mgr.updateAndReturn.bind(mgr);
+      const fromPath = vi.spyOn(StateManager, "fromPath").mockReturnValue(mgr);
+      vi.spyOn(mgr, "updateAndReturn").mockImplementationOnce(async (mutate) => {
+        await commit((state) => ({ state: { ...state, ...change }, value: undefined }));
+        return commit(mutate);
+      });
+      try {
+        expect(await setPhase("", ["--phase", "architecture", "--clear-artifact", "specify"]))
+          .toMatchObject({ kind: "error", message: expect.stringContaining("changed while the move to architecture was judged") });
+      } finally {
+        fromPath.mockRestore();
+      }
+      expect(readState()).toMatchObject({ current_phase: "specify", ...change });
+      expect(readState().updated_at).toBeUndefined();
+    });
+
+    it("returns to decompose once the documents are repaired, without running the phases between again", () => {
+      startAt("architecture", CANONICAL_SPEC, TIERLESS_PLAN.replace("**Owner", "**Tier:** advisory\n**Owner"));
+      expect(runSetPhase(["--phase", "decompose"]).exitCode).toBe(0);
+      expect(readState().current_phase).toBe("decompose");
+    });
   });
 
   it("returns error when no active task graph exists", () => {

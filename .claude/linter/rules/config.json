@@ -563,9 +563,10 @@
     },
     {
       "module": "engine/src/cli-main.ts",
-      "description": "The routed CLI: maps argv to a handler through the routing table, runs the handler inside an engine-revision refusal scope and leaves the orchestrator a note for every refusal a hook raised. Imports the routing table, phase init, runtime compatibility, the refusal scope and its notes, the type barrel, the exit that waits for its output to drain, the no-follow filesystem primitives, node builtins and ts-pattern.",
+      "description": "The routed CLI: maps argv to a handler through the routing table, runs the handler inside an engine-revision refusal scope and leaves the orchestrator a note for every refusal a hook raised. Imports the routing table, phase init, runtime compatibility, the refusal scope and its notes, the type barrel, the exit that waits for its output to drain, the end of a call on a signal, the no-follow filesystem primitives, node builtins and ts-pattern.",
       "allow": [
         "engine/src/handler-routes",
+        "engine/src/orchestration/call-end",
         "engine/src/phase-init",
         "engine/src/runtime-compatibility",
         "engine/src/engine-revision-refusal",
@@ -1632,7 +1633,6 @@
   ],
   "maxFunctionLinesBaseline": [
     "calibration/grammar-constrained-decoding/pilot-quality.ts::compareQuality",
-    "engine/src/core/acceptance-contract/binding.ts::contractBindingErrors",
     "engine/src/core/contract-revision.ts::reviseAcceptanceContract",
     "engine/src/core/defect-family-accounting.ts::createSourceFindingInventory",
     "engine/src/core/defect-family-accounting.ts::evaluateDefectFamilyAccounting",
@@ -1763,7 +1763,6 @@
     "engine/src/handlers/helpers/store-spec-check.ts::runStoreSpecCheck",
     "engine/src/handlers/helpers/suggest-spec-anchors.ts::handler",
     "engine/src/handlers/helpers/task-local-completion.ts::observeAvailableTaskScope",
-    "engine/src/handlers/helpers/validate-model-bindings.ts::validateModelBindings",
     "engine/src/handlers/helpers/validate-task-graph.ts::handler",
     "engine/src/handlers/helpers/validate-task-graph.ts::validateFull",
     "engine/src/handlers/helpers/write-verification-manifest.ts::handler",
@@ -1804,7 +1803,6 @@
     "pi/review-run-authority.ts::recordPiSpawnCorrelators",
     "pi/spawn-lifecycle.ts::reserveFromLedger",
     "pi/spawn-reservation.ts::recoverPiSpawnReservation",
-    "pi/subagent-settlement.ts::reduceLockedPiPhaseResult",
     "pi/subagent-stop.ts::dispatchPiSubagentStop",
     "pi/subagent-stop.ts::finalizeReservedImplementations",
     "pi/subagent-stop.ts::processPiResult",

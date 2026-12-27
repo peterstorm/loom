@@ -196,10 +196,20 @@ export type PhaseArtifactUpdates = Readonly<{
   plan_file?: ProjectRelativePath;
 }>;
 
+/** The distinct plans among written paths, in write order. More than one names no plan: a run has one (ADR-0202). */
+export function writtenPlans(writtenPaths: readonly string[], specDir: string, baseDir: string): readonly ProjectRelativePath[] {
+  const plans = writtenPaths.flatMap((written) => {
+    const artifact = parsePhaseArtifact(written, specDir, baseDir);
+    return artifact?.kind === "plan" ? [artifact.path] : [];
+  });
+  return [...new Set(plans)];
+}
+
 /**
- * Fold written paths into the artifact fields they justify, last write winning
- * per kind — the harness applies them in transcript order, so the final write
- * is the one the agent left behind. Each field holds the parsed
+ * Fold written paths into the artifact fields they justify. The last spec
+ * write wins — the harness applies them in transcript order, so the final
+ * write is the one the agent left behind. A plan is recorded only when exactly
+ * one was written: none is picked among several. Each field holds the parsed
  * project-relative path, never the written spelling.
  *
  * Returns a fresh frozen record with only the fields that were actually
@@ -213,11 +223,12 @@ export function phaseArtifactUpdates(
   specDir: string,
   baseDir: string,
 ): PhaseArtifactUpdates {
-  const updates: { spec_file?: ProjectRelativePath; plan_file?: ProjectRelativePath } = {};
-  for (const written of writtenPaths) {
-    const artifact = parsePhaseArtifact(written, specDir, baseDir);
-    if (artifact?.kind === "spec") updates.spec_file = artifact.path;
-    if (artifact?.kind === "plan") updates.plan_file = artifact.path;
-  }
-  return Object.freeze(updates);
+  const spec = writtenPaths
+    .map((written) => parsePhaseArtifact(written, specDir, baseDir))
+    .findLast((artifact) => artifact?.kind === "spec") ?? null;
+  const [plan, ...otherPlans] = writtenPlans(writtenPaths, specDir, baseDir);
+  return Object.freeze({
+    ...(spec === null ? {} : { spec_file: spec.path }),
+    ...(plan === undefined || otherPlans.length > 0 ? {} : { plan_file: plan }),
+  });
 }

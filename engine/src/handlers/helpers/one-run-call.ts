@@ -4,8 +4,9 @@
  * function that takes one cannot be reached without the run.
  */
 
-import { describeRunCallRefusal, runCallTakeNotice, type RunCallOperation } from "../../core/run-call";
-import { claimRunCall, runCallRecordPath } from "../../orchestration/run-call";
+import { commandsCarriedOver, describeRunCallRefusal, runCallTakeNotice, type RunCallOperation, type RunCallTake } from "../../core/run-call";
+import { CALL_END, type CallDuty } from "../../orchestration/call-end";
+import { claimRunCall, runCallRecordPath, type HeldRun } from "../../orchestration/run-call";
 import type { RunDirHandle } from "../../orchestration/run-directory-handle";
 import type { HookResult } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
@@ -32,6 +33,42 @@ export function abandonedRunRefusal(handle: RunDirHandle): string | null {
 
 const say = (notice: object): void => { process.stderr.write(`${JSON.stringify(notice)}\n`); };
 
+/** Whether the run is known to be abandoned: a marker nobody can read does not tell. */
+function isAbandoned(handle: RunDirHandle): boolean {
+  const abandonment = handle.readAbandonment();
+  return abandonment.ok && abandonment.value !== null;
+}
+
+/**
+ * Whether the record is needed after the call, so that the next one does not
+ * start a suite beside a command that may still run: one of this call, or one
+ * of the call before that `abandon` went past. Nobody works on a run that is
+ * abandoned, so the second needs it only when the abandonment failed.
+ */
+const isRecordNeeded = (handle: RunDirHandle, why: RunCallTake): boolean =>
+  CALL_END.leftCommands().length > 0 || (commandsCarriedOver(why).length > 0 && !isAbandoned(handle));
+
+/**
+ * What the call owes the run it has. Its record names each command it starts,
+ * for the next call to find should this one be killed outright. The run is
+ * given back however the call ends, unless its record is still needed.
+ */
+function dutyTo(handle: RunDirHandle, held: HeldRun): Required<CallDuty> {
+  const { runId } = handle;
+  return {
+    started: (group) => {
+      const reason = held.kind === "unrecorded" ? null : held.ranCommand(group);
+      if (reason === null) return;
+      say({ kind: "run-call-command-unrecorded", runId, group, reason,
+        note: "should this call be killed outright, the next one cannot tell whether the command in this process group still runs" });
+    },
+    ended: async () => {
+      if (held.kind === "unrecorded" || isRecordNeeded(handle, held.why)) return;
+      await held.release().catch((cause: unknown) => { say({ kind: "run-call-not-released", runId, reason: describeCause(cause) }); });
+    },
+  };
+}
+
 /**
  * Do `work` on the run `bound` names, or refuse because another call has it.
  * An abandonment is looked for again once the run is taken: the call that had
@@ -56,12 +93,13 @@ export async function asTheRunsOneCall<Bound extends Readonly<{ handle: RunDirHa
   if (held.kind === "unrecorded") {
     say({ kind: "run-call-unrecorded", runId, reason: held.reason, note: "this call is not on record, so another call on the run is not refused meanwhile" });
   }
+  const duty = dutyTo(handle, held);
   try {
-    const abandoned = operation === "abandon" ? null : abandonedRunRefusal(handle);
-    return abandoned === null ? await work({ ...bound, [CLAIMED]: true }) : { kind: "error", message: abandoned };
+    return await CALL_END.during(duty, async () => {
+      const abandoned = operation === "abandon" ? null : abandonedRunRefusal(handle);
+      return abandoned === null ? await work({ ...bound, [CLAIMED]: true }) : { kind: "error", message: abandoned };
+    });
   } finally {
-    if (held.kind === "recorded") {
-      await held.release().catch((cause: unknown) => { say({ kind: "run-call-not-released", runId, reason: describeCause(cause) }); });
-    }
+    await duty.ended();
   }
 }

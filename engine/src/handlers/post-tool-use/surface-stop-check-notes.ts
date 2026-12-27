@@ -9,7 +9,8 @@
  * The same channel carries every engine-revision refusal a hook of the
  * session raised (loom#245): which graph, both revisions, and the adoption
  * that recovers. A refusal whose graph has since moved off the refused pin
- * (adopted, or archived) is dropped: its recovery is already made.
+ * (adopted, or archived) is dropped: its recovery is already made. And it
+ * carries each phase whose end settled refused over its artifact (ADR-0202).
  *
  * Only the orchestrator's own calls drain: Claude Code stamps `agent_id` on
  * every hook fired inside a subagent, and a nested spawn must not take notes
@@ -22,6 +23,7 @@
 import { CLAUDE_SPAWN_TOOLS } from "../../core/tool-vocabulary";
 import { renderStopCheckNotes } from "../../core/stop-check-note";
 import { heldEngineRevisionRefusals, renderEngineRevisionRefusals, type PinAtDrain } from "../../core/engine-revision-refusal-note";
+import { renderPhaseRefusals } from "../../core/phase-end-refusal";
 import { drainStopCheckNotes } from "../../stop-check-note-sidecar";
 import { StateManager } from "../../state-manager";
 import { enteredLoomCommands } from "../../utils/loom-package-root";
@@ -64,10 +66,11 @@ export function surfaceStopCheckNotes(raw: unknown, directory?: string, ports: R
     return passthroughResult();
   }
   if (agentId !== undefined && agentId !== null && agentId !== "") return passthroughResult();
-  const { notes, refusals, faults } = drainStopCheckNotes(sessionId, directory);
+  const { notes, refusals, phaseRefusals, faults } = drainStopCheckNotes(sessionId, directory);
   const unread = faults.length === 0 ? null : `Loom could not read ${faults.length} stop-check note(s): ${faults.join("; ")}`;
   const parts = [
     renderEngineRevisionRefusals(heldEngineRevisionRefusals(refusals, ports.pinAt), ports.adoptCommand()),
+    renderPhaseRefusals(phaseRefusals),
     renderStopCheckNotes(notes),
     unread,
   ].filter((part): part is string => part !== null);

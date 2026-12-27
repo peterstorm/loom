@@ -130,6 +130,9 @@ keeps an independent block counter per check. Every decision it acts on is a pur
   `engine/tests/fixtures/stop-check-block-counters.ts`, which every stop-check test that counts blocks
   uses. A cleared counter is absent in both the files and the fake. Tests that count nothing use
   `UNKEPT_BLOCK_COUNTERS`.
+
+  *(Amended 2026-12-27, ADR-0202.)* The file and unkept adapters moved out of `acceptance-stop-check.ts` into
+  `engine/src/handlers/subagent-stop/stop-block-counters.ts`, which also keeps a phase end's counter.
 - **Verdicts and messages.** The verdicts come from the pure judges `judgeStopCheck` (acceptance) and
   `judgeAffectedRun` (affected, CT-2 types):
   - failing testcases are named with their file, collection errors included;

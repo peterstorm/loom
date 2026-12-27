@@ -88,6 +88,10 @@ export function currentHostIdentity(ports: HostProcessPorts = PROCESS_PORTS): Ho
   return Object.freeze({ pid: ports.selfPid, start: Object.freeze(recordedStart(ports)) });
 }
 
+/** A process this one just started, to be told from a later one with its pid. Says nothing when its start time cannot be read: whoever reads the identity sees that. */
+export const startedProcessIdentity = (pid: number, ports: HostProcessPorts = PROCESS_PORTS): HostIdentity =>
+  currentHostIdentity({ ...ports, selfPid: pid, warn: () => {} });
+
 /** Whether a roster entry's host process still runs. Never throws: what cannot be observed is `unobservable`. */
 export function observeHostProcess(host: HostIdentity, ports: HostProcessPorts = PROCESS_PORTS): HostProcessObservation {
   try {

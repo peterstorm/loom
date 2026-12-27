@@ -332,6 +332,17 @@ The refusal names this case itself. When the full-tier lint fails, the gate's di
 
 Fix the specification or the decompose output and re-run population. The rule is the one `amend-spec-trace` applies to added ids (`unprovenRequirementTrace`), so an id population admits is one the Implementation Brief can render.
 
+### A phase does not end: its document is refused
+
+The end of a phase runs the parser the later phase runs ([ADR-0202](adr/ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md)). When the agent did not repair its document, `current_phase` stays and the refusal names each defect:
+
+- a spec that is no canonical specification, or a plan or rule file with a defect: re-spawn the phase's agent with the refusal in its prompt;
+- `this run has N plans on disk`: keep one plan and delete the others, then re-spawn the architecture agent. Do delete them: the refused plans are not remembered, so an agent that writes none of them is judged only on the recorded plan, or on the one named after the spec directory.
+
+`helper set-phase` refuses to move forward past a spec, plan or rule file the parser refuses. Moving back is always allowed. It does not apply the other rules of a phase's end: it does not see a second plan, it does not count open `NEEDS CLARIFICATION` markers, and it lets a missing document pass. Check those yourself before you move forward. When it answers that the TaskGraph changed while the move was judged, nothing was written: run it again.
+
+An older engine may have let a run past such a document. Decompose or population then refuses it. The way out is a loop-back: `helper set-phase --phase specify` for the spec, or `--phase architecture` for the plan or a rule file. Re-spawn that phase's agent with the refusal in its prompt; it edits the document in place, and its end checks it again. When nothing else changed, `helper set-phase --phase decompose` then goes straight back.
+
 ### The execute Phase holds no Tasks
 
 `populate-task-graph` atomically installs the validated graph. That install is the only way out of `decompose`: the decompose agent finishing leaves the phase alone, and population moves it to `execute` in the same write, so `execute` never holds an empty TaskGraph. `helper set-phase` cannot enter `execute` either, so its loop-back cannot strand an empty graph there. Status reports a graph an older engine left at `execute` with no Tasks as blocked, and names both recoveries: populate the approved graph, or return to `decompose`.

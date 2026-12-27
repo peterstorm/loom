@@ -5,25 +5,36 @@
  * directory lock, which is held only for that moment; the record itself holds
  * the run for as long as the call lasts. Its process is told from a later one
  * with the same pid the way a roster entry's is (`machine/host-process.ts`).
+ *
+ * The record also names the command the call runs, which a call that is killed
+ * outright leaves behind, and each one that is not known to have ended
+ * (loom#544).
  */
 
 import { accessSync, constants } from "node:fs";
 import { join } from "node:path";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
+import type { ClosedProcessGroupObservation, ProcessGroupId } from "../core/process-group-members";
 import {
+  commandsCarriedOver,
   decideRunCall,
+  leftCommand,
   parseRunCall,
   renderRunCall,
   RUN_CALL_FILE,
   RUN_CALL_LOCK,
+  type LeftCommand,
+  type RunCall,
   type RunCallObservation,
   type RunCallOperation,
   type RunCallRefusal,
   type RunCallTake,
+  type StartedCommand,
 } from "../core/run-call";
 import type { HostIdentity, HostProcessObservation } from "../core/roster-liveness";
-import { currentHostIdentity, observeHostProcess } from "../machine/host-process";
+import { currentHostIdentity, observeHostProcess, startedProcessIdentity } from "../machine/host-process";
 import { describeCause } from "../utils/describe-cause";
+import { observeClosedProcessGroup } from "./process-group-probe";
 import {
   closeAnchoredDirectory,
   openDirectoryNoFollow,
@@ -38,20 +49,29 @@ export type RunCallPorts = Readonly<{
   now: () => number;
   self: () => HostIdentity;
   observe: (host: HostIdentity) => HostProcessObservation;
+  /** A group whose first process has ended. */
+  observeGroup: (group: ProcessGroupId) => ClosedProcessGroupObservation;
 }>;
 
 const PROCESS_PORTS: RunCallPorts = Object.freeze({
   now: Date.now,
   self: () => currentHostIdentity(),
   observe: (host: HostIdentity) => observeHostProcess(host),
+  observeGroup: (group: ProcessGroupId) => observeClosedProcessGroup(group),
 });
+
+const observeLeft = (command: StartedCommand, ports: RunCallPorts): LeftCommand | null =>
+  leftCommand(command, ports.observe(command), ports.observeGroup(command.pid));
 
 /**
  * A run this call may work on, and why it could take it. `unrecorded` is a run
  * that could not take this call's record (`reason`), so no other call sees it.
+ * `ranCommand` puts on record the command whose process group this call just
+ * started, in place of those before it that are gone. It answers null, or why
+ * the command is not on record.
  */
 export type HeldRun =
-  | Readonly<{ kind: "recorded"; why: RunCallTake; release: () => Promise<void> }>
+  | Readonly<{ kind: "recorded"; why: RunCallTake; ranCommand: (group: ProcessGroupId) => string | null; release: () => Promise<void> }>
   | Readonly<{ kind: "unrecorded"; why: RunCallTake; reason: string }>;
 
 /** The most a call record can need. */
@@ -85,19 +105,25 @@ const observeCall = (directory: AnchoredDirectory, ports: RunCallPorts): RunCall
   const text = recordText(directory);
   const parsed = text === null ? success(null) : parseRunCall(text);
   if (!parsed.ok) return { kind: "unreadable", reason: parsed.error };
-  return parsed.value === null
-    ? { kind: "none" }
-    : { kind: "recorded", call: parsed.value, process: ports.observe(parsed.value.host) };
+  const call = parsed.value;
+  if (call === null) return { kind: "none" };
+  const process = ports.observe(call.host);
+  return process.kind === "exited"
+    ? { kind: "holder-exited", call, left: call.commands.flatMap((command) => observeLeft(command, ports) ?? []) }
+    : { kind: "recorded", call, process };
 });
 
-const observeCallWithoutLock = (runDirectory: string, ports: RunCallPorts): RunCallObservation => orUnreadable(() => {
-  const directory = openDirectoryNoFollow(runDirectory);
+function inDirectory<T>(path: string, use: (directory: AnchoredDirectory) => T): T {
+  const directory = openDirectoryNoFollow(path);
   try {
-    return observeCall(directory, ports);
+    return use(directory);
   } finally {
     closeAnchoredDirectory(directory);
   }
-});
+}
+
+const observeCallWithoutLock = (runDirectory: string, ports: RunCallPorts): RunCallObservation =>
+  orUnreadable(() => inDirectory(runDirectory, (directory) => observeCall(directory, ports)));
 
 /**
  * Why no new file can be made in the Run Directory: this process may not write
@@ -119,13 +145,13 @@ export async function claimRunCall(
   operation: RunCallOperation,
   ports: RunCallPorts = PROCESS_PORTS,
 ): Promise<DomainResult<HeldRun, RunCallRefusal>> {
-  const record = renderRunCall({ operation, host: ports.self(), startedAtMs: ports.now() });
+  const call = { operation, host: ports.self(), startedAtMs: ports.now() };
   try {
     return await withAnchoredDirectoryLock(runDirectory, RUN_CALL_LOCK, (directory): DomainResult<HeldRun, RunCallRefusal> => {
       const decision = decideRunCall(operation, observeCall(directory, ports));
       return decision.kind === "refuse"
         ? failure(decision.refusal)
-        : success(recordCall(directory, decision.why, record, () => releaseRunCall(runDirectory, record)));
+        : success(recordCall(runDirectory, directory, decision.why, { ...call, commands: commandsCarriedOver(decision.why) }, ports));
     });
   } catch (cause) {
     const reason = whyItTakesNoFile(runDirectory);
@@ -136,10 +162,26 @@ export async function claimRunCall(
 }
 
 /** Put this call on record. Past a record nobody can read, which may be impossible to replace, it goes on without. */
-function recordCall(directory: AnchoredDirectory, why: RunCallTake, record: string, release: () => Promise<void>): HeldRun {
+function recordCall(runDirectory: string, directory: AnchoredDirectory, why: RunCallTake, call: RunCall, ports: RunCallPorts): HeldRun {
+  let onRecord = call;
   try {
-    writeDirectoryFileAtomicNoFollow(directory, RUN_CALL_FILE, record);
-    return Object.freeze({ kind: "recorded", why, release });
+    writeDirectoryFileAtomicNoFollow(directory, RUN_CALL_FILE, renderRunCall(call));
+    return Object.freeze({
+      kind: "recorded",
+      why,
+      ranCommand: (group: ProcessGroupId) => {
+        const left = onRecord.commands.filter((command) => observeLeft(command, ports) !== null);
+        const next = { ...call, commands: [...left, { pid: group, start: startedProcessIdentity(group).start }] };
+        try {
+          if (!replaceRunCall(runDirectory, renderRunCall(onRecord), renderRunCall(next))) return "the record is no longer this call's";
+        } catch (cause) {
+          return describeCause(cause);
+        }
+        onRecord = next;
+        return null;
+      },
+      release: () => releaseRunCall(runDirectory, renderRunCall(onRecord)),
+    });
   } catch (cause) {
     if (why.kind !== "forced-past-unreadable") throw cause;
     return Object.freeze({ kind: "unrecorded", why, reason: describeCause(cause) });
@@ -157,6 +199,17 @@ function claimWithoutRecord(operation: RunCallOperation, observed: RunCallObserv
     ? failure(decision.refusal)
     : success(Object.freeze({ kind: "unrecorded", why: decision.why, reason }));
 }
+
+/**
+ * Put `next` in place of this call's record, and say whether that was still
+ * there. Without the lock, so that the command is on record before anything
+ * else happens: only a call that took the run from this one replaces it too.
+ */
+const replaceRunCall = (runDirectory: string, record: string, next: string): boolean => inDirectory(runDirectory, (directory) => {
+  const isOurs = recordText(directory) === record;
+  if (isOurs) writeDirectoryFileAtomicNoFollow(directory, RUN_CALL_FILE, next);
+  return isOurs;
+});
 
 /** Remove the record, unless it is no longer this call's. */
 async function releaseRunCall(runDirectory: string, record: string): Promise<void> {

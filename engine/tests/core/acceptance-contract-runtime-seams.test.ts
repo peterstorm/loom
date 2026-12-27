@@ -8,7 +8,7 @@ import { rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   acceptanceContractsFromPlan,
-  contractBindingErrors,
+  contractDeclarationErrors,
   parseAcceptanceContracts,
   renderRuntimeSeamGaps,
   runtimeSeamGaps,
@@ -55,8 +55,8 @@ describe("**Runtime seams:** parsing", () => {
       .toEqual({ kind: "malformed", problems: [{ kind: "duplicate-runtime-seam", symbol: "serve" }] });
   });
 
-  it("renders a malformed seam as a binding error, and reports the label outside ## Contracts as a stray", () => {
-    expect(contractBindingErrors(withSeams("- encode"), [{ id: "T1", file_list: [TYPES, ACCEPTANCE], spec_anchors: [], depends_on: [], newTestWaiver: null }]))
+  it("renders a malformed seam as a declaration error, and reports the label outside ## Contracts as a stray", () => {
+    expect(contractDeclarationErrors(withSeams("- encode")))
       .toEqual([expect.stringContaining("runtime seam line '- encode'")]);
     expect(parsePlanModels("# Plan\n\n**Runtime seams:**\n- `x`\n").strays)
       .toContainEqual({ kind: "misplaced-label", label: "Runtime seams", home: "Contracts" });

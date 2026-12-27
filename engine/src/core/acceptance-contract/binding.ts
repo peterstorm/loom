@@ -89,8 +89,29 @@ function entryPointErrors(
   });
 }
 
-/** Every way the Tasks fail to bind the plan's contracts, as operator messages. */
-export function contractBindingErrors(
+const contractLabel = ({ id, title }: PlanContract): string => `${id} ("${title}")`;
+
+/** Every defect of the contracts as the plan declares them, whatever Tasks exist: malformed fields, and a path two contracts freeze. */
+export function contractDeclarationErrors(contracts: readonly PlanContract[]): readonly string[] {
+  const frozenBy = new Map<string, string>();
+  return contracts.flatMap((contract): readonly string[] => {
+    const { id, declaration } = contract;
+    const label = contractLabel(contract);
+    if (declaration.kind === "malformed") {
+      return declaration.problems.map((problem) => `${label}: ${renderContractProblem(problem)}`);
+    }
+    return frozenPaths(declaration).flatMap((path) => {
+      const key = normalizePlanPath(path);
+      const earlier = frozenBy.get(key);
+      if (earlier !== undefined) return [`${label}: '${key}' is frozen by ${earlier} and ${id} — a frozen path belongs to one contract`];
+      frozenBy.set(key, id);
+      return [];
+    });
+  });
+}
+
+/** Every way the Tasks fail to bind the well-formed contracts, as operator messages. */
+export function contractRosterErrors(
   contracts: readonly PlanContract[],
   tasks: readonly ContractBindingTask[],
 ): readonly string[] {
@@ -99,23 +120,12 @@ export function contractBindingErrors(
     dependsOnAny(task.depends_on, ids, (id) => byId.get(id)?.depends_on ?? []);
   const waitsFor = (task: ContractBindingTask, contractTask: string): boolean => waitsForAny(task, new Set([contractTask]));
   const errors: string[] = [];
-  const frozenBy = new Map<string, string>();
   const resolved: Readonly<{ contractTask: string; covered: readonly string[] }>[] = [];
   for (const contract of contracts) {
-    const label = `${contract.id} ("${contract.title}")`;
+    const label = contractLabel(contract);
     const declaration = contract.declaration;
-    if (declaration.kind === "malformed") {
-      errors.push(...declaration.problems.map((problem) => `${label}: ${renderContractProblem(problem)}`));
-      continue;
-    }
-    const paths = frozenPaths(declaration);
-    for (const path of paths) {
-      const key = normalizePlanPath(path);
-      const earlier = frozenBy.get(key);
-      if (earlier === undefined) frozenBy.set(key, contract.id);
-      else errors.push(`${label}: '${key}' is frozen by ${earlier} and ${contract.id} — a frozen path belongs to one contract`);
-    }
-    const writer = contractWriterTask(paths, tasks);
+    if (declaration.kind === "malformed") continue;
+    const writer = contractWriterTask(frozenPaths(declaration), tasks);
     if (!writer.ok) {
       errors.push(...writer.error.map((problem) => `${label}: ${renderContractWriterProblem(problem)}`));
       continue;
