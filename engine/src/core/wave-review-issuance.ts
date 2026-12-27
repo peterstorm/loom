@@ -26,7 +26,8 @@ import type { WaveReviewRole } from "./agent-catalog-projections";
 import { waveReviewerSlotProblem } from "./wave-gate-membership";
 import { carriedAcceptanceProblem, rebindCarriedReviewRun } from "./wave-review-carry";
 import { issuedRoles, issuedTaskReview, registeredCarry, registeredIssuance, waveReviewCarryOf } from "./wave-review-carry-plan";
-import { narrowingOf } from "./review-narrowing";
+import { narrowedInstallProblem, narrowingOf } from "./review-narrowing";
+import { reviewSealOf } from "./review-subject";
 import { dispositionCountOf } from "./disposition-count";
 import type { RegisteredWaveGateProgram } from "./wave-gate-program";
 import {
@@ -102,13 +103,14 @@ export function waveBatchSpecCheckAuthority(batch: WaveRequestBatch): DomainResu
  * carried. A Task carrying some slots has its predecessor's Review Run rebound
  * under this batch's Review Packet. Its carried slots keep their identity and
  * name their origin; its other agents take this batch's fresh slots. Either
- * way the carried evidence must still judge the Task's current bytes and
+ * way the carried evidence must still judge the Task's current bytes, plan and
  * Subject Digest, or the install is refused. A freshly installed current run
- * records the Subject Digest its packets present.
+ * is sealed to the Subject Digest its packets present and the plan they name.
  *
  * A Task the registration narrowed (ADR-0094) installs a Review Run whose
  * roster is the narrowed roster and which records how it was narrowed; every
- * roster comparison here is against that issued roster.
+ * roster comparison here is against that issued roster. It is refused when the
+ * plan is no longer the one its Review Basis read (loom#237).
  */
 export function installWaveReviewRunsTransition(
   locked: TaskGraph,
@@ -194,6 +196,7 @@ export function installWaveReviewRunsTransition(
       const problem = registration.schemaVersion !== 2 || bytes === null || !exactScope || registered === undefined
         ? `Task ${task.id} changed before its carried acceptance could be confirmed`
         : carriedAcceptanceProblem(task, carry, { protocol: registration.reviewerProtocol, roster: expectedAgents, bytes,
+          plan: batch.specCheckDocuments.plan,
           subject: waveTaskSubjectDigest(locked, task, review, registration.reviewerProtocol, bytes) }, registered.kind);
       if (problem !== null) return refuse(problem);
       if (taskRun !== undefined) return refuse(`Task ${task.id} carries its whole roster but was issued a Review Packet`);
@@ -204,8 +207,8 @@ export function installWaveReviewRunsTransition(
         bytes === null || bytes.headSha !== (taskRun.workspaceHeadSha ?? taskRun.headSha)) {
       return refuse(`Task ${task.id} changed before its current Review Packet could be installed`);
     }
-    const subject = registration.schemaVersion === 2
-      ? waveTaskSubjectDigest(locked, task, review, registration.reviewerProtocol, bytes)
+    const current = registration.schemaVersion === 2
+      ? { protocol: registration.reviewerProtocol, subject: waveTaskSubjectDigest(locked, task, review, registration.reviewerProtocol, bytes) }
       : null;
     const issuedAgents = issuedRoles<WaveReviewRole>(expectedAgents, carry);
     const authorities: AgentRequestAuthority[] = [];
@@ -224,11 +227,11 @@ export function installWaveReviewRunsTransition(
     const slotAuthority = mapNonEmpty(roster.value, ({ legacy }) => legacy);
     const currentSlots = mapNonEmpty(roster.value, ({ current }) => current);
     if (carry !== undefined) {
-      if (registration.schemaVersion !== 2 || subject === null) return refuse(`Task ${task.id} carries slots into a historical registration`);
+      if (current === null) return refuse(`Task ${task.id} carries slots into a historical registration`);
       const rebound = rebindCarriedReviewRun(task, carry, {
         runId: specCheckAuthority.runId,
         authorityDigest: registration.authorityDigest,
-        protocol: registration.reviewerProtocol,
+        protocol: current.protocol,
         generation: taskRun.generation,
         packetId: taskRun.packetId,
         headSha: taskRun.headSha,
@@ -236,7 +239,8 @@ export function installWaveReviewRunsTransition(
         priorFindingIds: waveReviewPriorFindings(locked, task, currentWorkspace.artifacts, "fresh").ids,
         roster: expectedAgents,
         narrowing,
-        subject,
+        plan: batch.specCheckDocuments.plan,
+        subject: current.subject,
         issued: currentSlots,
       });
       if (!rebound.ok) return refuse(rebound.error);
@@ -269,6 +273,8 @@ export function installWaveReviewRunsTransition(
       tasks.push(task);
       continue;
     }
+    const unfounded = narrowing === undefined ? null : narrowedInstallProblem(task, batch.specCheckDocuments.plan);
+    if (unfounded !== null) return refuse(unfounded);
     tasks.push({
       ...task,
       review_status: "pending" as const,
@@ -282,14 +288,14 @@ export function installWaveReviewRunsTransition(
         expected_agents: expectedAgents,
         prior_finding_ids: waveReviewPriorFindings(locked, task, currentWorkspace.artifacts, "installed").ids,
         evidence: [],
-        ...(registration.schemaVersion === 2
-          ? {
-              reviewer_protocol: registration.reviewerProtocol,
+        ...(current === null
+          ? { slot_authority: slotAuthority }
+          : {
+              reviewer_protocol: current.protocol,
               slot_authority: currentSlots,
               ...(narrowing === undefined ? {} : { narrowing }),
-            }
-          : { slot_authority: slotAuthority }),
-        ...(subject === null ? {} : { subject_digest: subject }),
+              ...reviewSealOf({ subject: current.subject, plan: batch.specCheckDocuments.plan }),
+            }),
         ...(dispositionsSeen === null ? {} : { dispositions_seen: dispositionsSeen }),
         workspace_scope: bytes.scope,
         workspace_head_sha: taskRun.workspaceHeadSha ?? taskRun.headSha,
