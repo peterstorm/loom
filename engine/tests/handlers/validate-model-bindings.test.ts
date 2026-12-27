@@ -1,5 +1,5 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { canonicalSpecBeside } from "../fixtures/spec-index-fixture";
@@ -11,10 +11,14 @@ import { capturing, NO_OBLIGATIONS } from "../fixtures/decompose-capture";
 const populate = capturing(populateHandler);
 import {
   validateModelBindings,
+  checkPlanDeclarations,
   checkPlanModelBindings,
+  modelBindingDepsAt,
+  productionModelBindingDeps,
   type ModelBindingDeps,
   type PlanBindingDeps,
 } from "../../src/handlers/helpers/validate-model-bindings";
+import { parseRuleFile } from "../../src/linter/loader";
 import { pathsMatch } from "../../src/core/plan-path-match";
 import { parseTaskVerificationPolicy } from "../../src/core/verification-policy";
 import { artifactDigestOfBytes, sha256Hex } from "../../src/core/digest";
@@ -180,7 +184,10 @@ describe("validateModelBindings", () => {
   describe("pipeline", () => {
     it("rejects a Pipeline section with no AuthoredDag path", () => {
       const models: PlanModels = { ...NO_MODELS, pipeline: { dagFile: null, declaredNodes: [] } };
-      expectError(validateModelBindings(models, [], NO_FILES), "AuthoredDag");
+      // The section's own defect, never the read of a file it does not name.
+      expect(errorsOf(validateModelBindings(models, [], NO_FILES))).toEqual([
+        expect.stringContaining("Pipeline section declares no '**AuthoredDag:**' path"),
+      ]);
     });
 
     it("rejects a missing AuthoredDag file", () => {
@@ -196,9 +203,9 @@ describe("validateModelBindings", () => {
       expect(errorsOf(result).some((e) => e.length > "Pipeline: AuthoredDag file 'x.json' is not valid JSON:".length + 3)).toBe(true);
     });
 
-    it("rejects an AuthoredDag without a nodes array", () => {
+    it.each(['{"name":"p"}', "null", "7", "[]"])("rejects the AuthoredDag %s: it has no nodes array", (dag) => {
       const models: PlanModels = { ...NO_MODELS, pipeline: { dagFile: "x.json", declaredNodes: [] } };
-      expectError(validateModelBindings(models, [], depsWith({ "x.json": JSON.stringify({ name: "p" }) })), "'nodes' array");
+      expectError(validateModelBindings(models, [], depsWith({ "x.json": dag })), "'nodes' array");
     });
 
     it("accepts a structurally sound AuthoredDag (deep validation is fugue's)", () => {
@@ -237,6 +244,9 @@ describe("validateModelBindings", () => {
 
     it.each([
       [{ nodes: ["fetch"] }, "nodes[0] must be an object"],
+      [{ nodes: [null] }, "nodes[0] must be an object"],
+      [{ nodes: [["fetch"]] }, "nodes[0] must be an object"],
+      [{ nodes: [{ id: "  " }] }, "nodes[0].id must be a non-empty string"],
       [{ nodes: [{ kind: "fetch" }] }, "nodes[0].id"],
       [{ nodes: [{ id: " fetch " }] }, "surrounding whitespace"],
       [{ nodes: [{ id: "fetch" }, { id: "fetch" }] }, "duplicates 'fetch'"],
@@ -276,14 +286,23 @@ describe("validateModelBindings", () => {
       expectError(validateModelBindings(models, [], NO_FILES), "cannot read rule file");
     });
 
-    it("rejects a rule file that is not a rule-shaped JSON object", () => {
+    // loom#329 B10: `kind` and `name` alone once passed here, and the rule then
+    // blocked every edit of the first Wave, when the linter could not load it.
+    it.each([
+      ["no 'kind'", JSON.stringify({ pattern: "x" })],
+      ["only 'kind' and 'name'", JSON.stringify({ kind: "regex", name: "inv-1" })],
+      ["a pattern that does not compile", JSON.stringify({ kind: "regex", name: "inv-1", description: "d", extensions: [".ts"], pattern: "(", fixHint: "f", enabled: true })],
+      ["invalid JSON", "{{"],
+    ])("rejects a rule file with %s, in the linter loader's own words", (_name, content) => {
+      let loaderMessage = "";
+      try {
+        parseRuleFile(content, "r.json", "project");
+      } catch (error) {
+        loaderMessage = error instanceof Error ? error.message : String(error);
+      }
+      expect(loaderMessage).toContain("r.json");
       const models: PlanModels = { ...NO_MODELS, invariants: [invariant({ tier: CHECKABLE, ruleFile: "r.json" })] };
-      expectError(validateModelBindings(models, [], depsWith({ "r.json": JSON.stringify({ pattern: "x" }) })), "'kind' and 'name'");
-    });
-
-    it("rejects a rule file with invalid JSON and preserves the parse error", () => {
-      const models: PlanModels = { ...NO_MODELS, invariants: [invariant({ tier: CHECKABLE, ruleFile: "r.json" })] };
-      expectError(validateModelBindings(models, [], depsWith({ "r.json": "{{" })), "not valid JSON:");
+      expect(errorsOf(validateModelBindings(models, [], depsWith({ "r.json": content })))).toEqual([`INV-1: ${loaderMessage}`]);
     });
 
     it("accepts a checkable invariant bound to an existing rule file", () => {
@@ -685,6 +704,100 @@ describe("checkPlanModelBindings (fail-closed entry point)", () => {
 
     expect(reads).toEqual(["plan.md"]);
     expect(check).toMatchObject({ kind: "invalid-bindings", plan: { exportBindings: parsePlanExportBindings(text) } });
+  });
+});
+
+describe("checkPlanDeclarations: what the end of the architecture phase refuses (ADR-0202)", () => {
+  /** One plan-only defect of every kind of model, beside well-formed ones no Task binds yet. */
+  const BROKEN_PLAN = [
+    "# Plan", "",
+    "## Lifecycles", "", "### LC-1: Order", "", "### LC-2: Refund", "", "**Machine file:** `src/refund-machine.ts`", "",
+    "## Pipeline", "", "**AuthoredDag:** `gone.dag.authored.json`", "",
+    "## Invariants", "",
+    "### INV-1: No tier", "", "**Owner module:** none", "**Unowned reason:** a prohibition", "",
+    "### INV-2: No owner", "", "**Tier:** advisory", "",
+    "### INV-3: One path, two roles", "", "**Tier:** advisory", "**Owner module:** `src/a.ts`", "**Sibling entry points:**", "- `src/a.ts`",
+    "**Matrix test:** `tests/a.test.ts`", "",
+    "## Contracts", "",
+    "### CT-1: Payload", "", "**Types file:** none", "**No types reason:** a slice", "**Acceptance tests:**",
+    "- `tests/p.acceptance.test.ts` — AS-001", "**Statement:** s", "",
+    "### CT-2: Same file again", "", "**Types file:** none", "**No types reason:** a slice", "**Acceptance tests:**",
+    "- `tests/p.acceptance.test.ts` — AS-002", "**Statement:** s", "",
+    "### CT-3: No statement", "", "**Types file:** none", "**No types reason:** a slice", "**Acceptance tests:**",
+    "- `tests/q.acceptance.test.ts` — AS-003", "",
+    "### CT-4: Well formed", "", "**Types file:** `src/types.ts`", "**Acceptance tests:**",
+    "- `tests/r.acceptance.test.ts` — AS-004", "**Statement:** s", "",
+    "## File Structure", "", "**Export bindings:**", "- `src/impl.ts` — CT-9: handle: HandleFn",
+    "- `src/types.ts` — CT-4: handle: HandleFn", "- `../outside.ts` — CT-4: handle: HandleFn", "- `src/untyped.ts` — CT-1: handle: HandleFn", "",
+    "## Lifecycles:", "",
+  ].join("\n");
+  const deps = depsWith({ "plan.md": BROKEN_PLAN });
+  const defects = checkPlanDeclarations("plan.md", deps);
+
+  it.each([
+    ["a stray heading", "near-miss section heading '## Lifecycles:'"],
+    ["a lifecycle without a machine", "LC-1 (\"Order\"): no '**Machine file:**' declared"],
+    ["an absent AuthoredDag", "cannot read AuthoredDag file 'gone.dag.authored.json'"],
+    ["an invariant without a tier", "INV-1 (\"No tier\"): missing '**Tier:**'"],
+    ["an invariant without an owner", "INV-2 (\"No owner\"): no '**Owner module:**' declared"],
+    ["a path with two roles", "INV-3 (\"One path, two roles\")"],
+    ["a path two contracts freeze", "is frozen by CT-1 and CT-2"],
+    ["a malformed contract", "CT-3 (\"No statement\")"],
+    ["an export binding of an undeclared contract", "Export bindings: 'src/impl.ts' is bound to CT-9, which the plan does not declare"],
+    ["an export binding of a frozen path", "Export bindings: 'src/types.ts' is a frozen path of CT-4"],
+    ["an export binding outside the repository", "Export bindings: '../outside.ts' is not a repository-relative path"],
+    ["an export binding of a contract without types", "Export bindings: 'src/untyped.ts' is bound to CT-1, which declares '**Types file:** none'"],
+  ])("names %s", (_name, message) => {
+    expect(defects.filter((defect) => defect.includes(message))).toHaveLength(1);
+  });
+
+  it("names nothing a Task roster could still settle", () => {
+    expect(defects.join("\n")).not.toMatch(/file_list|LC-2|no task|depends_on/iu);
+  });
+
+  it.each([
+    ["no Tasks", []],
+    ["a Task that writes everything", [task({ file_list: ["src/refund-machine.ts", "src/a.ts", "tests/a.test.ts", "tests/p.acceptance.test.ts", "src/impl.ts"] })]],
+  ])("is the first part of what population refuses with %s, each defect once: the two cannot disagree", (_name, tasks) => {
+    const later = errorsOf(checkPlanModelBindings("plan.md", tasks, deps));
+    expect(later.slice(0, defects.length)).toEqual(defects);
+    expect(new Set(later).size).toBe(later.length);
+  });
+
+  it("accepts a plan whose only gaps are Tasks", () => {
+    const plan = "# Plan\n\n## Lifecycles\n\n### LC-1: Order\n\n**Machine file:** `src/order-machine.ts`\n";
+    const readable = depsWith({ "plan.md": plan });
+    expect(checkPlanDeclarations("plan.md", readable)).toEqual([]);
+    expectError(checkPlanModelBindings("plan.md", [], readable), "not in any task's file_list");
+  });
+
+  it("refuses a plan it cannot read", () => {
+    expect(checkPlanDeclarations("gone.md", NO_FILES)).toEqual([expect.stringContaining("cannot read plan_file 'gone.md': ENOENT")]);
+  });
+});
+
+describe("the filesystem adapter of the binding check", () => {
+  let root: string;
+  beforeEach(() => {
+    root = canonicalTempDir("loom-binding-deps-");
+    writeFileSync(join(root, "plan.md"), "# Plán\n");
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  // One adapter, two bases: the project that owns the TaskGraph, and the directory a helper runs in.
+  it.each<readonly [string, () => PlanBindingDeps, (name: string) => string]>([
+    ["against its base", () => modelBindingDepsAt(root), (name) => name],
+    ["as given", () => productionModelBindingDeps, (name) => join(root, name)],
+  ])("reads a declared path %s: its text, its bytes, its presence, and why it could not", (_name, depsOf, at) => {
+    const deps = depsOf();
+    expect(deps.readFile(at("plan.md"))).toEqual({ ok: true, content: "# Plán\n" });
+    const plan = deps.readPlan(at("plan.md"));
+    expect(plan.ok && Buffer.from(plan.bytes).toString("utf-8")).toBe("# Plán\n");
+    expect(deps.pathPresence(at("plan.md"))).toEqual({ kind: "present" });
+    const refused = { ok: false, error: expect.stringMatching(/^ENOENT: .*gone\.md/u) };
+    expect(deps.readFile(at("gone.md"))).toEqual(refused);
+    expect(deps.readPlan(at("gone.md"))).toEqual(refused);
+    expect(deps.pathPresence(at("gone.md"))).toEqual({ kind: "absent" });
   });
 });
 

@@ -6,7 +6,7 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { EXECUTE_IS_POPULATION_ONLY, applySetPhase, parseSetPhaseArgs } from "../../src/core/set-phase";
+import { EXECUTE_IS_POPULATION_ONLY, applySetPhase, parseSetPhaseArgs, passedPhases } from "../../src/core/set-phase";
 import { PHASES, type Phase } from "../../src/core/phases";
 import type { TaskGraph } from "../../src/types";
 
@@ -52,6 +52,16 @@ describe("parseSetPhaseArgs", () => {
     const parsed = parseSetPhaseArgs(args);
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) expect(parsed.error).toContain(message);
+  });
+});
+
+describe("passedPhases", () => {
+  it("is the current Phase and every one before the target, in order; none for a loop-back or no move", () => {
+    expect(passedPhases("specify", "decompose")).toEqual(["specify", "clarify", "architecture", "plan-alignment"]);
+    expect(passedPhases("specify", "clarify")).toEqual(["specify"]);
+    expect(passedPhases("specify", "specify")).toEqual([]);
+    expect(passedPhases("decompose", "specify")).toEqual([]);
+    expect(passedPhases("execute", "architecture")).toEqual([]);
   });
 });
 

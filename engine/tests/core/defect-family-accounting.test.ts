@@ -3,6 +3,7 @@ import { legacyStandaloneContext, legacyFixtureReviewerProtocols } from "../fixt
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { MAX_STRUCTURED_REPORT_BYTES, parseReportCounts, readTestReport, reportCounts } from "../../src/core/structured-test-report";
+import { describeMissingReport, type MissingReport } from "../../src/core/missing-report";
 import { remediationCheckObservedEvent, replayRemediationCheckObservedEvent } from "../../src/handlers/helpers/programs/remediation-events";
 import {
   authorizeRemediationChecks,
@@ -716,6 +717,50 @@ describe("report observation resource limits", () => {
       ...execution, report: { ...execution.report, bytes: oversized },
     }, witness, witness).report).toMatchObject({ kind: "unreadable" });
     expect(copied).toBe(false);
+  });
+
+  it("ends a repair whose check wrote no report, naming the path and what to do", () => {
+    const witness = candidate();
+    const check = authorization(selectedPlan(), witness);
+    const { path } = check.command.reportPolicy;
+    const event = remediationCheckObservedEvent({
+      kind: "remediation-check-execution",
+      checkId: check.command.checkId, scope: check.scope, manifestDigest: check.manifestDigest, authorityDigest: check.authorityDigest,
+      process: { kind: "observed", exitCode: 0, timedOut: false, signal: null },
+      report: { outcome: { kind: "missing", path, found: "nothing" } },
+      diagnostics: { stdoutTail: "", stderrTail: "", stdoutTruncated: false, stderrTruncated: false },
+    }, witness, witness);
+    const replayed = (report: unknown) => replayRemediationCheckObservedEvent({ ...event, report }, check, witness);
+    const ended = (missing: MissingReport) => ({ ok: true, value: {
+      kind: "terminal-failure", checkId: check.command.checkId,
+      message: `required structured report is missing: ${describeMissingReport(missing, { exitCode: 0, signal: null })}`,
+    } });
+    expect(event.report).toEqual({ kind: "missing", path, found: "nothing" });
+    expect(replayed(JSON.parse(JSON.stringify(event.report)))).toEqual(ended({ kind: "missing", path, found: "nothing" }));
+    // An event an earlier engine recorded does not say what was found.
+    expect(replayed({ kind: "missing", path })).toEqual(ended({ kind: "missing", path }));
+    expect(replayed({ kind: "missing", path: 7 })).toMatchObject({ ok: false, error: { message: "missing remediation report requires a path" } });
+    expect(replayed({ kind: "missing", path, found: "a report" }))
+      .toMatchObject({ ok: false, error: { message: "missing remediation report found must be nothing, stale-file, or not-a-file" } });
+    expect(replayed({ kind: "missing", path, extra: 1 })).toMatchObject({ ok: false, error: { message: "remediation check event.report must contain exactly kind, path" } });
+  });
+
+  it.each<[string, unknown, object]>([
+    ["is null", null, { ok: true, value: { kind: "terminal-failure", message: "check produced no report observation" } }],
+    ["is no object", "missing", { ok: false, error: { message: "remediation check event.report must be a plain object" } }],
+    ["is undefined", undefined, { ok: false, error: { message: "remediation check event.report must be a plain object" } }],
+    ["is of no known kind", { kind: "lost", path: "p" }, { ok: false, error: { message: "produced remediation report encoding is invalid" } }],
+    ["was unreadable", { kind: "unreadable", path: "p", message: "EACCES" }, { ok: true, value: { kind: "terminal-failure", message: "required structured report was unreadable" } }],
+  ])("reads an event whose report %s", (_label, report, expected) => {
+    const witness = candidate();
+    const check = authorization(selectedPlan(), witness);
+    const event = {
+      kind: "remediation-check-observed", schemaVersion: 1, checkId: check.command.checkId,
+      registrationDigest: check.scope.registrationDigest, authorityDigest: check.authorityDigest, candidateWitnessDigest: witness.digest,
+      process: { kind: "observed", exitCode: 0, timedOut: false, signal: null }, report,
+      beforeCandidateDigest: witness.digest, afterCandidateDigest: witness.digest,
+    };
+    expect(replayRemediationCheckObservedEvent(event, check, witness)).toMatchObject(expected);
   });
 });
 

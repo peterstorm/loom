@@ -226,13 +226,16 @@ the brief refuses to render while the plan's bindings drift from the stamp.
    letting it reach fugue runtime; checked against the exact non-empty `id` of
    each node object, the narrow identity boundary Loom needs while Fugue retains
    ownership of deeper DAG-shape validation);
-   every checkable `INV-N` rule file exists and is rule-shaped; every `INV-N`
+   every checkable `INV-N` rule file exists and loads by the linter's own parse; every `INV-N`
    declares well-formed ownership, and an owned one's owner, siblings and
    matrix test each exist on disk or appear in a task's `file_list` (only
    ENOENT reads as absent), each path has one role, a task touching the family
    comes with a task touching the matrix test, and sibling tasks depend on the
    owner's task; near-miss declarations (typo'd headings/labels) are errors;
    an unreadable `plan_file` is an error, never a skipped check.
+   The part of this check that needs no Tasks (`checkPlanDeclarations`) already
+   ran when the architecture phase ended, so its agent repairs the plan
+   ([ADR-0202](adr/ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md)).
 2. **`populate-task-graph`** — the only whitelisted helper that populates
    tasks into `active_task_graph.json` — runs the same binding checks before
    any state write, resolving the plan path from evidence-derived state

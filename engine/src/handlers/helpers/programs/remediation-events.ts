@@ -7,6 +7,7 @@ import {
 } from "../../../core/defect-family-accounting";
 import type { ArtifactDigest, DomainResult } from "../../../core/orchestration-contract";
 import { sha256Bytes } from "../../../core/digest";
+import { describeMissingReport, parseFoundInstead, type MissingReport } from "../../../core/missing-report";
 import { MAX_STRUCTURED_REPORT_BYTES, readTestReport, reportCounts } from "../../../core/structured-test-report";
 import type {
   RemediationCheckExecution,
@@ -29,7 +30,7 @@ export const REMEDIATION_EVENT_RESOURCE_POLICY = (() => {
 })();
 
 export type DurableRemediationReport =
-  | Readonly<{ kind: "missing"; path: string }>
+  | MissingReport
   | Readonly<{ kind: "unreadable"; path: string; message: string }>
   | Readonly<{
       kind: "produced";
@@ -89,7 +90,7 @@ function exactRecord(raw: unknown, fields: readonly string[], label: string): Do
 
 function durableReport(report: RemediationReportObservation | null): DurableRemediationReport | null {
   if (report === null) return null;
-  if (report.outcome.kind === "missing") return Object.freeze({ kind: "missing", path: report.outcome.path });
+  if (report.outcome.kind === "missing") return Object.freeze({ ...report.outcome });
   if (report.outcome.kind === "unreadable") {
     return Object.freeze({ kind: "unreadable", path: report.outcome.path, message: report.outcome.message });
   }
@@ -131,6 +132,25 @@ export function remediationCheckObservedEvent(
 
 function terminal(checkId: CompletionCheckId, message: string): DomainResult<RemediationCheckReplay, RemediationEventError> {
   return success(Object.freeze({ kind: "terminal-failure", checkId, message }));
+}
+
+/** The fields a recorded report of its kind has. An event an earlier engine wrote has no `found`. */
+function reportFieldsOf(raw: unknown): readonly string[] {
+  const kind = typeof raw === "object" && raw !== null ? Object.getOwnPropertyDescriptor(raw, "kind")?.value : undefined;
+  if (kind === "produced") return ["kind", "path", "digest", "byteLength", "mode", "encoding", "bytes"];
+  if (kind === "unreadable") return ["kind", "path", "message"];
+  return kind === "missing" && Object.hasOwn(Object(raw), "found") ? ["kind", "path", "found"] : ["kind", "path"];
+}
+
+/** A recorded missing report, whose exact fields `reportFieldsOf` named. */
+function parseMissingReport(record: Readonly<Record<string, unknown>>): DomainResult<MissingReport, RemediationEventError> {
+  const { path } = record;
+  if (typeof path !== "string") return failure("missing remediation report requires a path");
+  if (!Object.hasOwn(record, "found")) return success(Object.freeze({ kind: "missing", path }));
+  const found = parseFoundInstead(record.found);
+  return found === null
+    ? failure("missing remediation report found must be nothing, stale-file, or not-a-file")
+    : success(Object.freeze({ kind: "missing", path, found }));
 }
 
 /** Reparse exact embedded bytes and reconstruct opaque core evidence. */
@@ -175,15 +195,15 @@ export function replayRemediationCheckObservedEvent(
     return terminal(authorized.command.checkId, "check process did not exit normally with status zero");
   }
   if (event.value.report === null) return terminal(authorized.command.checkId, "check produced no report observation");
-  const reportKind = typeof event.value.report === "object" && event.value.report !== null
-    ? Object.getOwnPropertyDescriptor(event.value.report, "kind")?.value
-    : undefined;
-  const reportFields = reportKind === "produced"
-    ? ["kind", "path", "digest", "byteLength", "mode", "encoding", "bytes"]
-    : reportKind === "unreadable" ? ["kind", "path", "message"] : ["kind", "path"];
-  const report = exactRecord(event.value.report, reportFields, "remediation check event.report");
+  const report = exactRecord(event.value.report, reportFieldsOf(event.value.report), "remediation check event.report");
   if (!report.ok) return report;
-  if (report.value.kind === "missing") return terminal(authorized.command.checkId, "required structured report is missing or stale");
+  if (report.value.kind === "missing") {
+    const missing = parseMissingReport(report.value);
+    // Only a clean exit comes this far.
+    return missing.ok
+      ? terminal(authorized.command.checkId, `required structured report is missing: ${describeMissingReport(missing.value, { exitCode: 0, signal: null })}`)
+      : missing;
+  }
   if (report.value.kind === "unreadable") return terminal(authorized.command.checkId, "required structured report was unreadable");
   if (report.value.kind !== "produced" || report.value.encoding !== "base64" || typeof report.value.bytes !== "string") {
     return failure("produced remediation report encoding is invalid");

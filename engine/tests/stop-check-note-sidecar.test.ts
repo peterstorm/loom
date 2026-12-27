@@ -7,9 +7,11 @@ import {
   drainStopCheckNotes,
   engineRevisionRefusalNotePath,
   publishEngineRevisionRefusalNote,
+  publishPhaseRefusalNote,
   publishStopCheckNote,
   stopCheckNotePath,
 } from "../src/stop-check-note-sidecar";
+import type { Phase } from "../src/core/phases";
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -30,9 +32,10 @@ describe("stop-check note sidecars", () => {
     expect(drainStopCheckNotes("session-a", dir)).toEqual({
       notes: [{ taskId: "T2", message: "timed out" }, { taskId: "T3", message: "lock held" }],
       refusals: [],
+      phaseRefusals: [],
       faults: [],
     });
-    expect(drainStopCheckNotes("session-a", dir)).toEqual({ notes: [], refusals: [], faults: [] });
+    expect(drainStopCheckNotes("session-a", dir)).toEqual({ notes: [], refusals: [], phaseRefusals: [], faults: [] });
     expect(readdirSync(dir)).toEqual([`session-b.agent-9.stop-check-note.json`]);
     expect(drainStopCheckNotes("session-b", dir).notes).toEqual([{ taskId: "T9", message: "budget exhausted" }]);
     expect(readdirSync(dir)).toEqual([]);
@@ -81,7 +84,21 @@ describe("stop-check note sidecars", () => {
       "s.engine-revision.agent-agent-1.stop-check-note.json",
     ]);
     expect(engineRevisionRefusalNotePath("s", null, dir)).toBe(join(dir, "s.engine-revision.orchestrator.stop-check-note.json"));
-    expect(drainStopCheckNotes("s", dir)).toEqual({ notes: [{ taskId: "T2", message: "timed out" }], refusals: [refusal], faults: [] });
+    expect(drainStopCheckNotes("s", dir))
+      .toEqual({ notes: [{ taskId: "T2", message: "timed out" }], refusals: [refusal], phaseRefusals: [], faults: [] });
+  });
+
+  it("keeps the latest refused end of each phase (ADR-0202), and names a malformed one as a fault", () => {
+    const dir = directory();
+    const refused = (phase: Phase, message: string) => ({ kind: "phase-refused", phase, message }) as const;
+    expect(publishPhaseRefusalNote("s", refused("architecture", "first"), dir)).toEqual({ ok: true });
+    publishPhaseRefusalNote("s", refused("architecture", "second"), dir);
+    publishPhaseRefusalNote("s", refused("specify", "no glossary"), dir);
+    writeFileSync(stopCheckNotePath("s", "z", dir), JSON.stringify({ kind: "phase-refused", phase: "design", message: "m" }));
+    const drained = drainStopCheckNotes("s", dir);
+    expect(drained).toMatchObject({ notes: [], refusals: [], phaseRefusals: [refused("architecture", "second"), refused("specify", "no glossary")] });
+    expect(drained.faults).toEqual([expect.stringContaining("holds no stop-check note")]);
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   it("never lets an Agent's stop-check note and a refusal note share a sidecar, whatever the Agent is called", () => {
@@ -99,7 +116,7 @@ describe("stop-check note sidecars", () => {
     expect(JSON.parse(readFileSync(stopCheckNotePath("s", "tagged", dir), "utf8"))).toEqual({ kind: "stop-check", taskId: "T1", message: "now" });
     writeFileSync(stopCheckNotePath("s", "untagged", dir), JSON.stringify({ taskId: "T2", message: "before the tag" }));
     expect(drainStopCheckNotes("s", dir)).toEqual({
-      notes: [{ taskId: "T1", message: "now" }, { taskId: "T2", message: "before the tag" }], refusals: [], faults: [],
+      notes: [{ taskId: "T1", message: "now" }, { taskId: "T2", message: "before the tag" }], refusals: [], phaseRefusals: [], faults: [],
     });
   });
 
@@ -118,7 +135,7 @@ describe("stop-check note sidecars", () => {
   });
 
   it("a missing directory drains nothing; an unwritable one refuses the publish with its reason", () => {
-    expect(drainStopCheckNotes("s", join(directory(), "absent"))).toEqual({ notes: [], refusals: [], faults: [] });
+    expect(drainStopCheckNotes("s", join(directory(), "absent"))).toEqual({ notes: [], refusals: [], phaseRefusals: [], faults: [] });
     const locked = directory();
     chmodSync(locked, 0o500);
     try {

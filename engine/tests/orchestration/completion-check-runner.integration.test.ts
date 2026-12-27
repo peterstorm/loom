@@ -19,6 +19,7 @@ import {
 import type { AuthorizedRemediationCheck } from "../../src/core/defect-family-accounting";
 import { authorizedRemediationCheck } from "../fixtures/authorized-remediation-check";
 import {
+  observeWorkspaceDigest,
   parseCanonicalRepositoryRoot,
   type CanonicalRepositoryRoot,
 } from "../../src/utils/workspace-digest";
@@ -138,9 +139,27 @@ describe("completion check process shell", () => {
     expect(result.checkResult.outcome).toMatchObject({
       kind: "observed",
       exitCode: 0,
-      report: { kind: "missing", path: ".loom/completion-reports/completion.bin" },
+      report: { kind: "missing", path: ".loom/completion-reports/completion.bin", found: "nothing" },
     });
   });
+
+  it("says when what is at the report path is no file", async () => {
+    const root = fixtureRoot();
+    mkdirSync(join(root, ".loom/completion-reports/completion.bin"), { recursive: true });
+    const result = execution(await runCompletionCheck(check("missing-report", { reportPath: ".loom/completion-reports/completion.bin" }), root));
+    expect(result.checkResult.outcome).toMatchObject({ report: { kind: "missing", found: "not-a-file" } });
+  });
+
+  it.each([["ignored", ".loom/completion-reports/\n"], ["not ignored", ""]])(
+    "makes the report directory without the workspace having drifted for it, when it is %s", async (_label, ignored) => {
+      const root = fixtureRoot();
+      writeFileSync(join(root, ".gitignore"), ignored);
+      const before = observeWorkspaceDigest(root);
+      execution(await runCompletionCheck(check("missing-report", { reportPath: ".loom/completion-reports/completion.bin" }), root));
+      expect(existsSync(join(root, ".loom/completion-reports"))).toBe(true);
+      expect(before).toMatchObject({ ok: true });
+      expect(observeWorkspaceDigest(root)).toEqual(before);
+    });
 
   it("produces a fresh report only after reading exact regular-file bytes", async () => {
     const result = execution(await runCompletionCheck(
@@ -207,7 +226,7 @@ describe("completion check process shell", () => {
     expect(result.checkResult.outcome).toMatchObject({
       kind: "observed",
       exitCode: 0,
-      report: { kind: "missing", path: ".loom/completion-reports/completion.bin" },
+      report: { kind: "missing", path: ".loom/completion-reports/completion.bin", found: "stale-file" },
     });
   });
 
@@ -972,7 +991,7 @@ describe("standalone remediation check process/report seam", () => {
     }
   });
 
-  it("marks a pre-existing unchanged report stale", async () => {
+  it("removes a pre-existing report first, so a command that writes none leaves nothing", async () => {
     const root = fixtureRoot();
     const reportPath = ".loom/completion-reports/stale.json";
     mkdirSync(join(root, ".loom", "completion-reports"), { recursive: true });
@@ -983,7 +1002,7 @@ describe("standalone remediation check process/report seam", () => {
     const result = remediationExecution(await runRemediationCheck(remediationCheck(
       root, "stale", ["no-report.mjs"], reportPath,
     ), root));
-    expect(result.report).toEqual({ outcome: { kind: "missing", path: reportPath } });
+    expect(result.report).toEqual({ outcome: { kind: "missing", path: reportPath, found: "nothing" } });
   });
 
   it("retains non-zero exit, timeout, signal, and spawn-failure independently of green report bytes", async () => {

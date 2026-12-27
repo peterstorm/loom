@@ -2,7 +2,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
-  groupContinuity, membersOf, parseProcessStat, parseStartedList, type GroupLook, type GroupMember,
+  groupContinuity, membersOf, parseProcessGroupId, parseProcessStat, parseStartedList, type GroupLook, type GroupMember,
 } from "../../src/core/process-group-members";
 
 const seen = (...members: readonly GroupMember[]): GroupLook => ({ kind: "seen", members });
@@ -35,6 +35,15 @@ describe("groupContinuity", () => {
       const names = new Set(before.map(({ pid, started }) => `${pid}@${started}`));
       expect(kind === "unproven").toBe(now.every(({ pid, started }) => !names.has(`${pid}@${started}`)));
     }));
+  });
+});
+
+describe("the number of a command's group", () => {
+  it.each([
+    [2, 2], [4_194_304, 4_194_304],
+    [1, null], [0, null], [-1, null], [2.5, null], [Number.NaN, null], [Number.POSITIVE_INFINITY, null], [undefined, null],
+  ])("is never one that kill takes for other processes: %s", (raw, parsed) => {
+    expect(parseProcessGroupId(raw)).toBe(parsed);
   });
 });
 
