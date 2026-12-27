@@ -38,6 +38,10 @@ export const CANONICAL_SPEC = `# Feature: Fixture
 | Fixture | A test input |
 `;
 
+/** The canonical specification with `count` unresolved markers in its last functional requirement. */
+export const specWithMarkers = (count: number): string =>
+  CANONICAL_SPEC.replace("do the second thing", `do the second thing${" [NEEDS CLARIFICATION: how?]".repeat(count)}`);
+
 /** Writes the canonical specification as `spec.md` beside a plan file; its path.
  *  The decompose payload names it as `spec_file`, so population proves the trace. */
 export function canonicalSpecBeside(planFile: string): string {

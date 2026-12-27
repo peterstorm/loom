@@ -240,7 +240,7 @@ Hooks and `/wave-gate` drive most state-writing helpers themselves (`store-revie
 | Helper | When |
 |---|---|
 | `write-verification-manifest`, `populate-task-graph` | Phase 4d |
-| `set-phase` | Loop-back to an earlier phase (Phase 3.5, Phase 4a) |
+| `set-phase` | Loop-back to an earlier phase (Phase 3.5, Phase 4a). A move forward is refused while a document it passes is one the later phase refuses |
 | `amend-spec-trace` | Correcting a Requirement trace in place after population |
 | `amend-spec` | Changing the specification's text while the TaskGraph is live (ADR-0087) |
 | `revise-contract` | Operator Contract Revision of a frozen Acceptance Contract |

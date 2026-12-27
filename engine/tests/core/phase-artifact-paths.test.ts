@@ -193,15 +193,18 @@ describe("phaseArtifactUpdates", () => {
     expect(phaseArtifactUpdates([".claude/plans/p.md"], SPEC_ARTIFACT_ROOT, BOUNDARY)).toEqual({ plan_file: ".claude/plans/p.md" });
   });
 
-  it("lets the last write of each kind win", () => {
+  it("lets the last spec write win, whatever was written after it", () => {
     expect(phaseArtifactUpdates([
+      ".claude/specs/run/deeper/spec.md",
       ".claude/specs/run/spec.md",
-      ".claude/plans/first.md",
-      ".claude/plans/second.md",
-    ], SPEC_ARTIFACT_ROOT, BOUNDARY)).toEqual({
-      spec_file: ".claude/specs/run/spec.md",
-      plan_file: ".claude/plans/second.md",
-    });
+      ".claude/plans/p.md",
+    ], SPEC_ARTIFACT_ROOT, BOUNDARY)).toEqual({ spec_file: ".claude/specs/run/spec.md", plan_file: ".claude/plans/p.md" });
+  });
+
+  it("records no plan when several were written, and one plan written twice (loom#329 B12)", () => {
+    expect(phaseArtifactUpdates([".claude/plans/first.md", ".claude/plans/second.md"], SPEC_ARTIFACT_ROOT, BOUNDARY)).toEqual({});
+    expect(phaseArtifactUpdates([".claude/plans/p.md", "/worktree-b/.claude/plans/p.md"], SPEC_ARTIFACT_ROOT, BOUNDARY))
+      .toEqual({ plan_file: ".claude/plans/p.md" });
   });
 
   it("records an absolute write by its project-relative path", () => {

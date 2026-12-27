@@ -191,24 +191,27 @@ function loadRulesFromDir(dir: string, source: RuleSource, absentIsEmpty = false
 
   for (const file of files) {
     const filePath = join(dir, file);
-    const content = readFileSync(filePath, "utf-8");
-
-    // Parse JSON — throws on malformed (fail-closed)
-    let json: unknown;
-    try {
-      json = JSON.parse(content);
-    } catch (e) {
-      throw new Error(
-        `Malformed JSON in rule file ${filePath}: ${e instanceof Error ? e.message : String(e)}`
-      );
-    }
-
-    // Validate structure
-    const rule = parseRuleJson(json, filePath, source);
-    rules.push(rule);
+    rules.push(parseRuleFile(readFileSync(filePath, "utf-8"), filePath, source));
   }
 
   return rules;
+}
+
+/**
+ * One rule file's text as the Rule it declares: the fail-closed parse every
+ * lint run applies, and the one an executable-model plan's rule files are held to.
+ * Throws, naming `filePath`, on malformed JSON, invalid structure or an unsafe pattern.
+ */
+export function parseRuleFile(content: string, filePath: string, source: RuleSource): Rule {
+  let json: unknown;
+  try {
+    json = JSON.parse(content);
+  } catch (e) {
+    throw new Error(
+      `Malformed JSON in rule file ${filePath}: ${e instanceof Error ? e.message : String(e)}`
+    );
+  }
+  return parseRuleJson(json, filePath, source);
 }
 
 /**

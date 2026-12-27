@@ -45,6 +45,10 @@ The initial TaskGraph is created before the first phase, which activates the ord
 
 Skip only with `--skip-brainstorm` when the problem and approach are already understood.
 
+### When a phase ends
+
+A phase ends when its document is on disk and the parser of the later phase accepts it. A spec that is no canonical specification, a plan with a broken executable model, an invariant's rule file the linter cannot load, or a second plan is refused with that parser's own message. On Claude Code the same agent is held open, up to three times, to fix it. After that, and on Pi at once, the phase stays where it is and the orchestrator is told what to fix. See [ADR-0202](adr/ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md).
+
 ### Phase 1: specify
 
 `specify-agent` turns the feature into WHAT/WHY requirements:

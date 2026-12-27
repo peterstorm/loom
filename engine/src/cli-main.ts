@@ -21,6 +21,7 @@ import { hookSuccessStdout, nonEmptyMessage } from "./types";
 import { resolveInitialState } from "./phase-init";
 import { KNOWN_HANDLERS, failureExitCode, piRuntimeHandshakeRequired, routeConsumesStdin } from "./handler-routes";
 import { captureLoomRuntimeIdentity, piCliMutationCompatibility } from "./runtime-compatibility";
+import { CALL_END } from "./orchestration/call-end";
 import { assertAnchoredFilesystemPlatformSupported } from "./utils/no-follow-fs";
 import { collectEngineRevisionRefusals, type EngineRevisionRefusal } from "./engine-revision-refusal";
 import { noteEngineRevisionRefusals } from "./engine-revision-refusal-notes";
@@ -190,6 +191,8 @@ function tellOrchestrator(hook: string, stdin: string, refusals: readonly Engine
   for (const fault of noteEngineRevisionRefusals(hook, stdin, refusals)) process.stderr.write(`${fault}\n`);
 }
 
+// This process is the call's own, so a signal may end it and what it runs (loom#544).
+CALL_END.obeySignals();
 // The failure exit is the last word: nothing here can throw before it.
 main().catch((err) => {
   process.stderr.write(`Hook error: ${err?.message ?? err}\n`);
