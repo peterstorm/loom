@@ -51,7 +51,7 @@ either. The Review Basis does: the accepted review's Review Packets freeze the e
   `--[[ ]]` and `--[==[ ]==]` long comments, short strings with escapes and long strings. It is conservative like the
   C-family lexer: an unterminated string or long bracket, a lone carriage return, the `\z` escape across a line
   break, a backslash outside a string, or `[=` that opens no long bracket each mean no stripped form, so the file
-  counts as code.
+  counts as code. A first line that starts with `#`, which Lua skips, is kept as it is written (loom#338).
 - **`reopen-task --needs comments --runs-root <dir>`.** Under the State File lock, the shell reads each named
   Task's Review Basis packet from the basis run (`observeCommentScope`, through `basisFrozenFiles`, which proves the
   packet is the basis's). It reads the worktree bytes of each frozen file without following a link and fingerprints

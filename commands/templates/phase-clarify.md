@@ -14,7 +14,7 @@ You may write with Write/Edit under `.claude/specs/{date_slug}/` (the spec and i
 
 ## Exit criterion
 
-The phase ends only when the spec contains no literal `NEEDS CLARIFICATION`. Loom counts that string anywhere in the file and refuses to advance while one remains, so there is no question limit per session: keep going until the count is zero.
+The phase ends only when the spec contains no literal `NEEDS CLARIFICATION`. Loom counts that string anywhere in the file and refuses to advance while one remains, so there is no question limit per session: keep going until the count is zero. Loom also parses the spec when you end: keep its sections and ids intact, and if it names a defect, fix the spec and end again.
 
 - **Business marker (WHAT):** resolve it with the user, then replace the marker with the resolved requirement.
 - **Technical marker (HOW):** do not ask. Rewrite it as `[DEFERRED TO ARCHITECTURE: <the open question>]`.

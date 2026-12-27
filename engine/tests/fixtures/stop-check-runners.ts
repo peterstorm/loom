@@ -30,7 +30,8 @@ import {
 } from "../../src/core/affected-stop-check-types";
 import { parseCompletionCheckResult } from "../../src/core/completion-suite";
 import { sha256Bytes } from "../../src/core/digest";
-import { UNKEPT_BLOCK_COUNTERS, type StopCheckShellPorts } from "../../src/handlers/subagent-stop/acceptance-stop-check";
+import type { StopCheckShellPorts } from "../../src/handlers/subagent-stop/acceptance-stop-check";
+import { UNKEPT_BLOCK_COUNTERS } from "../../src/handlers/subagent-stop/stop-block-counters";
 import { runStopChecks, type StopChecksInput } from "../../src/handlers/subagent-stop/stop-checks";
 import type { CompletionCheckRunnerResult } from "../../src/orchestration/completion-check-runner";
 import type { CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";

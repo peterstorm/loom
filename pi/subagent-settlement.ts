@@ -17,14 +17,15 @@ import { resolveTestEvidence, type ResolvedTestEvidence } from "../engine/src/co
 import { PI_STRUCTURED_EVIDENCE_POLICY, TRUSTED_LEDGER_ONLY_POLICY, type ProofEvaluationPolicy } from "../engine/src/core/proof-obligations";
 import type { RegressionScope } from "../engine/src/core/regression-attribution";
 import type { TestEvidencePolicy } from "../engine/src/core/test-evidence-policy";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import {
   decidePhaseResult,
   isPhaseResultEligible,
   notReadyDiagnostic,
   transitionAuthorityMatches,
+  type JudgedPhaseEnd,
   type PhaseTransitionObservation,
-} from "../engine/src/handlers/subagent-stop/advance-phase";
+} from "../engine/src/handlers/helpers/phase-end-judgement";
 import {
   applyReviewResolution,
   reviewResolutionLog,
@@ -33,10 +34,7 @@ import {
 import { settleSpecCheck, type ParsedSpecCheckOutput } from "../engine/src/core/spec-check";
 import { epochSettledFloor } from "../engine/src/core/wave-review-authority";
 import { SPEC_ARTIFACT_ROOT } from "../engine/src/core/orchestration-records";
-import {
-  parseSpecArtifactDirectory,
-  phaseArtifactUpdates,
-} from "../engine/src/core/phase-artifact-paths";
+import { phaseArtifactUpdates, type PhaseArtifactUpdates } from "../engine/src/core/phase-artifact-paths";
 import { PHASES } from "../engine/src/core/phases";
 import type { Phase, TaskGraph, WaveSpecCheckDocumentsAuthority } from "../engine/src/types";
 import type { ImplementationAttemptAuthority } from "../engine/src/core/implementation-completion";
@@ -103,16 +101,15 @@ export const transcriptTextOf = (messages: readonly PiMessage[]): string =>
 
 type PhaseTransition = Extract<PhaseTransitionObservation["resolution"], { kind: "ready" }>;
 
-export type PiPhasePreparation =
+type PiPhasePreparation =
   | Readonly<{ kind: "eligible"; state: TaskGraph }>
   | Readonly<{ kind: "mismatch"; state: TaskGraph; relation: "past" | "future" }>;
 
-/** Stale/future phase results cannot route artifacts or advance. Throws on a corrupt `spec_dir`. */
-export function preparePiPhaseResult(
+/** Stale/future phase results cannot route artifacts or advance; an eligible one records what the agent left. */
+function preparePiPhaseResult(
   state: TaskGraph,
   completedPhase: Phase,
-  writtenPaths: readonly string[],
-  phaseArtifactBaseDir: string,
+  updates: PhaseArtifactUpdates,
 ): PiPhasePreparation {
   if (!isPhaseResultEligible(state.current_phase, completedPhase)) {
     const currentIndex = PHASES.indexOf(state.current_phase);
@@ -123,9 +120,6 @@ export function preparePiPhaseResult(
       relation: currentIndex > completedIndex ? "past" : "future",
     });
   }
-  const specDir = parseSpecArtifactDirectory(state.spec_dir);
-  if (!specDir.ok) throw new Error(specDir.message);
-  const updates = phaseArtifactUpdates(writtenPaths, specDir.value, phaseArtifactBaseDir);
   return Object.freeze({
     kind: "eligible",
     state: Object.keys(updates).length === 0 ? state : { ...state, ...updates },
@@ -174,7 +168,8 @@ function phaseMismatchOutcome(
   );
 }
 
-/** The locked phase settlement: re-prepare against the locked graph, then apply only an unchanged, ready observation. */
+/** The locked phase settlement: re-prepare against the locked graph, then apply only an unchanged, ready observation.
+ *  `observed` is what the shell judged before the lock, null when the result was not eligible then. */
 export function reduceLockedPiPhaseResult(
   locked: TaskGraph,
   args: Readonly<{
@@ -183,25 +178,9 @@ export function reduceLockedPiPhaseResult(
     now: string;
     phaseArtifactBaseDir: string;
   }>,
-  writtenPaths: readonly string[],
-  observation: PhaseTransitionObservation | null,
+  observed: JudgedPhaseEnd | null,
 ): LockedReduction<PiResultOutcome> {
-  let prepared: PiPhasePreparation;
-  try {
-    prepared = preparePiPhaseResult(
-      locked,
-      args.completedPhase,
-      writtenPaths,
-      args.phaseArtifactBaseDir,
-    );
-  } catch (error) {
-    const diagnostic = `${args.agentType} phase artifact extraction failed: ` +
-      `${error instanceof Error ? error.message : String(error)}`;
-    return {
-      state: locked,
-      value: outcome([`loom(pi): ${diagnostic} — phase was not advanced`], [diagnostic]),
-    };
-  }
+  const prepared = preparePiPhaseResult(locked, args.completedPhase, observed?.updates ?? {});
   if (prepared.kind === "mismatch") {
     return {
       state: prepared.state,
@@ -209,17 +188,18 @@ export function reduceLockedPiPhaseResult(
     };
   }
   try {
-    if (observation === null || !transitionAuthorityMatches(prepared.state, observation.authority)) {
+    if (observed === null || !transitionAuthorityMatches(prepared.state, observed.transition.authority)) {
       const diagnostic = `${args.agentType} phase artifact authority changed after filesystem observation`;
       return {
         state: locked,
         value: outcome([`loom(pi): ${diagnostic} — phase was not advanced`], [diagnostic]),
       };
     }
-    const decision = decidePhaseResult(observation.resolution);
+    const decision = decidePhaseResult(observed.transition.resolution);
     if (decision.kind !== "advance") {
       const value = match(decision)
-        .with({ kind: "refuse" }, ({ reason }) => {
+        // A Pi result has already ended, so no refusal can hold its agent open.
+        .with({ kind: P.union("refuse", "refuse-artifact") }, ({ reason }) => {
           const diagnostic = notReadyDiagnostic(args.agentType, reason);
           return outcome([`loom(pi): ${diagnostic} — phase was not advanced`], [diagnostic]);
         })

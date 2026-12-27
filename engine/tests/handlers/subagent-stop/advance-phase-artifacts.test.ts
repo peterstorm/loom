@@ -16,11 +16,12 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { CANONICAL_SPEC } from "../../fixtures/spec-index-fixture";
 import advancePhaseHandler from "../../../src/handlers/subagent-stop/advance-phase";
 import { SUBAGENT_DIR } from "../../../src/config";
 import { StateManager } from "../../../src/state-manager";
 import type { TaskGraph } from "../../../src/types";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
@@ -41,7 +42,7 @@ function mkState(overrides: Partial<TaskGraph> = {}): TaskGraph {
 const writeLine = (filePath: string): string =>
   JSON.stringify({
     message: { content: [{ type: "tool_use", name: "Write", input: { file_path: filePath } }] },
-  });
+  }) + "\n";
 
 describe("advance-phase artifact authority", () => {
   let tmpDir: string;
@@ -68,11 +69,11 @@ describe("advance-phase artifact authority", () => {
   }
 
   /** A readable spec.md under `relativeDir`, returned as its transcript path. */
-  function plantSpec(relativeDir: string, marker = ""): string {
+  function plantSpec(relativeDir: string, source = CANONICAL_SPEC): string {
     const directory = join(tmpDir, relativeDir);
     mkdirSync(directory, { recursive: true });
     const path = join(directory, "spec.md");
-    writeFileSync(path, `# spec\n${marker}`);
+    writeFileSync(path, source);
     return path;
   }
 
@@ -93,9 +94,9 @@ describe("advance-phase artifact authority", () => {
 
     await withPhaseState(session, initial, async () => {
       const result = await specifyResult(session, transcript);
-      expect(result).toMatchObject({
+      expect(result).toEqual({
         kind: "error",
-        message: expect.stringContaining("spec_dir"),
+        message: `advance-phase: spec_dir ${outside} is outside .claude/specs or is not project-relative; phase NOT advanced`,
       });
       expect(JSON.parse(readFileSync(join(tmpDir, `${session}.json`), "utf8"))).toEqual(initial);
     });
@@ -200,7 +201,7 @@ describe("advance-phase artifact authority", () => {
     mkdirSync(join(graphRoot, specDir), { recursive: true });
     mkdirSync(join(graphRoot, "custom"), { recursive: true });
     mkdirSync(join(runtimeRoot, specDir), { recursive: true });
-    writeFileSync(join(graphRoot, specDir, "spec.md"), "# Graph-owned spec\n");
+    writeFileSync(join(graphRoot, specDir, "spec.md"), CANONICAL_SPEC);
     const foreignSpec = join(runtimeRoot, specDir, "spec.md");
     writeFileSync(foreignSpec, "# Foreign runtime spec\n");
     const transcript = join(runtimeRoot, "transcript.jsonl");
@@ -249,6 +250,51 @@ describe("advance-phase artifact authority", () => {
       else process.env.LOOM_STATE_PATH = previous;
       rmSync(pointerPath, { force: true });
     }
+  });
+
+  it("says that discovery failed, and stays, when the spec no agent wrote cannot be read", async () => {
+    const session = `artifact-undiscoverable-${process.pid}-${Date.now()}`;
+    const specDir = ".claude/specs/2026-12-27-loop";
+    const spec = `${specDir}/spec.md`;
+    mkdirSync(join(tmpDir, specDir), { recursive: true });
+    symlinkSync(join(tmpDir, spec), join(tmpDir, spec));
+
+    await withPhaseState(session, mkState({ spec_dir: specDir, spec_file: spec }), async () => {
+      expect(await specifyResult(session, "")).toEqual({
+        kind: "error",
+        message: expect.stringContaining(`advance-phase: phase artifact discovery failed: cannot access phase artifact ${spec}: `),
+      });
+      expect(JSON.parse(readFileSync(join(tmpDir, `${session}.json`), "utf-8")).current_phase).toBe("specify");
+    });
+  });
+
+  it("does not advance on a judgement whose spec_file another writer replaced before the lock", async () => {
+    const session = `artifact-authority-race-${process.pid}-${Date.now()}`;
+    const specDir = ".claude/specs/2026-12-27-race";
+    const replaced = `${specDir}/nested/spec.md`;
+    plantSpec(specDir);
+
+    await withPhaseState(session, mkState({ spec_dir: specDir }), async () => {
+      const path = join(tmpDir, `${session}.json`);
+      const original = StateManager.prototype.updateAndReturn;
+      const locked = vi.spyOn(StateManager.prototype, "updateAndReturn").mockImplementationOnce(async function (
+        this: StateManager,
+        mutate,
+      ) {
+        writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf-8")), spec_file: replaced }));
+        return original.call(this, mutate);
+      });
+      try {
+        expect(await specifyResult(session, "")).toEqual({
+          kind: "error",
+          message: "advance-phase: specify completed but locked phase transition is not ready: " +
+            "TaskGraph phase artifact authority changed after filesystem observation; phase NOT advanced",
+        });
+        expect(JSON.parse(readFileSync(path, "utf-8"))).toMatchObject({ current_phase: "specify", spec_file: replaced, phase_artifacts: {} });
+      } finally {
+        locked.mockRestore();
+      }
+    });
   });
 
   it("refuses the artifact write itself when the Phase advances under the transcript", async () => {

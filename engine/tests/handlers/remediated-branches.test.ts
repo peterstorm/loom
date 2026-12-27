@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolvesWithin } from "../../src/handlers/subagent-stop/advance-phase";
+import { resolvesWithin } from "../../src/core/phase-artifact-paths";
 import { parseMachineSummary } from "../../src/core/review-output";
 import recordOrchestrationSpawn from "../../src/handlers/post-tool-use/record-orchestration-spawn";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";

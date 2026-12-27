@@ -43,6 +43,7 @@ import {
   classLevelErrorsOf,
   evaluateWaveCompletionSuite,
   engineCheckResult,
+  missingReportLines,
   ownerCheckResult,
   ownerVerificationFindingLines,
   parseAcceptedWaveCompletionReceipt,
@@ -75,6 +76,7 @@ import {
 import { suiteSteps, type OwnerStep, type ProjectStep } from "../../core/wave-suite-progress";
 import { parseManifestedTaskGraph, type ManifestedTaskGraph } from "../../core/manifested-task-graph";
 import { canonicalStructuralEquals } from "../../core/orchestration-contract";
+import { CALL_END } from "../../orchestration/call-end";
 import {
   runCompletionCheck as productionRunCompletionCheck,
   type CompletionCheckRunnerResult,
@@ -758,8 +760,13 @@ type ReplayedCompletionResult =
   | Readonly<{ kind: "semantic-rejected"; diagnostic: WaveCompletionSuiteDiagnostic }>
   | Readonly<{ kind: "artifact-conflict"; checkIds: readonly CompletionCheckId[]; message: string }>;
 
-/** What acceptance and the owner check hold against the Wave, in full: each acceptance failure with the settled Tasks that can repair it, then the owner check's findings. */
+/**
+ * What is held against the Wave, in full: each check without its report, each
+ * acceptance failure with the settled Tasks that can repair it, then the owner
+ * check's findings.
+ */
 const decidedFailureLines = (graph: TaskGraph, rejection: RejectedCompletionSuite): readonly string[] => [
+  ...missingReportLines(rejection),
   ...rejectionFailures(rejection).semantic.flatMap((failure) => failure.kind === "acceptance-rejected"
     ? [...failure.failures.map(renderAcceptanceFailure), ...settledClaimantLines(graph, failure.failures)]
     : []),
@@ -1200,7 +1207,7 @@ async function executeSuite(
   authorized: AuthorizedWaveCompletionSuite,
 ): Promise<EnsureWaveCompletionSuiteResult> {
   const { handle, manager, graph, repositoryRoot, before, expectation, resultPath } = context;
-  const executed = await runSuiteChecks(context, authorized);
+  const executed = await CALL_END.unlessEnding(() => runSuiteChecks(context, authorized));
   if (!executed.ok) return executed.error;
   const { result, lintRefusal, classLevel, inputs } = executed.value;
   const evaluation = evaluateWaveCompletionSuite(authorized, result, expectation);

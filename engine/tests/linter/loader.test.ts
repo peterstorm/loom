@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { loadRules } from "../../src/linter/loader";
+import { loadRules, parseRuleFile } from "../../src/linter/loader";
 import { isRegexRule, type RegexRule } from "../../src/linter/types";
 
 // --- Test Helpers ---
@@ -32,6 +32,23 @@ function makeValidRule(overrides: Record<string, unknown> = {}): Record<string, 
 }
 
 // --- Tests ---
+
+describe("parseRuleFile — one rule file's text, as every lint run and the plan check read it", () => {
+  it("is the rule the text declares, from the source it is given", () => {
+    expect(parseRuleFile(JSON.stringify(makeValidRule()), "r.json", "project")).toEqual({ ...makeValidRule(), source: "project" });
+  });
+
+  it("names the file and quotes JSON.parse's own message for text that is not JSON", () => {
+    let parseMessage = "";
+    try {
+      JSON.parse("{{");
+    } catch (error) {
+      if (error instanceof Error) parseMessage = error.message;
+    }
+    expect(parseMessage).not.toBe("");
+    expect(() => parseRuleFile("{{", "r.json", "project")).toThrow(new Error(`Malformed JSON in rule file r.json: ${parseMessage}`));
+  });
+});
 
 describe("loadRules", () => {
   let defaultDir: string;

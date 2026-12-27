@@ -8,6 +8,23 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 
+/**
+ * The number of the process group of a command, which is the pid of the first
+ * process in it. Never 0 or 1: to `kill`, group 0 is the caller's own, and
+ * `-1` is every process it may signal.
+ */
+export type ProcessGroupId = number & Readonly<{ __brand: "ProcessGroupId" }>;
+
+export const parseProcessGroupId = (raw: number | undefined): ProcessGroupId | null =>
+  raw !== undefined && Number.isSafeInteger(raw) && raw > 1 ? raw as ProcessGroupId : null;
+
+/** What is known of a group whose first process has ended. `recycled-leader`: another process has its number, which the kernel gives out only once the group is gone. */
+export type ClosedProcessGroupObservation =
+  | Readonly<{ kind: "gone"; reason: "absent" | "recycled-leader" }>
+  | Readonly<{ kind: "surviving-descendants" }>
+  | Readonly<{ kind: "unconfirmed"; reason: "foreign-eperm" }>
+  | Readonly<{ kind: "error"; message: string }>;
+
 /** One process of a group. The time it started tells it from a later process given the same id, as finely as the system gives that time: in clock ticks on Linux, in seconds from `ps`. */
 export type GroupMember = Readonly<{ pid: number; started: string }>;
 

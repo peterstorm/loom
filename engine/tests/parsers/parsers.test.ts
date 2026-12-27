@@ -8,7 +8,7 @@ import { readPersistedOutput } from "../../src/utils/persisted-output";
 
 /** The production persisted-output reader, bound once: no test here is about it. */
 const parseBashOutput = (jsonl: string): string => parseBashTestOutput(jsonl, readPersistedOutput);
-import { parsePhaseArtifacts } from "../../src/parsers/parse-phase-artifacts";
+import { parseWrittenPaths } from "../../src/parsers/parse-phase-artifacts";
 import { parseSubagentLifecycleStdin } from "../../src/parsers/parse-subagent-lifecycle-input";
 
 const parseSubagentStartStdin = (stdin: string) => parseSubagentLifecycleStdin("SubagentStart", stdin);
@@ -304,134 +304,26 @@ describe("parseBashTestOutput", () => {
   });
 });
 
-describe("parsePhaseArtifacts", () => {
-  it("extracts spec_file from Write to .claude/specs/", () => {
-    const content =
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/project/.claude/specs/2025-01-15-auth/spec.md"}}]}}';
-    const result = parsePhaseArtifacts(content);
-    expect(result.spec_file).toBe(
-      "/project/.claude/specs/2025-01-15-auth/spec.md"
-    );
-    expect(result.plan_file).toBeUndefined();
+describe("parseWrittenPaths", () => {
+  const call = (name: string, input: unknown, type = "tool_use"): string =>
+    JSON.stringify({ message: { content: [{ type, name, input }] } });
+
+  it("returns every Write target in transcript order, repeats included", () => {
+    expect(parseWrittenPaths([
+      call("Write", { file_path: "/p/.claude/plans/b.md" }),
+      call("Write", { filePath: "/p/.claude/plans/a.md" }),
+      call("Write", { file_path: "/p/.claude/plans/b.md" }),
+    ].join("\n"))).toEqual(["/p/.claude/plans/b.md", "/p/.claude/plans/a.md", "/p/.claude/plans/b.md"]);
   });
 
-  it("extracts plan_file from Write to .claude/plans/", () => {
-    const content =
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/project/.claude/plans/2025-01-15-auth.md"}}]}}';
-    const result = parsePhaseArtifacts(content);
-    expect(result.plan_file).toBe(
-      "/project/.claude/plans/2025-01-15-auth.md"
-    );
-    expect(result.spec_file).toBeUndefined();
-  });
-
-  it("extracts both spec_file and plan_file", () => {
-    const content = [
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/project/.claude/specs/2025-01-15-auth/spec.md"}}]}}',
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/project/.claude/plans/2025-01-15-auth.md"}}]}}',
-    ].join("\n");
-    const result = parsePhaseArtifacts(content);
-    expect(result.spec_file).toBe(
-      "/project/.claude/specs/2025-01-15-auth/spec.md"
-    );
-    expect(result.plan_file).toBe(
-      "/project/.claude/plans/2025-01-15-auth.md"
-    );
-  });
-
-  it("ignores Write to non-artifact paths", () => {
-    const content =
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/project/src/auth.ts"}}]}}';
-    const result = parsePhaseArtifacts(content);
-    expect(result.spec_file).toBeUndefined();
-    expect(result.plan_file).toBeUndefined();
-  });
-
-  it("ignores non-.md files", () => {
-    const content =
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/project/.claude/specs/data.json"}}]}}';
-    const result = parsePhaseArtifacts(content);
-    expect(result.spec_file).toBeUndefined();
-  });
-
-  it("prefers deeper spec path", () => {
-    const content = [
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/project/.claude/specs/spec.md"}}]}}',
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/project/.claude/specs/2025-01-15-auth/spec.md"}}]}}',
-    ].join("\n");
-    const result = parsePhaseArtifacts(content);
-    expect(result.spec_file).toBe(
-      "/project/.claude/specs/2025-01-15-auth/spec.md"
-    );
-  });
-
-  it("handles filePath variant", () => {
-    const content =
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"filePath":"/project/.claude/specs/2025-01-15-auth/spec.md"}}]}}';
-    const result = parsePhaseArtifacts(content);
-    expect(result.spec_file).toBe(
-      "/project/.claude/specs/2025-01-15-auth/spec.md"
-    );
-  });
-
-  it("returns empty object for empty transcript", () => {
-    const result = parsePhaseArtifacts("");
-    expect(result).toEqual({});
-  });
-
-  it("returns empty object for transcript with no Write calls", () => {
-    const content =
-      '{"message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}';
-    const result = parsePhaseArtifacts(content);
-    expect(result).toEqual({});
-  });
-
-  it("prefers spec.md over brainstorm.md in same dir", () => {
-    const content = [
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/p/.claude/specs/2025-01-15-auth/brainstorm.md"}}]}}',
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/p/.claude/specs/2025-01-15-auth/spec.md"}}]}}',
-    ].join("\n");
-    const result = parsePhaseArtifacts(content);
-    expect(result.spec_file).toBe("/p/.claude/specs/2025-01-15-auth/spec.md");
-  });
-
-  it("prefers spec.md even when brainstorm.md written after", () => {
-    const content = [
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/p/.claude/specs/2025-01-15-auth/spec.md"}}]}}',
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/p/.claude/specs/2025-01-15-auth/brainstorm.md"}}]}}',
-    ].join("\n");
-    const result = parsePhaseArtifacts(content);
-    expect(result.spec_file).toBe("/p/.claude/specs/2025-01-15-auth/spec.md");
-  });
-
-  it("brainstorm.md alone → spec_file undefined", () => {
-    const content =
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/p/.claude/specs/2025-01-15-auth/brainstorm.md"}}]}}';
-    const result = parsePhaseArtifacts(content);
-    expect(result.spec_file).toBeUndefined();
-  });
-
-  it("deeply nested spec path → longest path wins", () => {
-    const content = [
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/p/.claude/specs/spec.md"}}]}}',
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/p/.claude/specs/foo/bar/baz/spec.md"}}]}}',
-    ].join("\n");
-    const result = parsePhaseArtifacts(content);
-    expect(result.spec_file).toBe("/p/.claude/specs/foo/bar/baz/spec.md");
-  });
-
-  it("Edit tool (not Write) → not counted as artifact", () => {
-    const content =
-      '{"message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/p/.claude/specs/2025/spec.md"}}]}}';
-    const result = parsePhaseArtifacts(content);
-    expect(result.spec_file).toBeUndefined();
-  });
-
-  it(".md.bak extension → ignored", () => {
-    const content =
-      '{"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/p/.claude/specs/spec.md.bak"}}]}}';
-    const result = parsePhaseArtifacts(content);
-    expect(result.spec_file).toBeUndefined();
+  it.each([
+    ["an empty transcript", ""],
+    ["another tool's call", call("Edit", { file_path: "/p/.claude/specs/2025/spec.md" })],
+    ["a Write that is not a tool call", call("Write", { file_path: "/p/a.md" }, "tool_result")],
+    ["a Write with no input", call("Write", undefined)],
+    ["a Write whose path is no string", call("Write", { file_path: 7 })],
+  ])("finds none in %s", (_name, content) => {
+    expect(parseWrittenPaths(content)).toEqual([]);
   });
 });
 

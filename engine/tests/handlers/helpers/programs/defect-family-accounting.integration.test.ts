@@ -23,7 +23,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { setTimeout } from "node:timers/promises";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CALL_END } from "../../../../src/orchestration/call-end";
+import { obeyed } from "../../../fixtures/ended-call";
 import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
 import { REMEDIATION_EVENT_RESOURCE_POLICY } from "../../../../src/handlers/helpers/programs/remediation-events";
 import { parsedAuthority, parseRegistration, parseRegisteredFacadeProgram } from "../../../../src/handlers/helpers/programs/registration";
@@ -991,5 +994,41 @@ describe.sequential("Defect-Family Accounting production facade", () => {
       }
     }
     await remediation.value.writeCheckpoint(JSON.stringify(checkpoint));
+  }, 30_000);
+
+  // Last, because the call of this file's modules stays ended.
+  it("records no event when a Ctrl-C ends the call and the Git that looks at the tree after the check", async () => {
+    const fixture = scriptedReportFixture();
+    const source = await completeCriticalStandaloneReview(fixture.repository, fixture.runsRoot);
+    applyRepair(fixture.repository);
+    writeFileSync(join(fixture.repository, "check-mode.txt"), "nonzero-green\n");
+    const prepared = await prepareRemediationFacadeStart({ ...ALLOWED_GATE,
+      input: {
+        sourceRunsRoot: fixture.runsRoot, sourceRun: source.sourceRun,
+        supportPaths: ["tests/repair.test.mjs", "check-mode.txt"], defectFamily: defectFamily(source.findingId),
+      },
+      repositoryStartPath: fixture.repository, remediationRunsRoot: fixture.runsRoot, remediationRun: "run.ctrl-c",
+    });
+    if (!prepared.ok) throw new Error(prepared.message);
+    const remediation = createRunDirectory(fixture.runsRoot, "run.ctrl-c");
+    if (!remediation.ok) throw new Error(remediation.error.message);
+
+    // A Git that works until the check has written its report, and then ends with the signal this process gets too.
+    const bin = canonicalTempDir("loom-ctrl-c-git-");
+    cleanup.push(bin);
+    const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+    writeFileSync(join(bin, "git"),
+      `#!/bin/sh\nif [ -e '${join(fixture.repository, REPORT_PATH)}' ]; then kill -TERM "$PPID"; exit 130; fi\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`);
+    try {
+      const { status } = obeyed(CALL_END);
+      void CALL_END.during({ ended: () => {} }, () => startRemediationFacade(remediation.value, prepared.value.registration));
+      expect(await status).toBe(143);
+      await setTimeout(200); // Time in which a call that went on would have recorded the event.
+      expect(await remediation.value.readEvents()).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    }
   }, 30_000);
 });
