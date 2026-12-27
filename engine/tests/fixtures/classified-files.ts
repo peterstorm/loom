@@ -7,7 +7,7 @@ import { classifyTaskFiles, ENGINE_DEFAULT_TEST_FILES, type FrozenTestFiles } fr
 /** The classification an operator freezes with `suffixes` and no support root. */
 export const suffixed = (...suffixes: NonEmpty<string>): FrozenTestFiles => ({ source: "operator-manifest", suffixes });
 
-/** `fileList` classified under `testFiles` (the engine default unless given), with nothing deleted; `created` are absent from the Task's baseline. */
+/** `fileList` classified under `testFiles` (the engine default unless given), with nothing deleted; `created` are the files the Task's baseline records as missing. */
 export const classifiedFiles = (
   fileList: readonly string[],
   { created = [], testFiles = ENGINE_DEFAULT_TEST_FILES }: Readonly<{ created?: readonly string[]; testFiles?: FrozenTestFiles }> = {},

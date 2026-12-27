@@ -5,6 +5,8 @@
  * implementation change, and the stored partition leaves it out by name.
  */
 
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { declaredAsGone } from "../../src/core/declared-deletions";
@@ -20,8 +22,14 @@ import {
   type ReopenScope,
 } from "../../src/core/reopen-scope";
 import { REQUIRED_VERIFICATION_POLICY } from "../../src/core/verification-policy";
+import { classifyImplementationWindow } from "../../src/core/implementation-window";
+import { SPAWN_WIDTH } from "../../src/core/spawn-width";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
+import { renderTaskImplementationBrief } from "../../src/orchestration/implementation-brief";
 import type { Task, TaskGraph } from "../../src/types";
+import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
+import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { noAgentsNow } from "../fixtures/graph-agents";
 import { operatorManifest } from "../fixtures/i6-runner-manifest";
 import {
   byId,
@@ -147,6 +155,28 @@ describe("a scoped reopening of a Task that declares a Test Support File, throug
     expect(t1.reopen_scope).toEqual(expected);
     expect(supportSection(t1, reopened)).toBe(`- \`${FIXTURES}\``);
     expectScopedRoundTrip(reopened);
+  });
+
+  it.each(["tests", "refactor"])("the surfaces that offer a %s dispatch name the fixture: the implementation window and the rendered brief (loom#392)", (needs) => {
+    const { committed } = reopeningOperations(reopenRequest(needs, ["T1"], "r"));
+    const reopened = committed(state());
+    const listed = `Test support files (yours to change: no run executes them, and a change to one is never an implementation change, ADR-0152):\n- \`${FIXTURES}\``;
+
+    const window = classifyImplementationWindow(reopened, noAgentsNow(), [], SPAWN_WIDTH["claude-code"]);
+    if (window.kind !== "window" || window.recovery.kind !== "spawn-wave-implementation") throw new Error(`expected an offer, got ${JSON.stringify(window)}`);
+    expect(window.recovery.dispatches.map(({ taskId }) => taskId)).toEqual(["T1"]);
+    expect(window.recovery.dispatches[0].promptAppendix).toContain(listed);
+
+    const root = canonicalTempDir("loom-reopened-support-");
+    try {
+      const graphPath = join(root, ".claude", "state", "active_task_graph.json");
+      mkdirSync(dirname(graphPath), { recursive: true });
+      writeFileSync(graphPath, JSON.stringify(reopened));
+      const brief = renderTaskImplementationBrief(graphPath, LOOM_PACKAGE_ROOT, { taskId: "T1", operatorNotes: [] });
+      expect(brief.ok ? brief.value.prompt : brief.error).toContain(listed);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("leaves a fixture the Task deletes out of the dispatch: there is nothing in it to change (loom#392)", () => {

@@ -120,7 +120,7 @@ describe("INV-2: the owner module", () => {
     });
   });
 
-  it("is the only constructor: neither a literal nor a changed copy is a TestFileClassification (loom#392)", () => {
+  it("marks what it makes: neither a literal nor a plain spread is a TestFileClassification (loom#392)", () => {
     const classified = classifyTaskFiles(["src/a.ts", "src/a.test.ts"], ENGINE_DEFAULT_TEST_FILES, undefined, NOTHING_GONE);
     // @ts-expect-error a literal's lists were never partitioned from one file_list
     const literal: TestFileClassification = {

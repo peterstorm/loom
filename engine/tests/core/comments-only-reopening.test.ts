@@ -266,7 +266,8 @@ describe("reopenImplementedTasks --needs comments", () => {
   });
 
   it("tells the dispatched implementer which edits are allowed and that no red-then-green is owed", () => {
-    const derivation = deriveTaskImplementationDispatch(byId(committed(graph()), "T1"), graph());
+    const state = committed(graph());
+    const derivation = deriveTaskImplementationDispatch(byId(state, "T1"), state);
     if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
     const appendix = derivation.dispatch.promptAppendix ?? "";
     expect(appendix).toContain("## Comments-only reopening (BINDING, ADR-0149)");

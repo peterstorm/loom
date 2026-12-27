@@ -23,7 +23,7 @@ function makeTmpDir(): string {
   return dir;
 }
 
-/** A case that takes the lock: win32 is refused at every entry point (loom#410). */
+/** A case that takes the lock: win32 is refused at every acquiring entry point (loom#410). */
 const onPosix = it.skipIf(process.platform === "win32");
 
 describe("lock", () => {
@@ -172,7 +172,7 @@ describe("on win32 (loom#410)", () => {
     }
   };
 
-  it("every entry point refuses the platform by type, before anything is created and without entering the locked work", async () => {
+  it("every acquiring entry point refuses the platform by type, before anything is created and without entering the locked work", async () => {
     const dir = makeTmpDir();
     const lockFile = join(dir, "refused");
     const work = vi.fn();

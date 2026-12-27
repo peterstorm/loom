@@ -7,12 +7,11 @@ import {
 import type { ReceiptFault } from "./attempt-fault";
 import { distillPromptAppendix, taskRolePolicy } from "./distill-task";
 import { canonicalRecord, type NonEmpty } from "./orchestration-contract";
-import { declaredDeletions, retainedFiles } from "./declared-deletions";
 import { frozenRedThenGreenEra, testsOnlyPassProof } from "./proof-obligations";
-import { reopenScopeDispatchAppendix, testSupportFilesOf } from "./reopen-scope";
+import { changeableSupportFilesOf, reopenScopeDispatchAppendix } from "./reopen-scope";
 import { taskVerificationPolicy } from "./verification-policy";
 
-/** What a dispatch reads of the TaskGraph besides its Task: the frozen export bindings and verification manifest. */
+/** What a dispatch reads of the TaskGraph besides its Task: the current export bindings and the frozen verification manifest. */
 export type DispatchGraph = Readonly<Pick<TaskGraph, "export_bindings" | "verification_manifest">>;
 
 export type TaskImplementationDispatchDerivation =
@@ -47,7 +46,7 @@ export type TaskImplementationDispatchDerivation =
  * of them on one Task.
  *
  * `graph` is the TaskGraph that holds the Task (`DispatchGraph`), so every
- * surface that derives a dispatch reads the same two frozen facts: the export
+ * surface that derives a dispatch reads the same two facts: the export
  * bindings a retry appendix measures its predecessor's contract violations
  * against (the spawn gate reads them too), and the Test-File Classification
  * that says which of a reopened Task's files are Test Support Files (ADR-0152).
@@ -75,9 +74,7 @@ export function deriveTaskImplementationDispatch(
   }
   if (taskRolePolicy(task).dispatchAppendix === "distill") appendices.push(distillPromptAppendix(task));
   if (task.reopen_scope !== undefined) {
-    const support = testSupportFilesOf(task.file_list ?? [], frozenRedThenGreenEra(graph.verification_manifest));
-    // The section names files the attempt may change; one it deletes is not among them.
-    const supportFiles = retainedFiles(support, declaredDeletions(task));
+    const supportFiles = changeableSupportFilesOf(task, frozenRedThenGreenEra(graph.verification_manifest));
     appendices.push(reopenScopeDispatchAppendix(task.reopen_scope, testsOnlyPassProof(taskVerificationPolicy(task)), supportFiles));
   }
   const dispatch: WaveImplementationDispatch = disposition.kind === "initial"

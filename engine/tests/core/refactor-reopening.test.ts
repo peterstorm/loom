@@ -183,7 +183,8 @@ describe("reopenImplementedTasks --needs refactor", () => {
   });
 
   it("tells the dispatched implementer the green-first order, both file lists and that no red is owed", () => {
-    const derivation = deriveTaskImplementationDispatch(byId(committed(graph()), "T1"), graph());
+    const state = committed(graph());
+    const derivation = deriveTaskImplementationDispatch(byId(state, "T1"), state);
     if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
     const appendix = derivation.dispatch.promptAppendix ?? "";
     expect(appendix).toContain("## Refactor reopening (BINDING, ADR-0151)");

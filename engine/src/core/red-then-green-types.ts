@@ -38,9 +38,10 @@ export type { TestFileResult, TestReportFiles } from "./structured-test-report";
  * creates (FR-007a): those its Task-level `artifact_baseline` records as
  * missing, in `file_list` order.
  *
- * Only `classifyTaskFiles` makes one, so the lists always partition one
- * `file_list` and the created files are always implementation files: neither a
- * literal nor a spread of another classification has this type.
+ * `classifyTaskFiles` is its one constructor: the lists it makes partition one
+ * `file_list`, and the created files are implementation files. The mark refuses
+ * a literal and a plain object spread. It does not refuse every copy: an
+ * `Object.assign`, a spread of a generic and a structured clone keep the type.
  */
 export type TestFileClassification = ClassifiedFiles & Readonly<{
   testFiles: readonly string[];

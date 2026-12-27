@@ -78,8 +78,8 @@ will (a process stuck under the lock, or an empty lock file a crash left) must b
 - A test that needs a fast give-up passes its own policy: `acquireLock`, `acquireLockSync`,
   `withAnchoredDirectoryHandleLock` and `withAnchoredDirectoryLock` take an optional `LockWaitPolicy`, built with
   `lockWaitPolicy`. Production callers pass none.
-- `utils/lock.ts` refuses win32 at every entry point with `LockPlatformUnsupportedError`, before it creates anything
-  (loom#410). There a rename onto a held lock directory fails with the `EPERM` a real permission failure has, so a
+- `utils/lock.ts` refuses win32 at every acquiring entry point with `LockPlatformUnsupportedError`, before it creates
+  anything (loom#410). There a rename onto a held lock directory fails with the `EPERM` a real permission failure has, so a
   contender would fail at once instead of waiting. The anchored lock already refused it, and so do the CLI and the Pi
   extension at their start, so nothing that works on Windows took this lock.
 - The release path of `utils/lock.ts` keeps its own short bounded retry. Waiters no longer take the generation claim it

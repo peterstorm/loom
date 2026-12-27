@@ -181,7 +181,8 @@ describe("reopenImplementedTasks --needs tests", () => {
   });
 
   it("tells the dispatched implementer what is owed and that implementation files are off limits", () => {
-    const derivation = deriveTaskImplementationDispatch(byId(committed(graph()), "T1"), graph());
+    const state = committed(graph());
+    const derivation = deriveTaskImplementationDispatch(byId(state, "T1"), state);
     if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
     expect(derivation.dispatch).toMatchObject({ kind: "initial-implementation", semanticAttempt: 1 });
     const appendix = derivation.dispatch.promptAppendix ?? "";
@@ -738,8 +739,9 @@ describe("a tests-only reopening under a waived regression, from reopening to se
   }
 
   it("tells the implementer the waiver leaves a passing run of its test files owed, and the brief says the same", () => {
-    const t1 = byId(committed(waivedGraph()), "T1");
-    const derivation = deriveTaskImplementationDispatch(t1, waivedGraph());
+    const state = committed(waivedGraph());
+    const t1 = byId(state, "T1");
+    const derivation = deriveTaskImplementationDispatch(t1, state);
     if (derivation.kind !== "dispatch") throw new Error(`expected a dispatch, got ${derivation.kind}`);
     const appendix = derivation.dispatch.promptAppendix ?? "";
     expect(appendix).toContain("3. your test files pass (`test-files-pass`). Regression is waived (`acceptance-red-window`)");
